@@ -55,6 +55,23 @@ describe("chat fusion mode store", () => {
     expect(useChatFusionModeStore.getState().modes).toEqual({ a: "panel" })
   })
 
+  it("persists and rehydrates in-turn collaboration modes (advisor / plan_execute)", async () => {
+    expect(isChatFusionMode("advisor")).toBe(true)
+    expect(isChatFusionMode("plan_execute")).toBe(true)
+    localStorage.setItem(
+      "cognia-next.chat-fusion-mode",
+      JSON.stringify({
+        state: { modes: { a: "advisor", b: "plan_execute", c: "delegate" } },
+        version: 1,
+      })
+    )
+    await useChatFusionModeStore.persist.rehydrate()
+    expect(useChatFusionModeStore.getState().modes).toEqual({
+      a: "advisor",
+      b: "plan_execute",
+    })
+  })
+
   it("re-renders a subscriber when its conversation's choice changes", () => {
     const { result } = renderHook(() => useChatFusionMode("s1"))
     expect(result.current).toBe("auto")

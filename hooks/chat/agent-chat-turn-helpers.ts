@@ -115,14 +115,16 @@ export function rewriteUserPromptText(
   )
 }
 
-/** Command tool patterns are SDK pre-approvals; dispatch rechecks ancestor caps. */
+/**
+ * Command tool patterns are SDK pre-approvals; dispatch rechecks ancestor caps.
+ * A command's model is part of the resolution instead (`commandModel`).
+ */
 export function applyChatCommandOverrides(
   options: SendOptions,
   pending: NonNullable<ReturnType<typeof selectComposerPendingCommandOverrides>>
 ): SendOptions {
   const next: SendOptions = {
     ...options,
-    model: pending.model ?? options.model,
     allowedTools: pending.allowedTools
       ? Array.from(new Set([...(options.allowedTools ?? []), ...pending.allowedTools]))
       : options.allowedTools,

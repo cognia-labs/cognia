@@ -50,7 +50,7 @@ import { detectDocumentType, processDocumentAsync } from "@cognia/document/docum
 import { isBinaryDocumentType } from "@cognia/document/support-matrix"
 import { detectLanguage } from "@cognia/document/parsers/code-parser"
 import { hasNoLeakingPii, redactText } from "@cognia/redact"
-import type { DocumentType } from "@/types/document"
+import type { DocumentType } from "@cognia/document/types"
 import type { SendContentBlock } from "@cognia/agent-config-types"
 import { INLINE_TOKEN_CEILING } from "./send-content"
 import { COMPOSER_IMAGE_MAX_LONG_EDGE, audioMediaTypeOf } from "./prepare"

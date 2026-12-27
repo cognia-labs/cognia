@@ -75,7 +75,7 @@ import { getHistoryPreview, whenFullHistory } from "@/lib/chat/history-preview"
 import { settingReadsOff } from "@/lib/chat/welcome-starters"
 import { HistoryWaitStrip, PaneSwitchingIndicator } from "./pending-history-feedback"
 import { selectVisibleMessages } from "@/stores/chat/chat-store"
-import { useComposerCharacterId } from "@/stores/chat/new-chat-draft-store"
+import { useComposerCharacterId } from "@/hooks/chat/use-composer-character-id"
 import { useDeferredLoading } from "@/hooks/ui/use-deferred-loading"
 import { useStableCallback } from "@/hooks/ui/use-stable-callback"
 import { useStarterSuggestions } from "@/hooks/chat/use-starter-suggestions"
@@ -703,13 +703,6 @@ function ChatPaneContent({
     ;(activeSession ? internalComposerRef : heroComposerRef).current?.openModelPicker()
   }, [activeSession])
   const settingsLoaded = useSettingsStore((s) => s.loaded)
-  const defaultModel = useSettingsStore((s) => s.settings?.defaultModel)
-  const defaultProvider = useSettingsStore((s) => s.settings?.defaultProvider)
-  const autoRouting = useSettingsStore((s) => s.settings?.autoRouting)
-  const routeDefaults = useMemo(
-    () => (settingsLoaded ? { defaultModel, defaultProvider, autoRouting } : null),
-    [settingsLoaded, defaultModel, defaultProvider, autoRouting]
-  )
   // An active conversation is showing the empty welcome only after its history
   // read has settled with no messages and no load error; gating notices on this
   // avoids flashing welcome notices during cold Dexie reads.
@@ -724,7 +717,6 @@ function ChatPaneContent({
       settingsLoaded &&
       (!activeSession ? !sessionPending : sessionWelcomeReady && activeSession.kind !== "subagent"),
     session: activeSession ?? null,
-    appSettings: routeDefaults,
     // A group chat routes each turn by member (ADR-0270 §5).
     room: activeSession ? activeSession.kind === "team" : welcomeRoomTeamId !== undefined,
     onSwitchModel: openWelcomeModelPicker,
@@ -865,7 +857,9 @@ function ChatPaneContent({
   // props on every pane render, which re-rendered the whole Composer and its
   // toolbar for a pane change that was none of theirs.
   const composerStartNewSession = useStableCallback(() => onCreate())
-  const composerOpenSettings = useStableCallback((tab?: string) => onOpenSettings(tab))
+  const composerOpenSettings = useStableCallback((...args: Parameters<typeof onOpenSettings>) =>
+    onOpenSettings(...args)
+  )
   const composerStop = useStableCallback(() => void onStop())
   const runSteerNow = useStableCallback(() => void steerNow?.())
   const runSteerFlush = useStableCallback(() => void steerFlush?.())
@@ -1241,7 +1235,13 @@ function ChatPaneContent({
           // message in that state into the steer queue rather than a new turn.
           disabled={(atCapacity && !activeSession.platformBinding) || composerDisabled}
           // An empty conversation is the welcome too (ADR-0270 §8, A1).
+          // A missing-model notice still replaces the model chip on active
+          // conversations with history so zero-provider devices never show a
+          // fake Claude default chip.
           welcomeNotice={sessionWelcomeReady ? welcomeNotice : null}
+          {...(welcomeNotice?.model && !showHistoryLoader && !coldHistoryLoading
+            ? { modelNotice: welcomeNotice }
+            : {})}
           disabledPlaceholder={composerDisabled ? composerDisabledPlaceholder : undefined}
           workflowMention={workflowMention}
           runStatus={composerRunStatus}

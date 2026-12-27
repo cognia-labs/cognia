@@ -9,8 +9,12 @@
 import type { UIMessage } from "ai"
 
 import type { UsageInfo } from "@/lib/chat/sdk-message-adapter"
-import type { RunStatusBarSettings } from "@cognia/agent-config-types"
-import { computeContextWindowUsage, getLatestUsage } from "@/lib/usage/context-usage"
+import type { RunStatusBarSettings, SdkContextUsage } from "@cognia/agent-config-types"
+import {
+  getLatestRunModelId,
+  getLatestWindowUsage,
+  resolveContextWindowUsage,
+} from "@/lib/usage/context-usage"
 
 // Defaults live in the leaf `run-bar-defaults.ts` (no heavy imports) so
 // `lib/db/settings.ts` can spread them into canonical DEFAULTS; re-exported here
@@ -72,12 +76,26 @@ export const EMPTY_RUN_BAR_USAGE: RunBarUsageTotals = {
   contextFraction: 0,
 }
 
+export interface RunBarUsageOptions {
+  /** Model id serving the session (falls back to newest assistant's `metadata.run.modelId`). */
+  modelId?: string
+  /** Explicit window size override (e.g. from provider catalog). */
+  contextWindow?: number
+  /** Authoritative SDK snapshot when available. */
+  sdkUsage?: SdkContextUsage | null
+  /** Persisted window-usage fallback when messages are not hydrated. */
+  fallbackWindowUsage?: UsageInfo | null
+}
+
 /**
  * Sum the bound session's per-turn `metadata.usage` into the figures the run
  * bar needs. Mirrors `sumSessionUsage` but also carries `durationMs` (for the
- * speed derivation) and the latest-turn context fill.
+ * speed derivation) and the latest-turn context fill sized to the active model.
  */
-export function aggregateRunBarUsage(messages: readonly UIMessage[]): RunBarUsageTotals {
+export function aggregateRunBarUsage(
+  messages: readonly UIMessage[],
+  opts?: RunBarUsageOptions
+): RunBarUsageTotals {
   let turns = 0
   let outputTokens = 0
   let costUsd = 0
@@ -94,7 +112,9 @@ export function aggregateRunBarUsage(messages: readonly UIMessage[]): RunBarUsag
     if (!((usage.totalCostUsd ?? 0) > 0)) unpricedTurns += 1
     durationMs += usage.durationMs ?? 0
   }
-  const latest = getLatestUsage(messages as UIMessage[])
-  const contextFraction = latest ? computeContextWindowUsage(latest, undefined).fraction : 0
+  const latest = getLatestWindowUsage(messages as UIMessage[]) ?? opts?.fallbackWindowUsage ?? null
+  const modelId = opts?.modelId ?? getLatestRunModelId(messages as UIMessage[]) ?? undefined
+  const resolved = resolveContextWindowUsage(opts?.sdkUsage, latest, modelId, opts?.contextWindow)
+  const contextFraction = resolved.reported ? resolved.fraction : 0
   return { turns, outputTokens, costUsd, unpricedTurns, durationMs, contextFraction }
 }

@@ -208,6 +208,7 @@ jest.mock("@/stores/agent", () => ({
 }))
 jest.mock("@/stores/agent/agent-runtime-store", () => ({
   useRuntimeRefForSession: () => agentRuntimeState.runtimeRef,
+  useCompositionForSession: () => ({}),
 }))
 // What the welcome's "Set as default" lists and writes is its own suite; here
 // only where the toolbar puts it.

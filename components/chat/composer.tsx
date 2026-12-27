@@ -28,7 +28,9 @@ import {
 import { useTranslations } from "next-intl"
 import { useLiveQuery } from "dexie-react-hooks"
 import {
+  composerReadSlice,
   selectComposerCitedRefs,
+  selectVisibleMessages,
   useChatStore,
   useComposerPermissionMode,
   type ChatStatus as StoreChatStatus,
@@ -68,7 +70,12 @@ import {
   ComposerDecorationLayer,
   useComposerDecorationGlow,
 } from "@/components/appearance/composer-decoration-layer"
-import { computeContextWindowUsage, getLatestUsage } from "@/lib/usage/context-usage"
+import {
+  getLatestRunModelId,
+  getLatestWindowUsage,
+  resolveContextWindowUsage,
+} from "@/lib/usage/context-usage"
+import { useSessionContextSnapshot } from "@/stores/chat/session-context-store"
 import { getDocumentAcceptExtensions } from "@cognia/document/support-matrix"
 import { toast } from "sonner"
 import { cn } from "@/lib/utils"
@@ -98,7 +105,6 @@ import { listPendingForConversation as listPendingDrafts } from "@/lib/db/connec
 import {
   type SettingsTab,
   type SlashCommand,
-  type SlashContext,
   type SlashStagedFiles,
 } from "@/lib/slash-commands/builtin"
 import {
@@ -122,6 +128,7 @@ import {
   type FollowUpIntent,
 } from "@/lib/chat/follow-up-intent"
 import { isChatTurnQueued } from "@/lib/execution/chat-lease"
+import { PROVIDER_SETTINGS_PARAM } from "@/lib/settings/deep-link"
 import { hostStateActionOfferedHere } from "@/lib/sync/host-state-offered-actions"
 import { fusionChatTurnActive } from "@/hooks/chat/router-fusion-chat-turn"
 import type { InlineCommandInfo } from "@/lib/chat/completion/inline/types"
@@ -184,7 +191,7 @@ interface Props {
    */
   status?: StoreChatStatus
   onStartNewSession: () => void | Promise<void>
-  onOpenSettings: (tab: SettingsTab) => void
+  onOpenSettings: (tab: SettingsTab, params?: Readonly<Record<string, string>>) => void
   /**
    * Dispatch the turn. `manifest` describes the leading attachment blocks so the
    * transcript can render file cards instead of raw extracted text.
@@ -225,6 +232,12 @@ interface Props {
    * `model` replaces the model chip. `disabled` locks the box itself.
    */
   welcomeNotice?: WelcomeNotice | null
+  /**
+   * Optional missing-model notice surfaced even when `welcomeNotice` is null
+   * (e.g., an active conversation with history when all credentials were
+   * removed) so `BottomToolbar` renders `ModelUnavailableChip`.
+   */
+  modelNotice?: WelcomeNotice | null
   /**
    * Override the default placeholder. Useful for the team workspace which
    * needs a different hint text.
@@ -320,6 +333,7 @@ import {
   runComposerShellSubmit,
   runComposerMemorySubmit,
   runComposerTurn,
+  type ComposerCommandAccess,
 } from "./composer/composer-turn-handlers"
 import { useComposerSuggestions } from "./composer/hooks/use-composer-suggestions"
 import { useComposerPillEditing } from "./composer/hooks/use-composer-pill-editing"
@@ -452,7 +466,7 @@ export interface ComposerInnerProps {
     cmd: SlashCommand,
     args: string,
     staged?: SlashStagedFiles,
-    insertIntoDraft?: SlashContext["insertIntoDraft"]
+    composer?: ComposerCommandAccess
   ) => Promise<boolean>
   onSubmitMemory: (target: ComposerMemoryTarget, text: string) => Promise<boolean>
   /**
@@ -465,7 +479,7 @@ export interface ComposerInnerProps {
   /** Open the shortcut cheatsheet (bound to `?` on an empty input). */
   onOpenCheatsheet: () => void
   /** Open a settings tab — the enhance wand's "no model" toast uses it. */
-  onOpenSettings: (tab: SettingsTab) => void
+  onOpenSettings: (tab: SettingsTab, params?: Readonly<Record<string, string>>) => void
   /**
    * Drafted replies waiting in this platform conversation. With an empty box
    * the send button offers to review them (`send-button-mode.ts`).
@@ -1678,13 +1692,19 @@ function ComposerFusedWrapper({
     seasonalEffects.composerDecorationId &&
     seasonalEffects.scaleSnowdriftWithContext !== false
   )
+  const storedContext = useSessionContextSnapshot(scaleWithContext ? sessionId : null)
   const contextFraction = useChatStore((s) => {
     if (!scaleWithContext || !sessionId) return null
-    const msgs =
-      s.sessions[sessionId]?.messages ?? (sessionId === s.activeSessionId ? s.messages : null)
-    if (!msgs || msgs.length === 0) return null
-    const usage = getLatestUsage(msgs)
-    return usage ? computeContextWindowUsage(usage, modelId).fraction : null
+    const slice = composerReadSlice(s, sessionId)
+    const msgs = slice.messages as UIMessage[]
+    const visible =
+      typeof selectVisibleMessages === "function"
+        ? selectVisibleMessages(msgs, slice.activeBranchByGroup ?? {})
+        : msgs
+    const usage = getLatestWindowUsage(visible) ?? storedContext?.windowUsage ?? null
+    const effectiveModel = modelId || getLatestRunModelId(visible) || storedContext?.modelId
+    const resolved = resolveContextWindowUsage(storedContext?.sdkUsage, usage, effectiveModel)
+    return resolved.reported ? resolved.fraction : null
   })
   const handleToggleHideSnow = useCallback(
     (nextHidden: boolean) => {
@@ -1810,6 +1830,7 @@ const ComposerWithRef = forwardRef<ComposerHandle, Props>(function Composer(
     onResumeInterrupted,
     disabled,
     welcomeNotice,
+    modelNotice: explicitModelNotice,
     placeholder,
     disabledPlaceholder,
     workflowMention,
@@ -1838,7 +1859,11 @@ const ComposerWithRef = forwardRef<ComposerHandle, Props>(function Composer(
   const sharedTextareaRef = useRef<HTMLTextAreaElement>(null)
   const [welcomeVoiceListening, setWelcomeVoiceListening] = useState(false)
   // A notice about the model itself replaces the model chip (ADR-0270 A2).
-  const modelNotice = welcomeNotice?.model ? welcomeNotice : undefined
+  const modelNotice = explicitModelNotice?.model
+    ? explicitModelNotice
+    : welcomeNotice?.model
+      ? welcomeNotice
+      : undefined
   const toolbarWelcomeMore = useMemo<readonly ComposerMoreItem[] | undefined>(
     () =>
       welcomeMore === undefined
@@ -2024,14 +2049,20 @@ const ComposerWithRef = forwardRef<ComposerHandle, Props>(function Composer(
 
   useSidechatShortcut(session?.id, session?.kind === "resource-workbench")
 
-  const openProviderSettings = useCallback(() => onOpenSettings("api-key"), [onOpenSettings])
+  const openProviderSettings = useCallback(
+    (providerId?: string) =>
+      providerId
+        ? onOpenSettings("ai-connections", { [PROVIDER_SETTINGS_PARAM]: providerId })
+        : onOpenSettings("api-key"),
+    [onOpenSettings]
+  )
 
   const handleSlashCommand = useCallback(
     async (
       cmd: SlashCommand,
       args: string,
       staged?: SlashStagedFiles,
-      insertIntoDraft?: SlashContext["insertIntoDraft"]
+      composer?: ComposerCommandAccess
     ): Promise<boolean> =>
       runComposerSlashCommand(
         {
@@ -2048,7 +2079,7 @@ const ComposerWithRef = forwardRef<ComposerHandle, Props>(function Composer(
         cmd,
         args,
         staged,
-        insertIntoDraft
+        composer
       ),
     [
       session,

@@ -483,3 +483,23 @@ describe("routeCharacter", () => {
     expect(routeCharacter({ team: t, teammate: teammate() }).model).toBe("team-model")
   })
 })
+
+describe("resolveRouteLane — standalone Claude Code restriction", () => {
+  it("refuses @claude when the runtime catalog marks claude-agent-sdk blocked in standalone webview", () => {
+    const blockedClaude = {
+      ...BUILTIN,
+      blockedReason: "Requires desktop app or paired host.",
+      platformRestricted: true,
+    }
+    const lane = resolveRouteLane(
+      { kind: "runtime", runtime: "claude" },
+      ctx({ runtimes: [blockedClaude] })
+    )
+    expect(lane).toEqual({
+      ok: false,
+      reason: "blocked",
+      detail: "Requires desktop app or paired host.",
+      runtime: "claude",
+    })
+  })
+})

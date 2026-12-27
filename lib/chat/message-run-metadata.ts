@@ -55,6 +55,8 @@ export interface MessageRunMetadata {
     reasonCodes: string[]
     judgeUsed?: boolean
     candidateCount: number
+    /** Models the plan passed over, counted by reason. */
+    rejected?: NonNullable<SendOptions["routingPlan"]>["rejected"]
   }
   /**
    * Router + Fusion (ADR-0188) for a turn that went through it: how the run was
@@ -197,23 +199,10 @@ export function buildRouterFusionRunMetadata(
  * provider:model send carries no routing story to tell.
  */
 export function buildRoutingRunMetadata(
-  options: Pick<SendOptions, "routingPlan" | "autoRouting" | "aliasResolution" | "routingDecision">
+  options: Pick<SendOptions, "routingPlan" | "autoRouting" | "aliasResolution">
 ): MessageRunMetadata["routing"] | undefined {
   const plan = options.routingPlan
-  // A plan without `requested` is malformed, not absent — fall back to an
-  // unplanned Auto decision stamp when present so fallback turns never lose
-  // their routing explanation.
-  if (!plan?.requested) {
-    if (options.routingDecision?.reason === "auto-no-candidates-fallback") {
-      return {
-        mode: "auto",
-        strategy: String(options.routingDecision.strategy),
-        reasonCodes: ["auto-no-candidates-fallback"],
-        candidateCount: 1,
-      }
-    }
-    return undefined
-  }
+  if (!plan?.requested) return undefined
   const mode = plan.requested.kind
   const difficulty = plan.difficulty
   const tier = difficulty?.tier ?? options.autoRouting?.tier
@@ -223,6 +212,7 @@ export function buildRoutingRunMetadata(
     strategy: String(plan.strategy),
     reasonCodes: [...plan.reasonCodes],
     candidateCount: plan.orderedCandidates.length,
+    ...(plan.rejected.length > 0 ? { rejected: plan.rejected } : {}),
     ...(difficulty?.judgeUsed !== undefined ? { judgeUsed: difficulty.judgeUsed } : {}),
     ...(tier !== undefined ? { tier } : {}),
     ...(score !== undefined ? { score } : {}),

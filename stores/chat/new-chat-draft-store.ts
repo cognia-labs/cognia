@@ -65,17 +65,3 @@ export function useNewChatDraftModelFields(): Pick<
     [model, providerOverride]
   )
 }
-
-/**
- * The character a composer part reads: the conversation's own, or, with no
- * conversation, the welcome draft's (ADR-0270 §7). A character's model and
- * runtime are what the conversation runs on when nobody picks one, so the
- * welcome's controls resolve against the character the first send will start
- * as, the way a conversation's controls resolve against its own.
- */
-export function useComposerCharacterId(
-  session: Pick<ChatSession, "characterId"> | null | undefined
-): string | undefined {
-  const draftCharacterId = useNewChatDraftStore((s) => (session ? undefined : s.draft.characterId))
-  return session ? session.characterId : draftCharacterId
-}

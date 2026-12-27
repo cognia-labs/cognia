@@ -2,293 +2,292 @@
  * @jest-environment jsdom
  */
 
-// IPC + transport are Tauri round-trips; controllable so each case drives the
-// probe outcome. jest.fn lives inside the factory (modules call these at
-// effect time, but defining them inline keeps the TDZ-safe convention used
-// across this repo's mocks).
+// The host round-trips are controllable so each case drives the answers.
 jest.mock("@/lib/ai/providers/sidecar-credentials", () => ({
-  hasApiKey: jest.fn(async () => false),
-  hasOauthBearer: jest.fn(async () => false),
+  hasApiKey: jest.fn(),
+  hasOauthBearer: jest.fn(),
 }))
-
 jest.mock("@/lib/subscription/core/transport", () => ({
-  getActiveAccount: jest.fn(async () => ({ activeAccountId: null, env: [] })),
-  getAccount: jest.fn(async () => null),
-  getAccountDetail: jest.fn(async () => null),
+  getActiveAccount: jest.fn(),
+  getAccountDetail: jest.fn(),
 }))
-
-jest.mock("@/lib/tauri", () => ({
-  isTauri: jest.fn(() => true),
+jest.mock("@/lib/platform/detect", () => ({
+  ...jest.requireActual("@/lib/platform/detect"),
+  isTauri: jest.fn(),
 }))
-
-let unlockedAccountId: string | null = "local_acct_a"
-jest.mock("@/stores/account/account-store", () => ({
-  useAccountStore: (selector: (s: { unlockedAccountId: string | null }) => unknown) =>
-    selector({ unlockedAccountId }),
-}))
-
-jest.mock("@cognia/logging", () => ({
-  loggers: { chat: { warn: jest.fn(), error: jest.fn() } },
-}))
+jest.mock("@cognia/logging", () => {
+  const actual = jest.requireActual<typeof import("@cognia/logging")>("@cognia/logging")
+  return { ...actual, loggers: { ...actual.loggers, chat: { warn: jest.fn() } } }
+})
 
 // Standalone (BYOK) branch — controllable from each test.
 const mockStandalone = { value: false }
-const mockResolution = { value: { kind: "unresolved" } as { kind: string } }
 jest.mock("@/lib/runtime/standalone-mode", () => ({
   isStandaloneChatMode: () => mockStandalone.value,
 }))
-jest.mock("@/lib/ai/chat/resolve-standalone-provider", () => ({
-  resolveStandaloneProvider: () => mockResolution.value,
+jest.mock("@/stores/account/account-store", () => ({
+  useAccountStore: jest
+    .requireActual<typeof import("zustand")>("zustand")
+    .create(() => ({ unlockedAccountId: "local_acct_a" as string | null })),
 }))
-const mockSettingsState = {
-  settings: { updatedAt: 1 } as import("@cognia/agent-config-types").AppSettings,
-}
 jest.mock("@/stores/settings/settings-store", () => ({
-  useSettingsStore: Object.assign(
-    (selector: (s: { settings?: { updatedAt?: number } }) => unknown) =>
-      selector(mockSettingsState),
-    { getState: () => mockSettingsState }
-  ),
+  useSettingsStore: jest
+    .requireActual<typeof import("zustand")>("zustand")
+    .create(() => ({ settings: null })),
 }))
 
 import { renderHook, waitFor, act } from "@testing-library/react"
 
-import { useCredentialStatus } from "./use-credential-status"
+import type { AppSettings } from "@cognia/agent-config-types"
+import { useCredentialStatus, type CredentialTarget } from "./use-credential-status"
+import { __resetProviderSignInsForTesting } from "@/lib/ai/provider-availability"
 import { hasApiKey, hasOauthBearer } from "@/lib/ai/providers/sidecar-credentials"
-import { getActiveAccount, getAccount, getAccountDetail } from "@/lib/subscription/core/transport"
-import { isTauri } from "@/lib/tauri"
+import { isTauri } from "@/lib/platform/detect"
+import { getActiveAccount, getAccountDetail } from "@/lib/subscription/core/transport"
 import {
   notifySubscriptionChanged,
   __resetSubscriptionEventsForTesting,
 } from "@/lib/subscription/core/subscription-events"
+import { useAccountStore } from "@/stores/account/account-store"
+import { useSettingsStore } from "@/stores/settings/settings-store"
 
-const mHasApiKey = hasApiKey as jest.Mock
-const mHasOauthBearer = hasOauthBearer as jest.Mock
-const mGetActive = getActiveAccount as jest.Mock
-const mGetAccount = getAccount as jest.Mock
-const mGetDetail = getAccountDetail as jest.Mock
-const mIsTauri = isTauri as jest.Mock
+const mHasApiKey = jest.mocked(hasApiKey)
+const mHasOauthBearer = jest.mocked(hasOauthBearer)
+const mGetActive = jest.mocked(getActiveAccount)
+const mGetDetail = jest.mocked(getAccountDetail)
+
+const withSettings = (settings: Record<string, unknown>) =>
+  useSettingsStore.setState({ settings: settings as unknown as AppSettings })
+const signedInTo = (...ids: string[]) =>
+  mGetActive.mockImplementation(
+    async (id) => ({ activeAccountId: ids.includes(id) ? `${id}-active` : null, env: [] }) as never
+  )
+const accountsExist = (plan?: string) =>
+  mGetDetail.mockImplementation(async (provider, id) => ({ id, provider, plan }) as never)
+/** Everything the hook, or the shared answers behind it, asked the host. */
+const questionsAsked = () =>
+  [mHasApiKey, mHasOauthBearer, mGetActive, mGetDetail].reduce(
+    (total, question) => total + question.mock.calls.length,
+    0
+  )
+const settle = () => act(async () => new Promise((resolve) => setTimeout(resolve, 0)))
+const mounted = (target?: CredentialTarget) => renderHook(() => useCredentialStatus(target))
 
 beforeEach(() => {
-  mockSettingsState.settings = { updatedAt: 1 } as import("@cognia/agent-config-types").AppSettings
-  unlockedAccountId = "local_acct_a"
+  jest.resetAllMocks()
+  __resetProviderSignInsForTesting()
+  withSettings({ updatedAt: 1 })
+  useAccountStore.setState({ unlockedAccountId: "local_acct_a" })
   mockStandalone.value = false
-  mockResolution.value = { kind: "unresolved" }
-  mIsTauri.mockReturnValue(true)
+  jest.mocked(isTauri).mockReturnValue(true)
   mHasApiKey.mockResolvedValue(false)
   mHasOauthBearer.mockResolvedValue(false)
-  mGetActive.mockResolvedValue({ activeAccountId: null, env: [] })
-  mGetAccount.mockResolvedValue(null)
   mGetDetail.mockResolvedValue(null)
+  signedInTo()
 })
 
 afterEach(() => {
+  __resetProviderSignInsForTesting()
   __resetSubscriptionEventsForTesting()
-  jest.clearAllMocks()
 })
 
-describe("useCredentialStatus", () => {
-  it("returns keyOk=null outside Tauri and never probes", async () => {
-    mIsTauri.mockReturnValue(false)
-    const { result } = renderHook(() => useCredentialStatus())
-    await waitFor(() => expect(mHasApiKey).not.toHaveBeenCalled())
+describe("whether Claude Code can sign in", () => {
+  it("is unknown outside Tauri, without asking", async () => {
+    jest.mocked(isTauri).mockReturnValue(false)
+    const { result } = mounted()
+    await settle()
+    expect(result.current).toEqual({ keyOk: null, plan: null })
+    expect(questionsAsked()).toBe(0)
+  })
+
+  it.each([
+    ["no with neither a key nor a login", false, false, false],
+    ["yes with a key", true, false, true],
+    ["yes with a login", false, true, true],
+  ])("is %s", async (_case, key, bearer, expected) => {
+    mHasApiKey.mockResolvedValue(key)
+    mHasOauthBearer.mockResolvedValue(bearer)
+    const { result } = mounted()
     expect(result.current.keyOk).toBeNull()
-    expect(result.current.plan).toBeNull()
+    await waitFor(() => expect(result.current.keyOk).toBe(expected))
   })
 
-  it("reports keyOk=false when neither api key nor bearer is present", async () => {
-    const { result } = renderHook(() => useCredentialStatus())
+  it("stays unknown when the host does not answer", async () => {
+    mHasApiKey.mockRejectedValue(new Error("ipc down"))
+    mHasOauthBearer.mockRejectedValue("string failure")
+    const { result } = mounted()
+    await settle()
+    expect(mHasApiKey).toHaveBeenCalled()
+    expect(result.current.keyOk).toBeNull()
+  })
+
+  it("follows a login that arrives after the start", async () => {
+    const { result } = mounted()
     await waitFor(() => expect(result.current.keyOk).toBe(false))
-    expect(result.current.plan).toBeNull()
-    // No bearer → no plan probe.
-    expect(mGetActive).not.toHaveBeenCalled()
-  })
-
-  it("reports keyOk=true on a bare api key without fetching a plan", async () => {
-    mHasApiKey.mockResolvedValue(true)
-    mHasOauthBearer.mockResolvedValue(false)
-    const { result } = renderHook(() => useCredentialStatus())
-    await waitFor(() => expect(result.current.keyOk).toBe(true))
-    expect(result.current.plan).toBeNull()
-    expect(mGetActive).not.toHaveBeenCalled()
-  })
-
-  it("surfaces the active subscription tier when a bearer is present", async () => {
     mHasOauthBearer.mockResolvedValue(true)
-    mGetActive.mockResolvedValue({ activeAccountId: "acc_1", env: [] })
-    mGetAccount.mockResolvedValue({
-      id: "acc_1",
-      credential: { provider: "anthropic", plan: "max" },
-    })
-    const { result } = renderHook(() => useCredentialStatus())
-    await waitFor(() => expect(result.current.plan).toBe("max"))
+    act(() => notifySubscriptionChanged())
+    await waitFor(() => expect(result.current.keyOk).toBe(true))
+  })
+
+  it("ignores an older answer that arrives after a newer one", async () => {
+    let finishOld!: (value: boolean) => void
+    mHasApiKey.mockImplementationOnce(
+      () =>
+        new Promise<boolean>((resolve) => {
+          finishOld = resolve
+        })
+    )
+    const { result } = mounted()
+    await waitFor(() => expect(mHasApiKey).toHaveBeenCalledTimes(1))
+    mHasApiKey.mockResolvedValue(true)
+    act(() => notifySubscriptionChanged())
+    await waitFor(() => expect(result.current.keyOk).toBe(true))
+    await act(async () => finishOld(false))
     expect(result.current.keyOk).toBe(true)
   })
 
-  it("yields plan=null when the active account is not an Anthropic credential", async () => {
-    mHasOauthBearer.mockResolvedValue(true)
-    mGetActive.mockResolvedValue({ activeAccountId: "acc_1", env: [] })
-    mGetAccount.mockResolvedValue({
-      id: "acc_1",
-      credential: { provider: "openai" },
-    })
-    const { result } = renderHook(() => useCredentialStatus())
-    await waitFor(() => expect(result.current.keyOk).toBe(true))
-    expect(result.current.plan).toBeNull()
-  })
-
-  it("keeps keyOk=true but plan=null when the plan read throws", async () => {
-    mHasOauthBearer.mockResolvedValue(true)
-    mGetActive.mockRejectedValue(new Error("no local account"))
-    const { result } = renderHook(() => useCredentialStatus())
-    await waitFor(() => expect(result.current.keyOk).toBe(true))
-    expect(result.current.plan).toBeNull()
-  })
-
-  it("treats probe failures (Error and non-Error) as unknown", async () => {
-    mHasApiKey.mockRejectedValue(new Error("ipc down"))
-    mHasOauthBearer.mockRejectedValue("string failure")
-    const { result } = renderHook(() => useCredentialStatus())
-    await waitFor(() => expect(mHasApiKey).toHaveBeenCalled())
-    await act(async () => {
-      await Promise.resolve()
-    })
-    expect(result.current.keyOk).toBeNull()
-    expect(result.current.plan).toBeNull()
-  })
-
-  it("treats probe failures with swapped error types as unknown", async () => {
-    mHasApiKey.mockRejectedValue("string failure")
-    mHasOauthBearer.mockRejectedValue(new Error("ipc down"))
-    const { result } = renderHook(() => useCredentialStatus())
-    await waitFor(() => expect(mHasApiKey).toHaveBeenCalled())
-    await act(async () => {
-      await Promise.resolve()
-    })
-    expect(result.current.keyOk).toBeNull()
-    expect(result.current.plan).toBeNull()
-  })
-
-  it("yields plan=null when the Anthropic credential has no plan field", async () => {
-    mHasOauthBearer.mockResolvedValue(true)
-    mGetActive.mockResolvedValue({ activeAccountId: "acc_1", env: [] })
-    mGetAccount.mockResolvedValue({ id: "acc_1", credential: { provider: "anthropic" } })
-    const { result } = renderHook(() => useCredentialStatus())
-    await waitFor(() => expect(result.current.keyOk).toBe(true))
-    expect(result.current.plan).toBeNull()
-  })
-
-  it("yields plan=null when there is no active anthropic account", async () => {
-    mHasOauthBearer.mockResolvedValue(true)
-    mGetActive.mockResolvedValue({ activeAccountId: null, env: [] })
-    const { result } = renderHook(() => useCredentialStatus())
-    await waitFor(() => expect(result.current.keyOk).toBe(true))
-    expect(result.current.plan).toBeNull()
-    expect(mGetAccount).not.toHaveBeenCalled()
-  })
-
-  it("yields plan=null when the active account cannot be loaded", async () => {
-    mHasOauthBearer.mockResolvedValue(true)
-    mGetActive.mockResolvedValue({ activeAccountId: "acc_1", env: [] })
-    mGetAccount.mockResolvedValue(null)
-    const { result } = renderHook(() => useCredentialStatus())
-    await waitFor(() => expect(result.current.keyOk).toBe(true))
-    expect(result.current.plan).toBeNull()
-  })
-
-  it("swallows a non-Error plan-read rejection", async () => {
-    mHasOauthBearer.mockResolvedValue(true)
-    mGetActive.mockRejectedValue("vault locked")
-    const { result } = renderHook(() => useCredentialStatus())
-    await waitFor(() => expect(result.current.keyOk).toBe(true))
-    expect(result.current.plan).toBeNull()
-  })
-
-  it("resolves keyOk from local settings in standalone (BYOK) mode without the keyring", async () => {
+  it.each([
+    ["a key", { enabled: true, apiKey: "k" }, true],
+    ["no key", { enabled: true }, false],
+    ["a key of a provider that is switched off", { enabled: false, apiKey: "k" }, false],
+  ])("comes from the settings on a phone of its own (%s)", (_case, deepseek, expected) => {
     mockStandalone.value = true
-    mockResolution.value = { kind: "resolved" }
-    const { result } = renderHook(() => useCredentialStatus())
-    await waitFor(() => expect(result.current.keyOk).toBe(true))
-    expect(result.current.plan).toBeNull()
-    expect(mHasApiKey).not.toHaveBeenCalled()
-    expect(mHasOauthBearer).not.toHaveBeenCalled()
-  })
-
-  it("reports keyOk=false in standalone mode when no provider key is configured", async () => {
-    mockStandalone.value = true
-    mockResolution.value = { kind: "unresolved" }
-    const { result } = renderHook(() => useCredentialStatus())
-    await waitFor(() => expect(result.current.keyOk).toBe(false))
-    expect(result.current.plan).toBeNull()
-  })
-
-  it("re-probes when a subscription-changed event fires", async () => {
-    const { result } = renderHook(() => useCredentialStatus())
-    await waitFor(() => expect(result.current.keyOk).toBe(false))
-
-    // The bearer lands after the boot rebuild pushes it.
-    mHasOauthBearer.mockResolvedValue(true)
-    mGetActive.mockResolvedValue({ activeAccountId: "acc_1", env: [] })
-    mGetAccount.mockResolvedValue({
-      id: "acc_1",
-      credential: { provider: "anthropic", plan: "pro" },
-    })
-
-    act(() => {
-      notifySubscriptionChanged()
-    })
-
-    await waitFor(() => expect(result.current.keyOk).toBe(true))
-    await waitFor(() => expect(result.current.plan).toBe("pro"))
+    withSettings({ providerSettings: { deepseek } })
+    const { result } = mounted()
+    expect(result.current).toEqual({ keyOk: expected, plan: null })
+    expect(questionsAsked()).toBe(0)
   })
 })
 
-describe("selected-route credentials", () => {
-  it("uses secret-free detail to check a selected account", async () => {
-    mGetDetail.mockResolvedValue({ id: "selected-account", provider: "anthropic" })
-    const { result } = renderHook(() =>
-      useCredentialStatus({ providerId: "anthropic", providerAccountId: "selected-account" })
-    )
-    await waitFor(() => expect(result.current.keyOk).toBe(true))
-    expect(mGetDetail).toHaveBeenCalledWith("anthropic", "selected-account")
-    expect(mGetAccount).not.toHaveBeenCalled()
+describe("what it costs", () => {
+  it("asks the host once for any number of badges", async () => {
+    const badges = Array.from({ length: 5 }, () => mounted())
+    for (const { result } of badges) await waitFor(() => expect(result.current.keyOk).toBe(false))
+    expect(mHasApiKey).toHaveBeenCalledTimes(1)
+    expect(mHasOauthBearer).toHaveBeenCalledTimes(1)
   })
+
+  it.each<[string, CredentialTarget | undefined]>([
+    ["no target", undefined],
+    ["the active account", { providerId: "anthropic" }],
+    ["a named account", { providerId: "anthropic", providerAccountId: "acc_1" }],
+  ])(
+    "asks nothing after a settings write that has nothing to do with it (%s)",
+    async (_c, target) => {
+      signedInTo("anthropic")
+      accountsExist("max")
+      mounted(target)
+      await settle()
+      const before = questionsAsked()
+      expect(before).toBeGreaterThan(0)
+      for (let updatedAt = 2; updatedAt < 6; updatedAt += 1) {
+        act(() => withSettings({ updatedAt, theme: "dark" }))
+      }
+      await settle()
+      expect(questionsAsked()).toBe(before)
+    }
+  )
+})
+
+describe("the credential of a selected provider", () => {
+  it("follows a key the moment it is saved, without asking the host", async () => {
+    const { result } = mounted({ providerId: "deepseek" })
+    expect(result.current.keyOk).toBe(false)
+    act(() =>
+      withSettings({ updatedAt: 2, providerSettings: { deepseek: { apiKey: "k", enabled: true } } })
+    )
+    expect(result.current.keyOk).toBe(true)
+    await settle()
+    expect(questionsAsked()).toBe(0)
+  })
+
+  it("uses the selected provider's key instead of Anthropic state", async () => {
+    withSettings({ providerSettings: { deepseek: { apiKey: "test-key", enabled: true } } })
+    const { result, rerender } = renderHook(
+      ({ providerId }) => useCredentialStatus({ providerId }),
+      { initialProps: { providerId: "deepseek" } }
+    )
+    expect(result.current.keyOk).toBe(true)
+    rerender({ providerId: "openai" })
+    expect(result.current.keyOk).toBe(false)
+    await settle()
+    expect(questionsAsked()).toBe(0)
+  })
+
+  // The badge, the picker and routing read one answer.
+  it.each([
+    ["a local address", { baseURL: "http://127.0.0.1:8080/v1" }, true],
+    [
+      "a key in a header",
+      { baseURL: "https://relay.example/v1", customHeaders: { Authorization: "Bearer k" } },
+      true,
+    ],
+    ["a public address and no key", { baseURL: "https://relay.example/v1" }, false],
+  ])("counts a provider of the user's own with %s as the pickers do", (_case, over, expected) => {
+    withSettings({
+      customProviders: [
+        { id: "mine", name: "Mine", isCustom: true, enabled: true, protocol: "openai", ...over },
+      ],
+    })
+    const { result } = mounted({ providerId: "mine" })
+    expect(result.current.keyOk).toBe(expected)
+  })
+
+  it("does not count an AWS login of the host on a phone of its own", () => {
+    withSettings({
+      providerSettings: {
+        bedrock: {
+          providerId: "bedrock",
+          enabled: true,
+          apiProtocol: "bedrock",
+          bedrock: { authMode: "default-chain", region: "us-east-1" },
+        },
+      },
+    })
+    expect(mounted({ providerId: "bedrock" }).result.current.keyOk).toBe(true)
+    mockStandalone.value = true
+    expect(mounted({ providerId: "bedrock" }).result.current.keyOk).toBe(false)
+  })
+
+  it("ignores a stale account pin when the provider has no subscription accounts", () => {
+    withSettings({ providerSettings: { deepseek: { apiKey: "manual-key", enabled: true } } })
+    const { result } = mounted({
+      providerId: "deepseek",
+      providerAccountId: "old-anthropic-account",
+    })
+    expect(result.current.keyOk).toBe(true)
+    expect(mGetDetail).not.toHaveBeenCalled()
+  })
+
+  it("is the active account when there is no key", async () => {
+    signedInTo("codex")
+    const { result } = mounted({ providerId: "codex" })
+    await waitFor(() => expect(result.current.keyOk).toBe(true))
+    signedInTo()
+    act(() => notifySubscriptionChanged())
+    await waitFor(() => expect(result.current.keyOk).toBe(false))
+  })
+
+  it("is what Claude Code can sign in with when Anthropic has no account", async () => {
+    mHasApiKey.mockResolvedValue(true)
+    const { result } = mounted({ providerId: "anthropic" })
+    await waitFor(() => expect(result.current.keyOk).toBe(true))
+    expect(result.current.plan).toBeNull()
+  })
+
   it("uses a CCSwitch relay before a default Anthropic account", async () => {
-    Object.assign(mockSettingsState.settings, {
+    withSettings({
       activeProviderId: "ccswitch:claude:relay",
       apiKey: "relay-key",
       defaultAccountIds: { anthropic: "old-account" },
     })
-    const { result } = renderHook(() => useCredentialStatus({ providerId: "anthropic" }))
-    await waitFor(() => expect(result.current.keyOk).toBe(true))
+    const { result } = mounted({ providerId: "anthropic" })
+    expect(result.current.keyOk).toBe(true)
+    await settle()
     expect(mGetDetail).not.toHaveBeenCalled()
-    expect(mGetAccount).not.toHaveBeenCalled()
   })
 
-  it("prefers a gateway manual key over an unpinned default OAuth account", async () => {
-    mockSettingsState.settings.defaultAccountIds = { anthropic: "oauth-account" }
-    mockSettingsState.settings.providerSettings = {
-      anthropic: { apiKey: "manual-key", enabled: true },
-    } as never
-    const { result } = renderHook(() =>
-      useCredentialStatus({ providerId: "anthropic", gateway: true })
-    )
-    await waitFor(() => expect(result.current.keyOk).toBe(true))
-    expect(mGetAccount).not.toHaveBeenCalled()
-  })
-
-  it("ignores a stale account pin when the selected provider has no subscription accounts", async () => {
-    mockSettingsState.settings.providerSettings = {
-      deepseek: { apiKey: "manual-key", enabled: true },
-    } as never
-    const { result } = renderHook(() =>
-      useCredentialStatus({ providerId: "deepseek", providerAccountId: "old-anthropic-account" })
-    )
-    await waitFor(() => expect(result.current.keyOk).toBe(true))
-    expect(mGetAccount).not.toHaveBeenCalled()
-  })
-
-  it("invalidates a desktop result immediately when credentials become Agent-owned", async () => {
+  it("is dropped at once when credentials become Agent-owned", async () => {
     mHasApiKey.mockResolvedValue(true)
     const { result, rerender } = renderHook(
       ({ providerId }: { providerId?: string | null }) => useCredentialStatus({ providerId }),
@@ -299,68 +298,95 @@ describe("selected-route credentials", () => {
     expect(result.current.keyOk).toBeNull()
   })
 
-  it("uses the selected provider's key instead of Anthropic state", async () => {
-    mockSettingsState.settings.providerSettings = {
-      deepseek: { apiKey: "test-key", enabled: true },
-    } as never
-    const { result, rerender } = renderHook(
-      ({ providerId }) => useCredentialStatus({ providerId }),
-      { initialProps: { providerId: "deepseek" } }
-    )
-    await waitFor(() => expect(result.current.keyOk).toBe(true))
-    expect(mHasApiKey).not.toHaveBeenCalled()
-    rerender({ providerId: "openai" })
-    await waitFor(() => expect(result.current.keyOk).toBe(false))
-    expect(mHasApiKey).not.toHaveBeenCalled()
+  it("is unknown for Agent-owned credentials, without asking", async () => {
+    const { result } = mounted({ providerId: null })
+    await settle()
+    expect(result.current.keyOk).toBeNull()
+    expect(questionsAsked()).toBe(0)
+  })
+})
+
+describe("a named account", () => {
+  it("is checked with secret-free detail, and carries its plan", async () => {
+    accountsExist("pro")
+    const { result } = mounted({ providerId: "anthropic", providerAccountId: "selected-account" })
+    expect(result.current.keyOk).toBeNull()
+    await waitFor(() => expect(result.current).toEqual({ keyOk: true, plan: "pro" }))
+    expect(mGetDetail).toHaveBeenCalledWith("anthropic", "selected-account")
   })
 
-  it("does not use a provider key in place of a missing pinned account", async () => {
-    mockSettingsState.settings.providerSettings = {
-      anthropic: { apiKey: "other-account-key", enabled: true },
-    } as never
-    const { result } = renderHook(() =>
-      useCredentialStatus({ providerId: "anthropic", providerAccountId: "missing-account" })
-    )
+  it("is not replaced by a provider key when it is gone", async () => {
+    withSettings({
+      providerSettings: { anthropic: { apiKey: "other-account-key", enabled: true } },
+    })
+    const { result } = mounted({ providerId: "anthropic", providerAccountId: "missing-account" })
     await waitFor(() => expect(result.current.keyOk).toBe(false))
     expect(mGetDetail).toHaveBeenCalledWith("anthropic", "missing-account")
-    expect(mGetAccount).not.toHaveBeenCalled()
     expect(mHasApiKey).not.toHaveBeenCalled()
   })
 
-  it("does not mistake the desktop Anthropic bearer for a gateway credential", async () => {
-    mHasOauthBearer.mockResolvedValue(true)
-    const { result } = renderHook(() =>
-      useCredentialStatus({ providerId: "anthropic", gateway: true })
-    )
-    await waitFor(() => expect(result.current.keyOk).toBe(false))
-    expect(mHasOauthBearer).not.toHaveBeenCalled()
+  it("is unknown when the vault does not answer", async () => {
+    mGetDetail.mockRejectedValue("vault locked")
+    const { result } = mounted({ providerId: "codex", providerAccountId: "acc_1" })
+    await waitFor(() => expect(mGetDetail).toHaveBeenCalled())
+    await settle()
+    expect(result.current).toEqual({ keyOk: null, plan: null })
   })
 
-  it("leaves Agent-owned credentials unknown without probing Anthropic", async () => {
-    const { result } = renderHook(() => useCredentialStatus({ providerId: null }))
-    await act(async () => {
-      await Promise.resolve()
-    })
-    expect(result.current.keyOk).toBeNull()
-    expect(mHasApiKey).not.toHaveBeenCalled()
-  })
-
-  it("ignores an older probe completing after a newer subscription event", async () => {
-    let finishOld!: (value: boolean) => void
-    mHasApiKey.mockImplementationOnce(
-      () =>
-        new Promise<boolean>((resolve) => {
-          finishOld = resolve
-        })
-    )
-    const { result } = renderHook(() => useCredentialStatus())
-    await waitFor(() => expect(mHasApiKey).toHaveBeenCalledTimes(1))
-    mHasApiKey.mockResolvedValue(true)
-    act(() => notifySubscriptionChanged())
+  it("is asked for again after a sign-in change and in another local profile", async () => {
+    accountsExist()
+    const { result } = mounted({ providerId: "codex", providerAccountId: "acc_1" })
     await waitFor(() => expect(result.current.keyOk).toBe(true))
-    await act(async () => {
-      finishOld(false)
+    mGetDetail.mockResolvedValue(null)
+    act(() => notifySubscriptionChanged())
+    await waitFor(() => expect(result.current.keyOk).toBe(false))
+    accountsExist()
+    act(() => useAccountStore.setState({ unlockedAccountId: "local_acct_b" }))
+    await waitFor(() => expect(result.current.keyOk).toBe(true))
+  })
+})
+
+describe("the plan of the active Anthropic account", () => {
+  beforeEach(() => signedInTo("anthropic"))
+
+  it("follows the account", async () => {
+    accountsExist("max")
+    const { result } = mounted({ providerId: "anthropic" })
+    await waitFor(() => expect(result.current).toEqual({ keyOk: true, plan: "max" }))
+    accountsExist("team")
+    act(() => notifySubscriptionChanged())
+    await waitFor(() => expect(result.current.plan).toBe("team"))
+  })
+
+  it.each([
+    ["the account has none", () => accountsExist()],
+    ["the read fails", () => mGetDetail.mockRejectedValue(new Error("no local account"))],
+  ])("is empty when %s, and the login still counts", async (_case, arrange) => {
+    arrange()
+    const { result } = mounted({ providerId: "anthropic" })
+    await waitFor(() => expect(mGetDetail).toHaveBeenCalled())
+    await settle()
+    expect(result.current).toEqual({ keyOk: true, plan: null })
+  })
+})
+
+describe("a gateway", () => {
+  it("prefers a manual key over an unpinned default OAuth account", async () => {
+    withSettings({
+      defaultAccountIds: { anthropic: "oauth-account" },
+      providerSettings: { anthropic: { apiKey: "manual-key", enabled: true } },
     })
+    const { result } = mounted({ providerId: "anthropic", gateway: true })
     expect(result.current.keyOk).toBe(true)
+    await settle()
+    expect(mGetDetail).not.toHaveBeenCalled()
+  })
+
+  it("cannot use the desktop's Anthropic login", async () => {
+    mHasOauthBearer.mockResolvedValue(true)
+    signedInTo("anthropic")
+    const { result } = mounted({ providerId: "anthropic", gateway: true })
+    await settle()
+    expect(result.current.keyOk).toBe(false)
   })
 })

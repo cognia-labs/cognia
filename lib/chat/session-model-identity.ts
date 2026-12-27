@@ -1,16 +1,11 @@
 /**
- * Which model a conversation runs on, as the conversation LIST names it.
+ * Which model a conversation runs on, as the conversation LIST names it: the
+ * rail, the phone drawer and the filters.
  *
- * The desktop rail, the phone drawer and the conversation filters each
- * resolved this as `session.model → character.model → defaultModel →
- * claude-sonnet-5`, which only describes Cognia's built-in lane. A
- * conversation an external agent runs (Claude Code, Codex, Kimi, a
- * configuration the paired Host owns) keeps its model somewhere else entirely
- * — `externalAgentModels`, its gateway link, or nowhere because the agent runs
- * its own default — so every such row fell through to the hardcoded default
- * and the whole list read "Claude Sonnet 5". The composer's model chip already
- * resolved the lane first (`components/chat/composer/model-picker.tsx`); this
- * is the same answer, pure, for a list of rows.
+ * A conversation an external agent runs keeps its model on the agent's side
+ * (`externalAgentModels`, its gateway link, or nowhere because the agent runs
+ * its own default), so the lane is resolved first, as the composer's model chip
+ * does.
  *
  * Pure: the caller hands in this device's runtime refs and agent names.
  */
@@ -18,17 +13,21 @@
 import type { AgentRuntimeRef } from "@/lib/ai/agent/runtime-catalog/types"
 import {
   externalAgentIdFromProviderId,
-  isExternalAgentProviderId,
+  externalAgentProviderId,
   resolveExternalAgentModelSelection,
 } from "@/lib/ai/agent/external/session/session-models"
 import { getProviderDisplayName } from "@/lib/ai/icons"
 import { externalLink } from "@/lib/chat/engine-session"
-import { resolveDefaultModelForProvider, resolveModelDisplayName } from "@/lib/ai/model-options"
-import { ANTHROPIC_DEFAULT_MODEL } from "@/lib/ai/provider-default-model"
 import {
-  resolveAppDefaultModel,
-  resolveEffectiveBuiltInModelSelection,
-} from "@/lib/ai/app-default-model"
+  resolveModelDisplayName,
+  resolveModelForBuiltInProvider,
+  type DerivedDefault,
+} from "@/lib/ai/model-options"
+import { resolveEffectiveBuiltInModelSelection, type ModelSource } from "@/lib/ai/app-default-model"
+import {
+  findProviderOffering,
+  type ProviderModelSources,
+} from "@cognia/provider-routing/provider-model-catalog"
 import type {
   AppSettings,
   Character,
@@ -36,28 +35,33 @@ import type {
   ExternalAgentCogniaModelBinding,
 } from "@cognia/agent-config-types"
 
-export interface SessionModelContext {
+export interface SessionModelContext extends Partial<ProviderModelSources> {
   character?: Pick<Character, "model" | "providerId">
+  /** The model the conversation's agent mode brings (`createModeModelReader`). */
+  modeModelOf?: (
+    session: Partial<ChatSession>,
+    runtimeRef: AgentRuntimeRef | undefined
+  ) => ModelSource | undefined
   /** The lane this device recorded for the session (`sessionRuntimeRefs[id]`), if any. */
   sessionRuntimeRef?: AgentRuntimeRef
   /** This device's default lane: what an unrecorded conversation's next turn runs on. */
   defaultRuntimeRef?: AgentRuntimeRef
-  defaultModel?: string
-  /**
-   * Desktop-only in settings sync, so a paired phone never has it. Absent, a
-   * built-in model is named without a provider rather than as Anthropic's.
-   */
-  defaultProvider?: string
   /** An external agent's display name, from this device's agent store. */
   agentNameOf?: (agentId: string) => string | undefined
   /** A locally configured external agent's default Cognia binding (`cogniaModel`). */
   agentDefaultOf?: (agentId: string) => ExternalAgentCogniaModelBinding | null | undefined
-  /** Auto-routing settings so disabled `"auto"` and global default Auto match send resolution. */
+  defaultModel?: string
+  /**
+   * Desktop-only in settings sync, so a paired phone never has it. Absent, a
+   * model no provider here offers is named without one, rather than as
+   * Anthropic's.
+   */
+  defaultProvider?: string
   autoRouting?: AppSettings["autoRouting"]
-  /** Per-provider settings for resolving configured default models when `model` is unset. */
-  providerSettings?: AppSettings["providerSettings"]
-  /** Custom provider definitions for resolving custom-provider default models when `model` is unset. */
-  customProviders?: AppSettings["customProviders"]
+  /** The user's aliases. Without them an alias reads as a model of the default provider. */
+  modelMappings?: AppSettings["modelMappings"]
+  /** What an unset default means on this device (`resolveDerivedDefault`). */
+  derivedDefault?: DerivedDefault
 }
 
 export type SessionModelIdentity =
@@ -96,8 +100,7 @@ function laneOfRef(ref: AgentRuntimeRef): AgentLane | null {
  * Agent the user removed; it does not select the next turn's runtime.
  */
 export function sessionAgentLane(
-  session: Pick<ChatSession, "engineSession" | "providerOverride"> &
-    Partial<Pick<ChatSession, "runtimeRef">>,
+  session: Partial<Pick<ChatSession, "engineSession" | "providerOverride" | "runtimeRef">>,
   context: Pick<SessionModelContext, "sessionRuntimeRef" | "defaultRuntimeRef">
 ): AgentLane | null {
   // Precedence mirrors `sessionRuntimeRef()`: in-memory cache (which holds
@@ -114,7 +117,8 @@ export function sessionAgentLane(
 }
 
 export function resolveSessionModelIdentity(
-  session: ChatSession,
+  /** Empty for a conversation nobody chose anything for. */
+  session: Partial<ChatSession>,
   context: SessionModelContext
 ): SessionModelIdentity {
   const lane = sessionAgentLane(session, context)
@@ -141,66 +145,38 @@ export function resolveSessionModelIdentity(
     return base
   }
 
-  // The built-in lane. Share precedence with ModelPicker and resolveSendOptions
-  // when `autoRouting` is supplied, while keeping phone-safe absent `providerId`
-  // when `defaultProvider` is omitted.
-  const resolveBuiltInModel = (
-    configured: string | undefined,
-    providerId: string | undefined
-  ): string | undefined =>
-    configured ??
-    (providerId
-      ? resolveDefaultModelForProvider(
-          providerId,
-          undefined,
-          context.providerSettings,
-          context.customProviders
-        )
-      : undefined) ??
-    (!providerId || providerId === "anthropic" ? ANTHROPIC_DEFAULT_MODEL : undefined)
-
-  const marked = isExternalAgentProviderId(session.providerOverride)
-  if (context.autoRouting !== undefined) {
-    const resolved = resolveEffectiveBuiltInModelSelection({
-      session,
-      character: context.character,
-      appSettings: {
-        defaultModel: context.defaultModel,
-        defaultProvider: context.defaultProvider,
-        autoRouting: context.autoRouting,
-      },
-    })
-    if (resolved.autoRequested) {
-      return { lane: "builtin", modelId: "auto" }
-    }
-    const configured = resolved.model
-    const providerId =
-      resolved.sessionProviderOverride ??
-      context.character?.providerId ??
-      resolved.appDefault.provider ??
-      (configured ? undefined : "anthropic")
-    const modelId = resolveBuiltInModel(configured, providerId)
-    return {
-      lane: "builtin",
-      ...(modelId ? { modelId } : {}),
-      ...(providerId ? { providerId } : {}),
-    }
-  }
-  const appDefault = resolveAppDefaultModel(context)
-  const explicitProvider =
-    (marked ? undefined : session.providerOverride) ?? context.character?.providerId
-  const inheritsAppDefaultProvider =
-    !explicitProvider || explicitProvider === (appDefault.provider ?? "anthropic")
-  const configured =
-    (marked ? undefined : session.model) ??
-    context.character?.model ??
-    (inheritsAppDefaultProvider ? appDefault.model : undefined)
+  const modeModel = context.modeModelOf?.(
+    session,
+    context.sessionRuntimeRef ?? session.runtimeRef ?? context.defaultRuntimeRef
+  )
+  const resolved = resolveEffectiveBuiltInModelSelection({
+    session,
+    inherited: [modeModel ?? {}],
+    character: context.character,
+    appSettings: context,
+    ...context.derivedDefault,
+  })
+  if (resolved.autoRequested) return { lane: "builtin", modelId: "auto" }
+  if (resolved.unconfigured) return { lane: "builtin" }
+  if (resolved.alias) return { lane: "builtin", modelId: resolved.alias }
+  const modelId = resolveModelForBuiltInProvider(
+    resolved.provider,
+    resolved.model,
+    context.providerSettings,
+    context.customProviders
+  )
+  // The resolver always names a provider to run on. Say so only when somebody
+  // chose it, it offers the model, or the model is its own default.
+  const chosen =
+    resolved.sessionProviderOverride ??
+    modeModel?.provider ??
+    context.character?.providerId ??
+    resolved.appDefault.provider ??
+    context.derivedDefault?.soleEligibleDefault?.provider
   const providerId =
-    explicitProvider ??
-    appDefault.provider ??
-    // The last resort names a model, so it names that model's provider too.
-    (configured ? undefined : "anthropic")
-  const modelId = resolveBuiltInModel(configured, providerId)
+    chosen || !resolved.model
+      ? resolved.provider
+      : findProviderOffering(resolved.model, [resolved.provider], context)
   return {
     lane: "builtin",
     ...(modelId ? { modelId } : {}),
@@ -208,16 +184,40 @@ export function resolveSessionModelIdentity(
   }
 }
 
+/**
+ * The model and provider a run estimate compares by (ADR-0232). An agent's run
+ * counts under the agent, whichever model it used.
+ */
+export function estimateKeyOf(identity: SessionModelIdentity): {
+  model: string | null
+  providerId: string | null
+} {
+  const model = identity.modelId && identity.modelId !== "auto" ? identity.modelId : null
+  return {
+    model,
+    providerId:
+      identity.lane === "agent"
+        ? externalAgentProviderId(identity.agentId)
+        : (identity.providerId ?? null),
+  }
+}
+
 /** The row's model and provider labels for an identity. */
-export function sessionModelLabels(identity: SessionModelIdentity): {
+export function sessionModelLabels(
+  identity: SessionModelIdentity,
+  { providerSettings, customProviders }: Partial<ProviderModelSources> = {}
+): {
   model?: string
   provider?: string
 } {
-  const provider = identity.providerId ? getProviderDisplayName(identity.providerId) : undefined
+  const nameOf = (providerId: string | undefined, modelId: string) =>
+    resolveModelDisplayName(providerId, modelId, providerSettings, customProviders)
+  const provider = identity.providerId
+    ? (customProviders?.find(({ id }) => id === identity.providerId)?.name ??
+      getProviderDisplayName(identity.providerId))
+    : undefined
   if (identity.lane === "builtin") {
-    const model = identity.modelId
-      ? resolveModelDisplayName(identity.providerId, identity.modelId)
-      : undefined
+    const model = identity.modelId ? nameOf(identity.providerId, identity.modelId) : undefined
     return {
       ...(model ? { model } : {}),
       ...(provider ? { provider } : {}),
@@ -226,7 +226,7 @@ export function sessionModelLabels(identity: SessionModelIdentity): {
   // An agent on its own default model: the agent is the honest answer, and
   // naming a model it may not be running is the bug this module exists for.
   const model = identity.modelId
-    ? resolveModelDisplayName(identity.providerId, identity.modelId)
+    ? nameOf(identity.providerId, identity.modelId)
     : identity.agentName
   const providerLabel = provider ?? identity.agentName
   return {

@@ -94,15 +94,39 @@ describe("useSdkSessionControlScope", () => {
     expect(onSuccess).toHaveBeenCalledWith("ok")
   })
 
-  it("triggers refresh on mount and on busy -> idle transition", () => {
+  it("triggers refresh on mount and on busy -> idle transition within the same session", () => {
     const refresh = jest.fn()
     const { rerender } = renderHook(
-      ({ status }: { status: string }) =>
-        useSdkControlRefreshLifecycle(true, "s1", status, refresh),
-      { initialProps: { status: "streaming" } }
+      ({ id, status }: { id: string; status: string }) =>
+        useSdkControlRefreshLifecycle(true, id, status, refresh),
+      { initialProps: { id: "s1", status: "streaming" } }
     )
     expect(refresh).toHaveBeenCalledTimes(1)
-    rerender({ status: "idle" })
+    // Switching from streaming s1 to idle s2 fires mount refresh for s2 once,
+    // NOT an extra busy -> idle transition refresh.
+    rerender({ id: "s2", status: "idle" })
     expect(refresh).toHaveBeenCalledTimes(2)
+    // Back to s1 streaming -> idle DOES trigger turn-end refresh.
+    rerender({ id: "s1", status: "streaming" })
+    expect(refresh).toHaveBeenCalledTimes(3)
+    rerender({ id: "s1", status: "idle" })
+    expect(refresh).toHaveBeenCalledTimes(4)
+  })
+
+  it("caches capability_error rejections just like unsupported", async () => {
+    const invoke = jest.fn().mockRejectedValue(new Error("capability_error: context-management"))
+    const onError = jest.fn()
+    const { result } = renderHook(() => useSdkSessionControlScope("s1", "openai"))
+    act(() => {
+      result.current.beginRequest().probe("ctx", invoke, jest.fn(), onError)
+    })
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(invoke).toHaveBeenCalledTimes(1)
+    act(() => {
+      result.current.beginRequest().probe("ctx", invoke, jest.fn(), onError)
+    })
+    expect(invoke).toHaveBeenCalledTimes(1)
   })
 })

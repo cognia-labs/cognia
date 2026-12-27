@@ -19,6 +19,10 @@ const mockedUpdateSession = updateSession as unknown as jest.Mock
 // Settings drive both the model/provider fallbacks and the presentation mode.
 let mockSettings: Partial<AppSettings> | null = null
 const mockSave = jest.fn(async (_patch: Partial<AppSettings>) => undefined)
+// A provider the welcome can start on: with none ready the composer offers setup instead.
+const readyProvider = {
+  providerSettings: { anthropic: { providerId: "anthropic", enabled: true, apiKey: "k" } },
+} as unknown as Partial<AppSettings>
 jest.mock("@/stores/settings", () => ({
   useSettingsStore: <T,>(
     selector: (s: { settings: Partial<AppSettings> | null; save: typeof mockSave }) => T
@@ -30,6 +34,7 @@ jest.mock("@/stores/settings", () => ({
 // engine here; the external rail has its own describe block.
 let mockExternal = false
 jest.mock("@/stores/agent/agent-runtime-store", () => ({
+  ...jest.requireActual<object>("@/stores/agent/agent-runtime-store"),
   useRuntimeRefForSession: () =>
     mockExternal
       ? { kind: "external", agentId: "a1" }
@@ -97,7 +102,7 @@ beforeEach(() => {
 
 describe("self-gating", () => {
   it("with no session, starts on the default tier and edits the welcome draft (ADR-0270 §7)", () => {
-    mockSettings = { defaultThinkingLevel: "low" }
+    mockSettings = { ...readyProvider, defaultThinkingLevel: "low" }
     renderSelector(null, { mode: "list" })
     expect(screen.getByTestId("effort-selector-value")).toHaveTextContent("Low")
     fireEvent.click(screen.getByRole("radio", { name: /^High/ }))
@@ -110,7 +115,7 @@ describe("self-gating", () => {
   })
 
   it("shows a draft tier over the default, and drops the draft when the default is picked", () => {
-    mockSettings = { defaultThinkingLevel: "low" }
+    mockSettings = { ...readyProvider, defaultThinkingLevel: "low" }
     useNewChatDraftStore.getState().setNewChatDraft({ thinkingLevel: "medium" })
     renderSelector(null, { mode: "list" })
     expect(screen.getByTestId("effort-selector-value")).toHaveTextContent("Medium")

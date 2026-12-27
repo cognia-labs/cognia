@@ -35,12 +35,14 @@ import {
   __resetRuntimeSnapshotForTesting,
   setRuntimeSnapshot,
 } from "@/lib/runtime/runtime-snapshot-store"
+import { useSessionContextStore } from "@/stores/chat/session-context-store"
 import { useSdkContextUsage } from "./use-sdk-context-usage"
 
 const SNAP = { totalTokens: 10, maxTokens: 100, percentage: 0.1 }
 
 beforeEach(() => {
   jest.clearAllMocks()
+  useSessionContextStore.getState().reset()
   mockStatus = "idle"
   mockSessionStatus = "idle"
   mockRuntime = "claude-agent-sdk"
@@ -124,11 +126,33 @@ describe("useSdkContextUsage", () => {
     await waitFor(() => expect(result.current.snapshot).toEqual(SNAP))
   })
 
-  it("clears the snapshot when the control call rejects", async () => {
+  it("returns null when the control call rejects and no cached snapshot exists", async () => {
     getSessionContextUsage.mockRejectedValue(new Error("no_active_session"))
     const { result } = renderHook(() => useSdkContextUsage("s1"))
     await waitFor(() => expect(getSessionContextUsage).toHaveBeenCalled())
     expect(result.current.snapshot).toBeNull()
+  })
+
+  it("preserves a previously captured snapshot across no_active_session and conversation switches", async () => {
+    getSessionContextUsage.mockResolvedValueOnce(SNAP)
+    const { result, rerender } = renderHook(({ id }) => useSdkContextUsage(id), {
+      initialProps: { id: "s1" },
+    })
+    await waitFor(() => expect(result.current.snapshot).toEqual(SNAP))
+
+    // Subsequent post-turn teardown returns no_active_session: keep SNAP!
+    getSessionContextUsage.mockRejectedValue(new Error("no_active_session"))
+    act(() => result.current.refresh())
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(result.current.snapshot).toEqual(SNAP)
+
+    // Switching away to s2 and back to s1 still restores SNAP immediately.
+    rerender({ id: "s2" })
+    expect(result.current.snapshot).toBeNull()
+    rerender({ id: "s1" })
+    expect(result.current.snapshot).toEqual(SNAP)
   })
 
   it("refreshes once after a turn completes (busy → idle)", async () => {

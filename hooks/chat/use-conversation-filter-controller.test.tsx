@@ -51,7 +51,7 @@ jest.mock("@/lib/chat/conversation-filter-options", () => {
   }
 })
 import { buildConversationFilterOptions } from "@/lib/chat/conversation-filter-options"
-import { ANTHROPIC_DEFAULT_MODEL } from "@/lib/ai/provider-default-model"
+import { getBuiltInProviderDefaultModel } from "@cognia/provider-types/built-in-provider-catalog"
 const buildOptionsMock = jest.mocked(buildConversationFilterOptions)
 
 function session(id: string, overrides: Partial<ChatSession> = {}): ChatSession {
@@ -104,7 +104,11 @@ beforeEach(() => {
   useUIStore.getState().resetConversationFilters()
   useUIStore.getState().setActiveConversationView(null)
   useSettingsStore.setState({
-    settings: { defaultModel: "default-model", defaultProvider: "default-provider" } as never,
+    settings: {
+      defaultModel: "default-model",
+      defaultProvider: "default-provider",
+      customProviders: [{ id: "default-provider", name: "Default", enabled: true }],
+    } as never,
   })
 })
 
@@ -173,13 +177,17 @@ describe("useConversationFilterController", () => {
 
   it("falls back to the same built-in default model the row metadata names", () => {
     // It used to fall back to a hard-coded retired model id while the rows
-    // said ANTHROPIC_DEFAULT_MODEL — a "model" filter then matched rows whose
+    // said the catalog's — a "model" filter then matched rows whose
     // detail line named a different model.
-    useSettingsStore.setState({ settings: {} as never })
+    useSettingsStore.setState({
+      settings: { providerSettings: { anthropic: { enabled: true, apiKey: "sk-ant" } } } as never,
+    })
     const { result } = setup()
-    expect(result.current.filterContext.modelOf?.(session("bare"))).toBe(ANTHROPIC_DEFAULT_MODEL)
+    expect(result.current.filterContext.modelOf?.(session("bare"))).toBe(
+      getBuiltInProviderDefaultModel("anthropic")
+    )
     expect(result.current.options.models.map((option) => option.value)).toContain(
-      ANTHROPIC_DEFAULT_MODEL
+      getBuiltInProviderDefaultModel("anthropic")
     )
   })
 

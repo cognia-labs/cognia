@@ -7,6 +7,7 @@ import type { LimitsMeter } from "@cognia/plugin-contract/types/subscription/ind
 
 let mockRuntime: { kind: string; agentId?: string } = { kind: "builtin" }
 jest.mock("@/stores/agent/agent-runtime-store", () => ({
+  ...jest.requireActual("@/stores/agent/agent-runtime-store"),
   useRuntimeRefForSession: () => mockRuntime,
 }))
 
@@ -15,16 +16,11 @@ jest.mock("@/hooks/chat/use-person-agents", () => ({
   usePersonAgents: () => ({ agents: mockPersonAgents }),
 }))
 
-let mockCharacterId: string | undefined
 let mockCharacter: { model?: string; providerId?: string; accountIdOverride?: string } | undefined
-let mockDraftModel: { model?: string; providerOverride?: string } | null = null
-jest.mock("@/stores/chat/new-chat-draft-store", () => ({
-  useComposerCharacterId: (session: { characterId?: string } | null) =>
-    session ? session.characterId : mockCharacterId,
-  useNewChatDraftModelFields: () => mockDraftModel,
-}))
 jest.mock("@/lib/data-hooks/context", () => ({
   useCharacter: () => mockCharacter,
+  useOptionalCharacter: () => mockCharacter,
+  useOptionalPresets: () => undefined,
 }))
 
 const accountHook = jest.fn()
@@ -37,6 +33,8 @@ jest.mock("@/lib/subscription/limits/hooks", () => ({
   useProviderLimits: (provider: string, accountId: string) => limitsHook(provider, accountId),
 }))
 
+import { resetNewChatDraft, useNewChatDraftStore } from "@/stores/chat/new-chat-draft-store"
+import { useSettingsStore } from "@/stores/settings"
 import { useWelcomeQuotaNotice, type WelcomeQuotaNoticeInput } from "./use-welcome-quota-notice"
 
 const HOUR = 60 * 60_000
@@ -53,18 +51,23 @@ const onSwitchModel = jest.fn()
 const input = (overrides: Partial<WelcomeQuotaNoticeInput> = {}): WelcomeQuotaNoticeInput => ({
   enabled: true,
   session: null,
-  appSettings: { defaultModel: "claude-sonnet-5", defaultProvider: "anthropic" },
   room: false,
   onSwitchModel,
   ...overrides,
 })
 
+const draft = useNewChatDraftStore.getState().setNewChatDraft
+const settings = (over: object = {}) =>
+  useSettingsStore.setState({
+    settings: { defaultModel: "claude-sonnet-5", defaultProvider: "anthropic", ...over },
+  } as never)
+
 beforeEach(() => {
   mockRuntime = { kind: "builtin" }
   mockPersonAgents = null
-  mockCharacterId = undefined
   mockCharacter = undefined
-  mockDraftModel = null
+  resetNewChatDraft()
+  settings()
   onSwitchModel.mockClear()
   accountHook.mockReset().mockReturnValue({
     definition: { id: "anthropic", name: "Anthropic" },
@@ -94,8 +97,7 @@ describe("useWelcomeQuotaNotice", () => {
   })
 
   it("reads the account the route's send uses and that account's quota", () => {
-    mockDraftModel = { model: "gpt-5", providerOverride: "codex" }
-    mockCharacterId = "char-1"
+    draft({ model: "gpt-5", providerOverride: "codex", characterId: "char-1" })
     mockCharacter = { accountIdOverride: "pinned" }
     render()
     expect(accountHook).toHaveBeenCalledWith({
@@ -108,7 +110,7 @@ describe("useWelcomeQuotaNotice", () => {
   })
 
   it("follows an empty conversation's own route and pin, not the welcome draft's", () => {
-    mockDraftModel = { model: "gpt-5", providerOverride: "codex" }
+    draft({ model: "gpt-5", providerOverride: "codex" })
     render({
       session: {
         id: "s1",
@@ -155,20 +157,13 @@ describe("useWelcomeQuotaNotice", () => {
   })
 
   it("draws nothing while Auto picks the model each turn", () => {
-    mockDraftModel = { model: "auto" }
-    expect(
-      render({
-        appSettings: {
-          defaultModel: "claude-sonnet-5",
-          autoRouting: { enabled: true },
-        } as WelcomeQuotaNoticeInput["appSettings"],
-      })
-    ).toBeNull()
+    settings({ autoRouting: { enabled: true } })
+    draft({ model: "auto" })
+    expect(render()).toBeNull()
   })
 
   it("draws nothing while the character is still loading", () => {
-    mockCharacterId = "char-1"
-    mockCharacter = undefined
+    draft({ characterId: "char-1" })
     expect(render()).toBeNull()
   })
 

@@ -30,13 +30,18 @@ const mockRoute = {
   },
 }
 jest.mock("@/stores/agent/agent-runtime-store", () => ({
+  ...jest.requireActual("@/stores/agent/agent-runtime-store"),
   useRuntimeRefForSession: () => mockRoute.runtime,
 }))
 jest.mock("@/stores/agent/external-agent-store", () => ({
   useExternalAgentStore: (selector: (value: unknown) => unknown) =>
     selector({ agents: mockRoute.agents }),
 }))
-jest.mock("@/lib/data-hooks/context", () => ({ useCharacter: () => mockRoute.character }))
+jest.mock("@/lib/data-hooks/context", () => ({
+  useCharacter: () => mockRoute.character,
+  useOptionalCharacter: () => mockRoute.character,
+  useOptionalPresets: () => [],
+}))
 jest.mock("@/stores/settings", () => ({
   useSettingsStore: (selector: (value: unknown) => unknown) =>
     selector({ settings: mockRoute.settings }),

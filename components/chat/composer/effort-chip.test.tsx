@@ -14,6 +14,10 @@ jest.mock("@/lib/db/sessions", () => ({
 }))
 
 let mockSettings: Partial<AppSettings> | null = null
+// A provider the welcome can start on: with none ready the composer offers setup instead.
+const readyProvider = {
+  providerSettings: { anthropic: { providerId: "anthropic", enabled: true, apiKey: "k" } },
+} as unknown as Partial<AppSettings>
 const mockSave = jest.fn(async () => undefined)
 jest.mock("@/stores/settings", () => ({
   useSettingsStore: <T,>(
@@ -23,6 +27,7 @@ jest.mock("@/stores/settings", () => ({
 
 let mockExternal = false
 jest.mock("@/stores/agent/agent-runtime-store", () => ({
+  ...jest.requireActual<object>("@/stores/agent/agent-runtime-store"),
   useRuntimeRefForSession: () =>
     mockExternal
       ? { kind: "external", agentId: "a1" }
@@ -68,13 +73,13 @@ describe("self-gating", () => {
   // The welcome composer has no conversation yet: the chip shows the app
   // default tier, which `createSession` stamps onto the first send's row.
   it("shows the app default tier before a conversation exists", () => {
-    mockSettings = { defaultThinkingLevel: "high" }
+    mockSettings = { ...readyProvider, defaultThinkingLevel: "high" }
     renderChip(<EffortChip session={null} />)
     expect(screen.getByTestId("effort-chip")).toHaveAttribute("data-level", "high")
   })
 
   it("shows the tier picked on the welcome over the app default", () => {
-    mockSettings = { defaultThinkingLevel: "high" }
+    mockSettings = { ...readyProvider, defaultThinkingLevel: "high" }
     useNewChatDraftStore.getState().setNewChatDraft({ thinkingLevel: "low" })
     renderChip(<EffortChip session={null} />)
     expect(screen.getByTestId("effort-chip")).toHaveAttribute("data-level", "low")
@@ -117,6 +122,7 @@ describe("self-gating", () => {
   // resolved the default and showed the full ladder on the same row.
   it("renders on a built-in session whose app default an external agent owns", () => {
     mockSettings = {
+      ...readyProvider,
       defaultModel: "deepseek/deepseek-v4-pro",
       defaultProvider: externalAgentProviderId("a1"),
     }

@@ -1247,28 +1247,10 @@ describe("useChatStore", () => {
 
     it("setLastSend writes the entry under the session id", () => {
       const { result } = renderHook(() => useChatStore())
-      const entry = { ...makeEntry(), retriesByClass: { "rate-limit": 1 } }
+      const entry = makeEntry()
       act(() => result.current.setLastSend("s1", entry))
       expect(result.current.lastSendBySession.s1).toBe(entry)
-      expect(result.current.lastSendBySession.s1?.retriesByClass).toEqual({ "rate-limit": 1 })
       expect(Object.keys(result.current.lastSendBySession)).toEqual(["s1"])
-    })
-
-    it("bumpLastSendAttempt increments only the targeted session", () => {
-      const { result } = renderHook(() => useChatStore())
-      act(() => {
-        result.current.setLastSend("s1", makeEntry("openai", 0))
-        result.current.setLastSend("s2", makeEntry("openai", 0))
-      })
-      act(() => result.current.bumpLastSendAttempt("s1"))
-      expect(result.current.lastSendBySession.s1?.attemptIndex).toBe(1)
-      expect(result.current.lastSendBySession.s2?.attemptIndex).toBe(0)
-    })
-
-    it("bumpLastSendAttempt is a no-op when session has no cache", () => {
-      const { result } = renderHook(() => useChatStore())
-      act(() => result.current.bumpLastSendAttempt("missing"))
-      expect(result.current.lastSendBySession).toEqual({})
     })
 
     it("clearLastSend removes only the targeted session", () => {

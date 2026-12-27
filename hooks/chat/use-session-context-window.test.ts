@@ -5,6 +5,7 @@ import { renderHook } from "@testing-library/react"
 import type { UIMessage } from "ai"
 import type { SdkContextUsage } from "@cognia/agent-config-types"
 
+import type { ComposerModelSession } from "./use-composer-model"
 import { useSessionContextWindow, useSessionWindowModel } from "./use-session-context-window"
 
 const sdk: { snapshot: SdkContextUsage | null } = { snapshot: null }
@@ -15,6 +16,11 @@ jest.mock("@/hooks/chat/use-sdk-context-usage", () => ({
 let mockSettings: Record<string, unknown> = {}
 jest.mock("@/stores/settings", () => ({
   useSettingsStore: (selector: (s: unknown) => unknown) => selector({ settings: mockSettings }),
+}))
+let mockCharacter: { model?: string; providerId?: string } | undefined
+jest.mock("@/lib/data-hooks/context", () => ({
+  useOptionalCharacter: (id: string | undefined) => (id ? mockCharacter : undefined),
+  useOptionalPresets: () => undefined,
 }))
 
 function assistant(id: string, usage?: Record<string, number>, provider?: string): UIMessage {
@@ -29,21 +35,27 @@ function assistant(id: string, usage?: Record<string, number>, provider?: string
 beforeEach(() => {
   sdk.snapshot = null
   mockSettings = {}
+  mockCharacter = undefined
 })
 
 describe("useSessionWindowModel", () => {
+  const measured = (session: Partial<ComposerModelSession>) => {
+    const { result } = renderHook(() => useSessionWindowModel({ id: "s", ...session }))
+    return result.current
+  }
+
   it("measures a session's own pick, then its agent's, then the app default", () => {
     mockSettings = { defaultModel: "gpt-5", defaultProvider: "openai" }
-    const own = renderHook(() =>
-      useSessionWindowModel({ model: "claude-opus-4-1", providerOverride: "anthropic" }, null)
-    )
-    expect(own.result.current).toEqual({ modelId: "claude-opus-4-1", providerId: "anthropic" })
-    const agent = renderHook(() =>
-      useSessionWindowModel({}, { model: "deepseek-chat", providerId: "deepseek" })
-    )
-    expect(agent.result.current).toEqual({ modelId: "deepseek-chat", providerId: "deepseek" })
-    const app = renderHook(() => useSessionWindowModel({}, null))
-    expect(app.result.current).toEqual({ modelId: "gpt-5", providerId: "openai" })
+    expect(measured({ model: "claude-opus-4-1", providerOverride: "anthropic" })).toEqual({
+      modelId: "claude-opus-4-1",
+      providerId: "anthropic",
+    })
+    mockCharacter = { model: "deepseek-chat", providerId: "deepseek" }
+    expect(measured({ characterId: "ada" })).toEqual({
+      modelId: "deepseek-chat",
+      providerId: "deepseek",
+    })
+    expect(measured({})).toEqual({ modelId: "gpt-5", providerId: "openai" })
   })
 
   it("measures an Auto pick against the app default model", () => {
@@ -52,8 +64,28 @@ describe("useSessionWindowModel", () => {
       defaultProvider: "openai",
       autoRouting: { enabled: true, defaultSelection: "auto" },
     }
-    const { result } = renderHook(() => useSessionWindowModel({ model: "auto" }, null))
-    expect(result.current).toEqual({ modelId: "gpt-5", providerId: "openai" })
+    expect(measured({ model: "auto" })).toEqual({ modelId: "gpt-5", providerId: "openai" })
+  })
+
+  it("measures an alias against the model it starts with", () => {
+    mockSettings = {
+      defaultModel: "gpt-5",
+      defaultProvider: "openai",
+      providerSettings: { deepseek: { enabled: true, apiKey: "k" } },
+      modelMappings: [
+        {
+          id: "m1",
+          alias: "work",
+          enabled: true,
+          distribution: "priority",
+          providers: [{ providerId: "deepseek", modelId: "deepseek-chat" }],
+        },
+      ],
+    }
+    expect(measured({ model: "work" })).toEqual({
+      modelId: "deepseek-chat",
+      providerId: "deepseek",
+    })
   })
 })
 

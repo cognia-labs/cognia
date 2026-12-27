@@ -1,8 +1,9 @@
 import type { Character, ChatSession } from "@cognia/agent-config-types"
 
 import { externalAgentProviderId } from "@/lib/ai/agent/external/session/session-models"
-import { ANTHROPIC_DEFAULT_MODEL } from "@/lib/ai/provider-default-model"
+import { getBuiltInProviderDefaultModel } from "@cognia/provider-types/built-in-provider-catalog"
 import {
+  estimateKeyOf,
   resolveSessionModelIdentity,
   sessionAgentLane,
   sessionModelLabels,
@@ -82,7 +83,11 @@ describe("resolveSessionModelIdentity + sessionModelLabels", () => {
         defaultProvider: externalAgentProviderId("kimi"),
         defaultModel: "kimi-native-model",
       })
-    ).toEqual({ lane: "builtin", modelId: ANTHROPIC_DEFAULT_MODEL, providerId: "anthropic" })
+    ).toEqual({
+      lane: "builtin",
+      modelId: getBuiltInProviderDefaultModel("anthropic"),
+      providerId: "anthropic",
+    })
   })
 
   it("keeps the built-in chain: conversation, then agent, then profile", () => {
@@ -109,7 +114,7 @@ describe("resolveSessionModelIdentity + sessionModelLabels", () => {
   it("names the built-in default and its provider only when nothing else is configured", () => {
     expect(resolveSessionModelIdentity(session(), {})).toEqual({
       lane: "builtin",
-      modelId: ANTHROPIC_DEFAULT_MODEL,
+      modelId: getBuiltInProviderDefaultModel("anthropic"),
       providerId: "anthropic",
     })
   })
@@ -270,7 +275,7 @@ describe("persisted runtimeRef, agentDefaultOf, and autoRouting", () => {
     expect(enabledDefault).toEqual({ lane: "builtin", modelId: "auto" })
   })
 
-  it("uses the pinned provider's default model rather than ANTHROPIC_DEFAULT_MODEL when model is unset", () => {
+  it("uses the pinned provider's default model rather than Anthropic's when model is unset", () => {
     const identity = resolveSessionModelIdentity(
       { id: "s-oai-pin", title: "t", createdAt: 1, updatedAt: 1 },
       {
@@ -334,5 +339,102 @@ describe("persisted runtimeRef, agentDefaultOf, and autoRouting", () => {
       lane: "builtin",
       providerId: "my-gateway",
     })
+  })
+
+  it("names the one provider that can run when no default is saved, as the chip does", () => {
+    expect(
+      resolveSessionModelIdentity(session(), {
+        derivedDefault: {
+          soleEligibleDefault: { provider: "openai", model: "gpt-5.4" },
+          unsetDefaultRuns: true,
+          anyReady: true,
+          needsSetup: new Set(),
+        },
+      })
+    ).toEqual({ lane: "builtin", modelId: "gpt-5.4", providerId: "openai" })
+  })
+
+  it("names nothing while no provider can run", () => {
+    expect(
+      resolveSessionModelIdentity(session(), {
+        derivedDefault: {
+          soleEligibleDefault: null,
+          unsetDefaultRuns: false,
+          anyReady: false,
+          needsSetup: new Set(),
+        },
+      })
+    ).toEqual({ lane: "builtin" })
+  })
+
+  it("names the model the conversation's mode brings, below the conversation's own", () => {
+    const context = {
+      defaultModel: "claude-sonnet-5",
+      defaultProvider: "anthropic",
+      character: { model: "deepseek-chat", providerId: "deepseek" },
+      modeModelOf: () => ({ model: "gpt-5.4", provider: "openrouter" }),
+    }
+    expect(resolveSessionModelIdentity(session(), context)).toEqual({
+      lane: "builtin",
+      modelId: "gpt-5.4",
+      providerId: "openrouter",
+    })
+    expect(
+      resolveSessionModelIdentity(session({ model: "gpt-4o", providerOverride: "openai" }), context)
+    ).toMatchObject({ modelId: "gpt-4o", providerId: "openai" })
+  })
+
+  it("finds the provider of a model saved without one", () => {
+    const context = {
+      defaultProvider: "openai",
+      providerSettings: {
+        openai: { enabled: true, apiKey: "sk-x" },
+        anthropic: { enabled: true, apiKey: "sk-y" },
+      } as never,
+    }
+    const identity = resolveSessionModelIdentity(
+      session({ model: getBuiltInProviderDefaultModel("anthropic") }),
+      context
+    )
+    expect(identity).toMatchObject({ providerId: "anthropic" })
+  })
+
+  it("labels a custom provider and its model with the names the user gave them", () => {
+    const customProviders = [
+      {
+        id: "gw-1",
+        name: "Team gateway",
+        enabled: true,
+        defaultModel: "prod",
+        customModelMetadata: { prod: { name: "Production model" } },
+      },
+    ] as never
+    const identity = resolveSessionModelIdentity(
+      session({ model: "prod", providerOverride: "gw-1" }),
+      { customProviders }
+    )
+    expect(sessionModelLabels(identity, { customProviders })).toEqual({
+      model: "Production model",
+      provider: "Team gateway",
+    })
+  })
+})
+
+describe("estimateKeyOf", () => {
+  it("keys a built-in run by its pair, and Auto by no model", () => {
+    expect(estimateKeyOf({ lane: "builtin", modelId: "gpt-4o", providerId: "openai" })).toEqual({
+      model: "gpt-4o",
+      providerId: "openai",
+    })
+    expect(estimateKeyOf({ lane: "builtin", modelId: "auto" })).toEqual({
+      model: null,
+      providerId: null,
+    })
+  })
+
+  it("keys an agent's run by the agent, even on a Cognia model", () => {
+    expect(
+      estimateKeyOf({ lane: "agent", agentId: "kimi", modelId: "gpt-4o", providerId: "openai" })
+    ).toEqual({ model: "gpt-4o", providerId: externalAgentProviderId("kimi") })
   })
 })

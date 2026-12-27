@@ -15,6 +15,7 @@ import { DEFAULT_PLAN_CONFIG } from "@cognia/plugin-contract/types/agent/plan"
 import { handleEvent } from "@/hooks/chat/agent-chat-events"
 import { bindPlanStepTurn, resetPlanStepTurnsForTest } from "@/hooks/chat/plan-turn-settle"
 import { SessionCoalescingRegistry } from "@/lib/chat/stream-coalescing"
+import { __resetClaimedTurnUsageForTesting, claimTurnOutcome } from "@/lib/usage/claimed-turn-usage"
 import { useChatStore } from "@/stores/chat"
 
 // A turn whose `result` frame is not a finished turn — a provider failure, a
@@ -90,10 +91,17 @@ jest.mock("@/lib/execution/direct-chat-run", () => ({
     mockFinishRun(...args),
   projectDirectChatSdkMessage: async () => {},
 }))
-jest.mock("@/lib/claude/routing-fallback", () => ({ attemptRoutingFallback: async () => false }))
+const mockFallback = jest.fn(async (..._args: unknown[]) => false)
+jest.mock("@/lib/claude/routing-fallback", () => ({
+  attemptRoutingFallback: (...args: unknown[]) => mockFallback(...args),
+}))
 const mockProviderOutcome = jest.fn()
 jest.mock("@/lib/claude/provider-telemetry", () => ({
   recordProviderOutcome: (...args: unknown[]) => mockProviderOutcome(...args),
+}))
+jest.mock("@/lib/runtime/standalone-mode", () => ({
+  ...jest.requireActual("@/lib/runtime/standalone-mode"),
+  isStandaloneChatMode: () => false,
 }))
 const mockResultUsage = jest.fn(async (..._args: unknown[]) => {})
 jest.mock("@/lib/db/session-usage", () => ({
@@ -511,13 +519,204 @@ it("stamps snake_case served_by onto assistant metadata.run on fallback turns", 
     expect(run).toMatchObject({
       providerId: "anthropic",
       modelId: "claude-sonnet-4-6",
-      reportedModelId: "claude-sonnet-4-6",
       requestedProviderId: "openai",
       requestedModelId: "gpt-5.4",
+      fallback: { fromProviderId: "openai", fromModelId: "gpt-5.4", attempts: 1 },
     })
   } finally {
     registry.clear()
   }
+})
+
+describe("which deployment and which reply a result belongs to", () => {
+  afterEach(() => __resetAgentTraceEmitterForTesting())
+  const resultEvent = (extra: Record<string, unknown> = {}) =>
+    ({
+      type: "event",
+      sessionId,
+      turnId,
+      event: { type: "result", subtype: "success", is_error: false, duration_ms: 5, ...extra },
+    }) as unknown as ClaudeEvent
+  const reply = () =>
+    useChatStore.getState().sessions[sessionId]!.messages.find((m) => m.role === "assistant")!
+  const runOf = () => (reply().metadata as { run?: Record<string, unknown> } | undefined)?.run
+
+  it("keeps the requested model when the provider answers under a dated name", async () => {
+    const { handle, registry } = setup()
+    const { spans, root } = openTracedTurn({ provider: "openai", model: "gpt-4o" })
+    try {
+      await handle(
+        resultEvent({ served_by: { provider_id: "openai", model_id: "gpt-4o-2024-08-06" } })
+      )
+      expect(runOf()).toMatchObject({
+        providerId: "openai",
+        modelId: "gpt-4o",
+        reportedModelId: "gpt-4o-2024-08-06",
+      })
+      expect(runOf()).not.toHaveProperty("fallback")
+      expect(mockResultUsage).toHaveBeenCalledWith(
+        expect.objectContaining({ providerId: "openai", model: "gpt-4o" })
+      )
+      expect(mockProviderOutcome).toHaveBeenCalledWith(
+        expect.objectContaining({ providerId: "openai", modelId: "gpt-4o", ok: true })
+      )
+      expect(spans.find((span) => span.spanId === root.spanId)?.responseModel).toBe(
+        "gpt-4o-2024-08-06"
+      )
+    } finally {
+      registry.clear()
+    }
+  })
+
+  it.each([
+    [0, undefined],
+    [1, 1],
+    [2, 2],
+  ])("counts %i fallbacks the turn took on its way", async (attemptIndex, attempts) => {
+    const { handle, registry } = setup()
+    useChatStore.getState().setLastSend(sessionId, {
+      content: "Check all rows",
+      // The same model name at another provider is another deployment.
+      options: { turnId, provider: attemptIndex ? "b" : "a", model: "m1" },
+      attemptIndex,
+      ...(attemptIndex
+        ? {
+            requestedProviderId: "a",
+            requestedModelId: "m1",
+            fallbackReason: "fallback-transient:server-error",
+          }
+        : {}),
+    })
+    try {
+      await handle(resultEvent())
+      expect(runOf()?.fallback).toEqual(
+        attempts
+          ? {
+              fromProviderId: "a",
+              fromModelId: "m1",
+              reason: "fallback-transient:server-error",
+              attempts,
+            }
+          : undefined
+      )
+    } finally {
+      registry.clear()
+    }
+  })
+
+  it("leaves the previous reply and its usage alone when a turn fails before it wrote one", async () => {
+    const { handle, registry } = setup()
+    openTracedTurn({ provider: "anthropic", model: "claude-x" })
+    const answered = { run: { providerId: "openai", modelId: "gpt-5" }, usage: { outputTokens: 9 } }
+    const messages = [
+      { id: "earlier", role: "assistant" as const, parts: [], metadata: answered },
+      { id: "question", role: "user" as const, parts: [{ type: "text" as const, text: "next" }] },
+    ]
+    useChatStore.getState().replaceSessionMessages(sessionId, messages)
+    try {
+      await handle(
+        resultEvent({
+          subtype: "error_during_execution",
+          is_error: true,
+          uuid: "failed-result",
+          usage: { input_tokens: 5, output_tokens: 0 },
+        })
+      )
+      expect(useChatStore.getState().sessions[sessionId]!.messages).toEqual(messages)
+      expect(mockResultUsage).toHaveBeenCalledTimes(1)
+      expect(mockResultUsage).toHaveBeenCalledWith(
+        expect.objectContaining({ messageId: "failed-result", providerId: "anthropic" })
+      )
+    } finally {
+      registry.clear()
+    }
+  })
+
+  it("files a failure that came after output under the reply it cut short", async () => {
+    const { handle, registry } = setup()
+    openTracedTurn({ provider: "anthropic", model: "claude-x" })
+    try {
+      await handle({
+        type: "event",
+        sessionId,
+        turnId,
+        event: {
+          type: "assistant",
+          message: { id: "partial", role: "assistant", content: [{ type: "text", text: "half" }] },
+        },
+      } as unknown as ClaudeEvent)
+      expect(useChatStore.getState().lastSendBySession[sessionId]?.routingCommitted).toBe(true)
+      await handle(resultEvent({ subtype: "error_during_execution", is_error: true }))
+      expect(mockResultUsage).toHaveBeenCalledWith(
+        expect.objectContaining({ messageId: "partial" })
+      )
+    } finally {
+      registry.clear()
+    }
+  })
+
+  it("leaves the outcome of a turn that records its own attempts to their owner", async () => {
+    const { handle, registry } = setup()
+    openTracedTurn({ provider: "anthropic", model: "claude-x" })
+    claimTurnOutcome(sessionId, turnId)
+    try {
+      await handle(resultEvent())
+      await handle({
+        type: "session_ended",
+        sessionId,
+        turnId,
+        error: "overloaded",
+        httpStatus: 529,
+      } as unknown as ClaudeEvent)
+      expect(mockProviderOutcome).not.toHaveBeenCalled()
+      expect(mockFallback).not.toHaveBeenCalled()
+    } finally {
+      registry.clear()
+      __resetClaimedTurnUsageForTesting()
+    }
+  })
+
+  it("does not believe the price Claude Code gives another provider's model", async () => {
+    const { handle, registry } = setup()
+    const { spans, root } = openTracedTurn({
+      provider: "deepseek",
+      model: "deepseek-chat",
+      execution: { runtimeAdapter: "claude-agent-sdk", route: { kind: "direct" } },
+    })
+    try {
+      await handle(resultEvent({ total_cost_usd: 1.23 }))
+      expect(mockResultUsage).toHaveBeenCalledWith(
+        expect.objectContaining({ costAuthority: false })
+      )
+      expect(mockProviderOutcome.mock.calls[0][0].estimatedCostUsd).toBeUndefined()
+      expect(spans.find((span) => span.spanId === root.spanId)?.costUsdEstimate).toBeUndefined()
+    } finally {
+      registry.clear()
+    }
+  })
+
+  it.each([
+    ["overloaded", { httpStatus: 529 }, "server-error"],
+    ["a dead connection", { error: "read ECONNRESET" }, "network"],
+  ])("hands %s to the fallback under its class", async (_name, extra, errorClass) => {
+    const { handle, registry } = setup()
+    openTracedTurn({ provider: "anthropic", model: "claude-x" })
+    try {
+      await handle({
+        type: "session_ended",
+        sessionId,
+        turnId,
+        error: "failed",
+        ...extra,
+      } as unknown as ClaudeEvent)
+      expect(mockProviderOutcome).toHaveBeenCalledWith(
+        expect.objectContaining({ providerId: "anthropic", ok: false, errorClass })
+      )
+      expect(mockFallback).toHaveBeenCalledWith(sessionId, errorClass)
+    } finally {
+      registry.clear()
+    }
+  })
 })
 
 it("settles attached sessions on tool-only session_ended turns with no trailing assistant text", async () => {

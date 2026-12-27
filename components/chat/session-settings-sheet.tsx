@@ -107,7 +107,9 @@ import { groupPresets } from "@/lib/presets/group-presets"
 import { useCredentialStatus } from "@/hooks/chat/use-credential-status"
 import { resolveAccountId } from "@/lib/ai/agent/execution/account-environment"
 import { buildCoherentSessionModelPatch } from "@/lib/ai/model-options"
-import { resolveEffectiveBuiltInModelSelection } from "@/lib/ai/app-default-model"
+import { chooseSessionModel } from "@/lib/chat/session-model-choice"
+import { useModelLabel } from "@/hooks/ai/use-model-label"
+import { useComposerModel } from "@/hooks/chat/use-composer-model"
 import { isExternalAgentProviderId } from "@/lib/ai/agent/external/session/session-models"
 import { HeaderAccountSwitcher } from "./header-account-switcher"
 import { SessionCostBadgeLive } from "@/components/chat/session-cost-badge-live"
@@ -147,12 +149,9 @@ import {
   permissionModeMeta,
   permissionRiskMarker,
 } from "@/lib/settings/permission-mode-meta"
-import {
-  isValidAgentEnvName,
-  resolveAgentExecutionPolicy,
-  resolveAgentModel,
-} from "@/lib/agent/agent-profile-policy"
+import { isValidAgentEnvName, resolveAgentExecutionPolicy } from "@/lib/agent/agent-profile-policy"
 import { createAgentEnvSecretRef, saveAgentEnvSecret } from "@/lib/agent/agent-env-keyring"
+import { agentModelTarget, type AgentModelPick } from "@cognia/agent-config-types/agent-models"
 import { readProjectMemoryPolicy, resolveAgentMemoryPolicy } from "@/lib/memory/agent-policy"
 import { resolveMemoryConfig } from "@cognia/plugin-contract/types/memory/memory"
 import type {
@@ -175,12 +174,6 @@ import type { MessageDisplayPreferences } from "@cognia/plugin-contract/types/ap
 const PERMISSION_MODES = ALL_PERMISSION_MODES as NonNullable<AppSettings["permissionMode"]>[]
 
 interface FormState {
-  /**
-   * Session model. Edited via the inline composer `ModelPicker` (single source
-   * of truth); kept here only as a passthrough so preset application can still
-   * set it and `handleSave` can persist it unchanged.
-   */
-  model: string
   systemPrompt: string
   workingDir: string
   permissionMode: AppSettings["permissionMode"]
@@ -325,14 +318,11 @@ export function SessionSettingsSheet({
   const officialEngine =
     engineMode !== null && !(runtime.kind === "builtin" && runtime.engine === "ai-sdk")
   const credentialSettings = useSettingsStore((state) => state.settings)
+  const modelLabel = useModelLabel()
   const builtinSessionModel = isExternalAgentProviderId(session.providerOverride)
     ? ""
     : (session.model ?? "")
-  const builtInModelSelection = resolveEffectiveBuiltInModelSelection({
-    session,
-    character,
-    appSettings: credentialSettings,
-  })
+  const builtInModelSelection = useComposerModel(session)
   const credentialProvider =
     runtime.kind === "builtin" &&
     !(session.characterId && character === undefined) &&
@@ -374,10 +364,13 @@ export function SessionSettingsSheet({
     characterWorkingDir: character?.workingDir,
     defaultWorkingDir,
   })
-  const activeProjectRoot = activeProject ? primaryRootOf(activeProject) : undefined
+  const activeProjectRoot = activeProject
+    ? ((session.executionContext?.rootId
+        ? activeProject.roots.find((r) => r.id === session.executionContext?.rootId)
+        : undefined) ?? primaryRootOf(activeProject))
+    : undefined
 
   const [form, setForm] = useState<FormState>({
-    model: builtinSessionModel,
     systemPrompt: session.systemPrompt ?? "",
     workingDir: session.workingDir ?? "",
     permissionMode: session.permissionMode,
@@ -399,7 +392,8 @@ export function SessionSettingsSheet({
     Boolean(character?.[key] ?? appModes[key])
   const [envSecretValues, setEnvSecretValues] = useState<Record<string, string>>({})
   const [executionEffortDirty, setExecutionEffortDirty] = useState(false)
-  const [modelDirty, setModelDirty] = useState(false)
+  /** The model of the preset picked here, written on save. The composer edits the session's own. */
+  const [presetModel, setPresetModel] = useState<AgentModelPick | null>(null)
   const [presetId, setPresetId] = useState<string>("")
   const [pendingApply, setPendingApply] = useState<PendingPresetApply | null>(null)
   const [messageDisplayPreference, setMessageDisplayPreference] = useState<
@@ -434,7 +428,6 @@ export function SessionSettingsSheet({
     if (!open || wasOpen) return
 
     setForm({
-      model: builtinSessionModel,
       systemPrompt: session.systemPrompt ?? "",
       workingDir: session.workingDir ?? "",
       permissionMode: session.permissionMode,
@@ -445,7 +438,7 @@ export function SessionSettingsSheet({
     })
     setEnvSecretValues({})
     setExecutionEffortDirty(false)
-    setModelDirty(false)
+    setPresetModel(null)
     setMessageDisplayPreference(session.messageDisplayOverride)
     setSectionOpen(
       focusSection
@@ -471,7 +464,7 @@ export function SessionSettingsSheet({
     }
     setPresetId(resolvedId ?? "")
     setPresetExtras({})
-  }, [open, session, builtinSessionModel, presets, focusSection])
+  }, [open, session, presets, focusSection])
 
   // The session's working directory is typed or picked, never browsed against
   // a paired host: this override sits at the top of the cwd chain and a path
@@ -607,16 +600,19 @@ export function SessionSettingsSheet({
               envBindings: envBindings.length > 0 ? envBindings : undefined,
             }
           : undefined
-      const modelPatch: Partial<ChatSession> = modelDirty
-        ? buildCoherentSessionModelPatch({
-            nextModel: form.model,
+      if (presetModel) {
+        await chooseSessionModel(
+          session.id,
+          buildCoherentSessionModelPatch({
+            nextModel: presetModel.model,
+            nextProvider: presetModel.providerId,
             session,
             settings: credentialSettings,
-            characterProviderId: character?.providerId,
+            inheritedProvider: character?.providerId,
           })
-        : {}
+        )
+      }
       await updateSession(session.id, {
-        ...modelPatch,
         systemPrompt: form.systemPrompt.trim() || undefined,
         workingDir: newWorkingDir || undefined,
         permissionMode: form.permissionMode,
@@ -649,21 +645,18 @@ export function SessionSettingsSheet({
 
   const presetFields = {
     systemPrompt: form.systemPrompt,
-    model: modelDirty ? form.model : builtinSessionModel,
+    model: presetModel?.model ?? builtinSessionModel,
     permissionMode: form.permissionMode,
     workingDir: form.workingDir,
   }
   const applyPresetWithStrategy = (preset: SystemPromptPreset, strategy: ApplyPresetStrategy) => {
-    const currentModel = presetFields.model
     const plan = buildPresetApplicationPlan(preset, presetFields, strategy, {
       sessionSkillIds: ephemeralSkillIds,
     })
-    if (plan.sessionPatch.model !== undefined && plan.sessionPatch.model !== currentModel) {
-      setModelDirty(true)
-    }
+    const { model, providerId } = plan.sessionPatch
+    if (model !== undefined) setPresetModel({ model, providerId })
     setForm((prev) => ({
       ...prev,
-      model: plan.sessionPatch.model ?? prev.model,
       systemPrompt: plan.sessionPatch.systemPrompt ?? prev.systemPrompt,
       workingDir: plan.sessionPatch.workingDir ?? prev.workingDir,
       permissionMode: plan.sessionPatch.permissionMode ?? prev.permissionMode,
@@ -717,14 +710,15 @@ export function SessionSettingsSheet({
   const effectiveExecutionSummary = useMemo(() => {
     if (!character) return null
     const policy = resolveAgentExecutionPolicy(character.executionPolicy, session.executionPolicy)
+    const { modelRouting } = character
     return {
-      planModel: resolveAgentModel("plan", character, undefined),
-      executeModel: resolveAgentModel("execute", character, undefined),
-      utilityModel: resolveAgentModel("utility", character, undefined),
+      planModel: modelRouting?.plan && modelLabel(agentModelTarget("plan", character)),
+      executeModel: modelLabel(agentModelTarget("execute", character)),
+      utilityModel: modelRouting?.utility && modelLabel(agentModelTarget("utility", character)),
       effort: session.effort ?? policy.effort,
       maxTurns: policy.maxTurns,
     }
-  }, [character, session.effort, session.executionPolicy])
+  }, [character, session.effort, session.executionPolicy, modelLabel])
 
   const effectiveMemoryScopes = useMemo(() => {
     const policy = resolveAgentMemoryPolicy({
@@ -956,7 +950,7 @@ export function SessionSettingsSheet({
               {runtime.kind === "builtin" && !builtInModelSelection.autoRequested ? (
                 <HeaderAccountSwitcher
                   session={session}
-                  characterProviderId={character?.providerId}
+                  providerId={builtInModelSelection.provider}
                   characterAccountIdOverride={character?.accountIdOverride}
                 />
               ) : null}
@@ -1161,7 +1155,18 @@ export function SessionSettingsSheet({
                   }
                   onSelectedEnvironmentChange={async (environmentId) => {
                     const executionContext = session.executionContext
-                      ? { ...session.executionContext, environmentId }
+                      ? {
+                          ...session.executionContext,
+                          environmentId,
+                          ...(session.executionContext.execution
+                            ? {
+                                execution: {
+                                  ...session.executionContext.execution,
+                                  environmentId,
+                                },
+                              }
+                            : {}),
+                        }
                       : createSessionExecutionContext({
                           sessionId: session.id,
                           projectId: activeProject.id,

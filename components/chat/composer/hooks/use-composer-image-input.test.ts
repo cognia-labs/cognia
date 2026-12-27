@@ -20,6 +20,7 @@ jest.mock("@/hooks/agent/use-external-agent-active-model", () => ({
 }))
 let mockRuntimeRef: { kind: string } = { kind: "builtin" }
 jest.mock("@/stores/agent/agent-runtime-store", () => ({
+  ...jest.requireActual("@/stores/agent/agent-runtime-store"),
   useRuntimeRefForSession: () => mockRuntimeRef,
 }))
 let mockProfileImages: string | undefined
@@ -33,6 +34,7 @@ jest.mock("@/lib/ai/agent/external/manager", () => ({
 jest.mock("@/lib/data-hooks/context", () => ({
   useOptionalCharacter: (id: string | null | undefined) =>
     id === "c_deepseek" ? { id, model: "deepseek-v4-pro", providerId: "deepseek" } : undefined,
+  useOptionalPresets: () => undefined,
 }))
 let mockHostTakesImages = true
 jest.mock("@/lib/ai/agent/external/runtimes/remote/remote-host-configs", () => ({
@@ -153,6 +155,32 @@ describe("useComposerImageInput", () => {
     expect(vision.result.current).toEqual({ accepted: true })
     const unknown = renderHook(() => useComposerImageInput(session("mystery-model", "custom-x")))
     expect(unknown.result.current).toEqual({ accepted: true })
+  })
+
+  it("accepts for an alias, which can route to a model that reads images", () => {
+    act(() => {
+      useSettingsStore.setState({
+        settings: {
+          providerSettings: { deepseek: { enabled: true, apiKey: "k" } },
+          modelMappings: [
+            {
+              id: "m1",
+              alias: "work",
+              enabled: true,
+              distribution: "priority",
+              providers: [
+                { providerId: "deepseek", modelId: "deepseek-v4-pro" },
+                { providerId: "anthropic", modelId: "claude-sonnet-5" },
+              ],
+            },
+          ],
+        },
+      } as never)
+    })
+    const { result } = renderHook(() =>
+      useComposerImageInput({ ...session("work", ""), providerOverride: undefined })
+    )
+    expect(result.current).toEqual({ accepted: true })
   })
 
   it("follows the app default when the conversation has no model of its own", () => {

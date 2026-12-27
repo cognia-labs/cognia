@@ -45,7 +45,10 @@ jest.mock("@/hooks/chat/use-plugin-slash-commands", () => ({
 }))
 
 const applyPresetSpy = jest.fn(async () => true)
-jest.mock("@/hooks/chat/use-apply-preset", () => ({ useApplyPreset: () => applyPresetSpy }))
+jest.mock("@/hooks/chat/use-apply-preset", () => ({
+  useApplyPreset: () => applyPresetSpy,
+  useWritePresetPlan: () => jest.fn(),
+}))
 
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import type { ReactNode } from "react"

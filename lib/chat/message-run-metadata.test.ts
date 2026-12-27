@@ -298,6 +298,11 @@ describe("buildRoutingRunMetadata", () => {
     })
   })
 
+  it("keeps why models were passed over, when any were", () => {
+    const rejected: RoutingPlan["rejected"] = [{ reasonCode: "context-window", count: 2 }]
+    expect(buildRoutingRunMetadata({ routingPlan: plan({ rejected }) })).toMatchObject({ rejected })
+  })
+
   it("prefers the plan's difficulty over the earlier autoRouting stamp, keeping score 0", () => {
     const withDifficulty = plan({
       difficulty: {
@@ -346,19 +351,6 @@ describe("buildRoutingRunMetadata", () => {
     })
     expect(meta).toMatchObject({ mode: "manual" })
     expect(meta).not.toHaveProperty("alias")
-  })
-
-  it("preserves unplanned Auto fallback attribution even without a routingPlan", () => {
-    expect(
-      buildRoutingRunMetadata({
-        routingDecision: { strategy: "reliability", reason: "auto-no-candidates-fallback" },
-      })
-    ).toEqual({
-      mode: "auto",
-      strategy: "reliability",
-      reasonCodes: ["auto-no-candidates-fallback"],
-      candidateCount: 1,
-    })
   })
 
   it("retains requested model, reported model, and fallback attribution on completed metadata", () => {

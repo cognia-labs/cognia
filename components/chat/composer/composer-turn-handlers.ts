@@ -142,6 +142,9 @@ export interface ComposerTurnContext {
   readSettings: () => AppSettings | null
 }
 
+/** What an action command may do to the composer it was typed in. */
+export type ComposerCommandAccess = Pick<SlashContext, "insertIntoDraft" | "openModelPicker">
+
 export async function runComposerSlashCommand(
   ctx: Pick<
     ComposerTurnContext,
@@ -158,7 +161,7 @@ export async function runComposerSlashCommand(
   cmd: SlashCommand,
   args: string,
   staged?: SlashStagedFiles,
-  insertIntoDraft?: SlashContext["insertIntoDraft"]
+  composer?: ComposerCommandAccess
 ): Promise<boolean> {
   const {
     session,
@@ -193,7 +196,7 @@ export async function runComposerSlashCommand(
       openSettings: onOpenSettings,
       setPermissionMode: (mode) => setPermissionMode(mode, session?.id ?? null),
       pushSystemMessage,
-      insertIntoDraft,
+      ...composer,
       ...(staged ? { stagedFiles: staged.files, consumeStagedFiles: staged.consume } : {}),
     }
     try {

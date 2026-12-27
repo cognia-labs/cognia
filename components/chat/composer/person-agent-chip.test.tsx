@@ -215,7 +215,11 @@ describe("PersonAgentChip", () => {
   it("resolves a conversation with no model of its own against the app default it is handed", () => {
     renderChip({
       session: {},
-      appDefaultModel: { defaultModel: "ark-pro", defaultProvider: "ark" },
+      appDefaultModel: {
+        defaultModel: "ark-pro",
+        defaultProvider: "ark",
+        customProviders: [{ id: "ark" } as never],
+      },
     })
     expect(mockPersonDefaultModel).toHaveBeenCalledWith(
       agents,

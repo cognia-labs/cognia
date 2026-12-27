@@ -30,15 +30,12 @@ import type { ChatSession } from "@cognia/agent-config-types"
 import { useRuntimeRefForSession } from "@/stores/agent/agent-runtime-store"
 import { useExternalAgentStore } from "@/stores/agent/external-agent-store"
 import { useSettingsStore } from "@/stores/settings"
-import {
-  useComposerCharacterId,
-  useNewChatDraftModelFields,
-  useNewChatDraftStore,
-} from "@/stores/chat/new-chat-draft-store"
+import { useComposerCharacterId } from "@/hooks/chat/use-composer-character-id"
+import { useNewChatDraftStore } from "@/stores/chat/new-chat-draft-store"
 import { useCogniaGatewayModels } from "@/hooks/agent/use-cognia-gateway-models"
 import { usePersonAgents } from "@/hooks/chat/use-person-agents"
 import { resolveExternalAgentModelSelection } from "@/lib/ai/agent/external/session/session-models"
-import { resolveEffectiveBuiltInModelSelection } from "@/lib/ai/app-default-model"
+import { useComposerModel } from "@/hooks/chat/use-composer-model"
 import { credentialsRequiredByImport } from "@/lib/ai/agent/external/lifecycle/credentials"
 import { useCharacter } from "@/lib/data-hooks/context"
 import { resolveAccountId } from "@/lib/ai/agent/execution/account-environment"
@@ -84,7 +81,6 @@ export function ComposerCredentialBadge({
   // model and per-agent models the first send starts on.
   const characterId = useComposerCharacterId(session)
   const character = useCharacter(characterId)
-  const draftModel = useNewChatDraftModelFields()
   const draftAgentModels = useNewChatDraftStore((s) =>
     session ? undefined : s.draft.externalAgentModels
   )
@@ -114,18 +110,12 @@ export function ComposerCredentialBadge({
       })
     : null
   const binding = selection?.cogniaModel
-  const builtInSelection = agentId
-    ? null
-    : resolveEffectiveBuiltInModelSelection({
-        session: session ?? draftModel,
-        character,
-        appSettings: settings,
-      })
+  const builtIn = useComposerModel(session)
   const providerId = agentId
     ? (binding?.providerId ?? null)
-    : builtInSelection?.autoRequested
+    : builtIn.autoRequested
       ? null
-      : (builtInSelection?.provider ?? "anthropic")
+      : builtIn.provider
   const hostOwned = runtime.kind === "host" || personAgents !== null
   const { keyOk } = useCredentialStatus({
     providerId:

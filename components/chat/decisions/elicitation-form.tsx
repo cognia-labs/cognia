@@ -19,6 +19,7 @@
 
 import { useTranslations } from "next-intl"
 import { ExternalLink, TriangleAlert } from "lucide-react"
+import { elicitationStringLengthError } from "@cognia/agent-runtime-kit/elicitation"
 
 import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
@@ -209,8 +210,7 @@ function isFieldConstraintValid(
     return true
   }
   if (schema.type === "string" && typeof value === "string" && value.length > 0) {
-    if (typeof schema.minLength === "number" && value.length < schema.minLength) return false
-    if (typeof schema.maxLength === "number" && value.length > schema.maxLength) return false
+    if (elicitationStringLengthError(value, schema)) return false
     if (schema.format === "email" && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) return false
     if (schema.format === "uri") {
       try {

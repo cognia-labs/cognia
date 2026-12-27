@@ -21,6 +21,7 @@ jest.mock("@/hooks/agent/use-external-agent-models", () => ({
 jest.mock("@/lib/data-hooks/context", () => ({
   useOptionalCharacter: (id: string | null | undefined) =>
     id === "c_quick" ? { id, model: "claude-haiku-4-5", providerId: "anthropic" } : undefined,
+  useOptionalPresets: () => undefined,
 }))
 jest.mock("@/hooks/agent/use-external-agent-active-model", () => ({
   useExternalAgentActiveModel: () => ({ modelId: undefined, model: undefined }),

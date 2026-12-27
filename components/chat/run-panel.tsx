@@ -112,7 +112,10 @@ import {
 } from "@/lib/chat/conversation-focus"
 import { useUIStore } from "@/stores/ui/ui-store"
 import { deriveRunRecord, toRunStatus } from "@/lib/chat/run-record"
-import { getLatestUsage } from "@/lib/usage/context-usage"
+import type { UIMessage } from "ai"
+import { getLatestWindowUsage } from "@/lib/usage/context-usage"
+import { composerReadSlice, selectVisibleMessages } from "@/stores/chat"
+import { useSessionContextSnapshot } from "@/stores/chat/session-context-store"
 import { useSettingsStore } from "@/stores/settings"
 import {
   aggregateRunBarUsage,
@@ -620,17 +623,33 @@ function RunPanelImpl({
   // signature (message count + latest usage ref, which only move a few times
   // per turn) instead of the `messages` array ref, which swaps every streamed
   // frame. `getLatestUsage` early-exits from the tail → O(1) per store set.
-  const [usageMsgCount, latestUsage] = useChatStore(
+  const storedContext = useSessionContextSnapshot(sessionId)
+  const [usageMsgCount, latestUsage, activeBranchByGroup] = useChatStore(
     useShallow((s) => {
-      const msgs = sessionId ? (s.sessions[sessionId]?.messages ?? undefined) : undefined
-      return [msgs?.length ?? 0, msgs ? getLatestUsage(msgs) : null] as const
+      if (!sessionId) return [0, null, undefined] as const
+      const slice = composerReadSlice(s, sessionId)
+      const msgs = slice.messages as UIMessage[]
+      const visible =
+        typeof selectVisibleMessages === "function"
+          ? selectVisibleMessages(msgs, slice.activeBranchByGroup ?? {})
+          : msgs
+      return [visible.length, getLatestWindowUsage(visible), slice.activeBranchByGroup] as const
     })
   )
-  const usageTotals = useMemo(
-    () => (needsLiveUsage(resolvedBar) ? aggregateRunBarUsage(messages) : EMPTY_RUN_BAR_USAGE),
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- the usage signature (count + latest usage) gates the O(n) walk; `messages` itself swaps every frame
-    [usageMsgCount, latestUsage, resolvedBar]
-  )
+  const usageTotals = useMemo(() => {
+    if (!needsLiveUsage(resolvedBar)) return EMPTY_RUN_BAR_USAGE
+    const msgs = messages as UIMessage[]
+    const visible =
+      typeof selectVisibleMessages === "function"
+        ? selectVisibleMessages(msgs, activeBranchByGroup ?? {})
+        : msgs
+    return aggregateRunBarUsage(visible, {
+      sdkUsage: storedContext?.sdkUsage,
+      fallbackWindowUsage: storedContext?.windowUsage,
+      modelId: storedContext?.modelId,
+    })
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the usage signature (count + latest usage + active branch) gates the O(n) walk; `messages` itself swaps every frame
+  }, [usageMsgCount, latestUsage, activeBranchByGroup, storedContext, resolvedBar])
 
   // Scroll back to a still-undelivered follow-up. Queued entries live in the
   // transcript now, and a long turn scrolls them away; the queue section is the

@@ -111,6 +111,8 @@ const SquadRunPartBody = memo(function SquadRunPartBody({ part, sessionId }: Pro
 
   const runHref = `/agent-runs?run=${encodeURIComponent(part.runId)}`
   const steps = view?.steps ?? []
+  const report = paired?.status === "completed" ? paired.report : undefined
+  const expandable = steps.length > 0 || !!report
   const runStatus = view?.run?.status
 
   return (
@@ -124,7 +126,7 @@ const SquadRunPartBody = memo(function SquadRunPartBody({ part, sessionId }: Pro
       onToggle={() => setOpen((v) => !v)}
       ariaLabel={part.squadName}
       testId="squad-run-part"
-      toggleTestId={steps.length > 0 ? "squad-run-activity-toggle" : undefined}
+      toggleTestId={expandable ? "squad-run-activity-toggle" : undefined}
       dataStatus={runStatus}
       lead={
         <span className="min-w-0 max-w-[45%] truncate text-xs font-medium text-foreground/80">
@@ -192,9 +194,7 @@ const SquadRunPartBody = memo(function SquadRunPartBody({ part, sessionId }: Pro
         )
       }
     >
-      {/* No steps yet → the objective already sits in the row's target slot,
-          so the row degrades to a static line with nothing to expand. */}
-      {steps.length > 0 ? (
+      {expandable ? (
         <div className="mb-1 space-y-2 border-l pl-3 pt-1">
           <p className="line-clamp-2 text-xs text-muted-foreground">{part.objective}</p>
           <ul className="space-y-1" data-testid="squad-run-activity-list">
@@ -215,6 +215,7 @@ const SquadRunPartBody = memo(function SquadRunPartBody({ part, sessionId }: Pro
               </li>
             ))}
           </ul>
+          {report && <p className="whitespace-pre-wrap break-words text-sm">{report}</p>}
         </div>
       ) : null}
     </ToolRowShell>

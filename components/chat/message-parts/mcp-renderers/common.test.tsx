@@ -14,6 +14,15 @@ import {
   useParsedOutput,
 } from "./common"
 
+import * as authorHelpers from "@cognia/plugin-sdk/api/tool-renderer"
+
+it("uses the SDK's MCP parsing and rendering helpers for built-in cards", () => {
+  expect(parseOutputJson).toBe(authorHelpers.parseOutputJson)
+  expect(hostOf).toBe(authorHelpers.hostOf)
+  expect(languageFromPath).toBe(authorHelpers.languageFromPath)
+  expect(blockMediaSrc).toBe(authorHelpers.blockMediaSrc)
+})
+
 describe("parseOutputJson", () => {
   it("returns null for null / undefined", () => {
     expect(parseOutputJson(null)).toBeNull()

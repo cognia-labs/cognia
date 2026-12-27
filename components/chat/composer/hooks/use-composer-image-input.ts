@@ -32,8 +32,7 @@ import { useExternalAgentModels } from "@/hooks/agent/use-external-agent-models"
 import { buildDeclaredCapabilityProfile } from "@/lib/ai/agent/external/capability/capability-profile"
 import { getExternalAgentManager } from "@/lib/ai/agent/external/manager"
 import { hostSupportsAttachmentTurns } from "@/lib/ai/agent/external/runtimes/remote/remote-host-configs"
-import { resolveEffectiveBuiltInModelSelection } from "@/lib/ai/app-default-model"
-import { useOptionalCharacter } from "@/lib/data-hooks/context"
+import { useComposerModel } from "@/hooks/chat/use-composer-model"
 import { resolveModelMeta } from "@/lib/ai/model-options"
 import {
   externalImageInputVerdict,
@@ -42,10 +41,6 @@ import {
 import { getAllProviders } from "@cognia/provider-types/provider"
 import { useExternalAgentStore } from "@/stores/agent/external-agent-store"
 import { useRuntimeRefForSession } from "@/stores/agent/agent-runtime-store"
-import {
-  useComposerCharacterId,
-  useNewChatDraftModelFields,
-} from "@/stores/chat/new-chat-draft-store"
 import { useSettingsStore } from "@/stores/settings"
 
 export type { ComposerImageInput } from "@/lib/chat/attachments/image-input"
@@ -70,15 +65,9 @@ export function useComposerImageInput(session: ChatSession | null | undefined): 
   const externalAgent = useExternalAgentStore((s) => (agentId ? s.agents[agentId] : undefined))
   const protocol = externalAgent?.protocol
   const userDeclared = externalAgent?.declaredCapabilities
-  // The conversation's character, or the welcome draft's (ADR-0270 §7).
-  const character = useOptionalCharacter(useComposerCharacterId(session))
-  const defaultModel = useSettingsStore((s) => s.settings?.defaultModel)
-  const defaultProvider = useSettingsStore((s) => s.settings?.defaultProvider)
-  const autoRouting = useSettingsStore((s) => s.settings?.autoRouting)
+  const builtIn = useComposerModel(session)
   const providerSettings = useSettingsStore((s) => s.settings?.providerSettings)
   const customProviders = useSettingsStore((s) => s.settings?.customProviders)
-  // With no conversation, the welcome draft's model (ADR-0270 §7) stands in.
-  const draftModel = useNewChatDraftModelFields()
 
   return useMemo(() => {
     if (agentId) {
@@ -104,17 +93,10 @@ export function useComposerImageInput(session: ChatSession | null | undefined): 
         modelName,
       })
     }
-    // The built-in lane, resolved via the shared precedence resolver (including
-    // character model/provider, Auto routing, and external-agent marker stripping).
-    const builtIn = resolveEffectiveBuiltInModelSelection({
-      session: session ?? draftModel,
-      character,
-      appSettings: { defaultModel, defaultProvider, autoRouting },
-    })
-    if (builtIn.autoRequested) return ACCEPTED
-    const modelId = builtIn.model
-    const providerId = builtIn.provider
-    if (!modelId || !providerId) return ACCEPTED
+    // Routing leaves out the models that take no images.
+    if (builtIn.autoRequested || builtIn.alias) return ACCEPTED
+    const { modelId, provider: providerId } = builtIn
+    if (!modelId) return ACCEPTED
     const meta = resolveModelMeta(providerId, modelId, providerSettings, customProviders)
     if (meta.supportsVision !== false) return ACCEPTED
     return {
@@ -134,13 +116,7 @@ export function useComposerImageInput(session: ChatSession | null | undefined): 
     connection,
     protocol,
     userDeclared,
-    character,
-    session?.model,
-    session?.providerOverride,
-    draftModel,
-    defaultModel,
-    defaultProvider,
-    autoRouting,
+    builtIn,
     providerSettings,
     customProviders,
   ])

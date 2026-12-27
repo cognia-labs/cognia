@@ -30,7 +30,9 @@ import {
   subscribeSandboxRuntimeAvailability,
 } from "@/lib/sandbox/runtime-availability"
 import { cn } from "@/lib/utils"
+import { getActiveRemoteEndpoint } from "@/lib/tauri/transport-routing"
 import { useRemoteHostStore } from "@/stores/remote-host/remote-host-store"
+import { useSettingsStore } from "@/stores/settings/settings-store"
 import type {
   SessionExecutionContext,
   SessionWorkspaceBaseSpec,
@@ -48,6 +50,7 @@ type SessionIsolationTier = "os-sandbox" | "full-host" | "no-sandbox-ssh"
 
 interface SessionEnvironmentChipProps {
   executionContext?: SessionExecutionContext
+  sandboxEnabled?: boolean
   onManage: () => void
 }
 
@@ -76,13 +79,16 @@ function baseLabel(
  */
 export function SessionEnvironmentChip({
   executionContext,
+  sandboxEnabled,
   onManage,
 }: SessionEnvironmentChipProps) {
   const t = useTranslations("chat.header.environment")
   const hasHover = useHasHover()
   const activeHostId = useRemoteHostStore((s) => s.activeHostId)
   const hosts = useRemoteHostStore((s) => s.hosts)
+  const sandboxDefaultEnabled = useSettingsStore((s) => s.settings?.sandboxDefaultEnabled ?? false)
   const activeHost = activeHostId ? hosts.find((h) => h.id === activeHostId) : undefined
+  const activeRemoteEndpoint = getActiveRemoteEndpoint()
   const runtimeAvailability = useSyncExternalStore(
     subscribeSandboxRuntimeAvailability,
     getSandboxRuntimeAvailability,
@@ -110,18 +116,20 @@ export function SessionEnvironmentChip({
   const conflict = state === "conflict"
   const modeLabel = t(`modes.${mode}`)
 
+  const isRemoteHost = Boolean(activeHost || activeRemoteEndpoint)
   const resolvedKind: SessionPlacementKind = sshBinding
     ? "lightweight-ssh"
-    : activeHost
+    : isRemoteHost
       ? "remote-host"
       : "local"
   const resolvedHostLabel = sshBinding
     ? (sshTrust.profile?.name.trim() ?? sshBinding.profileId)
-    : (activeHost?.label ?? "")
+    : (activeHost?.label ?? activeRemoteEndpoint?.baseUrl ?? "")
+  const effectiveSandboxEnabled = sandboxEnabled ?? sandboxDefaultEnabled
   const resolvedTier: SessionIsolationTier =
     resolvedKind === "lightweight-ssh"
       ? "no-sandbox-ssh"
-      : runtimeAvailability.os.available
+      : effectiveSandboxEnabled && runtimeAvailability.os.available
         ? "os-sandbox"
         : "full-host"
 

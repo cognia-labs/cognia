@@ -20,12 +20,21 @@ jest.mock("next-intl", () => ({
 // Drive the store selector off a mutable state object. The real `useShallow`
 // runs (not mocked) so the bail-out wrapping is exercised under render.
 // `getState` backs the signature-gated aggregate read in the component.
-let storeState: { messages: UIMessage[] }
-jest.mock("@/stores/chat", () => ({
-  useChatStore: Object.assign((sel: (s: { messages: UIMessage[] }) => unknown) => sel(storeState), {
-    getState: () => storeState,
-  }),
-}))
+let storeState: {
+  messages: UIMessage[]
+  activeSessionId?: string | null
+  sessions?: Record<string, { messages: UIMessage[]; activeBranchByGroup?: Record<string, string> }>
+  activeBranchByGroup?: Record<string, string>
+}
+jest.mock("@/stores/chat", () => {
+  const actual = jest.requireActual("@/stores/chat")
+  return {
+    ...actual,
+    useChatStore: Object.assign((sel: (s: typeof storeState) => unknown) => sel(storeState), {
+      getState: () => storeState,
+    }),
+  }
+})
 
 const tokens = (input: string, output: string) => `Tokens ${input}/${output}`
 
@@ -68,6 +77,45 @@ describe("SessionCostBadgeLive", () => {
     // 1500 in / 700 out, 0.12 cost.
     expect(screen.getByTestId("session-cost-trigger")).toHaveTextContent("Tokens 1.5K/700")
     expect(screen.getByTestId("session-cost-trigger")).toHaveTextContent("$0.1200")
+  })
+
+  it("reads the bound session slice in split view and ignores hidden branch siblings", () => {
+    const hidden = {
+      id: "a-old",
+      role: "assistant",
+      parts: [],
+      metadata: {
+        branchGroupId: "g1",
+        branchIndex: 0,
+        usage: { inputTokens: 9_000, outputTokens: 900, totalCostUsd: 9.0 },
+      },
+    } as unknown as UIMessage
+    const active = {
+      id: "a-new",
+      role: "assistant",
+      parts: [],
+      metadata: {
+        branchGroupId: "g1",
+        branchIndex: 1,
+        usage: { inputTokens: 400, outputTokens: 100, totalCostUsd: 0.02 },
+      },
+    } as unknown as UIMessage
+    storeState = {
+      activeSessionId: "s-focused",
+      messages: [msgWithUsage("other", { inputTokens: 50_000, outputTokens: 5_000 })],
+      sessions: {
+        "s-focused": {
+          messages: [msgWithUsage("other", { inputTokens: 50_000, outputTokens: 5_000 })],
+        },
+        "s-split": {
+          messages: [hidden, active],
+          activeBranchByGroup: { g1: "a-new" },
+        },
+      },
+    }
+    renderUI(<SessionCostBadgeLive sessionId="s-split" tokensLabel={tokens} />)
+    expect(screen.getByTestId("session-cost-trigger")).toHaveTextContent("Tokens 400/100")
+    expect(screen.getByTestId("session-cost-trigger")).toHaveTextContent("$0.0200")
   })
 })
 

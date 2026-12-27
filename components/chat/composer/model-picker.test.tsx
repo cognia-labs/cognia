@@ -4,7 +4,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { NextIntlClientProvider } from "next-intl"
-import { ModelPicker, __testing__ } from "./model-picker"
+import { ModelPicker } from "./model-picker"
 import {
   EMPTY_THINKING_SURFACE,
   externalAgentProviderId,
@@ -17,6 +17,8 @@ import { PROVIDERS } from "@cognia/provider-types/provider"
 import type { UserProviderSettings, CustomProviderSettings } from "@cognia/provider-types/provider"
 import type { AppSettings, ChatSession } from "@cognia/agent-config-types"
 import { DEFAULT_AUTO_ROUTING } from "@cognia/plugin-contract/types/routing/tool-route"
+import { mountWindowedRows } from "@/lib/testing/windowed-rows"
+import { collectModelOptions } from "@/lib/ai/model-options"
 import { getSession, updateSession, updateSessionAgentModel } from "@/lib/db/sessions"
 import { waitForModelSelection } from "@/lib/chat/model-selection"
 import { detectHostProfile } from "@/lib/platform/capabilities"
@@ -30,6 +32,8 @@ let mockPickerCharacter: import("@cognia/agent-config-types").Character | undefi
 jest.mock("@/lib/data-hooks/context", () => ({
   ...jest.requireActual("@/lib/data-hooks/context"),
   useCharacter: () => mockPickerCharacter,
+  useOptionalCharacter: () => mockPickerCharacter,
+  useOptionalPresets: () => undefined,
 }))
 
 // The picker persists model switches through the Dexie sessions table —
@@ -158,7 +162,18 @@ beforeAll(() => {
   if (!Element.prototype.scrollIntoView) Element.prototype.scrollIntoView = () => {}
 })
 
-const { collectModelOptions, groupByProvider } = __testing__
+mountWindowedRows()
+
+/** What the store does with a save, for a `save` that a test holds or refuses. */
+type SettingsPatch = Parameters<ReturnType<typeof useSettingsStore.getState>["save"]>[0]
+const applySave = async (patch: SettingsPatch) => {
+  useSettingsStore.setState((state) => ({
+    settings: {
+      ...state.settings!,
+      ...(typeof patch === "function" ? patch(state.settings!) : patch),
+    },
+  }))
+}
 
 describe("collectModelOptions", () => {
   it("falls back to the built-in anthropic catalog when nothing is configured", () => {
@@ -180,7 +195,7 @@ describe("collectModelOptions", () => {
     expect(openai.map((o) => o.modelId)).toContain(PROVIDERS.openai.defaultModel)
   })
 
-  it("prefers user-configured models over the catalog fallback", () => {
+  it("keeps the catalog beside a default model the catalog does not know", () => {
     const providerSettings: Record<string, UserProviderSettings> = {
       anthropic: {
         enabled: true,
@@ -188,7 +203,7 @@ describe("collectModelOptions", () => {
       } as unknown as UserProviderSettings,
     }
     const opts = collectModelOptions(providerSettings, undefined)
-    expect(opts).toHaveLength(1)
+    expect(opts.map((o) => o.modelId)).toContain(PROVIDERS.anthropic.defaultModel)
     expect(opts[0]).toMatchObject({
       providerId: "anthropic",
       modelId: "claude-custom-model",
@@ -218,7 +233,7 @@ describe("collectModelOptions", () => {
       } as unknown as UserProviderSettings,
     }
     const opts = collectModelOptions(providerSettings, undefined)
-    expect(opts.map((o) => o.providerId)).toEqual(["anthropic"])
+    expect(new Set(opts.map((o) => o.providerId))).toEqual(new Set(["anthropic"]))
   })
 
   it("includes the defaultModel even when no whitelist is set", () => {
@@ -229,21 +244,17 @@ describe("collectModelOptions", () => {
       } as unknown as UserProviderSettings,
     }
     const opts = collectModelOptions(providerSettings, undefined)
-    expect(opts).toHaveLength(1)
     expect(opts[0]).toMatchObject({ providerId: "anthropic", modelId: "claude-3-5-sonnet" })
     expect(opts[0].providerName).toBe(PROVIDERS.anthropic.name)
   })
 
-  it("merges enabledModels and discoveredModels without duplicates", () => {
+  it("offers exactly the enabled list, plus the default, when one is set", () => {
     const providerSettings: Record<string, UserProviderSettings> = {
       openai: {
         enabled: true,
         defaultModel: "gpt-4o-mini",
         enabledModels: ["gpt-4o", "gpt-4o-mini"],
-        discoveredModels: [
-          { id: "gpt-4o-mini" }, // duplicate of enabledModels
-          { id: "o1-preview" }, // unique
-        ],
+        discoveredModels: [{ id: "gpt-4o-mini" }, { id: "o1-preview" }],
       } as unknown as UserProviderSettings,
     }
     const opts = collectModelOptions(providerSettings, undefined)
@@ -251,7 +262,8 @@ describe("collectModelOptions", () => {
       .filter((o) => o.providerId === "openai")
       .map((o) => o.modelId)
       .sort()
-    expect(ids).toEqual(["gpt-4o", "gpt-4o-mini", "o1-preview"])
+    // The user left o1-preview out of the list, so discovering it adds nothing.
+    expect(ids).toEqual(["gpt-4o", "gpt-4o-mini"])
   })
 
   it("includes custom providers after built-ins", () => {
@@ -267,7 +279,7 @@ describe("collectModelOptions", () => {
         name: "My Server",
         enabled: true,
         defaultModel: "llama-3.3-70b",
-        models: [{ id: "llama-3.3-70b" }, { id: "qwen2.5-32b" }],
+        customModels: ["llama-3.3-70b", "qwen2.5-32b"],
       } as unknown as CustomProviderSettings,
     ]
     const opts = collectModelOptions(providerSettings, customProviders)
@@ -301,49 +313,6 @@ describe("collectModelOptions", () => {
     const opts = collectModelOptions(undefined, customProviders)
     const raw = opts.find((o) => o.providerId === "raw-id")
     expect(raw?.providerName).toBe("raw-id")
-  })
-})
-
-describe("groupByProvider", () => {
-  it("returns an empty list for no options", () => {
-    expect(groupByProvider([])).toEqual([])
-  })
-
-  it("preserves insertion order across providers and models", () => {
-    const groups = groupByProvider([
-      {
-        providerId: "anthropic",
-        providerName: "Anthropic",
-        modelId: "claude-3-5-sonnet",
-        modelName: "Claude 3.5 Sonnet",
-      },
-      { providerId: "openai", providerName: "OpenAI", modelId: "gpt-4o", modelName: "GPT-4o" },
-      {
-        providerId: "anthropic",
-        providerName: "Anthropic",
-        modelId: "claude-3-5-haiku",
-        modelName: "Claude 3.5 Haiku",
-      },
-      {
-        providerId: "openai",
-        providerName: "OpenAI",
-        modelId: "gpt-4o-mini",
-        modelName: "GPT-4o Mini",
-      },
-    ])
-    expect(groups.map((g) => g.providerId)).toEqual(["anthropic", "openai"])
-    expect(groups[0].models.map((m) => m.id)).toEqual(["claude-3-5-sonnet", "claude-3-5-haiku"])
-    expect(groups[1].models.map((m) => m.id)).toEqual(["gpt-4o", "gpt-4o-mini"])
-    // Display names ride along with the ids.
-    expect(groups[0].models[0].name).toBe("Claude 3.5 Sonnet")
-  })
-
-  it("dedupes duplicate models within the same provider", () => {
-    const groups = groupByProvider([
-      { providerId: "openai", providerName: "OpenAI", modelId: "gpt-4o", modelName: "GPT-4o" },
-      { providerId: "openai", providerName: "OpenAI", modelId: "gpt-4o", modelName: "GPT-4o" },
-    ])
-    expect(groups[0].models.map((m) => m.id)).toEqual(["gpt-4o"])
   })
 })
 
@@ -432,7 +401,18 @@ describe("trigger rendering (narrow-container truncation)", () => {
 })
 
 describe("friendly name rendering", () => {
-  beforeEach(() => mockedUpdateSession.mockClear())
+  beforeEach(() => {
+    mockedUpdateSession.mockClear()
+    useSettingsStore.setState({
+      settings: {
+        providerSettings: { anthropic: { enabled: true, apiKey: "sk-ant" } },
+        customProviders: [],
+      },
+    } as never)
+  })
+  afterEach(() => {
+    useSettingsStore.setState({ settings: undefined as never })
+  })
 
   const defaultModel = PROVIDERS.anthropic.defaultModel
   const defaultName = PROVIDERS.anthropic.models.find((m) => m.id === defaultModel)?.name
@@ -485,12 +465,10 @@ describe("friendly name rendering", () => {
     )
   })
 
-  it("falls back to a same-id option from another provider for the trigger label", () => {
-    if (!defaultName || defaultName === defaultModel) return
-    // The session pins a different provider than the catalog model belongs to:
-    // the exact (id+provider) match misses, so the id-only match supplies the name.
+  it("shows the raw id when the pinned provider does not list the model", () => {
+    // Another provider's name for the same id would hide which one is pinned.
     renderPicker({ ...session, providerOverride: "openai" })
-    expect(screen.getByRole("button").textContent).toContain(defaultName)
+    expect(screen.getByRole("button").textContent).toContain(defaultModel)
   })
 
   it("omits the secondary id line for a model whose name equals its id", () => {
@@ -507,123 +485,6 @@ describe("friendly name rendering", () => {
     } finally {
       useSettingsStore.setState({ settings: undefined as never })
     }
-  })
-})
-
-describe("active model positioning", () => {
-  const session: ChatSession = {
-    id: "ses_positioning",
-    title: "t",
-    kind: "direct",
-    model: "model-twenty",
-    providerOverride: "anthropic",
-    createdAt: 0,
-    updatedAt: 0,
-  }
-
-  beforeEach(() => {
-    useSettingsStore.setState({
-      settings: {
-        providerSettings: {
-          anthropic: {
-            enabled: true,
-            defaultModel: "model-one",
-            enabledModels: Array.from({ length: 20 }, (_, index) =>
-              index === 19 ? "model-twenty" : `model-${index + 1}`
-            ),
-          },
-        },
-      } as never,
-    })
-  })
-
-  afterEach(() => {
-    useSettingsStore.setState({ settings: undefined as never })
-    jest.restoreAllMocks()
-  })
-
-  it("aligns the active model once per open without reacting to manual scrolling", () => {
-    const scrollIntoView = jest
-      .spyOn(Element.prototype, "scrollIntoView")
-      .mockImplementation(() => undefined)
-
-    render(
-      <NextIntlClientProvider locale="en" messages={enMessages}>
-        <TooltipProvider>
-          <ModelPicker session={session} />
-        </TooltipProvider>
-      </NextIntlClientProvider>
-    )
-
-    const trigger = screen.getByRole("button", { name: /switch model/i })
-    fireEvent.click(trigger)
-
-    const activeItems = () =>
-      screen
-        .getAllByText("model-twenty")
-        .map((element) => element.closest("[cmdk-item]"))
-        .filter((element) => element !== null)
-    const activeItem = activeItems()[0]
-    expect(activeItem).not.toBeNull()
-    const activeCalls = () =>
-      scrollIntoView.mock.contexts.filter(
-        (context) =>
-          context instanceof Element &&
-          context.hasAttribute("cmdk-item") &&
-          context.textContent?.includes("model-twenty")
-      ).length
-
-    expect(activeCalls()).toBe(1)
-    expect(scrollIntoView).toHaveBeenCalledWith({ behavior: "auto", block: "center" })
-
-    fireEvent.scroll(screen.getByRole("listbox"))
-    expect(activeCalls()).toBe(1)
-
-    const searchInput = screen.getByPlaceholderText("Search models…")
-    fireEvent.change(searchInput, { target: { value: "no matching model" } })
-    expect(activeItems()).toHaveLength(0)
-    fireEvent.change(searchInput, { target: { value: "" } })
-    expect(activeItems()).toHaveLength(1)
-    expect(activeCalls()).toBe(1)
-
-    fireEvent.click(trigger)
-    fireEvent.click(trigger)
-    expect(activeCalls()).toBe(2)
-  })
-
-  it("positions the Auto row when Auto is selected", () => {
-    useSettingsStore.setState((state) => ({
-      settings: { ...state.settings!, autoRouting: { ...DEFAULT_AUTO_ROUTING, enabled: true } },
-    }))
-    const scrollIntoView = jest
-      .spyOn(Element.prototype, "scrollIntoView")
-      .mockImplementation(() => undefined)
-
-    render(
-      <NextIntlClientProvider locale="en" messages={enMessages}>
-        <TooltipProvider>
-          <ModelPicker session={{ ...session, model: "auto", providerOverride: undefined }} />
-        </TooltipProvider>
-      </NextIntlClientProvider>
-    )
-
-    fireEvent.click(screen.getByRole("button", { name: /switch model/i }))
-    const autoItem = screen
-      .getAllByText("Auto")
-      .map((element) => element.closest("[cmdk-item]"))
-      .find((element) => element !== null)
-
-    expect(autoItem).not.toBeNull()
-    const centeredAutoCalls = scrollIntoView.mock.contexts.filter((context, index) => {
-      const options = scrollIntoView.mock.calls[index]?.[0]
-      return (
-        context === autoItem &&
-        typeof options === "object" &&
-        options.behavior === "auto" &&
-        options.block === "center"
-      )
-    })
-    expect(centeredAutoCalls).toHaveLength(1)
   })
 })
 
@@ -771,7 +632,10 @@ describe("explicit Auto routing selection", () => {
     mockHostProfile.mockReturnValue("desktop")
     mockCloseSession.mockImplementationOnce(() => reset)
     useSettingsStore.setState({
-      settings: { autoRouting: { ...DEFAULT_AUTO_ROUTING, enabled: true } } as AppSettings,
+      settings: {
+        providerSettings: { anthropic: { enabled: true, apiKey: "sk-ant" } },
+        autoRouting: { ...DEFAULT_AUTO_ROUTING, enabled: true },
+      } as unknown as AppSettings,
       save: jest.fn(async () => undefined),
     })
     renderPicker(session)
@@ -801,7 +665,10 @@ describe("explicit Auto routing selection", () => {
 
   it("rolls back a concrete session choice when its save fails", async () => {
     useSettingsStore.setState({
-      settings: { autoRouting: { ...DEFAULT_AUTO_ROUTING, enabled: true } } as AppSettings,
+      settings: {
+        providerSettings: { anthropic: { enabled: true, apiKey: "sk-ant" } },
+        autoRouting: { ...DEFAULT_AUTO_ROUTING, enabled: true },
+      } as unknown as AppSettings,
       save: jest.fn(async () => undefined),
     })
     mockedUpdateSession.mockRejectedValueOnce(new Error("Manual write failed"))
@@ -819,14 +686,13 @@ describe("explicit Auto routing selection", () => {
   })
 
   it("keeps disabled inherited Auto disabled when the session write fails", async () => {
-    const save = jest.fn(async (patch: Partial<AppSettings>) => {
-      useSettingsStore.setState((state) => ({ settings: { ...state.settings!, ...patch } }))
-    })
+    const save = jest.fn(applySave)
     useSettingsStore.setState({
       settings: {
+        providerSettings: { anthropic: { enabled: true, apiKey: "sk-ant" } },
         defaultModel: PROVIDERS.anthropic.defaultModel,
         autoRouting: { ...DEFAULT_AUTO_ROUTING, enabled: false, defaultSelection: "auto" },
-      } as AppSettings,
+      } as unknown as AppSettings,
       save,
     })
     mockedUpdateSession.mockRejectedValueOnce(new Error("Session write failed"))
@@ -849,9 +715,10 @@ describe("explicit Auto routing selection", () => {
       .mockResolvedValueOnce({ ...session, model: "auto", providerOverride: undefined })
     useSettingsStore.setState({
       settings: {
+        providerSettings: { anthropic: { enabled: true, apiKey: "sk-ant" } },
         defaultModel: session.model,
         autoRouting: { ...DEFAULT_AUTO_ROUTING, enabled: false },
-      } as AppSettings,
+      } as unknown as AppSettings,
       save: jest.fn(async () => {
         throw new Error("Settings write failed")
       }),
@@ -913,15 +780,15 @@ describe("explicit Auto routing selection", () => {
     const pending = new Promise<void>((resolve) => {
       finishSave = resolve
     })
-    const save = jest.fn(async (patch: Partial<AppSettings>) => {
+    const save = jest.fn(async (patch: SettingsPatch) => {
       await pending
-      useSettingsStore.setState((state) => ({ settings: { ...state.settings!, ...patch } }))
+      await applySave(patch)
     })
     useSettingsStore.setState({
       settings: {
         defaultModel: PROVIDERS.anthropic.defaultModel,
         autoRouting: { ...DEFAULT_AUTO_ROUTING, enabled: false },
-      } as AppSettings,
+      } as unknown as AppSettings,
       save,
     })
     renderPicker(null)
@@ -947,16 +814,12 @@ describe("explicit Auto routing selection", () => {
     const pending = new Promise<void>((_resolve, reject) => {
       rejectSave = reject
     })
-    const save = jest
-      .fn(async (patch: Partial<AppSettings>) => {
-        useSettingsStore.setState((state) => ({ settings: { ...state.settings!, ...patch } }))
-      })
-      .mockImplementationOnce(() => pending)
+    const save = jest.fn(applySave).mockImplementationOnce(() => pending)
     useSettingsStore.setState({
       settings: {
         defaultModel: PROVIDERS.anthropic.defaultModel,
         autoRouting: { ...DEFAULT_AUTO_ROUTING, enabled: false },
-      } as AppSettings,
+      } as unknown as AppSettings,
       save,
     })
     renderPicker(null)
@@ -983,18 +846,19 @@ describe("explicit Auto routing selection", () => {
       finishSave = resolve
     })
     let queue = Promise.resolve()
-    const save = jest.fn((patch: Partial<AppSettings>) => {
+    const save = jest.fn((patch: SettingsPatch) => {
       queue = queue.then(async () => {
-        if (patch.autoRouting?.enabled === true) await pending
-        useSettingsStore.setState((state) => ({ settings: { ...state.settings!, ...patch } }))
+        await pending
+        await applySave(patch)
       })
       return queue
     })
     useSettingsStore.setState({
       settings: {
+        providerSettings: { anthropic: { enabled: true, apiKey: "sk-ant" } },
         defaultModel: PROVIDERS.anthropic.defaultModel,
         autoRouting: { ...DEFAULT_AUTO_ROUTING, enabled: false },
-      } as AppSettings,
+      } as unknown as AppSettings,
       save,
     })
     const first = renderPicker(null)
@@ -1026,16 +890,13 @@ describe("explicit Auto routing selection", () => {
     const pending = new Promise<void>((_resolve, reject) => {
       rejectSave = reject
     })
-    const save = jest
-      .fn(async (patch: Partial<AppSettings>) => {
-        useSettingsStore.setState((state) => ({ settings: { ...state.settings!, ...patch } }))
-      })
-      .mockImplementationOnce(() => pending)
+    const save = jest.fn(applySave).mockImplementationOnce(() => pending)
     useSettingsStore.setState({
       settings: {
+        providerSettings: { anthropic: { enabled: true, apiKey: "sk-ant" } },
         defaultModel: PROVIDERS.anthropic.defaultModel,
         autoRouting: { ...DEFAULT_AUTO_ROUTING, enabled: false },
-      } as AppSettings,
+      } as unknown as AppSettings,
       save,
     })
     renderPicker(null)
@@ -1060,14 +921,12 @@ describe("explicit Auto routing selection", () => {
   })
 
   it("turns routing on for Auto before a session exists, keeps the pick in the draft, and shows it after remount", async () => {
-    const save = jest.fn(async (patch: Partial<AppSettings>) => {
-      useSettingsStore.setState((state) => ({ settings: { ...state.settings!, ...patch } }))
-    })
+    const save = jest.fn(applySave)
     useSettingsStore.setState({
       settings: {
         defaultProvider: "anthropic",
         defaultModel: PROVIDERS.anthropic.defaultModel,
-      } as AppSettings,
+      } as unknown as AppSettings,
       save,
     })
     const first = renderPicker(null)
@@ -1076,7 +935,7 @@ describe("explicit Auto routing selection", () => {
     await act(async () => {
       await waitForModelSelection(null)
     })
-    expect(save).toHaveBeenCalledWith({ autoRouting: expect.objectContaining({ enabled: true }) })
+    expect(useSettingsStore.getState().settings?.autoRouting?.enabled).toBe(true)
     expect(useSettingsStore.getState().settings?.autoRouting?.defaultSelection).not.toBe("auto")
     expect(welcomeDraft()).toEqual({ model: "auto" })
     expect(mockedUpdateSession).not.toHaveBeenCalled()
@@ -1089,13 +948,12 @@ describe("explicit Auto routing selection", () => {
   })
 
   it("keeps a pre-session concrete pick in the draft while the default stays Auto", async () => {
-    const save = jest.fn(async (patch: Partial<AppSettings>) => {
-      useSettingsStore.setState((state) => ({ settings: { ...state.settings!, ...patch } }))
-    })
+    const save = jest.fn(applySave)
     useSettingsStore.setState({
       settings: {
+        providerSettings: { anthropic: { enabled: true, apiKey: "sk-ant" } },
         autoRouting: { ...DEFAULT_AUTO_ROUTING, enabled: true, defaultSelection: "auto" },
-      } as AppSettings,
+      } as unknown as AppSettings,
       save,
     })
     const first = renderPicker(null)
@@ -1117,7 +975,7 @@ describe("explicit Auto routing selection", () => {
     useSettingsStore.setState({
       settings: {
         autoRouting: { ...DEFAULT_AUTO_ROUTING, enabled: true, defaultSelection: "auto" },
-      } as AppSettings,
+      } as unknown as AppSettings,
     })
     const first = renderPicker({ ...session, model: undefined })
     expect(screen.getByRole("button")).toHaveTextContent("Auto")
@@ -1126,18 +984,19 @@ describe("explicit Auto routing selection", () => {
     expect(screen.getByRole("button")).not.toHaveTextContent("Auto")
   })
 
-  it("stops displaying an optimistic Auto selection when routing is disabled", () => {
+  it("stops displaying a saved Auto selection when routing is disabled", async () => {
     useSettingsStore.setState({
       settings: {
         defaultProvider: "anthropic",
         defaultModel: PROVIDERS.anthropic.defaultModel,
         autoRouting: { ...DEFAULT_AUTO_ROUTING, enabled: true },
-      } as AppSettings,
+      } as unknown as AppSettings,
       save: jest.fn(async () => undefined),
     })
     renderPicker({ ...session, model: "auto" })
     fireEvent.click(screen.getByRole("button"))
     fireEvent.click(screen.getByRole("option", { name: /^Auto/ }))
+    await act(() => waitForModelSelection(session.id))
     expect(screen.getByRole("button")).toHaveTextContent("Auto")
     act(() => {
       useSettingsStore.setState((state) => ({
@@ -1168,15 +1027,13 @@ describe("explicit Auto routing selection", () => {
   })
 
   it("selecting the Auto row enables routing and stores a session-level selection", async () => {
-    const save = jest.fn(async () => undefined)
+    const save = jest.fn(applySave)
     useSettingsStore.setState({ settings: { autoRouting: { enabled: false } } as never, save })
     renderPicker()
     fireEvent.click(screen.getByRole("button")) // open the popover
     fireEvent.click(screen.getByRole("option", { name: /^Auto/ }))
     await waitFor(() =>
-      expect(save).toHaveBeenCalledWith({
-        autoRouting: expect.objectContaining({ enabled: true }),
-      })
+      expect(useSettingsStore.getState().settings?.autoRouting?.enabled).toBe(true)
     )
     await waitFor(() =>
       expect(mockedUpdateSession).toHaveBeenCalledWith(
@@ -1187,19 +1044,17 @@ describe("explicit Auto routing selection", () => {
   })
 
   it("starts from the existing default Auto policy when no Auto block is stored", async () => {
-    const save = jest.fn(async () => undefined)
+    const save = jest.fn(applySave)
     useSettingsStore.setState({ settings: {} as never, save })
     renderPicker()
     fireEvent.click(screen.getByRole("button"))
     fireEvent.click(screen.getByRole("option", { name: /^Auto/ }))
 
     await waitFor(() =>
-      expect(save).toHaveBeenCalledWith({
-        autoRouting: expect.objectContaining({
-          enabled: true,
-          defaultSelection: "manual",
-          strategy: "reliability",
-        }),
+      expect(useSettingsStore.getState().settings?.autoRouting).toMatchObject({
+        enabled: true,
+        defaultSelection: "manual",
+        strategy: "reliability",
       })
     )
   })
@@ -1274,8 +1129,8 @@ describe("live model switch", () => {
           defaultProvider: "anthropic",
           defaultModel: PROVIDERS.anthropic.defaultModel,
           providerSettings: {
-            anthropic: { enabled: true },
-            openai: { enabled: true },
+            anthropic: { enabled: true, apiKey: "sk-ant" },
+            openai: { enabled: true, apiKey: "sk-openai" },
           },
         } as never,
       })
@@ -1793,7 +1648,14 @@ describe("an external agent's own models", () => {
     mockAgentModels.agentId = null
     mockAgentModels.surface = null
     const save = jest.fn()
-    act(() => useSettingsStore.setState({ save } as never))
+    act(() =>
+      useSettingsStore.setState({
+        settings: {
+          providerSettings: { anthropic: { enabled: true, apiKey: "sk-ant" } },
+        },
+        save,
+      } as never)
+    )
     const other = PROVIDERS.anthropic.models.find(
       (model) => model.id !== PROVIDERS.anthropic.defaultModel
     )!
@@ -1820,6 +1682,7 @@ describe("an external agent's own models", () => {
       useSettingsStore.setState({
         settings: {
           ...useSettingsStore.getState().settings,
+          providerSettings: { anthropic: { enabled: true, apiKey: "sk-ant" } },
           defaultProvider: "anthropic",
           defaultModel: PROVIDERS.anthropic.defaultModel,
         },
@@ -1868,6 +1731,7 @@ describe("an external agent's own models", () => {
         useSettingsStore.setState({
           settings: {
             ...useSettingsStore.getState().settings,
+            providerSettings: { anthropic: { enabled: true, apiKey: "sk-ant" } },
             defaultProvider: "anthropic",
             defaultModel: PROVIDERS.anthropic.defaultModel,
             autoRouting: undefined,
@@ -1908,9 +1772,7 @@ describe("an external agent's own models", () => {
     })
 
     it("keeps Auto as a pick even when Auto is the default, since the character's model wins", async () => {
-      const save = jest.fn(async (patch: Partial<AppSettings>) => {
-        useSettingsStore.setState((state) => ({ settings: { ...state.settings!, ...patch } }))
-      })
+      const save = jest.fn(applySave)
       useSettingsStore.setState((state) => ({
         settings: {
           ...state.settings!,
@@ -2434,7 +2296,7 @@ describe("an org member's shared Host (P6g)", () => {
     expect(screen.getAllByText("ark-deepseek-pro").length).toBeGreaterThan(0)
   })
 
-  it("sends a pick to the Host as the conversation's next model, not to this device", async () => {
+  it("sends a pick to the Host as the conversation's next model, not to an engine on this device", async () => {
     member()
     renderPicker(memberSession)
     fireEvent.click(screen.getByRole("button"))
@@ -2446,7 +2308,13 @@ describe("an org member's shared Host (P6g)", () => {
       })
     )
     await waitForModelSelection("ses_member")
-    expect(mockedUpdateSession).not.toHaveBeenCalled()
+    // This device's copy of the row follows, so the chip and the next send agree
+    // before the Host's own row arrives.
+    expect(mockedUpdateSession).toHaveBeenCalledTimes(1)
+    expect(mockedUpdateSession).toHaveBeenCalledWith(
+      "ses_member",
+      expect.objectContaining({ model: "ark-deepseek-pro", providerOverride: "deepseek" })
+    )
     expect(mockSetSessionModel).not.toHaveBeenCalled()
     expect(mockCloseSession).not.toHaveBeenCalled()
     // The pick shows until the Host's row arrives with it.
@@ -2660,5 +2528,269 @@ it("allows resetting a pinned session back to its inherited default", async () =
   expect(mockedUpdateSession).toHaveBeenCalledWith("reset-inherit", {
     model: undefined,
     providerOverride: undefined,
+  })
+})
+
+describe("WP-2 unconfigured and sole-provider default rendering", () => {
+  afterEach(() => {
+    act(() => {
+      useSettingsStore.setState({ settings: undefined as never })
+    })
+  })
+
+  it("renders honest unconfigured prompt instead of Claude Sonnet when zero providers are configured", () => {
+    useSettingsStore.setState({
+      settings: {
+        providerSettings: {},
+        customProviders: [],
+      } as unknown as AppSettings,
+    })
+    render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <TooltipProvider>
+          <ModelPicker session={null} />
+        </TooltipProvider>
+      </NextIntlClientProvider>
+    )
+    const trigger = screen.getByRole("button")
+    expect(trigger).toHaveTextContent(enMessages.chat.composer.modelPicker.noModelConfigured)
+    expect(trigger.textContent).not.toContain("Claude")
+  })
+
+  it("asks for a choice when two providers are ready and neither is the default", () => {
+    useSettingsStore.setState({
+      settings: {
+        providerSettings: {
+          openai: { enabled: true, apiKey: "sk-openai" },
+          deepseek: { enabled: true, apiKey: "sk-deepseek" },
+        },
+        customProviders: [],
+      } as unknown as AppSettings,
+    })
+    render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <TooltipProvider>
+          <ModelPicker session={null} />
+        </TooltipProvider>
+      </NextIntlClientProvider>
+    )
+    expect(screen.getByRole("button")).toHaveTextContent(
+      enMessages.chat.composer.modelPicker.chooseModel
+    )
+  })
+
+  it("derives the sole ready OpenAI provider default in memory without mutating persisted settings", () => {
+    const save = jest.fn(async () => undefined)
+    useSettingsStore.setState({
+      settings: {
+        providerSettings: {
+          openai: { enabled: true, apiKey: "sk-openai" },
+        },
+        customProviders: [],
+      } as unknown as AppSettings,
+      save,
+    })
+    render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <TooltipProvider>
+          <ModelPicker session={null} />
+        </TooltipProvider>
+      </NextIntlClientProvider>
+    )
+    const trigger = screen.getByRole("button")
+    const openaiDefaultName =
+      PROVIDERS.openai.models.find((m) => m.id === PROVIDERS.openai.defaultModel)?.name ??
+      PROVIDERS.openai.defaultModel
+    expect(trigger).toHaveTextContent(openaiDefaultName)
+    expect(trigger.textContent).not.toContain("Claude")
+    expect(save).not.toHaveBeenCalled()
+    expect(useSettingsStore.getState().settings?.defaultProvider).toBeUndefined()
+  })
+})
+
+describe("an alias as the conversation's model", () => {
+  const strings = enMessages.chat.composer.modelPicker
+  const session: ChatSession = {
+    id: "ses_alias",
+    title: "t",
+    kind: "direct",
+    model: PROVIDERS.anthropic.defaultModel,
+    providerOverride: "anthropic",
+    createdAt: 0,
+    updatedAt: 0,
+  }
+  const seed = (over: Partial<AppSettings> = {}) =>
+    useSettingsStore.setState({
+      settings: {
+        defaultProvider: "anthropic",
+        defaultModel: PROVIDERS.anthropic.defaultModel,
+        providerSettings: {
+          anthropic: { enabled: true, apiKey: "sk-ant" },
+          openai: { enabled: true, apiKey: "sk-openai" },
+        },
+        modelMappings: [
+          {
+            id: "m1",
+            alias: "work",
+            enabled: true,
+            distribution: "priority",
+            providers: [{ providerId: "openai", modelId: PROVIDERS.openai.defaultModel }],
+          },
+        ],
+        ...over,
+      } as unknown as AppSettings,
+    })
+  const renderPicker = (row: ChatSession | null) =>
+    render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <TooltipProvider>
+          <ModelPicker session={row} />
+        </TooltipProvider>
+      </NextIntlClientProvider>
+    )
+  const chip = () => screen.getByRole("button", { name: /switch model/i })
+
+  beforeEach(() => {
+    mockEnqueueHostStateIntent.mockResolvedValue(null)
+    mockedUpdateSession.mockClear()
+    mockSetSessionModel.mockClear()
+    mockCloseSession.mockClear()
+    mockHostProfile.mockReturnValue("desktop")
+    seed()
+  })
+  afterEach(() => {
+    mockHostProfile.mockReturnValue("web-standalone")
+    act(() => useSettingsStore.setState({ settings: undefined as never }))
+  })
+
+  it("is stored without a provider, and the running engine starts over", async () => {
+    ;(toast.info as jest.Mock).mockClear()
+    renderPicker({
+      ...session,
+      engineSession: { engine: "claude-agent-sdk", nativeId: "sdk-live-1" },
+    } as ChatSession)
+    fireEvent.click(chip())
+    expect(screen.getByText(strings.aliases)).toBeInTheDocument()
+    fireEvent.click(screen.getByText("work"))
+    expect(chip()).toHaveTextContent("work")
+    await act(() => waitForModelSelection(session.id))
+    const [id, patch] = mockedUpdateSession.mock.calls[0]
+    expect(id).toBe(session.id)
+    expect(patch).toMatchObject({ model: "work" })
+    expect(patch.providerOverride).toBeUndefined()
+    // The alias decides the provider when the next turn is sent.
+    expect(mockCloseSession).toHaveBeenCalledWith(session.id)
+    expect(mockSetSessionModel).not.toHaveBeenCalled()
+    // The notice about a new engine session names a provider, and there is none.
+    expect(toast.info).not.toHaveBeenCalled()
+  })
+
+  it("is named and ticked as itself, not as the model it starts with", () => {
+    renderPicker({ ...session, model: "work", providerOverride: undefined })
+    expect(chip()).toHaveTextContent("work")
+    fireEvent.click(chip())
+    expect(screen.getByRole("option", { selected: true })).toHaveTextContent("work")
+  })
+
+  it.each([
+    ["switched off", { enabled: false }],
+    ["renamed", { alias: "office" }],
+  ])("says so on the chip and in the list once the alias is %s", (_case, change) => {
+    const [mapping] = useSettingsStore.getState().settings!.modelMappings!
+    seed({ modelMappings: [{ ...mapping, ...change }] })
+    renderPicker({ ...session, model: "work", providerOverride: undefined })
+    expect(chip()).toHaveTextContent("work")
+    expect(chip()).toHaveAttribute("aria-description", strings.nothingOffersIt)
+    fireEvent.click(chip())
+    expect(screen.getByText(strings.nothingOffersIt)).toBeInTheDocument()
+  })
+
+  it("says so too when the agent or the app default named the alias", () => {
+    seed({ modelMappings: [] })
+    const own = { ...session, model: undefined, providerOverride: undefined }
+    mockPickerCharacter = { id: "c", name: "C", model: "work" } as never
+    const agent = renderPicker({ ...own, characterId: "c" })
+    expect(chip()).toHaveAttribute("aria-description", strings.nothingOffersIt)
+    agent.unmount()
+
+    mockPickerCharacter = undefined
+    seed({ modelMappings: [], defaultProvider: undefined, defaultModel: "work" })
+    renderPicker(own)
+    expect(chip()).toHaveAttribute("aria-description", strings.nothingOffersIt)
+  })
+
+  it.each([
+    ["its provider is off", { providerSettings: { openai: { enabled: false } } }],
+    [
+      "the data policy keeps work local",
+      { autoRouting: { dataPolicy: { locality: "local-only" } } },
+    ],
+  ])("says that it cannot run while %s", (_case, over) => {
+    seed(over as never)
+    renderPicker({ ...session, model: "work", providerOverride: undefined })
+    expect(chip()).toHaveAttribute("aria-description", strings.aliasCannotRun)
+    fireEvent.click(chip())
+    expect(screen.getByRole("option", { selected: true })).toHaveAttribute("aria-disabled", "true")
+  })
+
+  it("names a provider this device does not have, and no problem before the settings load", () => {
+    const row = { ...session, model: "relay-large", providerOverride: "custom-1" }
+    const view = renderPicker(row)
+    expect(chip()).toHaveAttribute(
+      "aria-description",
+      "custom-1 is turned off or missing on this device."
+    )
+    view.unmount()
+    act(() => useSettingsStore.setState({ settings: undefined as never }))
+    renderPicker(row)
+    expect(chip()).not.toHaveAttribute("aria-description")
+  })
+
+  it("says nothing about an alias that works or a model picked at its provider", () => {
+    for (const row of [
+      { ...session, model: "work", providerOverride: undefined },
+      { ...session, model: "unlisted-model", providerOverride: "openai" },
+    ]) {
+      const view = renderPicker(row)
+      expect(chip()).not.toHaveAttribute("aria-description")
+      view.unmount()
+    }
+  })
+
+  it("starts the engine over when a model of the alias's own provider replaces it", async () => {
+    renderPicker({ ...session, model: "work", providerOverride: undefined })
+    fireEvent.click(chip())
+    fireEvent.click(screen.getAllByText(PROVIDERS.openai.models[0].name)[0])
+    await act(() => waitForModelSelection(session.id))
+    expect(mockCloseSession).toHaveBeenCalledWith(session.id)
+    expect(mockSetSessionModel).not.toHaveBeenCalled()
+  })
+
+  it("goes into the welcome draft, unless it is the default there already", async () => {
+    const first = renderPicker(null)
+    fireEvent.click(chip())
+    fireEvent.click(screen.getByText("work"))
+    await act(() => waitForModelSelection(null))
+    expect(welcomeDraft()).toEqual({ model: "work" })
+    first.unmount()
+
+    seed({ defaultProvider: undefined, defaultModel: "work" })
+    renderPicker(null)
+    expect(chip()).toHaveTextContent("work")
+    fireEvent.click(chip())
+    fireEvent.click(screen.getByRole("option", { selected: true }))
+    await act(() => waitForModelSelection(null))
+    expect(welcomeDraft()).toEqual({})
+  })
+
+  it("is not offered to an external agent, which runs its own models", () => {
+    Object.assign(mockAgentModels, { agentId: "kimi", agentName: "Kimi Code" })
+    try {
+      renderPicker(session)
+      fireEvent.click(screen.getByRole("button"))
+      expect(screen.queryByText("work")).toBeNull()
+    } finally {
+      Object.assign(mockAgentModels, { agentId: null, agentName: null })
+    }
   })
 })

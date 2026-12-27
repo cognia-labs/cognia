@@ -43,7 +43,7 @@ import type { ChatSession } from "@cognia/agent-config-types"
 import { useChatSandboxState } from "@/hooks/sandbox/use-chat-sandbox-state"
 import { useSandboxRuntimeAvailability } from "@/hooks/sandbox/use-sandbox-runtime-availability"
 import type { ChatSandboxState } from "@/lib/sandbox/chat-sandbox-state"
-import { useComposerCharacterId } from "@/stores/chat/new-chat-draft-store"
+import { useComposerCharacterId } from "@/hooks/chat/use-composer-character-id"
 import { SessionComputerUseTargetPicker } from "./computer-use-target-picker"
 import { SshWorkspaceHostGuidance } from "@/components/terminal/ssh-workspace/ssh-workspace-host-guidance"
 import { sshWorkspaceBindingOf } from "@/lib/terminal/ssh-workspace-binding"
@@ -76,9 +76,11 @@ export function SandboxShield({ session, forceState, className }: SandboxShieldP
         ? availability.microvm.available
         : state === "container"
           ? decidedByHost || availability.container.available
-          : state === "off" || state === "external" || state === "ssh" || state === "host"
-            ? true
-            : false
+          : state === "cua-desktop"
+            ? availability.microvm.available || availability.container.available
+            : state === "off" || state === "external" || state === "ssh" || state === "host"
+              ? true
+              : false
   const ariaLabel = runtimeAvailable ? t(`label.${state}`) : t(`unavailableLabel.${state}`)
   const tooltip = runtimeAvailable
     ? t(`tooltip.${state}`)

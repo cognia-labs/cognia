@@ -191,6 +191,12 @@ function cloneMessages(kept: UIMessage[]): UIMessage[] {
     delete meta.branchIndex
     delete meta.branchOwnerId
     delete meta.sessionId
+    // Parent turn usage and window projections belong to the parent session
+    // (which holds the matching `sessionUsage` rows). Cloned history in a new
+    // branch starts with zero billed rows of its own.
+    delete meta.usage
+    delete meta.stepUsage
+    delete meta.projectionUsage
     return {
       id: newMessageId(),
       role: m.role,

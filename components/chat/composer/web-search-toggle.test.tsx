@@ -55,6 +55,7 @@ jest.mock("@/lib/runtime/standalone-mode", () => ({
 const mockCharacter: { current: { allowedTools?: string[] } | undefined } = { current: undefined }
 jest.mock("@/lib/data-hooks/context", () => ({
   useOptionalCharacter: () => mockCharacter.current,
+  useOptionalPresets: () => undefined,
 }))
 
 jest.mock("@/stores/settings", () => ({

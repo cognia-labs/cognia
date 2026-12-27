@@ -29,6 +29,7 @@ import type { ChatSession, SessionFolder } from "@cognia/agent-config-types"
 import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 import type { SessionExecutionContext } from "@cognia/plugin-contract/types/execution-context"
 import { createSessionExecutionContext } from "@/lib/task-workspace/session-execution-context"
+import { createManagedWorkspaceContext } from "@/lib/task-workspace/managed-workspace"
 import { DEFAULT_EXECUTION_LOCATION } from "@/lib/workspace/repo-declared"
 import { primaryRootOf } from "@/lib/workspace/roots"
 
@@ -81,26 +82,29 @@ export function planSessionMove(input: MoveSessionInput): MoveSessionPlan {
       ok: true,
       projectId: target.id,
       ...(session.projectId ? { previousProjectId: session.projectId } : {}),
-      executionContext: session.executionContext,
+      // Sync `executionContext.projectId` to the target project so subsequent
+      // environment / policy resolution never reads from the old project (FE04).
+      executionContext: {
+        ...session.executionContext,
+        projectId: target.id,
+      },
       clearFolder: Boolean(input.folder?.projectId && input.folder.projectId !== target.id),
     }
   }
 
   const root = primaryRootOf(target)
-  const executionContext = createSessionExecutionContext({
-    sessionId: session.id,
-    projectId: target.id,
-    projectRoot: root?.path ?? "",
-    ...(root?.id ? { rootId: root.id } : {}),
-    ...(target.defaultEnvironmentId ? { environmentId: target.defaultEnvironmentId } : {}),
-    // A rootless destination has no directory for "local" to mean, so it takes
-    // the managed contract regardless of the project's stated default.
-    requestedLocation: root
-      ? (target.defaultExecutionLocation ?? DEFAULT_EXECUTION_LOCATION)
-      : "managedWorktree",
-    isGitRepository: false,
-    now,
-  })
+  const executionContext = root
+    ? createSessionExecutionContext({
+        sessionId: session.id,
+        projectId: target.id,
+        projectRoot: root.path,
+        ...(root.id ? { rootId: root.id } : {}),
+        ...(target.defaultEnvironmentId ? { environmentId: target.defaultEnvironmentId } : {}),
+        requestedLocation: target.defaultExecutionLocation ?? DEFAULT_EXECUTION_LOCATION,
+        isGitRepository: false,
+        now,
+      })
+    : createManagedWorkspaceContext(session.id, now, undefined, target.id)
 
   return {
     ok: true,

@@ -27,23 +27,14 @@ const ledgerSeamMock = jest.fn((_input: unknown) => undefined as unknown)
 jest.mock("@/lib/ai/ledgered-generation-seam", () => ({
   ledgeredGenerationSeam: (input: unknown) => ledgerSeamMock(input),
 }))
-let settingsValue: { apiKey?: string } | null = null
+let settingsValue: Record<string, unknown> | null = null
 jest.mock("@/stores/settings", () => ({
   useSettingsStore: (sel: (s: { settings: unknown }) => unknown) =>
     sel({ settings: settingsValue }),
 }))
-const providerModelMock = jest.fn((..._a: unknown[]) => ({ id: "fallback-model" }))
-jest.mock("@cognia/provider-core/core/client", () => ({
-  getProviderModel: (...a: unknown[]) => providerModelMock(...a),
-}))
+const featureModelMock = jest.fn((_connection: unknown) => ({ id: "feature-model" }))
 jest.mock("@/lib/ai/provider-consumption", () => ({
-  createFeatureProviderModel: jest.fn(() => ({ id: "feature-model" })),
-}))
-const resolveMock = jest.fn((): { kind: string; [key: string]: unknown } => ({
-  kind: "unresolved",
-}))
-jest.mock("@/lib/ai/chat/resolve-standalone-provider", () => ({
-  resolveStandaloneProvider: () => resolveMock(),
+  createFeatureProviderModel: (connection: unknown) => featureModelMock(connection),
 }))
 jest.mock("@/lib/runtime/streaming-fetch", () => ({
   browserDirectHeaders: () => ({}),
@@ -58,9 +49,12 @@ beforeEach(() => {
   improveBodyMock.mockReset()
   suggestParamsMock.mockReset()
   applySuggestionsMock.mockClear()
-  resolveMock.mockClear().mockReturnValue({ kind: "unresolved" })
-  settingsValue = null
-  providerModelMock.mockClear()
+  settingsValue = {
+    defaultProvider: "openai",
+    defaultModel: "gpt-5",
+    providerSettings: { openai: { enabled: true, apiKey: "sk-openai" } },
+  }
+  featureModelMock.mockClear()
   ledgerSeamMock.mockReset().mockReturnValue(undefined)
 })
 
@@ -77,8 +71,9 @@ describe("useTemplateAssist", () => {
     expect(draft).toEqual({ ok: true, value: { name: "N", body: "b" } })
     expect(result.current.running).toBe(false)
     expect(result.current.op).toBeNull()
-    // No resolved provider -> the legacy single-key fallback model.
-    expect(providerModelMock).toHaveBeenCalled()
+    expect(featureModelMock).toHaveBeenCalledWith(
+      expect.objectContaining({ providerId: "openai", model: "gpt-5", apiKey: "sk-openai" })
+    )
   })
 
   it("improve carries the failure in the outcome and flags the error kind", async () => {
@@ -129,7 +124,9 @@ describe("useTemplateAssist", () => {
     improveBodyMock.mockImplementation(
       (_m: unknown, _b: unknown, o?: { abortSignal?: AbortSignal }) => {
         signalSeen = o?.abortSignal
-        return new Promise((resolve) => setTimeout(() => resolve("late"), 50))
+        return new Promise((resolve) =>
+          o?.abortSignal?.addEventListener("abort", () => resolve("late"))
+        )
       }
     )
     const { result } = renderHook(() => useTemplateAssist())
@@ -139,6 +136,7 @@ describe("useTemplateAssist", () => {
       pending = result.current.improve("body")
     })
     expect(result.current.running).toBe(true)
+    await waitFor(() => expect(improveBodyMock).toHaveBeenCalled())
     act(() => result.current.cancel())
     expect(signalSeen?.aborted).toBe(true)
     await act(async () => {
@@ -147,23 +145,24 @@ describe("useTemplateAssist", () => {
     await waitFor(() => expect(result.current.running).toBe(false))
   })
 
-  it("uses the configured provider model when one resolves", async () => {
-    resolveMock.mockReturnValue({ kind: "resolved", providerId: "p", protocol: "openai" })
-    generateDraftMock.mockResolvedValue({ name: "N", body: "b" })
+  it("sends nothing and says why when the data policy leaves no provider", async () => {
+    settingsValue = {
+      ...settingsValue,
+      autoRouting: { enabled: false, dataPolicy: { locality: "local-only" } },
+    }
     const { result } = renderHook(() => useTemplateAssist())
 
+    let out: unknown
     await act(async () => {
-      await result.current.generate("x")
+      out = await result.current.generate("x")
     })
 
-    const { createFeatureProviderModel } = jest.requireMock("@/lib/ai/provider-consumption") as {
-      createFeatureProviderModel: jest.Mock
-    }
-    expect(createFeatureProviderModel).toHaveBeenCalledWith(
-      { kind: "resolved", providerId: "p", protocol: "openai" },
-      expect.objectContaining({ headers: {} })
-    )
-    expect(providerModelMock).not.toHaveBeenCalled()
+    expect(generateDraftMock).not.toHaveBeenCalled()
+    expect(out).toMatchObject({
+      ok: false,
+      kind: "failed",
+      error: expect.stringContaining("data policy"),
+    })
   })
 
   it("forwards an instruction to improve when one is given", async () => {
@@ -195,6 +194,7 @@ describe("useTemplateAssist", () => {
       void result.current.improve("body")
     })
     expect(result.current.running).toBe(true)
+    await waitFor(() => expect(improveBodyMock).toHaveBeenCalled())
 
     unmount()
 
@@ -207,7 +207,9 @@ describe("useTemplateAssist", () => {
       (_m: unknown, _b: unknown, o?: { abortSignal?: AbortSignal }) => {
         signals.push(o?.abortSignal)
         // Resolves AFTER being aborted — the abort check lands on the result.
-        return new Promise((resolve) => setTimeout(() => resolve("stale"), 10))
+        return new Promise((resolve) =>
+          o?.abortSignal?.addEventListener("abort", () => resolve("stale"))
+        )
       }
     )
     generateDraftMock.mockResolvedValue({ name: "N", body: "b" })
@@ -218,6 +220,7 @@ describe("useTemplateAssist", () => {
     act(() => {
       stale = result.current.improve("body")
     })
+    await waitFor(() => expect(improveBodyMock).toHaveBeenCalled())
     act(() => {
       fresh = result.current.generate("x")
     })
@@ -243,46 +246,4 @@ describe("useTemplateAssist", () => {
 
     expect(out).toEqual({ ok: false, kind: "failed", error: "raw rejection" })
   })
-
-  it("passes the legacy single key through to the fallback model", async () => {
-    settingsValue = { apiKey: "sk-test" }
-    generateDraftMock.mockResolvedValue({ name: "N", body: "b" })
-    const { result } = renderHook(() => useTemplateAssist())
-
-    await act(async () => {
-      await result.current.generate("x")
-    })
-
-    expect(providerModelMock).toHaveBeenCalledWith(
-      expect.objectContaining({ provider: "anthropic", apiKey: "sk-test" })
-    )
-  })
 })
-
-it.each(["resolved", "unresolved"])(
-  "binds the %s provider to the same ledger seam as the model",
-  async (kind) => {
-    const seam = jest.fn()
-    ledgerSeamMock.mockReturnValue(seam)
-    resolveMock.mockReturnValue({ kind, providerId: "custom-provider", protocol: "openai" })
-    generateDraftMock.mockResolvedValue({ name: "N", body: "b" })
-    const { result } = renderHook(() => useTemplateAssist())
-    await act(async () => {
-      await result.current.generate("draft")
-    })
-    expect(ledgerSeamMock).toHaveBeenCalledWith({
-      settings: null,
-      binding: {
-        surface: "utilityLedger",
-        origin: "utility",
-        featureId: "template-assist",
-        providerId: kind === "resolved" ? "custom-provider" : "anthropic",
-        workspaceId: null,
-      },
-    })
-    expect(generateDraftMock).toHaveBeenCalledWith(expect.anything(), "draft", {
-      abortSignal: expect.any(AbortSignal),
-      generate: seam,
-    })
-  }
-)

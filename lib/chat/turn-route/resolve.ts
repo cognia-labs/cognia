@@ -151,9 +151,21 @@ function laneForPinnedConfig(
 /** The lane `target` runs on, or why it cannot run. */
 export function resolveRouteLane(target: TurnRouteTarget, ctx: RouteResolutionContext): RouteLane {
   if (target.kind === "runtime") {
-    // `@claude` names Claude Code, whatever the thread's own lane.
-    if (target.runtime === "claude")
-      return { ok: true, runtimeRef: builtinRuntimeRef("claude-agent-sdk") }
+    // `@claude` names Claude Code, whatever the thread's own lane, unless the
+    // current shell's catalog restricts Claude Code (standalone webview).
+    if (target.runtime === "claude") {
+      const claudeRef = builtinRuntimeRef("claude-agent-sdk")
+      const claudeDescriptor = descriptorForRef(ctx.runtimes, claudeRef)
+      if (claudeDescriptor?.blockedReason) {
+        return {
+          ok: false,
+          reason: claudeDescriptor.blockTransient ? "transient" : "blocked",
+          detail: claudeDescriptor.blockedReason,
+          runtime: "claude",
+        }
+      }
+      return { ok: true, runtimeRef: claudeRef }
+    }
     return laneForPresetFamily("codex", ctx)
   }
   const team = ctx.teams[target.squadId]

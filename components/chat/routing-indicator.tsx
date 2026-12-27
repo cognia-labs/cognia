@@ -90,6 +90,11 @@ export function RoutingIndicator({
                 <p>{t("judgeUsed", { value: routing.judgeUsed ? t("yes") : t("no") })}</p>
               )}
               <p>{t("candidates", { count: routing.candidateCount })}</p>
+              {routing.rejected?.map(({ reasonCode, count }) => (
+                <p key={`rejected:${reasonCode}`}>
+                  {t("rejected", { count, reason: localizeReasonCode(reasonCode) })}
+                </p>
+              ))}
               {routing.reasonCodes.map((code) => (
                 <p key={code}>{localizeReasonCode(code)}</p>
               ))}

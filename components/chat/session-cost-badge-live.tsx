@@ -16,8 +16,8 @@ import { useMemo } from "react"
 import { useShallow } from "zustand/react/shallow"
 
 import { SessionCostBadge } from "@/components/chat/session-cost-badge"
-import { useChatStore } from "@/stores/chat"
-import { getLatestUsage } from "@/lib/usage/context-usage"
+import { composerReadSlice, selectVisibleMessages, useChatStore } from "@/stores/chat"
+import { getLatestBilledTurnUsage } from "@/lib/usage/context-usage"
 import type { UsageInfo } from "@/lib/chat/sdk-message-adapter"
 import type { UIMessage } from "ai"
 
@@ -33,21 +33,34 @@ interface Props {
 }
 
 export function SessionCostBadgeLive({ sessionId, tokensLabel, compact, triggerClassName }: Props) {
-  // Cheap usage signature instead of an O(n) aggregate in the selector: the
-  // old selector walked every message on EVERY store set (each streamed
-  // frame), even when `useShallow` then bailed the render. Usage only moves
-  // when a message lands or the latest assistant usage is merged, so subscribe
-  // to [length, latest usage ref] (`getLatestUsage` early-exits from the tail
-  // → O(1) per set) and run the O(n) sum only when that signature changes.
-  const [messageCount, latestUsage] = useChatStore(
-    useShallow((s) => [s.messages.length, getLatestUsage(s.messages as UIMessage[])] as const)
+  // Scope strictly to `sessionId`'s slice and visible branch (fixes split-view
+  // reading the focused session and hidden regeneration branches double-counting).
+  const [messageCount, latestUsage, activeBranchByGroup] = useChatStore(
+    useShallow((s) => {
+      const slice = composerReadSlice(s, sessionId)
+      const msgs = slice.messages as UIMessage[]
+      const visible =
+        typeof selectVisibleMessages === "function"
+          ? selectVisibleMessages(msgs, slice.activeBranchByGroup ?? {})
+          : msgs
+      return [visible.length, getLatestBilledTurnUsage(visible), slice.activeBranchByGroup] as const
+    })
   )
-  const usage = useMemo(
-    () => aggregateUsage(useChatStore.getState().messages),
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- messageCount/latestUsage key the getState() read above
-    [messageCount, latestUsage]
-  )
-  if (!usage) return null
+  const usage = useMemo(() => {
+    const slice = composerReadSlice(useChatStore.getState(), sessionId)
+    const msgs = slice.messages as UIMessage[]
+    const visible =
+      typeof selectVisibleMessages === "function"
+        ? selectVisibleMessages(msgs, slice.activeBranchByGroup ?? {})
+        : msgs
+    return aggregateUsage(visible)
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- sessionId/messageCount/latestUsage/activeBranchByGroup key the getState() read above
+  }, [sessionId, messageCount, latestUsage, activeBranchByGroup])
+
+  // Always mount `SessionCostBadge` when we have a `sessionId`, even when
+  // in-memory `messages` is empty (Companion timeline mode, cold-history
+  // preview, or evicted LRU slice): `SessionCostBadge` reads synced Dexie
+  // `sessionUsage` rows and hides itself cleanly when both sources are empty.
   return (
     <SessionCostBadge
       sessionId={sessionId}

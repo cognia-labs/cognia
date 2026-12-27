@@ -9,7 +9,6 @@
  */
 import { bindPersonalMessageChanges } from "@/lib/execution/personal-marks"
 
-import { PLUGIN_INTERCEPTOR_REFUSED } from "@cognia/agent-config-types/plugin-interception"
 import { classifyTurnResult } from "@cognia/agent-config-types/turn-outcome"
 
 import { hasCaptureResponder } from "@/lib/ai/agent/execution/hitl/approval-registry"
@@ -38,6 +37,7 @@ import { runAutoModeForTool } from "@/lib/ai/agent/execution/permissions/auto-mo
 import { getPluginCommandRulesets } from "@/lib/plugin/registries/command-safety-registry"
 import { parseSuggestedDelay } from "@/lib/goal/prompts"
 import { getLoopRuntime } from "@/lib/loop/runtime"
+import { useFusionCollabStore } from "@/stores/chat/fusion-collab-store"
 import { handleLoopTurnComplete } from "@/lib/loop/turn-driver"
 import { attemptRoutingFallback } from "@/lib/claude/routing-fallback"
 import {
@@ -109,7 +109,9 @@ import {
   type TranscriptRuntimeFence,
 } from "@/lib/chat/transcript/revision-events"
 import { recordResultUsage } from "@/lib/db/session-usage"
-import { isTurnUsageClaimed } from "@/lib/usage/claimed-turn-usage"
+import { useSessionContextStore } from "@/stores/chat/session-context-store"
+import { isTurnOutcomeClaimed, isTurnUsageClaimed } from "@/lib/usage/claimed-turn-usage"
+import { turnCostAuthority } from "@/lib/usage/turn-cost-authority"
 import { recordProviderOutcome } from "@/lib/claude/provider-telemetry"
 import { trackEvent } from "@/lib/telemetry/events/track-event"
 import { useInFlightStore } from "@/stores/settings/in-flight-store"
@@ -120,7 +122,10 @@ import {
   noteToolPermissionRequested,
   noteToolPermissionResolved,
 } from "@cognia/agent-trace/chat-tool-spans"
-import { servedRouteOfResult } from "@/lib/ai/chat/sdk-event-mapper"
+import { attemptFailureOf, sessionEndError } from "@/lib/ai/routing/attempt-failure"
+import { credentialOfSend } from "@/lib/ai/routing/provider-credential"
+import { answeredDeployment, answeredRunMetadata } from "@/lib/chat/answered-deployment"
+import { turnReplyOf, unansweredTurnUsageId, writesTurnReply } from "@/lib/chat/turn-reply"
 import { emitSystemBusEvent, SystemEvents } from "@/lib/plugin/messaging/message-bus"
 import { bumpUnread } from "@/lib/db/session-state"
 import {
@@ -149,7 +154,6 @@ import type {
   SDKPartialAssistantMessage,
 } from "@cognia/agent-config-types"
 import { mayBeOutboundCall } from "@/lib/policy/risk/outbound-tools"
-import { claudeCodeServesNatively } from "@/lib/ai/agent/runtime-catalog/types"
 import { isSubSessionId } from "@/lib/ai/agent/team/session-id"
 import { useChatStore } from "@/stores/chat"
 import { sdkSessionStorageFromOptions } from "@/lib/ai/agent/execution/claude-sdk-options"
@@ -290,6 +294,8 @@ export function sliceMessages(sessionId: string): UIMessage[] {
  * turn a second time and overwrite `lastCompletedTurnAt`.
  */
 const settledAttachedByResult = new Set<string>()
+/** Sessions whose running turn has written into its reply. */
+const repliedTurns = new Set<string>()
 const attachedSettleKey = (sessionId: string, turnId?: string) => `${sessionId}:${turnId ?? ""}`
 
 export function drainSteerVia(
@@ -617,6 +623,7 @@ export async function handleEvent(
       // mobile transport's sidecar_exited handling (use-remote-session-stream).
       // Router + Fusion (ADR-0188): every ledgered turn of this window ends
       // with the process — including one whose pane is closed.
+      repliedTurns.clear()
       const sealingFusionTurns = finishAllRouterFusionTurns({
         code: "SIDECAR_EXITED",
         message: SIDECAR_EXITED_TRACE_MESSAGE,
@@ -753,6 +760,10 @@ export async function handleEvent(
       // success, error, and abort all land here). A fallback retry below
       // re-begins against the next provider in the chain.
       useInFlightStore.getState().settle(evt.sessionId)
+      repliedTurns.delete(evt.sessionId)
+      useFusionCollabStore
+        .getState()
+        .settle(evt.sessionId, evt.error ? "failed" : "aborted", evt.error ? "error" : "aborted")
       // Turn-scoped branch bookkeeping dies with the turn — even one that
       // ended without a `result` to consume it. A stale entry would stamp the
       // NEXT unrelated turn's first message.
@@ -806,22 +817,21 @@ export async function handleEvent(
       }
       if (sealOpen) {
         if (evt.error) {
-          // ADR-0043 — record the failure against the provider that
-          // errored BEFORE any fallback re-issues against the next chain entry
-          // (which overwrites the cached send). Trips its breaker after repeats.
           const failedSend = useChatStore.getState().lastSendBySession[evt.sessionId]
           const failedProvider = failedSend?.options.provider
-          // The standalone engine routes inside one turn and records every
-          // attempt against the candidate it went to; the cached send names
-          // only the preferred provider, so recording here too would book the
-          // last candidate's failure against the first.
-          if (
-            failedProvider &&
-            !isStandaloneChatMode() &&
-            !routerFusionRefusal &&
-            !providerUnresolved &&
-            evt.code !== PLUGIN_INTERCEPTOR_REFUSED
-          ) {
+          const failure =
+            routerFusionRefusal || providerUnresolved
+              ? ({ kind: "ended", message: evt.error } as const)
+              : attemptFailureOf(sessionEndError(evt))
+          // An engine that routes the turn itself records every attempt against
+          // the candidate it went to, and has asked the others already.
+          const ownAttempts = isTurnOutcomeClaimed(
+            evt.sessionId,
+            frame.turnId ?? failedSend?.options.turnId
+          )
+          // Recorded before a fallback takes the turn to the next candidate,
+          // which replaces the cached send.
+          if (failedProvider && failure.kind === "provider" && !ownAttempts) {
             recordProviderOutcome({
               providerId: failedProvider,
               ok: false,
@@ -829,32 +839,25 @@ export async function handleEvent(
                 failedSend.startedAt === undefined
                   ? undefined
                   : Math.max(0, Date.now() - failedSend.startedAt),
-              errorMessage: evt.error,
-              // Real HTTP status + Retry-After captured by the sidecar — drive
-              // the breaker's dynamic cooldown off authoritative data.
-              httpStatus: evt.httpStatus,
-              retryAfterMs: evt.retryAfterMs,
-              modelId: failedSend?.options.model,
+              errorMessage: failure.message,
+              errorClass: failure.errorClass,
+              httpStatus: failure.httpStatus,
+              retryAfterMs: failure.retryAfterMs,
+              credential: credentialOfSend(failedSend.options),
+              modelId: failedSend.options.model,
               sessionId: evt.sessionId,
               // Provider child span nests under this turn's root span.
-              traceId: failedSend?.options.traceId,
-              parentSpanId: failedSend?.options.spanId,
+              traceId: failedSend.options.traceId,
+              parentSpanId: failedSend.options.spanId,
               surface: "chat",
             })
           }
-          // P4 routing-fallback: re-issue against the next entry in the
-          // chain when the cached send carried fallbackEntries and the
-          // error class is transient. `attemptRoutingFallback` returns
-          // `true` when a retry was scheduled — in that case suppress
-          // the error toast so the UI stays in `streaming`.
+          // `true` when the next candidate has the turn: the UI stays in
+          // `streaming` and shows no error.
           const retried =
-            isStandaloneChatMode() || routerFusionRefusal || providerUnresolved
-              ? false
-              : await attemptRoutingFallback(evt.sessionId, evt.error, {
-                  code: evt.code,
-                  httpStatus: evt.httpStatus,
-                  retryAfterMs: evt.retryAfterMs,
-                })
+            failure.kind === "provider" &&
+            !ownAttempts &&
+            (await attemptRoutingFallback(evt.sessionId, failure.errorClass))
           if (!retried) {
             // Permanent failure — commit + persist the final partial and drop
             // the mirror. (A retry re-issues `send`, which clears it itself.)
@@ -1575,6 +1578,15 @@ export async function handleEvent(
       // `tool_result_review` events with the call's name + input.
       rememberToolCallsFromSdkEvent(env.event)
 
+      if (
+        env.event.type === "system" &&
+        (env.event as { subtype?: string }).subtype === "fusion_collab"
+      ) {
+        useFusionCollabStore
+          .getState()
+          .applyEvent(sessionId, env.event as unknown as Record<string, unknown>)
+      }
+
       const {
         messages: appliedMessages,
         turnComplete,
@@ -1590,11 +1602,19 @@ export async function handleEvent(
       const turnOutcome = turnComplete ? classifyTurnResult(sdkResult ?? env.event) : undefined
       const turnFinished = turnOutcome?.kind === "completed"
       const turnFailed = turnOutcome?.kind === "failed"
+      const writesReply = writesTurnReply(env.event, current, appliedMessages)
+      if (writesReply) repliedTurns.add(sessionId)
+      const reply = turnComplete
+        ? turnReplyOf(appliedMessages, {
+            wrote: repliedTurns.delete(sessionId),
+            finished: turnFinished,
+          })
+        : undefined
       // A stream delta edits just the active assistant. Bind the changed row
       // without indexing the full transcript on every coalesced text batch.
       const stream = env.event.type === "stream_event"
       const tailEdit = stream && current.at(-1) !== appliedMessages.at(-1)
-      if (current !== appliedMessages) {
+      if (current !== appliedMessages && !(turnComplete && !reply)) {
         bindPersonalMessageChanges(
           tailEdit ? [] : current,
           tailEdit ? appliedMessages.slice(-1) : appliedMessages,
@@ -1617,13 +1637,21 @@ export async function handleEvent(
         })
       }
 
-      let nextMessages = appliedMessages
+      // A turn that ended before it wrote anything changes no message.
+      let nextMessages = turnComplete && !reply ? current : appliedMessages
       const systemEvent = env.event as {
         type?: string
         subtype?: string
         compact_metadata?: { pre_tokens?: number; post_tokens?: number }
       }
       if (systemEvent.type === "system" && systemEvent.subtype === "compact_boundary") {
+        const postTokens = systemEvent.compact_metadata?.post_tokens
+        if (typeof postTokens === "number" && Number.isSafeInteger(postTokens) && postTokens >= 0) {
+          useSessionContextStore.getState().recordSnapshot(sessionId, {
+            sdkUsage: null,
+            windowUsage: { contextTokens: postTokens },
+          })
+        }
         const boundary = appliedMessages.findLast(
           (message) =>
             message.role === "system" &&
@@ -1740,6 +1768,8 @@ export async function handleEvent(
             routerFusionOutcomeOfResult(sdkResult)
           )
         }
+      }
+      if (turnComplete && reply) {
         const last = useChatStore.getState().lastSendBySession[sessionId]
         const webSearchCtx = last?.options.webSearchContext
         if (webSearchCtx) {
@@ -1802,47 +1832,15 @@ export async function handleEvent(
               subtype?: string
             }
           | undefined
-        const servedRoute = servedRouteOfResult(sdkResult)
-        const finalProviderId = servedRoute?.providerId ?? last?.options.provider
-        const finalModelId = servedRoute?.modelId ?? last?.options.model
-        const reportedModelId = servedRoute?.modelId
-        const requestedProviderId =
-          last?.requestedProviderId ??
-          (servedRoute?.providerId && servedRoute.providerId !== last?.options.provider
-            ? last?.options.provider
-            : undefined)
-        const requestedModelId =
-          last?.requestedModelId ??
-          (servedRoute?.modelId && servedRoute.modelId !== last?.options.model
-            ? last?.options.model
-            : undefined)
-        const totalSpecialAttempts = Object.values(last?.specialAttempts ?? {}).reduce(
-          (sum, count) => sum + (count ?? 0),
-          0
-        )
-        const fallbackAttempts = (last?.attemptIndex ?? 0) + totalSpecialAttempts
-        const switchedFromRequested = Boolean(
-          last?.fallbackReason ||
-          (requestedModelId &&
-            (requestedModelId !== finalModelId || requestedProviderId !== finalProviderId))
-        )
-        const fallback = switchedFromRequested
-          ? {
-              ...(requestedProviderId ? { fromProviderId: requestedProviderId } : {}),
-              ...(requestedModelId ? { fromModelId: requestedModelId } : {}),
-              reason: last?.fallbackReason ?? "fallback-transient",
-              attempts: Math.max(1, fallbackAttempts),
-            }
-          : undefined
         nextMessages = attachRunMetadataToLastAssistant(
           nextMessages,
           buildCompletedRunMetadata({
-            providerId: finalProviderId,
-            modelId: finalModelId,
-            ...(requestedProviderId ? { requestedProviderId } : {}),
-            ...(requestedModelId ? { requestedModelId } : {}),
-            ...(reportedModelId ? { reportedModelId } : {}),
-            ...(fallback ? { fallback } : {}),
+            ...answeredRunMetadata(last?.options, answeredDeployment(last?.options, sdkResult), {
+              requestedProviderId: last?.requestedProviderId,
+              requestedModelId: last?.requestedModelId,
+              attempts: last?.attemptIndex ?? 0,
+              reason: last?.fallbackReason,
+            }),
             startedAt,
             completedAt,
             reportedDurationMs: result?.duration_ms,
@@ -1884,20 +1882,24 @@ export async function handleEvent(
         const grewWithAssistant =
           nextMessages.length > current.length &&
           nextMessages[nextMessages.length - 1]?.role === "assistant"
-        if (grewWithAssistant) {
+        if (writesReply) {
           // The first visible assistant frame (including tool_use) is the
           // routing commit point. A later provider error must preserve the
           // partial turn instead of replaying user-visible or side-effecting
           // work against another deployment.
           const cachedSend = useChatStore.getState().lastSendBySession[sessionId]
-          if (!cachedSend?.routingCommitted && cachedSend?.options.spanId) {
+          if (
+            cachedSend?.options.spanId &&
+            !cachedSend.routingCommitted &&
+            !isTurnOutcomeClaimed(sessionId, frame.turnId ?? cachedSend.options.turnId)
+          ) {
             recordEvent(cachedSend.options.spanId, {
               name: "routing.commit",
               at: Date.now(),
               attributes: {
-                providerId: cachedSend.options.provider,
-                modelId: cachedSend.options.model,
+                decisionId: cachedSend.options.routingPlan?.decisionId,
                 attemptIndex: cachedSend.attemptIndex,
+                trigger: env.event.type,
               },
             })
           }
@@ -1999,37 +2001,30 @@ export async function handleEvent(
       // of `isActive` so background sessions still accumulate cost. Idempotent
       // on (messageId) — re-applying the same result overwrites the row.
       if (sdkResult) {
-        const lastAssistant = nextMessages.findLast((m) => m.role === "assistant")
         // The actual provider/model sent to the sidecar may differ from the
         // session record when alias routing or preset model_mapping changed it.
         const lastSendForSpan = useChatStore.getState().lastSendBySession[sessionId]
-        // Who answered. A routed engine that fell back names the candidate
-        // that served the turn on its result; the cached send only knows the
-        // preferred one, which would book a fallback's usage, cost and
-        // success against the provider that failed.
-        const servedRoute = servedRouteOfResult(sdkResult)
-        const servedProvider = servedRoute?.providerId ?? lastSendForSpan?.options.provider
-        const servedModel = servedRoute?.modelId ?? lastSendForSpan?.options.model
+        const turnId = frame.turnId ?? lastSendForSpan?.options.turnId
+        const answered = answeredDeployment(lastSendForSpan?.options, sdkResult)
+        const { providerId: servedProvider, modelId: servedModel } = answered
+        // The browser engine is the AI SDK's mapper whatever engine the turn
+        // was resolved for.
+        const costAuthority = isStandaloneChatMode()
+          ? undefined
+          : turnCostAuthority(lastSendForSpan?.options)
+        const usageMessageId =
+          reply?.id ?? unansweredTurnUsageId(sdkResult, turnId, lastSendForSpan?.attemptIndex)
         // A headless caller that claimed this turn books it with the provider
         // and run it knows; a second row here would count the spend twice.
-        if (lastAssistant && !isTurnUsageClaimed(sessionId, frame.turnId)) {
+        if (usageMessageId && !isTurnUsageClaimed(sessionId, frame.turnId)) {
           const session = await getSession(sessionId).catch(() => undefined)
-          const sentOptions = lastSendForSpan?.options
           await recordResultUsage({
             sessionId,
-            messageId: lastAssistant.id,
+            messageId: usageMessageId,
             characterId: session?.characterId,
             model: servedModel ?? session?.model,
             providerId: servedProvider,
-            // Only the Claude Agent SDK computes a turn's cost itself, and only
-            // for a provider it talks to directly: through the gateway it
-            // prices another provider's model as if it were Anthropic's. The
-            // browser engine is the AI SDK mapper whatever the provider.
-            costAuthority:
-              !isStandaloneChatMode() &&
-              sentOptions?.execution?.runtimeAdapter === "claude-agent-sdk"
-                ? claudeCodeServesNatively(sentOptions.provider)
-                : undefined,
+            costAuthority,
             // Per-workspace spend (ADR-0204 project budgets) sums on this.
             ...(session?.projectId ? { projectId: session.projectId } : {}),
             result: sdkResult,
@@ -2044,6 +2039,23 @@ export async function handleEvent(
               : {}),
           }).catch((err) => {
             chatLog.warn("recordResultUsage failed", { error: err })
+          })
+        }
+        // Persist the turn's context snapshot (live SDK breakdown if captured
+        // by pump.ts before closeInput, plus the main-loop window usage) so
+        // conversation switches, reloads, and Companion clients keep displaying
+        // accurate context statistics without needing a live sidecar session.
+        const resultContextUsage = (sdkResult as { context_usage?: unknown }).context_usage as
+          import("@cognia/agent-config-types").SdkContextUsage | undefined
+        const mainWindowUsage = extractUsage(sdkResult, "main")
+        if ((resultContextUsage && resultContextUsage.maxTokens > 0) || mainWindowUsage) {
+          useSessionContextStore.getState().recordSnapshot(sessionId, {
+            ...(resultContextUsage && resultContextUsage.maxTokens > 0
+              ? { sdkUsage: resultContextUsage }
+              : { sdkUsage: null }),
+            ...(mainWindowUsage ? { windowUsage: mainWindowUsage } : {}),
+            ...(servedModel ? { modelId: servedModel } : {}),
+            ...(servedProvider ? { providerId: servedProvider } : {}),
           })
         }
         // Finalise the agent-trace span we opened in `send`. The spanId is
@@ -2062,14 +2074,25 @@ export async function handleEvent(
         // its duration is not a latency sample.
         const stoppedTurn =
           turnOutcome?.kind === "incomplete" && turnOutcome.reason.startsWith("aborted")
-        if (telemetryProvider && !turnFailed && !stoppedTurn) {
-          const r = sdkResult as unknown as { duration_ms?: number; total_cost_usd?: number }
+        const { duration_ms: reportedDurationMs, total_cost_usd: totalCostUsd } =
+          sdkResult as unknown as { duration_ms?: number; total_cost_usd?: number }
+        const reportedCostUsd =
+          typeof totalCostUsd === "number" && costAuthority !== false ? totalCostUsd : undefined
+        if (
+          telemetryProvider &&
+          !turnFailed &&
+          !stoppedTurn &&
+          !isTurnOutcomeClaimed(sessionId, turnId)
+        ) {
           recordProviderOutcome({
             providerId: telemetryProvider,
             ok: true,
-            latencyMs: typeof r.duration_ms === "number" ? r.duration_ms : 0,
-            estimatedCostUsd: typeof r.total_cost_usd === "number" ? r.total_cost_usd : undefined,
+            latencyMs: typeof reportedDurationMs === "number" ? reportedDurationMs : 0,
+            estimatedCostUsd: reportedCostUsd,
             modelId: servedModel,
+            ...(lastSendForSpan?.options.provider === telemetryProvider
+              ? { credential: credentialOfSend(lastSendForSpan.options) }
+              : {}),
             tokensUsed: turnUsage
               ? (turnUsage.inputTokens ?? 0) + (turnUsage.outputTokens ?? 0)
               : undefined,
@@ -2087,6 +2110,8 @@ export async function handleEvent(
             parentSpanId: lastSendForSpan?.options.spanId,
             surface: "chat",
           })
+        }
+        if (telemetryProvider && !turnFailed && !stoppedTurn) {
           // An unfinished turn is counted by its `session_ended`.
           const durationMs = turnFinished ? finishBehaviorTurn(sessionId) : undefined
           if (durationMs !== undefined) {
@@ -2112,10 +2137,7 @@ export async function handleEvent(
         const turnSpanId = lastSendForSpan?.options.spanId
         if (turnSpanId) {
           const usage = turnUsage
-          const sdkResultObj = sdkResult as unknown as {
-            total_cost_usd?: number
-            stop_reason?: string
-          }
+          const sdkResultObj = sdkResult as unknown as { stop_reason?: string }
           const measured = {
             usage: usage
               ? {
@@ -2125,15 +2147,12 @@ export async function handleEvent(
                   cacheReadTokens: usage.cacheReadInputTokens ?? 0,
                 }
               : undefined,
-            costUsdEstimate:
-              typeof sdkResultObj.total_cost_usd === "number"
-                ? sdkResultObj.total_cost_usd
-                : undefined,
-            responseModel: servedModel,
-            ...(servedRoute
+            costUsdEstimate: reportedCostUsd,
+            responseModel: answered.reportedModelId ?? servedModel,
+            ...(servedProvider
               ? {
                   metadata: {
-                    servedProviderId: servedRoute.providerId,
+                    servedProviderId: servedProvider,
                     ...(lastSendForSpan?.options.provider
                       ? { preferredProviderId: lastSendForSpan.options.provider }
                       : {}),

@@ -1,5 +1,6 @@
 "use client"
 
+import { collectUnreadableAttachmentLabels } from "@/hooks/chat/router-fusion-chat-turn"
 import { getGoalRuntime } from "@/lib/goal/runtime"
 import { getLoopRuntime } from "@/lib/loop/runtime"
 import type { AgentPlan } from "@cognia/plugin-contract/types/agent/plan"
@@ -42,7 +43,7 @@ import { selectComposerEphemeralSkillIds, useChatStore } from "@/stores/chat"
 import { useSettingsStore } from "@/stores/settings"
 import { getSettings } from "@/lib/db/settings"
 import { isHeadlessHost } from "@/lib/platform/detect"
-import { sessionRuntimeRef } from "@/lib/agent/session-runtime-choice"
+import { resolveEffectiveRuntimeRef, sessionRuntimeRef } from "@/lib/agent/session-runtime-choice"
 import { isCodexAppServerProtocol } from "@/lib/ai/agent/external/protocol-options"
 import { useExternalAgentStore } from "@/stores/agent/external-agent-store"
 import { isStandaloneChatMode } from "@/lib/runtime/standalone-mode"
@@ -58,7 +59,6 @@ import {
   isGatewaySessionLink,
 } from "@/lib/ai/agent/external/session/session-models"
 import { buildCoherentSessionModelPatch } from "@/lib/ai/model-options"
-import { subscriptionAccountProviderFor } from "@/lib/ai/agent/execution/account-environment"
 import { estimateCJKTokenCount } from "@cognia/rag/cjk-tokenizer"
 import { preparePersonalHistory } from "@/lib/execution/personal-visibility"
 import type { PersonalCredentialContext } from "@/lib/execution/personal-credential"
@@ -148,6 +148,8 @@ export interface TurnSendOverrides {
   clearSessionModel?: boolean
   /** One-off provider/model override for this turn only (never persisted). */
   modelOverride?: { providerId?: string; modelId: string }
+  /** The `model:` of a slash command in this turn. An explicit override outranks it. */
+  commandModel?: string
 }
 
 export function buildWorkingSetPostCompaction(
@@ -214,7 +216,10 @@ export async function buildSendOptions(
    * routing classifier reads them as task hints. Currently attachment kinds
    * only; message count is derived here from the session's transcript.
    */
-  routingHints?: { attachmentKinds?: Array<"image" | "audio" | "video" | "document"> },
+  routingHints?: {
+    attachmentKinds?: Array<"image" | "audio" | "video" | "document">
+    unreadableAttachmentLabels?: string[]
+  },
   /**
    * The caller creates the Router + Fusion run before dispatch (ADR-0188). Only
    * the live chat controller does; a caller that hands the options straight to
@@ -256,7 +261,10 @@ export async function buildSendOptions(
 ): Promise<SendOptions> {
   // The Headless brain has no renderer to hydrate the settings store.
   const appSettings = isHeadlessHost() ? await getSettings() : useSettingsStore.getState().settings
-  const runtimeRef = overrides?.runtimeRef ?? sessionRuntimeRef(session)
+  const rawRuntimeRef = overrides?.runtimeRef ?? sessionRuntimeRef(session)
+  const runtimeRef = resolveEffectiveRuntimeRef(rawRuntimeRef, {
+    explicitThreadChoice: Boolean(overrides?.runtimeRef || session?.runtimeRef),
+  })
   const externalRuntimeId =
     runtimeRef.kind === "external"
       ? runtimeRef.agentId
@@ -334,38 +342,26 @@ export async function buildSendOptions(
   // A copy: the row itself is never touched.
   const turnModelOverridePatch: Partial<ChatSession> = (() => {
     const mo = overrides?.modelOverride
-    if (!session || !mo) return {}
-    if (mo.providerId === "external" || isExternalAgentProviderId(mo.providerId)) return {}
-    if (mo.providerId !== undefined) {
-      const cleanSessionProvider = isExternalAgentProviderId(session.providerOverride)
-        ? undefined
-        : session.providerOverride
-      const cleanDefaultProvider = isExternalAgentProviderId(appSettings?.defaultProvider)
-        ? undefined
-        : appSettings?.defaultProvider
-      const prevProvider =
-        cleanSessionProvider ?? turnCharacter?.providerId ?? cleanDefaultProvider ?? "anthropic"
-      const prevFamily = subscriptionAccountProviderFor(prevProvider, appSettings?.customProviders)
-      const nextFamily = subscriptionAccountProviderFor(mo.providerId, appSettings?.customProviders)
-      return {
-        model: mo.modelId,
-        providerOverride: mo.providerId,
-        ...(session.accountId && prevFamily !== nextFamily ? { accountId: undefined } : {}),
-      }
-    }
+    const nextModel = mo?.modelId ?? overrides?.commandModel
+    if (!session || !nextModel) return {}
+    if (mo?.providerId === "external" || isExternalAgentProviderId(mo?.providerId)) return {}
     return buildCoherentSessionModelPatch({
-      nextModel: mo.modelId,
+      nextModel,
+      nextProvider: mo?.providerId,
       session,
       settings: appSettings,
-      characterProviderId: turnCharacter?.providerId,
+      inheritedProvider: turnCharacter?.providerId,
+      keepsProviderOfUnlisted: !mo,
     })
   })()
   const turnSession: ChatSession | null | undefined =
-    session && (overrides?.character || overrides?.modelOverride)
+    session && (overrides?.character || turnModelOverridePatch.model)
       ? {
           ...session,
-          ...(overrides.character ? { systemPrompt: undefined } : {}),
-          ...(overrides.clearSessionModel ? { model: undefined, providerOverride: undefined } : {}),
+          ...(overrides?.character ? { systemPrompt: undefined } : {}),
+          ...(overrides?.clearSessionModel
+            ? { model: undefined, providerOverride: undefined }
+            : {}),
           ...turnModelOverridePatch,
         }
       : session
@@ -626,9 +622,23 @@ export async function buildSendOptions(
     },
     postCompaction,
     session: turnSession,
+    ...(turnModelOverridePatch.model
+      ? {
+          turnModel: {
+            model: turnModelOverridePatch.model,
+            provider: turnModelOverridePatch.providerOverride,
+          },
+        }
+      : {}),
     character: turnCharacter,
     ...(overrides?.clearSessionModel && turnCharacter?.model
-      ? { memberOverride: { characterId: turnCharacter.id, modelOverride: turnCharacter.model } }
+      ? {
+          memberOverride: {
+            characterId: turnCharacter.id,
+            modelOverride: turnCharacter.model,
+            providerOverride: turnCharacter.providerId,
+          },
+        }
       : {}),
     appSettings,
     activeProject: turnProject,
@@ -656,7 +666,9 @@ export async function buildSendOptions(
     // typed text) still carries its kinds: an image implies vision, and
     // Router + Fusion must see it to refuse or skip a text-only cascade/panel.
     routingContextHint:
-      userMessage || routingHints?.attachmentKinds?.length
+      userMessage ||
+      routingHints?.attachmentKinds?.length ||
+      routingHints?.unreadableAttachmentLabels?.length
         ? (() => {
             const historyText = sessionMessages
               .flatMap((message) =>
@@ -667,10 +679,17 @@ export async function buildSendOptions(
               .join("\n")
             const estimatedHistoryTokens =
               historyText.length > 0 ? estimateCJKTokenCount(historyText) : 0
+            const unreadableLabels = [
+              ...(routingHints?.unreadableAttachmentLabels ?? []),
+              ...collectUnreadableAttachmentLabels(sessionMessages),
+            ]
             return {
               ...(userMessage ? { promptText: userMessage } : {}),
               ...(routingHints?.attachmentKinds?.length
                 ? { attachmentKinds: routingHints.attachmentKinds }
+                : {}),
+              ...(unreadableLabels.length > 0
+                ? { unreadableAttachmentLabels: unreadableLabels }
                 : {}),
               messageCount: sessionMessages.length,
               ...(estimatedHistoryTokens > 0 ? { estimatedHistoryTokens } : {}),

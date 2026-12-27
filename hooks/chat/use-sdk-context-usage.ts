@@ -1,22 +1,27 @@
 "use client"
 
 /**
- * Fetches the Claude Agent SDK's authoritative context-window usage for the
- * active session via the live `getContextUsage()` control method (see
- * `lib/ai/agent/execution/sidecar-client.ts:getSessionContextUsage`). The SDK knows the TRUE window
- * size and a per-category token breakdown (system-prompt sections, MCP tools,
- * memory files, agents, skills) that the renderer-side estimate in
- * `lib/usage/context-usage.ts` can't compute.
+ * Fetches and caches the Claude Agent SDK's authoritative context-window usage
+ * for `sessionId`.
  *
- * Returns `null` when unavailable (web, unsupported runtime, no open
- * session, or before the first turn) so the indicator falls back cleanly to the
- * message-derived estimate. Refreshes once after each completed turn.
+ * Backed by `useSessionContextStore` (per-session Zustand cache + durable
+ * Dexie `sessionState.contextSnapshot` hydration) so:
+ *  - switching conversations returns the target session's persisted/cached
+ *    snapshot immediately instead of wiping to `null`;
+ *  - post-turn `no_active_session` (after Claude SDK closes its single-turn
+ *    subprocess) never destroys a previously captured live snapshot;
+ *  - manual `refresh({ detail: "full" })` can still ask a live session for an
+ *    exact token-counted breakdown.
  */
 
-import { useCallback, useState } from "react"
+import { useCallback } from "react"
 
 import { getSessionContextUsage } from "@/lib/ai/agent/execution/sidecar-client"
 import type { SdkContextUsage } from "@cognia/agent-config-types"
+import {
+  useSessionContextSnapshot,
+  useSessionContextStore,
+} from "@/stores/chat/session-context-store"
 import {
   useSdkControlRefreshLifecycle,
   useSdkSessionControlScope,
@@ -25,32 +30,47 @@ import {
 export function useSdkContextUsage(
   sessionId: string | null,
   providerId?: string
-): { snapshot: SdkContextUsage | null; refresh: () => void } {
-  const { enabled, scope, status, beginRequest } = useSdkSessionControlScope(sessionId, providerId)
-  const [snapshot, setSnapshot] = useState<SdkContextUsage | null>(null)
+): {
+  snapshot: SdkContextUsage | null
+  refresh: () => void
+  refreshFull?: () => void
+} {
+  const { enabled, status, beginRequest } = useSdkSessionControlScope(sessionId, providerId)
+  const stored = useSessionContextSnapshot(sessionId)
+  const snapshot = stored?.sdkUsage ?? null
 
-  const refresh = useCallback(() => {
-    if (!enabled || !sessionId) return
-    const guard = beginRequest()
-    guard.probe(
-      "getSessionContextUsage",
-      () => getSessionContextUsage(sessionId),
-      (value) => setSnapshot(value),
-      () => setSnapshot(null)
-    )
-  }, [enabled, sessionId, beginRequest])
+  const runProbe = useCallback(
+    (detail?: "summary" | "full") => {
+      if (!enabled || !sessionId) return
+      const guard = beginRequest()
+      guard.probe(
+        "getSessionContextUsage",
+        () =>
+          detail
+            ? getSessionContextUsage(sessionId, { detail })
+            : getSessionContextUsage(sessionId),
+        (value) => {
+          if (value && typeof value.maxTokens === "number" && value.maxTokens > 0) {
+            useSessionContextStore.getState().recordSnapshot(sessionId, {
+              sdkUsage: value,
+              ...(providerId ? { providerId } : {}),
+            })
+          }
+        },
+        () => {
+          // Never wipe a persisted/cached snapshot on `no_active_session` or
+          // `capability_error` — idle Claude SDK sessions retire after each
+          // turn, so their last captured snapshot remains authoritative.
+        }
+      )
+    },
+    [enabled, sessionId, providerId, beginRequest]
+  )
 
-  // Clear stale data when the session (or eligibility) changes — done during
-  // render (React's recommended pattern) so it isn't a synchronous setState in
-  // an effect. The scope includes the provider so runtime switches clear the snapshot.
-  const resetKey = scope
-  const [prevKey, setPrevKey] = useState(resetKey)
-  if (prevKey !== resetKey) {
-    setPrevKey(resetKey)
-    setSnapshot(null)
-  }
+  const refresh = useCallback(() => runProbe(), [runProbe])
+  const refreshFull = useCallback(() => runProbe("full"), [runProbe])
 
   useSdkControlRefreshLifecycle(enabled, sessionId, status, refresh)
 
-  return { snapshot, refresh }
+  return { snapshot, refresh, refreshFull }
 }

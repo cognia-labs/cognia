@@ -196,6 +196,50 @@ describe("FusionModeChip", () => {
     expect(chip.className).toMatch(/(^|\s)px-0(\s|$)/)
   })
 
+  it("offers Advisor and Plan-Execute on Cognia's AI SDK loop, and hides them on external engines", async () => {
+    const user = userEvent.setup()
+    const view = renderChip(<FusionModeChip session={session} runtime={LOOP} />)
+    await user.click(screen.getByTestId("fusion-mode-chip"))
+    expect(await screen.findByTestId("fusion-mode-advisor")).toHaveTextContent("Economic · Advisor")
+    expect(screen.getByTestId("fusion-mode-plan_execute")).toHaveTextContent(
+      "Balanced · Plan-Execute"
+    )
+    await user.click(screen.getByTestId("fusion-mode-plan_execute"))
+    expect(useChatFusionModeStore.getState().modes).toEqual({ s1: "plan_execute" })
+    expect(screen.getByTestId("fusion-mode-chip")).toHaveAttribute("data-mode", "plan_execute")
+    view.unmount()
+
+    // Switching the thread onto Claude Code hides in-turn coding collaboration
+    // options and reads the stored plan_execute pin back as Auto.
+    renderChip(<FusionModeChip session={session} runtime={CLAUDE_CODE} />)
+    const claudeChip = screen.getByTestId("fusion-mode-chip")
+    expect(claudeChip).toHaveAttribute("data-mode", "auto")
+    await user.click(claudeChip)
+    await screen.findByTestId("fusion-mode-menu")
+    expect(screen.queryByTestId("fusion-mode-advisor")).toBeNull()
+    expect(screen.queryByTestId("fusion-mode-plan_execute")).toBeNull()
+  })
+
+  it("supports independent one-click rollback of Plan-Execute without disabling Advisor", async () => {
+    const user = userEvent.setup()
+    mockSettings = {
+      routerFusion: {
+        enabled: true,
+        surfaces: { chat: true },
+        collaboration: { advisorEnabled: true, planExecuteEnabled: false },
+      },
+    }
+    useChatFusionModeStore.getState().setMode("s1", "plan_execute")
+    renderChip(<FusionModeChip session={session} runtime={LOOP} />)
+    const chip = screen.getByTestId("fusion-mode-chip")
+    // Stored plan_execute falls back to auto when its switch is off.
+    expect(chip).toHaveAttribute("data-mode", "auto")
+    await user.click(chip)
+    await screen.findByTestId("fusion-mode-menu")
+    expect(screen.getByTestId("fusion-mode-advisor")).toBeInTheDocument()
+    expect(screen.queryByTestId("fusion-mode-plan_execute")).toBeNull()
+  })
+
   it("cannot be opened while a turn is in flight", () => {
     renderChip(<FusionModeChip session={session} runtime={LOOP} disabled />)
     expect(screen.getByTestId("fusion-mode-chip")).toBeDisabled()

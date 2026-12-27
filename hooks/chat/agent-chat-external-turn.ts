@@ -83,6 +83,7 @@ import { captureDatabaseScope } from "@/lib/db/schema"
 import { commitMessageDelta, listMessages, persistMessages } from "@/lib/db/messages"
 import { advanceResourceAsideExternalSession } from "@/lib/db/resource-workbench-sessions"
 import { recordExternalAgentUsage } from "@/lib/db/session-usage"
+import { useSessionContextStore } from "@/stores/chat/session-context-store"
 import {
   clearBranchSeed,
   freezeImportedSession,
@@ -772,6 +773,7 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
     // point `handleEvent` claims it for a sidecar reply) and carried by
     // every rewrite of the same message after it.
     let replyBranch: Record<string, unknown> | null = null
+    let liveStepUsage: Record<string, unknown> | undefined
     const writeAssistant = () => {
       replyBranch ??= claimReplyBranch(assistantId)
       // Write into this session's *own* slice — a mid-run focus switch is
@@ -785,6 +787,7 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
         metadata: {
           ...(delegatedMeta ?? {}),
           ...replyBranch,
+          ...(liveStepUsage ? { stepUsage: liveStepUsage } : {}),
           run: {
             providerId: "external",
             startedAt: externalStartedAt,
@@ -1028,6 +1031,19 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
       // because an `error` can also arrive mid-turn on an agent that
       // recovers and answers anyway; it is promoted to a failure only
       // when the turn ends with nothing to show.
+      if (event.type === "usage_update") {
+        const nextStep: Record<string, unknown> = { ...(liveStepUsage ?? {}) }
+        if (typeof event.used === "number" && Number.isFinite(event.used) && event.used >= 0) {
+          nextStep.contextTokens = event.used
+        }
+        if (typeof event.size === "number" && Number.isFinite(event.size) && event.size > 0) {
+          nextStep.contextWindow = event.size
+        }
+        if (Object.keys(nextStep).length > 0) {
+          liveStepUsage = nextStep
+          writeAssistant()
+        }
+      }
       if (event.type === "error") {
         externalErrorDetail = event.error ?? externalErrorDetail
       }
@@ -1570,6 +1586,7 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
               appSettings,
               featureId: "handoff",
               label: "Summarize task handoff",
+              waitingSessionId: sessionId,
             })
           },
           ...(gatewayController ? { signal: gatewayController.signal } : {}),
@@ -1600,6 +1617,7 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
                 appSettings,
                 featureId: "handoff",
                 label: "Summarize task handoff",
+                waitingSessionId: sessionId,
               })
             },
             ...(gatewayController ? { signal: gatewayController.signal } : {}),
@@ -1852,6 +1870,9 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
                   additionalDirectories: sendOptions.additionalDirectories ?? [],
                   chatSessionId: sessionId,
                   mcpServers: externalMcpServers,
+                  ...(sendOptions.env && Object.keys(sendOptions.env).length > 0
+                    ? { layeredEnv: sendOptions.env }
+                    : {}),
                   ...(sandboxToolHostLeaseIds ? { sandboxToolHostLeaseIds } : {}),
                   ...(externalContinuationContext
                     ? { conversationHistory: externalContinuationContext }
@@ -2031,6 +2052,14 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
     chatTurnPerformance.beginFinalPersistence(sessionId)
     await persistMessages(sessionId, finalMessages, externalFence)
     if (result.tokenUsage) {
+      useSessionContextStore.getState().recordSnapshot(sessionId, {
+        sdkUsage: null,
+        windowUsage: externalTokenUsageToUsageInfo(result.tokenUsage),
+        ...((externalModel ?? cogniaModel?.modelId)
+          ? { modelId: externalModel ?? cogniaModel?.modelId }
+          : {}),
+        providerId: externalAgentProviderId(extAgentId),
+      })
       // On a Cognia model the gateway booked every request it served, under
       // this conversation and its workspace, so the turn books nothing more;
       // the message keeps the agent's own accounting. On the agent's own

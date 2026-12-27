@@ -8,8 +8,7 @@
  * defaults. This control is the one place the welcome writes a default: it
  * appears only once a pick differs from the default it would otherwise start
  * on, lists each such pick, and offers "Set as default" for each one (and for
- * all of them). A pick made the default leaves the draft, since it is no
- * longer a choice of its own.
+ * all of them). A pick made the default is no longer listed.
  *
  * One control rather than an action inside each picker: the permission chip
  * is a cycle button with no menu to hold it, and the row says out loud that
@@ -102,20 +101,30 @@ export function WelcomeDefaultsControl({ className }: { className?: string }) {
       })
     }
 
-    if (draft.model !== undefined) {
+    const defaultsToAuto = Boolean(
+      settings?.autoRouting?.enabled && settings.autoRouting.defaultSelection === "auto"
+    )
+    const isDefaultModel =
+      draft.model === "auto"
+        ? defaultsToAuto
+        : !defaultsToAuto &&
+          draft.model === settings?.defaultModel &&
+          draft.providerOverride === settings?.defaultProvider
+    if (draft.model !== undefined && !isDefaultModel) {
       const model = draft.model
       const provider = draft.providerOverride
       out.push({
         id: "model",
         label: tFields("model"),
         value: model === "auto" ? tPicker("autoModel") : modelName(provider, model),
-        setDefault: async () => {
-          const currentAuto = useSettingsStore.getState().settings?.autoRouting
-          await saveSettings(
+        // The draft stays: the workspace's agent may name a model of its own,
+        // which outranks the app default this just became.
+        setDefault: () =>
+          saveSettings(({ autoRouting }) =>
             model === "auto"
               ? {
                   autoRouting: {
-                    ...(currentAuto ?? DEFAULT_AUTO_ROUTING),
+                    ...(autoRouting ?? DEFAULT_AUTO_ROUTING),
                     enabled: true,
                     defaultSelection: "auto",
                   },
@@ -123,13 +132,11 @@ export function WelcomeDefaultsControl({ className }: { className?: string }) {
               : {
                   defaultModel: model,
                   defaultProvider: provider,
-                  ...(currentAuto?.defaultSelection === "auto"
-                    ? { autoRouting: { ...currentAuto, defaultSelection: "manual" } }
+                  ...(autoRouting?.defaultSelection === "auto"
+                    ? { autoRouting: { ...autoRouting, defaultSelection: "manual" } }
                     : {}),
                 }
-          )
-          setNewChatDraft({ model: undefined, providerOverride: undefined })
-        },
+          ),
       })
     }
 

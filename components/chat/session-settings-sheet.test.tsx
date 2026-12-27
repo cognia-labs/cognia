@@ -55,6 +55,10 @@ jest.mock("./session-communication-sheet", () => ({
 }))
 
 // Branch + active-session + toast are exercised by the branch action tests.
+const mockChooseSessionModel = jest.fn(async (_id: string, _patch: unknown) => undefined)
+jest.mock("@/lib/chat/session-model-choice", () => ({
+  chooseSessionModel: (id: string, patch: unknown) => mockChooseSessionModel(id, patch),
+}))
 jest.mock("@/lib/chat/branch-session", () => ({
   branchSessionAtMessage: jest.fn(async () => ({ id: "branch_1" })),
 }))
@@ -933,6 +937,38 @@ describe("SessionSettingsSheet", () => {
     await waitFor(() => expect(prompt.value).toBe("preset body"))
     expect(document.getElementById("composition-preset")).toHaveTextContent(/research/i)
     expect(recordPresetUsage).toHaveBeenCalledWith("p1")
+  })
+
+  it("saves a preset's model with the preset's provider, and only when one was picked", async () => {
+    mockChooseSessionModel.mockClear()
+    const presets = [
+      {
+        id: "p",
+        name: "Gatewayed",
+        content: "",
+        model: "m",
+        providerId: "gw",
+      } as SystemPromptPreset,
+    ]
+    const updateSession = jest.fn(async (_id: string, _patch: unknown) => undefined)
+    const adapter = makeAdapter({ usePresets: () => presets, updateSession })
+    render(
+      <DataAdapterProvider adapter={adapter}>
+        <SessionSettingsSheet session={mkSession()} open onOpenChange={jest.fn()} />
+      </DataAdapterProvider>
+    )
+    fireEvent.click(screen.getByRole("button", { name: /save/i }))
+    await waitFor(() => expect(updateSession).toHaveBeenCalledTimes(1))
+    expect(mockChooseSessionModel).not.toHaveBeenCalled()
+
+    fireEvent.click(document.getElementById("session-preset")!)
+    fireEvent.click(await screen.findByRole("option", { name: /Gatewayed/ }))
+    fireEvent.click(screen.getByRole("button", { name: /save/i }))
+    await waitFor(() => expect(mockChooseSessionModel).toHaveBeenCalledTimes(1))
+    expect(mockChooseSessionModel.mock.calls[0][1]).toMatchObject({
+      model: "m",
+      providerOverride: "gw",
+    })
   })
 
   it("offers conflict resolution when only ad-hoc skills differ", async () => {

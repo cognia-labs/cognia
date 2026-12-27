@@ -21,6 +21,21 @@ import { type ChangeEvent, useCallback, useEffect, useImperativeHandle, useRef }
 export const COMPOSER_MAX_HEIGHT_REM = 12
 const COMPOSER_MAX_HEIGHT_PX = COMPOSER_MAX_HEIGHT_REM * 16
 
+/**
+ * Open the model picker of the composer `element` is in. The chip lives in the
+ * composer's toolbar; activating its trigger opens the picker the way the
+ * user's own click does, whichever layout the row is in. False when there is
+ * no enabled chip.
+ */
+export function openComposerModelPicker(element: HTMLElement | null): boolean {
+  const trigger = element
+    ?.closest(`[${COMPOSER_ROOT_ATTRIBUTE}]`)
+    ?.querySelector<HTMLButtonElement>(`[${MODEL_SELECT_TRIGGER_ATTRIBUTE}]:not(:disabled)`)
+  if (!trigger) return false
+  trigger.click()
+  return true
+}
+
 export interface ComposerTextareaInput {
   textValue: string
   textInput: TextInputContext
@@ -233,18 +248,7 @@ export function useComposerTextarea(input: ComposerTextareaInput) {
           }
         })
       },
-      openModelPicker: () => {
-        // The chip lives in this composer's toolbar; activating its trigger
-        // opens the picker the way the user's own click does, whichever
-        // layout the row is in.
-        const root = textareaRef.current?.closest(`[${COMPOSER_ROOT_ATTRIBUTE}]`)
-        const trigger = root?.querySelector<HTMLButtonElement>(
-          `[${MODEL_SELECT_TRIGGER_ATTRIBUTE}]:not(:disabled)`
-        )
-        if (!trigger) return false
-        trigger.click()
-        return true
-      },
+      openModelPicker: () => openComposerModelPicker(textareaRef.current),
     }),
     [textInput, setCaret, textareaRef, acceptedPredictionRef]
   )

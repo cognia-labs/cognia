@@ -1232,7 +1232,7 @@ describe("useTeamChat — send coverage", () => {
     expect(resolveProviderAttemptOptionsMock).toHaveBeenCalledWith(
       "openai",
       settingsState.settings,
-      undefined,
+      null,
       false,
       "gpt-5.6"
     )

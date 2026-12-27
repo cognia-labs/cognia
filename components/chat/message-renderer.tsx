@@ -23,6 +23,11 @@ import {
 import { Reasoning } from "@/components/ai-elements/reasoning"
 import { MarkdownRenderer } from "@/components/chat/markdown-renderer"
 import { MessageMetaLine, MessageShell } from "@/components/chat/message-shell"
+import {
+  RegenerateMenuItems,
+  RegenerateModelPicker,
+  type RegenerateMenuItemsProps,
+} from "@/components/chat/regenerate-menu-items"
 import { UserMessageBody } from "@/components/chat/user-message-body"
 import type { MarkdownMention } from "@/components/chat/markdown/markdown-plugins"
 import { resolveMessageRenderProps } from "@/lib/chat/message-render-context"
@@ -150,12 +155,8 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
-  DropdownMenuSub,
-  DropdownMenuSubContent,
-  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
-import { collectModelOptions } from "@/lib/ai/model-options"
 import type { RegenerateOptions } from "@/hooks/chat/agent-chat-edit-regenerate"
 import { Textarea } from "@/components/ui/textarea"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
@@ -767,6 +768,9 @@ function MessageRendererInner({
   const barFold = useMemo(() => barFoldNeeds(barCommands), [barCommands])
   const moreTriggerRef = useRef<HTMLButtonElement | null>(null)
   const [foldedBarIds, setFoldedBarIds] = useState<readonly MessageActionCommandId[]>([])
+  // Undefined until the first opening: a list of closed pickers costs nothing.
+  const [retryOpen, setRetryOpen] = useState<boolean>()
+  const retryWanted = useRef(false)
   const onMoreOpenChange = useCallback(
     (open: boolean) => {
       if (!open) return
@@ -1159,6 +1163,12 @@ function MessageRendererInner({
     }
   }
 
+  const run = runMetadataOf(message)
+  const repliedBy: RegenerateMenuItemsProps["repliedBy"] =
+    run?.modelId && run.providerId !== "external"
+      ? { providerId: run.providerId, modelId: run.modelId }
+      : undefined
+
   const renderMenuCommand = (command: MessageActionCommand): ReactNode => {
     const { disabled } = command
     switch (command.id) {
@@ -1210,60 +1220,16 @@ function MessageRendererInner({
         )
       case "regenerate": {
         if (!onRegenerate) return null
-        const runMeta = runMetadataOf(message)
-        const originalProviderId = runMeta?.providerId
-        const originalModelId = originalProviderId === "external" ? undefined : runMeta?.modelId
-        const appSettings = useSettingsStore.getState().settings
-        const retryModels = collectModelOptions(
-          appSettings?.providerSettings,
-          appSettings?.customProviders
-        ).slice(0, 20)
         return (
-          <Fragment key="regenerate">
-            <DropdownMenuItem disabled={disabled} onSelect={() => void onRegenerate()}>
-              <RefreshCcwIcon className="size-4" />
-              {t("regenerateLabel")}
-            </DropdownMenuItem>
-            {originalModelId ? (
-              <DropdownMenuItem
-                disabled={disabled}
-                onSelect={() =>
-                  void onRegenerate({
-                    modelOverride: {
-                      ...(originalProviderId ? { providerId: originalProviderId } : {}),
-                      modelId: originalModelId,
-                    },
-                  })
-                }
-              >
-                <Repeat2Icon className="size-4" />
-                {t("regenerateWithOriginalModel", { model: originalModelId })}
-              </DropdownMenuItem>
-            ) : null}
-            {retryModels.length > 0 ? (
-              <DropdownMenuSub>
-                <DropdownMenuSubTrigger disabled={disabled}>
-                  <RefreshCcwIcon className="size-4" />
-                  {t("regenerateWithModel")}
-                </DropdownMenuSubTrigger>
-                <DropdownMenuSubContent className="max-h-64 overflow-y-auto">
-                  {retryModels.map((opt) => (
-                    <DropdownMenuItem
-                      key={`${opt.providerId}:${opt.modelId}`}
-                      disabled={disabled}
-                      onSelect={() =>
-                        void onRegenerate({
-                          modelOverride: { providerId: opt.providerId, modelId: opt.modelId },
-                        })
-                      }
-                    >
-                      <span className="truncate">{opt.modelName || opt.modelId}</span>
-                    </DropdownMenuItem>
-                  ))}
-                </DropdownMenuSubContent>
-              </DropdownMenuSub>
-            ) : null}
-          </Fragment>
+          <RegenerateMenuItems
+            sessionId={branchSessionId ?? undefined}
+            repliedBy={repliedBy}
+            disabled={disabled}
+            onRegenerate={onRegenerate}
+            onPickModel={() => {
+              retryWanted.current = true
+            }}
+          />
         )
       }
       case "share":
@@ -1835,11 +1801,23 @@ function MessageRendererInner({
                           className="size-8"
                           aria-label={t("moreLabel")}
                           data-testid="message-more"
+                          // Keeps the bar the picker hangs on in view.
+                          {...(retryOpen ? { "data-state": "open" } : {})}
                         >
                           <MoreHorizontalIcon className="size-3.5" />
                         </Button>
                       </DropdownMenuTrigger>
-                      <DropdownMenuContent align={message.role === "user" ? "end" : "start"}>
+                      <DropdownMenuContent
+                        align={message.role === "user" ? "end" : "start"}
+                        onCloseAutoFocus={(event) => {
+                          // Only a closed menu lets go of the focus: opened any
+                          // sooner, the picker loses it again and closes.
+                          if (!retryWanted.current) return
+                          retryWanted.current = false
+                          event.preventDefault()
+                          setRetryOpen(true)
+                        }}
+                      >
                         {foldedBarCommands.map((command) => (
                           <Fragment key={command.id}>{renderMenuCommand(command)}</Fragment>
                         ))}
@@ -2063,6 +2041,17 @@ function MessageRendererInner({
             messageId={message.id}
             open={branchOpen}
             onOpenChange={setBranchOpen}
+          />
+        )}
+
+        {onRegenerate && retryOpen !== undefined && (
+          <RegenerateModelPicker
+            open={retryOpen}
+            onOpenChange={setRetryOpen}
+            anchorRef={moreTriggerRef}
+            sessionId={branchSessionId ?? undefined}
+            repliedBy={repliedBy}
+            onRegenerate={onRegenerate}
           />
         )}
 

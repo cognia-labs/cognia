@@ -19,10 +19,7 @@ import {
   type TemplateDraft,
 } from "@/lib/ai/generation/template-assist"
 import { ledgeredGenerationSeam } from "@/lib/ai/ledgered-generation-seam"
-import { getProviderModel } from "@cognia/provider-core/core/client"
-import { createFeatureProviderModel } from "@/lib/ai/provider-consumption"
-import { resolveStandaloneProvider } from "@/lib/ai/chat/resolve-standalone-provider"
-import { browserDirectHeaders, getStreamingFetch } from "@/lib/runtime/streaming-fetch"
+import { openBackgroundLanguageModel } from "@/lib/ai/background-model"
 import { useSettingsStore } from "@/stores/settings"
 import type { ChatTemplateParam } from "@/lib/chat/template/template"
 import { loggers } from "@cognia/logging"
@@ -77,30 +74,18 @@ export function useTemplateAssist(): UseTemplateAssistResult {
   const settings = useSettingsStore((s) => s.settings)
   const abortRef = useRef<AbortController | null>(null)
 
-  // The user's own configured provider, resolved the same way the standalone
-  // chat path resolves it; the legacy single-key Anthropic fallback covers
-  // subscription/OAuth setups whose key never entered `providerSettings`.
-  const buildGeneration = useCallback(() => {
-    const resolution = resolveStandaloneProvider(settings)
-    const model =
-      resolution.kind === "resolved"
-        ? createFeatureProviderModel(resolution, {
-            fetch: getStreamingFetch(),
-            headers: browserDirectHeaders(resolution.protocol),
-          })
-        : getProviderModel({
-            provider: "anthropic",
-            model: "claude-sonnet-4-5",
-            apiKey: settings?.apiKey ?? undefined,
-            fetch: getStreamingFetch(),
-          })
+  const buildGeneration = useCallback(async () => {
+    const { model, providerId } = await openBackgroundLanguageModel({
+      settings,
+      featureId: "template-assist",
+    })
     const generate = ledgeredGenerationSeam({
       settings,
       binding: {
         surface: "utilityLedger",
         origin: "utility",
         featureId: "template-assist",
-        providerId: resolution.kind === "resolved" ? resolution.providerId : "anthropic",
+        providerId,
         workspaceId: null,
       },
     })
@@ -149,8 +134,8 @@ export function useTemplateAssist(): UseTemplateAssistResult {
 
   const generate = useCallback(
     (intent: string) =>
-      execute("generate", (signal) => {
-        const { model, generate } = buildGeneration()
+      execute("generate", async (signal) => {
+        const { model, generate } = await buildGeneration()
         return generateTemplateDraft(model, intent, { abortSignal: signal, generate })
       }),
     [buildGeneration, execute]
@@ -158,8 +143,8 @@ export function useTemplateAssist(): UseTemplateAssistResult {
 
   const improve = useCallback(
     (body: string, instruction?: string) =>
-      execute("improve", (signal) => {
-        const { model, generate } = buildGeneration()
+      execute("improve", async (signal) => {
+        const { model, generate } = await buildGeneration()
         return improveTemplateBody(model, body, {
           generate,
           ...(instruction ? { instruction } : {}),
@@ -172,7 +157,7 @@ export function useTemplateAssist(): UseTemplateAssistResult {
   const suggest = useCallback(
     async (body: string, existing: readonly ChatTemplateParam[]) =>
       execute("suggest", async (signal) => {
-        const { model, generate } = buildGeneration()
+        const { model, generate } = await buildGeneration()
         const suggestions = await suggestTemplateParams(model, body, {
           generate,
           abortSignal: signal,

@@ -1163,6 +1163,7 @@ const prepareRouterFusionSendMock = jest.fn(async (input: { options: SendOptions
 }))
 const abortRouterFusionSendMock = jest.fn(async (..._args: unknown[]) => undefined)
 jest.mock("@/lib/router-fusion/gate/chat-send", () => ({
+  ...jest.requireActual("@/lib/router-fusion/gate/chat-send"),
   prepareRouterFusionSend: (input: { options: SendOptions }) => prepareRouterFusionSendMock(input),
   abortRouterFusionSend: (...args: unknown[]) => abortRouterFusionSendMock(...args),
 }))
@@ -3408,7 +3409,12 @@ describe("useAgentChat — actions", () => {
     })
   })
 
-  it("initializes the selected environment inside the managed execution root", async () => {
+  // No container runs a project's setup script, so choosing a runtime
+  // environment must not leave it out.
+  it.each([
+    ["no runtime environment", {}],
+    ["a runtime environment", { runtime: { source: { kind: "auto" }, updatedAt: 1 } }],
+  ])("initializes an environment with %s inside the managed execution root", async (_, runtime) => {
     const environment = {
       id: "env-1",
       projectId: "project-1",
@@ -3420,6 +3426,7 @@ describe("useAgentChat — actions", () => {
       keyringReferences: [],
       createdAt: 1,
       updatedAt: 1,
+      ...runtime,
     }
     getProjectEnvironmentMock.mockResolvedValue(environment)
     getSessionMock.mockResolvedValue({
@@ -5714,7 +5721,10 @@ describe("useAgentChat — actions", () => {
         externalAgentModels: { "ext-1": { kind: "cognia", binding: kimi } },
       })
       await sendOnce("continue")
-      expect(mockHandoffClient).toHaveBeenCalled()
+      // The summary may run on the provider whose place this turn holds.
+      expect(mockHandoffClient).toHaveBeenCalledWith(
+        expect.objectContaining({ waitingSessionId: "sess-1" })
+      )
       const [prompt, options] = executeOnExternalAgentMock.mock.calls[0]
       expect(options).toMatchObject({ cogniaModel: kimi, resetExternalSession: true })
       expect(prompt).toContain("History omitted to fit context")

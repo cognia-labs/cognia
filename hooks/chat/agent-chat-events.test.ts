@@ -190,6 +190,7 @@ import { chatTurnPerformance } from "@/lib/perf/chat-turn-performance"
 import { enqueueAgentChatEvent, type AgentChatEventQueueContext } from "./agent-chat-event-queue"
 import { SessionCoalescingRegistry } from "@/lib/chat/stream-coalescing"
 import { useChatStore } from "@/stores/chat"
+import { makeSessionSlice } from "@/stores/chat/chat-store"
 import { recordSidecarConversation } from "@/lib/db/sessions"
 import { clearSidecarLogTrail } from "@/lib/chat/sidecar-log-trail"
 import type { UIMessage } from "ai"
@@ -1379,7 +1380,7 @@ describe("pre-search source folding", () => {
     useChatStore.setState({
       sessions: {
         s1: {
-          ...(useChatStore.getState().sessions.s1 ?? {}),
+          ...(useChatStore.getState().sessions.s1 ?? makeSessionSlice()),
           messages: [],
           status: "streaming",
           pendingApprovals: [],
@@ -1434,7 +1435,7 @@ describe("pre-search source folding", () => {
     useChatStore.setState({
       sessions: {
         s5: {
-          ...(useChatStore.getState().sessions.s5 ?? {}),
+          ...(useChatStore.getState().sessions.s5 ?? makeSessionSlice()),
           messages: [],
           status: "streaming",
           pendingApprovals: [],
@@ -1493,7 +1494,7 @@ describe("pre-search source folding", () => {
     useChatStore.setState({
       sessions: {
         s6: {
-          ...(useChatStore.getState().sessions.s6 ?? {}),
+          ...(useChatStore.getState().sessions.s6 ?? makeSessionSlice()),
           messages: [],
           status: "streaming",
           pendingApprovals: [],
@@ -1573,7 +1574,7 @@ describe("sidecar log frames", () => {
     useChatStore.setState({
       sessions: {
         s1: {
-          ...(useChatStore.getState().sessions.s1 ?? {}),
+          ...(useChatStore.getState().sessions.s1 ?? makeSessionSlice()),
           messages: [],
           status: "streaming",
           pendingApprovals: [],
@@ -1782,7 +1783,7 @@ describe("edit-as-branch owner stamping", () => {
     useChatStore.setState({
       sessions: {
         s9: {
-          ...(useChatStore.getState().sessions.s9 ?? {}),
+          ...(useChatStore.getState().sessions.s9 ?? makeSessionSlice()),
           messages: prior,
           status: "streaming",
           activeBranchByGroup: {},
@@ -1857,7 +1858,7 @@ describe("edit-as-branch owner stamping", () => {
     useChatStore.setState({
       sessions: {
         s9: {
-          ...(useChatStore.getState().sessions.s9 ?? {}),
+          ...(useChatStore.getState().sessions.s9 ?? makeSessionSlice()),
           messages: prior,
           status: "streaming",
           activeBranchByGroup: {},
@@ -1953,14 +1954,14 @@ describe("Router + Fusion turn wiring (ADR-0188)", () => {
         registry,
         getExecutionHandle: () => undefined,
       } as never
-    ).catch(() => {})
+    )
   }
 
   const seed = (options: Record<string, unknown>) =>
     useChatStore.setState({
       sessions: {
         rf: {
-          ...(useChatStore.getState().sessions.rf ?? {}),
+          ...(useChatStore.getState().sessions.rf ?? makeSessionSlice()),
           messages: [],
           status: "streaming",
           pendingApprovals: [],
@@ -1994,6 +1995,23 @@ describe("Router + Fusion turn wiring (ADR-0188)", () => {
     mockRecordResultUsage.mockReset().mockResolvedValue(null)
   })
 
+  it("retires the previous SDK breakdown when the new result has only window usage", async () => {
+    const { useSessionContextStore } = await import("@/stores/chat/session-context-store")
+    useSessionContextStore.getState().recordSnapshot(
+      "rf",
+      {
+        sdkUsage: { totalTokens: 500, maxTokens: 1000, percentage: 50, categories: [] },
+      },
+      { persist: false }
+    )
+    seed({ provider: "anthropic", model: "sonnet" })
+    resultTurn()
+    await dispatch({ type: "event", sessionId: "rf", event: { type: "result" } })
+    const snapshot = useSessionContextStore.getState().snapshots.rf
+    expect(snapshot?.windowUsage?.inputTokens).toBe(10)
+    expect(snapshot?.sdkUsage).toBeUndefined()
+  })
+
   it("hands the three ledger frames to Router + Fusion", async () => {
     const frames = [
       { type: "call_reserve_request", sessionId: "rf", runId: "rf-1", requestId: "q1" },
@@ -2021,6 +2039,7 @@ describe("Router + Fusion turn wiring (ADR-0188)", () => {
       provider: "anthropic",
       model: "sonnet",
       execution: {
+        route: { kind: "direct" },
         composition: {
           presetId: "selected",
           presetName: "My mode",
@@ -2174,7 +2193,7 @@ describe("Router + Fusion turn wiring (ADR-0188)", () => {
     expect(diagnostic.meta?.spanId).toBe("span-7")
   })
 
-  it("forwards semantic refusal identity to the existing fallback owner", async () => {
+  it("holds a plugin's refusal against nobody and takes it to no other provider", async () => {
     seed({ provider: "openai", model: "gpt-5" })
     await dispatch({
       type: "session_ended",
@@ -2182,11 +2201,7 @@ describe("Router + Fusion turn wiring (ADR-0188)", () => {
       error: "network timeout",
       code: "PLUGIN_INTERCEPTOR_REFUSED",
     })
-    expect(mockAttemptRoutingFallback).toHaveBeenCalledWith(
-      "rf",
-      "network timeout",
-      expect.objectContaining({ code: "PLUGIN_INTERCEPTOR_REFUSED" })
-    )
+    expect(mockAttemptRoutingFallback).not.toHaveBeenCalled()
     expect(mockRecordProviderOutcome).not.toHaveBeenCalled()
   })
 

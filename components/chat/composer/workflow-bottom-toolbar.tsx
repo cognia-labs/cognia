@@ -36,8 +36,7 @@
  * always stay visible.
  */
 
-import { ANTHROPIC_DEFAULT_MODEL } from "@/lib/ai/provider-default-model"
-import { resolveEffectiveBuiltInModelSelection } from "@/lib/ai/app-default-model"
+import { useComposerModel } from "@/hooks/chat/use-composer-model"
 import { useTranslations } from "next-intl"
 import { useShallow } from "zustand/react/shallow"
 import { AtSignIcon, CheckCircle2Icon, HelpCircleIcon, LightbulbIcon } from "lucide-react"
@@ -46,7 +45,6 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { ContextUsageIndicator } from "@/components/chat/context-usage-indicator"
 import { useSdkContextUsage } from "@/hooks/chat/use-sdk-context-usage"
 import { useChatStore, useSessionStatus } from "@/stores/chat"
-import { useSettingsStore } from "@/stores/settings"
 import type { ChatSession } from "@cognia/agent-config-types"
 import { PermissionModeIndicator } from "../permission-mode-indicator"
 import { ModelPicker } from "./model-picker"
@@ -71,21 +69,11 @@ export function WorkflowBottomToolbar({ session }: WorkflowBottomToolbarProps) {
   const status = useSessionStatus(session?.id ?? null)
   const setPermissionMode = useChatStore((s) => s.setPermissionMode)
   const composerSessionId = useComposerSessionId()
-  const defaultModel = useSettingsStore((s) => s.settings?.defaultModel)
-  const defaultProvider = useSettingsStore((s) => s.settings?.defaultProvider)
-  const autoRouting = useSettingsStore((s) => s.settings?.autoRouting)
   const ctx = useWorkflowEditor()
 
   const isStreaming = status === "streaming" || status === "awaiting_approval"
 
-  const builtInSelection = resolveEffectiveBuiltInModelSelection({
-    session,
-    appSettings: { defaultModel, defaultProvider, autoRouting },
-  })
-  const modelId = builtInSelection.autoRequested
-    ? (builtInSelection.appDefault.model ?? ANTHROPIC_DEFAULT_MODEL)
-    : (builtInSelection.model ?? ANTHROPIC_DEFAULT_MODEL)
-  const providerId = builtInSelection.provider
+  const { provider: providerId, modelId } = useComposerModel(session)
 
   // SDK-authoritative context usage (Anthropic + desktop only; estimate fallback).
   const { snapshot: sdkUsage } = useSdkContextUsage(session?.id ?? null, providerId)

@@ -147,6 +147,20 @@ it("uses only the paired session's journal projection and dispatches its offered
     expect(send).toHaveBeenLastCalledWith(
       expect.objectContaining({ ...scope, kind: "control", action: "pause", runId: RUN_ID })
     )
+    const { act } = await import("@testing-library/react")
+    act(() =>
+      receive({
+        ...scope,
+        kind: "squad",
+        runId: RUN_ID,
+        status: "completed",
+        allowedActions: [],
+        steps: [],
+        report: "This run only",
+      })
+    )
+    await userEvent.click(screen.getByTestId("squad-run-activity-toggle"))
+    expect(screen.getByText("This run only")).toBeInTheDocument()
   } finally {
     unmount()
     close()

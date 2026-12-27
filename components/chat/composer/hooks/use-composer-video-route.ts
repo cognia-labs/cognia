@@ -12,9 +12,7 @@
 
 import { useMemo } from "react"
 import type { ChatSession } from "@cognia/agent-config-types"
-import { ANTHROPIC_DEFAULT_MODEL } from "@/lib/ai/provider-default-model"
-import { resolveEffectiveBuiltInModelSelection } from "@/lib/ai/app-default-model"
-import { useOptionalCharacter } from "@/lib/data-hooks/context"
+import { useComposerModel } from "@/hooks/chat/use-composer-model"
 import {
   nativeVideoRouteVerdict,
   type NativeVideoVerdict,
@@ -23,10 +21,6 @@ import {
 import { videoRouteFacts } from "@/lib/chat/attachments/video/route-facts"
 import { isStandaloneChatMode } from "@/lib/runtime/standalone-mode"
 import { useRuntimeRefForSession } from "@/stores/agent/agent-runtime-store"
-import {
-  useComposerCharacterId,
-  useNewChatDraftModelFields,
-} from "@/stores/chat/new-chat-draft-store"
 import { useSettingsStore } from "@/stores/settings"
 
 export interface ComposerVideoRoute {
@@ -35,25 +29,13 @@ export interface ComposerVideoRoute {
 }
 
 export function useComposerVideoRoute(session: ChatSession | null | undefined): ComposerVideoRoute {
-  // The conversation's character, or the welcome draft's (ADR-0270 §7).
-  const character = useOptionalCharacter(useComposerCharacterId(session))
-  const defaultModel = useSettingsStore((s) => s.settings?.defaultModel)
-  const defaultProvider = useSettingsStore((s) => s.settings?.defaultProvider)
-  const autoRoutingSettings = useSettingsStore((s) => s.settings?.autoRouting)
   const providerSettings = useSettingsStore((s) => s.settings?.providerSettings)
   const customProviders = useSettingsStore((s) => s.settings?.customProviders)
   const runtimeRef = useRuntimeRefForSession(session?.id)
-  // With no conversation, the welcome draft's model (ADR-0270 §7) stands in.
-  const draftModel = useNewChatDraftModelFields()
-
-  const builtIn = resolveEffectiveBuiltInModelSelection({
-    session: session ?? draftModel,
-    character,
-    appSettings: { defaultModel, defaultProvider, autoRouting: autoRoutingSettings },
-  })
+  const builtIn = useComposerModel(session)
   const autoRouting = builtIn.autoRequested
   const providerId = builtIn.provider
-  const modelId = builtIn.model ?? ANTHROPIC_DEFAULT_MODEL
+  const modelId = autoRouting ? "auto" : builtIn.modelId
   const externalAgent = runtimeRef.kind !== "builtin"
   const platformBound = Boolean(session?.platformBinding)
   const teamRoom = session?.kind === "team"

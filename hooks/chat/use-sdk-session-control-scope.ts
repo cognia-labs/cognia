@@ -89,7 +89,8 @@ export function useSdkSessionControlScope(
         })
         .catch((error: unknown) => {
           if (!isCurrent()) return
-          if (String(error).includes("unsupported")) {
+          const msg = String(error)
+          if (msg.includes("unsupported") || msg.includes("capability_error")) {
             requestState.current.unsupported.add(methodKey)
           }
           onError()
@@ -103,7 +104,8 @@ export function useSdkSessionControlScope(
 
 /**
  * Trigger `refresh` when a session first becomes eligible and again on every
- * busy -> idle turn transition.
+ * busy -> idle turn transition within the SAME session (switching from a
+ * streaming session A to an idle session B must not fire a duplicate probe).
  */
 export function useSdkControlRefreshLifecycle(
   enabled: boolean,
@@ -115,11 +117,14 @@ export function useSdkControlRefreshLifecycle(
     if (enabled && sessionId) refresh()
   }, [enabled, sessionId, refresh])
 
-  const prevBusy = useRef(isSdkSessionBusy(status))
+  const prevRef = useRef<{ sessionId: string | null; busy: boolean }>({
+    sessionId,
+    busy: isSdkSessionBusy(status),
+  })
   useEffect(() => {
-    const was = prevBusy.current
-    const now = isSdkSessionBusy(status)
-    prevBusy.current = now
-    if (was && !now) refresh()
-  }, [status, refresh])
+    const prev = prevRef.current
+    const nowBusy = isSdkSessionBusy(status)
+    prevRef.current = { sessionId, busy: nowBusy }
+    if (prev.sessionId === sessionId && prev.busy && !nowBusy) refresh()
+  }, [sessionId, status, refresh])
 }

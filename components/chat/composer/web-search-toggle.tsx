@@ -30,12 +30,9 @@ import { useRuntimeRefForSession } from "@/stores/agent/agent-runtime-store"
 import { useExternalAgentStore } from "@/stores/agent/external-agent-store"
 import { getExternalAgentManager } from "@/lib/ai/agent/external/manager"
 import { buildDeclaredCapabilityProfile } from "@/lib/ai/agent/external/capability/capability-profile"
-import { resolveEffectiveBuiltInModelSelection } from "@/lib/ai/app-default-model"
+import { useComposerModel } from "@/hooks/chat/use-composer-model"
 import { useOptionalCharacter } from "@/lib/data-hooks/context"
-import {
-  useComposerCharacterId,
-  useNewChatDraftModelFields,
-} from "@/stores/chat/new-chat-draft-store"
+import { useComposerCharacterId } from "@/hooks/chat/use-composer-character-id"
 import type { SettingsTab } from "@/lib/slash-commands/builtin"
 import { Button } from "@/components/ui/button"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
@@ -118,12 +115,7 @@ export function WebSearchToggle({
   // With no conversation, the welcome draft's character and model (ADR-0270 §7)
   // are the ones the first send starts on.
   const character = useOptionalCharacter(useComposerCharacterId(session))
-  const draftModel = useNewChatDraftModelFields()
-  const providerId = resolveEffectiveBuiltInModelSelection({
-    session: session ?? draftModel,
-    character,
-    appSettings: settings,
-  }).provider
+  const { provider: providerId } = useComposerModel(session)
   const toolFilter = session?.toolFilter ?? character?.toolFilter ?? settings?.toolFilter
   const surfaceNarrowed = Boolean(
     character?.allowedTools?.length || (toolFilter?.mode === "allow" && toolFilter.tools?.length)

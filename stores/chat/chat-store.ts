@@ -9,6 +9,7 @@
  */
 import type { UIMessage } from "ai"
 import type { AttachmentManifestEntry } from "@/lib/chat/attachments/dispatch"
+import type { RoutingAttemptCursor } from "@cognia/provider-routing/routing-attempt-controller"
 import { create } from "zustand"
 import type {
   MessageReplyTo,
@@ -128,40 +129,21 @@ export type SteerEntry = {
 }
 
 /**
- * Snapshot of a session's most recent send. The renderer holds this so that
- * `lib/claude/routing-fallback.ts` can re-issue the turn against the next
- * entry in `options.aliasResolution.fallbackEntries` when the SDK reports a
- * transient error. Transient — never persisted to Dexie.
- *
- * `attemptIndex` is the index into `fallbackEntries` for the swap that
- * produced the current `options.provider`/`model` pair: 0 on the original
- * send (alias resolved to its primary), N for retry against `fallbackEntries[N]`.
- * Capping retries at `fallbackEntries.length` keeps us bounded.
+ * Snapshot of a session's most recent send, from which
+ * `lib/claude/routing-fallback.ts` sends the turn to its next candidate when
+ * the provider failed. Transient, never persisted to Dexie.
  */
 export interface LastSendCacheEntry {
   /** Wall clock at this provider dispatch, for measured failure latency. */
   startedAt?: number
   content: SendContent
   options: SendOptions
+  /** Fallbacks already sent for this turn: 0 on the original send. */
   attemptIndex: number
-  /**
-   * Cursor into each error-class-specific fallback chain
-   * (`aliasResolution.specialFallbacks`) — independent of `attemptIndex`,
-   * which tracks the MAIN chain. Absent until a special-class failure
-   * routes through its dedicated chain.
-   */
-  specialAttempts?: Partial<Record<"contextWindowExceeded" | "contentPolicy", number>>
-  /** Transient retries consumed per class, independent of the candidate cursor. */
-  retriesByClass?: Partial<
-    Record<import("@cognia/provider-types/error-class").ProviderErrorClass, number>
-  >
+  /** Where the turn stands in its candidates and retry budgets. Absent before its first failure. */
+  attemptCursor?: RoutingAttemptCursor
   /** First visible assistant output or tool dispatch has made replay unsafe. */
   routingCommitted?: boolean
-  /**
-   * Router + Fusion (ADR-0188): reroutes this ledgered turn has taken, capped
-   * at `MAX_LEDGERED_REROUTES`. Absent on every other turn.
-   */
-  routerFusionReroutes?: number
   /**
    * Who answers a turn addressed with a leading `@handle`
    * (`lib/chat/turn-route/`). The builtin lane seals its reply from the event
@@ -172,7 +154,7 @@ export interface LastSendCacheEntry {
   /** Original requested provider/model before any fallback retry, for reply attribution. */
   requestedProviderId?: string
   requestedModelId?: string
-  /** Error class or reason that triggered the most recent fallback switch. */
+  /** What the last provider that failed was left for. */
   fallbackReason?: string
 }
 
@@ -1230,7 +1212,6 @@ interface ChatState {
   removeEphemeralSkillIds: (ids: string[]) => void
   setLastSend: (sessionId: string, entry: LastSendCacheEntry) => void
   receiveSessionPromptPrediction: (sessionId: string, turnId: string, text: string) => void
-  bumpLastSendAttempt: (sessionId: string) => void
   markLastSendCommitted: (sessionId: string) => void
   clearLastSend: (sessionId: string) => void
   /** Set (or clear with `null`) the artifact edit target for a session's turn. */
@@ -2019,17 +2000,6 @@ export const useChatStore = create<ChatState>((set) => ({
         },
       })
     }),
-  bumpLastSendAttempt: (sessionId) =>
-    set((s) => {
-      const cur = s.lastSendBySession[sessionId]
-      if (!cur) return s
-      return {
-        lastSendBySession: {
-          ...s.lastSendBySession,
-          [sessionId]: { ...cur, attemptIndex: cur.attemptIndex + 1 },
-        },
-      }
-    }),
   markLastSendCommitted: (sessionId) =>
     set((s) => {
       const cur = s.lastSendBySession[sessionId]
@@ -2286,6 +2256,7 @@ export function composerReadSlice(
   // no allocation. `EMPTY_PROJECTION` is the same stable empty the rest of the
   // store hands out for a slice that does not exist yet.
   if (id == null) return state
+  if (!state.sessions) return state
   return state.sessions[id] ?? (id === state.activeSessionId ? state : EMPTY_PROJECTION)
 }
 

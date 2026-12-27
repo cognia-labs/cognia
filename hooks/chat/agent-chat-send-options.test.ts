@@ -117,8 +117,9 @@ jest.mock("@/lib/claude/build-options", () => ({
 jest.mock("@/stores/project/project-store", () => ({
   useProjectStore: { getState: jest.fn() },
 }))
+let mockSettings: object = {}
 jest.mock("@/stores/settings", () => ({
-  useSettingsStore: { getState: () => ({ settings: {} }) },
+  useSettingsStore: { getState: () => ({ settings: mockSettings }) },
 }))
 jest.mock("@/stores/chat", () => ({
   selectVisibleMessages: jest.requireActual("@/stores/chat/chat-store").selectVisibleMessages,
@@ -1574,6 +1575,7 @@ describe("Claude chat send-option seam", () => {
       avatarColor: "#000",
       systemPrompt: "You are the critic.",
       model: "member-model",
+      providerId: "groq",
       createdAt: 0,
       updatedAt: 0,
     } as never
@@ -1613,6 +1615,7 @@ describe("Claude chat send-option seam", () => {
       expect(options?.memberOverride).toEqual({
         characterId: "__teammate__:tm-1",
         modelOverride: "member-model",
+        providerOverride: "groq",
       })
       expect((session as { model: string }).model).toBe("session-model")
     })
@@ -1741,6 +1744,68 @@ describe("Claude chat send-option seam", () => {
       await buildSendOptions({ id: "s1", projectId: "proj-deleted" } as never)
       expect(jest.mocked(resolveSendOptions).mock.calls[0]?.[0]?.activeProject).toBeNull()
     })
+  })
+})
+
+describe("buildSendOptions with a slash command's model", () => {
+  const relay = {
+    id: "relay",
+    name: "Relay",
+    baseURL: "https://relay.example/v1",
+    apiKey: "k",
+    enabled: true,
+    models: ["relay-pro"],
+  }
+  const onAnthropic = { id: "s-cmd", model: "claude-opus-4-8", providerOverride: "anthropic" }
+  const turnOf = async (overrides: object, session: object = onAnthropic) => {
+    await buildSendOptions(
+      session as never,
+      "go",
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      overrides
+    )
+    return jest.mocked(resolveSendOptions).mock.calls.at(-1)?.[0]
+  }
+  beforeEach(() => {
+    mockSettings = {
+      customProviders: [relay],
+      defaultProvider: "deepseek",
+      modelMappings: [{ id: "m", alias: "fast", enabled: true, providers: [] }],
+    }
+  })
+  afterEach(() => {
+    mockSettings = {}
+  })
+
+  it("runs it on the provider that offers it", async () => {
+    const turn = await turnOf({ commandModel: "relay-pro" })
+    expect(turn?.turnModel).toEqual({ model: "relay-pro", provider: "relay" })
+    expect(turn?.session).toMatchObject({ model: "relay-pro", providerOverride: "relay" })
+  })
+
+  it("leaves an alias to routing", async () => {
+    const turn = await turnOf({ commandModel: "fast" })
+    expect(turn?.turnModel).toEqual({ model: "fast", provider: undefined })
+  })
+
+  it("keeps a name only the engine knows on the conversation's provider", async () => {
+    const turn = await turnOf({ commandModel: "sonnet" })
+    expect(turn?.turnModel).toEqual({ model: "sonnet", provider: "anthropic" })
+  })
+
+  it("gives way to a model picked for the turn", async () => {
+    const turn = await turnOf({
+      commandModel: "relay-pro",
+      modelOverride: { providerId: "openai", modelId: "gpt-5.4" },
+    })
+    expect(turn?.turnModel).toEqual({ model: "gpt-5.4", provider: "openai" })
+  })
+
+  it("names nothing for an ordinary turn", async () => {
+    expect(await turnOf({})).not.toHaveProperty("turnModel")
   })
 })
 

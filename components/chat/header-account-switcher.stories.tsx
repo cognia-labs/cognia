@@ -22,6 +22,7 @@ const meta = {
   component: HeaderAccountSwitcher,
   parameters: { layout: "centered" },
   args: {
+    providerId: "anthropic",
     session: session(),
     testAccounts: [
       { id: "acc-work", label: "Work" },

@@ -5,6 +5,7 @@
 // here so adapter / message renderer / a2ui-part can share a single source
 // of truth without leaking into the AI SDK's own typings.
 
+import type { McpResultBlock } from "@cognia/plugin-contract/lib/plugin/api/tool-result-renderers"
 import type { AgentToolResultMetadata } from "@cognia/agent-contracts/canonical-event"
 
 /** Read older persisted SDK transcripts while every producer writes the portable shape. */
@@ -512,21 +513,7 @@ export function isToolUseSummaryPart(part: unknown): part is ToolUseSummaryPart 
  * `mimeType`) and the Anthropic tool-result shape (`source.data` +
  * `source.media_type`). The renderer normalizes both.
  */
-export type McpResultBlock =
-  | { type: "text"; text: string }
-  | {
-      type: "image"
-      data?: string
-      mimeType?: string
-      source?: { type?: string; media_type?: string; data?: string }
-    }
-  | { type: "audio"; data?: string; mimeType?: string }
-  | {
-      type: "resource"
-      resource?: { uri?: string; mimeType?: string; text?: string; blob?: string }
-      [k: string]: unknown
-    }
-  | { type: string; [k: string]: unknown }
+export type { McpResultBlock }
 
 /** A `tool-*` part that carries preserved MCP content blocks (gap3). */
 export interface ToolPartMcpContent {

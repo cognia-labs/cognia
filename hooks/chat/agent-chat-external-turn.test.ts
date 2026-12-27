@@ -10,6 +10,11 @@ import {
 } from "./agent-chat-external-turn"
 import { CODEX_THREAD_APP_NOTE } from "@cognia/agent-codex/runtime-policy"
 import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
+import { useSessionContextStore } from "@/stores/chat/session-context-store"
+
+jest.mock("@/lib/db/session-usage", () => ({
+  recordExternalAgentUsage: jest.fn(async () => undefined),
+}))
 
 const ensureExternalAgentReady = jest.fn()
 jest.mock("@/lib/agent/ensure-external-agent-ready", () => ({
@@ -222,6 +227,7 @@ it("A09: resumes the persisted native engine pointer on reload when in-memory ru
     success: true,
     sessionId: "pi-native-persisted-42",
     finalResponse: "resumed reply",
+    tokenUsage: { promptTokens: 12, completionTokens: 3, totalTokens: 15, contextTokens: 15 },
     messages: [],
     steps: [],
     toolCalls: [],
@@ -259,7 +265,18 @@ it("A09: resumes the persisted native engine pointer on reload when in-memory ru
     } as unknown as ExternalAgentTurnContext["session"],
   })
 
+  useSessionContextStore
+    .getState()
+    .recordSnapshot(
+      "chat",
+      { sdkUsage: { totalTokens: 500, maxTokens: 1000, percentage: 50, categories: [] } },
+      { persist: false }
+    )
   await expect(runExternalAgentTurn(ctx)).resolves.toBe(true)
+  const snapshot = useSessionContextStore.getState().snapshots.chat
+  expect(snapshot?.sdkUsage).toBeUndefined()
+  expect(snapshot?.windowUsage?.contextTokens).toBe(15)
+  useSessionContextStore.getState().clearSession("chat")
 
   expect(ctx.recordStartedMode).toHaveBeenCalledTimes(1)
   expect(executeOnExternalAgentMock).toHaveBeenCalledTimes(1)

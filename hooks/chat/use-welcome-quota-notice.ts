@@ -31,7 +31,7 @@ import { GaugeIcon } from "lucide-react"
 import { useFormatter, useNow, useTranslations } from "next-intl"
 
 import { usePersonAgents } from "@/hooks/chat/use-person-agents"
-import { resolveEffectiveBuiltInModelSelection } from "@/lib/ai/app-default-model"
+import { useComposerModel } from "@/hooks/chat/use-composer-model"
 import {
   WELCOME_NOTICE_PRIORITY,
   type WelcomeNotice,
@@ -42,11 +42,8 @@ import { useEffectiveSubscriptionAccount } from "@/lib/subscription/core/hooks"
 import { limitsExhaustion } from "@/lib/subscription/limits/exhaustion"
 import { useProviderLimits } from "@/lib/subscription/limits/hooks"
 import { useRuntimeRefForSession } from "@/stores/agent/agent-runtime-store"
-import {
-  useComposerCharacterId,
-  useNewChatDraftModelFields,
-} from "@/stores/chat/new-chat-draft-store"
-import type { AppSettings, ChatSession } from "@cognia/agent-config-types"
+import { useComposerCharacterId } from "@/hooks/chat/use-composer-character-id"
+import type { ChatSession } from "@cognia/agent-config-types"
 
 /**
  * How often the clock is re-read while a reading has an exceeded window, so the
@@ -61,11 +58,6 @@ export interface WelcomeQuotaNoticeInput {
   enabled: boolean
   /** The conversation, or `null` for the home welcome's draft. */
   session: ChatSession | null
-  /**
-   * The app defaults the route falls back to, read by the pane. Passed in so
-   * this hook does not subscribe to the whole settings store.
-   */
-  appSettings: Pick<AppSettings, "defaultModel" | "defaultProvider" | "autoRouting"> | null
   /** The route belongs to a group chat, where each member routes its own turns. */
   room: boolean
   /** Opens this pane's model picker. */
@@ -75,7 +67,6 @@ export interface WelcomeQuotaNoticeInput {
 export function useWelcomeQuotaNotice({
   enabled,
   session,
-  appSettings,
   room,
   onSwitchModel,
 }: WelcomeQuotaNoticeInput): WelcomeNoticeEntry | null {
@@ -86,12 +77,7 @@ export function useWelcomeQuotaNotice({
   const personAgents = usePersonAgents().agents
   const characterId = useComposerCharacterId(session)
   const character = useCharacter(characterId)
-  const draftModel = useNewChatDraftModelFields()
-  const selection = resolveEffectiveBuiltInModelSelection({
-    session: session ?? draftModel,
-    character,
-    appSettings,
-  })
+  const selection = useComposerModel(session)
   const routeEligible =
     enabled &&
     !room &&

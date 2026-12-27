@@ -45,8 +45,8 @@ import { cn } from "@/lib/utils"
 
 interface Props {
   sessionId: string
-  /** Aggregated UsageInfo from the currently-loaded messages. */
-  inMemoryUsage: UsageInfo
+  /** Aggregated UsageInfo from the currently-loaded visible messages, or null when unloaded. */
+  inMemoryUsage?: UsageInfo | null
   /** Caller supplies the i18n-formatted tokens label so the badge stays a
    *  pure presentation component without taking a translations namespace. */
   tokensLabel: (input: string, output: string) => string
@@ -81,14 +81,16 @@ export function SessionCostBadge({
 
   const breakdown = useMemo(() => {
     const persisted = buildBreakdown(rows ?? [])
+    const mem = inMemoryUsage ?? null
+    if (!mem) return { ...persisted, partial: false }
     const partial =
       !rows?.length ||
-      (inMemoryUsage.inputTokens ?? 0) > persisted.inputTokens ||
-      (inMemoryUsage.outputTokens ?? 0) > persisted.outputTokens ||
-      (inMemoryUsage.cacheReadInputTokens ?? 0) > persisted.cacheReadTokens ||
-      (inMemoryUsage.cacheCreationInputTokens ?? 0) > persisted.cacheCreationTokens ||
-      (inMemoryUsage.reasoningTokens ?? 0) > persisted.reasoningTokens ||
-      (inMemoryUsage.totalCostUsd ?? 0) > persisted.costUsd
+      (mem.inputTokens ?? 0) > persisted.inputTokens ||
+      (mem.outputTokens ?? 0) > persisted.outputTokens ||
+      (mem.cacheReadInputTokens ?? 0) > persisted.cacheReadTokens ||
+      (mem.cacheCreationInputTokens ?? 0) > persisted.cacheCreationTokens ||
+      (mem.reasoningTokens ?? 0) > persisted.reasoningTokens ||
+      (mem.totalCostUsd ?? 0) > persisted.costUsd
     if (!partial) return { ...persisted, partial: false }
     // Either source can cover only part of the history. Keep the largest
     // reported cumulative counters without adding overlapping turns. Partial
@@ -96,15 +98,15 @@ export function SessionCostBadge({
     return {
       ...persisted,
       partial: true,
-      inputTokens: Math.max(persisted.inputTokens, inMemoryUsage.inputTokens ?? 0),
-      outputTokens: Math.max(persisted.outputTokens, inMemoryUsage.outputTokens ?? 0),
-      cacheReadTokens: Math.max(persisted.cacheReadTokens, inMemoryUsage.cacheReadInputTokens ?? 0),
+      inputTokens: Math.max(persisted.inputTokens, mem.inputTokens ?? 0),
+      outputTokens: Math.max(persisted.outputTokens, mem.outputTokens ?? 0),
+      cacheReadTokens: Math.max(persisted.cacheReadTokens, mem.cacheReadInputTokens ?? 0),
       cacheCreationTokens: Math.max(
         persisted.cacheCreationTokens,
-        inMemoryUsage.cacheCreationInputTokens ?? 0
+        mem.cacheCreationInputTokens ?? 0
       ),
-      costUsd: Math.max(persisted.costUsd, inMemoryUsage.totalCostUsd ?? 0),
-      reasoningTokens: Math.max(persisted.reasoningTokens, inMemoryUsage.reasoningTokens ?? 0),
+      costUsd: Math.max(persisted.costUsd, mem.totalCostUsd ?? 0),
+      reasoningTokens: Math.max(persisted.reasoningTokens, mem.reasoningTokens ?? 0),
       durationMs: 0,
     }
   }, [rows, inMemoryUsage])
@@ -117,6 +119,10 @@ export function SessionCostBadge({
   const cost = breakdown.costUsd
   const canInspectFocus = useCanInspectConversationFocus()
   const [popoverOpen, setPopoverOpen] = useState(false)
+
+  // Hide completely when neither Dexie `sessionUsage` nor in-memory messages
+  // carry any usage (fresh conversation).
+  if (!inMemoryUsage && (!rows || rows.length === 0)) return null
 
   return (
     <Popover open={popoverOpen} onOpenChange={setPopoverOpen}>
@@ -310,7 +316,7 @@ function buildBreakdown(rows: SessionUsageRow[]): Breakdown {
     reasoningTokens: totals.reasoningTokens,
     byModel: aggregateByModel(rows).map((m) => ({
       model: m.model,
-      tokens: m.inputTokens + m.outputTokens + m.cacheReadTokens,
+      tokens: m.inputTokens + m.outputTokens + m.cacheReadTokens + m.cacheCreationTokens,
       outputTokens: m.outputTokens,
       durationMs: m.durationMs,
       costUsd: m.costUsd,
@@ -324,9 +330,10 @@ function buildBreakdown(rows: SessionUsageRow[]): Breakdown {
  * Four-decimal money, honest about provenance — the per-session popover keeps
  * sub-cent precision that the dashboard's `formatBucketCost` rounds away, but
  * follows the same rules: "≥" over a partially priced bucket, a dash over an
- * entirely unpriced one.
+ * entirely unpriced or empty one.
  */
 function preciseCost(costUsd: number, unpricedTurns: number, turns: number): string {
+  if (turns === 0 && !(costUsd > 0)) return UNKNOWN_COST
   if (turns > 0 && unpricedTurns >= turns) return UNKNOWN_COST
   const base = `$${costUsd.toFixed(4)}`
   return unpricedTurns > 0 ? `≥ ${base}` : base

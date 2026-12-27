@@ -41,7 +41,7 @@ import {
 } from "@/components/ai-elements/context"
 import { ScissorsIcon } from "lucide-react"
 import { toast } from "sonner"
-import { composerReadSlice, useChatStore } from "@/stores/chat"
+import { composerReadSlice, selectVisibleMessages, useChatStore } from "@/stores/chat"
 import { useSettingsStore } from "@/stores/settings"
 import { compactSession } from "@/lib/ai/agent/execution/sidecar-client"
 import { Button } from "@/components/ui/button"
@@ -61,14 +61,17 @@ import {
 import type { UsageInfo } from "@/lib/chat/sdk-message-adapter"
 import {
   AUTO_COMPACT_FRACTION,
+  getLatestBilledTurnUsage,
+  getLatestRunModelId,
   getLatestRunProviderId,
-  getLatestUsage,
+  getLatestWindowUsage,
   resolveContextWindowUsage,
   computeContextWindowUsage,
   sumSessionUsage,
   type ContextLevel,
   type SessionUsageTotals,
 } from "@/lib/usage/context-usage"
+import { useSessionContextSnapshot } from "@/stores/chat/session-context-store"
 
 const LEVEL_TEXT: Record<ContextLevel, string> = {
   // Text (the percentage, the ring's label): the ink tones hold ≥4.5:1.
@@ -113,7 +116,11 @@ function sessionMessages(
 ): readonly UIMessage[] {
   // Never fall through to `composerReadSlice`'s "whoever has focus" default.
   if (!sessionId) return NO_MESSAGES
-  return composerReadSlice(state, sessionId).messages as UIMessage[]
+  const slice = composerReadSlice(state, sessionId)
+  const msgs = slice.messages as UIMessage[]
+  return typeof selectVisibleMessages === "function"
+    ? selectVisibleMessages(msgs, slice.activeBranchByGroup ?? {})
+    : msgs
 }
 
 interface ContextUsageIndicatorProps {
@@ -169,12 +176,22 @@ export function ContextUsageIndicator({
   // two O(n) usage scans below — off the per-token render path.
   // Scoped to THIS indicator's session: a split pane's slice, not the focused
   // projection (see `sessionMessages`).
-  const [messageCount, usage] = useChatStore(
+  const [messageCount, rawWindowUsage, rawBilledUsage, servedModelId] = useChatStore(
     useShallow((s) => {
-      const msgs = sessionMessages(s, sessionId)
-      return [msgs.length, getLatestUsage(msgs as UIMessage[])] as const
+      const msgs = sessionMessages(s, sessionId) as UIMessage[]
+      return [
+        msgs.length,
+        getLatestWindowUsage(msgs),
+        getLatestBilledTurnUsage(msgs),
+        getLatestRunModelId(msgs),
+      ] as const
     })
   )
+  const stored = useSessionContextSnapshot(sessionId)
+  const effectiveSdkUsage = sdkUsage ?? stored?.sdkUsage ?? null
+  const usage = rawWindowUsage ?? stored?.windowUsage ?? null
+  const billedUsage = rawBilledUsage ?? stored?.windowUsage ?? null
+  const effectiveModelId = modelId || servedModelId || stored?.modelId || undefined
   const providerSettings = useSettingsStore((s) => s.settings?.providerSettings)
   const customProviders = useSettingsStore((s) => s.settings?.customProviders)
   // Detail-panel disclosure lives here, not in the panel: the hover card
@@ -195,25 +212,26 @@ export function ContextUsageIndicator({
   // shows — overrides the curated pattern table, so the indicator and the
   // picker can never disagree about a known model's window.
   const catalogWindow = useMemo(
-    () => resolveModelContextLength(modelId, providerId, providerSettings, customProviders),
-    [modelId, providerId, providerSettings, customProviders]
+    () =>
+      resolveModelContextLength(effectiveModelId, providerId, providerSettings, customProviders),
+    [effectiveModelId, providerId, providerSettings, customProviders]
   )
   const effectiveMax = maxTokens ?? catalogWindow
   const win = useMemo(
     () =>
       selectedModelContextWindow === undefined
-        ? resolveContextWindowUsage(sdkUsage, usage, modelId, effectiveMax)
+        ? resolveContextWindowUsage(effectiveSdkUsage, usage, effectiveModelId, effectiveMax)
         : {
             ...computeContextWindowUsage(
               // A previous turn may belong to another gateway model. The
               // current binding configures this capacity on the next request.
               usage ? { ...usage, contextWindow: undefined } : null,
-              modelId,
+              effectiveModelId,
               selectedModelContextWindow ?? 0
             ),
             ...(selectedModelContextWindow === null ? { reported: false } : {}),
           },
-    [sdkUsage, usage, modelId, effectiveMax, selectedModelContextWindow]
+    [effectiveSdkUsage, usage, effectiveModelId, effectiveMax, selectedModelContextWindow]
   )
   // O(n) over the whole history — recomputed only when the usage signature
   // above moves (a few times per turn), never per streamed token. Reading the
@@ -230,13 +248,13 @@ export function ContextUsageIndicator({
         // reports `context-management: unsupported`, so an external turn's
         // compaction is the agent's business, not the sidecar's.
         agentOwned: getLatestRunProviderId(msgs) === "external",
-        breakdown: resolveContextBreakdown(sdkUsage, msgs, win.used, win.max),
+        breakdown: resolveContextBreakdown(effectiveSdkUsage, msgs, win.used, win.max),
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps -- messageCount/usage ARE the recompute signal for the store read above
-    [sessionId, messageCount, usage, sdkUsage, win.used, win.max]
+    [sessionId, messageCount, usage, effectiveSdkUsage, win.used, win.max]
   )
-  const compaction = resolveAutoCompaction(sdkUsage, {
+  const compaction = resolveAutoCompaction(effectiveSdkUsage, {
     occupancyReported: win.reported,
     agentOwned,
     builtinThreshold: usage?.autoCompactThreshold,
@@ -321,9 +339,9 @@ export function ContextUsageIndicator({
           <ContextContentBody>
             <div className="space-y-1.5">
               <ContextTurnSummary
-                usage={usage}
+                usage={billedUsage}
                 session={session}
-                modelId={modelId}
+                modelId={effectiveModelId}
                 providerId={providerId}
                 assistantTurns={assistantTurns}
               />

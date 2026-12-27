@@ -869,3 +869,33 @@ it("announces a branch only after its seeded transcript exists", async () => {
     stop()
   }
 })
+
+it("strips parent metadata.usage, stepUsage, and projectionUsage when cloning into a branch", async () => {
+  await seedSource()
+  const messages = visible().map((m) =>
+    m.role === "assistant"
+      ? {
+          ...m,
+          metadata: {
+            usage: { inputTokens: 120_000, outputTokens: 500, totalCostUsd: 0.42 },
+            stepUsage: { inputTokens: 120_000 },
+            projectionUsage: { contextTokens: 120_500 },
+          },
+        }
+      : m
+  )
+  await persistMessages("src1", messages)
+  const child = await branchSessionAtMessage({
+    sourceId: "src1",
+    visibleMessages: messages,
+    messageId: "a1",
+    mode: "direct",
+  })
+  const stored = await listMessages(child.id)
+  const assistant = stored.find((m) => m.role === "assistant")
+  expect(assistant).toBeDefined()
+  const meta = (assistant?.metadata ?? {}) as Record<string, unknown>
+  expect(meta.usage).toBeUndefined()
+  expect(meta.stepUsage).toBeUndefined()
+  expect(meta.projectionUsage).toBeUndefined()
+})

@@ -8,12 +8,14 @@ jest.mock("@/stores/settings", () => ({
 }))
 const runtimeState: { ref: { kind: string } } = { ref: { kind: "builtin" } }
 jest.mock("@/stores/agent/agent-runtime-store", () => ({
+  ...jest.requireActual("@/stores/agent/agent-runtime-store"),
   useRuntimeRefForSession: () => runtimeState.ref,
 }))
 // The character registry answers through the data adapter; one Gemini character.
 jest.mock("@/lib/data-hooks/context", () => ({
   useOptionalCharacter: (id: string | null | undefined) =>
     id === "c_gemini" ? { id, model: "gemini-3.6-flash", providerId: "google" } : undefined,
+  useOptionalPresets: () => undefined,
 }))
 const standalone = { value: false }
 jest.mock("@/lib/runtime/standalone-mode", () => ({

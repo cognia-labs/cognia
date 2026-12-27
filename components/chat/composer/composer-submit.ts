@@ -79,6 +79,7 @@ import {
   captureComposerSubmission,
   type ComposerSubmission,
 } from "@/components/chat/composer/composer-submission"
+import { openComposerModelPicker } from "@/components/chat/composer/hooks/use-composer-textarea"
 import type { UseInputHistory } from "@/components/chat/composer/hooks/use-input-history"
 import type { StagedAttachmentsValue } from "@/components/chat/composer/staged-attachment-store"
 import type { ChatTemplateBinding } from "@/lib/chat/template/binding"
@@ -849,10 +850,13 @@ export async function runComposerSubmit(
         await runSegments(pipelineSegments, {
           commandMap,
           runAction: async (command, args) => {
-            return props.onCommand(command, args, stagedForCommand(), (value) => {
-              if (currentDraftRef.current.sessionId !== sessionId) return false
-              draftOutput.push(value)
-              return true
+            return props.onCommand(command, args, stagedForCommand(), {
+              insertIntoDraft: (value) => {
+                if (currentDraftRef.current.sessionId !== sessionId) return false
+                draftOutput.push(value)
+                return true
+              },
+              openModelPicker: () => openComposerModelPicker(textareaRef.current),
             })
           },
           applyTemplate,

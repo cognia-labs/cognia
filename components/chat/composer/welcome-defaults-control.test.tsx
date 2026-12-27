@@ -17,6 +17,7 @@ jest.mock("sonner", () => ({ toast: { error: (...args: unknown[]) => mockToastEr
 
 const mockChooseNewThreadRuntimeRef = jest.fn()
 jest.mock("@/lib/agent/session-runtime-choice", () => ({
+  ...jest.requireActual<object>("@/lib/agent/session-runtime-choice"),
   chooseNewThreadRuntimeRef: (...args: unknown[]) => mockChooseNewThreadRuntimeRef(...args),
 }))
 
@@ -46,7 +47,12 @@ beforeAll(() => {
 })
 
 const realSave = useSettingsStore.getState().save
-const mockSave = jest.fn(async (patch: Partial<AppSettings>) => {
+type SettingsPatch = Partial<AppSettings> | ((current: AppSettings) => Partial<AppSettings>)
+const mockSaved = jest.fn()
+const mockSave = jest.fn(async (update: SettingsPatch) => {
+  const patch =
+    typeof update === "function" ? update(useSettingsStore.getState().settings!) : update
+  mockSaved(patch)
   useSettingsStore.setState((state) => ({ settings: { ...state.settings!, ...patch } }))
 })
 
@@ -54,6 +60,7 @@ beforeEach(() => {
   mockToastError.mockReset()
   mockChooseNewThreadRuntimeRef.mockReset()
   mockSave.mockClear()
+  mockSaved.mockClear()
   resetNewChatDraft()
   useChatStore.getState().clear()
   useProjectStore.setState({ activeProjectId: "p1" })
@@ -139,6 +146,17 @@ describe("WelcomeDefaultsControl", () => {
     expect(mockChooseNewThreadRuntimeRef).toHaveBeenCalledWith(CODEX, "p1")
   })
 
+  it("keeps the model on this conversation, whose agent may have one of its own", async () => {
+    render(<WelcomeDefaultsControl />)
+    pick({ model: "claude-opus-5-5", providerOverride: "anthropic" })
+    openPanel()
+
+    fireEvent.click(screen.getByTestId("welcome-defaults-set-model"))
+
+    await waitFor(() => expect(screen.queryByTestId("welcome-defaults")).toBeNull())
+    expect(draft()).toEqual({ model: "claude-opus-5-5", providerOverride: "anthropic" })
+  })
+
   it("makes a model the default and switches Auto off when Auto was the default", async () => {
     useSettingsStore.setState((state) => ({
       settings: {
@@ -152,8 +170,8 @@ describe("WelcomeDefaultsControl", () => {
 
     fireEvent.click(screen.getByTestId("welcome-defaults-set-model"))
 
-    await waitFor(() => expect(draft()).toEqual({}))
-    expect(mockSave).toHaveBeenCalledWith({
+    await waitFor(() => expect(screen.queryByTestId("welcome-defaults")).toBeNull())
+    expect(mockSaved).toHaveBeenCalledWith({
       defaultModel: "claude-opus-5-5",
       defaultProvider: "anthropic",
       autoRouting: { enabled: true, defaultSelection: "manual" },
@@ -170,8 +188,8 @@ describe("WelcomeDefaultsControl", () => {
 
     fireEvent.click(screen.getByTestId("welcome-defaults-set-model"))
 
-    await waitFor(() => expect(draft()).toEqual({}))
-    expect(mockSave).toHaveBeenCalledWith({
+    await waitFor(() => expect(screen.queryByTestId("welcome-defaults")).toBeNull())
+    expect(mockSaved).toHaveBeenCalledWith({
       autoRouting: expect.objectContaining({ enabled: true, defaultSelection: "auto" }),
     })
   })

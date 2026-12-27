@@ -1790,7 +1790,7 @@ describe("ChatPane", () => {
       settingsState.loaded = false
       try {
         render(<ChatPane {...makeProps()} welcomeNotices />)
-        expect(mockQuotaInputs.at(-1)).toMatchObject({ enabled: false, appSettings: null })
+        expect(mockQuotaInputs.at(-1)).toMatchObject({ enabled: false })
       } finally {
         settingsState.loaded = true
         storeState.messages = saved

@@ -54,7 +54,7 @@ describe("planSessionMove", () => {
       ok: true,
       projectId: "project-b",
       previousProjectId: "project-a",
-      executionContext,
+      executionContext: { ...executionContext, projectId: "project-b" },
       clearFolder: true,
     })
   })

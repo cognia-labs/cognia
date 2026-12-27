@@ -14,13 +14,9 @@
 import { useMemo } from "react"
 import type { UIMessage } from "ai"
 
+import { useComposerModel, type ComposerModelSession } from "@/hooks/chat/use-composer-model"
 import { useSdkContextUsage } from "@/hooks/chat/use-sdk-context-usage"
-import {
-  resolveEffectiveBuiltInModelSelection,
-  type EffectiveBuiltInModelSelectionInput,
-} from "@/lib/ai/app-default-model"
 import { resolveModelContextLength } from "@/lib/ai/model-options"
-import { ANTHROPIC_DEFAULT_MODEL } from "@/lib/ai/provider-default-model"
 import {
   resolveAutoCompaction,
   resolveContextBreakdown,
@@ -28,11 +24,15 @@ import {
   type ContextBreakdown,
 } from "@/lib/usage/context-breakdown"
 import {
+  computeContextWindowUsage,
+  getLatestRunModelId,
   getLatestRunProviderId,
-  getLatestUsage,
+  getLatestWindowUsage,
   resolveContextWindowUsage,
   type ContextWindowUsage,
 } from "@/lib/usage/context-usage"
+import { composerReadSlice, selectVisibleMessages, useChatStore } from "@/stores/chat"
+import { useSessionContextSnapshot } from "@/stores/chat/session-context-store"
 import { useSettingsStore } from "@/stores/settings"
 
 export interface SessionContextWindow {
@@ -52,24 +52,12 @@ export interface SessionContextWindow {
  * against, through the send path's precedence (session, then its agent, then
  * the app default; an Auto pick is measured against the app default model).
  */
-export function useSessionWindowModel(
-  session: EffectiveBuiltInModelSelectionInput["session"],
-  character: EffectiveBuiltInModelSelectionInput["character"]
-): { modelId: string; providerId: string } {
-  const defaultModel = useSettingsStore((s) => s.settings?.defaultModel)
-  const defaultProvider = useSettingsStore((s) => s.settings?.defaultProvider)
-  const autoRouting = useSettingsStore((s) => s.settings?.autoRouting)
-  const builtIn = resolveEffectiveBuiltInModelSelection({
-    session,
-    character,
-    appSettings: { defaultModel, defaultProvider, autoRouting },
-  })
-  return {
-    modelId: builtIn.autoRequested
-      ? (builtIn.appDefault.model ?? ANTHROPIC_DEFAULT_MODEL)
-      : (builtIn.model ?? ANTHROPIC_DEFAULT_MODEL),
-    providerId: builtIn.provider,
-  }
+export function useSessionWindowModel(session: ComposerModelSession | null | undefined): {
+  modelId: string
+  providerId: string
+} {
+  const { modelId, provider } = useComposerModel(session)
+  return { modelId, providerId: provider }
 }
 
 export function useSessionContextWindow(input: {
@@ -79,10 +67,25 @@ export function useSessionContextWindow(input: {
   providerId?: string
   overrideMaxTokens?: number
   preferOverrideMaxTokens?: boolean
+  /** Selected gateway capacity (`null` = unknown capacity, matching `ContextUsageIndicator`). */
+  selectedModelContextWindow?: number | null
 }): SessionContextWindow {
-  const { sessionId, messages, modelId, providerId, overrideMaxTokens, preferOverrideMaxTokens } =
-    input
+  const {
+    sessionId,
+    messages,
+    modelId,
+    providerId,
+    overrideMaxTokens,
+    preferOverrideMaxTokens,
+    selectedModelContextWindow,
+  } = input
   const { snapshot, refresh } = useSdkContextUsage(sessionId, providerId)
+  const stored = useSessionContextSnapshot(sessionId)
+  const activeBranchByGroup = useChatStore((s) =>
+    sessionId && typeof composerReadSlice === "function"
+      ? composerReadSlice(s, sessionId).activeBranchByGroup
+      : undefined
+  )
   const providerSettings = useSettingsStore((s) => s.settings?.providerSettings)
   const customProviders = useSettingsStore((s) => s.settings?.customProviders)
   const catalogWindow = useMemo(
@@ -92,13 +95,27 @@ export function useSessionContextWindow(input: {
   const effectiveMax = overrideMaxTokens ?? catalogWindow
 
   return useMemo(() => {
-    const list = messages as UIMessage[]
-    const latestUsage = getLatestUsage(list)
+    const list =
+      typeof selectVisibleMessages === "function"
+        ? selectVisibleMessages(messages as UIMessage[], activeBranchByGroup ?? {})
+        : (messages as UIMessage[])
+    const latestUsage = getLatestWindowUsage(list) ?? stored?.windowUsage ?? null
+    const effectiveModelId = modelId || getLatestRunModelId(list) || stored?.modelId || undefined
     const effectiveUsage =
       preferOverrideMaxTokens && overrideMaxTokens && latestUsage
         ? { ...latestUsage, contextWindow: overrideMaxTokens }
         : latestUsage
-    const win = resolveContextWindowUsage(snapshot, effectiveUsage, modelId, effectiveMax)
+    const win =
+      selectedModelContextWindow !== undefined
+        ? {
+            ...computeContextWindowUsage(
+              effectiveUsage ? { ...effectiveUsage, contextWindow: undefined } : null,
+              effectiveModelId,
+              selectedModelContextWindow ?? 0
+            ),
+            ...(selectedModelContextWindow === null ? { reported: false } : {}),
+          }
+        : resolveContextWindowUsage(snapshot, effectiveUsage, effectiveModelId, effectiveMax)
     const agentOwned = getLatestRunProviderId(list) === "external"
     return {
       win,
@@ -114,11 +131,15 @@ export function useSessionContextWindow(input: {
     }
   }, [
     messages,
+    activeBranchByGroup,
+    stored?.windowUsage,
+    stored?.modelId,
     snapshot,
     modelId,
     effectiveMax,
     overrideMaxTokens,
     preferOverrideMaxTokens,
+    selectedModelContextWindow,
     refresh,
   ])
 }

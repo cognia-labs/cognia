@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useRef, useSyncExternalStore } from "react"
+import { useEffect, useRef, useState, useSyncExternalStore } from "react"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -18,6 +18,10 @@ import {
 } from "@/lib/task-workspace/workflow-channel"
 import { useTranslations } from "next-intl"
 import {
+  desktopWorkflowChoices,
+  selectDesktopWorkflow,
+} from "@/lib/task-workspace/workflow-desktop"
+import {
   selectWorkflowWorkspace,
   subscribeWorkflowChoices,
   workflowChoiceRevision,
@@ -25,38 +29,75 @@ import {
   workflowSelection,
 } from "@/lib/task-workspace/workflow-selection"
 
+async function readDesktopSquads() {
+  const { useAgentTeamStore } = await import("@/stores/squads/agent-team-store/store")
+  return useAgentTeamStore.getState()
+}
+
 export function WorkflowWorkspacePicker({
   sessionId,
+  createSession,
+  squads,
   squadId,
   disabled,
 }: {
-  sessionId: string
+  sessionId?: string
+  createSession?: (squadId?: string) => Promise<string>
+  squads?: readonly { id: string; name: string; memberCount: number }[]
   squadId?: string | null
   disabled: boolean
 }) {
   const t = useTranslations("worktreeWorkflow")
+  const [desktop, setDesktop] = useState<Awaited<ReturnType<typeof desktopWorkflowChoices>>>([])
+  const [trust, setTrust] = useState<{
+    profile: (typeof desktop)[number]
+    requestedTeam?: string
+  }>()
+  const [failed, setFailed] = useState(false)
+  useEffect(() => {
+    let live = true
+    void desktopWorkflowChoices().then(
+      (rows) => {
+        if (live && rows.length) setDesktop(rows)
+      },
+      () => {
+        if (live) setFailed(true)
+      }
+    )
+    return () => {
+      live = false
+    }
+  }, [sessionId, squadId])
+  const [opening, setOpening] = useState(false)
   const reviewButton = useRef<HTMLButtonElement>(null)
   const status = useRef<HTMLSpanElement>(null)
   useEffect(() => {
-    attachInheritedWorkflowRenderer({ sessionId, squadId: squadId ?? undefined })
+    if (sessionId) attachInheritedWorkflowRenderer({ sessionId, squadId: squadId ?? undefined })
   }, [sessionId, squadId])
   useSyncExternalStore(subscribeWorkflowChoices, workflowChoiceRevision, () => 0)
   useSyncExternalStore(subscribeWorkflowRenderer, rendererRevision, () => 0)
-  const client = workflowRenderer(sessionId)
+  const client = sessionId ? workflowRenderer(sessionId) : undefined
   const v = client?.view
-  const choices = v?.choices ?? workflowChoices()
+  const reconnect =
+    v?.state === "unavailable" && v.squadId === (squadId ?? undefined) && desktop.length > 0
+  const choices = reconnect
+    ? desktop
+    : (v?.choices ?? (desktop.length ? desktop : sessionId ? workflowChoices() : []))
   const selection = v
     ? v.state === "available"
       ? undefined
       : { id: v.selected ?? "", state: v.state, squadId: v.squadId }
-    : workflowSelection(sessionId)
+    : sessionId
+      ? workflowSelection(sessionId)
+      : undefined
   const r = v?.review
   const permission = v?.permission
   const toolText = useTranslations("chat.toolApproval")
   const reviewText = useTranslations("worktreeWorkflow.workflowReview")
-  if (!choices.length && !selection) return null
+  if (failed || (!choices.length && !selection))
+    return failed ? <span role="alert">{t("workflowUnavailable")}</span> : null
   const team = squadId ?? undefined
-  if (selection && (selection.state === "unavailable" || selection.squadId !== team))
+  if (!reconnect && selection && (selection.state === "unavailable" || selection.squadId !== team))
     return (
       <span role="alert" className="text-destructive text-xs">
         {v?.result && ["invalid", "conflict", "occupied", "unconfirmed"].includes(v.result)
@@ -64,18 +105,79 @@ export function WorkflowWorkspacePicker({
           : t("workflowUnavailable")}
       </span>
     )
+  const connect = (profile: (typeof desktop)[number], requestedTeam?: string) => {
+    if (opening || disabled || (!sessionId && !createSession)) return
+    setOpening(true)
+    const targetTeam = sessionId ? team : requestedTeam
+    void (sessionId ? Promise.resolve(sessionId) : createSession!(targetTeam))
+      .then((id) =>
+        selectDesktopWorkflow({ sessionId: id, squadId: targetTeam }, profile, readDesktopSquads)
+      )
+      .catch(() => setFailed(true))
+      .finally(() => setOpening(false))
+  }
   return (
     <>
+      {trust && (
+        <Dialog
+          open
+          onOpenChange={(open) => {
+            if (!open) setTrust(undefined)
+          }}
+        >
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>
+                {t("pluginTrustTitle", { plugin: trust.profile.providerId })}
+              </DialogTitle>
+              <DialogDescription>
+                {t("pluginTrustBody", { workspace: trust.profile.label })}
+              </DialogDescription>
+            </DialogHeader>
+            <code className="break-all text-xs">
+              {t("pluginPackageDigest")} {trust.profile.packageSha256}
+            </code>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setTrust(undefined)}>
+                {t("pluginCancel")}
+              </Button>
+              <Button
+                onClick={() => {
+                  setTrust(undefined)
+                  connect(trust.profile, trust.requestedTeam)
+                }}
+              >
+                {t("pluginConnect")}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
+      {reconnect && (
+        <span role="alert" className="text-destructive text-xs">
+          {t("workflowUnavailable")}
+        </span>
+      )}
       <select
         className="max-w-44 truncate rounded-md border bg-background px-2 py-1 text-xs"
         aria-label={team ? t("squadGraph") : t("chatGraph")}
-        disabled={disabled || !!selection}
+        disabled={disabled || opening || (!!selection && !reconnect)}
         value={selection?.id ?? ""}
         onChange={(event) => {
-          if (client) {
+          if (client && !reconnect) {
             client.select(event.currentTarget.value)
             return
           }
+          const selected = event.currentTarget.selectedOptions[0]
+          const id = selected?.dataset.workspace ?? event.currentTarget.value
+          const requestedTeam = selected?.dataset.squad
+          const profile = desktop.find((c) => c.id === id)
+          if (profile) {
+            if (profile.packageSha256) setTrust({ profile, requestedTeam })
+            else connect(profile, requestedTeam)
+            return
+          }
+          if (!sessionId) return
           void selectWorkflowWorkspace(event.currentTarget.value, {
             sessionId,
             squadId: team,
@@ -93,6 +195,23 @@ export function WorkflowWorkspacePicker({
             {team || !choice.propose ? t("graphRead") : t("graphPropose")}
           </option>
         ))}
+        {!sessionId &&
+          squads
+            ?.filter((s) => s.memberCount > 1)
+            .map((s) => (
+              <optgroup key={s.id} label={t("squadGraph") + " · " + s.name}>
+                {desktop.map((choice) => (
+                  <option
+                    key={choice.id}
+                    value={JSON.stringify([s.id, choice.id])}
+                    data-squad={s.id}
+                    data-workspace={choice.id}
+                  >
+                    {s.name} · {choice.label} · {t("graphRead")}
+                  </option>
+                ))}
+              </optgroup>
+            ))}
       </select>
       {client && (
         <span ref={status} tabIndex={-1} role="status" className="text-xs">

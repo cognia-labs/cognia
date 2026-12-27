@@ -31,6 +31,12 @@ jest.mock("@/lib/agent/session-runtime-choice", () => ({
   compositionFromModeId: (modeId: string) => ({ presetId: modeId }),
 }))
 
+const chooseSessionModelMock = jest.fn(async (_id: string, _patch: Record<string, unknown>) => {})
+jest.mock("@/lib/chat/session-model-choice", () => ({
+  chooseSessionModel: (id: string, patch: Record<string, unknown>) =>
+    chooseSessionModelMock(id, patch),
+}))
+
 import { act, renderHook } from "@testing-library/react"
 import { useApplyPreset, applyPresetExtras } from "./use-apply-preset"
 import { useChatStore, selectComposerEphemeralSkillIds } from "@/stores/chat/chat-store"
@@ -57,9 +63,22 @@ beforeEach(() => {
   useChatStore.getState().setEphemeralSkillIds([])
   useChatStore.getState().setPermissionMode(null)
   chooseSessionCompositionMock.mockClear()
+  chooseSessionModelMock.mockClear()
 })
 
 describe("useApplyPreset", () => {
+  it("reports a model the Host refused instead of claiming the preset was applied", async () => {
+    chooseSessionModelMock.mockRejectedValueOnce(new Error("session_locked"))
+    const { result } = renderHook(() => useApplyPreset())
+    let ok = true
+    await act(async () => {
+      ok = await result.current(mkPreset({ model: "opus" }), mkSession())
+    })
+    expect(ok).toBe(false)
+    expect(toastError).toHaveBeenCalled()
+    expect(recordUsageMock).not.toHaveBeenCalled()
+  })
+
   it("patches session-row fields + activePresetId and records usage", async () => {
     const { result } = renderHook(() => useApplyPreset())
     let ok = false
@@ -69,11 +88,27 @@ describe("useApplyPreset", () => {
     expect(ok).toBe(true)
     expect(updateSessionMock).toHaveBeenCalledWith("s1", {
       systemPrompt: "be a coder",
-      model: "opus",
       activePresetId: "p1",
+    })
+    // The model goes the way a picked one does, which a paired Host hears of.
+    expect(chooseSessionModelMock).toHaveBeenCalledWith("s1", {
+      model: "opus",
+      providerOverride: undefined,
     })
     expect(recordUsageMock).toHaveBeenCalledWith("p1")
     expect(toastSuccess).toHaveBeenCalled()
+  })
+
+  it("chooses the preset's model on the preset's provider", async () => {
+    const { result } = renderHook(() => useApplyPreset())
+    await act(async () => {
+      await result.current(mkPreset({ model: "opus", providerId: "gw" }), mkSession())
+    })
+    expect(chooseSessionModelMock).toHaveBeenCalledWith("s1", {
+      model: "opus",
+      providerOverride: "gw",
+    })
+    expect(updateSessionMock.mock.calls[0][1]).not.toHaveProperty("providerId")
   })
 
   it("routes permissionMode to the chat store (not the row patch)", async () => {

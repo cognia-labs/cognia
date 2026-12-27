@@ -750,6 +750,12 @@ function applySystemEvent(
     case CODE_RUN_CALL_SUBTYPE:
       return { messages: applyCodeRunCall(messages, raw), turnComplete: false }
 
+    // Synthetic sidecar subtype for in-turn Router + Fusion collaboration
+    // status & role-split usage (`advisor` / `plan_execute`). Rendered by the
+    // dedicated status strip above the composer (`useFusionCollabStore`).
+    case "fusion_collab":
+      return { messages, turnComplete: false }
+
     // Synthetic sidecar subtype, kept out of the official SDK vocabulary.
     case "context_pruned": {
       const { prunedCount, estTokensBefore, estTokensAfter, uuid } = evt
@@ -1024,9 +1030,21 @@ function appendCompactBoundary(
     })
   }
 
+  const postTokens = meta?.post_tokens
+  const hasPostTokens =
+    typeof postTokens === "number" && Number.isSafeInteger(postTokens) && postTokens >= 0
   const marker: UIMessage = {
     id,
     role: "system",
+    ...(hasPostTokens
+      ? {
+          metadata: {
+            projectionUsage: {
+              contextTokens: postTokens,
+            },
+          },
+        }
+      : {}),
     parts: [
       {
         type: "compact-boundary",
@@ -1173,9 +1191,12 @@ function liveUsageFromStreamEvent(raw: {
 }
 
 /**
- * Merge a partial live usage into the last assistant message's `metadata.usage`,
- * only ADDING fields the frame carries — a later frame (or the trailing `result`)
- * never gets a known value downgraded to undefined. Powers mid-turn ctx%.
+ * Merge a partial live usage into the last assistant message's `metadata.stepUsage`
+ * (NOT `metadata.usage`), only ADDING fields the frame carries. Keeping live
+ * per-step stream counters off `metadata.usage` prevents multi-step tool turns
+ * from retaining per-step counts on intermediate assistant messages (`msg_1..N-1`)
+ * that `sumSessionUsage` would later double-count beside the turn-total `result`.
+ * Window readers (`getLatestWindowUsage`) consult `stepUsage` while streaming.
  */
 function mergeLiveUsage(messages: UIMessage[], partial: Partial<UsageInfo>): UIMessage[] {
   const idx = findLastAssistantIndex(messages)
@@ -1185,14 +1206,16 @@ function mergeLiveUsage(messages: UIMessage[], partial: Partial<UsageInfo>): UIM
     string,
     unknown
   >
-  const usage: Record<string, unknown> = { ...((prior.usage as Record<string, unknown>) ?? {}) }
+  const stepUsage: Record<string, unknown> = {
+    ...((prior.stepUsage as Record<string, unknown>) ?? {}),
+  }
   for (const [k, v] of Object.entries(partial)) {
-    if (v !== undefined) usage[k] = v
+    if (v !== undefined) stepUsage[k] = v
   }
   const out = messages.slice()
   out[idx] = {
     ...msg,
-    ...({ metadata: { ...prior, usage } } as { metadata: Record<string, unknown> }),
+    ...({ metadata: { ...prior, stepUsage } } as { metadata: Record<string, unknown> }),
   }
   return out
 }
@@ -1534,7 +1557,20 @@ function attachSdkUsageToLastAssistant(
 ): UIMessage[] {
   const usage = extractUsage(result)
   if (!usage) return messages
-  return attachUsageToLastAssistant(messages, usage as unknown as Record<string, unknown>)
+  // Drop transient per-step streaming usage on this turn's assistant messages
+  // now that the authoritative turn result has landed.
+  const turnFloor = findLastUserIndex(messages)
+  let cleaned = messages
+  for (let i = Math.max(0, turnFloor + 1); i < messages.length; i++) {
+    const m = messages[i]
+    if (m.role !== "assistant") continue
+    const meta = m.metadata as Record<string, unknown> | undefined
+    if (!meta || !("stepUsage" in meta)) continue
+    if (cleaned === messages) cleaned = messages.slice()
+    const { stepUsage: _drop, ...rest } = meta
+    cleaned[i] = { ...m, metadata: rest }
+  }
+  return attachUsageToLastAssistant(cleaned, usage as unknown as Record<string, unknown>)
 }
 
 export { extractUsage }

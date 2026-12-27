@@ -84,6 +84,24 @@ describe("RoutingIndicator", () => {
     expect(tooltip).toHaveTextContent("Difficulty judge agreed")
   })
 
+  it("says how many models were skipped, and why", async () => {
+    const user = userEvent.setup()
+    render(
+      <RoutingIndicator
+        routing={routing({
+          rejected: [
+            { reasonCode: "context-window", count: 2 },
+            { reasonCode: "circuit-open", count: 1 },
+          ],
+        })}
+      />
+    )
+    await user.hover(screen.getByTestId("routing-indicator"))
+    const tooltip = await screen.findByRole("tooltip")
+    expect(tooltip).toHaveTextContent("Skipped 2 models: Context window too small")
+    expect(tooltip).toHaveTextContent("Skipped 1 model: Circuit breaker open")
+  })
+
   it("reports when the judge was consulted and did not run", async () => {
     const user = userEvent.setup()
     render(<RoutingIndicator routing={routing({ judgeUsed: false })} />)

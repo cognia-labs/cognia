@@ -12,16 +12,11 @@
 
 import { useSettingsStore } from "@/stores/settings"
 import { useRuntimeRefForSession } from "@/stores/agent/agent-runtime-store"
-import {
-  useComposerCharacterId,
-  useNewChatDraftModelFields,
-} from "@/stores/chat/new-chat-draft-store"
+import { useComposerModel } from "@/hooks/chat/use-composer-model"
 import { useExternalAgentModels } from "@/hooks/agent/use-external-agent-models"
 import { useExternalAgentActiveModel } from "@/hooks/agent/use-external-agent-active-model"
 import { resolveEffortSurface, type EffortSurface } from "@/lib/ai/effort-surface"
-import { resolveEffectiveBuiltInModelSelection } from "@/lib/ai/app-default-model"
 import { resolveModelMeta } from "@/lib/ai/model-options"
-import { useOptionalCharacter } from "@/lib/data-hooks/context"
 import type { ChatSession } from "@cognia/agent-config-types"
 
 export { FALLBACK_MODEL, FALLBACK_PROVIDER, resolveEffortSurface } from "@/lib/ai/effort-surface"
@@ -36,11 +31,6 @@ export { effortSurfaceForSession, subscribeEffortSurface } from "@/lib/ai/effort
  * read off the settings object the component already subscribes to.
  */
 export function useEffortSurface(session: ChatSession | null): EffortSurface {
-  // The conversation's character, or the welcome draft's (ADR-0270 §7).
-  const character = useOptionalCharacter(useComposerCharacterId(session))
-  const defaultModel = useSettingsStore((s) => s.settings?.defaultModel)
-  const defaultProvider = useSettingsStore((s) => s.settings?.defaultProvider)
-  const autoRouting = useSettingsStore((s) => s.settings?.autoRouting)
   const providerSettings = useSettingsStore((s) => s.settings?.providerSettings)
   const customProviders = useSettingsStore((s) => s.settings?.customProviders)
   const hiddenTiers = useSettingsStore((s) => s.settings?.composerBehavior?.hiddenEffortTiers)
@@ -48,7 +38,6 @@ export function useEffortSurface(session: ChatSession | null): EffortSurface {
   // conversation must not decide whether this one shows a thinking dial. With
   // no conversation it is the welcome's lane (its draft's pick included).
   const runtimeRef = useRuntimeRefForSession(session?.id)
-  const draftModel = useNewChatDraftModelFields()
   const agentModels = useExternalAgentModels(session?.id)
   const agentThinking = agentModels.thinking
   const activeAgentModel = useExternalAgentActiveModel(
@@ -56,11 +45,10 @@ export function useEffortSurface(session: ChatSession | null): EffortSurface {
     session,
     agentModels.surface
   )
-  const builtIn = resolveEffectiveBuiltInModelSelection({
-    session: session ?? draftModel,
-    character,
-    appSettings: { defaultModel, defaultProvider, autoRouting },
-  })
+  const builtIn = useComposerModel(session, { askSignIns: runtimeRef.kind === "builtin" })
+  if (runtimeRef.kind === "builtin" && builtIn.unconfigured) {
+    return { offered: [], levels: [], external: false }
+  }
   const cogniaReasoning = activeAgentModel.cognia
     ? resolveModelMeta(
         activeAgentModel.cognia.providerId,
@@ -72,10 +60,8 @@ export function useEffortSurface(session: ChatSession | null): EffortSurface {
 
   return resolveEffortSurface({
     external: runtimeRef.kind !== "builtin",
-    sessionModel: builtIn.autoRequested ? "auto" : (builtIn.sessionModel ?? character?.model),
-    sessionProvider: builtIn.sessionProviderOverride ?? character?.providerId,
-    defaultModel: builtIn.appDefault.model,
-    defaultProvider: builtIn.appDefault.provider,
+    sessionModel: builtIn.autoRequested ? "auto" : builtIn.modelId || undefined,
+    sessionProvider: builtIn.provider,
     hiddenTiers,
     externalLevels: activeAgentModel.cognia ? [] : agentThinking.levels,
     externalModelReasoning: activeAgentModel.cognia

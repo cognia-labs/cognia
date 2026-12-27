@@ -17,11 +17,13 @@ import type { ChatSession, SystemPromptPreset } from "@cognia/agent-config-types
 import {
   buildPresetApplicationPlan,
   type ExtendedPresetPatch,
+  type PresetApplicationPlan,
 } from "@/lib/presets/apply-to-session"
 import { buildCoherentSessionModelPatch } from "@/lib/ai/model-options"
 import { isExternalAgentProviderId } from "@/lib/ai/agent/external/session/session-models"
 import { useSettingsStore } from "@/stores/settings"
 import { useRecordPresetUsage, useUpdateSession } from "@/lib/data-hooks/context"
+import { chooseSessionModel } from "@/lib/chat/session-model-choice"
 import { useModeFeedback } from "./use-mode-feedback"
 import { useChatStore } from "@/stores/chat/chat-store"
 import { chooseSessionComposition, compositionFromModeId } from "@/lib/agent/session-runtime-choice"
@@ -39,60 +41,56 @@ export async function applyPresetExtras(sessionId: string, extended: ExtendedPre
   return sync
 }
 
-export interface ApplyPresetFn {
-  (preset: SystemPromptPreset, session: ChatSession | null | undefined): Promise<boolean>
+/** The session's own values a preset is weighed against. An external agent's model is not one. */
+export function presetFieldsOf(session: ChatSession) {
+  return {
+    systemPrompt: session.systemPrompt,
+    model: isExternalAgentProviderId(session.providerOverride) ? undefined : session.model,
+    permissionMode: session.permissionMode,
+    workingDir: session.workingDir,
+  }
 }
 
-export function useApplyPreset(): ApplyPresetFn {
+/** Writes a preset's plan to a conversation. False when something was refused; it was reported. */
+export function useWritePresetPlan() {
   const updateSession = useUpdateSession()
   const recordPresetUsage = useRecordPresetUsage()
   const { reportSync, saveFailed } = useModeFeedback()
-  const tPreset = useTranslations("chat.composer.presets")
 
   return useCallback(
-    async (preset, session) => {
-      if (!session) {
-        toast.error(tPreset("needsSession"))
-        return false
-      }
-      const plan = buildPresetApplicationPlan(
-        preset,
-        {
-          systemPrompt: session.systemPrompt,
-          model: isExternalAgentProviderId(session.providerOverride) ? undefined : session.model,
-          permissionMode: session.permissionMode,
-          workingDir: session.workingDir,
-        },
-        "overwrite-all"
-      )
-
+    async (
+      preset: SystemPromptPreset,
+      session: ChatSession,
+      plan: PresetApplicationPlan
+    ): Promise<boolean> => {
       // Session-row fields. Exclude permissionMode from the patch — it is
       // mirrored into the chat store and persisted back by the composer's
       // permission-mode effect, so we set it via the store below to avoid the
       // effect reverting a direct row write with the stale store value.
-      const { permissionMode, model: presetModel, ...rowPatch } = plan.sessionPatch
-      const coherentModelPatch =
-        presetModel !== undefined
-          ? buildCoherentSessionModelPatch({
-              nextModel: presetModel,
+      const { permissionMode, model, providerId, ...rowPatch } = plan.sessionPatch
+      try {
+        await updateSession(session.id, { ...rowPatch, activePresetId: preset.id })
+        if (model !== undefined) {
+          await chooseSessionModel(
+            session.id,
+            buildCoherentSessionModelPatch({
+              nextModel: model,
+              nextProvider: providerId,
               session,
               settings: useSettingsStore.getState().settings,
             })
-          : {}
-      await updateSession(session.id, {
-        ...rowPatch,
-        ...coherentModelPatch,
-        activePresetId: preset.id,
-      })
-
-      if (permissionMode !== undefined) {
-        useChatStore.getState().setPermissionMode(permissionMode ?? null)
-      }
-
-      try {
+          )
+        }
+        if (permissionMode !== undefined) {
+          useChatStore.getState().setPermissionMode(permissionMode ?? null, session.id)
+        }
         void reportSync(await applyPresetExtras(session.id, plan.extended))
-      } catch {
+      } catch (err) {
         saveFailed()
+        loggers.chat.error("applying a preset failed", err, {
+          sessionId: session.id,
+          presetId: preset.id,
+        })
         return false
       }
 
@@ -102,10 +100,31 @@ export function useApplyPreset(): ApplyPresetFn {
           err: err instanceof Error ? err.message : String(err),
         })
       })
+      return true
+    },
+    [updateSession, recordPresetUsage, reportSync, saveFailed]
+  )
+}
 
+export interface ApplyPresetFn {
+  (preset: SystemPromptPreset, session: ChatSession | null | undefined): Promise<boolean>
+}
+
+export function useApplyPreset(): ApplyPresetFn {
+  const writePlan = useWritePresetPlan()
+  const tPreset = useTranslations("chat.composer.presets")
+
+  return useCallback(
+    async (preset, session) => {
+      if (!session) {
+        toast.error(tPreset("needsSession"))
+        return false
+      }
+      const plan = buildPresetApplicationPlan(preset, presetFieldsOf(session), "overwrite-all")
+      if (!(await writePlan(preset, session, plan))) return false
       toast.success(tPreset("applied", { name: preset.name }))
       return true
     },
-    [updateSession, recordPresetUsage, tPreset, reportSync, saveFailed]
+    [writePlan, tPreset]
   )
 }

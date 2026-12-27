@@ -2526,7 +2526,7 @@ describe("applySdkEvent — stream_event (token-level streaming)", () => {
     expect(b).toHaveLength(1)
   })
 
-  it("message_start attaches live input/cache usage for a mid-turn ctx% refresh", () => {
+  it("message_start attaches live input/cache usage onto metadata.stepUsage without polluting metadata.usage", () => {
     const { messages } = applySdkEvent(
       [],
       streamEvt({
@@ -2541,29 +2541,74 @@ describe("applySdkEvent — stream_event (token-level streaming)", () => {
         },
       })
     )
-    const usage = (messages[0] as { metadata?: { usage?: Record<string, number> } }).metadata?.usage
-    expect(usage).toMatchObject({
+    const meta = messages[0].metadata as {
+      usage?: Record<string, number>
+      stepUsage?: Record<string, number>
+    }
+    expect(meta?.usage).toBeUndefined()
+    expect(meta?.stepUsage).toMatchObject({
       inputTokens: 1200,
       cacheReadInputTokens: 300,
       cacheCreationInputTokens: 50,
     })
   })
 
-  it("message_delta merges the running output_tokens without dropping prior input", () => {
+  it("message_delta merges the running output_tokens into stepUsage and result clears intermediate stepUsage", () => {
     let msgs = applySdkEvent(
       [],
       streamEvt({
         type: "message_start",
-        message: { id: "m", usage: { input_tokens: 1000 } },
+        message: { id: "m1", usage: { input_tokens: 1000 } },
       })
     ).messages
     msgs = applySdkEvent(
       msgs,
       streamEvt({ type: "message_delta", usage: { output_tokens: 42 } })
     ).messages
-    const usage = (msgs[0] as { metadata?: { usage?: Record<string, number> } }).metadata?.usage
-    // input from message_start is preserved; output added by message_delta.
-    expect(usage).toMatchObject({ inputTokens: 1000, outputTokens: 42 })
+    const step1 = (msgs[0].metadata as { stepUsage?: Record<string, number> })?.stepUsage
+    expect(step1).toMatchObject({ inputTokens: 1000, outputTokens: 42 })
+
+    // Second step in the same turn creates a second assistant message.
+    msgs = applySdkEvent(
+      msgs,
+      streamEvt({
+        type: "message_start",
+        message: { id: "m2", usage: { input_tokens: 2000 } },
+      })
+    ).messages
+    msgs = applySdkEvent(
+      msgs,
+      streamEvt({ type: "message_delta", usage: { output_tokens: 80 } })
+    ).messages
+    // Final turn result seals only m2's metadata.usage and strips stepUsage on both m1 & m2.
+    msgs = applySdkEvent(msgs, {
+      type: "result",
+      subtype: "success",
+      session_id: "s",
+      usage: { input_tokens: 3000, output_tokens: 122, context_tokens: 2080 },
+      total_cost_usd: 0.05,
+    } as never).messages
+    expect((msgs[0].metadata as Record<string, unknown>)?.usage).toBeUndefined()
+    expect((msgs[0].metadata as Record<string, unknown>)?.stepUsage).toBeUndefined()
+    expect((msgs[1].metadata as Record<string, unknown>)?.stepUsage).toBeUndefined()
+    expect((msgs[1].metadata as { usage?: Record<string, number> })?.usage).toMatchObject({
+      inputTokens: 3000,
+      outputTokens: 122,
+      contextTokens: 2080,
+      totalCostUsd: 0.05,
+    })
+  })
+
+  it("compact_boundary attaches projectionUsage when post_tokens is reported", () => {
+    const { messages } = applySdkEvent([], {
+      type: "system",
+      subtype: "compact_boundary",
+      uuid: "cb-1",
+      compact_metadata: { trigger: "manual", pre_tokens: 150_000, post_tokens: 18_000 },
+    } as never)
+    expect(
+      (messages[0].metadata as { projectionUsage?: { contextTokens?: number } })?.projectionUsage
+    ).toEqual({ contextTokens: 18_000 })
   })
 
   it("a usage-less message_start (ai-sdk path) keeps a clock without inventing usage", () => {

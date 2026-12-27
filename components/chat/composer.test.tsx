@@ -1500,6 +1500,36 @@ describe("Composer — send protection", () => {
     expect(await screen.findByTestId("model-select-panel")).toBeInTheDocument()
   })
 
+  it("opens the settings of the provider the picker asks to set up", async () => {
+    useSettingsStore.setState({
+      loaded: true,
+      settings: {
+        providerSettings: { anthropic: { providerId: "anthropic", enabled: true } },
+        customProviders: [],
+      } as never,
+    })
+    const ref = createRef<ComposerHandle>()
+    const onOpenSettings = jest.fn()
+    const Wrapper = withAdapter(makeAdapter())
+    render(
+      <Wrapper>
+        <Composer
+          ref={ref}
+          session={null}
+          onStartNewSession={async () => undefined}
+          onOpenSettings={onOpenSettings}
+          onSend={async () => true}
+          onStop={async () => undefined}
+        />
+      </Wrapper>
+    )
+    await act(async () => {
+      ref.current?.openModelPicker()
+    })
+    fireEvent.click(await screen.findByRole("button", { name: "Configure" }))
+    expect(onOpenSettings).toHaveBeenCalledWith("ai-connections", { provider: "anthropic" })
+  })
+
   it("sends normally under a welcome notice that does not hold the send", async () => {
     const onSend = jest.fn(async (..._args: unknown[]) => true)
     const Wrapper = withAdapter(makeAdapter())

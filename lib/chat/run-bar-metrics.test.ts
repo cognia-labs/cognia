@@ -95,4 +95,16 @@ describe("aggregateRunBarUsage", () => {
     ])
     expect(totals).toMatchObject({ turns: 2, costUsd: 0.01, unpricedTurns: 1 })
   })
+
+  it("sizes contextFraction against modelId, contextWindow, or authoritative sdkUsage", () => {
+    const msgs = [assistant({ inputTokens: 100_000, outputTokens: 0 })]
+    expect(
+      aggregateRunBarUsage(msgs, { modelId: "claude-sonnet-4-6" }).contextFraction
+    ).toBeCloseTo(0.1, 3)
+    expect(
+      aggregateRunBarUsage(msgs, {
+        sdkUsage: { totalTokens: 50_000, maxTokens: 200_000, percentage: 25 },
+      }).contextFraction
+    ).toBeCloseTo(0.25, 3)
+  })
 })

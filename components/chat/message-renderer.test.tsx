@@ -565,6 +565,7 @@ jest.mock("@/components/chat/message-parts/tool-activity-group", () => ({
 }))
 
 import { act, render, screen, fireEvent, waitFor, within } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 import type { UIMessage } from "ai"
 import { TranscriptSessionProvider } from "./transcript-session-context"
 import { HOVER_REVEAL_CLASS, MessageRenderer, messageAgentCatalogId } from "./message-renderer"
@@ -2882,6 +2883,52 @@ describe("regenerate action", () => {
       <MessageRenderer message={assistantMsg()} isLastAssistant={false} onRegenerate={jest.fn()} />
     )
     expect(screen.queryByLabelText("regenerateTooltip")).toBeNull()
+  })
+
+  describe("with a model picked for the one turn", () => {
+    beforeEach(() => {
+      mockActions = "hover"
+    })
+    afterEach(() => {
+      mockActions = "all"
+    })
+    const openMenu = async () => {
+      const user = userEvent.setup()
+      const { container } = render(
+        <MessageRenderer
+          message={{ ...assistantMsg(), metadata: { sessionId: "s-retry" } } as UIMessage}
+          isLastAssistant
+          onRegenerate={jest.fn()}
+        />
+      )
+      // Only a narrow row folds Regenerate into the menu.
+      jest
+        .spyOn(container.querySelector("[data-message-row]")!, "getBoundingClientRect")
+        .mockReturnValue({ width: 240 } as DOMRect)
+      const more = screen.getByLabelText("moreLabel")
+      await user.click(more)
+      return { user, more }
+    }
+
+    // Opened while the menu still held the focus, the picker closed at once.
+    it("opens the picker beside the menu's button once the menu has closed", async () => {
+      const { user, more } = await openMenu()
+      await user.click(screen.getByRole("menuitem", { name: "regenerateWithModel" }))
+      expect(await screen.findByTestId("regenerate-model-picker")).toBeInTheDocument()
+      expect(screen.queryByRole("menu")).toBeNull()
+      expect(more).toHaveAttribute("data-state", "open")
+
+      await user.keyboard("{Escape}")
+      expect(screen.queryByTestId("regenerate-model-picker")).toBeNull()
+      await waitFor(() => expect(more).toHaveFocus())
+    })
+
+    it("opens no picker when the menu closes without the row", async () => {
+      const { user, more } = await openMenu()
+      await user.keyboard("{Escape}")
+      await waitFor(() => expect(more).toHaveFocus())
+      expect(screen.queryByTestId("regenerate-model-picker")).toBeNull()
+    })
   })
 })
 

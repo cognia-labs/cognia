@@ -17,7 +17,14 @@ import { persist } from "zustand/middleware"
 
 import { persistLocalStorage } from "@/stores/persist-storage"
 
-export const CHAT_FUSION_MODES = ["auto", "direct", "cascade", "panel"] as const
+export const CHAT_FUSION_MODES = [
+  "auto",
+  "advisor",
+  "plan_execute",
+  "direct",
+  "cascade",
+  "panel",
+] as const
 export type ChatFusionMode = (typeof CHAT_FUSION_MODES)[number]
 
 /** Choices remembered at most; the oldest are dropped first. */
@@ -65,7 +72,15 @@ export const useChatFusionModeStore = create<ChatFusionModeState>()(
         const modes: ChatFusionModeState["modes"] = {}
         if (raw && typeof raw === "object") {
           for (const [sessionId, mode] of Object.entries(raw as Record<string, unknown>)) {
-            if (mode === "direct" || mode === "cascade" || mode === "panel") modes[sessionId] = mode
+            if (
+              mode === "advisor" ||
+              mode === "plan_execute" ||
+              mode === "direct" ||
+              mode === "cascade" ||
+              mode === "panel"
+            ) {
+              modes[sessionId] = mode
+            }
           }
         }
         return { ...current, modes }

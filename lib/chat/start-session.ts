@@ -140,10 +140,7 @@ function memberModelSeed(
   const host = getRuntimeSnapshot().host
   if (!host || !isMemberOnPartition() || !host.personAgents) return null
   const settings = useSettingsStore.getState().settings
-  const appDefault = resolveAppDefaultModel({
-    defaultModel: settings?.defaultModel,
-    defaultProvider: settings?.defaultProvider,
-  })
+  const appDefault = resolveAppDefaultModel(settings)
   const pick = personDefaultModel(host.personAgents, created, appDefault)
   return pick &&
     (pick.model !== created.model || pick.providerOverride !== created.providerOverride)
@@ -331,8 +328,13 @@ export async function startNewSession(partial?: NewSessionInput): Promise<ChatSe
             rootId: root.id,
             // An explicit per-chat environment wins over the workspace's
             // remembered default; "" is the explicit "run with none" choice,
-            // normalized away so the row never persists an empty id.
-            environmentId: (environmentId ?? project.defaultEnvironmentId) || undefined,
+            // preserved as `"__none__"` so downstream container placement never
+            // silently falls back to `defaultEnvironmentId` or the first enabled
+            // environment (F08).
+            environmentId:
+              environmentId === ""
+                ? "__none__"
+                : (environmentId ?? project.defaultEnvironmentId) || undefined,
             requestedLocation:
               executionLocation ??
               project.defaultExecutionLocation ??

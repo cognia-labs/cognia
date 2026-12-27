@@ -13,6 +13,7 @@ import {
 } from "./context-usage-indicator"
 import type { SessionUsageTotals } from "@/lib/usage/context-usage"
 import { useChatStore } from "@/stores/chat"
+import { useSessionContextStore } from "@/stores/chat/session-context-store"
 import { useSettingsStore } from "@/stores/settings"
 import { compactSession } from "@/lib/ai/agent/execution/sidecar-client"
 import { ChatScopeProvider } from "@/components/chat/chat-scope-provider"
@@ -731,5 +732,23 @@ describe("ContextTurnSummary", () => {
     expect(screen.queryByText("noUsageYet")).toBeNull()
     expect(screen.queryByText("usageNotReported")).toBeNull()
     expect(screen.getByTestId("session-total")).toHaveTextContent("14")
+  })
+
+  it("reads persisted session-context-store windowUsage when messages are unloaded (Companion/cold preview)", () => {
+    useSessionContextStore.getState().reset()
+    useSessionContextStore.getState().recordSnapshot(
+      SID,
+      {
+        windowUsage: { contextTokens: 50_000, contextWindow: 200_000 },
+        updatedAt: Date.now(),
+      },
+      { persist: false }
+    )
+    useChatStore.getState().replaceMessages([])
+    render(<ContextUsageIndicator sessionId={SID} modelId="claude-sonnet-4-5" />)
+    const node = screen.getByTestId("context-usage-indicator")
+    expect(node).toHaveAttribute("data-used-tokens", "50000")
+    expect(node).toHaveAttribute("data-max-tokens", "200000")
+    useSessionContextStore.getState().reset()
   })
 })

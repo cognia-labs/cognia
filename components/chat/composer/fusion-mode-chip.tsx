@@ -35,6 +35,7 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import type { AgentRuntimeRef } from "@/lib/ai/agent/runtime-catalog/types"
+import { resolveCollaborationCapability } from "@/lib/router-fusion/gate/collab-capability"
 import { routerFusionExplicitGate, routerFusionGate } from "@/lib/router-fusion/gate/feature-gate"
 import { fusionRoleLaneOf } from "@/lib/router-fusion/gate/thread-engine-lane"
 import { isTauri } from "@/lib/tauri"
@@ -77,6 +78,7 @@ export function FusionModeChip({
   const chatRouting = useSettingsStore(
     (state) => routerFusionGate(state.settings, "chat") !== "off"
   )
+  const routerFusionSwitches = useSettingsStore((state) => state.settings?.routerFusion)
   const stored = useChatFusionMode(session?.id)
   const setMode = useChatFusionModeStore((state) => state.setMode)
   const externalProtocol = useExternalAgentStore((state) =>
@@ -89,11 +91,16 @@ export function FusionModeChip({
   const sessionId = session.id
   const tripped = gate === "tripped"
   const offersDirect = chatRouting && roleLane === "providers"
-  const options = offersDirect
-    ? CHAT_FUSION_MODES
-    : CHAT_FUSION_MODES.filter((option) => option !== "direct")
-  // A Direct pin where Direct is not offered runs as Auto, so it reads as Auto.
-  const mode = stored === "direct" && !offersDirect ? "auto" : stored
+  const collabCap = resolveCollaborationCapability(roleLane, routerFusionSwitches)
+  const options = CHAT_FUSION_MODES.filter((option) => {
+    if (option === "direct") return offersDirect
+    if (option === "advisor") return collabCap.advisorAvailable
+    if (option === "plan_execute") return collabCap.planExecuteAvailable
+    return true
+  })
+  // A stored choice that is not offered on the current lane or routing state
+  // runs as Auto, so read it as Auto rather than displaying an unavailable mode.
+  const mode = options.includes(stored) ? stored : "auto"
   // What Auto is on this thread: routed only on Cognia's loop with chat
   // routing on; on an engine thread it is the engine's own turn.
   const autoDesc =
@@ -173,6 +180,9 @@ export function FusionModeChip({
           >
             {t(roleLane === "codex" ? "engineNoteCodex" : "engineNoteClaudeCode")}
           </p>
+        ) : null}
+        {collabCap.advisorAvailable || collabCap.planExecuteAvailable ? (
+          <p className="px-2 pt-1 text-[11px] text-muted-foreground">{t("collabStreamingNote")}</p>
         ) : null}
         <p className="px-2 py-1 text-[11px] text-muted-foreground">{t("buffered")}</p>
         {tripped ? (

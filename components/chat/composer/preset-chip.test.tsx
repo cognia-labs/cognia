@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import type { ReactNode } from "react"
+import { externalAgentProviderId } from "@/lib/ai/agent/external/session/session-models"
 import { useChatStore } from "@/stores/chat/chat-store"
 import { ComposerPresetChip } from "./preset-chip"
 import { DataAdapterProvider } from "@/lib/data-hooks/context"
@@ -28,6 +29,11 @@ jest.mock("@/components/chat/session-settings-sheet", () => {
     },
   }
 })
+
+const mockChooseModel = jest.fn(async (_id: string, _patch: Record<string, unknown>) => undefined)
+jest.mock("@/lib/chat/session-model-choice", () => ({
+  chooseSessionModel: (id: string, patch: Record<string, unknown>) => mockChooseModel(id, patch),
+}))
 
 const mockChooseMode = jest.fn(async () => "local")
 jest.mock("@/lib/agent/session-runtime-choice", () => ({
@@ -75,6 +81,7 @@ const presets: SystemPromptPreset[] = [
     content: "You are terse.",
     agentModeId: "research",
     model: "claude-sonnet-5",
+    providerId: "relay",
     isBuiltIn: false,
     isDefault: false,
     isFavorite: false,
@@ -127,12 +134,36 @@ describe("ComposerPresetChip", () => {
     expect(patch).toMatchObject({
       activePresetId: "p1",
       systemPrompt: "You are terse.",
-      model: "claude-sonnet-5",
     })
+    await waitFor(() =>
+      expect(mockChooseModel).toHaveBeenCalledWith("ses_1", {
+        model: "claude-sonnet-5",
+        providerOverride: "relay",
+      })
+    )
     await waitFor(() =>
       expect(mockChooseMode).toHaveBeenCalledWith("ses_1", { presetId: "research" })
     )
-    expect(recordPresetUsage).toHaveBeenCalledWith("p1")
+    await waitFor(() => expect(recordPresetUsage).toHaveBeenCalledWith("p1"))
+    expect(screen.queryByTestId("session-settings-sheet")).not.toBeInTheDocument()
+  })
+
+  it("does not take an external agent's own model for a conflict", async () => {
+    mockChooseModel.mockClear()
+    const Wrapper = withAdapter(makeAdapter({ usePresets: () => presets }))
+    renderUI(
+      <Wrapper>
+        <ComposerPresetChip
+          session={mkSession({
+            model: "gpt-5",
+            providerOverride: externalAgentProviderId("codex"),
+          })}
+        />
+      </Wrapper>
+    )
+    fireEvent.click(screen.getByTestId("chat-header-preset-pill"))
+    fireEvent.click(await screen.findByText("pill-preset-one"))
+    await waitFor(() => expect(mockChooseModel).toHaveBeenCalled())
     expect(screen.queryByTestId("session-settings-sheet")).not.toBeInTheDocument()
   })
 

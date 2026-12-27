@@ -18,10 +18,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { updateSession } from "@/lib/db/sessions"
-import { resolveAppDefaultModel } from "@/lib/ai/app-default-model"
-import { isExternalAgentProviderId } from "@/lib/ai/agent/external/session/session-models"
 import { useEffectiveSubscriptionAccount } from "@/lib/subscription/core/hooks"
-import { useSettingsStore } from "@/stores/settings"
 import type { AccountSummary } from "@cognia/plugin-contract/types/subscription/index"
 import type { ChatSession } from "@cognia/agent-config-types"
 
@@ -34,7 +31,8 @@ function accountLabel(account: DisplayAccount | undefined): string | null {
 
 export interface HeaderAccountSwitcherProps {
   session: ChatSession | null
-  characterProviderId?: string
+  /** The provider the conversation's next turn runs on (`useComposerModel`). */
+  providerId: string
   characterAccountIdOverride?: string
   /** Story/test seam that replaces the live summaries without disabling events. */
   testAccounts?: DisplayAccount[]
@@ -42,20 +40,11 @@ export interface HeaderAccountSwitcherProps {
 
 export function HeaderAccountSwitcher({
   session,
-  characterProviderId,
+  providerId,
   characterAccountIdOverride,
   testAccounts,
 }: HeaderAccountSwitcherProps) {
   const t = useTranslations("chat.header.accountSwitcher")
-  const settings = useSettingsStore((state) => state.settings)
-  const sessionProvider = isExternalAgentProviderId(session?.providerOverride)
-    ? undefined
-    : session?.providerOverride
-  const rawProviderId =
-    sessionProvider ??
-    characterProviderId ??
-    resolveAppDefaultModel(settings).provider ??
-    "anthropic"
   const [sessionSelection, setSessionSelection] = useState({
     sessionId: session?.id,
     providerAccountId: session?.accountId,
@@ -81,7 +70,7 @@ export function HeaderAccountSwitcher({
   // The account a send on this route uses, shared with the welcome's quota
   // notice so both name the same account (ADR-0028, ADR-0270 amendment A1).
   const route = useEffectiveSubscriptionAccount({
-    providerId: rawProviderId,
+    providerId,
     sessionAccountId,
     characterAccountIdOverride,
   })

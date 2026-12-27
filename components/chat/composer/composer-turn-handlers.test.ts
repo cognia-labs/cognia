@@ -112,6 +112,19 @@ describe("runComposerSlashCommand", () => {
     )
   })
 
+  it("lets the command reach the composer it was typed in", async () => {
+    const handler = jest.fn(async () => undefined)
+    const composer = { insertIntoDraft: () => true, openModelPicker: () => true }
+    await runComposerSlashCommand(
+      slashContext(),
+      { name: "model", handler } as unknown as SlashCommand,
+      "",
+      undefined,
+      composer
+    )
+    expect(handler).toHaveBeenCalledWith(expect.objectContaining(composer))
+  })
+
   it("hands a plugin command to the plugin runner", async () => {
     const ctx = slashContext()
     const cmd = { name: "lint", scope: "plugin", handler: jest.fn() } as unknown as SlashCommand

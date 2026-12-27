@@ -646,7 +646,7 @@ describe("startNewSession", () => {
 
     const session = await startNewSession({ environmentId: "" })
 
-    expect(session.executionContext?.environmentId).toBeUndefined()
+    expect(session.executionContext?.environmentId).toBe("__none__")
     expect(updateProject).toHaveBeenCalledWith(project.id, {
       defaultEnvironmentId: undefined,
     })

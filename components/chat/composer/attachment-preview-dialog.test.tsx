@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { TooltipProvider } from "@/components/ui/tooltip"
+import { mountWindowedRows } from "@/lib/testing/windowed-rows"
 import { DEFAULT_VIDEO_SETTINGS } from "@/lib/chat/attachments/video/settings"
 import type { VideoPreprocessResult } from "@/lib/chat/attachments/video/preprocess"
 import { AttachmentPreviewDialog, type PreviewTarget } from "./attachment-preview-dialog"
@@ -55,6 +56,8 @@ function renderDialog(props: Partial<React.ComponentProps<typeof AttachmentPrevi
     </TooltipProvider>
   )
 }
+
+mountWindowedRows()
 
 describe("AttachmentPreviewDialog — header", () => {
   it("titles the panel with the filename and summarises the payload", () => {
@@ -727,8 +730,8 @@ describe("AttachmentPreviewDialog — cancellable media processing", () => {
       useSettingsStore.setState({
         settings: {
           providerSettings: {
-            anthropic: { enabled: true, defaultModel: ANTHROPIC_MODEL },
-            openai: { enabled: true, defaultModel: OPENAI_MODEL },
+            anthropic: { enabled: true, apiKey: "sk-ant", defaultModel: ANTHROPIC_MODEL },
+            openai: { enabled: true, apiKey: "sk-openai", defaultModel: OPENAI_MODEL },
           },
           customProviders: [],
         },

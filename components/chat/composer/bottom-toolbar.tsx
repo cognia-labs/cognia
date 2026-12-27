@@ -45,9 +45,8 @@
 
 import { AgentTeamIcon } from "@/components/mobile/mobile-spot-icon"
 import { WebGlobalStatusInline, WebSessionStatus } from "@/components/shell/web-status"
-import { ANTHROPIC_DEFAULT_MODEL } from "@/lib/ai/provider-default-model"
-import { resolveEffectiveBuiltInModelSelection } from "@/lib/ai/app-default-model"
-import { useOptionalCharacter } from "@/lib/data-hooks/context"
+import { useModelSelectionSettings } from "@/hooks/ai/use-model-settings"
+import { useComposerModel } from "@/hooks/chat/use-composer-model"
 import { memo, useMemo, useRef, useState, type ReactNode } from "react"
 import { useTranslations } from "next-intl"
 import { MoreHorizontalIcon } from "lucide-react"
@@ -59,7 +58,6 @@ import { cn } from "@/lib/utils"
 import { ContextUsageIndicator } from "@/components/chat/context-usage-indicator"
 import { useSdkContextUsage } from "@/hooks/chat/use-sdk-context-usage"
 import { useChatStore, type ChatStatus } from "@/stores/chat"
-import { useSettingsStore } from "@/stores/settings"
 import type { ChatSession } from "@cognia/agent-config-types"
 import { PermissionModeIndicator } from "../permission-mode-indicator"
 import { WelcomeDefaultsControl } from "./welcome-defaults-control"
@@ -70,15 +68,14 @@ import { FusionModeChip } from "./fusion-mode-chip"
 import { SandboxShield } from "./sandbox-shield"
 import { AgentRuntimeSelector } from "@/components/agent/mode/runtime-selector"
 import { usePersonAgents } from "@/hooks/chat/use-person-agents"
+import { sessionComposition } from "@/lib/agent/session-runtime-choice"
+import { takeNewChatDraft } from "@/lib/chat/take-new-chat-draft"
+import { useUIStore } from "@/stores/ui"
 import { startNewSession } from "@/lib/chat/start-session"
 import { PersonAgentChip } from "./person-agent-chip"
 import { CompositionChip } from "@/components/agent/composition/composition-chip"
 import { useChatExecutor } from "@/components/agent/composition/use-chat-executor"
 import { useRuntimeRefForSession } from "@/stores/agent/agent-runtime-store"
-import {
-  useComposerCharacterId,
-  useNewChatDraftModelFields,
-} from "@/stores/chat/new-chat-draft-store"
 import { useAgentContextWindow } from "./hooks/use-agent-context-window"
 import { PluginExtensionSlotWithOverflow } from "@/components/plugins/plugin-extension-slot-with-overflow"
 import { PluginQuickActionsMenu } from "./plugin-quick-actions-menu"
@@ -122,8 +119,8 @@ interface BottomToolbarProps {
    * `"detached"` and is what a caller that has no opinion still passes.
    */
   variant?: "default" | ComposerToolbarLayout
-  /** Where the "No API key" badge sends the user — provider settings. */
-  onOpenProviderSettings?: () => void
+  /** Opens the provider settings, on that provider when one is named. */
+  onOpenProviderSettings?: (providerId?: string) => void
   /**
    * Set on the welcome composer, which has no conversation yet (ADR-0270 §6,
    * after ADR-0268 §4): the row keeps the engine, model, effort and permission,
@@ -208,8 +205,7 @@ function GenericBottomToolbar({
   const composerSessionId = useComposerSessionId()
   const rootRef = useRef<HTMLDivElement>(null)
   const toolbarWidth = useElementWidth(rootRef)
-  const defaultModel = useSettingsStore((s) => s.settings?.defaultModel)
-  const defaultProvider = useSettingsStore((s) => s.settings?.defaultProvider)
+  const modelSettings = useModelSelectionSettings()
   const runtimeRef = useRuntimeRefForSession(session?.id)
   const engineMode = useThreadEngineMode(session, runtimeRef)
   const engineLane = runtimeRef.kind === "builtin" ? runtimeRef.engine : "codex-app-server"
@@ -226,23 +222,7 @@ function GenericBottomToolbar({
   // configuration changes (model, runtime, mode, etc.) can't race the send.
   const isStreaming = status === "streaming" || status === "awaiting_approval"
 
-  // The conversation's character, or the welcome draft's (ADR-0270 §7).
-  const character = useOptionalCharacter(useComposerCharacterId(session))
-  const autoRouting = useSettingsStore((s) => s.settings?.autoRouting)
-  // With no conversation, the welcome draft's model (ADR-0270 §7) stands in
-  // for the row's.
-  const draftModel = useNewChatDraftModelFields()
-  // Mirrors `lib/claude/build-options.ts` model resolution via the shared
-  // built-in resolver (stripping external-agent markers and disabled Auto).
-  const builtInSelection = resolveEffectiveBuiltInModelSelection({
-    session: session ?? draftModel,
-    character,
-    appSettings: { defaultModel, defaultProvider, autoRouting },
-  })
-  const modelId = builtInSelection.autoRequested
-    ? (builtInSelection.appDefault.model ?? ANTHROPIC_DEFAULT_MODEL)
-    : (builtInSelection.model ?? ANTHROPIC_DEFAULT_MODEL)
-  const providerId = builtInSelection.provider
+  const { provider: providerId, modelId } = useComposerModel(session)
 
   // SDK-authoritative context usage for the live session (Anthropic + desktop
   // only; falls back to the message-derived estimate inside the indicator).
@@ -324,9 +304,39 @@ function GenericBottomToolbar({
   // On an org member's shared Host the conversation runs as one of the org's
   // allowed agents, fixed when it was created (P6g), so the member's agent chip
   // takes this slot: the local runtime lanes do not run there.
+  const groupWelcome = useUIStore((s) => s.selectedGuild.kind === "team")
   const runtimeChip = (dense: boolean) =>
     engineHidden ? null : (
       <>
+        {welcome &&
+          !session &&
+          !groupWelcome &&
+          runtimeRef.kind === "builtin" &&
+          runtimeRef.engine === "ai-sdk" &&
+          !personAgents.agents && (
+            <WorkflowWorkspacePicker
+              disabled={isStreaming}
+              squads={executor.squads}
+              createSession={async (squadId) => {
+                const draft = await takeNewChatDraft()
+                const created = await startNewSession({
+                  draft,
+                  runtimeRef,
+                  squadId,
+                  composition: squadId
+                    ? {
+                        ...(draft.composition ?? sessionComposition(null)),
+                        orchestration: "team",
+                        orchestrationRef: squadId,
+                      }
+                    : undefined,
+                  executionLocation: "local",
+                  rememberChoice: false,
+                })
+                return created.id
+              }}
+            />
+          )}
         {session && runtimeRef.kind === "builtin" && (
           <>
             <SessionHostTargetChip session={session} disabled={isStreaming} />
@@ -349,7 +359,7 @@ function GenericBottomToolbar({
   const runtimeControl = (dense: boolean) =>
     personAgents.agents ? (
       <PersonAgentChip
-        appDefaultModel={{ defaultModel, defaultProvider }}
+        appDefaultModel={modelSettings}
         agents={personAgents.agents}
         refresh={personAgents.refresh}
         refreshFailed={personAgents.refreshFailed}
@@ -553,7 +563,7 @@ function GenericBottomToolbar({
         session={session}
         disabled={isStreaming}
         compactLabel={!inMenu && glyphChips}
-        onConfigureProvider={onOpenProviderSettings ? () => onOpenProviderSettings() : undefined}
+        onConfigureProvider={onOpenProviderSettings}
         className={cn(TOOLBAR_CHIP, !inMenu && tier >= 3 ? "max-w-[7rem]" : "max-w-[11rem]")}
       />
     )
@@ -663,7 +673,7 @@ function GenericBottomToolbar({
     session && !modelNotice ? (
       <ComposerCredentialBadge
         session={session}
-        onOpenSettings={onOpenProviderSettings}
+        onOpenSettings={onOpenProviderSettings && (() => onOpenProviderSettings())}
         glyph={glyphForm}
       />
     ) : null
@@ -791,9 +801,7 @@ function GenericBottomToolbar({
             // The only chip on a narrow folded row (a phone's in-box composer):
             // the short name ("Sonnet 5") instead of "Claude So…".
             compactLabel={glyphChips}
-            onConfigureProvider={
-              onOpenProviderSettings ? () => onOpenProviderSettings() : undefined
-            }
+            onConfigureProvider={onOpenProviderSettings}
             className={cn(TOOLBAR_CHIP, "max-w-[9rem]")}
           />
         )}

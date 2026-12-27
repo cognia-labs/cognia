@@ -237,11 +237,16 @@ import { ensureRendererProjectCoordinatorHostAdapter } from "@/hooks/project-coo
 import { executeProjectEnvironment } from "@/lib/project-environment/executor"
 import { resolveEnvironmentForRun } from "@/lib/project-environment/resolve-environment"
 import { cancelRouterFusionTurn } from "@/lib/router-fusion/gate/chat-events"
-import { abortRouterFusionSend, prepareRouterFusionSend } from "@/lib/router-fusion/gate/chat-send"
+import {
+  abortRouterFusionSend,
+  needsRouterFusionSend,
+  prepareRouterFusionSend,
+} from "@/lib/router-fusion/gate/chat-send"
 import { RouterFusionRefusalError } from "@/lib/router-fusion/gate/faults"
 import { routerFusionGate } from "@/lib/router-fusion/gate/feature-gate"
 import { routerFusionRefusalDiagnostic } from "@/lib/router-fusion/gate/refusal-diagnostic"
-import { routingPlanTraceAttributes } from "@/lib/routing/plan-trace-attributes"
+import { routingPlanTraceAttributes } from "@/lib/ai/routing/plan-trace-attributes"
+import { announcePlan } from "@/lib/ai/routing/route-notices"
 import { getRuntimeSnapshot, isMemberOnPartition } from "@/lib/runtime/runtime-snapshot-store"
 import { isStandaloneChatMode } from "@/lib/runtime/standalone-mode"
 import { sandboxSessionRuntime } from "@/lib/sandbox/session-runtime"
@@ -279,7 +284,7 @@ import {
   budgetRejectionMeta,
   enforceCostBudget,
   enforceOfficialQuotaProtection,
-  isAnthropicApiKeyAuth,
+  isApiKeyAuth,
   isCostBudgetConfigured,
 } from "@/lib/usage/cost-budget-gate"
 import {
@@ -309,6 +314,7 @@ import {
   useChatStore,
 } from "@/stores/chat"
 import { useProjectStore } from "@/stores/project/project-store"
+import { useFusionCollabStore } from "@/stores/chat/fusion-collab-store"
 import { useInFlightStore } from "@/stores/settings/in-flight-store"
 import { useTaskWorkspaceStore } from "@/stores/task-workspace-store"
 import {
@@ -1788,6 +1794,16 @@ export async function runChatSend(
         })
         .filter((kind): kind is "image" | "audio" | "video" | "document" => kind !== undefined)
     : undefined
+  // Outgoing raw binary/document blocks without inline text cannot be read by
+  // text-only Cascade/Panel runs: flag them so `Auto` falls back to `direct`.
+  const routingUnreadableAttachmentLabels = Array.isArray(content)
+    ? content
+        .filter((block) => block.type === "document")
+        .map((block) => {
+          const doc = block as { title?: string; source?: { media_type?: string } }
+          return doc.title?.trim() || doc.source?.media_type?.trim() || "document"
+        })
+    : undefined
   // Host-state sends never stamp (ADR-0188 B1). Whether this turn will be
   // handed to the HostState host is foreseen here, before the options are
   // built, so a turn the Host takes is never sealed as a Router + Fusion
@@ -1880,6 +1896,11 @@ export async function runChatSend(
       (session?.projectThread?.parentExecutionRunId && !hostStateForeseen))
   )
   let finalizeAdmission: ResolveLocalRunAdmission | undefined
+  // Per-command frontmatter overrides set by the composer when the user picked
+  // a custom slash command, keyed by THIS conversation.
+  const pending = callOptions?.isolated
+    ? null
+    : selectComposerPendingCommandOverrides(useChatStore.getState(), sessionId)
   const resolveTurnSendOptions = (deferred = true) =>
     buildSendOptions(
       session,
@@ -1902,7 +1923,14 @@ export async function runChatSend(
           ? { backgroundDeliveryId: callOptions.backgroundDelivery.id }
           : {}),
       },
-      routingAttachmentKinds?.length ? { attachmentKinds: routingAttachmentKinds } : undefined,
+      routingAttachmentKinds?.length || routingUnreadableAttachmentLabels?.length
+        ? {
+            ...(routingAttachmentKinds?.length ? { attachmentKinds: routingAttachmentKinds } : {}),
+            ...(routingUnreadableAttachmentLabels?.length
+              ? { unreadableAttachmentLabels: routingUnreadableAttachmentLabels }
+              : {}),
+          }
+        : undefined,
       // This controller creates the Router + Fusion run before dispatch.
       // An addressed turn runs exactly where it was addressed, so it is
       // never turned into a cascade or panel run.
@@ -1972,10 +2000,12 @@ export async function runChatSend(
             : continuationSource
               ? { runtimeRef: turnLane }
               : undefined
-        if (!callOptions?.modelOverride) return baseOverride
+        const commandModel = turnLane.kind === "builtin" ? pending?.model : undefined
+        if (!callOptions?.modelOverride && !commandModel) return baseOverride
         return {
           ...baseOverride,
-          modelOverride: callOptions.modelOverride,
+          modelOverride: callOptions?.modelOverride,
+          commandModel,
         }
       })()
     )
@@ -2109,7 +2139,10 @@ export async function runChatSend(
   // this the send proceeds, posts the message, and then parks inside
   // `acquireChatLease` with no status flip, no explanation, and no cancel.
   if (
-    getExecutionBroker().isAtCapacity("ai-turn", sessionId, sendOptions.provider) &&
+    getExecutionBroker().isAtCapacity("ai-turn", sessionId, {
+      providerId: sendOptions.provider,
+      providerLimit: sendOptions.providerConcurrencyLimit,
+    }) &&
     !getExecutionBroker().isAtCapacity("ai-turn", sessionId)
   ) {
     chatLog.warn("send blocked: provider concurrency cap reached", {
@@ -2142,12 +2175,7 @@ export async function runChatSend(
     useChatStore.getState().clearEphemeralSkillIds?.(sessionId)
   }
 
-  // Apply per-command frontmatter overrides set by the composer when the
-  // user picked a custom slash command. Cleared after merge so the next
-  // turn doesn't inherit them. Same per-conversation keying as above.
-  const pending = callOptions?.isolated
-    ? null
-    : selectComposerPendingCommandOverrides(useChatStore.getState(), sessionId)
+  // Cleared after merge so the next turn doesn't inherit them.
   if (pending) {
     sendOptions = applyChatCommandOverrides(sendOptions, pending)
     useChatStore.getState().setPendingCommandOverrides(null, sessionId)
@@ -2167,6 +2195,10 @@ export async function runChatSend(
   notifyOverBudgetOnce(sendOptions.routingDecision?.overBudgetWarning, (v) =>
     tRouting("overBudgetToast", v)
   )
+
+  // A route that left the user's first choice: which sign-in to look at, and
+  // that a key pays from here on.
+  if (sendOptions.routingPlan) announcePlan(sendOptions.routingPlan, sessionId)
 
   // Advisory capability drop — the chosen reasoning effort was silently
   // dropped because the resolved model can't honour it. Surface once per
@@ -3547,7 +3579,7 @@ export async function runChatSend(
     routedExternalAgentId ??
     undefined
   const boundAccountId = captureConfig?.subscriptionAccountId ?? session?.accountId ?? undefined
-  const usesApiKeyAuth = isAnthropicApiKeyAuth(sendOptions)
+  const usesApiKeyAuth = isApiKeyAuth(sendOptions)
   const budgetGateInput = {
     ...(sendOptions.provider ? { providerId: sendOptions.provider } : {}),
     ...(externalAgentPreset ? { externalAgentPreset } : {}),
@@ -4017,6 +4049,7 @@ export async function runChatSend(
             appSettings: readSettings(),
             featureId: "handoff",
             label: "Summarize task handoff",
+            waitingSessionId: sessionId,
           })
         },
       })
@@ -4339,6 +4372,7 @@ export async function runChatSend(
   const environmentSetUpByHost =
     turnUsesWorkingCopy &&
     Boolean(executionContext?.environmentId) &&
+    executionContext?.environmentId !== "__none__" &&
     !environment &&
     !participantBinding &&
     !manualExternal &&
@@ -4346,7 +4380,12 @@ export async function runChatSend(
     hostSetsUpEnvironments(session)
   const environmentOfAnotherDevice =
     environmentSetUpByHost || (!environment && runsOnAlwaysOnHost(session))
-  if (turnUsesWorkingCopy && executionContext?.environmentId && !environmentOfAnotherDevice) {
+  if (
+    turnUsesWorkingCopy &&
+    executionContext?.environmentId &&
+    executionContext.environmentId !== "__none__" &&
+    !environmentOfAnotherDevice
+  ) {
     if (!environment || environment.projectId !== executionContext.projectId) {
       return await refuseTurn({
         errorCode: "environment_unavailable",
@@ -4371,6 +4410,9 @@ export async function runChatSend(
       surface: "interactive",
       ...(executionContext.projectId ? { projectId: executionContext.projectId } : {}),
     })
+    // Setup prepares the working copy, wherever the agent then runs. Nothing in
+    // a container runs this script: the lifecycle commands there come from the
+    // repository's devcontainer declaration.
     const setup = await executeProjectEnvironment({
       environment: resolvedEnvironment.environment,
       credentialContext: { sessionId, executionRunId },
@@ -4603,8 +4645,14 @@ export async function runChatSend(
   // ── End external agent branch ──────────────────────────────────────
 
   // This turn runs on the built-in sidecar, so the session has no external
-  // lane — clear any left by a previous turn before a follow-up reads it.
+  // lane — clear any left by a previous turn and release any leaked external
+  // RendererToolHost bridge before a follow-up reads it (EXT07).
   setSessionExternalLane(sessionId, null)
+  if (externalToolHostsRef.current.has(sessionId)) {
+    await releaseExternalToolHost(sessionId).catch((error) =>
+      chatLog.warn("releaseExternalToolHost (builtin switch) failed", { error })
+    )
+  }
 
   // Router + Fusion (ADR-0188): a run created for this turn is released when
   // the dispatch itself fails. A failure this turn already explained (a
@@ -4652,12 +4700,14 @@ export async function runChatSend(
     // Audit F07: the turn's admission, dispatch, first text and first paint
     // land on this root span at the instants their measures end.
     if (sendOptions.spanId) bindTurnPhaseSpan(sessionId, sendOptions.spanId)
-    if (sendOptions.spanId && sendOptions.routingPlan) {
+    // The browser engine runs a plan's attempts itself and records them.
+    const engineRecordsPlan = standaloneEngineTurn && !sendOptions.routerFusion
+    if (sendOptions.spanId && sendOptions.routingPlan && !engineRecordsPlan) {
       const plan = sendOptions.routingPlan
       recordEvent(sendOptions.spanId, {
         name: "routing.plan",
         at: Date.now(),
-        // One shared projection (lib/routing/plan-trace-attributes) — the
+        // One shared projection (lib/ai/routing/plan-trace-attributes) — the
         // calibration pipeline reads this shape and a hand-written copy
         // here had already drifted once.
         attributes: routingPlanTraceAttributes(plan),
@@ -4672,19 +4722,6 @@ export async function runChatSend(
           modelId: plan.selected.modelId,
         },
       })
-      if (plan.shadowComparison?.differs) {
-        recordEvent(sendOptions.spanId, {
-          name: "routing.shadow_diff",
-          at: Date.now(),
-          attributes: {
-            decisionId: plan.decisionId,
-            selectedProviderId: plan.selected.providerId,
-            selectedModelId: plan.selected.modelId,
-            shadowProviderId: plan.shadowComparison.selected.providerId,
-            shadowModelId: plan.shadowComparison.selected.modelId,
-          },
-        })
-      }
     }
     // Durable acceptance (ADR-0123), phase B. This is the last point at
     // which `sendOptions` is still changing — cwd, task workspace and
@@ -4694,9 +4731,10 @@ export async function runChatSend(
     // the project root against whatever the host looks like later.
     if (durableLeaseLost) return true
     // Router + Fusion (ADR-0188): create the run of a routed turn right
-    // before dispatch, after every early return above. A send without the
-    // stamp — every send while the switch is off — skips this block.
-    if (sendOptions.routerFusion) {
+    // before dispatch, after every early return above. A turn it did not route
+    // — every turn while the switch is off — skips this block.
+    if (needsRouterFusionSend(sendOptions, Boolean(opts))) {
+      const wasBooked = sendOptions.routerFusion !== undefined
       const fusionSend = await prepareRouterFusionSend({
         sessionId,
         options: sendOptions,
@@ -4722,8 +4760,8 @@ export async function runChatSend(
       routerFusionAwaitingDispatch = Boolean(sendOptions.routerFusion)
       // The run faulted and the turn takes the original path — including
       // the cost ceiling it skipped above.
-      if (!sendOptions.routerFusion && isCostBudgetConfigured()) {
-        const lateUsesApiKeyAuth = isAnthropicApiKeyAuth(sendOptions)
+      if (wasBooked && !sendOptions.routerFusion && isCostBudgetConfigured()) {
+        const lateUsesApiKeyAuth = isApiKeyAuth(sendOptions)
         const lateBudget = await enforceCostBudget({
           ...(sendOptions.provider ? { providerId: sendOptions.provider } : {}),
           ...(externalAgentPreset ? { externalAgentPreset } : {}),
@@ -4956,6 +4994,16 @@ export async function runChatSend(
         // Only a turn a person started here is keyboard input to the SDK;
         // automated and background-delivered turns stay unattributed.
         const personOrigin = localAuthorization ? { messageOrigin: HUMAN_MESSAGE_ORIGIN } : {}
+        // Clear any settled collaboration status strip from an earlier turn so
+        // subsequent ordinary turns never display stale collaboration metadata.
+        useFusionCollabStore.getState().clear(sessionId)
+        // In flight from here: the turn can end while the dispatch is awaited,
+        // and its `session_ended` (any flavor) is what settles it.
+        if (sendOptions.provider) {
+          useInFlightStore
+            .getState()
+            .begin(sessionId, sendOptions.provider, { modelId: sendOptions.model })
+        }
         if (dispatchClaim === "claimed") {
           await sendPrompt(sessionId, effectiveContent, sendOptions, {
             commandId: chatSubmissionId(executionRunId),
@@ -5006,14 +5054,8 @@ export async function runChatSend(
         )
       }
     }
-    // Least-busy signal: this turn is now in flight against the resolved
-    // deployment; `session_ended` (any flavor) settles it.
-    if (sendOptions.provider) {
-      useInFlightStore
-        .getState()
-        .begin(sessionId, sendOptions.provider, { modelId: sendOptions.model })
-    }
   } catch (err) {
+    useInFlightStore.getState().settle(sessionId)
     asideContextDispatchRef.current.get(sessionId)?.cancel()
     asideContextDispatchRef.current.delete(sessionId)
     const error = err instanceof Error ? err : new Error(String(err))
