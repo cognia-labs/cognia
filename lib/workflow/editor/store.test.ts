@@ -1621,6 +1621,33 @@ describe("editor store — diagnostics", () => {
     expect(second).toBe(first)
   })
 
+  it("shows a finding's new wording when only the value it quotes changed", () => {
+    const useStore = createEditorStore(emptyWorkflow())
+    const id = useStore.getState().addNode("ai.prompt", { x: 0, y: 0 })
+    const quoted = (ref: string) => {
+      useStore.getState().updateNodeData(id, {
+        params: { userPrompt: `{{ $node['${ref}'].out.x }}` },
+      })
+      useStore.getState().recomputeDiagnostics()
+      return useStore
+        .getState()
+        .diagnostics.diagnostics.filter((d) => d.code === "exprUnknownNode")
+        .map((d) => d.messageParams?.ref)
+    }
+    expect(quoted("ghost")).toEqual(["ghost"])
+    expect(quoted("spook")).toEqual(["spook"])
+  })
+
+  it("judges the workflow again when its settings change", () => {
+    const useStore = createEditorStore(emptyWorkflow())
+    const scheduleDiagnostics = jest.fn()
+    useStore.setState({ scheduleDiagnostics })
+    useStore.getState().setSettings({ timeoutMs: 5_000 })
+    expect(scheduleDiagnostics).toHaveBeenCalledTimes(1)
+    useStore.getState().setSelectedNodes([])
+    expect(scheduleDiagnostics).toHaveBeenCalledTimes(1)
+  })
+
   it("passes a registry-backed availability predicate, so a retired kind is reported", () => {
     // `isKindAvailable` is optional on the engine input and omitting it skips
     // the check entirely — this store is its only production caller, so the

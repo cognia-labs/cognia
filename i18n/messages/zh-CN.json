@@ -82739,6 +82739,15 @@
       },
       "unsavedChanges": "有未保存更改"
     },
+    "unsavedEdits": {
+      "conflict": {
+        "description": "你在 {time} 留下了未保存的修改，之后这个工作流又被保存过。使用你的修改并保存后，会覆盖后来保存的版本。",
+        "title": "要使用未保存的修改吗？",
+        "use": "使用我的修改"
+      },
+      "discard": "放弃修改",
+      "restored": "已恢复 {time} 的未保存修改。"
+    },
     "upstreamConfirm": {
       "cancel": "取消",
       "description": "这些步骤还没有数据，因此会在你选择的步骤之前真实执行。如果只想用样本，可以先给它们固定数据。",

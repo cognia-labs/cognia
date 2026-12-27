@@ -30,7 +30,12 @@ jest.mock("next/navigation", () => ({
 const mockCompact = jest.fn(() => false)
 jest.mock("@/hooks/ui/use-mobile", () => ({ useIsMobile: () => mockCompact() }))
 jest.mock("@/lib/playbooks/derived-workflow", () => ({ loadFreshWorkflow: jest.fn() }))
-jest.mock("sonner", () => ({ toast: { warning: jest.fn(), error: jest.fn() } }))
+jest.mock("sonner", () => ({ toast: { info: jest.fn(), warning: jest.fn(), error: jest.fn() } }))
+jest.mock("@/lib/workflow/editor/unsaved-edits", () => ({
+  ...jest.requireActual("@/lib/workflow/editor/unsaved-edits"),
+  readUnsavedEdits: jest.fn(),
+  keepUnsavedEdits: jest.fn(() => () => undefined),
+}))
 jest.mock("@/components/workflow/editor/canvas", () => ({
   WorkflowEditorCanvas: ({ store, onReady }: { store: EditorStore; onReady: () => void }) => (
     <>
@@ -59,6 +64,8 @@ jest.mock("@/components/mobile/workflow/editor/mobile-workflow-editor", () => ({
 
 import { toast } from "sonner"
 import { loadFreshWorkflow } from "@/lib/playbooks/derived-workflow"
+import { keepUnsavedEdits, readUnsavedEdits } from "@/lib/workflow/editor/unsaved-edits"
+import { workflowDefinitionDigest } from "@/lib/workflow/remote/definition"
 
 const getWorkflow = loadFreshWorkflow as jest.Mock
 
@@ -88,6 +95,7 @@ const workflow = (id: string) => ({
 
 beforeEach(() => {
   jest.clearAllMocks()
+  jest.mocked(readUnsavedEdits).mockResolvedValue(undefined)
   mockCompact.mockReturnValue(false)
   mockPlaybook.mockReturnValue(null)
 })
@@ -104,6 +112,24 @@ test("renders the canvas for the workflow id from ?id=", async () => {
   expect(mockReadyCanvas).toHaveBeenCalledWith("wf-123")
   expect(getWorkflow).toHaveBeenCalledWith("wf-123")
   expect(toast.warning).not.toHaveBeenCalled()
+})
+
+test("opens in either layout with the edits an earlier visit left, and keeps new ones (WF59)", async () => {
+  mockGet.mockReturnValue("wf-123")
+  mockCompact.mockReturnValue(true)
+  const stored = workflow("wf-123") as never
+  getWorkflow.mockResolvedValue({ status: "ready", workflow: stored, dormant: [] })
+  jest.mocked(readUnsavedEdits).mockResolvedValue({
+    workflowId: "wf-123",
+    workflow: { ...workflow("wf-123"), name: "Left unsaved" } as never,
+    baseDigest: workflowDefinitionDigest(stored),
+    updatedAt: 1,
+  })
+  render(<WorkflowEditorPage />)
+  await waitFor(() => expect(screen.getByTestId("mobile-editor")).toHaveTextContent("Left unsaved"))
+  expect(readUnsavedEdits).toHaveBeenCalledWith("wf-123")
+  expect(keepUnsavedEdits).toHaveBeenCalledTimes(1)
+  expect(toast.info).toHaveBeenCalledTimes(1)
 })
 
 // U10: each layout had a store of its own, so crossing the breakpoint threw the

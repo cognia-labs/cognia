@@ -4,6 +4,7 @@
 import { act, renderHook } from "@testing-library/react"
 
 import { addPluginCatalogEntry, removePluginCatalogEntry } from "@/lib/workflow/nodes/catalog"
+import { workflowDefinitionDigest } from "@/lib/workflow/remote/definition"
 import { stageRunReproHandoff } from "@/lib/workflow/runs/run-repro"
 import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 import { useWorkflowEditorStore } from "./use-workflow-editor-store"
@@ -39,6 +40,27 @@ describe("useWorkflowEditorStore", () => {
     rerender({ id: "wf_b" })
     expect(result.current).not.toBe(first)
     expect(result.current.getState().baseWorkflow.name).toBe("wf_b")
+  })
+
+  it("opens with the edits an earlier visit left, unless the workflow was saved since (WF59)", () => {
+    const edits = (base: VisualWorkflow) => ({
+      workflowId: "wf_a",
+      workflow: { ...workflow("wf_a"), name: "Left unsaved" },
+      baseDigest: workflowDefinitionDigest(base),
+      updatedAt: 1,
+    })
+    const open = (base: VisualWorkflow) =>
+      renderHook(() =>
+        useWorkflowEditorStore({ workflow: workflow("wf_a"), unsavedEdits: edits(base) })
+      ).result.current.getState()
+    expect(open(workflow("wf_a"))).toMatchObject({
+      dirty: true,
+      baseWorkflow: { name: "Left unsaved" },
+    })
+    expect(open({ ...workflow("wf_a"), name: "Before the last save" })).toMatchObject({
+      dirty: false,
+      baseWorkflow: { name: "wf_a" },
+    })
   })
 
   it("opens with the requested template and the staged reproduction", () => {

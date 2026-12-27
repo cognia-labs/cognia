@@ -10,6 +10,11 @@
 import { useEffect, useState } from "react"
 
 import { createEditorStore, type EditorStore } from "@/lib/workflow/editor/store"
+import {
+  continuesStored,
+  restoreUnsavedEdits,
+  type WorkflowUnsavedEditsRow,
+} from "@/lib/workflow/editor/unsaved-edits"
 import { subscribePluginCatalog } from "@/lib/workflow/nodes/catalog"
 import { consumeRunReproHandoff } from "@/lib/workflow/runs/run-repro"
 import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
@@ -20,6 +25,8 @@ export interface WorkflowEditorSeed {
   initialTemplateId?: string
   /** Consume a staged reproduction session of this historical run. */
   initialReproRunId?: string
+  /** What an earlier visit left unsaved (`UnsavedEdits` says so or asks). */
+  unsavedEdits?: WorkflowUnsavedEditsRow
 }
 
 /** One store per workflow id; opening another workflow starts a new one. */
@@ -59,8 +66,12 @@ function seedEditorStore({
   workflow,
   initialTemplateId,
   initialReproRunId,
+  unsavedEdits,
 }: WorkflowEditorSeed): EditorStore {
   const store = createEditorStore(workflow)
+  if (unsavedEdits && continuesStored(unsavedEdits, workflow)) {
+    restoreUnsavedEdits(store, unsavedEdits)
+  }
   if (initialTemplateId) store.getState().requestTemplate(initialTemplateId)
   if (initialReproRunId) {
     const staged = consumeRunReproHandoff(workflow.id, initialReproRunId)

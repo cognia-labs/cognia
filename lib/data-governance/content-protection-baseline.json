@@ -396,6 +396,7 @@
   "workflowReviews": "metadata-only",
   "workflowRunEvents": "encrypted-content",
   "workflowRuns": "encrypted-content",
+  "workflowUnsavedEdits": "encrypted-content",
   "workflowVersions": "encrypted-content",
   "workflowViewportBookmarks": "metadata-only",
   "workflowWaitEvents": "metadata-only",

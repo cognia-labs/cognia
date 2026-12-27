@@ -449,7 +449,7 @@ export const LEGACY_COGNIA_DB_NAME = "cognia-claude"
 /** Bump when CURRENT_SCHEMA changes. IndexedDB only runs an upgrade when this
  * number INCREASES, so editing CURRENT_SCHEMA without bumping leaves every
  * existing database on its old store set with no error of any kind. */
-export const CURRENT_SCHEMA_VERSION = 292
+export const CURRENT_SCHEMA_VERSION = 293
 
 /** Multi-entry index for a manifest containing several frozen prompt variants. */
 export function promptEvidenceKeys(manifest: EvalExperimentRow["manifest"]): string[] {
@@ -1344,6 +1344,9 @@ export const CURRENT_SCHEMA: Record<string, string | null> = {
   // are absent from the indexes that name those.
   workflowRuns: `${SCHEMA_V240.workflowRuns}, [workflowId+startedAt+completedAt+status+triggerKind], [completedAt+deploymentId+status], versionId, *lockedVersionIds, lineage.parentRunId`,
   workflowInvocations: `${SCHEMA_V240.workflowInvocations}, *lockedVersionIds`,
+  // v293: what an open workflow editor holds and has not saved. See
+  // `lib/workflow/editor/unsaved-edits.ts`.
+  workflowUnsavedEdits: "&workflowId, updatedAt",
 }
 
 // Encryption, clock allocation and capture all await work before issuing a
@@ -1691,6 +1694,11 @@ export class CogniaDB extends Dexie {
    * hook needed.
    */
   workflowViewportBookmarks!: Table<WorkflowViewportBookmarkRow, string>
+  /** v293: unsaved edits of an open workflow editor, one copy per workflow. */
+  workflowUnsavedEdits!: Table<
+    import("@/lib/workflow/editor/unsaved-edits").WorkflowUnsavedEditsRow,
+    string
+  >
   /**
    * v36 — OCR result cache (ADR-0024). Primary key is the canonical
    * `${sha256(file)}|${providerId}|${sortedLangs.join(",")}` id built by

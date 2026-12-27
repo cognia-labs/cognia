@@ -22,6 +22,7 @@ import { PlaybookWorkflowOpener } from "@/components/workflow/editor/playbook-wo
 import { useStableCallback } from "@/hooks/ui/use-stable-callback"
 import { loadFreshWorkflow } from "@/lib/playbooks/derived-workflow"
 import { viewReadiness } from "@/lib/perf/view-readiness"
+import { readUnsavedEdits, type WorkflowUnsavedEditsRow } from "@/lib/workflow/editor/unsaved-edits"
 import type { WorkflowRow } from "@cognia/plugin-contract/types/workflow/visual"
 
 function WorkflowEditorInner() {
@@ -41,6 +42,7 @@ function WorkflowEditorInner() {
   const [loaded, setLoaded] = useState<{
     id: string
     workflow: WorkflowRow | null
+    unsavedEdits?: WorkflowUnsavedEditsRow
     onReady?: () => void
   }>()
 
@@ -63,8 +65,8 @@ function WorkflowEditorInner() {
     // A bookmark or library link to a playbook-derived workflow must open the
     // graph its playbook compiles to today, not the copy stored when someone
     // last went through "Open as workflow" (ADR-0254 §2).
-    loadFreshWorkflow(id)
-      .then((fresh) => {
+    Promise.all([loadFreshWorkflow(id), readUnsavedEdits(id)])
+      .then(([fresh, unsavedEdits]) => {
         if (cancelled) return
         if (fresh.status === "not-found") {
           readiness.settle("error")
@@ -73,7 +75,12 @@ function WorkflowEditorInner() {
         if (fresh.status === "source-unavailable") {
           warnSourceUnavailable(fresh.workflow.derivedFrom?.skillId ?? fresh.workflow.id)
         }
-        setLoaded({ id, workflow: fresh.workflow, onReady: () => readiness.settle("ready") })
+        setLoaded({
+          id,
+          workflow: fresh.workflow,
+          unsavedEdits,
+          onReady: () => readiness.settle("ready"),
+        })
       })
       .catch((err) => {
         if (cancelled) return
@@ -112,6 +119,7 @@ function WorkflowEditorInner() {
       onReady={loaded.onReady}
       initialTemplateId={initialTemplateId}
       initialReproRunId={initialReproRunId}
+      unsavedEdits={loaded.unsavedEdits}
     />
   )
 }

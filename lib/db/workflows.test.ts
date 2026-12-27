@@ -7,8 +7,7 @@ import {
   ActiveWorkflowRunDeleteError,
   clearTerminalRunsForWorkflow,
   deleteWorkflowRun,
-  deleteWorkflowRuns,
-  deleteAllRunsForWorkflow,
+  deleteTerminalWorkflowRuns,
   finishWorkflowDeletion,
   listChildWorkflowRuns,
   listFilteredWorkflowRuns,
@@ -45,6 +44,10 @@ import {
 } from "@cognia/plugin-contract/types/workflow/visual"
 import { publishWorkflow } from "@/lib/workflow/publish/publish-workflow"
 import type { RunListFilters } from "@/lib/workflow/runs/run-list-filter"
+import type {
+  WorkflowWaitEvent,
+  WorkflowWaitpoint,
+} from "@cognia/plugin-contract/types/workflow/waitpoint"
 
 jest.mock("@/lib/workflow/runtime/webhook-bridge", () => ({
   syncWorkflowTriggers: jest.fn(async () => undefined),
@@ -951,20 +954,76 @@ describe("schemaVersion 2 funnel", () => {
       expect(await getDb().workflowRuns.get("r1")).toBeDefined()
     })
 
-    it("deleteWorkflowRuns removes many runs and their events and records sync tombstones (R02-04)", async () => {
+    it("deleteTerminalWorkflowRuns removes many runs and their events and records sync tombstones (R02-04)", async () => {
       await getDb().syncTombstones.clear()
       await seedRun("r1")
       await seedRun("r2")
       await seedRun("r3")
       await seedEvent("e1", "r1")
       await seedEvent("e2", "r2")
-      await deleteWorkflowRuns(["r1", "r2", ""])
+      expect(await deleteTerminalWorkflowRuns(["r1", "r2", "", "r2"])).toEqual({
+        deletedIds: ["r1", "r2"],
+        skippedActiveIds: [],
+      })
       expect((await getDb().workflowRuns.toArray()).map((r) => r.id)).toEqual(["r3"])
       expect(await getDb().workflowRunEvents.count()).toBe(0)
       const tombIds = (await getDb().syncTombstones.where("table").equals("workflowRuns").toArray())
         .map((t) => t.id)
         .sort()
       expect(tombIds).toEqual(["r1", "r2"])
+    })
+
+    it("deletes a run's waits, and frees an event none of them was decided by (WF61)", async () => {
+      const wait = (id: string, runId: string, decidedBy?: string): WorkflowWaitpoint => ({
+        id,
+        kind: "event_wait",
+        status: decidedBy ? "resolved" : "pending",
+        runId,
+        workflowId: "wf_run",
+        stepId: "s1",
+        key: "order.paid",
+        createdAt: 1,
+        notBefore: 1,
+        updatedAt: 1,
+        ...(decidedBy
+          ? {
+              resolution: {
+                outcome: "event",
+                respondedBy: "shop",
+                resolvedAt: 2,
+                eventId: decidedBy,
+              },
+            }
+          : {}),
+      })
+      const event = (id: string, consumedByWaitpointId: string): WorkflowWaitEvent => ({
+        id,
+        key: "order.paid",
+        source: "shop",
+        emittedAt: 1,
+        expiresAt: 9,
+        consumedByWaitpointId,
+        consumedAt: 2,
+      })
+      await seedRun("r1")
+      await seedRun("r2")
+      await getDb().workflowWaitpoints.bulkPut([
+        wait("used", "r1", "ev_used"),
+        wait("open", "r1"),
+        wait("other", "r2"),
+      ])
+      await getDb().workflowWaitEvents.bulkPut([
+        event("ev_used", "used"),
+        event("ev_claimed", "open"),
+        event("ev_other", "other"),
+      ])
+
+      await deleteWorkflowRun("r1")
+
+      expect(await getDb().workflowWaitpoints.toCollection().primaryKeys()).toEqual(["other"])
+      const events = await getDb().workflowWaitEvents.bulkGet(["ev_used", "ev_claimed", "ev_other"])
+      expect(events.map((row) => row?.consumedByWaitpointId)).toEqual(["used", undefined, "other"])
+      expect(events[1]).not.toHaveProperty("consumedAt")
     })
 
     it.each(["pending", "running", "waiting", "paused"] as const)(
@@ -983,11 +1042,11 @@ describe("schemaVersion 2 funnel", () => {
         expect(await getDb().workflowRuns.get("r_active")).toBeDefined()
         expect(await getDb().workflowRunEvents.where("runId").equals("r_active").count()).toBe(1)
 
-        // Bulk delete targeting only active run rejects; mixed bulk keeps active and deletes terminal.
-        await expect(deleteWorkflowRuns(["r_active"])).rejects.toBeInstanceOf(
-          ActiveWorkflowRunDeleteError
-        )
-        await deleteWorkflowRuns(["r_active", "r_done"])
+        // A bulk delete keeps the active run, names it, and deletes the finished one.
+        expect(await deleteTerminalWorkflowRuns(["r_active", "r_done"])).toEqual({
+          deletedIds: ["r_done"],
+          skippedActiveIds: ["r_active"],
+        })
         expect(await getDb().workflowRuns.get("r_active")).toBeDefined()
         expect(await getDb().workflowRuns.get("r_done")).toBeUndefined()
         expect(await getDb().workflowRunEvents.where("runId").equals("r_active").count()).toBe(1)
@@ -1165,47 +1224,60 @@ describe("schemaVersion 2 funnel", () => {
       expect(persisted?.description).toBeUndefined()
     })
 
-    it("deleteWorkflowRuns is a no-op for an empty list", async () => {
-      await seedRun("r1")
-      await expect(deleteWorkflowRuns([])).resolves.toBeUndefined()
-      expect(await getDb().workflowRuns.count()).toBe(1)
-    })
-
-    it("deleteAllRunsForWorkflow clears scoped runs+events and returns the count", async () => {
+    it("clearTerminalRunsForWorkflow clears one workflow's runs and tombstones exactly those", async () => {
+      await getDb().syncTombstones.clear()
       await seedRun("r1", "wf_a")
       await seedRun("r2", "wf_a")
       await seedRun("r3", "wf_b")
       await seedEvent("e1", "r1")
       await seedEvent("e2", "r3")
-      const removed = await deleteAllRunsForWorkflow("wf_a")
-      expect(removed).toBe(2)
+      expect(await clearTerminalRunsForWorkflow("wf_a")).toEqual({
+        deletedCount: 2,
+        skippedActiveCount: 0,
+      })
       expect((await getDb().workflowRuns.toArray()).map((r) => r.id)).toEqual(["r3"])
-      expect(await getDb().workflowRunEvents.where("runId").equals("r1").count()).toBe(0)
-      expect(await getDb().workflowRunEvents.where("runId").equals("r3").count()).toBe(1)
+      expect((await getDb().workflowRunEvents.toArray()).map((e) => e.id)).toEqual(["e2"])
+      const tombs = await getDb().syncTombstones.where("table").equals("workflowRuns").toArray()
+      expect(tombs.map((t) => t.id).sort()).toEqual(["r1", "r2"])
     })
 
-    it("deleteAllRunsForWorkflow tombstones every removed run and none of the kept ones", async () => {
-      await getDb().syncTombstones.clear()
-      await seedRun("r1", "wf_a")
-      await seedRun("r2", "wf_a")
-      await seedRun("r3", "wf_b")
-      await deleteAllRunsForWorkflow("wf_a")
-      const ids = (await getDb().syncTombstones.where("table").equals("workflowRuns").toArray())
-        .map((t) => t.id)
-        .sort()
-      expect(ids).toEqual(["r1", "r2"])
-    })
-
-    it("deleteAllRunsForWorkflow records no tombstones when nothing matched", async () => {
+    it("clearTerminalRunsForWorkflow writes nothing when no run matches", async () => {
       await getDb().syncTombstones.clear()
       await seedRun("r3", "wf_b")
-      expect(await deleteAllRunsForWorkflow("wf_a")).toBe(0)
+      for (const id of ["wf_a", ""]) {
+        expect(await clearTerminalRunsForWorkflow(id)).toEqual({
+          deletedCount: 0,
+          skippedActiveCount: 0,
+        })
+      }
       expect(await getDb().syncTombstones.where("table").equals("workflowRuns").count()).toBe(0)
     })
 
-    it("deleteAllRunsForWorkflow returns 0 for empty/unknown workflow ids", async () => {
-      expect(await deleteAllRunsForWorkflow("")).toBe(0)
-      expect(await deleteAllRunsForWorkflow("nope")).toBe(0)
+    it("deleteWorkflow takes what the editor kept for it", async () => {
+      const [gone, kept] = await Promise.all([
+        createWorkflow({ name: "gone" }),
+        createWorkflow({ name: "kept" }),
+      ])
+      for (const wf of [gone, kept]) {
+        await getDb().workflowUnsavedEdits.put({
+          workflowId: wf.id,
+          workflow: wf,
+          baseDigest: "",
+          updatedAt: 1,
+        })
+        await getDb().workflowViewportBookmarks.put({
+          id: `vb_${wf.id}`,
+          workflowId: wf.id,
+          name: "View",
+          viewport: { x: 0, y: 0, zoom: 1 },
+          createdAt: 1,
+        })
+      }
+      await deleteWorkflow(gone.id)
+      expect(await getDb().workflowUnsavedEdits.toCollection().primaryKeys()).toEqual([kept.id])
+      expect(await getDb().workflowViewportBookmarks.toCollection().primaryKeys()).toEqual([
+        `vb_${kept.id}`,
+      ])
     })
 
     it("deleteWorkflow cascades the run history + event log", async () => {

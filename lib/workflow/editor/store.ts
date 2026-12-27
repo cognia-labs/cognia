@@ -727,12 +727,17 @@ export const DIAGNOSTICS_DEBOUNCE_MS = 300
 export const REVALIDATE_DEBOUNCE_MS = 150
 
 /**
- * Cheap signature for a `DiagnosticsResult` so `recomputeDiagnostics` can skip
- * a no-op `set()`. Counts + the ordered id list capture every add/remove and
- * cycle-membership change (cycle ids are per-node) without hashing messages.
+ * What the panel shows of a `DiagnosticsResult`, so `recomputeDiagnostics` can
+ * skip a no-op `set()`. The id names a finding (a cycle's is per node); its
+ * message also depends on the values it quotes.
  */
 function diagnosticsSignature(r: DiagnosticsResult): string {
-  return `${r.errorCount}:${r.warningCount}:${r.infoCount}:${r.diagnostics.map((d) => d.id).join(",")}`
+  return JSON.stringify([
+    r.errorCount,
+    r.warningCount,
+    r.infoCount,
+    r.diagnostics.map((d) => [d.id, d.messageParams]),
+  ])
 }
 
 /**
@@ -2080,18 +2085,24 @@ export function createEditorStore(initial: VisualWorkflow): EditorStore {
     },
   })
 
-  // Single recompute driver: whenever the graph shape (nodes/edges identity)
-  // changes — via any mutator OR a React Flow change — schedule a debounced
-  // diagnostics recompute. One choke point, no per-mutator wiring, and it only
-  // resets a timer per drag frame (cheap), never recomputes inline. Writing
-  // `diagnostics` itself doesn't touch nodes/edges, so there is no feedback loop.
+  // Single recompute driver: whenever the graph or the workflow around it (its
+  // settings are judged too) changes — via any mutator OR a React Flow change —
+  // schedule a debounced diagnostics recompute. One choke point, no per-mutator
+  // wiring, and it only resets a timer per drag frame (cheap), never recomputes
+  // inline. Writing `diagnostics` touches none of these, so there is no loop.
   let lastNodes = useStore.getState().nodes
   let lastEdges = useStore.getState().edges
+  let lastBaseWorkflow = useStore.getState().baseWorkflow
   let lastSelectedNodeIds = useStore.getState().selectedNodeIds
   useStore.subscribe((state) => {
-    if (state.nodes !== lastNodes || state.edges !== lastEdges) {
+    if (
+      state.nodes !== lastNodes ||
+      state.edges !== lastEdges ||
+      state.baseWorkflow !== lastBaseWorkflow
+    ) {
       lastNodes = state.nodes
       lastEdges = state.edges
+      lastBaseWorkflow = state.baseWorkflow
       state.scheduleDiagnostics()
     }
     // A selection change settles any validation still queued for the node the

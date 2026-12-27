@@ -82739,6 +82739,15 @@
       },
       "unsavedChanges": "Unsaved changes"
     },
+    "unsavedEdits": {
+      "conflict": {
+        "description": "You left changes unsaved on {time}, and the workflow was saved again after that. If you use your changes and save, they replace that version.",
+        "title": "Use your unsaved changes?",
+        "use": "Use my changes"
+      },
+      "discard": "Discard changes",
+      "restored": "Your unsaved changes from {time} are back."
+    },
     "upstreamConfirm": {
       "cancel": "Cancel",
       "description": "They have no data yet, so they run for real before the step you chose. Pin data to a step to use a sample instead.",

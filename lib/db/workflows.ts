@@ -21,7 +21,10 @@ import { getDb } from "./schema"
 import { recordTombstones } from "./tombstones"
 import type { WorkflowMutationResult } from "@/lib/workflow/publish/publication-lifecycle"
 export { WorkflowSaveConflictError } from "@/lib/workflow/publish/save-conflict-error"
-import { isActiveWorkflowRunStatus } from "@/lib/workflow/runtime/run-admission"
+import {
+  ACTIVE_WORKFLOW_RUN_STATUSES,
+  isActiveWorkflowRunStatus,
+} from "@/lib/workflow/runtime/run-admission"
 import {
   distinctTriggerKinds,
   filterRuns,
@@ -331,8 +334,13 @@ export async function finishWorkflowDeletion(workflow: WorkflowRow): Promise<voi
       const { deleteSubscriptionsForWorkflow } = await import("./workflow-fanout-subscriptions")
       await deleteSubscriptionsForWorkflow(workflow.id)
     },
+    async () => {
+      const { workflowUnsavedEdits, workflowViewportBookmarks } = getDb()
+      await workflowUnsavedEdits.delete(workflow.id)
+      await workflowViewportBookmarks.where("workflowId").equals(workflow.id).delete()
+    },
     // A run that is still stopping keeps its row until it has ended.
-    () => deleteAllRunsForWorkflow(workflow.id),
+    () => clearTerminalRunsForWorkflow(workflow.id),
     async () => {
       const { deleteUnusedHttpCredentials } =
         await import("@/lib/workflow/credentials/unused-credentials")
@@ -559,124 +567,90 @@ export interface WorkflowRunClearOutcome {
 }
 
 /**
- * Delete a single terminal run plus its per-step event log. Empty/unknown ids
- * are a silent no-op (matches `acknowledgeRun`'s tolerant style). Active runs
- * (`pending` / `running` / `waiting` / `paused`) are rejected so deletion can
- * never strip crash-recovery state or release live concurrency slots (R02-01).
+ * Delete what finished runs left: their rows, logs and waits. An event a wait
+ * claimed but was not decided by goes back to whoever waits for it next: the
+ * claim names a wait that is no longer there to ask.
  */
-export async function deleteWorkflowRun(runId: string): Promise<void> {
-  if (!runId) return
+async function deleteFinishedRuns(select: () => Promise<string[]>): Promise<string[]> {
   const db = getDb()
-  await db.transaction("rw", db.workflowRuns, db.workflowRunEvents, db.syncTombstones, async () => {
-    const row = await db.workflowRuns.get(runId)
-    if (!row) return
-    if (isActiveWorkflowRunStatus(row.status)) {
-      throw new ActiveWorkflowRunDeleteError([runId])
+  return db.transaction(
+    "rw",
+    [
+      db.workflowRuns,
+      db.workflowRunEvents,
+      db.workflowWaitpoints,
+      db.workflowWaitEvents,
+      db.syncTombstones,
+    ],
+    async () => {
+      const runIds = await select()
+      if (runIds.length === 0) return runIds
+      const waits = await db.workflowWaitpoints.where("runId").anyOf(runIds).toArray()
+      const usedEventIds = new Set(waits.map(({ resolution }) => resolution?.eventId))
+      const claimed = await db.workflowWaitEvents
+        .where("consumedByWaitpointId")
+        .anyOf(waits.map(({ id }) => id))
+        .toArray()
+      await db.workflowWaitEvents.bulkPut(
+        claimed
+          .filter(({ id }) => !usedEventIds.has(id))
+          .map(({ consumedByWaitpointId: _claim, consumedAt: _at, ...free }) => free)
+      )
+      await db.workflowWaitpoints.bulkDelete(waits.map(({ id }) => id))
+      await db.workflowRunEvents.where("runId").anyOf(runIds).delete()
+      // Paired clients mirror `workflowRuns` for the runs feed and hear about a
+      // deleted run only through this tombstone.
+      await recordTombstones("workflowRuns", runIds)
+      await db.workflowRuns.bulkDelete(runIds)
+      return runIds
     }
-    // Paired clients mirror `workflowRuns` for the runs feed and hear about a
-    // deleted run only through this tombstone.
-    await recordTombstones("workflowRuns", [runId])
-    await db.workflowRunEvents.where("runId").equals(runId).delete()
-    await db.workflowRuns.delete(runId)
-  })
+  )
 }
 
 /**
- * Bulk delete terminal runs and their events, preserving any active runs and
- * recording `workflowRuns` sync tombstones for every deleted row (R02-01, R02-04).
+ * Delete the finished runs among `runIds`. An active one is kept and named:
+ * deleting it would take its crash recovery and free its concurrency slot
+ * (R02-01, R02-04).
  */
 export async function deleteTerminalWorkflowRuns(
   runIds: string[]
 ): Promise<WorkflowRunDeleteOutcome> {
-  const ids = [...new Set(runIds.filter(Boolean))]
-  if (ids.length === 0) return { deletedIds: [], skippedActiveIds: [] }
-  const db = getDb()
-  return db.transaction(
-    "rw",
-    db.workflowRuns,
-    db.workflowRunEvents,
-    db.syncTombstones,
-    async () => {
-      const rows = await db.workflowRuns.bulkGet(ids)
-      const deletedIds: string[] = []
-      const skippedActiveIds: string[] = []
-      for (const row of rows) {
-        if (!row) continue
-        if (isActiveWorkflowRunStatus(row.status)) {
-          skippedActiveIds.push(row.id)
-        } else {
-          deletedIds.push(row.id)
-        }
-      }
-      if (deletedIds.length === 0) {
-        return { deletedIds, skippedActiveIds }
-      }
-      await recordTombstones("workflowRuns", deletedIds)
-      await db.workflowRunEvents.where("runId").anyOf(deletedIds).delete()
-      await db.workflowRuns.bulkDelete(deletedIds)
-      return { deletedIds, skippedActiveIds }
-    }
-  )
+  const skippedActiveIds: string[] = []
+  const deletedIds = await deleteFinishedRuns(async () => {
+    const rows = await getDb().workflowRuns.bulkGet([...new Set(runIds)])
+    const found = rows.filter((row) => row !== undefined)
+    skippedActiveIds.push(
+      ...found.filter((row) => isActiveWorkflowRunStatus(row.status)).map(({ id }) => id)
+    )
+    return found.filter((row) => !isActiveWorkflowRunStatus(row.status)).map(({ id }) => id)
+  })
+  return { deletedIds, skippedActiveIds }
 }
 
-/**
- * Bulk variant of {@link deleteWorkflowRun}. Skips empty ids, preserves active
- * runs (throwing if only active runs were targeted), and records sync tombstones
- * for every deleted row (R02-01, R02-04).
- */
-export async function deleteWorkflowRuns(runIds: string[]): Promise<void> {
-  const outcome = await deleteTerminalWorkflowRuns(runIds)
-  if (outcome.deletedIds.length === 0 && outcome.skippedActiveIds.length > 0) {
-    throw new ActiveWorkflowRunDeleteError(outcome.skippedActiveIds)
-  }
+/** Delete one finished run. An unknown id is a no-op; an active run is refused. */
+export async function deleteWorkflowRun(runId: string): Promise<void> {
+  const { skippedActiveIds } = await deleteTerminalWorkflowRuns([runId])
+  if (skippedActiveIds.length > 0) throw new ActiveWorkflowRunDeleteError(skippedActiveIds)
 }
 
-/**
- * Clear all finished runs (and their events) for one workflow while keeping
- * active runs (`pending` / `running` / `waiting` / `paused`) intact so
- * concurrency slots and recovery logs are never discarded (R02-01).
- */
+/** Delete every finished run of a workflow; the active ones stay (R02-01). */
 export async function clearTerminalRunsForWorkflow(
   workflowId: string
 ): Promise<WorkflowRunClearOutcome> {
-  if (!workflowId) return { deletedCount: 0, skippedActiveCount: 0 }
-  const db = getDb()
-  return db.transaction(
-    "rw",
-    db.workflowRuns,
-    db.workflowRunEvents,
-    db.syncTombstones,
-    async () => {
-      const deletedIds: string[] = []
-      let skippedActiveCount = 0
-      await db.workflowRuns
-        .where("workflowId")
-        .equals(workflowId)
-        .each((row) => {
-          if (isActiveWorkflowRunStatus(row.status)) {
-            skippedActiveCount += 1
-          } else {
-            deletedIds.push(row.id)
-          }
-        })
-      if (deletedIds.length === 0) {
-        return { deletedCount: 0, skippedActiveCount }
-      }
-      await recordTombstones("workflowRuns", deletedIds)
-      await db.workflowRunEvents.where("runId").anyOf(deletedIds).delete()
-      await db.workflowRuns.bulkDelete(deletedIds)
-      return { deletedCount: deletedIds.length, skippedActiveCount }
-    }
-  )
-}
-
-/**
- * Clear all terminal runs (and their events) for one workflow. Returns how many
- * run rows were removed. Active runs are preserved (R02-01).
- */
-export async function deleteAllRunsForWorkflow(workflowId: string): Promise<number> {
-  const outcome = await clearTerminalRunsForWorkflow(workflowId)
-  return outcome.deletedCount
+  let skippedActiveCount = 0
+  const deletedIds = await deleteFinishedRuns(async () => {
+    const { workflowRuns } = getDb()
+    const [all, ...active] = await Promise.all([
+      workflowRuns.where("workflowId").equals(workflowId).primaryKeys(),
+      ...ACTIVE_WORKFLOW_RUN_STATUSES.map((status) =>
+        workflowRuns.where("[workflowId+status]").equals([workflowId, status]).primaryKeys()
+      ),
+    ])
+    const activeIds = new Set(active.flat())
+    skippedActiveCount = activeIds.size
+    return all.filter((id) => !activeIds.has(id))
+  })
+  return { deletedCount: deletedIds.length, skippedActiveCount }
 }
 
 interface WorkflowRunListQuery {

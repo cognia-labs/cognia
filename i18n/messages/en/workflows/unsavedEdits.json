@@ -1,0 +1,9 @@
+{
+  "discard": "Discard changes",
+  "restored": "Your unsaved changes from {time} are back.",
+  "conflict": {
+    "description": "You left changes unsaved on {time}, and the workflow was saved again after that. If you use your changes and save, they replace that version.",
+    "title": "Use your unsaved changes?",
+    "use": "Use my changes"
+  }
+}

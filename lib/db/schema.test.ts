@@ -108,6 +108,11 @@ it("keeps hook reads inside each write and queues independent reads behind it", 
   }
 })
 
+it("v293 keeps one copy of unsaved edits per workflow", () => {
+  expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(293)
+  expect(CURRENT_SCHEMA.workflowUnsavedEdits).toBe("&workflowId, updatedAt")
+})
+
 it("v292 counts runs and the versions they hold without reading a run", async () => {
   expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(292)
   const name = "workflow-run-keys-v292"
