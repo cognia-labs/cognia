@@ -45,8 +45,6 @@ export type SyncApiErrorCode =
   | "snapshot_busy"
   | "snapshot_not_due"
   | "snapshot_unknown"
-  | "lease_held"
-  | "lease_lost"
 
 export class SyncApiError extends Error {
   constructor(
@@ -104,33 +102,6 @@ export interface SnapshotManifest {
   createdAt: number
   chunks: SnapshotChunkDescriptor[]
   sig: string
-}
-
-/** Multi-host execution lease acquire, renew, and release request/response payloads. */
-export interface LeaseAcquireBody {
-  resourceHash: string
-  holderDeviceId: string
-  ttlMs: number
-  pinnedDeviceId?: string
-}
-
-export interface LeaseAcquireView {
-  held: true
-  generation: number
-  expiresAt: number
-}
-
-export interface LeaseRenewBody {
-  resourceHash: string
-  holderDeviceId: string
-  generation: number
-  ttlMs: number
-}
-
-export interface LeaseReleaseBody {
-  resourceHash: string
-  holderDeviceId: string
-  generation: number
 }
 
 export interface SpaceInfo {
@@ -519,21 +490,6 @@ export class SyncApi {
   /** Commits an upload whose chunks are all stored. The service may then drop older ops. */
   commitSnapshot(device: Signer, manifest: SnapshotManifest): Promise<{ ok: true }> {
     return this.send("POST", `/snapshots/${manifest.snapshotId}`, { body: { manifest }, device })
-  }
-
-  /** Acquire a multi-host execution lease. */
-  acquireLease(device: Signer, body: LeaseAcquireBody): Promise<LeaseAcquireView> {
-    return this.send("POST", "/leases/acquire", { body, device })
-  }
-
-  /** Renew an active execution lease for its current generation. */
-  renewLease(device: Signer, body: LeaseRenewBody): Promise<LeaseAcquireView> {
-    return this.send("POST", "/leases/renew", { body, device })
-  }
-
-  /** Release a held execution lease. */
-  releaseLease(device: Signer, body: LeaseReleaseBody): Promise<{ ok: true }> {
-    return this.send("POST", "/leases/release", { body, device })
   }
 
   socketTicket(device: Signer): Promise<{ ticket: string; expiresAt: number }> {

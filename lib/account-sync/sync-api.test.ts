@@ -186,7 +186,7 @@ describe("SyncApi", () => {
     expect(await errorOf(api.openSnapshot(device))).toMatchObject({ code: "not_found" })
   })
 
-  it("speaks the snapshot and lease routes", async () => {
+  it("speaks the snapshot routes", async () => {
     const calls: { method: string; path: string }[] = []
     let listed: { status: number; body: unknown } = {
       status: 200,
@@ -213,14 +213,6 @@ describe("SyncApi", () => {
         if (parsed.pathname.startsWith("/snapshots/")) {
           return Response.json({ ok: true })
         }
-        if (parsed.pathname === "/leases/acquire" || parsed.pathname === "/leases/renew") {
-          return Response.json({
-            resourceHash: "rh",
-            holderDeviceId: "dev_1",
-            generation: 1,
-            expiresAt: 99_999,
-          })
-        }
         return Response.json({ ok: true })
       }) as unknown as typeof fetch,
     })
@@ -238,28 +230,6 @@ describe("SyncApi", () => {
     ])
       expect(await errorOf(lost)).toMatchObject({ code: "snapshot_unknown", status: 404 })
     expect(await api.commitSnapshot(device, { snapshotId: "snp_1" } as never)).toEqual({ ok: true })
-    expect(
-      await api.acquireLease(device, {
-        resourceHash: "rh",
-        holderDeviceId: device.deviceId,
-        ttlMs: 30_000,
-      })
-    ).toMatchObject({ generation: 1 })
-    expect(
-      await api.renewLease(device, {
-        resourceHash: "rh",
-        holderDeviceId: device.deviceId,
-        generation: 1,
-        ttlMs: 30_000,
-      })
-    ).toMatchObject({ generation: 1 })
-    expect(
-      await api.releaseLease(device, {
-        resourceHash: "rh",
-        holderDeviceId: device.deviceId,
-        generation: 1,
-      })
-    ).toEqual({ ok: true })
 
     expect(calls).toEqual([
       { method: "GET", path: "/snapshots" },
@@ -270,9 +240,6 @@ describe("SyncApi", () => {
       { method: "PUT", path: "/snapshots/snp_1/chunks/9" },
       { method: "GET", path: "/snapshots/snp_1/chunks/9" },
       { method: "POST", path: "/snapshots/snp_1" },
-      { method: "POST", path: "/leases/acquire" },
-      { method: "POST", path: "/leases/renew" },
-      { method: "POST", path: "/leases/release" },
     ])
   })
 

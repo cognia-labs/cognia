@@ -10,7 +10,6 @@ import {
   SHARED_VECTORS,
   SYNC_CLIENT,
   SYNC_ROUTES,
-  UNSERVED_SYNC_ROUTES,
   VENDORED_COPIES,
   clientSyncRoutes,
   contractProblems,
@@ -131,13 +130,13 @@ async function servicesFixture(app) {
     }
   }
   const client = await readFile(resolve(REPO, SYNC_CLIENT), "utf8")
-  await mkdir(dirname(join(app, SYNC_CLIENT)), { recursive: true })
-  await writeFile(join(app, SYNC_CLIENT), client)
-  await mkdir(dirname(join(services, SYNC_ROUTES)), { recursive: true })
-  await writeFile(
-    join(services, SYNC_ROUTES),
-    routeTable([...clientSyncRoutes(client)].filter((route) => !(route in UNSERVED_SYNC_ROUTES)))
-  )
+  for (const [target, content] of [
+    [join(app, SYNC_CLIENT), client],
+    [join(services, SYNC_ROUTES), routeTable([...clientSyncRoutes(client)])],
+  ]) {
+    await mkdir(dirname(target), { recursive: true })
+    await writeFile(target, content)
+  }
   return services
 }
 
@@ -234,15 +233,6 @@ test("routes are read with their parameters and without their query", () => {
   )
 })
 
-test("an exception ends when the service serves the route or the client stops calling it", () => {
-  const client = 'this.send("POST", "/a")\nthis.send("POST", "/b")'
-  assert.deepEqual(syncRouteProblems(client, routeTable(["POST /a"]), { "POST /b": "" }), [])
-  const problems = syncRouteProblems(client, routeTable(["POST /a", "POST /b"]), {
-    "POST /b": "not built",
-    "POST /c": "not built",
-  })
-  assert.equal(problems.length, 2)
-  assert.match(problems[0], /POST \/b is served/)
-  assert.match(problems[1], /does not call POST \/c/)
-  assert.equal(syncRouteProblems("", "", {}).length, 2)
+test("a source without a readable route is reported instead of passing", () => {
+  assert.equal(syncRouteProblems("", "").length, 2)
 })

@@ -823,7 +823,7 @@ Workflow 的持久回执确实能跨重启，在正常恢复时单次启动。L0
 
 ### 近期变更的影响
 
-- `0db7dc1189` 新增账号同步执行租约。查到该管理器及测试，当前 Host 派发和 Connector 入站队列仍使用各自的结算路径。A07 的旧 Host 尝试与 L04 的旧入站尝试仍分别复现。 [账号租约](../../lib/account-sync/data/leases.ts#L162) · [Host 结算](../../lib/placement/host-dispatch-runner.ts#L81) · [入站结算](../../lib/db/connector-inbound-jobs.ts#L517)
+- `0db7dc1189` 新增账号同步执行租约。查到该管理器及测试，当前 Host 派发和 Connector 入站队列仍使用各自的结算路径。A07 的旧 Host 尝试与 L04 的旧入站尝试仍分别复现。 账号租约（`lib/account-sync/data/leases.ts`，2026-12-27 删除） · [Host 结算](../../lib/placement/host-dispatch-runner.ts#L81) · [入站结算](../../lib/db/connector-inbound-jobs.ts#L517)
 - Live Voice 增加普通聊天流对委派父运行的挂接和取消。IM 的固定身份运行升格仍可留下空委派，IM Goal 停止后的晚到输出仍到达投递边界。 [聊天流挂接](../../lib/execution/direct-chat-run.ts#L54) · [IM 委派](../../lib/connectors/commands/delegate.ts#L69) · [Goal 晚到输出](../../lib/scheduler/executors/goal-headless-runner.ts#L463)
 - `249e1b52f6` 给 CLI 子任务增加工具取交集等限制。外部 preset 是否被实际选择、Renderer 控制归属以及外部引擎边界选项仍分别复现。 [CLI 子任务工具限制](../../cli/src/agent/subagent-runner.ts#L149) · [Renderer 控制](../../lib/ai/agent/execution/delegation/dispatch-agent-handler.ts#L61)
 - `b8b71c2680` 修了 Issue 数据层和其他链路。IM 确认仍在创建后清理按钮，并发重复创建仍复现。过期飞书审批的通用模型回退和 Workflow 启动失败后原卡标为 processed 也仍存在于当前回调处理。 [建 Issue 确认](../../lib/issues/im/callback-handler.ts#L354) · [审批卡结算](../../lib/connectors/bus.ts#L4007) · [通用回调](../../lib/connectors/bus.ts#L4693)

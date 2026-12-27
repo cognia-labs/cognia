@@ -64,16 +64,6 @@ const PACKAGE_DIRECTORIES = {
 export const SYNC_CLIENT = "lib/account-sync/sync-api.ts"
 export const SYNC_ROUTES = "services/sync-server/src/routes.ts"
 
-/**
- * Client routes the pinned service does not serve yet. Each has no caller in
- * the app; the check fails once the service serves one, so the entry goes.
- */
-export const UNSERVED_SYNC_ROUTES = {
-  "POST /leases/acquire": "execution leases, ADR-0215 phase 4",
-  "POST /leases/renew": "execution leases, ADR-0215 phase 4",
-  "POST /leases/release": "execution leases, ADR-0215 phase 4",
-}
-
 /** `METHOD /path`, with every parameter as `:` and without a query string. */
 const routeKey = (method, path) =>
   `${method} ${path
@@ -104,24 +94,18 @@ export function serviceSyncRoutes(source) {
   )
 }
 
-/** Routes the client needs and the service lacks, and exceptions that ended. */
-export function syncRouteProblems(clientSource, serviceSource, unserved = UNSERVED_SYNC_ROUTES) {
+/** Routes the client calls and the service lacks. */
+export function syncRouteProblems(clientSource, serviceSource) {
   const called = clientSyncRoutes(clientSource)
   const served = serviceSyncRoutes(serviceSource)
   const problems = []
   if (called.size === 0) problems.push(`${SYNC_CLIENT} calls no route this check can read`)
   if (served.size === 0) problems.push(`${SYNC_ROUTES} lists no route this check can read`)
   for (const route of called)
-    if (!served.has(route) && !(route in unserved))
+    if (!served.has(route))
       problems.push(
         `${SYNC_CLIENT} calls ${route}, which ${SYNC_ROUTES} does not serve at the pinned revision`
       )
-  for (const route of Object.keys(unserved)) {
-    if (served.has(route))
-      problems.push(`${route} is served at the pinned revision; drop it from UNSERVED_SYNC_ROUTES`)
-    if (!called.has(route))
-      problems.push(`${SYNC_CLIENT} does not call ${route}; drop it from UNSERVED_SYNC_ROUTES`)
-  }
   return problems
 }
 
