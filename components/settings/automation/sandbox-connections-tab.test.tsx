@@ -132,10 +132,15 @@ test("Selkies streaming is opt-in behind the licence notice and switches the ima
     )
   )
   expect(toggle).toBeChecked()
+  expect(screen.getByRole("button", { name: "Save" })).toBeDisabled()
+  fireEvent.change(screen.getByLabelText("Network mode"), { target: { value: "bridge" } })
   fireEvent.click(screen.getByText("Save"))
   await waitFor(() =>
     expect(actions.create).toHaveBeenCalledWith(
-      expect.objectContaining({ image: "cognia-cua-desktop:0.3.46-3-selkies-2.0.0-2" })
+      expect.objectContaining({
+        image: "cognia-cua-desktop:0.3.46-3-selkies-2.0.0-2",
+        networkMode: "bridge",
+      })
     )
   )
 })
@@ -174,6 +179,24 @@ test("add flow freezes the container policy onto the new machine", async () => {
       })
     )
   )
+})
+
+test("rejects settings the native desktop cannot admit", () => {
+  renderTab()
+  fireEvent.click(screen.getByText("Add connection"))
+  fireEvent.change(screen.getByLabelText("Name"), { target: { value: "lab" } })
+  const save = screen.getByRole("button", { name: "Save" })
+  for (const [name, value] of [
+    ["CPU limit", "2.1"],
+    ["Memory limit (MiB)", "4097"],
+    ["Network mode", "host"],
+  ]) {
+    const input = screen.getByLabelText(name)
+    fireEvent.change(input, { target: { value } })
+    expect(save).toBeDisabled()
+    fireEvent.change(input, { target: { value: "" } })
+    expect(save).toBeEnabled()
+  }
 })
 
 test("a half-specified mount is dropped rather than guessed", async () => {

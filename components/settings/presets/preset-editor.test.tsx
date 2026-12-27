@@ -38,7 +38,7 @@ describe("PresetEditor", () => {
     )
     expect(screen.getByLabelText("Icon emoji")).toBeInTheDocument()
     expect(screen.getByText("Category")).toBeInTheDocument()
-    expect(screen.getByPlaceholderText("Or paste a model id")).toBeInTheDocument()
+    expect(screen.getByText("editor.model")).toBeInTheDocument()
     // Identity, Capability, Tools and the (collapsed) Advanced card, each titled
     // by its own section namespace's "title" key under the identity mock.
     expect(screen.getAllByText("title")).toHaveLength(4)

@@ -135,7 +135,13 @@ function LocalSandboxConnectionsTab({
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [confirmingSelkies, setConfirmingSelkies] = useState(false)
   const desktop = isTauri()
-  const selkies = image === SELKIES_DOCKER_SANDBOX_IMAGE
+  const selkies = image.trim() === SELKIES_DOCKER_SANDBOX_IMAGE
+  const network = networkMode.trim() || "none"
+  const validPolicy =
+    (network === "bridge" || (network === "none" && !selkies)) &&
+    (!cpus.trim() || (Number(cpus) > 0 && Number(cpus) <= 2)) &&
+    (!memoryMb.trim() ||
+      (/^\d+$/.test(memoryMb.trim()) && Number(memoryMb) > 0 && Number(memoryMb) <= 4096))
 
   const statusLabel: Record<SandboxHealthStatus, string> = {
     unknown: t("statusUnknown"),
@@ -162,7 +168,7 @@ function LocalSandboxConnectionsTab({
   }
 
   async function onCreate() {
-    if (!name.trim()) return
+    if (!name.trim() || !validPolicy) return
     const parsedMemory = Number.parseInt(memoryMb, 10)
     await create({
       name: name.trim(),
@@ -379,7 +385,7 @@ function LocalSandboxConnectionsTab({
             <Button variant="ghost" onClick={() => setAdding(false)}>
               {t("cancel")}
             </Button>
-            <Button onClick={onCreate} disabled={!name.trim()}>
+            <Button onClick={onCreate} disabled={!name.trim() || !validPolicy}>
               {t("save")}
             </Button>
           </div>

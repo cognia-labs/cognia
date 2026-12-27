@@ -25,6 +25,7 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog"
+import { useModelLabel } from "@/hooks/ai/use-model-label"
 import { cn } from "@/lib/utils"
 import type { SystemPromptPreset } from "@cognia/agent-config-types"
 import { getCategorySpec } from "@/lib/presets/categories"
@@ -74,6 +75,7 @@ export function PresetCard({
 }: Props) {
   const selectionMode = onSelectToggle !== undefined
   const t = useTranslations("presets")
+  const modelLabel = useModelLabel()
   const tCard = useTranslations("presets.card")
   const tCategory = useTranslations("presets.category")
   const isBuiltIn = preset.isBuiltIn === true
@@ -157,8 +159,8 @@ export function PresetCard({
               </Badge>
             )}
             {preset.model && (
-              <Badge variant="outline" className="font-mono text-[10px]">
-                {preset.model}
+              <Badge variant="outline" className="text-[10px]">
+                {modelLabel(preset)}
               </Badge>
             )}
           </div>

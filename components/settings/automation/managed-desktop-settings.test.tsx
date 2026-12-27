@@ -65,6 +65,7 @@ import { NextIntlClientProvider } from "next-intl"
 import messages from "@/i18n/messages/en/settings/managedDesktops.json"
 import zhMessages from "@/i18n/messages/zh-CN/settings/managedDesktops.json"
 import managedAcceptance from "@/i18n/messages/en/managedAcceptance.json"
+import multiUserIsolation from "@/i18n/messages/en/multiUserIsolation.json"
 jest.mock("@/stores/account/account-store", () => {
   const store = Object.assign(jest.fn(), {
     getState: jest.fn(),
@@ -93,7 +94,9 @@ import { managedDesktopHandoffClient } from "@/lib/automation/managed-desktop-ha
 jest.mock("@/lib/automation/managed-desktop-client", () => ({
   ...jest.requireActual("@/lib/automation/managed-desktop-client"),
   managedDesktopClient: {
+    inventory: jest.fn(),
     list: jest.fn(),
+    delete: jest.fn(),
     listConfigs: jest.fn(),
     releaseStatus: jest.fn(),
     quote: jest.fn(),
@@ -167,7 +170,7 @@ function settings(framed?: boolean) {
   return (
     <NextIntlClientProvider
       locale="en"
-      messages={{ settings: { managedDesktops: messages }, managedAcceptance }}
+      messages={{ settings: { managedDesktops: messages }, managedAcceptance, multiUserIsolation }}
     >
       <ManagedDesktopSettings
         target={{ kind: "remote", hostId: "chosen-host" }}
@@ -189,6 +192,7 @@ beforeEach(() => {
   )
   api.listConfigs.mockResolvedValue([config])
   api.list.mockResolvedValue([])
+  api.inventory.mockImplementation((target) => api.list(target))
   api.releaseStatus.mockResolvedValue({
     state: "installed",
     source: "bundled",
@@ -244,6 +248,70 @@ test("mounts the billing monitor and refreshes templates on every reload", async
       before + 1
     )
   )
+})
+
+test("a private member list drives the panel without loading provider credentials", async () => {
+  api.inventory.mockResolvedValue({
+    scope: "member",
+    desktops: [
+      {
+        id: "alloc_1",
+        generation: 5,
+        state: "active",
+        deadlineMs: 1_900_000_000_000,
+        billingActive: true,
+        currency: "USD",
+        reservedCents: 56,
+        settledCents: null,
+        cleanupPending: false,
+      },
+    ],
+  })
+  renderSettings()
+  expect(await screen.findByText("alloc_1")).toBeInTheDocument()
+  expect(screen.getByText("USD 0.56")).toBeInTheDocument()
+  expect(
+    screen.queryByRole("button", { name: messages.configForm.newConfig })
+  ).not.toBeInTheDocument()
+  expect(api.listConfigs).not.toHaveBeenCalled()
+  expect(api.releaseStatus).not.toHaveBeenCalled()
+  expect(watchManagedDesktopQualification).not.toHaveBeenCalled()
+  expect(screen.queryByTestId("managed-desktop-monitor")).not.toBeInTheDocument()
+  fireEvent.click(
+    screen.getByRole("checkbox", { name: multiUserIsolation.desktop.quoteConsentLabel })
+  )
+  fireEvent.click(screen.getByRole("button", { name: multiUserIsolation.desktop.reclaimDestroy }))
+  await waitFor(() =>
+    expect(api.delete).toHaveBeenCalledWith(
+      { kind: "remote", hostId: "chosen-host" },
+      { desktopId: "alloc_1", generation: 5 }
+    )
+  )
+})
+
+test("an unqualified provider never triggers legacy reads or controls", async () => {
+  api.inventory.mockRejectedValueOnce(new Error("managed_desktop_member_provider_unqualified"))
+  renderSettings()
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    messages.errors.memberProviderUnavailable
+  )
+  expect(api.listConfigs).not.toHaveBeenCalled()
+  expect(api.releaseStatus).not.toHaveBeenCalled()
+  expect(watchManagedDesktopQualification).not.toHaveBeenCalled()
+  expect(screen.queryByTestId("managed-desktop-templates")).not.toBeInTheDocument()
+})
+
+test("a member denial clears any previously loaded provider configuration", async () => {
+  renderSettings()
+  await screen.findByText(messages.unqualified)
+  api.listConfigs.mockRejectedValueOnce(new Error("managed_desktop_member_provider_unqualified"))
+  fireEvent.click(screen.getByRole("button", { name: messages.load }))
+  await screen.findByRole("alert")
+  expect(screen.queryByText(messages.unqualified)).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole("button", { name: messages.configForm.newConfig })
+  ).not.toBeInTheDocument()
+  expect(screen.queryByTestId("managed-desktop-templates")).not.toBeInTheDocument()
 })
 
 test("opens the configuration form for a new or an existing configuration", async () => {

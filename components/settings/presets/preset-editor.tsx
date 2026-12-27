@@ -147,7 +147,7 @@ export function PresetEditor({
         category: state.category || undefined,
         content: state.content,
         model: state.model.trim() || undefined,
-        ...(state.providerId?.trim() ? { providerId: state.providerId.trim() } : {}),
+        providerId: state.providerId?.trim() || undefined,
         permissionMode: state.permissionMode,
         effort: state.effort,
         allowedTools: state.allowedTools.length > 0 ? state.allowedTools : undefined,

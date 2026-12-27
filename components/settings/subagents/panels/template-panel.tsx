@@ -53,7 +53,7 @@ import {
   SettingsEmptyState,
 } from "@/components/settings/common/settings-section"
 import { UnsavedBar } from "@/components/settings/common/unsaved-bar"
-import { ProviderModelCombobox } from "@/components/settings/provider/routing/provider-model-combobox"
+import { ModelField } from "@/components/shared/model-field"
 import { useFlowMotion } from "@/components/chat/motion/motion-reveal"
 import { STAGGER_CHILD, STAGGER_CONTAINER } from "@/lib/ui/motion"
 import { useSubagentRuntimeStore } from "@/stores/agent/subagent-runtime-store"
@@ -642,36 +642,22 @@ function EditableView({
 
           <div className="space-y-1">
             <Label className="text-xs">{t("editorProviderModel")}</Label>
-            <div className="flex items-center gap-2">
-              <ProviderModelCombobox
-                providerId={draft.config?.provider}
-                modelId={draft.config?.model}
-                onSelect={(providerId, modelId) =>
-                  patch({
-                    config: {
-                      ...draft.config,
-                      provider: providerId as ProviderName,
-                      model: modelId,
-                    },
-                  })
-                }
-                className="flex-1"
-              />
-              {draft.config?.provider || draft.config?.model ? (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  className="h-8 px-2 text-xs"
-                  onClick={() =>
-                    patch({ config: { ...draft.config, provider: undefined, model: undefined } })
-                  }
-                  data-testid="editor-model-clear"
-                >
-                  {t("editorModelClear")}
-                </Button>
-              ) : null}
-            </div>
+            <ModelField
+              label={t("editorProviderModel")}
+              provider={draft.config?.provider}
+              model={draft.config?.model}
+              emptyLabel={t("editorModelInherit")}
+              testId="editor-model"
+              onChange={(choice) =>
+                patch({
+                  config: {
+                    ...draft.config,
+                    provider: choice?.providerId as ProviderName | undefined,
+                    model: choice?.modelId,
+                  },
+                })
+              }
+            />
             <p className="text-[11px] text-muted-foreground">{t("editorProviderModelHint")}</p>
           </div>
 

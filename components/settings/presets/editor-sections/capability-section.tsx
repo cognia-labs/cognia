@@ -8,7 +8,6 @@ import { useTranslations } from "next-intl"
 
 import type { ReactNode } from "react"
 
-import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import {
   Select,
@@ -18,8 +17,8 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { Textarea } from "@/components/ui/textarea"
+import { ModelField } from "@/components/shared/model-field"
 import { SettingsCard } from "@/components/settings/common/settings-section"
-import { modelPresetOptions } from "@/lib/ai/providers/anthropic-model-options"
 import { PERMISSION_MODE_VALUES } from "@/lib/ai/agent/execution/permissions/mode-options"
 import type { AppSettings, SendOptions } from "@cognia/agent-config-types"
 
@@ -87,30 +86,22 @@ export function CapabilitySection({
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         {modelField ?? (
           <div className="space-y-1">
-            <Label className="text-xs">{safeT("editor.model", "Model")}</Label>
-            <Select
-              value={state.model || "__default__"}
-              onValueChange={(v) => onPatch({ model: v === "__default__" ? "" : v })}
-            >
-              <SelectTrigger>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="__default__">
-                  {safeT("editor.useAppDefault", "Use app default")}
-                </SelectItem>
-                {modelPresetOptions().map((option) => (
-                  <SelectItem key={option.id} value={option.id}>
-                    {option.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            <Input
-              value={state.model}
-              onChange={(e) => onPatch({ model: e.target.value })}
-              placeholder={safeT("editor.customModelPlaceholder", "Or paste a model id")}
-              className="font-mono text-xs"
+            <Label className="text-xs" htmlFor="preset-model">
+              {t("editor.model")}
+            </Label>
+            <ModelField
+              id="preset-model"
+              label={t("editor.model")}
+              provider={state.providerId}
+              model={state.model}
+              emptyLabel={t("editor.useAppDefault")}
+              offersRouting
+              onChange={(choice) =>
+                onPatch({
+                  model: choice?.modelId ?? "",
+                  providerId: choice?.providerId || undefined,
+                })
+              }
             />
           </div>
         )}

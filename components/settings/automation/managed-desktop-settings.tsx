@@ -21,6 +21,7 @@ import {
   type ManagedDesktopReleaseStatus,
   type ManagedDesktopResource,
   type ManagedDesktopTarget,
+  type MemberDesktopSummary,
 } from "@/lib/automation/managed-desktop-client"
 import { runSandboxConnectionOperation } from "@/lib/sandbox/connection-lifecycle"
 import {
@@ -36,10 +37,7 @@ import { ManagedDesktopConfigForm } from "./managed-desktop-config-form"
 import { ManagedDesktopMonitorPanel } from "./managed-desktop-monitor"
 import { ManagedDesktopTemplates } from "./managed-desktop-templates"
 import { ManagedDesktopQualification } from "./managed-desktop-qualification"
-import {
-  MemberCloudDesktopPanel,
-  type MemberCloudDesktopPanelProps,
-} from "./member-cloud-desktop-panel"
+import { MemberCloudDesktopPanel } from "./member-cloud-desktop-panel"
 import {
   isQualificationRunActive,
   qualificationRunsFor,
@@ -53,7 +51,6 @@ const LOCAL: ManagedDesktopTarget = { kind: "local" }
 export function ManagedDesktopSettings({
   target = LOCAL,
   framed = true,
-  memberDesktopPanel,
 }: {
   target?: ManagedDesktopTarget
   /**
@@ -61,8 +58,6 @@ export function ManagedDesktopSettings({
    * Sandbox chapter): the heading steps down below the chapter's own 13px one.
    */
   framed?: boolean
-  /** Optional ADR-0272 S02/F12 dedicated member cloud desktop & local CUA panel. */
-  memberDesktopPanel?: Omit<MemberCloudDesktopPanelProps, "className">
 }) {
   const owner = useAccountStore((state) => state.unlockedAccountId)
   const locked = useAccountStore((state) => state.locked)
@@ -77,26 +72,19 @@ export function ManagedDesktopSettings({
     target.kind === "local" ? "local" : target.hostId,
     hostConfig,
   ])
-  return (
-    <ManagedDesktopSettingsBody
-      key={identity}
-      target={target}
-      framed={framed}
-      memberDesktopPanel={memberDesktopPanel}
-    />
-  )
+  return <ManagedDesktopSettingsBody key={identity} target={target} framed={framed} />
 }
 
 function ManagedDesktopSettingsBody({
   target,
   framed,
-  memberDesktopPanel,
 }: {
   target: ManagedDesktopTarget
   framed: boolean
-  memberDesktopPanel?: Omit<MemberCloudDesktopPanelProps, "className">
 }) {
   const t = useTranslations("settings.managedDesktops")
+  const [members, setMembers] = useState<MemberDesktopSummary[]>()
+  const [personalReady, setPersonalReady] = useState(false)
   const [configs, setConfigs] = useState<ManagedDesktopConfigSummary[]>([])
   const [resources, setResources] = useState<ManagedDesktopResource[]>([])
   const [release, setRelease] = useState<ManagedDesktopReleaseStatus | null>(null)
@@ -109,24 +97,51 @@ function ManagedDesktopSettingsBody({
   const alive = useRef(true)
   const pending = useRef(false)
 
-  async function reload() {
+  async function reload(reclaim?: MemberDesktopSummary) {
     if (pending.current) return
     pending.current = true
     setBusy(true)
     try {
-      const [nextConfigs, nextResources, nextRelease] = await Promise.all([
+      if (reclaim) {
+        await managedDesktopClient.delete(target, {
+          desktopId: reclaim.id,
+          generation: reclaim.generation,
+        })
+        if (!alive.current) return
+      }
+      const nextResources = await managedDesktopClient.inventory(target)
+      if (!alive.current) return
+      if (!Array.isArray(nextResources)) {
+        setMembers(nextResources.desktops)
+        setPersonalReady(false)
+        setConfigs([])
+        setResources([])
+        setRelease(null)
+        setCreating(false)
+        setError(undefined)
+        return
+      }
+      const [nextConfigs, nextRelease] = await Promise.all([
         managedDesktopClient.listConfigs(target),
-        managedDesktopClient.list(target),
         managedDesktopClient.releaseStatus(target),
       ])
       if (!alive.current) return
+      setMembers(undefined)
+      setPersonalReady(true)
       setConfigs(nextConfigs)
       setResources(nextResources)
       setRelease(nextRelease)
       setTemplatesRevision((revision) => revision + 1)
       setError(undefined)
     } catch (cause) {
-      if (alive.current) setError(managedDesktopErrorKey(cause))
+      if (!alive.current) return
+      setMembers(undefined)
+      setPersonalReady(false)
+      setConfigs([])
+      setResources([])
+      setRelease(null)
+      setCreating(false)
+      setError(managedDesktopErrorKey(cause))
     } finally {
       pending.current = false
       if (alive.current) setBusy(false)
@@ -137,89 +152,134 @@ function ManagedDesktopSettingsBody({
     alive.current = true
     // eslint-disable-next-line react-hooks/set-state-in-effect -- initial Host read only; never provisions resources
     void reload()
+    return () => {
+      alive.current = false
+    }
+    // The keyed parent remounts for every target change.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  useEffect(() => {
+    if (!personalReady) return
     // A run that stops being active may have recorded receipts or destroyed
     // desktops, so the configurations and resources are read again.
     let active = new Set<string>()
-    const stop = watchManagedDesktopQualification(target, (next) => {
+    return watchManagedDesktopQualification(target, (next) => {
       const now = new Set(next.filter(isQualificationRunActive).map((run) => run.runId))
       const finished = [...active].some((runId) => !now.has(runId))
       active = now
       setRuns(next)
       if (finished) void reload()
     })
-    return () => {
-      alive.current = false
-      stop()
-    }
     // The keyed parent remounts for every target change.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  }, [personalReady])
 
   // In the device sheet every note reads at the sheet's 11px, the same as the
   // description line under the block's heading.
   const noteSize = framed ? "text-xs" : "text-[11px] leading-snug"
+  if (members) {
+    return (
+      <section className="space-y-3 border-t pt-4" aria-label={t("title")}>
+        <h3 className="text-sm font-semibold">
+          {t("title")} ({members.length})
+        </h3>
+        {members.map((row) => (
+          <MemberCloudDesktopPanel
+            key={JSON.stringify([row.id, row.generation, row.state, row.reservedCents])}
+            allocationId={row.id}
+            stage={row.state}
+            quoteTotalLabel={`${row.currency} ${(row.reservedCents / 100).toFixed(2)}`}
+            cleanupErrorCode={row.cleanupPending ? row.state : undefined}
+            onReclaimDestroy={
+              !busy && ["active", "paused", "pending_reconcile"].includes(row.state)
+                ? () => void reload(row)
+                : undefined
+            }
+          />
+        ))}
+        <Button variant="outline" size="sm" disabled={busy} onClick={() => void reload()}>
+          {busy ? t("refreshing") : t("health")}
+        </Button>
+      </section>
+    )
+  }
+  if (error) {
+    return (
+      <section className="space-y-3 border-t pt-4" aria-label={t("title")}>
+        <h3 className="text-sm font-semibold">{t("title")}</h3>
+        <p role="alert" className={noteSize}>
+          {t(`errors.${error}`)}
+        </p>
+        <Button variant="outline" size="sm" disabled={busy} onClick={() => void reload()}>
+          {busy ? t("refreshing") : t("load")}
+        </Button>
+      </section>
+    )
+  }
   return (
     <section className="space-y-3 border-t pt-4" aria-label={t("title")}>
       <h3 className={framed ? "text-sm font-medium" : "text-xs font-semibold"}>{t("title")}</h3>
       <p className={cn(noteSize, "text-muted-foreground")}>{t("description")}</p>
       <p className={cn(noteSize, "text-muted-foreground")}>{t("hostConfig")}</p>
-      <ManagedDesktopReleaseStatusLine status={release} />
-      <p
-        className={cn(noteSize, "text-muted-foreground")}
-        data-dormant="managed-desktop-handoff-and-automation"
-      >
-        {t("dormant")}
-      </p>
-      <p className={cn(noteSize, "text-muted-foreground")}>{t("manual")}</p>
-      {error ? (
-        <p role="alert" className={cn(noteSize, "text-destructive")}>
-          {t(`errors.${error}`)}
-        </p>
-      ) : null}
-      {!busy && !error && configs.length === 0 ? <p className={noteSize}>{t("empty")}</p> : null}
-      <div className="flex flex-wrap gap-2">
-        <Button variant="outline" size="sm" disabled={busy} onClick={() => void reload()}>
-          {busy ? t("refreshing") : t("load")}
-        </Button>
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={creating || release?.state !== "installed"}
-          onClick={() => setCreating(true)}
-        >
-          {t("configForm.newConfig")}
-        </Button>
-      </div>
-      {creating ? (
-        <ManagedDesktopConfigForm
-          target={target}
-          onSaved={() => {
-            setCreating(false)
-            void reload()
-          }}
-          onCancel={() => setCreating(false)}
-        />
-      ) : null}
-      <ManagedDesktopMonitorPanel target={target} />
-      {memberDesktopPanel ? <MemberCloudDesktopPanel {...memberDesktopPanel} /> : null}
-      <ManagedDesktopCleanup />
-      <ManagedDesktopTemplates
-        target={target}
-        revision={templatesRevision}
-        onChanged={() => void reload()}
-      />
-      {configs.map((config) => (
-        <ProviderSettings
-          key={config.id}
-          config={config}
-          target={target}
-          resources={resources.filter(
-            (resource) => resource.providerConfigId === config.id && resource.state !== "destroyed"
-          )}
-          runs={qualificationRunsFor(runs, config.id)}
-          onChanged={() => void reload()}
-        />
-      ))}
+      {!personalReady ? (
+        <p className={noteSize}>{t("refreshing")}</p>
+      ) : (
+        <>
+          <ManagedDesktopReleaseStatusLine status={release} />
+          <p
+            className={cn(noteSize, "text-muted-foreground")}
+            data-dormant="managed-desktop-handoff-and-automation"
+          >
+            {t("dormant")}
+          </p>
+          <p className={cn(noteSize, "text-muted-foreground")}>{t("manual")}</p>
+          {!busy && configs.length === 0 ? <p className={noteSize}>{t("empty")}</p> : null}
+          <div className="flex flex-wrap gap-2">
+            <Button variant="outline" size="sm" disabled={busy} onClick={() => void reload()}>
+              {busy ? t("refreshing") : t("load")}
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={creating || release?.state !== "installed"}
+              onClick={() => setCreating(true)}
+            >
+              {t("configForm.newConfig")}
+            </Button>
+          </div>
+          {creating ? (
+            <ManagedDesktopConfigForm
+              target={target}
+              onSaved={() => {
+                setCreating(false)
+                void reload()
+              }}
+              onCancel={() => setCreating(false)}
+            />
+          ) : null}
+          <ManagedDesktopMonitorPanel target={target} />
+          <ManagedDesktopCleanup />
+          <ManagedDesktopTemplates
+            target={target}
+            revision={templatesRevision}
+            onChanged={() => void reload()}
+          />
+          {configs.map((config) => (
+            <ProviderSettings
+              key={config.id}
+              config={config}
+              target={target}
+              resources={resources.filter(
+                (resource) =>
+                  resource.providerConfigId === config.id && resource.state !== "destroyed"
+              )}
+              runs={qualificationRunsFor(runs, config.id)}
+              onChanged={() => void reload()}
+            />
+          ))}
+        </>
+      )}
     </section>
   )
 }

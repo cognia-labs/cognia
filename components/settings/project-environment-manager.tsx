@@ -500,7 +500,7 @@ export function ProjectEnvironmentManager({
    */
   const runHostSecretWrite = async (
     act: (ctx: { route: EnvironmentHostRoute; adminLease?: string }) => Promise<void>
-  ): Promise<void> => {
+  ): Promise<boolean> => {
     const targetScope = hostScopeKey
     const route = captureEnvironmentHostRoute()
     setSecretOpBusy(true)
@@ -510,19 +510,22 @@ export function ProjectEnvironmentManager({
       if (route.remote) {
         leaseRouteRef.current = route
         const token = await secretLease.acquire()
-        if (activeHostScopeRef.current !== targetScope) return
+        if (activeHostScopeRef.current !== targetScope) return false
         if (!token) {
           setAwaitingSecretConsent({
             scopeKey: targetScope,
-            run: () => runHostSecretWrite(act),
+            run: async () => {
+              await runHostSecretWrite(act)
+            },
           })
-          return
+          return false
         }
         setAwaitingSecretConsent(null)
         adminLease = token
       }
       route.assertCurrent()
       await act({ route, adminLease })
+      return true
     } catch (cause) {
       if (activeHostScopeRef.current === targetScope) {
         setMessage({
@@ -530,6 +533,7 @@ export function ProjectEnvironmentManager({
           text: t("failure", { message: cause instanceof Error ? cause.message : String(cause) }),
         })
       }
+      return false
     } finally {
       if (leaseRouteRef.current === route) leaseRouteRef.current = null
       route.release()
@@ -558,10 +562,10 @@ export function ProjectEnvironmentManager({
     })
   }
 
-  const handleGrantSecret = async (name: string) => {
-    if (!executionRoot.trim() || !name.trim()) return
+  const handleGrantSecret = async (name: string): Promise<boolean> => {
+    if (!executionRoot.trim() || !name.trim()) return false
     const trimmedName = name.trim()
-    await runHostSecretWrite(async ({ route, adminLease }) => {
+    return runHostSecretWrite(async ({ route, adminLease }) => {
       await grantProjectSecret({ name: trimmedName, cwd: executionRoot, adminLease }, route)
       await refreshSecretPreflight(secrets, route)
       setMessage({ kind: "success", text: t("secretActions.granted", { name: trimmedName }) })
@@ -791,7 +795,15 @@ export function ProjectEnvironmentManager({
   const applySwitch = (target: PendingSwitch) => {
     if (target.kind === "create") selectDraft(emptyEnvironment(projectId))
     else if (target.kind === "discard-new") selectDraft(environments[0] ?? null)
-    else selectDraft(environments.find((row) => row.id === target.id) ?? null)
+    else {
+      const next = environments.find((row) => row.id === target.id) ?? null
+      selectDraft(next)
+      // Clicking a stored environment in Session Settings actually switches
+      // the session's selected environment (F06).
+      if (next && onSelectedEnvironmentChange) {
+        void onSelectedEnvironmentChange(next.id)
+      }
+    }
   }
 
   /** Every way the working copy can be replaced goes through here. */
@@ -848,7 +860,12 @@ export function ProjectEnvironmentManager({
             ? undefined
             : defaultEnvironmentId,
       })
-      await onSelectedEnvironmentChange?.(next.id)
+      // Only rebind the session when creating a new environment or editing the
+      // currently selected one; never silently rebind when saving edits to a
+      // different environment (F06).
+      if (!selectedEnvironmentId || selectedEnvironmentId === next.id || !isStored) {
+        await onSelectedEnvironmentChange?.(next.id)
+      }
       await load(next.id)
       await tellHost(() => putBack(next.id))
       setMessage({ kind: "success", text: t("saved") })
@@ -964,7 +981,7 @@ export function ProjectEnvironmentManager({
       // status dots) and, when nothing is being edited, the working copy; an
       // edited one keeps the user's edits and only the list moves.
       if (!result.bootstrapValidationCode) {
-        if (dirty) {
+        if (editorRef.current.dirty || editorRef.current.id !== draft.id) {
           const rows = await listProjectEnvironments(projectId)
           setEnvironments(rows)
         } else {
@@ -1456,8 +1473,8 @@ export function ProjectEnvironmentManager({
                         className="h-6 rounded-r-none px-2 font-mono text-[11px]"
                         disabled={secretOpBusy}
                         onClick={async () => {
-                          await handleGrantSecret(entry.name)
-                          if (!secrets.some((r) => r.keyringRef.trim() === entry.name)) {
+                          const granted = await handleGrantSecret(entry.name)
+                          if (granted && !secrets.some((r) => r.keyringRef.trim() === entry.name)) {
                             const defaultVar = entry.name
                               .toUpperCase()
                               .replace(/[^A-Z0-9_]+/g, "_")
@@ -1688,6 +1705,7 @@ export function ProjectEnvironmentManager({
             >
               <CapabilityGate capability="sandbox-pool" explain>
                 <ProjectEnvironmentRuntime
+                  key={storedDraft?.id ?? "none"}
                   projectId={projectId}
                   executionRoot={executionRoot}
                   environment={storedDraft}

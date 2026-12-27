@@ -6,7 +6,6 @@
  * Future git panel preferences land here too.
  */
 
-import { useMemo } from "react"
 import { useTranslations } from "next-intl"
 import { GitBranchIcon, RotateCcwIcon, SlidersHorizontalIcon } from "lucide-react"
 import { useSettingsStore } from "@/stores/settings"
@@ -26,6 +25,7 @@ import {
   type TimelineDefaultView,
 } from "@/lib/git/panel-prefs"
 import { useSourceControlPrefs } from "@/hooks/git/use-source-control-prefs"
+import { ModelField } from "@/components/shared/model-field"
 import { SettingsCard } from "../common/settings-section"
 import { Button } from "@/components/ui/button"
 import { Label } from "@/components/ui/label"
@@ -41,11 +41,41 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 
-const DEFAULT_PROVIDER_VALUE = "__default__"
+/** The model one AI feature runs on, saved with its provider. */
+function AiModelField({
+  id,
+  label,
+  emptyLabel,
+  value,
+  onChange,
+}: {
+  id: string
+  label: string
+  emptyLabel: string
+  value: { providerOverride?: string; model?: string }
+  onChange: (patch: { providerOverride: string | undefined; model: string | undefined }) => void
+}) {
+  return (
+    <div className="space-y-1.5">
+      <Label htmlFor={id}>{label}</Label>
+      <ModelField
+        id={id}
+        testId={id}
+        label={label}
+        provider={value.providerOverride}
+        model={value.model}
+        emptyLabel={emptyLabel}
+        onChange={(choice) =>
+          onChange({ providerOverride: choice?.providerId, model: choice?.modelId })
+        }
+      />
+    </div>
+  )
+}
 
 /**
  * A diff-oriented AI feature block (per-hunk review / change explanation):
- * enable switch + custom instructions + provider/model override. Module-scoped
+ * enable switch + custom instructions + model override. Module-scoped
  * (not nested in GitSection) so it isn't remounted on every render — that would
  * blur the textarea/inputs mid-typing.
  */
@@ -54,7 +84,6 @@ function AiFeatureBlock({
   heading,
   description,
   value,
-  providers,
   onChange,
   t,
 }: {
@@ -62,7 +91,6 @@ function AiFeatureBlock({
   heading: string
   description: string
   value: GitAiFeatureSettings
-  providers: { id: string; name: string }[]
   onChange: (patch: Partial<GitAiFeatureSettings>) => void
   t: (key: string) => string
 }) {
@@ -96,40 +124,13 @@ function AiFeatureBlock({
               className="resize-none text-sm"
             />
           </div>
-          <div className="grid gap-3 sm:grid-cols-2">
-            <div className="space-y-1.5">
-              <Label>{t("aiFeature.model.provider")}</Label>
-              <Select
-                value={value.providerOverride || DEFAULT_PROVIDER_VALUE}
-                onValueChange={(v) =>
-                  onChange({ providerOverride: v === DEFAULT_PROVIDER_VALUE ? undefined : v })
-                }
-              >
-                <SelectTrigger data-testid={`${idPrefix}-provider`}>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value={DEFAULT_PROVIDER_VALUE}>
-                    {t("aiFeature.model.useDefault")}
-                  </SelectItem>
-                  {providers.map((p) => (
-                    <SelectItem key={p.id} value={p.id}>
-                      {p.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor={`${idPrefix}-model`}>{t("aiFeature.model.model")}</Label>
-              <Input
-                id={`${idPrefix}-model`}
-                value={value.model ?? ""}
-                placeholder={t("aiFeature.model.useDefault")}
-                onChange={(e) => onChange({ model: e.target.value || undefined })}
-              />
-            </div>
-          </div>
+          <AiModelField
+            id={`${idPrefix}-model`}
+            label={t("aiFeature.model.model")}
+            emptyLabel={t("aiFeature.model.useDefault")}
+            value={value}
+            onChange={onChange}
+          />
         </div>
       )}
     </section>
@@ -190,16 +191,6 @@ export function GitSection() {
     DEFAULT_GIT_SETTINGS.reviewAI ?? { enabled: false }
   const explainAi = settings?.gitSettings?.explainAI ??
     DEFAULT_GIT_SETTINGS.explainAI ?? { enabled: false }
-
-  const providers = useMemo<{ id: string; name: string }[]>(() => {
-    const map = new Map<string, { id: string; name: string }>()
-    for (const id of Object.keys(settings?.providerSettings ?? {})) map.set(id, { id, name: id })
-    for (const p of settings?.customProviders ?? []) {
-      const cp = p as { id: string; name?: string }
-      map.set(cp.id, { id: cp.id, name: cp.name ?? cp.id })
-    }
-    return [...map.values()]
-  }, [settings?.providerSettings, settings?.customProviders])
 
   const saveCommitAi = (patch: Partial<GitCommitAiSettings>) =>
     void save({
@@ -302,42 +293,13 @@ export function GitSection() {
                 />
               </div>
 
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div className="space-y-1.5">
-                  <Label>{t("commitAi.model.provider")}</Label>
-                  <Select
-                    value={commitAi.providerOverride || DEFAULT_PROVIDER_VALUE}
-                    onValueChange={(v) =>
-                      saveCommitAi({
-                        providerOverride: v === DEFAULT_PROVIDER_VALUE ? undefined : v,
-                      })
-                    }
-                  >
-                    <SelectTrigger data-testid="git-ai-provider">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value={DEFAULT_PROVIDER_VALUE}>
-                        {t("commitAi.model.useDefault")}
-                      </SelectItem>
-                      {providers.map((p) => (
-                        <SelectItem key={p.id} value={p.id}>
-                          {p.name}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div className="space-y-1.5">
-                  <Label htmlFor="git-ai-model">{t("commitAi.model.model")}</Label>
-                  <Input
-                    id="git-ai-model"
-                    value={commitAi.model ?? ""}
-                    placeholder={t("commitAi.model.useDefault")}
-                    onChange={(e) => saveCommitAi({ model: e.target.value || undefined })}
-                  />
-                </div>
-              </div>
+              <AiModelField
+                id="git-ai-model"
+                label={t("commitAi.model.model")}
+                emptyLabel={t("commitAi.model.useDefault")}
+                value={commitAi}
+                onChange={saveCommitAi}
+              />
             </div>
           )}
         </section>
@@ -349,7 +311,6 @@ export function GitSection() {
           heading={t("reviewAi.heading")}
           description={t("reviewAi.description")}
           value={reviewAi}
-          providers={providers}
           onChange={saveReviewAi}
           t={t}
         />
@@ -361,7 +322,6 @@ export function GitSection() {
           heading={t("explainAi.heading")}
           description={t("explainAi.description")}
           value={explainAi}
-          providers={providers}
           onChange={saveExplainAi}
           t={t}
         />

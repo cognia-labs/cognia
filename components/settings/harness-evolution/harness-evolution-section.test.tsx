@@ -10,21 +10,26 @@ jest.mock("@/stores/settings", () => ({
 }))
 let mockServers: { id: string; name: string }[] | undefined = []
 jest.mock("dexie-react-hooks", () => ({ useLiveQuery: () => mockServers }))
-jest.mock("./harness-role-model-picker", () => ({
-  HarnessRoleModelPicker: ({
-    role,
+jest.mock("@/components/shared/model-field", () => ({
+  ModelField: ({
     onChange,
+    testId,
   }: {
-    role: string
-    onChange: (v: unknown) => void
+    onChange: (choice: { providerId: string; modelId: string } | null) => void
+    testId: string
   }) => (
-    <button
-      type="button"
-      data-testid={`pick-${role}`}
-      onClick={() => onChange(role === "editor" ? { providerId: "p", model: "m" } : undefined)}
-    >
-      {role}
-    </button>
+    <>
+      <button
+        type="button"
+        data-testid={testId}
+        onClick={() => onChange({ providerId: "p", modelId: "m" })}
+      >
+        pick model
+      </button>
+      <button type="button" data-testid={`${testId}-clear`} onClick={() => onChange(null)}>
+        clear model
+      </button>
+    </>
   ),
 }))
 
@@ -87,14 +92,14 @@ describe("HarnessEvolutionSection", () => {
     mockStored = { enabled: true, models: { selector: { model: "x" } } }
     render(<HarnessEvolutionSection />)
     fireEvent.click(screen.getByText("Models"))
-    fireEvent.click(screen.getByTestId("pick-editor"))
+    fireEvent.click(screen.getByTestId("harness-role-model-editor"))
     expect(mockSave).toHaveBeenLastCalledWith({
       harnessEvolution: {
         enabled: true,
         models: { selector: { model: "x" }, editor: { providerId: "p", model: "m" } },
       },
     })
-    fireEvent.click(screen.getByTestId("pick-selector"))
+    fireEvent.click(screen.getByTestId("harness-role-model-selector-clear"))
     expect(mockSave).toHaveBeenLastCalledWith({ harnessEvolution: { enabled: true, models: {} } })
   })
 

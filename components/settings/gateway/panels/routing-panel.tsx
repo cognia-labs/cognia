@@ -16,6 +16,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useState } from "react"
+import { providerDisplayName } from "@cognia/provider-routing/provider-model-catalog"
 import { useVisibilityAwareInterval } from "@/hooks/ui/use-visibility-aware-interval"
 import { useTranslations } from "next-intl"
 import {
@@ -57,6 +58,8 @@ import {
 import { Spinner } from "@/components/ui/spinner"
 import { Switch } from "@/components/ui/switch"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { useModelLabel } from "@/hooks/ai/use-model-label"
+import { useProviderModelSources } from "@/hooks/ai/use-model-settings"
 import { useStableCallback } from "@/hooks/ui/use-stable-callback"
 import { isValidFieldStripException } from "@/lib/gateway/config-schema"
 import { gatewayProbeUpstream, gatewayResetCooldowns } from "@/lib/tauri/gateway"
@@ -70,6 +73,7 @@ import type { GatewayRoutingSubTab } from "../nav-config"
 import { BindTimeBadge } from "../shared/bind-time-badge"
 import { ChipInput } from "../shared/chip-input"
 import { GatewayPanelSection, GatewayPanelStack } from "../shared/panel-section"
+import { SnapshotProblems } from "../shared/snapshot-problems"
 
 const U32_MAX = 4_294_967_295
 const PREVIEW_PROVIDERS = ["openai", "anthropic", "google", "groq"] as const
@@ -125,6 +129,8 @@ export function GatewayRoutingPanel({
 }: GatewayRoutingPanelProps) {
   const t = useTranslations("settings.gateway")
   const { config, status, persist, pendingRestartFields } = ctx
+  const providerSources = useProviderModelSources()
+  const providerName = (providerId: string) => providerDisplayName(providerId, providerSources)
   const [localSubTab, setLocalSubTab] = useState<GatewayRoutingSubTab>(activeTab ?? "live")
   const subTab = activeTab ?? localSubTab
   const setSubTab = (next: GatewayRoutingSubTab) => {
@@ -251,6 +257,7 @@ export function GatewayRoutingPanel({
       {/* Tab 1: Live parked accounts & interactive upstream self-check */}
       <TabsContent value="live" className="mt-0">
         <GatewayPanelStack>
+          <SnapshotProblems problems={status?.snapshotProblems} />
           {status?.routingStrategyUnavailable ? (
             <Alert variant="destructive">
               <AlertDescription>
@@ -312,13 +319,13 @@ export function GatewayRoutingPanel({
                   return (
                     <MotionReveal key={providerId} index={groupIndex}>
                       <section
-                        aria-label={providerId}
+                        aria-label={providerName(providerId)}
                         className="overflow-hidden rounded-md border"
                         data-testid={`gateway-cooldown-group-${providerId}`}
                       >
                         <div className="flex items-center justify-between gap-2 border-b bg-muted/40 px-3 py-1.5">
-                          <span className="min-w-0 truncate font-mono text-xs font-medium">
-                            {providerId}
+                          <span className="min-w-0 truncate text-xs font-medium">
+                            {providerName(providerId)}
                           </span>
                           <Button
                             type="button"
@@ -326,7 +333,9 @@ export function GatewayRoutingPanel({
                             variant="ghost"
                             disabled={cooldownAction !== null}
                             onClick={() => void runCooldownAction(action)}
-                            aria-label={t("cooldownsRestoreProviderAria", { provider: providerId })}
+                            aria-label={t("cooldownsRestoreProviderAria", {
+                              provider: providerName(providerId),
+                            })}
                           >
                             {cooldownAction === action ? (
                               <Spinner className="size-3" aria-hidden />
@@ -610,7 +619,7 @@ export function GatewayRoutingPanel({
                   <Checkbox
                     id={`gw-rotate-${providerId}`}
                     aria-label={t("subscriptionRotationProvider", {
-                      providerId,
+                      provider: providerName(providerId),
                       count: accountCount,
                     })}
                     checked={config.subscriptionRotationProviderIds?.includes(providerId) ?? false}
@@ -631,7 +640,10 @@ export function GatewayRoutingPanel({
                     }
                   />
                   <Label htmlFor={`gw-rotate-${providerId}`}>
-                    {t("subscriptionRotationProvider", { providerId, count: accountCount })}
+                    {t("subscriptionRotationProvider", {
+                      provider: providerName(providerId),
+                      count: accountCount,
+                    })}
                   </Label>
                 </div>
               ))}
@@ -884,6 +896,7 @@ function UpstreamSelfCheckSection({
   onProbed: () => Promise<void>
 }) {
   const t = useTranslations("settings.gateway")
+  const modelLabel = useModelLabel()
   const [model, setModel] = useState("")
   const [busy, setBusy] = useState(false)
   const [results, setResults] = useState<GatewayUpstreamProbeResult[] | null>(null)
@@ -996,8 +1009,8 @@ function UpstreamSelfCheckSection({
                 <MotionReveal key={`${row.providerId}-${row.modelId}`} index={index}>
                   <Item role="listitem" size="sm" variant="muted" className="items-start">
                     <ItemContent className="min-w-0 gap-1.5">
-                      <ItemTitle className="w-full truncate font-mono text-xs">
-                        {row.providerId} · {row.modelId}
+                      <ItemTitle className="w-full truncate text-xs">
+                        {modelLabel({ providerId: row.providerId, model: row.modelId })}
                       </ItemTitle>
                       <div className="flex items-center gap-2">
                         <div className="h-2 flex-1 overflow-hidden rounded-full bg-muted">

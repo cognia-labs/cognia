@@ -198,6 +198,31 @@ export const Overview: Story = {
   ),
 }
 
+/** Settings the gateway could not use, named next to the ones it does. */
+export const OverviewWithProblems: Story = {
+  render: ({ paneWidth }) => (
+    <Pane width={paneWidth}>
+      <GatewayOverviewPanel
+        ctx={{
+          ...ctx,
+          status: {
+            ...status,
+            snapshotProblems: [
+              { code: "provider-header", subject: "relay", detail: "x-forwarded-for" },
+              { code: "alias-duplicate", subject: "Fast" },
+              { code: "thresholds-invalid", subject: "auto" },
+            ],
+          },
+        }}
+        cooldowns={[]}
+        starting={false}
+        onToggleEnabled={async () => {}}
+        onNavigate={() => {}}
+      />
+    </Pane>
+  ),
+}
+
 export const Connect: Story = {
   render: ({ paneWidth }) => (
     <Pane width={paneWidth}>

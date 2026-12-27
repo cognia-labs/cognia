@@ -20,15 +20,26 @@ jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn(), info
 jest.mock("@cognia/logging", () => ({
   createLogger: () => ({ info: jest.fn(), error: jest.fn(), warn: jest.fn(), debug: jest.fn() }),
 }))
-jest.mock("@/components/settings/provider/routing/provider-model-combobox", () => ({
-  ProviderModelCombobox: ({ onSelect }: { onSelect: (p: string, m: string) => void }) => (
-    <button
-      type="button"
-      data-testid="stub-model-combobox"
-      onClick={() => onSelect("openai", "gpt")}
-    >
-      pick model
-    </button>
+jest.mock("@/components/shared/model-field", () => ({
+  ModelField: ({
+    onChange,
+    testId,
+  }: {
+    onChange: (choice: { providerId: string; modelId: string } | null) => void
+    testId: string
+  }) => (
+    <>
+      <button
+        type="button"
+        data-testid={testId}
+        onClick={() => onChange({ providerId: "openai", modelId: "gpt" })}
+      >
+        pick model
+      </button>
+      <button type="button" data-testid={`${testId}-clear`} onClick={() => onChange(null)}>
+        inherit
+      </button>
+    </>
   ),
 }))
 jest.mock("@/lib/ai/agent/external/config/presets", () => ({
@@ -235,8 +246,29 @@ describe("silent-override read-outs (G5 / G6)", () => {
     expect(screen.queryByTestId("template-rail-blocked")).not.toBeInTheDocument()
     // The provider picker lives in the collapsed advanced group.
     await userEvent.click(screen.getByRole("button", { name: /configTitle/ }))
-    await userEvent.click(await screen.findByTestId("stub-model-combobox"))
+    await userEvent.click(await screen.findByTestId("editor-model"))
     expect(screen.getByTestId("template-rail-blocked")).toBeInTheDocument()
+  })
+
+  it.each([
+    ["saves the picked provider and model together", {}, "editor-model", ["openai", "gpt"]],
+    [
+      "clears the provider and the model together",
+      { provider: "openai", model: "gpt" },
+      "editor-model-clear",
+      [undefined, undefined],
+    ],
+  ])("%s", async (_name, config, control, expected) => {
+    templates.mine = tpl({ id: "mine", name: "My Fork", config: config as never })
+    render(<TemplatePanel templateId="mine" onNavigate={onNavigate} />)
+    if (!screen.queryByTestId(control)) {
+      await userEvent.click(screen.getByRole("button", { name: /configTitle/ }))
+    }
+    await userEvent.click(await screen.findByTestId(control))
+    await userEvent.click(screen.getByTestId("unsaved-bar-save"))
+    await waitFor(() => expect(updateTemplate).toHaveBeenCalled())
+    const { provider, model } = updateTemplate.mock.calls[0][1].config
+    expect([provider, model]).toEqual(expected)
   })
 })
 

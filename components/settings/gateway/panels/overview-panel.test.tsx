@@ -286,6 +286,7 @@ describe("GatewayOverviewPanel", () => {
         accountRequired: true,
         ownerAccountId: null,
         routingStrategyUnavailable: "custom-plugin",
+        snapshotProblems: [{ code: "alias-reserved", subject: "auto" }],
       },
       starting: true,
     })
@@ -296,6 +297,7 @@ describe("GatewayOverviewPanel", () => {
     expect(screen.getByText("snapshotNone")).toBeInTheDocument()
     expect(screen.getByText("localRoutingLegacy")).toBeInTheDocument()
     expect(screen.getByText("strategyUnavailable:custom-plugin")).toBeInTheDocument()
+    expect(screen.getByText("alias-reserved:auto,")).toBeInTheDocument()
   })
 
   it("handles null status and empty rows cleanly without crashing", () => {

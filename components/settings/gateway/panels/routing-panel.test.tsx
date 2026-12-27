@@ -129,10 +129,16 @@ describe("GatewayRoutingPanel", () => {
     const user = userEvent.setup()
     const { onRefreshCooldowns } = setup({
       cooldowns: [],
-      status: { ...baseStatus, running: false, routingStrategyUnavailable: "custom-plugin" },
+      status: {
+        ...baseStatus,
+        running: false,
+        routingStrategyUnavailable: "custom-plugin",
+        snapshotProblems: [{ code: "alias-reserved", subject: "auto" }],
+      },
     })
 
     expect(screen.getByText("strategyUnavailable:custom-plugin")).toBeInTheDocument()
+    expect(screen.getByText("alias-reserved:auto,")).toBeInTheDocument()
     expect(screen.getByText("cooldownsEmpty")).toBeInTheDocument()
     expect(screen.getByText("selfCheckNeedsRunning")).toBeInTheDocument()
 
@@ -167,7 +173,7 @@ describe("GatewayRoutingPanel", () => {
       "cooldownsRecoversInMinutes"
     )
 
-    await user.click(screen.getByRole("button", { name: "cooldownsRestoreProviderAria:openai" }))
+    await user.click(screen.getByRole("button", { name: "cooldownsRestoreProviderAria:OpenAI" }))
     await waitFor(() => expect(mockResetCooldowns).toHaveBeenCalledWith("openai"))
     expect(onRefreshCooldowns).toHaveBeenCalled()
 
@@ -337,12 +343,12 @@ describe("GatewayRoutingPanel", () => {
     })
 
     await user.click(
-      screen.getByRole("checkbox", { name: "subscriptionRotationProvider:anthropic,2" })
+      screen.getByRole("checkbox", { name: "subscriptionRotationProvider:Anthropic,2" })
     )
     expect(persist).toHaveBeenCalledWith({ subscriptionRotationProviderIds: [] })
 
     await user.click(
-      screen.getByRole("checkbox", { name: "subscriptionRotationProvider:openai,3" })
+      screen.getByRole("checkbox", { name: "subscriptionRotationProvider:OpenAI,3" })
     )
     expect(persist).toHaveBeenCalledWith({
       subscriptionRotationProviderIds: ["anthropic", "openai"],

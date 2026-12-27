@@ -55,6 +55,7 @@ import type {
 import type { GatewayNavigate, GatewayPanelContext } from "../gateway-section"
 import { BIND_TIME_FIELD_PANEL, GATEWAY_ROUTING_TAB_PARAM } from "../nav-config"
 import { GatewayPanelSection, GatewayPanelStack } from "../shared/panel-section"
+import { SnapshotProblems } from "../shared/snapshot-problems"
 import { SinceTime } from "../shared/since-time"
 import { GatewaySetupSteps, isGatewaySetupComplete } from "./overview-setup-steps"
 
@@ -443,6 +444,7 @@ export function GatewayOverviewPanel({
           <dt className="text-muted-foreground">{t("privacyHeading")}</dt>
           <dd>{config.privacyMode === "mask" ? t("privacyMaskText") : t("privacyStatusOff")}</dd>
         </dl>
+        <SnapshotProblems problems={status?.snapshotProblems} />
         {status?.routingStrategyUnavailable ? (
           <Alert variant="destructive">
             <AlertDescription>

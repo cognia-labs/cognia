@@ -5,7 +5,7 @@ import { MessagesSquareIcon, KeyboardIcon, AudioLinesIcon } from "lucide-react"
 import { useSettingsStore } from "@/stores/settings"
 import type { ConversationTimelineSettings, UtilityModelConfig } from "@cognia/agent-config-types"
 import { SettingsCard, SettingsDivider } from "../common/settings-section"
-import { ModelOverrideFields, useUtilityProviderOptions } from "../common/model-override-fields"
+import { ModelField } from "@/components/shared/model-field"
 import { CompactionSettings } from "./compaction-settings"
 import { ComposerBehaviorCard } from "./composer-behavior-card"
 import { ComposerSkinCard } from "./composer-skin-card"
@@ -33,14 +33,6 @@ export function ConversationSection() {
   const title = settings?.conversationTitle
   const timeline = settings?.conversationTimeline
   const labelSummary = timeline?.labelSummary
-
-  const providers = useUtilityProviderOptions()
-
-  const labels = {
-    provider: t("provider"),
-    model: t("model"),
-    useDefault: t("useDefault"),
-  }
 
   const saveTitle = (patch: Partial<UtilityModelConfig>) =>
     void save({ conversationTitle: { ...title, ...patch } })
@@ -83,11 +75,14 @@ export function ConversationSection() {
                   <p className="text-sm font-medium">{t("titleModel.heading")}</p>
                   <p className="text-xs text-muted-foreground">{t("titleModel.description")}</p>
                 </div>
-                <ModelOverrideFields
-                  value={title}
-                  providers={providers}
-                  onChange={saveTitle}
-                  labels={labels}
+                <ModelField
+                  label={t("titleModel.heading")}
+                  provider={title?.providerOverride}
+                  model={title?.model}
+                  emptyLabel={t("useDefault")}
+                  onChange={(choice) =>
+                    saveTitle({ providerOverride: choice?.providerId, model: choice?.modelId })
+                  }
                 />
               </div>
             )}
@@ -128,11 +123,14 @@ export function ConversationSection() {
                       <p className="text-sm font-medium">{t("labelModel.heading")}</p>
                       <p className="text-xs text-muted-foreground">{t("labelModel.description")}</p>
                     </div>
-                    <ModelOverrideFields
-                      value={labelSummary}
-                      providers={providers}
-                      onChange={saveLabel}
-                      labels={labels}
+                    <ModelField
+                      label={t("labelModel.heading")}
+                      provider={labelSummary?.providerOverride}
+                      model={labelSummary?.model}
+                      emptyLabel={t("useDefault")}
+                      onChange={(choice) =>
+                        saveLabel({ providerOverride: choice?.providerId, model: choice?.modelId })
+                      }
                     />
                   </div>
                 )}

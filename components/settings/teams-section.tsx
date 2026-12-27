@@ -31,6 +31,9 @@ import {
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
+import { ModelField } from "@/components/shared/model-field"
+import { useModelLabel } from "@/hooks/ai/use-model-label"
+import { agentModelTarget } from "@cognia/agent-config-types/agent-models"
 import { listCharacters } from "@/lib/db/characters"
 import { listMcpServers } from "@/lib/db/mcp-servers"
 import {
@@ -902,6 +905,8 @@ function MemberOverrideCard({
   onPatch,
 }: MemberOverrideProps) {
   const tEditor = useTranslations("settings.teams.editor")
+  const modelLabel = useModelLabel()
+  const own = agentModelTarget("execute", character)
   const talkativenessPercent = Math.round((member.talkativeness ?? 0) * 100)
   const handoffTargets = member.handoffTargets
   const toggleHandoffTarget = (id: string) => {
@@ -937,11 +942,25 @@ function MemberOverrideCard({
           />
         </div>
         <div className="space-y-1">
-          <Label className="text-[11px]">{tEditor("modelOverride")}</Label>
-          <Input
-            value={member.modelOverride ?? ""}
-            onChange={(e) => onPatch({ modelOverride: e.target.value || undefined })}
-            placeholder={character.model ?? tEditor("modelOverrideInheritPlaceholder")}
+          <Label className="text-[11px]" htmlFor={`member-model-${character.id}`}>
+            {tEditor("modelOverride")}
+          </Label>
+          <ModelField
+            id={`member-model-${character.id}`}
+            label={tEditor("modelOverride")}
+            provider={member.providerOverride}
+            model={member.modelOverride}
+            emptyLabel={
+              (own.model && modelLabel({ model: own.model, providerId: own.providerId })) ||
+              tEditor("modelOverrideInheritPlaceholder")
+            }
+            offersRouting
+            onChange={(choice) =>
+              onPatch({
+                modelOverride: choice?.modelId,
+                providerOverride: choice?.providerId || undefined,
+              })
+            }
             className="h-8 text-xs"
           />
         </div>

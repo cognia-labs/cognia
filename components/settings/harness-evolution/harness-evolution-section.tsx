@@ -33,7 +33,7 @@ import {
   HARNESS_ROLES,
   type HarnessEvolutionBudget,
 } from "@/types/harness/evolution"
-import { HarnessRoleModelPicker } from "./harness-role-model-picker"
+import { ModelField } from "@/components/shared/model-field"
 
 const MINUTE = 60_000
 
@@ -257,12 +257,18 @@ export function HarnessEvolutionSection() {
               description={t(`roleDescription.${role}`)}
               disabled={off}
             >
-              <HarnessRoleModelPicker
-                role={role}
-                value={settings.models[role]}
-                onChange={(next) => {
+              <ModelField
+                label={t(`role.${role}`)}
+                provider={settings.models[role]?.providerId}
+                model={settings.models[role]?.model}
+                emptyLabel={t("agentModel")}
+                testId={`harness-role-model-${role}`}
+                className="sm:w-[240px]"
+                align="end"
+                onChange={(choice) => {
                   const models = { ...(stored?.models ?? {}) }
-                  if (next) models[role] = next
+                  if (choice)
+                    models[role] = { providerId: choice.providerId, model: choice.modelId }
                   else delete models[role]
                   void patch({ models })
                 }}

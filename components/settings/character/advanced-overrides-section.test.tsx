@@ -6,13 +6,6 @@ jest.mock("next-intl", () => ({
   useTranslations: () => (key: string) => key,
 }))
 
-jest.mock("@/components/settings/common/model-override-fields", () => ({
-  useUtilityProviderOptions: () => [
-    { id: "anthropic", name: "Anthropic" },
-    { id: "openai", name: "OpenAI" },
-  ],
-}))
-
 jest.mock("@/lib/db/settings", () => ({ saveSettings: jest.fn() }))
 
 jest.mock("@/lib/tools/tool-catalog", () => ({
@@ -75,15 +68,15 @@ describe("AdvancedOverridesSection", () => {
     const user = userEvent.setup()
     render(
       <AdvancedOverridesSection
-        value={pickAgentOverrides({ enableOcr: false, providerId: "openai" })}
+        value={pickAgentOverrides({ enableOcr: false, a2uiEnabled: true })}
         onChange={jest.fn()}
       />
     )
     expect(screen.getByText("count")).toBeInTheDocument()
-    expect(screen.queryByRole("combobox", { name: "provider.label" })).not.toBeInTheDocument()
+    expect(screen.queryByRole("combobox", { name: "ocr.label" })).not.toBeInTheDocument()
 
     await user.click(screen.getByTestId("agent-advanced-overrides"))
-    expect(screen.getByRole("combobox", { name: "provider.label" })).toHaveTextContent("OpenAI")
+    expect(screen.getByRole("combobox", { name: "ocr.label" })).toHaveTextContent("off")
   })
 
   it("hides the count while everything inherits", () => {
@@ -96,7 +89,6 @@ describe("AdvancedOverridesFields", () => {
   it("shows every simple override as inherited for an agent that sets none", () => {
     renderFields()
     for (const label of [
-      "provider.label",
       "outputStyle.label",
       "a2ui.label",
       "a2uiCatalog.label",
@@ -112,14 +104,6 @@ describe("AdvancedOverridesFields", () => {
     )
     expect(screen.getByRole("combobox", { name: "ocr.label" })).toHaveTextContent("ocr.default")
     expect(screen.getByLabelText("thinking.label")).toHaveValue(null)
-  })
-
-  it("picks a provider and returns to inherit", async () => {
-    const { last } = renderFields()
-    await choose("provider.label", "OpenAI")
-    expect(last()?.providerId).toBe("openai")
-    await choose("provider.label", "inherit")
-    expect(last()?.providerId).toBeUndefined()
   })
 
   it("stores plugin tools inverted as disablePluginTools", async () => {

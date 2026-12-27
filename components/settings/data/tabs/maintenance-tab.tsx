@@ -88,6 +88,7 @@ const CLEANUP_STEP_LABELS: Record<ResetCleanupStep, string> = {
   providerSecrets: "clearAllProviderSecrets",
   syncSecrets: "clearAllSyncSecrets",
   mcpSecrets: "clearAllMcpSecrets",
+  workflowKeys: "clearAllWorkflowKeys",
   browserPreview: "clearAllBrowserPreview",
   passwordVault: "clearAllPasswordVault",
   appData: "clearAllAppData",

@@ -37,7 +37,7 @@ beforeEach(() => {
   toastError.mockClear()
   useSettingsStore.setState({ settings: current })
   jest.mocked(saveSettings).mockImplementation(async (input) => {
-    const patch = typeof input === "function" ? input(current) : input
+    const patch = (typeof input === "function" ? input(current) : input) ?? {}
     await saveMock(patch)
     return { ...current, ...patch }
   })

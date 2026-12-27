@@ -12,6 +12,7 @@ jest.mock("next-intl", () => ({
   useTranslations: (namespace: string) => (key: string, values?: Record<string, unknown>) =>
     values ? `${namespace}.${key}:${JSON.stringify(values)}` : `${namespace}.${key}`,
   useFormatter: () => ({ relativeTime: () => "just now" }),
+  useNow: () => new Date(),
 }))
 
 function renderCard(patch: Partial<DailyWallpaperSettings> = {}) {

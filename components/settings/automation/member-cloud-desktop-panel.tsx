@@ -35,7 +35,7 @@ export function MemberCloudDesktopPanel({
   stage,
   quoteTotalLabel,
   cleanupErrorCode,
-  a12IntegrityOk = true,
+  a12IntegrityOk,
   canAccessPlatformOps = false,
   onDisconnect,
   onFreezePause,
@@ -79,6 +79,7 @@ export function MemberCloudDesktopPanel({
 
           <label className="flex items-start gap-2 text-xs text-muted-foreground">
             <Checkbox
+              disabled={!onReclaimDestroy}
               checked={consented}
               aria-label={t("quoteConsentLabel")}
               onCheckedChange={(checked) => setConsented(checked === true)}
@@ -88,17 +89,29 @@ export function MemberCloudDesktopPanel({
           </label>
 
           <div className="flex flex-wrap gap-2">
-            <Button type="button" size="sm" variant="outline" onClick={onDisconnect}>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={!onDisconnect}
+              onClick={onDisconnect}
+            >
               {t("disconnectKeepsBilling")}
             </Button>
-            <Button type="button" size="sm" variant="outline" onClick={onFreezePause}>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={!onFreezePause}
+              onClick={onFreezePause}
+            >
               {t("freezePause")}
             </Button>
             <Button
               type="button"
               size="sm"
               variant="destructive"
-              disabled={!consented}
+              disabled={!consented || !onReclaimDestroy}
               onClick={onReclaimDestroy}
             >
               {t("reclaimDestroy")}
@@ -118,21 +131,25 @@ export function MemberCloudDesktopPanel({
 
         <TabsContent value="local" className="space-y-2.5 text-xs">
           <p className="text-muted-foreground">{t("localCuaLocked")}</p>
-          <div
-            className={cn(
-              "inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-medium",
-              a12IntegrityOk
-                ? "border-success/30 bg-success/5 text-success-ink"
-                : "border-destructive/40 bg-destructive/10 text-destructive"
-            )}
-          >
-            {a12IntegrityOk ? (
-              <CheckCircle2 className="size-3.5" aria-hidden="true" />
-            ) : (
-              <ShieldAlert className="size-3.5" aria-hidden="true" />
-            )}
-            <span>{a12IntegrityOk ? t("a12Verified") : t("a12Tampered")}</span>
-          </div>
+          {a12IntegrityOk === undefined ? (
+            <p className="text-muted-foreground">{t("a12Unknown")}</p>
+          ) : (
+            <div
+              className={cn(
+                "inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-medium",
+                a12IntegrityOk
+                  ? "border-success/30 bg-success/5 text-success-ink"
+                  : "border-destructive/40 bg-destructive/10 text-destructive"
+              )}
+            >
+              {a12IntegrityOk ? (
+                <CheckCircle2 className="size-3.5" aria-hidden="true" />
+              ) : (
+                <ShieldAlert className="size-3.5" aria-hidden="true" />
+              )}
+              <span>{a12IntegrityOk ? t("a12Verified") : t("a12Tampered")}</span>
+            </div>
+          )}
         </TabsContent>
 
         <TabsContent value="ops">

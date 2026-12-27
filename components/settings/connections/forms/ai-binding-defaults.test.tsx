@@ -14,7 +14,6 @@ jest.mock("dexie-react-hooks", () => ({
   useLiveQuery: (fn: () => unknown) => {
     const source = String(fn)
     if (source.includes("adapterInstances")) return row
-    if (source.includes("settings")) return undefined
     if (source.includes("characters")) return [{ id: "char_1", name: "Sage" }]
     return workflows
   },
@@ -45,6 +44,24 @@ jest.mock("@/components/ui/select", () => ({
     <option value={value} {...props}>
       {children}
     </option>
+  ),
+}))
+
+jest.mock("@/components/shared/model-field", () => ({
+  ModelField: ({
+    testId,
+    onChange,
+  }: {
+    testId: string
+    onChange: (choice: { providerId: string; modelId: string } | null) => void
+  }) => (
+    <>
+      <button
+        data-testid={testId}
+        onClick={() => onChange({ providerId: "openai", modelId: "gpt-5" })}
+      />
+      <button data-testid={`${testId}-clear`} onClick={() => onChange(null)} />
+    </>
   ),
 }))
 
@@ -99,4 +116,15 @@ it("keeps stale Character and Workflow references visible", () => {
   render(<AiBindingDefaults adapterId="a1" />)
   expect(screen.getByTestId("ai-binding-workflow-missing")).toBeInTheDocument()
   expect(screen.getByTestId("ai-binding-character-missing")).toBeInTheDocument()
+})
+
+it("saves the bot's provider and model together, and clears them together", () => {
+  render(<AiBindingDefaults adapterId="a1" />)
+  const saved = () => updateSection.mock.calls.at(-1)![2]
+  fireEvent.click(screen.getByTestId("ai-binding-model"))
+  fireEvent.click(screen.getByText("save"))
+  expect(saved()).toMatchObject({ defaultProvider: "openai", defaultModel: "gpt-5" })
+  fireEvent.click(screen.getByTestId("ai-binding-model-clear"))
+  fireEvent.click(screen.getByText("save"))
+  expect([saved().defaultProvider, saved().defaultModel]).toEqual([undefined, undefined])
 })

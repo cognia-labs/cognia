@@ -12,12 +12,13 @@ describe("preset-editor-state", () => {
     expect(state.externalAgentPresetId).toBeUndefined()
   })
 
-  it("projects a saved preset, which has no provider of its own", () => {
+  it("projects a saved preset with the provider of its model", () => {
     const preset = {
       id: "p1",
       name: "Reviewer",
       content: "Review.",
       model: "claude-sonnet-4-6",
+      providerId: "anthropic",
       permissionMode: "plan",
       effort: "high",
       isDefault: true,
@@ -29,12 +30,12 @@ describe("preset-editor-state", () => {
       name: "Reviewer",
       content: "Review.",
       model: "claude-sonnet-4-6",
+      providerId: "anthropic",
       permissionMode: "plan",
       effort: "high",
       isDefault: true,
       isFavorite: false,
       skillIds: [],
     })
-    expect(state.providerId).toBeUndefined()
   })
 })

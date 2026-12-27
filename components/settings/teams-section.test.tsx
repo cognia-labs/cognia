@@ -26,6 +26,18 @@ jest.mock("next-intl", () => {
 })
 
 // Sonner is fire-and-forget; mock to spies so we can assert error toasts.
+jest.mock("@/components/shared/model-field", () => ({
+  ModelField: (props: {
+    label: string
+    onChange: (choice: { providerId: string; modelId: string }) => void
+  }) => (
+    <button
+      type="button"
+      aria-label={props.label}
+      onClick={() => props.onChange({ providerId: "openai", modelId: "gpt-5" })}
+    />
+  ),
+}))
 jest.mock("sonner", () => ({
   toast: {
     success: jest.fn(),
@@ -458,7 +470,7 @@ describe("TeamsSection — member overrides", () => {
     expect(screen.getByText(/settings\.teams\.editor\.memberOverrides/)).toBeInTheDocument()
   })
 
-  it("editing a member's role propagates through onPatch", async () => {
+  it("editing a member's role and model propagates through onPatch", async () => {
     const user = userEvent.setup()
     await createTeam({
       name: "Role-Edit",
@@ -473,11 +485,16 @@ describe("TeamsSection — member overrides", () => {
     )
     const roleInput = await screen.findByPlaceholderText("settings.teams.editor.rolePlaceholder")
     await user.type(roleInput, "Critic")
+    await user.click(screen.getByRole("button", { name: "settings.teams.editor.modelOverride" }))
     await user.click(screen.getByRole("button", { name: /settings\.teams\.save/ }))
     await waitFor(async () => {
       const rows = await listTeams()
       const t = rows.find((r) => r.name === "Role-Edit")
-      expect(t?.members[0].role).toBe("Critic")
+      expect(t?.members[0]).toMatchObject({
+        role: "Critic",
+        modelOverride: "gpt-5",
+        providerOverride: "openai",
+      })
     })
   })
 })

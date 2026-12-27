@@ -70,6 +70,7 @@ import {
 } from "@/components/ui/select"
 import { toast } from "@/components/ui/sonner"
 import { cn } from "@/lib/utils"
+import { useModelLabel } from "@/hooks/ai/use-model-label"
 import { PanelTransition } from "@/components/settings/common/panel-transition"
 import {
   SETTINGS_DETAIL_PANE_CLASS,
@@ -98,6 +99,7 @@ type DisplayMode =
       tags?: never
       category?: never
       modelOverride?: never
+      providerOverride?: never
       usageCount?: never
     })
 
@@ -144,6 +146,7 @@ export function CustomModeSettings() {
   const tCommon = useTranslations("common")
   const tSettings = useTranslations("settings")
   const tCustomMode = useTranslations("customModeSettings")
+  const modelLabel = useModelLabel()
 
   // Store
   const {
@@ -745,7 +748,12 @@ export function CustomModeSettings() {
           ) : null}
           {activeMode.modelOverride ? (
             <DetailRow label={tCustomMode("detail.modelOverride")}>
-              <span className="font-mono text-xs">{activeMode.modelOverride}</span>
+              <span className="text-xs">
+                {modelLabel({
+                  model: activeMode.modelOverride,
+                  providerId: activeMode.providerOverride,
+                })}
+              </span>
             </DetailRow>
           ) : null}
           {!activeMode.isBuiltIn && (

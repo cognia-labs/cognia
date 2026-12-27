@@ -17,7 +17,7 @@ import { useSettingsStore } from "@/stores/settings"
 import { resolveUserTimeZone } from "@/lib/profile/timezone"
 import type { GoalDefaults, GoalQuietHours } from "@cognia/plugin-contract/types/goal"
 import { DEFAULT_GOAL_CONFIG } from "@/lib/goal/runtime"
-import { JudgeModelPicker } from "./judge-model-picker"
+import { ModelField } from "@/components/shared/model-field"
 
 /**
  * Edit `AppSettings.goals` — the per-user defaults that apply to every new
@@ -176,11 +176,18 @@ export function GoalDefaultsForm() {
 
         <SettingsBlock title={t("judge.heading")} headingLevel={3}>
           <SettingsField label={t("judge.model")} description={t("judge.modelHint")} stacked>
-            <JudgeModelPicker
+            <ModelField
+              label={t("judge.model")}
               model={draft.judgeModel}
               provider={draft.judgeProvider}
-              onChange={({ model, provider }) =>
-                setDraft({ ...draft, judgeModel: model, judgeProvider: provider })
+              emptyLabel={t("judge.useChatModel")}
+              testId="goal-judge-model-picker"
+              onChange={(choice) =>
+                setDraft({
+                  ...draft,
+                  judgeModel: choice?.modelId,
+                  judgeProvider: choice?.providerId,
+                })
               }
             />
           </SettingsField>

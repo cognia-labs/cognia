@@ -36,6 +36,12 @@ export interface OptionalNumberInputProps extends Omit<
   onCommit: (next: number | undefined) => unknown
 }
 
+/** Reads a limit: no text is no limit, and neither is a negative number. */
+export function nonNegativeOrUndefined(raw: string): number | undefined {
+  const n = raw.trim() === "" ? NaN : Number(raw)
+  return Number.isFinite(n) && n >= 0 ? n : undefined
+}
+
 const formatPlain = (value: number | undefined): string =>
   value === undefined ? "" : String(value)
 

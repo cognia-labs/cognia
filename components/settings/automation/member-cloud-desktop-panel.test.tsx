@@ -13,6 +13,25 @@ jest.mock("next-intl", () => ({
 import { MemberCloudDesktopPanel } from "./member-cloud-desktop-panel"
 
 describe("MemberCloudDesktopPanel", () => {
+  it("never implies a verified desktop or an available operation without proof", async () => {
+    const user = userEvent.setup()
+    render(
+      <MemberCloudDesktopPanel
+        allocationId="alloc_9f2a"
+        stage="pending_reconcile"
+        quoteTotalLabel="$0.68 USD"
+      />
+    )
+    for (const name of ["freezePause", "disconnectKeepsBilling", "reclaimDestroy"]) {
+      expect(screen.getByRole("button", { name })).toBeDisabled()
+    }
+    expect(screen.getByRole("checkbox")).toBeDisabled()
+    await user.click(screen.getByRole("tab", { name: "tabLocalCua" }))
+    expect(screen.queryByText("a12Verified")).not.toBeInTheDocument()
+    expect(screen.queryByText("a12Tampered")).not.toBeInTheDocument()
+    expect(screen.getByText("a12Unknown")).toBeInTheDocument()
+  })
+
   it("separates org cloud desktop, A12 local CUA tamper rejection, and localized platform-ops gate", async () => {
     const user = userEvent.setup()
     const onReclaim = jest.fn()

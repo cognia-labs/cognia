@@ -173,6 +173,7 @@ export function ProjectEnvironmentRuntime({
   const state = useProjectRuntimeEnvironment(
     {
       projectId,
+      environmentId: environment?.id,
       executionRoot,
       project,
       saved: environment?.runtime,

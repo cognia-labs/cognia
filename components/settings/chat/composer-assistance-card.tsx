@@ -18,10 +18,7 @@ import { Switch } from "@/components/ui/switch"
 import { Input } from "@/components/ui/input"
 import { useSettingsStore } from "@/stores/settings/settings-store"
 import { useUIStore, type FollowUpPresentation } from "@/stores/ui/ui-store"
-import {
-  ModelOverrideFields,
-  useUtilityProviderOptions,
-} from "@/components/settings/common/model-override-fields"
+import { ModelField } from "@/components/shared/model-field"
 import type { AppSettings } from "@cognia/agent-config-types"
 
 type ComposerAssistance = NonNullable<AppSettings["composerAssistance"]>
@@ -78,7 +75,6 @@ export function ComposerAssistanceCard() {
   // "spends an agent turn after every reply". See `suggestions.agentFallback`.
   const agentFallbackEnabled = ca.suggestions?.agentFallback === true
   const replyCopilotMemory = ca.replyCopilot?.memory === true
-  const providers = useUtilityProviderOptions()
 
   function update(patch: Partial<ComposerAssistance>): void {
     void save({ composerAssistance: { ...ca, ...patch } })
@@ -225,15 +221,16 @@ export function ComposerAssistanceCard() {
           <Label className="text-sm">{t("assistanceModel.heading")}</Label>
           <p className="text-xs text-muted-foreground">{t("assistanceModel.description")}</p>
         </div>
-        <ModelOverrideFields
-          value={ca.model}
-          providers={providers}
-          onChange={(patch) => update({ model: { ...ca.model, ...patch } })}
-          labels={{
-            provider: t("assistanceModel.provider"),
-            model: t("assistanceModel.model"),
-            useDefault: t("assistanceModel.useDefault"),
-          }}
+        <ModelField
+          label={t("assistanceModel.heading")}
+          provider={ca.model?.providerOverride}
+          model={ca.model?.model}
+          emptyLabel={t("assistanceModel.useDefault")}
+          onChange={(choice) =>
+            update({
+              model: { ...ca.model, providerOverride: choice?.providerId, model: choice?.modelId },
+            })
+          }
         />
       </div>
     </div>

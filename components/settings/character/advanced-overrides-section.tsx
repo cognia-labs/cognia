@@ -23,7 +23,6 @@ import { Badge } from "@/components/ui/badge"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
 import { OptionalNumberInput } from "@/components/settings/common/optional-number-input"
-import { useUtilityProviderOptions } from "@/components/settings/common/model-override-fields"
 import { OUTPUT_STYLE_IDS, type OutputStyleId } from "@/lib/ai/agent/execution/output-styles"
 import { DEFAULT_CATALOG_ID, getCatalog, getRegisteredCatalogIds } from "@/lib/a2ui/catalog"
 import { countAgentOverrides, type AgentOverrides } from "@/lib/agents/agent-overrides"
@@ -78,7 +77,7 @@ export function AdvancedOverridesSection({
 
 /**
  * The controls themselves. Rendered only while the section is open, so the
- * catalog and provider lookups they need never run for a collapsed editor.
+ * catalog lookups they need never run for a collapsed editor.
  */
 export function AdvancedOverridesFields({
   value,
@@ -88,7 +87,6 @@ export function AdvancedOverridesFields({
   const t = useTranslations("settings.characters.editor.advanced")
   const tDefaults = useTranslations("settings.agentRuntimeSection.defaults")
   const tA2UIRuntime = useTranslations("settings.a2ui.runtime")
-  const providers = useUtilityProviderOptions()
 
   const set = <K extends keyof AgentOverrides>(key: K, next: AgentOverrides[K]) =>
     onChange({ ...value, [key]: next })
@@ -108,14 +106,6 @@ export function AdvancedOverridesFields({
       <section className="space-y-3">
         <h4 className="text-xs font-medium">{t("groups.model")}</h4>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <InheritSelect
-            id="agent-override-provider"
-            label={t("provider.label")}
-            description={t("provider.description")}
-            value={value.providerId}
-            options={providers.map((p) => ({ value: p.id, label: p.name }))}
-            onChange={(next) => set("providerId", next)}
-          />
           <div className="space-y-1">
             <Label htmlFor="agent-override-thinking" className="text-xs">
               {t("thinking.label")}

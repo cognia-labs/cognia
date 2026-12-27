@@ -2,6 +2,24 @@ import { act, fireEvent, render, screen } from "@testing-library/react"
 import { GitSection } from "./git-section"
 import { useSettingsStore } from "@/stores/settings"
 
+jest.mock("@/components/shared/model-field", () => ({
+  ModelField: (props: {
+    testId?: string
+    provider?: string
+    model?: string
+    emptyLabel: string
+    onChange: (choice: { providerId: string; modelId: string } | null) => void
+  }) => (
+    <div data-testid={props.testId}>
+      {props.model ? `${props.provider}/${props.model}` : props.emptyLabel}
+      <button onClick={() => props.onChange({ providerId: "deepseek", modelId: "deepseek-chat" })}>
+        pick a model
+      </button>
+      <button onClick={() => props.onChange(null)}>clear the model</button>
+    </div>
+  ),
+}))
+
 function setSettings(commitMessageAI: unknown) {
   act(() => {
     useSettingsStore.setState({ settings: { gitSettings: { commitMessageAI } } as never })
@@ -115,7 +133,43 @@ describe("GitSection", () => {
     )
   })
 
-  it("reveals the review provider override when enabled", () => {
+  it("saves a feature's model together with its provider, and clears both", () => {
+    act(() => {
+      useSettingsStore.setState({
+        settings: {
+          gitSettings: {
+            commitMessageAI: {
+              enabled: true,
+              conventionalCommits: true,
+              providerOverride: "openai",
+              model: "gpt-5",
+            },
+            reviewAI: { enabled: true },
+          },
+        } as never,
+      })
+    })
+    render(<GitSection />)
+    expect(screen.getByTestId("git-ai-model")).toHaveTextContent("openai/gpt-5")
+    const pair = { providerOverride: "deepseek", model: "deepseek-chat" }
+    const [pickForCommit, pickForReview] = screen.getAllByRole("button", { name: "pick a model" })
+    fireEvent.click(pickForCommit)
+    expect(save).toHaveBeenLastCalledWith({
+      gitSettings: expect.objectContaining({ commitMessageAI: expect.objectContaining(pair) }),
+    })
+    fireEvent.click(pickForReview)
+    expect(save).toHaveBeenLastCalledWith({
+      gitSettings: expect.objectContaining({ reviewAI: { enabled: true, ...pair } }),
+    })
+    fireEvent.click(screen.getAllByRole("button", { name: "clear the model" })[0])
+    expect(save).toHaveBeenLastCalledWith({
+      gitSettings: expect.objectContaining({
+        commitMessageAI: expect.objectContaining({ providerOverride: undefined, model: undefined }),
+      }),
+    })
+  })
+
+  it("reveals the review model when enabled", () => {
     act(() => {
       useSettingsStore.setState({
         settings: {
@@ -127,7 +181,7 @@ describe("GitSection", () => {
       })
     })
     render(<GitSection />)
-    expect(screen.getByTestId("git-ai-review-provider")).toBeInTheDocument()
+    expect(screen.getByTestId("git-ai-review-model")).toHaveTextContent("Use conversation default")
   })
 
   it("renders the Panel & workflow card with its guardrail toggles", () => {

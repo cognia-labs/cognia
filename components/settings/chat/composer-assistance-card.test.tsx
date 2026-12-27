@@ -9,6 +9,25 @@ jest.mock("@/stores/settings/settings-store", () => ({
   useSettingsStore: (sel: (s: unknown) => unknown) => sel({ settings: mockSettings, save }),
 }))
 
+jest.mock("@/components/shared/model-field", () => ({
+  ModelField: ({
+    label,
+    onChange,
+  }: {
+    label: string
+    onChange: (choice: { providerId: string; modelId: string } | null) => void
+  }) => (
+    <>
+      <button
+        type="button"
+        aria-label={label}
+        onClick={() => onChange({ providerId: "openai", modelId: "gpt-5" })}
+      />
+      <button type="button" aria-label="use default" onClick={() => onChange(null)} />
+    </>
+  ),
+}))
+
 jest.mock("next-intl", () => ({
   useTranslations: () => (k: string) => k,
 }))
@@ -176,5 +195,23 @@ describe("ComposerAssistanceCard", () => {
     mockSettings = { composerAssistance: { suggestions: { followUps: false } } }
     rerender(<ComposerAssistanceCard />)
     expect(screen.queryByLabelText("followUpPresentation.label")).not.toBeInTheDocument()
+  })
+
+  it("stores the assistance model as a pair, and clears both halves for the default", async () => {
+    const user = userEvent.setup()
+    mockSettings = {
+      composerAssistance: { model: { providerOverride: "anthropic", model: "claude-opus-5" } },
+    }
+    render(<ComposerAssistanceCard />)
+
+    await user.click(screen.getByLabelText("assistanceModel.heading"))
+    expect(save).toHaveBeenLastCalledWith({
+      composerAssistance: { model: { providerOverride: "openai", model: "gpt-5" } },
+    })
+
+    await user.click(screen.getByLabelText("use default"))
+    expect(save).toHaveBeenLastCalledWith({
+      composerAssistance: { model: { providerOverride: undefined, model: undefined } },
+    })
   })
 })

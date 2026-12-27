@@ -14,11 +14,11 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
-import { collectOptions } from "@/components/inbox/provider-model-switcher"
+import { ModelField } from "@/components/shared/model-field"
 import { updateAdapterConfigSection } from "@/lib/db/adapter-instances"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
 import { getDb } from "@/lib/db/schema"
-import type { AppSettings, Character } from "@cognia/agent-config-types"
+import type { Character } from "@cognia/agent-config-types"
 import { EntityPicker } from "./_shared/entity-picker"
 import { TeamPicker } from "./_shared/team-picker"
 
@@ -79,13 +79,6 @@ function AiBindingDefaultsDraft({
   row?: AdapterInstanceRow
 }) {
   const t = useTranslations("settings.connections.aiBindingDefaults")
-  const settings = useLiveQuery<AppSettings | undefined>(
-    () =>
-      typeof window === "undefined"
-        ? Promise.resolve(undefined)
-        : getDb().settings.get("singleton"),
-    []
-  )
   const characters = useLiveQuery<Character[]>(
     () => (typeof window === "undefined" ? Promise.resolve([]) : getDb().characters.toArray()),
     []
@@ -105,12 +98,6 @@ function AiBindingDefaultsDraft({
   }, [])
   const [draft, setDraft] = useState<Draft>(() => fromRow(row))
 
-  const modelOptions = collectOptions(settings)
-  const modelValue =
-    draft.provider || draft.model ? `${draft.provider ?? ""}:${draft.model ?? ""}` : DEFAULT_VALUE
-  const modelKnown = modelOptions.some(
-    (option) => `${option.providerId}:${option.modelId}` === modelValue
-  )
   const workflowItems = useMemo(
     () =>
       (executableWorkflows ?? []).map((workflow) => ({
@@ -216,47 +203,22 @@ function AiBindingDefaultsDraft({
           <>
             <div className="space-y-1">
               <Label htmlFor="ai-binding-model">{t("modelLabel")}</Label>
-              <Select
-                value={modelValue}
-                onValueChange={(next) => {
-                  if (next === DEFAULT_VALUE) {
-                    setDraft((current) => ({ ...current, provider: undefined, model: undefined }))
-                    return
-                  }
-                  const separator = next.indexOf(":")
+              <ModelField
+                id="ai-binding-model"
+                testId="ai-binding-model"
+                label={t("modelLabel")}
+                provider={draft.provider}
+                model={draft.model}
+                emptyLabel={t("modelDefault")}
+                offersRouting
+                onChange={(choice) =>
                   setDraft((current) => ({
                     ...current,
-                    provider: next.slice(0, separator) || undefined,
-                    model: next.slice(separator + 1) || undefined,
+                    provider: choice?.providerId || undefined,
+                    model: choice?.modelId,
                   }))
-                }}
-              >
-                <SelectTrigger id="ai-binding-model" data-testid="ai-binding-model">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent className="max-h-[50vh]">
-                  <SelectItem value={DEFAULT_VALUE}>{t("modelDefault")}</SelectItem>
-                  {!modelKnown && modelValue !== DEFAULT_VALUE && (
-                    <SelectItem
-                      value={modelValue}
-                      className="text-destructive"
-                      data-testid="ai-binding-model-missing"
-                    >
-                      {t("notConfigured", {
-                        id: `${draft.provider ?? "?"} · ${draft.model ?? "?"}`,
-                      })}
-                    </SelectItem>
-                  )}
-                  {modelOptions.map((option) => (
-                    <SelectItem
-                      key={`${option.providerId}:${option.modelId}`}
-                      value={`${option.providerId}:${option.modelId}`}
-                    >
-                      {option.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+                }
+              />
             </div>
             <div className="space-y-1">
               <Label htmlFor="ai-binding-reasoning">{t("reasoningLabel")}</Label>

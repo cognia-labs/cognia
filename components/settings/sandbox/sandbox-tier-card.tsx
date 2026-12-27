@@ -16,7 +16,7 @@ import { saveSettings } from "@/lib/db/settings"
 import { useSettingsStore } from "@/stores/settings"
 import { useSandboxRuntimeAvailability } from "@/hooks/sandbox/use-sandbox-runtime-availability"
 
-const TIER_VALUES = ["os", "microvm"] as const
+const TIER_VALUES = ["os", "microvm", "container"] as const
 type Tier = (typeof TIER_VALUES)[number]
 
 function isTier(value: string): value is Tier {
@@ -41,7 +41,7 @@ export function SandboxTierCard() {
           value={current}
           onValueChange={(value) => {
             if (isTier(value)) {
-              void saveSettings({ sandboxTier: value })
+              void saveSettings({ sandboxTier: value as "os" | "microvm" })
             }
           }}
           aria-labelledby={groupId}
@@ -55,13 +55,17 @@ export function SandboxTierCard() {
                 ? runtime.available
                   ? t("availability.workspaceRequired")
                   : t("availability.adapterMissing")
-                : availability.os.backend.startsWith("windows")
-                  ? t("availability.windowsFilesystemInert")
-                  : runtime.available
+                : tier === "container"
+                  ? runtime.available
                     ? undefined
-                    : availability.os.reason === "probe-failed"
-                      ? t("availability.probeFailed")
-                      : t("availability.probeRequired")
+                    : t("availability.containerUnavailable")
+                  : availability.os.backend.startsWith("windows")
+                    ? t("availability.windowsFilesystemInert")
+                    : runtime.available
+                      ? undefined
+                      : availability.os.reason === "probe-failed"
+                        ? t("availability.probeFailed")
+                        : t("availability.probeRequired")
             return (
               <div key={tier} className="flex items-start gap-3 py-2">
                 <RadioGroupItem

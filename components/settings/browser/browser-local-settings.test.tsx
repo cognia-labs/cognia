@@ -78,6 +78,8 @@ const STATUS = {
   installed: true,
   installing: false,
   chromiumVersion: "140.0.1",
+  chromiumSource: "cognia" as const,
+  chromiumPath: "/data/browser/chromium/chromium-1243/Chromium",
   running: false,
   runtimeStaged: true,
   error: null,
@@ -139,7 +141,7 @@ it("explains itself off the desktop", () => {
 it("shows Chromium, downloads, profile and vault summaries, and refreshes the mirrors", async () => {
   await renderSettings()
   expect(screen.getByTestId("browser-chromium-status")).toHaveTextContent(
-    "Installed · Chromium 140.0.1"
+    "Ready · Chromium 140.0.1"
   )
   expect(screen.getByText("Default")).toBeInTheDocument()
   await waitFor(() =>
@@ -207,11 +209,49 @@ it("uninstalls Chromium and reports the outcome", async () => {
 
 it("offers the install when Chromium is missing", async () => {
   ;(useLocalBrowser as jest.Mock).mockReturnValue(
-    localState({ status: { ...STATUS, installed: false, chromiumVersion: null } })
+    localState({
+      status: {
+        ...STATUS,
+        installed: false,
+        chromiumVersion: null,
+        chromiumSource: null,
+        chromiumPath: null,
+      },
+    })
   )
   await renderSettings()
   expect(screen.getByTestId("browser-chromium-status")).toHaveTextContent("Not installed")
   expect(screen.getByRole("button", { name: "Install Chromium" })).toBeInTheDocument()
+  expect(screen.queryByTestId("browser-chromium-path")).toBeNull()
+  expect(screen.queryByRole("button", { name: "Uninstall" })).toBeNull()
+})
+
+it("names another tool's Chromium, and offers an own copy instead of removing it", async () => {
+  const state = localState({
+    status: {
+      ...STATUS,
+      chromiumVersion: "156.0.8078.4",
+      chromiumSource: "playwright",
+      chromiumPath: "/Users/me/Library/Caches/ms-playwright/chromium-1248/Chromium",
+    },
+  })
+  ;(useLocalBrowser as jest.Mock).mockReturnValue(state)
+  await renderSettings()
+  expect(screen.getByTestId("browser-chromium-status")).toHaveTextContent(
+    "Ready · Chromium 156.0.8078.4"
+  )
+  expect(screen.getByTestId("browser-chromium-path")).toHaveTextContent("ms-playwright")
+  expect(screen.getByText(/the Chromium that Playwright downloaded/)).toBeInTheDocument()
+  expect(screen.queryByRole("button", { name: "Uninstall" })).toBeNull()
+  fireEvent.click(screen.getByRole("button", { name: "Download Cognia's own copy" }))
+  expect(state.install).toHaveBeenCalled()
+})
+
+it("says nothing about Chromium before its status is read", async () => {
+  ;(useLocalBrowser as jest.Mock).mockReturnValue(localState({ status: null }))
+  await renderSettings()
+  expect(screen.queryByTestId("browser-chromium-status")).toBeNull()
+  expect(screen.queryByTestId("browser-chromium-install")).toBeNull()
 })
 
 it("changes, resets and toggles the download folder through Rust", async () => {

@@ -2,35 +2,29 @@
  * @jest-environment jsdom
  */
 
-import { render, screen, fireEvent } from "@testing-library/react"
+import { act, render, screen, fireEvent } from "@testing-library/react"
 
 jest.mock("next-intl", () => ({
   useTranslations: () => (key: string) => key,
-}))
-
-jest.mock("@/lib/ai/providers/anthropic-model-options", () => ({
-  // Options carry their own display name now — the catalog's `name` is a
-  // proper noun that reads the same in both locales, so there is no i18n key
-  // per model id to keep in sync (and four had already gone stale).
-  modelPresetOptions: () => [
-    { id: "claude-sonnet-5", name: "Claude Sonnet 5" },
-    { id: "claude-opus-4-8", name: "Claude Opus 4.8" },
-  ],
-  MODEL_PRESET_VALUES: ["claude-sonnet-5", "claude-opus-4-8"],
 }))
 
 jest.mock("@/lib/ai/agent/execution/permissions/mode-options", () => ({
   PERMISSION_MODE_VALUES: ["default", "acceptEdits", "plan", "bypassPermissions"],
 }))
 
+import { mountWindowedRows } from "@/lib/testing/windowed-rows"
+import { useSettingsStore } from "@/stores/settings"
 import { CapabilitySection } from "./capability-section"
 import { emptyEditorState } from "../preset-editor-state"
+
+mountWindowedRows()
+afterEach(() => act(() => useSettingsStore.setState({ settings: undefined as never })))
 
 describe("CapabilitySection", () => {
   it("renders the system prompt textarea and model/permission/effort selects", () => {
     render(<CapabilitySection state={emptyEditorState()} onPatch={jest.fn()} />)
     expect(screen.getByText("System prompt")).toBeInTheDocument()
-    expect(screen.getByText("Model")).toBeInTheDocument()
+    expect(screen.getByText("editor.model")).toBeInTheDocument()
     expect(screen.getByText("Permission mode")).toBeInTheDocument()
     expect(screen.getByText("Effort")).toBeInTheDocument()
   })
@@ -44,19 +38,32 @@ describe("CapabilitySection", () => {
     expect(onPatch).toHaveBeenCalledWith({ content: "You are a code reviewer." })
   })
 
-  it("invokes onPatch when the custom model input changes", () => {
-    const onPatch = jest.fn()
-    render(<CapabilitySection state={emptyEditorState()} onPatch={onPatch} />)
-    fireEvent.change(screen.getByPlaceholderText("Or paste a model id"), {
-      target: { value: "claude-3-opus" },
+  it("stores the picked model with its provider, and an emptied one with neither", () => {
+    useSettingsStore.setState({
+      settings: {
+        customProviders: [
+          {
+            id: "gw",
+            name: "Gateway",
+            baseURL: "https://gw/v1",
+            apiKey: "k",
+            enabled: true,
+            models: ["alpha"],
+          },
+        ],
+      } as never,
     })
-    expect(onPatch).toHaveBeenCalledWith({ model: "claude-3-opus" })
-  })
+    const onPatch = jest.fn()
+    const { rerender } = render(<CapabilitySection state={emptyEditorState()} onPatch={onPatch} />)
+    fireEvent.click(screen.getByRole("button", { name: "editor.model: editor.useAppDefault" }))
+    fireEvent.click(screen.getByText("alpha"))
+    expect(onPatch).toHaveBeenLastCalledWith({ model: "alpha", providerId: "gw" })
 
-  it("reflects the current model value in the custom input", () => {
-    const state = { ...emptyEditorState(), model: "claude-3-opus" }
-    render(<CapabilitySection state={state} onPatch={jest.fn()} />)
-    expect(screen.getByPlaceholderText("Or paste a model id")).toHaveValue("claude-3-opus")
+    const saved = { ...emptyEditorState(), model: "alpha", providerId: "gw" }
+    rerender(<CapabilitySection state={saved} onPatch={onPatch} />)
+    fireEvent.click(screen.getByRole("button", { name: "editor.model: alpha · Gateway" }))
+    fireEvent.click(screen.getByRole("option", { name: "editor.useAppDefault" }))
+    expect(onPatch).toHaveBeenLastCalledWith({ model: "", providerId: undefined })
   })
 
   it("lets the host replace the model picker and relabel the unset options", () => {
@@ -70,7 +77,7 @@ describe("CapabilitySection", () => {
       />
     )
     expect(screen.getByTestId("host-model-field")).toBeInTheDocument()
-    expect(screen.queryByPlaceholderText("Or paste a model id")).not.toBeInTheDocument()
+    expect(screen.queryByText("editor.model")).not.toBeInTheDocument()
     expect(screen.getByTestId("preset-permission-mode")).toHaveTextContent("Inherit")
     expect(screen.getByTestId("preset-effort")).toHaveTextContent("Inherit")
     expect(screen.getByTestId("capability-parameter-hint")).toHaveTextContent(

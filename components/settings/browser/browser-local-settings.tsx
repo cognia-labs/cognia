@@ -2,8 +2,8 @@
 
 /**
  * Settings → Desktop → Browser (ADR-0201): the pane's default engine, the
- * managed Chromium (install / uninstall / status), where downloads go, where
- * the Chromium profile lives, and the entry points to the password vault and
+ * local Chromium (whose copy is in use, install / uninstall), where downloads go,
+ * where the Chromium profile lives, and the entry points to the password vault and
  * the extension manager.
  *
  * The extension and sign-in counts are read from their Dexie mirrors so they
@@ -17,8 +17,8 @@ import { useTranslations } from "next-intl"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { toast } from "sonner"
 
-import { LocalChromiumInstall } from "@/components/browser/browser-backend-switcher"
 import { BrowserExtensionsPanel } from "@/components/browser/extensions/browser-extensions-panel"
+import { LocalChromiumInstall } from "@/components/browser/local-chromium-install"
 import { BrowserPasswordManager } from "@/components/browser/vault/browser-password-manager"
 import { SettingsBlock } from "@/components/settings/common/settings-block"
 import { Badge } from "@/components/ui/badge"
@@ -178,6 +178,8 @@ export function BrowserLocalSettings({ desktop = isTauri() }: { desktop?: boolea
   }
 
   const installed = local.status?.installed ?? false
+  // Until the first read lands, "Not installed" would be a guess.
+  const chromiumKnown = local.status !== null || local.error !== null
   const installedCandidates = local.userChrome.filter(
     (candidate) => candidate.reason !== "not_installed"
   )
@@ -243,18 +245,29 @@ export function BrowserLocalSettings({ desktop = isTauri() }: { desktop?: boolea
           <h4 id="browser-chromium-heading" className="text-sm font-medium">
             {t("chromium.title")}
           </h4>
-          <Badge
-            variant={installed ? "secondary" : "outline"}
-            data-testid="browser-chromium-status"
-          >
-            {installed
-              ? local.status?.chromiumVersion
-                ? t("chromium.installed", { version: local.status.chromiumVersion })
-                : t("chromium.installedNoVersion")
-              : t("chromium.notInstalled")}
-          </Badge>
+          {chromiumKnown ? (
+            <Badge
+              variant={installed ? "secondary" : "outline"}
+              data-testid="browser-chromium-status"
+            >
+              {installed
+                ? local.status?.chromiumVersion
+                  ? t("chromium.installed", { version: local.status.chromiumVersion })
+                  : t("chromium.installedNoVersion")
+                : t("chromium.notInstalled")}
+            </Badge>
+          ) : null}
         </div>
-        {installed ? (
+        {installed && local.status?.chromiumPath ? (
+          <code
+            className="block truncate rounded bg-muted px-2 py-1 text-xs"
+            data-testid="browser-chromium-path"
+            title={local.status.chromiumPath}
+          >
+            {local.status.chromiumPath}
+          </code>
+        ) : null}
+        {local.status?.chromiumSource === "cognia" ? (
           <Button
             size="sm"
             variant="outline"
@@ -265,9 +278,9 @@ export function BrowserLocalSettings({ desktop = isTauri() }: { desktop?: boolea
             <Trash2Icon className="size-3.5" />
             {t("chromium.uninstall")}
           </Button>
-        ) : (
+        ) : chromiumKnown ? (
           <LocalChromiumInstall local={local} />
-        )}
+        ) : null}
       </section>
 
       <section className="space-y-3 border-t pt-4" aria-labelledby="browser-downloads-heading">

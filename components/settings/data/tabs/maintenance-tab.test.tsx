@@ -147,6 +147,7 @@ const owe = (steps: readonly ResetCleanupStep[], interrupted = false) =>
     interrupted,
     steps: [...steps],
     mcp: null,
+    workflowKeys: null,
   })
 const resetLeaving = (steps: readonly ResetCleanupStep[]) => async () => {
   if (steps.length > 0) owe(steps)

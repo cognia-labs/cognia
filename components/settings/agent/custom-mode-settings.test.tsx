@@ -295,6 +295,7 @@ const polishCustomB: CustomModeConfig = {
   tags: ["beta"],
   permissionMode: "plan",
   modelOverride: "claude-opus-5",
+  providerOverride: "anthropic",
   usageCount: 9,
   createdAt: new Date(1_000),
   updatedAt: new Date(1_000),
@@ -601,11 +602,11 @@ describe("CustomModeSettings — polish-phase", () => {
     const user = userEvent.setup()
     render(<CustomModeSettings />)
     // polish-a sets neither.
-    expect(screen.queryByText("claude-opus-5")).not.toBeInTheDocument()
+    expect(screen.queryByText(/Claude Opus 5/)).not.toBeInTheDocument()
 
     await user.click(screen.getByTestId("custom-mode-row-polish-b"))
     expect(screen.getByText("plan")).toBeInTheDocument()
-    expect(screen.getByText("claude-opus-5")).toBeInTheDocument()
+    expect(screen.getByText("Claude Opus 5 · Anthropic")).toBeInTheDocument()
   })
 
   it("filters by category and re-sorts the rail", async () => {

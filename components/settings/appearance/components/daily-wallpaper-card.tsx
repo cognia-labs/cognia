@@ -15,7 +15,7 @@
 //     own".
 
 import { useState } from "react"
-import { useFormatter, useTranslations } from "next-intl"
+import { useTranslations } from "next-intl"
 import { AlertTriangleIcon, CheckCircle2Icon, GlobeIcon, RefreshCwIcon } from "lucide-react"
 import { AppearanceToggleRow as ToggleRow } from "./appearance-toggle-row"
 
@@ -33,6 +33,7 @@ import {
 import { Slider } from "@/components/ui/slider"
 import { Switch } from "@/components/ui/switch"
 import { Spinner } from "@/components/ui/spinner"
+import { useTimeAgo } from "@/hooks/ui/use-time-ago"
 import { cn, responsiveSelectClass } from "@/lib/utils"
 import {
   BING_MARKETS,
@@ -56,7 +57,7 @@ export interface DailyWallpaperCardProps {
 
 export function DailyWallpaperCard({ daily, onChange, onFetchNow }: DailyWallpaperCardProps) {
   const t = useTranslations("settings.appearance.wallpaper.daily")
-  const format = useFormatter()
+  const ago = useTimeAgo()
   const [fetching, setFetching] = useState(false)
 
   const merged = { ...DEFAULT_DAILY_WALLPAPER, ...daily }
@@ -370,7 +371,7 @@ export function DailyWallpaperCard({ daily, onChange, onFetchNow }: DailyWallpap
                 <CheckCircle2Icon className="mt-0.5 size-3 shrink-0" />
                 <span>
                   {t("lastFetched", {
-                    when: format.relativeTime(new Date(merged.lastFetchedAt)),
+                    when: ago(new Date(merged.lastFetchedAt)),
                   })}
                 </span>
               </p>
