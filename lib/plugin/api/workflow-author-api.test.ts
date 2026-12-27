@@ -538,6 +538,24 @@ describe("createWorkflowAuthorAPI", () => {
     expect(await api.emitWaitEvent({ key: "ready", source: "plugin" })).toBe(waitEvent)
     expect(emitWorkflowWaitEvent).toHaveBeenCalledWith(waitEvent)
   })
+
+  it("keeps the id a plugin gives a wake, inside that plugin's own namespace", async () => {
+    jest.mocked(createWorkflowWaitEvent).mockClear()
+    const send = (pluginId: string, id?: string) =>
+      createWorkflowAuthorAPI(pluginId).emitWaitEvent({
+        key: "ready",
+        source: "p",
+        ...(id && { id }),
+      })
+    await send("alpha", "order-1")
+    await send("alpha", "order-1")
+    await send("beta", "order-1")
+    await send("alpha")
+    const ids = jest.mocked(createWorkflowWaitEvent).mock.calls.map(([input]) => input.id)
+    expect(ids[0]).toBe(ids[1])
+    expect(ids[2]).not.toBe(ids[0])
+    expect(ids[3]).toBeUndefined()
+  })
 })
 
 it("pins host-resolved publications for plugin-created workflow approval bindings", async () => {

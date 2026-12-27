@@ -111,7 +111,14 @@ export interface StageWorkflowProposalInput {
 }
 
 export interface EmitPluginWorkflowWaitEventInput {
+  /**
+   * Names this event among the plugin's own. Pass the same id when sending
+   * again after an unclear answer: the first event is returned and no second
+   * wait wakes. Without one every call is a new event.
+   */
+  id?: string
   key: string
+  /** Addresses the event: only a wait with the same id takes it. */
   correlationId?: string
   source: string
   data?: unknown

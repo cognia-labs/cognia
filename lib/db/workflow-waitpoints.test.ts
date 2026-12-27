@@ -374,6 +374,127 @@ describe("workflow waitpoint persistence", () => {
     ).resolves.toMatchObject({ status: "resolved", resolution: { eventId: "ev" } })
   })
 
+  it("gives an addressed event only to the wait with that correlation id", async () => {
+    const wait = (overrides: Partial<WorkflowWaitpoint>) =>
+      createWorkflowWaitpoint(waitpoint({ kind: "event_wait", key: "paid", ...overrides }))
+    const emit = (id: string, correlationId?: string) =>
+      emitWorkflowWaitEvent(
+        createWorkflowWaitEvent({
+          id,
+          key: "paid",
+          source: "shop",
+          emittedAt: 1_600,
+          ...(correlationId ? { correlationId } : {}),
+        })
+      )
+    await wait({ id: "general", createdAt: 1_000 })
+    await wait({ id: "order-42", correlationId: "order-42", createdAt: 1_100 })
+
+    expect(await emit("for-42", "order-42")).toMatchObject({ consumedByWaitpointId: "order-42" })
+    // Nobody waits for order 43 yet: the event stays for the wait it names.
+    expect((await emit("for-43", "order-43")).consumedByWaitpointId).toBeUndefined()
+    expect(await getWorkflowWaitpoint("general")).toMatchObject({ status: "pending" })
+    expect(await wait({ id: "order-43", correlationId: "order-43" })).toMatchObject({
+      status: "resolved",
+      resolution: { eventId: "for-43" },
+    })
+    expect(await emit("for-all")).toMatchObject({ consumedByWaitpointId: "general" })
+  })
+
+  it("lets the wait finish a delivery that stopped after the event was claimed", async () => {
+    await createWorkflowWaitpoint(waitpoint({ id: "w", kind: "event_wait", key: "deploy" }))
+    jest.mocked(getNativeWorkflowWaitpoint).mockRejectedValueOnce(new Error("bridge gone"))
+
+    // The event is stored and taken, so the emitter has nothing to send again.
+    expect(
+      await emitWorkflowWaitEvent(
+        createWorkflowWaitEvent({ id: "ev", key: "deploy", source: "ci", emittedAt: 1_600 })
+      )
+    ).toMatchObject({ consumedByWaitpointId: "w" })
+    expect(await getDb().workflowWaitpoints.get("w")).toMatchObject({ status: "pending" })
+
+    expect(await getWorkflowWaitpoint("w")).toMatchObject({
+      status: "resolved",
+      resolution: { outcome: "event", eventId: "ev" },
+    })
+  })
+
+  it("finishes a stopped delivery when the same event is sent again", async () => {
+    await createWorkflowWaitpoint(waitpoint({ id: "w", kind: "event_wait", key: "deploy" }))
+    await createWorkflowWaitpoint(
+      waitpoint({ id: "next", kind: "event_wait", key: "deploy", createdAt: 2_000 })
+    )
+    const event = createWorkflowWaitEvent({
+      id: "ev",
+      key: "deploy",
+      source: "ci",
+      emittedAt: 1_600,
+    })
+    jest.mocked(getNativeWorkflowWaitpoint).mockRejectedValueOnce(new Error("bridge gone"))
+    await emitWorkflowWaitEvent(event)
+
+    expect(await emitWorkflowWaitEvent(event)).toMatchObject({ consumedByWaitpointId: "w" })
+    expect(await getDb().workflowWaitpoints.get("w")).toMatchObject({ status: "resolved" })
+    // One event, one wait, however often it is sent.
+    await emitWorkflowWaitEvent(event)
+    expect(await getDb().workflowWaitpoints.get("next")).toMatchObject({ status: "pending" })
+  })
+
+  it("gives a claimed event on when its wait was cancelled before the decision", async () => {
+    await createWorkflowWaitpoint(waitpoint({ id: "w", kind: "event_wait", key: "deploy" }))
+    const event = createWorkflowWaitEvent({
+      id: "ev",
+      key: "deploy",
+      source: "ci",
+      emittedAt: 1_600,
+    })
+    jest.mocked(getNativeWorkflowWaitpoint).mockRejectedValueOnce(new Error("bridge gone"))
+    await emitWorkflowWaitEvent(event)
+    await cancelWorkflowWaitpoint("w", "run-cancelled", 2_000)
+
+    expect(
+      await createWorkflowWaitpoint(waitpoint({ id: "later", kind: "event_wait", key: "deploy" }))
+    ).toMatchObject({ status: "resolved", resolution: { eventId: "ev" } })
+  })
+
+  it("reports an event it could store but not hand on", async () => {
+    await createWorkflowWaitpoint(waitpoint({ id: "w", kind: "event_wait", key: "deploy" }))
+    const event = createWorkflowWaitEvent({
+      id: "ev",
+      key: "deploy",
+      source: "ci",
+      emittedAt: 1_600,
+    })
+    jest
+      .spyOn(getDb().workflowWaitEvents, "put")
+      .mockImplementationOnce(() => Promise.reject(new Error("disk full")) as never)
+    await expect(emitWorkflowWaitEvent(event)).rejects.toThrow("disk full")
+    expect(await emitWorkflowWaitEvent(event)).toMatchObject({ consumedByWaitpointId: "w" })
+  })
+
+  it("opens one transaction for the event it takes, not one per unrelated event", async () => {
+    const other = (index: number) =>
+      createWorkflowWaitEvent({
+        id: `other-${index}`,
+        key: "paid",
+        correlationId: `order-${index}`,
+        source: "shop",
+        emittedAt: 1_600 + index,
+      })
+    await getDb().workflowWaitEvents.bulkAdd(Array.from({ length: 200 }, (_, i) => other(i)))
+    await getDb().workflowWaitEvents.bulkAdd([
+      { ...other(0), id: "second", correlationId: "mine", emittedAt: 1_700 },
+      { ...other(0), id: "zz-first", correlationId: "mine", emittedAt: 1_650 },
+    ])
+    const transactions = jest.spyOn(getDb(), "transaction")
+    const stored = await createWorkflowWaitpoint(
+      waitpoint({ id: "w", kind: "event_wait", key: "paid", correlationId: "mine" })
+    )
+    expect(stored).toMatchObject({ resolution: { eventId: "zz-first" } })
+    // Store the wait, claim the event, decide the wait.
+    expect(transactions).toHaveBeenCalledTimes(3)
+  })
+
   it("refuses a human decision that arrives after the deadline, even with no waiter alive", async () => {
     await createWorkflowWaitpoint(waitpoint({ id: "late", expiresAt: 5_000 }))
 

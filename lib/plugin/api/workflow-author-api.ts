@@ -435,7 +435,17 @@ export function createWorkflowAuthorAPI(pluginId?: string): PluginWorkflowAuthor
       await recordInChannel(input)
     },
     buildApprovalSurface,
-    emitWaitEvent: (input) => emitWorkflowWaitEvent(createWorkflowWaitEvent(input)),
+    emitWaitEvent: ({ id, key, correlationId, source, data }) =>
+      emitWorkflowWaitEvent(
+        createWorkflowWaitEvent({
+          // The plugin's own namespace: its id cannot name another's event.
+          ...(id ? { id: `wfe_plugin:${pluginId ?? "host"}:${id}` } : {}),
+          key,
+          ...(correlationId ? { correlationId } : {}),
+          source,
+          ...(data !== undefined ? { data } : {}),
+        })
+      ),
   }
 }
 

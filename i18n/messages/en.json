@@ -75240,6 +75240,7 @@
           "requireHostReady": "Require target Host ready",
           "title": "Production promotion gates"
         },
+        "promotionStale": "The version, production or the promotion gate changed while it was being checked. Nothing was published. Try again.",
         "publish": "Publish",
         "publishStaging": "Publish to staging",
         "publishVersion": "Publish this version",
@@ -79399,7 +79400,7 @@
       },
       "wait": {
         "correlationId": {
-          "hint": "Optional. Routes the wake to this run only, when several runs wait on the same event name.",
+          "hint": "Optional. With a key, this step takes only events sent with the same key. Without one, it takes only events sent without a key.",
           "label": "Correlation key"
         },
         "durationMs": {
