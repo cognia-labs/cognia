@@ -277,14 +277,19 @@ export async function writeProviderSecrets(
 }
 
 /**
- * Stage `secrets` under a new revision without disturbing this database's live
- * committed credentials. Call {@link commitStagedProviderSecrets} after the
+ * Stage `secrets` under a new revision without disturbing the credentials the
+ * persisted row names. Call {@link commitStagedProviderSecrets} after the
  * Dexie transaction commits, or {@link discardStagedProviderSecrets} if it
  * fails or aborts.
+ *
+ * `row` is that row's pointer. When it names a revision that was stored but
+ * never committed (the process ended in between), that one is the live one, and
+ * dropping it for the new one would bring older keys back.
  */
 export async function stageProviderSecrets(
   dbName: string,
-  secrets: SettingsSecretSet
+  secrets: SettingsSecretSet,
+  row: ProviderSecretsRef | undefined
 ): Promise<ProviderSecretsRef> {
   let existing: ProviderSecretBlob | null
   try {
@@ -295,11 +300,12 @@ export async function stageProviderSecrets(
     throw new ProviderSecretStoreUnavailableError(error)
   }
   const rev = newRevision()
+  const live = matchRevision(existing, row?.rev ?? "") ?? existing
   const blob: ProviderSecretBlob = {
     v: 1,
     db: dbName,
-    rev: existing?.rev ?? "",
-    secrets: existing ? existing.secrets : emptySecretSet(),
+    rev: live?.rev ?? "",
+    secrets: live?.secrets ?? emptySecretSet(),
     staged: { rev, secrets: normalizeSecretSet(secrets) },
   }
   try {

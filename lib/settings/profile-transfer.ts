@@ -75,7 +75,7 @@ export function settingsForBackup(row: AppSettings, includeApiKey: boolean): App
 
 /**
  * Provider connections are carried by the dedicated Provider export
- * (`components/settings/provider/provider-import-export.tsx`), which has a
+ * (`lib/settings/provider-transfer.ts`), which has a
  * per-row schema, conflict resolution and keeps destination credentials. A
  * preferences profile neither writes nor accepts them: the importer has no
  * merge that would keep the destination's keys, so carrying them here only

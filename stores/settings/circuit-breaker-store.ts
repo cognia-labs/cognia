@@ -6,12 +6,9 @@
  * Per-DEPLOYMENT fault tolerance (`providerId::modelId[::keyId]` keys — see
  * `types/provider/deployment.ts`). `record{Success,Failure}` (from
  * `lib/claude/provider-telemetry.ts`) drive the pure FSM in
- * `lib/ai/providers/circuit-breaker-machine`; the routing engine drops a
- * deployment from rotation when its breaker is open, and provider-level reads
- * reduce across the provider's deployments (best state wins) so one tripped
- * model does not blackhole the whole provider. When `enabled` is false the
- * store is inert (records no-op, everything available) so reliability routing
- * is strictly opt-in. In-memory only (non-persisted).
+ * `@cognia/provider-core/providers/circuit-breaker-machine`; routing reads the
+ * result through `lib/ai/routing/breaker-state.ts`. When `enabled` is false
+ * records do nothing. It is on by default. In-memory only (non-persisted).
  */
 
 import { create } from "zustand"
@@ -38,15 +35,15 @@ import {
 export type { CircuitBreakerConfig, CircuitBreakerStateValue }
 
 /**
- * The store extends the canonical `CircuitBreakerStoreState` (record/getState/
- * isAvailable/reset/updateConfig) with the global enable flag + default config
- * the settings UI binds to.
+ * The store extends the canonical `CircuitBreakerStoreState` with the global
+ * enable flag and the default config the settings UI binds to.
  */
 interface CircuitBreakerStore extends CircuitBreakerStoreState {
   enabled: boolean
   settings: CircuitBreakerConfig
   setEnabled: (enabled: boolean) => void
-  setSettings: (patch: Partial<CircuitBreakerConfig>) => void
+  /** The persisted defaults; a field they leave out has the built-in value. */
+  setSettings: (config: Partial<CircuitBreakerConfig>) => void
 }
 
 /** Store key for a record; unencodable ids fall back to the raw providerId. */
@@ -70,72 +67,38 @@ export function keyBelongsToProvider(key: string, providerId: string): boolean {
 function ensureBreaker(
   breakers: Record<string, ProviderCircuitBreaker>,
   deploymentKey: string,
-  providerId: string,
-  settings: CircuitBreakerConfig,
-  providerConfigs: Record<string, Partial<CircuitBreakerConfig>>
+  providerId: string
 ): ProviderCircuitBreaker {
   return (
     breakers[deploymentKey] ?? {
       providerId,
       deploymentKey,
-      config: { ...settings, ...providerConfigs[providerId] },
       state: { ...INITIAL_CIRCUIT_BREAKER_STATE },
     }
   )
-}
-
-const STATE_RANK: Record<CircuitBreakerStateValue, number> = {
-  closed: 0,
-  "half-open": 1,
-  open: 2,
 }
 
 export const useCircuitBreakerStore = create<CircuitBreakerStore>((set, get) => ({
   enabled: false,
   settings: DEFAULT_CIRCUIT_BREAKER_CONFIG,
   breakers: {},
-  providerConfigs: {},
 
   setEnabled: (enabled) => set({ enabled }),
-  setSettings: (patch) => set((s) => ({ settings: { ...s.settings, ...patch } })),
-
-  getState: (providerId) => {
-    const s = get()
-    const now = Date.now()
-    // Best state across the provider's deployments wins (closed > half-open >
-    // open): the provider stays routable while any of its models is healthy.
-    let best: CircuitBreakerStateValue | null = null
-    for (const b of Object.values(s.breakers)) {
-      if (!keyBelongsToProvider(b.deploymentKey, providerId)) continue
-      const v = currentStateValue(b.state, b.config, now)
-      if (best === null || STATE_RANK[v] < STATE_RANK[best]) best = v
-      if (best === "closed") break
-    }
-    return best ?? "closed"
-  },
+  setSettings: (config) => set({ settings: { ...DEFAULT_CIRCUIT_BREAKER_CONFIG, ...config } }),
 
   getDeploymentState: (deploymentKey) => {
-    const b = get().breakers[deploymentKey]
+    const s = get()
+    const b = s.breakers[deploymentKey]
     if (!b) return "closed"
-    return currentStateValue(b.state, b.config, Date.now())
-  },
-
-  isAvailable: (providerId) => {
-    if (!get().enabled) return true
-    return get().getState(providerId) !== "open"
-  },
-
-  isDeploymentAvailable: (deploymentKey) => {
-    if (!get().enabled) return true
-    return get().getDeploymentState(deploymentKey) !== "open"
+    return currentStateValue(b.state, s.settings, Date.now())
   },
 
   recordSuccess: (providerId, opts) => {
     if (!get().enabled) return
     const key = deploymentKeyFor(providerId, opts)
     set((s) => {
-      const b = ensureBreaker(s.breakers, key, providerId, s.settings, s.providerConfigs)
-      const state = machineRecordSuccess(b.state, b.config, Date.now())
+      const b = ensureBreaker(s.breakers, key, providerId)
+      const state = machineRecordSuccess(b.state, s.settings, Date.now())
       return { breakers: { ...s.breakers, [key]: { ...b, state } } }
     })
   },
@@ -144,8 +107,8 @@ export const useCircuitBreakerStore = create<CircuitBreakerStore>((set, get) => 
     if (!get().enabled) return
     const key = deploymentKeyFor(providerId, opts)
     set((s) => {
-      const b = ensureBreaker(s.breakers, key, providerId, s.settings, s.providerConfigs)
-      const state = machineRecordFailure(b.state, b.config, Date.now(), {
+      const b = ensureBreaker(s.breakers, key, providerId)
+      const state = machineRecordFailure(b.state, s.settings, Date.now(), {
         retryAfterMs: opts?.retryAfterMs,
       })
       return { breakers: { ...s.breakers, [key]: { ...b, state } } }
@@ -162,16 +125,5 @@ export const useCircuitBreakerStore = create<CircuitBreakerStore>((set, get) => 
       return { breakers }
     }),
 
-  resetAll: () => set({ breakers: {}, providerConfigs: {} }),
-
-  updateConfig: (providerId, config) =>
-    set((s) => {
-      const merged = { ...s.providerConfigs[providerId], ...config }
-      const breakers = { ...s.breakers }
-      for (const [key, b] of Object.entries(s.breakers)) {
-        if (!keyBelongsToProvider(key, providerId)) continue
-        breakers[key] = { ...b, config: { ...b.config, ...config } }
-      }
-      return { breakers, providerConfigs: { ...s.providerConfigs, [providerId]: merged } }
-    }),
+  resetAll: () => set({ breakers: {} }),
 }))

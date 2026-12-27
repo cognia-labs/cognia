@@ -19,13 +19,6 @@ import { getBuiltInProviderCatalog } from "@cognia/provider-types/built-in-provi
 import { putDerivedProfiles } from "@/lib/db/provider-profiles"
 import { getDb } from "@/lib/db/schema"
 
-/** The settings keys whose change makes a re-derivation necessary. */
-export function touchesProviderConfiguration(
-  patch: Partial<Record<keyof AppSettings, unknown>>
-): boolean {
-  return "providerSettings" in patch || "customProviders" in patch
-}
-
 /**
  * Last written derivation, per database. The active account/runtime target
  * selects a different database (`activateAccountDatabase`), and each one holds
@@ -69,9 +62,13 @@ async function currentStoreHash(db: ProfileDb): Promise<string> {
  * Re-derive profiles from the post-save settings and persist when changed.
  * Returns the new profileVersion, or null when nothing changed. Errors are
  * the caller's to handle (the settings save path wraps this fire-and-forget).
+ *
+ * `db` is the database the settings were read from. An account switch while
+ * this runs must not move the write to the next account's store.
  */
 export async function syncProviderProfilesFromSettings(
-  settings: Pick<AppSettings, "providerSettings" | "customProviders">
+  settings: Pick<AppSettings, "providerSettings" | "customProviders">,
+  db: ProfileDb = getDb()
 ): Promise<number | null> {
   const derived = deriveProfiles({
     catalog: getBuiltInProviderCatalog(),
@@ -81,21 +78,16 @@ export async function syncProviderProfilesFromSettings(
   })
   const nextHash = stableJson(derived)
 
-  const db = getDb()
-  const dbKey = db.name
-  let lastHash = lastDerivationHashByDb.get(dbKey)
+  let lastHash = lastDerivationHashByDb.get(db.name)
   if (lastHash === undefined) {
     // First sync against this database: compare with what its store already
     // holds so a reload doesn't burn a version on identical content.
     lastHash = await currentStoreHash(db)
-    lastDerivationHashByDb.set(dbKey, lastHash)
+    lastDerivationHashByDb.set(db.name, lastHash)
   }
   if (nextHash === lastHash) return null
 
-  const version = await putDerivedProfiles(derived)
-  // Record against the database the profiles were derived for; if the active
-  // database changed during the write, the next sync re-reads its own store.
-  if (getDb().name === dbKey) lastDerivationHashByDb.set(dbKey, nextHash)
-  else lastDerivationHashByDb.delete(dbKey)
+  const version = await putDerivedProfiles(derived, db)
+  lastDerivationHashByDb.set(db.name, nextHash)
   return version
 }

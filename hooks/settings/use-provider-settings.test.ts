@@ -29,7 +29,7 @@ interface SettingsLike {
   setProviderUIPreferences: jest.Mock
   setProviderConfig: jest.Mock
   setDefaultProvider: jest.Mock
-  upsertCustomProvider: jest.Mock
+  updateCustomProvider: jest.Mock
   removeCustomProvider: jest.Mock
 }
 
@@ -49,12 +49,39 @@ const settingsState: SettingsLike = {
   setProviderUIPreferences: jest.fn().mockResolvedValue(undefined),
   setProviderConfig: jest.fn().mockResolvedValue(undefined),
   setDefaultProvider: jest.fn().mockResolvedValue(undefined),
-  upsertCustomProvider: jest.fn().mockResolvedValue(undefined),
+  updateCustomProvider: jest.fn().mockResolvedValue(undefined),
   removeCustomProvider: jest.fn().mockResolvedValue(undefined),
 }
 
+const providerEditsSettled = jest.fn(async () => {})
+
+/** Like the store: a patch that is a function gets the row as it is, and null writes nothing. */
+function onRow(write: jest.Mock, rowOf: (id: string) => unknown) {
+  return async (id: string, patch: unknown) => {
+    const fields = typeof patch === "function" ? patch(rowOf(id)) : patch
+    if (fields !== null) await write(id, fields)
+  }
+}
+
+const mockStore = () => ({
+  ...settingsState,
+  providerEditsSettled,
+  setProviderConfig: setProviderConfigOnRow,
+  updateCustomProvider: updateCustomProviderOnRow,
+})
+const setProviderConfigOnRow = onRow(
+  settingsState.setProviderConfig,
+  (id) => settingsState.settings?.providerSettings[id]
+)
+const updateCustomProviderOnRow = onRow(settingsState.updateCustomProvider, (id) =>
+  settingsState.settings?.customProviders.find((provider) => provider.id === id)
+)
+
 jest.mock("@/stores/settings", () => ({
-  useSettingsStore: <T>(selector: (s: SettingsLike) => T): T => selector(settingsState),
+  useSettingsStore: Object.assign(
+    <T>(selector: (s: ReturnType<typeof mockStore>) => T): T => selector(mockStore()),
+    { getState: () => mockStore() }
+  ),
 }))
 
 const testProviderConnection = jest.fn<Promise<ApiTestResult>, [string, string, string?]>()
@@ -86,6 +113,10 @@ jest.mock("@cognia/provider-core/providers/model-discovery", () => ({
 const subscriptionCredential = jest.fn()
 jest.mock("@/lib/ai/providers/provider-attempt-options", () => ({
   resolveSubscriptionProviderCredential: (...args: unknown[]) => subscriptionCredential(...args),
+}))
+const verdict = jest.fn(async (..._args: unknown[]) => undefined)
+jest.mock("@/lib/ai/routing/provider-credential", () => ({
+  recordCredentialVerdict: (...args: unknown[]) => verdict(...args),
 }))
 jest.mock("@/lib/share/hash", () => ({
   sha256Hex: async (value: string) =>
@@ -183,26 +214,12 @@ describe("useProviderSettings — mutations delegate to store", () => {
     expect(settingsState.setProviderConfig).toHaveBeenCalledWith("openai", { apiKey: "new" })
   })
 
-  it("updateCustomProvider merges patch and calls upsert", async () => {
+  it("updateCustomProvider merges in the store, not from its own render", async () => {
     const { result } = renderHook(() => useProviderSettings())
     await act(async () => {
       await result.current.updateCustomProvider("cp1", { apiKey: "new" })
     })
-    expect(settingsState.upsertCustomProvider).toHaveBeenCalledWith({
-      id: "cp1",
-      baseURL: "https://x",
-      apiKey: "new",
-      apiProtocol: "openai",
-      isCustom: true,
-    })
-  })
-
-  it("updateCustomProvider is a noop for unknown id", async () => {
-    const { result } = renderHook(() => useProviderSettings())
-    await act(async () => {
-      await result.current.updateCustomProvider("missing", { apiKey: "x" })
-    })
-    expect(settingsState.upsertCustomProvider).not.toHaveBeenCalled()
+    expect(settingsState.updateCustomProvider).toHaveBeenCalledWith("cp1", { apiKey: "new" })
   })
 
   it("removeCustomProvider delegates", async () => {
@@ -427,9 +444,9 @@ describe("useProviderSettings — testCustomProvider", () => {
     expect(result.current.customTestResults.cp1).toBe("success")
     expect(result.current.customTestMessages.cp1).toBe("yay")
     expect(result.current.testingCustomProviders.cp1).toBe(false)
-    expect(settingsState.upsertCustomProvider).toHaveBeenCalledWith(
+    expect(settingsState.updateCustomProvider).toHaveBeenCalledWith(
+      "cp1",
       expect.objectContaining({
-        id: "cp1",
         verificationStatus: "verified",
         lastVerifiedAt: expect.any(Number),
         verificationMessage: "yay",
@@ -450,9 +467,9 @@ describe("useProviderSettings — testCustomProvider", () => {
     })
     expect(result.current.customTestResults.cp1).toBe("error")
     expect(result.current.customTestMessages.cp1).toBe("nope")
-    expect(settingsState.upsertCustomProvider).toHaveBeenCalledWith(
+    expect(settingsState.updateCustomProvider).toHaveBeenCalledWith(
+      "cp1",
       expect.objectContaining({
-        id: "cp1",
         verificationStatus: "unverified",
         lastVerifiedAt: expect.any(Number),
         verificationMessage: "nope",
@@ -540,6 +557,37 @@ describe("useProviderSettings — testCustomProvider", () => {
       { "x-tenant": "acme" },
       "gw"
     )
+  })
+})
+
+describe("what a test says about the credential it used", () => {
+  beforeEach(() => verdict.mockClear())
+
+  const test = async (result: ApiTestResult) => {
+    testProviderConnection.mockResolvedValueOnce(result)
+    const { result: hook } = renderHook(() => useProviderSettings())
+    await act(() => hook.current.testProvider("openai"))
+    return verdict.mock.calls
+  }
+
+  it("takes back a refusal when the key works", async () => {
+    expect(await test({ success: true, message: "ok", authoritative: true })).toEqual([
+      ["openai", { key: "k1" }, { refused: false }],
+    ])
+  })
+
+  it("keeps a refusal the provider gave", async () => {
+    const message = "API error: 401 — invalid api key"
+    expect(await test({ success: false, message, authoritative: true })).toEqual([
+      ["openai", { key: "k1" }, { refused: true, error: message }],
+    ])
+  })
+
+  it.each([
+    [{ success: false, message: "API error: 503" }],
+    [{ success: true, message: "format only", authoritative: false, outcome: "limited" as const }],
+  ])("learns nothing from %j", async (result) => {
+    expect(await test(result)).toEqual([])
   })
 })
 
@@ -757,16 +805,19 @@ it("projects custom subscription readiness without leaking the vault credential 
     { "X-Tenant": "tenant" },
     "custom-vault"
   )
-  const saved = settingsState.upsertCustomProvider.mock.calls.at(-1)?.[0]
+  const saved = settingsState.updateCustomProvider.mock.calls.at(-1)?.[1]
   expect(saved.verificationStatus).toBe("verified")
-  expect(saved.apiKey).toBeUndefined()
+  expect(saved).not.toHaveProperty("apiKey")
   expect(JSON.stringify(saved)).not.toContain("vault-custom-secret")
   // The fingerprint binds to the vault credential's identity, never the secret.
   const fingerprint = JSON.parse(saved.verificationFingerprint)
-  expect(fingerprint.verificationContract).toBe("provider-connectivity-v3")
+  expect(fingerprint.verificationContract).toBe("provider-connectivity-v4")
   expect(fingerprint.credential).toEqual(expect.any(String))
   expect(saved.verificationFingerprint).not.toBe(
-    buildProviderVerificationFingerprint({ ...saved, apiKey: "vault-custom-secret" })
+    buildProviderVerificationFingerprint({
+      ...settingsState.settings!.customProviders[0],
+      apiKey: "vault-custom-secret",
+    })
   )
 })
 
@@ -809,7 +860,7 @@ it("discards custom subscription test results when its credential changes during
     complete({ success: true, message: "Old success", outcome: "verified" })
     await pending
   })
-  expect(settingsState.upsertCustomProvider).not.toHaveBeenCalled()
+  expect(settingsState.updateCustomProvider).not.toHaveBeenCalled()
   expect(result.current.customTestResults["custom-vault"]).toBeUndefined()
   expect(result.current.readinessCustomProviders?.["custom-vault"].apiKey).toBeUndefined()
 })
@@ -917,9 +968,10 @@ describe("subscription-only provider credential isolation", () => {
       await act(async () => {
         await result.current.testProvider(id)
       })
+      // Rotation is on, so the next turn sends a pooled key; the test does too.
       expect(testCustomProviderConnectionByProtocol).toHaveBeenCalledWith(
         "https://metered.example/v1",
-        "stale-metered-key",
+        "stale-pooled-key",
         "anthropic",
         "coding-model",
         { Authorization: "Bearer stale-auth-header" },
@@ -1067,8 +1119,12 @@ it("keeps a successful result when persisting verification refreshes the store",
 it("keeps custom success when persisting verification refreshes the store", async () => {
   testCustomProviderConnectionByProtocol.mockResolvedValue({ success: true, message: "Connected" })
   const { result, rerender } = renderHook(() => useProviderSettings())
-  settingsState.upsertCustomProvider.mockImplementationOnce(async (updated) => {
-    settingsState.settings = { ...settingsState.settings!, customProviders: [updated] }
+  settingsState.updateCustomProvider.mockImplementationOnce(async (_id, patch) => {
+    const [row] = settingsState.settings!.customProviders
+    settingsState.settings = {
+      ...settingsState.settings!,
+      customProviders: [{ ...row, ...patch }],
+    }
     rerender()
   })
   let outcome: ApiTestResult | null = null
@@ -1162,4 +1218,144 @@ it("does not persist a probe result into a different Host context", async () => 
   })
   expect(settingsState.setProviderConfig).not.toHaveBeenCalled()
   clearActiveRuntimeTargetContext()
+})
+
+describe("a test and the row it was made for", () => {
+  const region = (name: string) => ({
+    providerId: "bedrock",
+    enabled: true,
+    defaultModel: "m",
+    bedrock: { authMode: "default-chain" as const, region: name },
+  })
+
+  it("writes discovery and verification in one patch", async () => {
+    settingsState.settings!.providerSettings.bedrock = region("us-east-1")
+    testAndDiscoverBedrock.mockResolvedValue({
+      test: { success: true, outcome: "verified", message: "ok" },
+      models: [{ id: "us-only", name: "US" }],
+    })
+    const { result } = renderHook(() => useProviderSettings())
+    await act(async () => {
+      await result.current.testProvider("bedrock")
+    })
+    expect(settingsState.setProviderConfig).toHaveBeenCalledTimes(1)
+    expect(settingsState.setProviderConfig).toHaveBeenCalledWith(
+      "bedrock",
+      expect.objectContaining({
+        discoveredModels: [{ id: "us-only", name: "US" }],
+        verificationStatus: "verified",
+      })
+    )
+  })
+
+  it("does not store models listed by a region the row has left", async () => {
+    settingsState.settings!.providerSettings.bedrock = region("us-east-1")
+    let answer!: (value: unknown) => void
+    testAndDiscoverBedrock.mockReturnValue(new Promise((resolve) => (answer = resolve)))
+    const { result } = renderHook(() => useProviderSettings())
+    await act(async () => {
+      const pending = result.current.testProvider("bedrock")
+      await waitFor(() => expect(testAndDiscoverBedrock).toHaveBeenCalled())
+      settingsState.settings!.providerSettings.bedrock = region("eu-west-1")
+      answer({
+        test: { success: true, outcome: "verified", message: "ok" },
+        models: [{ id: "us-only", name: "US" }],
+      })
+      await expect(pending).resolves.toBeNull()
+    })
+    expect(settingsState.setProviderConfig).not.toHaveBeenCalled()
+  })
+
+  it("tests the custom provider as it is when its turn comes and writes only what it learned", async () => {
+    testCustomProviderConnectionByProtocol.mockResolvedValue({ success: true, message: "ok" })
+    const { result } = renderHook(() => useProviderSettings())
+    // What a batch captured at its start; the row changes before its turn.
+    const testFromTheFirstRender = result.current.testCustomProvider
+    settingsState.settings!.customProviders = [
+      { id: "cp1", baseURL: "https://moved", apiKey: "ck2", apiProtocol: "openai" },
+    ]
+    await act(async () => {
+      await testFromTheFirstRender("cp1")
+    })
+    expect(testCustomProviderConnectionByProtocol).toHaveBeenCalledWith(
+      "https://moved",
+      "ck2",
+      "openai",
+      undefined,
+      undefined,
+      "cp1"
+    )
+    const [, patch] = settingsState.updateCustomProvider.mock.calls[0]
+    expect(Object.keys(patch).sort()).toEqual([
+      "healthStatus",
+      "lastVerifiedAt",
+      "verificationFingerprint",
+      "verificationMessage",
+      "verificationStatus",
+    ])
+  })
+
+  it("waits for the edit that the same click saves", async () => {
+    providerEditsSettled.mockImplementationOnce(async () => {
+      settingsState.settings!.providerSettings.openai = {
+        apiKey: "typed",
+        baseURL: "https://api.openai.com",
+      }
+    })
+    testProviderConnection.mockResolvedValue({ success: true, message: "ok" })
+    const { result } = renderHook(() => useProviderSettings())
+    await act(async () => {
+      await expect(result.current.testProvider("openai")).resolves.toMatchObject({ success: true })
+    })
+    expect(testProviderConnection.mock.calls[0][1]).toBe("typed")
+  })
+})
+
+describe("the account a subscription provider is signed in with", () => {
+  const vault = async (id: string) =>
+    id === "codex" ? { apiKey: "vault-secret", baseURL: "https://account.example" } : null
+  const codexKey = (result: { current: ReturnType<typeof useProviderSettings> }) =>
+    result.current.readinessProviderSettings?.codex?.apiKey
+
+  beforeEach(() => {
+    settingsState.settings!.providerSettings.codex = { enabled: true, apiKey: "" }
+    subscriptionCredential.mockImplementation(vault)
+  })
+
+  it("stays shown while a provider edit asks the vault again", async () => {
+    const seen: (string | undefined)[] = []
+    const { result, rerender } = renderHook(() => {
+      const value = useProviderSettings()
+      seen.push(value.readinessProviderSettings?.codex?.apiKey)
+      return value
+    })
+    await waitFor(() => expect(codexKey(result)).toMatch(/^subscription:/))
+    const before = codexKey(result)
+    seen.length = 0
+
+    settingsState.settings = {
+      ...settingsState.settings!,
+      providerSettings: {
+        ...settingsState.settings!.providerSettings,
+        openai: { apiKey: "k2" },
+        codex: { enabled: false, apiKey: "" },
+      },
+    }
+    await act(async () => rerender())
+    expect(new Set(seen)).toEqual(new Set([before]))
+    // The rest of the row is the current one, not the one the vault was asked for.
+    expect(result.current.readinessProviderSettings?.codex.enabled).toBe(false)
+  })
+
+  it("is not shown over a key the user typed", async () => {
+    const { result, rerender } = renderHook(() => useProviderSettings())
+    await waitFor(() => expect(codexKey(result)).toMatch(/^subscription:/))
+    settingsState.settings = {
+      ...settingsState.settings!,
+      providerSettings: { codex: { enabled: true, apiKey: "typed" } },
+    }
+    rerender()
+    expect(codexKey(result)).toBe("typed")
+    await act(async () => {})
+  })
 })

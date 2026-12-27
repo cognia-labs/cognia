@@ -10,6 +10,7 @@ import {
   createDefaultSearchUsageEntry,
   createDefaultSearchUsageStats,
 } from "@cognia/web-search/types"
+import type { UserProviderSettings } from "@cognia/provider-types/provider"
 import { getProviderHealth, resetProviderHealth } from "@cognia/web-search/provider-health"
 import { defaultThemeColors } from "@/lib/appearance/theme-token-catalog"
 import { DEFAULT_BACKGROUND_SETTINGS } from "@cognia/plugin-contract/types/appearance/index"
@@ -17,25 +18,47 @@ import { freshInstallWebReader } from "@/lib/web/reader/reader-settings"
 
 // ---- Mocks ----
 
-jest.mock("@/lib/db/settings", () => ({
-  getSettings: jest.fn(),
-  saveSettings: jest.fn(),
-  addAlwaysAllow: jest.fn(),
-  removeAlwaysAllow: jest.fn(),
-  // Consumed by profile-transfer (dynamically imported by resetSettings).
-  DEFAULTS: {
-    id: "singleton",
-    updatedAt: 0,
-    installUuid: "uuid",
-    apiKey: "secret",
-    apiBaseUrl: "https://x",
-    theme: "system",
-    language: "en",
-  },
-}))
+/**
+ * Provider and routing edits are functions of the stored row. While a describe
+ * calls {@link storedRowIsStoreRow}, the row on screen is also the stored one:
+ * the save mock gets the patch such a function works out for it, and is not
+ * called when the function writes nothing.
+ */
+let mockStoredRow: (() => unknown) | null = null
 
+jest.mock("@/lib/db/settings", () => {
+  const saveSettingsMock = jest.fn()
+  return {
+    getSettings: jest.fn(),
+    saveSettingsMock,
+    saveSettings: (input: unknown, ...rest: unknown[]) => {
+      if (typeof input !== "function" || !mockStoredRow) return saveSettingsMock(input, ...rest)
+      const row = mockStoredRow()
+      const patch = input(row)
+      return patch === null ? Promise.resolve(row) : saveSettingsMock(patch, ...rest)
+    },
+    addAlwaysAllow: jest.fn(),
+    removeAlwaysAllow: jest.fn(),
+    // Consumed by profile-transfer (dynamically imported by resetSettings).
+    DEFAULTS: {
+      id: "singleton",
+      updatedAt: 0,
+      installUuid: "uuid",
+      apiKey: "secret",
+      apiBaseUrl: "https://x",
+      theme: "system",
+      language: "en",
+    },
+  }
+})
+
+// This suite has no database; `settings-store.providers.test.ts` clears the real row.
+jest.mock("@/lib/modules/ports", () => ({
+  ...jest.requireActual("@/lib/modules/ports"),
+  loadPort: jest.fn(async () => null),
+}))
+jest.mock("@/lib/ai/routing/alias-authority", () => ({ aliasesFollowHost: jest.fn(() => false) }))
 jest.mock("@/lib/ai/providers/sidecar-credentials", () => ({
-  setApiKey: jest.fn(),
   setProviderEnv: jest.fn(),
 }))
 jest.mock("@/lib/native/local-runtime", () => ({
@@ -51,6 +74,7 @@ jest.mock("@/lib/platform/window-role", () => ({
   isSecondaryOverlayRole: (role: string) => role === "overlay",
 }))
 import { getWindowRole } from "@/lib/platform/window-role"
+import { aliasesFollowHost } from "@/lib/ai/routing/alias-authority"
 
 const dispatchDiagnosticMock = jest.fn()
 jest.mock("@/lib/diagnostics/bus", () => ({
@@ -69,16 +93,21 @@ jest.mock("@/lib/plugin/messaging/message-bus", () => {
 })
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const dbSettings = require("@/lib/db/settings") as {
+const mockedSettingsModule = require("@/lib/db/settings") as {
   getSettings: jest.Mock
-  saveSettings: jest.Mock
+  saveSettingsMock: jest.Mock
   addAlwaysAllow: jest.Mock
   removeAlwaysAllow: jest.Mock
+}
+const dbSettings = {
+  getSettings: mockedSettingsModule.getSettings,
+  saveSettings: mockedSettingsModule.saveSettingsMock,
+  addAlwaysAllow: mockedSettingsModule.addAlwaysAllow,
+  removeAlwaysAllow: mockedSettingsModule.removeAlwaysAllow,
 }
 const ipc = {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   ...(require("@/lib/ai/providers/sidecar-credentials") as {
-    setApiKey: jest.Mock
     setProviderEnv: jest.Mock
   }),
   // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -109,6 +138,19 @@ const baseSettings = (overrides: Partial<AppSettings> = {}): AppSettings => ({
   },
   ...overrides,
 })
+
+/** See {@link mockStoredRow}. */
+function storedRowIsStoreRow() {
+  beforeEach(() => {
+    mockStoredRow = () => useSettingsStore.getState().settings ?? baseSettings()
+  })
+}
+
+/** The row a load reads, and works its repairs out on. */
+function storedRowIs(row: AppSettings) {
+  dbSettings.getSettings.mockResolvedValue(row)
+  mockStoredRow = () => row
+}
 
 const RESET = {
   settings: null,
@@ -141,10 +183,13 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  mockStoredRow = null
   jest.restoreAllMocks()
 })
 
 describe("account-scoped custom provider configuration", () => {
+  storedRowIsStoreRow()
+
   const provider = {
     id: "custom-siwc-test",
     customName: "ChatGPT",
@@ -287,7 +332,7 @@ describe("account-scoped custom provider configuration", () => {
       })
     )
     await rejection
-    expect(useSettingsStore.getState().settings).toBe(nextAccount)
+    expect(useSettingsStore.getState().settings).toEqual(nextAccount)
   })
 
   it("pins a scoped provider config write to its account: refused before the save, unpublished after it", async () => {
@@ -326,13 +371,13 @@ describe("account-scoped custom provider configuration", () => {
     useSettingsStore.setState({ settings: nextAccount })
     release(baseSettings({}))
     await rejection
-    expect(useSettingsStore.getState().settings).toBe(nextAccount)
+    expect(useSettingsStore.getState().settings).toEqual(nextAccount)
   })
 })
 
 async function waitForSaveStart() {
-  for (let index = 0; index < 10 && dbSettings.saveSettings.mock.calls.length === 0; index++)
-    await Promise.resolve()
+  for (let index = 0; index < 50 && dbSettings.saveSettings.mock.calls.length === 0; index++)
+    await new Promise((resolve) => setTimeout(resolve, 0))
   expect(dbSettings.saveSettings).toHaveBeenCalledTimes(1)
 }
 
@@ -359,23 +404,44 @@ describe("load", () => {
     )
     await useSettingsStore.getState().load()
     expect(useSettingsStore.getState().loaded).toBe(true)
-    expect(ipc.setApiKey).not.toHaveBeenCalled()
+    expect(ipc.setProviderEnv).not.toHaveBeenCalled()
     expect(applyProxyToRustMock).not.toHaveBeenCalled()
   })
 
-  it("fetches settings and pushes the api key", async () => {
-    dbSettings.getSettings.mockResolvedValue(baseSettings({ apiKey: "sk-x" }))
+  it("hands the Host the Anthropic row's key with its address and headers", async () => {
+    const providerSettings: AppSettings["providerSettings"] = {
+      anthropic: {
+        providerId: "anthropic",
+        enabled: true,
+        defaultModel: "",
+        apiKey: "FAKE-ROW",
+        baseURL: "https://relay.example/v1",
+        customHeaders: { "X-Team": "one" },
+      },
+    }
+    // The top-level key is no relay's: `activeProviderId` names none.
+    dbSettings.getSettings.mockResolvedValue(baseSettings({ apiKey: "FAKE-OLD", providerSettings }))
     tauri.isTauri.mockReturnValue(true)
-    ipc.setApiKey.mockResolvedValue(undefined)
+    ipc.setProviderEnv.mockResolvedValue(undefined)
 
     await act(async () => {
       await useSettingsStore.getState().load()
     })
 
-    const s = useSettingsStore.getState()
-    expect(s.loaded).toBe(true)
-    expect(s.settings?.apiKey).toBe("sk-x")
-    expect(ipc.setApiKey).toHaveBeenCalledWith("sk-x")
+    expect(useSettingsStore.getState().loaded).toBe(true)
+    expect(ipc.setProviderEnv.mock.calls).toEqual([
+      ["FAKE-ROW", "https://relay.example/v1", { "X-Team": "one" }],
+    ])
+  })
+
+  it("clears what another account left in the Host when this one has no Anthropic key", async () => {
+    dbSettings.getSettings.mockResolvedValue(baseSettings())
+    tauri.isTauri.mockReturnValue(true)
+    ipc.setProviderEnv.mockResolvedValue(undefined)
+    await act(async () => {
+      await useSettingsStore.getState().load()
+    })
+    expect(ipc.setProviderEnv.mock.calls).toEqual([[null, null, {}]])
   })
 
   it("short-circuits if already loaded", async () => {
@@ -446,19 +512,19 @@ describe("load", () => {
     expect(s.loadError).toBeNull()
   })
 
-  it("does not push apiKey down to Tauri when not in Tauri", async () => {
-    dbSettings.getSettings.mockResolvedValue(baseSettings({ apiKey: "sk-y" }))
+  it("does not push the Anthropic connection when not in Tauri", async () => {
+    dbSettings.getSettings.mockResolvedValue(baseSettings())
     tauri.isTauri.mockReturnValue(false)
     await act(async () => {
       await useSettingsStore.getState().load()
     })
-    expect(ipc.setApiKey).not.toHaveBeenCalled()
+    expect(ipc.setProviderEnv).not.toHaveBeenCalled()
   })
 
-  it("warns when ipc.setApiKey throws during load", async () => {
-    dbSettings.getSettings.mockResolvedValue(baseSettings({ apiKey: "sk-x" }))
+  it("warns when the Host takes no connection during load", async () => {
+    dbSettings.getSettings.mockResolvedValue(baseSettings())
     tauri.isTauri.mockReturnValue(true)
-    ipc.setApiKey.mockRejectedValue(new Error("ipc dead"))
+    ipc.setProviderEnv.mockRejectedValue(new Error("ipc dead"))
     await act(async () => {
       await useSettingsStore.getState().load()
     })
@@ -466,8 +532,8 @@ describe("load", () => {
     expect(useSettingsStore.getState().loaded).toBe(true)
   })
 
-  it("seeds default tier mappings on load for a fresh user and persists them", async () => {
-    dbSettings.getSettings.mockResolvedValue(
+  it("leaves the tier aliases to the routing runtime, which can tell who is ready", async () => {
+    storedRowIs(
       baseSettings({
         modelMappings: undefined,
         providerSettings: {
@@ -476,20 +542,24 @@ describe("load", () => {
       })
     )
     tauri.isTauri.mockReturnValue(false)
-    dbSettings.saveSettings.mockImplementation(async (p) => baseSettings(p))
 
+    // Every window loads settings, a pet or tray window too.
     await act(async () => {
       await useSettingsStore.getState().load()
     })
+    expect(dbSettings.saveSettings).not.toHaveBeenCalled()
+    expect(useSettingsStore.getState().settings?.modelMappings).toBeUndefined()
 
-    const saved = dbSettings.saveSettings.mock.calls[0]?.[0]
-    expect(saved?.modelMappings?.length).toBeGreaterThan(0)
-    expect(saved?.modelMappings?.some((m: { alias: string }) => m.alias === "fast")).toBe(true)
-    expect(useSettingsStore.getState().settings?.modelMappings?.length).toBeGreaterThan(0)
+    await act(async () => {
+      await useSettingsStore.getState().refreshTierMappings()
+    })
+    const aliases = useSettingsStore.getState().settings?.modelMappings?.map(({ alias }) => alias)
+    expect(aliases).toContain("fast")
+    expect(dbSettings.saveSettings).toHaveBeenCalledTimes(1)
   })
 
   it("does NOT reseed mappings on load when the user already has some", async () => {
-    dbSettings.getSettings.mockResolvedValue(
+    storedRowIs(
       baseSettings({
         modelMappings: [
           {
@@ -505,22 +575,18 @@ describe("load", () => {
       })
     )
     tauri.isTauri.mockReturnValue(false)
-    dbSettings.saveSettings.mockImplementation(async (p) => baseSettings(p))
 
     await act(async () => {
       await useSettingsStore.getState().load()
     })
 
-    // No saveSettings call carries modelMappings (nothing to persist).
-    for (const call of dbSettings.saveSettings.mock.calls) {
-      expect(call[0]?.modelMappings).toBeUndefined()
-    }
+    expect(dbSettings.saveSettings).not.toHaveBeenCalled()
   })
 
   it("repairs orphaned importedVscodeThemes on load and persists the cleanup", async () => {
     // Two import rows, but only one has a matching customTheme — the
     // other is a leftover from the historical saveSettings race.
-    dbSettings.getSettings.mockResolvedValue(
+    storedRowIs(
       baseSettings({
         customThemes: [
           {
@@ -550,7 +616,6 @@ describe("load", () => {
       })
     )
     tauri.isTauri.mockReturnValue(false)
-    dbSettings.saveSettings.mockImplementation(async (p) => baseSettings(p))
 
     await act(async () => {
       await useSettingsStore.getState().load()
@@ -711,44 +776,6 @@ describe("save", () => {
     })
   })
 
-  it("serializes partial updater settings without losing rapid changes", async () => {
-    const initialUpdates = { ...DEFAULT_UPDATE_SETTINGS }
-    const settings = baseSettings({ updates: initialUpdates })
-    useSettingsStore.setState({ settings })
-    const commit = mockUpdaterWrites(settings)
-    let releaseFirst!: () => void
-    const write = commit.getMockImplementation()!
-    commit.mockImplementationOnce(
-      (patch) =>
-        new Promise((resolve) => {
-          releaseFirst = () => resolve(write(patch))
-        })
-    )
-
-    const first = useSettingsStore.getState().saveUpdateSettings({ autoDownload: true })
-    const second = useSettingsStore.getState().saveUpdateSettings({ useProxy: false })
-    for (
-      let attempt = 0;
-      attempt < 5 && dbSettings.saveSettings.mock.calls.length === 0;
-      attempt++
-    ) {
-      await Promise.resolve()
-    }
-    expect(dbSettings.saveSettings).toHaveBeenCalledTimes(1)
-
-    releaseFirst()
-    await first
-    await second
-
-    expect(commit).toHaveBeenNthCalledWith(1, {
-      updates: { ...initialUpdates, autoDownload: true },
-      updateCenter: { ...DEFAULT_UPDATE_CENTER_SETTINGS, backgroundDownloadDesktop: true },
-    })
-    expect(commit).toHaveBeenNthCalledWith(2, {
-      updates: { ...initialUpdates, autoDownload: true, useProxy: false },
-    })
-  })
-
   it("continues the updater settings queue after a failed write", async () => {
     const initialUpdates = { ...DEFAULT_UPDATE_SETTINGS }
     const settings = baseSettings({ updates: initialUpdates })
@@ -808,6 +835,19 @@ describe("resetSettings", () => {
     })
     expect(dbSettings.saveSettings).toHaveBeenLastCalledWith({ theme: "system" })
   })
+
+  it.each([
+    [false, ["theme", "modelMappings"]],
+    [true, ["theme"]],
+  ])("resets the aliases of this device, and never a Host's (paired: %s)", async (paired, keys) => {
+    jest.mocked(aliasesFollowHost).mockReturnValue(paired)
+    dbSettings.saveSettings.mockResolvedValue(baseSettings({}))
+    await act(async () => {
+      await useSettingsStore.getState().resetSettings(["theme", "modelMappings"])
+    })
+    expect(Object.keys(dbSettings.saveSettings.mock.calls.at(-1)?.[0] as object)).toEqual(keys)
+    jest.mocked(aliasesFollowHost).mockReturnValue(false)
+  })
 })
 
 // ---- setPluginSecurityPosture ----
@@ -850,6 +890,8 @@ describe("toggleAlwaysAllow", () => {
 // ---- setBuiltinToolEnabled ----
 
 describe("setBuiltinToolEnabled", () => {
+  storedRowIsStoreRow()
+
   beforeEach(() => {
     // Hydrate the store with a baseline settings row.
     useSettingsStore.setState({ settings: baseSettings(), loaded: true })
@@ -930,9 +972,8 @@ describe("setBuiltinToolEnabled", () => {
     })
   })
 
-  it("hydrates from disk if no settings cached in store", async () => {
+  it("starts from the stored row when the store has not loaded yet", async () => {
     useSettingsStore.setState({ settings: null, loaded: false })
-    dbSettings.getSettings.mockResolvedValue(baseSettings())
     const after = baseSettings({
       builtinTools: {
         fileExtras: false,
@@ -946,8 +987,9 @@ describe("setBuiltinToolEnabled", () => {
     await act(async () => {
       await useSettingsStore.getState().setBuiltinToolEnabled("fileExtras", false)
     })
-    expect(dbSettings.getSettings).toHaveBeenCalled()
-    expect(dbSettings.saveSettings).toHaveBeenCalled()
+    expect(dbSettings.saveSettings).toHaveBeenCalledWith({
+      builtinTools: expect.objectContaining({ fileExtras: false, git: true }),
+    })
   })
 })
 
@@ -1169,6 +1211,8 @@ describe("setWebToolsAllowPrivateHosts / setWebToolsAlwaysDistill", () => {
 // ---- setSkillToolEnabled / setSlashCommandToolEnabled ----
 
 describe("self-invocation tool toggles", () => {
+  storedRowIsStoreRow()
+
   beforeEach(() => {
     useSettingsStore.setState({ settings: baseSettings(), loaded: true })
     dbSettings.saveSettings.mockImplementation(async (patch) => baseSettings(patch))
@@ -1263,78 +1307,6 @@ describe("self-invocation tool toggles", () => {
   })
 })
 
-// ---- setApiKey ----
-
-describe("setApiKey", () => {
-  beforeEach(() => {
-    dbSettings.saveSettings.mockResolvedValue(baseSettings({ apiKey: "sk-new" }))
-  })
-
-  it("trims the key and writes through Dexie", async () => {
-    tauri.isTauri.mockReturnValue(false)
-    await act(async () => {
-      await useSettingsStore.getState().setApiKey("  sk-new  ")
-    })
-    expect(dbSettings.saveSettings).toHaveBeenCalledWith({ apiKey: "sk-new" })
-  })
-
-  it("normalises empty / whitespace-only keys to undefined", async () => {
-    tauri.isTauri.mockReturnValue(false)
-    dbSettings.saveSettings.mockResolvedValue(baseSettings({ apiKey: undefined }))
-    await act(async () => {
-      await useSettingsStore.getState().setApiKey("   ")
-    })
-    expect(dbSettings.saveSettings).toHaveBeenCalledWith({ apiKey: undefined })
-
-    await act(async () => {
-      await useSettingsStore.getState().setApiKey(null)
-    })
-    expect(dbSettings.saveSettings).toHaveBeenCalledWith({ apiKey: undefined })
-  })
-
-  it("calls restartSidecar when the key actually changed (Tauri)", async () => {
-    tauri.isTauri.mockReturnValue(true)
-    ipc.setApiKey.mockResolvedValue(undefined)
-    ipc.restartSidecar.mockResolvedValue(undefined)
-    useSettingsStore.setState({ settings: baseSettings({ apiKey: "old" }) })
-    await act(async () => {
-      await useSettingsStore.getState().setApiKey("sk-new")
-    })
-    expect(ipc.setApiKey).toHaveBeenCalledWith("sk-new")
-    expect(ipc.restartSidecar).toHaveBeenCalledTimes(1)
-  })
-
-  it("does NOT call restartSidecar when the key did not change", async () => {
-    tauri.isTauri.mockReturnValue(true)
-    dbSettings.saveSettings.mockResolvedValue(baseSettings({ apiKey: "same" }))
-    useSettingsStore.setState({ settings: baseSettings({ apiKey: "same" }) })
-    await act(async () => {
-      await useSettingsStore.getState().setApiKey("same")
-    })
-    expect(ipc.restartSidecar).not.toHaveBeenCalled()
-  })
-
-  it("does NOT call ipc.setApiKey or restartSidecar when not in Tauri", async () => {
-    tauri.isTauri.mockReturnValue(false)
-    await act(async () => {
-      await useSettingsStore.getState().setApiKey("sk-x")
-    })
-    expect(ipc.setApiKey).not.toHaveBeenCalled()
-    expect(ipc.restartSidecar).not.toHaveBeenCalled()
-  })
-
-  it("warns when restartSidecar rejects", async () => {
-    tauri.isTauri.mockReturnValue(true)
-    ipc.setApiKey.mockResolvedValue(undefined)
-    ipc.restartSidecar.mockRejectedValue(new Error("sidecar gone"))
-    useSettingsStore.setState({ settings: baseSettings({ apiKey: "old" }) })
-    await act(async () => {
-      await useSettingsStore.getState().setApiKey("sk-new")
-    })
-    expect(console.warn).toHaveBeenCalled()
-  })
-})
-
 // ---- setProviderConfig / setDefaultProvider — Anthropic sidecar restart ----
 //
 // Regression coverage for the bug where editing a built-in provider's
@@ -1343,6 +1315,18 @@ describe("setApiKey", () => {
 // only reads env at process spawn) kept using the stale value indefinitely.
 
 describe("setProviderConfig — anthropic env push + debounced restart", () => {
+  storedRowIsStoreRow()
+
+  const keyed = (row: Partial<UserProviderSettings> = {}): AppSettings["providerSettings"] => ({
+    anthropic: {
+      providerId: "anthropic",
+      enabled: true,
+      defaultModel: "",
+      apiKey: "FAKE-ROW",
+      ...row,
+    },
+  })
+
   beforeEach(() => {
     jest.useFakeTimers()
   })
@@ -1356,7 +1340,9 @@ describe("setProviderConfig — anthropic env push + debounced restart", () => {
     tauri.isTauri.mockReturnValue(true)
     ipc.setProviderEnv.mockResolvedValue(undefined)
     ipc.restartSidecar.mockResolvedValue(undefined)
-    useSettingsStore.setState({ settings: baseSettings({ defaultProvider: "anthropic" }) })
+    useSettingsStore.setState({
+      settings: baseSettings({ defaultProvider: "anthropic", providerSettings: keyed() }),
+    })
     dbSettings.saveSettings.mockImplementation(async (patch) =>
       baseSettings({ defaultProvider: "anthropic", ...patch })
     )
@@ -1367,7 +1353,9 @@ describe("setProviderConfig — anthropic env push + debounced restart", () => {
         .setProviderConfig("anthropic", { baseURL: "https://restart-1.example.com" })
     })
 
-    expect(ipc.setProviderEnv).toHaveBeenCalledWith(null, "https://restart-1.example.com")
+    expect(ipc.setProviderEnv.mock.calls).toEqual([
+      ["FAKE-ROW", "https://restart-1.example.com", {}],
+    ])
     expect(ipc.restartSidecar).not.toHaveBeenCalled()
 
     jest.advanceTimersByTime(800)
@@ -1379,7 +1367,9 @@ describe("setProviderConfig — anthropic env push + debounced restart", () => {
     tauri.isTauri.mockReturnValue(true)
     ipc.setProviderEnv.mockResolvedValue(undefined)
     ipc.restartSidecar.mockResolvedValue(undefined)
-    useSettingsStore.setState({ settings: baseSettings({ defaultProvider: "anthropic" }) })
+    useSettingsStore.setState({
+      settings: baseSettings({ defaultProvider: "anthropic", providerSettings: keyed() }),
+    })
     dbSettings.saveSettings.mockImplementation(async (patch) =>
       baseSettings({ defaultProvider: "anthropic", ...patch })
     )
@@ -1406,7 +1396,9 @@ describe("setProviderConfig — anthropic env push + debounced restart", () => {
     tauri.isTauri.mockReturnValue(true)
     ipc.setProviderEnv.mockResolvedValue(undefined)
     ipc.restartSidecar.mockResolvedValue(undefined)
-    useSettingsStore.setState({ settings: baseSettings({ defaultProvider: "anthropic" }) })
+    useSettingsStore.setState({
+      settings: baseSettings({ defaultProvider: "anthropic", providerSettings: keyed() }),
+    })
     dbSettings.saveSettings.mockImplementation(async (patch) =>
       baseSettings({ defaultProvider: "anthropic", ...patch })
     )
@@ -1447,8 +1439,7 @@ describe("setProviderConfig — anthropic env push + debounced restart", () => {
       })
     )
 
-    // Switching the default to anthropic restarts immediately AND records the
-    // applied env via markAnthropicEnvApplied.
+    // Switching the default to anthropic restarts immediately.
     await act(async () => {
       await useSettingsStore.getState().setDefaultProvider("anthropic")
     })
@@ -1484,27 +1475,86 @@ describe("setProviderConfig — anthropic env push + debounced restart", () => {
     expect(ipc.restartSidecar).not.toHaveBeenCalled()
   })
 
-  it("does NOT push env when anthropic is edited but is not the active default provider", async () => {
+  it("keeps the Host's copy current without a restart while another provider is the default", async () => {
     tauri.isTauri.mockReturnValue(true)
-    useSettingsStore.setState({ settings: baseSettings({ defaultProvider: "openrouter" }) })
+    ipc.setProviderEnv.mockResolvedValue(undefined)
+    useSettingsStore.setState({
+      settings: baseSettings({ defaultProvider: "openrouter", providerSettings: keyed() }),
+    })
     dbSettings.saveSettings.mockImplementation(async (patch) =>
       baseSettings({ defaultProvider: "openrouter", ...patch })
     )
 
     await act(async () => {
-      await useSettingsStore
-        .getState()
-        .setProviderConfig("anthropic", { baseURL: "https://not-default.example.com" })
+      await useSettingsStore.getState().setProviderConfig("anthropic", {
+        baseURL: "https://not-default.example.com",
+        customHeaders: { "X-Team": "two" },
+      })
     })
     jest.advanceTimersByTime(800)
 
-    expect(ipc.setProviderEnv).not.toHaveBeenCalled()
+    expect(ipc.setProviderEnv.mock.calls).toEqual([
+      ["FAKE-ROW", "https://not-default.example.com", { "X-Team": "two" }],
+    ])
     expect(ipc.restartSidecar).not.toHaveBeenCalled()
+  })
+
+  it("takes a removed key away from the Host and the running process", async () => {
+    tauri.isTauri.mockReturnValue(true)
+    ipc.setProviderEnv.mockResolvedValue(undefined)
+    ipc.restartSidecar.mockResolvedValue(undefined)
+    useSettingsStore.setState({
+      settings: baseSettings({ defaultProvider: "openrouter", providerSettings: keyed() }),
+    })
+    dbSettings.saveSettings.mockImplementation(async (patch) =>
+      baseSettings({ defaultProvider: "openrouter", ...patch })
+    )
+
+    await act(async () => {
+      await useSettingsStore.getState().setProviderConfig("anthropic", { apiKey: "" })
+    })
+    jest.advanceTimersByTime(800)
+
+    expect(ipc.setProviderEnv.mock.calls).toEqual([[null, null, {}]])
+    expect(ipc.restartSidecar).toHaveBeenCalledTimes(1)
+  })
+
+  it("ends an active CC Switch relay when the row's key is edited", async () => {
+    tauri.isTauri.mockReturnValue(true)
+    ipc.setProviderEnv.mockResolvedValue(undefined)
+    ipc.restartSidecar.mockResolvedValue(undefined)
+    useSettingsStore.setState({
+      settings: baseSettings({
+        defaultProvider: "anthropic",
+        activeProviderId: "ccswitch:claude:relay",
+        apiKey: "FAKE-RELAY",
+        apiBaseUrl: "https://relay.example/v1",
+        providerSettings: keyed({ apiKey: "FAKE-RELAY", baseURL: "https://relay.example/v1" }),
+      }),
+    })
+    dbSettings.saveSettings.mockImplementation(async (patch) =>
+      baseSettings({ defaultProvider: "anthropic", ...patch })
+    )
+
+    await act(async () => {
+      await useSettingsStore
+        .getState()
+        .setProviderConfig("anthropic", { apiKey: "FAKE-MINE", baseURL: "" })
+    })
+
+    expect(useSettingsStore.getState().settings).toMatchObject({
+      activeProviderId: undefined,
+      apiKey: undefined,
+      apiBaseUrl: undefined,
+    })
+    expect(ipc.setProviderEnv.mock.calls).toEqual([["FAKE-MINE", null, {}]])
   })
 
   it("does NOT push env or restart when not in Tauri", async () => {
     tauri.isTauri.mockReturnValue(false)
-    useSettingsStore.setState({ settings: baseSettings({ defaultProvider: "anthropic" }) })
+    useSettingsStore.setState({
+      settings: baseSettings({ defaultProvider: "anthropic", providerSettings: keyed() }),
+    })
     dbSettings.saveSettings.mockImplementation(async (patch) =>
       baseSettings({ defaultProvider: "anthropic", ...patch })
     )
@@ -1522,7 +1572,9 @@ describe("setProviderConfig — anthropic env push + debounced restart", () => {
 
   it("does NOT push env when the patch touches neither apiKey nor baseURL", async () => {
     tauri.isTauri.mockReturnValue(true)
-    useSettingsStore.setState({ settings: baseSettings({ defaultProvider: "anthropic" }) })
+    useSettingsStore.setState({
+      settings: baseSettings({ defaultProvider: "anthropic", providerSettings: keyed() }),
+    })
     dbSettings.saveSettings.mockImplementation(async (patch) =>
       baseSettings({ defaultProvider: "anthropic", ...patch })
     )
@@ -1538,6 +1590,8 @@ describe("setProviderConfig — anthropic env push + debounced restart", () => {
 })
 
 describe("provider mutation persistence", () => {
+  storedRowIsStoreRow()
+
   it("updates provider UI preferences optimistically while persistence is pending", async () => {
     const initial = baseSettings({
       providerUIPreferences: { statusFilter: "all", sortBy: "name" },
@@ -1607,14 +1661,7 @@ describe("provider mutation persistence", () => {
       baseURL: "https://proxy.example.com/v1",
     })
 
-    for (
-      let attempt = 0;
-      attempt < 5 && dbSettings.saveSettings.mock.calls.length === 0;
-      attempt++
-    ) {
-      await Promise.resolve()
-    }
-    expect(dbSettings.saveSettings).toHaveBeenCalledTimes(1)
+    await waitForSaveStart()
 
     releaseFirst()
     await Promise.all([first, second])
@@ -1699,7 +1746,6 @@ describe("provider mutation persistence", () => {
         ],
         providerUIPreferences: {
           selectedProviderId: "custom-gateway",
-          comparisonProviderIds: ["custom-gateway", "openai"],
         },
       }),
     })
@@ -1715,8 +1761,9 @@ describe("provider mutation persistence", () => {
     expect(dbSettings.saveSettings).toHaveBeenLastCalledWith(
       expect.objectContaining({
         customProviders: [],
-        defaultProvider: "openai",
-        defaultModel: "gpt-4.1",
+        // Nothing picks the next default for the user.
+        defaultProvider: undefined,
+        defaultModel: undefined,
         modelMappings: [
           expect.objectContaining({
             providers: [{ providerId: "openai", modelId: "gpt-4.1" }],
@@ -1724,7 +1771,6 @@ describe("provider mutation persistence", () => {
         ],
         providerUIPreferences: expect.objectContaining({
           selectedProviderId: undefined,
-          comparisonProviderIds: ["openai"],
         }),
       })
     )
@@ -1732,6 +1778,8 @@ describe("provider mutation persistence", () => {
 })
 
 describe("setDefaultProvider — anthropic env push + immediate restart", () => {
+  storedRowIsStoreRow()
+
   it("pushes env and restarts immediately when switching the default provider to anthropic", async () => {
     tauri.isTauri.mockReturnValue(true)
     ipc.setProviderEnv.mockResolvedValue(undefined)
@@ -1755,7 +1803,7 @@ describe("setDefaultProvider — anthropic env push + immediate restart", () => 
       await useSettingsStore.getState().setDefaultProvider("anthropic")
     })
 
-    expect(ipc.setProviderEnv).toHaveBeenCalledWith("sk-anthropic", "https://proxy.example.com")
+    expect(ipc.setProviderEnv).toHaveBeenCalledWith("sk-anthropic", "https://proxy.example.com", {})
     expect(ipc.restartSidecar).toHaveBeenCalledTimes(1)
   })
 
@@ -1804,6 +1852,8 @@ describe("setDefaultProvider — anthropic env push + immediate restart", () => 
 // sent to the new provider's base URL on the next turn.
 
 describe("setDefaultProvider — defaultModel sync", () => {
+  storedRowIsStoreRow()
+
   it("rewrites a foreign defaultModel to the new provider's configured default", async () => {
     tauri.isTauri.mockReturnValue(false)
     useSettingsStore.setState({
@@ -1811,7 +1861,7 @@ describe("setDefaultProvider — defaultModel sync", () => {
         defaultProvider: "openai",
         defaultModel: "gpt-4o",
         providerSettings: {
-          deepseek: { providerId: "deepseek", enabled: true, defaultModel: "deepseek-reasoner" },
+          deepseek: { providerId: "deepseek", enabled: true, defaultModel: "deepseek-v4-pro" },
         },
       } as never),
     })
@@ -1822,7 +1872,7 @@ describe("setDefaultProvider — defaultModel sync", () => {
     })
 
     expect(dbSettings.saveSettings).toHaveBeenCalledWith(
-      expect.objectContaining({ defaultProvider: "deepseek", defaultModel: "deepseek-reasoner" })
+      expect.objectContaining({ defaultProvider: "deepseek", defaultModel: "deepseek-v4-pro" })
     )
   })
 
@@ -1831,9 +1881,9 @@ describe("setDefaultProvider — defaultModel sync", () => {
     useSettingsStore.setState({
       settings: baseSettings({
         defaultProvider: "openai",
-        defaultModel: "deepseek-chat",
+        defaultModel: "deepseek-v4-pro",
         providerSettings: {
-          deepseek: { providerId: "deepseek", enabled: true, enabledModels: ["deepseek-chat"] },
+          deepseek: { providerId: "deepseek", enabled: true, enabledModels: ["deepseek-v4-pro"] },
         },
       } as never),
     })
@@ -2377,21 +2427,6 @@ describe("fallback branches (existing-map-missing-id and friends)", () => {
     expect(stats?.tavily.searchCount).toBe(1)
     expect(stats?.tavily.totalResponseTime).toBe(100)
   })
-
-  it("syncApiKeyToTauri converts whitespace-only key to null when in Tauri", async () => {
-    // Ensures the `key && key.trim() ? key : null` falsy branch is exercised
-    tauri.isTauri.mockReturnValue(true)
-    ipc.setApiKey.mockResolvedValue(undefined)
-    dbSettings.saveSettings.mockResolvedValue(baseSettings({ apiKey: undefined }))
-    useSettingsStore.setState({ settings: baseSettings({ apiKey: "old" }) })
-
-    await act(async () => {
-      await useSettingsStore.getState().setApiKey("   ")
-    })
-    // Inside syncApiKeyToTauri, the `key && key.trim()` check on the trimmed
-    // arg (undefined here) falls to the null branch.
-    expect(ipc.setApiKey).toHaveBeenCalledWith(null)
-  })
 })
 
 // ----------------------------------------------------------------------------
@@ -2486,6 +2521,7 @@ describe("appearance setters", () => {
     expect(dbSettings.saveSettings).toHaveBeenCalledWith({
       activePluginThemeId: "demo.neon",
       activeCustomThemeId: null,
+      activeThemePackId: null,
     })
     expect(mockedEmit).toHaveBeenCalledWith(messageBus.SystemEvents.THEME_CHANGED, {
       activePluginThemeId: "demo.neon",
@@ -2822,6 +2858,8 @@ describe("repairImportedVscodeThemes", () => {
 // ---- Alias routing actions ----
 
 describe("routing actions", () => {
+  storedRowIsStoreRow()
+
   const mapping = (id: string, alias: string) => ({
     id,
     alias,
@@ -2848,6 +2886,16 @@ describe("routing actions", () => {
     })
   })
 
+  it("setRoutingConfig hands an edit the stored config", async () => {
+    useSettingsStore.setState({ settings: baseSettings() })
+    await act(async () => {
+      await useSettingsStore.getState().setRoutingConfig(({ maxFallbackAttempts }) => ({
+        maxFallbackAttempts: maxFallbackAttempts + 1,
+      }))
+    })
+    expect(useSettingsStore.getState().settings?.routingConfig?.maxFallbackAttempts).toBe(4)
+  })
+
   it("upsertModelMapping appends a new mapping and stamps updatedAt", async () => {
     useSettingsStore.setState({ settings: baseSettings() })
     await act(async () => {
@@ -2869,6 +2917,20 @@ describe("routing actions", () => {
     const saved = dbSettings.saveSettings.mock.calls[0][0].modelMappings
     expect(saved).toHaveLength(2)
     expect(saved.find((m: { id: string }) => m.id === "m1")?.alias).toBe("faster")
+  })
+
+  it("upsertModelMapping refuses the name of another alias and of automatic routing", async () => {
+    useSettingsStore.setState({
+      settings: baseSettings({ modelMappings: [mapping("m1", "fast")] }),
+    })
+    const { upsertModelMapping } = useSettingsStore.getState()
+    await expect(upsertModelMapping(mapping("m2", "Fast"))).rejects.toMatchObject({
+      problem: "taken",
+    })
+    await expect(upsertModelMapping(mapping("m2", "auto"))).rejects.toMatchObject({
+      problem: "reserved",
+    })
+    expect(useSettingsStore.getState().settings?.modelMappings).toHaveLength(1)
   })
 
   it("removeModelMapping drops by id", async () => {
@@ -2943,9 +3005,7 @@ describe("routing actions", () => {
             mappings: original,
             routingConfig: {
               strategy: "balanced",
-              allowPerRequestOverride: true,
               providerConstraints: [],
-              requestTimeoutMs: 30000,
               maxFallbackAttempts: 3,
             },
             timestamp: 1,
@@ -3240,6 +3300,8 @@ describe("flat field reference stability", () => {
 })
 
 describe("custom provider writes keep the submitted transport", () => {
+  storedRowIsStoreRow()
+
   const draft = {
     customName: "Gateway",
     baseURL: "https://gw.example/v1",
@@ -3312,6 +3374,8 @@ describe("custom provider writes keep the submitted transport", () => {
 })
 
 describe("setProviderConfig — discovered model identity", () => {
+  storedRowIsStoreRow()
+
   beforeEach(() => {
     dbSettings.saveSettings.mockImplementation(async (patch) => baseSettings({ ...patch }))
   })

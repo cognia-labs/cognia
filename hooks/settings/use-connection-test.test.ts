@@ -115,7 +115,7 @@ describe("useConnectionTest", () => {
     const { result } = renderHook(() => useConnectionTest())
     await act(async () => {
       const r = await result.current.test("https://api.example.com/v1", "bad-key", "openai")
-      expect(r.success).toBe(false)
+      expect(r?.success).toBe(false)
     })
     expect(result.current.result).toEqual({ success: false, message: "API error: 401" })
   })
@@ -132,6 +132,29 @@ describe("useConnectionTest", () => {
       result.current.reset()
     })
     expect(result.current.result).toBeNull()
+  })
+
+  it("ignores an answer that arrives after a reset, and lets the next test run at once", async () => {
+    let answer!: (value: unknown) => void
+    testMock.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+    testMock.mockResolvedValueOnce({ success: false, message: "new address is down" })
+    const { result } = renderHook(() => useConnectionTest())
+    let old!: Promise<unknown>
+    act(() => {
+      old = result.current.test("https://old.example/v1", "k", "openai")
+    })
+    act(() => result.current.reset())
+    expect(result.current.testing).toBe(false)
+
+    await act(async () => {
+      await result.current.test("https://new.example/v1", "k", "openai")
+    })
+    await act(async () => {
+      answer({ success: true, message: "old address answered" })
+      await expect(old).resolves.toBeNull()
+    })
+    expect(result.current.result?.message).toBe("new address is down")
+    expect(result.current.testing).toBe(false)
   })
 
   it("clears any stale result at the start of a new test run", async () => {

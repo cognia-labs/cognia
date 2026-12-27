@@ -67,7 +67,6 @@ import {
 import type {
   CustomModelMetadata,
   CustomProviderSettings,
-  ProviderModelUsageEntry,
   ProviderUIPreferences,
   UserProviderSettings,
 } from "@cognia/provider-types/provider"
@@ -78,12 +77,17 @@ import type {
 export type {
   CustomModelMetadata,
   CustomProviderSettings,
-  ProviderModelUsageEntry,
   ProviderUIPreferences,
   UserProviderSettings,
 }
 import { addAlwaysAllow, getSettings, removeAlwaysAllow, saveSettings } from "@/lib/db/settings"
-import { getDb, type CogniaDB } from "@/lib/db/schema"
+import {
+  captureDatabaseScope,
+  DatabaseScopeChangedError,
+  getDb,
+  type CogniaDB,
+} from "@/lib/db/schema"
+import { holdAccountSwitchUntil } from "@/lib/accounts/pending-write-flush"
 import {
   resolveSkillPanelPrefs,
   type PartialLastSkillView,
@@ -91,7 +95,13 @@ import {
   type SkillPanelPrefs,
 } from "@/lib/skills/preferences"
 import { emitSystemBusEvent, SystemEvents } from "@/lib/plugin/messaging/message-bus"
-import { setApiKey, setProviderEnv } from "@/lib/ai/providers/sidecar-credentials"
+import {
+  anthropicHostConnection,
+  isCcswitchRelayReplaced,
+  withoutCcswitchRelay,
+  type AnthropicConnection,
+} from "@/lib/ai/providers/ccswitch-relay-env"
+import { setProviderEnv } from "@/lib/ai/providers/sidecar-credentials"
 import { restartSidecar } from "@/lib/native/local-runtime"
 import { isTauri } from "@/lib/tauri"
 import type {
@@ -121,83 +131,17 @@ import {
 } from "@cognia/provider-types/model-mapping"
 import type { BuiltInPresetId } from "@cognia/provider-types/routing-presets"
 import { DEFAULT_ROUTING_PRESETS_STATE } from "@cognia/provider-types/routing-presets"
-import {
-  adaptPresetToEnabledProviders,
-  getBuiltInPreset,
-} from "@cognia/provider-routing/built-in-presets"
-import {
-  computeEnabledProviderIds,
-  seedDefaultMappingsIfNeeded,
-} from "@/lib/routing/seed-default-mappings"
+import { adaptPresetToProviders, getBuiltInPreset } from "@cognia/provider-routing/built-in-presets"
+import { tierRankingInput } from "@cognia/provider-routing/build-preview-engine"
+import { AliasNameError, aliasNameProblem } from "@/lib/ai/routing/alias-name"
+import { aliasesFollowHost } from "@/lib/ai/routing/alias-authority"
+import { currentTierMappings } from "@/lib/ai/routing/default-tiers"
+import type { RowPatch, SettingsEdit } from "@/lib/settings/provider-mutations"
+import type { ImportResolution, ProviderExportData } from "@/lib/settings/provider-transfer"
+import type { RetrievalRuntimePort } from "@/types/modules/ports/retrieval-runtime"
+import { shareUnchanged } from "@/lib/utils/share-unchanged"
 
 const settingsLog = loggers.store.child("settings")
-
-function discoveryIdentity(row: Partial<UserProviderSettings> | undefined): string {
-  return JSON.stringify({
-    baseURL: row?.baseURL?.trim() ?? "",
-    apiKey: row?.apiKey ?? "",
-    apiKeys: row?.apiKeys ?? [],
-    customHeaders: Object.entries(row?.customHeaders ?? {}).sort(([a], [b]) => a.localeCompare(b)),
-    apiProtocol: row?.apiProtocol ?? "",
-    apiFlavor: row?.apiFlavor ?? "",
-    bedrock: row?.bedrock
-      ? {
-          authMode: row.bedrock.authMode,
-          region: row.bedrock.region ?? "",
-          baseURL: row.bedrock.baseURL ?? "",
-          apiKey: row.bedrock.apiKey ?? "",
-          accessKeyId: row.bedrock.accessKeyId ?? "",
-          profile: row.bedrock.profile ?? "",
-          roleArn: row.bedrock.roleArn ?? "",
-        }
-      : null,
-  })
-}
-
-/**
- * A discovered model list belongs to the endpoint and account that produced
- * it. When a write changes either, the old list (and its fetch stamp) would
- * keep presenting another engine's or account's inventory as current, so it
- * is dropped unless the same write supplies a fresh one.
- */
-export function dropStaleDiscoveredModels<T extends Partial<UserProviderSettings>>(
-  previous: Partial<UserProviderSettings> | undefined,
-  next: T,
-  patch: Partial<UserProviderSettings>
-): T {
-  if (!previous) return next
-  if ("discoveredModels" in patch || "discoveredModelsLastFetched" in patch) return next
-  if (next.discoveredModels === undefined && next.discoveredModelsLastFetched === undefined) {
-    return next
-  }
-  if (discoveryIdentity(previous) === discoveryIdentity(next)) return next
-  const cleared = { ...next }
-  delete cleared.discoveredModels
-  delete cleared.discoveredModelsLastFetched
-  return cleared
-}
-
-/**
- * `name` / `models` are aliases of `customName` / `customModels` that the
- * profile projection and older readers consume, while the dialog edits the
- * canonical fields. Keep both in step on every write. A legacy patch that only
- * names an alias still reaches the canonical field.
- */
-export function syncCustomProviderAliases(
-  row: CustomProviderSettings,
-  patch?: Partial<CustomProviderSettings>
-): CustomProviderSettings {
-  const next = { ...row }
-  if (patch && patch.customName === undefined && patch.name !== undefined) {
-    next.customName = patch.name
-  }
-  if (patch && patch.customModels === undefined && patch.models !== undefined) {
-    next.customModels = patch.models
-  }
-  if (typeof next.customName === "string") next.name = next.customName
-  if (Array.isArray(next.customModels)) next.models = next.customModels
-  return next
-}
 
 interface SettingsState {
   settings: AppSettings | null
@@ -230,7 +174,11 @@ interface SettingsState {
    */
   refreshFromDatabase: (db: CogniaDB) => Promise<void>
   load: () => Promise<void>
-  save: (patch: Partial<Omit<AppSettings, "id">>) => Promise<void>
+  /**
+   * Save settings. Pass a function when the new value depends on the stored
+   * one: it runs in the save queue, on the row as it is then.
+   */
+  save: (patch: SettingsEdit | ((current: AppSettings) => SettingsEdit)) => Promise<void>
   /** Serialize partial updater preference writes so rapid controls cannot overwrite each other. */
   saveUpdateSettings: (
     patch: Partial<UpdateSettings> | { updateCenter: Partial<UpdateCenterSettings> }
@@ -267,12 +215,6 @@ interface SettingsState {
   setSessionMessagingToolEnabled: (enabled: boolean) => Promise<void>
   setTemplateToolsEnabled: (enabled: boolean) => Promise<void>
   setPetToolsEnabled: (enabled: boolean) => Promise<void>
-  /**
-   * Persist the API key to Dexie *and* push it down to the Rust process. If
-   * the key changed, also tells the sidecar to restart so the SDK re-reads
-   * `ANTHROPIC_API_KEY` on next spawn.
-   */
-  setApiKey: (key: string | null) => Promise<void>
 
   // ---- Built-in agent runtime actions ----
   /**
@@ -393,7 +335,6 @@ interface SettingsState {
   defaultProvider: string
   providerSettings: Record<string, UserProviderSettings>
   customProviders: CustomProviderSettings[]
-  providerUsageStats: Record<string, ProviderModelUsageEntry[]>
   providerUIPreferences: ProviderUIPreferences
   providerOnboardingDismissed: boolean
 
@@ -417,10 +358,15 @@ interface SettingsState {
 
   // ---- Alias routing (model mappings / strategy / presets) ----
   /** Merge a patch into `routingConfig` (strategy, constraints, timeouts). */
-  setRoutingConfig: (patch: Partial<RoutingConfig>) => Promise<void>
+  setRoutingConfig: (
+    patch: Partial<RoutingConfig> | ((current: RoutingConfig) => Partial<RoutingConfig>)
+  ) => Promise<void>
   /** Insert or replace a model-alias mapping (stamps `updatedAt`). */
+  /** Rejects with an `AliasNameError` when the name is `auto` or another alias has it. */
   upsertModelMapping: (mapping: ModelMapping) => Promise<void>
   removeModelMapping: (mappingId: string) => Promise<void>
+  /** Bring the tier aliases the user never edited up to the current providers. */
+  refreshTierMappings: () => Promise<void>
   /**
    * Activate a built-in routing preset. Snapshots the current strategy /
    * mappings / config into `routingPresets.preActivationSnapshot` first so
@@ -437,72 +383,60 @@ interface SettingsState {
    * account database it was captured in: a write whose account switched away
    * rejects instead of landing in whichever account is active by then.
    */
+  /**
+   * Merge a patch into a provider's row. Pass a function when the patch depends
+   * on the row (a key pool, a nested block): it gets the row as it is when the
+   * write runs. Two patches computed from one render would drop the first.
+   */
   setProviderConfig: (
     providerId: string,
-    patch: Partial<UserProviderSettings>,
+    patch: RowPatch<UserProviderSettings>,
     scope?: CustomProviderMutationScope
   ) => Promise<void>
-  compareAndSwapProviderEndpoint: (
-    providerId: string,
-    expectedEndpoint: string,
-    nextEndpoint: string
-  ) => Promise<boolean>
   /** Cognia-compatible alias for `setProviderConfig`. */
   updateProviderSettings: (
     providerId: string,
-    patch: Partial<UserProviderSettings>,
+    patch: RowPatch<UserProviderSettings>,
     scope?: CustomProviderMutationScope
   ) => Promise<void>
+  /**
+   * Add a custom provider, or replace the whole row that has its id. To change
+   * a stored one use {@link updateCustomProvider}, which merges.
+   */
   upsertCustomProvider: (
     provider: CustomProviderSettings,
     scope?: CustomProviderMutationScope
   ) => Promise<void>
   /**
-   * Add a new custom provider (returns its id).
-   *
-   * Accepts a partial shape — `id` is auto-generated when missing,
-   * `providerId` mirrors `id`, and a few `UserProviderSettings`
-   * fields default to safe values. This matches Cognia's component
-   * call sites which pass only the user-entered fields.
+   * Add a new custom provider (returns its id). `id` is generated when missing;
+   * every other field is stored as given.
    */
   addCustomProvider: (
-    provider: {
-      customName: string
-      baseURL: string
-      apiKey: string
-      apiProtocol: import("@cognia/provider-types/provider").ApiProtocol
-      apiFlavor?: import("@cognia/provider-types/provider").ApiFlavor
-      customModels: string[]
-      defaultModel?: string
-      enabled?: boolean
-      customModelMetadata?: Record<
-        string,
-        import("@cognia/provider-types/provider").CustomModelMetadata
-      >
-      discoveredModels?: import("@cognia/provider-types/provider").ProviderModelDiscoveryEntry[]
-      discoveredModelsLastFetched?: number
-      /** Static request headers (tenant, version, gateway routing). */
-      customHeaders?: Record<string, string>
-      inferenceDefaults?: import("@cognia/provider-types/provider").ProviderInferenceDefaults
-      connectionParams?: import("@cognia/provider-types/provider").ProviderConnectionParams
-      providerSpecificParams?: Record<string, unknown>
-      advancedParams?: Record<string, unknown>
-      id?: string
-    },
+    provider: Partial<CustomProviderSettings> &
+      Pick<
+        CustomProviderSettings,
+        "customName" | "baseURL" | "apiKey" | "apiProtocol" | "customModels"
+      >,
     scope?: CustomProviderMutationScope
   ) => Promise<string>
-  /** Patch an existing custom provider by id. */
+  /**
+   * Merge a patch into a custom provider's row, like {@link setProviderConfig}.
+   * Nothing is written when the provider was removed in the meantime.
+   */
   updateCustomProvider: (
     providerId: string,
-    patch: Partial<CustomProviderSettings>
+    patch: RowPatch<CustomProviderSettings>
   ) => Promise<void>
+  /** Remove a custom provider and every setting that names it. */
   removeCustomProvider: (providerId: string) => Promise<void>
-  /** Append a usage entry for a provider/model pair (for the cost tab). */
-  recordProviderUsage: (
-    providerId: string,
-    modelId: string,
-    entry: ProviderModelUsageEntry
-  ) => Promise<void>
+  /** Take over the provider rows of a file, all of them in one write. */
+  importProviders: (data: ProviderExportData, resolution: ImportResolution) => Promise<void>
+  /**
+   * Resolves once every provider edit made so far is stored and visible here.
+   * A field commits when it loses focus, so a click that acts on the row can
+   * arrive before the edit it follows.
+   */
+  providerEditsSettled: () => Promise<void>
   setProviderUIPreferences: (patch: Partial<ProviderUIPreferences>) => Promise<void>
   dismissProviderOnboarding: () => Promise<void>
   /**
@@ -522,22 +456,6 @@ interface SettingsState {
   dismissOnboardingFinishBar: () => Promise<void>
   /** Persist the starter card / character the user onboarded with. */
   setOnboardingProfile: (patch: Partial<OnboardingProfile>) => Promise<void>
-  /** Patch provider-level inference defaults (temperature, max tokens, …). */
-  setProviderInferenceDefaults: (
-    providerId: string,
-    patch: Partial<NonNullable<UserProviderSettings["inferenceDefaults"]>>
-  ) => Promise<void>
-  /** Set a single provider-specific parameter value (reasoning_effort, …). */
-  setProviderSpecificParam: (providerId: string, key: string, value: unknown) => Promise<void>
-  /** Patch connection params (timeout, retries, concurrency limit). */
-  setProviderConnectionParams: (
-    providerId: string,
-    patch: Partial<NonNullable<UserProviderSettings["connectionParams"]>>
-  ) => Promise<void>
-  /** Set a single advanced parameter value (response format, seed, …). */
-  setProviderAdvancedParam: (providerId: string, key: string, value: unknown) => Promise<void>
-  /** Reset all params to undefined for a provider. */
-  resetProviderParams: (providerId: string) => Promise<void>
   /** Cognia-compatible alias for `setProviderConfig` (unscoped). */
   setProviderSettings: (providerId: string, patch: Partial<UserProviderSettings>) => Promise<void>
 
@@ -623,13 +541,13 @@ function reportSidecarRestartFailure(err: unknown): void {
   )
 }
 
-async function syncApiKeyToTauri(key: string | null | undefined) {
-  if (!isTauri()) return
-  try {
-    await setApiKey(key && key.trim() ? key : null)
-  } catch (err) {
-    settingsLog.warn("Saving API key failed; check OS keychain access.", { error: err })
-  }
+/** Hand the Host one connection whole: a key never waits beside another's address. */
+async function pushAnthropicConnection(connection: AnthropicConnection | null): Promise<void> {
+  await setProviderEnv(
+    connection?.apiKey ?? null,
+    connection?.baseURL ?? null,
+    connection?.customHeaders ?? {}
+  )
 }
 
 // `claude_set_provider_env` only mutates the sidecar's in-memory env state —
@@ -640,18 +558,9 @@ async function syncApiKeyToTauri(key: string | null | undefined) {
 // coalesce rapid edits into a single restart after the user stops typing.
 const ANTHROPIC_ENV_RESTART_DEBOUNCE_MS = 800
 let anthropicEnvRestartTimer: ReturnType<typeof setTimeout> | null = null
-let lastAppliedAnthropicEnv: { apiKey: string | null; baseURL: string | null } | null = null
 
-function scheduleAnthropicSidecarRestart(apiKey: string | null, baseURL: string | null) {
-  if (
-    lastAppliedAnthropicEnv &&
-    lastAppliedAnthropicEnv.apiKey === apiKey &&
-    lastAppliedAnthropicEnv.baseURL === baseURL
-  ) {
-    return
-  }
-  lastAppliedAnthropicEnv = { apiKey, baseURL }
-  if (anthropicEnvRestartTimer) clearTimeout(anthropicEnvRestartTimer)
+function scheduleAnthropicSidecarRestart() {
+  cancelAnthropicSidecarRestart()
   anthropicEnvRestartTimer = setTimeout(() => {
     anthropicEnvRestartTimer = null
     restartSidecar().catch((err) => {
@@ -661,19 +570,32 @@ function scheduleAnthropicSidecarRestart(apiKey: string | null, baseURL: string 
   }, ANTHROPIC_ENV_RESTART_DEBOUNCE_MS)
 }
 
-/**
- * Record an Anthropic env that was applied via an *immediate* restart (e.g. the
- * provider switch in `setDefaultProvider`). Keeping `lastAppliedAnthropicEnv` in
- * sync means a subsequent identical `setProviderConfig` edit is correctly
- * deduped by `scheduleAnthropicSidecarRestart` instead of triggering a second,
- * redundant debounced restart that could kill an in-flight turn.
- */
-function markAnthropicEnvApplied(apiKey: string | null, baseURL: string | null) {
-  lastAppliedAnthropicEnv = { apiKey, baseURL }
+/** For a restart done at once, which makes the waiting one redundant. */
+function cancelAnthropicSidecarRestart() {
   if (anthropicEnvRestartTimer) {
     clearTimeout(anthropicEnvRestartTimer)
     anthropicEnvRestartTimer = null
   }
+}
+
+/**
+ * What a stored row needs changed when it is loaded, or null: corrupted
+ * appearance fields, orphaned or duplicate theme imports, and a relay that a
+ * later edit of the Anthropic provider replaced. None of it loses what the user
+ * chose. The tier aliases are not among them: every window loads settings, and
+ * only one that runs the routing runtime can tell which providers are ready
+ * (`installRoutingRuntime`).
+ */
+function repairsOf(row: AppSettings): Partial<Omit<AppSettings, "id">> | null {
+  const { settings: sanitized, repairedKeys } = sanitizeAppearanceSettingsRow(row)
+  const repaired = repairImportedVscodeThemes(sanitized)
+  const patch: Partial<Omit<AppSettings, "id">> = {}
+  for (const key of repairedKeys) patch[key] = sanitized[key] as never
+  if (repaired.importedVscodeThemes !== sanitized.importedVscodeThemes) {
+    patch.importedVscodeThemes = repaired.importedVscodeThemes
+  }
+  if (isCcswitchRelayReplaced(row)) Object.assign(patch, withoutCcswitchRelay(row))
+  return Object.keys(patch).length > 0 ? patch : null
 }
 
 /**
@@ -746,7 +668,6 @@ interface FlatPluginFields {
   defaultProvider: string
   providerSettings: Record<string, UserProviderSettings>
   customProviders: CustomProviderSettings[]
-  providerUsageStats: Record<string, ProviderModelUsageEntry[]>
   providerUIPreferences: ProviderUIPreferences
   providerOnboardingDismissed: boolean
   background: BackgroundSettings
@@ -785,7 +706,6 @@ const mergeAutoMode = createMemoizedDefaultMerge(DEFAULT_AUTOMODE)
 const EMPTY_CUSTOM_THEMES: CustomTheme[] = []
 const EMPTY_PROVIDER_SETTINGS: Record<string, UserProviderSettings> = {}
 const EMPTY_CUSTOM_PROVIDERS: CustomProviderSettings[] = []
-const EMPTY_PROVIDER_USAGE_STATS: Record<string, ProviderModelUsageEntry[]> = {}
 const EMPTY_WALLPAPERS: Wallpaper[] = []
 const EMPTY_IMPORTED_THEMES: ImportedThemeRecord[] = []
 
@@ -807,7 +727,6 @@ function deriveFlatPluginFields(s: AppSettings | null): FlatPluginFields {
     defaultProvider: s?.defaultProvider ?? "",
     providerSettings: s?.providerSettings ?? EMPTY_PROVIDER_SETTINGS,
     customProviders: s?.customProviders ?? EMPTY_CUSTOM_PROVIDERS,
-    providerUsageStats: s?.providerUsageStats ?? EMPTY_PROVIDER_USAGE_STATS,
     providerUIPreferences: mergeProviderUiPrefs(s?.providerUIPreferences),
     providerOnboardingDismissed: s?.providerOnboardingDismissed ?? false,
     background: mergeBackground(s?.background),
@@ -822,59 +741,6 @@ function deriveFlatPluginFields(s: AppSettings | null): FlatPluginFields {
       ? s.importedVscodeThemes
       : EMPTY_IMPORTED_THEMES,
   }
-}
-
-/**
- * The object/array flat fields. Every `set({ settings })` re-derives them —
- * the `{...DEFAULTS, ...slice}` merges allocate fresh objects, and a
- * `saveSettings` resolution hands back a wholly fresh row — so without
- * reconciliation an unrelated write (say, activating a custom theme)
- * delivers a new `background`/`wallpapers` reference to every subscriber.
- * `BackgroundApplier` was the visible casualty: each write re-ran its
- * effect and re-minted the wallpaper's blob URL, flashing the background
- * layer for a frame. Scalar fields don't need this — `Object.is` already
- * dedupes them.
- */
-const STRUCTURAL_FLAT_KEYS = [
-  "customThemes",
-  "providerSettings",
-  "customProviders",
-  "providerUsageStats",
-  "providerUIPreferences",
-  "background",
-  "lockScreen",
-  "wallpapers",
-  "monacoLink",
-  "autoMode",
-  "importedVscodeThemes",
-] as const satisfies readonly (keyof FlatPluginFields)[]
-
-/**
- * Structural equality over plain-JSON values. `AppSettings` slices are
- * Dexie-persisted data — no functions, class instances, or cycles — so a
- * recursive key/value walk is exact.
- */
-function deepEqual(a: unknown, b: unknown): boolean {
-  if (Object.is(a, b)) return true
-  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) {
-    return false
-  }
-  if (Array.isArray(a) || Array.isArray(b)) {
-    return (
-      Array.isArray(a) &&
-      Array.isArray(b) &&
-      a.length === b.length &&
-      a.every((item, i) => deepEqual(item, b[i]))
-    )
-  }
-  const aRecord = a as Record<string, unknown>
-  const bRecord = b as Record<string, unknown>
-  const aKeys = Object.keys(aRecord)
-  if (aKeys.length !== Object.keys(bRecord).length) return false
-  return aKeys.every(
-    (key) =>
-      Object.prototype.hasOwnProperty.call(bRecord, key) && deepEqual(aRecord[key], bRecord[key])
-  )
 }
 
 /**
@@ -909,7 +775,6 @@ class SettingsDatabaseChangedError extends Error {
   }
 }
 
-let updateSettingsSaveQueue: Promise<void> = Promise.resolve()
 let providerMutationQueue: Promise<unknown> = Promise.resolve()
 
 /** Optional account-bound persistence for native-only connection references. */
@@ -917,42 +782,63 @@ type CustomProviderMutationScope = NonNullable<
   NonNullable<Parameters<typeof saveSettings>[1]>["scope"]
 >
 
-function enqueueProviderMutation<T>(task: () => Promise<T>): Promise<T> {
-  const next = providerMutationQueue.catch(() => undefined).then(task)
+/**
+ * Save one provider edit after the ones asked for before it, then run what
+ * follows from it. The edit belongs to the account that was active when it was
+ * asked for: an account switch waits for the save, and a save or a follow-up
+ * whose turn comes after a switch is refused. `save` calls `saveSettings`
+ * without awaiting anything after `assertActive`.
+ */
+function enqueueProviderMutation(
+  save: (assertActive: () => void) => Promise<AppSettings>,
+  follow: (saved: AppSettings) => void | Promise<void>
+): Promise<void> {
+  const { assertActive } = captureDatabaseScope()
+  const saved = holdAccountSwitchUntil(
+    providerMutationQueue.then(async () => {
+      assertActive()
+      const settings = await save(assertActive)
+      assertActive()
+      return settings
+    })
+  )
+  const next = saved.then(follow)
   providerMutationQueue = next.catch(() => undefined)
   return next
 }
 
-export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
-  // The initial flat projection — also the baseline the reconciler compares
-  // the first `set` against.
-  const initialFlat = deriveFlatPluginFields(null)
-  let prevFlat: FlatPluginFields = initialFlat
-  /**
-   * Hand subscribers the previous object/array reference whenever a
-   * re-derived field's contents did not actually change (see
-   * STRUCTURAL_FLAT_KEYS for why churn is harmful). Scalars are already
-   * deduped by zustand's Object.is comparison.
-   */
-  const reconcileFlat = (next: FlatPluginFields): FlatPluginFields => {
-    let out: FlatPluginFields | null = null
-    for (const key of STRUCTURAL_FLAT_KEYS) {
-      if (prevFlat[key] !== next[key] && deepEqual(prevFlat[key], next[key])) {
-        out ??= { ...next }
-        // Keyed writes through the union can't carry the per-key field type —
-        // the loop invariant keeps `key` aligned with its own field.
-        ;(out as Record<keyof FlatPluginFields, unknown>)[key] = prevFlat[key]
-      }
-    }
-    const reconciled = out ?? next
-    prevFlat = reconciled
-    return reconciled
+/**
+ * The retrieval models are picked from the same providers and aliases but live
+ * in a row of their own. The provider edit is stored by the time this runs, so
+ * a failure here must not report it as lost.
+ */
+async function clearRetrievalModels(
+  lost: Parameters<RetrievalRuntimePort["clearModels"]>[0],
+  assertActive: () => void
+): Promise<void> {
+  try {
+    const { loadPort } = await import("@/lib/modules/ports")
+    const retrieval = await loadPort("retrieval-runtime")
+    assertActive()
+    await retrieval?.clearModels(lost)
+  } catch (error) {
+    settingsLog.warn("Clearing the retrieval models failed.", { error })
   }
+}
+
+export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
+  const initialFlat = deriveFlatPluginFields(null)
+  let currentFlat: FlatPluginFields = initialFlat
   // Intercept every state update: if the update modifies `settings`, also
   // re-derive the plugin-facing flat fields. This keeps the two views
   // (nested AppSettings + plugin-flat fields) in lockstep without
   // touching the 30+ existing call sites that only know about
   // `set({ settings: next })`.
+  //
+  // A save resolves with a wholly fresh row, and deriving a flat field merges
+  // defaults into a fresh object. Whatever kept its value keeps its identity
+  // here, at every level, so saving one thing re-renders only its readers (one
+  // theme write used to re-mint the wallpaper's blob URL and flash the page).
   type SetArg = Partial<SettingsState> | ((state: SettingsState) => Partial<SettingsState>)
   const set = (updater: SetArg, replace?: boolean) => {
     rawSet(
@@ -965,14 +851,14 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
         // unchanged state object (which always carries `"settings"`).
         if (partial === state) return state
         if (partial && Object.prototype.hasOwnProperty.call(partial, "settings")) {
-          // Derived first: a flat field the same update names itself (a test or
-          // story seeding a specific state) keeps the value it was given.
-          return {
-            ...reconcileFlat(
-              deriveFlatPluginFields((partial.settings ?? state.settings) as AppSettings | null)
-            ),
-            ...partial,
-          } as Partial<SettingsState>
+          const settings = shareUnchanged(state.settings, partial.settings ?? null)
+          currentFlat = shareUnchanged(
+            currentFlat,
+            deriveFlatPluginFields(settings ?? state.settings)
+          )
+          // The derived fields first: a flat field the same update names itself
+          // (a test or story seeding a specific state) keeps the value it was given.
+          return { ...currentFlat, ...partial, settings } as Partial<SettingsState>
         }
         return partial
       },
@@ -989,8 +875,7 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
   /**
    * Persist an optimistic patch in the background and monotonically advance
    * `updatedAt` on `state.settings` (only while on the same database) so
-   * `followStoredSettings` does not read the row back from Dexie and run a
-   * second 11-tree `reconcileFlat`.
+   * `followStoredSettings` does not read the row back from Dexie.
    */
   const persistOptimistic = (
     patch: Partial<Omit<AppSettings, "id">>,
@@ -1023,67 +908,65 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
       .catch((err) => settingsLog.warn(warnMessage, { error: err }))
   }
 
-  let selfInvokeToolQueue: Promise<void> = Promise.resolve()
-  const setSelfInvokeTool = (
+  const setSelfInvokeTool = async (
     key: keyof NonNullable<AppSettings["selfInvokeTools"]>,
     enabled: boolean
   ): Promise<void> => {
-    const task = selfInvokeToolQueue
-      .catch(() => undefined)
-      .then(async () => {
-        const current = get().settings?.selfInvokeTools
-        const next = await saveSettings({ selfInvokeTools: { ...current, [key]: enabled } })
-        set({ settings: next })
-      })
-    selfInvokeToolQueue = task.catch(() => undefined)
-    return task
+    const next = await saveSettings(({ selfInvokeTools }) => ({
+      selfInvokeTools: { ...selfInvokeTools, [key]: enabled },
+    }))
+    set({ settings: next })
   }
 
-  const mutateProviderConfig = (
-    providerId: string,
-    buildPatch: (existing: UserProviderSettings | undefined) => Partial<UserProviderSettings>,
-    scope?: CustomProviderMutationScope
-  ) =>
-    enqueueProviderMutation(async () => {
-      scope?.assertActive()
-      const cur = get().settings
-      const previous = cur?.providerSettings?.[providerId]
-      const patch = buildPatch(previous)
-      const existing =
-        previous ??
-        ({
-          providerId,
-          enabled: false,
-          defaultModel: "",
-        } as UserProviderSettings)
-      const map = { ...(cur?.providerSettings ?? {}) }
-      map[providerId] = dropStaleDiscoveredModels(
-        previous,
-        { ...existing, ...patch, providerId },
-        patch
-      )
-      const next = scope
-        ? await saveSettings({ providerSettings: map }, { scope })
-        : await saveSettings({ providerSettings: map })
-      scope?.assertActive()
-      set({ settings: next })
-      if (
-        isTauri() &&
-        providerId === "anthropic" &&
-        next.defaultProvider === providerId &&
-        ("apiKey" in patch || "baseURL" in patch)
-      ) {
-        const cfg = map[providerId]
-        const apiKey = cfg?.apiKey ?? null
-        const baseURL = cfg?.baseURL ?? null
+  /**
+   * Save one edit of a provider or of the aliases over them. It is worked out in the save queue from the row as
+   * it is then (`lib/settings/provider-mutations.ts`), never from this store's
+   * copy, and the provider queue keeps the Anthropic env push behind the edit
+   * it belongs to.
+   */
+  const editProviders = (
+    edit: (
+      current: AppSettings,
+      mutations: typeof import("@/lib/settings/provider-mutations")
+    ) => SettingsEdit | null,
+    options?: NonNullable<Parameters<typeof saveSettings>[1]>
+  ): Promise<void> => {
+    let connectionBefore: AnthropicConnection | null = null
+    let before: AppSettings | undefined
+    return enqueueProviderMutation(
+      async (assertActive) => {
+        options?.scope?.assertActive()
+        const mutations = await import("@/lib/settings/provider-mutations")
+        const editRow = (current: AppSettings) => {
+          before = current
+          connectionBefore = anthropicHostConnection(current)
+          return edit(current, mutations)
+        }
+        assertActive()
+        const next = await (options ? saveSettings(editRow, options) : saveSettings(editRow))
+        options?.scope?.assertActive()
+        const lost = before && mutations.lostModelChoices(before, next)
+        if (lost) await clearRetrievalModels(lost, assertActive)
+        return next
+      },
+      async (next) => {
+        set({ settings: next })
+
+        const connection = anthropicHostConnection(next)
+        if (!isTauri() || JSON.stringify(connection) === JSON.stringify(connectionBefore)) return
+        const keyWithdrawn = !!connectionBefore && connection?.apiKey !== connectionBefore.apiKey
         try {
-          await setProviderEnv(apiKey, baseURL)
-          scheduleAnthropicSidecarRestart(apiKey, baseURL)
+          await pushAnthropicConnection(connection)
+          // A process started with a key the user took back must not outlive it.
+          if (next.defaultProvider === "anthropic" || keyWithdrawn) {
+            scheduleAnthropicSidecarRestart()
+          }
         } catch (err) {
           settingsLog.warn("Updating provider environment failed.", { error: err })
         }
       }
-    })
+    )
+  }
 
   return {
     settings: null,
@@ -1095,37 +978,20 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
     load: async () => {
       if (get().loaded) return
       try {
+        // An account can be switched while this runs; the profiles derived
+        // from this row belong to the database it was read from.
+        const db = getDb()
+        const { assertActive } = captureDatabaseScope()
         const raw = await getSettings()
-        const { settings: sanitized, repairedKeys } = sanitizeAppearanceSettingsRow(raw)
-        const repaired = repairImportedVscodeThemes(sanitized)
-        // Seed default tier aliases (fast/balanced/powerful/reasoning) once for
-        // fresh users so the alias-routing engine activates without manual
-        // setup. Idempotent: returns the same object when mappings already
-        // exist or no providers are enabled.
-        const seeded = seedDefaultMappingsIfNeeded(repaired)
-        // Persist whatever the repair + seed changed so subsequent loads observe
-        // it. The repair is purely subtractive (drops orphans / collapses
-        // duplicate sourceKey rows / sanitizes corrupted appearance fields) and
-        // the seed only fills an empty modelMappings, so neither loses the user's intent.
-        const patch: Partial<Omit<AppSettings, "id">> = {}
-        for (const key of repairedKeys) {
-          patch[key] = sanitized[key] as never
-        }
-        if (repaired.importedVscodeThemes !== sanitized.importedVscodeThemes) {
-          patch.importedVscodeThemes = repaired.importedVscodeThemes
-        }
-        if (seeded.modelMappings !== repaired.modelMappings) {
-          patch.modelMappings = seeded.modelMappings
-        }
-        // A repair, not an edit — the user never asked for it, so a paired
-        // client must not replay it onto its host (dropping an orphaned
-        // imported-theme row locally should not delete it on the desktop).
-        // The store keeps the row the save stored (its `updatedAt` included),
-        // or the row follower would read it back as someone else's change.
-        const s =
-          Object.keys(patch).length > 0
-            ? await saveSettings(patch, { mirrorToHost: false })
-            : seeded
+        assertActive()
+        // Repairs, not edits: the user never asked for them, so a paired client
+        // must not replay them onto its host (dropping an orphaned imported
+        // theme locally should not delete it on the desktop). Worked out again
+        // in the save, on the row as it is then: another window may have edited
+        // an alias since. The store keeps the row the save stored, its
+        // `updatedAt` included, or the row follower would read it back as
+        // someone else's change.
+        const s = repairsOf(raw) ? await saveSettings(repairsOf, { mirrorToHost: false }) : raw
         const controlsNativeHost = !isSecondaryOverlayRole(getWindowRole())
         set({ settings: s, loaded: true, loadFailed: false, loadError: null })
         // The derived Provider Profile Store is per database and is otherwise
@@ -1136,16 +1002,20 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
           try {
             const { syncProviderProfilesFromSettings } =
               await import("@/lib/settings/provider-profile-sync")
-            await syncProviderProfilesFromSettings(s)
+            await syncProviderProfilesFromSettings(s, db)
           } catch (err) {
             // A re-derivable projection; the next provider save retries it.
             settingsLog.warn("Syncing provider profiles failed.", { error: err })
           }
         }
-        // Push the API key to the Rust process on first load. The user expects
-        // their previously-entered key to be active without a manual save.
-        if (controlsNativeHost && s.apiKey) {
-          await syncApiKeyToTauri(s.apiKey)
+        // Give the Rust process this account's Anthropic connection, or none, so
+        // what an account opened before left there does not serve this one.
+        if (controlsNativeHost && isTauri()) {
+          try {
+            await pushAnthropicConnection(anthropicHostConnection(s))
+          } catch (err) {
+            settingsLog.warn("Updating provider environment failed.", { error: err })
+          }
         }
         // Mirror the persisted network proxy config into the Rust
         // `proxy_config::current()` slot so reqwest clients honour it from
@@ -1168,6 +1038,9 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
           reportProxyFailure(err)
         }
       } catch (err) {
+        // The row belongs to an account that is no longer open. Read the one
+        // that is.
+        if (err instanceof DatabaseScopeChangedError) return get().load()
         // Falling back to DEFAULTS keeps the app usable, but running the whole
         // session on defaults without telling anyone is how a user loses an
         // afternoon wondering where their provider went. Record the failure so
@@ -1205,39 +1078,51 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
       }
     },
 
-    save: async (patch) => {
-      const normalizedPatch = { ...patch }
-      const curSettings = get().settings
-      const curMotion = curSettings?.motion
-      // Keep canonical `motion.reduce` and legacy `reduceMotion` in lock-step
-      // so every writer (mobile preferences, appearance a11y, desktop menus)
-      // produces one consistent reduced-motion preference.
-      if (normalizedPatch.motion !== undefined && normalizedPatch.reduceMotion === undefined) {
-        normalizedPatch.reduceMotion = Boolean(normalizedPatch.motion.reduce)
-      } else if (
-        normalizedPatch.reduceMotion !== undefined &&
-        normalizedPatch.motion === undefined
-      ) {
-        normalizedPatch.motion = {
-          ...DEFAULT_MOTION,
-          ...(curMotion ?? {}),
-          reduce: Boolean(normalizedPatch.reduceMotion),
+    save: async (input) => {
+      let written: SettingsEdit = {}
+      const prepare = (patch: SettingsEdit, current: AppSettings | null): SettingsEdit => {
+        const normalizedPatch = { ...patch }
+        // A reset or an imported profile covers whole sections. The aliases in
+        // them are not this device's to change while a paired Host owns them.
+        if ("modelMappings" in normalizedPatch && aliasesFollowHost(current)) {
+          delete normalizedPatch.modelMappings
         }
+        // Keep canonical `motion.reduce` and legacy `reduceMotion` in lock-step
+        // so every writer (mobile preferences, appearance a11y, desktop menus)
+        // produces one consistent reduced-motion preference.
+        if (normalizedPatch.motion !== undefined && normalizedPatch.reduceMotion === undefined) {
+          normalizedPatch.reduceMotion = Boolean(normalizedPatch.motion.reduce)
+        } else if (
+          normalizedPatch.reduceMotion !== undefined &&
+          normalizedPatch.motion === undefined
+        ) {
+          normalizedPatch.motion = {
+            ...DEFAULT_MOTION,
+            ...(current?.motion ?? {}),
+            reduce: Boolean(normalizedPatch.reduceMotion),
+          }
+        }
+        // Record a device-local manual override snooze when the user explicitly
+        // changes `theme` while auto-mode is enabled; clear it when the user
+        // changes auto-mode configuration directly.
+        if (normalizedPatch.autoMode !== undefined) {
+          clearLocalAutoModeManualOverride()
+        } else if (normalizedPatch.theme !== undefined && current?.autoMode?.enabled === true) {
+          recordLocalAutoModeManualOverride()
+        }
+        written = normalizedPatch
+        return normalizedPatch
       }
-      // Record a device-local manual override snooze when the user explicitly
-      // changes `theme` while auto-mode is enabled; clear it when the user
-      // changes auto-mode configuration directly.
-      if (normalizedPatch.autoMode !== undefined) {
-        clearLocalAutoModeManualOverride()
-      } else if (normalizedPatch.theme !== undefined && curSettings?.autoMode?.enabled === true) {
-        recordLocalAutoModeManualOverride()
-      }
-      const next = await saveSettings(normalizedPatch)
+      const next = await saveSettings(
+        typeof input === "function"
+          ? (current) => prepare(input(current), current)
+          : prepare(input, get().settings)
+      )
       set({ settings: next })
       // If the patch touched `networkProxy`, push the new config into the
       // Rust process so reqwest clients see the change before the next
       // outbound call. Other patches don't need this hop.
-      if (patch.networkProxy !== undefined) {
+      if (written.networkProxy !== undefined) {
         try {
           const { applyProxyToRust } = await import("@/stores/network-proxy")
           await applyProxyToRust(next.networkProxy)
@@ -1248,38 +1133,33 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
       }
     },
 
-    saveUpdateSettings: (patch) => {
-      const task = updateSettingsSaveQueue
-        .catch(() => undefined)
-        .then(async () => {
-          // Merge inside the database write queue. The coordinator can persist
-          // a rollout bucket or snapshots while a settings screen is open.
-          const next = await saveSettings((current) => {
-            const updates = { ...DEFAULT_UPDATE_SETTINGS, ...current.updates }
-            const updateCenter = { ...DEFAULT_UPDATE_CENTER_SETTINGS, ...current.updateCenter }
-            if ("updateCenter" in patch) {
-              const { backgroundDownloadDesktop } = patch.updateCenter
-              return {
-                updateCenter: { ...updateCenter, ...patch.updateCenter },
-                ...(backgroundDownloadDesktop !== undefined && {
-                  updates: { ...updates, autoDownload: backgroundDownloadDesktop },
-                }),
-              }
-            }
-            return {
-              updates: { ...updates, ...patch },
-              ...(patch.autoDownload !== undefined && {
-                updateCenter: { ...updateCenter, backgroundDownloadDesktop: patch.autoDownload },
-              }),
-            }
-          })
-          set({ settings: next })
-        })
-      updateSettingsSaveQueue = task
-      return task
+    saveUpdateSettings: async (patch) => {
+      // Merge inside the database write queue. The coordinator can persist
+      // a rollout bucket or snapshots while a settings screen is open.
+      const next = await saveSettings((current) => {
+        const updates = { ...DEFAULT_UPDATE_SETTINGS, ...current.updates }
+        const updateCenter = { ...DEFAULT_UPDATE_CENTER_SETTINGS, ...current.updateCenter }
+        if ("updateCenter" in patch) {
+          const { backgroundDownloadDesktop } = patch.updateCenter
+          return {
+            updateCenter: { ...updateCenter, ...patch.updateCenter },
+            ...(backgroundDownloadDesktop !== undefined && {
+              updates: { ...updates, autoDownload: backgroundDownloadDesktop },
+            }),
+          }
+        }
+        return {
+          updates: { ...updates, ...patch },
+          ...(patch.autoDownload !== undefined && {
+            updateCenter: { ...updateCenter, backgroundDownloadDesktop: patch.autoDownload },
+          }),
+        }
+      })
+      set({ settings: next })
     },
 
     resetSettings: async (keys) => {
+      const { assertActive } = captureDatabaseScope()
       // Withdraw local behavior telemetry synchronously before any async import
       // or Dexie write whenever this reset touches telemetry consent (audit F01).
       const resetsTelemetry =
@@ -1299,6 +1179,7 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
         import("@/lib/settings/profile-transfer"),
         import("@/lib/settings/section-keys"),
       ])
+      assertActive()
       // A section's reset takes its keys; "Reset all" resets every preference
       // key and keeps the credentials its confirmation promises to keep.
       const patch =
@@ -1324,13 +1205,9 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
     },
 
     setBuiltinToolEnabled: async (category, enabled) => {
-      const cur = get().settings ?? (await getSettings())
-      const builtinTools: BuiltinToolsConfig = {
-        ...DEFAULT_BUILTIN_TOOLS,
-        ...(cur.builtinTools ?? {}),
-        [category]: enabled,
-      }
-      const next = await saveSettings({ builtinTools })
+      const next = await saveSettings((cur) => ({
+        builtinTools: { ...DEFAULT_BUILTIN_TOOLS, ...cur.builtinTools, [category]: enabled },
+      }))
       set({ settings: next })
     },
 
@@ -1470,23 +1347,6 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
     setTemplateToolsEnabled: (enabled) => setSelfInvokeTool("templates", enabled),
 
     setPetToolsEnabled: (enabled) => setSelfInvokeTool("pet", enabled),
-
-    setApiKey: async (key) => {
-      const previous = get().settings?.apiKey ?? undefined
-      const trimmed = key && key.trim() ? key.trim() : undefined
-      const next = await saveSettings({ apiKey: trimmed })
-      set({ settings: next })
-      await syncApiKeyToTauri(trimmed ?? null)
-      // Only restart if the key actually changed.
-      if (previous !== trimmed && isTauri()) {
-        try {
-          await restartSidecar()
-        } catch (err) {
-          settingsLog.warn("Restarting sidecar after settings update failed.", { error: err })
-          reportSidecarRestartFailure(err)
-        }
-      }
-    },
 
     // ---- Built-in agent runtime ----
     setRoutingFallbackEnabled: async (routingFallbackEnabled) => {
@@ -1855,171 +1715,143 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
     // ---- Alias routing (model mappings / strategy / presets) ----
 
     setRoutingConfig: async (patch) => {
-      const cur = get().settings?.routingConfig ?? DEFAULT_ROUTING_CONFIG
-      const next = await saveSettings({ routingConfig: { ...cur, ...patch } })
+      const next = await saveSettings(({ routingConfig = DEFAULT_ROUTING_CONFIG }) => ({
+        routingConfig: {
+          ...routingConfig,
+          ...(typeof patch === "function" ? patch(routingConfig) : patch),
+        },
+      }))
       set({ settings: next })
     },
 
-    upsertModelMapping: async (mapping) => {
-      const list = get().settings?.modelMappings ?? []
-      const stamped = { ...mapping, updatedAt: Date.now() }
-      const idx = list.findIndex((m) => m.id === mapping.id)
-      const updated =
-        idx >= 0 ? list.map((m) => (m.id === mapping.id ? stamped : m)) : [...list, stamped]
-      const next = await saveSettings({ modelMappings: updated })
-      set({ settings: next })
+    upsertModelMapping: (mapping) => {
+      // An edited tier is the user's own from now on.
+      const stamped = { ...mapping, isDefault: false, updatedAt: Date.now() }
+      return editProviders((current, { withoutLostChoices }) => {
+        const list = current.modelMappings ?? []
+        const problem = aliasNameProblem(stamped, list)
+        if (problem) throw new AliasNameError(problem, stamped.alias)
+        return withoutLostChoices(current, {
+          modelMappings: list.some((m) => m.id === mapping.id)
+            ? list.map((m) => (m.id === mapping.id ? stamped : m))
+            : [...list, stamped],
+        })
+      })
     },
 
-    removeModelMapping: async (mappingId) => {
-      const list = get().settings?.modelMappings ?? []
-      const next = await saveSettings({ modelMappings: list.filter((m) => m.id !== mappingId) })
+    removeModelMapping: (mappingId) =>
+      editProviders((current, { withoutLostChoices }) =>
+        withoutLostChoices(current, {
+          modelMappings: (current.modelMappings ?? []).filter((m) => m.id !== mappingId),
+        })
+      ),
+
+    refreshTierMappings: async () => {
+      const stored = get().settings
+      if (!stored || currentTierMappings(stored) === stored.modelMappings) return
+      const next = await saveSettings(
+        (current) => ({ modelMappings: currentTierMappings(current) }),
+        { mirrorToHost: false }
+      )
       set({ settings: next })
     },
 
     activateRoutingPreset: async (presetId, mode) => {
-      const cur = get().settings
       const preset = getBuiltInPreset(presetId)
       if (!preset) return
+      await editProviders((cur, { withoutLostChoices }) => {
+        const adapted = adaptPresetToProviders(preset, tierRankingInput(cur))
+        const existingMappings = cur.modelMappings ?? []
+        const existingConfig = cur.routingConfig ?? DEFAULT_ROUTING_CONFIG
+        const presets = cur.routingPresets ?? DEFAULT_ROUTING_PRESETS_STATE
 
-      // Adapt to the providers that are actually enabled right now (shared with
-      // the fresh-user seeding path). Anthropic works without a providerSettings
-      // entry (sidecar OAuth/API key), so it is always considered enabled unless
-      // explicitly disabled.
-      const enabledIds = computeEnabledProviderIds(cur)
-      const adapted = adaptPresetToEnabledProviders(preset, enabledIds)
+        const now = Date.now()
+        const stamped: ModelMapping[] = adapted.mappings.map((m, i) => ({
+          ...m,
+          // Chosen by the user, so later provider changes leave them alone.
+          isDefault: false,
+          id: `${preset.id}-${m.alias}-${now + i}`,
+          createdAt: now,
+          updatedAt: now,
+        }))
 
-      const existingMappings = cur?.modelMappings ?? []
-      const existingConfig = cur?.routingConfig ?? DEFAULT_ROUTING_CONFIG
-      const presets = cur?.routingPresets ?? DEFAULT_ROUTING_PRESETS_STATE
+        // Merge = preset aliases replace same-alias mappings, everything else
+        // survives. Overwrite = the preset's list wins wholesale.
+        const presetAliases = new Set(stamped.map((m) => m.alias.toLowerCase()))
+        const mergedMappings =
+          mode === "overwrite"
+            ? stamped
+            : [
+                ...existingMappings.filter((m) => !presetAliases.has(m.alias.toLowerCase())),
+                ...stamped,
+              ]
 
-      const now = Date.now()
-      const stamped: ModelMapping[] = adapted.mappings.map((m, i) => ({
-        ...m,
-        id: `${preset.id}-${m.alias}-${now + i}`,
-        createdAt: now,
-        updatedAt: now,
-      }))
-
-      // Merge = preset aliases replace same-alias mappings, everything else
-      // survives. Overwrite = the preset's list wins wholesale.
-      const presetAliases = new Set(stamped.map((m) => m.alias.toLowerCase()))
-      const mergedMappings =
-        mode === "overwrite"
-          ? stamped
-          : [
-              ...existingMappings.filter((m) => !presetAliases.has(m.alias.toLowerCase())),
-              ...stamped,
-            ]
-
-      const next = await saveSettings({
-        modelMappings: mergedMappings,
-        routingConfig: { ...existingConfig, ...adapted.routingConfig, strategy: adapted.strategy },
-        routingPresets: {
-          ...presets,
-          activePresetId: preset.id,
-          preActivationSnapshot: {
-            strategy: existingConfig.strategy,
-            mappings: existingMappings,
-            routingConfig: existingConfig,
-            timestamp: now,
+        return withoutLostChoices(cur, {
+          modelMappings: mergedMappings,
+          routingConfig: {
+            ...existingConfig,
+            ...adapted.routingConfig,
+            strategy: adapted.strategy,
           },
-        },
-      })
-      set({ settings: next })
-    },
-
-    revertRoutingPreset: async () => {
-      const cur = get().settings
-      const snapshot = cur?.routingPresets?.preActivationSnapshot
-      if (!snapshot) return
-      const next = await saveSettings({
-        modelMappings: snapshot.mappings,
-        routingConfig: snapshot.routingConfig,
-        routingPresets: {
-          ...(cur?.routingPresets ?? DEFAULT_ROUTING_PRESETS_STATE),
-          activePresetId: null,
-          preActivationSnapshot: null,
-        },
-      })
-      set({ settings: next })
-    },
-
-    setDefaultProvider: (providerId) =>
-      enqueueProviderMutation(async () => {
-        const cur = get().settings
-        // Keep the (defaultModel, defaultProvider) pair coherent: a stale model
-        // from the previous provider would otherwise ride along and be sent to
-        // the new provider's base URL. Only rewritten when the current default
-        // model isn't servable by the new provider (see the resolver's contract).
-        const { resolveSyncedDefaultModelForProvider } = await import("@/lib/ai/model-options")
-        const decision = resolveSyncedDefaultModelForProvider(
-          providerId,
-          cur?.defaultModel,
-          cur?.providerSettings,
-          cur?.customProviders
-        )
-        const next = await saveSettings({
-          defaultProvider: providerId,
-          ...(decision.action === "set"
-            ? { defaultModel: decision.model }
-            : decision.action === "clear"
-              ? { defaultModel: undefined }
-              : {}),
+          routingPresets: {
+            ...presets,
+            activePresetId: preset.id,
+            preActivationSnapshot: {
+              strategy: existingConfig.strategy,
+              mappings: existingMappings,
+              routingConfig: existingConfig,
+              timestamp: now,
+            },
+          },
         })
-        set({ settings: next })
-        // `ApiKeyState` (Rust) is an Anthropic-only env slot — only push to it,
-        // and only restart the sidecar, when switching TO the Anthropic
-        // provider. Every other provider is read fresh per-turn by the ai-sdk
-        // dispatch path (`providerCredentials`), so no push/restart is needed
-        // and pushing here would silently corrupt the Anthropic env slot.
-        if (isTauri() && providerId === "anthropic") {
-          const cfg = next.providerSettings?.[providerId]
-          const apiKey = cfg?.apiKey ?? null
-          const baseURL = cfg?.baseURL ?? null
-          try {
-            await setProviderEnv(apiKey, baseURL)
-            await restartSidecar()
-            // We just restarted with this exact env — record it so a following
-            // identical config edit doesn't schedule a second debounced restart.
-            markAnthropicEnvApplied(apiKey, baseURL)
-          } catch (err) {
-            settingsLog.warn("Updating provider environment or restarting sidecar failed.", {
-              error: err,
-            })
-          }
-        }
+      })
+    },
+
+    revertRoutingPreset: () =>
+      editProviders((cur, { withoutLostChoices }) => {
+        const presets = cur.routingPresets
+        const snapshot = presets?.preActivationSnapshot
+        if (!presets || !snapshot) return null
+        return withoutLostChoices(cur, {
+          modelMappings: snapshot.mappings,
+          routingConfig: snapshot.routingConfig,
+          routingPresets: { ...presets, activePresetId: null, preActivationSnapshot: null },
+        })
       }),
 
-    setProviderConfig: (providerId, patch, scope) =>
-      mutateProviderConfig(providerId, () => patch, scope),
-
-    compareAndSwapProviderEndpoint: async (providerId, expectedEndpoint, nextEndpoint) => {
-      let swapped = false
-      await enqueueProviderMutation(async () => {
-        const current = get().settings
-        const existing = current?.providerSettings?.[providerId]
-        if ((existing?.baseURL ?? "") !== expectedEndpoint) return
-        const map = { ...(current?.providerSettings ?? {}) }
-        map[providerId] = {
-          ...(existing ?? { providerId, enabled: false, defaultModel: "" }),
-          providerId,
-          baseURL: nextEndpoint,
-        }
-        const next = await saveSettings({ providerSettings: map })
-        set({ settings: next })
-        swapped = true
-        if (isTauri() && providerId === "anthropic" && next.defaultProvider === providerId) {
-          const config = map[providerId]
-          try {
-            await setProviderEnv(config?.apiKey ?? null, nextEndpoint)
-            scheduleAnthropicSidecarRestart(config?.apiKey ?? null, nextEndpoint)
-          } catch (error) {
-            settingsLog.warn("Updating provider environment failed.", { error })
+    setDefaultProvider: (providerId) =>
+      enqueueProviderMutation(
+        async (assertActive) => {
+          const { chooseDefaultProvider } = await import("@/lib/settings/provider-mutations")
+          assertActive()
+          return saveSettings((current) => chooseDefaultProvider(current, providerId))
+        },
+        async (next) => {
+          set({ settings: next })
+          // `ApiKeyState` (Rust) is an Anthropic-only env slot — only push to it,
+          // and only restart the sidecar, when switching TO the Anthropic
+          // provider. Every other provider is read fresh per-turn by the ai-sdk
+          // dispatch path (`providerCredentials`), so no push/restart is needed
+          // and pushing here would silently corrupt the Anthropic env slot.
+          if (isTauri() && providerId === "anthropic") {
+            try {
+              await pushAnthropicConnection(anthropicHostConnection(next))
+              await restartSidecar()
+              cancelAnthropicSidecarRestart()
+            } catch (err) {
+              settingsLog.warn("Updating provider environment or restarting sidecar failed.", {
+                error: err,
+              })
+            }
           }
         }
-      })
-      return swapped
-    },
+      ),
+
+    setProviderConfig: (providerId, patch, scope) =>
+      editProviders(
+        (current, { patchProvider }) => patchProvider(current, providerId, patch),
+        scope && { scope }
+      ),
 
     updateProviderSettings: async (providerId, patch, scope) => {
       // Cognia-compatible alias — components written for Cognia call this.
@@ -2027,175 +1859,80 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
     },
 
     upsertCustomProvider: (provider, scope) =>
-      enqueueProviderMutation(async () => {
-        scope?.assertActive()
-        const cur = get().settings
-        const list = cur?.customProviders ?? []
-        const idx = list.findIndex((p) => p.id === provider.id)
-        const previous = idx >= 0 ? list[idx] : undefined
-        const row = dropStaleDiscoveredModels(
-          previous,
-          syncCustomProviderAliases(provider),
-          // A full-row upsert carries the previous list unchanged unless the
-          // caller replaced it; compare by reference to tell the two apart.
-          previous && provider.discoveredModels !== previous.discoveredModels
-            ? { discoveredModels: provider.discoveredModels }
-            : {}
-        )
-        const updated =
-          idx >= 0 ? list.map((p) => (p.id === provider.id ? row : p)) : [...list, row]
-        const next = scope
-          ? await saveSettings({ customProviders: updated }, { scope, mirrorToHost: false })
-          : await saveSettings({ customProviders: updated })
-        scope?.assertActive()
-        set({ settings: next })
-      }),
+      editProviders(
+        (current, { putCustomProvider }) => putCustomProvider(current, provider),
+        scope && { scope, mirrorToHost: false }
+      ),
 
     addCustomProvider: async (provider, scope) => {
       scope?.assertActive()
       const id = provider.id || `custom-${Date.now().toString(36)}`
-      const full: CustomProviderSettings = {
-        // UserProviderSettings base
-        providerId: id,
-        defaultModel: provider.defaultModel ?? provider.customModels[0] ?? "",
-        enabled: provider.enabled ?? true,
-        apiKey: provider.apiKey,
-        baseURL: provider.baseURL,
-        ...(provider.apiFlavor ? { apiFlavor: provider.apiFlavor } : {}),
-        // Transport and parameter fields the create dialog submits. The edit
-        // path spreads its patch, so these must survive the first save too.
-        ...(provider.customHeaders && Object.keys(provider.customHeaders).length > 0
-          ? { customHeaders: { ...provider.customHeaders } }
-          : {}),
-        ...(provider.inferenceDefaults ? { inferenceDefaults: provider.inferenceDefaults } : {}),
-        ...(provider.connectionParams ? { connectionParams: provider.connectionParams } : {}),
-        ...(provider.providerSpecificParams
-          ? { providerSpecificParams: provider.providerSpecificParams }
-          : {}),
-        ...(provider.advancedParams ? { advancedParams: provider.advancedParams } : {}),
-        // CustomProviderSettings extension
-        id,
-        isCustom: true,
-        name: provider.customName,
-        customName: provider.customName,
-        customModels: provider.customModels,
-        customModelMetadata: provider.customModelMetadata,
-        apiProtocol: provider.apiProtocol,
-        models: provider.customModels,
-        discoveredModels: provider.discoveredModels,
-        discoveredModelsLastFetched: provider.discoveredModelsLastFetched,
-      }
-      await get().upsertCustomProvider(full, scope)
+      await get().upsertCustomProvider(
+        {
+          ...provider,
+          id,
+          providerId: id,
+          isCustom: true,
+          name: provider.customName,
+          models: provider.customModels,
+          enabled: provider.enabled ?? true,
+          defaultModel: provider.defaultModel ?? provider.customModels[0] ?? "",
+        },
+        scope
+      )
       scope?.assertActive()
       return id
     },
 
     updateCustomProvider: (providerId, patch) =>
-      enqueueProviderMutation(async () => {
-        const cur = get().settings
-        const list = cur?.customProviders ?? []
-        const idx = list.findIndex((p) => p.id === providerId)
-        if (idx < 0) return
-        const updated = [...list]
-        updated[idx] = dropStaleDiscoveredModels(
-          list[idx],
-          syncCustomProviderAliases(
-            { ...updated[idx], ...patch, id: providerId, isCustom: true },
-            patch
-          ),
-          patch
-        )
-        const next = await saveSettings({ customProviders: updated })
-        set({ settings: next })
-      }),
+      editProviders((current, { patchCustomProvider }) =>
+        patchCustomProvider(current, providerId, patch)
+      ),
 
     removeCustomProvider: (providerId) =>
-      enqueueProviderMutation(async () => {
-        const cur = get().settings
-        const list = cur?.customProviders ?? []
-        const customProviders = list.filter((provider) => provider.id !== providerId)
-        const modelMappings = (cur?.modelMappings ?? [])
-          .map((mapping) => ({
-            ...mapping,
-            providers: mapping.providers.filter((entry) => entry.providerId !== providerId),
-          }))
-          .filter((mapping) => mapping.providers.length > 0)
-        const providerUIPreferences: ProviderUIPreferences = {
-          ...DEFAULT_PROVIDER_UI_PREFERENCES,
-          ...(cur?.providerUIPreferences ?? {}),
-          selectedProviderId:
-            cur?.providerUIPreferences?.selectedProviderId === providerId
-              ? undefined
-              : cur?.providerUIPreferences?.selectedProviderId,
-          comparisonProviderIds: cur?.providerUIPreferences?.comparisonProviderIds?.filter(
-            (id) => id !== providerId
-          ),
-        }
-        const patch: Partial<AppSettings> = {
-          customProviders,
-          modelMappings,
-          providerUIPreferences,
-        }
+      editProviders((current, mutations) => mutations.removeCustomProvider(current, providerId)),
 
-        if (cur?.defaultProvider === providerId) {
-          const fallbackProviderId =
-            Object.entries(cur.providerSettings ?? {}).find(
-              ([, settings]) => settings.enabled
-            )?.[0] ?? customProviders.find((provider) => provider.enabled)?.id
-          const { resolveDefaultModelForProvider } = await import("@/lib/ai/model-options")
-          patch.defaultProvider = fallbackProviderId
-          patch.defaultModel = fallbackProviderId
-            ? resolveDefaultModelForProvider(
-                fallbackProviderId,
-                undefined,
-                cur.providerSettings,
-                customProviders
-              )
-            : undefined
-        }
+    importProviders: async (data, resolution) => {
+      const { assertActive } = captureDatabaseScope()
+      const transfer = await import("@/lib/settings/provider-transfer")
+      assertActive()
+      await editProviders((current) => transfer.importProviders(current, data, resolution))
+    },
 
-        const next = await saveSettings({
-          ...patch,
-        })
-        set({ settings: next })
-      }),
-
-    recordProviderUsage: (providerId, modelId, entry) =>
-      enqueueProviderMutation(async () => {
-        const cur = get().settings
-        const stats = { ...(cur?.providerUsageStats ?? {}) }
-        const key = `${providerId}:${modelId}`
-        const list = stats[key] ?? []
-        // Cap retained history at 500 newest entries per (provider:model) pair
-        // so the singleton row doesn't grow without bound.
-        const trimmed = [...list, entry].slice(-500)
-        stats[key] = trimmed
-        const next = await saveSettings({ providerUsageStats: stats })
-        set({ settings: next })
-      }),
+    providerEditsSettled: () => providerMutationQueue.then(() => undefined),
 
     setProviderUIPreferences: (patch) =>
-      enqueueProviderMutation(async () => {
-        const cur = get().settings
-        const merged: ProviderUIPreferences = {
-          ...DEFAULT_PROVIDER_UI_PREFERENCES,
-          ...(cur?.providerUIPreferences ?? {}),
-          ...patch,
-        }
-        const optimisticSettings = cur ? { ...cur, providerUIPreferences: merged } : null
-        if (optimisticSettings) set({ settings: optimisticSettings })
-        try {
-          const next = await saveSettings({ providerUIPreferences: merged })
-          set({ settings: next })
-        } catch (error) {
-          // Roll back only if no unrelated settings update replaced this exact
-          // optimistic snapshot while the write was in flight.
-          if (optimisticSettings && get().settings === optimisticSettings) {
-            set({ settings: cur })
+      enqueueProviderMutation(
+        async () => {
+          const merge = (stored: ProviderUIPreferences | undefined): ProviderUIPreferences => ({
+            ...DEFAULT_PROVIDER_UI_PREFERENCES,
+            ...stored,
+            ...patch,
+          })
+          // Shown before it is stored, and only this block: any other setting can
+          // be saved while this write is in flight.
+          const before = get().settings?.providerUIPreferences
+          set((state) =>
+            state.settings
+              ? { settings: { ...state.settings, providerUIPreferences: merge(before) } }
+              : state
+          )
+          const shown = get().settings?.providerUIPreferences
+          try {
+            return await saveSettings(({ providerUIPreferences }) => ({
+              providerUIPreferences: merge(providerUIPreferences),
+            }))
+          } catch (error) {
+            set((state) =>
+              state.settings && state.settings.providerUIPreferences === shown
+                ? { settings: { ...state.settings, providerUIPreferences: before } }
+                : state
+            )
+            throw error
           }
-          throw error
-        }
-      }),
+        },
+        (next) => set({ settings: next })
+      ),
 
     dismissProviderOnboarding: async () => {
       const next = await saveSettings({ providerOnboardingDismissed: true })
@@ -2259,47 +1996,6 @@ export const useSettingsStore = create<SettingsState>((rawSet, get, api) => {
       const cur = get().settings?.onboardingProfile ?? {}
       const next = await saveSettings({ onboardingProfile: { ...cur, ...patch } })
       set({ settings: next })
-    },
-
-    setProviderInferenceDefaults: (providerId, patch) =>
-      mutateProviderConfig(providerId, (cur) => ({
-        inferenceDefaults: { ...(cur?.inferenceDefaults ?? {}), ...patch },
-      })),
-
-    setProviderSpecificParam: (providerId, key, value) =>
-      mutateProviderConfig(providerId, (cur) => {
-        const params = { ...(cur?.providerSpecificParams ?? {}) }
-        if (value === undefined || value === null || value === "") {
-          delete params[key]
-        } else {
-          params[key] = value
-        }
-        return { providerSpecificParams: params }
-      }),
-
-    setProviderConnectionParams: (providerId, patch) =>
-      mutateProviderConfig(providerId, (cur) => ({
-        connectionParams: { ...(cur?.connectionParams ?? {}), ...patch },
-      })),
-
-    setProviderAdvancedParam: (providerId, key, value) =>
-      mutateProviderConfig(providerId, (cur) => {
-        const params = { ...(cur?.advancedParams ?? {}) }
-        if (value === undefined || value === null || value === "") {
-          delete params[key]
-        } else {
-          params[key] = value
-        }
-        return { advancedParams: params }
-      }),
-
-    resetProviderParams: async (providerId) => {
-      await get().setProviderConfig(providerId, {
-        inferenceDefaults: undefined,
-        providerSpecificParams: undefined,
-        connectionParams: undefined,
-        advancedParams: undefined,
-      })
     },
 
     setProviderSettings: async (providerId, patch) => {

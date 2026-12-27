@@ -1,13 +1,13 @@
 "use client"
 
 // Reactive access to the cached models.dev catalog (Dexie v60). Live-queries the
-// singleton row so the sync card updates the moment a sync completes, and primes
-// the synchronous in-memory cache (`models-dev-sync`) that UI render paths read.
+// singleton row so the sync card updates the moment a sync completes.
 
 import { useCallback, useEffect, useState } from "react"
 import { useLiveQuery } from "dexie-react-hooks"
 import { getDb, type ModelsDevCatalogRow } from "@/lib/db/schema"
 import {
+  getCachedModelsDevCatalog,
   primeModelsDevCatalogCache,
   syncModelsDevCatalog,
 } from "@/lib/ai/providers/models-dev-sync"
@@ -39,9 +39,13 @@ export function useModelsDevCatalog(): UseModelsDevCatalogResult {
   const [isSyncing, setIsSyncing] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  // Keep the synchronous cache (used by getCatalogModelsForProvider) in sync.
+  // A sync in this window primes the synchronous cache itself. This follows one
+  // that ran in another window. The pending query and a row read again are not
+  // news, and priming them would make every reader rebuild.
   useEffect(() => {
-    primeModelsDevCatalogCache(row ?? null)
+    if (row && row.fetchedAt !== getCachedModelsDevCatalog()?.fetchedAt) {
+      primeModelsDevCatalogCache(row)
+    }
   }, [row])
 
   const sync = useCallback(async () => {

@@ -9,7 +9,6 @@ import { saveSettings, getSettings } from "@/lib/db/settings"
 import {
   __resetProviderProfileSync,
   syncProviderProfilesFromSettings,
-  touchesProviderConfiguration,
 } from "./provider-profile-sync"
 
 const dbFixture = createRecreatedDbTestFixture()
@@ -21,14 +20,6 @@ beforeEach(async () => {
 })
 
 afterAll(dbFixture.dispose)
-
-describe("touchesProviderConfiguration", () => {
-  it("only fires for provider-shaped patches", () => {
-    expect(touchesProviderConfiguration({ providerSettings: {} })).toBe(true)
-    expect(touchesProviderConfiguration({ customProviders: [] })).toBe(true)
-    expect(touchesProviderConfiguration({ theme: "dark" } as never)).toBe(false)
-  })
-})
 
 describe("syncProviderProfilesFromSettings", () => {
   const zhipuSettings = {
@@ -144,6 +135,40 @@ describe("syncProviderProfilesFromSettings — per-database memo", () => {
       active = databases[1]
       expect(await sync.syncProviderProfilesFromSettings(settings)).toBe(2)
       expect(putDerivedProfiles).toHaveBeenCalledTimes(2)
+    })
+  })
+
+  it("keeps writing to the database it started on when the account is switched", async () => {
+    let answerRead!: () => void
+    const read = new Promise<unknown[]>((resolve) => (answerRead = () => resolve([])))
+    const databases = ["cognia-account-a", "cognia-account-b"].map((name) => ({
+      name,
+      providerProfiles: { toArray: () => read },
+      deploymentProfiles: { toArray: () => read },
+      transportProfiles: { toArray: () => read },
+    }))
+    let active = databases[0]
+    const putDerivedProfiles = jest.fn(async (_derived: unknown, _db: unknown) => 1)
+
+    await jest.isolateModulesAsync(async () => {
+      jest.doMock("@/lib/db/schema", () => ({ getDb: () => active }))
+      jest.doMock("@/lib/db/provider-profiles", () => ({ putDerivedProfiles }))
+      const sync = await import("./provider-profile-sync")
+      const settings = {
+        providerSettings: { zhipu: { providerId: "zhipu", enabled: true } },
+        customProviders: [],
+      } as never
+
+      const syncing = sync.syncProviderProfilesFromSettings(settings)
+      active = databases[1]
+      answerRead()
+      await syncing
+
+      expect(putDerivedProfiles).toHaveBeenCalledTimes(1)
+      expect(putDerivedProfiles.mock.calls[0][1]).toBe(databases[0])
+      // The other account still has everything to write.
+      expect(await sync.syncProviderProfilesFromSettings(settings)).toBe(1)
+      expect(putDerivedProfiles.mock.calls[1][1]).toBe(databases[1])
     })
   })
 })

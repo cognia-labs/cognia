@@ -3,9 +3,11 @@ import { renderHook, act, waitFor } from "@testing-library/react"
 
 const syncMock = jest.fn()
 const primeMock = jest.fn()
+const cachedMock = jest.fn()
 jest.mock("@/lib/ai/providers/models-dev-sync", () => ({
   syncModelsDevCatalog: (...a: unknown[]) => syncMock(...a),
   primeModelsDevCatalogCache: (...a: unknown[]) => primeMock(...a),
+  getCachedModelsDevCatalog: () => cachedMock(),
 }))
 
 import { useModelsDevCatalog } from "./use-models-dev-catalog"
@@ -28,6 +30,7 @@ beforeEach(async () => {
   await restoreDb()
   syncMock.mockReset()
   primeMock.mockReset()
+  cachedMock.mockReset().mockReturnValue(null)
 })
 
 describe("useModelsDevCatalog", () => {
@@ -39,10 +42,21 @@ describe("useModelsDevCatalog", () => {
     expect(result.current.modelCount).toBe(2)
   })
 
-  it("primes the in-memory cache when the row changes", async () => {
+  it("follows a sync from another window", async () => {
     await saveModelsDevCatalog({ providers, fetchedAt: 1000, source: "remote" })
     renderHook(() => useModelsDevCatalog())
-    await waitFor(() => expect(primeMock).toHaveBeenCalled())
+    await waitFor(() =>
+      expect(primeMock).toHaveBeenCalledWith(expect.objectContaining({ fetchedAt: 1000 }))
+    )
+    expect(primeMock).toHaveBeenCalledTimes(1)
+  })
+
+  it("never replaces a loaded catalog while its own query is pending or unchanged", async () => {
+    cachedMock.mockReturnValue({ fetchedAt: 1000 })
+    await saveModelsDevCatalog({ providers, fetchedAt: 1000, source: "remote" })
+    const { result } = renderHook(() => useModelsDevCatalog())
+    await waitFor(() => expect(result.current.row).toBeDefined())
+    expect(primeMock).not.toHaveBeenCalled()
   })
 
   it("sync() delegates to syncModelsDevCatalog", async () => {

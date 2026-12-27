@@ -152,7 +152,7 @@ describe("provider secret store", () => {
 
   it("stages a next revision without replacing the live committed revision until committed (F9)", async () => {
     const liveRef = await writeProviderSecrets("db-a", secrets("live-key"))
-    const stagedRef = await stageProviderSecrets("db-a", secrets("backup-key"))
+    const stagedRef = await stageProviderSecrets("db-a", secrets("backup-key"), liveRef)
     expect(stagedRef.rev).not.toBe(liveRef.rev)
 
     // Pointer still on liveRef -> reads live-key, never backup-key
@@ -180,7 +180,7 @@ describe("provider secret store", () => {
     expect(backend.values.get("db-a")).not.toContain("backup-key")
 
     // Re-stage and commit promotes backup-key and drops live-key
-    const stagedRef2 = await stageProviderSecrets("db-a", secrets("backup-key-2"))
+    const stagedRef2 = await stageProviderSecrets("db-a", secrets("backup-key-2"), liveRef)
     await commitStagedProviderSecrets("db-a", stagedRef2.rev)
     expect(await resolveProviderSecrets("db-a", stagedRef2)).toMatchObject({
       status: "ok",
@@ -190,7 +190,7 @@ describe("provider secret store", () => {
   })
 
   it("deletes the store entry when discarding a staged blob with no prior committed revision (F9)", async () => {
-    const stagedRef = await stageProviderSecrets("fresh-db", secrets("backup-only"))
+    const stagedRef = await stageProviderSecrets("fresh-db", secrets("backup-only"), undefined)
     expect(await resolveProviderSecrets("fresh-db", undefined)).toMatchObject({ blob: null })
     expect(
       await resolveProviderSecrets("fresh-db", { db: "fresh-db", rev: "other" })
@@ -199,5 +199,20 @@ describe("provider secret store", () => {
     })
     await discardStagedProviderSecrets("fresh-db", stagedRef.rev)
     expect(backend.values.has("fresh-db")).toBe(false)
+  })
+
+  it("keeps the credentials the row names when their commit never happened and the next save fails", async () => {
+    const first = await writeProviderSecrets("db-a", secrets("old-key"))
+    // The row was stored with this pointer, and the process ended before the commit.
+    const row = await stageProviderSecrets("db-a", secrets("new-key"), first)
+    const next = await stageProviderSecrets("db-a", secrets("newer-key"), row)
+    expect(await resolveProviderSecrets("db-a", row)).toMatchObject({
+      blob: { rev: row.rev, secrets: { apiKey: "new-key" } },
+    })
+    await discardStagedProviderSecrets("db-a", next.rev)
+    expect(await resolveProviderSecrets("db-a", row)).toMatchObject({
+      blob: { rev: row.rev, secrets: { apiKey: "new-key" } },
+    })
+    expect(backend.values.get("db-a")).not.toContain("old-key")
   })
 })

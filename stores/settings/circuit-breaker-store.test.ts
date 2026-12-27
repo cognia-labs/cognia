@@ -9,23 +9,21 @@ describe("useCircuitBreakerStore", () => {
       .setSettings({ failureThreshold: 2, cooldownMs: 50, successThreshold: 1 })
   })
 
-  it("reports closed and available while disabled (no-op records)", () => {
+  it("records nothing while disabled", () => {
     const s = useCircuitBreakerStore.getState()
     s.recordFailure("openai")
     s.recordFailure("openai")
     s.recordFailure("openai")
-    expect(useCircuitBreakerStore.getState().getState("openai")).toBe("closed")
-    expect(useCircuitBreakerStore.getState().isAvailable("openai")).toBe(true)
+    expect(useCircuitBreakerStore.getState().breakers).toEqual({})
   })
 
   it("opens after the failure threshold when enabled", () => {
     const s = useCircuitBreakerStore.getState()
     s.setEnabled(true)
     s.recordFailure("openai")
-    expect(useCircuitBreakerStore.getState().getState("openai")).toBe("closed")
+    expect(useCircuitBreakerStore.getState().getDeploymentState("openai::*")).toBe("closed")
     s.recordFailure("openai")
-    expect(useCircuitBreakerStore.getState().getState("openai")).toBe("open")
-    expect(useCircuitBreakerStore.getState().isAvailable("openai")).toBe(false)
+    expect(useCircuitBreakerStore.getState().getDeploymentState("openai::*")).toBe("open")
   })
 
   it("resetBreaker clears a tripped provider", () => {
@@ -33,21 +31,31 @@ describe("useCircuitBreakerStore", () => {
     s.setEnabled(true)
     s.recordFailure("p")
     s.recordFailure("p")
-    expect(useCircuitBreakerStore.getState().getState("p")).toBe("open")
+    expect(useCircuitBreakerStore.getState().getDeploymentState("p::*")).toBe("open")
     s.resetBreaker("p")
-    expect(useCircuitBreakerStore.getState().getState("p")).toBe("closed")
+    expect(useCircuitBreakerStore.getState().getDeploymentState("p::*")).toBe("closed")
   })
 
-  it("updateConfig overrides per-provider thresholds", () => {
+  it("a settings change reaches a breaker that is already open", () => {
     const s = useCircuitBreakerStore.getState()
     s.setEnabled(true)
-    s.updateConfig("p", { failureThreshold: 1 })
-    s.recordFailure("p")
-    expect(useCircuitBreakerStore.getState().getState("p")).toBe("open")
+    s.setSettings({ failureThreshold: 1, cooldownMs: 60_000 })
+    s.recordFailure("openai", { modelId: "gpt-4o" })
+    expect(useCircuitBreakerStore.getState().getDeploymentState("openai::gpt-4o")).toBe("open")
+    s.setSettings({ failureThreshold: 1, cooldownMs: 0 })
+    expect(useCircuitBreakerStore.getState().getDeploymentState("openai::gpt-4o")).toBe("half-open")
+  })
+
+  it("a field removed from the settings goes back to its default", () => {
+    const s = useCircuitBreakerStore.getState()
+    s.setSettings({ failureRateThreshold: 0.5 })
+    s.setSettings({ failureThreshold: 4 })
+    const st = useCircuitBreakerStore.getState()
+    expect(st.settings.failureRateThreshold).toBeUndefined()
   })
 
   describe("deployment granularity", () => {
-    it("trips one deployment without blackholing the provider", () => {
+    it("trips one deployment and leaves the provider's others closed", () => {
       const s = useCircuitBreakerStore.getState()
       s.setEnabled(true)
       s.recordFailure("openai", { modelId: "gpt-4o" })
@@ -55,32 +63,7 @@ describe("useCircuitBreakerStore", () => {
       s.recordSuccess("openai", { modelId: "gpt-4o-mini" })
       const st = useCircuitBreakerStore.getState()
       expect(st.getDeploymentState("openai::gpt-4o")).toBe("open")
-      expect(st.isDeploymentAvailable("openai::gpt-4o")).toBe(false)
       expect(st.getDeploymentState("openai::gpt-4o-mini")).toBe("closed")
-      // Provider-level reduce: best state wins → still routable.
-      expect(st.getState("openai")).toBe("closed")
-      expect(st.isAvailable("openai")).toBe(true)
-    })
-
-    it("provider goes open only when every tracked deployment is open", () => {
-      const s = useCircuitBreakerStore.getState()
-      s.setEnabled(true)
-      for (const m of ["a", "b"]) {
-        s.recordFailure("p", { modelId: m })
-        s.recordFailure("p", { modelId: m })
-      }
-      expect(useCircuitBreakerStore.getState().getState("p")).toBe("open")
-      expect(useCircuitBreakerStore.getState().isAvailable("p")).toBe(false)
-    })
-
-    it("provider-only records land in the wildcard deployment (legacy parity)", () => {
-      const s = useCircuitBreakerStore.getState()
-      s.setEnabled(true)
-      s.recordFailure("openai")
-      s.recordFailure("openai")
-      const st = useCircuitBreakerStore.getState()
-      expect(st.getDeploymentState("openai::*")).toBe("open")
-      expect(st.getState("openai")).toBe("open")
     })
 
     it("keyId separates breakers for multi-key rotation", () => {
@@ -93,17 +76,6 @@ describe("useCircuitBreakerStore", () => {
       expect(st.getDeploymentState("openai::gpt-4o::k2")).toBe("closed")
     })
 
-    it("updateConfig applies to existing and future deployments of the provider", () => {
-      const s = useCircuitBreakerStore.getState()
-      s.setEnabled(true)
-      s.recordFailure("p", { modelId: "existing" }) // 1 failure, threshold 2 → closed
-      s.updateConfig("p", { failureThreshold: 1 })
-      s.recordFailure("p", { modelId: "existing" })
-      expect(useCircuitBreakerStore.getState().getDeploymentState("p::existing")).toBe("open")
-      s.recordFailure("p", { modelId: "future" })
-      expect(useCircuitBreakerStore.getState().getDeploymentState("p::future")).toBe("open")
-    })
-
     it("resetBreaker clears every deployment of the provider", () => {
       const s = useCircuitBreakerStore.getState()
       s.setEnabled(true)
@@ -111,17 +83,12 @@ describe("useCircuitBreakerStore", () => {
       s.recordFailure("p", { modelId: "a" })
       s.recordFailure("p")
       s.recordFailure("p")
-      expect(useCircuitBreakerStore.getState().getState("p")).toBe("open")
+      expect(useCircuitBreakerStore.getState().getDeploymentState("p::*")).toBe("open")
+      expect(useCircuitBreakerStore.getState().getDeploymentState("p::a")).toBe("open")
       s.resetBreaker("p")
       const st = useCircuitBreakerStore.getState()
       expect(st.getDeploymentState("p::a")).toBe("closed")
       expect(st.getDeploymentState("p::*")).toBe("closed")
-    })
-
-    it("isDeploymentAvailable is always true while disabled", () => {
-      const s = useCircuitBreakerStore.getState()
-      s.setEnabled(false)
-      expect(s.isDeploymentAvailable("any::thing")).toBe(true)
     })
 
     it("forwards retryAfterMs into the breaker's dynamic cooldown", () => {
