@@ -263,8 +263,9 @@ function intersectOptional(
 
 /**
  * Fold two grants, `inner` layered on `outer` (for example a bot's definition
- * grant, then the run request's). Scalars take the inner value; id deltas
- * compose in order; narrowing fields only ever narrow further:
+ * grant, then the run request's). Scalars take the inner value, with model and
+ * provider as one: the inner grant's when it names either. Id deltas compose in
+ * order; narrowing fields only ever narrow further:
  *
  *   - `tools.deny` is a union, so a later layer cannot re-admit a denied tool;
  *   - `tools.restrictTo`, `mcpServers.only` and `subagents.only` intersect;
@@ -280,9 +281,8 @@ export function mergeCapabilityGrants(
     schemaVersion: AGENT_CAPABILITY_GRANT_SCHEMA_VERSION,
     source: inner.source,
   }
-  const model = inner.model ?? outer.model
+  const { model, provider } = inner.model || inner.provider ? inner : outer
   if (model) merged.model = model
-  const provider = inner.provider ?? outer.provider
   if (provider) merged.provider = provider
   const effort = inner.effort ?? outer.effort
   if (effort) merged.effort = effort

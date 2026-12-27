@@ -1,7 +1,11 @@
-/**
- * The plugin contract's share of `lib/ai/effort-surface.ts`, which re-exports these.
- */
-import type { EffortTier } from "./thinking-level"
+import { modelSupportsEffort } from "@cognia/provider-types/reasoning-capability"
+import {
+  type EffortTier,
+  availableThinkingLevels,
+  externalAgentThinkingLevels,
+  visibleThinkingLevels,
+} from "./thinking-level"
+import { getBuiltInProviderDefaultModel } from "@cognia/provider-types/built-in-provider-catalog"
 
 export interface EffortSurfaceInput {
   /**
@@ -58,4 +62,75 @@ export interface EffortSurface {
   modelId?: string
   /** The provider the ladder was derived from. `undefined` on the external rail. */
   providerId?: string
+}
+
+/**
+ * Fallback model id when neither the session nor the app settings name one.
+ *
+ * Read from the catalog, so the chip's label, the effort ladder and the request
+ * are for the same model.
+ */
+export const FALLBACK_MODEL = getBuiltInProviderDefaultModel("anthropic") ?? "claude-sonnet-5"
+/** Fallback provider id, the native Anthropic dispatcher. */
+export const FALLBACK_PROVIDER = "anthropic"
+
+/**
+ * Resolve the offered ladder. Pure, because every input is a value, so a test
+ * can walk the whole matrix (rail x provider x model x preference) without a
+ * store.
+ */
+export function resolveEffortSurface(input: EffortSurfaceInput): EffortSurface {
+  // The external rail dispatches to an agent that brings its own model, so the
+  // session's provider/model pair describes a runtime that is not going to run.
+  // `externalAgentThinkingLevels` answers from the agent's own published levels
+  // when it has declared them (Pi reports `max` for the models that honour it),
+  // and from the generic surface until then.
+  if (input.external) {
+    const agentPublished = (input.externalLevels?.length ?? 0) > 0
+    const offered =
+      !agentPublished && input.externalModelReasoning === false
+        ? []
+        : externalAgentThinkingLevels(input.externalLevels)
+    return {
+      offered,
+      levels: visibleThinkingLevels(offered, input.hiddenTiers),
+      external: true,
+    }
+  }
+
+  // Mirrors the model resolution in `bottom-toolbar.tsx` and, through it,
+  // `lib/claude/build-options.ts`: per-session override beats the app default.
+  // Character / member overrides are not loaded here. This is the
+  // most-likely-active pair, which is what the user is choosing against.
+  const isMarker = (provider: string | undefined) =>
+    provider === "cognia:external-agent" || provider?.startsWith("cognia:external-agent:") === true
+  const sessionMarked = isMarker(input.sessionProvider)
+  const defaultMarked = isMarker(input.defaultProvider)
+  const modelId =
+    (sessionMarked ? undefined : input.sessionModel) ??
+    (defaultMarked ? undefined : input.defaultModel) ??
+    FALLBACK_MODEL
+  const providerId =
+    (sessionMarked ? undefined : input.sessionProvider) ??
+    (defaultMarked ? undefined : input.defaultProvider) ??
+    FALLBACK_PROVIDER
+
+  // Auto routing honors `requestedEffort` to pick reasoning-capable candidates
+  // (`lib/claude/build-options.ts`), so `"auto"` offers the provider-agnostic
+  // reasoning ladder rather than collapsing to an empty surface.
+  const offered =
+    modelId === "auto"
+      ? externalAgentThinkingLevels(undefined)
+      : availableThinkingLevels({
+          providerId,
+          modelId,
+          reasoning: modelSupportsEffort(providerId, modelId),
+        })
+  return {
+    offered,
+    levels: visibleThinkingLevels(offered, input.hiddenTiers),
+    external: false,
+    modelId,
+    providerId,
+  }
 }

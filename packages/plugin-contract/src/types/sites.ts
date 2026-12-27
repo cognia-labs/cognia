@@ -9,7 +9,7 @@ export type SiteLifecycle = "active" | "taken-down" | "deleting" | "deleted"
  * explicit precisely so credentials cannot be silently forwarded by the
  * process-wide remote-host transport, and the machinery for more than one
  * target is already load-bearing: `executionTargetKey` indexes
- * `siteOperations`, and `claimNextSiteOperation` leases work per target rather
+ * `siteOperations`, and recovery takes over interrupted work per target rather
  * than per Site. A remote target is a credential-locality decision, not a type
  * change, so this stays one member until that decision is made — and
  * `types/sites.test.ts` pins it so widening the union is deliberate.
@@ -58,6 +58,21 @@ export interface SiteProviderTokenState {
   lastFailureAt?: number
 }
 
+/**
+ * Every way into the Worker, as it stood before a takedown closed any of them.
+ *
+ * Written once, before the first provider write. Restore used to read what the
+ * takedown had left in the ledger, so a takedown that was retried after closing
+ * `workers.dev` recorded "it was off" and restore brought the Site back with
+ * its only entry shut.
+ */
+export interface SiteClosedEntries {
+  takenAt: number
+  workersDev: { enabled: boolean; previewsEnabled: boolean }
+  domains: Array<{ hostname: string; zoneId: string; ownership: SiteResourceOwnership }>
+  routes: Array<{ zoneId: string; pattern: string; ownership: SiteResourceOwnership }>
+}
+
 export interface SiteProjectRow {
   id: string
   name: string
@@ -72,6 +87,8 @@ export interface SiteProjectRow {
   visitorPolicy: SiteVisitorPolicy
   /** Set by `saveProviderToken` and by a rejected provider call. Non-indexed. */
   providerTokenState?: SiteProviderTokenState
+  /** What a takedown closed and restore must reopen. Absent while the Site serves. */
+  closedEntries?: SiteClosedEntries
   lifecycle: SiteLifecycle
   createdAt: number
   updatedAt: number
@@ -89,8 +106,12 @@ export interface SiteProjectRow {
  * are never deleted, so an earlier revision stays redeployable too.
  */
 export type SiteSecretEdit =
-  /** Reuse the previous revision's reference verbatim. */
-  | { key: string; action: "keep" }
+  /**
+   * Reuse a stored reference verbatim. `credentialId` names the exact value the
+   * editor was showing: keeping "whatever the newest revision has" silently
+   * swapped the value when another window saved in between.
+   */
+  | { key: string; action: "keep"; credentialId: string }
   /** Store a new value under a new revision-scoped credential id. */
   | { key: string; action: "set"; value: string }
   /** Drop the key from the new revision. The old keyring entry stays. */
@@ -115,6 +136,8 @@ export interface SiteSourceSnapshot {
   commitSha: string
   dirty: boolean
   lockfileDigest: string
+  /** Repository-relative path of the lockfile the digest is of. Absent when none was found. */
+  lockfilePath?: string
   inputDigest: string
 }
 
@@ -131,9 +154,21 @@ export interface SiteBindingSnapshot {
    * that does not exist.
    */
   kind: "d1" | "r2"
+  /** The variable the Worker reads (`env.DB`). Says nothing about which resource it is. */
   name: string
+  /**
+   * The database or bucket behind it, by provider name.
+   *
+   * Matching on the variable alone kept a version on the old database after the
+   * manifest pointed the same variable at a new one.
+   */
+  resourceName: string
+  /** Set for an adopted or shared resource, which the manifest names by id. */
   resourceId?: string
 }
+
+/** What Cloudflare answers for a path that matches no uploaded asset. */
+export type SiteAssetNotFoundHandling = "404-page" | "single-page-application"
 
 export interface SiteBuildSnapshot {
   command: string
@@ -148,6 +183,8 @@ export interface SiteBuildSnapshot {
    */
   routes: string[]
   bindings: SiteBindingSnapshot[]
+  /** From `cloudflare.notFoundHandling`. Absent means a plain 404. */
+  notFoundHandling?: SiteAssetNotFoundHandling
   /**
    * Network hosts the install and build phases were allowed to reach.
    *
@@ -279,6 +316,23 @@ export interface SiteOperationRow {
   inputDigest: string
   /** Sanitized non-secret input used to reconcile uncertain provider outcomes. */
   inputPayload?: unknown
+  /** The version a `build` or `upload` works on. Settled together with the operation. */
+  versionId?: string
+  /** The deployment a `deploy` drives. Settled together with the operation. */
+  deploymentId?: string
+  /**
+   * When the first provider write of this operation was about to be sent.
+   *
+   * An operation whose host stopped is only uncertain once this is set. Without
+   * it nothing left the machine, so the operation simply failed.
+   */
+  providerWriteStartedAt?: number
+  /**
+   * Provider objects confirmed absent right before this operation created them
+   * (`worker-route:<zone>:<pattern>`). Reconciliation may claim one of these as
+   * Cognia's own; anything else it finds was there before.
+   */
+  creates?: string[]
   status: SiteOperationStatus
   attemptCount: number
   leaseOwner?: string

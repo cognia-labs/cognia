@@ -39,6 +39,11 @@ export interface SlashContext {
   /** Queue text for review in the originating composer after the batch. */
   insertIntoDraft?: (text: string) => boolean
   /**
+   * Open the originating composer's model picker. False when its model cannot
+   * be changed there right now. Hosts without a composer leave it unset.
+   */
+  openModelPicker?: () => boolean
+  /**
    * Files staged in the composer when the command ran, in chip order. Hosts
    * without a composer (the tray, a plugin invoking a command) leave it unset.
    */

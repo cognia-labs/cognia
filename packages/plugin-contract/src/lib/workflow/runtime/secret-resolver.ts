@@ -2,17 +2,12 @@
  * The plugin contract's share of `lib/workflow/runtime/secret-resolver.ts`, which re-exports these.
  */
 /**
- * Secret resolver — converts a credential ref id to its keychain value.
+ * Hands a workflow step the key its credential ref names.
  *
- * In Tauri builds the resolver delegates to the existing keychain Tauri
- * commands; in web mode it falls back to the per-browser store. Phase 4
- * ships a stub that returns `undefined` for any ref — the AI/HTTP nodes
- * that need real keys will pull through the existing `lib/ai` provider
- * routing, which already handles credentials. A first-class secret-bag
- * with explicit refs lands when the workflow editor's "Credentials" UI
- * is built (Phase 9 polish).
+ * A key belongs to one site, so the step says where it is about to send it.
+ * `resolve` answers `undefined` when this machine has no such key, and throws
+ * when the ref is not a key made for workflows or belongs to another site.
  */
-
 export interface SecretResolver {
-  resolve(refId: string): Promise<string | undefined>
+  resolve(refId: string, url: string): Promise<string | undefined>
 }

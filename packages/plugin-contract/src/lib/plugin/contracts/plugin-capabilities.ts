@@ -1790,7 +1790,7 @@ export const PLUGIN_CAPABILITY_CONTRACTS: readonly PluginCapabilityContract[] = 
     support: "supported",
     manifestFields: ["contextPanels"],
     runtimeBinding:
-      'manifest.contextPanels → context-panels module bridge → Context Workbench panel registry (module-backed defs import entry/export; webview-backed defs render the referenced manifest webview via plugin-context-panel-webview + a per-webview RPC server mirroring the API into the iframe; declarative `kind: "a2ui" | "chat"` defs render an A2UI surface or the resource conversation with no module at all, which is what makes the capability reachable from a Python plugin); ctx.contextPanels.* → context-panel-api → panel registry + workbench layout store',
+      'manifest.contextPanels → context-panels module bridge → Context Workbench panel registry (module-backed defs import entry/export; webview-backed defs render the referenced manifest webview via plugin-context-panel-webview + a per-webview RPC server mirroring the API into the iframe; declarative `kind: "a2ui" | "chat" | "process"` defs render an A2UI surface, the resource conversation or a persistent process with no module at all, which is what makes the capability reachable from a Python plugin); ctx.contextPanels.* → context-panel-api → panel registry + workbench layout store',
     hostBindings: [
       "lib/plugin/bridge/context-panels-bridge.ts",
       "lib/plugin/bridge/context-panel-webview-protocol.ts",

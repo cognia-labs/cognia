@@ -58,6 +58,11 @@ export type PluginCliOutputParse = "text" | "json" | "lines"
 
 export type PluginCliCwdPolicy =
   | { kind: "plugin-dir" }
+  /**
+   * The directory the calling conversation or workflow run works in: its
+   * worktree or subproject, not the project that is open on screen. A call
+   * with neither uses the open project. Fixed for the call, retries included.
+   */
   | { kind: "workspace" }
   /** A path parameter, validated to resolve inside the workspace root. */
   | { kind: "param"; param: string }

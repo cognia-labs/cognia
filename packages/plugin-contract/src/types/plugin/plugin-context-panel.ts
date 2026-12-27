@@ -128,22 +128,43 @@ export interface PluginChatContextPanelDef extends PluginContextPanelDefBase, No
   contextTool?: string
 }
 
+/**
+ * Panel for one of the plugin's persistent processes (ADR-0277). The Host draws
+ * all of it: start, state, ports, output, the declared page, restart and stop.
+ *
+ * The process belongs to the workspace of the conversation, or to the
+ * installation for the scope `app`. Closing the panel does not stop it.
+ */
+export interface PluginProcessContextPanelDef extends PluginContextPanelDefBase, NoModuleFields {
+  kind: "process"
+  /** Id of an entry of `persistentProcesses`. */
+  process: string
+  /**
+   * Tool that starts the process, by the name it is declared with. The start
+   * button calls it instead of starting the process itself, with `{ resource }`
+   * if the tool declares that parameter. Needed when the process has required
+   * parameters, because only the plugin can choose their values.
+   */
+  startTool?: string
+}
+
 export type PluginContextPanelDef =
   | PluginModuleContextPanelDef
   | PluginWebviewContextPanelDef
   | PluginA2UIContextPanelDef
   | PluginChatContextPanelDef
+  | PluginProcessContextPanelDef
 
 /** The kinds that carry no module and no webview. */
-export const DECLARATIVE_CONTEXT_PANEL_KINDS = ["a2ui", "chat"] as const
+export const DECLARATIVE_CONTEXT_PANEL_KINDS = ["a2ui", "chat", "process"] as const
 
 export type DeclarativeContextPanelKind = (typeof DECLARATIVE_CONTEXT_PANEL_KINDS)[number]
 
 /** Narrow a manifest entry to a declarative panel. */
 export function isDeclarativeContextPanelDef(
   def: PluginContextPanelDef
-): def is PluginA2UIContextPanelDef | PluginChatContextPanelDef {
-  return def.kind === "a2ui" || def.kind === "chat"
+): def is PluginA2UIContextPanelDef | PluginChatContextPanelDef | PluginProcessContextPanelDef {
+  return def.kind === "a2ui" || def.kind === "chat" || def.kind === "process"
 }
 
 export type PluginContextPanelRenderer = ComponentType<ContextPanelRenderProps>

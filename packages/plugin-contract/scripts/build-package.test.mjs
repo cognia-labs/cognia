@@ -3,6 +3,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { test } from "node:test"
+import { fileURLToPath, pathToFileURL } from "node:url"
+import { build } from "tsup"
+import runtimeConfig from "../tsup.config.ts"
 import { assertHostFreeDeclarations } from "./build-package.mjs"
 
 function packageWith(files) {
@@ -59,4 +62,26 @@ test("refuses to pass a build that bundled no declarations", (t) => {
   const root = packageWith({ "dist/index.js": "export {}\n" })
   t.after(() => rmSync(root, { recursive: true, force: true }))
   assert.throws(() => assertHostFreeDeclarations(root), /No bundled contract declarations/)
+})
+
+test("Node can load the compiled plugin schema validator in both formats", async (t) => {
+  const root = fileURLToPath(new URL("../", import.meta.url))
+  const cache = join(root, "../../.cache")
+  mkdirSync(cache, { recursive: true })
+  const outDir = mkdtempSync(join(cache, "contract-schema-"))
+  t.after(() => rmSync(outDir, { recursive: true, force: true }))
+  await build({
+    ...runtimeConfig,
+    config: false,
+    silent: true,
+    tsconfig: join(root, "tsconfig.json"),
+    entry: { schema: join(root, "src/lib/plugin/library/schema.ts") },
+    outDir,
+    outExtension: ({ format }) => ({ js: format === "esm" ? ".mjs" : ".cjs" }),
+  })
+  for (const file of ["schema.mjs", "schema.cjs"]) {
+    const { draft07SchemaError } = await import(pathToFileURL(join(outDir, file)).href)
+    assert.equal(draft07SchemaError({ type: "string" }), null)
+    assert.match(draft07SchemaError({ type: "unknown" }), /Invalid draft-07 schema/)
+  }
 })

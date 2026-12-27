@@ -9,6 +9,12 @@ export interface PluginCapabilitiesAPI {
   tauri: boolean
   /** Only true when ctx.shell.spawn has a process backend. Older Hosts omit it. */
   shellSpawn?: boolean
+  /**
+   * True when `ctx.persistentProcesses.start` can run something here: the desktop
+   * app on macOS or Linux, for a plugin that declares `persistentProcesses`.
+   * Older Hosts omit it.
+   */
+  persistentProcesses?: boolean
   /** True when the host is the Capacitor mobile shell. */
   mobile: boolean
   /** True when the host is a regular web browser (no Tauri, no Capacitor). */

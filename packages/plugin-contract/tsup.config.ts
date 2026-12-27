@@ -16,6 +16,8 @@ export default defineConfig({
   // These workspaces publish source-first entries. A contract tarball loaded
   // by plain Node must inline them: Node does not strip TS in node_modules.
   noExternal: [
+    // ES2017 output drops JSON import attributes required by Node.
+    /^ajv\/dist\/refs\/json-schema-draft-07\.json$/,
     /^@cognia\/(?:agent-trace|document|logging|primitives|provider-core|provider-embedding|rag|redact|tts|web-search)(?:\/|$)/,
   ],
 })

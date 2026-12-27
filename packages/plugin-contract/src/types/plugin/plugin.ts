@@ -77,6 +77,11 @@ import type { PluginWebviewDef } from "./plugin-webview"
 import type { PluginAuthProviderDef } from "./plugin-auth"
 import type { PluginChatMiddlewareDef } from "./plugin-chat-middleware"
 import type { PluginCliToolDef } from "./plugin-cli-tool"
+import type {
+  PluginPersistentProcessDef,
+  PluginPersistentProcessesAPI,
+  PluginProcessAccessRule,
+} from "./plugin-persistent-process"
 import type { PluginPiPackageDef } from "./plugin-pi-package"
 import type { PluginGlanceAPI, PluginManifestGlanceModuleDef } from "./plugin-glance"
 import type { PluginRoutingStrategyDef } from "./plugin-routing-strategy"
@@ -840,6 +845,8 @@ export interface PluginManifest {
   networkAccess?: {
     allowedDomains?: string[]
     rules?: PluginNetworkAccessRule[]
+    /** Access to ports of the plugin's own `persistentProcesses`. */
+    processes?: PluginProcessAccessRule[]
     /** Literal credential transition: observe (host default) or inspect for PII. */
     literalCredentials?: "observe" | "inspect"
     /** Why the plugin needs the declared access — shown in the consent prompt. */
@@ -872,6 +879,12 @@ export interface PluginManifest {
    * the `"cli:execute"` permission (DANGEROUS, confirm-tier).
    */
   cliTools?: PluginCliToolDef[]
+
+  /**
+   * Long-lived local processes that the Host runs for this plugin (ADR-0277,
+   * experimental). Requires the `"process:persistent"` permission.
+   */
+  persistentProcesses?: PluginPersistentProcessDef[]
 
   /**
    * Programs, HTTP addresses and MCP services that the plugin may use after the
@@ -2742,6 +2755,8 @@ export interface PluginBaseContext {
 
   /** Shell API for command execution */
   shell: PluginShellAPI
+  /** Long-lived processes declared in `manifest.persistentProcesses`. */
+  persistentProcesses: PluginPersistentProcessesAPI
   /** Programs, addresses and MCP services from `manifest.endpoints`. */
   endpoints: PluginEndpointsAPI
 

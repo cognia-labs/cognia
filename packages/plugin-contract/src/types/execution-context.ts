@@ -83,6 +83,13 @@ export interface TaskWorkspaceBinding {
   workspaceKey: string
   runId?: string
   bundleTurnId?: string
+  /** Device-local binding retained solely for undo after returning to the checkout. */
+  handoff?: {
+    execution?: SessionExecutionBinding
+    worktreePath?: string
+    runId?: string
+    bundleTurnId?: string
+  }
 }
 
 export interface ManagedWorktreeLifecycle {

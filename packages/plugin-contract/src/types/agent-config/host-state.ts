@@ -2255,8 +2255,10 @@ function isAllowedIntent(value: unknown): value is AllowedHostStateIntent {
       if (!hasOnlyKeys(value, ["kind", "provider", "model"])) return false
       // Reset to inherited defaults: both fields explicitly null.
       if (value.provider === null && value.model === null) return true
-      // Auto routing: provider must be null and model strictly "auto".
-      if (value.provider === null && value.model === "auto") return true
+      // Auto and a model alias name no provider: routing picks one.
+      if (value.provider === null) {
+        return typeof value.model === "string" && isSeedValue(value.model)
+      }
       // Concrete provider + model pick: both required, non-empty, not external-agent marker, not "auto".
       return (
         typeof value.provider === "string" &&

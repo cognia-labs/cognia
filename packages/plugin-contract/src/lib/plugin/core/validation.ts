@@ -38,6 +38,11 @@ import { isWorkflowNodeKind } from "../../../types/workflow/visual"
 import { prefixPluginKind } from "../bridge/kind-prefix"
 import { checkResilienceBudget, resolveResilienceConfig } from "../resilience/config"
 import { loggers } from "./logger"
+import {
+  validatePersistentProcesses,
+  validateProcessAccessRules,
+  validateProcessPanel,
+} from "./persistent-process-validation"
 import { validateDiscoverySources, validateEndpoints } from "./endpoint-validation"
 import {
   CANONICAL_PLUGIN_CAPABILITIES,
@@ -2553,7 +2558,11 @@ export function validatePluginManifest(
         allowedDomains?: unknown
         reasoning?: unknown
         rules?: unknown
+        processes?: unknown
         literalCredentials?: unknown
+      }
+      if (na.processes !== undefined) {
+        validateProcessAccessRules(na.processes, m.persistentProcesses, pushError)
       }
       if (
         na.literalCredentials !== undefined &&
@@ -2971,6 +2980,10 @@ export function validatePluginManifest(
   // time (argv params declared, binary refs resolvable, no traversal).
   if (m.cliTools !== undefined) {
     validateCliTools(m as unknown as PluginManifest, pushError)
+  }
+
+  if (m.persistentProcesses !== undefined) {
+    validatePersistentProcesses(m, pushError)
   }
 
   if (m.endpoints !== undefined) {
@@ -3797,6 +3810,9 @@ export function validatePluginManifest(
                 `contextPanels "activateTool" must be a non-empty tool name`
               )
             }
+          }
+          if (entry.kind === "process") {
+            validateProcessPanel(entry, m.persistentProcesses, push)
           }
           if (
             entry.kind === "chat" &&

@@ -2,7 +2,7 @@
  * Plugin-contributed semantic tool routes (`manifest.toolRoutes`) —
  * example utterances attached to the plugin's tools, upserted into the
  * Dexie `toolRoutes` table on enable (source `"manifest"`) and removed on
- * disable. Consumed by `lib/ai/routing/semantic-tool-router.ts`.
+ * disable. Consumed by `packages/provider-routing/src/semantic-tool-router.ts`.
  */
 
 export interface PluginToolRouteDef {

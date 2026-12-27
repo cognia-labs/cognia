@@ -16,6 +16,7 @@
 // a variant has its own name and avatar, and pack lineage describes the row,
 // not the configuration.
 
+import { AGENT_MODEL_FIELDS, sameAgentModels } from "./agent-models"
 import type { Character } from "./index"
 
 /** Fields that describe the row itself and are never inherited from a base. */
@@ -54,6 +55,7 @@ export interface CharacterVariantLink {
 export const MAX_VARIANT_DEPTH = 4
 
 const ROW_FIELDS: ReadonlySet<string> = new Set(CHARACTER_ROW_FIELDS)
+const MODEL_FIELDS: ReadonlySet<string> = new Set(AGENT_MODEL_FIELDS)
 
 export function isCharacterProfileField(key: string): key is CharacterProfileField {
   return !ROW_FIELDS.has(key)
@@ -70,12 +72,17 @@ function profileEntries(character: Partial<Character>): Array<[CharacterProfileF
 /**
  * The effective agent for a variant: the base's profile, then the variant's
  * own fields, then the variant's row fields. An owned field whose value is
- * `undefined` clears the base's value rather than inheriting it.
+ * `undefined` clears the base's value rather than inheriting it. A variant that
+ * owns one model field takes all of them from itself: its model would otherwise
+ * run on whatever provider the base moves to.
  */
 export function applyVariantOverlay(variant: Character, base: Character): Character {
   const out: Record<string, unknown> = {}
   for (const [key, value] of profileEntries(base)) out[key] = value
-  for (const key of variant.variant?.ownFields ?? []) {
+  const own = new Set(variant.variant?.ownFields ?? [])
+  if (AGENT_MODEL_FIELDS.some((key) => own.has(key)))
+    AGENT_MODEL_FIELDS.forEach((key) => own.add(key))
+  for (const key of own) {
     const value = (variant as unknown as Record<string, unknown>)[key]
     if (value === undefined) delete out[key]
     else out[key] = value
@@ -110,7 +117,8 @@ export function sameProfileValue(a: unknown, b: unknown): boolean {
 /**
  * The profile fields an edit owns: every field whose edited value differs from
  * the base's effective value. A field edited back to the base's value returns
- * to following the base. Sorted so the stored list is stable across saves.
+ * to following the base. The model fields are one choice, listed as `model`.
+ * Sorted so the stored list is stable across saves.
  */
 export function diffVariantOwnFields(
   base: Partial<Character>,
@@ -126,7 +134,11 @@ export function diffVariantOwnFields(
   }
   const baseRecord = base as Record<string, unknown>
   const editedRecord = edited as Record<string, unknown>
-  return [...keys].filter((key) => !sameProfileValue(baseRecord[key], editedRecord[key])).sort()
+  const own = [...keys].filter(
+    (key) => !MODEL_FIELDS.has(key) && !sameProfileValue(baseRecord[key], editedRecord[key])
+  )
+  if (!sameAgentModels(base, edited)) own.push("model")
+  return own.sort()
 }
 
 /** A variant's profile materialized from its effective agent, for storage. */

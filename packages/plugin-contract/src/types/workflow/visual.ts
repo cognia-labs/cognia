@@ -1503,8 +1503,12 @@ export interface StepExecutionContext<TParams = Record<string, unknown>> {
    * needs it handed over here — `params` carries only the authored fields.
    */
   credentialRefs?: Record<string, string>
-  /** Resolves a credential ref id to its keychain value. */
-  resolveSecret: (refId: string) => Promise<string | undefined>
+  /**
+   * The key behind a credential ref, for a request to `url`. Only keys entered
+   * for a workflow step can be read, each for its own site: any other ref or
+   * site throws. `undefined` when this machine has no such key.
+   */
+  resolveSecret: (refId: string, url: string) => Promise<string | undefined>
   /**
    * Push one streaming output delta (LLM token chunk). Buffered/throttled by
    * the runtime's stream sink before landing as `step_stream` events, so

@@ -491,10 +491,12 @@ export interface ChatLikeTaskPayload extends Record<string, unknown> {
   executionContext?: import("../execution-context").SessionExecutionContext
 
   /**
-   * Model for this run. Heads the model chain; the provider is re-derived for
-   * it rather than kept from the character.
+   * Model for this run. Heads the model chain. Without `provider` one is
+   * derived for it rather than kept from the character.
    */
   model?: string
+  /** The provider that serves `model`. */
+  provider?: string
   /**
    * Apply a specific built-in or custom agent mode to this run.
    * - undefined → fall through to `useAgentRuntimeStore.modeId` at run time

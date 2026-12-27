@@ -5,9 +5,14 @@
 import type { ChatSession } from "@cognia/plugin-contract/types/agent-config/index"
 
 /**
- * The session columns the ladder reads. The external-agent columns are
- * optional so a caller holding only the core three still gets an answer; it
- * then describes the agent's default model, as a new conversation would.
+ * The session columns the ladder reads. The others are optional so a caller
+ * holding only the core three still gets an answer; it then describes the
+ * external agent's default model, as a new conversation would.
  */
 export type EffortSessionColumns = Pick<ChatSession, "id" | "model" | "providerOverride"> &
-  Partial<Pick<ChatSession, "externalAgentModels" | "engineSession">>
+  Partial<
+    Pick<
+      ChatSession,
+      "composition" | "engineMode" | "engineSession" | "externalAgentModels" | "kind"
+    >
+  >

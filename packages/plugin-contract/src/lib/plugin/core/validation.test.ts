@@ -1595,6 +1595,46 @@ describe("Plugin Validation", () => {
       )
     })
 
+    it("ties a process panel to a process that the plugin declares", () => {
+      const manifest = createValidManifest() as unknown as Record<string, unknown>
+      manifest.type = "python"
+      delete manifest.main
+      manifest.pythonMain = "main.py"
+      manifest.permissions = ["extension:ui", "session:read", "process:persistent"]
+      manifest.persistentProcesses = [
+        {
+          id: "api",
+          label: "API server",
+          scope: "workspace",
+          program: { kind: "workspace", relPaths: ["bin/serve"] },
+          argv: [],
+          ready: { kind: "output", pattern: "listening" },
+        },
+      ]
+      const errors = (process: string) => {
+        manifest.contextPanels = [
+          {
+            id: "server",
+            label: "Server",
+            labelKey: "panels.server",
+            kind: "process",
+            process,
+            resourceKinds: ["session"],
+            activity: "preview-run",
+          },
+        ]
+        manifest.i18n = {
+          locales: { en: { "panels.server": "Server" }, "zh-CN": { "panels.server": "服务" } },
+        }
+        return (validatePluginManifest(manifest, { governanceMode: "warn" }).diagnostics ?? [])
+          .filter(({ severity }) => severity === "error")
+          .map(({ code }) => code)
+      }
+
+      expect(errors("api")).toEqual([])
+      expect(errors("web")).toEqual([expect.stringContaining("process.unknown")])
+    })
+
     it("accepts a python plugin's declarative context panels with no JS entry", () => {
       // Before ADR-0145 this was a hard error: `contextPanels` was
       // `execution: "javascript"`, so declaring one on a python plugin failed

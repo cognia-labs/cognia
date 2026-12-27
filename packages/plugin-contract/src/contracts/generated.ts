@@ -18,6 +18,7 @@ export const CANONICAL_PLUGIN_PERMISSION_IDS = [
   "notification",
   "shell:execute",
   "process:spawn",
+  "process:persistent",
   "endpoint:program",
   "endpoint:http",
   "endpoint:mcp",
@@ -2481,6 +2482,33 @@ export const PLUGIN_API_RESOURCE_EFFECTS = {
     kind: "none",
   },
   "ctx.endpoints.run": {
+    kind: "none",
+  },
+  "ctx.persistentProcesses.get": {
+    kind: "none",
+  },
+  "ctx.persistentProcesses.list": {
+    kind: "none",
+  },
+  "ctx.persistentProcesses.onChange": {
+    kind: "returned-disposer",
+  },
+  "ctx.persistentProcesses.openPreview": {
+    kind: "none",
+  },
+  "ctx.persistentProcesses.readOutput": {
+    kind: "none",
+  },
+  "ctx.persistentProcesses.start": {
+    kind: "host-owned",
+  },
+  "ctx.persistentProcesses.stop": {
+    kind: "none",
+  },
+  "ctx.persistentProcesses.waitUntilReady": {
+    kind: "none",
+  },
+  "ctx.persistentProcesses.write": {
     kind: "none",
   },
   "ctx.shell.execute": {

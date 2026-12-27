@@ -7,11 +7,15 @@ export interface PluginRunDatasetArgs {
   datasetId: string
   targetKind?: "chat" | "team" | "workflow"
   model?: string
+  /** The provider `model` runs on. Without it, one that offers the model. */
+  provider?: string
   characterId?: string
   teamId?: string
   workflowId?: string
   versionId?: string
   judgeModel?: string
+  /** The provider `judgeModel` runs on. Without it, one that offers the model. */
+  judgeProvider?: string
   forceDeterministic?: boolean
   scorerIds?: string[]
   k?: number
@@ -31,6 +35,8 @@ export interface PluginRunDatasetArgs {
 export interface PluginRunCalibrationArgs {
   setId: string
   judgeModel?: string
+  /** The provider `judgeModel` runs on. Without it, one that offers the model. */
+  judgeProvider?: string
   /** Optional cancellation signal forwarded to the calibration runner. */
   signal?: AbortSignal
 }

@@ -74,10 +74,10 @@ describe("bar item catalogs", () => {
     expect(TITLE_BAR_ITEMS.filter((m) => m.desktopOnly)).toEqual([])
   })
 
-  it("only assigns breakpoints to items that had one before", () => {
+  it("keeps the workspace switcher off both bars and limits responsive segments", () => {
+    expect(ALL.map((item) => item.id)).not.toContain("workspace")
     const withMinWidth = ALL.filter((m) => m.minWidth).map((m) => [m.id, m.minWidth])
     expect(withMinWidth).toEqual([
-      ["workspace", "lg"],
       ["quickActions", "xl"],
       // The execution-host segment carries a host label, so it is the widest
       // thing in the start cluster. It drops before the row can clip.
@@ -95,16 +95,20 @@ describe("default bar layouts", () => {
     expect(DEFAULT_STATUS_BAR_LAYOUT.order).toEqual(STATUS_BAR_ITEMS.map((m) => m.id))
   })
 
-  it("ships the account button in the status bar only", () => {
+  it("leaves account buttons opt-in on both bars when the icon rail owns the avatar", () => {
     expect(DEFAULT_TITLE_BAR_LAYOUT.hidden).toContain("accountTop")
-    expect(DEFAULT_STATUS_BAR_LAYOUT.hidden).not.toContain("accountStatus")
+    expect(DEFAULT_STATUS_BAR_LAYOUT.hidden).toContain("accountStatus")
   })
 
   it("ships quick actions hidden and the perf monitor opt-in", () => {
     expect([...DEFAULT_TITLE_BAR_LAYOUT.hidden].sort()).toEqual(["accountTop", "quickActions"])
     // `terminal` is opt-in too: the dock already has three entry points, so a
     // fourth permanent bottom-bar control would spend chrome budget for nothing.
-    expect([...DEFAULT_STATUS_BAR_LAYOUT.hidden].sort()).toEqual(["perf", "terminal"])
+    expect([...DEFAULT_STATUS_BAR_LAYOUT.hidden].sort()).toEqual([
+      "accountStatus",
+      "perf",
+      "terminal",
+    ])
   })
 
   it("only hides ids that exist in the catalog", () => {

@@ -1,15 +1,4 @@
-// Compatibility shims for the ported Cognia plugin type surface.
-//
-// Cognia's plugin types reference subsystems cognia-next does not (yet)
-// expose — `Project`, `KnowledgeFile`, the full `Session` SDK shape, and
-// the `ChatMode` enum among them. Rather than diluting the Cognia type
-// signatures (which need to stay shape-compatible so plugin authors can
-// share code between Cognia and cognia-next), this file provides the
-// minimum stub types so the contracts compile.
-//
-// Each stub is an opaque object with a marker brand. As cognia-next grows
-// these subsystems for real, this file is the single point that needs to
-// change — the plugin types stay frozen.
+// Keep the plugin-facing session and project contracts compatible across hosts.
 
 import type {
   ChatSession,
@@ -17,7 +6,7 @@ import type {
   Skill,
 } from "@cognia/plugin-contract/types/agent-config/index"
 import type { AgentRuntimeRef } from "@cognia/plugin-contract/types/agent-config/runtime-ref"
-import type { DocumentStructure } from "@cognia/document/types"
+import type { KnowledgeFile } from "@cognia/document/types"
 import type { WorkspaceRoot } from "../workspace"
 
 // Workspace roots are owned by `types/workspace`; re-export so the plugin
@@ -172,39 +161,11 @@ export type UIMessage = Omit<StoredMessage, "createdAt" | "parts" | "sessionId">
 }
 
 // =============================================================================
-// Project — cognia-next exposes the canonical Project shape here so the
-// plugin Project API and the application share a single definition. The
-// top-level `@/types` barrel re-exports these names; do NOT redeclare
-// `Project` or `KnowledgeFile` upstream.
+// The host and plugin API share this workspace Project. The document
+// package owns KnowledgeFile and needs only a subset of the project.
 // =============================================================================
 
-export interface KnowledgeFile {
-  id: string
-  name: string
-  type:
-    | "text"
-    | "pdf"
-    | "code"
-    | "markdown"
-    | "json"
-    | "word"
-    | "excel"
-    | "csv"
-    | "html"
-    | "presentation"
-    | "rtf"
-    | "epub"
-  content: string
-  size: number
-  mimeType?: string
-  originalSize?: number
-  /** Original text stays in content; this projection is only for embedding. */
-  embeddableContent?: string
-  structure?: DocumentStructure
-  pageCount?: number
-  createdAt: Date
-  updatedAt: Date
-}
+export type { KnowledgeFile }
 
 /** A workspace's repository, as `Project.repository` records it. */
 export interface ProjectRepository {

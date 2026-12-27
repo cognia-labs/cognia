@@ -149,13 +149,7 @@ export interface ResolvedCompaction {
      * provider (codex) behind a relay preset is unidentifiable from its host.
      */
     providerId?: string
-    credentials?: {
-      protocol?: string
-      apiKey?: string
-      baseURL?: string
-      apiFlavor?: import("@cognia/provider-types/provider").ApiFlavor
-      headers?: Record<string, string>
-    }
+    credentials?: SendOptions["providerCredentials"]
     protocolAdapterSpec?: SendOptions["protocolAdapterSpec"]
   }
   /**
@@ -290,6 +284,28 @@ export {
 import type { VerificationBudgetStamp } from "./execution-budget"
 export type { VerificationBudgetStamp, VerificationRuntimeConfig } from "./execution-budget"
 
+/** Role model specification for in-turn Router + Fusion collaboration (`advisor` / `plan_execute`). */
+export interface FusionCollaborationRoleSpec {
+  model: string
+  providerId: string
+  protocol?: string
+  credentials?: SendOptions["providerCredentials"]
+  modelParams?: Record<string, unknown>
+  protocolAdapterSpec?: SendOptions["protocolAdapterSpec"]
+  maxOutputTokens?: number
+}
+
+/** In-turn Router + Fusion collaboration options for Cognia's AI SDK loop. */
+export interface FusionCollaborationConfig {
+  mode: "advisor" | "plan_execute"
+  advisor?: FusionCollaborationRoleSpec
+  maxConsultations?: number
+  planner?: FusionCollaborationRoleSpec
+  executor?: FusionCollaborationRoleSpec
+  maxExecutorStepsPerSegment?: number
+  maxReplanCycles?: number
+}
+
 export type SendOptions = {
   /** Host-resolved complete run-tree ceiling; runtime overlays can only narrow it. */
   runAuthority?: import("../execution/acting-identity").RunAuthorityV1
@@ -347,6 +363,10 @@ export type SendOptions = {
    * echoes it on plugin tool requests; model providers never receive it.
    */
   sandboxRuntimeRef?: string
+  /** Effective MCP network ceiling for a sandboxed run. Absence means no session sandbox. */
+  mcpSandboxNetwork?: "off" | "on" | "allowlist"
+  /** Host-owned execution envelope. Consumers validate it before using it for routing. */
+  remoteExecutionContext?: unknown
   /**
    * Which agent this turn belongs to, for lifecycle-hook scoping. Like
    * {@link turnId} these are sidecar-protocol envelope fields, not SDK options:
@@ -1085,6 +1105,11 @@ export type SendOptions = {
      * bearer.
      */
     headers?: Record<string, string>
+    /**
+     * The credential is a plan's sign-in or key, so the request uses its quota
+     * and costs no money. Set where the credential is chosen; no engine reads it.
+     */
+    plan?: true
     bedrockAuthMode?: import("@cognia/provider-types").BedrockAuthMode
     region?: string
     accessKeyId?: string
@@ -1183,11 +1208,12 @@ export type SendOptions = {
   routerFusion?: RouterFusionTurnStamp
 
   /**
-   * Renderer-only: what a ledgered turn was routed on (ADR-0188), set with
-   * `routerFusion` by the seal. A resend of these options — a retry, a loop
-   * continuation, a reroute, a durable replay — is a new run and reseals on
-   * the ORIGINAL turn's inputs rather than on placeholders. Carried in the
-   * frozen (encrypted) submission; `sendPrompt` strips it before the IPC.
+   * Renderer-only: what a routed turn was routed on (ADR-0188), set by the
+   * seal. A turn on a plan's quota has it without a `routerFusion` stamp. A
+   * resend of these options — a retry, a loop continuation, a reroute, a
+   * durable replay — is a new run and reseals on the ORIGINAL turn's inputs
+   * rather than on placeholders. Carried in the frozen (encrypted) submission;
+   * `sendPrompt` strips it before the IPC.
    */
   routerFusionRouting?: RouterFusionRoutingInputs
 
@@ -1196,6 +1222,12 @@ export type SendOptions = {
    * (ADR-0188 B3). Renderer-only; a send carrying it never reaches the sidecar.
    */
   routerFusionRun?: RouterFusionRunStamp
+
+  /**
+   * In-turn multi-model coding collaboration (`advisor` / `plan_execute`) for
+   * Cognia's own AI SDK execution loop. Ignored by external engines.
+   */
+  fusionCollaboration?: FusionCollaborationConfig
 
   /**
    * Set when the Router + Fusion step faulted and this turn fell back to the
@@ -6206,11 +6238,6 @@ export interface AppSettings {
    * is derived via `provider-persistence:customSettingsToDefinitions`.
    */
   customProviders?: import("@cognia/provider-types/provider").CustomProviderSettings[]
-  /** Per-(provider:model) usage entries powering the cost tab. */
-  providerUsageStats?: Record<
-    string,
-    import("@cognia/provider-types/provider").ProviderModelUsageEntry[]
-  >
   /** UI preferences for the providers settings page (filter, sort, view mode). */
   providerUIPreferences?: import("@cognia/provider-types/provider").ProviderUIPreferences
   /** Provider diagnostic limits, retention, refresh, and primary-source preferences. */
@@ -6234,11 +6261,11 @@ export interface AppSettings {
    * User-defined model aliases (e.g., `"fast"`, `"coding"`, `"reasoning"`)
    * that resolve to ordered provider:model fallback chains. Read by the
    * routing engine inside `resolveSendOptions` when `session.model` matches
-   * an `alias`. Built-in seeds come from `lib/ai/routing/default-mappings.ts`.
+   * an `alias`. The default tiers are made by
+   * `packages/provider-routing/src/default-mappings.ts`.
    *
    * Each `ModelMapping` carries an `alias` plus an ordered `providers`
-   * array of `ModelMappingEntry`. The runtime registry wrapper lives in
-   * `lib/ai/routing/model-mapping-registry.ts`.
+   * array of `ModelMappingEntry`.
    */
   modelMappings?: ModelMapping[]
   /**
@@ -6254,7 +6281,7 @@ export interface AppSettings {
    * OFF). When enabled and more plugin tools than `activationToolCount`
    * are exposed, `resolveSendOptions` keeps only the top-K semantic
    * matches for the current prompt plus pinned tools. Built-in tools are
-   * never pruned. See `lib/ai/routing/semantic-tool-router.ts`.
+   * never pruned. See `packages/provider-routing/src/semantic-tool-router.ts`.
    */
   semanticToolRouting?: import("@cognia/plugin-contract/types/routing/tool-route").SemanticToolRoutingSettings
   /**
@@ -6268,7 +6295,7 @@ export interface AppSettings {
    * `resolveSendOptions` scores each non-alias prompt's difficulty and rewrites
    * the model to one of `candidateAliases`, resolved by the existing alias
    * engine. Strict no-op until opted in and until matching aliases exist in
-   * `modelMappings`. See `lib/routing/auto-tier.ts`.
+   * `modelMappings`. See `packages/provider-routing/src/difficulty-router.ts`.
    */
   autoRouting?: import("@cognia/provider-types/auto-router").AutoRoutingSettings
   /**
@@ -6804,6 +6831,8 @@ export interface SystemPromptPreset {
   category?: PresetCategory
   // --- chat-config overrides (mirrors ChatSession / Character fields) -
   model?: string
+  /** The provider `model` was picked under. Unset for a routing alias. */
+  providerId?: string
   permissionMode?: SendOptions["permissionMode"]
   effort?: SendOptions["effort"]
   allowedTools?: string[]
@@ -7165,8 +7194,13 @@ export type ModelTarget = string
 
 export interface AgentModelRouting {
   plan?: ModelTarget
+  /** `execute` runs on the agent's own `providerId`. */
   execute?: ModelTarget
   utility?: ModelTarget
+  /** The provider `plan` was picked under. `null`: none, for an alias or Auto. Unset: the agent's own. */
+  planProviderId?: string | null
+  /** The provider `utility` was picked under. `null`: none, for an alias or Auto. Unset: the agent's own. */
+  utilityProviderId?: string | null
 }
 
 /** Persistable environment binding. Secret values live only in the keyring. */
@@ -7814,6 +7848,8 @@ export interface TeamMember {
   systemPromptOverride?: string
   /** Replaces character.model when set. */
   modelOverride?: string
+  /** The provider that serves `modelOverride`. */
+  providerOverride?: string
   /** Fully replaces (does not union) character.allowedTools when set. */
   allowedToolsOverride?: string[]
   /** Fully replaces (does not union) character.mcpServerIds when set. */
