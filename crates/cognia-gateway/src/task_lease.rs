@@ -139,8 +139,23 @@ pub async fn validate_public_upstream(value: &str) -> Result<reqwest::Client, St
     validate_public_upstreams(&[value.to_owned()]).await
 }
 
+/// What a failed connection adds for a delegated task while this Host uses a
+/// proxy: the route the user set up is not the one that failed.
+pub(crate) fn direct_route_note() -> &'static str {
+    match cognia_net::proxy_config::current() {
+        Ok(policy) if policy.is_active() => {
+            "; a delegated task connects directly, not through this Host's network proxy"
+        }
+        _ => "",
+    }
+}
+
 /// Pin every delegated deployment in one redirect-free HTTPS client. One task
 /// may use several providers; each host is checked before any credential is accepted.
+///
+/// The client dials the checked addresses itself. A proxy would resolve the name
+/// again, and the check would no longer cover the address that is reached, so
+/// the Host's proxy is not used and its absence is named ([`direct_route_note`]).
 pub async fn validate_public_upstreams(values: &[String]) -> Result<reqwest::Client, String> {
     if values.is_empty() || values.len() > 32 { return Err("invalid task upstream count".into()); }
     cognia_net::proxy_config::ensure_crypto_provider();
@@ -156,7 +171,7 @@ pub async fn validate_public_upstreams(values: &[String]) -> Result<reqwest::Cli
             return Err("remote tasks require a public HTTPS upstream; local providers need a service bridge".into());
         }
         let addresses: Vec<_> = tokio::net::lookup_host((host, url.port_or_known_default().unwrap_or(443)))
-            .await.map_err(|_| "task upstream DNS resolution failed")?.collect();
+            .await.map_err(|_| format!("task upstream DNS resolution failed{}", direct_route_note()))?.collect();
         if addresses.is_empty() || addresses.iter().any(|address| cognia_net::egress::is_forbidden_dest_ip(&address.ip())) {
             return Err("remote tasks cannot use private or loopback upstreams".into());
         }

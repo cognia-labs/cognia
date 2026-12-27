@@ -381,7 +381,16 @@ async fn count_inner(state: AppState, ctx: ReqCtx, body: Value) -> Response {
             .unwrap_or(url.path())
     );
     url.set_path(&path);
-    let mut request = apply_timeout(state.http.post(url.as_str()).json(&upstream_body), &cfg);
+    let mut request = match state.http.post(url.as_str()) {
+        Ok(request) => apply_timeout(request.json(&upstream_body), &cfg),
+        Err(error) => {
+            return log_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                &super::proxy_refusal_message(&error),
+                Some(candidate),
+            )
+        }
+    };
     for (name, value) in super::super::execute::upstream_headers_for(
         &candidate.provider.protocol,
         candidate.provider.transport.as_ref(),

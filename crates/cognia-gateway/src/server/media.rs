@@ -196,12 +196,11 @@ impl Payload {
 
     fn request(
         &self,
-        client: &UpstreamClients,
-        url: &str,
+        upstream: reqwest::RequestBuilder,
         model: &str,
     ) -> Result<reqwest::RequestBuilder, String> {
         match self {
-            Self::Json(body) => Ok(client.post(url).json(&rewrite_model(body, model))),
+            Self::Json(body) => Ok(upstream.json(&rewrite_model(body, model))),
             Self::Form { fields, text } => {
                 let mut form = reqwest::multipart::Form::new();
                 let mut indexes = HashMap::<&str, usize>::new();
@@ -237,7 +236,7 @@ impl Payload {
                     }
                     form = form.part(field.name.clone(), part);
                 }
-                Ok(client.post(url).multipart(form))
+                Ok(upstream.multipart(form))
             }
         }
     }
@@ -549,7 +548,13 @@ async fn dispatch_create(
             Payload::Json(body) => *body = provider_body,
             Payload::Form { text, .. } => *text = provider_body,
         }
-        let request = match outgoing.request(&state.http, &url, &candidate.model_id) {
+        let upstream = match state.http.post(&url) {
+            Ok(request) => request,
+            Err(refusal) => {
+                return proxy_refused(state, ctx, InboundFormat::OpenAiChat, &refusal, selector)
+            }
+        };
+        let request = match outgoing.request(upstream, &candidate.model_id) {
             Ok(request) => request,
             Err(message) => return error(StatusCode::BAD_REQUEST, &message),
         };
@@ -1163,12 +1168,19 @@ async fn video_followup(
         .in_flight
         .enter(&candidate.provider.id, &candidate.model_id);
     let started = Instant::now();
-    let req = authorize(
-        state.http.client_for(&url).get(&url),
-        &candidate,
-        &ctx,
-        false,
-    );
+    let upstream = match state.http.client() {
+        Ok(client) => client.get(&url),
+        Err(refusal) => {
+            return proxy_refused(
+                &state,
+                &ctx,
+                InboundFormat::OpenAiChat,
+                &refusal,
+                &route.selector,
+            )
+        }
+    };
+    let req = authorize(upstream, &candidate, &ctx, false);
     let send_started = Instant::now();
     let response = if content {
         let send_res = if let Some(header_limit) = cfg.stream_header_timeout() {
@@ -2231,12 +2243,11 @@ mod tests {
             text: json!({"model":"alias","prompt":"<EMAIL_001>"}),
         };
         let clients = UpstreamClients::new(Duration::from_secs(1));
+        let upstream = clients
+            .post("http://127.0.0.1/v1/audio/transcriptions")
+            .unwrap();
         let request = payload
-            .request(
-                &clients,
-                "http://127.0.0.1/v1/audio/transcriptions",
-                "whisper-model",
-            )
+            .request(upstream, "whisper-model")
             .unwrap()
             .build()
             .unwrap();

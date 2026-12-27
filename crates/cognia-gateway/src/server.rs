@@ -58,6 +58,7 @@ use tokio::sync::{oneshot, watch};
 use tower_http::limit::RequestBodyLimitLayer;
 
 use cognia_net::inbound_policy::{FixedWindowRateLimiter, ParsedAllowlist};
+use cognia_net::proxy_config::{ProxyError, ProxyErrorCode};
 
 use super::api_keys::{self, GatewayApiKey};
 use super::concurrency::{ConcurrencyLimiter, InFlightGuard, InFlightTracker, Slot};
@@ -586,98 +587,95 @@ fn body_has_no_leaking_pii(body: &Value) -> bool {
 /// `127.0.0.1:9` black hole and never recovered. The bypass list was never
 /// consulted at all.
 ///
-/// Now every upstream URL resolves through `cognia_net::proxy_config` at
-/// request time, exactly like every other outbound call on the host, and
-/// the client for each distinct route is pooled so keep-alive and TLS
-/// session reuse survive. While the policy is not initialized yet the
-/// env-driven fallback client is used, which is the old behaviour.
+/// Now the client is bound to the published policy: it asks that policy about
+/// every connection target, and a new policy revision replaces it, so keep-alive
+/// and TLS session reuse survive between changes. A policy that refuses
+/// outbound requests refuses here too. Only before any policy was published is
+/// the env-driven startup client used; on the desktop its environment is the
+/// black hole above, so that window stays closed.
 pub(crate) struct UpstreamClients {
     connect_timeout: Duration,
-    fallback: reqwest::Client,
+    startup: reqwest::Client,
     fixed: bool,
-    cache: parking_lot::Mutex<std::collections::HashMap<u64, reqwest::Client>>,
+    /// The client built from this policy revision.
+    current: parking_lot::Mutex<Option<(u64, reqwest::Client)>>,
 }
-
-/// Distinct pooled clients to keep before the pool is cleared. A host has a
-/// handful of routes at most (direct, the proxy, a bypassed local server).
-const UPSTREAM_CLIENT_CACHE_CAP: usize = 8;
 
 impl UpstreamClients {
     pub(crate) fn new(connect_timeout: Duration) -> Self {
         cognia_net::proxy_config::ensure_crypto_provider();
-        let fallback = reqwest::Client::builder()
+        let startup = reqwest::Client::builder()
             .connect_timeout(connect_timeout)
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
         Self {
             connect_timeout,
-            fallback,
+            startup,
             fixed: false,
-            cache: parking_lot::Mutex::new(std::collections::HashMap::new()),
+            current: parking_lot::Mutex::new(None),
         }
     }
 
     fn fixed(client: reqwest::Client) -> Self {
         Self {
             connect_timeout: Duration::from_secs(15),
-            fallback: client,
+            startup: client,
             fixed: true,
-            cache: parking_lot::Mutex::new(std::collections::HashMap::new()),
+            current: parking_lot::Mutex::new(None),
         }
     }
 
-    /// The client that dials `url` under the current policy.
-    pub(crate) fn client_for(&self, url: &str) -> reqwest::Client {
+    /// The client for the next upstream request, or why the policy refuses it.
+    pub(crate) fn client(&self) -> Result<reqwest::Client, ProxyError> {
         if self.fixed {
-            return self.fallback.clone();
+            return Ok(self.startup.clone());
         }
-        let Ok(policy) = cognia_net::proxy_config::current() else {
-            return self.fallback.clone();
+        let (policy, revision) = cognia_net::proxy_config::current_with_revision();
+        let policy = match policy {
+            Ok(policy) => policy,
+            Err(error) if error.code == ProxyErrorCode::ProxyNotInitialized => {
+                return Ok(self.startup.clone());
+            }
+            Err(error) => return Err(error),
         };
-        let Some(key) = route_cache_key(&policy, url) else {
-            return self.fallback.clone();
-        };
-        if let Some(client) = self.cache.lock().get(&key) {
-            return client.clone();
+        let mut current = self.current.lock();
+        if let Some((built_for, client)) = current.as_ref() {
+            if *built_for == revision {
+                return Ok(client.clone());
+            }
         }
         let builder = reqwest::Client::builder().connect_timeout(self.connect_timeout);
-        let client = match policy.apply_reqwest_policy(builder, url) {
-            Ok((builder, _route)) => builder.build().unwrap_or_else(|_| self.fallback.clone()),
-            Err(_) => return self.fallback.clone(),
+        let client = policy.bind_reqwest(builder)?.build().map_err(|error| {
+            ProxyError::new(
+                ProxyErrorCode::ProxyInvalidConfig,
+                format!("upstream HTTP client build failed: {error}"),
+            )
+        })?;
+        *current = Some((revision, client.clone()));
+        Ok(client)
+    }
+
+    pub(crate) fn post(&self, url: &str) -> Result<reqwest::RequestBuilder, ProxyError> {
+        Ok(self.client()?.post(url))
+    }
+
+    /// Why a request got no answer. A delegated task's client dials the address
+    /// its lease was checked against, so on a machine that only reaches the
+    /// internet through its proxy the failure has to name that.
+    pub(crate) fn describe_failure(&self, error: &reqwest::Error) -> String {
+        let note = if self.fixed && error.is_connect() {
+            crate::task_lease::direct_route_note()
+        } else {
+            ""
         };
-        let mut cache = self.cache.lock();
-        if cache.len() >= UPSTREAM_CLIENT_CACHE_CAP {
-            cache.clear();
-        }
-        cache.insert(key, client.clone());
-        client
-    }
-
-    pub(crate) fn post(&self, url: &str) -> reqwest::RequestBuilder {
-        self.client_for(url).post(url)
-    }
-
-    #[cfg(test)]
-    fn pooled(&self) -> usize {
-        self.cache.lock().len()
+        format!("connect error: {error}{note}")
     }
 }
 
-/// One key per (route, proxy credential): a changed password must not keep
-/// serving a client built with the old one. The credentialed URL is hashed,
-/// never stored.
-fn route_cache_key(policy: &cognia_net::proxy_config::ProxyConfig, url: &str) -> Option<u64> {
-    use std::hash::{Hash, Hasher};
-    let route = policy.route_for(url).ok()?;
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    match route {
-        cognia_net::proxy_config::ProxyRouteSummary::Direct { .. } => "direct".hash(&mut hasher),
-        cognia_net::proxy_config::ProxyRouteSummary::Proxy { .. } => {
-            "proxy".hash(&mut hasher);
-            policy.credentialed_proxy_url().ok()?.hash(&mut hasher);
-        }
-    }
-    Some(hasher.finish())
+/// What a caller is told when the network proxy policy refuses the request. No
+/// other candidate would fare better, so nothing is retried or cooled down.
+pub(crate) fn proxy_refusal_message(error: &ProxyError) -> String {
+    format!("the network proxy settings refuse outbound requests: {error}")
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1211,7 +1209,10 @@ async fn probe_candidate(
         &candidate.model_id,
         false,
     );
-    let mut rb = apply_timeout(state.http.post(&url).json(&body), cfg);
+    let mut rb = match state.http.post(&url) {
+        Ok(request) => apply_timeout(request.json(&body), cfg),
+        Err(error) => return (false, None, Some(proxy_refusal_message(&error))),
+    };
     for (name, value) in super::execute::upstream_headers_for(
         &candidate.provider.protocol,
         candidate.provider.transport.as_ref(),
@@ -2638,8 +2639,10 @@ async fn anthropic_count_tokens_inner(
         &cfg.field_strip_allow,
     );
     let url = count_tokens_url(&candidate.provider.base_url);
-    let mut req = state.http.post(&url).json(&upstream_body);
-    req = apply_timeout(req, &cfg);
+    let mut req = match state.http.post(&url) {
+        Ok(request) => apply_timeout(request.json(&upstream_body), &cfg),
+        Err(error) => return proxy_refused(&state, &ctx, format, &error, &model),
+    };
     let inbound_version = ctx
         .inbound_headers
         .iter()
@@ -2660,7 +2663,7 @@ async fn anthropic_count_tokens_inner(
     let resp = match req.send().await {
         Ok(resp) => resp,
         Err(err) => {
-            let message = format!("connect error: {err}");
+            let message = state.http.describe_failure(&err);
             emit_outcome_with_meta(
                 &state,
                 &candidate,
@@ -3032,8 +3035,10 @@ async fn openai_embeddings_inner(
             &cfg.field_strip_allow,
         );
         let url = embeddings_url(&candidate.provider.base_url);
-        let mut req = state.http.post(&url).json(&upstream_body);
-        req = apply_timeout(req, &cfg);
+        let mut req = match state.http.post(&url) {
+            Ok(request) => apply_timeout(request.json(&upstream_body), &cfg),
+            Err(error) => return proxy_refused(&state, &ctx, format, &error, &model),
+        };
         for (name, value) in super::execute::upstream_headers_for(
             "openai",
             candidate.provider.transport.as_ref(),
@@ -3094,7 +3099,7 @@ async fn openai_embeddings_inner(
         let resp = match req.send().await {
             Ok(resp) => resp,
             Err(err) => {
-                let message = format!("connect error: {err}");
+                let message = state.http.describe_failure(&err);
                 settle_attempt(
                     &ledger_bridge,
                     ledgered,
@@ -3683,8 +3688,15 @@ async fn systemone_decisions_inner(
             &cfg.field_strip_allow,
         );
         let url = systemone_url(&candidate.provider.base_url);
-        let mut req = state.http.post(&url).json(&upstream_body);
-        req = apply_timeout(req, &cfg);
+        let mut req = match state.http.post(&url) {
+            Ok(request) => apply_timeout(request.json(&upstream_body), &cfg),
+            Err(error) => {
+                return (
+                    proxy_refused(&state, &ctx, format, &error, &model),
+                    false,
+                )
+            }
+        };
         for (name, value) in super::execute::upstream_headers_for(
             "systemone",
             candidate.provider.transport.as_ref(),
@@ -3745,7 +3757,7 @@ async fn systemone_decisions_inner(
         let resp = match req.send().await {
             Ok(resp) => resp,
             Err(err) => {
-                let message = format!("connect error: {err}");
+                let message = state.http.describe_failure(&err);
                 settle_attempt(
                     &ledger_bridge,
                     ledgered,
@@ -4898,6 +4910,25 @@ fn logged_error(
     (status, Json(error_body(format, err_code, message))).into_response()
 }
 
+/// The answer when the proxy policy refuses outbound requests.
+fn proxy_refused(
+    state: &AppState,
+    ctx: &ReqCtx,
+    format: InboundFormat,
+    error: &ProxyError,
+    model: &str,
+) -> Response {
+    logged_error(
+        state,
+        ctx,
+        format,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "api_error",
+        &proxy_refusal_message(error),
+        Some(model),
+    )
+}
+
 /// The "every candidate failed" 502 terminal.
 fn all_failed(
     state: &AppState,
@@ -5994,7 +6025,10 @@ async fn handle_chat_once_inner(
             &candidate.model_id,
             stream,
         );
-        let mut req = state.http.post(&url).json(&upstream_body);
+        let mut req = match state.http.post(&url) {
+            Ok(request) => request.json(&upstream_body),
+            Err(error) => return proxy_refused(&state, &ctx, format, &error, &model),
+        };
         if !stream {
             req = apply_timeout(req, &cfg);
         }
@@ -6108,7 +6142,7 @@ async fn handle_chat_once_inner(
                                 crate::passthrough_ledger::AttemptOutcome::Unknown,
                             )
                         };
-                        Err((kind, format!("connect error: {err}"), outcome))
+                        Err((kind, state.http.describe_failure(&err), outcome))
                     }
                     Err(_) => Err((
                         "header_timeout",
@@ -6134,7 +6168,7 @@ async fn handle_chat_once_inner(
                             crate::passthrough_ledger::AttemptOutcome::Unknown,
                         )
                     };
-                    (kind, format!("connect error: {err}"), outcome)
+                    (kind, state.http.describe_failure(&err), outcome)
                 })
             }
         } else {
@@ -6152,7 +6186,7 @@ async fn handle_chat_once_inner(
                         crate::passthrough_ledger::AttemptOutcome::Unknown,
                     )
                 };
-                (kind, format!("connect error: {err}"), outcome)
+                (kind, state.http.describe_failure(&err), outcome)
             })
         };
         let ledgered = attempt_cancel_guard.disarm();
@@ -8293,47 +8327,100 @@ mod tests {
         assert_eq!(BODY_LIMIT_BYTES, 16 * 1024 * 1024);
     }
 
-    #[test]
-    fn upstream_clients_follow_the_live_proxy_policy() {
-        use cognia_net::proxy_config::{apply_current, ProxyConfig, ProxyMode, ProxyProtocol};
+    /// Answers every request with its own name.
+    async fn named_server(name: &'static str) -> std::net::SocketAddr {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(
+                listener,
+                Router::new().fallback(move || async move { name }),
+            )
+            .await
+        });
+        address
+    }
+
+    /// Which server a request really reaches, on one `UpstreamClients` that
+    /// lives through every policy change.
+    #[tokio::test]
+    async fn upstream_requests_take_the_route_of_the_policy_in_force() {
+        use cognia_net::proxy_config::{apply_current, block_current, ProxyConfig, ProxyMode};
+        const CHILD: &str = "COGNIA_GATEWAY_POLICY_TEST";
+        if std::env::var_os(CHILD).is_none() {
+            // The policy is process-wide, and other tests dial their own
+            // upstreams on loopback: this one needs a process of its own.
+            let name = format!(
+                "{}::upstream_requests_take_the_route_of_the_policy_in_force",
+                module_path!().split_once("::").unwrap().1
+            );
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", &name])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&output.stdout).into_owned();
+            assert!(output.status.success() && text.contains("1 passed"), "{text}");
+            return;
+        }
+
+        let origin = named_server("origin").await;
+        let proxy = named_server("proxy").await;
+        let url = format!("http://{origin}/");
         let clients = UpstreamClients::new(Duration::from_secs(1));
-
-        // Policy Off: every upstream is one direct route, pooled once.
-        apply_current(ProxyConfig::default()).unwrap();
-        let _ = clients.client_for("https://api.anthropic.com/v1/messages");
-        let _ = clients.client_for("https://api.openai.com/v1/chat/completions");
-        assert_eq!(clients.pooled(), 1);
-
-        // A manual proxy is a second route. A bypassed local upstream stays on
-        // the direct one. Loopback is bypassed so concurrently running tests
-        // that dial their own mock upstreams are unaffected.
-        apply_current(ProxyConfig {
+        let reached = || async {
+            let request = clients.client().unwrap().get(&url);
+            request.send().await.unwrap().text().await.unwrap()
+        };
+        let through_proxy = |bypass: &[&str]| ProxyConfig {
             mode: ProxyMode::Manual,
-            protocol: ProxyProtocol::Http,
-            host: "proxy.corp".into(),
-            port: 3128,
+            host: proxy.ip().to_string(),
+            port: proxy.port(),
+            bypass: bypass.iter().map(|entry| entry.to_string()).collect(),
             ..ProxyConfig::default()
-        })
-        .unwrap();
-        let _ = clients.client_for("https://api.anthropic.com/v1/messages");
-        let _ = clients.client_for("http://127.0.0.1:11434/v1/chat/completions");
-        assert_eq!(clients.pooled(), 2);
+        };
 
-        // A changed credential must not reuse the client built without it.
-        apply_current(ProxyConfig {
-            mode: ProxyMode::Manual,
-            protocol: ProxyProtocol::Http,
-            host: "proxy.corp".into(),
-            port: 3128,
-            username: Some("u".into()),
-            password: Some("p".into()),
-            ..ProxyConfig::default()
-        })
-        .unwrap();
-        let _ = clients.client_for("https://api.anthropic.com/v1/messages");
-        assert_eq!(clients.pooled(), 3);
-
+        // Before any policy the startup client answers.
+        assert_eq!(reached().await, "origin");
+        apply_current(through_proxy(&["other.test"])).unwrap();
+        assert_eq!(reached().await, "proxy");
+        apply_current(through_proxy(&["127.0.0.1"])).unwrap();
+        assert_eq!(reached().await, "origin", "added to the bypass list");
+        apply_current(through_proxy(&[])).unwrap();
+        assert_eq!(reached().await, "proxy", "removed from the bypass list");
         apply_current(ProxyConfig::default()).unwrap();
+        assert_eq!(reached().await, "origin", "switched off");
+        apply_current(through_proxy(&[])).unwrap();
+        assert_eq!(reached().await, "proxy", "switched back on");
+
+        let refusal = ProxyError::new(ProxyErrorCode::ProxyInvalidConfig, "no port");
+        block_current(refusal.clone());
+        assert_eq!(clients.client().unwrap_err(), refusal);
+        apply_current(ProxyConfig::default()).unwrap();
+        assert_eq!(reached().await, "origin", "recovered");
+
+        // A delegated task never takes the proxy, and says so when it fails.
+        let closed = {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            format!("http://{}/", listener.local_addr().unwrap())
+        };
+        let direct = reqwest::Client::builder().no_proxy().build().unwrap();
+        let task = UpstreamClients::fixed(direct);
+        let failure = || async {
+            let error = task.client().unwrap().get(&closed).send().await.unwrap_err();
+            task.describe_failure(&error)
+        };
+        assert!(!failure().await.contains("proxy"), "no proxy is configured");
+        let unresolved = || async {
+            crate::task_lease::validate_public_upstream("https://upstream.invalid/v1")
+                .await
+                .unwrap_err()
+        };
+        assert_eq!(unresolved().await, "task upstream DNS resolution failed");
+        apply_current(through_proxy(&[])).unwrap();
+        let told = "connects directly, not through this Host's network proxy";
+        assert!(failure().await.contains(told));
+        assert!(unresolved().await.contains(told));
     }
 
     #[test]
