@@ -64,7 +64,7 @@ export function TeamCard({ team, onSelect, className }: TeamCardProps) {
         type="button"
         variant="ghost"
         onClick={() => onSelect(team)}
-        className="block h-auto w-full p-0 text-left font-normal"
+        className="block h-auto w-full p-0 text-left font-normal whitespace-normal"
         data-testid={`team-card-${team.id}`}
       >
         {item}

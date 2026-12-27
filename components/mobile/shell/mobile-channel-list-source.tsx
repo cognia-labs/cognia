@@ -41,7 +41,7 @@ import {
 } from "@/hooks/chat/use-chat-history-search"
 import { useDebouncedCallback } from "@/hooks/workflow/use-debounced-callback"
 import { resolveConversationSearchOptions } from "@/lib/chat/conversation-search-scope"
-import { listCharacters } from "@/lib/db/characters"
+import { listResolvedCharacters } from "@/lib/db/characters"
 import { listUnreadSessionStates, type SessionStateRow } from "@/lib/db/session-state"
 import { listTeams } from "@/lib/db/teams"
 import { useProjectStore } from "@/stores/project/project-store"
@@ -224,7 +224,7 @@ export function MobileChannelListSourceProvider({
  */
 export function MobileChannelListStandaloneSource({ children }: { children: ReactNode }) {
   const { data: characters } = useDexieFirstQuery<Character[]>({
-    query: () => listCharacters(),
+    query: () => listResolvedCharacters(),
     deps: [],
     initial: [],
     table: "characters",

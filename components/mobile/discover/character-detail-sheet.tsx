@@ -33,9 +33,10 @@ import { enqueue } from "@/lib/db/mobile-outbound-queue"
 import { transport } from "@/lib/tauri"
 import { issueHostAdminLease } from "@/lib/tauri/admin-lease"
 import type { Character } from "@cognia/agent-config-types"
+import { agentModelTarget, type AgentModelPick } from "@cognia/agent-config-types/agent-models"
 import { useBackDismiss } from "@/hooks/ui/use-back-dismiss"
 import { toHexApprox } from "@/lib/appearance/contrast"
-import { resolveModelDisplayName } from "@/lib/ai/model-options"
+import { ModelField } from "@/components/shared/model-field"
 
 export interface CharacterDetailSheetProps {
   open: boolean
@@ -48,7 +49,7 @@ interface FormState {
   name: string
   description: string
   systemPrompt: string
-  model: string
+  model: AgentModelPick
   avatarEmoji: string
   avatarColor: string
 }
@@ -59,7 +60,7 @@ const EMPTY: FormState = {
   name: "",
   description: "",
   systemPrompt: "",
-  model: "",
+  model: {},
   avatarEmoji: "",
   avatarColor: FALLBACK_AVATAR_COLOR,
 }
@@ -70,7 +71,7 @@ function fromCharacter(c: Character | null): FormState {
     name: c.name,
     description: c.description ?? "",
     systemPrompt: c.systemPrompt,
-    model: c.model ?? "",
+    model: agentModelTarget("execute", c),
     avatarEmoji: c.avatarEmoji ?? "",
     avatarColor: c.avatarColor ?? FALLBACK_AVATAR_COLOR,
   }
@@ -95,14 +96,6 @@ export function CharacterDetailSheet({ open, character, onOpenChange }: Characte
 
   const isEdit = character !== null
   const valid = form.name.trim().length > 0 && form.systemPrompt.trim().length > 0
-  // The field holds the raw model id (it is free text, so any
-  // provider-supported id may be typed); the friendly name rides underneath
-  // whenever the catalog knows the id.
-  const typedModel = form.model.trim()
-  const resolvedModelName = typedModel
-    ? resolveModelDisplayName(character?.providerId, typedModel)
-    : ""
-  const modelDisplayName = resolvedModelName !== typedModel ? resolvedModelName : undefined
 
   const onSave = async () => {
     if (!valid || busy) return
@@ -112,7 +105,8 @@ export function CharacterDetailSheet({ open, character, onOpenChange }: Characte
         name: form.name.trim(),
         description: form.description.trim() || undefined,
         systemPrompt: form.systemPrompt.trim(),
-        model: form.model.trim() || undefined,
+        model: form.model.model,
+        providerId: form.model.providerId,
         avatarEmoji: form.avatarEmoji || undefined,
         avatarColor: form.avatarColor || undefined,
       }
@@ -120,7 +114,13 @@ export function CharacterDetailSheet({ open, character, onOpenChange }: Characte
         await updateCharacter(character.id, draft)
         await enqueue({
           command: "character_upsert",
-          payload: { id: character.id, draft },
+          // JSON drops `undefined`, and the Host would keep what was cleared here.
+          payload: {
+            id: character.id,
+            draft: Object.fromEntries(
+              Object.entries(draft).map(([field, value]) => [field, value ?? null])
+            ),
+          },
           label: t("queueLabelUpdate", { name: draft.name }),
         })
       } else {
@@ -196,14 +196,23 @@ export function CharacterDetailSheet({ open, character, onOpenChange }: Characte
               data-testid="character-system-prompt"
             />
           </Label>
-          <Field
-            label={t("defaultModelLabel")}
-            value={form.model}
-            onChange={(v) => setForm((f) => ({ ...f, model: v }))}
-            placeholder="claude-sonnet-4-6"
-            testid="character-default-model"
-            hint={modelDisplayName}
-          />
+          <div className="flex flex-col gap-1 text-xs font-medium">
+            <span>{t("modelLabel")}</span>
+            <ModelField
+              label={t("modelLabel")}
+              provider={form.model.providerId}
+              model={form.model.model}
+              emptyLabel={t("modelDefault")}
+              offersRouting
+              onChange={(choice) =>
+                setForm((f) => ({
+                  ...f,
+                  model: { model: choice?.modelId, providerId: choice?.providerId || undefined },
+                }))
+              }
+              testId="character-model"
+            />
+          </div>
           <div className="grid grid-cols-2 gap-3">
             <Field
               label={t("avatarEmojiLabel")}
@@ -260,11 +269,9 @@ interface FieldProps {
   onChange: (next: string) => void
   placeholder?: string
   testid: string
-  /** Secondary line under the input (e.g. the friendly name of a typed id). */
-  hint?: string
 }
 
-function Field({ label, value, onChange, placeholder, testid, hint }: FieldProps) {
+function Field({ label, value, onChange, placeholder, testid }: FieldProps) {
   return (
     <Label className="flex flex-col gap-1 text-xs font-medium">
       <span>{label}</span>
@@ -274,11 +281,6 @@ function Field({ label, value, onChange, placeholder, testid, hint }: FieldProps
         placeholder={placeholder}
         data-testid={testid}
       />
-      {hint ? (
-        <span className="font-normal text-muted-foreground" data-testid={`${testid}-hint`}>
-          {hint}
-        </span>
-      ) : null}
     </Label>
   )
 }

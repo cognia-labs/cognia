@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, type ReactNode } from "react"
 
+import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 
 /** Brings the row a link named into view, once, and marks it. */
@@ -25,6 +26,30 @@ export function LinkedRow({
       className={cn("rounded-xl", linked && "ring-2 ring-primary", className)}
     >
       {children}
+    </div>
+  )
+}
+
+/** What became of the row a link named, when the list does not have it. */
+export function LinkedNotice({
+  text,
+  retry,
+}: {
+  text: string
+  /** Offered when the list could not be read, so nobody can say. */
+  retry?: { label: string; onRetry: () => unknown }
+}) {
+  return (
+    <div
+      role="status"
+      className="flex items-center justify-between gap-2 text-xs text-muted-foreground"
+    >
+      {text}
+      {retry ? (
+        <Button type="button" variant="outline" size="sm" onClick={() => void retry.onRetry()}>
+          {retry.label}
+        </Button>
+      ) : null}
     </div>
   )
 }

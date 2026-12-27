@@ -25,11 +25,11 @@ import { useCallback, useEffect, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import { CheckIcon, UserCheckIcon, XIcon } from "lucide-react"
-import { LinkedRow, linkedFirst } from "@/components/mobile/linked-row"
+import { LinkedNotice, LinkedRow, linkedFirst } from "@/components/mobile/linked-row"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
-import { useConnectionState } from "@/hooks/companion/use-connection-state"
+import { useReloadOnReconnect } from "@/hooks/companion/use-reload-on-reconnect"
 import { transport } from "@/lib/tauri/transport-instance"
 import { cn } from "@/lib/utils"
 
@@ -66,7 +66,6 @@ export function PendingApprovalsCard({
   // The clock the deadlines are compared against; moved forward by the timer
   // below at the next deadline, and by every reload.
   const [now, setNow] = useState(() => Date.now())
-  const connected = useConnectionState() === "connected"
   const currentLoad = useRef<symbol | null>(null)
 
   const reload = useCallback(async () => {
@@ -95,29 +94,25 @@ export function PendingApprovalsCard({
     const unsubs = APPROVAL_EVENT_CHANNELS.map((channel) =>
       transport.subscribe(channel, () => void reload())
     )
-    window.addEventListener("online", reload)
     return () => {
       currentLoad.current = null
       clearTimeout(kickoff)
-      window.removeEventListener("online", reload)
       for (const off of unsubs) off()
     }
   }, [reload])
 
-  // Opening the app from a notification can get here before the Host link is up,
-  // and `online` does not fire then: the network was there all along.
-  useEffect(() => {
-    if (!connected) return
-    const catchUp = setTimeout(() => void reload(), 0)
-    return () => clearTimeout(catchUp)
-  }, [connected, reload])
+  useReloadOnReconnect(reload)
 
   const answerable = approvals.filter((a) => a.timeoutAt === undefined || a.timeoutAt > now)
 
   useEffect(() => {
     let next: number | undefined
     for (const a of approvals) {
-      if (a.timeoutAt !== undefined && a.timeoutAt > now && (next === undefined || a.timeoutAt < next))
+      if (
+        a.timeoutAt !== undefined &&
+        a.timeoutAt > now &&
+        (next === undefined || a.timeoutAt < next)
+      )
         next = a.timeoutAt
     }
     if (next === undefined) return
@@ -164,18 +159,10 @@ export function PendingApprovalsCard({
   return (
     <Card className={cn("p-3 space-y-3", className)} data-testid="pending-approvals-card">
       {linkedMissing ? (
-        <div
-          role="status"
-          className="flex items-center justify-between gap-2 text-xs text-muted-foreground"
-          data-testid={`linked-approval-${load === "failed" ? "unread" : "settled"}`}
-        >
-          {load === "failed" ? t("linkedUnread") : t("linkedSettled")}
-          {load === "failed" ? (
-            <Button variant="outline" size="sm" onClick={() => void reload()}>
-              {t("retry")}
-            </Button>
-          ) : null}
-        </div>
+        <LinkedNotice
+          text={load === "failed" ? t("linkedUnread") : t("linkedSettled")}
+          {...(load === "failed" ? { retry: { label: t("retry"), onRetry: reload } } : {})}
+        />
       ) : null}
       {answerable.length > 0 ? (
         <div className="flex items-center gap-2 text-sm font-semibold">
@@ -183,38 +170,38 @@ export function PendingApprovalsCard({
           {t("heading", { count: answerable.length })}
         </div>
       ) : null}
-      <ul className="space-y-3">
+      <ul className="space-y-3 empty:hidden">
         {linkedFirst(answerable, isLinked).map((a) => (
           <li key={a.approvalId} data-testid={`approval-${a.approvalId}`}>
             <LinkedRow linked={isLinked(a)} className={cn("space-y-1.5", isLinked(a) && "p-2")}>
-            {isLinked(a) ? <Badge variant="secondary">{t("linked")}</Badge> : null}
-            <p className="text-sm font-medium leading-tight">{a.title}</p>
-            {a.message ? (
-              <p className="text-xs text-muted-foreground line-clamp-3">{a.message}</p>
-            ) : null}
-            <div className="flex gap-2 pt-0.5">
-              <Button
-                size="sm"
-                className="flex-1"
-                disabled={busyId === a.approvalId}
-                onClick={() => void respond(a.approvalId, "approved")}
-                data-testid={`approve-${a.approvalId}`}
-              >
-                <CheckIcon className="size-4" aria-hidden="true" />
-                {t("approve")}
-              </Button>
-              <Button
-                size="sm"
-                variant="outline"
-                className="flex-1"
-                disabled={busyId === a.approvalId}
-                onClick={() => void respond(a.approvalId, "rejected")}
-                data-testid={`reject-${a.approvalId}`}
-              >
-                <XIcon className="size-4" aria-hidden="true" />
-                {t("reject")}
-              </Button>
-            </div>
+              {isLinked(a) ? <Badge variant="secondary">{t("linked")}</Badge> : null}
+              <p className="text-sm font-medium leading-tight">{a.title}</p>
+              {a.message ? (
+                <p className="text-xs text-muted-foreground line-clamp-3">{a.message}</p>
+              ) : null}
+              <div className="flex gap-2 pt-0.5">
+                <Button
+                  size="sm"
+                  className="flex-1"
+                  disabled={busyId === a.approvalId}
+                  onClick={() => void respond(a.approvalId, "approved")}
+                  data-testid={`approve-${a.approvalId}`}
+                >
+                  <CheckIcon className="size-4" aria-hidden="true" />
+                  {t("approve")}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="flex-1"
+                  disabled={busyId === a.approvalId}
+                  onClick={() => void respond(a.approvalId, "rejected")}
+                  data-testid={`reject-${a.approvalId}`}
+                >
+                  <XIcon className="size-4" aria-hidden="true" />
+                  {t("reject")}
+                </Button>
+              </div>
             </LinkedRow>
           </li>
         ))}

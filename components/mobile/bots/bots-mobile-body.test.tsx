@@ -20,7 +20,9 @@ jest.mock("@/components/bots/bot-runtime-notice", () => ({
 }))
 // The approvals card has its own suite and talks to the host transport.
 jest.mock("@/components/mobile/run-approvals/run-approvals-card", () => ({
-  RunApprovalsCard: () => <div data-testid="run-approvals-card-stub" />,
+  RunApprovalsCard: ({ linkedId }: { linkedId?: string }) => (
+    <div data-testid="run-approvals-card-stub">{linkedId}</div>
+  ),
 }))
 jest.mock("@/components/bots/install-bot-sheet", () => ({
   InstallBotSheet: ({ open }: { open: boolean }) =>
@@ -101,8 +103,8 @@ describe("BotsMobileBody", () => {
 
   it("puts the runs waiting on an approval on the page a push opens", () => {
     // ADR-0224 A7: a Bot approval push deep-links to /bots.
-    render(<BotsMobileBody onSelect={noop} onDeselect={noop} />)
-    expect(screen.getByTestId("run-approvals-card-stub")).toBeInTheDocument()
+    render(<BotsMobileBody onSelect={noop} onDeselect={noop} linkedApprovalId="b1" />)
+    expect(screen.getByTestId("run-approvals-card-stub")).toHaveTextContent("b1")
   })
 
   it("opens the detail drawer on the ?bot= deep link", () => {
@@ -139,7 +141,9 @@ describe("BotsMobileBody", () => {
     render(<BotsMobileBody onSelect={noop} onDeselect={noop} />)
     expect(screen.queryByText("0 of 0 armed")).not.toBeInTheDocument()
     expect(
-      screen.getByText("Installed Bots: what wakes each one up, what runs it, and what it is allowed to do.")
+      screen.getByText(
+        "Installed Bots: what wakes each one up, what runs it, and what it is allowed to do."
+      )
     ).toBeInTheDocument()
   })
 

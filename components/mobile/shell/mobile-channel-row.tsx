@@ -66,6 +66,7 @@ import type { AgentRuntimeRef } from "@/lib/ai/agent/runtime-catalog/types"
 import {
   resolveSessionModelIdentity,
   sessionModelLabels,
+  type SessionModelContext,
 } from "@/lib/chat/session-model-identity"
 import {
   CONVERSATION_TIMESTAMP_FORMATS,
@@ -96,18 +97,8 @@ export interface MobileChannelRowSettings {
   showTimestamps: boolean
   showCustomIcons: boolean
   metadataFields: readonly ConversationSidebarMetadata[]
-  defaultModel?: string
-  defaultProvider?: string
-  /** This device's default lane, for a conversation that recorded none here. */
-  defaultRuntimeRef?: AgentRuntimeRef
-  /** A locally configured external agent's name. */
-  agentNameOf?: (agentId: string) => string | undefined
-  /** A locally configured external agent's default Cognia binding. */
-  agentDefaultOf?: (
-    agentId: string
-  ) => import("@cognia/agent-config-types").ExternalAgentCogniaModelBinding | null | undefined
-  /** Auto-routing settings for built-in Auto model labeling. */
-  autoRouting?: import("@cognia/agent-config-types").AppSettings["autoRouting"]
+  /** What decides a row's model besides the row itself (`useSessionModelLanes`). */
+  modelContext?: SessionModelContext
   /**
    * The axis the rows are currently grouped under, or `null` for a flat list
    * (a search, `groupBy: "none"`, date buckets). A metadata field that repeats
@@ -187,13 +178,8 @@ export function resolveMobileRowMetadata({
   team,
   workspaceName,
   fields,
-  defaultModel,
-  defaultProvider,
   runtimeRef,
-  defaultRuntimeRef,
-  agentNameOf,
-  agentDefaultOf,
-  autoRouting,
+  modelContext,
   groupAxis,
   foreignWorkspace = false,
 }: {
@@ -202,13 +188,8 @@ export function resolveMobileRowMetadata({
   team?: Team
   workspaceName?: string
   fields: readonly ConversationSidebarMetadata[]
-  defaultModel?: string
-  defaultProvider?: string
   runtimeRef?: AgentRuntimeRef
-  defaultRuntimeRef?: AgentRuntimeRef
-  agentNameOf?: (agentId: string) => string | undefined
-  agentDefaultOf?: MobileChannelRowSettings["agentDefaultOf"]
-  autoRouting?: MobileChannelRowSettings["autoRouting"]
+  modelContext?: SessionModelContext
   groupAxis: ConversationGroupAxis | null
   /**
    * The row belongs to another workspace than the one the list browses — it
@@ -219,15 +200,11 @@ export function resolveMobileRowMetadata({
 }): MobileChannelRowMetadataItem[] {
   const labels = sessionModelLabels(
     resolveSessionModelIdentity(session, {
+      ...modelContext,
       character,
       sessionRuntimeRef: runtimeRef,
-      defaultRuntimeRef,
-      defaultModel,
-      defaultProvider,
-      agentNameOf,
-      agentDefaultOf,
-      autoRouting,
-    })
+    }),
+    modelContext
   )
   const values: Record<ConversationSidebarMetadata, string | undefined> = {
     agent: session.kind === "team" ? team?.name : character?.name,
@@ -354,13 +331,8 @@ function MobileChannelRowImpl({
         team,
         workspaceName,
         fields: settings.metadataFields,
-        defaultModel: settings.defaultModel,
-        defaultProvider: settings.defaultProvider,
         runtimeRef,
-        defaultRuntimeRef: settings.defaultRuntimeRef,
-        agentNameOf: settings.agentNameOf,
-        agentDefaultOf: settings.agentDefaultOf,
-        autoRouting: settings.autoRouting,
+        modelContext: settings.modelContext,
         groupAxis: settings.groupAxis,
         foreignWorkspace,
       }),

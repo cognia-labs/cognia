@@ -79,7 +79,7 @@ const charactersRef: {
   value: Array<{ id: string; name: string; avatarColor?: string; avatarEmoji?: string }>
 } = { value: [] }
 jest.mock("@/lib/db/characters", () => ({
-  listCharacters: () => charactersRef.value,
+  listResolvedCharacters: () => charactersRef.value,
 }))
 
 const sessionStatesRef: {

@@ -72,5 +72,7 @@ describe("CharacterCard", () => {
     render(<CharacterCard character={c} onSelect={onSelect} />)
     fireEvent.click(screen.getByRole("button"))
     expect(onSelect).toHaveBeenCalledWith(c)
+    // `Button` is `whitespace-nowrap`, which cut the text without an ellipsis.
+    expect(screen.getByRole("button")).toHaveClass("whitespace-normal")
   })
 })

@@ -344,11 +344,7 @@ function MobileChannelListBody({
   // Behavior preferences (Settings → Conversation → sidebar), shared with the
   // desktop sidebar. Absent settings fall back to the same defaults it uses.
   const sidebarSettings = useSettingsStore((s) => s.settings?.conversationSidebar)
-  const defaultModel = useSettingsStore((s) => s.settings?.defaultModel)
-  const defaultProvider = useSettingsStore((s) => s.settings?.defaultProvider)
-  const autoRouting = useSettingsStore((s) => s.settings?.autoRouting)
-  const { sessionRuntimeRefs, defaultRuntimeRef, agentNameOf, agentDefaultOf } =
-    useSessionModelLanes()
+  const { sessionRuntimeRefs, modelContext } = useSessionModelLanes()
   const density: ConversationSidebarDensity = sidebarSettings?.density ?? "comfortable"
   const showPreview = sidebarSettings?.showPreview ?? false
   const showTimestamps = sidebarSettings?.showTimestamps ?? true
@@ -862,12 +858,7 @@ function MobileChannelListBody({
       showTimestamps,
       showCustomIcons,
       metadataFields,
-      defaultModel,
-      defaultProvider,
-      autoRouting,
-      defaultRuntimeRef,
-      agentNameOf,
-      agentDefaultOf,
+      modelContext,
       groupAxis,
     }),
     [
@@ -876,12 +867,7 @@ function MobileChannelListBody({
       showTimestamps,
       showCustomIcons,
       metadataFields,
-      defaultModel,
-      defaultProvider,
-      autoRouting,
-      defaultRuntimeRef,
-      agentNameOf,
-      agentDefaultOf,
+      modelContext,
       groupAxis,
     ]
   )

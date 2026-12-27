@@ -19,7 +19,7 @@ jest.mock("@/lib/db/session-state", () => {
   const states = [{ sessionId: "s1", lastReadAt: 0, unreadCount: 2 }]
   return { listUnreadSessionStates: () => states }
 })
-jest.mock("@/lib/db/characters", () => ({ listCharacters: jest.fn(() => []) }))
+jest.mock("@/lib/db/characters", () => ({ listResolvedCharacters: jest.fn(() => []) }))
 jest.mock("@/hooks/chat/use-chat-history-search", () => {
   // One object, like the real hook's state: a fresh one per call would read as
   // a new search result on every render.

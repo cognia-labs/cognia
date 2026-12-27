@@ -460,7 +460,7 @@ describe("resolveMobileRowMetadata", () => {
     const [item] = resolveMobileRowMetadata({
       session: { ...baseSession, model: "claude-haiku-4-5-20251001" },
       fields: ["model"],
-      defaultProvider: "anthropic",
+      modelContext: { defaultProvider: "anthropic" },
       groupAxis: null,
     })
     expect(item?.kind).toBe("model")
@@ -476,8 +476,10 @@ describe("resolveMobileRowMetadata", () => {
     const [item] = resolveMobileRowMetadata({
       session: { ...baseSession, engineSession: { engine: "external", agentId: "kimi", nativeId: "n1" }},
       fields: ["model"],
-      defaultModel: "claude-sonnet-5",
-      agentNameOf: (id) => (id === "kimi" ? "Kimi Code" : undefined),
+      modelContext: {
+        defaultModel: "claude-sonnet-5",
+        agentNameOf: (id) => (id === "kimi" ? "Kimi Code" : undefined),
+      },
       groupAxis: null,
     })
     expect(item).toEqual({ kind: "model", value: "Kimi Code" })
@@ -491,7 +493,7 @@ describe("resolveMobileRowMetadata", () => {
       },
       fields: ["model"],
       runtimeRef: { kind: "external", agentId: "codex" },
-      defaultModel: "claude-sonnet-5",
+      modelContext: { defaultModel: "claude-sonnet-5" },
       groupAxis: null,
     })
     expect(item?.value).not.toMatch(/Sonnet/)

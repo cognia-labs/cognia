@@ -1,7 +1,7 @@
 /**
  * @jest-environment jsdom
  */
-import { act, render, screen, waitFor } from "@testing-library/react"
+import { act, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
 const toastSuccess = jest.fn()
@@ -32,6 +32,11 @@ jest.mock("@/lib/tauri/transport-instance", () => ({
       return () => subscriptions.delete(event)
     },
   },
+}))
+
+let mockConnection: string | null = null
+jest.mock("@/hooks/companion/use-connection-state", () => ({
+  useConnectionState: () => mockConnection,
 }))
 
 import { RUN_APPROVAL_EVENT_CHANNELS, RunApprovalsCard } from "./run-approvals-card"
@@ -84,6 +89,8 @@ function listReturns(approvals: unknown[]) {
 
 beforeEach(() => {
   jest.clearAllMocks()
+  mockConnection = null
+  Element.prototype.scrollIntoView = jest.fn()
   subscriptions.clear()
   listReturns([toolApproval, botApproval])
 })
@@ -282,5 +289,66 @@ describe("<RunApprovalsCard />", () => {
     )
     unmount()
     expect(subscriptions.size).toBe(0)
+  })
+})
+
+describe("the approval a tapped notification was about", () => {
+  it("comes first, marked and in view", async () => {
+    render(<RunApprovalsCard linkedId="b1" />)
+    const tapped = await screen.findByTestId("run-approval-b1")
+    expect(screen.getAllByRole("listitem")[0]).toBe(tapped)
+    expect(within(tapped).getByText("linked")).toBeInTheDocument()
+    expect(screen.getAllByText("linked")).toHaveLength(1)
+    expect(Element.prototype.scrollIntoView).toHaveBeenCalledTimes(1)
+  })
+
+  it("says so when it no longer waits", async () => {
+    listReturns([toolApproval])
+    const view = render(<RunApprovalsCard linkedId="b1" />)
+    expect(view.container).toBeEmptyDOMElement()
+    expect(await screen.findByRole("status")).toHaveTextContent("linkedSettled")
+    expect(screen.getByText("1 waiting")).toBeInTheDocument()
+
+    listReturns([])
+    act(() => subscriptions.get(RUN_APPROVAL_EVENT_CHANNELS[1])?.({}))
+    await waitFor(() => expect(screen.queryByText("1 waiting")).toBeNull())
+    expect(screen.getByRole("status")).toHaveTextContent("linkedSettled")
+  })
+
+  it("does not call it settled when the list could not be read, and reads it once the Host link is up", async () => {
+    mockCall.mockRejectedValue(new Error("offline"))
+    const view = render(<RunApprovalsCard linkedId="b1" />)
+    expect(await screen.findByRole("status")).toHaveTextContent("linkedUnread")
+    expect(screen.getByRole("button", { name: "retry" })).toBeInTheDocument()
+    listReturns([botApproval])
+    mockConnection = "connected"
+    view.rerender(<RunApprovalsCard linkedId="b1" />)
+    expect(await screen.findByTestId("run-approval-b1")).toBeInTheDocument()
+    expect(screen.queryByRole("status")).toBeNull()
+  })
+
+  it("ignores a failure that arrives after a newer read", async () => {
+    let fail!: (error: Error) => void
+    mockCall
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => (fail = reject)))
+      .mockResolvedValue({ items: [] })
+    render(<RunApprovalsCard linkedId="b1" />)
+    await waitFor(() => expect(mockCall).toHaveBeenCalledTimes(1))
+    act(() => subscriptions.get(RUN_APPROVAL_EVENT_CHANNELS[0])?.({}))
+    expect(await screen.findByRole("status")).toHaveTextContent("linkedSettled")
+    await act(async () => fail(new Error("timeout")))
+    expect(screen.getByRole("status")).toHaveTextContent("linkedSettled")
+  })
+
+  it("leaves without a notice once it is answered here", async () => {
+    let items: unknown[] = [botApproval]
+    mockCall.mockImplementation(async (name: string) => {
+      if (name === "execution_run_approval_list") return { items }
+      items = []
+      return { ok: true, status: "approved" }
+    })
+    const view = render(<RunApprovalsCard linkedId="b1" />)
+    await userEvent.setup().click(await screen.findByTestId("run-approval-approve-b1"))
+    await waitFor(() => expect(view.container).toBeEmptyDOMElement())
   })
 })

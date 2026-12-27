@@ -24,11 +24,15 @@
  * desktop card does, and offers "allow for this request" when every recipient
  * can be named; a deny fences them for the rest of the request.
  *
+ * The approval a tapped notification was about (`linkedId`) comes first and is
+ * marked. When it no longer waits, or the list could not be read, the card says
+ * so instead of leaving the tap without an answer.
+ *
  * Renders nothing while nothing waits, so mounting it on a page costs that
  * page no space.
  */
 
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import {
@@ -42,13 +46,12 @@ import {
 
 import { PeerRequestDetail } from "@/components/agent-runs/peer-request-detail"
 import { OutboundRecipients } from "@/components/chat/decisions/outbound-recipients"
+import { LinkedNotice, LinkedRow, linkedFirst } from "@/components/mobile/linked-row"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
-import type {
-  RunApprovalRespondOutcome,
-  RunApprovalSummary,
-} from "@/lib/execution/run-approvals"
+import { useReloadOnReconnect } from "@/hooks/companion/use-reload-on-reconnect"
+import type { RunApprovalRespondOutcome, RunApprovalSummary } from "@/lib/execution/run-approvals"
 import { collectPages, isPage, type Page } from "@/lib/tauri/companion-paging"
 import { transport } from "@/lib/tauri/transport-instance"
 import { cn } from "@/lib/utils"
@@ -61,29 +64,41 @@ export const RUN_APPROVAL_EVENT_CHANNELS = [
 /** More than a phone card should ever hold; a walk stops here rather than draining. */
 const MAX_APPROVALS = 200
 
-async function fetchApprovalPage(
-  pageToken: string | undefined
-): Promise<Page<RunApprovalSummary>> {
-  const result = await transport.call(
-    "execution_run_approval_list",
-    pageToken ? { pageToken } : {}
-  )
+async function fetchApprovalPage(pageToken: string | undefined): Promise<Page<RunApprovalSummary>> {
+  const result = await transport.call("execution_run_approval_list", pageToken ? { pageToken } : {})
   // An older host answers something else; treat it as nothing waiting
   // rather than rendering a shape this card does not know.
   return isPage(result) ? (result as Page<RunApprovalSummary>) : { items: [] }
 }
 
-export function RunApprovalsCard({ className }: { className?: string }) {
+export function RunApprovalsCard({
+  className,
+  linkedId,
+}: {
+  className?: string
+  /** The approval a tapped notification was about. */
+  linkedId?: string
+}) {
   const t = useTranslations("mobile.runApprovals")
   const [approvals, setApprovals] = useState<RunApprovalSummary[]>([])
   const [busyId, setBusyId] = useState<string | null>(null)
+  const [load, setLoad] = useState<"pending" | "ready" | "failed">("pending")
+  // Answered on this card, so its absence from the list needs no explaining.
+  const [answeredId, setAnsweredId] = useState<string | null>(null)
+  const currentLoad = useRef<symbol | null>(null)
 
   const reload = useCallback(async () => {
+    const turn = Symbol()
+    currentLoad.current = turn
     try {
-      setApprovals(await collectPages(fetchApprovalPage, { maxItems: MAX_APPROVALS }))
+      const waiting = await collectPages(fetchApprovalPage, { maxItems: MAX_APPROVALS })
+      if (turn !== currentLoad.current) return
+      setApprovals(waiting)
+      setLoad("ready")
     } catch {
       // Host unreachable: keep what was last seen. The connection banners
       // tell that story; a card that blanked would read as "nothing waits".
+      if (turn === currentLoad.current) setLoad("failed")
     }
   }, [])
 
@@ -95,10 +110,13 @@ export function RunApprovalsCard({ className }: { className?: string }) {
       transport.subscribe(channel, () => void reload())
     )
     return () => {
+      currentLoad.current = null
       clearTimeout(kickoff)
       for (const off of unsubs) off()
     }
   }, [reload])
+
+  useReloadOnReconnect(reload)
 
   const respond = useCallback(
     async (interruptId: string, decision: "approve" | "deny", forRequest?: boolean) => {
@@ -110,6 +128,7 @@ export function RunApprovalsCard({ className }: { className?: string }) {
           ...(forRequest ? { forRequest: true } : {}),
         })) as RunApprovalRespondOutcome | null
         if (result?.ok) {
+          setAnsweredId(interruptId)
           setApprovals((prev) => prev.filter((a) => a.interruptId !== interruptId))
           toast.success(result.status === "approved" ? t("approvedToast") : t("deniedToast"))
         } else if (result?.reason === "gone") {
@@ -131,104 +150,120 @@ export function RunApprovalsCard({ className }: { className?: string }) {
     [reload, t]
   )
 
-  if (approvals.length === 0) return null
+  const isLinked = (a: RunApprovalSummary) => a.interruptId === linkedId
+  const linkedMissing =
+    linkedId !== undefined &&
+    linkedId !== answeredId &&
+    load !== "pending" &&
+    !approvals.some(isLinked)
+
+  if (approvals.length === 0 && !linkedMissing) return null
 
   return (
     <Card className={cn("space-y-3 p-3", className)} data-testid="run-approvals-card">
-      <div className="flex items-center gap-2 text-sm font-semibold">
-        <ShieldAlertIcon className="size-4 text-amber-500" aria-hidden="true" />
-        {t("heading", { count: approvals.length })}
-      </div>
-      <ul className="space-y-4">
-        {approvals.map((a) => (
-          <li
-            key={a.interruptId}
-            className="space-y-1.5"
-            data-testid={`run-approval-${a.interruptId}`}
-          >
-            <div className="flex flex-wrap items-center gap-1.5">
-              {a.type === "bot_approval" ? (
-                <Badge variant="secondary" className="gap-1 font-normal">
-                  <BotIcon className="size-3" aria-hidden="true" />
-                  {t("kind.bot")}
-                </Badge>
-              ) : a.type === "delegation_approval" ? (
-                <Badge variant="secondary" className="gap-1 font-normal">
-                  <HandshakeIcon className="size-3" aria-hidden="true" />
-                  {t("kind.peer")}
-                </Badge>
-              ) : (
-                <Badge variant="secondary" className="font-normal">
-                  {a.permissionClass ? t(`class.${a.permissionClass}`) : t("kind.tool")}
-                </Badge>
-              )}
-              {a.risk ? (
-                <Badge
-                  variant={a.risk === "high" ? "destructive" : "outline"}
-                  className="font-normal"
-                >
-                  {t(`risk.${a.risk}`)}
-                </Badge>
+      {linkedMissing ? (
+        <LinkedNotice
+          text={load === "failed" ? t("linkedUnread") : t("linkedSettled")}
+          {...(load === "failed" ? { retry: { label: t("retry"), onRetry: reload } } : {})}
+        />
+      ) : null}
+      {approvals.length > 0 ? (
+        <div className="flex items-center gap-2 text-sm font-semibold">
+          <ShieldAlertIcon className="size-4 text-amber-500" aria-hidden="true" />
+          {t("heading", { count: approvals.length })}
+        </div>
+      ) : null}
+      <ul className="space-y-4 empty:hidden">
+        {linkedFirst(approvals, isLinked).map((a) => (
+          <li key={a.interruptId} data-testid={`run-approval-${a.interruptId}`}>
+            <LinkedRow linked={isLinked(a)} className={cn("space-y-1.5", isLinked(a) && "p-2")}>
+              {isLinked(a) ? <Badge variant="secondary">{t("linked")}</Badge> : null}
+              <div className="flex flex-wrap items-center gap-1.5">
+                {a.type === "bot_approval" ? (
+                  <Badge variant="secondary" className="gap-1 font-normal">
+                    <BotIcon className="size-3" aria-hidden="true" />
+                    {t("kind.bot")}
+                  </Badge>
+                ) : a.type === "delegation_approval" ? (
+                  <Badge variant="secondary" className="gap-1 font-normal">
+                    <HandshakeIcon className="size-3" aria-hidden="true" />
+                    {t("kind.peer")}
+                  </Badge>
+                ) : (
+                  <Badge variant="secondary" className="font-normal">
+                    {a.permissionClass ? t(`class.${a.permissionClass}`) : t("kind.tool")}
+                  </Badge>
+                )}
+                {a.risk ? (
+                  <Badge
+                    variant={a.risk === "high" ? "destructive" : "outline"}
+                    className="font-normal"
+                  >
+                    {t(`risk.${a.risk}`)}
+                  </Badge>
+                ) : null}
+              </div>
+              <p className="text-sm font-medium leading-tight">{a.title}</p>
+              <p className="text-xs text-muted-foreground">{a.runTitle}</p>
+              {a.type === "delegation_approval" ? (
+                <PeerRequestDetail message={a.message} detail={a.detail} />
+              ) : a.message ? (
+                <p className="line-clamp-4 text-xs">{a.message}</p>
               ) : null}
-            </div>
-            <p className="text-sm font-medium leading-tight">{a.title}</p>
-            <p className="text-xs text-muted-foreground">{a.runTitle}</p>
-            {a.type === "delegation_approval" ? (
-              <PeerRequestDetail message={a.message} detail={a.detail} />
-            ) : a.message ? (
-              <p className="line-clamp-4 text-xs">{a.message}</p>
-            ) : null}
-            {a.detail && a.type !== "delegation_approval" ? (
-              <pre
-                className="max-h-32 overflow-auto rounded bg-muted p-2 text-[11px] leading-snug"
-                data-testid={`run-approval-detail-${a.interruptId}`}
-              >
-                {JSON.stringify(a.detail, null, 2)}
-              </pre>
-            ) : null}
-            {a.detailTruncated ? (
-              <p className="text-[11px] text-muted-foreground">{t("detailTruncated")}</p>
-            ) : null}
-            {a.outbound ? <OutboundRecipients targets={a.outbound.recipients} fenceNotice /> : null}
-            <p className="flex items-center gap-1 text-[11px] text-muted-foreground">
-              <ClockIcon className="size-3" aria-hidden="true" />
-              {t("expires", { time: new Date(a.expiresAt) })}
-            </p>
-            <div className="flex gap-2 pt-0.5">
-              <Button
-                size="sm"
-                className="flex-1"
-                disabled={busyId === a.interruptId}
-                onClick={() => void respond(a.interruptId, "approve")}
-                data-testid={`run-approval-approve-${a.interruptId}`}
-              >
-                <CheckIcon className="size-4" aria-hidden="true" />
-                {t("approve")}
-              </Button>
-              {a.outbound?.allowForRequest ? (
+              {a.detail && a.type !== "delegation_approval" ? (
+                <pre
+                  className="max-h-32 overflow-auto rounded bg-muted p-2 text-[11px] leading-snug"
+                  data-testid={`run-approval-detail-${a.interruptId}`}
+                >
+                  {JSON.stringify(a.detail, null, 2)}
+                </pre>
+              ) : null}
+              {a.detailTruncated ? (
+                <p className="text-[11px] text-muted-foreground">{t("detailTruncated")}</p>
+              ) : null}
+              {a.outbound ? (
+                <OutboundRecipients targets={a.outbound.recipients} fenceNotice />
+              ) : null}
+              <p className="flex items-center gap-1 text-[11px] text-muted-foreground">
+                <ClockIcon className="size-3" aria-hidden="true" />
+                {t("expires", { time: new Date(a.expiresAt) })}
+              </p>
+              <div className="flex gap-2 pt-0.5">
+                <Button
+                  size="sm"
+                  className="flex-1"
+                  disabled={busyId === a.interruptId}
+                  onClick={() => void respond(a.interruptId, "approve")}
+                  data-testid={`run-approval-approve-${a.interruptId}`}
+                >
+                  <CheckIcon className="size-4" aria-hidden="true" />
+                  {t("approve")}
+                </Button>
+                {a.outbound?.allowForRequest ? (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="flex-1"
+                    disabled={busyId === a.interruptId}
+                    onClick={() => void respond(a.interruptId, "approve", true)}
+                    data-testid={`run-approval-allow-request-${a.interruptId}`}
+                  >
+                    {t("allowForRequest")}
+                  </Button>
+                ) : null}
                 <Button
                   size="sm"
                   variant="outline"
                   className="flex-1"
                   disabled={busyId === a.interruptId}
-                  onClick={() => void respond(a.interruptId, "approve", true)}
-                  data-testid={`run-approval-allow-request-${a.interruptId}`}
+                  onClick={() => void respond(a.interruptId, "deny")}
+                  data-testid={`run-approval-deny-${a.interruptId}`}
                 >
-                  {t("allowForRequest")}
+                  <XIcon className="size-4" aria-hidden="true" />
+                  {t("deny")}
                 </Button>
-              ) : null}
-              <Button
-                size="sm"
-                variant="outline"
-                className="flex-1"
-                disabled={busyId === a.interruptId}
-                onClick={() => void respond(a.interruptId, "deny")}
-                data-testid={`run-approval-deny-${a.interruptId}`}
-              >
-                <XIcon className="size-4" aria-hidden="true" />
-                {t("deny")}
-              </Button>
-            </div>
+              </div>
+            </LinkedRow>
           </li>
         ))}
       </ul>

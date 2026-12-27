@@ -5,12 +5,12 @@ import { useTranslations } from "next-intl"
 import { ClipboardPenLineIcon, UploadIcon } from "lucide-react"
 import { toast } from "sonner"
 
-import { LinkedRow, linkedFirst } from "@/components/mobile/linked-row"
+import { LinkedNotice, LinkedRow, linkedFirst } from "@/components/mobile/linked-row"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { Checkbox } from "@/components/ui/checkbox"
-import { useConnectionState } from "@/hooks/companion/use-connection-state"
+import { useReloadOnReconnect } from "@/hooks/companion/use-reload-on-reconnect"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
@@ -107,7 +107,6 @@ export function PendingHumanInputCard({
   const [updatedAt, setUpdatedAt] = useState<Date>()
   // Answered on this card, so its absence from the list needs no explaining.
   const [answeredId, setAnsweredId] = useState<string | null>(null)
-  const connected = useConnectionState() === "connected"
   const currentLoad = useRef<symbol | null>(null)
 
   const reload = useCallback(async () => {
@@ -129,22 +128,14 @@ export function PendingHumanInputCard({
   useEffect(() => {
     const kickoff = setTimeout(() => void reload(), 0)
     const unsubscribe = source.subscribe(() => void reload())
-    window.addEventListener("online", reload)
     return () => {
       currentLoad.current = null
       clearTimeout(kickoff)
-      window.removeEventListener("online", reload)
       unsubscribe()
     }
   }, [reload, source])
 
-  // Opening the app from a notification can get here before the Host link is up,
-  // and `online` does not fire then: the network was there all along.
-  useEffect(() => {
-    if (!connected) return
-    const catchUp = setTimeout(() => void reload(), 0)
-    return () => clearTimeout(catchUp)
-  }, [connected, reload])
+  useReloadOnReconnect(reload)
 
   const isLinked = (request: AssignedHumanInputRequest) => request.id === linkedId
   // A list that could not be read has its own message below.
@@ -159,15 +150,7 @@ export function PendingHumanInputCard({
 
   return (
     <Card className={cn("space-y-4 p-3", className)} data-testid="pending-human-input-card">
-      {linkedSettled ? (
-        <p
-          role="status"
-          className="text-xs text-muted-foreground"
-          data-testid="linked-human-input-settled"
-        >
-          {t("linkedSettled")}
-        </p>
-      ) : null}
+      {linkedSettled ? <LinkedNotice text={t("linkedSettled")} /> : null}
       {requests.length > 0 || stale ? (
         <div className="flex items-center gap-2 text-sm font-semibold">
           <ClipboardPenLineIcon className="size-4 text-blue-500" aria-hidden="true" />
@@ -184,7 +167,7 @@ export function PendingHumanInputCard({
           </Button>
         </div>
       )}
-      <ul className="space-y-4">
+      <ul className="space-y-4 empty:hidden">
         {linkedFirst(requests, isLinked).map((request) => (
           <li
             key={request.id}

@@ -20,9 +20,10 @@ import { ListSkeleton } from "@/components/mobile/discover/list-skeleton"
 import { Badge } from "@/components/ui/badge"
 import { Progress } from "@/components/ui/progress"
 import { useDexieFirstQuery } from "@/hooks/data/use-dexie-first-query"
+import { formatCalendarDate } from "@/lib/issues/calendar-date"
 import { listIssueCycles } from "@/lib/db/issue-cycles"
 import { listIssues } from "@/lib/db/issues"
-import { cycleProgress } from "@/lib/issues/project-progress"
+import { computeCycleProgress } from "@/lib/issues/project-progress"
 import { useProjectStore } from "@/stores/project/project-store"
 import type { IssueCycle } from "@cognia/plugin-contract/types/issues/index"
 
@@ -45,10 +46,13 @@ export function CyclesMobileBody() {
   }).data
 
   const progress = useMemo(
-    () => new Map(cycles.map((cycle) => [cycle.id, cycleProgress(cycle.id, issues ?? [])] as const)),
+    () =>
+      computeCycleProgress(
+        cycles.map((cycle) => cycle.id),
+        issues ?? []
+      ),
     [cycles, issues]
   )
-  const dateFormat = useMemo(() => new Intl.DateTimeFormat(undefined, { dateStyle: "medium" }), [])
 
   return (
     <div className="flex h-full min-h-0 w-full flex-col" data-testid="cycles-mobile-body">
@@ -98,9 +102,9 @@ export function CyclesMobileBody() {
                   <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
                     {cycle.startsAt !== undefined || cycle.endsAt !== undefined ? (
                       <span className="tabular-nums" data-testid={`cycles-mobile-dates-${cycle.id}`}>
-                        {cycle.startsAt !== undefined ? dateFormat.format(cycle.startsAt) : "…"}
+                        {cycle.startsAt !== undefined ? formatCalendarDate(cycle.startsAt) : "…"}
                         {" → "}
-                        {cycle.endsAt !== undefined ? dateFormat.format(cycle.endsAt) : "…"}
+                        {cycle.endsAt !== undefined ? formatCalendarDate(cycle.endsAt) : "…"}
                       </span>
                     ) : null}
                     <span className="flex-1" />

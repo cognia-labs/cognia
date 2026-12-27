@@ -95,7 +95,7 @@ export function CharacterCard({ character, href, onSelect, className }: Characte
         type="button"
         variant="ghost"
         onClick={() => onSelect(character)}
-        className="block h-auto w-full p-0 text-left font-normal"
+        className="block h-auto w-full p-0 text-left font-normal whitespace-normal"
       >
         {item}
       </Button>

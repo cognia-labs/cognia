@@ -22,6 +22,7 @@ import { Badge } from "@/components/ui/badge"
 import { Progress } from "@/components/ui/progress"
 import { useDexieFirstQuery } from "@/hooks/data/use-dexie-first-query"
 import { ListSkeleton } from "@/components/mobile/discover/list-skeleton"
+import { formatCalendarDate } from "@/lib/issues/calendar-date"
 import { listIssues } from "@/lib/db/issues"
 import { listIssueProjects } from "@/lib/db/issue-projects"
 import { computeProgressFromIssues } from "@/lib/issues/project-progress"
@@ -115,10 +116,10 @@ export function ProjectsMobileBody({ initialSelectedId }: ProjectsMobileBodyProp
                   <Badge variant="secondary" className="font-normal">
                     {t(`projects.status.${project.status}`)}
                   </Badge>
-                  {project.targetDate ? (
+                  {project.targetDate !== undefined ? (
                     <span className="text-[11px] tabular-nums text-muted-foreground">
                       {t("projects.targetDate")}:{" "}
-                      {new Date(project.targetDate).toLocaleDateString()}
+                      {formatCalendarDate(project.targetDate)}
                     </span>
                   ) : null}
                 </div>

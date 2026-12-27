@@ -108,6 +108,19 @@ const mockUseDiscoverQuery = jest.fn()
 jest.mock("@/hooks/discover/use-discover-query", () => ({
   useDiscoverQuery: (category: string, query?: string, opts?: unknown) =>
     mockUseDiscoverQuery(category, query, opts),
+  useDiscoverCategoryRead: (category: string, query?: string) => ({
+    error: null,
+    ...mockUseDiscoverQuery(category, query),
+  }),
+}))
+jest.mock("@/hooks/discover/use-held-plugin-catalogs", () => ({
+  useHeldPluginCatalogs: () => ({
+    catalogs: [],
+    installedIds: new Set(),
+    loading: false,
+    error: null,
+    readMissing: jest.fn(),
+  }),
 }))
 
 function defaultQueryImpl(category: string) {
@@ -258,11 +271,13 @@ jest.mock("@/components/discover/sort-filter-sheet", () => ({
 jest.mock("@/components/discover/discover-item-sheet", () => ({
   DiscoverItemSheet: ({
     itemId,
+    itemKind,
     items,
     side,
     onClose,
   }: {
     itemId: string | null
+    itemKind: string | null
     items: Array<{ id: string }>
     side: string
     onClose: () => void
@@ -271,6 +286,7 @@ jest.mock("@/components/discover/discover-item-sheet", () => ({
       <div
         data-testid="stub-discover-inspector"
         data-item-id={itemId}
+        data-item-kind={itemKind ?? ""}
         data-side={side}
         data-resolvable={items.some((item) => item.id === itemId) ? "yes" : "no"}
       >
@@ -405,12 +421,15 @@ jest.mock("@/components/mobile/discover/skill-card", () => ({
 // (The actual component is a thin wrapper around an <input> — no heavy deps.)
 
 // DiscoverGrid — real implementation, already tested in its own suite.
-// Keep real here; the grid branch tests verify it mounts when category is a
-// GRID_CATEGORY (mcpTools, connectors, ocrProviders, workflowTemplates).
+// Keep real here; the grid branch tests verify it mounts for every category
+// that has no mobile UI of its own.
 // However it imports DiscoverItemCard which needs lucide icons — those are
 // fine in jsdom. Keep real.
 
 // ─── Import the component under test ─────────────────────────────────────────
+import { EMPTY_KEY_BY_CATEGORY } from "@/components/discover/discover-grid"
+import { DISCOVER_CATEGORIES } from "@/lib/discover/categories"
+
 import { DiscoverMobileBody } from "./discover-mobile-body"
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
@@ -448,18 +467,11 @@ describe("<DiscoverMobileBody />", () => {
       expect(screen.getByTestId("discover-page")).toBeInTheDocument()
     })
 
-    it("renders the category chip strip with all 10 chips", () => {
+    it("renders a chip for every registered category", () => {
       render(<DiscoverMobileBody />)
-      expect(screen.getByTestId("chip-strip-characters")).toBeInTheDocument()
-      expect(screen.getByTestId("chip-strip-teams")).toBeInTheDocument()
-      expect(screen.getByTestId("chip-strip-skills")).toBeInTheDocument()
-      expect(screen.getByTestId("chip-strip-plugins")).toBeInTheDocument()
-      expect(screen.getByTestId("chip-strip-mcpTools")).toBeInTheDocument()
-      expect(screen.getByTestId("chip-strip-connectors")).toBeInTheDocument()
-      expect(screen.getByTestId("chip-strip-ocrProviders")).toBeInTheDocument()
-      expect(screen.getByTestId("chip-strip-workflowTemplates")).toBeInTheDocument()
-      expect(screen.getByTestId("chip-strip-twinIngest")).toBeInTheDocument()
-      expect(screen.getByTestId("chip-strip-twinDrafts")).toBeInTheDocument()
+      for (const { id } of DISCOVER_CATEGORIES) {
+        expect(screen.getByTestId(`chip-strip-${id}`)).toBeInTheDocument()
+      }
     })
 
     it("defaults to the aggregated foryou home (no ?category=)", () => {
@@ -467,6 +479,14 @@ describe("<DiscoverMobileBody />", () => {
       // Default lands on the home strips, not the characters legacy list.
       expect(screen.getByTestId("chip-strip-foryou")).toBeInTheDocument()
       expect(screen.queryByTestId("stub-character-card-char-1")).not.toBeInTheDocument()
+    })
+
+    it("searching from the home covers categories the home does not feature", () => {
+      render(<DiscoverMobileBody />)
+      expect(screen.queryByTestId("discover-item-mcpServer-mcp-1")).not.toBeInTheDocument()
+      fireEvent.change(screen.getByTestId("discover-search-input"), { target: { value: "mcp" } })
+      expect(screen.getByTestId("discover-search-group-mcpTools")).toBeInTheDocument()
+      expect(screen.getByTestId("discover-item-mcpServer-mcp-1")).toBeInTheDocument()
     })
 
     it("characters category renders character cards", () => {
@@ -638,7 +658,10 @@ describe("<DiscoverMobileBody />", () => {
       "twinDrafts",
     ] as const
 
-    const GRID_CATEGORIES = ["mcpTools", "connectors", "ocrProviders", "workflowTemplates"] as const
+    // From the registry, so a category added there is covered here too.
+    const GRID_CATEGORIES = DISCOVER_CATEGORIES.map((category) => category.id).filter(
+      (id) => !(LEGACY_CATEGORIES as readonly string[]).includes(id)
+    )
 
     it.each(LEGACY_CATEGORIES)(
       "legacy category '%s' does NOT render the DiscoverGrid",
@@ -651,12 +674,65 @@ describe("<DiscoverMobileBody />", () => {
       }
     )
 
-    it.each(GRID_CATEGORIES)(
-      "grid category '%s' renders the DiscoverGrid component",
+    it.each([...GRID_CATEGORIES, "favorites"])(
+      "category '%s' lists its items in the DiscoverGrid, with the density toggle",
+      (category) => {
+        mockUseDiscoverQuery.mockReturnValue({
+          items: [{ kind: "mcpServer", id: "mcp-1", data: mcpItemFixture }],
+          loading: false,
+        })
+        currentSearch = `?category=${category}`
+        render(<DiscoverMobileBody />)
+        expect(screen.getByTestId(`discover-grid-${category}`)).toContainElement(
+          screen.getByTestId("discover-item-mcpServer-mcp-1")
+        )
+        expect(screen.getByTestId("stub-view-toggle")).toHaveAttribute("data-category", category)
+      }
+    )
+
+    it.each([...GRID_CATEGORIES, "favorites" as const])(
+      "category '%s' says so when it is empty",
+      (category) => {
+        mockUseDiscoverQuery.mockReturnValue({ items: [], loading: false })
+        currentSearch = `?category=${category}`
+        render(<DiscoverMobileBody />)
+        expect(screen.getByTestId("discover-grid-empty")).toHaveTextContent(
+          EMPTY_KEY_BY_CATEGORY[category]!
+        )
+      }
+    )
+
+    it.each(DISCOVER_CATEGORIES.map((category) => category.id))(
+      "registry category '%s' never opens an empty page",
       (category) => {
         currentSearch = `?category=${category}`
         render(<DiscoverMobileBody />)
-        expect(screen.getByTestId(`discover-grid-${category}`)).toBeInTheDocument()
+        const content = screen.getByTestId("pull-to-refresh").lastElementChild
+        expect(content).not.toBeEmptyDOMElement()
+      }
+    )
+
+    it.each(["connector", "docsProvider"])(
+      "opens the %s that was tapped in Favorites when another kind shares its id",
+      (kind) => {
+        mockUseDiscoverQuery.mockReturnValue({
+          items: [
+            { kind: "connector", id: "lark", data: { type: "lark", status: "stable" } },
+            {
+              kind: "docsProvider",
+              id: "lark",
+              data: { id: "lark", label: "Lark Docs", mentionPrefix: "lark:", kinds: [], hosts: [] },
+            },
+          ],
+          loading: false,
+        })
+        currentSearch = "?category=favorites"
+        const { rerender } = render(<DiscoverMobileBody />)
+        fireEvent.click(screen.getByTestId(`discover-item-${kind}-lark`))
+        rerender(<DiscoverMobileBody />)
+        const sheet = screen.getByTestId("stub-discover-inspector")
+        expect(sheet).toHaveAttribute("data-item-id", "lark")
+        expect(sheet).toHaveAttribute("data-item-kind", kind)
       }
     )
 

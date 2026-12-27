@@ -47,6 +47,9 @@ describe("<FeaturedCarousel />", () => {
       />
     )
     expect(screen.getByTestId("featured-tile-a")).toBeInTheDocument()
+    // `Button` is `whitespace-nowrap`, which cut a long name. With one name on
+    // two lines, `h-full` keeps the other tiles as tall.
+    expect(screen.getByTestId("featured-tile-a")).toHaveClass("whitespace-normal", "h-full")
     expect(screen.getByTestId("featured-tile-b")).toBeInTheDocument()
     expect(screen.getByTestId("featured-tile-c")).toBeInTheDocument()
     expect(screen.getByTestId("featured-carousel-list").childElementCount).toBe(3)

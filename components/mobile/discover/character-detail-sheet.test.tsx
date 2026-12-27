@@ -1,16 +1,20 @@
 /**
  * @jest-environment jsdom
  */
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 
 import { CharacterDetailSheet } from "./character-detail-sheet"
 import type { Character } from "@cognia/agent-config-types"
 import { transport } from "@/lib/tauri"
 import { issueHostAdminLease } from "@/lib/tauri/admin-lease"
+import { mountWindowedRows } from "@/lib/testing/windowed-rows"
+import { useSettingsStore } from "@/stores/settings"
 
 jest.mock("next-intl", () => ({
   useTranslations: () => (key: string) => key,
 }))
+
+mountWindowedRows()
 
 const createCharacterMock = jest.fn(async (_d: unknown) => ({ id: "new-id" }))
 const updateCharacterMock = jest.fn(async (_id: string, _d: unknown) => undefined)
@@ -128,26 +132,61 @@ describe("CharacterDetailSheet", () => {
     )
   })
 
-  it("shows the catalog display name under a raw default-model id", () => {
+  it("saves the picked model together with the provider it was picked under", async () => {
+    useSettingsStore.setState({
+      settings: {
+        providerSettings: {},
+        customProviders: [
+          {
+            id: "relay",
+            name: "Relay",
+            baseURL: "https://relay.example/v1",
+            apiKey: "k",
+            enabled: true,
+            models: ["relay-pro"],
+          },
+        ],
+      } as never,
+    })
     render(
       <CharacterDetailSheet
         open
-        character={mkChar({ model: "claude-haiku-4-5-20251001" })}
+        character={mkChar({ providerId: "openai", modelRouting: { execute: "gpt-5" } })}
         onOpenChange={() => undefined}
       />
     )
-    expect(screen.getByTestId("character-default-model-hint")).toHaveTextContent(/Haiku 4\.5/)
+    fireEvent.click(screen.getByRole("button", { name: /^modelLabel: / }))
+    fireEvent.click(await screen.findByRole("option", { name: /relay-pro/ }))
+    fireEvent.click(screen.getByTestId("character-save"))
+    const pair = expect.objectContaining({ model: "relay-pro", providerId: "relay" })
+    await waitFor(() => expect(updateCharacterMock).toHaveBeenCalledWith("c1", pair))
+    expect(enqueueMock).toHaveBeenCalledWith(
+      expect.objectContaining({ payload: { id: "c1", draft: pair } })
+    )
+    act(() => useSettingsStore.setState({ settings: undefined as never }))
   })
 
-  it("adds no name line for a model id the catalog does not know", () => {
+  it("tells the Host about a model that was set back to the default", async () => {
     render(
       <CharacterDetailSheet
         open
-        character={mkChar({ model: "my-private-model" })}
+        character={mkChar({ model: "gpt-5", providerId: "openai" })}
         onOpenChange={() => undefined}
       />
     )
-    expect(screen.queryByTestId("character-default-model-hint")).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: /^modelLabel: / }))
+    fireEvent.click(await screen.findByRole("option", { name: "modelDefault" }))
+    fireEvent.click(screen.getByTestId("character-save"))
+    await waitFor(() =>
+      expect(enqueueMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          payload: {
+            id: "c1",
+            draft: expect.objectContaining({ model: null, providerId: null }),
+          },
+        })
+      )
+    )
   })
 
   it("deletes a non-built-in character", async () => {

@@ -44,6 +44,8 @@ describe("TeamCard", () => {
     const team = mkTeam()
     render(<TeamCard team={team} onSelect={onSelect} />)
     const card = screen.getByTestId("team-card-t1")
+    // `Button` is `whitespace-nowrap`, which cut the text to one line.
+    expect(card).toHaveClass("whitespace-normal")
     expect(card.tagName).toBe("BUTTON")
     card.click()
     expect(onSelect).toHaveBeenCalledWith(team)

@@ -44,6 +44,8 @@ describe("SkillCard", () => {
     expect(screen.getByText("Summarize")).toBeInTheDocument()
     expect(screen.getByText("condense text")).toBeInTheDocument()
     expect(screen.getByTestId("skill-card-s1")).toHaveAttribute("data-enabled", "true")
+    // `Button` is `whitespace-nowrap`, which cut the text to one line.
+    expect(screen.getByTestId("skill-card-s1")).toHaveClass("whitespace-normal")
   })
 
   it("marks disabled skills via data-enabled", () => {

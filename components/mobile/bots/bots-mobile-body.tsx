@@ -38,6 +38,8 @@ export interface BotsMobileBodyProps {
   onDeselect: () => void
   /** `?install=1`, same deep link the desktop console consumes. */
   installParam?: string | null
+  /** The approval a tapped notification was about. */
+  linkedApprovalId?: string
 }
 
 export function BotsMobileBody({
@@ -45,6 +47,7 @@ export function BotsMobileBody({
   onSelect,
   onDeselect,
   installParam = null,
+  linkedApprovalId,
 }: BotsMobileBodyProps) {
   const t = useTranslations("bots")
   const { rows, summary, loading, failed } = useBotInstallations()
@@ -93,7 +96,7 @@ export function BotsMobileBody({
         <BotRuntimeNotice hasBots={rows.length > 0} />
         {/* A parked Bot run waits on a person, and the phone is usually the
             only person around (ADR-0224); a push lands here. */}
-        <RunApprovalsCard className="mx-3 mt-2" />
+        <RunApprovalsCard className="mx-3 mt-2" linkedId={linkedApprovalId} />
         {failed ? (
           // Same persistent-state alert as the desktop console — a toast would
           // vanish while the rows below stay stale.

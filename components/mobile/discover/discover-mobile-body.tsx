@@ -7,10 +7,10 @@
  * cramped `grid-cols-5` TabsList for a horizontally scrolling
  * `<CategoryChipStrip />`, splits the previous `twinDrafts` tab into
  * `twinIngest` and `twinDrafts`, wires `<PullToRefresh />`, and renders
- * the new Phase 3 categories (workflow templates / MCP / connectors / OCR
- * providers) through the shared `<DiscoverGrid />`. Every category's `?item=`
- * opens the shared `<DiscoverItemSheet />` docked to the bottom; character and
- * team taps select into it, and editing a character starts from its sheet.
+ * every category without its own mobile UI (`OWN_UI_VIEWS`) through the shared
+ * `<DiscoverGrid />`. Every category's `?item=` opens the shared
+ * `<DiscoverItemSheet />` docked to the bottom; character and team taps select
+ * into it, and editing a character starts from its sheet.
  */
 
 import { useEffect, useMemo, useRef, useState } from "react"
@@ -59,7 +59,6 @@ import { useDexieFirstQuery } from "@/hooks/data/use-dexie-first-query"
 import type { Twin } from "@cognia/plugin-contract/types/twin/index"
 import { runSyncDown } from "@/lib/sync/companion-sync"
 import {
-  FAVORITES_CATEGORY,
   FORYOU_CATEGORY,
   isValidView,
   resolveLandingCategory,
@@ -70,16 +69,20 @@ import { discoverViewContainer } from "@/lib/discover/view-classes"
 import { STAGGER_CHILD, STAGGER_CONTAINER } from "@/lib/ui/motion"
 
 /**
- * Categories whose content is rendered through the shared `<DiscoverGrid />`.
- * The legacy ones (characters / teams / skills / plugins) keep their
- * mobile-tuned cards because they predate the unified grid; all of them open
- * the same item sheet on `?item=`.
+ * Views that draw their own UI in this body: the landing, and the legacy
+ * categories, whose mobile-tuned cards predate the unified grid. Every other
+ * view, Favorites included, renders through the shared `<DiscoverGrid />`. The
+ * exceptions are listed rather than the grid's categories, because a registry
+ * category missing from that list opened an empty page.
  */
-const GRID_CATEGORIES = new Set<DiscoverCategoryId>([
-  "mcpTools",
-  "connectors",
-  "ocrProviders",
-  "workflowTemplates",
+const OWN_UI_VIEWS = new Set<DiscoverView>([
+  FORYOU_CATEGORY,
+  "characters",
+  "teams",
+  "skills",
+  "plugins",
+  "twinIngest",
+  "twinDrafts",
 ])
 
 /**
@@ -126,6 +129,7 @@ export function DiscoverMobileBody() {
     category,
     categoryExplicit,
     item,
+    itemKind,
     sort,
     filter,
     setCategory,
@@ -195,10 +199,7 @@ export function DiscoverMobileBody() {
 
   const trimmed = query.trim()
   const isHome = category === FORYOU_CATEGORY
-  // Favorites + the Phase-3 grid categories render through the shared grid;
-  // the legacy categories own their own row UI.
-  const isGridDriven =
-    category === FAVORITES_CATEGORY || GRID_CATEGORIES.has(category as DiscoverCategoryId)
+  const isGridDriven = !OWN_UI_VIEWS.has(category)
   // `?item=` opens the item sheet on EVERY category, legacy lists included, so
   // a deep link lands on its detail wherever it points. It used to open only
   // for the grid categories and the landing, which left `?item=char_…` inert.
@@ -273,7 +274,8 @@ export function DiscoverMobileBody() {
               home={home}
               query={query}
               selectedItemId={item}
-              onSelectItem={(id) => setItem(id)}
+              selectedItemKind={itemKind}
+              onSelectItem={(id, kind) => setItem(id, kind)}
               onSelectCategory={(id) => setCategory(id)}
             />
           ) : null}
@@ -465,7 +467,8 @@ export function DiscoverMobileBody() {
               query={query}
               view={view(category)}
               selectedItemId={item}
-              onSelectItem={(id) => setItem(id)}
+              selectedItemKind={itemKind}
+              onSelectItem={(id, kind) => setItem(id, kind)}
             />
           ) : null}
         </div>
@@ -486,6 +489,7 @@ export function DiscoverMobileBody() {
       <DiscoverItemSheet
         side="bottom"
         itemId={item}
+        itemKind={itemKind}
         items={inspectorItems}
         loading={inspectorLoading}
         category={category}

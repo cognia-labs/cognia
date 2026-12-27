@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
-import { render, screen } from "@testing-library/react"
+import { fireEvent, render, screen } from "@testing-library/react"
 
-import { LinkedRow, linkedFirst } from "./linked-row"
+import { LinkedNotice, LinkedRow, linkedFirst } from "./linked-row"
 
 describe("LinkedRow", () => {
   const scrollIntoView = jest.fn()
@@ -22,6 +22,16 @@ describe("LinkedRow", () => {
     expect(screen.getByText("row")).not.toHaveAttribute("aria-current")
     expect(scrollIntoView).not.toHaveBeenCalled()
   })
+})
+
+it("LinkedNotice says what happened, and offers a retry only when there is one", () => {
+  const onRetry = jest.fn()
+  const view = render(<LinkedNotice text="Answered" />)
+  expect(screen.getByRole("status")).toHaveTextContent("Answered")
+  expect(screen.queryByRole("button")).toBeNull()
+  view.rerender(<LinkedNotice text="Unread" retry={{ label: "Retry", onRetry }} />)
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }))
+  expect(onRetry).toHaveBeenCalledTimes(1)
 })
 
 it("linkedFirst moves the linked row up and keeps the rest in order", () => {
