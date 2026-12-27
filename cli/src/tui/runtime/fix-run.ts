@@ -22,7 +22,7 @@ import type { PromptResolutionContext } from "@/lib/prompts/types"
 import { primeCliPromptContext } from "../../agent/prompt-overrides"
 import type { RunShellOpts, ShellResult } from "../../agent/run-shell"
 import { runShell } from "../../agent/run-shell"
-import { runDrivenTurns, type DrivenAdvance } from "./driven-turns"
+import { runDrivenTurns, type DrivenAdvance, type DrivenTurnsDeps } from "./driven-turns"
 import { truncate } from "./shared"
 import type { TuiAction } from "../state/types"
 
@@ -40,7 +40,7 @@ export interface FixRunDeps {
   maxRounds: number
   /** Per-test-run timeout in ms so a hung suite never wedges `/fix` forever. */
   timeoutMs?: number
-  takeSteer?: () => string | null
+  takeSteer?: DrivenTurnsDeps["takeSteer"]
   /** Test runner seam (defaults to the shared `runShell`). */
   runTest?: (command: string, opts: RunShellOpts) => Promise<ShellResult>
 }

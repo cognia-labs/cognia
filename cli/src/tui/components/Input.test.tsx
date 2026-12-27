@@ -209,6 +209,47 @@ describe("Input (rich composer)", () => {
     expect(onSubmit).toHaveBeenCalledWith("hello")
   })
 
+  it("uses the live draft when moving between visual rows in an edit burst", () => {
+    const onSubmit = jest.fn()
+    render(<Harness onSubmit={onSubmit} />)
+    act(() => __firePaste("first\nsecond"))
+    act(() => {
+      __fireInput("X")
+      __fireInput("", { upArrow: true })
+      __fireInput("!")
+      __fireInput("", { return: true })
+    })
+    expect(onSubmit).toHaveBeenCalledWith("first!\nsecondX")
+  })
+
+  it("does not stat ordinary single characters to detect image drops", () => {
+    render(<Harness onSubmit={jest.fn()} />)
+    const stat = jest.spyOn(fs, "statSync")
+    try {
+      type("abc你好")
+      expect(stat.mock.calls.filter(([file]) => String(file).startsWith("/work/"))).toEqual([])
+    } finally {
+      stat.mockRestore()
+    }
+  })
+
+  it("keeps same-batch paste bodies independent across undo and redo", () => {
+    const onSubmit = jest.fn()
+    const { container } = render(<Harness onSubmit={onSubmit} />)
+    const a = "A\na\na\na\na"
+    const b = "B\nb\nb\nb\nb"
+    act(() => {
+      __firePaste(a)
+      __firePaste(b)
+    })
+    expect(container.textContent).toContain("[Pasted 5 lines #1]")
+    key("z", { meta: true })
+    expect(container.textContent).not.toContain("[Pasted 5 lines #1]")
+    key("y", { ctrl: true })
+    key("", { return: true })
+    expect(onSubmit).toHaveBeenCalledWith(a + b)
+  })
+
   it("accumulates a burst of keystrokes delivered in one render (no re-render between)", () => {
     // Regression: edits used to be computed from the component's closure buffer
     // and dispatched as a precomputed INPUT_SET. When several keystrokes batch
@@ -373,6 +414,36 @@ describe("Input (rich composer)", () => {
     expect(container.textContent).toContain("/model")
     key("", { escape: true })
     expect(container.textContent).not.toContain("— switch the model")
+  })
+
+  it("keeps workspace results bound to the current file query and exposes scan failures", async () => {
+    const requests = new Map<
+      string,
+      {
+        signal: AbortSignal
+        resolve: (rows: MentionCandidate[]) => void
+        reject: (error: Error) => void
+      }
+    >()
+    const providers: MentionProviders = {
+      ...stubProviders(listDir),
+      recursiveFiles: (query, signal) =>
+        new Promise((resolve, reject) => requests.set(query, { signal, resolve, reject })),
+    }
+    const { container } = render(<Harness onSubmit={jest.fn()} mentionProviders={providers} />)
+    type("@file:q")
+    expect(container.textContent).toContain("searching files")
+    type("z")
+    expect(requests.get("q")!.signal.aborted).toBe(true)
+    const match = (id: string): MentionCandidate => ({ id, insert: id, label: id, kind: "file" })
+    await act(async () => requests.get("qz")!.resolve([match("@lib/qz.ts")]))
+    await act(async () => requests.get("q")!.resolve([match("@lib/q.ts")]))
+    expect(container.textContent).toContain("qz.ts")
+    expect(container.textContent).not.toContain("q.ts")
+    type("x")
+    await act(async () => requests.get("qzx")!.reject(new Error("unavailable")))
+    expect(container.textContent).toContain("File search failed")
+    expect(container.textContent).not.toContain("qz.ts")
   })
 
   it("completes an @ file path", () => {

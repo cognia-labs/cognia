@@ -8,14 +8,10 @@
  */
 import React from "react"
 import { Box, Text } from "ink"
+import { useCliLocale, useCliTranslations } from "../../i18n"
 import { useModalInput } from "../../input/input-router"
 
-import {
-  PANEL_CHROME_ROWS,
-  PanelViewport,
-  panelFooterHint,
-  usePanelScroll,
-} from "../../hooks/usePanelScroll"
+import { PANEL_CHROME_ROWS, PanelViewport, usePanelScroll } from "../../hooks/usePanelScroll"
 import {
   cacheSummary,
   contextComposition,
@@ -45,26 +41,21 @@ const COMPOSITION_LEGEND: {
   { key: "fresh", color: "info" },
   { key: "output", color: "muted" },
 ]
-const COMPOSITION_LABEL: Record<string, string> = {
-  cacheRead: "cached",
-  cacheCreation: "cache write",
-  fresh: "input",
-  output: "output",
-}
-
 function TokenTrend({ history }: { history: number[] }) {
   const theme = useTheme()
+  const t = useCliTranslations("cliUiContext")
   if (history.length < 2) return null
   const min = Math.min(...history)
   const max = Math.max(...history)
   return (
     <Box flexDirection="column" marginTop={1}>
-      <Text color={theme.muted}>Token trend</Text>
+      <Text color={theme.muted}>{t("usage.tokenTrend")}</Text>
       <Text>
         <Text color={theme.accent}>{sparkline(history, 40)}</Text>
         <Text color={theme.muted} dimColor>
           {"  "}
-          {formatTokens(min)}–{formatTokens(max)}/turn
+          {formatTokens(min)}–{formatTokens(max)}
+          {t("usage.perTurn")}
         </Text>
       </Text>
     </Box>
@@ -73,6 +64,7 @@ function TokenTrend({ history }: { history: number[] }) {
 
 function CostTrend({ history }: { history: (number | null)[] }) {
   const theme = useTheme()
+  const t = useCliTranslations("cliUiContext")
   // Only priced turns have a cost to plot — an unpriced turn (`null`) is
   // unknown, not $0, so it never drags the minimum down (ADR-0253 §10). Need
   // ≥2 priced points, and at least one above zero — an all-zero series (free
@@ -85,13 +77,14 @@ function CostTrend({ history }: { history: (number | null)[] }) {
   const max = Math.max(...priced)
   return (
     <Box flexDirection="column" marginTop={1}>
-      <Text color={theme.muted}>Cost trend</Text>
+      <Text color={theme.muted}>{t("usage.costTrend")}</Text>
       <Text>
         <Text color={theme.success}>{sparkline(priced, 40)}</Text>
         <Text color={theme.muted} dimColor>
           {"  "}
-          {formatCost(min)}–{formatCost(max)}/turn
-          {unpriced > 0 ? ` · ${unpriced} unpriced` : ""}
+          {formatCost(min)}–{formatCost(max)}
+          {t("usage.perTurn")}
+          {unpriced > 0 ? ` · ${unpriced} ${t("usage.unpriced")}` : ""}
         </Text>
       </Text>
     </Box>
@@ -100,6 +93,7 @@ function CostTrend({ history }: { history: (number | null)[] }) {
 
 function Composition({ usage }: { usage?: UsageInfo }) {
   const theme = useTheme()
+  const t = useCliTranslations("cliUiContext")
   const comp = contextComposition(usage)
   const total = comp.cacheRead + comp.cacheCreation + comp.fresh + comp.output
   if (total === 0) return null
@@ -111,14 +105,16 @@ function Composition({ usage }: { usage?: UsageInfo }) {
   return (
     <Box flexDirection="column" marginTop={1}>
       <Text color={theme.muted}>
-        Turn composition
-        {comp.cacheRead > 0
-          ? ` · ${Math.round(cache.hitRate * 100)}% cached`
-          : comp.cacheCreation > 0
-            ? " · cache primed"
-            : hasCacheTelemetry(usage)
-              ? " · no cache reuse"
-              : ""}
+        {t("usage.composition")}
+        {usage?.inputTokens === undefined
+          ? ""
+          : comp.cacheRead > 0
+            ? ` · ${Math.round(cache.hitRate * 100)}% ${t("usage.cached")}`
+            : comp.cacheCreation > 0
+              ? ` · ${t("usage.primed")}`
+              : hasCacheTelemetry(usage)
+                ? ` · ${t("usage.none")}`
+                : ""}
       </Text>
       <Text>
         {runs.map((run, i) => (
@@ -131,7 +127,7 @@ function Composition({ usage }: { usage?: UsageInfo }) {
         {COMPOSITION_LEGEND.filter((seg) => comp[seg.key] > 0).map((seg, i) => (
           <Text key={seg.key} color={theme[seg.color]}>
             {i > 0 ? "  " : ""}
-            {COMPOSITION_LABEL[seg.key]} {formatTokens(comp[seg.key])}
+            {t(`usage.${seg.key}Legend`)} {formatTokens(comp[seg.key])}
           </Text>
         ))}
       </Text>
@@ -141,6 +137,7 @@ function Composition({ usage }: { usage?: UsageInfo }) {
 
 function SessionCache({ totals, reported }: { totals?: SessionTotals; reported: boolean }) {
   const theme = useTheme()
+  const t = useCliTranslations("cliUiContext")
   if (!totals || !reported) return null
   const cache = sessionCacheSummary(totals)
   if (cache.promptTokens <= 0) return null
@@ -154,12 +151,15 @@ function SessionCache({ totals, reported }: { totals?: SessionTotals; reported: 
   )
   return (
     <Box flexDirection="column" marginTop={1}>
-      <Text color={theme.muted}>Session cache</Text>
+      <Text color={theme.muted}>{t("usage.sessionCache")}</Text>
       <Text>
-        <Text color={theme.success}>{Math.round(cache.hitRate * 100)}% hit</Text>
+        <Text color={theme.success}>
+          {Math.round(cache.hitRate * 100)}% {t("usage.hit")}
+        </Text>
         <Text dimColor>
           {" · "}
-          {formatTokens(cache.reusedTokens)} cached / {formatTokens(cache.promptTokens)} prompt
+          {formatTokens(cache.reusedTokens)} {t("usage.cached")} /{" "}
+          {formatTokens(cache.promptTokens)} {t("usage.prompt")}
         </Text>
       </Text>
       <Text>
@@ -170,9 +170,17 @@ function SessionCache({ totals, reported }: { totals?: SessionTotals; reported: 
         ))}
       </Text>
       <Text dimColor>
-        <Text color={theme.success}>{formatTokens(cache.reusedTokens)} cached</Text>
-        <Text color={theme.warning}> {formatTokens(cache.createdTokens)} cache write</Text>
-        <Text color={theme.info}> {formatTokens(cache.freshTokens)} input</Text>
+        <Text color={theme.success}>
+          {formatTokens(cache.reusedTokens)} {t("usage.cached")}
+        </Text>
+        <Text color={theme.warning}>
+          {" "}
+          {formatTokens(cache.createdTokens)} {t("usage.cacheCreationLegend")}
+        </Text>
+        <Text color={theme.info}>
+          {" "}
+          {formatTokens(cache.freshTokens)} {t("usage.freshLegend")}
+        </Text>
       </Text>
     </Box>
   )
@@ -185,20 +193,27 @@ function SessionCache({ totals, reported }: { totals?: SessionTotals; reported: 
  */
 function UsageByModel({ modelTotals }: { modelTotals: Record<string, SessionTotals> }) {
   const theme = useTheme()
+  const t = useCliTranslations("cliUiContext")
   const rows = modelUsageRows(modelTotals)
   // A single model adds no information the Session rows don't already carry —
   // the breakdown earns its space only once two+ models have run.
   if (rows.length < 2) return null
   return (
     <Box flexDirection="column" marginTop={1}>
-      <Text color={theme.muted}>Usage by model</Text>
+      <Text color={theme.muted}>{t("usage.byModel")}</Text>
       {rows.map((row) => (
         <Box key={row.model} flexDirection="column">
           <Text color={theme.accent}>{row.model}</Text>
           <Text dimColor>
             {"  "}
-            {row.input} in · {row.output} out · {row.cacheRead} cache r · {row.cacheWrite} cache w ·{" "}
-            {row.cacheHit} hit · <Text color={theme.success}>{row.cost}</Text>
+            {t("usage.modelDetails", {
+              input: row.input,
+              output: row.output,
+              read: row.cacheRead,
+              write: row.cacheWrite,
+              hit: row.cacheHit,
+            })}{" "}
+            · <Text color={theme.success}>{row.cost}</Text>
           </Text>
         </Box>
       ))}
@@ -251,23 +266,25 @@ export function UsagePanel({
   onClose: () => void
 }) {
   const theme = useTheme()
+  const t = useCliTranslations("cliUiContext")
   const viewport = Math.max(1, contentRows(viewportRows ?? 24, PANEL_CHROME_ROWS))
   const scroll = usePanelScroll(viewport)
   useModalInput((input, key) => {
     if (key.escape || key.return) return onClose()
     scroll.onKey(input, key)
   })
+  const locale = useCliLocale()
   const rows = React.useMemo(
-    () => usagePanelRows(usage, model, totals, contextWindow, pricing),
-    [usage, model, totals, contextWindow, pricing]
+    () => usagePanelRows(usage, model, totals, contextWindow, pricing, locale),
+    [usage, model, totals, contextWindow, pricing, locale]
   )
   return (
     <Box flexDirection="column" borderStyle="round" borderColor={theme.border} paddingX={1}>
       <Text bold color={theme.accent}>
-        Usage
+        {t("usage.title")}
       </Text>
       <PanelViewport viewportRows={viewport} scroll={scroll}>
-        <KeyValueRow label="Turns" labelWidth={16} value={usageHistory.length} />
+        <KeyValueRow label={t("usage.turns")} labelWidth={16} value={usageHistory.length} />
         {rows.map((row) => (
           <KeyValueRow key={row.label} label={row.label} labelWidth={16} value={row.value} />
         ))}
@@ -285,7 +302,9 @@ export function UsagePanel({
         <TopTools toolStats={toolStats} />
       </PanelViewport>
       <Text color={theme.muted} dimColor>
-        {panelFooterHint(scroll.hidden)}
+        {scroll.hidden.above + scroll.hidden.below
+          ? t("usage.scroll", scroll.hidden)
+          : t("usage.close")}
       </Text>
     </Box>
   )

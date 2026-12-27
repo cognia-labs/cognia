@@ -4,7 +4,7 @@ import React from "react"
 import { execFileSync } from "node:child_process"
 import { mkdtempSync, rmSync } from "node:fs"
 import { join } from "node:path"
-import { act, render } from "@testing-library/react"
+import { act, render, waitFor } from "@testing-library/react"
 import { __fireInput, __firePaste, __resetInk } from "ink"
 import { TuiInputProvider } from "../../input/input-router"
 import { GitDiffOverlay } from "./GitDiffOverlay"
@@ -432,4 +432,37 @@ it("toggles Git whitespace filtering from either pane, even when filtering remov
   expect(container.textContent).toContain("Ignoring whitespace")
   fire("w")
   expect(onRefresh).toHaveBeenLastCalledWith(false)
+})
+
+it("cancels stale patch requests and lets users open another file after an overflow", async () => {
+  const signals: AbortSignal[] = []
+  const files = ["a.txt", "b.txt", "c.txt"].map((path) => ({
+    path,
+    staged: "",
+    unstaged: "",
+    untracked: "",
+    loadPatch: {
+      async untracked(signal: AbortSignal) {
+        signals.push(signal)
+        if (path === "a.txt")
+          return new Promise<string>((resolve) =>
+            signal.addEventListener("abort", () => resolve("+too late"))
+          )
+        if (path === "b.txt") throw new Error("stdout maxBuffer length exceeded")
+        return "diff --git a/c.txt b/c.txt\n@@ -0,0 +1 @@\n+visible change"
+      },
+    },
+  }))
+  const { container } = render(
+    <TuiInputProvider>
+      <GitDiffOverlay review={{ files }} columns={140} viewportRows={25} onClose={() => {}} />
+    </TuiInputProvider>
+  )
+  expect(signals).toHaveLength(1)
+  fire("", { downArrow: true })
+  expect(signals[0].aborted).toBe(true)
+  await waitFor(() => expect(container.textContent).toContain("maxBuffer"))
+  fire("", { downArrow: true })
+  await waitFor(() => expect(container.textContent).toContain("visible change"))
+  expect(container.textContent).not.toMatch(/too late|maxBuffer/)
 })

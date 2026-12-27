@@ -81,7 +81,7 @@ export interface LocalHostStateClient {
   nextEvents(afterHostSeq: number, signal?: AbortSignal): Promise<HostStateAppliedAction[]>
   subscribe(
     afterHostSeq: number,
-    onEvent: (event: HostStateAppliedAction) => void,
+    onEvent: (event: HostStateAppliedAction) => void | Promise<void>,
     signal: AbortSignal,
     onResyncRequired?: () => Promise<number>
   ): Promise<void>
@@ -89,7 +89,8 @@ export interface LocalHostStateClient {
   subscribeAgentEvents(
     onEvent: (event: AgentEventEnvelope) => void,
     signal: AbortSignal,
-    onResyncRequired?: (latestCursor: number, info?: AgentEventsGapInfo) => Promise<number | void>
+    onResyncRequired?: (latestCursor: number, info?: AgentEventsGapInfo) => Promise<number | void>,
+    registerReplay?: (readTail: () => Promise<void>) => void
   ): Promise<void>
 }
 
@@ -253,58 +254,63 @@ export function createLocalHostStateClient(
             throw new Error("host_state_sequence_gap")
           }
           cursor = event.hostSeq
-          onEvent(event)
+          await onEvent(event)
         }
       }
     },
-    async subscribeAgentEvents(onEvent, signal, onResyncRequired) {
+    async subscribeAgentEvents(onEvent, signal, onResyncRequired, registerReplay) {
       const MAX_CONSECUTIVE_GAPS = 5
       let cursor = 0
       let consecutiveGaps = 0
+      const deliver = (page: Awaited<ReturnType<typeof pollAgentEvents>>) => {
+        // The normal long poll and a turn-boundary read share this cursor.
+        // Deliver each event exactly once whichever response arrived first.
+        const start = page.cursor - page.events.length
+        for (let i = Math.max(0, cursor - start); i < page.events.length; i++) {
+          onEvent(page.events[i]!)
+        }
+        cursor = Math.max(cursor, page.cursor)
+      }
+      const recover = async (result: Awaited<ReturnType<typeof pollAgentEvents>>) => {
+        if (signal.aborted) return
+        if (!onResyncRequired || ++consecutiveGaps > MAX_CONSECUTIVE_GAPS)
+          throw new Error("host_state_agent_events_resync_required")
+        const retainedStartCursor = Math.max(0, result.cursor - result.events.length)
+        const resyncedCursor = await onResyncRequired(result.cursor, {
+          latestCursor: result.cursor,
+          retainedStartCursor,
+          retainedEvents: result.events,
+        })
+        if (signal.aborted) return
+        // The other reader may have advanced the cursor while the snapshot
+        // was in flight. Never replay a frame it already delivered.
+        cursor = Math.max(
+          cursor,
+          typeof resyncedCursor === "number" &&
+            Number.isSafeInteger(resyncedCursor) &&
+            resyncedCursor >= 0
+            ? resyncedCursor
+            : retainedStartCursor
+        )
+        if (result.events.length && result.cursor > cursor) consecutiveGaps = 0
+        deliver(result)
+      }
+      registerReplay?.(async () => {
+        // Include the last seen record to request an immediate replay of
+        // the tail instead of waiting for a future turn to wake the poll.
+        const page = await pollAgentEvents(Math.max(0, cursor - 1), signal)
+        if (page.gap && page.cursor - page.events.length > cursor) await recover(page)
+        else deliver(page)
+      })
       while (!signal.aborted) {
         const startedAt = Date.now()
         const result = await pollAgentEvents(cursor, signal)
         if (result.gap) {
-          if (signal.aborted) return
-          if (!onResyncRequired) throw new Error("host_state_agent_events_resync_required")
-          consecutiveGaps += 1
-          if (consecutiveGaps > MAX_CONSECUTIVE_GAPS) {
-            throw new Error("host_state_agent_events_resync_required")
-          }
-          const retainedStartCursor = Math.max(0, result.cursor - result.events.length)
-          const resyncedCursor = await onResyncRequired(result.cursor, {
-            latestCursor: result.cursor,
-            retainedStartCursor,
-            retainedEvents: result.events,
-          })
-          if (signal.aborted) return
-          // State was recovered at `recoveredCursor` (defaulting to the cursor
-          // immediately before the retained tail). Replay any retained events
-          // strictly after that cursor rather than silently dropping them.
-          const recoveredCursor =
-            typeof resyncedCursor === "number" &&
-            Number.isSafeInteger(resyncedCursor) &&
-            resyncedCursor >= 0
-              ? resyncedCursor
-              : retainedStartCursor
-          let replayedAny = false
-          for (let i = 0; i < result.events.length; i += 1) {
-            if (signal.aborted) return
-            const eventCursor = retainedStartCursor + 1 + i
-            if (eventCursor > recoveredCursor) {
-              onEvent(result.events[i])
-              replayedAny = true
-            }
-          }
-          const nextCursor = Math.max(recoveredCursor, result.cursor)
-          if (replayedAny && nextCursor > cursor) {
-            consecutiveGaps = 0
-          }
-          cursor = nextCursor
+          await recover(result)
           continue
         }
         consecutiveGaps = 0
-        cursor = result.cursor
+        deliver(result)
         if (result.events.length === 0) {
           if (!signal.aborted) {
             const elapsed = Date.now() - startedAt
@@ -314,7 +320,6 @@ export function createLocalHostStateClient(
           }
           continue
         }
-        for (const event of result.events) onEvent(event)
       }
     },
   }
@@ -338,6 +343,9 @@ export function attachedHostStatePath(home = resolveHome(process.env, os.homedir
 export interface HostStateCommandDeps extends HandoffClientDeps {
   out?: OutputSink
   home?: string
+  /** A mounted pane owns its connection. The launch pane also saves the next
+   * launch's default, independently of any other pane or terminal. */
+  pane?: { remember: boolean; record?: AttachedHostStateRecord }
   writeFile?: (file: string, value: string) => void
   readFile?: (file: string) => string | null
   removeFile?: (file: string) => void
@@ -399,6 +407,16 @@ export function readAttachedHostStateOutbox(
   return readOutboxFile(deps).rows
 }
 
+function belongsToAttachment(action: HostStateAction, record: AttachedHostStateRecord) {
+  return (
+    action.accountId === record.accountId &&
+    action.runtimeTargetId === record.runtimeTargetId &&
+    action.hostId === record.hostId &&
+    action.hostGeneration === record.hostGeneration &&
+    action.sessionId === record.sessionId
+  )
+}
+
 /**
  * Persist an attached-TUI intent before it can affect optimistic UI. This file
  * is deliberately separate from the standalone JSONL session store.
@@ -411,6 +429,17 @@ export function queueAttachedHostStateAction(
   const sessionId = record.sessionId
   if (!sessionId) throw new Error("attached_session_required")
   return mutateOutbox(options, (file) => {
+    if (intent.kind === "approval.respond" || intent.kind === "elicitation.respond") {
+      // A failed transport leaves its answer pending. Once the user replaces
+      // that answer, replaying the old one first would win the Host claim.
+      file.rows = file.rows.filter(
+        ({ status, action }) =>
+          status !== "pending" ||
+          !belongsToAttachment(action, record) ||
+          action.action.kind !== intent.kind ||
+          action.action.requestId !== intent.requestId
+      )
+    }
     const activeRows = file.rows.filter(
       (row) => row.status === "pending" || row.status === "sending"
     )
@@ -469,11 +498,7 @@ async function flushPendingRows(
     .filter(
       (row) =>
         (row.status === "pending" || row.status === "sending") &&
-        row.action.accountId === connection.record.accountId &&
-        row.action.runtimeTargetId === connection.record.runtimeTargetId &&
-        row.action.hostId === connection.record.hostId &&
-        row.action.hostGeneration === connection.record.hostGeneration &&
-        row.action.sessionId === connection.record.sessionId
+        belongsToAttachment(row.action, connection.record)
     )
     .sort((left, right) => left.action.clientSeq - right.action.clientSeq)
   if (pending.length === 0) return file.rows
@@ -493,7 +518,18 @@ async function flushPendingRows(
   // latest file so concurrent enqueues and other sessions survive each await.
   let rows = file.rows
   for (let offset = 0; offset < pending.length; offset += MAX_ATTACHED_SUBMIT_BATCH) {
-    const batch = pending.slice(offset, offset + MAX_ATTACHED_SUBMIT_BATCH)
+    // The status read or a previous batch may have yielded to an editor
+    // replacing an unsent decision or a second process submitting the row.
+    rows = readOutboxFile(deps).rows
+    const live = new Set(
+      rows
+        .filter((row) => row.status === "pending" || row.status === "sending")
+        .map((row) => row.action.actionId)
+    )
+    const batch = pending
+      .slice(offset, offset + MAX_ATTACHED_SUBMIT_BATCH)
+      .filter((row) => live.has(row.action.actionId))
+    if (!batch.length) continue
     const ids = new Set(batch.map((row) => row.action.actionId))
     const reconcile = (update: (row: AttachedHostStateOutboxRow) => void) =>
       mutateOutbox(deps, (latest) => {
@@ -549,6 +585,8 @@ export interface AttachLocalHostOptions {
   onHostStateEvent?: (event: HostStateAppliedAction) => void
   onHostStateSnapshot?: (snapshot: HostStateSnapshot) => void
   onAgentEvent?: (event: AgentEventEnvelope) => void
+  /** The Host completed a turn whose final agent frames haven't arrived. */
+  needsAgentReplay?: () => boolean
   /**
    * Optional recovery hook invoked after an agent-event gap resyncs the
    * HostState snapshot and before retained tail events are replayed. May
@@ -590,6 +628,24 @@ export interface AttachedHostConnection {
   client: LocalHostStateClient
   snapshot: HostStateSnapshot
   subscriptions: Promise<void>[]
+}
+
+function saveAttachedBinding(
+  deps: HostStateCommandDeps,
+  record: AttachedHostStateRecord,
+  initial: boolean
+) {
+  if (deps.pane) {
+    deps.pane.record = record
+    if (!deps.pane.remember) return
+    // A resync cannot take the startup preference back from another terminal.
+    if (!initial && !sameAttachedBinding(readAttachedHost({ ...deps, pane: undefined }), record))
+      return
+  }
+  ;(deps.writeFile ?? defaultWriteFile)(
+    attachedHostStatePath(deps.home),
+    JSON.stringify(record, null, 2)
+  )
 }
 
 export async function attachLocalHost(
@@ -634,6 +690,7 @@ export async function attachLocalHost(
   const isBindingActive = (forceCheck = false): boolean => {
     if (options.signal?.aborted) return false
     if (!initialRecordPersisted) return true
+    if (deps.pane) return deps.pane.record === record
     try {
       // Injected readers (tests, incognito's in-memory record) have no file
       // identity to key on and are cheap: read them every time.
@@ -668,21 +725,27 @@ export async function attachLocalHost(
     if (!isBindingActive(true)) throw attachAbortError(options.signal)
     record.hostId = fresh.hostId
     record.hostGeneration = fresh.hostGeneration
-    ;(deps.writeFile ?? defaultWriteFile)(
-      attachedHostStatePath(deps.home),
-      JSON.stringify(record, null, 2)
-    )
+    saveAttachedBinding(deps, record, false)
     options.onHostStateSnapshot?.(fresh)
     return fresh
   }
   const subscriptions: Promise<void>[] = []
+  let readAgentTail: (() => Promise<void>) | undefined
   if (options.signal && options.onHostStateEvent) {
     subscriptions.push(
       client.subscribe(
         status.hostSeq,
-        (event) => {
+        async (event) => {
           if (!isBindingActive()) return
           if (event.channel !== channel) return
+          if (
+            event.mutation?.kind === "turn.settled" &&
+            event.mutation.turn === "completed" &&
+            options.needsAgentReplay?.()
+          ) {
+            await readAgentTail?.()
+            if (!isBindingActive()) return
+          }
           if (snapshotReady) options.onHostStateEvent?.(event)
           else buffered.push(event)
         },
@@ -721,6 +784,9 @@ export async function attachLocalHost(
           // Default to the cursor immediately before retained tail events so
           // `subscribeAgentEvents` replays them after the state resync.
           return retainedStartCursor
+        },
+        (replay) => {
+          readAgentTail = replay
         }
       )
     )
@@ -736,10 +802,7 @@ export async function attachLocalHost(
   if (options.signal?.aborted) throw attachAbortError(options.signal)
   record.hostId = snapshot.hostId
   record.hostGeneration = snapshot.hostGeneration
-  ;(deps.writeFile ?? defaultWriteFile)(
-    attachedHostStatePath(deps.home),
-    JSON.stringify(record, null, 2)
-  )
+  saveAttachedBinding(deps, record, true)
   initialRecordPersisted = true
   options.onHostStateSnapshot?.(snapshot)
   snapshotReady = true
@@ -772,6 +835,16 @@ function attachedHostFileIdentity(deps: HostStateCommandDeps): string | null {
 }
 
 export function detachLocalHost(deps: HostStateCommandDeps = {}): void {
+  if (deps.pane) {
+    const { record, remember } = deps.pane
+    delete deps.pane.record
+    if (
+      !record ||
+      !remember ||
+      !sameAttachedBinding(readAttachedHost({ ...deps, pane: undefined }), record)
+    )
+      return
+  }
   ;(deps.removeFile ?? defaultRemoveFile)(attachedHostStatePath(deps.home))
 }
 
@@ -786,6 +859,7 @@ function parseHostRecord(raw: string, message: string) {
 }
 
 export function readAttachedHost(deps: HostStateCommandDeps = {}): AttachedHostStateRecord | null {
+  if (deps.pane) return deps.pane.record ?? null
   const raw = (deps.readFile ?? defaultReadFile)(attachedHostStatePath(deps.home))
   if (raw === null) return null
   const value = parseHostRecord(

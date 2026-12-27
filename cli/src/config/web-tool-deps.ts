@@ -11,7 +11,7 @@ import {
   readerPolicyFromSettings,
   resolveVendorReaderCredential,
 } from "@/lib/web/reader/reader-settings"
-import { registerHeadlessPublicFetch } from "@/lib/router-fusion/tools/web-evidence"
+import { registerHeadlessPublicFetch } from "@/lib/router-fusion/gate/headless-public-fetch"
 import { buildFetchExtractor } from "@/lib/web/web-tools-core"
 
 import { createGuardedWebFetch } from "./guarded-web-fetch"

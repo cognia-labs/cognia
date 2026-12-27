@@ -30,6 +30,7 @@ import type { AgentCapabilityGrantV1 } from "@cognia/agent-config-types/agent-ca
 import { createLogger } from "@cognia/logging"
 
 import { buildAttachmentContent, type BuiltAttachmentContent } from "./attachments/build"
+import { visionProvidersOf } from "./attachments/ocr"
 import { type ResolvedConfig } from "../config/schema"
 import { toBuildContext } from "../config/to-build-context"
 import { loadMcpServers } from "../mcp/load-mcp-config"
@@ -572,16 +573,7 @@ export function createCliContextAssembler(params: CliContextAssemblerParams): Cl
             provider: activeProvider,
             model: sendOptions.model ?? "",
             isAnthropic: activeProvider === "anthropic",
-            anthropicKey: () =>
-              config.providers["anthropic"]?.apiKey ?? process.env.ANTHROPIC_API_KEY ?? null,
-            openaiKey: () =>
-              config.providers["openai"]?.apiKey ?? process.env.OPENAI_API_KEY ?? null,
-            geminiKey: () =>
-              config.providers["google"]?.apiKey ??
-              config.providers["gemini"]?.apiKey ??
-              process.env.GOOGLE_GENERATIVE_AI_API_KEY ??
-              process.env.GEMINI_API_KEY ??
-              null,
+            visionProvider: visionProvidersOf(config),
             signal,
           }))
       const touched =

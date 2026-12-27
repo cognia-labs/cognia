@@ -34,6 +34,12 @@ describe("PARITY_COMMANDS", () => {
   })
 
   it("/compact emits a compact effect (path-agnostic) carrying any focus", () => {
+    expect(find("compact").argumentHint).toContain("--from")
+    expect(find("compact").handler!(ctx("--from 0 focus", "openai"))).toEqual({
+      kind: "compact",
+      fromCheckpoint: 0,
+      focus: "focus",
+    })
     expect(find("compact").handler!(ctx(""))).toEqual({ kind: "compact", focus: undefined })
     expect(find("compact").handler!(ctx("the API changes", "deepseek"))).toEqual({
       kind: "compact",
@@ -194,4 +200,8 @@ describe("PARITY_COMMANDS", () => {
       { value: "off" },
     ])
   })
+})
+
+it("routes /redo to session rewind recovery", () => {
+  expect(find("redo").handler!(ctx())).toEqual({ kind: "redo" })
 })

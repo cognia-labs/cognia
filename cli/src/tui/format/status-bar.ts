@@ -241,7 +241,12 @@ function segmentText(
     case "cache":
       // Prefix-cache hit rate. Hidden until a turn reports prompt tokens — a
       // "0%" before the first turn would just be noise in the footer.
-      if (!usage || contextTokens(usage) <= 0 || !hasCacheTelemetry(usage)) return null
+      if (
+        usage?.inputTokens === undefined ||
+        contextTokens(usage) <= 0 ||
+        !hasCacheTelemetry(usage)
+      )
+        return null
       const cache = cacheSummary(usage)
       return `⚡ ${Math.round(cache.hitRate * 100)}%${
         cache.reusedTokens > 0

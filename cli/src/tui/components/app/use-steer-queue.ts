@@ -106,11 +106,18 @@ export function useSteerQueue(dispatch: Dispatch<TuiAction>): SteerQueue {
   )
 
   const enqueue = useCallback(
-    (text: string) =>
-      schedule(() => {
+    (text: string) => {
+      // No pending live-steer verdict can precede this line. Make it visible
+      // synchronously so a disconnect in the same frame can recover it.
+      if (pendingRef.current.size === 0) {
+        push(text)
+        return Promise.resolve("queued" as const)
+      }
+      return schedule(() => {
         push(text)
         return "queued"
-      }),
+      })
+    },
     [push, schedule]
   )
 

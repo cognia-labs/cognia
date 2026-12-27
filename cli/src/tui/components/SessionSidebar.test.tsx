@@ -32,6 +32,9 @@ function mount(locale: CliLocale = "en", rows = 22, searchBodies?: SessionBodySe
   const controls = React.createRef<SidebarControls>()
   const events = {
     onEdit: jest.fn(),
+    onDelete: jest.fn(),
+    onFork: jest.fn(),
+    onClosePane: jest.fn(),
     onNew: jest.fn(),
     onBack: jest.fn(),
     onCopyId: jest.fn(),
@@ -474,4 +477,16 @@ describe("finding a session by what was said (G02)", () => {
     searching.key("?")
     expect(searching.text()).toContain("/ then Tab Search what was said")
   })
+})
+
+it("only copies the Host id and closes its pane when a local session shares that id", () => {
+  const panel = mount()
+  panel.update([{ ...sessions[0]!, attachedId: "b" }, sessions[1]!])
+  panel.key("y")
+  expect(panel.onCopyId).toHaveBeenCalledWith("b")
+  for (const key of ["p", "a", "d", "d", "f", "x"]) panel.key(key)
+  expect(panel.onEdit).not.toHaveBeenCalled()
+  expect(panel.onFork).not.toHaveBeenCalled()
+  expect(panel.onDelete).not.toHaveBeenCalled()
+  expect(panel.onClosePane).toHaveBeenCalledWith("a")
 })

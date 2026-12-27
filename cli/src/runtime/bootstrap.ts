@@ -185,7 +185,11 @@ export function resolveSpawnTarget(
       env: { ...baseEnv, COGNIA_ROLE: "sidecar", COGNIA_SIDECAR_SCRIPT: script },
     }
   }
-  return { command: "node", args: [script], env: baseEnv }
+  return {
+    command: baseEnv.COGNIA_WORKFLOW_PLUGIN_DIR ? process.execPath : "node",
+    args: [script],
+    env: baseEnv,
+  }
 }
 
 const realSpawn: SpawnFn = (script, options) => {

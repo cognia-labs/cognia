@@ -490,6 +490,7 @@ describe("createAgentSession", () => {
     })
     const gate = createPermissionGate({ yes: true })
     await session.send("typed", { gate, messageOrigin: { kind: "human" } })
+    expect(session.lastTurnId).toBe(`${session.sessionId}:t0`)
     // The reused SendOptions must not hand the automated turn the human origin.
     await session.send("automated", { gate })
     expect(seen).toEqual([{ kind: "human" }, undefined])

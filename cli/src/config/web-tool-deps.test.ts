@@ -15,6 +15,29 @@ function config(overrides: Partial<ResolvedConfig> = {}): ResolvedConfig {
   return { ...DEFAULT_RESOLVED_CONFIG, cwd: "/work", providers: {}, ...overrides }
 }
 
+it("registers a public-only fetch before a CLI session without loading the evidence host", async () => {
+  const loadEvidence = jest.fn(() => ({ registerHeadlessPublicFetch: jest.fn() }))
+  const transport = jest.fn(async () => new Response("ok"))
+  const createGuardedWebFetch = jest.fn(() => transport)
+  jest.doMock("@/lib/router-fusion/tools/web-evidence", loadEvidence)
+  jest.doMock("./guarded-web-fetch", () => ({ createGuardedWebFetch }))
+  try {
+    await jest.isolateModulesAsync(async () => {
+      await import("./web-tool-deps")
+      expect(loadEvidence).not.toHaveBeenCalled()
+      const { getHeadlessPublicFetch } =
+        await import("@/lib/router-fusion/gate/headless-public-fetch")
+      const init = { redirect: "manual" } as const
+      await getHeadlessPublicFetch()!("https://example.com/", init)
+      expect(createGuardedWebFetch).toHaveBeenCalledWith({ allowPrivateHosts: false })
+      expect(transport).toHaveBeenCalledWith("https://example.com/", init)
+    })
+  } finally {
+    jest.dontMock("./guarded-web-fetch")
+    jest.dontMock("@/lib/router-fusion/tools/web-evidence")
+  }
+})
+
 describe("buildCliWebToolDeps", () => {
   beforeEach(() => {
     mockSearchWithSettings.mockReset()

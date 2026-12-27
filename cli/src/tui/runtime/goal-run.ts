@@ -31,7 +31,7 @@ import { ensureCliDb } from "../../db/bootstrap"
 import { ensureSessionRow } from "../../agent/cli-session-store"
 import type { ResolvedConfig } from "../../config/schema"
 import { resolveAppSettings } from "./goal-controller"
-import { runDrivenTurns, type DrivenAdvance } from "./driven-turns"
+import { runDrivenTurns, type DrivenAdvance, type DrivenTurnsDeps } from "./driven-turns"
 import { refuseWithoutStore, truncate } from "./shared"
 import type { TuiAction } from "../state/types"
 
@@ -48,7 +48,7 @@ export interface GoalRunDeps {
   config: ResolvedConfig
   signal: AbortSignal
   /** Drain a queued `btw` steer message (App-owned). */
-  takeSteer?: () => string | null
+  takeSteer?: DrivenTurnsDeps["takeSteer"]
   /**
    * End the turn in flight without ending the run (App-owned): the goal's
    * wall-clock deadline uses it to stop a turn that runs past it.

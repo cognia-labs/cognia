@@ -648,6 +648,9 @@ export const providerConfigSchema = z
 
 export type ProviderConfig = z.infer<typeof providerConfigSchema>
 
+/** A provider after every layer applied, with the headers its stored key brought. */
+export type ResolvedProviderConfig = ProviderConfig & { headers?: Record<string, string> }
+
 /**
  * Search providers supported by the shared `@cognia/web-search` package.
  *
@@ -1175,7 +1178,7 @@ export const cliConfigFileSchema = z
      * Opt-in automatic tier routing (default off). When on, a one-shot/headless
      * `run` scores the prompt's difficulty and routes it to the cheapest capable
      * tier alias (fast/balanced/powerful), seeded from the enabled providers.
-     * See `lib/routing/auto-tier.ts`; toggle via `/route auto on|off`.
+     * See `packages/provider-routing/src/difficulty-router.ts`; toggle via `/route auto on|off`.
      */
     autoRoute: z.boolean().optional(),
     /** Let the agent call the Skill tool to load a skill's instructions. Default off. */
@@ -1430,7 +1433,8 @@ export const storedProviderSecretSchema = z
 
 /**
  * The `credentials.json` shape: api keys and subscription tokens by provider
- * id. The entry's own `apiKey` / `authToken` are its `default` account;
+ * id. The entry's own `apiKey` (with its address and headers) and `authToken`
+ * are its `default` account;
  * `accounts` holds the named ones (`auth login --name`), so one provider can
  * keep a personal and a work key without a second provider id.
  */
@@ -1442,6 +1446,15 @@ export const credentialsFileSchema = z
         z
           .object({
             apiKey: z.string().min(1).optional(),
+            /**
+             * The address `apiKey` was entered for, when it came with one (the
+             * desktop's sync); it goes nowhere else. `null` is the provider's
+             * own address. Without this field the key follows the address of
+             * `config.json`.
+             */
+            baseURL: z.string().url().nullable().optional(),
+            /** Headers that address needs beside `apiKey`. Secret, like the key. */
+            headers: z.record(z.string().min(1), z.string()).optional(),
             authToken: z.string().min(1).optional(),
             accounts: z
               .record(providerAccountNameSchema, storedProviderSecretSchema)
@@ -1552,7 +1565,7 @@ export interface ResolvedConfig {
   toolSearchRuntime?: ToolSearchRuntimeConfig
   /** Opt in to bridging all Cognia built-in categories 1:1 to external coding agents (default deduplicated). */
   externalAgentBridgeFullBuiltins?: boolean
-  providers: Record<string, ProviderConfig>
+  providers: Record<string, ResolvedProviderConfig>
   /** Per-external-backend model memory, keyed by executable preset id. Separate
    * from {@link providers} on purpose — see the config-file schema field. */
   agentBackends?: Record<string, ExternalBackendConfig>

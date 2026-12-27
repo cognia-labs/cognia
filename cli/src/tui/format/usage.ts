@@ -3,6 +3,7 @@
  * context-window occupancy. Reuses the desktop's per-model context-window table
  * (`getModelContextWindow`) so the CLI and app agree.
  */
+import { createCliTranslator, type CliLocale } from "../i18n"
 import { getModelContextWindow, tokensInWindow } from "@/lib/usage/context-usage"
 import { costFromTokensUsd } from "@/lib/usage/pricing"
 import { UNKNOWN_COST } from "@/lib/usage/session-analytics"
@@ -232,10 +233,11 @@ function buildCacheSummary(fresh: number, reused: number, created: number): Cach
   }
 }
 
-/** Summarize one turn's prompt cache composition. */
+/** Cache counters span every call in a turn. Pair them only with the
+ * turn's uncached input. contextInputTokens includes cache and is last-call only. */
 export function cacheSummary(usage: UsageInfo | undefined): CacheSummary {
   return buildCacheSummary(
-    usage?.contextInputTokens ?? usage?.inputTokens ?? 0,
+    usage?.inputTokens ?? 0,
     usage?.cacheReadInputTokens ?? 0,
     usage?.cacheCreationInputTokens ?? 0
   )
@@ -272,7 +274,7 @@ export function contextComposition(usage: UsageInfo | undefined): ContextComposi
   return {
     cacheRead: usage?.cacheReadInputTokens ?? 0,
     cacheCreation: usage?.cacheCreationInputTokens ?? 0,
-    fresh: usage?.contextInputTokens ?? usage?.inputTokens ?? 0,
+    fresh: usage?.inputTokens ?? 0,
     output: usage?.outputTokens ?? 0,
   }
 }
@@ -399,8 +401,10 @@ export function usagePanelRows(
   modelId: string | undefined,
   totals?: SessionTotals,
   windowOverride?: number,
-  pricing?: Partial<ModelPricing>
+  pricing?: Partial<ModelPricing>,
+  locale?: CliLocale
 ): UsageRow[] {
+  const t = createCliTranslator(locale, "cliUiContext")
   const u = usage ?? {}
   const window =
     windowOverride && windowOverride > 0 ? windowOverride : getModelContextWindow(modelId)
@@ -408,36 +412,48 @@ export function usagePanelRows(
   const cacheReported = hasCacheTelemetry(usage)
   const outputRate = outputTokensPerSecond(usage)
   const rows: UsageRow[] = [
-    { label: "Model", value: modelId || "default" },
-    { label: "Input", value: formatTokens(u.inputTokens) },
-    { label: "Output", value: formatTokens(u.outputTokens) },
+    { label: t("usage.model"), value: modelId || t("usage.default") },
+    { label: t("usage.input"), value: formatTokens(u.inputTokens) },
+    { label: t("usage.output"), value: formatTokens(u.outputTokens) },
     ...(outputRate === null
       ? []
-      : [{ label: "Output rate (turn avg)", value: `${outputRate.toFixed(1)} tok/s` }]),
+      : [{ label: t("usage.outputRateTurnAvg"), value: `${outputRate.toFixed(1)} tok/s` }]),
     // Reasoning tokens are a subset of output (already billed at the output
     // rate) — shown only when the provider broke them out, for observability.
     ...(u.reasoningTokens && u.reasoningTokens > 0
-      ? [{ label: "Reasoning", value: formatTokens(u.reasoningTokens) }]
+      ? [{ label: t("usage.reasoning"), value: formatTokens(u.reasoningTokens) }]
       : []),
     {
-      label: "Total",
+      label: t("usage.total"),
       value: formatTokens(totalUsageTokens(u)),
     },
     {
-      label: "Cache read",
-      value: cacheReported ? formatTokens(u.cacheReadInputTokens) : "not reported",
+      label: t("usage.cacheRead"),
+      value:
+        u.cacheReadInputTokens !== undefined
+          ? formatTokens(u.cacheReadInputTokens)
+          : t("usage.unknown"),
     },
     {
-      label: "Cache write",
-      value: cacheReported ? formatTokens(u.cacheCreationInputTokens) : "not reported",
+      label: t("usage.cacheWrite"),
+      value:
+        u.cacheCreationInputTokens !== undefined
+          ? formatTokens(u.cacheCreationInputTokens)
+          : t("usage.unknown"),
     },
     {
-      label: "Cache hit",
-      value: cacheReported ? `${Math.round(cacheHitRatio(usage) * 100)}%` : "not reported",
+      label: t("usage.cacheHit"),
+      value:
+        cacheReported && u.inputTokens !== undefined
+          ? `${Math.round(cacheHitRatio(usage) * 100)}%`
+          : t("usage.unknown"),
     },
     {
-      label: "Context",
-      value: `${contextPercent(usage, modelId, window)}% of ${formatTokens(window)}`,
+      label: t("usage.context"),
+      value: t("usage.occupancy", {
+        percent: contextPercent(usage, modelId, window),
+        limit: formatTokens(window),
+      }),
     },
   ]
   if (totals) {
@@ -446,33 +462,33 @@ export function usagePanelRows(
       cacheReported || totals.cacheReadTokens > 0 || totals.cacheCreationTokens > 0
     const saved = cacheSavingsUsd(totals.cacheReadTokens, pricing)
     rows.push(
-      { label: "Session input", value: formatTokens(totals.inputTokens) },
-      { label: "Session output", value: formatTokens(totals.outputTokens) },
+      { label: t("usage.sessionInput"), value: formatTokens(totals.inputTokens) },
+      { label: t("usage.sessionOutput"), value: formatTokens(totals.outputTokens) },
       ...(totals.reasoningTokens && totals.reasoningTokens > 0
-        ? [{ label: "Session reasoning", value: formatTokens(totals.reasoningTokens) }]
+        ? [{ label: t("usage.sessionReasoning"), value: formatTokens(totals.reasoningTokens) }]
         : []),
       {
-        label: "Session cache r",
-        value: sessionCacheReported ? formatTokens(totals.cacheReadTokens) : "not reported",
+        label: t("usage.sessionCacheR"),
+        value: sessionCacheReported ? formatTokens(totals.cacheReadTokens) : t("usage.unknown"),
       },
       {
-        label: "Session cache w",
-        value: sessionCacheReported ? formatTokens(totals.cacheCreationTokens) : "not reported",
+        label: t("usage.sessionCacheW"),
+        value: sessionCacheReported ? formatTokens(totals.cacheCreationTokens) : t("usage.unknown"),
       },
       ...(sessionCacheReported
         ? [
-            { label: "Session prompt", value: formatTokens(sessionCache.promptTokens) },
+            { label: t("usage.sessionPrompt"), value: formatTokens(sessionCache.promptTokens) },
             {
-              label: "Session cache hit",
+              label: t("usage.sessionCacheHit"),
               value: `${Math.round(sessionCache.hitRate * 100)}%`,
             },
           ]
         : []),
-      ...(saved !== null ? [{ label: "Cache savings", value: formatCost(saved) }] : []),
-      { label: "Session tokens", value: formatTokens(totalSessionTokens(totals)) },
-      { label: "Session cost", value: formatSessionCost(totals, costKnown) },
+      ...(saved !== null ? [{ label: t("usage.cacheSavings"), value: formatCost(saved) }] : []),
+      { label: t("usage.sessionTokens"), value: formatTokens(totalSessionTokens(totals)) },
+      { label: t("usage.sessionCost"), value: formatSessionCost(totals, costKnown) },
       {
-        label: "Duration",
+        label: t("usage.duration"),
         value: totals.durationMs ? `${(totals.durationMs / 1000).toFixed(1)}s` : "—",
       }
     )
@@ -480,7 +496,7 @@ export function usagePanelRows(
     const turnCost = formatCostKnown(u.totalCostUsd, costKnown)
     rows.push(
       {
-        label: "Cost",
+        label: t("usage.cost"),
         value:
           turnCost !== UNKNOWN_COST
             ? turnCost
@@ -488,7 +504,10 @@ export function usagePanelRows(
               ? formatProviderCost(u.providerCost.amount, u.providerCost.currency)
               : UNKNOWN_COST,
       },
-      { label: "Duration", value: u.durationMs ? `${(u.durationMs / 1000).toFixed(1)}s` : "—" }
+      {
+        label: t("usage.duration"),
+        value: u.durationMs ? `${(u.durationMs / 1000).toFixed(1)}s` : "—",
+      }
     )
   }
   return rows

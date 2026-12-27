@@ -36,14 +36,14 @@ describe("buildContextReport", () => {
       config,
       1000000
     )
-    expect(report).toContain("Used: 193k (193000 tokens) / 1.0M (1000000 tokens) (19%)")
+    expect(report).toContain("Used: 103k (103000 tokens) / 1.0M (1000000 tokens) (10%)")
     expect(report).toContain("Reported input (may aggregate turn requests): 423k (423000 tokens)")
-    expect(report).toContain("Latest prompt fresh input: 96k (96000 tokens)")
+    expect(report).toContain("Turn fresh input: 423k (423000 tokens)")
     expect(report).toContain(
       "Reported output (shown separately; do not add again): 7.0k (7000 tokens)"
     )
     expect(report).toContain("not session totals")
-    expect(report).toContain("[█████▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱] 19%")
+    expect(report).toContain("[██▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱] 10%")
   })
 
   it("prioritizes agent-reported context occupancy and window over local catalog values", () => {

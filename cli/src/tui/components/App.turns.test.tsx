@@ -20,6 +20,8 @@ import type { TuiAction, TuiState } from "../state/types"
 import { disposeOpenCliDb } from "../../db/bootstrap"
 import { __disposeCliBackgroundJournalForTesting } from "../../agent/subagent-background-tasks"
 import { openWorkerTurnCapture } from "../../worker/workspace-client"
+import { buildAgentsRunDispatch } from "../../agent/agents-run-dispatch"
+import { EXPLORE_AGENT_ID } from "../../agent/builtin-agents"
 import {
   attachLocalHost,
   flushAttachedHostStateOutbox,
@@ -29,6 +31,7 @@ import {
 import {
   createEmptyHostStateSession,
   sessionStateChannel,
+  type HostStateMutation,
 } from "@cognia/agent-config-types/host-state"
 import type { RunAndCaptureResult } from "@/lib/ai/agent/execution/capture-types"
 import type { RunShellOpts, ShellResult } from "../../agent/run-shell"
@@ -45,6 +48,7 @@ jest.mock("../../worker/workspace-client", () => ({
     finish: async () => ({ available: false, reason: "helper-unavailable" }),
   })),
 }))
+jest.mock("../../agent/agents-run-dispatch", () => ({ buildAgentsRunDispatch: jest.fn() }))
 jest.mock("../input/history-store", () => ({
   appendHistory: jest.fn(),
   loadHistory: jest.fn(() => []),
@@ -131,6 +135,23 @@ function runBareCommand(line: string) {
   submit()
 }
 
+function hostQueued(actionId: string, text: string, revision: number): HostStateMutation {
+  return {
+    kind: "message.queued",
+    revision,
+    draftRevision: revision,
+    message: { actionId, clientId: "client", messageId: actionId, text, attachments: [] },
+    operation: {
+      kind: "message.enqueue",
+      actionId,
+      clientId: "client",
+      createdAt: 1,
+      updatedAt: 1,
+      status: "accepted",
+    },
+  }
+}
+
 Object.defineProperty(process.stdout, "columns", { value: 130, configurable: true })
 const previousHome = process.env.COGNIA_HOME
 let home: string
@@ -206,7 +227,71 @@ function mount(create: CreateSession, extra: Partial<React.ComponentProps<typeof
   )
 }
 
+const mentionProviders: NonNullable<React.ComponentProps<typeof App>["mentionProviders"]> = {
+  files: () => [],
+  agents: async () => [
+    { kind: "agent", id: EXPLORE_AGENT_ID, label: "Explore", insert: `@agent:${EXPLORE_AGENT_ID}` },
+  ],
+  skills: async () =>
+    ["drop", "keep"].map((id) => ({
+      kind: "skill" as const,
+      id,
+      label: id,
+      insert: `@skill:${id}`,
+    })),
+}
 describe("App turn ownership", () => {
+  it("lets the sender choose next turn for one message without disabling live steering (G1)", async () => {
+    const steer = jest.fn(async (_text: string) => {})
+    const agent = scripted({ steer })
+    const first = agent.hold(1)
+    const { container } = mount(agent.create)
+    type("first")
+    submit()
+    await waitFor(() => expect(agent.prompts).toHaveLength(1))
+    type("live")
+    submit()
+    await waitFor(() => expect(steer).toHaveBeenCalledWith("live"))
+    type("later")
+    act(() => __fireInput("x", { ctrl: true }))
+    act(() => __fireInput("n", { ctrl: true }))
+    await waitFor(() => expect(container.textContent).toContain("queued ×1"))
+    expect(steer).toHaveBeenCalledTimes(1)
+    await act(async () => first.resolve())
+    await waitFor(() => expect(agent.prompts[1]).toContain("later"))
+  })
+
+  it("defers mention effects until the follow-up runs and skips deleted ones (H11)", async () => {
+    const steer = jest.fn(async (_text: string) => {})
+    const agent = scripted({ steer })
+    const first = agent.hold(1)
+    const enabled = jest.fn()
+    const { container } = mount(agent.create, { mentionProviders, persistSkillEnabled: enabled })
+    type("first")
+    submit()
+    await waitFor(() => expect(agent.prompts).toHaveLength(1))
+    type("discard @skill:drop please")
+    submit()
+    await waitFor(() => expect(container.textContent).toContain("queued ×1"))
+    type("check @skill:keep path")
+    submit()
+    await waitFor(() => expect(container.textContent).toContain("queued ×2"))
+    act(() => __fireInput("", { upArrow: true }))
+    type(" edited")
+    submit()
+    runBareCommand("/queue")
+    await waitFor(() => expect(container.textContent).toContain("Queued messages"))
+    act(() => __fireInput("d"))
+    act(() => __fireInput("", { escape: true }))
+    expect(steer).not.toHaveBeenCalled()
+    expect(enabled).not.toHaveBeenCalled()
+    await act(async () => first.resolve())
+    await waitFor(() => expect(agent.prompts).toHaveLength(2))
+    expect(agent.prompts[1]).toContain("check path edited")
+    expect(agent.prompts[1]).not.toContain("@skill:")
+    expect(enabled.mock.calls).toEqual([["keep"]])
+  })
+
   it("sends typed lines, and follow-ups drained at the boundary, as human input", async () => {
     const agent = scripted()
     const first = agent.hold(1)
@@ -462,6 +547,8 @@ describe("App turn ownership", () => {
     await waitFor(() => expect(container.textContent).toContain("sentinel_a"))
     type(`/cd ${other}`)
     submit()
+    await waitFor(() => expect(container.textContent).toContain("Do you trust"))
+    submit()
     await waitFor(() => expect(container.textContent).not.toContain("sentinel_a"))
     type("hello")
     submit()
@@ -596,15 +683,27 @@ describe("App turn ownership", () => {
     type("!pwd")
     submit()
     await waitFor(() => expect(container.textContent).toContain("marker"))
+    let revision = 0
+    const text = (index: number) => (intents[index]!.action as { text: string }).text
     const ended = (turnId: string) =>
-      act(() =>
+      act(() => {
+        const item = intents.at(-1)!
+        events.onHostStateEvent?.({
+          mutation: hostQueued(item.actionId, text(intents.length - 1), ++revision),
+        } as never)
+        events.onHostStateEvent?.({
+          mutation: { kind: "turn.started", turnId, startedAt: 1, revision: ++revision },
+        } as never)
         events.onAgentEvent?.({
           sessionId,
           turnId,
           eventId: turnId,
           event: { kind: "lifecycle", phase: "ended" },
         } as never)
-      )
+        events.onHostStateEvent?.({
+          mutation: { kind: "turn.settled", turn: "completed", revision: ++revision },
+        } as never)
+      })
     type("first")
     submit()
     await waitFor(() => expect(intents).toHaveLength(1))
@@ -614,7 +713,6 @@ describe("App turn ownership", () => {
     type("second")
     submit()
     await waitFor(() => expect(intents).toHaveLength(2))
-    const text = (index: number) => (intents[index]!.action as { text: string }).text
     expect(text(0)).toContain("marker")
     expect(text(1)).toBe("second")
   })
@@ -679,6 +777,321 @@ describe("App Host attachment ownership", () => {
     transcriptFs: createTransientTranscriptFs(),
     persistHistory: () => {},
     persistDb: () => {},
+  })
+
+  function attachRunningHost() {
+    let events!: Parameters<typeof attachLocalHost>[0]
+    let disconnect!: (error: Error) => void
+    const subscription = new Promise<void>((_, reject) => {
+      disconnect = reject
+    })
+    jest.mocked(attachLocalHost).mockReset()
+    jest.mocked(readAttachedHost).mockReturnValue(record)
+    jest.mocked(attachLocalHost).mockImplementationOnce(async (opts) => {
+      events = opts
+      opts.onHostStateSnapshot?.(snapshotOf())
+      return { record, client: {} as never, snapshot: snapshotOf(), subscriptions: [subscription] }
+    })
+    const intents = recordIntents()
+    const view = mount(scripted().create, { mentionProviders })
+    return { events, disconnect, intents, ...view }
+  }
+
+  it("holds the hidden local transcript lease for the entire Host attachment", async () => {
+    const { createSidebarCatalog } = await import("../runtime/sidebar-catalog")
+    const peer = createSidebarCatalog(home)
+    const agent = scripted()
+    const { container, unmount } = mount(agent.create)
+    type("local prompt")
+    submit()
+    await waitFor(() => expect(container.textContent).toContain("done"))
+    jest.mocked(attachLocalHost).mockImplementationOnce(async (opts) => {
+      opts.onHostStateSnapshot?.(snapshotOf())
+      return { record, client: {} as never, snapshot: snapshotOf(), subscriptions: [] }
+    })
+    recordIntents()
+    type(`/attach --target ${targetId} --session ${sessionId}`)
+    submit()
+    await waitFor(() => expect(container.textContent).toContain("Attached to target-a"))
+    try {
+      expect(peer.claimWriter("one", "second")).toBe(false)
+      unmount()
+      expect(peer.claimWriter("one", "second")).toBe(true)
+    } finally {
+      peer.releaseWriter("one")
+    }
+  })
+
+  it("serializes an attached /retry behind a running prompt (H01)", async () => {
+    const { events, intents, container } = attachRunningHost()
+    await waitFor(() => expect(container.textContent).toContain("Attached to target-a"))
+    type("first")
+    submit()
+    await waitFor(() => expect(intents).toHaveLength(1))
+    runBareCommand("/retry")
+    await act(async () => {})
+    expect(intents).toHaveLength(1)
+    await act(async () => {
+      events.onHostStateEvent?.({
+        mutation: { kind: "turn.started", turnId: "other", revision: 1, startedAt: 1 },
+      } as never)
+      events.onHostStateEvent?.({
+        mutation: { kind: "turn.settled", turn: "completed", revision: 2 },
+      } as never)
+    })
+    expect(intents).toHaveLength(1)
+    await act(async () => {
+      events.onHostStateEvent?.({ mutation: hostQueued("action-0", "first", 3) } as never)
+      events.onHostStateEvent?.({
+        mutation: { kind: "turn.started", turnId: "t1", revision: 4, startedAt: 4 },
+      } as never)
+      events.onHostStateEvent?.({
+        mutation: { kind: "turn.settled", turn: "completed", revision: 5 },
+      } as never)
+    })
+    await waitFor(() => expect(intents).toHaveLength(2))
+    expect(intents[1]?.action.text).toBe("first")
+  })
+
+  it.each(["Esc", "Ctrl+C"])(
+    "blocks Enter in the same batch as a Host %s abort (H05)",
+    async (key) => {
+      const { container, events, intents } = attachRunningHost()
+      await waitFor(() => expect(container.textContent).toContain("Attached to target-a"))
+      const emit = (mutation: HostStateMutation) =>
+        events.onHostStateEvent?.({
+          channel,
+          hostGeneration: 3,
+          hostId: record.hostId,
+          hostSeq: mutation.revision,
+          outcome: "applied",
+          mutation,
+        })
+      act(() => {
+        emit({ kind: "turn.started", turnId: "running", revision: 1, startedAt: 1 })
+        emit({
+          kind: "decision.requested",
+          decision: {
+            kind: "tool-approval",
+            status: "pending",
+            requestId: "p",
+            requestedAt: 2,
+            label: "ls",
+          },
+          revision: 2,
+        })
+        events.onAgentEvent?.({
+          sessionId,
+          turnId: "running",
+          event: {
+            kind: "permission-request",
+            requestId: "p",
+            toolName: "ls",
+            input: { path: "." },
+          },
+        } as never)
+      })
+      await waitFor(() => expect(container.textContent).toContain("Allow ls"))
+      await act(async () => {
+        if (key === "Esc") __fireInput("", { escape: true })
+        else __fireInput("c", { ctrl: true })
+        __fireInput("", { return: true })
+      })
+      expect(intents.map(({ action }) => action)).toEqual([
+        { kind: "turn.abort", expectedTurnId: "running" },
+      ])
+      expect(container.textContent).not.toContain("Allow ls")
+      act(() =>
+        emit({
+          kind: "operation.accepted",
+          revision: 3,
+          operation: {
+            kind: "turn.abort",
+            actionId: "action-0",
+            clientId: "client",
+            status: "accepted",
+            createdAt: 1,
+            updatedAt: 1,
+          },
+        })
+      )
+      expect(container.textContent).not.toContain("Allow ls")
+      act(() =>
+        emit({ kind: "operation.changed", actionId: "action-0", status: "failed", revision: 4 })
+      )
+      await waitFor(() => expect(container.textContent).toContain("Allow ls"))
+      submit()
+      await waitFor(() =>
+        expect(intents[1]?.action).toMatchObject({ kind: "approval.respond", requestId: "p" })
+      )
+    }
+  )
+
+  it("answers a local @agent gate and a simultaneous Host approval by owner (H08)", async () => {
+    const local = jest.fn()
+    jest.mocked(buildAgentsRunDispatch).mockImplementationOnce(({ gate }) => async () => {
+      local(
+        await gate!({
+          type: "permission_request",
+          toolName: "ls",
+          input: { path: "." },
+          requestId: "both",
+          sessionId: "child",
+          toolUseID: "call",
+        })
+      )
+      return { text: "local result" }
+    })
+    const { container, events, intents } = attachRunningHost()
+    await waitFor(() => expect(container.textContent).toContain("Attached to target-a"))
+    type(`@agent:${EXPLORE_AGENT_ID} inspect`)
+    submit()
+    await waitFor(() => expect(container.textContent).toContain("Allow ls"))
+    act(() => {
+      events.onHostStateEvent?.({
+        mutation: {
+          kind: "decision.requested",
+          revision: 1,
+          decision: {
+            kind: "tool-approval",
+            status: "pending",
+            requestId: "both",
+            requestedAt: 2,
+            label: "write_file",
+          },
+        },
+      } as never)
+      events.onAgentEvent?.({
+        sessionId,
+        turnId: "t1",
+        event: {
+          kind: "permission-request",
+          requestId: "both",
+          toolName: "write_file",
+          input: { path: "file" },
+        },
+      } as never)
+    })
+    expect(container.textContent).toContain("Allow ls")
+    submit()
+    await waitFor(() => expect(local).toHaveBeenCalledWith({ decision: "allow" }))
+    await waitFor(() => expect(container.textContent).toContain("Allow write_file"))
+    await waitFor(() => expect(intents[0]?.action.text).toContain("local result"))
+    submit()
+    await waitFor(() =>
+      expect(intents[1]?.action).toMatchObject({ kind: "approval.respond", requestId: "both" })
+    )
+    expect(local).toHaveBeenCalledTimes(1)
+  })
+
+  it("sends the Host a typed answer or a cancel without interrupting the turn (H10)", async () => {
+    const { container, events, intents } = attachRunningHost()
+    await waitFor(() => expect(container.textContent).toContain("Attached to target-a"))
+    const ask = (id: string, revision: number) =>
+      act(() => {
+        events.onHostStateEvent?.({
+          mutation: {
+            kind: "decision.requested",
+            revision,
+            decision: {
+              kind: "elicitation",
+              status: "pending",
+              requestId: id,
+              requestedAt: revision,
+              label: "Choose",
+            },
+          },
+        } as never)
+        events.onAgentEvent?.({
+          sessionId,
+          turnId: "t1",
+          event: {
+            kind: "elicitation-request",
+            requestId: id,
+            source: "ask_user",
+            prompt: "Choose",
+          },
+        } as never)
+      })
+    act(() =>
+      events.onHostStateEvent?.({
+        mutation: { kind: "turn.started", revision: 1, turnId: "t1", startedAt: 1 },
+      } as never)
+    )
+    ask("q", 2)
+    await waitFor(() => expect(container.textContent).toContain("Decline"))
+    submit()
+    type("hello")
+    submit()
+    await waitFor(() =>
+      expect(intents[0]?.action).toMatchObject({
+        kind: "elicitation.respond",
+        requestId: "q",
+        response: { text: "hello", cancelled: false },
+      })
+    )
+    ask("q2", 3)
+    await waitFor(() => expect(container.textContent).toContain("Decline"))
+    act(() => __fireInput("", { escape: true }))
+    await waitFor(() =>
+      expect(intents[1]?.action).toMatchObject({
+        kind: "elicitation.respond",
+        requestId: "q2",
+        response: { action: "cancel", cancelled: true },
+      })
+    )
+    expect(intents).toHaveLength(2)
+  })
+
+  it("returns unsubmitted follow-ups to the composer when a Host stream disconnects (H04)", async () => {
+    const { container, disconnect, intents } = attachRunningHost()
+    await waitFor(() => expect(container.textContent).toContain("Attached to target-a"))
+    type("first")
+    submit()
+    await waitFor(() => expect(intents).toHaveLength(1))
+    type("unsent follow-up")
+    submit()
+    await waitFor(() => expect(container.textContent).toContain("queued ×1"))
+    await act(async () => disconnect(new Error("lost")))
+    await waitFor(() => expect(container.textContent).toContain("lost"))
+    const state = jest.mocked(tuiReducer).mock.results.at(-1)?.value as TuiState
+    expect(state.input.buffer.lines.join("\n")).toBe("unsent follow-up")
+    expect(state.steerQueue).toEqual([])
+    expect(intents).toHaveLength(1)
+  })
+
+  it("keeps the raw follow-up on disconnect during mention resolution, exactly once (H04)", async () => {
+    const pause = deferred()
+    const started = jest.fn()
+    jest.mocked(buildAgentsRunDispatch).mockImplementationOnce(() => async () => {
+      started()
+      await pause.promise
+      return { text: "late result" }
+    })
+    const { container, disconnect, intents, events } = attachRunningHost()
+    await waitFor(() => expect(container.textContent).toContain("Attached to target-a"))
+    act(() =>
+      events.onHostStateEvent?.({
+        mutation: { kind: "turn.started", turnId: "a", revision: 1, startedAt: 1 },
+      } as never)
+    )
+    const line = `@agent:${EXPLORE_AGENT_ID} inspect`
+    type(line)
+    submit()
+    await waitFor(() => expect(container.textContent).toContain("queued ×1"))
+    act(() =>
+      events.onHostStateEvent?.({
+        mutation: { kind: "turn.settled", turn: "completed", revision: 2 },
+      } as never)
+    )
+    await waitFor(() => expect(started).toHaveBeenCalledTimes(1))
+    const draft = () =>
+      (jest.mocked(tuiReducer).mock.results.at(-1)?.value as TuiState).input.buffer.lines.join("\n")
+    await act(async () => disconnect(new Error("lost")))
+    expect(draft()).toBe(line)
+    await act(async () => pause.resolve())
+    expect(draft()).toBe(line)
+    expect(intents).toHaveLength(0)
   })
 
   it("does not restore the saved Host attachment in incognito (A04)", async () => {

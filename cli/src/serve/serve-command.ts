@@ -690,6 +690,14 @@ export async function serveCommand(args: ParsedArgs, deps: ServeDeps): Promise<n
   stopBootGate()
   uninstallRuntimeControl()
   await runtimes.stop(runtimeStopBudget(env))
+  // After the runtimes, whose last writes need the lease.
+  await import("@/lib/companion/desktop-write-source")
+    .then(({ stopHostStateAuthority }) => stopHostStateAuthority())
+    .catch((err: unknown) => {
+      out.error(
+        `serve: stopping the Host state service failed: ${err instanceof Error ? err.message : String(err)}\n`
+      )
+    })
   await closePlanes()
   out.write("serve: stopped\n")
   // Carries the exit code that keeps the supervisor from respawning this brain

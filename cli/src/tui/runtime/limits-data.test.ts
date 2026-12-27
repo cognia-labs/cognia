@@ -215,6 +215,25 @@ describe("buildCliLimits", () => {
     await result
   })
 
+  it("shows a relay's key to that relay only", async () => {
+    const asked: string[] = []
+    const ids = ["anthropic", "novita", "deepinfra", "ppio", "302ai", "deepseek", "openrouter"]
+    await buildCliLimits({
+      config: config(
+        Object.fromEntries(
+          ids.map((id) => [id, { apiKey: `relay-${id}`, baseURL: `https://relay.example/${id}` }])
+        )
+      ),
+      now: NOW,
+      authedGet: async (url) => {
+        asked.push(new URL(url).host)
+        return "{}"
+      },
+    })
+    expect(mockProbe).not.toHaveBeenCalled()
+    expect(new Set(asked)).toEqual(new Set(["relay.example"]))
+  })
+
   it("probes anthropic and builds a credit meter for a moonshot key", async () => {
     mockProbe.mockResolvedValue({
       ok: true,

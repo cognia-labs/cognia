@@ -38,16 +38,16 @@
 import path from "node:path"
 
 import {
-  iterTranscriptLines,
+  transcriptBatches,
   realTranscriptFs,
   sessionTranscriptPath,
   SESSIONS_DIR,
   type TranscriptEntry,
   type TranscriptFs,
 } from "../../agent/transcript"
-import { runSliced, transcriptRevision } from "../components/sessions-list"
+import { runSliced, tryTranscriptRevision } from "../components/sessions-list"
 import { cellToText } from "../format/scrollback-search"
-import { transcriptToCells } from "../format/transcript"
+import { replayTranscriptBatches } from "../format/transcript"
 import type { CliLocale } from "../i18n"
 import { stringWidth, truncateToWidth } from "../markdown/width"
 import { sanitizeTerminalText } from "../render/terminal-block"
@@ -206,14 +206,13 @@ function rowOf(cellId: string): number {
  * Collect a transcript's searchable text — its replayed cells as Ctrl+F reads
  * them — yielding between batches of rows and of cells.
  */
-function* readText(raw: string): Generator<void, SessionText> {
-  const entries: TranscriptEntry[] = []
-  for (const entry of iterTranscriptLines(raw)) {
-    entries.push(entry)
-    if (entries.length % ITEMS_PER_STEP === 0) yield
-  }
-  const cells = transcriptToCells(entries, { t: withoutMarkers, collapseTools: true })
-  yield
+function* readText(batches: Iterable<TranscriptEntry[]>): Generator<void, SessionText> {
+  const timestamps: number[] = []
+  const cells = yield* replayTranscriptBatches(
+    batches,
+    { t: withoutMarkers, collapseTools: true },
+    timestamps
+  )
   const texts: string[] = []
   const starts: number[] = []
   const times: number[] = []
@@ -221,7 +220,7 @@ function* readText(raw: string): Generator<void, SessionText> {
   for (const cell of cells) {
     const cellText = cellToText(cell)
     starts.push(offset)
-    times.push(entries[rowOf(cell.id)]?.ts ?? 0)
+    times.push(timestamps[rowOf(cell.id)] ?? 0)
     texts.push(cellText)
     offset += cellText.length + 1
     if (texts.length % ITEMS_PER_STEP === 0) yield
@@ -314,10 +313,8 @@ function* searchSession(
   const file = sessionTranscriptPath(home, sessionId)
   let entry: IndexedSession | undefined
   if (index) {
-    let revision: string
-    try {
-      revision = transcriptRevision(file)
-    } catch {
+    const revision = tryTranscriptRevision(file)
+    if (revision === undefined) {
       // No transcript: never saved (incognito, nothing sent yet) or deleted.
       forgetSessionBody(home, sessionId)
       return undefined
@@ -335,33 +332,63 @@ function* searchSession(
       return remember(entry, needle, firstMatch(entry.text, needle))
     }
   }
-  let raw: string | null
+  let text: SessionText
   try {
-    raw = reader.read(file)
+    text = yield* readText(transcriptBatches(home, sessionId, reader))
+    if (index && entry) {
+      // A pending read can finish on an unlinked inode. Never reinsert text
+      // after deletion or charge the cache twice for concurrent searches.
+      if (index.sessions.get(sessionId) !== entry) return undefined
+      if (tryTranscriptRevision(file) !== entry.revision) {
+        forgetSessionBody(home, sessionId)
+        return undefined
+      }
+      if (!entry.text) hold(index, sessionId, entry, text)
+    }
   } catch {
     // An unreadable transcript must not end the search of every other one.
+    if (index && index.sessions.get(sessionId) === entry) forgetSessionBody(home, sessionId)
     return undefined
   }
-  if (raw === null) {
-    if (index) forgetSessionBody(home, sessionId)
-    return undefined
-  }
-  const text = yield* readText(raw)
-  if (index && entry) hold(index, sessionId, entry, text)
   return remember(entry, needle, firstMatch(text, needle))
+}
+
+interface SearchHit {
+  match: SessionBodyMatch
+  entry: IndexedSession | undefined
 }
 
 function* scanBodies(
   context: SearchContext,
   sessionIds: readonly string[],
-  found: SessionBodyMatch[],
+  found: SearchHit[],
   progress: { scanned: number }
 ): Generator<void, void> {
+  const { home, index } = context
+  const dir = path.join(home, SESSIONS_DIR)
+  const started = index && tryTranscriptRevision(dir)
   for (const sessionId of sessionIds) {
     yield
     const match = yield* searchSession(context, sessionId)
     progress.scanned++
-    if (match) found.push({ sessionId, ...match })
+    if (match)
+      found.push({ match: { sessionId, ...match }, entry: context.index?.sessions.get(sessionId) })
+  }
+  // Another terminal cannot invalidate our in-memory entries directly.
+  if (index && tryTranscriptRevision(dir) !== started) {
+    for (const {
+      match: { sessionId },
+      entry,
+    } of found) {
+      if (
+        entry &&
+        index.sessions.get(sessionId) === entry &&
+        tryTranscriptRevision(sessionTranscriptPath(home, sessionId)) !== entry.revision
+      ) {
+        forgetSessionBody(home, sessionId)
+      }
+      yield
+    }
   }
 }
 
@@ -386,7 +413,12 @@ export async function searchSessionBodies(
     index: options.transcriptFs ? undefined : indexFor(home),
     reader: options.transcriptFs ?? realTranscriptFs,
   }
-  const found: SessionBodyMatch[] = []
+  const found: SearchHit[] = []
+  // A later slice can outlive the session that produced an earlier match.
+  const currentMatches = () =>
+    found
+      .filter(({ match, entry }) => context.index?.sessions.get(match.sessionId) === entry)
+      .map(({ match }) => match)
   const progress = { scanned: 0 }
   const total = sessionIds.length
   let reported = performance.now()
@@ -397,13 +429,13 @@ export async function searchSessionBodies(
     reported = now
     options.onProgress({
       query: needle,
-      matches: found.slice(),
+      matches: currentMatches(),
       scanned: progress.scanned,
       total,
       done: false,
     })
   })
-  return { query: needle, matches: found, scanned: progress.scanned, total, done: true }
+  return { query: needle, matches: currentMatches(), scanned: progress.scanned, total, done: true }
 }
 
 /**

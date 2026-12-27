@@ -48,6 +48,8 @@ it("shows configured shortcuts and terminal alternatives", () => {
   expect(container.textContent).toContain("Ctrl+X Ctrl+R history search")
   expect(container.textContent).toContain("Ctrl+D expand/collapse")
   expect(container.textContent).toContain("Ctrl+X Ctrl+G")
+  expect(container.textContent).toContain("Ctrl+X Ctrl+N")
+  expect(container.textContent).toContain("Ctrl+X Ctrl+K")
   expect(container.textContent).toContain("tmux")
 })
 

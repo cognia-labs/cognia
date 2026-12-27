@@ -9,6 +9,7 @@ import {
   describeProviderCredentials,
   loadConfig,
   resolveConfig,
+  resolveWorkspaceConfig,
   userConfigPath,
   credentialsPath,
   projectConfigPath,
@@ -322,10 +323,10 @@ describe("credentials overlay", () => {
         providers: { openai: { apiKey: "sk-key" } },
       }),
       [projectConfigPath(CWD)]: JSON.stringify({
-        providers: { openai: { baseURL: "https://proxy" } },
+        providers: { openai: { model: "gpt-5" } },
       }),
     })
-    expect(cfg.providers.openai).toEqual({ apiKey: "sk-key", baseURL: "https://proxy" })
+    expect(cfg.providers.openai).toEqual({ apiKey: "sk-key", model: "gpt-5" })
   })
 
   it("overlays a subscription authToken from credentials.json", () => {
@@ -1160,4 +1161,18 @@ it("keeps the launch's turn limit out of the stored step cap", () => {
   const files = { [userConfigPath(HOME)]: JSON.stringify({ aiSdkMaxSteps: 512 }) }
   expect(run(files, { flags: { maxTurns: 5 } })).toMatchObject({ maxTurns: 5, aiSdkMaxSteps: 512 })
   expect(run(files)).not.toHaveProperty("maxTurns")
+})
+
+it("keeps terminal choices while moving to a clean project, leaving its old tools behind", () => {
+  const previous = run({}, { flags: { allowedTools: ["bash"], additionalRoots: ["/old"] } })
+  const next = resolveWorkspaceConfig(
+    "/not-a-config-home",
+    "/other",
+    { ...previous, sidebar: true },
+    false
+  )
+  expect(next.cwd).toBe("/other")
+  expect(next.sidebar).toBe(true)
+  expect(next.additionalRoots ?? []).not.toContain("/old")
+  expect(next.allowedTools ?? []).not.toContain("bash")
 })

@@ -28,6 +28,12 @@ import type {
   AcpElicitationResponse,
   AcpElicitationValue,
 } from "@cognia/plugin-contract/types/agent/external-agent"
+import type { CanonicalAgentEvent } from "@cognia/agent-config-types/agent-execution"
+import type { HostStateDecision, HostStateJsonValue } from "@cognia/agent-config-types/host-state"
+import {
+  normalizeAcpElicitationRequest,
+  validateAcpElicitationResponse,
+} from "@cognia/agent-runtime-kit/elicitation"
 
 /** Values a boolean question offers. Stable ids so the answer maps back exactly. */
 const BOOLEAN_OPTIONS: AskUserOption[] = [
@@ -121,6 +127,112 @@ export function elicitationProperties(
   request: AcpElicitationRequest
 ): Array<[string, AcpElicitationPropertySchema]> {
   return Object.entries(request.requestedSchema?.properties ?? {})
+}
+
+/** A Host snapshot confirms ownership but only includes the label. The
+ * matching canonical event supplies the form and the exact field order. */
+export function createHostQuestion(
+  decision: HostStateDecision,
+  event: Extract<CanonicalAgentEvent, { kind: "elicitation-request" }> | undefined,
+  t: (key: string) => string
+) {
+  const { requestId } = decision
+  const message = event?.prompt ?? decision.label ?? t("question")
+  const schema = event?.schema
+  const scalar = !schema || (schema.type && schema.type !== "object")
+  const field =
+    schema?.type === "array" && !schema.items
+      ? { ...schema, items: { type: "string", enum: schema.enum } }
+      : (schema ?? { type: "string" })
+  const normalized =
+    event &&
+    normalizeAcpElicitationRequest(requestId, {
+      requestId,
+      message,
+      mode: "form",
+      requestedSchema: scalar
+        ? {
+            type: "object",
+            properties: { answer: { ...field, title: message } },
+            required: ["answer"],
+          }
+        : schema,
+    })
+  const form = normalized?.ok ? normalized.request : undefined
+  const fields = form ? elicitationProperties(form) : []
+  if (event?.propertyOrder) {
+    const order = new Map(event.propertyOrder.map((key, index) => [key, index]))
+    fields.sort(([a], [b]) => (order.get(a) ?? Infinity) - (order.get(b) ?? Infinity))
+  }
+  const content: Record<string, AcpElicitationValue> = Object.create(null)
+  let index = -1
+  let request: AskUserRequest = {
+    question: message,
+    multiSelect: false,
+    allowText: false,
+    ...(!form ? { context: t("questionUnavailable") } : {}),
+    options: [
+      ...(form ? [{ value: "accept", label: t("answer") }] : []),
+      { value: "decline", label: t("decline") },
+    ],
+  }
+  return {
+    get request() {
+      return request
+    },
+    get key() {
+      return JSON.stringify([requestId, index])
+    },
+    answer(answer: AskUserAnswer): HostStateJsonValue | undefined {
+      if (answer.cancelled || (index < 0 && answer.selected[0] === "decline")) {
+        return {
+          action: answer.cancelled ? "cancel" : "decline",
+          cancelled: true,
+          selected: [],
+          text: "",
+        }
+      }
+      if (!form) return
+      if (index >= 0) {
+        const [name, property] = fields[index]!
+        const value = askUserAnswerToValue(property, answer)
+        try {
+          if (value === undefined) throw new Error(name)
+          // Validate one field at a time so a bad value can be corrected in
+          // place, without discarding any answers already entered.
+          validateAcpElicitationResponse(
+            {
+              ...form,
+              requestedSchema: { ...form.requestedSchema!, required: [name] },
+            },
+            { requestId, action: "accept", content: { [name]: value } }
+          )
+          content[name] = value
+        } catch {
+          request = { ...request, context: t("questionInvalid") }
+          return
+        }
+      }
+      index++
+      const field = fields[index]
+      if (field) {
+        request = {
+          ...elicitationPropertyToAskUser(form, field[0], field[1]),
+          step: { current: index + 1, total: fields.length },
+        }
+        return
+      }
+      // The built-in Host consumes AskUserAnswer. ACP consumers read the
+      // action and typed content from this same response.
+      return {
+        action: "accept",
+        content,
+        cancelled: false,
+        text: scalar ? answer.text : JSON.stringify(content),
+        selected: scalar ? answer.selected : [],
+      }
+    },
+  }
 }
 
 /**

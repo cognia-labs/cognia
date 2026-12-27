@@ -14,7 +14,12 @@ import {
   createAttachedProjection,
   toolCallKey,
 } from "./event-mapper"
-import { createEmptyHostStateSession, hostStateDigest } from "@cognia/agent-config-types/host-state"
+import {
+  createEmptyHostStateSession,
+  hostStateDigest,
+  reduceHostStateMutation,
+  type HostStateMutation,
+} from "@cognia/agent-config-types/host-state"
 import {
   CANONICAL_AGENT_EVENT_KINDS,
   type AgentEventEnvelope,
@@ -182,6 +187,23 @@ describe("captureEventToActions", () => {
   })
 })
 
+function queued(actionId: string, revision: number): HostStateMutation {
+  return {
+    kind: "message.queued",
+    revision,
+    draftRevision: revision,
+    message: { actionId, clientId: "me", messageId: actionId, text: actionId, attachments: [] },
+    operation: {
+      kind: "message.enqueue",
+      actionId,
+      clientId: "me",
+      createdAt: 1,
+      updatedAt: 1,
+      status: "accepted",
+    },
+  }
+}
+
 describe("canonicalEnvelopeToActions", () => {
   const envelope = (event: CanonicalAgentEvent): AgentEventEnvelope => ({
     schemaVersion: 1,
@@ -195,6 +217,356 @@ describe("canonicalEnvelopeToActions", () => {
     runtime: "fake",
     timestamp: "2026-08-04T00:00:00.000Z",
     event,
+  })
+
+  it("keeps the next turn alive across late ends from either subscription (H02)", async () => {
+    for (const hostFirst of [false, true]) {
+      const p = createAttachedProjection(jest.fn())
+      const ended = envelope({ kind: "lifecycle", phase: "ended" })
+      const settle = () => p.mutation({ kind: "turn.settled", turn: "completed", revision: 2 })
+      const first = p.begin("a", "first")
+      p.mutation(queued("a", 0))
+      p.mutation({ kind: "turn.started", startedAt: 1, turnId: "t1", revision: 1 })
+      if (hostFirst) settle()
+      else p.agent(ended)
+      const second = p.begin("b", "second")
+      if (hostFirst) p.agent(ended)
+      else settle()
+      expect(p.busy).toBe(true)
+      await expect(first).resolves.toMatchObject({ type: "TURN_COMMIT" })
+      p.mutation(queued("b", 3))
+      p.mutation({ kind: "turn.started", startedAt: 2, turnId: "t2", revision: 4 })
+      p.mutation({ kind: "turn.settled", turn: "completed", revision: 5 })
+      await expect(second).resolves.toMatchObject({
+        type: "TURN_COMMIT",
+        result: { messageId: "t2" },
+      })
+    }
+  })
+
+  it("correlates each outstanding prompt with its own turn and releases all on detach (H01)", async () => {
+    const p = createAttachedProjection(jest.fn())
+    const first = p.begin("a", "first")
+    const second = p.begin("b", "second")
+    p.mutation(queued("a", 0))
+    p.mutation({ kind: "turn.started", startedAt: 1, turnId: "one", revision: 1 })
+    p.mutation({ kind: "turn.settled", turn: "completed", revision: 2 })
+    expect(p.busy).toBe(true)
+    await expect(first).resolves.toMatchObject({
+      type: "TURN_COMMIT",
+      result: { messageId: "one" },
+    })
+    p.end()
+    await expect(second).resolves.toBeUndefined()
+  })
+
+  it("allows a new turn with a reused id but ignores a duplicate older mutation (H03)", () => {
+    const p = createAttachedProjection(jest.fn())
+    p.mutation({ kind: "turn.started", startedAt: 1, turnId: "shared", revision: 1 })
+    p.mutation({ kind: "turn.settled", turn: "completed", revision: 2 })
+    p.mutation({ kind: "turn.started", startedAt: 4, turnId: "shared", revision: 3 })
+    p.mutation({ kind: "turn.settled", turn: "completed", revision: 2 })
+    expect(p.busy).toBe(true)
+    expect(p.turnId).toBe("shared")
+  })
+
+  it("waits for our delivery across an old snapshot and another client's turn (H01, H02)", async () => {
+    const p = createAttachedProjection(jest.fn())
+    const state = reduceHostStateMutation(createEmptyHostStateSession("ch", "s1"), {
+      kind: "turn.settled",
+      turn: "completed",
+      revision: 1,
+    })
+    const snapshot = {
+      state,
+      revision: 1,
+      hostId: "h",
+      hostGeneration: 1,
+      channel: "ch",
+      cutHostSeq: 1,
+      digest: "",
+    }
+    p.snapshot(snapshot)
+    const done = p.begin("mine", "second")
+    p.snapshot(snapshot)
+    expect(p.busy).toBe(true)
+    p.mutation({ kind: "turn.started", turnId: "other", revision: 2, startedAt: 2 })
+    p.agent({ ...envelope({ kind: "text-delta", delta: "not mine" }), turnId: "other" })
+    p.mutation({ kind: "turn.settled", turn: "completed", revision: 3 })
+    expect(p.busy).toBe(true)
+    p.mutation(queued("mine", 4))
+    p.mutation({ kind: "operation.changed", actionId: "mine", status: "acknowledged", revision: 5 })
+    p.mutation({ kind: "message.dequeued", actionId: "mine", revision: 6 })
+    p.mutation({ kind: "turn.started", turnId: "t1", startedAt: 7, revision: 7 })
+    p.agent(envelope({ kind: "text-delta", delta: "mine" }))
+    p.mutation({ kind: "turn.settled", turn: "completed", revision: 8 })
+    await expect(done).resolves.toMatchObject({
+      type: "TURN_COMMIT",
+      result: { messageId: "t1", text: "mine" },
+    })
+  })
+
+  it("keeps the early stop marker for a reused turn id and excludes older frames (H03, H09)", async () => {
+    const p = createAttachedProjection(jest.fn())
+    const startedAt = Date.parse("2026-08-04T00:00:00.000Z")
+    p.mutation({ kind: "turn.started", turnId: "t1", startedAt: startedAt - 100, revision: 1 })
+    p.mutation({ kind: "turn.settled", turn: "completed", revision: 2 })
+    const done = p.begin("mine", "continue")
+    p.mutation(queued("mine", 3))
+    p.agent({
+      ...envelope({ kind: "text-delta", delta: "old" }),
+      timestamp: new Date(startedAt - 1).toISOString(),
+    })
+    p.agent(envelope({ kind: "text-delta", delta: "STOP" }))
+    p.mutation({ kind: "turn.started", turnId: "t1", startedAt, revision: 4 })
+    p.agent(envelope({ kind: "text-delta", delta: " now" }))
+    p.agent(envelope({ kind: "usage", usage: { input_tokens: 2, output_tokens: 1 } }))
+    p.mutation({ kind: "turn.settled", turn: "completed", revision: 5 })
+    await expect(done).resolves.toMatchObject({ type: "TURN_COMMIT", result: { text: "STOP now" } })
+  })
+
+  it("settles only our action after a gap even with another message queued (H01)", async () => {
+    const p = createAttachedProjection(jest.fn())
+    const done = p.begin("mine", "hello")
+    const start = { kind: "turn.started", turnId: "t1", startedAt: 2, revision: 2 } as const
+    p.mutation(queued("mine", 1))
+    p.mutation(start)
+    p.agent(envelope({ kind: "text-delta", delta: "mine" }))
+    const state = [
+      queued("mine", 1),
+      start,
+      queued("other", 3),
+      { kind: "turn.settled", turn: "completed", revision: 4 } as const,
+    ].reduce((s, m) => reduceHostStateMutation(s, m), createEmptyHostStateSession("ch", "s1"))
+    p.snapshot({
+      state,
+      revision: 4,
+      hostId: "h",
+      hostGeneration: 1,
+      channel: "ch",
+      cutHostSeq: 4,
+      digest: "",
+    })
+    expect(p.busy).toBe(false)
+    await expect(done).resolves.toMatchObject({ type: "TURN_COMMIT", result: { text: "mine" } })
+  })
+
+  it("retires the turn and releases pending work on session deletion (H01, H05)", async () => {
+    const p = createAttachedProjection(jest.fn())
+    const done = p.begin("mine", "hello")
+    p.mutation(queued("mine", 1))
+    p.mutation({ kind: "turn.started", turnId: "t1", startedAt: 2, revision: 2 })
+    p.mutation({ kind: "session.tombstoned", deletedAt: 3, hostSeq: 3, revision: 3 })
+    expect(p.busy).toBe(false)
+    expect(p.turnId).toBeUndefined()
+    await expect(done).resolves.toMatchObject({ type: "TURN_ERROR" })
+  })
+
+  it("keeps a different client's running turn when our own send is dropped (H01)", async () => {
+    const p = createAttachedProjection(jest.fn())
+    const done = p.begin("mine", "hello")
+    p.mutation({ kind: "turn.started", turnId: "other", startedAt: 1, revision: 1 })
+    p.mutation(queued("mine", 2))
+    p.mutation({ kind: "message.dropped", actionId: "mine", errorCode: "full", at: 3, revision: 3 })
+    await expect(done).resolves.toMatchObject({ type: "TURN_ERROR", message: "full" })
+    expect(p.busy).toBe(true)
+    expect(p.turnId).toBe("other")
+    p.mutation({ kind: "turn.settled", turn: "completed", revision: 4 })
+    expect(p.busy).toBe(false)
+  })
+
+  it("does not hide the initial replay while waiting for a new turn (H09)", () => {
+    const dispatch = jest.fn()
+    const p = createAttachedProjection(dispatch)
+    p.agent(envelope({ kind: "user-input", text: "history" }))
+    expect(dispatch).toHaveBeenCalledWith({ type: "REMOTE_USER_INPUT", text: "history" })
+    expect(p.busy).toBe(false)
+  })
+
+  it("marks incomplete results after a gap even if a usage frame survived (H09)", async () => {
+    const p = createAttachedProjection(jest.fn())
+    const done = p.begin("mine", "hello")
+    p.mutation(queued("mine", 1))
+    p.mutation({ kind: "turn.started", turnId: "t1", startedAt: 2, revision: 2 })
+    p.agentGap()
+    p.agent(envelope({ kind: "text-delta", delta: "tail" }))
+    p.agent(envelope({ kind: "usage", usage: { input_tokens: 21, output_tokens: 5 } }))
+    p.agent(envelope({ kind: "lifecycle", phase: "ended" }))
+    p.mutation({ kind: "turn.settled", turn: "completed", revision: 3 })
+    await expect(done).resolves.toMatchObject({
+      type: "TURN_COMMIT",
+      result: { text: "tail", usage: { incomplete: true } },
+    })
+  })
+
+  it("does not assign a different client's failed turn to our queued action (H01)", async () => {
+    const p = createAttachedProjection(jest.fn())
+    const send = p.begin("mine", "second")
+    p.mutation({ kind: "turn.started", turnId: "other", revision: 1, startedAt: 1 })
+    p.mutation({
+      kind: "message.queued",
+      revision: 2,
+      draftRevision: 1,
+      message: {
+        actionId: "mine",
+        clientId: "me",
+        messageId: "msg",
+        text: "second",
+        attachments: [],
+      },
+      operation: {
+        kind: "message.enqueue",
+        actionId: "mine",
+        clientId: "me",
+        createdAt: 1,
+        updatedAt: 1,
+        status: "accepted",
+      },
+    })
+    p.mutation({ kind: "turn.settled", turn: "fatal-error", revision: 3 })
+    expect(p.busy).toBe(true)
+    p.mutation({ kind: "turn.started", turnId: "ours", revision: 4, startedAt: 2 })
+    p.mutation({ kind: "runtime.changed", runtime: "unavailable", revision: 5 })
+    expect(p.busy).toBe(false)
+    await expect(send).resolves.toMatchObject({ type: "TURN_ERROR", message: "unavailable" })
+  })
+
+  it("restores a failed response, then retires permissions on abort (H05, H06)", () => {
+    const p = createAttachedProjection(jest.fn())
+    p.mutation({ kind: "turn.started", startedAt: 1, turnId: "t1", revision: 1 })
+    p.mutation({
+      kind: "decision.requested",
+      revision: 2,
+      decision: {
+        requestId: "p",
+        kind: "tool-approval",
+        label: "write_file",
+        requestedAt: 2,
+        status: "pending",
+      },
+    })
+    p.agent(
+      envelope({
+        kind: "permission-request",
+        requestId: "p",
+        toolName: "write_file",
+        input: { path: "foo" },
+      })
+    )
+    p.mutation({
+      kind: "operation.accepted",
+      revision: 3,
+      operation: {
+        kind: "approval.respond",
+        status: "accepted",
+        clientId: "client",
+        actionId: "a",
+        targetRequestId: "p",
+        createdAt: 3,
+        updatedAt: 3,
+      },
+    })
+    expect(p.permission).toBeUndefined()
+    p.mutation({ kind: "operation.changed", revision: 4, actionId: "a", status: "failed", at: 4 })
+    expect(p.permission?.req.input).toEqual({ path: "foo" })
+    p.mutation({ kind: "turn.settled", revision: 5, turn: "aborted" })
+    expect(p.permission).toBeUndefined()
+  })
+
+  it("returns the actual assistant response and final usage to driven turns (H09)", async () => {
+    const p = createAttachedProjection(jest.fn())
+    const done = p.begin("a", "loop")
+    p.mutation(queued("a", 0))
+    p.mutation({ kind: "turn.started", startedAt: 1, turnId: "t1", revision: 1 })
+    p.agent(envelope({ kind: "text-delta", delta: "stop trailer" }))
+    p.agent(envelope({ kind: "usage", usage: { input_tokens: 21, output_tokens: 5 } }))
+    p.agent(envelope({ kind: "lifecycle", phase: "ended" }))
+    p.mutation({ kind: "turn.settled", revision: 2, turn: "completed" })
+    await expect(done).resolves.toMatchObject({
+      type: "TURN_COMMIT",
+      result: { text: "stop trailer", usage: { inputTokens: 21, outputTokens: 5 } },
+    })
+  })
+
+  it("answers structured Host questions in property order, with retry, decline and cancel (H10)", () => {
+    const p = createAttachedProjection(jest.fn())
+    const requestId = "q"
+    const decision = {
+      requestId,
+      kind: "elicitation" as const,
+      status: "pending" as const,
+      requestedAt: 1,
+    }
+    p.agent(
+      envelope({
+        kind: "elicitation-request",
+        requestId,
+        source: "agent",
+        prompt: "Pick",
+        propertyOrder: ["count", "ok"],
+        schema: {
+          type: "object",
+          required: ["count", "ok"],
+          properties: { ok: { type: "boolean" }, count: { type: "integer", minimum: 2 } },
+        },
+      })
+    )
+    p.mutation({
+      kind: "decision.requested",
+      revision: 1,
+      decision: { ...decision, hostOnly: true },
+    })
+    expect(p.question).toBeUndefined()
+    p.mutation({ kind: "decision.requested", revision: 2, decision })
+    const answer = (selected: string[] = [], text = "", cancelled = false) =>
+      p.answer(p.question!.request, { selected, text, cancelled })
+    expect(answer(["accept"])).toBeUndefined()
+    expect(p.question?.request.question).toContain("count")
+    expect(answer([], "1")).toBeUndefined()
+    expect(p.question?.request.question).toContain("count")
+    expect(answer([], "4")).toBeUndefined()
+    expect(answer(["false"])).toMatchObject({
+      kind: "elicitation.respond",
+      requestId,
+      response: {
+        action: "accept",
+        content: { count: 4, ok: false },
+      },
+    })
+    expect(p.question).toBeUndefined()
+    p.release(requestId)
+    expect(answer(["decline"])).toMatchObject({ response: { action: "decline", cancelled: true } })
+    p.release(requestId)
+    expect(answer([], "", true)).toMatchObject({ response: { action: "cancel", cancelled: true } })
+    p.end()
+    expect(p.question).toBeUndefined()
+  })
+
+  it("reopens a pending question from the snapshot, and upgrades only on a full request (H10)", () => {
+    const p = createAttachedProjection(jest.fn())
+    const state = createEmptyHostStateSession("ch", "s1")
+    state.decisions = [
+      { kind: "elicitation", status: "pending", requestId: "q", requestedAt: 1, label: "Pick" },
+    ]
+    p.snapshot({
+      state,
+      channel: "ch",
+      hostId: "h",
+      hostGeneration: 1,
+      cutHostSeq: 1,
+      revision: 1,
+      digest: "",
+    })
+    const summary = p.question!.request
+    expect(summary.options.map((o) => o.value)).toEqual(["decline"])
+    p.agent(
+      envelope({ kind: "elicitation-request", requestId: "q", prompt: "Pick", source: "ask_user" })
+    )
+    expect(p.answer(summary, { selected: [], text: "", cancelled: true })).toBeUndefined()
+    p.answer(p.question!.request, { selected: ["accept"], text: "", cancelled: false })
+    expect(
+      p.answer(p.question!.request, { selected: [], text: "hello", cancelled: false })
+    ).toMatchObject({ response: { text: "hello", selected: [], cancelled: false } })
   })
 
   it("reads the built-in sidecar's snake_case result usage as UsageInfo", () => {
@@ -613,13 +985,20 @@ describe("createAttachedProjection turn outcome (T19)", () => {
     const dispatch = jest.fn()
     const projection = createAttachedProjection(dispatch)
     const completed = projection.begin("action-1", "hello")
-    projection.mutation({ kind: "turn.started", turnId: "t1" } as never)
-    projection.mutation({ kind: "turn.settled", turn: "completed" } as never)
+    projection.mutation(queued("action-1", 1))
+    projection.mutation({ kind: "turn.started", turnId: "t1", startedAt: 2, revision: 2 })
+    projection.mutation({ kind: "turn.settled", turn: "completed", revision: 3 })
     await expect(completed).resolves.toMatchObject({ type: "TURN_COMMIT" })
 
     const failed = projection.begin("action-2", "again")
-    projection.mutation({ kind: "turn.started", turnId: "t2" } as never)
-    projection.mutation({ kind: "turn.settled", turn: "failed", errorCode: "boom" } as never)
+    projection.mutation(queued("action-2", 4))
+    projection.mutation({ kind: "turn.started", turnId: "t2", startedAt: 5, revision: 5 })
+    projection.mutation({
+      kind: "turn.settled",
+      turn: "fatal-error",
+      errorCode: "boom",
+      revision: 6,
+    })
     await expect(failed).resolves.toMatchObject({ type: "TURN_ERROR", message: "boom" })
 
     const dropped = projection.begin("action-3", "dropped")
@@ -627,7 +1006,9 @@ describe("createAttachedProjection turn outcome (T19)", () => {
       kind: "message.dropped",
       actionId: "action-3",
       errorCode: "full",
-    } as never)
+      at: 7,
+      revision: 7,
+    })
     await expect(dropped).resolves.toMatchObject({ type: "TURN_ERROR" })
 
     const detached = projection.begin("action-4", "left")
@@ -642,10 +1023,9 @@ describe("createAttachedProjection turn outcome (T19)", () => {
     projection.snapshot({
       revision: 0,
       state: {
-        kind: "session",
-        sessionId: "s",
+        ...createEmptyHostStateSession("ch", "s"),
         turn: "running",
-        activeTurn: { turnId: "remote-first" },
+        activeTurn: { turnId: "remote-first", startedAt: 0 },
         queue: [],
         decisions: [],
       },
@@ -654,19 +1034,21 @@ describe("createAttachedProjection turn outcome (T19)", () => {
     projection.mutation({
       kind: "turn.settled",
       turn: "completed",
-      turnId: "remote-first",
-    } as never)
+      revision: 1,
+    })
     expect(onIdle).toHaveBeenCalledTimes(1)
     // A repeated settle (replay, reconnect) is not a second boundary.
     projection.mutation({
       kind: "turn.settled",
       turn: "completed",
-      turnId: "remote-first",
-    } as never)
+      revision: 1,
+    })
     expect(onIdle).toHaveBeenCalledTimes(1)
     // A local turn reports its boundary too; leaving the attachment does not.
     void projection.begin("action-1", "hello")
-    projection.mutation({ kind: "turn.settled", turn: "aborted" } as never)
+    projection.mutation(queued("action-1", 2))
+    projection.mutation({ kind: "turn.started", turnId: "t1", startedAt: 3, revision: 3 })
+    projection.mutation({ kind: "turn.settled", turn: "aborted", revision: 4 })
     expect(onIdle).toHaveBeenCalledTimes(2)
     void projection.begin("action-2", "left")
     projection.end()

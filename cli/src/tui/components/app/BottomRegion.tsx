@@ -61,7 +61,7 @@ export interface BottomRegionProps {
   /** Hit-test state for clicks on the running-agents tree (App mouse handler). */
   agentTreeRef: React.MutableRefObject<AgentTreeHit | null>
   // Input (composer)
-  handleSubmit: (text: string) => boolean | void
+  handleSubmit: (text: string, nextTurn?: boolean) => boolean | void
   handleHistoryPush: (entry: string) => void
   /** ↑ in an empty composer recalls the newest queued message (`useSteerQueue.recall`). */
   recallQueued: () => boolean
@@ -242,6 +242,7 @@ export function BottomRegion(props: BottomRegionProps): React.ReactElement {
             ))}
           <Input
             input={state.input}
+            draftStashed={!!state.stashedDraft}
             sessionId={state.sessionId}
             recentMessages={recentMessages}
             suggestHome={props.home}

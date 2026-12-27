@@ -4,6 +4,7 @@ import path from "node:path"
 
 import {
   canRetryRestore,
+  prepareRedoFiles,
   createCheckpointStore,
   createMemoryRootedCheckpointFs,
   realCheckpointFs,
@@ -496,4 +497,79 @@ describe("canRetryRestore", () => {
     expect(retry("unreadable")).toBe(false)
     expect(retry("outside-workspace")).toBe(false)
   })
+})
+
+it("uses private, byte-exact reverse shadows and refuses a mode change or symlink substitution", () => {
+  const dir = nodeFs.mkdtempSync(path.join(os.tmpdir(), "redo-"))
+  try {
+    const file = path.join(dir, "exe")
+    const created = path.join(dir, "created")
+    nodeFs.writeFileSync(file, Buffer.from([255, 0, 23]), { mode: 0o755 })
+    const pending = prepareRedoFiles(dir, realCheckpointFs, [file, created])
+    expect(pending.skipped).toEqual([])
+    nodeFs.writeFileSync(file, "prior")
+    nodeFs.writeFileSync(created, "restored")
+    const redo = pending.finish()
+    expect(nodeFs.readdirSync(dir).sort()).toEqual(["created", "exe"])
+    nodeFs.chmodSync(file, 0o600)
+    expect(redo.conflicts()).toEqual([file])
+    nodeFs.unlinkSync(file)
+    nodeFs.symlinkSync(created, file)
+    expect(redo.conflicts()).toEqual([file])
+    nodeFs.unlinkSync(file)
+    nodeFs.writeFileSync(file, "prior", { mode: 0o755 })
+    expect(redo.conflicts()).toEqual([])
+    expect(redo.restore().notRestored).toEqual([])
+    expect(nodeFs.readFileSync(file)).toEqual(Buffer.from([255, 0, 23]))
+    expect(nodeFs.existsSync(created)).toBe(false)
+  } finally {
+    nodeFs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+it("retries only unfinished redo writes and still protects paths already restored", () => {
+  const fs = memFs()
+  const a = "/proj/a"
+  const b = "/proj/b"
+  const removed = "/proj/removed"
+  fs.write(a, "new A")
+  fs.write(b, "new B")
+  const writes: string[] = []
+  let fail = true
+  const pending = prepareRedoFiles(
+    "/home",
+    {
+      ...fs,
+      write(file, content) {
+        writes.push(file)
+        if (file === b && fail) throw new Error("disk full")
+        fs.write(file, content)
+      },
+    },
+    [a, b, removed]
+  )
+  fs.write(a, "old A")
+  fs.write(b, "old B")
+  fs.write(removed, "old C")
+  const redo = pending.finish()
+  expect(redo.restore().notRestored).toEqual([
+    { absPath: b, reason: "failed", detail: "disk full" },
+  ])
+  expect(fs.read(a)).toBe("new A")
+  expect(fs.read(b)).toBe("old B")
+  expect(fs.read(removed)).toBeNull()
+  expect(redo.conflicts()).toEqual([])
+  fs.write(a, "manual edit")
+  fs.write(removed, "recreated")
+  expect(redo.conflicts()).toEqual([a, removed])
+  fs.write(a, "new A")
+  fs.remove(removed)
+  fail = false
+  expect(redo.conflicts()).toEqual([])
+  expect(redo.restore().notRestored).toEqual([])
+  expect(fs.read(b)).toBe("new B")
+  // A later failure restoring the transcript can retry the entire file step.
+  expect(redo.conflicts()).toEqual([])
+  expect(redo.restore().notRestored).toEqual([])
+  expect(writes).toEqual([a, b, b])
 })

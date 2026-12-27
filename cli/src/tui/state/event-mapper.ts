@@ -12,11 +12,17 @@ import {
 } from "@cognia/agent-config-types/agent-execution"
 
 import type { PermissionRequestEvent } from "@cognia/agent-config-types"
-import type {
-  HostStateSnapshot,
-  HostStateMutation,
-  HostStateDecision,
+import {
+  createEmptyHostStateSession,
+  reduceHostStateMutation,
+  type AllowedHostStateIntent,
+  type HostStateSnapshot,
+  type HostStateMutation,
+  type HostStateDecision,
 } from "@cognia/agent-config-types/host-state"
+import { createHostQuestion } from "../../agent/elicitation-ask-user"
+import type { AskUserAnswer, AskUserRequest } from "@/lib/ai/agent/execution/ask-user-tool"
+import { createCliTranslator } from "../i18n"
 import type { TuiAction } from "./types"
 import { validateContentPart } from "../render/content-part-policy"
 import {
@@ -616,188 +622,435 @@ function summaryPermission(sessionId: string, decision: HostStateDecision) {
   return { type: "OVERLAY_OPEN", overlay: { kind: "permission", req, choices, index: 0 } } as const
 }
 
-/** Keep the two independent subscriptions scoped to one attachment. */
+export type HostPrompt = (
+  PermissionOverlay | { kind: "askUser"; request: AskUserRequest; requestId: string }
+) & { host: true }
+
+interface PendingSend {
+  actionId: string
+  prompt: string
+  finish: (action: TuiAction | undefined) => void
+}
+
+// Match the desktop bridge's bounded agent replay ring.
+const MAX_EARLY_FRAMES = 1024
+
 /**
- * Project an attached Host session onto the TUI. `onIdle` runs each time a
- * running turn ends — one this client sent or one the Host started (a turn
- * already running at attach, another client's message) — so follow-ups queued
- * meanwhile are delivered at that boundary, as `onSettled` does for a local
- * session.
+ * HostState revisions own turn boundaries and answerability. The independently
+ * delivered agent stream supplies the transcript, detailed requests and usage.
+ * An agent end must never close a later HostState turn, even for a reused id.
  */
 export function createAttachedProjection(
   dispatch: (action: TuiAction) => void,
-  onIdle?: () => void
+  onIdle?: () => void,
+  onPrompt?: (prompt: HostPrompt | undefined) => void,
+  t: (key: string) => string = createCliTranslator(undefined, "cliHostState"),
+  onUnavailable?: () => void
 ) {
-  const pending = new Map<string, PermissionOverlay>()
-  const closed = new Set<string>()
-  let sessionId = ""
+  let confirmed = createEmptyHostStateSession("", "")
+  let revision = -1
+  let generation: number | undefined
+  const permissions = new Map<string, PermissionOverlay>()
+  const questions = new Map<string, Extract<CanonicalAgentEvent, { kind: "elicitation-request" }>>()
+  const responding = new Set<string>()
+  let question: ReturnType<typeof createHostQuestion> | undefined
+  let visible: HostPrompt | undefined
+  let visibleId: string | undefined
+  let aborting: symbol | undefined
+
+  function reconcile() {
+    const open =
+      aborting || confirmed.turn === "stopping"
+        ? undefined
+        : confirmed.decisions.find(
+            (d) =>
+              d.status === "pending" &&
+              !d.hostOnly &&
+              !responding.has(d.requestId) &&
+              (d.kind === "tool-approval" || d.kind === "elicitation")
+          )
+    const id = open?.requestId
+    let next: HostPrompt | undefined
+    if (open?.kind === "tool-approval") {
+      const detail =
+        permissions.get(open.requestId) ?? summaryPermission(confirmed.sessionId, open).overlay
+      permissions.set(open.requestId, detail)
+      if (visible?.kind === "permission" && visible.req === detail.req) return
+      next = { ...detail, host: true }
+    }
+    if (open?.kind === "elicitation") {
+      if (visibleId !== id || !question)
+        question = createHostQuestion(open, questions.get(open.requestId), t)
+      if (visible?.kind === "askUser" && visible.request === question.request) return
+      next = { kind: "askUser", requestId: question.key, request: question.request, host: true }
+    } else question = undefined
+    if (!next && !visible) return
+    const previous = visibleId
+    if (visible?.kind === "permission" && previous && previous !== id) {
+      // A prompt restored after a failed abort or reply needs a fresh
+      // identity. Input callbacks from its previous display can still run.
+      const detail = permissions.get(previous)
+      if (detail) permissions.set(previous, { ...detail, req: { ...detail.req } })
+    }
+    visible = next
+    visibleId = id
+    if (onPrompt) onPrompt(next)
+    else {
+      if (previous && previous !== id)
+        dispatch({ type: "REMOTE_PERMISSION_RESOLVED", requestId: previous })
+      if (next) dispatch({ type: "OVERLAY_OPEN", overlay: next })
+    }
+  }
+  function resolve(id: string) {
+    responding.add(id)
+    reconcile()
+  }
+  function refresh() {
+    // A confirmed transition replaces the optimistic claim. If the Host later
+    // rolls it back to pending, the retained details are immediately usable.
+    for (const d of confirmed.decisions) {
+      if (d.status !== "pending") responding.delete(d.requestId)
+      if (d.status !== "pending" && d.status !== "responding") {
+        permissions.delete(d.requestId)
+        questions.delete(d.requestId)
+      }
+    }
+    reconcile()
+  }
+
+  const sends: PendingSend[] = []
   let turnId: string | undefined
+  let owner: PendingSend | undefined
   let active = false
-  let finish: ((action: TuiAction | undefined) => void) | undefined
-  let currentAction: string | undefined
-  let optimisticPrompt: string | undefined
-  let lastSettled: string | undefined
-  const head = () => pending.values().next().value
-  const show = () => {
-    const overlay = head()
-    if (overlay) dispatch({ type: "OVERLAY_OPEN", overlay })
-  }
-  const resolve = (requestId: string) => {
-    closed.add(requestId)
-    const visible = head()?.req.requestId === requestId
-    pending.delete(requestId)
-    if (visible) {
-      dispatch({ type: "REMOTE_PERMISSION_RESOLVED", requestId })
-      show()
+  let initialReplay = true
+  let echo: string | undefined
+  let text = ""
+  let usage: UsageAction["usage"] | undefined
+  let agentEnded: string | undefined
+  const early: AgentEventEnvelope[] = []
+  let incomplete = false
+  let earlyOverflow = false
+  let detached = false
+  const unsubmitted = new Set<() => void>()
+  let scheduled = 0
+  let serial = Promise.resolve()
+  let wake: (() => void) | undefined
+  function projectFrame(envelope: AgentEventEnvelope) {
+    // The Host derives startedAt from the start envelope. A reused id alone
+    // does not make an older frame part of the new turn.
+    if (confirmed.activeTurn && Date.parse(envelope.timestamp) < confirmed.activeTurn.startedAt)
+      return
+    const event = envelope.event
+    if (
+      !envelope.parentRunId &&
+      ((event.kind === "lifecycle" && event.phase !== "started") ||
+        (event.kind === "session-state" &&
+          event.state !== "running" &&
+          event.state !== "requires-action"))
+    )
+      agentEnded = envelope.turnId
+    if (event.kind === "lifecycle" || event.kind === "failure") return
+    if (event.kind === "user-input" && event.text === echo && owner) {
+      echo = undefined
+      return
+    }
+    for (const action of canonicalEnvelopeToActions(envelope, { autonomous: true })) {
+      if (!envelope.parentRunId && action.type === "INFLIGHT_TEXT") text += action.delta
+      if (!envelope.parentRunId && action.type === "SET_USAGE") usage = action.usage
+      dispatch(action)
     }
   }
-  const request = (overlay: PermissionOverlay) => {
-    const id = overlay.req.requestId
-    if (closed.has(id)) return
-    pending.set(id, overlay)
-    if (head() === overlay) show()
+  const open = (prompt?: string) => {
+    initialReplay = false
+    active = true
+    echo = prompt
+    dispatch({
+      type: "TURN_START",
+      prompt: echo ?? "",
+      ...(echo === undefined ? { echo: false } : {}),
+    })
   }
-  const end = (action?: TuiAction) => {
-    const wasActive = active
-    if (action && active) dispatch(action)
-    if (turnId) lastSettled = turnId
+  const resetTurn = () => {
     turnId = undefined
-    active = false
-    currentAction = undefined
-    optimisticPrompt = undefined
-    finish?.(action)
-    finish = undefined
-    // A repeated settle of the same turn finds it already idle: no second drain.
-    if (wasActive && action) onIdle?.()
+    owner = undefined
+    text = ""
+    usage = undefined
+    agentEnded = undefined
+    aborting = undefined
+    incomplete = false
   }
-  function start(id: string) {
-    if (id === lastSettled) return
-    turnId = id
-    if (!active) {
-      active = true
-      dispatch({ type: "TURN_START", prompt: "", echo: false })
-      show()
+  const delivery = () => {
+    const send = sends[0]
+    if (!send || confirmed.queue.some((item) => item.actionId === send.actionId)) return
+    return confirmed.operations.find((op) => op.actionId === send.actionId)
+  }
+  const start = (id: string) => {
+    if (turnId === id) return
+    if (turnId) {
+      // A gap may skip a settle and reveal the next active turn. Never
+      // transfer the previous caller or its partial reply to that turn.
+      const interrupted = { type: "TURN_ERROR", message: t("incompleteResult") } as const
+      dispatch(interrupted)
+      if (owner) sends.shift()?.finish(interrupted)
+      resetTurn()
+      active = false
     }
+    if (!active) open()
+    turnId = id
+    // The shared reducer acknowledges and removes the delivered enqueue at
+    // turn.started, or earlier for runtimes emitting explicit queue events.
+    if (delivery()?.status === "acknowledged") owner = sends[0]
+    incomplete ||= earlyOverflow
+    earlyOverflow = false
+    const pending = early.splice(0)
+    for (const frame of pending) {
+      if (frame.turnId === id) projectFrame(frame)
+      else early.push(frame)
+    }
+  }
+  const finish = (action: TuiAction, force = false) => {
+    if (!active) return
+    if (sends.length && !owner && !force) {
+      // The local outbox can be ahead of the Host ledger. A different
+      // client's turn, or a replay of the previous terminal snapshot, does
+      // not settle the promise just because our id is absent from the queue.
+      if (turnId) {
+        dispatch(action)
+        resetTurn()
+        dispatch({ type: "TURN_START", prompt: "", echo: false })
+      }
+      return
+    }
+    resetTurn()
+    active = false
+    dispatch(action)
+    sends.shift()?.finish(action)
+    if (sends.length) open(sends[0]?.prompt)
+    else {
+      wake?.()
+      wake = undefined
+      onIdle?.()
+    }
+  }
+  function fail(actionId: string, message: string) {
+    if (sends[0]?.actionId !== actionId) return
+    const action = { type: "TURN_ERROR", message } as const
+    if (turnId && !owner) {
+      // A refusal concerns our enqueue alone. Preserve the running turn's
+      // stop target, transcript and idle boundary.
+      sends.shift()?.finish(action)
+      dispatch({ type: "NOTICE", severity: "error", message })
+    } else finish(action, true)
   }
   const settle = (turn: string, errorCode?: string) => {
     if (turn === "completed")
-      end({
+      finish({
         type: "TURN_COMMIT",
         result: {
-          text: "",
-          messageId: turnId ?? currentAction ?? sessionId,
+          text,
+          messageId: turnId ?? sends[0]?.actionId ?? confirmed.sessionId,
+          ...(usage ? { usage: incomplete ? { ...usage, incomplete: true } : usage } : {}),
           a2uiSurfaces: {},
           a2uiSurfaceOrder: [],
         },
       })
-    else if (turn === "aborted") end({ type: "TURN_ABORTED" })
-    else end({ type: "TURN_ERROR", message: errorCode ?? turn })
+    else if (turn === "aborted") finish({ type: "TURN_ABORTED" })
+    else finish({ type: "TURN_ERROR", message: errorCode ?? turn })
+  }
+  function end(action?: TuiAction) {
+    detached = true
+    for (const cancel of unsubmitted) cancel()
+    unsubmitted.clear()
+    if (active && action) dispatch(action)
+    for (const send of sends.splice(0)) send.finish(action)
+    active = false
+    resetTurn()
+    early.length = 0
+    wake?.()
+    wake = undefined
+    confirmed = createEmptyHostStateSession("", "")
+    reconcile()
+  }
+  function unavailable() {
+    if (!active) dispatch({ type: "NOTICE", severity: "warn", message: t("unavailable") })
+    end({ type: "TURN_ERROR", message: t("unavailable") })
+    onUnavailable?.()
   }
   return {
     get turnId() {
       return turnId
     },
+    get needsAgentReplay() {
+      return active && !!turnId && agentEnded !== turnId
+    },
     get busy() {
-      return active
+      return !detached && (active || scheduled > 0)
     },
     get permission() {
-      return head()
+      return visible?.kind === "permission" ? visible : undefined
+    },
+    /** Close synchronously before the next key in the same terminal read. */
+    beginAbort() {
+      if (aborting || confirmed.turn === "stopping" || detached) return
+      const token = Symbol()
+      aborting = token
+      reconcile()
+      return () => {
+        if (aborting !== token) return
+        aborting = undefined
+        reconcile()
+      }
+    },
+    agentGap() {
+      if (active) incomplete = true
+    },
+    get question() {
+      return visible?.kind === "askUser" ? visible : undefined
     },
     resolve,
+    release(id: string) {
+      responding.delete(id)
+      reconcile()
+    },
+    answer(request: AskUserRequest, answer: AskUserAnswer): AllowedHostStateIntent | undefined {
+      if (!visibleId || question?.request !== request) return
+      const response = question.answer(answer)
+      if (response === undefined) {
+        reconcile()
+        return
+      }
+      const requestId = visibleId
+      resolve(requestId)
+      return { kind: "elicitation.respond", requestId, response }
+    },
+    /** Reserve the next outbox handoff synchronously, including commands
+     * like /retry that do not pass through the composer's busy check. */
+    serialize<T>(send: (handoff: () => void) => Promise<T>, cancel: () => void) {
+      if (detached) {
+        cancel()
+        return Promise.resolve(null)
+      }
+      unsubmitted.add(cancel)
+      const handoff = () => {
+        unsubmitted.delete(cancel)
+      }
+      scheduled++
+      const job = serial
+        .then(async () => {
+          while (active)
+            await new Promise<void>((ready) => {
+              wake = ready
+            })
+          return detached ? null : send(handoff)
+        })
+        .finally(() => {
+          handoff()
+          scheduled--
+        })
+      serial = job.then(
+        () => undefined,
+        () => undefined
+      )
+      return job
+    },
     end,
-    /**
-     * Show the sent prompt as a running turn. Resolves with the action that
-     * ended it (`TURN_COMMIT`, `TURN_ABORTED`, `TURN_ERROR`), or `undefined`
-     * when the attachment ended first — the same outcomes a local turn has.
-     */
+    fail,
     begin(actionId: string, prompt: string) {
-      currentAction = actionId
-      optimisticPrompt = prompt
-      active = true
-      dispatch({ type: "TURN_START", prompt })
-      return new Promise<TuiAction | undefined>((done) => {
-        finish = done
+      return new Promise<TuiAction | undefined>((finish) => {
+        sends.push({ actionId, prompt, finish })
+        if (!active) open(prompt)
       })
     },
     snapshot(snapshot: HostStateSnapshot) {
       const state = snapshot.state
-      if (state.kind !== "session") return
-      sessionId = state.sessionId
+      if (state.kind !== "session" || detached) return
+      if (generation !== undefined && generation !== snapshot.hostGeneration) return unavailable()
+      if (snapshot.hostGeneration === generation && snapshot.revision <= revision) return
+      if (state.tombstone) return unavailable()
+      generation = snapshot.hostGeneration
+      revision = snapshot.revision
+      confirmed = state
+      if (state.turn === "stopping") aborting = undefined
+      responding.clear()
+      const operation = delivery()
       if (state.activeTurn) start(state.activeTurn.turnId)
-      else if (active && !state.queue.length) settle(state.turn, state.turnErrorCode)
-      const open = new Set(
-        state.decisions.filter((d) => d.status === "pending" && !d.hostOnly).map((d) => d.requestId)
-      )
-      for (const id of pending.keys()) if (!open.has(id)) resolve(id)
-      for (const d of state.decisions) if (!open.has(d.requestId)) resolve(d.requestId)
-      for (const action of hostStateSnapshotToActions(snapshot)) {
-        if (
-          action.type === "OVERLAY_OPEN" &&
-          action.overlay.kind === "permission" &&
-          !pending.has(action.overlay.req.requestId)
-        )
-          request(action.overlay)
+      if (operation && ["failed", "expired", "superseded"].includes(operation.status))
+        fail(operation.actionId, operation.errorCode ?? operation.status)
+      if (
+        !state.activeTurn &&
+        active &&
+        ["completed", "aborted", "retryable-error", "fatal-error"].includes(state.turn)
+      ) {
+        if (operation?.status === "acknowledged" && !owner)
+          finish({ type: "TURN_ERROR", message: t("incompleteResult") }, true)
+        else {
+          if (agentEnded !== turnId) incomplete = true
+          settle(state.turn, state.turnErrorCode)
+        }
       }
+      refresh()
     },
     mutation(mutation: HostStateMutation) {
+      if (detached || mutation.revision <= revision) return
+      revision = mutation.revision
+      confirmed = reduceHostStateMutation(confirmed, mutation)
       switch (mutation.kind) {
+        case "session.tombstoned":
+          return unavailable()
+        case "operation.accepted":
+          if (mutation.operation.kind === "turn.abort") aborting = undefined
+          break
         case "turn.started":
           start(mutation.turnId)
           break
         case "turn.settled":
           settle(mutation.turn, mutation.errorCode)
           break
+        case "runtime.changed":
+          if (mutation.runtime !== "ready")
+            finish({ type: "TURN_ERROR", message: mutation.runtime }, true)
+          break
         case "message.dropped":
-          if (mutation.actionId === currentAction)
-            end({ type: "TURN_ERROR", message: mutation.errorCode })
-          break
-        case "decision.requested": {
-          const d = mutation.decision
-          if (d.kind !== "tool-approval") break
-          if (d.hostOnly || d.status !== "pending") resolve(d.requestId)
-          else if (!pending.has(d.requestId)) request(summaryPermission(sessionId, d).overlay)
-          break
-        }
-        case "decision.settled":
-        case "decision.responding":
-          resolve(mutation.requestId)
+          fail(mutation.actionId, mutation.errorCode)
           break
       }
+      refresh()
     },
     agent(envelope: AgentEventEnvelope) {
+      if (detached) return
       const event = envelope.event
-      if (event.kind === "permission-resolved") return resolve(event.requestId)
-      if (event.kind === "permission-request" && !event.input) {
-        if (!pending.has(event.requestId))
-          request(
-            summaryPermission(envelope.sessionId, {
-              kind: "tool-approval",
-              status: "pending",
-              requestedAt: 0,
-              requestId: event.requestId,
-              label: event.toolName,
-            }).overlay
-          )
+      if (event.kind === "permission-resolved" || event.kind === "elicitation-resolved")
+        return resolve(event.requestId)
+      if (event.kind === "elicitation-request") {
+        questions.set(event.requestId, event)
+        if (visibleId === event.requestId) question = undefined
+        return reconcile()
+      }
+      if (event.kind === "permission-request") {
+        if (!event.input) return
+        for (const action of canonicalEnvelopeToActions(envelope, { autonomous: true })) {
+          if (action.type === "OVERLAY_OPEN" && action.overlay.kind === "permission")
+            permissions.set(event.requestId, action.overlay)
+        }
+        return reconcile()
+      }
+      if (initialReplay) {
+        // An idle attachment can replay history before its first live turn.
+        // These frames belong on screen, outside any new send's result.
+        if (event.kind !== "lifecycle" && event.kind !== "failure")
+          for (const action of canonicalEnvelopeToActions(envelope, { autonomous: true }))
+            dispatch(action)
         return
       }
-      if (event.kind === "lifecycle" && event.phase === "started") return start(envelope.turnId)
-      if (event.kind === "user-input" && event.text === optimisticPrompt) {
-        optimisticPrompt = undefined
+      if (turnId !== envelope.turnId) {
+        if (early.length === MAX_EARLY_FRAMES) {
+          early.shift()
+          earlyOverflow = true
+        }
+        early.push(envelope)
         return
       }
-      for (const action of canonicalEnvelopeToActions(envelope, { autonomous: true })) {
-        if (action.type === "OVERLAY_OPEN" && action.overlay.kind === "permission")
-          request(action.overlay)
-        else if (
-          action.type === "TURN_COMMIT" ||
-          action.type === "TURN_ERROR" ||
-          action.type === "TURN_ABORTED"
-        ) {
-          if ((turnId && turnId !== envelope.turnId) || lastSettled === envelope.turnId) continue
-          turnId = envelope.turnId
-          end(action)
-        } else dispatch(action)
-      }
+      projectFrame(envelope)
     },
   }
 }

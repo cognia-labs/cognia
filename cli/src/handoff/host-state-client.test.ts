@@ -116,6 +116,64 @@ describe("local HostState attach client", () => {
     await expect(client.nextAgentEvents()).rejects.toThrow("host_state_agent_events_malformed")
   })
 
+  it("uses the retained reply when a Host turn settles ahead of the agent poll (H09)", async () => {
+    const controller = new AbortController()
+    const envelope = (seq: number) => ({
+      schemaVersion: 1,
+      eventId: `event-${seq}`,
+      sequence: seq,
+      sessionId: "s1",
+      runId: "r",
+      turnId: "t",
+      attemptId: "a",
+      hostRef: "h",
+      runtime: "anthropic-agent-sdk",
+      timestamp: "2026-08-14T00:00:00.000Z",
+      event: { kind: "text-delta", delta: String(seq) },
+    })
+    const page = (seqs: number[]) => ({
+      ok: true,
+      json: async () => ({ ok: true, cursor: seqs.at(-1), events: seqs.map(envelope) }),
+    })
+    let unblock!: () => void
+    let notify!: () => void
+    const polling = new Promise<void>((resolve) => {
+      notify = resolve
+    })
+    const fetcher = jest
+      .fn()
+      .mockResolvedValueOnce(page([1, 2]))
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            unblock = () => resolve(page([3, 4]))
+            notify()
+          })
+      )
+      .mockResolvedValueOnce(page([2, 3]))
+    const client = createLocalHostStateClient(endpoint, { fetch: fetcher })
+    const received: number[] = []
+    let catchUp!: () => Promise<void>
+    const subscription = client.subscribeAgentEvents(
+      (event) => {
+        received.push(event.sequence)
+        if (event.sequence === 4) controller.abort()
+      },
+      controller.signal,
+      undefined,
+      (replay) => {
+        catchUp = replay
+      }
+    )
+    await polling
+    await catchUp()
+    expect(received).toEqual([1, 2, 3])
+    expect(fetcher.mock.calls[2][0]).toContain("afterCursor=1")
+    unblock()
+    await subscription
+    expect(received).toEqual([1, 2, 3, 4])
+  })
+
   it("re-snapshots instead of skipping a truncated HostState replay window", async () => {
     const event: HostStateAppliedAction = {
       channel: "cognia://target/target-a/sessions/session-a",
@@ -237,6 +295,33 @@ describe("local HostState attach client", () => {
       io
     )
     expect(otherSubmit).not.toHaveBeenCalled()
+  })
+
+  it("never retries an obsolete answer ahead of the user's replacement (H06)", async () => {
+    const io = createTransientHostStateDeps()
+    const record = {
+      accountId: "account-a",
+      runtimeTargetId: "target-a",
+      hostId: "host-a",
+      hostGeneration: 3,
+      sessionId: "session-a",
+      attachedAt: 1,
+    }
+    const allow = { kind: "approval.respond", requestId: "p", decision: "allow" } as const
+    const other = queueAttachedHostStateAction({ ...record, sessionId: "other" }, allow, io)
+    queueAttachedHostStateAction(record, allow, io)
+    const submit = jest
+      .fn()
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValue({ results: [] })
+    const connection = { record, client: { status: async () => writableStatus(), submit } as never }
+    await expect(flushAttachedHostStateOutbox(connection, io)).rejects.toThrow("offline")
+    const replacement = queueAttachedHostStateAction(record, { ...allow, decision: "deny" }, io)
+    await flushAttachedHostStateOutbox(connection, io)
+    expect(submit.mock.calls[1][0].actions).toEqual([replacement])
+    expect(
+      readAttachedHostStateOutbox(io).some((row) => row.action.actionId === other.actionId)
+    ).toBe(true)
   })
 
   it("freezes attached actions when the Host generation moved on", async () => {
@@ -606,8 +691,8 @@ describe("attached binding on disk", () => {
     for (const dir of tempHomes) fs.rmSync(dir, { recursive: true, force: true })
   })
 
-  test.each(["detach", "re-attach"] as const)(
-    "never forwards an agent event once another process ran %s",
+  test.each(["detach", "re-attach", "replace-while-pane-attached"] as const)(
+    "scopes delivery to the live binding during %s",
     async (change) => {
       const home = fs.mkdtempSync(path.join(os.tmpdir(), "cognia-binding-"))
       tempHomes.push(home)
@@ -704,6 +789,7 @@ describe("attached binding on disk", () => {
       // Real disk: no injected reader, so the binding check keys on the file.
       const deps = {
         home,
+        ...(change === "replace-while-pane-attached" ? { pane: { remember: true } } : {}),
         homedir: home,
         env: { COGNIA_CLI_ENDPOINT_FILE: endpointFile },
         fetch: fetcher as unknown as typeof fetch,
@@ -737,7 +823,15 @@ describe("attached binding on disk", () => {
       controller.abort()
       await Promise.allSettled(connection.subscriptions)
 
-      expect(received).toEqual(["event-1"])
+      if (change === "replace-while-pane-attached") {
+        expect(received).toEqual(["event-1", "event-2"])
+        expect(readAttachedHost(deps)).toEqual(connection.record)
+        detachLocalHost(deps)
+        expect(readAttachedHost(deps)).toBeNull()
+        expect(readAttachedHost({ home })?.attachedAt).toBe(connection.record.attachedAt + 1)
+      } else {
+        expect(received).toEqual(["event-1"])
+      }
     }
   )
 })

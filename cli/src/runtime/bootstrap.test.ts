@@ -810,3 +810,10 @@ it("refuses malformed worker admissions and standalone hosts without authority",
     await cliHostRpcHandlers()["worker.admitTool"]!({ sessionId: "s", toolName: "Read" })
   ).toEqual({ allowed: false })
 })
+
+it("uses the desktop's verified Node for the installed workflow sidecar", async () => {
+  const { resolveSpawnTarget } = await import("./bootstrap")
+  expect(
+    resolveSpawnTarget("agent.mjs", { COGNIA_WORKFLOW_PLUGIN_DIR: "/installed" }, false).command
+  ).toBe(process.execPath)
+})

@@ -10,7 +10,7 @@
 import React from "react"
 import { Box, Text } from "ink"
 import { useCliTranslations } from "../../i18n"
-import { useModalInput } from "../../input/input-router"
+import { useInputSnapshot, useModalInput } from "../../input/input-router"
 import { handleSingleLineTextKey, pasteSingleLineText } from "../../input/use-text-input-keys"
 
 import { useDiffLanguage } from "../../markdown/shiki-terminal"
@@ -22,12 +22,7 @@ import { WHEEL_SCROLL_LINES } from "../app/app-helpers"
 import { parseMouseEvent } from "../../input/mouse"
 import { useScreenReader } from "../../render/context"
 import { useTheme } from "../../theme/context"
-import {
-  clampScroll,
-  positionLabel,
-  prepareDocumentLines,
-  renderPreparedDocumentLines,
-} from "../document-view"
+import { clampScroll, positionLabel, prepareDocumentLines, layoutDocument } from "../document-view"
 import {
   patchLineAtOffset,
   refinePatchLines,
@@ -94,7 +89,12 @@ export function DocumentViewer({
   // the top row, so scroll alone cannot tell it apart from the previous one.
   const [hunkIndex, setHunkIndex] = React.useState<number | null>(null)
   const [layout, setLayout] = React.useState<PatchLayout>("unified")
-  const [searchDraft, setSearchDraft] = React.useState<string | null>(null)
+  const [searchDraft, showSearchDraft] = React.useState<string | null>(null)
+  const draftRef = useInputSnapshot(searchDraft)
+  const setSearchDraft = (text: string | null) => {
+    draftRef.current = text
+    showSearchDraft(text)
+  }
   const [search, setSearch] = React.useState({ query: "", index: 0 })
 
   const width = Math.max(5, Math.floor(columns) - 1)
@@ -133,9 +133,9 @@ export function DocumentViewer({
       revision,
     ]
   )
-  const lines = React.useMemo(
+  const { lines, logicalRows } = React.useMemo(
     () =>
-      renderPreparedDocumentLines(prepared, {
+      layoutDocument(prepared, {
         width: bodyWidth,
         palette: theme,
         hyperlinks,
@@ -150,9 +150,8 @@ export function DocumentViewer({
   const viewport = Math.max(1, contentRows(viewportRows ?? 24, OVERLAY_CHROME_ROWS))
   // Track a physical offset for scrolling within long wrapped lines and a
   // source row for resize, layout toggles and searching across soft wraps.
-  const patchRows = prepared.kind === "diff" ? prepared.logicalRows : undefined
   const reflow = position.width !== bodyWidth || position.layout !== layout
-  const anchor = patchRows?.[position.logical]
+  const anchor = logicalRows[position.logical]
   const start = clampScroll(
     anchor && position.offset !== undefined
       ? patchLineAtOffset(anchor, position.offset)
@@ -163,44 +162,40 @@ export function DocumentViewer({
   const scrollTo = React.useCallback(
     (line: number, match?: SearchMatch, hunk: number | null = null) => {
       let logical = match?.logical ?? -1
-      if (patchRows && logical < 0) {
+      if (isDiff && logical < 0) {
         // Split rows follow visual order, which differs from the raw del/add
         // blocks. Find the nearest leading row in either column.
-        for (let i = 0; i < patchRows.length; i++) {
-          const row = patchRows[i]
-          if (row.line <= line && (logical < 0 || row.line > patchRows[logical].line)) logical = i
+        for (let i = 0; i < logicalRows.length; i++) {
+          const row = logicalRows[i]
+          if (row.line <= line && (logical < 0 || row.line > logicalRows[logical].line)) logical = i
           if (row.line === line) break
         }
       }
       setHunkIndex(hunk)
       setPosition({ line, logical, offset: match?.offset, width: bodyWidth, layout })
     },
-    [bodyWidth, layout, patchRows]
+    [bodyWidth, layout, logicalRows, isDiff]
   )
   const move = React.useCallback(
     (delta: number) => scrollTo(clampScroll(start + delta, total, viewport)),
     [scrollTo, start, total, viewport]
   )
 
-  const searchableLines = React.useMemo(
-    () => patchRows ?? lines.map((row, line) => ({ text: row.plain, line })),
-    [lines, patchRows]
-  )
   const findMatches = React.useCallback(
     (query: string) => {
       const needle = query.trim().toLowerCase()
       return needle
-        ? searchableLines.flatMap(({ text }, logical) => {
+        ? logicalRows.flatMap(({ text }, logical) => {
             const offset = text.toLowerCase().indexOf(needle)
             return offset < 0 ? [] : [{ logical, offset }]
           })
         : []
     },
-    [searchableLines]
+    [logicalRows]
   )
   const matches = React.useMemo(() => findMatches(search.query), [findMatches, search.query])
   const currentMatch = Math.min(search.index, Math.max(0, matches.length - 1))
-  const scrollToMatch = (match: SearchMatch) => scrollTo(searchableLines[match.logical].line, match)
+  const scrollToMatch = (match: SearchMatch) => scrollTo(logicalRows[match.logical].line, match)
   const commitSearch = (query: string) => {
     const first = findMatches(query)[0]
     setSearch({ query: query.trim(), index: 0 })
@@ -224,10 +219,10 @@ export function DocumentViewer({
 
   useModalInput(
     (input, key) => {
-      if (searchDraft !== null) {
+      if (draftRef.current !== null) {
         if (key.escape) return setSearchDraft(null)
-        if (key.return) return commitSearch(searchDraft)
-        handleSingleLineTextKey(input, key, searchDraft, { onChange: setSearchDraft })
+        if (key.return) return commitSearch(draftRef.current)
+        handleSingleLineTextKey(input, key, draftRef.current, { onChange: setSearchDraft })
         return
       }
       if (input === "t" && !key.ctrl && !key.meta && onCompanions) return onCompanions()
@@ -259,8 +254,8 @@ export function DocumentViewer({
     },
     {
       onPaste: (text) => {
-        if (searchDraft !== null)
-          pasteSingleLineText(text, searchDraft, { onChange: setSearchDraft })
+        if (draftRef.current !== null)
+          pasteSingleLineText(text, draftRef.current, { onChange: setSearchDraft })
       },
     }
   )

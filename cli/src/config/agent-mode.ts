@@ -163,6 +163,7 @@ export function parseInteroperableModeJson(
   const mapped: Record<string, unknown> = { ...parameters.data }
   for (const [key, value] of Object.entries(candidate)) {
     if (value === undefined) continue
+    if (key === "providerOverride") ignoredFields.push(key)
     if (Object.hasOwn(modeParameters.shape, key) || Object.hasOwn(modeOverrides.shape, key))
       continue
     if ((GUI_ONLY_MODE_KEYS as readonly string[]).includes(key)) {

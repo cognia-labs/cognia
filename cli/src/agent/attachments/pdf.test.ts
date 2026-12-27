@@ -50,6 +50,19 @@ describe("resolvePdfRef", () => {
     expect(r).toEqual({ kind: "text", text: '<file path="spec.pdf">\n# OCR\'d\n</file>' })
   })
 
+  it("uses the configured OCR fallback only for the text-only DeepSeek alias", async () => {
+    const runOcr = jest.fn(async () => ({ ok: true as const, text: "Extracted" }))
+    const deps = { isAnthropic: false, model: "deepseek-chat", ...fileDeps(bytes), runOcr }
+    await expect(
+      resolvePdfRef("spec.pdf", "/w", { ...deps, provider: "nano-gpt" })
+    ).resolves.toMatchObject({ kind: "block" })
+    expect(runOcr).not.toHaveBeenCalled()
+    await expect(
+      resolvePdfRef("spec.pdf", "/w", { ...deps, provider: "deepseek" })
+    ).resolves.toMatchObject({ kind: "text", text: expect.stringContaining("Extracted") })
+    expect(runOcr).toHaveBeenCalledWith(bytes, "application/pdf")
+  })
+
   it("reports failure when reading bytes throws on an existing file", async () => {
     const r = await resolvePdfRef("x.pdf", "/w", {
       isAnthropic: true,
@@ -74,9 +87,7 @@ describe("resolvePdfRef", () => {
     expect(r.kind).toBe("block")
   })
 
-  it("defaults the OCR key resolver to null when none is supplied", async () => {
-    // No anthropicKey and no runOcr → default runOcr with the `() => null`
-    // fallback key resolver → real OCR runner fails closed for non-text PDFs.
+  it("fails closed for a non-text PDF when no vision provider is configured", async () => {
     const r = await resolvePdfRef("rel.pdf", "/w", {
       isAnthropic: false,
       provider: "acme",
@@ -84,7 +95,7 @@ describe("resolvePdfRef", () => {
       isFile: () => true,
       readFileBytes: () => bytes,
     })
-    expect(r).toEqual({ kind: "failed", reason: "no-anthropic-key" })
+    expect(r).toEqual({ kind: "failed", reason: "no-vision-ocr-key" })
   })
 
   it("extracts text locally from standard text PDFs without requiring an Anthropic key (P72)", async () => {
@@ -119,9 +130,9 @@ describe("resolvePdfRef", () => {
       provider: "acme",
       model: "acme-text-only-1",
       ...fileDeps(bytes),
-      runOcr: async () => ({ ok: false, reason: "no-anthropic-key" }),
+      runOcr: async () => ({ ok: false, reason: "no-vision-ocr-key" }),
     })
-    expect(r).toEqual({ kind: "failed", reason: "no-anthropic-key" })
+    expect(r).toEqual({ kind: "failed", reason: "no-vision-ocr-key" })
   })
 
   // Default runOcr (no injection): the real OCR runner fails closed without an
@@ -131,10 +142,9 @@ describe("resolvePdfRef", () => {
       isAnthropic: false,
       provider: "acme",
       model: "acme-text-only-1",
-      anthropicKey: () => null,
       ...fileDeps(bytes),
     })
-    expect(r).toEqual({ kind: "failed", reason: "no-anthropic-key" })
+    expect(r).toEqual({ kind: "failed", reason: "no-vision-ocr-key" })
   })
 
   it("reads real bytes for a native block and reports a real missing file (default fs)", async () => {

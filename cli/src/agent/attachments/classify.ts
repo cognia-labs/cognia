@@ -103,7 +103,7 @@ const UNSPACED_SCRIPT = new RegExp(`[${UNSPACED_SCRIPT_CHAR}]`, "u")
 // A bare path may contain `@` (`node_modules/@types/…`), but an `@` right after
 // CJK text opens the next reference: `看@a.ts和@b.ts` is two files.
 const FILE_REF = new RegExp(
-  String.raw`@"([^"\n]+)"|@((?:[^\s"@]|(?<![${UNSPACED_SCRIPT_CHAR}])@)+\.[A-Za-z0-9]+)`,
+  String.raw`@"((?:\\"|[^"\n])+)"|@((?:[^\s"@]|(?<![${UNSPACED_SCRIPT_CHAR}])@)+\.[A-Za-z0-9]+)`,
   "gu"
 )
 /** A letter, digit or address/identifier punctuation glued to an `@` makes it ordinary text. */
@@ -128,8 +128,10 @@ export function extractFileRefSpans(
     const start = m.index
     // An @ embedded in an email, URL, or identifier is ordinary text, not a file request.
     if (!atStartsReference(prompt, start)) continue
-    const ref = (m[1] ?? m[2] ?? "").trim()
-    if (!ref || SKILL_OR_AGENT.test(ref)) continue
+    // Quotes delimit an exact filesystem name. Removing a leading or trailing
+    // space can silently redirect a completion to a different file.
+    const ref = m[1]?.replaceAll('\\"', '"') ?? m[2]?.trim()
+    if (!ref?.trim() || SKILL_OR_AGENT.test(ref)) continue
     refs.push({ ref, start, end: start + m[0].length })
   }
   return refs

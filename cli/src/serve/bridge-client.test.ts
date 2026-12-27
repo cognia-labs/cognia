@@ -226,6 +226,80 @@ describe("BridgeClient", () => {
     expect(received).toHaveLength(1)
   })
 
+  describe("a request that arrives while the runtimes are starting", () => {
+    const EVENT = "companion://sync-pull-request"
+    const request = (id: string) => ({
+      v: BRIDGE_PROTOCOL_VERSION,
+      type: "event" as const,
+      event: EVENT,
+      payload: { request_id: id },
+    })
+    function starting() {
+      const state = { bootstrapped: false, at: 1_000 }
+      const log = jest.fn<void, [string, string]>()
+      const h = makeClient({
+        log,
+        now: () => state.at,
+        runtimeHealth: () => ({
+          bootstrapped: state.bootstrapped,
+          failedRequiredRuntimes: [],
+          restartingRequiredRuntimes: [],
+        }),
+      })
+      const listen = async () => {
+        const received: unknown[] = []
+        await h.client.listen(EVENT, (e) => received.push(e.payload))
+        return received
+      }
+      return { ...h, h, state, log, listen }
+    }
+    const unanswered = (log: jest.Mock) =>
+      log.mock.calls.filter(([level, text]) => level === "warn" && text.includes(EVENT))
+
+    // The browser re-read its data the moment a restarted Host's bridge was up,
+    // 0.2 s before the sync source listened, and waited thirty seconds.
+    it("reaches the runtime that answers it, in order and once", async () => {
+      const { h, log, listen } = starting()
+      await handshake(h)
+      h.sockets[0].serverSend(request("r1"))
+      h.sockets[0].serverSend(request("r2"))
+      expect(await listen()).toEqual([{ request_id: "r1" }, { request_id: "r2" }])
+      expect(await listen()).toEqual([])
+      expect(unanswered(log)).toEqual([])
+    })
+
+    it("is not run after the server has told the caller it failed", async () => {
+      const { h, state, log, listen } = starting()
+      await handshake(h)
+      h.sockets[0].serverSend(request("late"))
+      state.at += 8_001
+      expect(await listen()).toEqual([])
+      expect(unanswered(log)).toHaveLength(1)
+    })
+
+    it("goes with the socket it came over", async () => {
+      const { h, listen } = starting()
+      await handshake(h)
+      h.sockets[0].serverSend(request("r1"))
+      h.sockets[0].fire("close", {})
+      expect(await listen()).toEqual([])
+    })
+
+    it("is bounded, and reported when no runtime wanted it", async () => {
+      const { h, state, log, listen } = starting()
+      await handshake(h)
+      for (let i = 0; i < 129; i += 1) h.sockets[0].serverSend(request(`r${i}`))
+      expect(unanswered(log)).toHaveLength(1)
+      state.bootstrapped = true
+      h.client.publishRuntimeStatus()
+      expect(unanswered(log)).toHaveLength(129)
+      expect(await listen()).toEqual([])
+      // From here on an event nobody listens to is reported at once, as before.
+      h.sockets[0].serverSend({ ...request("r"), event: "companion://unknown" })
+      expect(log).toHaveBeenCalledWith("warn", "bridge: no handler for event companion://unknown")
+    })
+  })
+
   it("invoke sends the respond frame with the args verbatim", async () => {
     const h = makeClient()
     await handshake(h)

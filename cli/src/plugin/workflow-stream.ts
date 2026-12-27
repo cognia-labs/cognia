@@ -5,6 +5,7 @@ import { isSquadRunPart } from "@/lib/chat/parts-extensions"
 import { getAgentTeamRun, listAgentTeamChildRuns } from "@/lib/db/agent-team-runtime"
 import { getExecutionRun, listVisibleExecutionRunEvents } from "@/lib/db/execution-runs"
 import { dispatchRunControl, type RunControlOutcome } from "@/lib/execution/run-control-dispatch"
+import { readSquadRunReport } from "@/lib/squads/squad/squad-run-report"
 import { squadRunSteps } from "@/lib/squads/squad/squad-run-steps"
 import type {
   WorkflowTarget,
@@ -142,6 +143,12 @@ export function createWorkflowStream({ sessionId, squadId, store, send, leaseKey
       Partial<{ sessionId: string; squadId: string; key: string }> | undefined
     if (!ref || ref.squadId !== squadId || ref.sessionId !== sessionId) return
     const steps = await readSteps(runId, run.sourceId, squadId)
+    // The roster's latest answer can belong to a different run. Only project
+    // this run's terminal report while its original lease is still attached.
+    const report =
+      ref.key === leaseKey && run.status === "completed"
+        ? (await readSquadRunReport(run.sourceId)).text
+        : undefined
     return {
       kind: "squad",
       runId,
@@ -149,6 +156,7 @@ export function createWorkflowStream({ sessionId, squadId, store, send, leaseKey
       squadId,
       status: run.status,
       steps,
+      ...(report ? { report: displayText(report) } : {}),
       allowedActions:
         ref.key === leaseKey && !isTerminalRunStatus(run.status)
           ? actions.filter((action) => run.latestSnapshot?.allowedActions.includes(action))

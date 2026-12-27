@@ -1,4 +1,4 @@
-import { ocrExtractText } from "./ocr"
+import { ocrExtractText, visionProvidersOf } from "./ocr"
 import type { ExtractDeps } from "@cognia/ocr"
 import { DEFAULT_VISION_PROMPT } from "@cognia/ocr/providers/_llm-vision"
 import type { OcrInput, OcrResult } from "@cognia/ocr/types"
@@ -9,6 +9,8 @@ import {
   buildPromptOverrideSnapshot,
 } from "@/lib/prompts/snapshot"
 
+const anthropic = (id: string) => (id === "anthropic" ? { apiKey: "sk-test" } : null)
+
 const fakeResult = (combinedMarkdown: string): OcrResult =>
   ({ combinedMarkdown, combinedText: combinedMarkdown }) as unknown as OcrResult
 
@@ -16,7 +18,7 @@ describe("ocrExtractText", () => {
   it("passes a data-url source and returns combined markdown", async () => {
     let seenInput: OcrInput | undefined
     const r = await ocrExtractText(new Uint8Array([0x25, 0x50]).buffer, "application/pdf", {
-      anthropicKey: () => "sk-test",
+      visionProvider: anthropic,
       extract: async (input) => {
         seenInput = input
         return fakeResult("# Extracted")
@@ -32,17 +34,16 @@ describe("ocrExtractText", () => {
     expect(seenInput?.providerId).toBe("anthropic-vision")
   })
 
-  it("fails closed with no Anthropic key", async () => {
+  it("fails closed with no vision provider", async () => {
     const r = await ocrExtractText(new ArrayBuffer(2), "application/pdf", {
-      anthropicKey: () => null,
       extract: async () => fakeResult("x"),
     })
-    expect(r).toEqual({ ok: false, reason: "no-anthropic-key" })
+    expect(r).toEqual({ ok: false, reason: "no-vision-ocr-key" })
   })
 
   it("fails when extract throws", async () => {
     const r = await ocrExtractText(new ArrayBuffer(2), "application/pdf", {
-      anthropicKey: () => "sk-test",
+      visionProvider: anthropic,
       extract: async () => {
         throw new Error("provider 500")
       },
@@ -52,7 +53,7 @@ describe("ocrExtractText", () => {
 
   it("uses combinedText when combinedMarkdown is empty", async () => {
     const r = await ocrExtractText(new ArrayBuffer(2), "image/png", {
-      anthropicKey: () => "k",
+      visionProvider: anthropic,
       extract: async () =>
         ({ combinedMarkdown: "", combinedText: "plain text" }) as unknown as OcrResult,
     })
@@ -61,7 +62,7 @@ describe("ocrExtractText", () => {
 
   it("fails when extract yields empty text", async () => {
     const r = await ocrExtractText(new ArrayBuffer(2), "application/pdf", {
-      anthropicKey: () => "sk-test",
+      visionProvider: anthropic,
       extract: async () => fakeResult("   "),
     })
     expect(r).toEqual({ ok: false, reason: "empty" })
@@ -69,26 +70,46 @@ describe("ocrExtractText", () => {
 
   it("fails empty when both markdown and text are blank", async () => {
     const r = await ocrExtractText(new ArrayBuffer(2), "image/png", {
-      anthropicKey: () => "k",
+      visionProvider: anthropic,
       extract: async () => ({ combinedMarkdown: "", combinedText: "" }) as unknown as OcrResult,
     })
     expect(r).toEqual({ ok: false, reason: "empty" })
   })
 
-  it("builds a credentials resolver that surfaces the Anthropic key", async () => {
-    let resolvedKey: string | null = "unset"
+  it("runs the active provider's vision model on that provider's own connection only", async () => {
+    let seen: unknown
     await ocrExtractText(new ArrayBuffer(2), "application/pdf", {
-      anthropicKey: () => "sk-main",
-      extract: async (_input, deps) => {
-        const creds = await deps.credentialsResolver("anthropic-vision", [])
-        resolvedKey = (await creds.getMainProviderKey?.("anthropic")) ?? null
-        const other = (await creds.getMainProviderKey?.("openai")) ?? null
-        expect(other).toBeNull()
-        expect(deps.registry.get("anthropic-vision")?.id).toBe("anthropic-vision")
+      visionProvider: visionProvidersOf({
+        providers: {
+          anthropic: { apiKey: "sk-ant" },
+          openai: { apiKey: "sk-relay", baseURL: "https://relay.example.com/v1" },
+        },
+      } as never),
+      preferredProvider: "openai",
+      extract: async (input, deps) => {
+        const creds = await deps.credentialsResolver(input.providerId!, [])
+        seen = {
+          provider: input.providerId,
+          openai: await creds.getMainProviderConnection?.("openai"),
+          anthropic: await creds.getMainProviderConnection?.("anthropic"),
+        }
         return fakeResult("ok")
       },
     })
-    expect(resolvedKey).toBe("sk-main")
+    expect(seen).toEqual({
+      provider: "openai-vision",
+      openai: { apiKey: "sk-relay", baseURL: "https://relay.example.com/v1" },
+      anthropic: null,
+    })
+  })
+
+  it("passes over an entry that speaks another protocol", () => {
+    const lookup = visionProvidersOf({
+      providers: { anthropic: { apiKey: "k", protocol: "openai" }, gemini: { apiKey: "g" } },
+    } as never)
+    expect(lookup("anthropic")).toBeNull()
+    expect(lookup("openai")).toBeNull()
+    expect(lookup("google")).toEqual({ apiKey: "g" })
   })
 })
 
@@ -101,7 +122,7 @@ describe("ocrExtractText page prompt", () => {
   async function seenPrompt(): Promise<unknown> {
     let deps: ExtractDeps | undefined
     await ocrExtractText(new ArrayBuffer(2), "image/png", {
-      anthropicKey: () => "sk-test",
+      visionProvider: anthropic,
       extract: async (_input, extractDeps) => {
         deps = extractDeps
         return fakeResult("text")

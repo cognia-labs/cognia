@@ -16,7 +16,7 @@ import path from "node:path"
 import type { SendContentBlock } from "@cognia/agent-config-types"
 import { encodeImageBlock as realEncodeImageBlock } from "../image-input"
 import { modelSupportsImageInput } from "./model-modalities"
-import { ocrExtractText, type OcrRunResult } from "./ocr"
+import { ocrExtractText, type OcrRunResult, type VisionProviderLookup } from "./ocr"
 
 type ImageBlock = Extract<SendContentBlock, { type: "image" }>
 
@@ -33,12 +33,8 @@ export interface ImageDeps {
   isAnthropic: boolean
   provider: string
   model: string
-  /** Resolves the Anthropic API key for the OCR fallback. */
-  anthropicKey?: () => string | null
-  /** Optional OpenAI API key for multi-provider OCR fallback. */
-  openaiKey?: () => string | null
-  /** Optional Google/Gemini API key for multi-provider OCR fallback. */
-  geminiKey?: () => string | null
+  /** The configured providers the OCR fallback may run on. */
+  visionProvider?: VisionProviderLookup
   /** Injectable image-block encoder; defaults to the real `encodeImageBlock`. */
   encodeImageBlock?: (ref: string, cwd: string) => ImageBlock | null
   readFileBytes?: (absPath: string) => ArrayBuffer
@@ -100,9 +96,7 @@ export async function resolveImageRef(
     deps.runOcr ??
     ((d: ArrayBuffer, mime: string) =>
       ocrExtractText(d, mime, {
-        anthropicKey: deps.anthropicKey ?? (() => null),
-        ...(deps.openaiKey ? { openaiKey: deps.openaiKey } : {}),
-        ...(deps.geminiKey ? { geminiKey: deps.geminiKey } : {}),
+        visionProvider: deps.visionProvider,
         preferredProvider: deps.provider,
       }))
   const ocr = await runOcr(data, mediaType)

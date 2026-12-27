@@ -105,7 +105,7 @@ export function buildContextReport(
     lines.push(
       t("report.cacheRead", { tokens: tokens(usage?.cacheReadInputTokens) }),
       t("report.cacheWrite", { tokens: tokens(usage?.cacheCreationInputTokens) }),
-      t("report.fresh", { tokens: tokens(usage?.contextInputTokens ?? usage?.inputTokens) })
+      t("report.fresh", { tokens: tokens(usage?.inputTokens) })
     )
     if (valid(usage?.cacheCreation5mInputTokens))
       lines.push(t("report.cache5m", { tokens: tokens(usage.cacheCreation5mInputTokens) }))

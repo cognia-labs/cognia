@@ -34,6 +34,9 @@ jest.mock("@/lib/ai/agent/execution/run-and-capture", () => ({
 jest.mock("@/lib/ai/agent/execution/sidecar-client", () => ({
   closeSession: jest.fn(async () => undefined),
 }))
+jest.mock("@/lib/ai/agent/external/manager", () => ({
+  getExternalAgentManager: jest.fn(),
+}))
 jest.mock("../plugin/plugin-tool-dispatch", () => ({
   subscribePluginToolDispatch: jest.fn(async () => jest.fn()),
 }))
@@ -1151,6 +1154,98 @@ describe("runCliSubagent Prompt Center overrides (ADR-0236)", () => {
 })
 
 describe("runCliSubagent external preset enforcement (F06)", () => {
+  const externalDeps = (config: ResolvedConfig): RunCliSubagentDeps => ({
+    config,
+    home: "/h",
+    cwd: "/work",
+    gate: createPermissionGate({ yes: true }),
+    mcpServers: [],
+    approvedTools: new Set(),
+    disabledMcpTools: new Set(["mcp__repo__push"]),
+  })
+
+  it.each([true, false])(
+    "enforces the CLI policy on the actual external launch (existing=%s)",
+    async (existing) => {
+      const { getExternalAgentManager } = jest.requireMock("@/lib/ai/agent/external/manager")
+      const addAgent = jest.fn()
+      const execute = jest.fn().mockResolvedValue({ success: true, finalResponse: "ok" })
+      getExternalAgentManager.mockReturnValue({
+        getAllAgents: () =>
+          existing
+            ? [{ config: { id: "codex", process: { command: "codex" }, protocol: "acp" } }]
+            : [],
+        addAgent,
+        execute,
+      })
+      const config = cfg({
+        disabledTools: ["Write", "Bash"],
+        allowedTools: ["Read", "Write"],
+        ...(existing
+          ? {
+              sandbox: {
+                enabled: true,
+                policy: { network: "allowlist", networkAllowlist: ["api.example.com"] },
+              },
+            }
+          : {}),
+      })
+      await runCliSubagent(
+        def({
+          externalPresetId: "codex",
+          tools: ["Read", "Edit"],
+          disallowedTools: ["Bash", "Edit"],
+        }),
+        "inspect",
+        "parent",
+        externalDeps(config)
+      )
+      if (existing) expect(addAgent).not.toHaveBeenCalled()
+      else expect(addAgent).toHaveBeenCalledWith(expect.any(Object), { connect: false })
+      expect(execute).toHaveBeenCalledWith(
+        expect.any(String),
+        "inspect",
+        expect.objectContaining({
+          workingDirectory: "/work",
+          permissionCeiling: expect.objectContaining({
+            allowedTools: ["Read"],
+            disallowedTools: expect.arrayContaining(["Write", "Bash", "Edit", "mcp__repo__push"]),
+          }),
+          context: {
+            custom: {
+              sandboxPolicyOverride: {
+                readableScope: "workspace",
+                ...(existing
+                  ? { network: "allowlist", allowedHosts: ["api.example.com"] }
+                  : { network: "off" }),
+              },
+            },
+          },
+        })
+      )
+      expect(execute.mock.calls[0]?.[2]?.permissionCeiling).not.toHaveProperty("sandboxPolicy")
+    }
+  )
+
+  it.each([
+    ["opencode-remote", { enabled: true, policy: { network: "off" as const } }],
+    ["codex", { enabled: true, tier: "microvm" as const }],
+    ["codex", { enabled: true, policy: { maxCpuSeconds: 5 } }],
+    ["codex", { enabled: true, policy: { writableRoots: ["/work/narrower"] } }],
+  ] satisfies [string, ResolvedConfig["sandbox"]][])(
+    "rejects unrepresentable sandbox ceilings for %s before dispatch",
+    async (externalPresetId, sandbox) => {
+      const executeExternal = jest.fn(async () => ({ text: "unexpected" }))
+      await expect(
+        runCliSubagent(def({ externalPresetId }), "inspect", "parent", {
+          ...externalDeps(cfg({ sandbox })),
+          executeExternal,
+        })
+      ).rejects.toThrow(/sandbox/i)
+      expect(executeExternal).not.toHaveBeenCalled()
+    }
+  )
+
   it("routes externalPresetId to external execution instead of inheriting parent builtin capture", async () => {
     const capture = jest.fn(async () => captureResult())
     const executeExternal = jest.fn(async () => ({ text: "from-codex" }))

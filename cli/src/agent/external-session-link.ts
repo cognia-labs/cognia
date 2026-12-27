@@ -14,8 +14,8 @@
  * Stored beside the transcript (`~/.cognia/sessions/<id>.external.json`) so the
  * two are moved, copied and deleted together.
  */
-import { rmSync } from "node:fs"
 import path from "node:path"
+import { createCliTranslator } from "../tui/i18n"
 
 import { SESSIONS_DIR, realTranscriptFs, type TranscriptFs } from "./transcript"
 
@@ -44,8 +44,14 @@ export function externalLinkPath(home: string, sessionId: string): string {
 }
 
 /** A rewind must not continue a native thread containing the discarded turns. */
-export function clearExternalLink(home: string, sessionId: string): void {
-  rmSync(externalLinkPath(home, sessionId), { force: true })
+export function clearExternalLink(
+  home: string,
+  sessionId: string,
+  fsx: TranscriptFs = realTranscriptFs
+): void {
+  const file = externalLinkPath(home, sessionId)
+  if (fsx.remove) fsx.remove(file)
+  else if (fsx.write && fsx.read(file)) fsx.write(file, "")
 }
 
 /** Record (or overwrite) the link. Best-effort: a read-only home must never
@@ -127,10 +133,19 @@ export function resumeContinuityNotice(
   sessionId: string,
   backend: string | undefined,
   supportsResume: boolean,
-  fsx: TranscriptFs = realTranscriptFs
+  fsx: TranscriptFs = realTranscriptFs,
+  hasHistory = true,
+  locale?: string
 ): string | undefined {
   if (!backend || backend === "builtin") return undefined
   const link = readExternalLink(home, sessionId, fsx)
-  if (isResumableLink(link, backend) && supportsResume) return undefined
-  return `Loaded this transcript, but ${backend} does not have it — the conversation above is not visible to it.`
+  if (
+    isResumableLink(link, backend) &&
+    link.contextVersion &&
+    supportsResume &&
+    !link.externalSessionId.startsWith("cognia-gateway:")
+  )
+    return undefined
+  const t = createCliTranslator(locale === "zh-CN" ? "zh-CN" : "en", "cliUiRewind")
+  return t(hasHistory ? "resumeText" : "resumeEmpty", { backend })
 }

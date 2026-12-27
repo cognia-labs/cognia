@@ -41,6 +41,19 @@ const EMPTY_KEY: Key = {
   numLock: false,
 }
 
+/**
+ * Ink can deliver several events between React commits. Handlers advance this
+ * snapshot synchronously, then take the controlled value again on commit
+ * (including when a different request has replaced the one being edited).
+ */
+export function useInputSnapshot<T>(value: T) {
+  const live = useRef(value)
+  useLayoutEffect(() => {
+    live.current = value
+  })
+  return live
+}
+
 export type TuiInputHandler = (input: string, key: Key) => boolean
 /**
  * Receives one bracketed paste as text. Returns true when the paste stops here
@@ -158,6 +171,7 @@ export function installTerminalReportTap(
   const canRelease = typeof candidate.unshift === "function"
   const releaseMs = opts.releaseMs ?? PARTIAL_REPORT_RELEASE_MS
   let carry = ""
+  let inPaste = false
   // Set while a held `ESC [` was handed back to the stream: the next read passes
   // it on instead of holding it again.
   let released = false
@@ -172,36 +186,70 @@ export function installTerminalReportTap(
       if (chunk === null) return null
       cancelRelease()
       const isBuffer = Buffer.isBuffer(chunk)
-      const str = isBuffer ? chunk.toString("utf8") : String(chunk)
-      if (!carry && !str.includes("\x1b[")) {
+      // Reports are ASCII. Keep Buffer reads byte-for-byte reversible even if
+      // a read boundary falls inside a UTF-8 character.
+      const str = isBuffer ? chunk.toString("latin1") : String(chunk)
+      if (!carry && !str.includes("\x1b")) {
         released = false
         if (str.length > 0) sinks.input?.()
         return chunk
       }
-      const mouse = extractSgrMouseSequences(carry + str)
-      // A partial mouse report already follows, so text before it is complete.
-      const focus = extractFocusReports(mouse.text, canRelease && !released && !mouse.carry)
-      if (mouse.mouse.length > 0 || focus.text.length > 0) sinks.input?.()
-      for (const seq of mouse.mouse) sinks.mouse(seq)
+      // Only the bytes outside bracketed paste are terminal reports. Keep
+      // partial delimiters intact across reads, including a lone leading ESC.
+      const source = carry + str
+      carry = ""
+      let text = ""
+      const mouse: string[] = []
+      const focus: Array<"in" | "out"> = []
+      let pos = 0
+      while (pos < source.length) {
+        const marker = inPaste ? "\x1b[201~" : "\x1b[200~"
+        const boundary = source.indexOf(marker, pos)
+        let end = boundary < 0 ? source.length : boundary
+        if (boundary < 0 && (inPaste || (canRelease && !released))) {
+          const esc = source.lastIndexOf("\x1b")
+          if (esc >= pos && marker.startsWith(source.slice(esc))) {
+            carry = source.slice(esc)
+            end = esc
+          }
+        }
+        const part = source.slice(pos, end)
+        if (inPaste) text += part
+        else {
+          const m = extractSgrMouseSequences(part)
+          const f = extractFocusReports(m.text, false)
+          mouse.push(...m.mouse)
+          focus.push(...f.focus)
+          text += f.text
+          if (boundary < 0 && !carry) carry = m.carry
+          else text += m.carry
+        }
+        if (boundary < 0) break
+        text += marker
+        inPaste = !inPaste
+        pos = end + marker.length
+      }
+      if (mouse.length > 0 || text.length > 0) sinks.input?.()
+      for (const seq of mouse) sinks.mouse(seq)
       released = false
-      for (const event of focus.focus) sinks.focus(event)
-      carry = mouse.carry || focus.carry
-      if (focus.carry) {
+      for (const event of focus) sinks.focus(event)
+      if (!inPaste && carry && canRelease && !carry.startsWith("\x1b[<")) {
+        const held = carry
         releaseTimer = setTimeout(() => {
           releaseTimer = null
-          if (carry !== focus.carry) return
+          if (carry !== held) return
           carry = ""
           released = true
           try {
-            candidate.unshift!(focus.carry)
+            candidate.unshift!(held)
           } catch {
             // The stream already ended; there is no reader left for the byte pair.
           }
         }, releaseMs)
         ;(releaseTimer as unknown as { unref?: () => void }).unref?.()
       }
-      if (focus.text.length > 0) {
-        return isBuffer ? Buffer.from(focus.text, "utf8") : focus.text
+      if (text.length > 0) {
+        return isBuffer ? Buffer.from(text, "latin1") : text
       }
       // Only report bytes arrived in this chunk; keep draining `origRead` so
       // Ink's `while ((chunk = stdin.read()) !== null)` does not stall if
@@ -423,6 +471,16 @@ export function useGlobalInput(
   options: CapturedInputOptions = {}
 ): void {
   useCapturedInput(handler, TUI_INPUT_PRIORITY.global, options)
+}
+
+/** A nested modal can consume Escape ahead of the global interrupt route.
+ * Without a router the modal's own key handler is the sole listener. */
+export function useModalEscape(closeNested: () => boolean): void {
+  const router = useContext(InputRouterContext)
+  useTuiInput((_input, key) => key.escape && closeNested(), {
+    priority: TUI_INPUT_PRIORITY.critical + 1,
+    isActive: router !== null,
+  })
 }
 
 export function useCriticalInput(

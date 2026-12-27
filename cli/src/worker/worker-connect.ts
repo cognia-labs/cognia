@@ -18,7 +18,6 @@ import { REMOTE_WORKER_POLICY_CAPABILITY } from "@/lib/squads/workers/remote-wor
 import type { CompanionConfig } from "@/lib/tauri/companion-storage"
 import {
   CompanionApiError,
-  invalidateCompanionAccessToken,
   issueSocketTicket,
   registerCompanionWorker,
 } from "@/lib/tauri/companion-auth"
@@ -213,27 +212,6 @@ function holdReleased(hold: WorkerHold, signal?: AbortSignal): Promise<void> {
   })
 }
 
-async function issueWorkerTicket(
-  options: WorkerConnectOptions,
-  identity: CompanionConfig,
-  transport: CompanionWorkerTransport
-): Promise<{ ticket: string }> {
-  const issue = () =>
-    (options.issueTicket ?? issueSocketTicket)(identity, "worker", transport.fetch, {
-      signal: options.signal,
-      timeoutMs: TICKET_TIMEOUT_MS,
-    })
-  try {
-    return await issue()
-  } catch (error) {
-    if (companionRefusal(error)?.status !== 401) throw error
-    // The cached access token may be from before a Host restart. A new one is
-    // the device proving itself again, so a second refusal is final.
-    invalidateCompanionAccessToken(identity.deviceId)
-    return issue()
-  }
-}
-
 async function serveWorkerConnection(
   options: WorkerConnectOptions,
   identity: CompanionConfig,
@@ -242,7 +220,12 @@ async function serveWorkerConnection(
   onOpen: () => void
 ): Promise<void> {
   const now = options.now ?? Date.now
-  const ticket = await issueWorkerTicket(options, identity, transport)
+  const ticket = await (options.issueTicket ?? issueSocketTicket)(
+    identity,
+    "worker",
+    transport.fetch,
+    { signal: options.signal, timeoutMs: TICKET_TIMEOUT_MS }
+  )
   const url = workerSocketUrl(identity.baseUrl, ticket.ticket)
   const socket = options.wsFactory
     ? options.wsFactory(url)

@@ -10,9 +10,18 @@
  * instruction (Claude Code's `# Compact instructions` parity), e.g.
  * `/compact keep the file paths`.
  */
+import { createCliTranslator } from "../i18n"
 import type { CommandContext, CommandEffect } from "./types"
 
 export function buildCompactEffect(ctx: CommandContext): CommandEffect {
   const focus = ctx.args.trim()
-  return { kind: "compact", focus: focus || undefined }
+  if (!/^--from(?:\s|=|$)/.test(focus)) return { kind: "compact", focus: focus || undefined }
+  const range = /^--from(?:\s+|=)#?(\d+)(?:\s+([\s\S]*))?$/.exec(focus)
+  if (!range || !Number.isSafeInteger(Number(range[1]))) {
+    return {
+      kind: "notice",
+      message: createCliTranslator(ctx.config.locale, "cliUiContext")("range.syntax"),
+    }
+  }
+  return { kind: "compact", fromCheckpoint: Number(range[1]), focus: range[2] }
 }

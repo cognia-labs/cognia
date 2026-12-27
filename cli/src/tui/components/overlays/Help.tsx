@@ -100,7 +100,10 @@ export function Help({
           })}
         </Text>
         <Text color={theme.muted} dimColor>
-          {t("steering")}
+          {t("stashDraft", { key: formatKeySpec(bindings.stashDraft) })}
+        </Text>
+        <Text color={theme.muted} dimColor>
+          {t("steering", { queue: formatKeySpec(bindings.queueSubmit) })}
         </Text>
         <Text color={theme.muted} dimColor>
           {fallback ? t("terminal", { alternate: formatKeySpec(fallback) }) : t("terminalCustom")}

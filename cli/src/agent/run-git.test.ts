@@ -114,3 +114,12 @@ it("preserves timeout errors for callers that accept diff exit code 1", async ()
   expect(timeout.code).not.toBe(0)
   expect(timeout.error).toBeTruthy()
 })
+
+it("cancels a pending review command through the child signal", async () => {
+  const controller = new AbortController()
+  const pending = runExec(process.execPath, ["-e", "setTimeout(()=>{},400)"], {
+    signal: controller.signal,
+  })
+  controller.abort()
+  expect((await pending).error).toMatch(/abort/i)
+})

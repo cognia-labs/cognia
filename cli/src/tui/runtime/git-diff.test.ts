@@ -6,6 +6,16 @@ import {
   gitDiffFileStats,
 } from "./git-diff"
 
+// Explicitly visit every file in the exhaustive patch-content fixtures.
+async function reviewAll(...args: Parameters<typeof loadGitDiff>) {
+  const result = await loadGitDiff(...args)
+  for (const file of result.files) {
+    if (file.loadPatch?.untracked)
+      file.untracked = await file.loadPatch.untracked(new AbortController().signal)
+  }
+  return result
+}
+
 const UNSTAGED = `diff --git a/foo.ts b/foo.ts
 index 111..222 100644
 --- a/foo.ts
@@ -94,7 +104,7 @@ describe("git review inventory", () => {
       writeFileSync(join(cwd, "binary.bin"), Buffer.from([0, 1, 2, 3]))
       const { runExec } = await import("../../agent/run-git")
       const commands: string[][] = []
-      const result = await loadGitDiff(join(cwd, "subdir"), undefined, async (file, args, opts) => {
+      const result = await reviewAll(join(cwd, "subdir"), undefined, async (file, args, opts) => {
         commands.push(args)
         // Keep this fixture independent of the developer's global Git config.
         return runExec(file, args, {
@@ -190,7 +200,7 @@ it("propagates git failures instead of claiming a clean tree", async () => {
   ).rejects.toThrow("failed (127)")
 })
 
-it("does not show a partial review after a listed new file disappears", async () => {
+it("reports a preview failure after a listed new file disappears", async () => {
   const { runExec } = await import("../../agent/run-git")
   const { mkdtempSync, writeFileSync, rmSync } = await import("node:fs")
   const { tmpdir } = await import("node:os")
@@ -200,7 +210,7 @@ it("does not show a partial review after a listed new file disappears", async ()
     await runExec("git", ["init", "--quiet"], { cwd })
     writeFileSync(join(cwd, "vanish.txt"), "content")
     await expect(
-      loadGitDiff(cwd, undefined, async (file, args, opts) => {
+      reviewAll(cwd, undefined, async (file, args, opts) => {
         if (args.includes("--no-index")) rmSync(join(cwd, "vanish.txt"))
         return runExec(file, args, opts)
       })
@@ -320,7 +330,7 @@ it("preserves empty untracked files when Git omits their patch without inventing
   })
   try {
     writeFileSync(join(cwd, path), "")
-    const review = await loadGitDiff(cwd, undefined, exec)
+    const review = await reviewAll(cwd, undefined, exec)
     expect(review.files[0].path).toBe(path)
     expect(review.files[0].untracked).toContain("new file mode 100644")
     expect(review.files[0].untracked).not.toContain("@@")
@@ -331,9 +341,9 @@ it("preserves empty untracked files when Git omits their patch without inventing
       hunks: 0,
     })
     writeFileSync(join(cwd, path), "real content")
-    await expect(loadGitDiff(cwd, undefined, exec)).rejects.toThrow("Git returned no patch")
+    await expect(reviewAll(cwd, undefined, exec)).rejects.toThrow("Git returned no patch")
     rmSync(join(cwd, path))
-    await expect(loadGitDiff(cwd, undefined, exec)).rejects.toThrow()
+    await expect(reviewAll(cwd, undefined, exec)).rejects.toThrow()
   } finally {
     rmSync(cwd, { recursive: true, force: true })
   }
@@ -362,7 +372,7 @@ it("keeps nested repositories visible without diffing a directory against /dev/n
       }
     }
     writeFileSync(join(cwd, "ordinary.txt"), "visible change\n")
-    const result = await loadGitDiff(cwd)
+    const result = await reviewAll(cwd)
     expect(result.files.map((file) => file.path)).toEqual(
       ["Cognia/", "committed/", "ordinary.txt"].sort((a, b) => a.localeCompare(b))
     )
@@ -435,7 +445,7 @@ it("preserves a real unmerged file and excludes missing files or escaping symlin
     )
     writeFileSync(join(cwd, "conflict.txt"), "<<<<<<< ours\nleft\n=======\nright\n>>>>>>> theirs\n")
     if (process.platform !== "win32") symlinkSync(tmpdir(), join(cwd, "escape"))
-    const result = await loadGitDiff(cwd)
+    const result = await reviewAll(cwd)
     const byName = (name: string) => result.files.find((file) => file.path === name)
     expect(byName("conflict.txt")?.unstaged).toContain("<<<<<<< ours")
     expect(byName("missing.txt")).toBeDefined()
@@ -444,6 +454,80 @@ it("preserves a real unmerged file and excludes missing files or escaping symlin
       expect(byName("escape")?.untracked).toContain("new file mode 120000")
       expect(byName("escape")?.localPath).toBeUndefined()
     }
+  } finally {
+    rmSync(cwd, { recursive: true, force: true })
+  }
+})
+
+it("lists all untracked paths before reading any patch, isolating oversized files", async () => {
+  const { runExec } = await import("../../agent/run-git")
+  const { mkdtempSync, writeFileSync, rmSync } = await import("node:fs")
+  const { tmpdir } = await import("node:os")
+  const { join } = await import("node:path")
+  const cwd = mkdtempSync(join(tmpdir(), "lazy-diff-"))
+  try {
+    await runExec("git", ["init", "--quiet"], { cwd })
+    writeFileSync(join(cwd, "large.txt"), "x".repeat(17 * 1024 * 1024))
+    writeFileSync(join(cwd, "small.txt"), "preview me")
+    let count = 0
+    const inventory = await loadGitDiff(cwd, undefined, (file, args, opts) => {
+      if (args.includes("--no-index")) count++
+      return runExec(file, args, opts)
+    })
+    expect(count).toBe(0)
+    expect(inventory.files.map((file) => file.path)).toEqual(["large.txt", "small.txt"])
+    await expect(
+      inventory.files[0].loadPatch!.untracked!(new AbortController().signal)
+    ).rejects.toThrow(/maxBuffer/)
+    expect(await inventory.files[1].loadPatch!.untracked!(new AbortController().signal)).toContain(
+      "+preview me"
+    )
+  } finally {
+    rmSync(cwd, { recursive: true, force: true })
+  }
+})
+
+it("keeps deferred previews inside the worktree when a directory is replaced", async () => {
+  if (process.platform === "win32") return
+  const { runExec } = await import("../../agent/run-git")
+  const { mkdtempSync, mkdirSync, symlinkSync, writeFileSync, rmSync } = await import("node:fs")
+  const { tmpdir } = await import("node:os")
+  const { join } = await import("node:path")
+  const base = mkdtempSync(join(tmpdir(), "preview-root-"))
+  const cwd = join(base, "repo")
+  const dir = join(cwd, "dir")
+  try {
+    mkdirSync(dir, { recursive: true })
+    await runExec("git", ["init", "--quiet"], { cwd })
+    writeFileSync(join(dir, "file.txt"), "initial")
+    const review = await loadGitDiff(cwd)
+    rmSync(dir, { recursive: true })
+    writeFileSync(join(base, "file.txt"), "outside")
+    symlinkSync(base, dir)
+    await expect(
+      review.files[0].loadPatch!.untracked!(new AbortController().signal)
+    ).rejects.toThrow(/directory changed/)
+  } finally {
+    rmSync(base, { recursive: true, force: true })
+  }
+})
+
+it("keeps a small tracked patch readable when the aggregate exceeds the capture budget", async () => {
+  const { runExec } = await import("../../agent/run-git")
+  const { mkdtempSync, writeFileSync, rmSync } = await import("node:fs")
+  const { tmpdir } = await import("node:os")
+  const { join } = await import("node:path")
+  const cwd = mkdtempSync(join(tmpdir(), "tracked-diff-"))
+  try {
+    await runExec("git", ["init", "--quiet"], { cwd })
+    writeFileSync(join(cwd, "large.txt"), "x".repeat(17 * 1024 * 1024))
+    writeFileSync(join(cwd, "small.txt"), "keep staged change")
+    await runExec("git", ["add", "--", "large.txt", "small.txt"], { cwd })
+    const inventory = await loadGitDiff(cwd)
+    expect(inventory.files.map((it) => it.path)).toEqual(["large.txt", "small.txt"])
+    const signal = new AbortController().signal
+    await expect(inventory.files[0].loadPatch!.staged!(signal)).rejects.toThrow(/16 MiB/)
+    expect(await inventory.files[1].loadPatch!.staged!(signal)).toContain("+keep staged change")
   } finally {
     rmSync(cwd, { recursive: true, force: true })
   }

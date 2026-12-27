@@ -18,6 +18,10 @@ import { createCliTranslator, type CliLocale } from "../i18n"
 /** Matches one mention token, `@skill:<id>` or `@agent:<id>` (id is non-space). */
 const MENTION_TOKEN = /@(skill|agent):(\S+)/g
 
+export function hasActionableMentions(text: string): boolean {
+  return !text.matchAll(MENTION_TOKEN).next().done
+}
+
 type MentionKind = "skill" | "agent"
 
 export interface MentionPreprocessDeps {

@@ -1,13 +1,15 @@
-import { execFile, execFileSync } from "node:child_process"
+import { spawn } from "node:child_process"
+import { setImmediate as yieldToInput } from "node:timers/promises"
+import ignore, { type Ignore } from "ignore"
 import fs from "node:fs"
 import path from "node:path"
-import { fuzzyFilter } from "../runtime/fuzzy-filter"
+import { fuzzyScore, NO_MATCH } from "../runtime/fuzzy-filter"
 
 /**
  * `@path` file-path completion for the composer. Pure single-directory path
  * completion uses an injected `listDir`; repo-wide recursive fuzzy search
  * (`searchRepoFiles`) uses `rg --files` (respecting `.gitignore`) with a
- * bounded fs walk fallback and short TTL cache.
+ * gitignore-aware async walk fallback and short TTL cache.
  */
 export interface DirEntry {
   name: string
@@ -16,190 +18,147 @@ export interface DirEntry {
 
 export type ListDir = (dir: string) => DirEntry[]
 
-const IGNORED_DIRS = new Set([
-  ".git",
-  "node_modules",
-  ".next",
-  "dist",
-  "out",
-  ".cache",
-  "target",
-  "__pycache__",
-  ".venv",
-])
 const REPO_FILE_CACHE_TTL_MS = 30_000
-const REPO_FILE_MAX_ENTRIES = 8_000
 const REPO_FILE_CACHE_MAX_REPOS = 8
-const repoFileCache = new Map<string, { files: string[]; at: number }>()
-const refreshingRepos = new Set<string>()
-let repoCacheGeneration = 0
-
-function isTimeoutError(error: unknown): boolean {
-  const err = error as (NodeJS.ErrnoException & { killed?: boolean; signal?: string }) | null
-  return Boolean(err && (err.code === "ETIMEDOUT" || (err.killed && err.signal === "SIGTERM")))
+interface FileIndex {
+  files: Promise<string[]>
+  controller: AbortController
+  expires: number
 }
+const indexes = new Map<string, FileIndex>()
 
-function storeCachedRepoFiles(key: string, files: string[], at: number, gen: number): void {
-  if (gen !== repoCacheGeneration) return
-  repoFileCache.delete(key)
-  repoFileCache.set(key, { files, at })
-  if (repoFileCache.size > REPO_FILE_CACHE_MAX_REPOS) {
-    const oldest = repoFileCache.keys().next().value
-    if (oldest !== undefined) repoFileCache.delete(oldest)
-  }
-}
-
-function parseRgFilesOutput(raw: string): string[] {
-  return raw
-    .split(/\r?\n/)
-    .map((line) => line.replace(/\\/g, "/").trim())
-    .filter(Boolean)
-    .slice(0, REPO_FILE_MAX_ENTRIES)
-}
-
-async function walkRepoFilesAsync(root: string): Promise<string[]> {
-  const out: string[] = []
-  const stack = [""]
-  while (stack.length > 0 && out.length < REPO_FILE_MAX_ENTRIES) {
-    const rel = stack.pop()!
-    const abs = rel ? path.join(root, rel) : root
-    let entries: fs.Dirent[]
-    try {
-      entries = await fs.promises.readdir(abs, { withFileTypes: true })
-    } catch {
-      continue
+/** rg is optional on installed CLIs. Apply the closest matching rule before
+ * visiting a child, including negations in nested .gitignore files. */
+export async function walkRepoFiles(root: string, signal: AbortSignal): Promise<string[]> {
+  const paths: string[] = []
+  type Rules = { prefix: string; matcher: Ignore }[]
+  async function visit(prefix: string, parent: Rules) {
+    if (signal.aborted) return
+    const dir = path.join(root, prefix)
+    const entries = await fs.promises.readdir(dir, { withFileTypes: true })
+    let rules = parent
+    for (const name of [".gitignore", ".ignore", ".rgignore"]) {
+      if (!entries.some((e) => e.isFile() && e.name === name)) continue
+      const matcher = ignore().add(await fs.promises.readFile(path.join(dir, name), "utf8"))
+      rules = [{ prefix, matcher }, ...rules]
     }
     for (const entry of entries) {
-      if (out.length >= REPO_FILE_MAX_ENTRIES) break
-      if (entry.name.startsWith(".") && entry.name !== ".cognia" && entry.name !== ".claude")
-        continue
-      const nextRel = rel ? `${rel}/${entry.name}` : entry.name
-      if (entry.isDirectory()) {
-        if (!IGNORED_DIRS.has(entry.name)) stack.push(nextRel)
-      } else if (entry.isFile()) {
-        out.push(nextRel)
+      if (signal.aborted) return
+      if (entry.name.startsWith(".")) continue
+      const rel = prefix + entry.name + (entry.isDirectory() ? "/" : "")
+      let skipped = false
+      for (const { prefix: base, matcher } of rules) {
+        const match = matcher.test(rel.slice(base.length))
+        if (match.unignored || match.ignored) {
+          skipped = match.ignored
+          break
+        }
       }
+      if (skipped) continue
+      if (entry.isDirectory()) await visit(rel, rules)
+      else if (entry.isFile()) paths.push(rel)
     }
   }
-  return out
+  await visit("", [])
+  return paths
 }
 
-function scheduleBackgroundRepoRefresh(key: string): void {
-  if (refreshingRepos.has(key)) return
-  refreshingRepos.add(key)
-  const gen = repoCacheGeneration
-  execFile(
-    "rg",
-    ["--files", "--color=never"],
-    {
-      cwd: key,
-      encoding: "utf8",
-      timeout: 3_000,
-      maxBuffer: 4 * 1024 * 1024,
-    },
-    (error, stdout) => {
-      if (!error && typeof stdout === "string") {
-        storeCachedRepoFiles(key, parseRgFilesOutput(stdout), Date.now(), gen)
-        refreshingRepos.delete(key)
-        return
-      }
-      // On non-timeout errors (missing rg, exit 2, ignore errors), fall back asynchronously.
-      if (!isTimeoutError(error)) {
-        void walkRepoFilesAsync(key)
-          .then((files) => storeCachedRepoFiles(key, files, Date.now(), gen))
-          .finally(() => refreshingRepos.delete(key))
-        return
-      }
-      refreshingRepos.delete(key)
-    }
-  )
+async function scan(cwd: string, signal: AbortSignal): Promise<string[]> {
+  const paths: string[] = []
+  // NUL records preserve whitespace. Consume chunks as they arrive so one
+  // large repository cannot overflow a child_process output buffer.
+  const child = spawn("rg", ["--files", "--null", "--no-require-git", "--color=never"], {
+    cwd,
+    signal,
+    stdio: ["ignore", "pipe", "ignore"],
+  })
+  let tail = ""
+  child.stdout.setEncoding("utf8")
+  child.stdout.on("data", (chunk: string) => {
+    const records = (tail + chunk).split("\0")
+    tail = records.pop()!
+    for (const record of records)
+      paths.push(path.sep === "/" ? record : record.replaceAll(path.sep, "/"))
+  })
+  try {
+    const code = await new Promise<number | null>((resolve, reject) => {
+      child.on("error", reject)
+      child.on("close", resolve)
+    })
+    if (signal.aborted) return []
+    // Exit 1 means no files matched. Never walk ignored files on an empty scan.
+    if (code === 0 || code === 1) return paths
+  } catch (err) {
+    if (signal.aborted) return []
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err
+  }
+  return walkRepoFiles(cwd, signal)
 }
 
-/** Clear cached recursive file indices (called on `/reload` or tests). */
 export function invalidateRepoFileCache(cwd?: string): void {
-  repoCacheGeneration += 1
-  if (cwd === undefined) repoFileCache.clear()
-  else repoFileCache.delete(path.resolve(cwd))
-}
-
-function walkRepoFilesFallback(root: string): string[] {
-  const out: string[] = []
-  const stack = [""]
-  while (stack.length > 0 && out.length < REPO_FILE_MAX_ENTRIES) {
-    const rel = stack.pop()!
-    const abs = rel ? path.join(root, rel) : root
-    let entries: fs.Dirent[]
-    try {
-      entries = fs.readdirSync(abs, { withFileTypes: true })
-    } catch {
-      continue
-    }
-    for (const entry of entries) {
-      if (out.length >= REPO_FILE_MAX_ENTRIES) break
-      if (entry.name.startsWith(".") && entry.name !== ".cognia" && entry.name !== ".claude")
-        continue
-      const nextRel = rel ? `${rel}/${entry.name}` : entry.name
-      if (entry.isDirectory()) {
-        if (!IGNORED_DIRS.has(entry.name)) stack.push(nextRel)
-      } else if (entry.isFile()) {
-        out.push(nextRel)
-      }
-    }
+  for (const key of cwd === undefined ? indexes.keys() : [path.resolve(cwd)]) {
+    indexes.get(key)?.controller.abort()
+    indexes.delete(key)
   }
-  return out
 }
 
-/** List repository files under `cwd` (respecting `.gitignore` via `rg --files`
- * when available, falling back to a bounded fs walk). Uses stale-while-revalidate
- * caching (30s TTL, LRU-bounded) so expired caches never freeze the TUI on keystrokes. */
-export function listRepoFiles(cwd: string, now = Date.now()): string[] {
+/** One traversal per workspace, shared by successive queries. Invalidating
+ * detaches the old promise so its completion cannot overwrite a new index. */
+export function listRepoFiles(cwd: string, now = Date.now()): Promise<string[]> {
   const key = path.resolve(cwd)
-  const cached = repoFileCache.get(key)
-  if (cached) {
-    if (now - cached.at < REPO_FILE_CACHE_TTL_MS) return cached.files
-    // Stale-while-revalidate: serve immediately and refresh off the event loop.
-    scheduleBackgroundRepoRefresh(key)
+  const cached = indexes.get(key)
+  if (cached && cached.expires > now) {
+    indexes.delete(key)
+    indexes.set(key, cached)
     return cached.files
   }
-  let files: string[]
-  const gen = repoCacheGeneration
-  try {
-    const raw = execFileSync("rg", ["--files", "--color=never"], {
-      cwd: key,
-      encoding: "utf8",
-      timeout: 800,
-      maxBuffer: 4 * 1024 * 1024,
-      stdio: ["ignore", "pipe", "ignore"],
-    })
-    files = parseRgFilesOutput(raw)
-  } catch (error) {
-    // Only skip the synchronous fs fallback when `rg` actually timed out;
-    // for missing `rg` or non-timeout errors (e.g. empty/permission exit 1/2),
-    // still fall back cleanly.
-    if (isTimeoutError(error)) {
-      files = []
-      scheduleBackgroundRepoRefresh(key)
-    } else {
-      files = walkRepoFilesFallback(key)
-    }
+  const controller = new AbortController()
+  const entry: FileIndex = {
+    controller,
+    expires: Infinity,
+    files: scan(key, controller.signal).then(
+      (files) => {
+        entry.expires = Date.now() + REPO_FILE_CACHE_TTL_MS
+        return files
+      },
+      (error) => {
+        if (indexes.get(key) === entry) indexes.delete(key)
+        throw error
+      }
+    ),
   }
-  storeCachedRepoFiles(key, files, now, gen)
-  return files
+  indexes.delete(key)
+  indexes.set(key, entry)
+  if (indexes.size > REPO_FILE_CACHE_MAX_REPOS)
+    invalidateRepoFileCache(indexes.keys().next().value!)
+  return entry.files
 }
 
-/** Recursive fuzzy search across `cwd`, returning `@<relPath>` matches ranked
- * by `fuzzyFilter` (basename prioritized over full path, P31). */
-export function searchRepoFiles(
+/** Keep the best N across the full index. Yield between batches and stop
+ * ranking when a newer query replaces this one. Preserve scan order on ties. */
+export async function searchRepoFiles(
   cwd: string,
   query: string,
   limit = 30,
-  filesOverride?: readonly string[]
-): string[] {
+  filesOverride?: readonly string[],
+  signal?: AbortSignal
+): Promise<string[]> {
   const q = query.trim()
-  if (!q) return []
-  const files = filesOverride ? [...filesOverride] : listRepoFiles(cwd)
-  const ranked = fuzzyFilter(files, q, (file) => [path.posix.basename(file), file])
-  return ranked.slice(0, limit).map((file) => `@${file}`)
+  if (!q || limit <= 0) return []
+  const files = filesOverride ?? (await listRepoFiles(cwd))
+  const top: { file: string; score: number }[] = []
+  for (let i = 0; i < files.length; i++) {
+    if (i && i % 1024 === 0) await yieldToInput()
+    if (signal?.aborted) return []
+    const file = files[i]
+    const score = Math.max(fuzzyScore(q, path.posix.basename(file)), fuzzyScore(q, file))
+    if (score === NO_MATCH || (top.length === limit && score <= top[limit - 1].score)) continue
+    let at = top.length
+    while (at && top[at - 1].score < score) at--
+    top.splice(at, 0, { file, score })
+    if (top.length > limit) top.pop()
+  }
+  return top.map((hit) => "@" + hit.file)
 }
 
 /** Split a `@`-token into the directory to list and the prefix to match. */

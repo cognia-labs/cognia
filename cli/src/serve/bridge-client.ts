@@ -38,6 +38,16 @@ import {
   type StartupHoldsReport,
 } from "./protocol"
 
+/**
+ * How long a request that arrived before its runtime waits for it. Shorter than
+ * every timeout the server puts on a bridge request (`RUN_API_BRIDGE_TIMEOUT` is
+ * the shortest, 10 s): a write the caller was already told had failed must not
+ * run afterwards.
+ */
+const HELD_EVENT_MS = 8_000
+/** The server's own bound on requests in flight (`MAX_BRIDGE_IN_FLIGHT`). */
+const MAX_HELD_EVENTS = 128
+
 export type BridgeClientState = "idle" | "connecting" | "connected" | "reconnecting" | "closed"
 
 /** The other side's bridge identity, as it reported it. */
@@ -173,6 +183,8 @@ function defaultWsFactory(url: string): WebSocketLike {
 export class BridgeClient implements RuntimeBridge {
   private readonly opts: BridgeClientOptions
   private readonly handlers = new Map<string, Set<Handler>>()
+  /** Requests that came while the runtimes that answer them were starting. */
+  private held: Array<{ event: string; payload: unknown; at: number }> = []
   private socket: WebSocketLike | null = null
   private state: BridgeClientState = "idle"
   private token: string
@@ -233,6 +245,7 @@ export class BridgeClient implements RuntimeBridge {
     }
     const entry = handler as Handler
     set.add(entry)
+    this.deliverHeld(event)
     return () => {
       set.delete(entry)
       if (set.size === 0) this.handlers.delete(event)
@@ -311,6 +324,7 @@ export class BridgeClient implements RuntimeBridge {
   /** Publish a complete snapshot on startup, reconnect and runtime state changes. */
   publishRuntimeStatus(): void {
     if (this.state !== "connected" || !this.socket) return
+    if (this.opts.runtimeHealth?.().bootstrapped) this.dropUnclaimed()
     const rss = this.opts.rss?.() ?? { rssBytes: 0, lastFlushAt: 0 }
     const activeRuns = Math.max(0, Math.trunc(this.opts.activeRuns?.() ?? 0))
     try {
@@ -440,24 +454,10 @@ export class BridgeClient implements RuntimeBridge {
           return
         }
         case "event": {
-          const set = this.handlers.get(frame.event)
-          if (!set || set.size === 0) {
-            this.log("warn", `bridge: no handler for event ${frame.event}`)
-            return
-          }
-          for (const handler of set) {
-            try {
-              handler({ payload: frame.payload })
-            } catch (err) {
-              this.log(
-                "error",
-                `bridge handler for ${frame.event} threw: ${
-                  err instanceof Error ? err.message : String(err)
-                }`
-              )
-            }
-          }
-          break
+          if (this.dispatch(frame.event, frame.payload)) break
+          if (this.hold(frame.event, frame.payload)) break
+          this.log("warn", `bridge: no handler for event ${frame.event}`)
+          return
         }
         case "worker_attach": {
           this.opts.onWorkerAttach?.({
@@ -530,9 +530,57 @@ export class BridgeClient implements RuntimeBridge {
     this.settleEnded(reason)
   }
 
+  /** Hands an event to its handlers; false when nothing listens for it. */
+  private dispatch(event: string, payload: unknown): boolean {
+    const set = this.handlers.get(event)
+    if (!set || set.size === 0) return false
+    for (const handler of set) {
+      try {
+        handler({ payload })
+      } catch (err) {
+        this.log(
+          "error",
+          `bridge handler for ${event} threw: ${err instanceof Error ? err.message : String(err)}`
+        )
+      }
+    }
+    return true
+  }
+
+  /**
+   * The server sends requests from the moment the bridge is up, and the runtimes
+   * that answer them start after it. A request dropped in between was never
+   * answered: its caller, a browser re-reading its data after a Host restart,
+   * waited out the server's thirty seconds.
+   */
+  private hold(event: string, payload: unknown): boolean {
+    if (this.opts.runtimeHealth?.().bootstrapped !== false) return false
+    if (this.held.length >= MAX_HELD_EVENTS) return false
+    this.held.push({ event, payload, at: this.now() })
+    return true
+  }
+
+  private deliverHeld(event: string): void {
+    const due = this.held.filter((entry) => entry.event === event)
+    if (due.length === 0) return
+    this.held = this.held.filter((entry) => entry.event !== event)
+    for (const { payload, at } of due) {
+      if (this.now() - at <= HELD_EVENT_MS) this.dispatch(event, payload)
+      else this.log("warn", `bridge: ${event} waited too long for its runtime`)
+    }
+  }
+
+  /** Once every runtime is up, what is still held has nobody to answer it. */
+  private dropUnclaimed(): void {
+    for (const { event } of this.held.splice(0))
+      this.log("warn", `bridge: no handler for event ${event}`)
+  }
+
   private onDisconnect(cause: Error): void {
     if (this.state === "closed") return
     this.socket = null
+    // The server fails its pending requests with the socket.
+    this.held = []
     if (this.opts.reconnect === false) {
       this.end(cause)
       return

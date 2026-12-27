@@ -1,3 +1,4 @@
+import { readSquadRunReport } from "@/lib/squads/squad/squad-run-report"
 import { createWorkflowStream } from "./workflow-stream"
 import { useChatStore } from "@/stores/chat"
 import { getAgentTeamRun, listAgentTeamChildRuns } from "@/lib/db/agent-team-runtime"
@@ -5,6 +6,9 @@ import { getExecutionRun, listVisibleExecutionRunEvents } from "@/lib/db/executi
 import { dispatchRunControl } from "@/lib/execution/run-control-dispatch"
 import type { UIMessage } from "ai"
 
+jest.mock("@/lib/squads/squad/squad-run-report", () => ({
+  readSquadRunReport: jest.fn(async () => ({ text: "Answer /private/session" })),
+}))
 jest.mock("@/lib/db/agent-team-runtime", () => ({
   getAgentTeamRun: jest.fn(),
   listAgentTeamChildRuns: jest.fn(async () => []),
@@ -248,6 +252,7 @@ it("recovers the Squad's terminal result after a transient journal read failure"
         kind: "squad",
         runId,
         status: "completed",
+        report: "Answer [redacted]",
         allowedActions: [],
         steps: [
           { id: "first", label: "first", status: "completed", startedAt: 21, endedAt: 25 },
@@ -255,6 +260,7 @@ it("recovers the Squad's terminal result after a transient journal read failure"
         ],
       })
     )
+    expect(readSquadRunReport).toHaveBeenCalledWith("done")
     const count = send.mock.calls.length
     await jest.advanceTimersByTimeAsync(5000)
     expect(send.mock.calls.length).toBe(count)

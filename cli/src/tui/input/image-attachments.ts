@@ -156,14 +156,10 @@ export function classifyDroppedPaths(
 
 /** Accept a paste only when every shell word names an existing local image. */
 export function pastedImagePaths(chunk: string, cwd: string): string[] | null {
-  const entries = resolveExistingFiles(chunk, cwd)
-  if (!entries) return null
-  const paths: string[] = []
-  for (const { absolute } of entries) {
-    if (classifyRef(absolute) !== "image") return null
-    paths.push(absolute)
-  }
-  return paths
+  const entries = resolveExistingFiles(chunk, cwd, {
+    isFile: (file) => classifyRef(file) === "image" && defaultIsFile(file),
+  })
+  return entries?.map(({ absolute }) => absolute) ?? null
 }
 
 export interface ImagePlaceholder {

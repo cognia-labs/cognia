@@ -51,6 +51,8 @@ export interface MentionProviderDeps extends SkillScanDeps {
 export interface MentionProviders {
   /** File path candidates for the given `@` query. Synchronous. */
   files(query: string, listDir: ListDir): MentionCandidate[]
+  /** Indexed workspace matches arrive independently of direct path completion. */
+  recursiveFiles?: (query: string, signal: AbortSignal) => Promise<MentionCandidate[]>
   /** Skill candidates matching `query` (case-insensitive on name/id). */
   skills(query: string): Promise<MentionCandidate[]>
   /** Agent candidates matching `query` (case-insensitive on name/id). */
@@ -89,6 +91,10 @@ function skillToCandidate(skill: Skill): MentionCandidate {
     warning: (skill.validationErrors?.length ?? 0) > 0,
     insert: `@skill:${slug}`,
   }
+}
+
+function fileCandidate(ref: string): MentionCandidate {
+  return { kind: "file", id: ref, label: ref, insert: ref }
 }
 
 function agentToCandidate(agent: AgentSummary): MentionCandidate {
@@ -151,27 +157,13 @@ export function createMentionProviders(deps: MentionProviderDeps): MentionProvid
 
   return {
     files(query, listDir) {
-      // Single-directory prefix completion (`completeAtPath`) plus recursive
-      // `.gitignore`-aware fuzzy search across the repo when `query` is non-empty (P31).
-      const direct = completeAtPath(`@${query}`, listDir)
-      const recursive =
-        query.trim().length > 0 && !query.startsWith("/") && !query.startsWith("~")
-          ? (deps.searchFiles ?? ((q: string) => searchRepoFiles(deps.cwd, q)))(query)
-          : []
-      const seen = new Set<string>(direct)
-      const merged = [...direct]
-      for (const hit of recursive) {
-        if (!seen.has(hit)) {
-          seen.add(hit)
-          merged.push(hit)
-        }
-      }
-      return merged.map((path) => ({
-        kind: "file",
-        id: path,
-        label: path,
-        insert: path,
-      }))
+      return completeAtPath(`@${query}`, listDir).map(fileCandidate)
+    },
+    async recursiveFiles(query, signal) {
+      const results = deps.searchFiles
+        ? deps.searchFiles(query)
+        : await searchRepoFiles(deps.cwd, query, 30, undefined, signal)
+      return results.map(fileCandidate)
     },
     async skills(query) {
       const all = await loadSkills()

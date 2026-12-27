@@ -674,7 +674,13 @@ export interface AgentStatsOverlay {
 
 export type Overlay =
   | { kind: "none" }
-  | { kind: "permission"; req: PermissionRequestEvent; choices: PermissionChoice[]; index: number }
+  | {
+      kind: "permission"
+      req: PermissionRequestEvent
+      choices: PermissionChoice[]
+      index: number
+      host?: true
+    }
   // `/model` switcher. `options` is the FULL provider catalog; `query` is the
   // live typeahead filter (the list can run to hundreds of OpenRouter ids), and
   // `index` points into the FILTERED view, not `options` — so navigation and
@@ -951,7 +957,7 @@ export type Overlay =
   // App mirrors the active prompt into this overlay, and the AskUserDialog's
   // submission resolves the blocked tool call. `request` is the parsed prompt
   // (question + options + flags); the dialog owns its draft (selection + text).
-  | { kind: "askUser"; request: AskUserRequest; requestId?: string }
+  | { kind: "askUser"; request: AskUserRequest; requestId?: string; host?: true }
   // `/menu` command center — a searchable, clickable index over the curated
   // quick actions PLUS every visible registry command (see
   // `build-command-palette`). Each row carries the slash command it runs when
@@ -995,6 +1001,8 @@ export interface InputBuffer {
   lines: string[]
   cursorRow: number
   cursorCol: number
+  /** At a soft wrap with a spare cell, prefer the previous row at this width. */
+  wrapEnd?: { row: number; col: number; width: number }
 }
 
 /** A single reducer-applied editor operation (see the INPUT_EDIT action). The
@@ -1026,6 +1034,7 @@ export interface HistoryState {
 
 export interface InputState {
   buffer: InputBuffer
+  vimMode?: import("../input/vim").VimMode
   history: HistoryState
   /** Collapsed paste placeholders → their full text, keyed by placeholder id. */
   pastes: Record<string, string>
@@ -1048,7 +1057,7 @@ export interface InputState {
    * render commits and acknowledges with `INPUT_SUBMISSIONS_DELIVERED`; they
    * survive draft resets so none is dropped or sent twice.
    */
-  submissions?: Array<{ seq: number; text: string }>
+  submissions?: Array<{ seq: number; text: string; nextTurn?: boolean }>
   /** The last submission `seq` handed out; grows by one per submission. */
   submissionSeq?: number
 }
@@ -1059,6 +1068,8 @@ export interface TuiState {
   sessionId: string
   /** An attached Host owns new turns, including background completions. */
   attached?: boolean
+  /** The pane still owns its live local transcript while displaying a Host projection. */
+  parkedSessionId?: string
   config: ResolvedConfig
   /**
    * Session phase.
@@ -1115,6 +1126,10 @@ export interface TuiState {
    * high-priority agent approval/question prompts (P11). */
   overlayStack?: Overlay[]
   input: InputState
+  /** A parked draft belongs to this pane. History and submission queues stay live. */
+  stashedDraft?: Pick<InputState, "buffer" | "undo" | "redo" | "pastes" | "vimMode"> & {
+    editTarget?: { index: number }
+  }
   extensionUi?: ExternalAgentUiState
   /** The latest turn's usage — drives the context-window gauge. */
   usage?: UsageInfo
@@ -1566,6 +1581,10 @@ export type TuiAction =
    * possibly-stale closure), this lets several keystrokes batched into one render
    * apply sequentially — without it a fast burst collapses to just the last key. */
   | { type: "INPUT_EDIT"; edit: InputEditOp }
+  | { type: "INPUT_STASH" }
+  | { type: "INPUT_VIM_MODE"; mode: import("../input/vim").VimMode }
+  | { type: "INPUT_PASTE"; lineCount: number; text: string }
+  | { type: "INPUT_VERTICAL"; dir: "up" | "down"; textColumns: number }
   | { type: "INPUT_HISTORY"; history: HistoryState }
   | { type: "INPUT_ADD_PASTE"; id: string; text: string }
   | { type: "INPUT_ADD_IMAGES"; paths: string[] }
@@ -1574,7 +1593,7 @@ export type TuiAction =
   | { type: "INPUT_REMOVE_IMAGES"; labels: string[] }
   | { type: "INPUT_CLEAR" }
   /** Send the live draft: clear it and queue it, expanded, in `submissions`. */
-  | { type: "INPUT_SUBMIT" }
+  | { type: "INPUT_SUBMIT"; nextTurn?: boolean }
   /** The composer delivered every queued submission up to `seq`. */
   | { type: "INPUT_SUBMISSIONS_DELIVERED"; seq: number }
   | { type: "INPUT_PUSH_HISTORY"; entry: string }
@@ -1621,7 +1640,7 @@ export type TuiAction =
   /** Trust the current cwd and enter the chat phase. */
   | { type: "STARTUP_TRUST" }
   /** Switch the working directory (from the startup folder picker). */
-  | { type: "SET_CWD"; cwd: string; modeModel?: string }
+  | { type: "SET_CWD"; config: ResolvedConfig; trusted: boolean; modeModel?: string }
   | { type: "SET_ADDITIONAL_ROOTS"; roots: string[] }
   // Lifecycle
   | { type: "CTRL_C"; at: number }

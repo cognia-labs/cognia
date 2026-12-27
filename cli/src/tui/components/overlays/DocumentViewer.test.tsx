@@ -18,6 +18,52 @@ function fire(input: string, key: Record<string, boolean> = {}): void {
 }
 
 describe("DocumentViewer", () => {
+  it.each(["text", "markdown"] as const)(
+    "finds words across soft wraps and reflows in %s",
+    (format) => {
+      const view = (columns: number) => (
+        <DocumentViewer
+          title="Sample"
+          format={format}
+          columns={columns}
+          viewportRows={8}
+          body={"top\nabove\n0123456789abcdefghijklmnop\nbottom\nend"}
+          onClose={jest.fn()}
+        />
+      )
+      const { container, rerender } = render(view(20))
+      fire("/")
+      act(() => __firePaste("efgh"))
+      fire("", { return: true })
+      expect(container.textContent).toContain("1/1 matches")
+      expect(container.textContent).toContain("0123456789abcde")
+      rerender(view(14))
+      expect(container.textContent).toContain("1/1 matches")
+      expect(container.textContent).toContain("9abcdefgh")
+    }
+  )
+  it("finds text with a discarded wrap space in one input batch", () => {
+    const onClose = jest.fn()
+    const { container } = render(
+      <DocumentViewer
+        title="Search"
+        format="text"
+        columns={16}
+        viewportRows={8}
+        body={"alpha beta gamma"}
+        onClose={onClose}
+      />
+    )
+    act(() => {
+      __fireInput("/")
+      __fireInput("b")
+      __firePaste("eta gam")
+      __fireInput("", { return: true })
+    })
+    expect(onClose).not.toHaveBeenCalled()
+    expect(container.textContent).toContain("1/1 matches")
+  })
+
   it("allows a plugin tool shortcut but keeps document searches in focus", () => {
     __resetInk()
     const onCompanions = jest.fn()

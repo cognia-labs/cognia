@@ -115,11 +115,11 @@ describe("ConfirmOverlay", () => {
     expect(onCancel).not.toHaveBeenCalled()
   })
 
-  it("cancels on Escape and q", () => {
+  it("cancels separate requests on Escape and q", () => {
     const onCancel = jest.fn()
-    render(
+    const prompt = (title: string) => (
       <ConfirmOverlay
-        title="t"
+        title={title}
         body={longBody}
         format="text"
         onConfirm={() => {}}
@@ -127,7 +127,10 @@ describe("ConfirmOverlay", () => {
         viewportRows={16}
       />
     )
+    const { rerender } = render(prompt("First"))
     fire("", { escape: true })
+    expect(onCancel).toHaveBeenCalledTimes(1)
+    rerender(prompt("Second"))
     fire("q")
     expect(onCancel).toHaveBeenCalledTimes(2)
   })
@@ -174,16 +177,17 @@ describe("ConfirmOverlay remembered acknowledgement", () => {
 
   function setup() {
     const callbacks = { onConfirm: jest.fn(), onRemember: jest.fn(), onCancel: jest.fn() }
-    const view = render(
+    const prompt = (title: string) => (
       <ConfirmOverlay
-        title="Bypass?"
+        title={title}
         body={longBody}
         format="text"
         viewportRows={16}
         {...callbacks}
       />
     )
-    return { ...callbacks, ...view }
+    const view = render(prompt("Bypass?"))
+    return { ...callbacks, ...view, replace: () => view.rerender(prompt("Bypass again?")) }
   }
 
   it("defaults to this session and never implicitly remembers", () => {
@@ -194,6 +198,36 @@ describe("ConfirmOverlay remembered acknowledgement", () => {
     expect(view.onConfirm).toHaveBeenCalledTimes(1)
     expect(view.onRemember).not.toHaveBeenCalled()
     expect(view.onCancel).not.toHaveBeenCalled()
+  })
+
+  it("cancels when both Down presses and Enter arrive before a repaint", () => {
+    const view = setup()
+    act(() => {
+      __fireInput("", { downArrow: true })
+      __fireInput("", { downArrow: true })
+      __fireInput("", { return: true })
+    })
+    expect(view.onCancel).toHaveBeenCalledTimes(1)
+    expect(view.onConfirm).not.toHaveBeenCalled()
+    expect(view.onRemember).not.toHaveBeenCalled()
+  })
+
+  it("cannot turn a cancellation into remembered consent before the next paint", () => {
+    const view = setup()
+    act(() => {
+      __fireInput("q")
+      __fireInput("", { downArrow: true })
+      __fireInput("", { return: true })
+    })
+    expect(view.onCancel).toHaveBeenCalledTimes(1)
+    expect(view.onConfirm).not.toHaveBeenCalled()
+    expect(view.onRemember).not.toHaveBeenCalled()
+    view.replace()
+    act(() => {
+      __fireInput("", { return: true })
+      __fireInput("", { return: true })
+    })
+    expect(view.onConfirm).toHaveBeenCalledTimes(1)
   })
 
   it("requires selecting the remember choice before dispatching it", () => {
@@ -211,6 +245,8 @@ describe("ConfirmOverlay remembered acknowledgement", () => {
     fire("", { upArrow: true })
     expect(view.container.textContent).toContain("❯ Cancel")
     fire("", { return: true })
+    expect(view.onCancel).toHaveBeenCalledTimes(1)
+    view.replace()
     fire("", { escape: true })
     expect(view.onCancel).toHaveBeenCalledTimes(2)
     expect(view.onRemember).not.toHaveBeenCalled()
@@ -242,25 +278,34 @@ it("keeps bypass choices visible below wrapped warning text in real Ink", () => 
         `
       import {bundleInkProbe} from './scripts/build/bundle-tui-fixture.mjs'; import {renderToString, Text} from 'ink';
       import React from 'react'; import assert from 'node:assert/strict';
-      await bundleInkProbe(${JSON.stringify(outfile)}, "export {ConfirmOverlay} from './cli/src/tui/components/overlays/ConfirmOverlay'; export {TuiViewportFrame} from './cli/src/tui/components/app/TuiViewportFrame'; export {BYPASS_CONFIRM_BODY,BYPASS_CONFIRM_TITLE} from './cli/src/tui/runtime/permission-mode-switch';");
-      const {ConfirmOverlay,TuiViewportFrame,BYPASS_CONFIRM_BODY,BYPASS_CONFIRM_TITLE}=await import(${JSON.stringify(outfile)});
-      for(const [columns,rows] of [[40,10],[80,12],[80,24]]) {
-        const panel=React.createElement(ConfirmOverlay,{columns,viewportRows:rows-1,title:BYPASS_CONFIRM_TITLE,body:BYPASS_CONFIRM_BODY,format:'markdown',onConfirm:()=>{},onRemember:()=>{},onCancel:()=>{}});
-        const frame=React.createElement(TuiViewportFrame,{columns,rows,fullscreen:true,overlayOpen:true,transcript:null,overlays:panel,bottom:React.createElement(Text,null,'FOOTER')});
-        const rendered=renderToString(frame,{columns}).split('\\n');
-        assert.equal(rendered.length,rows,rendered.join('\\n'));
-        const text=rendered.join('\\n');
-        assert.ok(text.includes('Enable for this session only'),text);
-        assert.ok(text.includes("Enable and don't ask again"),text);
-        assert.ok(text.includes('Cancel'),text);
-        assert.equal(rendered[rows-1].trim(),'FOOTER');
+      await bundleInkProbe(${JSON.stringify(outfile)}, [
+        "export {ConfirmOverlay} from './cli/src/tui/components/overlays/ConfirmOverlay';",
+        "export {TuiViewportFrame} from './cli/src/tui/components/app/TuiViewportFrame';",
+        "export {startupBypassConfirmOverlay} from './cli/src/tui/runtime/permission-mode-switch';",
+        "export {CliI18nProvider} from './cli/src/tui/i18n';",
+      ].join(' '));
+      const {ConfirmOverlay,TuiViewportFrame,startupBypassConfirmOverlay,CliI18nProvider}=await import(${JSON.stringify(outfile)});
+      for (const locale of ['en', 'zh-CN']) {
+        const {title,body,format}=startupBypassConfirmOverlay('bypassPermissions', locale);
+        const labels = locale === 'en'
+          ? ['Enable bypassPermissions', 'Every tool call runs immediately.', 'Enable for this session only', "Enable and don't ask again", 'Cancel']
+          : ['确认启用 bypassPermissions', '所有工具调用都会立即执行。', '仅本次会话启用', '启用，以后不再询问', '取消'];
+        for(const [columns,rows] of [[40,10],[80,12],[80,24]]) {
+          const panel=React.createElement(CliI18nProvider,{locale},React.createElement(ConfirmOverlay,{columns,viewportRows:rows-1,title,body,format,onConfirm:()=>{},onRemember:()=>{},onCancel:()=>{}}));
+          const frame=React.createElement(TuiViewportFrame,{columns,rows,fullscreen:true,overlayOpen:true,transcript:null,overlays:panel,bottom:React.createElement(Text,null,'FOOTER')});
+          const rendered=renderToString(frame,{columns}).split('\\n');
+          assert.equal(rendered.length,rows,rendered.join('\\n'));
+          const text=rendered.join('\\n');
+          for(const label of labels) assert.ok(text.includes(label),text);
+          assert.equal(rendered[rows-1].trim(),'FOOTER');
+        }
       }
-      console.log('3 bypass layouts passed');
+      console.log('6 bypass layouts passed');
     `,
       ],
       { encoding: "utf8", timeout: 30000 }
     )
-    expect(output).toContain("3 bypass layouts passed")
+    expect(output).toContain("6 bypass layouts passed")
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

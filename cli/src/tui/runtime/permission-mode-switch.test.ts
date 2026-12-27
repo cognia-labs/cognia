@@ -1,6 +1,4 @@
 import {
-  BYPASS_CONFIRM_BODY,
-  BYPASS_CONFIRM_TITLE,
   BYPASS_DECLINE_MODE,
   bypassConfirmOverlay,
   permissionModeNotice,
@@ -37,7 +35,7 @@ describe("planPermissionModeSwitch", () => {
     if (plan.kind !== "confirm") throw new Error("expected a confirm plan")
     expect(plan.overlay).toMatchObject({
       kind: "confirm",
-      title: BYPASS_CONFIRM_TITLE,
+      title: "Enable bypassPermissions for this session?",
       // The confirm re-enters the SAME switch with the acknowledgement given —
       // that round-trip is what keeps one implementation for every entry point.
       onConfirmCommand: "mode bypassPermissions --force",
@@ -71,8 +69,8 @@ describe("bypassConfirmOverlay", () => {
   it("says the mode reaches the external agent too, not just the local UI", () => {
     // The load-bearing half of the warning: a user accepting here is also
     // accepting it for whichever agent is hosting the session.
-    expect(BYPASS_CONFIRM_BODY).toMatch(/external agent/i)
-    expect(BYPASS_CONFIRM_BODY).toMatch(/sandbox/i)
+    expect(bypassConfirmOverlay("bypassPermissions").body).toMatch(/external agent/i)
+    expect(bypassConfirmOverlay("bypassPermissions").body).toMatch(/sandbox/i)
   })
 
   it("has no cancel command by default — a mid-session switch applied nothing", () => {

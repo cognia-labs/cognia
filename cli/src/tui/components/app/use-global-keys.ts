@@ -54,6 +54,7 @@ import {
   useTuiInput,
   useCriticalInput,
   useGlobalInput,
+  useInputSnapshot,
 } from "../../input/input-router"
 import type {
   MouseMode,
@@ -178,8 +179,20 @@ export function useGlobalKeys(deps: GlobalKeysDeps): void {
   // A pending agent request (approval or ask_user) waits on the user without
   // owning the session: Esc interrupts the turn behind it, and the sidebar may
   // take focus over it. Every other overlay owns all of its keys.
+  const request = deps.state.overlay
+  const localChildPrompt =
+    deps.state.attached &&
+    (request.kind === "permission" || request.kind === "askUser") &&
+    !request.host
   const pendingRequestOverlay =
-    deps.state.overlay.kind === "permission" || deps.state.overlay.kind === "askUser"
+    !localChildPrompt &&
+    (request.kind === "permission" || (request.kind === "askUser" && !request.host))
+
+  const findQueryRef = useInputSnapshot(deps.cursor.state.find?.query ?? null)
+  const editQuery = (query: string) => {
+    findQueryRef.current = query
+    deps.cursor.setQuery(query)
+  }
 
   const interruptConversation = (): void => {
     if (ctrlCTimer.current) {
@@ -188,6 +201,13 @@ export function useGlobalKeys(deps: GlobalKeysDeps): void {
     }
     lastCtrlCAtRef.current = null
     if (deps.state.lastCtrlCAt) deps.dispatch({ type: "CLEAR_CTRL_C" })
+    if (localChildPrompt) {
+      if (request.kind === "askUser")
+        deps.askUser.resolve({ selected: [], text: "", cancelled: true }, request.requestId)
+      else if (deps.agent.denyPendingPermissions("Denied: the local subagent was stopped.") > 0)
+        deps.dispatch({ type: "OVERLAY_CLOSE", ifKind: "permission" })
+      return
+    }
     // Answer before aborting. An approval on screen means the agent is BLOCKED
     // on that question, and closing the overlay without answering left it
     // waiting: the abort could not reach an agent that was not listening, and
@@ -348,7 +368,7 @@ export function useGlobalKeys(deps: GlobalKeysDeps): void {
 
   const shouldHandleGlobal = (input: string, key: Key): boolean => {
     if (deps.state.phase !== "chat") return true
-    if (deps.cursor.state.find || deps.state.backtrack) return true
+    if (findQueryRef.current !== null || deps.state.backtrack) return true
     // In Vim NORMAL mode, Ctrl+R is Vim redo — never hijack it for historySearch.
     if (deps.vimNormalActiveRef?.current && key.ctrl && input === "r") return false
     const draftEmpty = bufferText(deps.state.input.buffer).length === 0
@@ -453,9 +473,9 @@ export function useGlobalKeys(deps: GlobalKeysDeps): void {
       // printable keys extend the query (live incremental search), arrows / Enter
       // step matches, Ctrl+Y copies the focused match, Esc closes. The composer is
       // unmounted during find (see the render below), so this is the only consumer.
-      if (cursor.state.find && !viewportTakesMouse) {
-        const find = cursor.state.find
+      if (findQueryRef.current !== null && !viewportTakesMouse) {
         if (key.escape) {
+          findQueryRef.current = null
           cursor.clear()
           clearScreen()
           return
@@ -474,14 +494,13 @@ export function useGlobalKeys(deps: GlobalKeysDeps): void {
           return
         }
         if (key.backspace || key.delete) {
-          cursor.setQuery(
-            find.query.slice(0, previousGraphemeBoundary(find.query, find.query.length))
-          )
+          const query = findQueryRef.current
+          editQuery(query.slice(0, previousGraphemeBoundary(query, query.length)))
           return
         }
         // A printable character extends the query; control/meta chords are ignored.
         if (input && !mouseReport && !key.ctrl && !key.meta && !key.tab) {
-          cursor.setQuery(find.query + input)
+          editQuery(findQueryRef.current + input)
           return
         }
         return
@@ -795,8 +814,16 @@ export function useGlobalKeys(deps: GlobalKeysDeps): void {
         dispatch({ type: "INPUT_REDO" })
         return
       }
+      if (chord === "stashDraft") {
+        dispatch({ type: "INPUT_STASH" })
+        return
+      }
       if (chord === "composeInEditor") {
         deps.composeInEditor?.()
+        return
+      }
+      if (chord === "queueSubmit") {
+        dispatch({ type: "INPUT_SUBMIT", nextTurn: true })
         return
       }
       // Toggle tool/thinking output for the whole transcript. The transcript lives
@@ -814,8 +841,10 @@ export function useGlobalKeys(deps: GlobalKeysDeps): void {
       // Open incremental find-in-viewport. Fullscreen only: the jump-to-match needs
       // the app-managed scroll viewport (scrollback mode has `/search` instead).
       if (chord === "find") {
-        if (fullscreen) cursor.open()
-        else dispatch({ type: "NOTICE", message: "Find is available in the fullscreen layout." })
+        if (fullscreen) {
+          findQueryRef.current = ""
+          cursor.open()
+        } else dispatch({ type: "NOTICE", message: "Find is available in the fullscreen layout." })
         return
       }
       // Reverse-history-search over the composer history (readline parity). Yield
@@ -1022,11 +1051,11 @@ export function useGlobalKeys(deps: GlobalKeysDeps): void {
       // non-chat phase owns the keyboard, and otherwise reaches the composer.
       // No chord or shortcut ever sees it.
       onPaste: (text) => {
-        const { state, cursor, dispatch } = deps
+        const { state, dispatch } = deps
         if (state.phase !== "chat") return true
-        if (cursor.state.find) {
+        if (findQueryRef.current !== null) {
           const insert = singleLinePasteText(text)
-          if (insert) cursor.setQuery(cursor.state.find.query + insert)
+          if (insert) editQuery(findQueryRef.current + insert)
           return true
         }
         if (!state.backtrack) return false

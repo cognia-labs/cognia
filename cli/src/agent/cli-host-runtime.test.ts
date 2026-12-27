@@ -59,6 +59,14 @@ describe("chat", () => {
     ])
   })
 
+  it("runs on the model the plugin asks for", async () => {
+    const buildClient = jest.fn(() => client())
+    const runtime = createCliHostRuntime(config(), "session-1", { buildClient })
+    for await (const chunk of runtime.chat([{ role: "user", content: "q" }], { model: "gpt-mini" }))
+      expect(chunk.content).toBe("answer")
+    expect(buildClient).toHaveBeenCalledWith(expect.objectContaining({ modelOverride: "gpt-mini" }))
+  })
+
   it("reports only the tokens this call spent, not the session total", async () => {
     // The client accumulates usage per instance. Reporting the running total
     // would make a plugin's second call look like it cost everything before it.
@@ -111,6 +119,38 @@ describe("embed", () => {
       expect.objectContaining({ provider: "openai", model: "text-embedding-3-small" }),
       "model-key"
     )
+  })
+
+  it("uses a provider that speaks OpenAI's protocol at its own address, never at OpenAI's", async () => {
+    const embed = jest.fn(async () => ({
+      embeddings: [[1]],
+      model: "m",
+      provider: "openai" as const,
+    }))
+    const embedWith = async (providers: ResolvedConfig["providers"], provider: string) => {
+      embed.mockClear()
+      const runtime = createCliHostRuntime(config({ provider, providers }), "session-1", {
+        buildClient: jest.fn(() => client()),
+        embed,
+      })
+      await runtime.embed(["x"])
+      return (
+        embed.mock.calls as unknown as [unknown, { baseURL?: string; headers?: object }][]
+      )[0][1]
+    }
+    const speaks = { apiKey: "k", protocol: "openai" as const }
+    expect(await embedWith({ groq: speaks }, "groq")).toMatchObject({
+      baseURL: "https://api.groq.com/openai/v1",
+    })
+    const relay = { ...speaks, baseURL: "https://relay.example/v1", headers: { "x-corp": "c" } }
+    expect(await embedWith({ mine: relay }, "mine")).toMatchObject({
+      baseURL: "https://relay.example/v1",
+      headers: { "x-corp": "c" },
+    })
+    await expect(embedWith({ mine: speaks }, "mine")).rejects.toMatchObject({
+      code: "NO_PROVIDER_AVAILABLE",
+    })
+    expect(embed).not.toHaveBeenCalled()
   })
 
   it("refuses when no configured provider can embed", async () => {

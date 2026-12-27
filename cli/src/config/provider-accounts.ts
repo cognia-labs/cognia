@@ -28,6 +28,9 @@ export type StoredProviderEntry = NonNullable<CredentialsFile["providers"]>[stri
 export interface StoredAccount {
   name: string
   apiKey?: string
+  /** The address `apiKey` belongs to: `null` for the provider's own, absent when it names none. */
+  baseURL?: string | null
+  headers?: Record<string, string>
   authToken?: string
 }
 
@@ -38,7 +41,13 @@ export function storedAccounts(entry: StoredProviderEntry | undefined): StoredAc
   if (entry.apiKey || entry.authToken) {
     accounts.push({
       name: DEFAULT_PROVIDER_ACCOUNT,
-      ...(entry.apiKey ? { apiKey: entry.apiKey } : {}),
+      ...(entry.apiKey
+        ? {
+            apiKey: entry.apiKey,
+            ...(entry.baseURL !== undefined ? { baseURL: entry.baseURL } : {}),
+            ...(entry.headers ? { headers: entry.headers } : {}),
+          }
+        : {}),
       ...(entry.authToken ? { authToken: entry.authToken } : {}),
     })
   }

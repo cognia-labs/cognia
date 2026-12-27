@@ -45,6 +45,7 @@ function buildDeps(over: Partial<ApplyEffectDeps> = {}): ApplyEffectDeps {
     clear: jest.fn(),
     listCheckpoints: jest.fn(() => []),
     rewind: jest.fn(),
+    redo: jest.fn(),
     listPatchRecoveries: jest.fn(async () => []),
     recoverPartialPatch: jest.fn(async () => undefined),
     invalidate: jest.fn(),
@@ -103,6 +104,24 @@ function buildDeps(over: Partial<ApplyEffectDeps> = {}): ApplyEffectDeps {
 const run = (deps: ApplyEffectDeps) => renderHook(() => useApplyEffect(deps)).result.current
 
 describe("useApplyEffect", () => {
+  it("stops attached automation when the runtime omitted its reply or usage (H09)", async () => {
+    const deps = buildDeps()
+    deps.state.attached = true
+    run(deps)({ kind: "loop", mode: "self_paced", prompt: "test" })
+    const send = jest.mocked(deps.startLoopRun).mock.calls[0]![0].send
+    const reply = { text: "trailer", messageId: "id", a2uiSurfaces: {}, a2uiSurfaceOrder: [] }
+    jest
+      .mocked(deps.agent.send)
+      .mockResolvedValueOnce(reply)
+      .mockResolvedValueOnce({ ...reply, text: "", usage: { inputTokens: 10, outputTokens: 2 } })
+      .mockResolvedValueOnce({ ...reply, usage: { inputTokens: 10, outputTokens: 2 } })
+    await expect(send("a")).rejects.toThrow(/Host.*usage/)
+    await expect(send("b")).rejects.toThrow(/Host.*usage/)
+    await expect(send("c")).resolves.toMatchObject({
+      text: "trailer",
+      usage: { inputTokens: 10, outputTokens: 2 },
+    })
+  })
   it("uses replacement rename and reload callbacks even when the session state is unchanged", async () => {
     const deps = buildDeps({ renameSession: jest.fn(), reloadCaches: jest.fn(async () => 0) })
     const { result, rerender } = renderHook(useApplyEffect, { initialProps: deps })
@@ -1224,7 +1243,9 @@ describe("git diff effect wiring", () => {
         review: { files: [], baseRef: "origin/main" },
       },
     })
-    expect(loadGitDiffFn).toHaveBeenCalledWith("/work", "origin/main")
+    expect(loadGitDiffFn).toHaveBeenCalledWith("/work", "origin/main", undefined, {
+      signal: expect.any(AbortSignal),
+    })
     await flush()
     expect(deps.dispatch).toHaveBeenCalledWith({ type: "GIT_DIFF_RESULT", requestId: 1, review })
   })
@@ -1236,6 +1257,7 @@ describe("git diff effect wiring", () => {
     const deps = buildDeps({ state, loadGitDiffFn })
     run(deps)({ kind: "gitDiff", baseRef: "origin/main", ignoreWhitespace: true })
     expect(loadGitDiffFn).toHaveBeenCalledWith("/work", "origin/main", undefined, {
+      signal: expect.any(AbortSignal),
       ignoreWhitespace: true,
     })
     expect(deps.dispatch).toHaveBeenCalledWith({
@@ -1301,6 +1323,8 @@ describe("git diff effect wiring", () => {
     const apply = run(deps)
     apply({ kind: "gitDiff" })
     apply({ kind: "gitDiff", baseRef: "origin/main" })
+    expect(loadGitDiffFn.mock.calls[0][3].signal.aborted).toBe(true)
+    expect(loadGitDiffFn.mock.calls[1][3].signal.aborted).toBe(false)
     await flush()
     expect(deps.dispatch).toHaveBeenCalledWith({
       type: "GIT_DIFF_RESULT",
@@ -1513,4 +1537,16 @@ describe("recoverPatch effect", () => {
       message: "No partial patch recovery snapshots available for this session.",
     })
   })
+})
+
+it("preserves checkpoint zero in the compaction dispatch", () => {
+  const deps = buildDeps()
+  run(deps)({ kind: "compact", focus: "decisions", fromCheckpoint: 0 })
+  expect(deps.agent.compact).toHaveBeenCalledWith("decisions", 0)
+})
+
+it("runs /redo through the active session", () => {
+  const deps = buildDeps()
+  run(deps)({ kind: "redo" })
+  expect(deps.agent.redo).toHaveBeenCalledTimes(1)
 })

@@ -948,13 +948,13 @@ describe("worker connect contract", () => {
       ])
     })
 
-    it("proves the device again after one 401, and gives up on the second", async () => {
+    it("gives up when the ticket is refused, since issuing one already renews the token", async () => {
       const refusal = new CompanionApiError("expired", "unauthorized", 401)
       const issueTicket = jest.fn().mockRejectedValue(refusal)
       await expect(
         connectWorker({ ...base, issueTicket, workspace: { list: async () => [] } as never })
       ).rejects.toBe(refusal)
-      expect(issueTicket).toHaveBeenCalledTimes(2)
+      expect(issueTicket).toHaveBeenCalledTimes(1)
     })
 
     it("cancels and bounds the ticket request", async () => {

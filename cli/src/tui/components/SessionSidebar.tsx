@@ -174,7 +174,10 @@ function SessionSidebarImpl({
   // A message-text search covers the sessions this tab lists, archived ones
   // only on the Archived tab.
   const scope = tabs[filter]
-  const scopeIds = useMemo(() => scope.map((item) => item.sessionId), [scope])
+  const scopeIds = useMemo(
+    () => scope.filter((item) => item.attachedId === undefined).map((item) => item.sessionId),
+    [scope]
+  )
   const [body, setBody] = useState<SessionBodyResults>()
   useSessionBodySearch({
     search: searchBodies,
@@ -194,7 +197,7 @@ function SessionSidebarImpl({
     const matches = hits
       ? scope.filter((item) => hits.has(item.sessionId))
       : filterRowsByQuery(scope, query, (item) =>
-          [item.title, item.workspace, item.branch, item.sessionId].join(" ")
+          [item.title, item.workspace, item.branch, item.attachedId ?? item.sessionId].join(" ")
         )
     if (recent) return [...matches].sort((a, b) => b.updatedAt - a.updatedAt).map(sessionRow)
     return projectRows(matches, query ? undefined : folded)
@@ -236,7 +239,7 @@ function SessionSidebarImpl({
     return [
       oneLine(inspected.title),
       tags,
-      t("sidebar.id") + " " + oneLine(inspected.sessionId),
+      t("sidebar.id") + " " + oneLine(inspected.attachedId ?? inspected.sessionId),
       t("sidebar.updated") + " " + new Date(inspected.updatedAt).toLocaleString(locale),
       inspected.branch ? t("sidebar.branch") + " " + oneLine(inspected.branch) : "",
       t("sidebar.workspace") + " " + (oneLine(inspected.workspace) || t("sidebar.unknown")),
@@ -297,7 +300,8 @@ function SessionSidebarImpl({
       else if (inspected && key.return) {
         setPage(undefined)
         activate(sessionRow(inspected))
-      } else if (inspected && input === "y" && !key.ctrl && !key.meta) onCopyId(inspected.sessionId)
+      } else if (inspected && input === "y" && !key.ctrl && !key.meta)
+        onCopyId(inspected.attachedId ?? inspected.sessionId)
       return
     }
     if (editor) {
@@ -356,7 +360,7 @@ function SessionSidebarImpl({
         )
       if (input === "?") setPage({ top: 0 })
       if (input === "i" && session) setPage({ id: session.sessionId, top: 0 })
-      if (input === "y" && session) onCopyId(session.sessionId)
+      if (input === "y" && session) onCopyId(session.attachedId ?? session.sessionId)
       if (input === "s") onRecent(!recent)
       if (input === "w") {
         const waiting = tabs.needsYou.find((item) => !item.remote && item.sessionId !== activeId)
@@ -364,13 +368,14 @@ function SessionSidebarImpl({
         else switchTab(filters.indexOf("needsYou"))
       }
       if (input === "/") setEditor({ value: "" })
+      if (input === "x" && session && onClosePane) onClosePane(session.sessionId)
+      if (session?.attachedId !== undefined) return
       if (input === "r" && session) setEditor({ id: session.sessionId, value: session.title ?? "" })
       if (input === "p" && session) onEdit(session.sessionId, { pinned: !session.pinned })
       if (input === "a" && session) onEdit(session.sessionId, { archived: !session.archived })
       if (input === "d" && session && onDelete)
         setPendingDelete({ id: session.sessionId, title: session.title || session.sessionId })
       if (input === "f" && session && onFork) onFork(session.sessionId)
-      if (input === "x" && session && onClosePane) onClosePane(session.sessionId)
     }
   }
 

@@ -252,6 +252,31 @@ export const AMBIENT_CREDENTIAL_ENV: readonly string[] = [
  *   4. add the proxy plan, the home, then the agent's gateway route (which
  *      wins over everything).
  */
+/**
+ * Dynamic-loader / shell-injection variables and ambient host cloud/CI/database
+ * secrets that `cognia x` must never leak into launched external agent CLIs (AGT11).
+ */
+export const BLOCKED_LOADER_AND_SECRET_ENV_EXACT: readonly string[] = [
+  "LD_PRELOAD",
+  "LD_LIBRARY_PATH",
+  "DYLD_INSERT_LIBRARIES",
+  "DYLD_LIBRARY_PATH",
+  "DYLD_FRAMEWORK_PATH",
+  "NODE_OPTIONS",
+  "BASH_ENV",
+  "ENV",
+  "PROMPT_COMMAND",
+  "IFS",
+  "GITHUB_TOKEN",
+  "GH_TOKEN",
+  "GITLAB_TOKEN",
+  "NPM_TOKEN",
+  "GOOGLE_APPLICATION_CREDENTIALS",
+  "DATABASE_URL",
+]
+
+const BLOCKED_ENV_PREFIXES: readonly string[] = ["COGNIA_", "AWS_", "AZURE_"]
+
 export function buildChildEnv(
   config: AgentLaunchConfig,
   agentEnv: Record<string, string>,
@@ -259,6 +284,13 @@ export function buildChildEnv(
 ): Record<string, string | undefined> {
   const merged: Record<string, string | undefined> = { ...parentEnv }
   for (const name of AMBIENT_CREDENTIAL_ENV) delete merged[name]
+  for (const name of BLOCKED_LOADER_AND_SECRET_ENV_EXACT) delete merged[name]
+  for (const key of Object.keys(merged)) {
+    const upper = key.toUpperCase()
+    if (BLOCKED_ENV_PREFIXES.some((prefix) => upper.startsWith(prefix))) {
+      delete merged[key]
+    }
+  }
   for (const name of config.proxyEnv?.unset ?? []) delete merged[name]
   Object.assign(merged, config.proxyEnv?.set ?? {}, config.homeEnv ?? {}, agentEnv)
   return merged

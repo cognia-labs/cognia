@@ -356,7 +356,6 @@ describe("resumeCommand", () => {
         provider: "openai",
         model: "test",
         isAnthropic: false,
-        anthropicKey: () => null,
       })
       expect(built.content).toContain("Acceptance evidence")
       request.onAttachments(built)

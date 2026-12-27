@@ -22,12 +22,20 @@ export function acceptMention(
   const line = buffer.lines[buffer.cursorRow]
   const before = line.slice(0, detected.start)
   const after = line.slice(buffer.cursorCol)
-  const newLine = before + candidate.insert + suffix + after
+  // The attachment parser treats bare paths as prose unless they end in an
+  // extension. Leave the quote open while drilling into a directory.
+  const ref = candidate.insert
+  const quoted =
+    candidate.kind === "file" &&
+    ref.startsWith("@") &&
+    (/\s|"/.test(ref) || (!isDir && !/\.[a-zA-Z0-9]+$/.test(ref)))
+  const insert = quoted ? '@"' + ref.slice(1).replaceAll('"', '\\"') + (isDir ? "" : '"') : ref
+  const newLine = before + insert + suffix + after
   const lines = [...buffer.lines]
   lines[buffer.cursorRow] = newLine
   return {
     lines,
     cursorRow: buffer.cursorRow,
-    cursorCol: detected.start + candidate.insert.length + suffix.length,
+    cursorCol: detected.start + insert.length + suffix.length,
   }
 }

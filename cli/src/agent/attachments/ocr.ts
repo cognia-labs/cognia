@@ -1,8 +1,8 @@
 /**
  * Node-safe OCR runner for the CLI. Reuses `@cognia/ocr`'s `extract` with a
- * hand-built `ExtractDeps` (fresh registry holding only `anthropic-vision`,
- * injected credentials from the CLI's Anthropic key, cache disabled) so it
- * pulls in NO OCR runtime, Tauri or keyring code and never touches a database.
+ * hand-built `ExtractDeps` (fresh registry holding only the vision providers,
+ * the CLI config's own provider connections, cache disabled) so it pulls in NO
+ * OCR runtime, Tauri or keyring code and never touches a database.
  * Used as the PDF fallback when the active model cannot accept a native PDF
  * block.
  *
@@ -20,17 +20,42 @@ import { createOcrRegistry } from "@cognia/ocr/registry"
 import { anthropicVisionProvider } from "@cognia/ocr/providers/anthropic-vision"
 import { openAiVisionProvider } from "@cognia/ocr/providers/openai-vision"
 import { geminiVisionProvider } from "@cognia/ocr/providers/gemini-vision"
-import { DEFAULT_OCR_SETTINGS, type OcrInput, type OcrResult } from "@cognia/ocr/types"
+import {
+  DEFAULT_OCR_SETTINGS,
+  type OcrInput,
+  type OcrProviderConnection,
+  type OcrResult,
+} from "@cognia/ocr/types"
 import { CLI_OCR_VISION_PROMPT } from "@/lib/agent/prompts/cli-prompts"
 import { resolvePrompt } from "@/lib/prompts/resolve"
+import type { ResolvedConfig } from "../../config/schema"
+
+const VISION_PROVIDERS = [
+  { ocrId: "anthropic-vision", mainId: "anthropic" },
+  { ocrId: "openai-vision", mainId: "openai" },
+  { ocrId: "gemini-vision", mainId: "google" },
+] as const
+
+/** The connection of a chat provider vision OCR can run on; `null` without a key. */
+export type VisionProviderLookup = (
+  mainId: (typeof VISION_PROVIDERS)[number]["mainId"]
+) => OcrProviderConnection | null
+
+/**
+ * Vision OCR reuses a configured provider's key together with its base URL. An
+ * entry that speaks another protocol cannot serve the call.
+ */
+export function visionProvidersOf(config: ResolvedConfig): VisionProviderLookup {
+  return (mainId) => {
+    const row =
+      config.providers[mainId] ?? (mainId === "google" ? config.providers.gemini : undefined)
+    if (!row?.apiKey || (row.protocol && row.protocol !== mainId)) return null
+    return { apiKey: row.apiKey, ...(row.baseURL ? { baseURL: row.baseURL } : {}) }
+  }
+}
 
 export interface OcrRunDeps {
-  /** Resolves the Anthropic API key (from CLI config / env). */
-  anthropicKey: () => string | null
-  /** Optional OpenAI API key resolver for multi-provider vision OCR. */
-  openaiKey?: () => string | null
-  /** Optional Google/Gemini API key resolver for multi-provider vision OCR. */
-  geminiKey?: () => string | null
+  visionProvider?: VisionProviderLookup
   /** Preferred active provider id (`"openai"`, `"google"`, `"anthropic"`, etc.). */
   preferredProvider?: string
   /** Injectable for tests; defaults to the real `lib/ocr` extract. */
@@ -48,33 +73,14 @@ export async function ocrExtractText(
   mimeType: string,
   deps: OcrRunDeps
 ): Promise<OcrRunResult> {
-  const anthropicKey = deps.anthropicKey()
-  const openaiKey = deps.openaiKey?.() ?? null
-  const geminiKey = deps.geminiKey?.() ?? null
-
-  // Pick the best available vision OCR provider, preferring the active provider
-  // when configured and falling back across Anthropic/OpenAI/Gemini.
-  const candidates: Array<{
-    providerId: "anthropic-vision" | "openai-vision" | "gemini-vision"
-    mainId: "anthropic" | "openai" | "google"
-    key: string | null
-  }> = [
-    { providerId: "anthropic-vision", mainId: "anthropic", key: anthropicKey },
-    { providerId: "openai-vision", mainId: "openai", key: openaiKey },
-    { providerId: "gemini-vision", mainId: "google", key: geminiKey },
-  ]
-  if (deps.preferredProvider === "openai") {
-    candidates.unshift(candidates.splice(1, 1)[0])
-  } else if (deps.preferredProvider === "google" || deps.preferredProvider === "gemini") {
-    candidates.unshift(candidates.splice(2, 1)[0])
-  }
-  const chosen = candidates.find((c) => Boolean(c.key))
-  if (!chosen || !chosen.key) {
-    return {
-      ok: false,
-      reason: deps.openaiKey || deps.geminiKey ? "no-vision-ocr-key" : "no-anthropic-key",
-    }
-  }
+  // The active provider when it can, else the first configured one.
+  const preferred = deps.preferredProvider === "gemini" ? "google" : deps.preferredProvider
+  const available = VISION_PROVIDERS.flatMap(({ ocrId, mainId }) => {
+    const connection = deps.visionProvider?.(mainId)
+    return connection ? [{ ocrId, mainId, connection }] : []
+  })
+  const chosen = available.find(({ mainId }) => mainId === preferred) ?? available[0]
+  if (!chosen) return { ok: false, reason: "no-vision-ocr-key" }
   const extract = deps.extract ?? realExtract
 
   const registry = createOcrRegistry()
@@ -87,23 +93,18 @@ export async function ocrExtractText(
     registry,
     settings: {
       ...DEFAULT_OCR_SETTINGS,
-      defaultProviderId: chosen.providerId,
+      defaultProviderId: chosen.ocrId,
       // The `knowledge.ocr.vision` slot (ADR-0236), read from the snapshot the
       // turn's session setup primed; the provider sends it as the page prompt.
       providerConfig: {
-        [chosen.providerId]: { promptTemplate },
+        [chosen.ocrId]: { promptTemplate },
       },
     },
     platform: "web",
     osTag: "browser",
     credentialsResolver: async () => ({
       secrets: {},
-      getMainProviderKey: async (id) => {
-        if (id === "anthropic") return anthropicKey
-        if (id === "openai") return openaiKey
-        if (id === "google" || id === "gemini") return geminiKey
-        return null
-      },
+      getMainProviderConnection: async (id) => (id === chosen.mainId ? chosen.connection : null),
     }),
     // The CLI runs in Node (no IndexedDB) and dispatches with `useCache: false`,
     // so persistence is explicitly opted out rather than silently unavailable.
@@ -117,7 +118,7 @@ export async function ocrExtractText(
       dataUrl: `data:${mimeType};base64,${bytesToBase64(data)}`,
       mimeType,
     },
-    providerId: chosen.providerId,
+    providerId: chosen.ocrId,
     useCache: false,
   }
 

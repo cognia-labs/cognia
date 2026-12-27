@@ -160,6 +160,12 @@ export interface RewindFilesReport {
   notRestored: NotRestored[]
 }
 
+interface RewindFilesOptions {
+  force?: boolean
+  /** A retry has already restored and checked these paths. */
+  skip?: ReadonlySet<string>
+}
+
 export interface CheckpointStore {
   /** Open a fresh segment for a session, discarding any uncommitted state. */
   openSegment(sessionId: string): void
@@ -168,7 +174,7 @@ export interface CheckpointStore {
    * segment. Subsequent calls for the same path in the same segment are no-ops.
    * If no segment is open one is opened implicitly.
    */
-  recordPreMutation(sessionId: string, absPath: string): void
+  recordPreMutation(sessionId: string, absPath: string): UnrestorableRef | void
   /**
    * Record a snapshot taken before the tool ran. It wins over a
    * {@link recordPreMutation} disk read of the same path, which can land after
@@ -184,7 +190,7 @@ export interface CheckpointStore {
    * each later one, newest first. A path whose current state is not the one a
    * turn left is kept and reported, never overwritten.
    */
-  rewindFiles(sessionId: string, seq: number, opts?: { force?: boolean }): RewindFilesReport
+  rewindFiles(sessionId: string, seq: number, opts?: RewindFilesOptions): RewindFilesReport
   /** Mark the checkpoints of every turn from `userTurns` on as detached. */
   detachFrom(sessionId: string, userTurns: number): void
   /** Delete checkpoint `seq` and every later one, with their shadows. */
@@ -260,6 +266,21 @@ function isCheckpoint(value: unknown): value is Checkpoint {
   )
 }
 
+function fileState(
+  fs: CheckpointFs,
+  file: string,
+  readBytes: (p: string) => Uint8Array | null
+): AfterState {
+  const kind = fs.kind(file)
+  if (kind !== "file") return { kind }
+  const bytes = readBytes(file)
+  if (bytes == null) return { kind: "absent" }
+  return { kind: "file", sha256: createHash("sha256").update(bytes).digest("hex") }
+}
+function sameState(a: AfterState, b: AfterState): boolean {
+  return a.kind === b.kind && (a.kind !== "file" || (b.kind === "file" && a.sha256 === b.sha256))
+}
+
 /** Create a checkpoint store backed by the supplied fs seam. */
 export function createCheckpointStore(opts: { home: string; fs: CheckpointFs }): CheckpointStore {
   const { home, fs } = opts
@@ -329,19 +350,19 @@ export function createCheckpointStore(opts: { home: string; fs: CheckpointFs }):
     return open.get(sessionId)!
   }
 
-  function recordPreMutation(sessionId: string, absPath: string): void {
+  function recordPreMutation(sessionId: string, absPath: string): UnrestorableRef | void {
     const seg = ensureSegment(sessionId)
     if (seg.refs.has(absPath) || seg.unrestorable.has(absPath)) return // first touch wins.
     if (fs.isSymlink?.(absPath)) {
       seg.unrestorable.set(absPath, { absPath, reason: "outside-workspace" })
-      return
+      return seg.unrestorable.get(absPath)
     }
     const kind = fs.kind(absPath)
     if (kind === "file") {
       const sz = fs.size?.(absPath)
       if (typeof sz === "number" && sz > MAX_SHADOW_FILE_BYTES) {
         seg.unrestorable.set(absPath, { absPath, reason: "too-large" })
-        return
+        return seg.unrestorable.get(absPath)
       }
       const current = readBytes(absPath)
       if (current == null) {
@@ -350,7 +371,7 @@ export function createCheckpointStore(opts: { home: string; fs: CheckpointFs }):
       }
       if (current.byteLength > MAX_SHADOW_FILE_BYTES) {
         seg.unrestorable.set(absPath, { absPath, reason: "too-large" })
-        return
+        return seg.unrestorable.get(absPath)
       }
       const mode = fs.mode?.(absPath) ?? undefined
       seg.refs.set(absPath, {
@@ -388,17 +409,7 @@ export function createCheckpointStore(opts: { home: string; fs: CheckpointFs }):
     seg.refs.set(absPath, { before: snapshot.before, shadowPath: null })
   }
 
-  /** What stands at `absPath` now, hashed when it is a file. */
-  function stateOf(absPath: string): AfterState {
-    const kind = fs.kind(absPath)
-    if (kind !== "file") return { kind }
-    const bytes = readBytes(absPath)
-    if (bytes == null) return { kind: "absent" }
-    return { kind: "file", sha256: createHash("sha256").update(bytes).digest("hex") }
-  }
-
-  const sameState = (a: AfterState, b: AfterState): boolean =>
-    a.kind === b.kind && (a.kind !== "file" || a.sha256 === (b as { sha256: string }).sha256)
+  const stateOf = (file: string) => fileState(fs, file, readBytes)
 
   function writeMeta(cp: Checkpoint): void {
     fs.write(path.join(segmentDir(home, cp.sessionId, cp.segment), "meta.json"), JSON.stringify(cp))
@@ -458,8 +469,9 @@ export function createCheckpointStore(opts: { home: string; fs: CheckpointFs }):
    */
   function undoRef(ref: ShadowRef, force = false): "restored" | NotRestored {
     const { absPath } = ref
-    if (!force && !sameState(stateOf(absPath), ref.after)) return { absPath, reason: "changed" }
     try {
+      if (fs.isSymlink?.(absPath)) return { absPath, reason: "changed" }
+      if (!force && !sameState(stateOf(absPath), ref.after)) return { absPath, reason: "changed" }
       if (ref.before === "absent") {
         if (ref.after.kind === "absent") return "restored"
         return fs.remove(absPath) === "removed" ? "restored" : { absPath, reason: "not-empty" }
@@ -504,12 +516,14 @@ export function createCheckpointStore(opts: { home: string; fs: CheckpointFs }):
   function rewindFiles(
     sessionId: string,
     seq: number,
-    opts?: { force?: boolean }
+    opts?: RewindFilesOptions
   ): RewindFilesReport {
     // Newest first; the oldest segment that touched a path decides its outcome.
     const outcome = new Map<string, "restored" | NotRestored>()
     for (const cp of listCheckpoints(sessionId)) {
       if (cp.seq < seq) break
+      const skip = opts?.skip
+      if (skip?.size) cp.files = cp.files.filter((ref) => !skip.has(ref.absPath))
       undoSegment(cp, outcome, opts?.force === true)
     }
     const report: RewindFilesReport = { restored: [], notRestored: [] }
@@ -713,7 +727,11 @@ export function createMemoryRootedCheckpointFs(
     },
     write: (p, d) => (owned(p) ? put(p, Buffer.from(d, "utf8")) : base.write(p, d)),
     readBytes: (p) => {
-      if (!owned(p)) return base.readBytes ? base.readBytes(p) : null
+      if (!owned(p)) {
+        if (base.readBytes) return base.readBytes(p)
+        const text = base.read(p)
+        return text === null ? null : Buffer.from(text)
+      }
       const bytes = files.get(path.resolve(p))
       return bytes ? Uint8Array.from(bytes) : null
     },
@@ -756,5 +774,99 @@ export function createMemoryRootedCheckpointFs(
       addParents(path.join(abs, "_"))
     },
     listDir: (p) => (owned(p) ? below(p) : base.listDir(p)),
+  }
+}
+
+/** A rewind can detach or drop an entire segment. Keep its metadata and
+ * original shadows alongside the workspace changes so a redo is rewindable. */
+export function checkpointRecordPaths(
+  home: string,
+  id: string,
+  cp: Checkpoint,
+  includeShadows: boolean
+): string[] {
+  const dir = segmentDir(home, id, cp.segment)
+  const files = [path.join(dir, "meta.json")]
+  if (includeShadows) {
+    for (const ref of cp.files) {
+      if (ref.shadowPath && path.dirname(ref.shadowPath) === path.join(dir, "shadow"))
+        files.push(ref.shadowPath)
+    }
+  }
+  return files
+}
+
+/** Reuse the checkpoint store in reverse, entirely in memory. Capture before
+ * rewind, then seal against the actual post-rewind bytes, including modes. */
+export function prepareRedoFiles(home: string, base: CheckpointFs, paths: Iterable<string>) {
+  const root = path.join(home, ".redo")
+  const fs = createMemoryRootedCheckpointFs(root, base)
+  const store = createCheckpointStore({ home: root, fs })
+  const id = "reverse"
+  const skipped: string[] = []
+  const parentLinks = new Map<string, string | null>()
+  const links = (file: string) => {
+    const result: string[] = []
+    for (let p = path.dirname(file); p !== path.dirname(p); p = path.dirname(p)) {
+      if (fs.isSymlink?.(p)) result.push(p, nodeFs.readlinkSync(p))
+    }
+    return result.length ? JSON.stringify(result) : null
+  }
+  for (const file of new Set(paths)) {
+    parentLinks.set(file, links(file))
+    if (store.recordPreMutation(id, file)) skipped.push(file)
+  }
+  return {
+    skipped,
+    finish() {
+      const cp = store.commitCheckpoint(id, { seq: 0, userTurns: 0, label: "", ts: 0 })
+      const completed = new Set<string>()
+      const expected = cp.files.map((ref) => ({
+        state: ref.after,
+        mode: fs.mode?.(ref.absPath),
+      }))
+      return {
+        conflicts() {
+          const conflicts: string[] = []
+          const removed = new Set(
+            cp.files.filter((ref) => ref.before === "absent").map((ref) => ref.absPath)
+          )
+          cp.files.forEach((ref, i) => {
+            const p = ref.absPath
+            const { state, mode } = expected[i]!
+            if (
+              links(p) !== parentLinks.get(p) ||
+              fs.isSymlink?.(p) ||
+              fs.mode?.(p) !== mode ||
+              !sameState(fileState(fs, p, fs.readBytes!), state) ||
+              (removed.has(p) &&
+                state.kind === "directory" &&
+                fs.listDir(p).some((child) => !removed.has(child)))
+            )
+              conflicts.push(p)
+          })
+          return conflicts
+        },
+        restore() {
+          const report = store.rewindFiles(id, 0, { skip: completed })
+          // A later file or transcript write may fail. Advance only successful
+          // paths, using our private shadow as the expected bytes so we never
+          // adopt a concurrent edit as the new baseline.
+          const restored = new Set(report.restored)
+          cp.files.forEach((ref, i) => {
+            if (!restored.has(ref.absPath)) return
+            completed.add(ref.absPath)
+            expected[i] = {
+              state:
+                ref.before === "file"
+                  ? fileState(fs, ref.shadowPath!, fs.readBytes!)
+                  : { kind: ref.before },
+              mode: ref.mode ?? fs.mode?.(ref.absPath),
+            }
+          })
+          return report
+        },
+      }
+    },
   }
 }

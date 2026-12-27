@@ -314,3 +314,18 @@ describe("createMentionProviders scan options", () => {
     expect(out.map((c) => c.id)).toEqual(["skill_y"])
   })
 })
+
+it("keeps direct candidates separate from workspace ranking", async () => {
+  const searchFiles = jest.fn(() => ["@folder/result.ts"])
+  const provider = createMentionProviders({ ...makeDeps(), searchFiles })
+  expect(provider.files("res", () => [])).toEqual([])
+  expect(searchFiles).not.toHaveBeenCalled()
+  expect(await provider.recursiveFiles!("res", new AbortController().signal)).toEqual([
+    {
+      kind: "file",
+      label: "@folder/result.ts",
+      insert: "@folder/result.ts",
+      id: "@folder/result.ts",
+    },
+  ])
+})

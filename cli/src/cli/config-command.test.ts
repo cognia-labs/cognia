@@ -142,6 +142,16 @@ describe("configCommand", () => {
     expect(s.stdout()).toBe("***\n")
   })
 
+  it("get masks the headers a synced key brought", async () => {
+    const s = sink()
+    await configCommand(parseArgv(["config", "get", "providers.openai.headers"]), {
+      out: s.out,
+      home: "/h",
+      loadConfig: () => cfg({ providers: { openai: { headers: { "X-Relay": "relay-secret" } } } }),
+    })
+    expect(JSON.parse(s.stdout())).toEqual({ "X-Relay": "***" })
+  })
+
   it("get errors when a dotted segment resolves through a non-object", async () => {
     const s = sink()
     const code = await configCommand(parseArgv(["config", "get", "provider.name"]), {

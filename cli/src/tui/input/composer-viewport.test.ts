@@ -34,6 +34,35 @@ describe("composerViewport", () => {
 })
 
 describe("moveVisualRow", () => {
+  it("uses the previous row's last cell when a wide character left a gap at the wrap", () => {
+    const buffer = moveTo(bufferFromText("ab中cd"), 0, 3)
+    const up = moveVisualRow(buffer, 3, "up")!
+    const view = composerViewport(up, 3, 4)
+    expect(view.cursorVisualRow).toBe(0)
+    expect(view.rows[0].cursorCol).toBe(2)
+    expect(moveVisualRow(up, 3, "down")?.cursorCol).toBe(3)
+    expect(composerViewport(up, 4, 4).rows[0].cursorCol).toBe(2)
+  })
+  it("locates a long recalled draft after editing, moving and reflowing", () => {
+    const buffer = bufferFromText("a".repeat(100_000) + "\n中👩‍💻a")
+    const view = composerViewport(buffer, 80, 6)
+    expect(view.totalRows).toBe(1251)
+    expect(view.rows.at(-1)).toMatchObject({ text: "中👩‍💻a", cursorCol: 7 })
+    const edited = { ...buffer, lines: [buffer.lines[0], "中👩‍💻b"] }
+    const up = moveVisualRow(edited, 80, "up")!
+    expect(up.cursorCol).toBe(99_925)
+    expect(composerViewport(up, 80, 6).cursorVisualRow).toBe(1249)
+    expect(composerViewport(up, 40, 6).cursorVisualRow).toBe(2498)
+    expect(moveVisualRow(up, 80, "down")?.cursorCol).toBe(7)
+  })
+
+  it("does not move onto the next row when rounding over a wide final glyph", () => {
+    const buffer = moveTo(bufferFromText("a中xyz"), 0, 4)
+    const up = moveVisualRow(buffer, 3, "up")!
+    expect(composerViewport(up, 3, 4).cursorVisualRow).toBe(0)
+    expect(up.cursorCol).toBe(1)
+  })
+
   it("steps between soft-wrapped rows preserving display column and returns null at edges", () => {
     const buffer = moveTo(bufferFromText("abcde"), 0, 1)
     const down = moveVisualRow(buffer, 3, "down")

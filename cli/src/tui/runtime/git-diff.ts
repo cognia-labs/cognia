@@ -1,7 +1,7 @@
 import { lstat, readlink, realpath } from "node:fs/promises"
-import { resolve } from "node:path"
+import { dirname, resolve } from "node:path"
 import { isPathContainedIn } from "../fs-helpers"
-import { runGit, type ExecFn } from "../../agent/run-git"
+import { GIT_CAPTURE_MIB, runGit, type ExecFn } from "../../agent/run-git"
 import { createCliTranslator, type CliLocale } from "../i18n"
 
 /** Git review inventory and legacy document formatting for terminal callers. */
@@ -57,6 +57,16 @@ export interface GitDiffFile {
   branch?: string
   /** Git lists embedded repositories as opaque untracked directories. */
   untrackedDirectory?: boolean
+  /** A preview belongs to the selected path and can be cancelled independently. */
+  loadPatch?: Partial<
+    Record<Exclude<GitDiffScope, "all">, (signal: AbortSignal) => Promise<string>>
+  >
+}
+
+export class GitPreviewLimit extends Error {
+  constructor() {
+    super(`Git preview exceeds ${GIT_CAPTURE_MIB} MiB (maxBuffer)`)
+  }
 }
 
 export interface GitDiffReview {
@@ -71,10 +81,16 @@ export async function loadGitDiff(
   cwd: string,
   baseRef?: string,
   exec?: ExecFn,
-  options: { ignoreWhitespace?: boolean } = {}
+  options: { ignoreWhitespace?: boolean; signal?: AbortSignal } = {}
 ): Promise<GitDiffReview> {
-  const git = async (args: string[], allowDifference = false, input?: string): Promise<string> => {
-    const result = await runGit(args, cwd, exec, input)
+  const git = async (
+    args: string[],
+    allowDifference = false,
+    input?: string,
+    signal?: AbortSignal
+  ): Promise<string> => {
+    const result = await runGit(args, cwd, exec, input, signal ?? options.signal)
+    if (result.overflow) throw new GitPreviewLimit()
     if (
       result.error ||
       (result.code !== 0 && !(allowDifference && result.code === 1 && !result.stderr.trim()))
@@ -88,9 +104,13 @@ export async function loadGitDiff(
   const root = (await git(["rev-parse", "--show-toplevel"])).replace(/\r?\n$/, "")
   // Git config exits 1 with no diagnostics when the key does not exist.
   // On any other outcome keep Git's own choice of algorithm.
-  const configured = await runGit(["config", "--get", "diff.algorithm"], cwd, exec).catch(
-    () => undefined
-  )
+  const configured = await runGit(
+    ["config", "--get", "diff.algorithm"],
+    cwd,
+    exec,
+    undefined,
+    options.signal
+  ).catch(() => undefined)
   const flags = [
     "--no-ext-diff",
     "--no-textconv",
@@ -126,7 +146,22 @@ export async function loadGitDiff(
   const scopeResults = await Promise.all(
     commands.map(async ({ scope, args }) => {
       const tracked = [...args, ...flags, "--no-relative", "--no-renames"]
-      const combined = await git([...tracked, "--raw", "-z", "--patch", "--"])
+      // Keep the single Git process for normal scopes. If its total patch
+      // exceeds the capture budget, list paths and fetch only the selected one.
+      let combined: string
+      try {
+        combined = await git([...tracked, "--raw", "-z", "--patch", "--"])
+      } catch (error) {
+        if (!(error instanceof GitPreviewLimit)) throw error
+        const names = await git([...tracked, "--name-only", "-z", "--"])
+        for (const p of names.split("\0").filter(Boolean)) {
+          const file = getFile(p)
+          const loaders = (file.loadPatch ??= {})
+          loaders[scope] = (signal) =>
+            git([...tracked, "--", `:(top,literal)${p}`], false, undefined, signal)
+        }
+        return []
+      }
       const patches = splitRawGitDiff(combined)
       if (patches) {
         return patches.map((patch) => ({ scope, path: patch.path, body: patch.body }))
@@ -162,22 +197,23 @@ export async function loadGitDiff(
   ])
   const nullDevice = process.platform === "win32" ? "NUL" : "/dev/null"
   const untrackedPaths = untracked.split("\0").filter(Boolean)
-  const processUntracked = async (filePath: string): Promise<void> => {
+  const loadUntracked = async (filePath: string, signal: AbortSignal): Promise<string> => {
     // Never pass a directory to --no-index with /dev/null: Git would compare
     // against <directory>/null. Keep the boundary Git reported without traversing it.
-    const target = resolve(root, filePath)
+    const target = resolve(canonicalRoot ?? root, filePath)
+    // The file list can stay open while a directory is replaced by a link.
+    if (!canonicalRoot || (await realpath(dirname(target))) !== dirname(target))
+      throw new Error(`Preview directory changed for ${filePath}`)
     const info = await lstat(target)
-    if (info.isDirectory()) {
-      getFile(filePath).untrackedDirectory = true
-      return
-    }
+    if (!info.isFile() && !info.isSymbolicLink()) throw new Error(`Cannot preview ${filePath}`)
     // Git treats a symlink to a directory as a directory argument. Compare
     // the link text itself, never the target (even for a dangling symlink).
     const link = info.isSymbolicLink() ? await readlink(target) : undefined
     let patch = await git(
       ["diff", "--no-index", ...flags, "--", nullDevice, link === undefined ? target : "-"],
       true,
-      link
+      link,
+      signal
     )
     if (link !== undefined && patch) {
       const hunk = patch.indexOf("\n@@ ")
@@ -194,10 +230,14 @@ export async function loadGitDiff(
       const mode = stat.mode & 0o111 ? "100755" : "100644"
       patch = `diff --git ${JSON.stringify(`a/${filePath}`)} ${JSON.stringify(`b/${filePath}`)}\nnew file mode ${mode}\n`
     }
-    getFile(filePath).untracked = patch
+    return patch
   }
-  for (let i = 0; i < untrackedPaths.length; i += FILE_CONCURRENCY) {
-    await Promise.all(untrackedPaths.slice(i, i + FILE_CONCURRENCY).map(processUntracked))
+  for (const filePath of untrackedPaths) {
+    const file = getFile(filePath)
+    // ls-files reports embedded Git repositories with a trailing separator.
+    if (filePath.endsWith("/")) file.untrackedDirectory = true
+    else
+      file.loadPatch = { ...file.loadPatch, untracked: (signal) => loadUntracked(filePath, signal) }
   }
   const inventory = [...files.values()].sort((a, b) => a.path.localeCompare(b.path))
   const canonicalRoot = await realpath(root).catch(() => undefined)
@@ -211,6 +251,7 @@ export async function loadGitDiff(
       if ((await lstat(target).catch(() => undefined))?.isFile()) file.localPath = target
     }
     for (let i = 0; i < inventory.length; i += FILE_CONCURRENCY) {
+      options.signal?.throwIfAborted()
       await Promise.all(inventory.slice(i, i + FILE_CONCURRENCY).map(linkFile))
     }
   }

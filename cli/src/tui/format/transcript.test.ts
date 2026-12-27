@@ -26,7 +26,11 @@ import { createInitialState } from "../state/initial"
 import { tuiReducer } from "../state/reducer"
 import type { Cell, TuiAction, TuiState } from "../state/types"
 
-import { transcriptToCells, type TranscriptReplayOptions } from "./transcript"
+import {
+  replayTranscriptBatches,
+  transcriptToCells,
+  type TranscriptReplayOptions,
+} from "./transcript"
 
 const options: TranscriptReplayOptions = {
   t: createCliTranslator("en", "cliUiReplay"),
@@ -293,7 +297,6 @@ describe("resume round trip", () => {
       provider: "openai",
       model: "gpt-4o",
       isAnthropic: false,
-      anthropicKey: () => null,
       persistSource: async () => undefined,
       resolveImageRef: async (ref, base) => {
         const block = encodeImageBlock(ref, base)
@@ -481,4 +484,18 @@ describe("resume round trip", () => {
       "notice:Turn stopped by user.",
     ])
   })
+})
+
+it("replays a turn unchanged when its rows arrive in different batches", () => {
+  const rows: TranscriptEntry[] = [
+    { role: "user", content: "first", ts: 1 },
+    { role: "assistant", content: "second", ts: 2 },
+    { role: "user", content: "third", ts: 3 },
+  ]
+  const times: number[] = []
+  const scan = replayTranscriptBatches([[rows[0]], [], rows.slice(1)], options, times)
+  let step = scan.next()
+  while (!step.done) step = scan.next()
+  expect(step.value).toEqual(transcriptToCells(rows, options))
+  expect(times).toEqual([1, 2, 3])
 })

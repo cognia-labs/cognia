@@ -27,3 +27,14 @@ describe("buildCompactEffect", () => {
     })
   })
 })
+
+it("selects the exact checkpoint including zero and preserves freeform focus", () => {
+  expect(buildCompactEffect(ctx("openai", "--from 0 preserve tests"))).toEqual({
+    kind: "compact",
+    fromCheckpoint: 0,
+    focus: "preserve tests",
+  })
+  for (const args of ["--from", "--from -1", "--from 2oops", "--from 999999999999999999999999"]) {
+    expect(buildCompactEffect(ctx("openai", args)).kind).toBe("notice")
+  }
+})

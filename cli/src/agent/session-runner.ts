@@ -435,6 +435,8 @@ export interface AgentSession {
    * live session the sidecar knows by `sessionId`, so a manual `/compact` can
    * target it. Optional so lightweight test doubles need not implement it. */
   isLive?(): boolean
+  /** Identity stamped on the latest built-in turn sent to this live session. */
+  readonly lastTurnId?: string
   /**
    * Apply a `/model` pick to the live session in place, preserving the thread.
    * Resolves `true` when it landed on a live session, `false` when there was
@@ -841,6 +843,7 @@ export function createAgentSession(params: AgentSessionParams): AgentSession {
   // its SendOptions and cannot re-resolve the prompt per turn).
   let sendOptionsOverrideMode: PermissionModeValue | null = null
   let turnSequence = 0
+  let lastTurnId: string | undefined
   // A completed Claude query retires. Its transport and native transcript
   // still exist, but live controls are only accepted during an invocation.
   const idleClaude = () =>
@@ -1142,6 +1145,7 @@ export function createAgentSession(params: AgentSessionParams): AgentSession {
         attemptId: `${sessionId}:t${turnNumber}:a0`,
       }
       sendOptions.turnId = turnIdentity.turnId
+      lastTurnId = turnIdentity.turnId
       applyTurnTrace(sendOptions, opts.trace)
       applyMessageOrigin(sendOptions, opts.messageOrigin)
       if (sendOptions.execution) {
@@ -1513,6 +1517,9 @@ export function createAgentSession(params: AgentSessionParams): AgentSession {
         params.onToolHostStatus?.(publishBuiltinToolHostStatus(cached, "ready"))
       }
       return inForce
+    },
+    get lastTurnId() {
+      return lastTurnId
     },
     isLive() {
       return (

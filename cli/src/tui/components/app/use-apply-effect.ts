@@ -141,7 +141,7 @@ export interface ApplyEffectDeps {
   startLoopRun: typeof runLoopStreaming
   startFixRun: typeof runFixStreaming
   syncAndRefreshModelOverlay: () => void
-  takeSteer: () => string | null
+  takeSteer: () => string | null | Promise<string | null>
   /** Deliver follow-ups queued while a goal/loop run held the conversation. */
   drainFollowUps: () => void
   doExit: () => void
@@ -251,6 +251,11 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
   } = deps
   const drivenJob = useRef<DrivenJob | null>(null)
   const diffRequest = useRef(0)
+  const diffScan = useRef<AbortController | null>(null)
+  const showingDiff = state.overlay.kind === "gitDiff"
+  useEffect(() => {
+    if (showingDiff) return () => diffScan.current?.abort()
+  }, [showingDiff, state.sessionId, state.config.cwd])
   const modeRequest = useRef(0)
   // Keep latest `state` in a commit-phase ref so `applyEffect` keeps a stable
   // callback identity across streaming tokens, tool updates, and usage ticks
@@ -319,7 +324,21 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
           }
         }
         const common = {
-          send: agent.send,
+          send: async (prompt: string) => {
+            const result = await agent.send(prompt)
+            if (
+              state.attached &&
+              result &&
+              (!result.text.trim() ||
+                result.usage?.incomplete ||
+                result.usage?.inputTokens === undefined ||
+                result.usage.outputTokens === undefined)
+            )
+              throw new Error(
+                createCliTranslator(state.config.locale, "cliHostState")("incompleteResult")
+              )
+            return result
+          },
           dispatch: emit,
           sessionId: state.sessionId,
           config: state.config,
@@ -543,7 +562,8 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
             },
             { payload: { focus: effect.focus ?? null } }
           )
-          void agent.compact(effect.focus)
+          if (effect.fromCheckpoint === undefined) void agent.compact(effect.focus)
+          else void agent.compact(effect.focus, effect.fromCheckpoint)
           break
         case "clear":
           // Wipe the terminal first (Static scrollback won't clear itself), then
@@ -740,6 +760,9 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
           })
           break
         }
+        case "redo":
+          void agent.redo()
+          break
         case "rewind":
           void agent.rewind(effect.seq, effect.scope, state.cells)
           break
@@ -1051,9 +1074,13 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
               },
             },
           })
-          const pending = effect.ignoreWhitespace
-            ? loadGitDiffFn(state.config.cwd, effect.baseRef, undefined, { ignoreWhitespace: true })
-            : loadGitDiffFn(state.config.cwd, effect.baseRef)
+          diffScan.current?.abort()
+          const controller = new AbortController()
+          diffScan.current = controller
+          const pending = loadGitDiffFn(state.config.cwd, effect.baseRef, undefined, {
+            signal: controller.signal,
+            ...(effect.ignoreWhitespace ? { ignoreWhitespace: true } : {}),
+          })
           void pending.then(
             (review) => dispatch({ type: "GIT_DIFF_RESULT", requestId, review }),
             (error: unknown) =>
@@ -1109,6 +1136,7 @@ export function useApplyEffect(deps: ApplyEffectDeps): (effect: CommandEffect) =
           // acknowledgement cannot be skipped by picking a different entry point.
           const plan = planPermissionModeSwitch({
             next: effect.mode,
+            locale: state.config.locale,
             acknowledged: state.bypassAcknowledged || state.config.bypassConfirmation === "never",
             ...(effect.force ? { force: true } : {}),
           })

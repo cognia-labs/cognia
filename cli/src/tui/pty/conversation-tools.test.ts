@@ -7,6 +7,9 @@
  * "allow" or "deny". Every case here checks both what the user saw and what the
  * agent was actually told, which the scripted session records.
  */
+import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
 import { nodePtyAvailable } from "./node-pty-harness"
 import { runConversation } from "./conversation-driver"
 import { RENDER_DEFAULTS } from "../../config/schema"
@@ -15,6 +18,61 @@ const maybe = nodePtyAvailable() ? describe : describe.skip
 
 maybe("conversation: tools and approvals", () => {
   jest.setTimeout(120_000)
+
+  it("denies when both Down keys and Enter share one terminal read", async () => {
+    const result = await runConversation(
+      {
+        scenario: {
+          turns: [
+            {
+              steps: [
+                {
+                  kind: "ask-permission",
+                  toolName: "bash",
+                  input: { command: "chmod +x deploy.sh" },
+                },
+                { kind: "text", delta: "decision recorded" },
+              ],
+            },
+          ],
+        },
+      },
+      async (session) => {
+        await session.send("make it executable")
+        await session.waitForText("Allow bash?")
+        await session.raw("\x1b[B\x1b[B\r")
+        await session.waitForText("decision recorded")
+      }
+    )
+    expect(result.record.decisions).toEqual([
+      { toolName: "bash", decision: expect.objectContaining({ decision: "deny" }) },
+    ])
+  })
+
+  it.each(["\x1b[B\x1b[B\r", "\x1b[B\x1b[B\r\x1b[B\r", "q\x1b[B\r"])(
+    "keeps the original mode after cancellation in one read (%j)",
+    async (keys) => {
+      const home = fs.mkdtempSync(path.join(os.tmpdir(), "cognia-bypass-"))
+      try {
+        const file = path.join(home, "config.json")
+        const settings = { permissionMode: "acceptEdits", bypassConfirmation: "ask" }
+        fs.writeFileSync(file, JSON.stringify(settings))
+        const result = await runConversation({ scenario: {}, home }, async (session) => {
+          await session.type("/mode bypassPermissions")
+          await session.press("enter")
+          await session.waitForText("Enable bypassPermissions")
+          await session.raw(keys)
+          await session.waitForNoText("Enable bypassPermissions")
+          await session.waitForText("acceptEdits")
+          expect(session.flat()).not.toContain("bypassPermissions")
+        })
+        expect(JSON.parse(fs.readFileSync(file, "utf8"))).toMatchObject(settings)
+        expect(result.record.prompts).toEqual([])
+      } finally {
+        fs.rmSync(home, { recursive: true, force: true })
+      }
+    }
+  )
 
   it("renders a tool call and its result", async () => {
     await runConversation(

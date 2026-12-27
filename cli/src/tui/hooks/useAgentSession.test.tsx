@@ -110,6 +110,7 @@ const result = (): RunAndCaptureResult => ({
 
 function harness(
   opts: {
+    lastTurnId?: string
     isLive?: boolean
     sessionId?: string
     hooks?: HookRunner
@@ -163,6 +164,7 @@ function harness(
       listThinkingLevels,
       setThinkingLevel,
       isLive: () => opts.isLive ?? false,
+      lastTurnId: opts.lastTurnId,
     }
   }) as unknown as CreateSession
   // The hook subscribes more than once (MCP logs, file snapshots); deliver to all.
@@ -184,7 +186,7 @@ function harness(
     { seq: 1, segment: 1, label: "first prompt", ts: 1, userTurns: 1, files: [{ absPath: "/a" }] },
   ]
   const capture = {
-    beginTurn: jest.fn(),
+    beginTurn: jest.fn(() => 1),
     onToolCall: jest.fn(),
     onPreMutationFrame: jest.fn(),
     commit: jest.fn(),
@@ -1065,7 +1067,7 @@ describe("useAgentSession", () => {
       isLive: () => true,
     })) as unknown as CreateSession
     const capture = {
-      beginTurn: jest.fn(),
+      beginTurn: jest.fn(() => 1),
       onToolCall: jest.fn(),
       commit: jest.fn(),
       list: jest.fn(() => []),
@@ -1164,7 +1166,12 @@ describe("useAgentSession", () => {
       const switching = h.api().changeCwd("/new/dir")
       const sending = h.api().send("second")
       expect(h.create).toHaveBeenCalledTimes(1)
-      expect(h.actions).not.toContainEqual({ type: "SET_CWD", cwd: "/new/dir" })
+      expect(h.actions).not.toContainEqual(
+        expect.objectContaining({
+          type: "SET_CWD",
+          config: expect.objectContaining({ cwd: "/new/dir" }),
+        })
+      )
       await Promise.resolve()
       release()
       await switching
@@ -1272,7 +1279,12 @@ describe("useAgentSession", () => {
     await act(async () => {
       await expect(h.api().changeCwd("/new/dir")).rejects.toThrow("close failed")
     })
-    expect(h.actions).not.toContainEqual({ type: "SET_CWD", cwd: "/new/dir" })
+    expect(h.actions).not.toContainEqual(
+      expect.objectContaining({
+        type: "SET_CWD",
+        config: expect.objectContaining({ cwd: "/new/dir" }),
+      })
+    )
   })
 
   it("reloads hook configuration and recreates the next session without clearing the transcript", async () => {
@@ -1416,7 +1428,12 @@ describe("useAgentSession", () => {
     await act(async () => {
       await h.api().changeCwd("/new/dir")
     })
-    expect(h.actions).toContainEqual({ type: "SET_CWD", cwd: "/new/dir" })
+    expect(h.actions).toContainEqual(
+      expect.objectContaining({
+        type: "SET_CWD",
+        config: expect.objectContaining({ cwd: "/new/dir" }),
+      })
+    )
     expect(h.close).toHaveBeenCalled()
     const reset = h.actions.find(
       (action): action is { type: "RESET"; sessionId: string } => action.type === "RESET"
@@ -1588,7 +1605,7 @@ describe("useAgentSession", () => {
       isLive: () => false,
     })) as unknown as CreateSession
     const capture = {
-      beginTurn: jest.fn(),
+      beginTurn: jest.fn(() => 1),
       onToolCall: jest.fn(),
       commit: jest.fn(),
       list: jest.fn(() => []),
@@ -1629,7 +1646,7 @@ describe("useAgentSession", () => {
       isLive: () => false,
     })) as unknown as CreateSession
     const capture = {
-      beginTurn: jest.fn(),
+      beginTurn: jest.fn(() => 1),
       onToolCall: jest.fn(),
       commit: jest.fn(),
       list: jest.fn(() => []),
@@ -1674,7 +1691,7 @@ describe("useAgentSession", () => {
       isLive: () => false,
     })) as unknown as CreateSession
     const capture = {
-      beginTurn: jest.fn(),
+      beginTurn: jest.fn(() => 1),
       onToolCall: jest.fn(),
       commit: jest.fn(),
       list: jest.fn(() => []),
@@ -1772,6 +1789,31 @@ describe("useAgentSession", () => {
     })
     expect(h.send).toHaveBeenLastCalledWith("/compact retain the tests", expect.anything())
     expect(h.requestCompact).not.toHaveBeenCalled()
+  })
+
+  it("sends the checkpoint turn identity and refuses absent boundaries instead of compacting all", async () => {
+    const h = harness({ isLive: true, lastTurnId: "s:t4" })
+    await act(async () => {
+      await h.api().send("fourth")
+    })
+    await act(async () => {
+      const pending = h.api().compact("decisions", 1)
+      h.fireSidecar({
+        type: "event",
+        sessionId: "s",
+        event: {
+          type: "system",
+          subtype: "compact_boundary",
+          compact_metadata: { trigger: "manual", pre_tokens: 42, post_tokens: 7 },
+        },
+      })
+      await pending
+    })
+    expect(h.requestCompact).toHaveBeenCalledWith("s", "decisions", "s:t4")
+    await act(async () => {
+      await h.api().compact("decisions", 9)
+    })
+    expect(h.requestCompact).toHaveBeenCalledTimes(1)
   })
 
   it("compact sends the control message and renders the boundary on a live session", async () => {
@@ -2934,6 +2976,77 @@ describe("checkpoints on the real store", () => {
         await hook.result.current.rewind(0, "files", [])
       })
       expect(fs.readFileSync(file, "utf8")).toBe("before")
+    } finally {
+      hook.unmount()
+    }
+  })
+
+  it.each(["conversation", "files", "both"] as const)(
+    "reapplies a %s rewind with its original checkpoints (G2)",
+    async (scope) => {
+      const file = path.join(home, "a")
+      const store = createCheckpointStore({ home, fs: realCheckpointFs })
+      fs.writeFileSync(file, "old")
+      store.recordPreMutation("fixture", file)
+      fs.writeFileSync(file, "new")
+      store.commitCheckpoint("fixture", { seq: 0, ts: 1, label: "edit", userTurns: 0 })
+      appendTranscript(home, "fixture", { role: "user", content: "task" })
+      const hook = localAgent()
+      try {
+        await act(async () => {
+          await hook.result.current.rewind(0, scope, [])
+        })
+        expect(fs.readFileSync(file, "utf8")).toBe(scope === "conversation" ? "new" : "old")
+        expect(readTranscript(home, "fixture")).toHaveLength(scope === "files" ? 1 : 0)
+        await act(async () => {
+          await hook.result.current.redo()
+        })
+        expect(fs.readFileSync(file, "utf8")).toBe("new")
+        expect(readTranscript(home, "fixture").map((row) => row.content)).toEqual(["task"])
+        expect(hook.result.current.listCheckpoints()).toMatchObject([{ seq: 0, filesOnly: false }])
+        await act(async () => {
+          await hook.result.current.rewind(0, "files", [])
+        })
+        expect(fs.readFileSync(file, "utf8")).toBe("old")
+      } finally {
+        hook.unmount()
+      }
+    }
+  )
+  it("declines the entire redo on conflict, and expires it at the next send (G2)", async () => {
+    const files = ["a", "b"].map((name) => path.join(home, name))
+    const store = createCheckpointStore({ home, fs: realCheckpointFs })
+    for (const file of files) {
+      fs.writeFileSync(file, "old")
+      store.recordPreMutation("fixture", file)
+      fs.writeFileSync(file, "new")
+    }
+    store.commitCheckpoint("fixture", { seq: 0, ts: 1, label: "edit", userTurns: 0 })
+    appendTranscript(home, "fixture", { role: "user", content: "task" })
+    const dispatch = jest.fn()
+    const hook = localAgent({ dispatch })
+    try {
+      await act(async () => {
+        await hook.result.current.rewind(0, "both", [])
+      })
+      fs.writeFileSync(files[1]!, "mine")
+      await act(async () => {
+        await hook.result.current.redo()
+      })
+      expect(dispatch).toHaveBeenCalledWith(
+        expect.objectContaining({ type: "NOTICE", message: expect.stringContaining(files[1]!) })
+      )
+      expect(files.map((file) => fs.readFileSync(file, "utf8"))).toEqual(["old", "mine"])
+      expect(readTranscript(home, "fixture")).toHaveLength(0)
+      fs.writeFileSync(files[1]!, "old")
+      await act(async () => {
+        await hook.result.current.send("new task")
+      })
+      await act(async () => {
+        await hook.result.current.redo()
+      })
+      expect(files.map((file) => fs.readFileSync(file, "utf8"))).toEqual(["old", "old"])
+      expect(readTranscript(home, "fixture")).toHaveLength(0)
     } finally {
       hook.unmount()
     }

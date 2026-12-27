@@ -19,6 +19,10 @@ const profile = z
     id,
     label: z.string().trim().min(1).max(100),
     pluginId: id,
+    desktopPackageSha256: z
+      .string()
+      .regex(/^[0-9a-f]{64}$/)
+      .optional(),
     spaceId: id,
     runId: id,
     workflowId: id,
@@ -131,6 +135,14 @@ export async function loadWorkflowCatalog(
       .array(profile)
       .max(100)
       .parse(JSON.parse(await file.readFile("utf8")))
+      .filter(
+        (e) =>
+          !process.env.COGNIA_WORKFLOW_PLUGIN_DIR ||
+          (e.pluginId === process.env.COGNIA_WORKFLOW_PROVIDER &&
+            !!process.env.COGNIA_WORKFLOW_PACKAGE_SHA256 &&
+            (!e.desktopPackageSha256 ||
+              e.desktopPackageSha256 === process.env.COGNIA_WORKFLOW_PACKAGE_SHA256))
+      )
   } finally {
     await file.close()
   }

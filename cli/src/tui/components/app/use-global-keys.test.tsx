@@ -93,6 +93,39 @@ function ModalHarness({ onInput }: { onInput: () => void }) {
 afterEach(() => __resetInk())
 
 describe("useGlobalKeys", () => {
+  it("passes a query typed with the opening Ctrl+F directly to find", () => {
+    const open = jest.fn()
+    const setQuery = jest.fn()
+    const cursor = { state: { find: null }, open, setQuery } as unknown as TranscriptCursor
+    const receive = withComposer(buildDeps({ cursor, fullscreen: true }))
+    act(() => {
+      __fireInput("f", { ctrl: true })
+      __fireInput("a")
+      __firePaste("b")
+      __fireInput("c")
+    })
+    expect(open).toHaveBeenCalledTimes(1)
+    expect(receive).not.toHaveBeenCalled()
+    expect(setQuery).toHaveBeenLastCalledWith("abc")
+  })
+
+  it("applies find edits to the latest query within one read", () => {
+    const setQuery = jest.fn()
+    const cursor = { state: { find: { query: "" } }, setQuery } as unknown as TranscriptCursor
+    render(
+      <TuiInputProvider>
+        <Harness deps={buildDeps({ cursor })} />
+      </TuiInputProvider>
+    )
+    act(() => {
+      __fireInput("a")
+      __fireInput("b")
+      __firePaste("👩‍💻")
+      __fireInput("", { backspace: true })
+      __fireInput("c")
+    })
+    expect(setQuery).toHaveBeenLastCalledWith("abc")
+  })
   function withComposer(deps: GlobalKeysDeps) {
     const receive = jest.fn()
     function Composer() {
@@ -132,6 +165,18 @@ describe("useGlobalKeys", () => {
     })
     expect(toTop).toHaveBeenCalledTimes(1)
     expect(toBottom).toHaveBeenCalledTimes(1)
+  })
+
+  it("routes the draft stash chord before the composer kill-line key", () => {
+    const deps = buildDeps()
+    deps.state.input.buffer = bufferFromText("draft")
+    const receive = withComposer(deps)
+    act(() => {
+      __fireInput("x", { ctrl: true })
+      __fireInput("k", { ctrl: true })
+    })
+    expect(deps.dispatch).toHaveBeenCalledWith({ type: "INPUT_STASH" })
+    expect(receive).not.toHaveBeenCalled()
   })
 
   it("pages with Ctrl+U on an empty draft but respects the copy-user leader", () => {

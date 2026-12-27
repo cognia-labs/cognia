@@ -35,6 +35,8 @@ export interface TranscriptFs {
   /** The file's bytes from `offset` on, and its size; null when it is missing.
    * Lets a reader that already parsed a prefix read only what was appended. */
   readFrom?: (absPath: string, offset: number) => { bytes: Buffer; size: number } | null
+  /** Remove a transcript or companion file from the same namespace that wrote it. */
+  remove?: (absPath: string) => void
   mkdirp: (dir: string) => void
   /** Overwrite the whole file (used by `/rewind` to rebuild a truncated
    * transcript). Optional so existing append-only fakes keep type-checking. */
@@ -54,6 +56,9 @@ export function createTransientTranscriptFs(): TranscriptFs {
       if (content === undefined) return null
       const bytes = Buffer.from(content)
       return { bytes: bytes.subarray(Math.min(offset, bytes.length)), size: bytes.length }
+    },
+    remove: (target) => {
+      files.delete(target)
     },
     mkdirp() {},
     write: (target, content) => {
@@ -96,6 +101,7 @@ export const realTranscriptFs: TranscriptFs = {
       fs.closeSync(fd)
     }
   },
+  remove: (target) => fs.rmSync(target, { force: true }),
   mkdirp: (dir) => fs.mkdirSync(dir, { recursive: true }),
   // Reuse the canonical fsync + O_EXCL + rename helper so a mid-rewind crash
   // can never leave a truncated JSONL transcript on disk.
@@ -267,6 +273,75 @@ export class TranscriptSnapshots {
       ...entry,
       meta: { ...entry.meta, runtimeHistory: { ...rest, version: 2, base, addedMessages } },
     }
+  }
+}
+
+const TRANSCRIPT_BATCH_BYTES = 64 * 1024
+
+/** Replay a bounded tail first without miscounting its leading partial row. */
+export function transcriptPreview(
+  home: string,
+  id: string,
+  fsx: TranscriptFs = realTranscriptFs
+): TranscriptEntry[] {
+  if (fsx !== realTranscriptFs) return []
+  const file = sessionTranscriptPath(home, id)
+  const size = fs.statSync(file, { throwIfNoEntry: false })?.size ?? 0
+  if (size <= TRANSCRIPT_BATCH_BYTES) return []
+  const bytes = fsx.readFrom!(file, size - TRANSCRIPT_BATCH_BYTES)?.bytes
+  if (!bytes) return []
+  const first = bytes.indexOf(10)
+  return first < 0 ? [] : [...iterTranscriptLines(bytes.toString("utf8", first + 1))]
+}
+
+/** A bounded step, even when one UTF-8 record spans many reads. The caller
+ * can suspend or cancel between steps without keeping a whole file in memory. */
+export function* transcriptBatches(
+  home: string,
+  id: string,
+  fsx: TranscriptFs = realTranscriptFs
+): Generator<TranscriptEntry[]> {
+  const file = sessionTranscriptPath(home, id)
+  if (
+    fsx !== realTranscriptFs ||
+    (fs.statSync(file, { throwIfNoEntry: false })?.size ?? 0) <= TRANSCRIPT_BATCH_BYTES
+  ) {
+    const raw = fsx.read(file)
+    if (!raw) return
+    let batch: TranscriptEntry[] = []
+    for (const row of iterTranscriptLines(raw)) {
+      batch.push(row)
+      if (batch.length === 128) {
+        yield batch
+        batch = []
+      }
+    }
+    if (batch.length) yield batch
+    return
+  }
+  const fd = fs.openSync(file, "r")
+  try {
+    const buffer = Buffer.allocUnsafe(TRANSCRIPT_BATCH_BYTES)
+    const decoder = new TextDecoder()
+    let pending: string[] = []
+    for (;;) {
+      const count = measurePhase("diskRead", () => fs.readSync(fd, buffer, 0, buffer.length, null))
+      if (!count) break
+      const chunk = decoder.decode(buffer.subarray(0, count), { stream: true })
+      const boundary = chunk.lastIndexOf("\n") + 1
+      if (!boundary) {
+        pending.push(chunk)
+        yield []
+        continue
+      }
+      pending.push(chunk.slice(0, boundary))
+      yield [...iterTranscriptLines(pending.join(""))]
+      pending = [chunk.slice(boundary)]
+    }
+    pending.push(decoder.decode())
+    if (pending.length) yield [...iterTranscriptLines(pending.join(""))]
+  } finally {
+    fs.closeSync(fd)
   }
 }
 

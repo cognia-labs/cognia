@@ -149,7 +149,11 @@ describe("findKeybindingConflict (T25)", () => {
   it("accepts free keys, the action's own key, and leaves parsing to the caller", () => {
     expect(findKeybindingConflict(DEFAULT_KEYBINDINGS, "inspect", "ctrl+g")).toBeNull()
     expect(findKeybindingConflict(DEFAULT_KEYBINDINGS, "inspect", "ctrl+n")).toBeNull()
-    expect(findKeybindingConflict(DEFAULT_KEYBINDINGS, "inspect", "ctrl+x ctrl+n")).toBeNull()
+    expect(findKeybindingConflict(DEFAULT_KEYBINDINGS, "inspect", "ctrl+x ctrl+r")).toBeNull()
+    expect(findKeybindingConflict(DEFAULT_KEYBINDINGS, "inspect", "ctrl+x ctrl+n")).toMatchObject({
+      kind: "duplicate",
+      actions: ["queueSubmit"],
+    })
     expect(findKeybindingConflict(DEFAULT_KEYBINDINGS, "inspect", "nonsense+")).toBeNull()
   })
 
@@ -238,13 +242,17 @@ describe("resolveChordEvent (leader chords)", () => {
       kind: "action",
       action: "sidebar",
     })
-    const custom = resolveKeybindings({ sidebar: "ctrl+x ctrl+n" })
+    expect(resolveChordEvent(DEFAULT_KEYBINDINGS, "\x18\x0e", {}, null)).toEqual({
+      kind: "action",
+      action: "queueSubmit",
+    })
+    const custom = resolveKeybindings({ sidebar: "ctrl+x ctrl+r" })
     expect(resolveChordEvent(custom, "\x18\x05", {}, null)).toEqual({ kind: "none" })
-    expect(resolveChordEvent(custom, "\x18\x0e", {}, null)).toEqual({
+    expect(resolveChordEvent(custom, "\x18\x12", {}, null)).toEqual({
       kind: "action",
       action: "sidebar",
     })
-    expect(resolveChordEvent(custom, "xn", {}, null)).toEqual({ kind: "none" })
+    expect(resolveChordEvent(custom, "xr", {}, null)).toEqual({ kind: "none" })
   })
 
   const b = resolveKeybindings({ agentsPanel: "ctrl+x a" })

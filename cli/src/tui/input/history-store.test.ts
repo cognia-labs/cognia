@@ -1,3 +1,6 @@
+import { execFile } from "node:child_process"
+import { promisify } from "node:util"
+import { buildSync } from "esbuild"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -107,6 +110,70 @@ describe("history-store default filesystem", () => {
     appendHistory(dir, "beta")
     expect(loadHistory(dir)).toEqual(["alpha", "beta"])
     expect(fs.existsSync(historyPath(dir))).toBe(true)
+  })
+
+  it("appends just the new bytes to a loaded history and skips consecutive duplicates", () => {
+    const file = historyPath(dir)
+    const initial = "a".repeat(100_000) + "\n"
+    fs.writeFileSync(file, initial)
+    loadHistory(dir)
+    const read = jest.spyOn(fs, "readFileSync")
+    const append = jest.spyOn(fs, "appendFileSync")
+    try {
+      appendHistory(dir, "new\nentry")
+      appendHistory(dir, "new\nentry")
+      expect(read.mock.calls.filter(([path]) => path === file)).toHaveLength(0)
+      expect(append.mock.calls.filter(([path]) => path === file).map(([, data]) => data)).toEqual([
+        "new\\nentry\n",
+      ])
+    } finally {
+      append.mockRestore()
+      read.mockRestore()
+    }
+    expect(loadHistory(dir)).toEqual([initial.trim(), "new\nentry"])
+  })
+
+  it("rechecks a snapshot replaced between the initial read and the write lock", () => {
+    const file = historyPath(dir)
+    fs.writeFileSync(file, "seed")
+    appendHistory(dir, "one", {
+      readFile: () => {
+        const old = fs.readFileSync(file, "utf8")
+        appendHistory(dir, "two")
+        return old
+      },
+    })
+    expect(loadHistory(dir)).toEqual(["seed", "two", "one"])
+  })
+
+  it("keeps both writers' entries across a concurrent trim", async () => {
+    const { outputFiles } = buildSync({
+      entryPoints: [path.join(__dirname, "history-store.ts")],
+      bundle: true,
+      write: false,
+      platform: "node",
+      format: "cjs",
+    })
+    const script = path.join(dir, "history-child.cjs")
+    fs.writeFileSync(
+      script,
+      outputFiles![0].text +
+        "\nfor(let i=0;i<20;i++) module.exports.appendHistory(process.argv[2], process.argv[3]+i)"
+    )
+    fs.writeFileSync(historyPath(dir), "seed\n".repeat(2 * HISTORY_LIMIT - 10))
+    await Promise.all(
+      ["one", "two"].map((prefix) => promisify(execFile)(process.execPath, [script, dir, prefix]))
+    )
+    const history = loadHistory(dir)
+    expect(history).toHaveLength(HISTORY_LIMIT)
+    for (const prefix of ["one", "two"]) {
+      expect(history.filter((line) => line.startsWith(prefix))).toEqual(
+        Array.from({ length: 20 }, (_, i) => prefix + i)
+      )
+    }
+    expect(fs.readFileSync(historyPath(dir), "utf8").split("\n").length).toBeLessThan(
+      2 * HISTORY_LIMIT
+    )
   })
 
   it("restores literal backslashes and backslash-n after a restart (T22)", () => {

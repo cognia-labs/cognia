@@ -29,7 +29,7 @@ describe("createCheckpointCapture", () => {
       now: () => ++clock,
     })
 
-    cap.beginTurn(0, "p1")
+    expect(cap.beginTurn(0, "p1")).toBe(0)
     cap.onToolCall("Edit", { file_path: "/proj/a.ts" }) // records v0
     fs.files.set("/proj/a.ts", "v1")
     cap.commit()
@@ -52,7 +52,7 @@ describe("createCheckpointCapture", () => {
     const fs = memFs()
     fs.files.set("/proj/a.ts", "v0")
     const cap = createCheckpointCapture({ home: "/home", getSessionId: () => "s1", fs })
-    cap.beginTurn(0, "p1")
+    expect(cap.beginTurn(0, "p1")).toBe(0)
     expect(cap.list()).toEqual([]) // the open turn is not a checkpoint yet
     cap.onToolCall("Edit", { file_path: "/proj/a.ts" }) // a late edit of the same turn
     fs.files.set("/proj/a.ts", "v1")
@@ -67,7 +67,7 @@ describe("createCheckpointCapture", () => {
   it("ignores non-mutating tools and inputs without a path", () => {
     const fs = memFs()
     const cap = createCheckpointCapture({ home: "/home", getSessionId: () => "s1", fs })
-    cap.beginTurn(0, "p1")
+    expect(cap.beginTurn(0, "p1")).toBe(0)
     cap.onToolCall("Grep", { pattern: "x" }) // not mutating
     cap.onToolCall("Edit", { pattern: "no path" }) // mutating but no path
     cap.commit()

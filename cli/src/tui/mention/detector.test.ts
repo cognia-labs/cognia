@@ -4,6 +4,9 @@
 import { detectMention } from "./detector"
 
 describe("detectMention", () => {
+  it("continues drilling within a quoted directory", () => {
+    expect(detectMention('see @"my dir/ch')).toEqual({ mode: "file", start: 4, query: "my dir/ch" })
+  })
   it("returns null when the cursor is not in an @ reference", () => {
     expect(detectMention("plain text")).toBeNull()
     expect(detectMention("a@b")).toBeNull() // @ not preceded by start/space

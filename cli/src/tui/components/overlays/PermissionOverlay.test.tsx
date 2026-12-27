@@ -482,6 +482,104 @@ describe("PermissionOverlay", () => {
 describe("approval detail inspection", () => {
   beforeEach(() => __resetInk())
 
+  it.each([[3], [1, 2], [2, 1], [1, 1, 1]].map((sizes) => ({ sizes })))(
+    "resolves the same request in order for $sizes",
+    ({ sizes }) => {
+      const onResolve = jest.fn()
+      function Approval() {
+        const [index, setIndex] = React.useState(0)
+        return (
+          <PermissionOverlay
+            req={req}
+            choices={DEFAULT_PERMISSION_CHOICES}
+            index={index}
+            onMove={(delta) => setIndex((value) => value + delta)}
+            onResolve={(decision) => onResolve(req, decision)}
+          />
+        )
+      }
+      render(
+        <TuiInputProvider>
+          <Approval />
+        </TuiInputProvider>
+      )
+      const keys: Record<string, boolean>[] = [
+        { downArrow: true },
+        { downArrow: true },
+        { return: true },
+      ]
+      for (const size of sizes) {
+        act(() => {
+          for (const key of keys.splice(0, size)) __fireInput("", key)
+        })
+      }
+      expect(onResolve).toHaveBeenCalledTimes(1)
+      expect(onResolve).toHaveBeenCalledWith(req, expect.objectContaining({ decision: "deny" }))
+    }
+  )
+
+  it("settles only once per prompt and keeps the next queued request answerable", () => {
+    const onResolve = jest.fn()
+    const onMove = jest.fn()
+    const prompt = (requestId: string) => (
+      <TuiInputProvider>
+        <PermissionOverlay
+          req={{ ...req, requestId }}
+          choices={DEFAULT_PERMISSION_CHOICES}
+          index={0}
+          onMove={onMove}
+          onResolve={(decision) => onResolve(requestId, decision.decision)}
+        />
+      </TuiInputProvider>
+    )
+    const { rerender } = render(prompt("first"))
+    act(() => {
+      __fireInput("n")
+      __fireInput("", { downArrow: true })
+      __fireInput("", { return: true })
+    })
+    expect(onResolve.mock.calls).toEqual([["first", "deny"]])
+    expect(onMove).not.toHaveBeenCalled()
+    rerender(prompt("second"))
+    act(() => {
+      __fireInput("", { return: true })
+      __fireInput("a")
+    })
+    expect(onResolve.mock.calls).toEqual([
+      ["first", "deny"],
+      ["second", "allow"],
+    ])
+  })
+
+  it("routes same-batch Enter to the detail view or feedback field just opened", () => {
+    const onResolve = jest.fn()
+    render(
+      <TuiInputProvider>
+        <PermissionOverlay
+          req={req}
+          choices={DEFAULT_PERMISSION_CHOICES}
+          index={0}
+          onMove={jest.fn()}
+          onResolve={onResolve}
+        />
+      </TuiInputProvider>
+    )
+    act(() => {
+      __fireInput("v")
+      __fireInput("", { return: true })
+    })
+    expect(onResolve).not.toHaveBeenCalled()
+    act(() => {
+      __fireInput("f")
+      __fireInput("a")
+      __firePaste("sk me")
+      __fireInput("", { return: true })
+      __fireInput("", { return: true })
+    })
+    expect(onResolve).toHaveBeenCalledTimes(1)
+    expect(onResolve).toHaveBeenCalledWith({ decision: "deny", message: "ask me" })
+  })
+
   it("reads the complete arguments and returns without deciding", () => {
     const onResolve = jest.fn()
     const onMove = jest.fn()

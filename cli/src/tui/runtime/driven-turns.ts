@@ -52,7 +52,7 @@ export interface DrivenTurnsDeps {
    * bar in the activity pill. Omit for an open-ended run. */
   max?: number
   /** Drain a queued `btw` steer message; `null` when nothing is queued. */
-  takeSteer?: () => string | null
+  takeSteer?: () => string | null | Promise<string | null>
   /** Sleep `ms`, resolving early when `signal` aborts. Injected in tests. */
   delay?: (ms: number, signal: AbortSignal) => Promise<void>
   /** Defensive cap so a wedged `advance` can't spin forever. */
@@ -152,7 +152,7 @@ export async function runDrivenTurns(deps: DrivenTurnsDeps): Promise<void> {
 
       // continue — a queued steer overrides the auto-continuation (and skips the
       // pacing delay so the run answers the user promptly).
-      const steer = takeSteer?.() ?? null
+      const steer = (await takeSteer?.()) ?? null
       if (steer !== null) {
         nextPrompt = frameSteer(steer)
         continue

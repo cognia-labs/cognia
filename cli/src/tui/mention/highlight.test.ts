@@ -145,3 +145,8 @@ describe("highlightMentionsWithCursor", () => {
     }
   })
 })
+
+it("highlights quoted references with escaped quotes as one path", () => {
+  const text = String.raw`@"sub dir/a \"b\".pdf"`
+  expect(highlightMentions(text)).toEqual([{ kind: "file", text }])
+})

@@ -8,7 +8,6 @@ const baseDeps: BuildAttachmentDeps = {
   provider: "anthropic",
   model: "claude-opus-4-5",
   isAnthropic: true,
-  anthropicKey: () => "sk",
   encodeImageBlock: (ref: string) =>
     ref === "a.png"
       ? { type: "image", source: { type: "base64", media_type: "image/png", data: "IMG" } }
@@ -121,7 +120,6 @@ describe("buildAttachmentContent", () => {
         provider: "anthropic",
         model: "claude-opus-4-5",
         isAnthropic: true,
-        anthropicKey: () => "sk",
       })
       expect(Array.isArray(r.content)).toBe(true)
       const blocks = r.content as SendContentBlockArray
@@ -143,7 +141,6 @@ describe("buildAttachmentContent", () => {
       provider: "anthropic",
       model: "claude-opus-4-5",
       isAnthropic: true,
-      anthropicKey: () => null,
     })
     expect(r.failed).toEqual(["nope.md"])
     expect(typeof r.content).toBe("string")
@@ -165,7 +162,6 @@ describe("durable CLI attachment sources", () => {
         provider: "anthropic",
         model: "test",
         isAnthropic: true,
-        anthropicKey: () => null,
         persistSource,
       })
       expect(built.content).toContain("Selected excerpts")

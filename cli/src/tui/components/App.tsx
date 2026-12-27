@@ -48,7 +48,7 @@ import { StartupGate } from "./StartupGate"
 import { BackendConnect } from "./BackendConnect"
 import { BackendFailure, type BackendFailureAction } from "./BackendFailure"
 import { BackendInstall } from "./BackendInstall"
-import type { BackendInstallOption, TuiAction } from "../state/types"
+import type { BackendInstallOption, Cell, TuiAction } from "../state/types"
 import { createAgentSession, type AgentSession } from "../../agent/session-runner"
 import {
   externalCapabilities,
@@ -74,8 +74,8 @@ import type {
 import type { RunInstallResult, InstallMethod } from "../runtime/backend-install"
 import { backendIdentity, backendModelMetaTarget } from "../runtime/backend-identity"
 import type { ListDirs } from "./FolderPicker"
-import { trustFolder as defaultTrustFolder } from "../../config/trusted-folders"
-import { listSessionsAsync, type ReadDir } from "./sessions-list"
+import { isTrusted, trustFolder as defaultTrustFolder } from "../../config/trusted-folders"
+import { runSliced, listSessionsAsync, type ReadDir } from "./sessions-list"
 import { recomputeSubagentModelRows } from "../runtime/subagent-models-model"
 import { useAskUserOverlay } from "../hooks/use-ask-user-overlay"
 import { useClipboardImageMonitor } from "../hooks/use-clipboard-image-monitor"
@@ -91,7 +91,7 @@ import {
 import { collectModelOptions } from "./model-options"
 import { dispatchCommand } from "../commands/dispatch"
 import { createMentionProviders, type MentionProviders } from "../mention/providers"
-import { preprocessMentions } from "../mention/preprocess"
+import { hasActionableMentions, preprocessMentions } from "../mention/preprocess"
 import { skillSetEnabled } from "../runtime/skill-controller"
 import { mcpAuthStartupNotices } from "../runtime/mcp-controller"
 import { createMcpProbeCache } from "../runtime/mcp-cache"
@@ -133,7 +133,7 @@ import { requiresAcknowledgement } from "../state/permission-mode-meta"
 import { startupBypassConfirmOverlay } from "../runtime/permission-mode-switch"
 import { tuiReducer } from "../state/reducer"
 import { isBusy } from "../state/selectors"
-import { transcriptToCells } from "../format/transcript"
+import { transcriptToCells, replayTranscriptBatches } from "../format/transcript"
 import { runningSubagents } from "../format/subagent"
 import type { StatusSegmentView } from "../format/status-bar"
 import {
@@ -157,8 +157,8 @@ import { addToolApproval, readToolApprovals } from "../../agent/tool-approvals"
 import { approvalKey } from "../../agent/command-approval"
 import type { CapturePermissionDecision } from "@/lib/ai/agent/execution/capture-types"
 import { mintSessionId } from "../../agent/run"
-import { iterStoredTranscript, type TranscriptFs } from "../../agent/transcript"
-import { resolveHome } from "../../config/load"
+import { transcriptBatches, transcriptPreview, type TranscriptFs } from "../../agent/transcript"
+import { resolveHome, resolveWorkspaceConfig } from "../../config/load"
 import { registerAgentPreview } from "../runtime/preview-agent"
 import { configuredContextWindow } from "../../config/context-window"
 import { setCredential, type CredentialKind } from "../../config/credentials"
@@ -232,7 +232,7 @@ import {
   readAttachedHost,
   type AttachedHostConnection,
 } from "../../handoff/host-state-client"
-import { createAttachedProjection } from "../state/event-mapper"
+import { createAttachedProjection, type HostPrompt } from "../state/event-mapper"
 import type { AllowedHostStateIntent } from "@cognia/agent-config-types/host-state"
 import { HUMAN_MESSAGE_ORIGIN } from "@cognia/agent-contracts/message-origin"
 
@@ -302,6 +302,7 @@ export interface AppProps {
       agentId: string
       presetId: string
       capabilities?: {
+        resume?: boolean
         negotiated?: import("@cognia/plugin-contract/types/agent/external-agent").AcpCapabilities
       }
     }
@@ -438,7 +439,7 @@ export interface AppProps {
   /** Prime + (if stale) refresh the OpenRouter live-models catalog at boot, so
    * the `/model` picker reflects the synced real-time list. Defaults to the real
    * controller; injected as a no-op by tests so they don't open the db / network. */
-  initOpenRouterCatalog?: (opts?: { apiKey?: string }) => Promise<void>
+  initOpenRouterCatalog?: () => Promise<void>
   /** Discover + register `.claude/commands` / `.cognia/commands` prompt templates
    * as slash commands. Defaults to the real disk scanner; injected as a no-op by
    * tests so they never touch disk. */
@@ -756,8 +757,17 @@ function SessionPane({
   // Route session creation to the backend the user has selected RIGHT NOW.
   // `/backend` drops the live session, so a changed identity here always lands
   // on a fresh session rather than being ignored by the existing one.
+  const claimWriter = useCallback(
+    (id: string) => {
+      if (!workspace.catalog.claimWriter(id, paneKey)) {
+        throw new Error(createCliTranslator(state.config.locale, "cliUiCommon")("sidebar.inUse"))
+      }
+    },
+    [workspace.catalog, paneKey, state.config.locale]
+  )
   const activeCreateSession = useCallback<CreateSession>(
     (params) => {
+      if (params.sessionId) claimWriter(params.sessionId)
       const selectedBackend = params.config.agentBackend ?? "builtin"
       if (isBuiltinBackend(selectedBackend)) {
         return (createSession ?? createAgentSession)({
@@ -786,9 +796,10 @@ function SessionPane({
               connection: {
                 agentId: connection.agentId,
                 presetId: connection.presetId,
-                ...(connection.negotiated
-                  ? { capabilities: { negotiated: connection.negotiated } }
-                  : {}),
+                capabilities: {
+                  resume: supportsFeature(connection.capabilities, "resume"),
+                  ...(connection.negotiated ? { negotiated: connection.negotiated } : {}),
+                },
               },
               onToolHostStatus: (toolHost) => {
                 const live = connectionRef.current
@@ -808,7 +819,7 @@ function SessionPane({
           : {}),
       })
     },
-    [createExternalSession, createSession, dispatch]
+    [createExternalSession, createSession, dispatch, claimWriter]
   )
   // Mounted ONCE for the app's lifetime (never per turn): the external-agent
   // emitter has the default 10-listener cap, and a MaxListenersExceededWarning
@@ -820,8 +831,9 @@ function SessionPane({
     onLog: pushLog,
     // Bind the chat session to the live app id so its transcript lands under the
     // id `/export`/`/handoff`/`/resume` read (it tracks `/clear` + `/resume`).
-    sessionId: state.sessionId,
+    sessionId: state.parkedSessionId ?? state.sessionId,
     mintId,
+    claimWriter,
     createSession: activeCreateSession,
     flushPendingInput: waitUntilRenderFlush,
     ...(state.backendCapabilities ? { capabilities: state.backendCapabilities } : {}),
@@ -846,8 +858,11 @@ function SessionPane({
   // the outbox in memory: the saved attachment is never restored implicitly and
   // what it sends never lands in `attached-host-outbox.json` (A04).
   const hostDeps = useMemo(
-    () => (ephemeral ? createTransientHostStateDeps(home) : { home }),
-    [ephemeral, home]
+    () =>
+      ephemeral
+        ? createTransientHostStateDeps(home)
+        : { home, pane: { remember: paneKey === LAUNCH_PANE_KEY } },
+    [ephemeral, home, paneKey]
   )
   // The attach still connecting, if any: resolves whether it attached. A
   // message sent meanwhile waits for it instead of failing for a missing
@@ -856,40 +871,79 @@ function SessionPane({
   const attachedHostAbortRef = useRef<AbortController | null>(null)
   const attachedHostConnectionRef = useRef<AttachedHostConnection | null>(null)
   const projectionRef = useRef<ReturnType<typeof createAttachedProjection> | null>(null)
+  const [hostPrompt, setHostPrompt] = useState<HostPrompt>()
+  // An @agent invocation can own a local permission while this pane is
+  // attached. Keep the Host request available when the local gate closes.
+  useEffect(() => {
+    const current = state.overlay
+    const remote = (current.kind === "permission" || current.kind === "askUser") && current.host
+    if (!remote && current.kind !== "none") return
+    if (!hostPrompt) {
+      if (remote) dispatch({ type: "OVERLAY_CLOSE", ifKind: current.kind })
+      return
+    }
+    if (
+      remote &&
+      ((current.kind === "permission" &&
+        hostPrompt.kind === "permission" &&
+        current.req === hostPrompt.req) ||
+        (current.kind === "askUser" &&
+          hostPrompt.kind === "askUser" &&
+          current.request === hostPrompt.request))
+    )
+      return
+    dispatch({ type: "OVERLAY_OPEN", overlay: hostPrompt, replace: true })
+  }, [dispatch, hostPrompt, state.overlay])
+  const restoreHostQueue = useCallback(() => {
+    const text = steerQueue.takeSteer()
+    if (text) dispatch({ type: "RESTORE_QUEUED_INPUT", text, imagePaths: [] })
+  }, [dispatch, steerQueue])
   const localView = useRef<Pick<typeof state, "sessionId" | "cells"> | null>(null)
   const currentView = useRef({ sessionId: state.sessionId, cells: state.cells })
   useEffect(() => {
     currentView.current = { sessionId: state.sessionId, cells: state.cells }
   }, [state.sessionId, state.cells])
   const leaveAttachment = useCallback(() => {
+    if (projectionRef.current) restoreHostQueue()
     attachedHostAbortRef.current?.abort()
     attachedHostAbortRef.current = null
     attachedHostConnectionRef.current = null
-    projectionRef.current?.end()
-    projectionRef.current = null
     const view = localView.current
     if (view) {
       localView.current = null
       dispatch({ type: "RESET", sessionId: view.sessionId })
       dispatch({ type: "LOAD_CELLS", cells: view.cells })
     }
-  }, [dispatch])
+    // Report any unsubmitted input in the restored view, after RESET.
+    projectionRef.current?.end()
+    projectionRef.current = null
+  }, [dispatch, restoreHostQueue])
   const attachHost = useCallback(
     async (options: { targetId: string; sessionId?: string; accountId?: string }) => {
       // A local turn still streaming would finish into the Host's view.
       if (standaloneAgent.sendInFlight()) throw new Error(resolveHostStateMessage("attachBusy"))
+      if (projectionRef.current) restoreHostQueue()
       attachedHostAbortRef.current?.abort()
       attachedHostConnectionRef.current = null
       projectionRef.current?.end()
       // Follow-ups queued during a Host turn go out when it ends, whoever
       // started it (A09). A turn ended by losing the connection is not an
-      // idle boundary: the queue waits for the next attach.
-      const projection = createAttachedProjection(dispatch, () => {
-        if (attachedHostConnectionRef.current) drainAtTurnBoundary()
-      })
-      projectionRef.current = projection
+      // idle boundary: unsubmitted text returns to the composer.
       const controller = new AbortController()
-      let revision = -1
+      const projection = createAttachedProjection(
+        dispatch,
+        () => {
+          if (attachedHostConnectionRef.current) drainAtTurnBoundary()
+        },
+        setHostPrompt,
+        resolveHostStateMessage,
+        () => {
+          attachedHostConnectionRef.current = null
+          restoreHostQueue()
+          controller.abort(new Error(resolveHostStateMessage("unavailable")))
+        }
+      )
+      projectionRef.current = projection
       localView.current ??= currentView.current
       dispatch({ type: "RESET", sessionId: options.sessionId ?? options.targetId, attached: true })
       attachedHostAbortRef.current = controller
@@ -903,21 +957,15 @@ function SessionPane({
           {
             ...options,
             signal: controller.signal,
+            needsAgentReplay: () => projection.needsAgentReplay,
+            onAgentEventGap: () => projection.agentGap(),
             onHostStateSnapshot: (snapshot) => {
               if (controller.signal.aborted) return
-              revision = snapshot.revision
               projection.snapshot(snapshot)
             },
             onHostStateEvent: (event) => {
               if (controller.signal.aborted) return
-              if (
-                event.mutation &&
-                "revision" in event.mutation &&
-                event.mutation.revision > revision
-              ) {
-                revision = event.mutation.revision
-                projection.mutation(event.mutation)
-              }
+              if (event.mutation) projection.mutation(event.mutation)
               if (event.outcome === "rejected" || event.outcome === "conflicted") {
                 dispatch({
                   type: "NOTICE",
@@ -948,6 +996,7 @@ function SessionPane({
             if (controller.signal.aborted) return
             controller.abort()
             attachedHostConnectionRef.current = null
+            restoreHostQueue()
             projection.end({ type: "TURN_ABORTED" })
             dispatch({
               type: "NOTICE",
@@ -991,6 +1040,7 @@ function SessionPane({
       ephemeral,
       hostDeps,
       leaveAttachment,
+      restoreHostQueue,
       resolveHostStateMessage,
       standaloneAgent,
     ]
@@ -1001,13 +1051,20 @@ function SessionPane({
     return resolveHostStateMessage("detached")
   }, [hostDeps, leaveAttachment, resolveHostStateMessage])
   const hostSyncStatus = useCallback(async () => {
+    if (!projectionRef.current) return resolveHostStateMessage("standalone")
+    if (!attachedHostConnectionRef.current) return resolveHostStateMessage("unavailable")
     const connection = await attachedHostStatus(hostDeps)
     if (!connection) return resolveHostStateMessage("standalone")
     const { record, status } = connection
+    if (record.hostId !== status.hostId || record.hostGeneration !== status.hostGeneration)
+      return resolveHostStateMessage("unavailable")
     const rows = readAttachedHostStateOutbox(hostDeps).filter(
       (row) =>
         row.action.accountId === record.accountId &&
-        row.action.runtimeTargetId === record.runtimeTargetId
+        row.action.runtimeTargetId === record.runtimeTargetId &&
+        row.action.hostId === record.hostId &&
+        row.action.hostGeneration === record.hostGeneration &&
+        row.action.sessionId === record.sessionId
     )
     const pending = rows.filter(
       (row) => row.status === "pending" || row.status === "sending"
@@ -1095,6 +1152,26 @@ function SessionPane({
     },
     [hostDeps]
   )
+  const respondToHost = useCallback(
+    (
+      projection: ReturnType<typeof createAttachedProjection>,
+      intent: Extract<AllowedHostStateIntent, { kind: "approval.respond" | "elicitation.respond" }>
+    ) => {
+      void submitAttachedIntent(intent).catch((error: unknown) => {
+        if (projectionRef.current !== projection) return
+        projection.release(intent.requestId)
+        dispatch({
+          type: "NOTICE",
+          severity: "warn",
+          message: resolveHostStateMessage(
+            intent.kind === "approval.respond" ? "approvalPending" : "answerPending",
+            { error: errorMessage(error) }
+          ),
+        })
+      })
+    },
+    [dispatch, resolveHostStateMessage, submitAttachedIntent]
+  )
   // While a Host is attached it owns the conversation on screen. Every member
   // is decided here — no spread of the standalone API — so an operation on the
   // local session can never act behind the Host's view: it is routed to the
@@ -1113,77 +1190,68 @@ function SessionPane({
         return projectionRef.current?.busy ?? standaloneAgent.sendInFlight()
       },
       async send(prompt, preparePrompt, messageOrigin) {
-        if (!projectionRef.current)
-          return standaloneAgent.send(prompt, preparePrompt, messageOrigin)
-        // Sent while the attach is still connecting (a launch prompt during the
-        // saved reattach, a line typed right after /attach): wait for the
-        // connection it is meant for. If the attach fails or is cancelled the
-        // text goes back to the composer, never to the local session (A07).
-        const attaching = hostAttachingRef.current
-        if (attaching && !attachedHostConnectionRef.current) {
-          const attached = await attaching
-          if (!attached || !projectionRef.current || !attachedHostConnectionRef.current) {
-            dispatch({ type: "RESTORE_QUEUED_INPUT", text: prompt, imagePaths: [] })
-            dispatch({
-              type: "NOTICE",
-              message: resolveHostStateMessage("promptKept"),
-              severity: "warn",
-            })
-            return null
-          }
-        }
-        const connection = attachedHostConnectionRef.current
         const projection = projectionRef.current
         if (!projection) return standaloneAgent.send(prompt, preparePrompt, messageOrigin)
-        if (!connection?.record.sessionId) {
-          dispatch({
-            type: "TURN_ERROR",
-            message: resolveHostStateMessage("sessionRequired"),
-          })
+        const attaching = hostAttachingRef.current
+        // Until the outbox has accepted this exact message the composer owns
+        // it. Never resubmit it to a different binding after an await.
+        const keep = (reason = "promptKept") => {
+          dispatch({ type: "RESTORE_QUEUED_INPUT", text: prompt, imagePaths: [] })
+          dispatch({ type: "NOTICE", message: resolveHostStateMessage(reason), severity: "warn" })
           return null
         }
-        try {
-          if (preparePrompt) prompt = await preparePrompt()
-          if (connection !== attachedHostConnectionRef.current) return null
-          const action = queueAttachedHostStateAction(
-            connection.record,
-            {
-              kind: "message.enqueue",
-              messageId: randomUUID(),
-              text: prompt,
-              attachments: [],
-            },
-            hostDeps
-          )
-          const finished = projection.begin(action.actionId, prompt)
-          const rows = await flushAttachedHostStateOutbox(connection, hostDeps)
-          const row = rows.find((candidate) => candidate.action.actionId === action.actionId)
-          if (!row?.receipt) throw new Error(row?.lastError ?? "host_state_receipt_missing")
-          if (row.status === "rejected" || row.status === "conflicted") {
-            throw new Error(row.receipt.rejection?.code ?? `host_state_${row.status}`)
+        return projection.serialize(async (handoff) => {
+          if (attaching && !(await attaching)) return null
+          const connection = attachedHostConnectionRef.current
+          if (!connection || projectionRef.current !== projection) return null
+          if (!connection.record.sessionId) return keep("sessionRequired")
+          let actionId: string | undefined
+          try {
+            const text = preparePrompt ? await preparePrompt() : prompt
+            if (connection !== attachedHostConnectionRef.current) return null
+            const action = queueAttachedHostStateAction(
+              connection.record,
+              {
+                kind: "message.enqueue",
+                messageId: randomUUID(),
+                text,
+                attachments: [],
+              },
+              hostDeps
+            )
+            handoff()
+            actionId = action.actionId
+            const finished = projection.begin(actionId, text)
+            const rows = await flushAttachedHostStateOutbox(connection, hostDeps)
+            const row = rows.find((candidate) => candidate.action.actionId === actionId)
+            if (!row?.receipt) throw new Error(row?.lastError ?? "host_state_receipt_missing")
+            if (row.status === "rejected" || row.status === "conflicted")
+              throw new Error(row.receipt.rejection?.code ?? "host_state_" + row.status)
+            const ended = await finished
+            return ended?.type === "TURN_COMMIT" ? ended.result : null
+          } catch (error) {
+            if (connection !== attachedHostConnectionRef.current) return null
+            if (!actionId) {
+              dispatch({ type: "RESTORE_QUEUED_INPUT", text: prompt, imagePaths: [] })
+              dispatch({ type: "NOTICE", severity: "error", message: errorMessage(error) })
+            } else {
+              projection.fail(actionId, errorMessage(error))
+            }
+            return null
           }
-          // Same contract as a local send: the result once the Host completed
-          // the turn, null when it never ran or did not complete — so a caller
-          // consumes attached context (`!command` output) exactly once.
-          const ended = await finished
-          return ended?.type === "TURN_COMMIT" ? ended.result : null
-        } catch (error) {
-          if (connection !== attachedHostConnectionRef.current) return null
-          projection.end()
-          dispatch({
-            type: "TURN_ERROR",
-            message: errorMessage(error),
-          })
-        }
-        return null
+        }, keep)
       },
       abort() {
         if (!attachedHostConnectionRef.current) {
           standaloneAgent.abort()
           return
         }
-        const expectedTurnId = projectionRef.current?.turnId
+        const projection = projectionRef.current
+        const releaseAbort = projection?.beginAbort()
+        if (!releaseAbort) return
+        const expectedTurnId = projection?.turnId
         if (!expectedTurnId) {
+          queueMicrotask(releaseAbort)
           dispatch({
             type: "NOTICE",
             message: resolveHostStateMessage("abortPending", {
@@ -1193,14 +1261,18 @@ function SessionPane({
           })
           return
         }
-        void submitAttachedIntent({ kind: "turn.abort", expectedTurnId }).catch((error: unknown) =>
-          dispatch({
-            type: "NOTICE",
-            message: resolveHostStateMessage("abortPending", {
-              error: errorMessage(error),
-            }),
-            severity: "warn",
-          })
+        void submitAttachedIntent({ kind: "turn.abort", expectedTurnId }).catch(
+          (error: unknown) => {
+            if (projection !== projectionRef.current) return
+            releaseAbort()
+            dispatch({
+              type: "NOTICE",
+              message: resolveHostStateMessage("abortPending", {
+                error: errorMessage(error),
+              }),
+              severity: "warn",
+            })
+          }
         )
       },
       denyPendingPermissions(message) {
@@ -1210,37 +1282,27 @@ function SessionPane({
         return standaloneAgent.denyPendingPermissions(message)
       },
       resolvePermission(decision) {
-        const connection = attachedHostConnectionRef.current
-        if (!connection) {
-          standaloneAgent.resolvePermission(decision)
+        const overlay = state.overlay
+        if (overlay.kind !== "permission") return
+        if (!overlay.host) {
+          if (standaloneAgent.isCurrentPermission?.(overlay.req) !== false)
+            standaloneAgent.resolvePermission(decision)
           return
         }
-        if (state.overlay.kind !== "permission") return
         const projection = projectionRef.current
         if (
-          !projection ||
-          projection.permission?.req !== state.overlay.req ||
+          !attachedHostConnectionRef.current ||
+          projection?.permission?.req !== overlay.req ||
           !projection.permission.choices.some((choice) => choice.value === decision.decision)
         )
           return
-        const requestId = state.overlay.req.requestId
-        void submitAttachedIntent({
+        const requestId = overlay.req.requestId
+        projection.resolve(requestId)
+        respondToHost(projection, {
           kind: "approval.respond",
           requestId,
           decision: decision.decision,
         })
-          .then(() => {
-            if (projectionRef.current === projection) projection.resolve(requestId)
-          })
-          .catch((error: unknown) =>
-            dispatch({
-              type: "NOTICE",
-              message: resolveHostStateMessage("approvalPending", {
-                error: errorMessage(error),
-              }),
-              severity: "warn",
-            })
-          )
       },
       ...(standaloneAgent.isCurrentPermission
         ? { isCurrentPermission: standaloneAgent.isCurrentPermission }
@@ -1263,9 +1325,9 @@ function SessionPane({
         await leaveHost()
         return standaloneAgent.switchProvider(provider, model)
       },
-      async changeCwd(dir) {
+      async changeCwd(dir, project) {
         await leaveHost()
-        return standaloneAgent.changeCwd(dir)
+        return standaloneAgent.changeCwd(dir, project)
       },
       // Settings of the local session; they take effect when it next runs.
       switchModel: standaloneAgent.switchModel,
@@ -1287,9 +1349,9 @@ function SessionPane({
         ? { awaitSubagentApprovals: standaloneAgent.awaitSubagentApprovals }
         : {}),
       // History and context of the local session: not the one on screen.
-      async compact(focus) {
+      async compact(focus, fromCheckpoint) {
         if (hostOwned()) return
-        return standaloneAgent.compact(focus)
+        return standaloneAgent.compact(focus, fromCheckpoint)
       },
       async stopTask(taskId) {
         if (projectionRef.current) return false
@@ -1297,6 +1359,10 @@ function SessionPane({
       },
       listCheckpoints() {
         return projectionRef.current ? [] : standaloneAgent.listCheckpoints()
+      },
+      async redo() {
+        if (hostOwned()) return
+        return standaloneAgent.redo()
       },
       async rewind(seq, scope, cells) {
         if (hostOwned()) return
@@ -1338,6 +1404,7 @@ function SessionPane({
     resolveHostStateMessage,
     standaloneAgent,
     state.overlay,
+    respondToHost,
     submitAttachedIntent,
   ])
   const previewCleanup = useRef<(() => void) | undefined>(undefined)
@@ -1468,7 +1535,25 @@ function SessionPane({
   // agent calls `ask_user`, mirror the active prompt into an `askUser` overlay
   // and hand the dialog a resolver that settles the blocked tool call. Without
   // this the tool call never resolves and the turn hangs.
-  const askUser = useAskUserOverlay(state.overlay.kind, dispatch, state.sessionId, active, ids)
+  const localAskUser = useAskUserOverlay(
+    state.overlay.kind === "askUser" && state.overlay.host ? "none" : state.overlay.kind,
+    dispatch,
+    state.sessionId,
+    active,
+    ids
+  )
+  const askUser: typeof localAskUser = {
+    resolve(answer, requestId) {
+      const overlay = state.overlay
+      if (overlay.kind !== "askUser" || !overlay.host)
+        return localAskUser.resolve(answer, requestId)
+      const projection = projectionRef.current
+      if (!attachedHostConnectionRef.current || !projection || overlay.requestId !== requestId)
+        return
+      const intent = projection.answer(overlay.request, answer)
+      if (intent?.kind === "elicitation.respond") respondToHost(projection, intent)
+    },
+  }
 
   // Composer inline-autosuggest tiers. The local one is opt-out; the model one
   // is opt-in (it bills) and resolves its client lazily on first use, so a
@@ -1937,11 +2022,10 @@ function SessionPane({
   // real-time list (the same shared row the desktop GUI uses). Gated on the
   // provider so a user who never touches OpenRouter pays no db/network cost.
   // Best-effort — the controller swallows its own failures.
-  const openRouterApiKey = state.config.providers.openrouter?.apiKey
   useEffect(() => {
     if (activeProvider !== "openrouter") return
-    void initOpenRouterCatalog({ apiKey: openRouterApiKey })
-  }, [activeProvider, initOpenRouterCatalog, openRouterApiKey])
+    void initOpenRouterCatalog()
+  }, [activeProvider, initOpenRouterCatalog])
 
   // The active pane's project supplies the user-authored `.claude/commands` /
   // `.cognia/commands` prompt templates: each activation or `/cd` installs that
@@ -1961,7 +2045,7 @@ function SessionPane({
     if (state.config.provider !== "openrouter") return
     const requestId = externalModelRequestRef.current
     const context = modelContextRef.current
-    void initOpenRouterCatalog({ apiKey: openRouterApiKey })
+    void initOpenRouterCatalog()
       .then(() => {
         if (externalModelRequestRef.current !== requestId || modelContextRef.current !== context)
           return
@@ -1971,7 +2055,7 @@ function SessionPane({
         })
       })
       .catch(() => {})
-  }, [state.config, dispatch, initOpenRouterCatalog, openRouterApiKey])
+  }, [state.config, dispatch, initOpenRouterCatalog])
 
   // Open the `/model` switcher instantly with whatever models are cached, then
   // live-refresh once the dynamic catalog sync resolves.
@@ -2227,33 +2311,41 @@ function SessionPane({
     else exit()
   }, [exit, onExit, onShutdown, shutdown])
 
-  // Startup trust gate: "Yes, proceed" trusts the current cwd and enters chat.
+  // Changing directories does not grant trust. The startup picker is already
+  // an explicit trust decision. All other entries go through the same gate.
+  const changeCwd = useCallback(
+    async (dir: string) => {
+      const accepted = state.phase === "startup"
+      const trusted = accepted || isTrusted(home, dir)
+      const project = resolveWorkspaceConfig(home, dir, state.config, trusted)
+      await agent.changeCwd(dir, { config: project, trusted })
+      if (isBuiltinBackend(project.agentBackend) || !trusted) {
+        const previous = lifecycleRef.current
+        if (previous) await previous.dispose()
+        else await disconnectBackend(connectionRef.current)
+        connectionRef.current = null
+      }
+      if (accepted) {
+        try {
+          trustFolderFn(home, dir)
+        } catch {
+          // A read-only home keeps this choice local.
+        }
+      }
+    },
+    [agent, home, state.config, state.phase, trustFolderFn]
+  )
   const trustCwd = useCallback(() => {
     try {
       trustFolderFn(home, state.config.cwd)
     } catch {
       // A read-only home shouldn't block the session — just don't remember it.
     }
-    dispatch({ type: "STARTUP_TRUST" })
-  }, [dispatch, trustFolderFn, home, state.config.cwd])
-
-  // Folder picker confirmed a directory (or `/cd <dir>`): switch cwd, trust it,
-  // and enter chat. `agent.changeCwd` dispatches SET_CWD and recreates the
-  // session so the new cwd reaches the next turn (and respawns the sidecar under
-  // it). A live mid-session `/cd` therefore actually relocates the agent, not
-  // just the `/cwd` display.
-  const changeCwd = useCallback(
-    async (dir: string) => {
-      await agent.changeCwd(dir)
-      try {
-        trustFolderFn(home, dir)
-      } catch {
-        // best-effort persistence
-      }
-      dispatch({ type: "STARTUP_TRUST" })
-    },
-    [agent, dispatch, home, trustFolderFn]
-  )
+    if (state.config.cwd !== config.cwd || replay) {
+      const project = resolveWorkspaceConfig(home, state.config.cwd, state.config, true)
+      dispatch({ type: "SET_CWD", config: project, trusted: true })
+    } else dispatch({ type: "STARTUP_TRUST" })
+  }, [dispatch, trustFolderFn, home, state.config, config.cwd, replay])
 
   // Bring the external backend up while the composer is still closed. Runs on
   // every entry into the `"connecting"` phase — first launch after the trust
@@ -2495,6 +2587,7 @@ function SessionPane({
         }
         setCredential(home, providerId, secret, undefined, {
           kind,
+          keepAddress: true,
           ...(account ? { account } : {}),
         })
         bumpInlineCompleteCredentialVersion()
@@ -2687,6 +2780,9 @@ function SessionPane({
    * this one. `prompt` travels with a session that opens in another pane and
    * is sent there once it has resumed.
    */
+  const replayRef = useRef<AbortController | null>(null)
+  const [resumePreview, setResumePreview] = useState<Cell[]>()
+  useEffect(() => () => replayRef.current?.abort(), [])
   const doResume = useCallback(
     async (id: string, prompt?: string): Promise<ResumeOutcome> => {
       const t = createCliTranslator(liveConfigRef.current.locale, "cliUiCommon")
@@ -2707,26 +2803,60 @@ function SessionPane({
           return { kind: "moved" }
         }
       }
+      if (replayRef.current) return { kind: "refused" }
+      const replay = new AbortController()
+      replayRef.current = replay
+      const newlyClaimed = !workspace.catalog.ownsWriter(id, paneKey)
+      const conversation = conversationRef.current
+      let resumed = false
       try {
-        // Stream the transcript straight into cells — materializing the
-        // entries array first would keep a second copy of the whole history
-        // resident during the replay (the resume-memory fix this mirrors).
-        const cells = transcriptToCells(iterStoredTranscript(home, id, transcriptFs), {
+        if (!workspace.catalog.claimWriter(id, paneKey)) {
+          dispatch({ type: "NOTICE", message: t("sidebar.inUse") })
+          return { kind: "refused" }
+        }
+        const options = {
           t: createCliTranslator(liveConfigRef.current.locale, "cliUiReplay"),
           collapseTools: liveConfigRef.current.render?.collapseToolsByDefault !== false,
-        })
+        }
+        // Preview only on a repaintable screen. Its tail-relative row numbers
+        // must never enter the reducer or become editable turn boundaries.
+        const tail = fullscreen ? transcriptPreview(home, id, transcriptFs) : []
+        setResumePreview(tail.length ? transcriptToCells(tail, options) : [])
+        const cells = await runSliced(
+          replayTranscriptBatches(transcriptBatches(home, id, transcriptFs), options),
+          replay.signal
+        )
+        replay.signal.throwIfAborted()
+        if (conversation !== conversationRef.current) return { kind: "refused" }
         if (cells.length === 0) {
           dispatch({ type: "NOTICE", message: t("resume.notFound", { id }) })
           return { kind: "failed" }
         }
         await agent.resume(id, cells)
+        resumed = true
         return { kind: "resumed", sessionId: id }
       } catch (error) {
-        dispatch({ type: "NOTICE", message: t("resume.failed", { error: errorMessage(error) }) })
+        if (!replay.signal.aborted)
+          dispatch({ type: "NOTICE", message: t("resume.failed", { error: errorMessage(error) }) })
         return { kind: "failed" }
+      } finally {
+        replayRef.current = null
+        setResumePreview(undefined)
+        if (!resumed && newlyClaimed) workspace.catalog.releaseWriter(id, paneKey)
       }
     },
-    [agent, home, transcriptFs, dispatch, ids, lookupSession, paneKey, open]
+    [
+      agent,
+      home,
+      transcriptFs,
+      dispatch,
+      ids,
+      lookupSession,
+      paneKey,
+      open,
+      workspace.catalog,
+      fullscreen,
+    ]
   )
 
   // Resume the most-recently-active session directly (`/continue`), through
@@ -2752,6 +2882,111 @@ function SessionPane({
 
   // doResume validates the requested transcript without scanning other sessions.
   const resumeSession = doResume
+
+  // Resolve `@skill:` / `@agent:` mentions in a submitted line before it is sent:
+  // enable + persist mentioned skills, synchronously dispatch mentioned agents and
+  // fold their output into the prompt, and strip the tokens. Reuses the same
+  // skill/agent discovery the `/skill` + `/agents` controllers use. Returns the
+  // rewritten prompt and the ids of any skills enabled (so the caller can
+  // invalidate the cached SendOptions for the next turn).
+  const runMentionPreprocess = useCallback(
+    (text: string) =>
+      preprocessMentions(text, {
+        locale: state.config.locale,
+        setSkillEnabled: (id) => {
+          if (persistSkillEnabled) {
+            persistSkillEnabled(id)
+            return
+          }
+          return skillSetEnabled(id, true, {
+            dispatch,
+            home,
+            cwd: state.config.cwd,
+            osHome,
+            externalSkills: state.config.externalSkills,
+            skillDirs: state.config.skillDirs,
+          })
+        },
+        dispatchAgent: async (id, prompt) => {
+          // Share the EXACT same authoritative discovery source as `@agent:`
+          // autocomplete (`withBuiltinAgents(discoverDispatchableAgents)`), and
+          // execute over the CLI's live sidecar via `buildAgentsRunDispatch` (P26).
+          const agents = withBuiltinAgents(
+            await discoverDispatchableAgents([state.config.cwd, home])
+          )
+          const match = agents.find((a) => a.id === id)
+          if (!match) return { text: `subagent "${id}" not found`, ok: false }
+          dispatch({
+            type: "ACTIVITY_START",
+            kind: "agent",
+            label: `${id}: ${prompt}`.slice(0, 60),
+          })
+          try {
+            const runAgent = buildAgentsRunDispatch({
+              prepare: agent.prepareForSubagent,
+              gate: agent.requestSubagentPermission,
+              awaitApprovals: agent.awaitSubagentApprovals,
+              config: state.config,
+              home,
+              sessionId: state.sessionId,
+            })
+            const result = await runAgent(match.def, prompt, { cwd: state.config.cwd })
+            dispatch({
+              type: "ACTIVITY_END",
+              status: "done",
+              summary: te("app.subagentDone", { id }),
+            })
+            return { text: result.text, ok: true }
+          } catch (err) {
+            const message = errorMessage(err)
+            dispatch({
+              type: "ACTIVITY_END",
+              status: "error",
+              summary: te("app.subagentFailed", { id }),
+            })
+            return { text: message, ok: false }
+          }
+        },
+        notice: (message) => dispatch({ type: "NOTICE", message }),
+        // Map every accepted `@skill:` token (the friendly slug the popup inserts
+        // AND the raw id, for back-compat) to the real Dexie id to enable.
+        skillIdsByToken: async () => {
+          const map = new Map<string, string>()
+          for (const c of await mentionProviders.skills("")) {
+            if (c.slug) map.set(c.slug, c.id)
+            map.set(c.id, c.id)
+          }
+          return map
+        },
+        knownAgentIds: async () => new Set((await mentionProviders.agents("")).map((c) => c.id)),
+      }),
+    [
+      persistSkillEnabled,
+      dispatch,
+      home,
+      state.config,
+      state.sessionId,
+      agent.prepareForSubagent,
+      agent.requestSubagentPermission,
+      agent.awaitSubagentApprovals,
+      osHome,
+      mentionProviders,
+      te,
+    ]
+  )
+
+  const prepareFollowUp = useCallback(
+    async (text: string) => {
+      const { prompt, enabledSkills } = await runMentionPreprocess(text)
+      if (enabledSkills.length) agent.invalidate()
+      return prompt
+    },
+    [agent, runMentionPreprocess]
+  )
+  const takeDrivenSteer = useCallback(async () => {
+    const text = takeSteer()
+    return text === null ? null : prepareFollowUp(text)
+  }, [prepareFollowUp, takeSteer])
 
   // Interpret a pure CommandEffect produced by the dispatcher — see useApplyEffect.
   const applyEffect = useApplyEffect({
@@ -2798,7 +3033,7 @@ function SessionPane({
     startLoopRun,
     startFixRun,
     syncAndRefreshModelOverlay,
-    takeSteer,
+    takeSteer: takeDrivenSteer,
     drainFollowUps: drainAtTurnBoundary,
     doExit,
     trackRuntimeWork,
@@ -2963,120 +3198,27 @@ function SessionPane({
   // Runs once, after the trust gate has cleared (same reason as the launch
   // command above), and declining de-escalates the session rather than leaving
   // it armed — see `startupBypassConfirmOverlay`.
-  const bypassGateShownRef = useRef(false)
+  // Opening the dialog does not authorize work. Acknowledgement or a completed
+  // mode downgrade unlocks both the interactive composer and launch commands.
+  const awaitingBypassChoice =
+    !state.bypassAcknowledged &&
+    state.config.bypassConfirmation !== "never" &&
+    requiresAcknowledgement(state.config.permissionMode)
   useEffect(() => {
-    if (bypassGateShownRef.current) return
-    if (
-      state.phase !== "chat" ||
-      state.bypassAcknowledged ||
-      state.config.bypassConfirmation === "never"
-    )
-      return
-    if (!requiresAcknowledgement(state.config.permissionMode)) return
-    bypassGateShownRef.current = true
-    dispatch({
-      type: "OVERLAY_OPEN",
-      overlay: startupBypassConfirmOverlay(state.config.permissionMode),
-    })
+    if (state.phase === "chat" && awaitingBypassChoice && !overlayOpen) {
+      dispatch({
+        type: "OVERLAY_OPEN",
+        overlay: startupBypassConfirmOverlay(state.config.permissionMode, state.config.locale),
+      })
+    }
   }, [
     state.phase,
-    state.bypassAcknowledged,
+    awaitingBypassChoice,
+    overlayOpen,
     state.config.permissionMode,
-    state.config.bypassConfirmation,
+    state.config.locale,
     dispatch,
   ])
-
-  // Resolve `@skill:` / `@agent:` mentions in a submitted line before it is sent:
-  // enable + persist mentioned skills, synchronously dispatch mentioned agents and
-  // fold their output into the prompt, and strip the tokens. Reuses the same
-  // skill/agent discovery the `/skill` + `/agents` controllers use. Returns the
-  // rewritten prompt and the ids of any skills enabled (so the caller can
-  // invalidate the cached SendOptions for the next turn).
-  const runMentionPreprocess = useCallback(
-    (text: string) =>
-      preprocessMentions(text, {
-        locale: state.config.locale,
-        setSkillEnabled: (id) => {
-          if (persistSkillEnabled) {
-            persistSkillEnabled(id)
-            return
-          }
-          return skillSetEnabled(id, true, {
-            dispatch,
-            home,
-            cwd: state.config.cwd,
-            osHome,
-            externalSkills: state.config.externalSkills,
-            skillDirs: state.config.skillDirs,
-          })
-        },
-        dispatchAgent: async (id, prompt) => {
-          // Share the EXACT same authoritative discovery source as `@agent:`
-          // autocomplete (`withBuiltinAgents(discoverDispatchableAgents)`), and
-          // execute over the CLI's live sidecar via `buildAgentsRunDispatch` (P26).
-          const agents = withBuiltinAgents(
-            await discoverDispatchableAgents([state.config.cwd, home])
-          )
-          const match = agents.find((a) => a.id === id)
-          if (!match) return { text: `subagent "${id}" not found`, ok: false }
-          dispatch({
-            type: "ACTIVITY_START",
-            kind: "agent",
-            label: `${id}: ${prompt}`.slice(0, 60),
-          })
-          try {
-            const runAgent = buildAgentsRunDispatch({
-              prepare: agent.prepareForSubagent,
-              gate: agent.requestSubagentPermission,
-              awaitApprovals: agent.awaitSubagentApprovals,
-              config: state.config,
-              home,
-              sessionId: state.sessionId,
-            })
-            const result = await runAgent(match.def, prompt, { cwd: state.config.cwd })
-            dispatch({
-              type: "ACTIVITY_END",
-              status: "done",
-              summary: te("app.subagentDone", { id }),
-            })
-            return { text: result.text, ok: true }
-          } catch (err) {
-            const message = errorMessage(err)
-            dispatch({
-              type: "ACTIVITY_END",
-              status: "error",
-              summary: te("app.subagentFailed", { id }),
-            })
-            return { text: message, ok: false }
-          }
-        },
-        notice: (message) => dispatch({ type: "NOTICE", message }),
-        // Map every accepted `@skill:` token (the friendly slug the popup inserts
-        // AND the raw id, for back-compat) to the real Dexie id to enable.
-        skillIdsByToken: async () => {
-          const map = new Map<string, string>()
-          for (const c of await mentionProviders.skills("")) {
-            if (c.slug) map.set(c.slug, c.id)
-            map.set(c.id, c.id)
-          }
-          return map
-        },
-        knownAgentIds: async () => new Set((await mentionProviders.agents("")).map((c) => c.id)),
-      }),
-    [
-      persistSkillEnabled,
-      dispatch,
-      home,
-      state.config,
-      state.sessionId,
-      agent.prepareForSubagent,
-      agent.requestSubagentPermission,
-      agent.awaitSubagentApprovals,
-      osHome,
-      mentionProviders,
-      te,
-    ]
-  )
 
   // Turn-boundary drain: `btw` steers typed during the turn first, then settled
   // background sub-agent results, each as its own follow-up turn, until both
@@ -3100,7 +3242,11 @@ function SessionPane({
         const steer = takeSteer()
         if (steer !== null) {
           // Steers are lines the person typed during the previous turn.
-          await agent.send(frameSteer(steer), undefined, HUMAN_MESSAGE_ORIGIN)
+          await agent.send(
+            projectionRef.current ? steer : frameSteer(steer),
+            async () => frameSteer(await prepareFollowUp(steer)),
+            HUMAN_MESSAGE_ORIGIN
+          )
           continue
         }
         const background = takeBackgroundResults()
@@ -3118,7 +3264,7 @@ function SessionPane({
     owner.drain = drain
     drainRef.current = drain
     return drain
-  }, [agent, steerQueue, takeSteer, takeBackgroundResults, state.sessionId])
+  }, [agent, steerQueue, takeSteer, takeBackgroundResults, state.sessionId, prepareFollowUp])
   useEffect(() => {
     drainFollowUpsRef.current = drainFollowUps
   }, [drainFollowUps])
@@ -3168,7 +3314,7 @@ function SessionPane({
   )
 
   const handleSubmit = useCallback(
-    (text: string): boolean | void => {
+    (text: string, nextTurn = false): boolean | void => {
       // Re-pin the fullscreen viewport to the bottom on any submit, so sending a
       // message always snaps back to the live turn even if the user had scrolled
       // up to read history. No-op in scrollback mode.
@@ -3235,6 +3381,8 @@ function SessionPane({
           // (steered, queued, or dropped by a RESET) is applied in that order.
           const steer = agent.steer
           const verdict =
+            !nextTurn &&
+            !hasActionableMentions(text) &&
             !projectionRef.current &&
             (busy || agent.sendInFlight()) &&
             runtimeAbort.current === null &&
@@ -3632,6 +3780,7 @@ function SessionPane({
   }, [dispatch, readClipboardImage, te])
 
   const abortRuntime = useCallback(() => {
+    replayRef.current?.abort()
     if (runtimeAbort.current) {
       runtimeAbort.current.abort()
       runtimeAbort.current = null
@@ -3647,8 +3796,8 @@ function SessionPane({
       // the displayed overlay. Its stale callback cannot approve or persist a
       // rule for the new request.
       if (
-        !attachedHostConnectionRef.current &&
         state.overlay.kind === "permission" &&
+        !state.overlay.host &&
         agent.isCurrentPermission?.(state.overlay.req) === false
       )
         return
@@ -3659,9 +3808,9 @@ function SessionPane({
       )
         decision = { ...decision, decision: "allow" }
       if (
-        !attachedHostConnectionRef.current &&
         decision.decision === "allow_always" &&
-        state.overlay.kind === "permission"
+        state.overlay.kind === "permission" &&
+        !state.overlay.host
       ) {
         // What gets remembered is the CALL, not the tool. "Allow always" on a
         // shell tool used to grant every future `bash`, so agreeing to one
@@ -3692,7 +3841,7 @@ function SessionPane({
     state,
     dispatch,
     overlayOpen,
-    busy,
+    busy: busy || !!resumePreview,
     fullscreen,
     mouseMode,
     selectionMode,
@@ -3836,13 +3985,18 @@ function SessionPane({
   const [launchSubmitSeq, setLaunchSubmitSeq] = useState(0)
   useEffect(() => {
     const pending = launchSubmitRef.current
-    if (!pending || (pending.sessionId && state.sessionId !== pending.sessionId)) return
+    if (
+      awaitingBypassChoice ||
+      !pending ||
+      (pending.sessionId && state.sessionId !== pending.sessionId)
+    )
+      return
     launchSubmitRef.current = null
     handleSubmit(pending.prompt)
-  }, [launchSubmitSeq, state.sessionId, handleSubmit])
+  }, [awaitingBypassChoice, launchSubmitSeq, state.sessionId, handleSubmit])
   const launchRanRef = useRef(false)
   useEffect(() => {
-    if (launchRanRef.current || state.phase !== "chat") return
+    if (launchRanRef.current || state.phase !== "chat" || awaitingBypassChoice) return
     if (!initialCommand && !replay && !initialPrompt) return
     launchRanRef.current = true
     const runLaunchCommand = async (command: string): Promise<ResumeOutcome | { kind: "none" }> => {
@@ -3878,6 +4032,7 @@ function SessionPane({
       })
     })()
   }, [
+    awaitingBypassChoice,
     dispatch,
     doResume,
     initialCommand,
@@ -4094,7 +4249,7 @@ function SessionPane({
               overlayRegionRef={overlayRegionRef}
               transcript={
                 <TranscriptRegion
-                  state={state}
+                  state={resumePreview?.length ? { ...state, cells: resumePreview } : state}
                   fullscreen={fullscreen}
                   banner={screenReader ? null : banner}
                   identity={identity}
@@ -4116,7 +4271,7 @@ function SessionPane({
                   dispatch={dispatch}
                   cursor={cursor}
                   overlayOpen={overlayOpen}
-                  composerFocused={!sidebar.focused}
+                  composerFocused={!sidebar.focused && !resumePreview}
                   clipboardImageReady={clipboardImageReady}
                   columns={columns}
                   popupRows={popupRows}

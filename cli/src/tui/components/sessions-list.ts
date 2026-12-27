@@ -15,9 +15,10 @@ import fs from "node:fs"
 import path from "node:path"
 
 import { writeAtomicFileSync } from "../../util/fs"
+import { withGuardSync } from "../../plugin/file-lock"
 import { z } from "zod"
 
-import { iterStoredTranscript, SESSIONS_DIR, type TranscriptFs } from "../../agent/transcript"
+import { transcriptBatches, SESSIONS_DIR, type TranscriptFs } from "../../agent/transcript"
 import type { SessionSummary } from "../state/types"
 import { measurePhase } from "../runtime/render-diagnostics"
 
@@ -70,13 +71,51 @@ function cacheFor(dir: string): SummaryCache {
   return cache
 }
 
-function saveIndex(dir: string, cache: SummaryCache): void {
+// The guard is outside the directory whose revision fences stale scans.
+const summaryGuard = (dir: string) => dir + ".summaries.guard"
+
+function saveIndex(dir: string, cache: SummaryCache, directoryRevision: string): void {
   const file = path.join(dir, SUMMARY_INDEX_FILE)
   try {
-    writeAtomicFileSync(file, JSON.stringify(Object.fromEntries(cache)), 0o600)
+    // A background scan can skip publication on contention. Deletion waits for
+    // any publisher already in the critical section and removes its old title.
+    withGuardSync(
+      summaryGuard(dir),
+      () => {
+        if (transcriptRevision(dir) !== directoryRevision) return
+        writeAtomicFileSync(file, JSON.stringify(Object.fromEntries(cache)), 0o600)
+      },
+      0
+    )
   } catch {
     // A cache that cannot be written is only slower next time.
   }
+}
+
+/** Delete the derived title together with the transcript even if no scan follows. */
+export function forgetSessionSummary(home: string, sessionId: string): void {
+  const dir = path.join(home, SESSIONS_DIR)
+  const cache = cacheFor(dir)
+  const file = encodeURIComponent(sessionId) + ".jsonl"
+  cache.delete(file)
+  const index = path.join(dir, SUMMARY_INDEX_FILE)
+  if (!fs.existsSync(dir)) return
+  withGuardSync(summaryGuard(dir), () => {
+    if (!fs.existsSync(index)) return
+    const raw = fs.readFileSync(index, "utf8")
+    let stored: z.infer<typeof indexSchema>
+    try {
+      stored = indexSchema.parse(JSON.parse(raw))
+    } catch {
+      // Discard a broken derived index instead of leaving deleted titles in it.
+      fs.rmSync(index, { force: true })
+      return
+    }
+    if (Object.hasOwn(stored, file)) {
+      delete stored[file]
+      writeAtomicFileSync(index, JSON.stringify(stored), 0o600)
+    }
+  })
 }
 
 /** Forget the in-process caches (tests simulate a fresh process). */
@@ -92,6 +131,15 @@ export function __resetSessionSummariesForTesting(): void {
 export function transcriptRevision(file: string): string {
   const stat = measurePhase("diskRead", () => fs.statSync(file, { bigint: true }))
   return [stat.ino, stat.size, stat.ctimeNs].join(":")
+}
+
+/** A concurrent removal or loss of read access invalidates a cached revision. */
+export function tryTranscriptRevision(file: string): string | undefined {
+  try {
+    return transcriptRevision(file)
+  } catch {
+    return undefined
+  }
 }
 
 export function titleFrom(content: string): string {
@@ -127,16 +175,20 @@ export async function runSliced<T>(
   signal?: AbortSignal,
   onSlice?: () => void
 ): Promise<T> {
-  let sliceStart = performance.now()
-  for (;;) {
-    signal?.throwIfAborted()
-    const step = scan.next()
-    if (step.done) return step.value
-    if (performance.now() - sliceStart >= SCAN_SLICE_MS) {
-      onSlice?.()
-      await new Promise<void>((resume) => setImmediate(resume))
-      sliceStart = performance.now()
+  try {
+    let sliceStart = performance.now()
+    for (;;) {
+      signal?.throwIfAborted()
+      const step = scan.next()
+      if (step.done) return step.value
+      if (performance.now() - sliceStart >= SCAN_SLICE_MS) {
+        onSlice?.()
+        await new Promise<void>((resume) => setImmediate(resume))
+        sliceStart = performance.now()
+      }
     }
+  } finally {
+    scan.return(undefined as T)
   }
 }
 
@@ -144,7 +196,9 @@ export async function runSliced<T>(
 function* scanSessions(home: string, deps: SessionsListDeps): Generator<void, SessionSummary[]> {
   const dir = path.join(home, SESSIONS_DIR)
   let files: string[]
+  let directoryRevision: string | undefined
   try {
+    if (!deps.transcriptFs) directoryRevision = transcriptRevision(dir)
     files = measurePhase("diskRead", () => deps.readdir(dir))
   } catch {
     return []
@@ -179,17 +233,21 @@ function* scanSessions(home: string, deps: SessionsListDeps): Generator<void, Se
         }
       }
       sessionId = decodeURIComponent(file.slice(0, -".jsonl".length))
-      for (const entry of iterStoredTranscript(home, sessionId, deps.transcriptFs)) {
-        if (!sawAny) {
-          sawAny = true
-          firstContent = entry.content
+      for (const batch of transcriptBatches(home, sessionId, deps.transcriptFs)) {
+        for (const entry of batch) {
+          if (!sawAny) {
+            sawAny = true
+            firstContent = entry.content
+          }
+          if (entry.role === "user") {
+            turns++
+            if (firstUser === undefined) firstUser = entry.content
+          }
+          updatedAt = entry.ts
         }
-        if (entry.role === "user") {
-          turns++
-          if (firstUser === undefined) firstUser = entry.content
-        }
-        updatedAt = entry.ts
+        yield
       }
+      if (revision && transcriptRevision(path.join(dir, file)) !== revision) continue
     } catch {
       // A disappearing/unreadable transcript must not hide every other session.
       continue
@@ -207,6 +265,29 @@ function* scanSessions(home: string, deps: SessionsListDeps): Generator<void, Se
       changed = true
     }
   }
-  if (cache && changed) saveIndex(dir, cache)
+  if (cache && directoryRevision !== undefined) {
+    // A peer can delete a transcript already collected before a later slice.
+    // Only rescan revisions if the directory actually changed during the scan.
+    const current = tryTranscriptRevision(dir)
+    if (current === undefined) {
+      cache.clear()
+      return []
+    }
+    if (current !== directoryRevision) {
+      for (const [file, row] of cache) {
+        if (tryTranscriptRevision(path.join(dir, file)) !== row.revision) {
+          cache.delete(file)
+          changed = true
+        }
+        yield
+      }
+    }
+    if (changed) saveIndex(dir, cache, current)
+    return summaries
+      .flatMap(
+        (summary) => cache.get(encodeURIComponent(summary.sessionId) + ".jsonl")?.summary ?? []
+      )
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+  }
   return summaries.sort((a, b) => b.updatedAt - a.updatedAt)
 }

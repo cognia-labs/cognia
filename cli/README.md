@@ -306,6 +306,23 @@ Layered, low → high precedence for model providers:
 5. env (`ANTHROPIC_API_KEY`, `COGNIA_PROVIDER`, `COGNIA_MODEL`, …)
 6. CLI flags
 
+A provider's address (`baseURL`) and its key are not taken field by field. The
+highest layer that names an address sets it, and a key is only sent to the
+address it was entered for:
+
+- A key kept with an address in `~/.cognia/config.json` or `credentials.json`
+  is used there, over `OPENAI_API_KEY` and the like from the shell. The shell
+  supplies the key when none is stored.
+- An address from a project's `./.cognia/config.json` gets a key from that file
+  or from the shell, never the one you stored. To use yours, set the same
+  address in your own config:
+  `cognia-agent config set providers.<id>.baseURL <url>`.
+- A key synced from the desktop brings its address and headers with it
+  (`baseURL` and `headers` in `credentials.json`). They replace the address of
+  `config.json`.
+
+`cognia-agent auth status` names a key that is left out for this reason.
+
 Tool discovery is enabled by default. Core file reading, editing, writing and shell tools stay resident; other permitted tools remain available through `ToolSearch`. Set `"toolSearchRuntime": { "enabled": false }` in `config.json` to load every tool up front. With discovery enabled, `alwaysLoadTools` (bare tool names) and `alwaysLoadServers` can pin additional tools or MCP servers; this changes presentation only and never grants permissions. Text reads return at most 50 KiB of body per page; follow the returned continuation offset when more content is needed.
 
 Provider routing mirrors the sidecar dispatch router: `anthropic` uses the
@@ -369,6 +386,21 @@ rebindable editing chords). It reuses the same agent loop and option assembly as
 the desktop app. See the subsystem docs:
 [Agent CLI TUI](../docs/content/docs/en/subsystems/cognia-agent-tui.mdx) and
 [ADR-0050](../docs/content/docs/en/adr/0050-cli-tui-operation-experience.md).
+
+### Controlling a conversation
+
+- During a reply, **Ctrl+X Ctrl+N** sends a message on the next turn. Enter
+  can steer a running backend that supports it. Inspect queued messages with
+  `/queue`.
+- **Ctrl+X Ctrl+K** stashes the current draft in its pane. Use the chord again
+  to restore it, including the cursor, folded pastes, images and input mode.
+- After `/rewind`, use `/redo` before sending another message to recover the
+  conversation, files or both. Resolve conflicts with intervening edits first.
+- On a live AI SDK session, use `/rewind` to find a checkpoint number, then
+  `/compact --from 2 keep the API decisions` to summarize that turn and all
+  later turns. The focus text is optional. Earlier messages and workspace
+  files stay intact. A missing or unsupported checkpoint leaves context
+  unchanged. Plain `/compact` uses the backend's usual compaction strategy.
 
 ### Session sidebar
 

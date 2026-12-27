@@ -2,10 +2,27 @@ import React from "react"
 import { act, render } from "@testing-library/react"
 import { __fireInput, __resetInk } from "ink"
 
+import { CliI18nProvider } from "../../i18n"
 import { UsagePanel } from "./UsagePanel"
 
 describe("UsagePanel", () => {
   beforeEach(() => __resetInk())
+
+  it("localizes the usage breakdown and reports the turn cache ratio", () => {
+    const { container } = render(
+      <CliI18nProvider locale="zh-CN">
+        <UsagePanel
+          usage={{ inputTokens: 6000, contextInputTokens: 96000, cacheReadInputTokens: 90000 }}
+          model="sample"
+          onClose={() => {}}
+          viewportRows={60}
+        />
+      </CliI18nProvider>
+    )
+    expect(container.textContent).toContain("本轮用量构成")
+    expect(container.textContent).toContain("94%")
+    expect(container.textContent).not.toMatch(/cached|Cache read|Usage/)
+  })
 
   it("renders the usage rows", () => {
     const { container } = render(

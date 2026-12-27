@@ -14,6 +14,7 @@ import { UNSPACED_SCRIPT_CHAR } from "../../agent/attachments/classify"
 
 /** The trailing `@token`: at line start, after whitespace, or right after CJK
  * text (`请看@src`), the same boundary the send-time file-ref extraction uses. */
+const OPEN_FILE = new RegExp(String.raw`(^|\s|[${UNSPACED_SCRIPT_CHAR}])@"((?:\\"|[^"\n])*)$`, "u")
 const AT_TOKEN = new RegExp(`(^|\\s|[${UNSPACED_SCRIPT_CHAR}])(@\\S*)$`, "u")
 
 /** Recognised explicit prefixes and the mode they select. */
@@ -28,6 +29,13 @@ const PREFIXES: Array<{ prefix: string; mode: DetectedMention["mode"] }> = [
  * is not inside an `@` reference. `start` is the column of the `@`.
  */
 export function detectMention(beforeCursor: string): DetectedMention | null {
+  const quoted = OPEN_FILE.exec(beforeCursor)
+  if (quoted)
+    return {
+      query: quoted[2].replaceAll('\\"', '"'),
+      start: quoted.index + quoted[1].length,
+      mode: "file",
+    }
   const match = AT_TOKEN.exec(beforeCursor)
   if (!match) return null
   const token = match[2]

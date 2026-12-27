@@ -7,12 +7,25 @@ import path from "node:path"
 import { z } from "zod"
 
 import { externalLinkPath } from "../../agent/external-session-link"
-import { defaultIsProcessAlive } from "../../agent/session-store/lease"
-import { realSessionStoreFs as disk } from "../../agent/session-store/paths"
+import {
+  acquireLease,
+  defaultIsProcessAlive,
+  isLeaseStale,
+  LEASE_STALE_AFTER_MS,
+  readLease,
+  releaseLease,
+  startLeaseHeartbeat,
+  type SessionLease,
+} from "../../agent/session-store/lease"
+import {
+  realSessionStoreFs as disk,
+  isSafeSessionId,
+  leasePath,
+} from "../../agent/session-store/paths"
 import { createSessionStore } from "../../agent/session-store/store"
-import { sessionTranscriptPath } from "../../agent/transcript"
+import { sessionTranscriptPath, type TranscriptFs } from "../../agent/transcript"
 import { realCredentialsFs, writeAtomicFile } from "../../config/credentials"
-import { listSessionsAsync } from "../components/sessions-list"
+import { forgetSessionSummary, listSessionsAsync } from "../components/sessions-list"
 import type { SessionSummary } from "../state/types"
 import { createCheckpointStore, realCheckpointFs } from "./checkpoint-store"
 import { measurePhase } from "./render-diagnostics"
@@ -42,7 +55,12 @@ const session = edits.extend({
 const presence = z.object({ pid: z.number().int().positive(), sessions: z.array(session) })
 const settings = z.array(z.tuple([z.string(), metadata]))
 
-export type SidebarSession = z.infer<typeof session> & { remote?: boolean; unread?: boolean }
+export type SidebarSession = z.infer<typeof session> & {
+  remote?: boolean
+  unread?: boolean
+  attachedId?: string
+  parkedSessionId?: string
+}
 
 /** One session as it stands right now (see `lookup`). */
 export interface SidebarLookup {
@@ -89,7 +107,32 @@ export function createSidebarCatalog(home: string, persistent = true) {
   const unread = new Set<string>()
   const store = createSessionStore({ home })
   const history = transcriptIndex(home, store)
+  const leaseEnv = { home, fsx: disk }
+  const owners = new Map<string, { pane: string; lease: SessionLease; stop: () => void }>()
+  function releaseWriter(id: string, pane?: string) {
+    const owner = owners.get(id)
+    if (!owner || (pane !== undefined && pane !== owner.pane)) return
+    owners.delete(id)
+    owner.stop()
+    releaseLease(owner.lease, leaseEnv)
+  }
+  // Presence is a hint. Reserve a transcript on the same lease the headless
+  // writer takes, before any resume reads its first byte.
+  function claimWriter(id: string, pane: string): boolean {
+    if (!persistent) return true
+    if (!isSafeSessionId(id)) return false
+    const owner = owners.get(id)
+    if (owner) return owner.pane === pane && readLease(id, leaseEnv)?.token === owner.lease.token
+    const result = realCredentialsFs.withLock!(leasePath(home, id) + ".lock", () =>
+      acquireLease(id, leaseEnv)
+    )
+    if (!result.ok) return false
+    const { lease } = result
+    owners.set(id, { pane, lease, stop: startLeaseHeartbeat(lease, leaseEnv) })
+    return true
+  }
   let external = new Map<string, SidebarSession>()
+  let deletionGeneration = 0
   const root = path.join(home, "tui-sidebar")
   const peers = path.join(root, os.hostname())
   const ownFile = path.join(peers, `${randomUUID()}.json`)
@@ -123,16 +166,13 @@ export function createSidebarCatalog(home: string, persistent = true) {
   }
 
   function sync() {
-    if (!local.size) {
+    const published = [...local.values()].filter((row) => row.attachedId === undefined)
+    if (!published.length) {
       if (writable) disk.removeFile(ownFile)
       return
     }
     persist(() =>
-      writeAtomicFile(
-        ownFile,
-        JSON.stringify({ pid: process.pid, sessions: [...local.values()] }),
-        0o600
-      )
+      writeAtomicFile(ownFile, JSON.stringify({ pid: process.pid, sessions: published }), 0o600)
     )
   }
 
@@ -154,11 +194,14 @@ export function createSidebarCatalog(home: string, persistent = true) {
   }
 
   function lookup(id: string): SidebarLookup {
+    for (const row of local.values()) if (row.parkedSessionId === id) return { held: true }
     if (!persistent)
       return {
         held: false,
         ...(local.get(id)?.workspace ? { workspace: local.get(id)!.workspace } : {}),
       }
+    if (local.get(id)?.attachedId !== undefined) return { held: false }
+    if (!isSafeSessionId(id)) return { held: true }
     const peer = peerSessions().get(id)
     const canonical = store.summary(id)
     if (writable) saved = load()
@@ -167,8 +210,18 @@ export function createSidebarCatalog(home: string, persistent = true) {
       saved.get(id)?.workspace ||
       canonical?.workspace ||
       local.get(id)?.workspace
+    const lease = readLease(id, leaseEnv)
+    const heldByOther =
+      lease &&
+      lease.token !== owners.get(id)?.lease.token &&
+      !isLeaseStale(lease, {
+        now: Date.now(),
+        host: os.hostname(),
+        isProcessAlive: defaultIsProcessAlive,
+        staleAfterMs: LEASE_STALE_AFTER_MS,
+      })
     return {
-      held: Boolean(peer) || canonical?.locked === true,
+      held: Boolean(peer || heldByOther),
       ...(workspace ? { workspace } : {}),
     }
   }
@@ -208,6 +261,9 @@ export function createSidebarCatalog(home: string, persistent = true) {
   return {
     /** Search what the listed sessions said; absent when nothing is saved. */
     searchBodies,
+    ownsWriter: (id: string, pane: string) => owners.get(id)?.pane === pane,
+    claimWriter,
+    releaseWriter,
     /**
      * The last scan merged with this terminal's panes. Reads nothing: local
      * notifications land here at once, other terminals and saved history
@@ -222,13 +278,24 @@ export function createSidebarCatalog(home: string, persistent = true) {
      * long or cold history is read; until it settles `list` keeps the last rows.
      */
     async refresh(signal?: AbortSignal): Promise<SidebarSession[]> {
-      if (persistent) adopt(await listSessionsAsync(home, { readdir: disk.readdir }, signal))
+      if (persistent) {
+        // Deletion can land after a scan returns and before this continuation.
+        // Rescan so surviving sessions (and a newly reused id) stay visible.
+        let generation: number
+        let summaries: SessionSummary[]
+        do {
+          generation = deletionGeneration
+          summaries = await listSessionsAsync(home, { readdir: disk.readdir }, signal)
+        } while (generation !== deletionGeneration)
+        adopt(summaries)
+      }
       return rows()
     },
     publish(row: SidebarSession) {
       const prior = saved.get(row.sessionId)
       if (
         writable &&
+        row.attachedId === undefined &&
         (prior?.workspace !== row.workspace || prior.branch !== row.branch) &&
         disk.exists(sessionTranscriptPath(home, row.sessionId))
       ) {
@@ -283,7 +350,18 @@ export function createSidebarCatalog(home: string, persistent = true) {
      * checkpoints and the panel metadata. The caller closes a pane of its own
      * that shows the session first, so nothing rewrites the transcript after.
      */
-    delete(id: string): SidebarDeleteResult {
+    delete(id: string, transient?: TranscriptFs): SidebarDeleteResult {
+      if (local.get(id)?.attachedId !== undefined) return { ok: false, reason: "in-use" }
+      if (!persistent) {
+        if (!transient?.remove)
+          return { ok: false, reason: "failed", detail: "read-only transcript store" }
+        transient.remove(sessionTranscriptPath(home, id))
+        transient.remove(externalLinkPath(home, id))
+        local.delete(id)
+        unread.delete(id)
+        saved.delete(id)
+        return { ok: true }
+      }
       if (lookup(id).held) return { ok: false, reason: "in-use" }
       try {
         if (store.summary(id)) {
@@ -295,8 +373,11 @@ export function createSidebarCatalog(home: string, persistent = true) {
           }
         }
         fs.rmSync(sessionTranscriptPath(home, id), { force: true })
-        fs.rmSync(externalLinkPath(home, id), { force: true })
+        deletionGeneration++
+        external.delete(id)
         forgetSessionBody(home, id)
+        forgetSessionSummary(home, id)
+        fs.rmSync(externalLinkPath(home, id), { force: true })
         createCheckpointStore({ home, fs: realCheckpointFs }).forget(id)
       } catch (error) {
         return {
@@ -317,6 +398,7 @@ export function createSidebarCatalog(home: string, persistent = true) {
       return { ok: true }
     },
     close() {
+      for (const id of owners.keys()) releaseWriter(id)
       unread.clear()
       local.clear()
       sync()

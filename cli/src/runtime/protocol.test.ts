@@ -217,3 +217,10 @@ it("maps lifecycle hook responses to the sidecar without dropping decisions or e
     error: "hook warning",
   })
 })
+
+it("never drops an explicitly targeted compact boundary", () => {
+  expect(
+    commandToInbound(COMMAND.COMPACT, { sessionId: "s1", focus: "tests", fromTurnId: "s1:t1" })
+  ).toMatchObject({ type: "compact", focus: "tests", fromTurnId: "s1:t1" })
+  expect(() => commandToInbound(COMMAND.COMPACT, { sessionId: "s1", fromTurnId: "" })).toThrow()
+})

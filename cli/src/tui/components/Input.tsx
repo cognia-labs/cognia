@@ -20,7 +20,6 @@ import {
   imagePlaceholderAt,
   listImageAttachments,
   pastedImagePaths,
-  collapseImageRefs,
 } from "../input/image-attachments"
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Box, Text, useCursor, useStdout, type DOMElement } from "ink"
@@ -33,24 +32,19 @@ import { moveIndex } from "./select-list-state"
 import { bufferFromText, bufferText, moveTo } from "../input/buffer"
 import { parseHashMemory } from "../input/hash-memory"
 import { isNativeCursorMode, type ResizableStdout } from "../hooks/useTerminalSize"
-import { historyDown, historyUp, inHistory } from "../input/history"
+import { inHistory } from "../input/history"
 import { interpretKey, type KeyFlags } from "../input/keymap"
-import { formatKeySpec } from "../input/keybindings"
+import { DEFAULT_KEYBINDINGS, formatKeySpec } from "../input/keybindings"
 import { parseMouseEvent } from "../input/mouse"
 import { screenColToBufferCol } from "../input/mouse-cursor"
 import { composerPopupRowAtClick } from "../input/composer-popup-click"
 import { absoluteTopLeft } from "../input/element-position"
 import { useComposerInput, useTuiInput, TUI_INPUT_PRIORITY } from "../input/input-router"
 import { nextGraphemeBoundary } from "../text/graphemes"
-import { composerViewport, moveVisualRow } from "../input/composer-viewport"
+import { composerViewport } from "../input/composer-viewport"
 import { windowList } from "./list-window"
 import { buildMentionView } from "./mention-view"
-import {
-  collapsePaste,
-  nextPasteId,
-  PASTE_CHAR_THRESHOLD,
-  type PasteResult,
-} from "@/lib/paste-collapse"
+import { collapsePaste, PASTE_CHAR_THRESHOLD, type PasteResult } from "@/lib/paste-collapse"
 import { useInlineSuggest } from "../input/inline-suggest"
 import type { InlineCompleteFn } from "@/lib/chat/completion/inline/ai-provider"
 import type { TuiInlineCompleteFn } from "../input/ai-complete"
@@ -276,6 +270,7 @@ function InputImpl({
   composerRows,
   keybindings,
   clipboardImageReady = false,
+  draftStashed = false,
   mode,
   enabledSkillIds,
   onToggleSkill,
@@ -295,7 +290,7 @@ function InputImpl({
   dispatch: (action: TuiAction) => void
   /** Deliver a submitted line. Return `false` when it was not chat (a line a
    * foreground `!command` read from stdin), so it stays out of history. */
-  onSubmit: (text: string) => boolean | void
+  onSubmit: (text: string, nextTurn?: boolean) => boolean | void
   /** Persist a submitted line to durable history (in addition to the in-memory
    * ring the reducer keeps). Optional — tests omit it. */
   onHistoryPush?: (entry: string) => void
@@ -326,6 +321,7 @@ function InputImpl({
   /** True while the OS clipboard holds an image — shows the paste-chord hint
    * under the composer. Driven by the App's clipboard poll; default off. */
   clipboardImageReady?: boolean
+  draftStashed?: boolean
   /** Active permission mode — tints the composer border (loud warning for
    * `bypassPermissions`) so the dangerous mode is unmistakable. Optional. */
   mode?: string
@@ -371,12 +367,13 @@ function InputImpl({
 
   const [popupIndex, setPopupIndex] = useState(0)
   const [prevPopupKey, setPrevPopupKey] = useState<string>("")
-  const [dismissed, setDismissed] = useState<string | null>(null)
+  const [dismissed, setDismissed] = useState<string | null | true>(null)
   // Vim mode: the modal state lives in a ref (mutated synchronously per key so
   // a same-tick burst like `dd` composes), mirrored into state for the render
   // of the mode indicator. `vimBufRef` tracks the latest buffer applied this
   // tick for the same reason — reducer updates land a render later.
-  const [vimMode, setVimMode] = useState<VimMode>("insert")
+  const vimMode = input.vimMode ?? "insert"
+  const setVimMode = (mode: VimMode) => dispatch({ type: "INPUT_VIM_MODE", mode })
   /** Live vim search-entry (typing after `/`/`?`) and the last committed search
    * — mirrored out of vimStateRef for the search line and match highlighting. */
   const [vimSearch, setVimSearch] = useState<VimSearch | null>(null)
@@ -385,7 +382,12 @@ function InputImpl({
   const vimBufRef = useRef(buffer)
   useEffect(() => {
     vimBufRef.current = buffer
-  })
+    if (vimStateRef.current.mode !== vimMode) {
+      vimStateRef.current = { ...initialVimState(), mode: vimMode }
+      setVimSearch(null)
+      setVimLastSearch(null)
+    }
+  }, [buffer, vimMode])
   // Async skill/agent candidates for the current `@` token, loaded in an effect.
   const [asyncCandidates, setAsyncCandidates] = useState<MentionCandidate[]>([])
   const [asyncLoading, setAsyncLoading] = useState(false)
@@ -436,8 +438,36 @@ function InputImpl({
   const mentionQuery = detected?.query ?? ""
   const wantsFiles = mentionMode === "file" || mentionMode === "mixed"
 
-  // Files compute synchronously; skills/agents arrive via the effect below. In
-  // bash mode the candidates are bare paths (no `@`), from the bash completer.
+  // Keep direct completions available while the shared workspace index builds.
+  const recursive = mentionProviders.recursiveFiles
+  const fileQuery =
+    !bashMode && wantsFiles && recursive && !/^[~/]/.test(mentionQuery) ? mentionQuery : ""
+  const fileRequest = useMemo(
+    () => (fileQuery && recursive ? { query: fileQuery, search: recursive } : null),
+    [fileQuery, recursive]
+  )
+  const [matches, setMatches] = useState<{
+    request: NonNullable<typeof fileRequest>
+    files: MentionCandidate[]
+    error?: boolean
+  }>()
+  useEffect(() => {
+    if (!fileRequest) return
+    const controller = new AbortController()
+    const { signal } = controller
+    void fileRequest.search(fileRequest.query, signal).then(
+      (files) => {
+        if (!signal.aborted) setMatches({ request: fileRequest, files })
+      },
+      () => {
+        if (!signal.aborted) setMatches({ request: fileRequest, files: [], error: true })
+      }
+    )
+    return () => controller.abort()
+  }, [fileRequest])
+  const fileResult = matches?.request === fileRequest ? matches : undefined
+  const searchingFiles = !!fileRequest && !fileResult
+
   const fileCandidates = useMemo(
     () =>
       bashMode
@@ -464,10 +494,11 @@ function InputImpl({
         : asyncCandidates,
     [asyncCandidates, enabledSkillIds]
   )
-  const mentionCandidates = useMemo(
-    () => orderByGroup([...fileCandidates, ...annotated]),
-    [fileCandidates, annotated]
-  )
+  const mentionCandidates = useMemo(() => {
+    const directIds = new Set(fileCandidates.map((candidate) => candidate.id))
+    const extra = fileResult?.files.filter((candidate) => !directIds.has(candidate.id)) ?? []
+    return orderByGroup([...fileCandidates, ...extra, ...annotated])
+  }, [fileCandidates, annotated, fileResult])
 
   // Load skill/agent candidates whenever the `@` token (mode+query) changes.
   // The result lands via a promise (never a synchronous setState in the effect
@@ -519,8 +550,7 @@ function InputImpl({
     return () => mentionLoader.cancel()
   }, [mentionKey, mentionLoader])
 
-  // Loading only counts while a skill/agent token is actually active.
-  const mentionLoading = mentionKey !== null && asyncLoading
+  const mentionLoading = searchingFiles || (mentionKey !== null && asyncLoading)
 
   // The mention popup is shown only while an `@` token is under the cursor —
   // gating on `detected` (not just the candidate list) so a stale async result
@@ -528,10 +558,10 @@ function InputImpl({
   const popupKind: "slash" | "mention" | "none" =
     slashMatches.length > 0
       ? "slash"
-      : detected && (mentionCandidates.length > 0 || mentionLoading)
+      : detected && (mentionCandidates.length > 0 || mentionLoading || fileResult?.error)
         ? "mention"
         : "none"
-  const popupOpen = popupKind !== "none" && dismissed !== text
+  const popupOpen = popupKind !== "none" && dismissed !== true && dismissed !== text
   // Reset highlighted index to 0 whenever the active popup query changes.
   const activePopupKey = popupOpen
     ? popupKind === "slash"
@@ -552,8 +582,9 @@ function InputImpl({
     onPopupOpenChange?.(popupOpen)
   }, [popupOpen, onPopupOpenChange])
   // Mode-aware wording for the in-flight affordance (`@skill:` vs bare `@`).
-  const loadingLabel =
-    mentionMode === "skill"
+  const loadingLabel = searchingFiles
+    ? t("files.searching")
+    : mentionMode === "skill"
       ? "loading skills…"
       : mentionMode === "agent"
         ? "loading agents…"
@@ -665,10 +696,10 @@ function InputImpl({
     if (!submissions?.length) return
     const last = submissions[submissions.length - 1]!.seq
     dispatch({ type: "INPUT_SUBMISSIONS_DELIVERED", seq: last })
-    for (const { text } of submissions) {
+    for (const { text, nextTurn } of submissions) {
       // The receiver decides whether the line is history: input typed into a
       // foreground `!command` is not a chat message to recall or persist.
-      if (onSubmit(text) === false) continue
+      if ((nextTurn ? onSubmit(text, true) : onSubmit(text)) === false) continue
       dispatch({ type: "INPUT_HISTORY_RECORD", entry: text })
       onHistoryPush?.(text)
     }
@@ -736,7 +767,7 @@ function InputImpl({
   // silently killing ALL keyboard input, which looked like the composer losing
   // focus. Ink owns paste coalescing now, so the shim is gone.)
   const applyInsert = (chunk: string) => {
-    if (!text.startsWith("!")) {
+    if (chunk.length > 1 && !text.startsWith("!")) {
       const dropped = classifyDroppedPaths(chunk, cwd)
       if (dropped) {
         if (dropped.images.length > 0) {
@@ -755,10 +786,10 @@ function InputImpl({
         return
       }
     }
-    const r = routePasteInsert(chunk, nextPasteId(text, input.pastes))
+    const r = routePasteInsert(chunk, 0)
     if (r.isLarge) {
-      dispatch({ type: "INPUT_ADD_PASTE", id: r.display, text: r.stored })
-      editBuffer({ op: "insert", text: r.display })
+      setDismissed(null)
+      dispatch({ type: "INPUT_PASTE", text: r.stored, lineCount: r.lineCount })
     } else {
       editBuffer({ op: "insert", text: chunk })
     }
@@ -852,8 +883,8 @@ function InputImpl({
             ? handleVimReplaceKey(inputCh, key, vimStateRef.current, vimBufRef.current)
             : handleVimNormalKey(inputCh, key, vimStateRef.current, vimBufRef.current)
         if (r.handled) {
+          if (r.state.mode !== vimStateRef.current.mode) setVimMode(r.state.mode)
           vimStateRef.current = r.state
-          if (r.state.mode !== vimMode) setVimMode(r.state.mode)
           if (r.state.search !== vimSearch) setVimSearch(r.state.search)
           if (r.state.lastSearch !== vimLastSearch) setVimLastSearch(r.state.lastSearch)
           if (r.buffer !== vimBufRef.current) {
@@ -964,19 +995,12 @@ function InputImpl({
         dispatch({ type: "INPUT_REDO" })
         break
       case "move":
-        if (intent.dir === "up" || intent.dir === "down") {
-          const moved = moveVisualRow(buffer, textColumns, intent.dir)
-          if (moved) {
-            setBuffer(moved)
-            break
-          }
-        }
-        editBuffer({ op: "move", dir: intent.dir })
-        break
       case "history": {
-        if (intent.dir === "down" && !inHistory(input.history)) break
-        // Queued messages come before history: they are not sent yet, so the
-        // newest one is the nearest thing to "the line I just typed".
+        if (intent.dir !== "up" && intent.dir !== "down") {
+          editBuffer({ op: "move", dir: intent.dir })
+          break
+        }
+        // Queued messages precede history when the live draft is empty.
         if (
           intent.dir === "up" &&
           !inHistory(input.history) &&
@@ -986,20 +1010,10 @@ function InputImpl({
           setDismissed(null)
           break
         }
-        const r = intent.dir === "up" ? historyUp(input.history, text) : historyDown(input.history)
-        dispatch({ type: "INPUT_HISTORY", history: r.history })
-        const recalled = collapseImageRefs(r.text, input.pastes)
-        for (const [id, text] of Object.entries(recalled.pastes)) {
-          dispatch({ type: "INPUT_ADD_PASTE", id, text })
-        }
-        dispatch({ type: "INPUT_SET", buffer: bufferFromText(recalled.text) })
-        // Suppress the slash/mention palette for the recalled entry. A bare
-        // `/cmd` or `@skill` history line would otherwise re-open the popup,
-        // which unconditionally captures ↑/↓ (see keymap) and strands the user
-        // mid-cycle — unable to keep stepping through history. Marking the
-        // recalled text dismissed keeps `popupOpen` false until the user edits
-        // it (setBuffer clears `dismissed`), at which point completion resumes.
-        setDismissed(recalled.text)
+        // A recalled /command or @mention must not steal the next arrow.
+        // Editing the recalled entry re-enables completion.
+        setDismissed(true)
+        dispatch({ type: "INPUT_VERTICAL", dir: intent.dir, textColumns })
         break
       }
       case "submit":
@@ -1147,8 +1161,13 @@ function InputImpl({
   // Advertise the configured paste chord, not a hardcoded Ctrl+V — a rebind via
   // `/keybind` shows up here.
   const attachmentsHint =
-    !disabled && !popupOpen && (clipboardImageReady || attachmentCount > 0)
+    !disabled && !popupOpen && (draftStashed || clipboardImageReady || attachmentCount > 0)
       ? [
+          draftStashed
+            ? t("draftStashed", {
+                key: formatKeySpec(keybindings?.stashDraft ?? DEFAULT_KEYBINDINGS.stashDraft),
+              })
+            : null,
           clipboardImageReady
             ? t("clipboardImageReady", { key: formatKeySpec(keybindings?.pasteImage ?? "ctrl+v") })
             : null,
@@ -1178,6 +1197,7 @@ function InputImpl({
             width={width}
             loading={mentionLoading}
             loadingLabel={loadingLabel}
+            errorLabel={fileResult?.error ? t("files.failed") : undefined}
           />
         )}
       </Box>

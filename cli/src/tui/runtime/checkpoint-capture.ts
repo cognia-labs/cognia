@@ -43,7 +43,7 @@ export interface CheckpointCapture {
    * Prompt boundary: start tracking this turn. `userTurns` is how many user
    * entries the session transcript held before this turn's prompt.
    */
-  beginTurn(userTurns: number, label: string): void
+  beginTurn(userTurns: number, label: string): number | undefined
   /** A tool is about to run; snapshot the target file if the tool mutates it. */
   onToolCall(toolName: string, input: unknown): void
   /**
@@ -56,6 +56,7 @@ export interface CheckpointCapture {
   /** The current session's committed checkpoints, newest-first. */
   list(): Checkpoint[]
   /** The underlying store (for restore). */
+  readonly fs: CheckpointFs
   readonly store: CheckpointStore
 }
 
@@ -131,6 +132,7 @@ export function createCheckpointCapture(deps: CheckpointCaptureDeps): Checkpoint
   }
 
   return {
+    fs: deps.fs,
     store,
     beginTurn(userTurns, label) {
       const sid = deps.getSessionId()
@@ -140,6 +142,7 @@ export function createCheckpointCapture(deps: CheckpointCaptureDeps): Checkpoint
       // still owns what it changed.
       commit()
       pending = { sessionId: sid, userTurns, label }
+      return seq
     },
     onToolCall(toolName, input) {
       // Match both raw and namespaced tool names (`mcp__cognia-tools__write_file`).

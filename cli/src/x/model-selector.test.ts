@@ -2,139 +2,81 @@
  * Unit tests for `cli/src/x/model-selector.ts`.
  */
 
-import { getDefaultModels, selectModel } from "./model-selector"
+import { selectModel } from "./model-selector"
+
+const MODELS = [
+  { id: "claude-opus-5-5", label: "Claude Opus 5.5 · claude-opus-5-5" },
+  { id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5 · claude-sonnet-5-5" },
+]
+
+/** Answers the prompts in turn and keeps what was asked. */
+function user(...answers: (string | null)[]) {
+  const prompts: string[] = []
+  return {
+    prompts,
+    readLine: async (prompt: string) => {
+      prompts.push(prompt)
+      return answers.shift() ?? null
+    },
+  }
+}
 
 describe("selectModel", () => {
-  it("returns remembered model when user presses Enter", async () => {
-    const result = await selectModel("claude", "claude-sonnet-4-20250514", {
-      readLine: async () => "",
-      models: ["claude-sonnet-4-20250514", "claude-opus-4-20250514"],
-    })
-    expect(result).toBe("claude-sonnet-4-20250514")
+  it.each([[""], [null]])("keeps the remembered model on %j", async (answer) => {
+    const { prompts, readLine } = user(answer)
+    expect(await selectModel("claude", MODELS, "claude-sonnet-5-5", { readLine })).toBe(
+      "claude-sonnet-5-5"
+    )
+    expect(prompts).toEqual([expect.stringContaining("Claude Sonnet 5.5 · claude-sonnet-5-5")])
   })
 
-  it("returns remembered model on null (EOF)", async () => {
-    const result = await selectModel("claude", "claude-sonnet-4-20250514", {
-      readLine: async () => null,
-      models: ["claude-sonnet-4-20250514", "claude-opus-4-20250514"],
-    })
-    expect(result).toBe("claude-sonnet-4-20250514")
+  it("keeps a remembered model no provider here lists: the gateway may have it", async () => {
+    const { readLine } = user("")
+    expect(await selectModel("claude", MODELS, "team/house-model", { readLine })).toBe(
+      "team/house-model"
+    )
   })
 
-  it("allows overriding remembered model by number", async () => {
-    const result = await selectModel("claude", "claude-sonnet-4-20250514", {
-      readLine: async () => "2",
-      models: ["claude-sonnet-4-20250514", "claude-opus-4-20250514"],
-    })
-    expect(result).toBe("claude-opus-4-20250514")
+  it.each([
+    ["1", "claude-opus-5-5"],
+    ["my-custom-model", "my-custom-model"],
+  ])("takes %s over the remembered model", async (answer, expected) => {
+    const { readLine } = user(answer)
+    expect(await selectModel("claude", MODELS, "claude-sonnet-5-5", { readLine })).toBe(expected)
   })
 
-  it("allows typing a custom model id to override remembered", async () => {
-    const result = await selectModel("claude", "claude-sonnet-4-20250514", {
-      readLine: async () => "my-custom-model",
-      models: ["claude-sonnet-4-20250514", "claude-opus-4-20250514"],
-    })
-    expect(result).toBe("my-custom-model")
+  it("shows the others when asked", async () => {
+    const { prompts, readLine } = user("list", "1")
+    expect(await selectModel("claude", MODELS, "claude-sonnet-5-5", { readLine })).toBe(
+      "claude-opus-5-5"
+    )
+    expect(prompts[1]).toContain("Claude Opus 5.5 · claude-opus-5-5")
   })
 
-  it("shows full picker when no remembered model", async () => {
-    let promptText = ""
-    const result = await selectModel("codex", undefined, {
-      readLine: async (prompt) => {
-        promptText = prompt
-        return "1"
-      },
-      models: ["o3", "o4-mini"],
-    })
-    expect(result).toBe("o3")
-    expect(promptText).toContain("Select a model for codex")
-    // The numbered items include ANSI color codes, so check for the number alone
-    expect(promptText).toContain("1")
-    expect(promptText).toContain("2")
+  it.each([
+    ["2", "claude-sonnet-5-5"],
+    ["", "claude-opus-5-5"],
+    [null, "claude-opus-5-5"],
+    [" custom-model-xyz ", "custom-model-xyz"],
+  ])("lists what is offered and takes %j", async (answer, expected) => {
+    const { prompts, readLine } = user(answer)
+    expect(await selectModel("claude", MODELS, undefined, { readLine })).toBe(expected)
+    expect(prompts[0]).toContain("Select a model for claude")
+    for (const { label } of MODELS) expect(prompts[0]).toContain(label)
   })
 
-  it("defaults to first model when user presses Enter without remembered", async () => {
-    const result = await selectModel("claude", undefined, {
-      readLine: async () => "",
-      models: ["claude-sonnet-4-20250514", "claude-opus-4-20250514"],
-    })
-    expect(result).toBe("claude-sonnet-4-20250514")
+  it("asks for an id when no provider offers one, and chooses nothing itself", async () => {
+    const typed = user("house-model")
+    expect(await selectModel("codex", [], undefined, typed)).toBe("house-model")
+    expect(typed.prompts[0]).toContain("No provider is set up")
+    expect(await selectModel("codex", [], undefined, user(""))).toBeNull()
   })
 
-  it("defaults to first model on null (EOF) without remembered", async () => {
-    const result = await selectModel("claude", undefined, {
-      readLine: async () => null,
-      models: ["claude-sonnet-4-20250514", "claude-opus-4-20250514"],
-    })
-    expect(result).toBe("claude-sonnet-4-20250514")
-  })
-
-  it("accepts custom model id from the full picker", async () => {
-    const result = await selectModel("claude", undefined, {
-      readLine: async () => "custom-model-xyz",
-      models: ["claude-sonnet-4-20250514"],
-    })
-    expect(result).toBe("custom-model-xyz")
-  })
-
-  it("skips remembered model not in the list and shows picker", async () => {
-    let promptText = ""
-    const result = await selectModel("claude", "obsolete-model", {
-      readLine: async (prompt) => {
-        promptText = prompt
-        return "1"
-      },
-      models: ["claude-sonnet-4-20250514", "claude-opus-4-20250514"],
-    })
-    expect(result).toBe("claude-sonnet-4-20250514")
-    // Should show the full picker since remembered is not in the list
-    expect(promptText).toContain("Select a model")
-  })
-})
-
-describe("getDefaultModels", () => {
-  it("returns claude models for claude agent", () => {
-    const models = getDefaultModels("claude")
-    expect(models.length).toBeGreaterThan(0)
-    expect(models.every((m) => m.includes("claude"))).toBe(true)
-  })
-
-  it("returns current Codex models for codex agent", () => {
-    const models = getDefaultModels("codex")
-    expect(models).toEqual(["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"])
-  })
-
-  it("returns a copy (not a reference) of the internal list", () => {
-    const a = getDefaultModels("claude")
-    const b = getDefaultModels("claude")
-    expect(a).toEqual(b)
-    a.push("mutated")
-    expect(b).not.toContain("mutated")
-  })
-})
-
-describe("selectModel (non-TTY)", () => {
-  it("auto-selects remembered model when not on TTY", async () => {
-    const result = await selectModel("claude", "claude-sonnet-4-20250514", {
-      isTTY: false,
-      models: ["claude-sonnet-4-20250514", "claude-opus-4-20250514"],
-    })
-    expect(result).toBe("claude-sonnet-4-20250514")
-  })
-
-  it("auto-selects first default when remembered is not in list and not on TTY", async () => {
-    const result = await selectModel("claude", "obsolete-model", {
-      isTTY: false,
-      models: ["claude-sonnet-4-20250514", "claude-opus-4-20250514"],
-    })
-    expect(result).toBe("claude-sonnet-4-20250514")
-  })
-
-  it("auto-selects first default when no remembered model and not on TTY", async () => {
-    const result = await selectModel("codex", undefined, {
-      isTTY: false,
-      models: ["o3", "o4-mini"],
-    })
-    expect(result).toBe("o3")
+  it("without a terminal uses what is remembered and never picks one", async () => {
+    const isTTY = false
+    expect(await selectModel("claude", MODELS, "claude-sonnet-5-5", { isTTY })).toBe(
+      "claude-sonnet-5-5"
+    )
+    expect(await selectModel("claude", MODELS, undefined, { isTTY })).toBeNull()
   })
 })

@@ -4,6 +4,9 @@
 import { atStartsReference, extractFileRefs, extractFileRefSpans, classifyRef } from "./classify"
 
 describe("extractFileRefs", () => {
+  it("decodes escaped quotes without losing path separators", () => {
+    expect(extractFileRefs(String.raw`@"a \"b\"/c.pdf"`)).toEqual(['a "b"/c.pdf'])
+  })
   it("does not interpret email addresses or internal identifiers as attachment refs", () => {
     expect(
       extractFileRefs("alice@example.com member@company.org value@module.ts @decorator @bob")
@@ -40,7 +43,7 @@ describe("extractFileRefs", () => {
   it("returns exact spans across quoted padding, punctuation, Windows paths, and newlines", () => {
     const text = '( @"  a file.txt  " )\n[@C:\\tmp\\b.md], alice@example.com'
     const spans = extractFileRefSpans(text)
-    expect(spans.map(({ ref }) => ref)).toEqual(["a file.txt", "C:\\tmp\\b.md"])
+    expect(spans.map(({ ref }) => ref)).toEqual(["  a file.txt  ", "C:\\tmp\\b.md"])
     expect(spans.map(({ start, end }) => text.slice(start, end))).toEqual([
       '@"  a file.txt  "',
       "@C:\\tmp\\b.md",
@@ -88,8 +91,8 @@ describe("extractFileRefs", () => {
       expect(extractFileRefs('@"skill:foo" @"agent:bar"')).toEqual([])
     })
 
-    it("trims incidental padding rather than resolving a path with edge spaces", () => {
-      expect(extractFileRefs('@"  spaced.md  "')).toEqual(["spaced.md"])
+    it("preserves edge spaces in delimited paths without aliasing names", () => {
+      expect(extractFileRefs('@"  spaced.md  "')).toEqual(["  spaced.md  "])
     })
 
     it("ignores an empty, whitespace-only or unterminated quote", () => {

@@ -5,10 +5,12 @@ import {
   sessionTranscriptPath,
   type TranscriptFs,
 } from "../../agent/transcript"
+import { externalLinkPath } from "../../agent/external-session-link"
 import type { Cell } from "../state/types"
 import { createCliTranslator } from "../i18n"
 
 import {
+  prepareConversationRedo,
   cellsBefore,
   conversationCuttable,
   cutConversation,
@@ -195,4 +197,58 @@ describe("persistedUserTurns counting (B05)", () => {
     files.set(file, complete)
     expect(persistedUserTurns("/home", "s", fsx)).toBe(1)
   })
+})
+
+it("keeps native links and raw transcript rows together, without overwriting a changed link", () => {
+  const fsx = createTransientTranscriptFs()
+  const file = sessionTranscriptPath("/home", "s")
+  const link = externalLinkPath("/home", "s")
+  fsx.write!(file, "original rows")
+  fsx.write!(link, "original link")
+  const prepare = prepareConversationRedo("/home", "s", fsx, [user("one")])
+  fsx.write!(file, "")
+  fsx.remove!(link)
+  const redo = prepare()
+  fsx.write!(link, "changed")
+  expect(redo.conflicts()).toEqual([link])
+  fsx.remove!(link)
+  expect(redo.conflicts()).toEqual([])
+  redo.restore()
+  expect(fsx.read(file)).toBe("original rows")
+  expect(fsx.read(link)).toBe("original link")
+  expect(redo.cells).toEqual([user("one")])
+})
+
+it("retries the failed link without overwriting a restored transcript or later edits", () => {
+  const fsx = seed()
+  const file = sessionTranscriptPath("/home", "s1")
+  const link = externalLinkPath("/home", "s1")
+  const original = fsx.read(file)!
+  fsx.write!(link, "native link")
+  const prepare = prepareConversationRedo("/home", "s1", fsx, [])
+  fsx.write!(file, "")
+  fsx.remove!(link)
+  const redo = prepare()
+  const write = fsx.write!
+  const writes: string[] = []
+  let fail = true
+  fsx.write = (path, value) => {
+    writes.push(path)
+    if (path === link && fail) throw new Error("disk full")
+    write(path, value)
+  }
+  expect(() => redo.restore()).toThrow("disk full")
+  expect(fsx.read(file)).toBe(original)
+  expect(redo.conflicts()).toEqual([])
+  write(file, "concurrent edit")
+  expect(redo.conflicts()).toEqual([file])
+  write(file, original)
+  fail = false
+  expect(redo.conflicts()).toEqual([])
+  redo.restore()
+  expect(fsx.read(link)).toBe("native link")
+  expect(writes).toEqual([file, link, link])
+  expect(redo.conflicts()).toEqual([])
+  fsx.remove!(link)
+  expect(redo.conflicts()).toEqual([link])
 })

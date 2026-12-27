@@ -15,12 +15,9 @@ import { ensureCliDb } from "../../db/bootstrap"
 import { refreshOpenRouterCatalogIfStale } from "@/lib/ai/providers/openrouter-catalog-sync"
 
 export interface InitOpenRouterCatalogOptions {
-  /** Optional OpenRouter API key (account models); keyless fetches the full
-   * public catalog, which is the default. */
-  apiKey?: string
   // ── Injected seams (tests) ──────────────────────────────────────────────────
   ensureDb?: () => Promise<unknown>
-  refresh?: (maxAgeMs?: number, now?: number, apiKey?: string) => Promise<unknown>
+  refresh?: () => Promise<unknown>
 }
 
 /**
@@ -35,7 +32,7 @@ export async function initOpenRouterCatalog(
   const refresh = opts.refresh ?? refreshOpenRouterCatalogIfStale
   try {
     await ensureDb()
-    await refresh(undefined, undefined, opts.apiKey)
+    await refresh()
   } catch {
     // Non-fatal: a missing/locked db or an offline refresh just leaves the
     // catalog cache untouched; the picker still works off the static subset.

@@ -76,6 +76,15 @@ jest.mock("./collab-reader", () => ({
     }
   },
 }))
+const mockStopHostState = jest.fn()
+jest.mock("@/lib/companion/desktop-write-source", () => ({
+  ...jest.requireActual("@/lib/companion/desktop-write-source"),
+  stopHostStateAuthority: async () => {
+    const { getDb } = jest.requireActual("@/lib/db/schema")
+    // The lease is a row: it can only be given up while the store is open.
+    mockStopHostState(getDb().isOpen())
+  },
+}))
 jest.mock("@/lib/headless/bootstrap", () => {
   const actual = jest.requireActual("@/lib/headless/bootstrap")
   return {
@@ -660,6 +669,7 @@ describe("serveCommand", () => {
   it("boots, answers a sync-pull from Dexie, and persists through shutdown", async () => {
     const detach = jest.spyOn(WorkerRpcPool.prototype, "detach")
     mockBootOrder.length = 0
+    mockStopHostState.mockClear()
     __resetCliDbForTesting()
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "cognia-serve-e2e-"))
     const controlPlane = await startControlPlane()
@@ -821,6 +831,8 @@ describe("serveCommand", () => {
 
     expect(code).toBe(0)
     expect(mockBootOrder).toEqual(["durability-restored", "collab-activated", "runtimes-started"])
+    // The next start need not wait for this one's Host state lease to lapse.
+    expect(mockStopHostState.mock.calls).toEqual([[true]])
     const joined = out.logs.join("")
     expect(joined).not.toContain("failed to start: browser-companion-agent")
     expect(joined).toContain("bridge connected")

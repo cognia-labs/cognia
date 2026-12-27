@@ -17,7 +17,8 @@ import type { CapturePermissionDecision } from "@/lib/ai/agent/execution/capture
 import type { PermissionChoice, PermissionRequestEvent } from "../../state/types"
 import { classifyToolCommand, shellCommandOf } from "../../../agent/command-approval"
 import type { CommandVerdict } from "@cognia/plugin-contract/lib/claude/permissions/command-safety"
-import { useCriticalInput, useModalInput } from "../../input/input-router"
+import { useModalEscape, useInputSnapshot, useModalInput } from "../../input/input-router"
+import { moveIndex } from "../select-list-state"
 import { usePanelClick } from "../../input/use-panel-click"
 import { handleSingleLineTextKey, pasteSingleLineText } from "../../input/use-text-input-keys"
 import { parseMouseEvent } from "../../input/mouse"
@@ -238,10 +239,28 @@ export function PermissionOverlay({
     text: null,
   })
   const feedbackText = denyFeedback.req === req ? denyFeedback.text : null
+  const liveRef = useInputSnapshot({ selected, open: reading.open, feedbackText, settled: false })
+  const changeChoice = (delta: number) => {
+    liveRef.current.selected = moveIndex(liveRef.current.selected, delta, choices.length)
+    onMove(delta)
+  }
+  const changeReading = (open: boolean) => {
+    liveRef.current.open = open
+    setReading((state) => ({ ...state, open }))
+  }
+  const changeFeedback = (text: string | null) => {
+    liveRef.current.feedbackText = text === null ? null : text.slice(0, 240)
+    setDenyFeedback({ req, text: liveRef.current.feedbackText })
+  }
+  const finish = (decision: CapturePermissionDecision) => {
+    // The next queued request can already own the gate while this handler is
+    // still mounted. Do not move or resolve it before its first render.
+    liveRef.current.settled = true
+    onResolve(decision)
+  }
   const resolve = (target: number) => {
     const choice = choices[target]
-    if (choice)
-      onResolve(choiceToDecision(choice, req.toolName, t("denied", { name: req.toolName })))
+    if (choice) finish(choiceToDecision(choice, req.toolName, t("denied", { name: req.toolName })))
   }
   const mouse = usePanelClick({
     boxRef,
@@ -249,56 +268,51 @@ export function PermissionOverlay({
     borderRows: 0,
     hasAboveMore: false,
     visibleCount: actionRows,
-    onPick: (offset) => resolve(allChoices ? offset : selected),
-    onWheel: (dir) => onMove(dir === "up" ? -1 : 1),
+    onPick: (offset) => resolve(allChoices ? offset : liveRef.current.selected),
+    onWheel: (dir) => changeChoice(dir === "up" ? -1 : 1),
   })
   // The global interrupt route treats permission Escape as deny-and-stop.
   // Reading / deny-feedback is a nested surface: return to the pending decision first.
-  useCriticalInput(
-    () => {
-      if (feedbackText !== null) {
-        setDenyFeedback({ req, text: null })
-      } else if (exitCommandRef.current.text) {
-        exitCommandRef.current = { req, text: "" }
-        setExitCommand({ req, text: "" })
-      } else setReading((state) => ({ ...state, open: false }))
-    },
-    {
-      isActive: reading.open || Boolean(exitCommand.text) || feedbackText !== null,
-      shouldHandle: (_input, key) =>
-        key.escape &&
-        (reading.open || Boolean(exitCommandRef.current.text) || feedbackText !== null),
-    }
-  )
+  const closeNested = () => {
+    if (liveRef.current.settled) return true
+    if (liveRef.current.feedbackText !== null) changeFeedback(null)
+    else if (exitCommandRef.current.text) {
+      exitCommandRef.current = { req, text: "" }
+      setExitCommand({ req, text: "" })
+    } else if (liveRef.current.open) changeReading(false)
+    else return false
+    return true
+  }
+  useModalEscape(closeNested)
   useModalInput(
     (input, key) => {
+      if (liveRef.current.settled) return
+      if (key.escape && closeNested()) return
       // Inline deny-with-feedback mode (`f` key, P47): lets the user guide the
       // model on what to do instead when denying a tool call.
-      if (feedbackText !== null) {
-        if (key.escape) {
-          setDenyFeedback({ req, text: null })
-          return
-        }
+      const current = liveRef.current
+      if (current.feedbackText !== null) {
         if (key.return) {
-          const msg = feedbackText.trim() || t("denied", { name: req.toolName })
-          setDenyFeedback({ req, text: null })
-          onResolve(choiceToDecision({ label: "Deny", value: "deny" }, req.toolName, msg))
+          const msg = current.feedbackText.trim() || t("denied", { name: req.toolName })
+          changeFeedback(null)
+          finish(choiceToDecision({ label: "Deny", value: "deny" }, req.toolName, msg))
           return
         }
-        handleSingleLineTextKey(input, key, feedbackText, {
-          onChange: (next) => setDenyFeedback({ req, text: next.slice(0, 240) }),
-        })
+        handleSingleLineTextKey(input, key, current.feedbackText, { onChange: changeFeedback })
         return
       }
       // A pending approval owns Enter. Buffer an explicit exit command here so
       // typing /exit can never accidentally approve the selected tool instead.
       const bufferedCommand = exitCommandRef.current.text
-      if (onExit && !reading.open && (bufferedCommand || input.startsWith("/"))) {
+      if (onExit && !current.open && (bufferedCommand || input.startsWith("/"))) {
         if (key.return || /[\r\n]/.test(input)) {
           const text = (bufferedCommand + input).replace(/[\r\n]+$/, "")
           exitCommandRef.current = { req, text }
           setExitCommand(exitCommandRef.current)
-          if (text.trim() === "/exit") onExit()
+          if (text.trim() === "/exit") {
+            liveRef.current.settled = true
+            onExit()
+          }
         } else if (key.backspace || key.delete) {
           exitCommandRef.current = { req, text: bufferedCommand.slice(0, -1) }
           setExitCommand(exitCommandRef.current)
@@ -308,9 +322,8 @@ export function PermissionOverlay({
         }
         return
       }
-      if (reading.open) {
-        if (key.escape || key.return || input === "q" || input === "v")
-          return setReading((state) => ({ ...state, open: false }))
+      if (current.open) {
+        if (key.return || input === "q" || input === "v") return changeReading(false)
         if (applyDocumentScrollKey(input, key, { start, total: lines.length, viewport, move }))
           return
         const event = parseMouseEvent(input)
@@ -318,9 +331,9 @@ export function PermissionOverlay({
           move(event.dir === "up" ? -WHEEL_SCROLL_LINES : WHEEL_SCROLL_LINES)
         return
       }
-      if (input === "v") return setReading((state) => ({ ...state, open: true }))
+      if (input === "v") return changeReading(true)
       if (input === "f" && !key.ctrl && !key.meta) {
-        setDenyFeedback({ req, text: "" })
+        changeFeedback("")
         return
       }
       // Quick keys: 1-9 jump & resolve choice, y=allow, a=allow_always, n=deny (P47).
@@ -341,11 +354,11 @@ export function PermissionOverlay({
         if (idx >= 0) return resolve(idx)
       }
       if (mouse(input)) return
-      if (key.upArrow) return onMove(-1)
-      if (key.downArrow) return onMove(1)
-      if (key.return) return resolve(selected)
+      if (key.upArrow) return changeChoice(-1)
+      if (key.downArrow) return changeChoice(1)
+      if (key.return) return resolve(current.selected)
       if (key.escape)
-        onResolve(
+        finish(
           choiceToDecision(
             { label: "Deny", value: "deny" },
             req.toolName,
@@ -357,10 +370,8 @@ export function PermissionOverlay({
       // A paste is never a decision. Only the deny-feedback field takes text; with
       // it closed the modal drops the paste (A01: a pasted `a` was "allow always").
       onPaste: (text) => {
-        if (feedbackText === null) return
-        pasteSingleLineText(text, feedbackText, {
-          onChange: (next) => setDenyFeedback({ req, text: next.slice(0, 240) }),
-        })
+        if (liveRef.current.settled || liveRef.current.feedbackText === null) return
+        pasteSingleLineText(text, liveRef.current.feedbackText, { onChange: changeFeedback })
       },
     }
   )

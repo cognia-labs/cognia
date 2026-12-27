@@ -16,7 +16,7 @@ export interface LineSegment {
 // `@file.ext`, or `@"path with spaces"` at start-of-line, after whitespace or
 // right after CJK text (never matching email addresses like `user@example.com`, P31).
 const TOKEN = new RegExp(
-  String.raw`(^|\s|[${UNSPACED_SCRIPT_CHAR}])(@(?:(skill|agent|file):\S+|"[^"\n]+"|(?:[^\s@"]*[/\\][^\s@"]*|[^\s@"]+\.[A-Za-z0-9_-]+(?:#L\d+(?:-\d+)?)?)))`,
+  String.raw`(^|\s|[${UNSPACED_SCRIPT_CHAR}])(@(?:(skill|agent|file):\S+|"(?:\\"|[^"\n])+"|(?:[^\s@"]*[/\\][^\s@"]*|[^\s@"]+\.[A-Za-z0-9_-]+(?:#L\d+(?:-\d+)?)?)))`,
   "gu"
 )
 /** A path token runs on into following CJK prose (`@src/a.ts的代码`); the file

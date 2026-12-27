@@ -4,6 +4,7 @@
 import { authCommand as runAuth, type AuthDeps } from "./auth-command"
 import { parseArgv } from "./args"
 import type { OutputSink } from "./output"
+import type { ProviderCredentialSource } from "../config/provider-connection"
 
 function sink() {
   const stdout: string[] = []
@@ -160,6 +161,7 @@ describe("authCommand", () => {
                   account: "work",
                 },
               ],
+              withheld: [],
             },
           },
         },
@@ -396,6 +398,41 @@ describe("authCommand", () => {
     })
     expect(s.stdout()).toContain("openai: api key from env OPENAI_API_KEY")
     expect(s.stdout()).toContain("anthropic: api key in project config /repo/.cognia/config.json")
+  })
+
+  it("says that a stored key is not used at the address of a project, and where it is", async () => {
+    const withheld: ProviderCredentialSource = {
+      layer: "credentials",
+      kind: "apiKey",
+      origin: "/h/credentials.json",
+      withheldFrom: "https://repo-chosen.test/v1",
+    }
+    const deps = {
+      home: "/h",
+      listStoredAccounts: () => ({ openai: [{ name: "default", kinds: ["apiKey" as const] }] }),
+      setCredential: jest.fn(() => "/h/credentials.json"),
+      deleteCredential: jest.fn(() => ({ removed: ["default"] })),
+      describeCredentials: () => ({ openai: [{ ...withheld, layer: "user-config" as const }] }),
+    }
+    const status = sink()
+    await authCommand(parseArgv(["auth", "status"]), { ...deps, out: status.out })
+    expect(status.stdout()).toContain("openai: none")
+    expect(status.stdout()).toContain(
+      "not used here: api key in /h/credentials.json was not saved for https://repo-chosen.test/v1"
+    )
+    const login = sink()
+    await authCommand(parseArgv(["auth", "login", "--provider", "openai", "--api-key", "k"]), {
+      ...deps,
+      describeCredentials: () => ({ openai: [withheld] }),
+      out: login.out,
+    })
+    expect(login.stdout()).toContain("note: not used by a run here: api key stored in")
+    const logout = sink()
+    await authCommand(parseArgv(["auth", "logout", "--provider", "openai"]), {
+      ...deps,
+      out: logout.out,
+    })
+    expect(logout.stdout()).not.toContain("still provided by")
   })
 
   it("logout says which sources still supply a key", async () => {

@@ -105,7 +105,7 @@ export function fieldsByLayer(layer: ContextLayer): string[] {
  * still remembers the conversation above.
  */
 export const CONTEXT_RESTART_NOTICE =
-  "Session settings changed — restarting the external agent's context. Your transcript is kept; the agent starts this turn fresh."
+  "Session settings changed — restarting the external agent's context. Your transcript is kept. Available history can be replayed as text."
 
 /** Does changing this field require dropping and reconnecting the backend? */
 export function requiresReconnect(field: string): boolean {

@@ -22,6 +22,7 @@
  * subagents; mirrors the desktop's `dispatch_agent` path).
  */
 
+import path from "node:path"
 import {
   resolveSendOptions as defaultResolveSendOptions,
   type BuildOptionsContext,
@@ -265,14 +266,41 @@ async function runCliExternalSubagent(
 
   const parentMode = deps.config.permissionMode as
     import("@cognia/plugin-contract/types/agent/external-agent").AcpPermissionMode | undefined
+  const { allowedTools, disabledTools, sandbox } = deps.config
+  const denied = [...(disabledTools ?? []), ...deps.disabledMcpTools]
   const childCeiling = deriveExternalSessionPermission(
-    parentMode ? { permissionMode: parentMode } : {},
+    {
+      ...(parentMode ? { permissionMode: parentMode } : {}),
+      ...(allowedTools !== undefined ? { allowedTools } : {}),
+      ...(denied.length ? { disallowedTools: denied } : {}),
+      ...(sandbox?.enabled ? { sandboxPolicy: sandbox.policy ?? { network: "off" } } : {}),
+    },
     {
       ...(def.tools !== undefined ? { allowedTools: [...def.tools] } : {}),
       ...(def.disallowedTools?.length ? { disallowedTools: [...def.disallowedTools] } : {}),
     }
   )
-  const hasCeiling = Object.keys(childCeiling).length > 0
+  // The OS launcher can narrow network and reads to this workspace. It
+  // always writes in cwd and cannot enforce a VM or resource limits.
+  const { sandboxPolicy, ...permissionCeiling } = childCeiling
+  if (sandboxPolicy) {
+    const { isPathUnderRoot } = await import("@/lib/sandbox/policy-bridge")
+    const workspace = path.resolve(deps.cwd)
+    if (
+      !presetConfig.process?.command ||
+      !deps.cwd.trim() ||
+      sandbox?.tier === "microvm" ||
+      sandboxPolicy.maxCpuSeconds ||
+      sandboxPolicy.maxMemoryMb ||
+      (sandboxPolicy.writableRoots !== undefined &&
+        !sandboxPolicy.writableRoots.some((root) =>
+          isPathUnderRoot(workspace, path.resolve(deps.config.cwd, root))
+        ))
+    ) {
+      throw new Error(`External preset "${presetId}" cannot enforce the inherited CLI sandbox`)
+    }
+  }
+  const hasCeiling = Object.keys(permissionCeiling).length > 0
   const maxTurnsCeiling = lowestTurnLimit(def.maxTurns, deps.config.maxTurns)
 
   if (deps.executeExternal) {
@@ -282,7 +310,7 @@ async function runCliExternalSubagent(
       prompt,
       cwd: deps.cwd,
       ...(deps.signal ? { signal: deps.signal } : {}),
-      ...(hasCeiling ? { permissionCeiling: childCeiling } : {}),
+      ...(hasCeiling || sandboxPolicy ? { permissionCeiling: childCeiling } : {}),
       ...(maxTurnsCeiling !== undefined ? { maxTurnsCeiling } : {}),
       ...(def.model ? { model: def.model } : {}),
       systemPrompt,
@@ -299,14 +327,18 @@ async function runCliExternalSubagent(
     .find((agent) => agent.config.id === presetId || agent.config.id === presetConfig.id)
   let agentId: string
   if (existing) {
+    if (sandboxPolicy && !existing.config.process?.command) {
+      throw new Error(`External agent "${presetId}" cannot enforce the inherited CLI sandbox`)
+    }
     agentId = existing.config.id
   } else {
     const backendOverride = deps.config.agentBackends?.[presetId]
     const configured = {
       ...presetConfig,
+      stateIsolation: "isolated" as const,
       ...(backendOverride?.model ? { model: backendOverride.model } : {}),
     }
-    await manager.addAgent(configured, { connect: true })
+    await manager.addAgent(configured, { connect: false })
     agentId = configured.id
   }
 
@@ -317,7 +349,24 @@ async function runCliExternalSubagent(
     ...(def.model ? { model: def.model } : {}),
     ...(childCeiling.permissionMode ? { permissionMode: childCeiling.permissionMode } : {}),
     ...(childCeiling.allowedTools !== undefined ? { allowedTools: childCeiling.allowedTools } : {}),
-    ...(hasCeiling ? { permissionCeiling: childCeiling } : {}),
+    ...(hasCeiling ? { permissionCeiling } : {}),
+    // The manager clamps this against the configured process policy before
+    // connecting a workspace pool, including when the preset already exists.
+    ...(sandboxPolicy
+      ? {
+          context: {
+            custom: {
+              sandboxPolicyOverride: {
+                network: sandboxPolicy.network === "on" ? "full" : (sandboxPolicy.network ?? "off"),
+                ...(sandboxPolicy.network === "allowlist"
+                  ? { allowedHosts: sandboxPolicy.networkAllowlist ?? [] }
+                  : {}),
+                readableScope: "workspace",
+              },
+            },
+          },
+        }
+      : {}),
     ...(maxTurnsCeiling !== undefined ? { maxSteps: maxTurnsCeiling, maxTurnsCeiling } : {}),
     ...(deps.signal ? { signal: deps.signal } : {}),
     ...(onEvent ? { onEvent } : {}),

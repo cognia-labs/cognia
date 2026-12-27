@@ -14,6 +14,7 @@
  * other switch returns `apply` with the notice to show. The App does the
  * applying; nothing here touches state.
  */
+import { createCliTranslator, type CliLocale } from "../i18n"
 import { permissionModeMeta, requiresAcknowledgement } from "../state/permission-mode-meta"
 import type { Overlay, PermissionMode } from "../state/types"
 
@@ -25,22 +26,6 @@ import type { Overlay, PermissionMode } from "../state/types"
 export function permissionModeNotice(mode: PermissionMode): string {
   return `Permission mode: ${mode} — ${permissionModeMeta(mode).runsWithoutAsking}`
 }
-
-/** Title of the danger-tier acknowledgement prompt. */
-export const BYPASS_CONFIRM_TITLE = "Enable bypassPermissions for this session?"
-
-/**
- * The acknowledgement body.
- *
- * States the external half explicitly: the mode is not a local UI preference,
- * it is forwarded to whichever agent is hosting the session, so a user who
- * accepts here is also accepting it for Codex / Claude Code.
- */
-export const BYPASS_CONFIRM_BODY = `**Every tool call runs immediately.** File writes, shell commands, network requests and MCP calls all execute without asking you first, for the rest of this session.
-
-**This applies to the external agent too.** Cognia forwards the same mode to whichever agent is hosting the session (Codex, Claude Code, …) and relaxes that agent's own sandbox as far as its protocol allows, so it will not stop to ask either.
-
-Only continue in a directory you trust. Switch back any time with \`/mode\`.`
 
 /** The mode a REFUSED startup acknowledgement falls back to. */
 export const BYPASS_DECLINE_MODE: PermissionMode = "default"
@@ -55,12 +40,13 @@ export const BYPASS_DECLINE_MODE: PermissionMode = "default"
  */
 export function bypassConfirmOverlay(
   mode: PermissionMode,
-  opts?: { cancelToMode?: PermissionMode }
+  opts?: { cancelToMode?: PermissionMode; locale?: CliLocale }
 ): Extract<Overlay, { kind: "confirm" }> {
+  const t = createCliTranslator(opts?.locale, "cliUiApproval")
   return {
     kind: "confirm",
-    title: BYPASS_CONFIRM_TITLE,
-    body: BYPASS_CONFIRM_BODY,
+    title: t("bypassTitle"),
+    body: t("bypassBody"),
     format: "markdown",
     // Re-enters the same switch path with the acknowledgement already given.
     onConfirmCommand: `mode ${mode} --force`,
@@ -75,9 +61,10 @@ export function bypassConfirmOverlay(
  * session to {@link BYPASS_DECLINE_MODE} rather than leaving it silently armed.
  */
 export function startupBypassConfirmOverlay(
-  mode: PermissionMode
+  mode: PermissionMode,
+  locale?: CliLocale
 ): Extract<Overlay, { kind: "confirm" }> {
-  return bypassConfirmOverlay(mode, { cancelToMode: BYPASS_DECLINE_MODE })
+  return bypassConfirmOverlay(mode, { cancelToMode: BYPASS_DECLINE_MODE, locale })
 }
 
 /** What the App should do about a requested mode switch. */
@@ -97,12 +84,17 @@ export type PermissionModeSwitchPlan =
  */
 export function planPermissionModeSwitch(params: {
   next: PermissionMode
+  locale?: CliLocale
   acknowledged: boolean
   force?: boolean
 }): PermissionModeSwitchPlan {
   const { next, acknowledged, force } = params
   if (requiresAcknowledgement(next) && !acknowledged && !force) {
-    return { kind: "confirm", mode: next, overlay: bypassConfirmOverlay(next) }
+    return {
+      kind: "confirm",
+      mode: next,
+      overlay: bypassConfirmOverlay(next, { locale: params.locale }),
+    }
   }
   return { kind: "apply", mode: next, notice: permissionModeNotice(next) }
 }

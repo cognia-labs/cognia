@@ -49,6 +49,7 @@ export function cliProviderSettingsSnapshot(config: ResolvedConfig): ProviderSet
         enabled: true,
         ...(apiKey ? { apiKey } : {}),
         ...(entry.baseURL ? { baseURL: entry.baseURL } : {}),
+        ...(entry.headers ? { customHeaders: entry.headers } : {}),
         ...(entry.model ? { defaultModel: entry.model } : {}),
         ...(entry.protocol ? { apiProtocol: apiProtocolOf(entry.protocol) } : {}),
       }
@@ -61,6 +62,7 @@ export function cliProviderSettingsSnapshot(config: ResolvedConfig): ProviderSet
       ...(entry.protocol ? { protocol: entry.protocol } : {}),
       ...(apiKey ? { apiKey } : {}),
       ...(entry.baseURL ? { baseURL: entry.baseURL } : {}),
+      ...(entry.headers ? { customHeaders: entry.headers } : {}),
       ...(entry.model ? { defaultModel: entry.model } : {}),
     })
   }

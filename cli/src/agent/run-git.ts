@@ -11,7 +11,8 @@
 import { execFile, type ExecFileOptionsWithStringEncoding } from "node:child_process"
 
 /** 16 MB capture ceiling; overflow is reported explicitly, never a successful diff. */
-const MAX_BUFFER = 16 * 1024 * 1024
+export const GIT_CAPTURE_MIB = 16
+const MAX_BUFFER = GIT_CAPTURE_MIB * 1024 * 1024
 const DEFAULT_TIMEOUT_MS = 60_000
 
 export interface ExecResult {
@@ -21,11 +22,13 @@ export interface ExecResult {
   code: number
   /** Transport/capture failure (timeout, overflow, spawn), distinct from process exit. */
   error?: string
+  overflow?: boolean
 }
 
 export interface ExecOpts {
   cwd?: string
   timeoutMs?: number
+  signal?: AbortSignal
   /** Written to the child's stdin, which is then closed. */
   input?: string
   /** Variables set over the inherited environment for this child only. */
@@ -42,6 +45,7 @@ export const runExec: ExecFn = (file, args, opts = {}) =>
       stdio: ["pipe", "pipe", "pipe"]
     } = {
       cwd: opts.cwd,
+      signal: opts.signal,
       ...(opts.env ? { env: { ...process.env, ...opts.env } } : {}),
       timeout: opts.timeoutMs ?? DEFAULT_TIMEOUT_MS,
       maxBuffer: MAX_BUFFER,
@@ -64,6 +68,7 @@ export const runExec: ExecFn = (file, args, opts = {}) =>
         stdout: String(stdout ?? ""),
         stderr: String(stderr ?? ""),
         code,
+        ...(e?.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" ? { overflow: true } : {}),
         ...(e && typeof e.code !== "number" ? { error: e.message } : {}),
       })
     })
@@ -90,12 +95,14 @@ export function runGit(
   args: string[],
   cwd: string,
   exec: ExecFn = runExec,
-  input?: string
+  input?: string,
+  signal?: AbortSignal
 ): Promise<ExecResult> {
   const full = ["-c", "core.quotepath=false", "--no-optional-locks", ...args]
-  return exec(
-    "git",
-    full,
-    input === undefined ? { cwd, env: NO_EDITOR } : { cwd, input, env: NO_EDITOR }
-  )
+  return exec("git", full, {
+    cwd,
+    env: NO_EDITOR,
+    ...(input === undefined ? {} : { input }),
+    ...(signal ? { signal } : {}),
+  })
 }

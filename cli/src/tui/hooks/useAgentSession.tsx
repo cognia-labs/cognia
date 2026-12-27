@@ -36,7 +36,8 @@ import { mintRunId, mintTurnId } from "../../agent/runtime/turn-events"
 import { openWorkerTurnCapture } from "../../worker/workspace-client"
 import { readToolApprovals } from "../../agent/tool-approvals"
 import { approvalKey, commandIsAutoApprovable } from "../../agent/command-approval"
-import { resolveHome } from "../../config/load"
+import { resolveHome, resolveWorkspaceConfig } from "../../config/load"
+import { isTrusted } from "../../config/trusted-folders"
 import { resolveBackendModel, unlistedModeModel, withModeModel } from "../../config/active-model"
 import { incognitoBackendNotice } from "../runtime/incognito-notice"
 import { selectedModeModel } from "../../config/agent-mode"
@@ -46,12 +47,15 @@ import { cliSidecarTransport } from "../../runtime/shared-sidecar"
 import { createHookRunner, type HookRunner } from "../runtime/hook-runner"
 import { createCheckpointCapture, type CheckpointCapture } from "../runtime/checkpoint-capture"
 import {
+  checkpointRecordPaths,
+  prepareRedoFiles,
   canRetryRestore,
   createMemoryRootedCheckpointFs,
   realCheckpointFs,
   type NotRestored,
 } from "../runtime/checkpoint-store"
 import {
+  prepareConversationRedo,
   conversationCuttable,
   cutConversation,
   persistedUserTurns,
@@ -211,7 +215,7 @@ export interface AgentSessionApi {
   /** Switch the session working directory (`/cd`). Like the model, the cwd folds
    * deep into resolved SendOptions and drives the sidecar respawn, so the live
    * session is dropped and recreated under the new cwd on the next turn. */
-  changeCwd(dir: string): Promise<void>
+  changeCwd(dir: string, workspace?: { config: ResolvedConfig; trusted: boolean }): Promise<void>
   /** Re-resolve SendOptions on the next turn (after an MCP/skill/plugin toggle)
    * without respawning the sidecar. No-op when no session is live yet. */
   invalidate(patch?: Partial<ResolvedConfig>): void
@@ -224,7 +228,7 @@ export interface AgentSessionApi {
   reloadHooks?(): Promise<void>
   /** Manually compact the live session's context (`/compact`), both dispatch
    * paths. No-op (with a notice) until a turn has spawned the sidecar. */
-  compact(focus?: string): Promise<void>
+  compact(focus?: string, fromCheckpoint?: number): Promise<void>
   /** Stop one running SDK-native task projected in the existing Agents board. */
   stopTask(taskId: string): Promise<boolean>
   /** List the rewind checkpoints captured this session (newest-first). */
@@ -235,6 +239,7 @@ export interface AgentSessionApi {
    * current). Refused while a turn is running.
    */
   rewind(seq: number, scope: RewindScope, cells: Cell[]): Promise<void>
+  redo(): Promise<void>
   /** List active version-checked partial `apply_patch` recovery snapshots for this session. */
   listPatchRecoveries(): Promise<PatchPartialRecoverySummary[]>
   /** Restore unmodified files from a partial `apply_patch` recovery snapshot by id. */
@@ -301,11 +306,13 @@ export function useAgentSession({
   sessionId,
   mintId = mintSessionId,
   createSession = createAgentSession,
+  claimWriter,
   // The process's sidecar transport, which keeps a listener across the
   // sidecar starting (after this mount), crashing and restarting.
   subscribeSidecar = (handler) => cliSidecarTransport.subscribe(SIDECAR_EVENT, handler),
-  requestCompact = (sid: string, compactFocus?: string) =>
+  requestCompact = (sid: string, compactFocus?: string, fromTurnId?: string) =>
     compactSession(sid, compactFocus, {
+      ...(fromTurnId ? { fromTurnId } : {}),
       hostOwnedTranscriptControl: HOST_OWNED_TRANSCRIPT_CONTROL,
     }),
   controlSession = sessionControl,
@@ -344,10 +351,12 @@ export function useAgentSession({
   sessionId?: string
   mintId?: () => string
   createSession?: CreateSession
+  /** Check a retained runner still owns its transcript before reusing it. */
+  claimWriter?: (id: string) => void
   /** Subscribe to the sidecar event channel (injected for tests). */
   subscribeSidecar?: (handler: (payload: unknown) => void) => () => void
   /** Send the `agent_compact` control message (injected for tests). */
-  requestCompact?: (sessionId: string, focus?: string) => Promise<void>
+  requestCompact?: (sessionId: string, focus?: string, fromTurnId?: string) => Promise<void>
   /** Send a `claude_session_control` request (injected for tests). */
   controlSession?: typeof sessionControl
   /** Build the settings.json hook runner (injected for tests). */
@@ -383,10 +392,21 @@ export function useAgentSession({
   // provider switch, a rewind cut). Work queued for, or still finishing on, the
   // replaced conversation is fenced by this epoch so it never lands in the new
   // one: a queued send is dropped, a finishing turn's actions are discarded.
+  const historyBusyRef = useRef(false)
+  const redoRef = useRef<{
+    sid: string
+    seq: number
+    files: ReturnType<ReturnType<typeof prepareRedoFiles>["finish"]>
+    conversation?: ReturnType<ReturnType<typeof prepareConversationRedo>>
+    native?: NativeCheckpoint[]
+  } | null>(null)
   const conversationEpochRef = useRef(0)
   const dispatch = useCallback(
     (action: TuiAction) => {
-      if (action.type === "RESET") conversationEpochRef.current += 1
+      if (action.type === "RESET") {
+        conversationEpochRef.current += 1
+        redoRef.current = null
+      }
       dispatchView(action)
     },
     [dispatchView]
@@ -437,6 +457,9 @@ export function useAgentSession({
   const sessionRef = useRef<AgentSession | null>(null)
   const copilotRef = useRef<AgentSession | null>(null)
   const sessionGenerationRef = useRef(0)
+  // A checkpoint number alone cannot identify a live provider message after a
+  // resume. Bind it to the actual transport turn for this session instance.
+  const checkpointTurnsRef = useRef(new WeakMap<AgentSession, Map<number, string>>())
   const sessionClosuresRef = useRef(new WeakMap<AgentSession, Promise<void>>())
   const closeOwnedSession = useCallback((session: AgentSession) => {
     let closing = sessionClosuresRef.current.get(session)
@@ -848,9 +871,11 @@ export function useAgentSession({
       // A chat session just began — fire SessionStart so hook scripts can seed
       // context / log the session (Claude Code parity).
       hookRunner.onSessionStart(sessionRef.current.sessionId)
+    } else {
+      claimWriter?.(sessionRef.current.sessionId)
     }
     return sessionRef.current
-  }, [createBoundSession, hookRunner])
+  }, [createBoundSession, hookRunner, claimWriter])
 
   const preparePreviewHost = useCallback(
     async (signal: AbortSignal) => {
@@ -1060,9 +1085,10 @@ export function useAgentSession({
       onLog(turnLifecycleLog(Date.now(), "started", session.sessionId))
       hookRunner.onPrompt(prompt)
       // Open a rewind checkpoint for this turn (the state before it ran).
-      if (!copilotTarget && checkpointAuthorityRef.current?.mode !== "native") {
-        checkpoint.beginTurn(turnUserTurnsRef.current, prompt)
-      }
+      const checkpointSeq =
+        !copilotTarget && checkpointAuthorityRef.current?.mode !== "native"
+          ? checkpoint.beginTurn(turnUserTurnsRef.current, prompt)
+          : undefined
       const turnConfig = configRef.current
       const captureSessionId = sessionIdRef.current
       const captureGeneration = sessionGenerationRef.current
@@ -1195,6 +1221,11 @@ export function useAgentSession({
       // unmounts the UI before async session cleanup, so waiting for the next
       // prompt loses the final turn's in-memory metadata.
       if (!copilotTarget) checkpoint.commit()
+      if (ok && checkpointSeq !== undefined && session.lastTurnId) {
+        const turns = checkpointTurnsRef.current.get(session) ?? new Map<number, string>()
+        turns.set(checkpointSeq, session.lastTurnId)
+        checkpointTurnsRef.current.set(session, turns)
+      }
       abortRef.current = null
       if (!ok) {
         onLog(turnLifecycleLog(Date.now(), "interrupted", session.sessionId))
@@ -1237,13 +1268,14 @@ export function useAgentSession({
   )
 
   const sendInFlight = useCallback(
-    () => sendInFlightCountRef.current > 0 || autonomousBusyRef.current,
+    () => historyBusyRef.current || sendInFlightCountRef.current > 0 || autonomousBusyRef.current,
     []
   )
 
   const send = useCallback(
     (prompt: string, preparePrompt?: () => Promise<string>, messageOrigin?: AgentMessageOrigin) => {
-      if (closingRef.current) return Promise.resolve(null)
+      if (closingRef.current || historyBusyRef.current) return Promise.resolve(null)
+      redoRef.current = null
       sendInFlightCountRef.current += 1
       // A send queued behind a running turn was meant for the conversation on
       // screen now. If /clear, /resume, /cd or a cut replaces it first, the
@@ -1352,11 +1384,14 @@ export function useAgentSession({
         resolveHome(process.env, os.homedir()),
         sessionId,
         configRef.current.agentBackend,
-        supportsResume
+        supportsResume,
+        transcriptFs,
+        cells.some((cell) => cell.kind === "user" || cell.kind === "assistant"),
+        configRef.current.locale
       )
       if (notice) dispatch({ type: "NOTICE", message: notice })
     },
-    [createBoundSession, dispatch, dropSession, supportsResume]
+    [createBoundSession, dispatch, dropSession, supportsResume, transcriptFs]
   )
 
   const switchModel = useCallback(
@@ -1409,7 +1444,7 @@ export function useAgentSession({
   )
 
   const changeCwd = useCallback(
-    async (dir: string) => {
+    async (dir: string, workspace?: { config: ResolvedConfig; trusted: boolean }) => {
       if (abortRef.current || cwdChangeRef.current) {
         throw new Error(
           createCliTranslator(configRef.current.locale, "cliUiSettings")("workspaceBusy")
@@ -1418,18 +1453,21 @@ export function useAgentSession({
       const pending = (async () => {
         await Promise.all([dropSession(), dropCopilotSession()])
         // The next send may happen before React renders SET_CWD.
-        const modeModel = await selectedModeModel(configRef.current.agentMode, {
-          cwd: dir,
-          home: resolveHome(process.env, os.homedir()),
-        })
-        configRef.current = withModeModel({ ...configRef.current, cwd: dir }, modeModel)
+        const home = resolveHome(process.env, os.homedir())
+        const trusted = workspace?.trusted ?? isTrusted(home, dir)
+        const project =
+          workspace?.config ?? resolveWorkspaceConfig(home, dir, configRef.current, trusted)
+        const modeModel = trusted
+          ? await selectedModeModel(project.agentMode, { cwd: dir, home })
+          : undefined
+        configRef.current = withModeModel(project, modeModel)
         approvedToolsRef.current = new Set()
         // A workspace switch starts a new session there: the conversation so
         // far belongs to the old workspace and stays in /sessions.
         const sessionId = mintId()
         sessionIdRef.current = sessionId
         dispatch({ type: "RESET", sessionId })
-        dispatch({ type: "SET_CWD", cwd: dir, modeModel })
+        dispatch({ type: "SET_CWD", config: project, modeModel, trusted })
       })()
       cwdChangeRef.current = pending
       try {
@@ -1599,8 +1637,28 @@ export function useAgentSession({
   }, [])
 
   const compact = useCallback(
-    async (focus?: string) => {
+    async (focus?: string, fromCheckpoint?: number) => {
       const session = sessionRef.current
+      let fromTurnId: string | undefined
+      if (fromCheckpoint !== undefined) {
+        const t = createCliTranslator(configRef.current.locale, "cliUiContext")
+        if (sendInFlight() || compactAbortRef.current) {
+          dispatch({ type: "NOTICE", message: t("range.busy"), severity: "warn" })
+          return
+        }
+        if (
+          session?.isLive?.() &&
+          isBuiltinBackend(configRef.current.agentBackend) &&
+          checkpointAuthorityRef.current?.mode !== "native" &&
+          checkpoint.list().filter((cp) => cp.seq === fromCheckpoint && !cp.detached).length === 1
+        ) {
+          fromTurnId = checkpointTurnsRef.current.get(session)?.get(fromCheckpoint)
+        }
+        if (!fromTurnId) {
+          dispatch({ type: "NOTICE", message: t("range.unavailable"), severity: "warn" })
+          return
+        }
+      }
       // Manual compaction targets a session the sidecar already knows by id —
       // i.e. one that has spawned (≥1 turn). Before that there is nothing to
       // compact, so guide the user instead of sending a control message for an
@@ -1645,6 +1703,20 @@ export function useAgentSession({
               if (controller.signal.aborted || sessionRef.current !== session) {
                 return Promise.resolve()
               }
+              if (fromTurnId) {
+                if (
+                  boundHandle &&
+                  !boundHandle.spec.capabilities.effective.includes("compaction")
+                ) {
+                  throw new Error(
+                    createCliTranslator(
+                      configRef.current.locale,
+                      "cliUiContext"
+                    )("range.unavailable")
+                  )
+                }
+                return requestCompact(sessionId, compactFocus, fromTurnId)
+              }
               return boundHandle
                 ? boundHandle.compact(compactFocus)
                 : requestCompact(sessionId, compactFocus)
@@ -1663,7 +1735,7 @@ export function useAgentSession({
         if (compactAbortRef.current === controller) compactAbortRef.current = null
       }
     },
-    [dispatch, requestCompact, subscribeSidecar, send]
+    [dispatch, requestCompact, subscribeSidecar, send, sendInFlight, checkpoint]
   )
 
   const stopTask = useCallback(async (taskId: string): Promise<boolean> => {
@@ -1726,7 +1798,7 @@ export function useAgentSession({
       if (!cuttable(sid, userTurns)) return false
       const home = resolveHome(process.env, os.homedir())
       await dropSession()
-      clearExternalLink(home, sid)
+      clearExternalLink(home, sid, transcriptFs)
       const kept = cutConversation(
         home,
         sid,
@@ -1780,80 +1852,168 @@ export function useAgentSession({
     [dispatch]
   )
 
+  const historySessionId = useCallback(
+    () => sessionIdRef.current ?? sessionRef.current?.sessionId,
+    []
+  )
   const rewind = useCallback(
     async (seq: number, scope: RewindScope, cells: Cell[]) => {
       const t = createCliTranslator(configRef.current.locale, "cliUiRewind")
       const notice = (message: string, severity?: "warn") =>
         dispatch({ type: "NOTICE", message, ...(severity ? { severity } : {}) })
-      // Going back under a running turn would undo half of it while it keeps
-      // writing. Stop it first (Esc).
-      if (sendInFlightCountRef.current > 0 || autonomousBusyRef.current) {
+      if (sendInFlight()) {
         notice(t("busy"), "warn")
         return
       }
-      const sid = sessionIdRef.current
-      if (checkpointAuthorityRef.current?.mode === "native") {
-        const cp = nativeCheckpointsRef.current.find((candidate) => candidate.seq === seq)
-        if (!cp) {
-          notice(t("notFound", { seq }), "warn")
-          return
-        }
-        // Check the cut first, so a refused one leaves the files alone too.
-        let cutSid: string | undefined
-        if (scope !== "files") {
-          if (!sid) {
-            notice(t("notFound", { seq }), "warn")
-            return
-          }
-          if (!cuttable(sid, cp.userTurns)) return
-          cutSid = sid
-        }
-        if (scope !== "conversation") {
-          const handle = executionHandleRef.current
-          if (!handle) {
-            notice(t("nativeUnavailable"), "warn")
-            return
-          }
-          const result = await handle.rewindFiles(cp.messageId, { dryRun: false })
-          if (result.status !== "ready") {
-            notice(result.reason || t("nativeFailed"), "warn")
-            return
-          }
-        }
-        if (cutSid && !(await cutAt(cutSid, cp.userTurns, cells))) return
-        notice(t(`rewound.${scope}`, { seq, label: cp.label }))
-        return
-      }
-      const matches = checkpoint.list().filter((c) => c.seq === seq)
+      const sid = historySessionId()
+      const native =
+        checkpointAuthorityRef.current?.mode === "native" ? nativeCheckpointsRef.current : undefined
+      const checkpoints = checkpoint.list()
+      const matches = (native ?? checkpoints).filter((c) => c.seq === seq)
       const cp = matches[0]
       if (!cp || !sid) {
         notice(t("notFound", { seq }), "warn")
         return
       }
-      // Two processes that wrote one session can each have numbered a
-      // checkpoint `#N`. Refuse rather than restore whichever sorts first.
       if (matches.length > 1) {
         notice(t("ambiguous", { seq, count: matches.length }), "warn")
         return
       }
-      if (cp.detached && scope !== "files") {
+      if ("detached" in cp && cp.detached && scope !== "files") {
         notice(t("detached", { seq }), "warn")
         return
       }
       if (scope !== "files" && !cuttable(sid, cp.userTurns)) return
-      const report = scope === "conversation" ? undefined : checkpoint.store.rewindFiles(sid, seq)
-      // The backups of a path that did not come back are the only copy of what
-      // it held at that turn. Keep them: the cut below detaches the checkpoints,
-      // so `/rewind files` can still restore them once the path is back.
-      const retained = report?.notRestored.some(canRetryRestore) === true
-      if (scope === "both" && !retained) checkpoint.store.dropFrom(sid, seq)
-      if (scope !== "files" && !(await cutAt(sid, cp.userTurns, cells))) return
-      notice(t(`rewound.${scope}`, { seq, label: cp.label }))
-      if (report) reportNotRestored(report.notRestored)
-      if (retained) notice(t("backupsKept", { seq }))
+      historyBusyRef.current = true
+      try {
+        const home = resolveHome(process.env, os.homedir())
+        const targets: string[] = []
+        const handle = executionHandleRef.current
+        if (scope !== "conversation" && "messageId" in cp) {
+          if (!handle) {
+            notice(t("nativeUnavailable"), "warn")
+            return
+          }
+          const preview = await handle.rewindFiles(cp.messageId, { dryRun: true })
+          if (preview.status !== "ready") {
+            notice(preview.reason || t("nativeFailed"), "warn")
+            return
+          }
+          if (handle !== executionHandleRef.current || sid !== historySessionId()) return
+          for (const file of preview.paths) targets.push(path.resolve(configRef.current.cwd, file))
+        }
+        for (const entry of checkpoints) {
+          if (!native && scope !== "conversation" && entry.seq >= seq) {
+            for (const file of entry.files) targets.push(file.absPath)
+          }
+          const drop = !native && scope === "both" && entry.seq >= seq
+          if (drop || (scope !== "files" && entry.userTurns >= cp.userTurns && !entry.detached)) {
+            targets.push(...checkpointRecordPaths(home, sid, entry, drop))
+          }
+        }
+        const files = prepareRedoFiles(home, checkpoint.fs ?? realCheckpointFs, targets)
+        if (files.skipped.length) {
+          notice(t("redoCapture", { paths: files.skipped.join(", ") }), "warn")
+          return
+        }
+        const conversation =
+          scope === "files" ? undefined : prepareConversationRedo(home, sid, transcriptFs, cells)
+        let report
+        if (scope !== "conversation") {
+          if ("messageId" in cp) {
+            const result = await handle!.rewindFiles(cp.messageId, { dryRun: false })
+            if (result.status !== "ready") {
+              notice(result.reason || t("nativeFailed"), "warn")
+              return
+            }
+            if (handle !== executionHandleRef.current || sid !== historySessionId()) return
+          } else {
+            report = checkpoint.store.rewindFiles(sid, seq)
+          }
+        }
+        // Keep recoverable shadows if a file could not be put back.
+        const retained = report?.notRestored.some(canRetryRestore) === true
+        if (!native && scope === "both" && !retained) checkpoint.store.dropFrom(sid, seq)
+        if (conversation && !(await cutAt(sid, cp.userTurns, cells))) return
+        if (sid !== historySessionId()) return
+        redoRef.current = {
+          sid,
+          seq,
+          files: files.finish(),
+          conversation: conversation?.(),
+          native,
+        }
+        notice(t(`rewound.${scope}`, { seq, label: cp.label }))
+        notice(t("redoHint"))
+        if (report) reportNotRestored(report.notRestored)
+        if (retained) notice(t("backupsKept", { seq }))
+      } catch (error) {
+        notice(
+          t("redoFailed", { detail: error instanceof Error ? error.message : String(error) }),
+          "warn"
+        )
+      } finally {
+        historyBusyRef.current = false
+      }
     },
-    [checkpoint, cutAt, cuttable, dispatch, reportNotRestored]
+    [
+      checkpoint,
+      cutAt,
+      cuttable,
+      dispatch,
+      reportNotRestored,
+      sendInFlight,
+      transcriptFs,
+      historySessionId,
+    ]
   )
+
+  const redo = useCallback(async () => {
+    const t = createCliTranslator(configRef.current.locale, "cliUiRewind")
+    const warn = (message: string) => dispatch({ type: "NOTICE", message, severity: "warn" })
+    if (sendInFlight()) {
+      warn(t("redoBusy"))
+      return
+    }
+    const pending = redoRef.current
+    if (!pending || pending.sid !== historySessionId()) {
+      warn(t("redoEmpty"))
+      return
+    }
+    const { files, conversation, sid, seq, native } = pending
+    historyBusyRef.current = true
+    try {
+      if (conversation) await dropSession()
+      if (redoRef.current !== pending || sid !== historySessionId()) return
+      const changed = [...files.conflicts(), ...(conversation?.conflicts() ?? [])]
+      if (changed.length) {
+        warn(t("redoConflict", { paths: changed.join(", ") }))
+        return
+      }
+      const report = files.restore()
+      if (report.notRestored.length) {
+        reportNotRestored(report.notRestored)
+        return
+      }
+      conversation?.restore()
+      redoRef.current = null
+      if (conversation) {
+        dispatch({ type: "RESET", sessionId: sid })
+        dispatch({ type: "LOAD_CELLS", cells: conversation.cells })
+        sessionRef.current = createBoundSession(sid)
+        if (native) {
+          nativeCheckpointsRef.current = native
+          nativeCheckpointSeqRef.current = (native[0]?.seq ?? -1) + 1
+          checkpointAuthorityRef.current = { sessionId: sid, mode: "native" }
+        }
+      }
+      dispatch({ type: "NOTICE", message: t("redoDone", { seq }) })
+    } catch (error) {
+      warn(t("redoFailed", { detail: error instanceof Error ? error.message : String(error) }))
+    } finally {
+      historyBusyRef.current = false
+    }
+  }, [createBoundSession, dispatch, dropSession, reportNotRestored, sendInFlight, historySessionId])
 
   const listPatchRecoveries = useCallback(async (): Promise<PatchPartialRecoverySummary[]> => {
     const sid = sessionRef.current?.sessionId ?? sessionIdRef.current
@@ -1971,6 +2131,7 @@ export function useAgentSession({
       stopTask,
       listCheckpoints,
       rewind,
+      redo,
       listPatchRecoveries,
       recoverPartialPatch,
       forkConversationAt,
@@ -2009,6 +2170,7 @@ export function useAgentSession({
       stopTask,
       listCheckpoints,
       rewind,
+      redo,
       listPatchRecoveries,
       recoverPartialPatch,
       forkConversationAt,

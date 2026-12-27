@@ -24,9 +24,11 @@ import { boolFlag, stringFlag, type ParsedArgs } from "./args"
 import { realOutput, type OutputSink } from "./output"
 import { loadConfig as defaultLoadConfig } from "../config/load"
 import { setAgentBackendModel } from "../config/mutate"
+import { collectModelOptions, formatModelOptionLabel } from "../tui/components/model-options"
+import { resolveProviderProtocol } from "@cognia/provider-types/provider-protocol"
 import { resolveHome } from "../config/load"
 import { detectAgentCli, type SupportedAgent } from "../x/detect-cli"
-import { selectModel } from "../x/model-selector"
+import { selectModel, type ModelChoice } from "../x/model-selector"
 import {
   GatewayCredentialError,
   GatewayUnavailableError,
@@ -78,7 +80,9 @@ Supported agents:
   codex     Launch OpenAI Codex CLI (openai/codex)
 
 Flags:
-  --model, -m <id>          Select the model (skip interactive picker)
+  --model, -m <id>          Select the model (skip interactive picker). Needed
+                            without a terminal, unless an earlier launch or
+                            config remembers one
   --gateway <url>           Route through this gateway listener instead of the
                             default (loopback unless --allow-remote-gateway)
   --proxy <url|off>         Egress proxy for the upstream hop and the agent's
@@ -227,12 +231,15 @@ export async function xCommand(args: ParsedArgs, deps: XCommandDeps = {}): Promi
   // Resolve model
   const modelFlag = stringFlag(args, "model")
   const remembered = config.agentBackends?.[agent]?.model
-  let model: string | undefined
-  if (modelFlag) {
-    model = modelFlag
-  } else {
-    const modelSelect = deps.selectModel ?? selectModel
-    model = await modelSelect(agent, remembered)
+  const model =
+    modelFlag ||
+    (await (deps.selectModel ?? selectModel)(agent, offeredModels(agent, config), remembered))
+  if (!model) {
+    out.error(
+      `\x1b[31m✗\x1b[0m No model chosen for ${agent}.\n` +
+        `  Pass \x1b[33m--model <id>\x1b[0m, or run this once in a terminal to choose one.\n`
+    )
+    return 2
   }
 
   out.write(`\x1b[36m→\x1b[0m Model: ${model}\n`)
@@ -374,7 +381,7 @@ export async function xCommand(args: ParsedArgs, deps: XCommandDeps = {}): Promi
   }
 
   // Persist model choice on successful exit
-  if (exitCode === 0 && model) {
+  if (exitCode === 0) {
     try {
       const persist = deps.persistModel ?? setAgentBackendModel
       persist(config.cliHome ?? resolveHome(env, os.homedir()), agent, model)
@@ -389,6 +396,29 @@ export async function xCommand(args: ParsedArgs, deps: XCommandDeps = {}): Promi
 // ────────────────────────────────────────────────────────────────────────────
 // Helpers
 // ────────────────────────────────────────────────────────────────────────────
+
+/**
+ * What the providers configured in the CLI offer, each model once. The provider
+ * the local proxy would use leads, then the others that speak the agent's own
+ * protocol. The rest need the gateway, which translates.
+ */
+export function offeredModels(agent: SupportedAgent, config: ResolvedConfig): ModelChoice[] {
+  const protocol = agent === "claude" ? "anthropic" : "openai"
+  const { providerId } = selectProxyProvider(config.providers, protocol)
+  const rank = (id: string) => {
+    if (id === providerId) return 0
+    return (config.providers[id].protocol ?? resolveProviderProtocol(id)) === protocol ? 1 : 2
+  }
+  const choices = new Map<string, ModelChoice>()
+  for (const provider of Object.keys(config.providers).sort((a, b) => rank(a) - rank(b))) {
+    // The top-level model is the active provider's.
+    const model = provider === config.provider ? config.model : undefined
+    for (const id of collectModelOptions({ ...config, provider, model })) {
+      if (!choices.has(id)) choices.set(id, { id, label: formatModelOptionLabel(id, provider) })
+    }
+  }
+  return [...choices.values()]
+}
 
 /**
  * Build the proxy config from the CLI's resolved configuration.

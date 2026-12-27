@@ -155,6 +155,9 @@ export async function configCommand(args: ParsedArgs, deps: ConfigDeps = {}): Pr
               ...p,
               apiKey: p.apiKey ? "***" : undefined,
               authToken: p.authToken ? "***" : undefined,
+              headers: p.headers
+                ? Object.fromEntries(Object.keys(p.headers).map((name) => [name, "***"]))
+                : undefined,
             },
           ])
         ),

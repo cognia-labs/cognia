@@ -38,7 +38,12 @@ it("keeps the selected mode model through provider switches and clears it on res
   expect(cleared.config.model).toMatch(/deepseek/)
   expect(cleared.config.agentModeModel).toBeUndefined()
   expect(
-    reduce(mode, { type: "SET_CWD", cwd: "/other", modeModel: "other-model" }).config.model
+    reduce(mode, {
+      type: "SET_CWD",
+      config: { ...mode.config, cwd: "/other" },
+      trusted: true,
+      modeModel: "other-model",
+    }).config.model
   ).toBe("other-model")
 })
 
@@ -596,8 +601,13 @@ describe("tuiReducer — startup", () => {
   })
 
   it("SET_CWD swaps the working directory", () => {
-    const next = reduce(base(), { type: "SET_CWD", cwd: "/other" })
+    const next = reduce(base(), {
+      type: "SET_CWD",
+      config: { ...config, cwd: "/other" },
+      trusted: false,
+    })
     expect(next.config.cwd).toBe("/other")
+    expect(next.phase).toBe("startup")
   })
 
   it("INPUT_SET snapshots the prior buffer for undo only on a text change", () => {
@@ -2764,6 +2774,67 @@ describe("tuiReducer", () => {
     expect(s.input.pastes.p1).toBe("big paste")
     s = reduce(s, { type: "INPUT_CLEAR" })
     expect(s.input.buffer.lines).toEqual([""])
+  })
+
+  it("undoes the typed word independently of both preceding folded pastes", () => {
+    const pastes = reduce(
+      base(),
+      { type: "INPUT_PASTE", text: "a\na\na\na\na", lineCount: 5 },
+      { type: "INPUT_PASTE", text: "b\nb\nb\nb\nb", lineCount: 5 }
+    )
+    const undone = reduce(
+      pastes,
+      { type: "INPUT_EDIT", edit: { op: "insert", text: "X" } },
+      { type: "INPUT_UNDO" }
+    )
+    expect(undone.input.buffer).toEqual(pastes.input.buffer)
+    const sent = reduce(undone, { type: "INPUT_SUBMIT" })
+    expect(sent.input.submissions?.[0]?.text).toBe("a\na\na\na\na" + "b\nb\nb\nb\nb")
+  })
+
+  it("restores the whole draft after a second submission, preserving the new history", () => {
+    const draft = reduce(
+      base(),
+      { type: "INPUT_EDIT", edit: { op: "insert", text: "!echo " } },
+      { type: "INPUT_PASTE", text: "1\n2\n3\n4\n5", lineCount: 5 },
+      { type: "INPUT_ADD_IMAGES", paths: ["/a.png"] },
+      { type: "INPUT_EDIT", edit: { op: "move", dir: "left" } },
+      { type: "INPUT_VIM_MODE", mode: "normal" }
+    )
+    const parked = reduce(draft, { type: "INPUT_STASH" })
+    expect(parked.input.buffer.lines).toEqual([""])
+    expect(parked.input.pastes).toEqual({})
+    expect(parked.input.undo).toEqual([])
+    expect(parked.input.vimMode).toBeUndefined()
+    const restored = reduce(
+      parked,
+      { type: "INPUT_EDIT", edit: { op: "insert", text: "second" } },
+      { type: "INPUT_SUBMIT" },
+      { type: "INPUT_PUSH_HISTORY", entry: "second" },
+      { type: "INPUT_STASH" }
+    )
+    expect(restored.input).toMatchObject({
+      buffer: draft.input.buffer,
+      pastes: draft.input.pastes,
+      undo: draft.input.undo,
+      vimMode: "normal",
+      history: { entries: ["second"] },
+      submissions: [{ seq: 1, text: "second" }],
+    })
+    expect(restored.stashedDraft).toBeUndefined()
+  })
+
+  it("swaps two nonempty drafts without overwriting the parked text", () => {
+    const first = reduce(
+      base(),
+      { type: "INPUT_EDIT", edit: { op: "insert", text: "one" } },
+      { type: "INPUT_STASH" },
+      { type: "INPUT_EDIT", edit: { op: "insert", text: "two" } },
+      { type: "INPUT_STASH" }
+    )
+    expect(first.input.buffer.lines).toEqual(["one"])
+    const second = reduce(first, { type: "INPUT_STASH" })
+    expect(second.input.buffer.lines).toEqual(["two"])
   })
 
   it("INPUT_PUSH_HISTORY records non-blank entries and resets the editor", () => {

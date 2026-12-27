@@ -60,7 +60,7 @@ export const PARITY_COMMANDS: CommandDescriptor[] = [
     name: "compact",
     description: "compact the conversation to free context",
     category: "system",
-    argumentHint: "[focus instructions]",
+    argumentHint: "[--from <checkpoint>] [focus instructions]",
     handler: buildCompactEffect,
   },
   {
@@ -132,6 +132,12 @@ export const PARITY_COMMANDS: CommandDescriptor[] = [
         handler: () => ({ kind: "reloadHooks" }),
       },
     ],
+  },
+  {
+    name: "redo",
+    description: "restore the state before the last rewind",
+    category: "session",
+    handler: () => ({ kind: "redo" }),
   },
   {
     name: "rewind",

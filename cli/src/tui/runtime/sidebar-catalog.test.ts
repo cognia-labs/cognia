@@ -294,3 +294,65 @@ it("searches what saved sessions said, and forgets a deleted session's text (G02
     __resetSessionBodyIndexForTesting()
   }
 })
+
+it("atomically grants a single writer even before a pane publishes presence (S05)", () => {
+  const left = createSidebarCatalog(home)
+  const right = createSidebarCatalog(home)
+  appendTranscript(home, "shared", { role: "user", content: "held" })
+  expect(left.lookup("shared").held).toBe(false)
+  expect(right.lookup("shared").held).toBe(false)
+  expect(left.claimWriter("shared", "pane-0")).toBe(true)
+  expect(right.claimWriter("shared", "pane-0")).toBe(false)
+  expect(right.delete("shared")).toEqual({ ok: false, reason: "in-use" })
+  expect(left.claimWriter("shared", "pane-0")).toBe(true)
+  expect(left.claimWriter("shared", "pane-1")).toBe(false)
+  left.close()
+  expect(right.claimWriter("shared", "pane-0")).toBe(true)
+  right.close()
+})
+
+it("invalidates the in-memory and persisted title on delete, before another scan (S06)", async () => {
+  const catalog = createSidebarCatalog(home)
+  appendTranscript(home, "gone", { role: "user", content: "secret summary" })
+  appendTranscript(home, "keep", { role: "user", content: "other summary" })
+  await catalog.refresh()
+  expect(catalog.delete("gone")).toEqual({ ok: true })
+  expect(catalog.list().map((x) => x.sessionId)).toEqual(["keep"])
+  const cache = fs.readFileSync(path.join(home, "sessions", ".summaries.json"), "utf8")
+  expect(cache).not.toContain("secret summary")
+  expect(cache).toContain("other summary")
+  catalog.close()
+})
+
+it("does not re-adopt a completed scan after deleting a session before its promise settles", async () => {
+  jest.spyOn(performance, "now").mockReturnValue(0)
+  const catalog = createSidebarCatalog(home)
+  try {
+    appendTranscript(home, "gone", { role: "user", content: "old title" })
+    appendTranscript(home, "kept", { role: "user", content: "kept title" })
+    const refresh = catalog.refresh()
+    expect(catalog.delete("gone")).toEqual({ ok: true })
+    expect((await refresh).map((row) => row.title)).toEqual(["kept title"])
+    expect(catalog.list().map((row) => row.title)).toEqual(["kept title"])
+    appendTranscript(home, "gone", { role: "user", content: "new title" })
+    expect((await catalog.refresh()).map((row) => row.title).sort()).toEqual([
+      "kept title",
+      "new title",
+    ])
+  } finally {
+    catalog.close()
+  }
+})
+
+it("removes a corrupt, disposable summary when deleting its underlying transcript", () => {
+  const catalog = createSidebarCatalog(home)
+  appendTranscript(home, "gone", { role: "user", content: "discard" })
+  const index = path.join(home, "sessions", ".summaries.json")
+  fs.writeFileSync(index, '{"gone.jsonl":{"title":"discard"')
+  try {
+    expect(catalog.delete("gone")).toEqual({ ok: true })
+    expect(fs.existsSync(index)).toBe(false)
+  } finally {
+    catalog.close()
+  }
+})

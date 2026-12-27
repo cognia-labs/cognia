@@ -55,10 +55,10 @@ describe("Footer", () => {
     )
     const text = container.textContent ?? ""
     expect(text).toContain("428k tok")
-    expect(text).toContain("19% ctx")
-    expect(text).toContain("⚡ 48% · 90k reused")
+    expect(text).toContain("10% ctx")
+    expect(text).toContain("⚡ 18% · 90k reused")
     expect(text).not.toContain("51% ctx")
-    expect(text).not.toContain("⚡ 17%")
+    expect(text).not.toContain("⚡ 48%")
   })
 
   it("hides the discoverability hint while busy (it lives in BottomStatus now)", () => {

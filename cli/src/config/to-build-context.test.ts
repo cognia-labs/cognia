@@ -558,9 +558,6 @@ describe("toBuildContext — provider credentials", () => {
         providers: { openai: { apiKey: "sk-o", model: "gpt-unlisted", contextWindow: 400_000 } },
       }),
     })
-    expect(ctx.appSettings?.providerSettings?.openai?.discoveredModels).toEqual([
-      { id: "gpt-unlisted", contextLength: 400_000 },
-    ])
     expect(
       resolveModelContextLength(
         "gpt-unlisted",
@@ -580,7 +577,7 @@ describe("toBuildContext — provider credentials", () => {
         providers: { "my-llm": { protocol: "openai", model: "m" }, openai: { apiKey: "k" } },
       }),
     })
-    expect(ctx.appSettings?.providerSettings?.openai?.discoveredModels).toBeUndefined()
+    expect(ctx.appSettings?.providerSettings?.openai).not.toHaveProperty("customModelMetadata")
     expect(
       (ctx.appSettings?.customProviders as unknown as Array<Record<string, unknown>>)[0]
     ).not.toHaveProperty("customModelMetadata")
@@ -988,6 +985,60 @@ it("projects independent Reader policy and operation preferences without enablin
   expect(toBuildContext({ sessionId: "fresh", config: cfg() }).appSettings?.webReader).toEqual(
     freshInstallWebReader()
   )
+})
+
+describe("the providers a CLI turn may route to", () => {
+  const settingsOf = (p: Partial<ResolvedConfig>) =>
+    toBuildContext({ sessionId: "r", now: NOW, config: cfg({ autoRoute: true, ...p }) })
+      .appSettings!
+  const providersOf = (p: Partial<ResolvedConfig>, alias = "fast") => [
+    ...new Set(
+      settingsOf(p)
+        .modelMappings?.find((mapping) => mapping.alias === alias)
+        ?.providers.map((entry) => entry.providerId)
+    ),
+  ]
+
+  it("switches Anthropic off where the config does not name it", () => {
+    const openaiOnly = { provider: "openai", providers: { openai: { apiKey: "sk-o" } } }
+    expect(settingsOf(openaiOnly).providerSettings?.anthropic).toEqual({ enabled: false })
+    for (const alias of ["fast", "balanced", "powerful"]) {
+      expect(providersOf(openaiOnly, alias)).toEqual(["openai"])
+    }
+  })
+
+  it("keeps Anthropic on as the active provider or a named one", () => {
+    expect(settingsOf({ provider: "anthropic" }).providerSettings?.anthropic?.enabled).not.toBe(
+      false
+    )
+    const both = {
+      provider: "openai",
+      providers: { openai: { apiKey: "sk-o" }, anthropic: { apiKey: "sk-a" } },
+    }
+    expect(settingsOf(both).providerSettings?.anthropic).toMatchObject({ enabled: true })
+    expect(providersOf(both, "balanced")).toEqual(["openai", "anthropic"])
+  })
+
+  it("draws the tiers from a custom provider's own model", () => {
+    const mappings = settingsOf({
+      provider: "my-llm",
+      providers: { "my-llm": { protocol: "openai", baseURL: "http://localhost:1/v1", model: "m" } },
+    }).modelMappings
+    expect(mappings?.map((mapping) => mapping.providers)).toEqual(
+      mappings?.map(() => [{ providerId: "my-llm", modelId: "m" }])
+    )
+  })
+
+  it("does not read a declared window as the provider's whole model list", () => {
+    const openai = { apiKey: "sk-o", model: "gpt-unlisted" }
+    const tiersWith = (extra: object) =>
+      settingsOf({
+        provider: "openai",
+        providers: { openai: { ...openai, ...extra } },
+      }).modelMappings?.map((mapping) => mapping.providers)
+    expect(tiersWith({ contextWindow: 400_000 })).toEqual(tiersWith({}))
+    expect(tiersWith({ contextWindow: 400_000 })?.[0].length).toBeGreaterThan(1)
+  })
 })
 
 it("forwards routerFusion config and role model overrides into AppSettings (P52)", () => {

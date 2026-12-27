@@ -293,7 +293,7 @@ describe("searchSessionBodies", () => {
     expect(held).toBeGreaterThan(BODY_CACHE_CHARS / 2)
 
     // The first session was let go, so searching it reads it again.
-    const read = jest.spyOn(realTranscriptFs, "read")
+    const read = jest.spyOn(fs, "openSync")
     await searchSessionBodies(home, "alpha", ["first"])
     expect(transcriptReads(read)).toBe(1)
   })
@@ -307,6 +307,26 @@ describe("searchSessionBodies", () => {
 
     expect(__sessionBodyCacheCharsForTesting(home)).toBe(0)
   })
+
+  it.each([true, false])(
+    "drops earlier hits and unfinished reads during deletion (local: %s)",
+    async (local) => {
+      const ids = ["already-matched", "being-read"]
+      for (const id of ids) say(id, "user", "private message", 1)
+      const read = jest.spyOn(realTranscriptFs, "read")
+      jest.spyOn(performance, "now").mockImplementation(() => (read.mock.calls.length >= 2 ? 9 : 0))
+      const search = searchSessionBodies(home, "private", ids)
+      expect(read).toHaveBeenCalledTimes(2)
+      for (const id of ids) {
+        fs.unlinkSync(sessionTranscriptPath(home, id))
+        if (local) forgetSessionBody(home, id)
+      }
+      expect((await search).matches).toEqual([])
+      expect(__sessionBodyCacheCharsForTesting(home)).toBe(0)
+      say(ids[0], "user", "replacement", 2)
+      expect((await searchSessionBodies(home, "replacement", ids)).matches).toHaveLength(1)
+    }
+  )
 
   it("reads an injected transcript store through, holding nothing", async () => {
     const transcriptFs = createTransientTranscriptFs()

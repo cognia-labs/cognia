@@ -18,6 +18,7 @@
  * same way and the host no longer knows any plugin by name.
  */
 
+import { getBuiltInProviderDefaultBaseURL } from "@cognia/provider-types/built-in-provider-catalog"
 import { hasNoLeakingPiiDeep } from "@cognia/redact"
 import {
   DEFAULT_EMBEDDING_MODELS,
@@ -41,7 +42,7 @@ import type { PluginAuthorCallableHostTool } from "@cognia/plugin-contract/types
 
 import { buildCliWebToolDeps } from "../config/web-tool-deps"
 import { resolveActiveModel } from "../config/active-model"
-import type { ProviderConfig, ResolvedConfig } from "../config/schema"
+import type { ResolvedConfig, ResolvedProviderConfig } from "../config/schema"
 import { toBuildContext } from "../config/to-build-context"
 
 /** Protocols `@cognia/vector/embedding` can actually drive. */
@@ -51,6 +52,7 @@ interface EmbeddingBinding {
   provider: EmbeddingProvider
   apiKey: string
   baseURL?: string
+  headers?: Record<string, string>
 }
 
 export interface CliHostRuntimeDeps {
@@ -62,7 +64,9 @@ export interface CliHostRuntimeDeps {
  * Pick an embedding-capable provider from the session's config: the active one
  * when it can embed, else the first configured provider that can. Returns null
  * when none can — the caller then reports "no embedding provider" rather than
- * dispatching to a chat-only endpoint and failing obscurely.
+ * dispatching to a chat-only endpoint and failing obscurely. A provider that
+ * only speaks another one's protocol is used at its own address, or not at all:
+ * without one the SDK would send its key to the protocol's vendor.
  */
 function embeddingBinding(config: ResolvedConfig): EmbeddingBinding | null {
   const ids = [
@@ -70,14 +74,18 @@ function embeddingBinding(config: ResolvedConfig): EmbeddingBinding | null {
     ...Object.keys(config.providers).filter((id) => id !== config.provider),
   ]
   for (const id of ids) {
-    const provider: ProviderConfig | undefined = config.providers[id]
+    const provider: ResolvedProviderConfig | undefined = config.providers[id]
     if (!provider?.apiKey) continue
     const protocol = provider.protocol ?? id
     if (!EMBEDDING_PROTOCOLS.has(protocol)) continue
+    const baseURL =
+      provider.baseURL ?? (protocol === id ? undefined : getBuiltInProviderDefaultBaseURL(id))
+    if (protocol !== id && !baseURL) continue
     return {
       provider: protocol as EmbeddingProvider,
       apiKey: provider.apiKey,
-      ...(provider.baseURL ? { baseURL: provider.baseURL } : {}),
+      ...(baseURL ? { baseURL } : {}),
+      ...(provider.headers ? { headers: provider.headers } : {}),
     }
   }
   return null
@@ -125,11 +133,12 @@ export function createCliHostRuntime(
 ): PluginHostRuntime {
   const runEmbedding = deps.embed ?? generateEmbeddings
 
-  const chatClient = () => {
+  const chatClient = (model: string | undefined) => {
     const context = toBuildContext({ sessionId, config })
     const client = (deps.buildClient ?? buildRendererLlmClient)({
       session: context.session,
       appSettings: context.appSettings,
+      modelOverride: model,
       featureId: "cli-plugin-host",
     })
     if (!client) {
@@ -155,7 +164,7 @@ export function createCliHostRuntime(
       const { prompt, system } = modelPrompt(messages)
       if (!hasNoLeakingPiiDeep({ prompt, system, stop: options?.stop }))
         throw new Error("Plugin chat blocked by the PII gate")
-      const client = chatClient()
+      const client = chatClient(options?.model)
       // The client accumulates usage per instance; diff the snapshot around the
       // call so a plugin sees the tokens ITS call spent, not the session total.
       const before = client.getUsageSnapshot?.()
@@ -199,6 +208,7 @@ export function createCliHostRuntime(
           model: defaults.model,
           dimensions: defaults.dimensions,
           baseURL: embedding.baseURL,
+          headers: embedding.headers,
         },
         embedding.apiKey
       )

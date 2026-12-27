@@ -289,3 +289,32 @@ it("refuses private bindings on Windows even when profile loading is available",
     }
   })
 })
+
+it("confines desktop choices to the confirmed provider and rejects mismatched pins", async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), "catalog-"))
+  const signal = new AbortController()
+  const env = jest.replaceProperty(process, "env", {
+    ...process.env,
+    COGNIA_WORKFLOW_PLUGIN_DIR: "/installed",
+    COGNIA_WORKFLOW_PROVIDER: "external",
+    COGNIA_WORKFLOW_PACKAGE_SHA256: "1".repeat(64),
+  })
+  try {
+    await writeFile(
+      path.join(home, "workflow-workspaces.json"),
+      JSON.stringify([
+        profile,
+        { ...profile, id: "pinned", desktopPackageSha256: "1".repeat(64) },
+        { ...profile, id: "wrong-package", desktopPackageSha256: "2".repeat(64) },
+        { ...profile, id: "wrong-provider", pluginId: "other" },
+      ]),
+      { mode: 0o600 }
+    )
+    await loadWorkflowCatalog(home, signal.signal)
+    expect(workflowChoices().map((c) => c.id)).toEqual(["id", "pinned"])
+  } finally {
+    signal.abort()
+    env.restore()
+    await rm(home, { recursive: true, force: true })
+  }
+})

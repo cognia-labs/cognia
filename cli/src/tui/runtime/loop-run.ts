@@ -27,7 +27,7 @@ import { ensureCliDb } from "../../db/bootstrap"
 import { ensureSessionRow } from "../../agent/cli-session-store"
 import type { ResolvedConfig } from "../../config/schema"
 import { resolveAppSettings } from "./goal-controller"
-import { runDrivenTurns, type DrivenAdvance } from "./driven-turns"
+import { runDrivenTurns, type DrivenAdvance, type DrivenTurnsDeps } from "./driven-turns"
 import { refuseWithoutStore, truncate } from "./shared"
 import type { TuiAction } from "../state/types"
 
@@ -48,7 +48,7 @@ export interface LoopRunDeps {
   prompt: string
   intervalMs?: number
   maxIterations?: number
-  takeSteer?: () => string | null
+  takeSteer?: DrivenTurnsDeps["takeSteer"]
   continuation?: LoopContinuation
   action?: "resume" | "stop"
   resumeLoop?: (id: string) => Promise<Loop | null>
@@ -117,7 +117,7 @@ type Common = {
   signal: AbortSignal
   label: string
   kind: "loop"
-  takeSteer?: () => string | null
+  takeSteer?: DrivenTurnsDeps["takeSteer"]
   delay?: (ms: number, signal: AbortSignal) => Promise<void>
 }
 

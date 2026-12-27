@@ -141,20 +141,22 @@ function emitRow(out: ReplayCells, pending: PendingRow): void {
  * rows: a failed turn's (saved inside this reply's delta) just before the next
  * prompt, this reply's at the reply itself.
  */
-function replayReply(
+function* replayReply(
   out: ReplayCells,
   options: TranscriptReplayOptions,
   row: number,
   entry: TranscriptEntry,
   pending: readonly PendingRow[]
-): void {
+): Generator<void> {
   const users = pending.filter((p) => p.turn !== undefined)
   const source = replySource(
     entry,
     users.map((p) => p.entry.content)
   )
   let seen = 0
+  let emitted = 0
   for (const p of pending) {
+    if (++emitted % 128 === 0) yield
     if (p.turn !== undefined) {
       const previous = seen > 0 ? users[seen - 1] : undefined
       const steps = source.kind === "messages" ? source.earlier[seen - 1] : undefined
@@ -183,6 +185,17 @@ export function transcriptToCells(
   entries: Iterable<TranscriptEntry>,
   options: TranscriptReplayOptions
 ): Cell[] {
+  const replay = replayTranscriptBatches([entries], options)
+  let step = replay.next()
+  while (!step.done) step = replay.next()
+  return step.value
+}
+
+export function* replayTranscriptBatches(
+  batches: Iterable<Iterable<TranscriptEntry>>,
+  options: TranscriptReplayOptions,
+  times?: number[]
+): Generator<void, Cell[]> {
   const out = new ReplayCells(options)
   let pending: PendingRow[] = []
   let row = 0
@@ -192,14 +205,21 @@ export function transcriptToCells(
   // Each reply decodes only its own stored messages (a delta row's
   // `addedMessages`), so no snapshot is ever expanded; only the rows since the
   // last reply wait, for the reply that closes their turn.
-  for (const entry of entries) {
-    const index = row++
-    if (entry.role === "assistant") {
-      replayReply(out, options, index, entry, pending)
-      pending = []
-    } else if (entry.role === "user") pending.push({ row: index, entry, turn: users++ })
-    else pending.push({ row: index, entry })
+  for (const entries of batches) {
+    for (const entry of entries) {
+      times?.push(entry.ts)
+      const index = row++
+      if (entry.role === "assistant") {
+        yield* replayReply(out, options, index, entry, pending)
+        pending = []
+      } else if (entry.role === "user") pending.push({ row: index, entry, turn: users++ })
+      else pending.push({ row: index, entry })
+    }
+    yield
   }
-  for (const p of pending) emitRow(out, p)
+  for (let i = 0; i < pending.length; i++) {
+    if (i > 0 && i % 128 === 0) yield
+    emitRow(out, pending[i]!)
+  }
   return out.cells
 }

@@ -5,6 +5,8 @@ import React from "react"
 import { Text, type DOMElement } from "ink"
 import { useCriticalInput } from "../../input/input-router"
 import { useCliLocale, useCliTranslations } from "../../i18n"
+import { GIT_CAPTURE_MIB } from "../../../agent/run-git"
+import { errorMessage } from "../../runtime/shared"
 import { terminalFileHref } from "../../runtime/editor"
 import { osc8Link, supportsHyperlinks } from "../../markdown/hyperlink"
 import { diffLanguage } from "../../markdown/shiki-terminal"
@@ -12,6 +14,8 @@ import {
   gitDiffFileStats,
   gitDiffFileBody,
   type GitDiffReview,
+  GitPreviewLimit,
+  type GitDiffFile,
   type GitDiffScope,
 } from "../../runtime/git-diff"
 import { useScreenReader } from "../../render/context"
@@ -19,6 +23,11 @@ import { useTheme } from "../../theme/context"
 import { computeSplitLayout, hitTestSplitPane, SplitDocumentOverlay } from "./SplitDocumentOverlay"
 
 /** Keep one terminal row per path, including filenames with tabs/newlines. */
+const scopesFor = (scope: GitDiffScope) =>
+  scope === "all" ? (["staged", "unstaged", "untracked"] as const) : [scope]
+const deferred = (file: GitDiffFile, scope: GitDiffScope) =>
+  scopesFor(scope).some((side) => file.loadPatch?.[side])
+
 const displayPath = (path: string) => JSON.stringify(path).slice(1, -1)
 
 export interface GitDiffOverlayProps {
@@ -69,7 +78,8 @@ export function GitDiffOverlay({
     ...(review.baseRef ? ["branch" as const] : []),
   ]
   const scopedFiles = React.useMemo(
-    () => review.files.filter((file) => gitDiffFileBody(file, scope).trim()),
+    () =>
+      review.files.filter((file) => deferred(file, scope) || gitDiffFileBody(file, scope).trim()),
     [review, scope]
   )
   const files = React.useMemo(
@@ -86,8 +96,54 @@ export function GitDiffOverlay({
     files.findIndex((entry) => entry.path === selectedPath)
   )
   const selectIndex = (next: number) => setSelectedPath(files[next]?.path ?? null)
-  const file = files[index]
+  const selected = files[index]
   const layout = computeSplitLayout(columns, viewportRows, screenReader, 110)
+  // A refreshed inventory invalidates the preview even for the same path.
+  const visible = status !== "loading" && (layout.wide || focus === "patch")
+  const request = React.useMemo(
+    () => (visible && selected && deferred(selected, scope) ? { selected, scope } : null),
+    [visible, selected, scope]
+  )
+  const [preview, setPreview] = React.useState<{
+    request: NonNullable<typeof request>
+    patch?: GitDiffFile
+    error?: unknown
+  }>()
+  React.useEffect(() => {
+    if (!request) return
+    const controller = new AbortController()
+    const { signal } = controller
+    const load = async () => {
+      const patch = { ...request.selected }
+      for (const side of scopesFor(request.scope)) {
+        const read = patch.loadPatch?.[side]
+        if (read) patch[side] = await read(signal)
+      }
+      return patch
+    }
+    void load().then(
+      (patch) => {
+        if (!signal.aborted) setPreview({ request, patch })
+      },
+      (error) => {
+        if (!signal.aborted) setPreview({ request, error })
+      }
+    )
+    return () => controller.abort()
+  }, [request])
+  const result = request && preview?.request === request ? preview : undefined
+  const file = result?.patch ?? selected
+  const previewNotice =
+    request && !result?.patch
+      ? !result
+        ? t("previewPending")
+        : result.error instanceof GitPreviewLimit
+          ? t("previewLimit", { limit: GIT_CAPTURE_MIB, path: displayPath(selected.path) })
+          : t("previewError", {
+              path: displayPath(selected.path),
+              error: errorMessage(result.error),
+            })
+      : undefined
   const listRows = Math.max(1, viewportRows - 6)
   const start = Math.floor(index / listRows) * listRows
   const scopeLabel = t(scope, { ref: review.baseRef ?? "" })
@@ -131,7 +187,15 @@ export function GitDiffOverlay({
       }))
       .filter((section) => section.body.trim())
   }, [file, scope, screenReader, t])
-  const stats = file ? statsByPath.get(file.path) : undefined
+  const stats = React.useMemo(
+    () =>
+      file && result?.patch
+        ? gitDiffFileStats(file, scope)
+        : file && !request
+          ? statsByPath.get(file.path)
+          : undefined,
+    [file, result, scope, request, statsByPath]
+  )
 
   useCriticalInput(
     (input, key) => {
@@ -291,7 +355,11 @@ export function GitDiffOverlay({
                   : displayPath(entry.path)}
                 {entry.untrackedDirectory
                   ? `  ${t("directory")}`
-                  : `  +${statsByPath.get(entry.path)!.additions} −${statsByPath.get(entry.path)!.deletions}`}
+                  : deferred(entry, scope)
+                    ? isSelected && result?.patch && stats
+                      ? `  +${stats.additions} −${stats.deletions}`
+                      : ""
+                    : `  +${statsByPath.get(entry.path)!.additions} −${statsByPath.get(entry.path)!.deletions}`}
               </Text>
             )
           })}
@@ -312,12 +380,12 @@ export function GitDiffOverlay({
         file
           ? {
               title: displayPath(file.path),
-              body: gitDiffFileBody(file, scope, locale),
-              format: screenReader ? "text" : "diff",
+              body: previewNotice ?? gitDiffFileBody(file, scope, locale),
+              format: screenReader || previewNotice ? "text" : "diff",
               lang: screenReader ? "diff" : diffLanguage(file.path),
-              diffSections,
+              diffSections: previewNotice ? undefined : diffSections,
               onToggleWhitespace: toggleWhitespace,
-              onCopy,
+              onCopy: previewNotice ? undefined : onCopy,
               onClose: () => setFocus("files"),
             }
           : undefined

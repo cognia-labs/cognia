@@ -91,7 +91,11 @@ describe("writeExternalLink / readExternalLink", () => {
 describe("resumeContinuityNotice", () => {
   const link = (backend: string) =>
     memoryFs({
-      [externalLinkPath(HOME, "s1")]: JSON.stringify({ backend, externalSessionId: "acp-7" }),
+      [externalLinkPath(HOME, "s1")]: JSON.stringify({
+        backend,
+        externalSessionId: "acp-7",
+        contextVersion: "v1",
+      }),
     }).fs
 
   it("says nothing on the built-in agent", () => {
@@ -103,18 +107,32 @@ describe("resumeContinuityNotice", () => {
     expect(resumeContinuityNotice(HOME, "s1", "codex", true, link("codex"))).toBeUndefined()
   })
 
+  it("distinguishes a versionless link, a gateway replay, and an empty transcript", () => {
+    const stale = memoryFs()
+    writeExternalLink(HOME, "s1", { backend: "codex", externalSessionId: "old" }, stale.fs)
+    expect(resumeContinuityNotice(HOME, "s1", "codex", true, stale.fs, true)).toContain("text")
+    writeExternalLink(
+      HOME,
+      "s1",
+      { backend: "dsh", externalSessionId: "cognia-gateway:a", contextVersion: "v1" },
+      stale.fs
+    )
+    expect(resumeContinuityNotice(HOME, "s1", "dsh", true, stale.fs, true)).toContain("text")
+    expect(resumeContinuityNotice(HOME, "empty", "codex", true, stale.fs, false)).toContain(
+      "No previous messages"
+    )
+  })
+
   it("warns when the agent cannot load a session at all", () => {
-    // The transcript comes back; the agent's memory does not.
+    // The recorded native id cannot be used by an adapter without session loading.
     expect(resumeContinuityNotice(HOME, "s1", "codex", false, link("codex"))).toContain(
-      "does not have it"
+      "native session"
     )
   })
 
   it("warns when nothing was recorded, or it belongs to another agent", () => {
     expect(resumeContinuityNotice(HOME, "s1", "codex", true, memoryFs().fs)).toContain("codex")
-    expect(resumeContinuityNotice(HOME, "s1", "codex", true, link("claude-code"))).toContain(
-      "not visible"
-    )
+    expect(resumeContinuityNotice(HOME, "s1", "codex", true, link("claude-code"))).toContain("text")
   })
 })
 

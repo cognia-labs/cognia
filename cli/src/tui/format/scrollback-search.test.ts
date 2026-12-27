@@ -382,6 +382,29 @@ describe("findInCells", () => {
     expect(findInCells(cells, "not-present-xx").total).toBe(0)
   })
 
+  it("seeks within dense results after a new query without rebuilding excerpts from the beginning", () => {
+    let reads = 0
+    const raw = "İABC ABC\nno\n".repeat(1300)
+    const cell: AssistantCell = {
+      kind: "assistant",
+      id: "dense",
+      get raw() {
+        reads++
+        return raw
+      },
+    }
+    const matches = findInCells([cell], "abc")
+    findInCells([cell], "no")
+    for (const i of [1299, 256, 0, 511, 1278, 1024]) {
+      const hit = matches.hitAt(i)!
+      expect(hit).toMatchObject({ excerpt: "İABC ABC", lineIndex: 2 * i })
+      expect(hit.occurrence ?? 0).toBe(i * 2)
+      expect(matches.indexOf(hit)).toBe(i)
+    }
+    expect(matches.slice(1023, 1026).map((hit) => hit.lineIndex)).toEqual([2046, 2048, 2050])
+    expect(reads).toBeLessThanOrEqual(2)
+  })
+
   it("rescans only the cells that changed, and reads text again only for a built hit", () => {
     let reads = 0
     const counted = (id: string, raw: string): Cell =>

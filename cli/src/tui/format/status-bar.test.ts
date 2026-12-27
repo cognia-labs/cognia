@@ -8,7 +8,7 @@ import path from "node:path"
 import { DEFAULT_RESOLVED_CONFIG, type ResolvedConfig } from "../../config/schema"
 import type { UsageInfo } from "../state/types"
 import { stringWidth } from "../markdown/width"
-import { ANTHROPIC_DEFAULT_MODEL } from "@/lib/ai/provider-default-model"
+import { getBuiltInProviderDefaultModel } from "@cognia/provider-types/built-in-provider-catalog"
 
 import {
   buildStatusBar,
@@ -192,7 +192,7 @@ describe("buildStatusBar", () => {
     }
     const byId = Object.fromEntries(buildStatusBar({ config: cfg }).map((s) => [s.id, s]))
     expect(byId.model.text).not.toBe("deepseek-chat")
-    expect(byId.model.text).toBe(ANTHROPIC_DEFAULT_MODEL)
+    expect(byId.model.text).toBe(getBuiltInProviderDefaultModel("anthropic"))
   })
 
   it("sizes the ctx segment against the per-model window override", () => {
@@ -219,7 +219,7 @@ describe("buildStatusBar", () => {
       },
       contextWindow: 1_000_000,
     })
-    expect(Object.fromEntries(segs.map((s) => [s.id, s])).ctx.text).toBe("19% ctx")
+    expect(Object.fromEntries(segs.map((s) => [s.id, s])).ctx.text).toBe("10% ctx")
   })
 
   it("drops the git segment when not in a repo", () => {

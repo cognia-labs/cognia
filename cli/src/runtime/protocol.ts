@@ -24,7 +24,7 @@ export const A2UI_EVENT = "a2ui://dispatch"
 export type InboundMessage =
   | { type: "send"; sessionId: string; prompt: unknown; options?: unknown; commandId?: string }
   | { type: "interrupt"; sessionId: string; commandId?: string }
-  | { type: "compact"; sessionId: string; focus?: string; commandId?: string }
+  | { type: "compact"; sessionId: string; focus?: string; fromTurnId?: string; commandId?: string }
   | { type: "set_mode"; sessionId: string; mode: string }
   | {
       type: "permission_response"
@@ -146,6 +146,11 @@ export function commandToInbound(
       }
     case COMMAND.COMPACT: {
       const msg: InboundMessage = { type: "compact", sessionId: String(args.sessionId) }
+      if (args.fromTurnId !== undefined) {
+        if (typeof args.fromTurnId !== "string" || !args.fromTurnId.trim())
+          throw new Error("Invalid compact checkpoint turn")
+        msg.fromTurnId = args.fromTurnId
+      }
       const focus = args.focus
       if (typeof focus === "string" && focus.trim().length > 0) msg.focus = focus.trim()
       if (typeof args.commandId === "string" && args.commandId) msg.commandId = args.commandId

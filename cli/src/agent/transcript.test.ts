@@ -10,6 +10,8 @@ import {
   TranscriptSnapshots,
   iterTranscriptEntries,
   iterTranscriptLines,
+  transcriptBatches,
+  transcriptPreview,
   readTranscript,
   readTranscriptTail,
   truncateTranscriptToUserTurns,
@@ -396,4 +398,26 @@ describe("iterTranscriptLines", () => {
     const third = second + rows[2]!.length + 1
     expect([...iterTranscriptLines(raw, 0, third)].map((e) => e.content)).toEqual(["a", "b"])
   })
+})
+
+it("decodes split UTF-8, broken lines and the last unterminated row across disk batches", () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "transcript-batch-"))
+  try {
+    const file = sessionTranscriptPath(home, "multi")
+    fs.mkdirSync(path.dirname(file))
+    const raw = [
+      JSON.stringify({ role: "user", ts: 1, content: "界😄".repeat(35000) }),
+      "broken",
+      JSON.stringify({ role: "assistant", ts: 2, content: "restored" }),
+    ].join("\n")
+    fs.writeFileSync(file, raw)
+    const batches = [...transcriptBatches(home, "multi")]
+    expect(batches.length).toBeGreaterThan(1)
+    expect(batches.flat()).toEqual([...iterTranscriptLines(raw)])
+    expect(transcriptPreview(home, "multi")).toEqual([
+      { role: "assistant", ts: 2, content: "restored" },
+    ])
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true })
+  }
 })

@@ -9,7 +9,8 @@
 import React from "react"
 import { Box, Text } from "ink"
 import { useCliTranslations } from "../../i18n"
-import { useModalInput } from "../../input/input-router"
+import { moveIndex } from "../select-list-state"
+import { useInputSnapshot, useModalInput } from "../../input/input-router"
 
 import { supportsHyperlinks } from "../../markdown/hyperlink"
 import { parseMouseEvent } from "../../input/mouse"
@@ -58,6 +59,7 @@ export function ConfirmOverlay({
   const t = useCliTranslations("cliUiApproval")
   const tools = useCliTranslations("cliUiTools")
   const [choice, setChoice] = React.useState(0)
+  const pendingChoiceRef = useInputSnapshot<number | null>(choice)
   const [scroll, setScroll] = React.useState(0)
 
   const prepared = React.useMemo(
@@ -87,7 +89,16 @@ export function ConfirmOverlay({
     [total, viewport]
   )
 
+  const finish = (action: () => void) => {
+    // A close is a React update. Consume trailing keys until the next commit
+    // and start any replacement prompt on its own default.
+    pendingChoiceRef.current = null
+    setChoice(0)
+    action()
+  }
   useModalInput((input, key) => {
+    const selected = pendingChoiceRef.current
+    if (selected === null) return
     // Mouse (fullscreen `scroll` only): the wheel scrolls the preview; other
     // mouse reports are swallowed so the SGR sequence isn't matched as a key.
     const mouse = parseMouseEvent(input)
@@ -96,14 +107,15 @@ export function ConfirmOverlay({
       return
     }
     if (key.return) {
-      if (onRemember && choice === 1) return onRemember()
-      if (onRemember && choice === 2) return onCancel()
-      return onConfirm()
+      if (onRemember && selected === 1) return finish(onRemember)
+      if (onRemember && selected === 2) return finish(onCancel)
+      return finish(onConfirm)
     }
-    if (key.escape || input === "q") return onCancel()
-    if (input === "t" && !key.ctrl && !key.meta && onCompanions) return onCompanions()
+    if (key.escape || input === "q") return finish(onCancel)
+    if (input === "t" && !key.ctrl && !key.meta && onCompanions) return finish(onCompanions)
     if (onRemember && (key.upArrow || key.downArrow)) {
-      setChoice((current) => (current + (key.upArrow ? 2 : 1)) % 3)
+      pendingChoiceRef.current = moveIndex(selected, key.upArrow ? -1 : 1, 3)
+      setChoice(pendingChoiceRef.current)
       return
     }
     applyDocumentScrollKey(input, key, { start, total, viewport, move, setScroll })

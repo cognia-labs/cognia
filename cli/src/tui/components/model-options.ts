@@ -63,11 +63,11 @@ export function modelInfoHint(modelId: string, providerId: string): string | und
 export function collectModelOptions(config: ResolvedConfig): string[] {
   const seen = new Set<string>()
   const out: string[] = []
-  const add = (m: string | undefined, status?: string) => {
+  const add = (m: string | undefined) => {
     if (
       m &&
       !seen.has(m) &&
-      isModelLifecycleAllowed(resolveModelLifecycle(config.provider, m, status).lifecycle, "new")
+      isModelLifecycleAllowed(resolveModelLifecycle(config.provider, m).lifecycle, "new")
     ) {
       seen.add(m)
       out.push(m)
@@ -87,7 +87,7 @@ export function collectModelOptions(config: ResolvedConfig): string[] {
   // subset — fold every catalogued id in so `/model` reflects the live `/models`
   // list. Empty until the first sync, so it degrades to the curated subset above.
   if (config.provider === "openrouter") {
-    for (const m of getCachedOpenRouterCatalogModels()) add(m.id, m.status)
+    for (const m of getCachedOpenRouterCatalogModels()) add(m.id)
   }
   // Uncatalogued provider with no per-provider memory: the legacy top-level
   // model is all we know — surface it so an enabled provider never renders an

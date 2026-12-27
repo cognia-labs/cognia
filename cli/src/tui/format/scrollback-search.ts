@@ -143,86 +143,115 @@ function makeExcerpt(line: string, hit: number): string {
   return `${prefix}${line.slice(start, end)}${suffix}`
 }
 
-/** The lowercased search text of each cell, computed once per cell object. The
- * reducer replaces a cell whenever its content changes, so an object never
- * goes stale; entries die with the cells they describe. */
-const LOWER_TEXT = new WeakMap<Cell, string>()
-
-function lowerText(cell: Cell): string {
-  let lower = LOWER_TEXT.get(cell)
-  if (lower === undefined) {
-    // Lowercasing never adds or removes a newline, and its context (Greek
-    // final sigma) does not cross one, so lines of this string are the
-    // lowercased lines of `cellToText(cell)`.
-    lower = cellToText(cell).toLowerCase()
-    LOWER_TEXT.set(cell, lower)
-  }
-  return lower
+// Cells are immutable. Lowercase once across queries and lazily retain
+// the original for excerpts (formatting long tool results is expensive).
+interface SearchText {
+  lower: string
+  source?: string
+  expanded: boolean
 }
 
-/** The number of matching lines in a cell for the most recent query run over
- * it. Re-running the same query after a transcript update (a reply landed)
- * reuses the count of every cell that did not change. */
-const LINE_HITS = new WeakMap<Cell, { needle: string; count: number }>()
+const TEXT = new WeakMap<Cell, SearchText>()
+function textFor(cell: Cell): SearchText {
+  const prior = TEXT.get(cell)
+  if (prior) return prior
+  const source = cellToText(cell)
+  const lower = source.toLowerCase()
+  const expanded = source.length !== lower.length
+  const result = { lower, expanded, source: expanded ? source : undefined }
+  TEXT.set(cell, result)
+  return result
+}
 
-function lineHitCount(cell: Cell, needle: string): number {
+function excerpt(cell: Cell, start: number, column: number): string {
+  const text = textFor(cell)
+  const source = (text.source ??= cellToText(cell))
+  const end = source.indexOf("\n", start)
+  return makeExcerpt(source.slice(start, end === -1 ? undefined : end), column)
+}
+
+interface Checkpoint {
+  lineIndex: number
+  lineStart: number
+  sourceStart: number
+  occurrence: number
+  ordinal: number
+}
+
+// Keep one position per block, not a SearchHit or an excerpt per matching line.
+const STRIDE = 256
+interface HitIndex {
+  count: number
+  checkpoints?: Checkpoint[]
+}
+const LINE_HITS = new WeakMap<Cell, HitIndex & { needle: string }>()
+
+function indexLines(cell: Cell, needle: string): HitIndex {
   const cached = LINE_HITS.get(cell)
-  if (cached?.needle === needle) return cached.count
-  const lower = lowerText(cell)
-  let count = 0
-  for (let at = lower.indexOf(needle); at !== -1;) {
-    count++
-    // One hit per line: resume after the end of this line.
-    const end = lower.indexOf("\n", at + needle.length)
-    at = end === -1 ? -1 : lower.indexOf(needle, end + 1)
-  }
-  LINE_HITS.set(cell, { needle, count })
-  return count
+  if (cached?.needle === needle) return cached
+  const result: HitIndex & { needle: string } = { count: 0, needle }
+  walkLineHits(
+    cell,
+    needle,
+    undefined,
+    (lineIndex, _column, occurrence, lineStart, sourceStart) => {
+      const ordinal = result.count++
+      if (ordinal && ordinal % STRIDE === 0) {
+        result.checkpoints ??= []
+        result.checkpoints.push({ lineIndex, lineStart, sourceStart, occurrence, ordinal })
+      }
+      return false
+    }
+  )
+  LINE_HITS.set(cell, result)
+  return result
 }
 
-/** Reads lines of `text` by increasing index without rescanning from the top. */
-function lineReader(text: string): (lineIndex: number) => string {
-  let index = 0
-  let start = 0
-  return (lineIndex) => {
-    if (lineIndex < index) {
-      index = 0
-      start = 0
-    }
-    for (; index < lineIndex; index++) {
-      const end = text.indexOf("\n", start)
-      if (end === -1) return ""
-      start = end + 1
-    }
-    const end = text.indexOf("\n", start)
-    return end === -1 ? text.slice(start) : text.slice(start, end)
+function beforeLine(rows: Checkpoint[] | undefined, lineIndex: number): Checkpoint | undefined {
+  if (!rows) return
+  let low = 0
+  let high = rows.length
+  while (low < high) {
+    const mid = (low + high) >>> 1
+    if (rows[mid].lineIndex <= lineIndex) low = mid + 1
+    else high = mid
   }
+  return rows[low - 1]
 }
 
-/** Walk the line hits of one cell in order, calling `visit` with the line,
- * the column of the first match on it, and the occurrences before it. Stops
- * when `visit` returns true. */
+/** Resume from the nearest indexed hit, keeping source and folded offsets
+ * separate when case conversion changes the length of a line (e.g. İ). */
 function walkLineHits(
-  lower: string,
+  cell: Cell,
   needle: string,
-  visit: (lineIndex: number, column: number, occurrence: number) => boolean
+  from: Checkpoint | undefined,
+  visit: (
+    lineIndex: number,
+    column: number,
+    occurrence: number,
+    lineStart: number,
+    sourceStart: number
+  ) => boolean
 ): void {
-  let lineIndex = 0
-  let lineStart = 0
-  let occurrence = 0
-  for (let at = lower.indexOf(needle); at !== -1;) {
-    for (let nl = lower.indexOf("\n", lineStart); nl !== -1 && nl < at;) {
+  const { lower, expanded, source } = textFor(cell)
+  let lineIndex = from?.lineIndex ?? 0
+  let lineStart = from?.lineStart ?? 0
+  let sourceStart = from?.sourceStart ?? 0
+  let occurrence = from?.occurrence ?? 0
+  let at = lower.indexOf(needle, lineStart)
+  while (at !== -1) {
+    let end = lower.indexOf("\n", lineStart)
+    while (end !== -1 && end < at) {
       lineIndex++
-      lineStart = nl + 1
-      nl = lower.indexOf("\n", lineStart)
+      lineStart = end + 1
+      sourceStart = expanded ? source!.indexOf("\n", sourceStart) + 1 : lineStart
+      end = lower.indexOf("\n", lineStart)
     }
-    const lineEnd = lower.indexOf("\n", at + needle.length)
-    if (visit(lineIndex, at - lineStart, occurrence)) return
-    const stop = lineEnd === -1 ? lower.length : lineEnd
-    for (let p = at; p !== -1 && p < stop; p = lower.indexOf(needle, p + needle.length)) {
+    if (visit(lineIndex, at - lineStart, occurrence, lineStart, sourceStart)) return
+    do {
       occurrence++
-    }
-    at = lineEnd === -1 ? -1 : lower.indexOf(needle, lineEnd + 1)
+      at = lower.indexOf(needle, at + needle.length)
+    } while (at !== -1 && (end === -1 || at < end))
   }
 }
 
@@ -261,7 +290,9 @@ export interface TranscriptMatches {
 /** Recently built hits kept per result, so stepping back and forth reuses them. */
 const HIT_CACHE_SIZE = 64
 
-const EMPTY_CELLS: readonly CellMatches[] = []
+type IndexedCell = CellMatches & HitIndex
+
+const EMPTY_CELLS: readonly IndexedCell[] = []
 
 /**
  * Count the matches of `query` (case-insensitive substring, one hit per
@@ -271,14 +302,14 @@ const EMPTY_CELLS: readonly CellMatches[] = []
  */
 export function findInCells(cells: readonly Cell[], query: string): TranscriptMatches {
   const needle = query.trim().toLowerCase()
-  const matched: CellMatches[] = []
+  const matched: IndexedCell[] = []
   let total = 0
   // A line never contains a newline, so a needle with one matches nothing.
   if (needle !== "" && !needle.includes("\n")) {
     for (const cell of cells) {
-      const count = lineHitCount(cell, needle)
+      const { count, checkpoints } = indexLines(cell, needle)
       if (count === 0) continue
-      matched.push({ cell, count, first: total })
+      matched.push({ cell, count, first: total, ...(checkpoints && { checkpoints }) })
       total += count
     }
   }
@@ -288,20 +319,21 @@ export function findInCells(cells: readonly Cell[], query: string): TranscriptMa
 function createMatches(
   needle: string,
   total: number,
-  cells: readonly CellMatches[]
+  cells: readonly IndexedCell[]
 ): TranscriptMatches {
   const recent = new Map<number, SearchHit>()
-  let byId: Map<string, CellMatches> | undefined
+  let byId: Map<string, IndexedCell> | undefined
 
-  const build = (entry: CellMatches, ordinal: number): SearchHit | null => {
+  const build = (entry: IndexedCell, ordinal: number): SearchHit | null => {
     let hit: SearchHit | null = null
-    let seen = 0
-    walkLineHits(lowerText(entry.cell), needle, (lineIndex, column, occurrence) => {
+    const from = entry.checkpoints?.[Math.floor(ordinal / STRIDE) - 1]
+    let seen = from?.ordinal ?? 0
+    walkLineHits(entry.cell, needle, from, (lineIndex, column, occurrence, _start, sourceStart) => {
       if (seen++ !== ordinal) return false
       hit = {
         cellId: entry.cell.id,
         kind: entry.cell.kind,
-        excerpt: makeExcerpt(lineReader(cellToText(entry.cell))(lineIndex), column),
+        excerpt: excerpt(entry.cell, sourceStart, column),
         lineIndex,
         ...(occurrence ? { occurrence } : {}),
       }
@@ -339,8 +371,9 @@ function createMatches(
     const entry = byId.get(hit.cellId)
     if (!entry) return -1
     let found = -1
-    let ordinal = 0
-    walkLineHits(lowerText(entry.cell), needle, (lineIndex, _column, occurrence) => {
+    const from = beforeLine(entry.checkpoints, hit.lineIndex)
+    let ordinal = from?.ordinal ?? 0
+    walkLineHits(entry.cell, needle, from, (lineIndex, _column, occurrence) => {
       if (lineIndex === hit.lineIndex && occurrence === (hit.occurrence ?? 0)) {
         found = entry.first + ordinal
         return true
@@ -359,23 +392,28 @@ function createMatches(
     for (const entry of cells) {
       if (entry.first + entry.count <= start) continue
       if (entry.first >= end) break
-      const lineOf = lineReader(cellToText(entry.cell))
-      let ordinal = 0
-      walkLineHits(lowerText(entry.cell), needle, (lineIndex, column, occurrence) => {
-        const index = entry.first + ordinal++
-        if (index < start) return false
-        if (index >= end) return true
-        out.push(
-          recent.get(index) ?? {
-            cellId: entry.cell.id,
-            kind: entry.cell.kind,
-            excerpt: makeExcerpt(lineOf(lineIndex), column),
-            lineIndex,
-            ...(occurrence ? { occurrence } : {}),
-          }
-        )
-        return false
-      })
+      const base = entry.checkpoints?.[Math.floor((start - entry.first) / STRIDE) - 1]
+      let ordinal = base?.ordinal ?? 0
+      walkLineHits(
+        entry.cell,
+        needle,
+        base,
+        (lineIndex, column, occurrence, _start, sourceStart) => {
+          const index = entry.first + ordinal++
+          if (index < start) return false
+          if (index >= end) return true
+          out.push(
+            recent.get(index) ?? {
+              cellId: entry.cell.id,
+              kind: entry.cell.kind,
+              excerpt: excerpt(entry.cell, sourceStart, column),
+              lineIndex,
+              ...(occurrence ? { occurrence } : {}),
+            }
+          )
+          return false
+        }
+      )
     }
     return out
   }

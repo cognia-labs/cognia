@@ -20,6 +20,7 @@ import { encodeImageBlock as realEncodeImageBlock } from "../image-input"
 import { classifyRef, extractFileRefs } from "./classify"
 import { extractRichDocBlock as realExtractRich, type RichDocResult } from "./documents"
 import { resolveImageRef as realResolveImage, type ImageResolution } from "./image"
+import type { VisionProviderLookup } from "./ocr"
 import { resolvePdfRef as realResolvePdf, type PdfResolution } from "./pdf"
 import { readTextFileBlock as realReadText, type TextFileResult } from "./text-files"
 
@@ -32,9 +33,8 @@ export interface BuildAttachmentDeps {
   provider: string
   model: string
   isAnthropic: boolean
-  anthropicKey: () => string | null
-  openaiKey?: () => string | null
-  geminiKey?: () => string | null
+  /** The configured providers the OCR fallback may run on. */
+  visionProvider?: VisionProviderLookup
   encodeImageBlock?: (ref: string, cwd: string) => ImageBlock | null
   readTextFileBlock?: (ref: string, cwd: string) => TextFileResult
   extractRichDocBlock?: (ref: string, cwd: string) => Promise<RichDocResult>
@@ -99,9 +99,7 @@ export async function buildAttachmentContent(
         isAnthropic: deps.isAnthropic,
         provider: deps.provider,
         model: deps.model,
-        anthropicKey: deps.anthropicKey,
-        ...(deps.openaiKey ? { openaiKey: deps.openaiKey } : {}),
-        ...(deps.geminiKey ? { geminiKey: deps.geminiKey } : {}),
+        visionProvider: deps.visionProvider,
         readFileBytes: readBytes,
         encodeImageBlock,
       }))
@@ -112,9 +110,7 @@ export async function buildAttachmentContent(
         isAnthropic: deps.isAnthropic,
         provider: deps.provider,
         model: deps.model,
-        anthropicKey: deps.anthropicKey,
-        ...(deps.openaiKey ? { openaiKey: deps.openaiKey } : {}),
-        ...(deps.geminiKey ? { geminiKey: deps.geminiKey } : {}),
+        visionProvider: deps.visionProvider,
         readFileBytes: readBytes,
       }))
 

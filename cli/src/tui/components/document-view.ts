@@ -8,7 +8,12 @@ import { tokenizeMarkdown } from "../markdown/tokenize"
 import type { MdLine } from "../markdown/types"
 import { ansiToSpans } from "../render/ansi-spans"
 import { markdownLineSpans } from "../render/cell-terminal-block"
-import { wrapTerminalSpans, type TerminalLine } from "../render/terminal-block"
+import {
+  sanitizeTerminalText,
+  wrapTerminalSpans,
+  type TerminalLine,
+  type TerminalSpan,
+} from "../render/terminal-block"
 import type { DocumentFormat } from "../state/types"
 import {
   preparePatchLines,
@@ -96,14 +101,58 @@ export function renderPreparedDocumentLines(
   prepared: PreparedLines,
   opts: { width: number; palette?: ThemePalette; hyperlinks?: boolean }
 ): TerminalLine[] {
-  if (prepared.kind === "diff") return prepared.lines
-  const spans = prepared.lines.flatMap((line, index) => [
-    ...(index > 0 ? [{ text: "\n", style: "plain" as const }] : []),
-    ...(typeof line === "string"
-      ? ansiToSpans(line, "plain")
-      : markdownLineSpans(line, true, opts.palette, opts.width, opts.hyperlinks ?? false)),
-  ])
-  return wrapTerminalSpans(spans, opts.width)
+  return layoutDocument(prepared, opts).lines
+}
+
+/** Index visible source lines before wrapping. Word wrap can discard spaces,
+ * so concatenating the rendered rows would change the searchable text. */
+export function layoutDocument(
+  prepared: PreparedLines,
+  opts: { width: number; palette?: ThemePalette; hyperlinks?: boolean }
+): Pick<PreparedPatch, "lines" | "logicalRows"> {
+  if (prepared.kind === "diff") return prepared
+  const lines: TerminalLine[] = []
+  const logicalRows: PreparedPatch["logicalRows"] = []
+  const emit = (spans: TerminalSpan[]) => {
+    const text = spans.map((span) => span.text).join("")
+    const rows = wrapTerminalSpans(spans, opts.width)
+    const anchor: PreparedPatch["logicalRows"][number] = { text, line: lines.length }
+    if (rows.length > 1) {
+      const wraps: number[] = []
+      let offset = rows[0].plain.length
+      let lowerOffset = rows[0].plain.toLowerCase().length
+      for (let i = 1; i < rows.length; i++) {
+        const start = text.indexOf(rows[i].plain, offset)
+        lowerOffset += start - offset // only discarded spaces
+        wraps.push(lowerOffset)
+        offset = start + rows[i].plain.length
+        lowerOffset += rows[i].plain.toLowerCase().length
+      }
+      anchor.wraps = wraps
+    }
+    logicalRows.push(anchor)
+    for (const row of rows) lines.push(row)
+  }
+  for (const line of prepared.lines) {
+    const spans =
+      typeof line === "string"
+        ? ansiToSpans(line, "plain")
+        : markdownLineSpans(line, true, opts.palette, opts.width, opts.hyperlinks ?? false)
+    let physical: TerminalSpan[] = []
+    for (const span of spans) {
+      const parts = sanitizeTerminalText(span.text).split("\n")
+      for (let i = 0; i < parts.length; i++) {
+        if (i > 0) {
+          emit(physical)
+          physical = []
+        }
+        if (parts[i]) physical.push({ ...span, text: parts[i] })
+      }
+    }
+    emit(physical)
+  }
+  if (!prepared.lines.length) emit([])
+  return { lines, logicalRows }
 }
 
 /** Number of rendered lines, for scroll math. */

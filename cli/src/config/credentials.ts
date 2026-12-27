@@ -162,13 +162,17 @@ function withLockedCredentials<T>(
  * provider, every other account, AND the account's other secret kind (so
  * saving a subscription token never wipes an existing API key, and vice
  * versa). Returns the absolute path written.
+ *
+ * An API key takes the place of the address and headers the previous one was
+ * synced with, because it was not entered for them. `keepAddress` is for a
+ * prompt that replaces the key of the connection in use.
  */
 export function setCredential(
   home: string,
   providerId: string,
   secret: string,
   fsx: CredentialsFs = realCredentialsFs,
-  opts: { kind?: CredentialKind; account?: string } = {}
+  opts: { kind?: CredentialKind; account?: string; keepAddress?: boolean } = {}
 ): string {
   const kind = opts.kind ?? "apiKey"
   if (!secret.trim()) throw new Error(`${kind} must not be empty`)
@@ -178,7 +182,10 @@ export function setCredential(
     const existing: StoredProviderEntry = current.providers?.[providerId] ?? {}
     const entry: StoredProviderEntry =
       account === DEFAULT_PROVIDER_ACCOUNT
-        ? { ...existing, [kind]: secret }
+        ? {
+            ...(kind === "apiKey" && !opts.keepAddress ? withoutKey(existing) : existing),
+            [kind]: secret,
+          }
         : {
             ...existing,
             accounts: {
@@ -192,6 +199,12 @@ export function setCredential(
       fsx
     )
   })
+}
+
+/** The entry without its default account's API key, and without what belongs to that key. */
+function withoutKey(entry: StoredProviderEntry): StoredProviderEntry {
+  const { apiKey: _apiKey, baseURL: _baseURL, headers: _headers, ...rest } = entry
+  return rest
 }
 
 /** What {@link deleteCredential} removed. */
@@ -226,7 +239,7 @@ export function deleteCredential(
     if (!stored.includes(account)) return { removed: [], missing: account, stored }
     let next: StoredProviderEntry
     if (account === DEFAULT_PROVIDER_ACCOUNT) {
-      const { apiKey: _apiKey, authToken: _authToken, ...rest } = entry!
+      const { authToken: _authToken, ...rest } = withoutKey(entry!)
       next = rest
     } else {
       const accounts = { ...(entry!.accounts ?? {}) }

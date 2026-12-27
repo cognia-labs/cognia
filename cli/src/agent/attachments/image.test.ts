@@ -54,9 +54,9 @@ describe("resolveImageRef", () => {
       model: "deepseek-chat",
       readFileBytes: () => PNG,
       isFile: () => true,
-      runOcr: async () => ({ ok: false, reason: "no-anthropic-key" }),
+      runOcr: async () => ({ ok: false, reason: "no-vision-ocr-key" }),
     })
-    expect(r).toEqual({ kind: "failed", reason: "no-anthropic-key" })
+    expect(r).toEqual({ kind: "failed", reason: "no-vision-ocr-key" })
   })
 
   it("fails when the OCR-fallback image is missing on disk", async () => {

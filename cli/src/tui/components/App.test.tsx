@@ -397,13 +397,13 @@ describe("App", () => {
     }
     appendHistory.mockClear()
     const { create } = fakeSession("ok")
-    render(<App config={config} sessionId="s1" createSession={create} home="/home/u/.cognia" />)
+    render(<App config={config} sessionId="s1" createSession={create} home={isolatedHome} />)
     type("remember me")
     await act(async () => {
       submit()
       await Promise.resolve()
     })
-    expect(appendHistory).toHaveBeenCalledWith("/home/u/.cognia", "remember me")
+    expect(appendHistory).toHaveBeenCalledWith(isolatedHome, "remember me")
   })
 
   it("keeps the selected AI SDK mode on a real TUI send without an automatic threshold compact", async () => {
@@ -546,7 +546,9 @@ describe("App", () => {
         },
       ])
     const local = fakeSession("must not run")
-    render(<App config={config} sessionId="local" createSession={local.create} home="/tmp/tui" />)
+    render(
+      <App config={config} sessionId="local" createSession={local.create} home={isolatedHome} />
+    )
 
     type(`/attach --target ${targetId} --session ${sessionId}`)
     submit()
@@ -559,7 +561,7 @@ describe("App", () => {
     expect(queueAttachedHostStateAction).toHaveBeenCalledWith(
       expect.objectContaining({ runtimeTargetId: targetId, sessionId }),
       expect.objectContaining({ kind: "message.enqueue", text: "remote prompt" }),
-      expect.objectContaining({ home: "/tmp/tui" })
+      expect.objectContaining({ home: isolatedHome })
     )
   })
 
@@ -812,7 +814,7 @@ describe("App", () => {
         config={config}
         sessionId="s1"
         createSession={create}
-        home="/home/u/.cognia"
+        home={isolatedHome}
         mentionProviders={mentionProviders}
         persistSkillEnabled={(id) => enabled.push(id)}
       />
@@ -891,7 +893,7 @@ describe("App", () => {
         config={config}
         sessionId="s1"
         createSession={create}
-        home="/home/u/.cognia"
+        home={isolatedHome}
         mentionProviders={mentionProviders}
       />
     )
@@ -1003,7 +1005,7 @@ describe("App", () => {
         config={config}
         sessionId="s1"
         createSession={create}
-        home="/home/u/.cognia"
+        home={isolatedHome}
         persistToolApproval={persistToolApproval}
       />
     )
@@ -1048,7 +1050,7 @@ describe("App", () => {
         config={config}
         sessionId="s1"
         createSession={create}
-        home="/home/u/.cognia"
+        home={isolatedHome}
         persistToolApproval={persistToolApproval}
       />
     )
@@ -1068,7 +1070,7 @@ describe("App", () => {
     // on one build used to hand over every future `rm -rf` in the same click.
     await waitFor(() =>
       expect(persistToolApproval).toHaveBeenCalledWith(
-        "/home/u/.cognia",
+        isolatedHome,
         "mcp__cognia-tools__bash(chmod +x deploy.sh)",
         undefined,
         { cwd: "/work" }
@@ -2799,9 +2801,26 @@ describe("App", () => {
       submit()
       await Promise.resolve()
     })
-    expect(loadGitDiffFn).toHaveBeenCalledWith("/work", undefined)
+    expect(loadGitDiffFn).toHaveBeenCalledWith("/work", undefined, undefined, {
+      signal: expect.any(AbortSignal),
+    })
     await waitFor(() => expect(container.textContent).toContain("new.ts"))
     expect(container.textContent).not.toContain("Working tree clean")
+  })
+
+  it("cancels the running Git inventory when the review is closed", async () => {
+    const { create } = fakeSession()
+    const loadGitDiffFn = jest.fn().mockImplementation(() => new Promise(() => {}))
+    render(
+      <App config={config} sessionId="s1" createSession={create} loadGitDiffFn={loadGitDiffFn} />
+    )
+    type("/diff")
+    submit()
+    await waitFor(() => expect(loadGitDiffFn).toHaveBeenCalledTimes(1))
+    const signal: AbortSignal = loadGitDiffFn.mock.calls[0][3].signal
+    expect(signal.aborted).toBe(false)
+    act(() => __fireInput("", { escape: true }))
+    expect(signal.aborted).toBe(true)
   })
 
   it("/diff keeps the empty review open so it can be refreshed", async () => {
@@ -2924,7 +2943,7 @@ describe("App", () => {
         config={config}
         sessionId="s1"
         createSession={create}
-        home="/home/u/.cognia"
+        home={isolatedHome}
         persistStatusBar={persistStatusBar}
       />
     )
@@ -2933,7 +2952,7 @@ describe("App", () => {
       submit()
       await Promise.resolve()
     })
-    expect(persistStatusBar).toHaveBeenCalledWith("/home/u/.cognia", { theme: "dim" })
+    expect(persistStatusBar).toHaveBeenCalledWith(isolatedHome, { theme: "dim" })
     // The footer re-rendered with the dim theme (model now dimmed/gray, still shown).
     expect(container.textContent).toContain("claude-x")
   })
@@ -2949,7 +2968,7 @@ describe("App", () => {
   it("captures a `# fact` line to memory instead of sending it to the model", async () => {
     const { create, prompts } = fakeSession()
     const { container } = render(
-      <App config={config} sessionId="s1" createSession={create} home="/home/u/.cognia" />
+      <App config={config} sessionId="s1" createSession={create} home={isolatedHome} />
     )
     type("# always use pnpm")
     await act(async () => {
@@ -2976,7 +2995,7 @@ describe("App", () => {
         config={config}
         sessionId="s1"
         createSession={create}
-        home="/home/u/.cognia"
+        home={isolatedHome}
         openInEditorFn={openInEditorFn}
       />
     )
@@ -3000,7 +3019,7 @@ describe("App", () => {
         config={config}
         sessionId="s1"
         createSession={create}
-        home="/home/u/.cognia"
+        home={isolatedHome}
         persistEditor={persistEditor}
       />
     )
@@ -3009,7 +3028,7 @@ describe("App", () => {
       submit()
       await Promise.resolve()
     })
-    expect(persistEditor).toHaveBeenCalledWith("/home/u/.cognia", { command: "cursor" })
+    expect(persistEditor).toHaveBeenCalledWith(isolatedHome, { command: "cursor" })
     expect(container.textContent).toContain("Editor: cursor")
   })
 
@@ -3283,7 +3302,7 @@ describe("App", () => {
             config={planConfig}
             sessionId="s1"
             createSession={create}
-            home="/home/.cognia"
+            home={isolatedHome}
             persistPlan={persistPlan}
             openInEditorFn={async () => true}
             loadPlanFile={() => edited}
@@ -3313,7 +3332,7 @@ describe("App", () => {
           config={planConfig}
           sessionId="s1"
           createSession={create}
-          home="/home/.cognia"
+          home={isolatedHome}
           persistPlan={persistPlan}
         />
       )
@@ -3346,7 +3365,7 @@ describe("App", () => {
           config={planConfig}
           sessionId="s1"
           createSession={create}
-          home="/home/.cognia"
+          home={isolatedHome}
           persistPlan={persistPlan}
           openInEditorFn={openInEditorFn}
           ephemeral
@@ -3381,7 +3400,7 @@ describe("App", () => {
           config={planConfig}
           sessionId="s1"
           createSession={create}
-          home="/home/.cognia"
+          home={isolatedHome}
           persistPlan={persistPlan}
         />
       )
@@ -3420,7 +3439,7 @@ describe("App", () => {
           config={planConfig}
           sessionId="s1"
           createSession={create}
-          home="/home/.cognia"
+          home={isolatedHome}
           persistPlan={persistPlan}
           openInEditorFn={openInEditorFn}
           loadPlanFile={() => revised}
@@ -3464,7 +3483,7 @@ describe("App", () => {
           config={planConfig}
           sessionId="s1"
           createSession={create}
-          home="/home/.cognia"
+          home={isolatedHome}
           persistPlan={persistPlan}
         />
       )
@@ -3500,12 +3519,12 @@ describe("App", () => {
           sessionId="s1"
           createSession={create}
           trusted={false}
-          home="/home/u/.cognia"
+          home={isolatedHome}
           trustFolderFn={trustFolderFn}
         />
       )
       act(() => __fireInput("", { return: true }))
-      expect(trustFolderFn).toHaveBeenCalledWith("/home/u/.cognia", "/work")
+      expect(trustFolderFn).toHaveBeenCalledWith(isolatedHome, "/work")
       expect(container.textContent ?? "").not.toContain("Do you trust the files")
     })
 
@@ -3518,7 +3537,7 @@ describe("App", () => {
           sessionId="s1"
           createSession={create}
           trusted={false}
-          home="/home/u/.cognia"
+          home={isolatedHome}
           trustFolderFn={trustFolderFn}
           listDirs={() => ["pkg"]}
         />
@@ -3530,7 +3549,7 @@ describe("App", () => {
       await act(async () => {
         await Promise.resolve()
       })
-      expect(trustFolderFn).toHaveBeenCalledWith("/home/u/.cognia", path.resolve("/work"))
+      expect(trustFolderFn).toHaveBeenCalledWith(isolatedHome, path.resolve("/work"))
       const text = container.textContent ?? ""
       expect(text).not.toContain("Choose a folder")
       expect(text).not.toContain("Do you trust the files")
@@ -3595,7 +3614,7 @@ describe("App", () => {
           config={bypassConfig}
           sessionId="s1"
           createSession={create}
-          home="/home/u/.cognia"
+          home={isolatedHome}
           persistConfig={persistFn}
         />
       )
@@ -3614,7 +3633,7 @@ describe("App", () => {
           config={bypassConfig}
           sessionId="s1"
           createSession={create}
-          home="/home/u/.cognia"
+          home={isolatedHome}
           persistConfig={persistFn}
         />
       )
@@ -3633,7 +3652,7 @@ describe("App", () => {
           config={bypassConfig}
           sessionId="s1"
           createSession={create}
-          home="/home/u/.cognia"
+          home={isolatedHome}
           persistConfig={persistFn}
         />
       )
@@ -3985,7 +4004,12 @@ it("updates an open MCP panel from session evidence without another command", as
 })
 
 describe("attached Host turn boundaries", () => {
-  beforeEach(() => __resetInk())
+  let hostHome: string
+  beforeEach(() => {
+    __resetInk()
+    hostHome = fs.mkdtempSync(path.join(os.tmpdir(), "cognia-host-test-"))
+  })
+  afterEach(() => fs.rmSync(hostHome, { force: true, recursive: true }))
   it("drains follow-ups after completion and routes /clear back to local turns", async () => {
     const targetId = "target-a"
     const sessionId = "session-a"
@@ -4043,7 +4067,7 @@ describe("attached Host turn boundaries", () => {
         config={config}
         sessionId="local"
         createSession={local.create}
-        home="/tmp/tui"
+        home={hostHome}
         clearScreen={() => {}}
       />
     )
@@ -4056,15 +4080,45 @@ describe("attached Host turn boundaries", () => {
     type("second")
     submit()
     expect(intents).toHaveLength(1)
+    let revision = 0
     const ended = (turnId: string) =>
-      act(() =>
+      act(() => {
+        const { actionId, clientId, action } = intents.at(-1)!
+        events.onHostStateEvent?.({
+          mutation: {
+            kind: "message.queued",
+            revision: ++revision,
+            draftRevision: revision,
+            message: {
+              actionId,
+              clientId,
+              messageId: actionId,
+              text: action.kind === "message.enqueue" ? action.text : "",
+              attachments: [],
+            },
+            operation: {
+              kind: "message.enqueue",
+              actionId,
+              clientId,
+              createdAt: 1,
+              updatedAt: 1,
+              status: "accepted",
+            },
+          },
+        } as never)
+        events.onHostStateEvent?.({
+          mutation: { kind: "turn.started", revision: ++revision, turnId, startedAt: revision },
+        } as never)
         events.onAgentEvent?.({
           sessionId,
           turnId,
           eventId: turnId,
           event: { kind: "lifecycle", phase: "ended" },
         } as never)
-      )
+        events.onHostStateEvent?.({
+          mutation: { kind: "turn.settled", revision: ++revision, turn: "completed" },
+        } as never)
+      })
     ended("turn-1")
     await waitFor(() =>
       expect(intents[1]?.action).toMatchObject({
@@ -4086,7 +4140,12 @@ describe("attached Host turn boundaries", () => {
 })
 
 describe("attached Host owns the conversation on screen", () => {
-  beforeEach(() => __resetInk())
+  let hostHome: string
+  beforeEach(() => {
+    __resetInk()
+    hostHome = fs.mkdtempSync(path.join(os.tmpdir(), "cognia-host-test-"))
+  })
+  afterEach(() => fs.rmSync(hostHome, { force: true, recursive: true }))
   afterEach(() => {
     jest.mocked(attachLocalHost).mockReset()
     jest.mocked(queueAttachedHostStateAction).mockReset()
@@ -4144,7 +4203,7 @@ describe("attached Host owns the conversation on screen", () => {
     const host = attachedHost()
     const local = countingSession()
     const { container } = render(
-      <App config={config} sessionId="local" createSession={local.create} home="/tmp/tui" />
+      <App config={config} sessionId="local" createSession={local.create} home={hostHome} />
     )
     type("kept local turn")
     submit()
@@ -4180,7 +4239,7 @@ describe("attached Host owns the conversation on screen", () => {
       close: async () => {},
     })
     const { container } = render(
-      <App config={config} sessionId="local" createSession={create} home="/tmp/tui" />
+      <App config={config} sessionId="local" createSession={create} home={hostHome} />
     )
     type("slow local turn")
     submit()
@@ -4213,7 +4272,7 @@ describe("attached Host owns the conversation on screen", () => {
         trusted
         createSession={local.create}
         connectBackendFn={connectBackendFn}
-        home="/tmp/tui"
+        home={hostHome}
       />
     )
     await waitFor(() => expect(connectBackendFn).toHaveBeenCalled())

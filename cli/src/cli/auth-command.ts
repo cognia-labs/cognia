@@ -21,8 +21,8 @@ import {
   describeProviderCredentials as defaultDescribe,
   fsReader,
   resolveHome,
-  type ProviderCredentialSource,
 } from "../config/load"
+import type { ProviderCredentialSource } from "../config/provider-connection"
 import {
   setCredential as defaultSet,
   deleteCredential as defaultDelete,
@@ -65,11 +65,19 @@ function describeSource(source: ProviderCredentialSource): string {
   }
 }
 
-/** The source a run uses for each kind: the last one applied. */
+/** The source a run uses for each kind: the last one that may go to its address. */
 function effective(sources: ProviderCredentialSource[]): ProviderCredentialSource[] {
   const byKind = new Map<string, ProviderCredentialSource>()
-  for (const source of sources) byKind.set(source.kind, source)
+  for (const source of sources) if (!source.withheldFrom) byKind.set(source.kind, source)
   return [...byKind.values()]
+}
+
+/** Why a stored or configured secret is left out, so "none" is not a riddle. */
+function describeWithheld(sources: ProviderCredentialSource[]): string {
+  return sources
+    .filter((source) => source.withheldFrom)
+    .map((source) => `${describeSource(source)} was not saved for ${source.withheldFrom}`)
+    .join("; ")
 }
 
 export async function authCommand(args: ParsedArgs, deps: AuthDeps = {}): Promise<number> {
@@ -161,9 +169,10 @@ export async function authCommand(args: ParsedArgs, deps: AuthDeps = {}): Promis
             ` to ${path}\n`
         )
         // Say which secret a run takes instead, when it is not this one.
-        const used = effective(describeCredentials()[provider] ?? []).find(
-          (source) => source.kind === kind
-        )
+        const described = describeCredentials()[provider] ?? []
+        const withheld = describeWithheld(described)
+        if (withheld) out.write(`  note: not used by a run here: ${withheld}\n`)
+        const used = effective(described).find((source) => source.kind === kind)
         if (used && !(used.layer === "credentials" && used.account?.name === account))
           out.write(`  note: runs use the ${describeSource(used)} instead\n`)
         return 0
@@ -191,6 +200,7 @@ export async function authCommand(args: ParsedArgs, deps: AuthDeps = {}): Promis
           layer: source.layer,
           origin: source.origin,
           ...(source.account ? { account: source.account.name } : {}),
+          ...(source.withheldFrom ? { withheldFrom: source.withheldFrom } : {}),
         })
         out.json({
           providers: Object.fromEntries(
@@ -199,6 +209,7 @@ export async function authCommand(args: ParsedArgs, deps: AuthDeps = {}): Promis
               {
                 accounts: (accounts[id] ?? []).map(({ name, kinds }) => ({ name, kinds })),
                 used: effective(sources[id] ?? []).map(origin),
+                withheld: (sources[id] ?? []).filter((source) => source.withheldFrom).map(origin),
               },
             ])
           ),
@@ -233,6 +244,8 @@ export async function authCommand(args: ParsedArgs, deps: AuthDeps = {}): Promis
         out.write(
           `  ${id}: ${used.length > 0 ? used.map(describeSource).join("; ") : "none"}${unchosen}\n`
         )
+        const withheld = describeWithheld(sources[id] ?? [])
+        if (withheld) out.write(`    not used here: ${withheld}\n`)
       }
       return 0
     }
@@ -259,7 +272,7 @@ export async function authCommand(args: ParsedArgs, deps: AuthDeps = {}): Promis
             : `No stored credentials for "${provider}"\n`
         )
         const remaining = (describeCredentials()[provider] ?? []).filter(
-          (source) => source.layer !== "credentials"
+          (source) => source.layer !== "credentials" && !source.withheldFrom
         )
         if (remaining.length > 0) {
           out.write(

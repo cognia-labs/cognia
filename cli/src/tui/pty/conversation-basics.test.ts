@@ -14,6 +14,47 @@ const maybe = nodePtyAvailable() ? describe : describe.skip
 maybe("conversation: startup and basic exchange", () => {
   jest.setTimeout(90_000)
 
+  it("submits adjacent collapsed pastes in one terminal read without aliases", async () => {
+    const first = "A\na\na\na\na"
+    const second = "B\nb\nb\nb\nb"
+    const paste = (text: string) => "\x1b[200~" + text + "\x1b[201~"
+    const result = await runConversation(
+      { scenario: { turns: [{ steps: [{ kind: "text", delta: "pastes received" }] }] } },
+      async (session) => {
+        await session.raw(paste(first) + paste(second) + "\r")
+        await session.waitForText("pastes received")
+      }
+    )
+    expect(result.record.prompts).toEqual([first + second])
+  })
+
+  it("parks and restores a collapsed draft across a second turn", async () => {
+    const body = "first\na\nb\nc\nd"
+    const result = await runConversation(
+      {
+        scenario: {
+          turns: [
+            { steps: [{ kind: "text", delta: "other done" }] },
+            { steps: [{ kind: "text", delta: "draft done" }] },
+          ],
+        },
+      },
+      async (session) => {
+        await session.raw("\x1b[200~" + body + "\x1b[201~")
+        await session.waitForText("[Pasted 5 lines #0]")
+        await session.raw("\x18\x0b")
+        await session.waitForText("draft stashed")
+        await session.send("other")
+        await session.waitForText("other done")
+        await session.raw("\x18\x0b")
+        await session.waitForText("[Pasted 5 lines #0]")
+        await session.press("enter")
+        await session.waitForText("draft done")
+      }
+    )
+    expect(result.record.prompts).toEqual(["other", body])
+  })
+
   it("opens with the composer ready and no transcript", async () => {
     await runConversation({ scenario: {} }, async (session) => {
       await session.waitForText("Ask, run /commands")

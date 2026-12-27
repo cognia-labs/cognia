@@ -27,12 +27,13 @@ import { readProjectLspFile } from "@/lib/lsp/project-file-reader"
 import { resolveHome } from "./load"
 
 import type { ProviderSettingsEntry } from "@/lib/ai/provider-consumption"
-import type { ProviderModelDiscoveryEntry } from "@cognia/provider-types/provider"
 import {
   getBuiltInProviderDefaultBaseURL,
   isBuiltInProviderId,
 } from "@cognia/provider-types/built-in-provider-catalog"
+import { claudeCodeBaseURL } from "@cognia/provider-types/provider-protocol"
 import { generateDefaultMappings } from "@cognia/provider-routing"
+import { tierRankingInput } from "@cognia/provider-routing/build-preview-engine"
 import type { ModelMapping } from "@cognia/provider-types/model-mapping"
 import {
   DEFAULT_ROUTER_FUSION_ENABLED,
@@ -123,9 +124,27 @@ export interface ToBuildContextParams {
   now?: number
 }
 
-/** A provider entry plus the model rows window lookups read off it. */
+type DeclaredModelWindow = ReturnType<typeof declaredModelWindows>[number]
+
+/** A provider entry plus what the user declared about its models. */
 type CliProviderSettingsEntry = ProviderSettingsEntry & {
-  discoveredModels?: ProviderModelDiscoveryEntry[]
+  customModelMetadata?: Record<string, DeclaredModelWindow>
+}
+
+/** Declared windows as model metadata, which every window lookup ranks first. */
+function windowMetadata(
+  config: ResolvedConfig,
+  providerId: string,
+  activeModel: string | undefined
+): Pick<CliProviderSettingsEntry, "customModelMetadata"> {
+  const windows = declaredModelWindows(
+    config,
+    providerId,
+    providerId === config.provider ? activeModel : undefined
+  )
+  return windows.length > 0
+    ? { customModelMetadata: Object.fromEntries(windows.map((row) => [row.id, row])) }
+    : {}
 }
 
 /** Build the `providerSettings` map the credential resolver reads. */
@@ -156,6 +175,7 @@ function buildProviderSettings(
       enabled: true,
       ...(bearer ? { apiKey: bearer } : {}),
       ...(baseURL ? { baseURL } : {}),
+      ...(p.headers ? { customHeaders: p.headers } : {}),
       ...(p.model ? { defaultModel: p.model } : {}),
       // Wire-protocol override for non-anthropic built-ins — mirrors the
       // desktop settings' apiProtocol selector (Part 2 of the baseURL fix).
@@ -167,20 +187,14 @@ function buildProviderSettings(
       ...(p.protocol && id !== "anthropic" && isBuiltInProviderId(id)
         ? { apiProtocol: p.protocol }
         : {}),
-    }
-    // A declared context window reaches the compaction budget the way the
-    // desktop's live `/models` discovery does: as a discovered model row,
-    // which outranks the static catalog. Custom ids carry theirs on the
-    // custom provider below instead.
-    if (!(p.protocol && !isBuiltInProviderId(id))) {
-      const windows = declaredModelWindows(
-        config,
-        id,
-        id === config.provider ? activeModel : undefined
-      )
-      if (windows.length > 0) out[id]!.discoveredModels = windows
+      // A custom provider carries its windows on its own definition below. Not
+      // as `discoveredModels`: that list says which models the provider has.
+      ...(p.protocol && !isBuiltInProviderId(id) ? {} : windowMetadata(config, id, activeModel)),
     }
   }
+  // Settings without an Anthropic row mean "on", because the desktop signs in
+  // on its own. Here an unnamed provider has no login at all.
+  if (!out.anthropic && config.provider !== "anthropic") out.anthropic = { enabled: false }
   return out
 }
 
@@ -197,26 +211,16 @@ function buildCustomProviders(
 ): AppSettings["customProviders"] {
   const customs = Object.entries(config.providers)
     .filter(([id, p]) => p.protocol && !isBuiltInProviderId(id))
-    .map(([id, p]) => {
-      // Declared windows ride as the custom provider's per-model metadata,
-      // which every window lookup (`resolveModelMeta`) ranks first.
-      const windows = declaredModelWindows(
-        config,
-        id,
-        id === config.provider ? activeModel : undefined
-      )
-      return {
-        id,
-        name: id,
-        protocol: p.protocol,
-        ...(p.baseURL ? { baseURL: p.baseURL } : {}),
-        ...(p.apiKey ? { apiKey: p.apiKey } : {}),
-        ...(p.model ? { defaultModel: p.model } : {}),
-        ...(windows.length > 0
-          ? { customModelMetadata: Object.fromEntries(windows.map((row) => [row.id, row])) }
-          : {}),
-      }
-    })
+    .map(([id, p]) => ({
+      id,
+      name: id,
+      protocol: p.protocol,
+      ...(p.baseURL ? { baseURL: p.baseURL } : {}),
+      ...(p.apiKey ? { apiKey: p.apiKey } : {}),
+      ...(p.headers ? { customHeaders: p.headers } : {}),
+      ...(p.model ? { defaultModel: p.model } : {}),
+      ...windowMetadata(config, id, activeModel),
+    }))
   return customs.length ? (customs as unknown as AppSettings["customProviders"]) : undefined
 }
 
@@ -302,7 +306,11 @@ export function buildSearchAppSettings(config: ResolvedConfig): Partial<AppSetti
  * this is `{}` for non-Anthropic providers.
  */
 function buildPreloadedEnv(config: ResolvedConfig): Record<string, string> {
-  if (config.provider !== "anthropic") return {}
+  return config.provider === "anthropic" ? claudeCodeCredentialEnv(config) : {}
+}
+
+/** What Claude Code reads for the configured Anthropic connection. */
+export function claudeCodeCredentialEnv(config: ResolvedConfig): Record<string, string> {
   const p = config.providers.anthropic
   const env: Record<string, string> = {}
   // A subscription token authenticates the native agent SDK without a metered
@@ -310,7 +318,12 @@ function buildPreloadedEnv(config: ResolvedConfig): Record<string, string> {
   // along so an explicit key can override per the SDK's own precedence.
   if (p?.authToken) env.CLAUDE_CODE_OAUTH_TOKEN = p.authToken
   if (p?.apiKey) env.ANTHROPIC_API_KEY = p.apiKey
-  if (p?.baseURL) env.ANTHROPIC_BASE_URL = p.baseURL
+  const root = claudeCodeBaseURL(p?.baseURL)
+  if (root) env.ANTHROPIC_BASE_URL = root
+  if (p?.headers)
+    env.ANTHROPIC_CUSTOM_HEADERS = Object.entries(p.headers)
+      .map(([name, value]) => `${name}: ${value}`)
+      .join("\n")
   return env
 }
 
@@ -413,9 +426,16 @@ function parseRoleModelOverride(
  * Shared between `toBuildContext` and `/council` so both resolve identical aliases.
  */
 export function buildCliModelMappings(config: ResolvedConfig, now = Date.now()): ModelMapping[] {
-  const providerIds = new Set(Object.keys(config.providers))
-  if (config.provider) providerIds.add(config.provider)
-  const base = generateDefaultMappings(providerIds)
+  const base = generateDefaultMappings(
+    tierRankingInput({
+      defaultProvider: config.provider,
+      providerSettings: buildProviderSettings(
+        config,
+        config.model
+      ) as unknown as AppSettings["providerSettings"],
+      customProviders: buildCustomProviders(config, config.model),
+    })
+  )
   const overrides = config.routerFusion?.models
   if (!overrides) return base
   const byAlias = new Map<string, ModelMapping>(base.map((m) => [m.alias, m]))

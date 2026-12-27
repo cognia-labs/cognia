@@ -51,7 +51,7 @@ describe("contextTokens", () => {
         contextInputTokens: 96_000,
         cacheReadInputTokens: 90_000,
       })
-    ).toBe(186_000)
+    ).toBe(96_000)
   })
 })
 
@@ -310,7 +310,28 @@ describe("cache summaries", () => {
     })
   })
 
-  it("uses the last AI SDK leg for current-window cache composition", () => {
+  it("counts a cache-inclusive last request just once", () => {
+    const usage = {
+      inputTokens: 6000,
+      contextInputTokens: 96000,
+      cacheReadInputTokens: 90000,
+      outputTokens: 100,
+    }
+    expect(cacheSummary(usage)).toMatchObject({
+      freshTokens: 6000,
+      promptTokens: 96000,
+      hitRate: 0.9375,
+    })
+    expect(contextComposition(usage)).toEqual({
+      fresh: 6000,
+      cacheRead: 90000,
+      cacheCreation: 0,
+      output: 100,
+    })
+    expect(contextTokens(usage)).toBe(96100)
+  })
+
+  it("uses whole-turn counters together for the turn cache breakdown", () => {
     expect(
       cacheSummary({
         inputTokens: 423_000,
@@ -318,10 +339,10 @@ describe("cache summaries", () => {
         cacheReadInputTokens: 90_000,
       })
     ).toMatchObject({
-      promptTokens: 186_000,
+      promptTokens: 513_000,
       reusedTokens: 90_000,
-      freshTokens: 96_000,
-      hitRate: 90_000 / 186_000,
+      freshTokens: 423_000,
+      hitRate: 90_000 / 513_000,
     })
   })
 
@@ -360,14 +381,14 @@ describe("contextComposition", () => {
       output: 0,
     })
   })
-  it("uses current-window fresh input when multi-leg billing totals are present", () => {
+  it("keeps fresh input in the same scope as the reported multi-leg cache totals", () => {
     expect(
       contextComposition({
         inputTokens: 423_000,
         contextInputTokens: 96_000,
         cacheReadInputTokens: 90_000,
       }).fresh
-    ).toBe(96_000)
+    ).toBe(423_000)
   })
 })
 

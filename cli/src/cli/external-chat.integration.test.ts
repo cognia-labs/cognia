@@ -20,6 +20,13 @@ jest.mock("@/lib/ai/agent/external/config/presets", () => ({
 import { invoke } from "@tauri-apps/api/core"
 import { listen } from "@tauri-apps/api/event"
 
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { stopTaskScheduler } from "@/lib/scheduler/task-scheduler"
+import { __resetPluginTelemetryForTesting } from "@/lib/plugin/telemetry/recorder"
+import { disposeOpenCliDb } from "../db/bootstrap"
+import { __disposeCliBackgroundJournalForTesting } from "../agent/subagent-background-tasks"
 import { DEFAULT_PERMISSION_CHOICES } from "../tui/components/overlays/PermissionOverlay"
 import { createGateController, runTurn } from "../tui/hooks/turn-engine"
 import { createInitialState } from "../tui/state/initial"
@@ -40,11 +47,22 @@ describe("external chat integration", () => {
   // so the external-agent process plane refuses to start a stdio agent and the
   // turn never reaches the backend at all. Going through the real bootstrap
   // seam keeps this a test of the product's own host detection.
+  const previousHome = process.env.COGNIA_HOME
+  let home: string
   beforeAll(() => {
+    home = mkdtempSync(join(tmpdir(), "cli-external-"))
+    process.env.COGNIA_HOME = home
     markCliHostProcess()
   })
 
-  afterAll(() => {
+  afterAll(async () => {
+    stopTaskScheduler()
+    __resetPluginTelemetryForTesting()
+    await __disposeCliBackgroundJournalForTesting()
+    await disposeOpenCliDb()
+    if (previousHome === undefined) delete process.env.COGNIA_HOME
+    else process.env.COGNIA_HOME = previousHome
+    rmSync(home, { recursive: true, force: true })
     delete (globalThis as Record<string, unknown>).__COGNIA_CLI__
   })
 

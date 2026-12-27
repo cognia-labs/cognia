@@ -38,6 +38,7 @@ export function MentionPalette({
   width,
   loading = false,
   loadingLabel = "loading…",
+  errorLabel,
 }: {
   /** Already flattened in group order (see {@link orderByGroup}). */
   candidates: MentionCandidate[]
@@ -51,10 +52,12 @@ export function MentionPalette({
   loading?: boolean
   /** Wording for the in-flight affordance (e.g. `loading skills…`). */
   loadingLabel?: string
+  errorLabel?: string
 }) {
   const theme = useTheme()
+  const status = errorLabel ? "  ! " + errorLabel : loading ? "  ↻ " + loadingLabel : null
   if (candidates.length === 0) {
-    if (!loading) return null
+    if (!status) return null
     return (
       <Box
         flexDirection="column"
@@ -64,8 +67,7 @@ export function MentionPalette({
         width={width}
       >
         <Text color={theme.muted} dimColor>
-          {"  ↻ "}
-          {loadingLabel}
+          {status}
         </Text>
       </Box>
     )
@@ -112,11 +114,8 @@ export function MentionPalette({
       </Text>
       {/* Fixed preview / loading slot — never changes the popup height. */}
       <Text color={theme.muted} dimColor wrap="truncate-end">
-        {loading
-          ? `  ↻ ${loadingLabel}`
-          : view.preview?.hint
-            ? `  ${truncateToWidth(view.preview.hint, previewWidth)}`
-            : " "}
+        {status ??
+          (view.preview?.hint ? `  ${truncateToWidth(view.preview.hint, previewWidth)}` : " ")}
       </Text>
     </Box>
   )

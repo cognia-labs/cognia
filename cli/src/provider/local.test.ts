@@ -65,6 +65,18 @@ describe("cliProviderSettingsSnapshot", () => {
     ])
   })
 
+  it("keeps the headers a key was synced with", () => {
+    const { providers, customProviders } = cliProviderSettingsSnapshot({
+      ...CONFIG,
+      providers: {
+        openai: { apiKey: "k", baseURL: "https://relay.test/v1", headers: { "X-Tenant": "acme" } },
+        "my-vllm": { apiKey: "k", baseURL: "http://10.0.0.5/v1", headers: { "X-Tenant": "acme" } },
+      },
+    })
+    expect(providers.openai).toMatchObject({ customHeaders: { "X-Tenant": "acme" } })
+    expect(customProviders).toMatchObject([{ customHeaders: { "X-Tenant": "acme" } }])
+  })
+
   it("speaks gemini to the settings entry for a google built-in", () => {
     expect(snapshot.providers.google).toEqual({ enabled: true, apiKey: "g", apiProtocol: "gemini" })
   })

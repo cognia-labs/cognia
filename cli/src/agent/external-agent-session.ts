@@ -157,8 +157,10 @@ export function bindExternalTurnSkillScope(
     deps.release(input.sessionId)
   }
 }
+import { isGenuineOpenAiEndpoint } from "@cognia/provider-types/provider-protocol"
 import { visibleBuiltinTools, visibleHostTools } from "./tool-host/policy"
 import { canHostCogniaTools } from "../tui/runtime/backend-capabilities"
+import { createCliTranslator } from "../tui/i18n"
 import { CONTEXT_RESTART_NOTICE } from "../tui/runtime/context-lifecycle"
 import {
   externalPromptText,
@@ -166,6 +168,8 @@ import {
   type ExternalPromptResult,
 } from "./external-prompt"
 import { buildAttachmentContent } from "./attachments/build"
+import { visionProvidersOf } from "./attachments/ocr"
+import { claudeCodeCredentialEnv } from "../config/to-build-context"
 import { clearCliSubagentContext } from "./subagent-dispatch"
 import type { PermissionResponder } from "./permission-gate"
 import { canonicalFromCapture, createEnvelopeEmitter } from "./runtime/turn-events"
@@ -377,6 +381,7 @@ export interface ExternalAgentSessionParams {
      * whether the protocol can carry Cognia's bridge at all. */
     capabilities?: {
       features?: unknown
+      resume?: boolean
       negotiated?: import("@cognia/plugin-contract/types/agent/external-agent").AcpCapabilities
     }
   }
@@ -509,16 +514,13 @@ export function externalAgentCredentialEnv(
       ...(credential?.apiKey
         ? { OPENAI_API_KEY: credential.apiKey, CODEX_API_KEY: credential.apiKey }
         : {}),
+      // The launch turns a relay's address into Codex configuration.
+      ...(credential?.baseURL && !isGenuineOpenAiEndpoint(credential.baseURL)
+        ? { OPENAI_BASE_URL: credential.baseURL }
+        : {}),
     }
   }
-  if (presetId === "claude-code") {
-    const credential = config.providers.anthropic
-    return {
-      ...(credential?.authToken ? { CLAUDE_CODE_OAUTH_TOKEN: credential.authToken } : {}),
-      ...(credential?.apiKey ? { ANTHROPIC_API_KEY: credential.apiKey } : {}),
-      ...(credential?.baseURL ? { ANTHROPIC_BASE_URL: credential.baseURL } : {}),
-    }
-  }
+  if (presetId === "claude-code") return claudeCodeCredentialEnv(config)
   if (
     ["deepseek-harness-readonly", "deepseek-harness-workspace", "deepseek-harness-acp"].includes(
       presetId
@@ -722,8 +724,7 @@ export function createExternalAgentSession(params: ExternalAgentSessionParams): 
           provider: params.config.provider ?? "external",
           model: "",
           isAnthropic: false,
-          anthropicKey: () =>
-            params.config.providers["anthropic"]?.apiKey ?? process.env.ANTHROPIC_API_KEY ?? null,
+          visionProvider: visionProvidersOf(params.config),
         }),
       signal: lifetime.signal,
     })
@@ -745,9 +746,13 @@ export function createExternalAgentSession(params: ExternalAgentSessionParams): 
   // session instead of silently starting an empty one behind a full transcript.
   // Only a link from the SAME backend is usable — no agent can load another's.
   const recordedLink = readExternalLink(home, sessionId, params.transcriptFs)
-  let externalSessionId = isResumableLink(recordedLink, backend)
-    ? recordedLink.externalSessionId
-    : undefined
+  // Reopening an id from another process requires session loading. This does
+  // not restrict reuse of an id created on the current live connection.
+  const canReopen = params.connection?.capabilities?.resume ?? negotiated?.multiTurn
+  let externalSessionId =
+    canReopen !== false && isResumableLink(recordedLink, backend)
+      ? recordedLink.externalSessionId
+      : undefined
   let permissionMode = normalizePermissionMode(params.config.permissionMode)
   // The tool host for the CURRENT protocol session. Torn down and rebuilt when
   // the context version changes, so a bridge can never outlive the context it
@@ -910,6 +915,7 @@ export function createExternalAgentSession(params: ExternalAgentSessionParams): 
     if (closed) throw new Error("agent session is closed")
     await manager.addAgent(config)
     negotiated = manager.getAgentCapabilities?.(agentId) ?? negotiated
+    if (negotiated?.multiTurn === false) externalSessionId = undefined
     supportsMcp = canHostCogniaTools(negotiated, config.protocol)
     initialized = true
   }
@@ -1770,7 +1776,7 @@ export function createExternalAgentSession(params: ExternalAgentSessionParams): 
               now: () => new Date(now()),
             })
           : undefined
-        if (restarted) {
+        if (restarted && turnNumber > 0) {
           const action = { type: "NOTICE" as const, message: CONTEXT_RESTART_NOTICE }
           if (envelopeEmitter) envelopeEmitter.emit(actionToCanonicalEvent(action))
           else opts.onAction?.(action)
@@ -1858,6 +1864,21 @@ export function createExternalAgentSession(params: ExternalAgentSessionParams): 
                 .map((entry) => `${entry.role}: ${entry.content}`)
                 .join("\n\n")
             : undefined
+        // At resume time the context version and visibility filter were still
+        // unknown. Report the actual adapter payload once they are resolved.
+        if (
+          turnNumber === 0 &&
+          conversationHistory !== undefined &&
+          (recordedLink || personalHistory.entries.length > 0)
+        ) {
+          const t = createCliTranslator(params.config.locale, "cliUiRewind")
+          const action = {
+            type: "NOTICE" as const,
+            message: t(conversationHistory ? "replaying" : "resumeEmpty", { backend }),
+          }
+          if (envelopeEmitter) envelopeEmitter.emit(actionToCanonicalEvent(action))
+          else opts.onAction?.(action)
+        }
         const persistedPrompt = opts.canonicalPrompt ?? prompt
         appendTranscript(
           home,

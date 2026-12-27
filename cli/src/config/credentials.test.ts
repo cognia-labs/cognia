@@ -90,6 +90,26 @@ describe("setCredential", () => {
     expect(parsed.providers.anthropic.authToken).toBe("oauth-tok")
   })
 
+  it("does not send a new key to the address the previous one was synced with", () => {
+    const synced = {
+      apiKey: "relay",
+      baseURL: "https://relay.test/v1",
+      headers: { "X-Tenant": "acme" },
+      authToken: "tok",
+    }
+    const store = (opts: Parameters<typeof setCredential>[4]) => {
+      const m = memFs({
+        [credentialsPath(HOME)]: JSON.stringify({ providers: { openai: synced } }),
+      })
+      setCredential(HOME, "openai", "new", m.fsx, opts)
+      return JSON.parse(m.files.get(credentialsPath(HOME))!).providers.openai
+    }
+    expect(store({})).toEqual({ apiKey: "new", authToken: "tok" })
+    // The prompt of a running session replaces the key of the connection in use.
+    expect(store({ keepAddress: true })).toEqual({ ...synced, apiKey: "new" })
+    expect(store({ kind: "authToken" })).toEqual({ ...synced, authToken: "new" })
+  })
+
   it("rejects an empty key", () => {
     const m = memFs()
     expect(() => setCredential(HOME, "anthropic", "   ", m.fsx)).toThrow(/must not be empty/)
@@ -130,6 +150,22 @@ describe("deleteCredential", () => {
     const parsed = JSON.parse(m.files.get(credentialsPath(HOME))!)
     expect(parsed.providers.anthropic).toBeUndefined()
     expect(parsed.providers.openai.apiKey).toBe("o")
+  })
+
+  it("removes the key's address and headers with it", () => {
+    const m = memFs({
+      [credentialsPath(HOME)]: JSON.stringify({
+        providers: {
+          openai: { apiKey: "o", baseURL: null, headers: { "X-Tenant": "acme" } },
+          groq: { apiKey: "g", baseURL: null, accounts: { work: { apiKey: "w" } } },
+        },
+      }),
+    })
+    deleteCredential(HOME, "openai", m.fsx)
+    deleteCredential(HOME, "groq", m.fsx)
+    expect(JSON.parse(m.files.get(credentialsPath(HOME))!).providers).toEqual({
+      groq: { accounts: { work: { apiKey: "w" } } },
+    })
   })
 
   it("is a no-op when the provider has no stored key", () => {

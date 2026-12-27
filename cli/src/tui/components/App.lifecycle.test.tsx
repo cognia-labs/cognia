@@ -12,7 +12,10 @@ import path from "node:path"
 import { act, render, waitFor } from "@testing-library/react"
 import { __fireInput, __resetInk } from "ink"
 
+import { readExternalLink, writeExternalLink } from "../../agent/external-session-link"
+import { trustFolder } from "../../config/trusted-folders"
 import { App } from "./App"
+import { createCheckpointStore, realCheckpointFs } from "../runtime/checkpoint-store"
 import { TuiInputProvider } from "../input/input-router"
 import { DEFAULT_RESOLVED_CONFIG, type ResolvedConfig } from "../../config/schema"
 import type { CreateSession } from "../hooks/useAgentSession"
@@ -113,14 +116,16 @@ beforeEach(() => {
   home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "cognia-lifecycle-")))
   process.env.COGNIA_HOME = home
 })
+const testHomes: string[] = []
 afterEach(() => {
-  fs.rmSync(home, { recursive: true, force: true })
+  testHomes.push(home)
 })
 afterAll(async () => {
   if (previousHome === undefined) delete process.env.COGNIA_HOME
   else process.env.COGNIA_HOME = previousHome
   await __disposeCliBackgroundJournalForTesting()
   await disposeOpenCliDb()
+  for (const dir of testHomes) fs.rmSync(dir, { recursive: true, force: true })
 })
 
 function setup(extra: Partial<React.ComponentProps<typeof App>> = {}) {
@@ -248,6 +253,54 @@ describe("App session lifecycle", () => {
     expect(fs.existsSync(path.join(home, "checkpoints", "old"))).toBe(false)
     expect(fs.existsSync(path.join(home, "sessions", "old.external.json"))).toBe(false)
     expect(JSON.parse(fs.readFileSync(settings, "utf8"))).toEqual([])
+  })
+
+  it.each([true, false])(
+    "gates even an automatic launch prompt on acknowledgement, resume=%s",
+    async (resume) => {
+      if (resume) saveTurn("saved")
+      const app = setup({
+        config: {
+          ...config,
+          cwd: home,
+          permissionMode: "bypassPermissions",
+          bypassConfirmation: "ask",
+        },
+        sessionOnlyPermissionMode: "bypassPermissions",
+        initialCommand: resume ? "/resume saved" : undefined,
+        initialPrompt: "after-ack",
+      })
+      await act(async () => {})
+      expect(app.prompts).toEqual([])
+      expect(app.container.textContent).toContain("Enable bypassPermissions")
+      submit()
+      await waitFor(() => expect(app.prompts).toEqual([[resume ? "saved" : "one", "after-ack"]]))
+      expect(app.args[0].config.permissionMode).toBe("bypassPermissions")
+      await waitFor(() =>
+        expect(app.container.textContent).toContain(resume ? "answer-saved" : "answer-one")
+      )
+    }
+  )
+
+  it("declines bypass before launching the first prompt in Chinese", async () => {
+    const app = setup({
+      config: {
+        ...config,
+        cwd: home,
+        locale: "zh-CN",
+        permissionMode: "bypassPermissions",
+        bypassConfirmation: "ask",
+      },
+      sessionOnlyPermissionMode: "bypassPermissions",
+      initialPrompt: "safe-launch",
+    })
+    await act(async () => {})
+    expect(app.container.textContent).toContain("确认启用 bypassPermissions")
+    expect(app.prompts).toEqual([])
+    act(() => __fireInput("", { escape: true }))
+    await waitFor(() => expect(app.prompts).toEqual([["one", "safe-launch"]]))
+    expect(app.args[0].config.permissionMode).toBe("default")
+    await waitFor(() => expect(app.container.textContent).toContain("answer-one"))
   })
 
   it("runs the launch prompt once, even after its pane closes (T05)", async () => {
@@ -446,4 +499,106 @@ describe("editing an earlier message (G04)", () => {
     expect(readTranscript(home, "two", tx)).toHaveLength(2)
     expect(fs.existsSync(path.join(home, "sessions"))).toBe(false)
   })
+})
+
+it("deletes only the selected transient session, even with a matching persistent id (S01)", async () => {
+  saveTurn("one")
+  const tx = createTransientTranscriptFs()
+  appendTranscript(home, "one", { role: "user", content: "private-1" }, tx)
+  appendTranscript(home, "one", { role: "assistant", content: "private-2" }, tx)
+  const app = setup({ initialCommand: "/resume one", transcriptFs: tx, ephemeral: true })
+  await waitFor(() => expect(app.container.textContent).toContain("private-2"))
+  focusSidebar()
+  type("dd")
+  await waitFor(() => expect(app.closed).toContain("one"))
+  expect(readTranscript(home, "one")).toHaveLength(2)
+  expect(readTranscript(home, "one", tx)).toHaveLength(0)
+  act(() => __fireInput("", { escape: true }))
+  type("/resume one")
+  act(() => __fireInput("", { escape: true }))
+  submit()
+  await waitFor(() => expect(app.container.textContent).not.toContain("private-2"))
+  expect(app.args.filter((a) => a.sessionId === "one")).toHaveLength(1)
+})
+it("in-place edit invalidates the transient native session link (S02)", async () => {
+  const tx = createTransientTranscriptFs()
+  appendTranscript(home, "one", { role: "user", content: "private-1" }, tx)
+  appendTranscript(home, "one", { role: "assistant", content: "private-2" }, tx)
+  const link = { backend: "test", externalSessionId: "external1", contextVersion: "v1" }
+  writeExternalLink(home, "one", link, tx)
+  const app = setup({ initialCommand: "/resume one", transcriptFs: tx, ephemeral: true })
+  await waitFor(() => expect(app.container.textContent).toContain("private-2"))
+  act(() => __fireInput("", { escape: true }))
+  act(() => __fireInput("", { escape: true }))
+  act(() => __fireInput("", { return: true }))
+  type(" edited")
+  submit()
+  await waitFor(() => expect(app.container.textContent).toContain("Fork into a new session"))
+  act(() => __fireInput("", { downArrow: true }))
+  submit()
+  await waitFor(() => expect(app.prompts).toContainEqual(["one", "private-1 edited"]))
+  expect(readTranscript(home, "one", tx)).toHaveLength(0)
+  expect(readExternalLink(home, "one", tx)).toBeUndefined()
+})
+it("closing the only pane after cd keeps its active project and model (S03, S04)", async () => {
+  const alt = path.join(home, "other")
+  fs.mkdirSync(path.join(alt, ".cognia"), { recursive: true })
+  fs.writeFileSync(
+    path.join(alt, ".cognia", "config.json"),
+    JSON.stringify({
+      provider: "anthropic",
+      providers: { anthropic: { model: "new-model" } },
+      additionalRoots: [alt],
+    })
+  )
+  trustFolder(home, alt)
+  const app = setup({
+    config: { ...config, cwd: home, sidebar: true, additionalRoots: ["/old-only"] },
+  })
+  type("first")
+  submit()
+  await waitFor(() => expect(app.container.textContent).toContain("answer-one"))
+  type("/cd other")
+  submit()
+  await waitFor(() => expect(app.container.textContent).not.toContain("answer-one"))
+  type("second")
+  submit()
+  await waitFor(() => expect(app.container.textContent).toContain("answer-two"))
+  expect(app.args.at(-1)!.config).toMatchObject({
+    cwd: alt,
+    model: "new-model",
+    additionalRoots: [alt],
+  })
+  focusSidebar()
+  type("x")
+  await waitFor(() => expect(app.closed).toContain("two"))
+  act(() => __fireInput("", { escape: true }))
+  type("third")
+  submit()
+  await waitFor(() => expect(app.prompts).toContainEqual(["three", "third"]))
+  expect(app.args.at(-1)!.config.cwd).toBe(alt)
+  expect(app.args.at(-1)!.config.model).toBe("new-model")
+})
+
+it("runs /rewind and /redo from the live composer, restoring the conversation and files (G2)", async () => {
+  saveTurn("one")
+  const file = path.join(home, "edited")
+  const store = createCheckpointStore({ home, fs: realCheckpointFs })
+  fs.writeFileSync(file, "before")
+  store.recordPreMutation("one", file)
+  fs.writeFileSync(file, "after")
+  store.commitCheckpoint("one", { seq: 0, label: "task", ts: 1, userTurns: 0 })
+  const app = setup({ initialCommand: "/resume one" })
+  await waitFor(() => expect(app.container.textContent).toContain("first-answer"))
+  type("/rewind apply 0")
+  submit()
+  await waitFor(() => expect(app.container.textContent).toContain("Use /redo"))
+  expect(app.container.textContent).not.toContain("first-answer")
+  expect(fs.readFileSync(file, "utf8")).toBe("before")
+  type("/redo")
+  act(() => __fireInput("", { escape: true }))
+  submit()
+  await waitFor(() => expect(app.container.textContent).toContain("first-answer"))
+  expect(fs.readFileSync(file, "utf8")).toBe("after")
+  expect(app.prompts).toEqual([])
 })

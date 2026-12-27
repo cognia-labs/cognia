@@ -3,13 +3,14 @@
  */
 import fs from "node:fs"
 import os from "node:os"
-import { appendTranscript } from "../../agent/transcript"
+import { appendTranscript, realTranscriptFs } from "../../agent/transcript"
 import { resetRenderDiagnostics, snapshotRenderDiagnostics } from "../runtime/render-diagnostics"
 import path from "node:path"
 
 import type { TranscriptEntry, TranscriptFs } from "../../agent/transcript"
 import {
   __resetSessionSummariesForTesting,
+  forgetSessionSummary,
   listSessionsAsync,
   runSliced,
   SUMMARY_INDEX_FILE,
@@ -202,6 +203,27 @@ describe("listSessionsAsync slicing (B03)", () => {
     __resetSessionSummariesForTesting()
   })
 
+  it("does not republish a title deleted by another terminal while a scan yields", async () => {
+    const home = seedHome(2)
+    const dir = path.join(home, "sessions")
+    const read = jest.spyOn(realTranscriptFs, "read")
+    jest.spyOn(performance, "now").mockImplementation(() => (read.mock.calls.length >= 2 ? 9 : 0))
+    try {
+      const scan = listSessionsAsync(home, { readdir: () => ["s0.jsonl", "s1.jsonl"] })
+      expect(read).toHaveBeenCalledTimes(2)
+      // A second process does not share the scanning terminal's in-memory cache.
+      __resetSessionSummariesForTesting()
+      fs.unlinkSync(path.join(dir, "s0.jsonl"))
+      forgetSessionSummary(home, "s0")
+      expect((await scan).map((row) => row.sessionId)).toEqual(["s1"])
+      const persisted = fs.readFileSync(path.join(dir, SUMMARY_INDEX_FILE), "utf8")
+      expect(persisted).not.toContain("question 0")
+      expect(persisted).toContain("question 1")
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true })
+    }
+  })
+
   it("hands the event loop back between slices of a long scan", async () => {
     const home = seedHome(6)
     try {
@@ -270,4 +292,33 @@ describe("transcriptRevision", () => {
       fs.rmSync(home, { recursive: true, force: true })
     }
   })
+})
+
+it("yields while parsing a single large transcript and lets a pending scan be cancelled (P06)", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "long-session-"))
+  const read = jest.spyOn(fs, "readSync")
+  // The first batch, not the directory listing, consumes the 8 ms slice.
+  const now = jest
+    .spyOn(performance, "now")
+    .mockImplementation(() => (read.mock.calls.length ? 9 : 0))
+  try {
+    fs.mkdirSync(path.join(home, "sessions"))
+    const file = path.join(home, "sessions", "large.jsonl")
+    const row = JSON.stringify({ role: "user", ts: 1, content: "你好".repeat(160) }) + "\n"
+    fs.writeFileSync(file, row.repeat(6000))
+    const controller = new AbortController()
+    const scan = listSessionsAsync(home, { readdir: () => ["large.jsonl"] }, controller.signal)
+    controller.abort()
+    await expect(scan).rejects.toThrow()
+    expect(read).toHaveBeenCalled()
+    now.mockRestore()
+    expect((await listSessionsAsync(home, { readdir: () => ["large.jsonl"] }))[0]).toMatchObject({
+      turns: 6000,
+      updatedAt: 1,
+    })
+  } finally {
+    now.mockRestore()
+    read.mockRestore()
+    fs.rmSync(home, { recursive: true, force: true })
+  }
 })

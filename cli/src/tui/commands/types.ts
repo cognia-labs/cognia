@@ -101,7 +101,7 @@ export type CommandEffect =
   | { kind: "send"; prompt: string }
   /** Manually compact the live session's context (`/compact`), both dispatch
    * paths. `focus` is the optional `/compact <focus>` instruction. */
-  | { kind: "compact"; focus?: string }
+  | { kind: "compact"; focus?: string; fromCheckpoint?: number }
   | { kind: "clear" }
   | { kind: "copy"; text: string }
   | { kind: "handoff" }
@@ -236,6 +236,7 @@ export type CommandEffect =
   /** Ask which scope to rewind checkpoint `seq` in. */
   | { kind: "rewindScopes"; seq: number }
   /** Go back to a checkpoint by seq — files and/or conversation. */
+  | { kind: "redo" }
   | { kind: "rewind"; seq: number; scope: "conversation" | "files" | "both" }
   /** List or restore a version-checked partial `apply_patch` recovery snapshot. */
   | { kind: "recoverPatch"; recoveryId?: string }

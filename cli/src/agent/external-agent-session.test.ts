@@ -73,7 +73,7 @@ import { createInitialState } from "../tui/state/initial"
 import { tuiReducer } from "../tui/state/reducer"
 import { canonicalEnvelopeToActions } from "../tui/state/event-mapper"
 import { appendTranscript, createTransientTranscriptFs, type TranscriptFs } from "./transcript"
-import { readExternalLink, writeExternalLink } from "./external-session-link"
+import { clearExternalLink, readExternalLink, writeExternalLink } from "./external-session-link"
 import { prepareCliPersonalHistory } from "./personal-history"
 import {
   personalVisibilityDigest,
@@ -712,6 +712,48 @@ describe("createExternalAgentSession", () => {
     expect(externalAgentCredentialEnv(config, "claude-code")).toEqual({
       CLAUDE_CODE_OAUTH_TOKEN: "claude-subscription",
       ANTHROPIC_API_KEY: "sk-anthropic",
+    })
+  })
+
+  it.each(["codex-app-server", "codex-acp"])("hands %s a relay key with its address", (preset) => {
+    const config = {
+      ...DEFAULT_RESOLVED_CONFIG,
+      cwd: "/work",
+      providers: { openai: { apiKey: "sk-relay", baseURL: "https://relay.example.com/v1" } },
+    }
+    expect(externalAgentCredentialEnv(config, preset)).toEqual({
+      OPENAI_API_KEY: "sk-relay",
+      CODEX_API_KEY: "sk-relay",
+      OPENAI_BASE_URL: "https://relay.example.com/v1",
+    })
+    // OpenAI's own address needs no telling.
+    config.providers.openai.baseURL = "https://api.openai.com/v1"
+    expect(externalAgentCredentialEnv(config, preset)).toEqual({
+      OPENAI_API_KEY: "sk-relay",
+      CODEX_API_KEY: "sk-relay",
+    })
+  })
+
+  it("hands Claude Code a relay key with its root address and headers", () => {
+    expect(
+      externalAgentCredentialEnv(
+        {
+          ...DEFAULT_RESOLVED_CONFIG,
+          cwd: "/work",
+          providers: {
+            anthropic: {
+              apiKey: "sk-relay",
+              baseURL: "https://relay.example.com/v1",
+              headers: { "X-Tenant": "acme" },
+            },
+          },
+        },
+        "claude-code"
+      )
+    ).toEqual({
+      ANTHROPIC_API_KEY: "sk-relay",
+      ANTHROPIC_BASE_URL: "https://relay.example.com",
+      ANTHROPIC_CUSTOM_HEADERS: "X-Tenant: acme",
     })
   })
 
@@ -2563,6 +2605,54 @@ describe("external-agent turn bounds", () => {
     }
   })
 
+  it("replays the retained text when a new connection cannot reopen a recorded session", async () => {
+    const home = "/home/.cognia"
+    const fs = createTransientTranscriptFs()
+    const params = {
+      disableToolHost: true,
+      config: baseConfig,
+      home,
+      sessionId: "reopen",
+      transcriptFs: fs,
+    }
+    const gate = async () => ({ decision: "allow" as const })
+    const first = createExternalAgentSession({ ...params, manager: fakeManager().manager })
+    await first.send("history for replay", { gate })
+    await first.close()
+    expect(readExternalLink(home, "reopen", fs)?.contextVersion).toBeTruthy()
+    const second = fakeManager()
+    const resumed = createExternalAgentSession({
+      ...params,
+      manager: second.manager,
+      connection: {
+        agentId: "external",
+        presetId: baseConfig.agentBackend!,
+        capabilities: { negotiated: { multiTurn: false } },
+      },
+    })
+    try {
+      const onAction = jest.fn()
+      await resumed.send("continue", { gate, onAction })
+      expect(second.getExecuteOptions()?.sessionId).toBeUndefined()
+      expect(second.getExecuteOptions()?.context?.custom?.conversationHistory).toContain(
+        "history for replay"
+      )
+      expect(onAction).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: "NOTICE",
+          message: expect.stringContaining("history as text"),
+        })
+      )
+      const nativeId = readExternalLink(home, "reopen", fs)?.externalSessionId
+      expect(nativeId).toBeTruthy()
+      await resumed.send("same live session", { gate })
+      expect(second.getExecuteOptions()?.sessionId).toBe(nativeId)
+      expect(second.getExecuteOptions()?.context?.custom?.conversationHistory).toBeUndefined()
+    } finally {
+      await resumed.close()
+    }
+  })
+
   it("resumes the recorded agent session instead of starting an empty one", async () => {
     // Resolve the version this config produces, then seed a link carrying it —
     // resume is only safe when the recorded context still matches.
@@ -2600,6 +2690,47 @@ describe("external-agent turn bounds", () => {
     // Without this the transcript came back but the agent remembered nothing.
     expect(getExecuteOptions()?.sessionId).toBe("acp-earlier")
   })
+
+  it.each([true, false])(
+    "sends only the retained text to a fresh adapter after a transient cut, keepText=%s",
+    async (keepText) => {
+      const fs = createTransientTranscriptFs()
+      const home = "/home/.cognia"
+      const sessionId = "ephemeral-edit"
+      const initial = fakeManager()
+      const first = createExternalAgentSession({
+        disableToolHost: true,
+        config: baseConfig,
+        home,
+        sessionId,
+        manager: initial.manager,
+        transcriptFs: fs,
+      })
+      await first.send("saved", { gate: async () => ({ decision: "allow" }) })
+      await first.close()
+      expect(readExternalLink(home, sessionId, fs)?.externalSessionId).toBeTruthy()
+      clearExternalLink(home, sessionId, fs)
+      if (!keepText) fs.write!(home + "/sessions/" + sessionId + ".jsonl", "")
+      const fresh = fakeManager()
+      const second = createExternalAgentSession({
+        disableToolHost: true,
+        config: baseConfig,
+        home,
+        sessionId,
+        manager: fresh.manager,
+        transcriptFs: fs,
+      })
+      try {
+        await second.send("edited", { gate: async () => ({ decision: "allow" }) })
+        const adapter = fresh.getExecuteOptions()
+        expect(adapter?.sessionId).toBeUndefined()
+        if (keepText) expect(adapter?.context?.custom?.conversationHistory).toContain("saved")
+        else expect(adapter?.context?.custom?.conversationHistory).toBeUndefined()
+      } finally {
+        await second.close()
+      }
+    }
+  )
 
   it("starts a fresh external context in the new cwd instead of resuming the previous workspace", async () => {
     const previous = memoryTranscript()

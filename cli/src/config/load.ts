@@ -11,6 +11,10 @@
  *   5. env vars  (ANTHROPIC_API_KEY, COGNIA_PROVIDER, …)
  *   6. CLI flags (passed by the command parser)
  *
+ * A provider's address and its secrets are the exception: the strongest layer
+ * that names an address sets it, and `./provider-connection` decides which of
+ * the secrets may go there.
+ *
  * The core `resolveConfig()` is pure: every input (home dir, cwd, env, flags,
  * file reader) is injected, so it unit-tests without touching real disk.
  * `loadConfig()` wires the real fs + `os.homedir()` on top.
@@ -42,12 +46,14 @@ import {
   type ResolvedConfig,
   type ResolverProtocol,
 } from "./schema"
+import { chooseAccount, namedAccounts, type AccountChoice } from "./provider-accounts"
 import {
-  chooseAccount,
-  namedAccounts,
-  type AccountChoice,
-  type StoredAccount,
-} from "./provider-accounts"
+  resolveProviderConnection,
+  type ConnectionLayer,
+  type LayerSecret,
+  type ProviderConnection,
+  type ProviderCredentialSource,
+} from "./provider-connection"
 import { isTrusted, trustedFoldersPath } from "./trusted-folders"
 import type { HooksConfig } from "@cognia/plugin-contract/lib/claude/hooks"
 
@@ -595,21 +601,6 @@ function applyLayer(acc: ResolvedConfig, layer: CliConfigFile | undefined): Reso
   }
 }
 
-/** Overlay one stored account's secrets (api key + subscription token) onto a provider. */
-function applyAccount(acc: ResolvedConfig, id: string, account: StoredAccount): ResolvedConfig {
-  return {
-    ...acc,
-    providers: {
-      ...acc.providers,
-      [id]: {
-        ...(acc.providers[id] ?? {}),
-        ...(account.apiKey ? { apiKey: account.apiKey } : {}),
-        ...(account.authToken ? { authToken: account.authToken } : {}),
-      },
-    },
-  }
-}
-
 /** The layers and stored accounts one resolution reads, parsed once. */
 interface CredentialPlan {
   userFile: CliConfigFile | null
@@ -617,10 +608,10 @@ interface CredentialPlan {
   projectFile: CliConfigFile | null
   projectTrusted: boolean
   environmentLayer: CliConfigFile
-  /** The provider a run ends up on, which `providerAccount` names. */
-  activeProvider: string
   /** Per provider: the stored account a run uses, and whether a layer named it. */
   choices: Map<string, AccountChoice & { named: boolean }>
+  /** One provider's address and secrets over every layer. */
+  connection: (id: string) => ProviderConnection
 }
 
 function credentialPlan(input: ResolveConfigInput): CredentialPlan {
@@ -662,23 +653,103 @@ function credentialPlan(input: ResolveConfigInput): CredentialPlan {
       named: selection !== undefined,
     })
   }
-  return { userFile, creds, projectFile, projectTrusted, environmentLayer, activeProvider, choices }
+  const fromShell = envSecrets(env)
+  const connection = (id: string): ProviderConnection => {
+    const fileLayer = (
+      layer: "user-config" | "project-config",
+      origin: string,
+      entry: ProviderConfig | undefined
+    ): ConnectionLayer => ({
+      address: entry?.baseURL,
+      project: layer === "project-config",
+      secrets: (["apiKey", "authToken"] as const).flatMap((kind) =>
+        entry?.[kind] ? [{ layer, kind, origin, secret: entry[kind], address: entry.baseURL }] : []
+      ),
+    })
+    const user = fileLayer("user-config", userConfigPath(home), userFile?.providers?.[id])
+    const choice = choices.get(id)
+    const stored: ConnectionLayer[] = []
+    if (choice?.kind === "account") {
+      const { account, selection, named } = choice
+      const source = { layer: "credentials" as const, origin: credentialsPath(home) }
+      const secrets: LayerSecret[] = []
+      if (account.apiKey)
+        secrets.push({
+          ...source,
+          kind: "apiKey",
+          account: selection,
+          named,
+          secret: account.apiKey,
+          // `config.json` is the same person's, so it speaks for a key that
+          // was stored without an address.
+          address: account.baseURL !== undefined ? account.baseURL : user.address,
+          headers: account.headers,
+        })
+      if (account.authToken)
+        secrets.push({
+          ...source,
+          kind: "authToken",
+          account: selection,
+          named,
+          secret: account.authToken,
+          address: user.address,
+        })
+      stored.push({ address: account.baseURL, secrets })
+    }
+    const environment = environmentLayer.providers?.[id]?.baseURL
+    return resolveProviderConnection(id, [
+      user,
+      ...stored,
+      fileLayer("project-config", projectConfigPath(cwd), trustedProjectFile?.providers?.[id]),
+      {
+        address: environment,
+        secrets: fromShell
+          .filter((secret) => secret.providerId === id)
+          .map(({ kind, origin, secret }) => ({
+            layer: "env" as const,
+            kind,
+            origin,
+            secret,
+            address: environment,
+          })),
+      },
+    ])
+  }
+  return { userFile, creds, projectFile, projectTrusted, environmentLayer, choices, connection }
+}
+
+/** The model-provider secrets of the environment; a later one wins over an earlier. */
+function envSecrets(env: Record<string, string | undefined>) {
+  const variables: Array<Pick<LayerSecret, "kind" | "origin"> & { providerId: string }> = [
+    ...Object.entries(ENV_API_KEY_TO_PROVIDER).map(([origin, providerId]) => ({
+      providerId,
+      kind: "apiKey" as const,
+      origin,
+    })),
+    // Claude Pro/Max: native-Anthropic auth without an API key.
+    { providerId: "anthropic", kind: "authToken", origin: "CLAUDE_CODE_OAUTH_TOKEN" },
+    // The generic key is the active provider's, like COGNIA_BASE_URL below.
+    {
+      providerId: env.COGNIA_PROVIDER?.trim() || DEFAULT_RESOLVED_CONFIG.provider,
+      kind: "apiKey",
+      origin: "COGNIA_API_KEY",
+    },
+  ]
+  return variables.flatMap((variable) => {
+    const secret = env[variable.origin]?.trim()
+    return secret ? [{ ...variable, secret }] : []
+  })
 }
 
 /** Build a config layer from environment variables. */
 function envLayer(env: Record<string, string | undefined>): CliConfigFile {
   const providers: Record<string, ProviderConfig> = {}
-  for (const [varName, providerId] of Object.entries(ENV_API_KEY_TO_PROVIDER)) {
-    const key = env[varName]?.trim()
-    if (key) providers[providerId] = { ...(providers[providerId] ?? {}), apiKey: key }
-  }
+  for (const { providerId, kind, secret } of envSecrets(env))
+    providers[providerId] = { ...(providers[providerId] ?? {}), [kind]: secret }
   for (const [varName, providerId] of Object.entries(ENV_BASE_URL_TO_PROVIDER)) {
     const url = env[varName]?.trim()
     if (url) providers[providerId] = { ...(providers[providerId] ?? {}), baseURL: url }
   }
-  // Claude Pro/Max subscription token — native-Anthropic auth without an API key.
-  const oauthToken = env.CLAUDE_CODE_OAUTH_TOKEN?.trim()
-  if (oauthToken) providers.anthropic = { ...(providers.anthropic ?? {}), authToken: oauthToken }
   const layer: CliConfigFile = {}
   if (Object.keys(providers).length) layer.providers = providers
 
@@ -754,20 +825,18 @@ function envLayer(env: Record<string, string | undefined>): CliConfigFile {
   const editor = env.COGNIA_EDITOR?.trim()
   if (editor) layer.editor = editor
 
-  // COGNIA_API_KEY / COGNIA_BASE_URL / COGNIA_PROTOCOL apply to the active
+  // COGNIA_BASE_URL / COGNIA_PROTOCOL, like COGNIA_API_KEY, apply to the active
   // provider (resolved against an explicit COGNIA_PROVIDER or the default).
   // The protocol belongs in this trio: an endpoint's address, credential, and
   // wire dialect are one decision, and overriding two of the three left an
   // Anthropic-format deployment unreachable without editing config.json.
   const activeProvider = provider ?? DEFAULT_RESOLVED_CONFIG.provider
-  const genericKey = env.COGNIA_API_KEY?.trim()
   const genericBase = env.COGNIA_BASE_URL?.trim()
   const genericProtocol = parseProtocol(env.COGNIA_PROTOCOL, "COGNIA_PROTOCOL")
-  if (genericKey || genericBase || genericProtocol) {
+  if (genericBase || genericProtocol) {
     const merged: Record<string, ProviderConfig> = { ...(layer.providers ?? {}) }
     merged[activeProvider] = {
       ...(merged[activeProvider] ?? {}),
-      ...(genericKey ? { apiKey: genericKey } : {}),
       ...(genericBase ? { baseURL: genericBase } : {}),
       ...(genericProtocol ? { protocol: genericProtocol } : {}),
     }
@@ -800,7 +869,7 @@ function parseProtocol(value: string | undefined, source: string): ResolverProto
  */
 export function resolveConfig(input: ResolveConfigInput): ResolvedConfig {
   const { home, cwd, env, flags } = input
-  const { userFile, creds, projectFile, projectTrusted, environmentLayer, choices } =
+  const { userFile, creds, projectFile, projectTrusted, environmentLayer, choices, connection } =
     credentialPlan(input)
 
   let acc: ResolvedConfig = {
@@ -810,9 +879,9 @@ export function resolveConfig(input: ResolveConfigInput): ResolvedConfig {
     cwd,
   }
   acc = applyLayer(acc, userFile ?? undefined)
-  // The default (or only) stored account is the credentials layer.
+  // A stored account configures its provider; what it supplies is joined below.
   for (const [id, choice] of choices)
-    if (choice.kind === "account" && !choice.named) acc = applyAccount(acc, id, choice.account)
+    if (choice.kind === "account") acc = applyLayer(acc, { providers: { [id]: {} } })
   acc = applyLayer(acc, sanitizeProjectLayer(projectFile, acc, projectTrusted, cwd))
   acc = applyLayer(acc, environmentLayer)
   acc = applyLayer(acc, flags)
@@ -826,18 +895,15 @@ export function resolveConfig(input: ResolveConfigInput): ResolvedConfig {
   if (lane && acc.engineMode && !supportedEngineModes(lane.engine).includes(acc.engineMode)) {
     throw new Error(`--engine-mode ${acc.engineMode} is unavailable for ${lane.engine}`)
   }
-  // A named account names the key to use, so it wins over project and env keys.
-  for (const [id, choice] of choices)
-    if (choice.kind === "account" && choice.named) acc = applyAccount(acc, id, choice.account)
   const providerAccounts: Record<string, ProviderAccountSelection> = {}
-  for (const [id, choice] of choices) {
-    if (choice.kind !== "account") continue
-    const slot = acc.providers[id]
-    const inEffect =
-      (choice.account.apiKey !== undefined && slot?.apiKey === choice.account.apiKey) ||
-      (choice.account.authToken !== undefined && slot?.authToken === choice.account.authToken)
-    if (inEffect) providerAccounts[id] = choice.selection
-  }
+  acc.providers = Object.fromEntries(
+    Object.entries(acc.providers).map(([id, entry]) => {
+      const { baseURL: _address, apiKey: _key, authToken: _token, ...rest } = entry
+      const joined = connection(id)
+      if (joined.account) providerAccounts[id] = joined.account
+      return [id, { ...rest, ...joined.connection }]
+    })
+  )
   if (Object.keys(providerAccounts).length > 0) acc.providerAccounts = providerAccounts
 
   // Search credentials have their own documented order: env > credentials >
@@ -898,66 +964,28 @@ export function resolveConfig(input: ResolveConfigInput): ResolvedConfig {
   }
 }
 
-/** Where one model-provider secret comes from. */
-export interface ProviderCredentialSource {
-  layer: "user-config" | "credentials" | "project-config" | "env"
-  kind: "apiKey" | "authToken"
-  /** The file path or environment variable name. */
-  origin: string
-  /** For a stored secret: its account, and what chose it. */
-  account?: ProviderAccountSelection
-}
-
 /**
- * Every source of a model-provider secret, per provider id, in the order
- * {@link resolveConfig} applies them: for each kind, the last entry is the
- * one a run uses. `auth logout` only removes the `credentials` layer, so this
- * is how it can say what still supplies a key afterwards.
+ * Every source of a model-provider secret, per provider id. For each kind, the
+ * last entry that is not withheld is the one a run uses. `auth logout` only
+ * removes the `credentials` layer, so this is how it can say what still
+ * supplies a key afterwards.
  */
 export function describeProviderCredentials(
   input: ResolveConfigInput
 ): Record<string, ProviderCredentialSource[]> {
-  const { home, cwd, env } = input
-  const { userFile: user, projectFile: project, projectTrusted, choices } = credentialPlan(input)
-  const sources: Record<string, ProviderCredentialSource[]> = {}
-  const add = (id: string, source: ProviderCredentialSource) => {
-    ;(sources[id] ??= []).push(source)
-  }
-  const fromFile = (
-    providers: Record<string, { apiKey?: string; authToken?: string }> | undefined,
-    layer: ProviderCredentialSource["layer"],
-    origin: string
-  ) => {
-    for (const [id, entry] of Object.entries(providers ?? {})) {
-      if (entry.apiKey) add(id, { layer, kind: "apiKey", origin })
-      if (entry.authToken) add(id, { layer, kind: "authToken", origin })
-    }
-  }
-  const fromAccount = (id: string, choice: AccountChoice) => {
-    if (choice.kind !== "account") return
-    const source = { layer: "credentials" as const, origin: credentialsPath(home) }
-    if (choice.account.apiKey) add(id, { ...source, kind: "apiKey", account: choice.selection })
-    if (choice.account.authToken)
-      add(id, { ...source, kind: "authToken", account: choice.selection })
-  }
-  fromFile(user?.providers, "user-config", userConfigPath(home))
-  for (const [id, choice] of choices) if (!choice.named) fromAccount(id, choice)
-  if (projectTrusted) fromFile(project?.providers, "project-config", projectConfigPath(cwd))
-  for (const [varName, providerId] of Object.entries(ENV_API_KEY_TO_PROVIDER)) {
-    if (env[varName]?.trim()) add(providerId, { layer: "env", kind: "apiKey", origin: varName })
-  }
-  if (env.CLAUDE_CODE_OAUTH_TOKEN?.trim())
-    add("anthropic", { layer: "env", kind: "authToken", origin: "CLAUDE_CODE_OAUTH_TOKEN" })
-  // Same provider `envLayer` lands COGNIA_API_KEY on.
-  if (env.COGNIA_API_KEY?.trim())
-    add(env.COGNIA_PROVIDER?.trim() || DEFAULT_RESOLVED_CONFIG.provider, {
-      layer: "env",
-      kind: "apiKey",
-      origin: "COGNIA_API_KEY",
-    })
-  // A named account is applied last (see `resolveConfig`).
-  for (const [id, choice] of choices) if (choice.named) fromAccount(id, choice)
-  return sources
+  const { userFile, projectFile, projectTrusted, environmentLayer, choices, connection } =
+    credentialPlan(input)
+  const ids = new Set([
+    ...Object.keys(userFile?.providers ?? {}),
+    ...choices.keys(),
+    ...Object.keys((projectTrusted ? projectFile?.providers : undefined) ?? {}),
+    ...Object.keys(environmentLayer.providers ?? {}),
+  ])
+  return Object.fromEntries(
+    [...ids]
+      .map((id) => [id, connection(id).sources] as const)
+      .filter(([, sources]) => sources.length > 0)
+  )
 }
 
 /** Real-fs reader: returns file text or `null` when missing. */
@@ -982,4 +1010,22 @@ export function loadConfig(flags?: CliConfigOverrides): ResolvedConfig {
     readFile: fsReader,
     projectTrusted: isTrusted(home, cwd),
   })
+}
+
+/** Only physical-terminal preferences survive moving to a different project. */
+export function resolveWorkspaceConfig(
+  home: string,
+  cwd: string,
+  previous: ResolvedConfig,
+  projectTrusted: boolean
+): ResolvedConfig {
+  return {
+    ...resolveConfig({ home, cwd, env: process.env, readFile: fsReader, projectTrusted }),
+    cwd,
+    layout: previous.layout,
+    sidebar: previous.sidebar,
+    mouse: previous.mouse,
+    selection: previous.selection,
+    screenReader: previous.screenReader,
+  }
 }

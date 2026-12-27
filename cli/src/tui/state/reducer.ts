@@ -2,6 +2,9 @@ import {
   createExternalAgentUiState,
   reduceExternalAgentUiState,
 } from "@/lib/ai/agent/external/session/extension-ui-state"
+import { nextPasteId, placeholderFor } from "@/lib/paste-collapse"
+import { historyDown, historyUp, inHistory } from "../input/history"
+import { moveVisualRow } from "../input/composer-viewport"
 import { settingsSections } from "../runtime/settings-sections"
 import { agentStatusLimits } from "../runtime/limits-data"
 import { backendModelMetaTarget } from "../runtime/backend-identity"
@@ -9,6 +12,7 @@ import {
   collapseImageRefs,
   createImagePaste,
   atomicImageEdit,
+  pastePlaceholderAt,
   expandComposerPastes,
   removeImagePlaceholders,
   splitAttachmentCommand,
@@ -73,7 +77,7 @@ import type {
   TuiState,
   UsageInfo,
 } from "./types"
-import { applyInputEdit, bufferText, bufferFromText, insertText } from "../input/buffer"
+import { applyInputEdit, bufferText, bufferFromText, insertText, isEmpty } from "../input/buffer"
 
 /**
  * Append a composer history entry, skipping a consecutive duplicate (re-running
@@ -1141,7 +1145,12 @@ function reduceInner(state: TuiState, action: TuiAction): TuiState {
         turnActivity: undefined,
         usageSeenThisTurn: false,
         planCapturedThisTurn: false,
-        overlay: { kind: "none" },
+        // A Host turn may start while a local subagent is waiting on a gate.
+        overlay:
+          state.attached &&
+          (state.overlay.kind === "permission" || state.overlay.kind === "askUser")
+            ? state.overlay
+            : { kind: "none" },
         // A fresh send respawns a dead sidecar, so clear the "backend down" flag.
         sidecarDown: false,
       }
@@ -1691,6 +1700,7 @@ function reduceInner(state: TuiState, action: TuiAction): TuiState {
         renderEpoch: state.renderEpoch + 1,
         sessionId: action.sessionId,
         attached: action.attached,
+        parkedSessionId: action.attached ? (state.parkedSessionId ?? state.sessionId) : undefined,
         pendingCells: [],
         steerQueue: [],
         costHistory: [],
@@ -1718,6 +1728,7 @@ function reduceInner(state: TuiState, action: TuiAction): TuiState {
         prDraft: undefined,
         backtrack: undefined,
         editTarget: undefined,
+        stashedDraft: undefined,
         toasts: [],
         sidecarDown: false,
       }
@@ -1894,6 +1905,10 @@ function reduceInner(state: TuiState, action: TuiAction): TuiState {
         action.overlay.kind === "plan"
       const shouldPush =
         !action.replace &&
+        !(
+          (state.overlay.kind === "permission" || state.overlay.kind === "askUser") &&
+          state.overlay.host
+        ) &&
         !action.clearStack &&
         (action.push === true || isAgentPrompt || state.overlay.kind === "extensions") &&
         state.overlay.kind !== "none" &&
@@ -2183,6 +2198,52 @@ function reduceInner(state: TuiState, action: TuiAction): TuiState {
         },
       }
     }
+    case "INPUT_VIM_MODE":
+      return { ...state, input: { ...state.input, vimMode: action.mode } }
+    case "INPUT_STASH": {
+      const { buffer, undo, redo, pastes, vimMode, history } = state.input
+      const parked = isEmpty(buffer)
+        ? undefined
+        : { buffer, undo, redo, pastes, vimMode, editTarget: state.editTarget }
+      if (!parked && !state.stashedDraft) return state
+      const { editTarget, ...restored } = state.stashedDraft ?? {}
+      return {
+        ...state,
+        stashedDraft: parked,
+        editTarget,
+        input: {
+          ...emptyInputState(),
+          ...restored,
+          history: { entries: history.entries, index: -1, draft: "" },
+          ...withSubmissions(state.input),
+        },
+      }
+    }
+    case "INPUT_PASTE": {
+      const { buffer, pastes } = state.input
+      const id = placeholderFor(action.lineCount, nextPasteId(bufferText(buffer), pastes))
+      const next = tuiReducer(state, { type: "INPUT_EDIT", edit: { op: "insert", text: id } })
+      return { ...next, input: { ...next.input, pastes: { ...pastes, [id]: action.text } } }
+    }
+    case "INPUT_VERTICAL": {
+      const { buffer, pastes, history } = state.input
+      const moved = moveVisualRow(buffer, action.textColumns, action.dir)
+      if (moved) return { ...state, input: { ...state.input, buffer: moved } }
+      if (action.dir === "down" && !inHistory(history)) return state
+      const result =
+        action.dir === "up" ? historyUp(history, bufferText(buffer)) : historyDown(history)
+      if (result.history === history) return state
+      const recalled = collapseImageRefs(result.text, pastes)
+      const next = tuiReducer(state, { type: "INPUT_SET", buffer: bufferFromText(recalled.text) })
+      return {
+        ...next,
+        input: {
+          ...next.input,
+          history: result.history,
+          pastes: { ...pastes, ...recalled.pastes },
+        },
+      }
+    }
     case "INPUT_EDIT": {
       // Apply the op to the LIVE buffer so a burst of keystrokes batched into one
       // render compose sequentially (a→ab→abc) instead of each recomputing from a
@@ -2203,7 +2264,11 @@ function reduceInner(state: TuiState, action: TuiAction): TuiState {
         action.edit.text.length === 1 &&
         !/\s/.test(action.edit.text) &&
         charBeforeCursor !== "" &&
-        !/\s/.test(charBeforeCursor)
+        !/\s/.test(charBeforeCursor) &&
+        !(
+          charBeforeCursor === "]" &&
+          pastePlaceholderAt(prevLine, prev.cursorCol - 1, state.input.pastes)
+        )
       return {
         ...state,
         input: {
@@ -2338,7 +2403,10 @@ function reduceInner(state: TuiState, action: TuiAction): TuiState {
         input: {
           ...emptyInputState(),
           history: { entries: state.input.history.entries, index: -1, draft: "" },
-          submissions: [...(state.input.submissions ?? []), { seq, text }],
+          submissions: [
+            ...(state.input.submissions ?? []),
+            { seq, text, ...(action.nextTurn ? { nextTurn: true } : {}) },
+          ],
           submissionSeq: seq,
         },
       }
@@ -2512,11 +2580,18 @@ function reduceInner(state: TuiState, action: TuiAction): TuiState {
       return {
         ...state,
         modelMeta: undefined,
-        config: withModeModel(
-          { ...state.config, cwd: action.cwd },
-          action.modeModel,
-          state.backendCapabilities?.presetId
-        ),
+        config: withModeModel(action.config, action.modeModel),
+        backendCapabilities: isBuiltinBackend(action.config.agentBackend)
+          ? capabilitiesForBuiltin()
+          : undefined,
+        rateLimits: undefined,
+        agentRateLimits: undefined,
+        bypassAcknowledged: false,
+        phase: action.trusted
+          ? isBuiltinBackend(action.config.agentBackend)
+            ? "chat"
+            : "connecting"
+          : "startup",
       }
 
     case "SET_ADDITIONAL_ROOTS": {

@@ -298,6 +298,37 @@ describe("terminal focus reports (T26)", () => {
       uninstall()
     })
 
+    it("passes report bytes inside bracketed paste to Ink, even across partial markers", () => {
+      const literal = "\x1b[200~A\x1b[IB\x1b[<0;3;4M\x1b[O\x1b[201~"
+      const payload = "\x1b[O" + literal + literal + "\x1b[I\x1b[<0;9;8M"
+      for (const chunks of [[payload], [...payload]]) {
+        const { stream, focus, mouse, uninstall } = tapped()
+        let result = ""
+        for (const chunk of chunks) {
+          stream.push(chunk)
+          result += drain(stream)
+        }
+        uninstall()
+        expect(result).toBe(literal + literal)
+        expect(mouse).toEqual(["\x1b[<0;9;8M"])
+        expect(focus).toEqual(["out", "in"])
+      }
+    })
+
+    it("preserves split UTF-8 code units adjacent to paste delimiters", () => {
+      const body = Buffer.from("\x1b[200~中\x1b[I🧑\x1b[201~")
+      const chunks = [body.subarray(0, 7), body.subarray(7, 13), body.subarray(13)]
+      const stream = { read: (): Buffer | null => chunks.shift() ?? null }
+      const focus = jest.fn()
+      const uninstall = installTerminalReportTap(stream, { mouse: jest.fn(), focus })
+      const received: Buffer[] = []
+      let chunk: Buffer | null
+      while ((chunk = stream.read()) !== null) received.push(chunk)
+      uninstall()
+      expect(Buffer.concat(received)).toEqual(body)
+      expect(focus).not.toHaveBeenCalled()
+    })
+
     it("applies a blur/focus pair delivered in one read in order", () => {
       const { stream, focus, uninstall } = tapped()
       stream.push("\x1b[O\x1b[I")

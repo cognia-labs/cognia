@@ -1,8 +1,9 @@
+import { randomUUID } from "node:crypto"
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 
 import { realTranscriptFs, type TranscriptFs } from "../../../agent/transcript"
 import { forkTranscript } from "../../../agent/transcript-cut"
-import { fsReader, resolveConfig } from "../../../config/load"
+import { resolveWorkspaceConfig } from "../../../config/load"
 import { isTrusted } from "../../../config/trusted-folders"
 import type { ResolvedConfig } from "../../../config/schema"
 import { readGitBranch } from "../../format/status-bar"
@@ -32,6 +33,8 @@ type Pane = {
 type Owner = {
   dispatch: React.Dispatch<TuiAction>
   close: () => Promise<void>
+  config?: ResolvedConfig
+  trusted?: boolean
 }
 
 interface WorkspaceViewState {
@@ -96,23 +99,7 @@ export function useSessionWorkspace(
         sessionId,
         // A different project has its own tools, provider and permissions.
         // Carry over only the preferences of the shared terminal.
-        config:
-          cwd === config.cwd
-            ? config
-            : {
-                ...resolveConfig({
-                  home,
-                  cwd,
-                  env: process.env,
-                  readFile: fsReader,
-                  projectTrusted: trusted,
-                }),
-                layout: config.layout,
-                sidebar: config.sidebar,
-                mouse: config.mouse,
-                selection: config.selection,
-                screenReader: config.screenReader,
-              },
+        config: cwd === config.cwd ? config : resolveWorkspaceConfig(home, cwd, config, trusted),
         trusted,
         replay: workspace !== undefined,
         ...(launchPrompt ? { launchPrompt } : {}),
@@ -138,6 +125,7 @@ export function useSessionWorkspace(
     async (sessionId: string) => {
       const paneKey = ids.get(sessionId)
       if (paneKey === undefined) return
+      const owner = owners.get(paneKey)
       const replacement = { paneKey: `pane-${seqRef.current++}`, sessionId: mintId() }
       try {
         await owners.get(paneKey)?.close()
@@ -152,8 +140,8 @@ export function useSessionWorkspace(
         if (rest.length === 0) {
           const fresh: Pane = {
             ...replacement,
-            config: closed.config,
-            trusted: closed.trusted,
+            config: owner?.config ?? closed.config,
+            trusted: owner?.trusted ?? closed.trusted,
           }
           return { panes: [fresh], selected: fresh.paneKey }
         }
@@ -247,7 +235,10 @@ export function useSessionSidebar({
   transcriptFs?: TranscriptFs
 }) {
   const { home, owners, ids, catalog, listeners, refresh, open, size, syncTerminal } = workspace
-  const { sessionId, config, phase } = state
+  // A Host id belongs to a different store and may match a local transcript.
+  const [attachedKey] = useState(() => randomUUID())
+  const { config, phase } = state
+  const sessionId = state.attached ? attachedKey : state.sessionId
   const { cwd, locale } = config
   const active = workspace.selected === paneKey
   const width =
@@ -262,11 +253,11 @@ export function useSessionSidebar({
   const title = firstUser ? titleFrom(firstUser.text) : t("sidebar.newSession")
 
   useEffect(() => {
-    owners.set(paneKey, { dispatch, close })
+    owners.set(paneKey, { dispatch, close, config, trusted: phase !== "startup" })
     return () => {
       owners.delete(paneKey)
     }
-  }, [owners, paneKey, dispatch, close])
+  }, [owners, paneKey, dispatch, close, config, phase])
 
   // Keyed by the stable paneKey: closing an earlier pane shifts this pane's
   // position but must not unregister its session (that emptied the sidebar).
@@ -278,10 +269,16 @@ export function useSessionSidebar({
     }
   }, [ids, paneKey, sessionId, catalog])
 
+  // Host projection replaces a sidebar row, but leaves its local runner alive.
+  // Tie the writer lifetime to the local conversation, independent of the row.
+  const writerId = state.parkedSessionId ?? state.sessionId
+  useEffect(() => () => catalog.releaseWriter(writerId, paneKey), [catalog, writerId, paneKey])
+
   useEffect(() => {
     if (phase !== "chat") return
     catalog.publish({
       sessionId,
+      ...(state.attached ? { attachedId: state.sessionId, parkedSessionId: writerId } : {}),
       workspace: cwd,
       title,
       updatedAt: Date.now(),
@@ -289,7 +286,18 @@ export function useSessionSidebar({
       branch: readGitBranch(cwd) ?? undefined,
     })
     refresh()
-  }, [catalog, cwd, phase, title, status, sessionId, refresh])
+  }, [
+    catalog,
+    cwd,
+    phase,
+    title,
+    status,
+    sessionId,
+    refresh,
+    state.attached,
+    state.sessionId,
+    writerId,
+  ])
 
   // A foreground completion stays read when the user leaves the pane.
   const { lastCompletion } = state
@@ -353,7 +361,8 @@ export function useSessionSidebar({
     // A pane of ours closes first, so its teardown cannot write the transcript
     // back after the file is gone.
     if (ids.has(id)) await workspace.closePane(id)
-    const deleted = catalog.delete(id)
+    catalog.releaseWriter(id)
+    const deleted = catalog.delete(id, transcriptFs)
     if (!deleted.ok) {
       dispatch({
         type: "NOTICE",
@@ -523,6 +532,7 @@ function sameSidebarSessions(
       a.archived !== b.archived ||
       a.branch !== b.branch ||
       a.workspace !== b.workspace ||
+      a.attachedId !== b.attachedId ||
       a.remote !== b.remote
     ) {
       return false

@@ -1,6 +1,8 @@
 /**
  * @jest-environment node
  */
+import { detectMention } from "./detector"
+import { extractFileRefs } from "../../agent/attachments/classify"
 import { acceptMention } from "./accept"
 import type { InputBuffer } from "../state/types"
 import type { DetectedMention, MentionCandidate } from "./types"
@@ -74,4 +76,16 @@ describe("acceptMention", () => {
     expect(out.lines).toEqual(["first", "@src/"])
     expect(out.cursorRow).toBe(1)
   })
+})
+
+it("keeps quoted file references intact through directory completion and extraction", () => {
+  const pick = (s: string, insert: string) =>
+    acceptMention(buf(s), detectMention(s)!, { ...fileLeaf, insert }).lines[0]
+  const dir = pick("看@my", "@my dir/")
+  expect(detectMention(dir)).toEqual({ mode: "file", query: "my dir/", start: 1 })
+  const path = 'my dir/中文 "one".pdf'
+  const result = pick(dir, "@" + path)
+  expect(extractFileRefs(result)).toEqual([path])
+  expect(detectMention(result)).toBeNull()
+  expect(extractFileRefs(pick("@M", "@Makefile"))).toEqual(["Makefile"])
 })

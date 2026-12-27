@@ -18,12 +18,12 @@ beforeEach(() => {
 })
 
 describe("initOpenRouterCatalog", () => {
-  it("opens the db then refreshes the catalog, forwarding the api key", async () => {
+  it("opens the db, then refreshes the catalog", async () => {
     const ensureDb = jest.fn().mockResolvedValue(undefined)
     const refresh = jest.fn().mockResolvedValue(null)
-    await initOpenRouterCatalog({ apiKey: "sk-or-test", ensureDb, refresh })
+    await initOpenRouterCatalog({ ensureDb, refresh })
     expect(ensureDb).toHaveBeenCalledTimes(1)
-    expect(refresh).toHaveBeenCalledWith(undefined, undefined, "sk-or-test")
+    expect(refresh).toHaveBeenCalledTimes(1)
     // db must open before the refresh runs
     expect(ensureDb.mock.invocationCallOrder[0]).toBeLessThan(refresh.mock.invocationCallOrder[0])
   })
@@ -53,6 +53,6 @@ describe("initOpenRouterCatalog", () => {
   it("uses the real ensureCliDb + refresh defaults when nothing is injected", async () => {
     await expect(initOpenRouterCatalog()).resolves.toBeUndefined()
     expect(ensureCliDbMock).toHaveBeenCalledTimes(1)
-    expect(refreshDefaultMock).toHaveBeenCalledWith(undefined, undefined, undefined)
+    expect(refreshDefaultMock).toHaveBeenCalledTimes(1)
   })
 })

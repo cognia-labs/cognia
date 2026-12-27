@@ -16,6 +16,7 @@ import {
   sessionTranscriptPath,
   type TranscriptFs,
 } from "../../agent/transcript"
+import { externalLinkPath } from "../../agent/external-session-link"
 import { cutTranscript, planTranscriptCut } from "../../agent/transcript-cut"
 import { transcriptToCells, type TranscriptReplayOptions } from "../format/transcript"
 import type { Cell } from "../state/types"
@@ -146,4 +147,30 @@ export function cutConversation(
   const cut = cutTranscript(home, sessionId, userTurns, fsx)
   if (!cut.ok) return null
   return cellsBefore(cells, userTurns) ?? transcriptToCells(cut.entries, replay)
+}
+
+/** Preserve the original JSONL verbatim, including provider-specific records.
+ * The companion link belongs to exactly that history in exactly that store. */
+export function prepareConversationRedo(home: string, id: string, fs: TranscriptFs, cells: Cell[]) {
+  const files = [sessionTranscriptPath(home, id), externalLinkPath(home, id)]
+  const before = files.map((file) => fs.read(file))
+  return () => {
+    const expected = files.map((file) => fs.read(file))
+    return {
+      cells,
+      conflicts: () => files.filter((file, i) => fs.read(file) !== expected[i]),
+      restore() {
+        files.forEach((file, i) => {
+          const content = before[i]
+          if (content === expected[i]) return
+          if (content === null) fs.remove!(file)
+          else fs.write!(file, content)
+          countedPrefixes.get(fs)?.delete(file)
+          // A failed link write must not invalidate the restored transcript.
+          // Keep checking it for subsequent edits, but skip it on retry.
+          expected[i] = content
+        })
+      },
+    }
+  }
 }

@@ -6,12 +6,15 @@ import { parseArgv } from "./args"
 import {
   codexProxyResponsesWarning,
   executionFingerprintFor,
+  offeredModels,
   selectProxyProvider,
   ticketRequestFor,
   xCommand,
   type XCommandDeps,
 } from "./x-command"
 import { GatewayCredentialError, GatewayUnavailableError } from "../x/gateway-connect"
+import { selectModel } from "../x/model-selector"
+import { catalogModelIds } from "@/lib/ai/model-options"
 import type { ResolvedConfig } from "../config/schema"
 import { DEFAULT_BUILTIN_TOOLS } from "@cognia/agent-config-types"
 
@@ -43,7 +46,53 @@ function createOutput() {
   }
 }
 
+describe("offeredModels", () => {
+  const ids = (agent: "claude" | "codex", config: Partial<ResolvedConfig>) =>
+    offeredModels(agent, { ...MOCK_CONFIG, ...config }).map(({ id }) => id)
+
+  it("offers what the configured providers do, under the shared names", () => {
+    const providers = { anthropic: { apiKey: "k", model: "claude-opus-5-5" } }
+    const offered = offeredModels("claude", { ...MOCK_CONFIG, providers })
+    expect(offered[0]).toEqual({
+      id: "claude-opus-5-5",
+      label: "Claude Opus 5.5 · claude-opus-5-5",
+    })
+    expect(catalogModelIds("anthropic")).toEqual(
+      expect.arrayContaining(offered.map(({ id }) => id))
+    )
+    expect(ids("claude", { providers: {} })).toEqual([])
+  })
+
+  it("leads with the provider that answers without the gateway", () => {
+    const relay = { protocol: "openai" as const, apiKey: "k", model: "house-model" }
+    const providers = { openai: { apiKey: "k" }, relay, anthropic: { apiKey: "k" } }
+    // The top-level model belongs to the active provider and is no model of the relay.
+    const model = "claude-opus-5-5"
+    const claude = ids("claude", { providers, model })
+    expect(claude[0]).toMatch(/^claude-/)
+    expect(claude.at(-1)).not.toMatch(/^claude-/)
+    expect(ids("codex", { providers, model })[0]).toBe("house-model")
+    expect(ids("codex", { providers: { relay }, model })).toEqual(["house-model"])
+  })
+})
+
 describe("xCommand", () => {
+  it("stops when nobody chose a model, before anything is started", async () => {
+    const { sink, errors } = createOutput()
+    const connect = jest.fn()
+    const code = await xCommand(parseArgv(["x", "claude"]), {
+      out: sink,
+      detect: async () => ({ installed: true, path: "/usr/bin/claude" }),
+      loadConfig: () => ({ ...MOCK_CONFIG, agentBackends: {} }),
+      selectModel: (agent, models, remembered) =>
+        selectModel(agent, models, remembered, { isTTY: false }),
+      connect,
+    })
+    expect(code).toBe(2)
+    expect(errors.join("")).toContain("--model <id>")
+    expect(connect).not.toHaveBeenCalled()
+  })
+
   it("shows help with --help", async () => {
     const { sink, lines } = createOutput()
     const args = parseArgv(["x", "--help"])
