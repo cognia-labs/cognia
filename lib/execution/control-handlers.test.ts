@@ -1870,7 +1870,7 @@ describe("bot run control", () => {
   })
 
   it("stops a live Bot run", async () => {
-    const { __resetLiveBotRunsForTesting } = await import("@/lib/bot/runtime/run")
+    const { __resetLiveBotRunsForTesting } = await import("@/lib/bot/runtime/live-runs")
     __resetLiveBotRunsForTesting()
     const installed = installExecutionRunControlHandlers()
     await createExecutionRun({

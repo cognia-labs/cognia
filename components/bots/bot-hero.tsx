@@ -12,7 +12,7 @@
 import { useTranslations } from "next-intl"
 
 import { StatStrip, type StatStripItem } from "@/components/surface/stat-strip"
-import { buildBotStats, type BotConsoleRow } from "@/lib/bot/console/bot-rows"
+import { botRowStatus, buildBotStats, type BotConsoleRow } from "@/lib/bot/console/bot-rows"
 import type { PluginBotExecutor } from "@cognia/plugin-contract/types/plugin/plugin-bot"
 import { cn } from "@/lib/utils"
 
@@ -74,7 +74,7 @@ export function BotHero({ row, onUninstalled }: BotHeroProps) {
             <h2 className="min-w-0 flex-1 truncate text-[15px] font-semibold leading-tight">
               {row.name}
             </h2>
-            {row.orphaned ? <BotOrphanBadge /> : <BotStatusBadge status={row.status} />}
+            {row.orphaned ? <BotOrphanBadge /> : <BotStatusBadge status={botRowStatus(row)} />}
           </div>
           <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
             <span className="flex items-center gap-1">

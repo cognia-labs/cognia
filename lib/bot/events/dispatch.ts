@@ -10,25 +10,40 @@
  * enough to read in one go.
  */
 
-import { enqueueBotDelivery, BotIntakePausedError } from "@/lib/db/bot-event-deliveries"
-import { defaultsFromConfigSchema } from "@/lib/bot/config/resolve-effective"
-import { isBotTriggerArmed, listBotInstallations } from "@/lib/db/bot-installations"
-import type { BotEventDeliveryRow } from "@/lib/db/bot-types"
 import {
-  awaitsBotRegistration,
+  BotIntakePausedError,
+  conversationIntakeRefusal,
+  enqueueBotDelivery,
+} from "@/lib/db/bot-event-deliveries"
+import { defaultsFromConfigSchema } from "@/lib/bot/config/resolve-effective"
+import {
+  botInstallationWorkspaceId,
+  isBotTriggerArmed,
+  listBotInstallations,
+} from "@/lib/db/bot-installations"
+import type { BotEventDeliveryRow, BotInstallationRow } from "@/lib/db/bot-types"
+import { readForResolution } from "@/lib/db/conversation-overrides"
+import {
+  botNotRunnableReason,
   resolveInstalledBot,
-  isRunnableBot,
+  type BotNotRunnableReason,
   type InstalledBot,
 } from "@/lib/bot/installed-bot"
 import type { BotEventEnvelopeV1 } from "@cognia/plugin-contract/types/bot/event"
-import type { PluginBotPolicyV1 } from "@cognia/plugin-contract/types/plugin/plugin-bot"
+import type {
+  PluginBotPolicyV1,
+  PluginBotTriggerDef,
+} from "@cognia/plugin-contract/types/plugin/plugin-bot"
 
-import { resolveBotInputBinding } from "./input-binding"
+import { resolveBotInputBinding, type BotInputProblem } from "./input-binding"
 import { botDeliveryId } from "./envelope"
 import {
+  onBoundAccount,
   routeBotEvent,
   projectBotDeliveryPolicy,
+  triggerListens,
   type BotRouteQuery,
+  type BotRouteResult,
   type BotTriggerBinding,
   type RejectedBotDelivery,
 } from "./router"
@@ -37,8 +52,13 @@ export interface DispatchBotEventInput {
   /** The envelope minus the fields routing decides. */
   envelope: Omit<BotEventEnvelopeV1, "installationId" | "triggerId" | "deliveryId">
   query: BotRouteQuery
-  /** Narrow the candidate installations. Absent means every enabled one. */
-  scope?: { workspaceId?: string; projectId?: string }
+  /**
+   * The workspace the event belongs to. A Bot installed for a workspace gets
+   * only events of that workspace; an account-wide one gets them all. `null`
+   * means the event belongs to a workspace nobody could name, so no workspace
+   * Bot gets it. Leave it out for a source that has no workspaces.
+   */
+  workspaceId?: string | null
   organizationPolicy?: PluginBotPolicyV1
   /**
    * Re-route to these installations only. A projection retry passes the ones
@@ -70,68 +90,193 @@ export interface DispatchBotEventResult {
   retryable: string[]
 }
 
+/** Why an installation, or one of its triggers, does not get an event. */
+export type BotEventSkipReason =
+  /** None of its triggers listens for this kind of event. */
+  | "not_listening"
+  | BotNotRunnableReason
+  /** It was installed after the event arrived. */
+  | "installed_later"
+  /** It belongs to a workspace, and the event is not known to belong to that one. */
+  | "other_workspace"
+  /** The trigger is switched off. */
+  | "disarmed"
+  /** The trigger has no account it can listen on. */
+  | `input:${BotInputProblem}`
+  /** The event came in on an account the trigger does not listen on. */
+  | "other_account"
+  | RejectedBotDelivery["reason"]
+  | "conversation_paused"
+  | "conversation_cancelled"
+
+/** What one installation, or one of its triggers, does with an event. */
+export interface BotEventRecipient {
+  installationId: string
+  /** Absent when the reason holds for the whole installation. */
+  triggerId?: string
+  /** The first reason it does not get the event. Absent when it does. */
+  reason?: BotEventSkipReason
+}
+
+/** Bind one trigger to its input account, or say why it can hear nothing. */
+function bindTrigger(
+  resolved: InstalledBot,
+  trigger: PluginBotTriggerDef
+): BotTriggerBinding | "disarmed" | `input:${BotInputProblem}` {
+  if (!isBotTriggerArmed(resolved.installation, trigger)) return "disarmed"
+  const input = resolveBotInputBinding(resolved.installation, resolved.definition, trigger)
+  if (input.kind === "invalid") return `input:${input.problem}`
+  return {
+    installationId: resolved.installation.id,
+    config: {
+      ...defaultsFromConfigSchema(resolved.definition.configSchema),
+      ...resolved.installation.config,
+    },
+    trigger,
+    policy: resolved.policy,
+    ...(input.kind === "bound"
+      ? { adapterId: input.adapterId, integrationAccountId: input.integrationAccountId }
+      : {}),
+  }
+}
+
 /**
  * Build the armed-trigger bindings for one resolved installation.
  *
- * A disarmed trigger produces no binding at all rather than a binding the
- * router later drops, so "this trigger is off" never reaches the rejection
- * list, where it would read as a loop guard firing.
+ * A trigger that is disarmed, or has no account to listen on, produces no
+ * binding at all rather than one the router later drops, so neither reaches
+ * the rejection list, where it would read as a loop guard firing.
  */
 export function bindingsForInstalledBot(resolved: InstalledBot): BotTriggerBinding[] {
   return resolved.definition.triggers
-    .filter((trigger) => isBotTriggerArmed(resolved.installation, trigger))
-    .flatMap((trigger) => {
-      const input = resolveBotInputBinding(resolved.installation, resolved.definition, trigger)
-      if (input.kind === "invalid") return []
-      return [
-        {
-          installationId: resolved.installation.id,
-          config: {
-            ...defaultsFromConfigSchema(resolved.definition.configSchema),
-            ...resolved.installation.config,
-          },
-          trigger,
-          policy: resolved.policy,
-          ...(input.kind === "bound"
-            ? { adapterId: input.adapterId, integrationAccountId: input.integrationAccountId }
-            : {}),
-        },
-      ]
+    .map((trigger) => bindTrigger(resolved, trigger))
+    .filter((binding) => typeof binding !== "string")
+}
+
+/** Who an event reaches, worked out without writing anything. */
+export interface BotEventRecipients extends BotRouteResult {
+  /** The triggers behind the routed deliveries, for the intake re-check. */
+  bindings: BotTriggerBinding[]
+  /** See {@link DispatchBotEventResult}. */
+  unresolved: string[]
+  retryable: string[]
+  /**
+   * Every installation considered, with what it does with the event and why
+   * not: one entry per trigger that listens for it, or one for the whole
+   * installation when a reason holds for all of it.
+   */
+  recipients: BotEventRecipient[]
+}
+
+/**
+ * The read half of {@link dispatchBotEvent}: which installations take the
+ * event, and why each of the others does not.
+ *
+ * Dispatch enqueues exactly the `deliveries` this returns, so what a preview
+ * shows and what happens are one answer.
+ */
+export async function resolveBotEventRecipients(
+  input: DispatchBotEventInput
+): Promise<BotEventRecipients> {
+  const now = input.now ?? Date.now()
+  const result: BotEventRecipients = {
+    deliveries: [],
+    rejected: [],
+    bindings: [],
+    unresolved: [],
+    retryable: [],
+    recipients: [],
+  }
+  const only = input.installationIds ? new Set(input.installationIds) : undefined
+  const conversationKey = input.envelope.binding?.conversationKey
+  const intake = conversationKey
+    ? conversationIntakeRefusal(await readForResolution(conversationKey), input.envelope.receivedAt)
+    : undefined
+
+  for (const installation of await listBotInstallations()) {
+    if (only && !only.has(installation.id)) continue
+    const installationId = installation.id
+    const resolved = await resolveInstalledBot(installation, {
+      organizationPolicy: input.organizationPolicy,
     })
+    const listening = resolved?.definition.triggers.filter((trigger) =>
+      triggerListens(trigger, input.query)
+    )
+    const blocked = botNotRunnableReason(installation, resolved)
+    const waiting = blocked === "not_ready"
+    const reason = installationSkipReason(installation, input, blocked)
+    if (waiting && !reason) result.unresolved.push(installationId)
+
+    if (!resolved || !listening?.length || reason) {
+      const skipped = listening?.length === 0 ? "not_listening" : (reason ?? "not_ready")
+      if (skipped === "not_ready") result.retryable.push(installationId)
+      result.recipients.push({ installationId, reason: skipped })
+      continue
+    }
+
+    let owed = false
+    for (const trigger of listening) {
+      const entry = { installationId, triggerId: trigger.id }
+      const binding = bindTrigger(resolved, trigger)
+      if (typeof binding === "string") {
+        result.recipients.push({ ...entry, reason: binding })
+        continue
+      }
+      if (!onBoundAccount(binding, input.query)) {
+        result.recipients.push({ ...entry, reason: "other_account" })
+        continue
+      }
+      const routed = routeBotEvent({
+        envelope: input.envelope,
+        bindings: [binding],
+        query: input.query,
+        now,
+      })
+      const rejected = routed.rejected[0]
+      if (rejected) {
+        result.rejected.push(rejected)
+        result.recipients.push({ ...entry, reason: rejected.reason })
+      } else if (waiting) {
+        owed = true
+        result.recipients.push({ ...entry, reason: "not_ready" })
+      } else if (intake) {
+        result.recipients.push({
+          ...entry,
+          reason: intake === "conversation" ? "conversation_paused" : "conversation_cancelled",
+        })
+      } else {
+        result.bindings.push(binding)
+        result.deliveries.push(...routed.deliveries)
+        result.recipients.push(entry)
+      }
+    }
+    if (owed) result.retryable.push(installationId)
+  }
+
+  return result
+}
+
+/** The first reason that holds for the whole installation, its definition aside. */
+function installationSkipReason(
+  installation: BotInstallationRow,
+  input: DispatchBotEventInput,
+  blocked: BotNotRunnableReason | undefined
+): BotEventSkipReason | undefined {
+  if (blocked && blocked !== "not_ready") return blocked
+  if (input.installedBefore !== undefined && installation.createdAt > input.installedBefore)
+    return "installed_later"
+  const workspaceId = botInstallationWorkspaceId(installation)
+  return input.workspaceId !== undefined && workspaceId && workspaceId !== input.workspaceId
+    ? "other_workspace"
+    : undefined
 }
 
 export async function dispatchBotEvent(
   input: DispatchBotEventInput
 ): Promise<DispatchBotEventResult> {
   const now = input.now ?? Date.now()
-  const installations = await listBotInstallations({
-    status: "enabled",
-    ...(input.scope?.workspaceId ? { workspaceId: input.scope.workspaceId } : {}),
-    ...(input.scope?.projectId ? { projectId: input.scope.projectId } : {}),
-  })
-
-  const bindings: BotTriggerBinding[] = []
-  const unresolved: string[] = []
-  const retryable: string[] = []
-  const only = input.installationIds ? new Set(input.installationIds) : undefined
-
-  for (const installation of installations) {
-    if (only && !only.has(installation.id)) continue
-    if (input.installedBefore !== undefined && installation.createdAt > input.installedBefore) {
-      continue
-    }
-    const resolved = await resolveInstalledBot(installation, {
-      organizationPolicy: input.organizationPolicy,
-    })
-    if (!resolved || !isRunnableBot(resolved)) {
-      unresolved.push(installation.id)
-      if (awaitsBotRegistration(installation, resolved)) retryable.push(installation.id)
-      continue
-    }
-    bindings.push(...bindingsForInstalledBot(resolved))
-  }
-
-  const routed = routeBotEvent({ envelope: input.envelope, bindings, query: input.query, now })
+  const { bindings, unresolved, retryable, recipients, ...routed } =
+    await resolveBotEventRecipients({ ...input, now })
   const triggers = new Map(
     bindings.map((binding) => [
       JSON.stringify([binding.installationId, binding.trigger.id]),
@@ -139,7 +284,7 @@ export async function dispatchBotEvent(
     ])
   )
 
-  let deferred = false
+  let deferred = recipients.some(({ reason }) => reason === "conversation_paused")
   const enqueued: BotEventDeliveryRow[] = []
   for (const delivery of routed.deliveries) {
     const trigger = triggers.get(JSON.stringify([delivery.installationId, delivery.triggerId]))
@@ -226,11 +371,19 @@ export async function dispatchManualBotRun(
   // Interpolated the same way the router does it, and scoped per installation
   // for the same reason: a manual run that ignored the key would run beside
   // the very delivery the key exists to serialise it against.
+  const policy = projectBotDeliveryPolicy(trigger, envelope, input.now ?? Date.now())
+  if (input.retryOf) {
+    // A Retry is one old event a person asked for again, not part of a burst.
+    // Debounced as if it had just arrived, it would drop newer events that are
+    // waiting for their window to close.
+    delete policy.notBefore
+    delete policy.coalesce
+  }
   return enqueueBotDelivery({
     envelope,
     ...(input.assertReady ? { assertReady: input.assertReady } : {}),
     ...(input.retryOf ? { retryOf: input.retryOf } : {}),
-    ...projectBotDeliveryPolicy(trigger, envelope, input.now ?? Date.now()),
+    ...policy,
     ...(input.now !== undefined ? { now: input.now } : {}),
   })
 }

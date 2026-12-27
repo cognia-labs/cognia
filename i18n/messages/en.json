@@ -7058,15 +7058,24 @@
     "actions": {
       "refresh": "Refresh"
     },
+    "affectedWork": {
+      "body": "This work came in on the account you are replacing, or is using it. It stops and cannot be retried:",
+      "cancel": "Keep the setting",
+      "confirm": "Change it and drop the work",
+      "queued": "{count, plural, =1 {1 event waiting to run} other {# events waiting to run}}",
+      "running": "{count, plural, =1 {1 run in progress} other {# runs in progress}}",
+      "title": "This change drops accepted work",
+      "waiting": "{count, plural, =1 {1 run waiting for a reply or an approval} other {# runs waiting for a reply or an approval}}"
+    },
     "attentionCount": "{count, plural, =1 {1 needs attention} other {# need attention}}",
     "automation": {
-      "bindingHelp": "Changing an account or input slot cancels accepted work.",
+      "bindingHelp": "Changing an account or input slot drops the accepted work that depends on the old one. You are asked first when there is any.",
       "cancel": "Cancel accepted work",
       "cancelDelivery": "Cancel",
       "cancelDone": "Accepted work cancelled",
       "error": {
         "invalidBinding": "Choose one account for this slot.",
-        "invalidInput": "Choose a declared credential slot for this trigger.",
+        "invalidInput": "Choose a slot this trigger can listen on.",
         "missingSlot": "This credential slot is no longer available.",
         "wrongAccount": "Choose an account that matches this slot.",
         "wrongStrategy": "Choose an account with the required sign-in method."
@@ -7126,10 +7135,15 @@
       "description": "The queue behind this Bot. A delivery that never ran has no run to show anywhere else.",
       "emptyBody": "Nothing has been delivered to this Bot yet. Arm a trigger, or run it once by hand.",
       "emptyTitle": "No deliveries",
+      "failedTitle": "{count, plural, =1 {1 gave up} other {# gave up}}",
       "previousRun": "Previous run",
+      "recentTitle": "Recent",
       "replay": "Retry",
       "retryQueued": "Retry queued",
       "retryRun": "Retry run",
+      "showMore": "Show more",
+      "showMoreFailedAria": "Show more deliveries that gave up",
+      "showMoreRecentAria": "Show more recent deliveries",
       "status": {
         "deadletter": "Gave up",
         "dismissed": "Dismissed",
@@ -7392,9 +7406,17 @@
       "needsAttention": "Needs attention"
     },
     "run": {
-      "blockedNoTrigger": "This Bot declares no manual trigger, so there is nothing to attribute a hand-started run to.",
+      "blocked": {
+        "disabled": "This Bot is switched off. Enable it to run it.",
+        "needs_setup": "This Bot's setup is not finished, so it cannot run yet.",
+        "no_manual_trigger": "This Bot declares no manual trigger, so there is nothing to attribute a hand-started run to.",
+        "not_ready": "The plugin behind this Bot has not loaded here yet.",
+        "paused": "This Bot is paused. Resume intake to run it.",
+        "runs_elsewhere": "Another machine runs this Bot. Start it there."
+      },
       "blockedOrphan": "There is no definition left to run.",
       "label": "Run now",
+      "refused": "The run was not started",
       "trigger": "Manual action"
     },
     "runs": {
@@ -7451,6 +7473,12 @@
       "everyHours": "Every {value}h",
       "everyMinutes": "Every {value}m",
       "everySeconds": "Every {value}s",
+      "inputProblem": {
+        "unbound": "Receives nothing: no account is connected to its input slot.",
+        "unchosen": "Receives nothing: several accounts could be its input. Choose one.",
+        "undeclared": "Receives nothing: its input slot is no longer part of this Bot. Choose another one.",
+        "wrong_kind": "Receives nothing: the account in its input slot is not one it can listen on."
+      },
       "kind": {
         "derivedState": "State change",
         "event": "Event",
@@ -7461,6 +7489,8 @@
       }
     },
     "triggers": {
+      "deafItem": "{trigger}: {reason}",
+      "deafTitle": "Not ready to receive events",
       "description": "What wakes this Bot up. A trigger that is off stays listed, so an absent schedule and a switched-off one never look alike.",
       "emptyBody": "This Bot declares no triggers, so only a manual run can start it.",
       "emptyTitle": "No triggers",
@@ -7477,8 +7507,10 @@
       "title": "Uninstall {name}?"
     },
     "write": {
+      "alreadyFinished": "That run has already finished.",
       "alreadyQueued": "That run is already queued.",
       "alreadyReplayed": "A retry already exists or this delivery cannot be retried.",
+      "alreadyRunning": "That run is already in progress.",
       "armed": "Trigger armed",
       "disarmed": "Trigger switched off",
       "failed": "The change could not be saved",
@@ -7506,9 +7538,11 @@
         "vault-locked": "Unlock the vault to make changes."
       },
       "replayed": "Delivery queued again",
+      "retryInputChanged": "This event came in on an account its trigger no longer listens on, so it cannot be retried.",
       "retrySubmitted": "Retry request queued for the Host.",
       "retryUnavailable": "Enable this Bot on its owning Host and restore its definition and original run before retrying.",
-      "started": "Run started",
+      "runQueued": "Run queued. It starts as soon as a runner is free.",
+      "runWaiting": "Run queued. It starts when this Bot's current work is done.",
       "submitted": "Request queued for the Host.",
       "unavailable": "That change cannot be made from here"
     }

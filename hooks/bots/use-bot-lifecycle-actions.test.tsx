@@ -11,7 +11,9 @@ const installBotFromCatalog = jest.fn(async (_input: unknown) => ({ id: "boti_ne
 const updateBotConfig = jest.fn(
   async (_id: string, _config: Record<string, unknown>, _grant?: unknown) => ({})
 )
-const bindBotCredential = jest.fn(async (_id: string, _slot: string, _binding: unknown) => ({}))
+const bindBotCredential = jest.fn(
+  async (_id: string, _slot: string, _binding: unknown, _options?: unknown) => ({})
+)
 const setBotInstallationEnabled = jest.fn(async (_id: string, _enabled: boolean) => ({
   status: "enabled",
 }))
@@ -33,6 +35,11 @@ jest.mock("@/lib/bot/control-writes", () => {
     readonly reason = "wrongAccount"
   }
   class BotDefinitionMissingError extends Error {}
+  class BotWorkAffectedError extends Error {
+    constructor(readonly work: unknown) {
+      super("affected")
+    }
+  }
   class BotControlTargetMissingError extends Error {
     readonly what = "installation"
   }
@@ -44,12 +51,13 @@ jest.mock("@/lib/bot/control-writes", () => {
     resolveBotAutomationAvailability: () => availability,
     BotNotInstallableError,
     BotDefinitionMissingError,
+    BotWorkAffectedError,
     BotControlTargetMissingError,
     installBotFromCatalog: (input: unknown) => installBotFromCatalog(input),
     updateBotConfig: (id: string, config: Record<string, unknown>, grant?: unknown) =>
       grant ? updateBotConfig(id, config, grant) : updateBotConfig(id, config),
-    bindBotCredential: (id: string, slot: string, binding: unknown) =>
-      bindBotCredential(id, slot, binding),
+    bindBotCredential: (id: string, slot: string, binding: unknown, options: unknown) =>
+      bindBotCredential(id, slot, binding, options),
     setBotInstallationEnabled: (id: string, enabled: boolean) =>
       setBotInstallationEnabled(id, enabled),
     uninstallBotInstallation: (id: string) => uninstallBotInstallation(id),
@@ -188,12 +196,15 @@ describe("useBotLifecycleActions", () => {
   it("turns a picked candidate into exactly one id, and a clear into null", async () => {
     const { result } = renderHook(() => useBotLifecycleActions())
     await act(() => result.current.bindCredential("boti_1", "gh", CANDIDATE))
-    expect(bindBotCredential).toHaveBeenCalledWith("boti_1", "gh", {
-      integrationAccountId: "iacc_1",
-    })
+    expect(bindBotCredential).toHaveBeenCalledWith(
+      "boti_1",
+      "gh",
+      { integrationAccountId: "iacc_1" },
+      {}
+    )
 
     await act(() => result.current.bindCredential("boti_1", "gh", null))
-    expect(bindBotCredential).toHaveBeenLastCalledWith("boti_1", "gh", null)
+    expect(bindBotCredential).toHaveBeenLastCalledWith("boti_1", "gh", null, {})
   })
 
   it("explains an unavailable write with its reason, not a generic failure", async () => {
@@ -313,6 +324,61 @@ it("routes pause/cancel and trigger input choices through their human control wr
   await act(async () => {
     await result.current.setInputSlot("bot", "input", "account-two")
   })
-  expect(setBotInputSlot).toHaveBeenCalledWith("bot", "input", "account-two")
+  expect(setBotInputSlot).toHaveBeenCalledWith("bot", "input", "account-two", {})
   expect(result.current.pending.size).toBe(0)
+})
+
+describe("a change that would drop accepted work", () => {
+  const work = { queued: 2, running: 1, waiting: 0 }
+  const { BotWorkAffectedError } = jest.requireMock("@/lib/bot/control-writes") as {
+    BotWorkAffectedError: new (work: unknown) => Error
+  }
+
+  beforeEach(() => {
+    setBotInputSlot.mockReset().mockResolvedValue({})
+    bindBotCredential.mockReset().mockResolvedValue({})
+    success.mockClear()
+    error.mockClear()
+  })
+
+  it("is put to the person, and sent again with their answer", async () => {
+    setBotInputSlot.mockRejectedValueOnce(new BotWorkAffectedError(work))
+    const { result } = renderHook(() => useBotLifecycleActions())
+    await act(() => result.current.setInputSlot("bot", "input", "two"))
+
+    expect(result.current.affecting?.work).toEqual(work)
+    expect(success).not.toHaveBeenCalled()
+    expect(error).not.toHaveBeenCalled()
+
+    await act(() => result.current.affecting!.confirm())
+    expect(setBotInputSlot).toHaveBeenLastCalledWith("bot", "input", "two", {
+      cancelAffectedWork: true,
+    })
+    expect(result.current.affecting).toBeNull()
+    expect(success).toHaveBeenCalledWith("Input slot saved")
+  })
+
+  it("is dropped when they decline, and nothing more is sent", async () => {
+    bindBotCredential.mockRejectedValueOnce(new BotWorkAffectedError(work))
+    const { result } = renderHook(() => useBotLifecycleActions())
+    await act(() => result.current.bindCredential("bot", "repo", null))
+    act(() => result.current.affecting!.dismiss())
+
+    expect(result.current.affecting).toBeNull()
+    expect(bindBotCredential).toHaveBeenCalledTimes(1)
+    expect(success).not.toHaveBeenCalled()
+  })
+
+  it("stays open when the confirmed change fails, with the reason", async () => {
+    setBotInputSlot
+      .mockRejectedValueOnce(new BotWorkAffectedError(work))
+      .mockRejectedValueOnce(new Error("offline"))
+    const { result } = renderHook(() => useBotLifecycleActions())
+    await act(() => result.current.setInputSlot("bot", "input", "two"))
+    await act(() => result.current.affecting!.confirm())
+
+    expect(result.current.affecting?.work).toEqual(work)
+    expect(error).toHaveBeenCalled()
+    expect(success).not.toHaveBeenCalled()
+  })
 })

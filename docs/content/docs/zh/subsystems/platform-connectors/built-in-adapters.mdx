@@ -90,7 +90,7 @@ flowchart TD
 2. 匹配未决 ForceReply 绑定的回复 → `parseTelegramForceReplyCorrelation` → `dispatchConnectorCallback`，`actionType:"input"`（`index.ts:183-198`）。
 3. 否则 `parseTelegramUpdate` → `gateInboundEvent` → `ctx.emit`（`index.ts:201-207`）。
 
-**Parse 管线。** `parseTelegramUpdate`（`parse.ts:676-717`）对 update 信封进行解复用：`edited_message` / `edited_channel_post` → `kind:"edit"` 带 `replacesMessageId`；`message_reaction` → `reactionToEvent` 系统事件；`callback_query` → `null`（在回调通道上处理）；否则 `message`/`channel_post` 由 `messageToEvent`（`parse.ts:391-469`）投影，它会调用 `buildConversationKey`、`detectMentions`（共享 `MentionAccumulator`）和 `buildSegments`（媒体 → `tg://file/<file_id>` URL）。
+**Parse 管线。** `parseTelegramUpdate`（`parse.ts:676-717`）对 update 信封进行解复用：`edited_message` / `edited_channel_post` → `kind:"edit"` 带 `replacesMessageId`；`message_reaction` → `null`（由 `handleUpdate` 调用 `parseTelegramReactions` 处理，每个移除或新增的表情各产生一个系统事件）；`callback_query` → `null`（在回调通道上处理）；否则 `message`/`channel_post` 由 `messageToEvent`（`parse.ts:391-469`）投影，它会调用 `buildConversationKey`、`detectMentions`（共享 `MentionAccumulator`）和 `buildSegments`（媒体 → `tg://file/<file_id>` URL）。
 
 特征片段——让 `getUpdates` 实现 exactly-once 的 long-poll 游标推进：
 

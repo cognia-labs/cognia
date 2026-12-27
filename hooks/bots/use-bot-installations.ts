@@ -6,8 +6,8 @@
  *
  * Two reads and one non-Dexie dependency:
  *
- *  * `botInstallations` and the dead-lettered `botEventDeliveries` are Dexie,
- *    so `useLiveQuery` keeps them current on its own.
+ *  * `botInstallations` and the count of each one's dead letters are Dexie, so
+ *    `useLiveQuery` keeps them current on its own.
  *  * A PLUGIN definition is not. It lives in the bot registry overlay, which
  *    `bots-bridge.ts` fills on enable and empties on disable, and a live query
  *    watching Dexie will never re-run for that. Disabling a plugin would leave
@@ -25,15 +25,11 @@ import { useMemo } from "react"
 import { useLiveQuery } from "dexie-react-hooks"
 
 import {
-  buildBotRows,
-  countDeadLettersByInstallation,
   summarizeBotRows,
   type BotConsoleRow,
   type BotConsoleSummary,
 } from "@/lib/bot/console/bot-rows"
-import { resolveInstalledBot } from "@/lib/bot/installed-bot"
-import { listBotDeliveries } from "@/lib/db/bot-event-deliveries"
-import { listBotInstallations } from "@/lib/db/bot-installations"
+import { loadBotRows } from "@/lib/bot/console/load-bot-rows"
 import { usePluginStore } from "@/stores/plugin-runtime/plugin-store"
 import type { Plugin } from "@cognia/plugin-contract/types/plugin/index"
 
@@ -69,26 +65,7 @@ export function useBotInstallations(): UseBotInstallationsResult {
   const host = useBotHostRead<{ rows: BotConsoleRow[] }>("installations")
   const pluginKey = usePluginStore((state) => enabledPluginKey(state.plugins))
 
-  const rows = useLiveQuery(async () => {
-    const [installations, deadLetters] = await Promise.all([
-      listBotInstallations(),
-      // One pass rather than a query per installation: the console already
-      // holds the rows, and a per-row read would be one Dexie round trip per
-      // Bot on every live-query tick.
-      listBotDeliveries({ status: "deadletter", limit: 500 }),
-    ])
-    const counts = countDeadLettersByInstallation(deadLetters)
-    const resolved = await Promise.all(
-      installations
-        .filter((installation) => !installation.syncedFromHost)
-        .map(async (installation) => ({
-          installation,
-          resolved: await resolveInstalledBot(installation),
-          deadLetters: counts[installation.id] ?? 0,
-        }))
-    )
-    return buildBotRows(resolved)
-  }, [pluginKey])
+  const rows = useLiveQuery(() => loadBotRows(), [pluginKey])
 
   const available = host.remote ? host.data?.rows : rows
   const summary = useMemo(() => summarizeBotRows(available ?? []), [available])

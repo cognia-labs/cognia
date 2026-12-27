@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event"
 import { getNativeSelect, selectOption } from "@/lib/testing/select-option"
 
 import type { BotWriteReadiness } from "@/hooks/bots/use-bot-control-writes"
+import type { AffectingBotChange } from "@/hooks/bots/use-bot-lifecycle-actions"
 import type { BotConsoleRow } from "@/lib/bot/console/bot-rows"
 import { registerPluginI18n, unregisterPluginI18n } from "@/lib/i18n/plugin-i18n-registry"
 
@@ -34,6 +35,7 @@ jest.mock("@/hooks/bots/use-bot-control-writes", () => ({
 const setInputSlot = jest.fn()
 let mockCanAutomation = true
 let mockLifecyclePending = new Set<string>()
+let mockAffecting: AffectingBotChange | null = null
 let mockTouchOnly = false
 jest.mock("@/hooks/ui/use-mobile", () => ({ useIsMobile: () => false }))
 jest.mock("@/hooks/ui/use-media-query", () => ({ useMediaQuery: () => mockTouchOnly }))
@@ -41,6 +43,7 @@ jest.mock("@/hooks/bots/use-bot-lifecycle-actions", () => ({
   useBotLifecycleReadiness: () => ({ canAutomation: mockCanAutomation }),
   useBotLifecycleActions: () => ({
     pending: mockLifecyclePending,
+    affecting: mockAffecting,
     setInputSlot: (...args: unknown[]) => setInputSlot(...args),
   }),
 }))
@@ -52,6 +55,7 @@ beforeEach(() => {
   setInputSlot.mockClear()
   mockCanAutomation = true
   mockLifecyclePending = new Set()
+  mockAffecting = null
   mockTouchOnly = false
   readiness = {
     route: "local",
@@ -307,7 +311,7 @@ it("binds input slots independently for each trigger", async () => {
           { id: "one", label: "One" },
           { id: "two", label: "Two" },
         ],
-        triggers: [{ id: "input", kind: "event", armed: true, acceptsAccount: true }],
+        triggers: [{ id: "input", kind: "event", armed: true, inputSlots: ["one", "two"] }],
       })}
     />
   )
@@ -329,12 +333,12 @@ describe.each(["desktop", "touch"] as const)("Bot slot picker on %s", (surface) 
         { id: "two", label: "Two" },
       ],
       triggers: [
-        { id: "input", kind: "event", armed: true, acceptsAccount: true, label: "Input" },
+        { id: "input", kind: "event", armed: true, inputSlots: ["one", "two"], label: "Input" },
         {
           id: "other",
           kind: "event",
           armed: true,
-          acceptsAccount: true,
+          inputSlots: ["one", "two"],
           label: "Other",
           inputCredentialSlot: "one",
         },
@@ -401,7 +405,7 @@ describe.each(["desktop", "touch"] as const)("Bot slot picker on %s", (surface) 
       <BotTriggersSection
         row={row({
           requiredSlots: [{ id: "one", label: "One" }],
-          triggers: [{ id: "input", kind: "event", armed: true, acceptsAccount: true }],
+          triggers: [{ id: "input", kind: "event", armed: true, inputSlots: ["one"] }],
         })}
       />
     )
@@ -423,11 +427,77 @@ it.each(["no slots", "no account input"])("omits the picker with %s", (reason) =
             id: "input",
             kind: "event",
             armed: true,
-            acceptsAccount: reason !== "no account input",
+            ...(reason === "no account input" ? {} : { inputSlots: [] }),
           },
         ],
       })}
     />
   )
   expect(screen.queryByRole("combobox")).not.toBeInTheDocument()
+})
+
+describe("a trigger's input", () => {
+  const requiredSlots = [
+    { id: "repo", label: "Repository" },
+    { id: "chat", label: "Chat" },
+  ]
+
+  it("offers only the slots the trigger can listen on", () => {
+    render(
+      <BotTriggersSection
+        row={row({
+          requiredSlots,
+          triggers: [{ id: "ask", kind: "interaction", armed: true, inputSlots: ["chat"] }],
+        })}
+      />
+    )
+    const options = [...getNativeSelect(screen.getByRole("combobox")).options]
+    expect(options.map((option) => option.value)).toEqual(["", "chat"])
+  })
+
+  it("shows a stored slot that cannot be the input, off, with the reason", () => {
+    render(
+      <BotTriggersSection
+        row={row({
+          requiredSlots,
+          triggers: [
+            {
+              id: "ask",
+              kind: "interaction",
+              armed: true,
+              inputSlots: ["chat"],
+              inputCredentialSlot: "repo",
+              inputProblem: "wrong_kind",
+            },
+          ],
+        })}
+      />
+    )
+    const select = getNativeSelect(screen.getByRole("combobox"))
+    expect(select).toHaveValue("repo")
+    expect([...select.options].map((option) => [option.value, option.disabled])).toEqual([
+      ["", false],
+      ["repo", true],
+      ["chat", false],
+    ])
+    expect(screen.getByTestId("bot-trigger-input-problem-ask")).toHaveTextContent(
+      "Receives nothing: the account in its input slot is not one it can listen on."
+    )
+  })
+
+  it("asks before a change drops accepted work", async () => {
+    const confirm = jest.fn(async () => undefined)
+    mockAffecting = { work: { queued: 2, running: 1, waiting: 0 }, confirm, dismiss: jest.fn() }
+    render(
+      <BotTriggersSection
+        row={row({
+          requiredSlots,
+          triggers: [{ id: "ask", kind: "interaction", armed: true, inputSlots: ["chat"] }],
+        })}
+      />
+    )
+    expect(screen.getByRole("alertdialog")).toHaveTextContent("2 events waiting to run")
+    fireEvent.click(screen.getByTestId("bot-affected-work-confirm"))
+    expect(confirm).toHaveBeenCalledTimes(1)
+  })
 })

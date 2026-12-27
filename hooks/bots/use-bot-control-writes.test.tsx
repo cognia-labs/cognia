@@ -12,9 +12,10 @@ const setBotTriggerArmed = jest.fn(
 const runBotManually = jest.fn(
   async (_input: {
     idempotencyKey: string
-  }): Promise<{ deliveryId: string; created: boolean } | undefined> => ({
+  }): Promise<{ deliveryId: string; created: boolean; state: string } | undefined> => ({
     deliveryId: "bdl_1",
     created: true,
+    state: "queued",
   })
 )
 const replayBotDeliveryWrite = jest.fn(
@@ -36,7 +37,16 @@ jest.mock("@/lib/bot/control-writes", () => {
   class BotControlTargetMissingError extends Error {
     readonly what = "trigger"
   }
+  class BotManualRunUnavailableError extends Error {
+    constructor(
+      readonly installationId: string,
+      readonly reason: string
+    ) {
+      super("unavailable")
+    }
+  }
   return {
+    BotManualRunUnavailableError,
     BOT_WRITE_COMMANDS: {
       setTriggerArmed: "bot_trigger_set_armed",
       runManual: "bot_run_manual",
@@ -85,7 +95,9 @@ const { BotWriteUnavailableError: FakeUnavailable, BotControlTargetMissingError:
 
 beforeEach(() => {
   setBotTriggerArmed.mockClear().mockResolvedValue(undefined)
-  runBotManually.mockClear().mockResolvedValue({ deliveryId: "bdl_1", created: true })
+  runBotManually
+    .mockClear()
+    .mockResolvedValue({ deliveryId: "bdl_1", created: true, state: "queued" })
   replayBotDeliveryWrite.mockClear().mockResolvedValue(true)
   success.mockClear()
   error.mockClear()
@@ -153,11 +165,31 @@ describe("useBotControlActions", () => {
     expect(first.idempotencyKey).not.toBe(second.idempotencyKey)
   })
 
-  it("tells a fresh run from one that was already queued", async () => {
-    runBotManually.mockResolvedValue({ deliveryId: "bdl_1", created: false })
+  it.each([
+    [true, "queued", "Run queued. It starts as soon as a runner is free."],
+    [true, "waiting", "Run queued. It starts when this Bot's current work is done."],
+    [false, "queued", "That run is already queued."],
+    [false, "waiting", "That run is already queued."],
+    [false, "running", "That run is already in progress."],
+    [false, "finished", "That run has already finished."],
+  ])("says what a press led to (created: %s, %s)", async (created, state, message) => {
+    runBotManually.mockResolvedValue({ deliveryId: "bdl_1", created, state })
     const { result } = renderHook(() => useBotControlActions())
     await act(() => result.current.runNow("boti_1"))
-    expect(success).toHaveBeenCalledWith("That run is already queued.")
+    expect(success.mock.calls).toEqual([[message]])
+  })
+
+  it("says why a press was refused", async () => {
+    const { BotManualRunUnavailableError } = jest.requireMock("@/lib/bot/control-writes") as {
+      BotManualRunUnavailableError: new (id: string, reason: string) => Error
+    }
+    runBotManually.mockRejectedValue(new BotManualRunUnavailableError("boti_1", "paused"))
+    const { result } = renderHook(() => useBotControlActions())
+    await act(() => result.current.runNow("boti_1"))
+    expect(success).not.toHaveBeenCalled()
+    expect(error).toHaveBeenCalledWith("The run was not started", {
+      description: "This Bot is paused. Resume intake to run it.",
+    })
   })
 
   it("reports the queued Host request instead of claiming a duplicate manual run", async () => {
@@ -222,6 +254,15 @@ describe("useBotControlActions", () => {
       "Enable this Bot on its owning Host and restore its definition and original run before retrying."
     )
     expect(JSON.stringify(error.mock.calls)).not.toContain("English host")
+
+    replayBotDeliveryWrite.mockRejectedValue({
+      code: "bot_delivery_replay_unavailable",
+      reason: "input_changed",
+    })
+    await act(() => result.current.replayDelivery("delivery"))
+    expect(error).toHaveBeenLastCalledWith(
+      "This event came in on an account its trigger no longer listens on, so it cannot be retried."
+    )
   })
 
   it("clears the pending key even when the write throws", async () => {

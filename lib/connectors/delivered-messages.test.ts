@@ -30,6 +30,29 @@ describe("delivered-messages ledger", () => {
     await expect(wasDeliveredByUs("tg-1", "telegram:tg-1:200", "42")).resolves.toBe(false)
   })
 
+  it.each([
+    ["telegram:b:-100", "-100:42", "42", "-200:42"],
+    ["discord:b:C1", "C1:42", "42", "C2:42"],
+    ["slack:b:C1", "C1:1700.1", "1700.1", "C2:1700.1"],
+    ["matrix:b:!room:srv", "!room:srv|$e", "$e", "!other:srv|$e"],
+    ["qq-official:b:GO", "group:GO:42", "42", "group:OTHER:42"],
+  ])("knows a message of %s by both of its names", async (key, sent, bare, elsewhere) => {
+    await recordDeliveredMessage("b", key, sent)
+    for (const id of [sent, bare]) await expect(wasDeliveredByUs("b", key, id)).resolves.toBe(true)
+    await expect(wasDeliveredByUs("b", key, elsewhere)).resolves.toBe(false)
+  })
+
+  it("finds a message in a thread of the chat, never one of another chat", async () => {
+    await recordDeliveredMessage("tg-1", "telegram:tg-1:-100:7", "-100:42")
+    await recordDeliveredMessage("m", "matrix:m:!room:srv:8448:$root", "!room:srv:8448|$e")
+    await expect(wasDeliveredByUs("tg-1", "telegram:tg-1:-100", "42")).resolves.toBe(true)
+    await expect(wasDeliveredByUs("tg-1", "telegram:tg-1:-100:8", "42")).resolves.toBe(false)
+    await expect(wasDeliveredByUs("tg-1", "telegram:tg-1:-100", "2")).resolves.toBe(false)
+    await expect(wasDeliveredByUs("m", "matrix:m:!room:srv:8448", "$e")).resolves.toBe(true)
+    // The same text in front, but a room of another server port.
+    await expect(wasDeliveredByUs("m", "matrix:m:!room:srv", "$e")).resolves.toBe(false)
+  })
+
   it("scopes by adapter", async () => {
     await recordDeliveredMessage("tg-1", "telegram:tg-1:100", "42")
     await expect(wasDeliveredByUs("tg-2", "telegram:tg-1:100", "42")).resolves.toBe(false)

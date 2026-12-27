@@ -3,9 +3,8 @@ import { canonicalIntegrationValue } from "@/lib/plugin/api/bot-integration-bind
 import { sha256Hex } from "@/lib/share/hash"
 import { BOT_WRITE_COMMANDS, resolveBotWriteRoute } from "./route"
 import { z } from "zod"
-import { buildBotRows, countDeadLettersByInstallation } from "@/lib/bot/console/bot-rows"
+import { loadBotRows } from "@/lib/bot/console/load-bot-rows"
 import { buildCredentialCandidates } from "@/lib/bot/console/credential-candidates"
-import { listBotDeliveries } from "@/lib/db/bot-event-deliveries"
 import { listAllIntegrationAccounts } from "@/lib/db/integrations"
 import { listAdapterInstances } from "@/lib/db/adapter-instances"
 import { buildBotCatalog } from "@/lib/bot/console/catalog"
@@ -46,6 +45,7 @@ export const botLifecycleMutationSchema = z.discriminatedUnion("operation", [
       installationId: id,
       triggerId: id,
       slotId: id.nullable(),
+      cancelAffectedWork: z.boolean().optional(),
     })
     .strict(),
   z
@@ -99,6 +99,7 @@ export const botLifecycleMutationSchema = z.discriminatedUnion("operation", [
       installationId: id,
       slotId: id,
       binding: binding.nullable(),
+      cancelAffectedWork: z.boolean().optional(),
     })
     .strict(),
   z
@@ -226,7 +227,9 @@ export async function mutateBotInstallationOnHost(raw: unknown) {
     throw new Error("Bot installation is not owned by this host")
   if (input.operation === "input_slot")
     return projectBotInstallationRow(
-      await setBotInputSlotLocally(input.installationId, input.triggerId, input.slotId)
+      await setBotInputSlotLocally(input.installationId, input.triggerId, input.slotId, {
+        cancelAffectedWork: input.cancelAffectedWork,
+      })
     )
   if (input.operation === "automation")
     return projectBotInstallationRow(
@@ -257,12 +260,10 @@ export async function mutateBotInstallationOnHost(raw: unknown) {
     )
   }
   if (input.operation === "bind") {
-    await validateBotCredentialBinding(
-      resolved.definition.requires?.credentials?.find((slot) => slot.id === input.slotId),
-      input.binding
-    )
     return projectBotInstallationRow(
-      await bindBotCredentialLocally(input.installationId, input.slotId, input.binding)
+      await bindBotCredentialLocally(input.installationId, input.slotId, input.binding, {
+        cancelAffectedWork: input.cancelAffectedWork,
+      })
     )
   }
   return projectBotInstallationRow(
@@ -300,21 +301,6 @@ export async function readBotConsoleOnHost(raw: unknown) {
       ),
     }
   }
-  const [installations, deadLetters] = await Promise.all([
-    listBotInstallations(),
-    listBotDeliveries({ status: "deadletter", limit: 500 }),
-  ])
-  const counts = countDeadLettersByInstallation(deadLetters)
-  const owned = installations.filter((row) => !row.syncedFromHost)
-  const rows = buildBotRows(
-    await Promise.all(
-      owned.map(async (installation) => ({
-        installation,
-        resolved: await resolveInstalledBot(installation),
-        deadLetters: counts[installation.id] ?? 0,
-      }))
-    )
-  )
-  // buildBotRows includes only integration/adapter IDs; function handlers and authSessionId stay host-side.
-  return { rows }
+  // A row includes only integration/adapter IDs; function handlers and authSessionId stay host-side.
+  return { rows: await loadBotRows() }
 }

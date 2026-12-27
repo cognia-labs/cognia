@@ -34,12 +34,18 @@ import { prunePeerMessages, sweepPeerRoutes } from "@/lib/db/peer-messages"
 import { reconcilePeerRequests } from "@/lib/bot/peer/requests"
 import { bootReplayAllowed, whenBootReplayAllowed } from "@/lib/runtime/boot-replay"
 import type { BotEventDeliveryRow } from "@/lib/db/bot-types"
-import { awaitsBotRegistration, isRunnableBot, resolveInstalledBot } from "@/lib/bot/installed-bot"
+import {
+  awaitsBotRegistration,
+  isRunnableBot,
+  maxConcurrentBotRuns,
+  resolveInstalledBot,
+} from "@/lib/bot/installed-bot"
 import { runsHere } from "@/lib/placement/ownership"
 import type { PluginBotPolicyV1 } from "@cognia/plugin-contract/types/plugin/plugin-bot"
 
 import { resolveBotInstallationCwd } from "./resolve-cwd"
-import { botRunId, cancelLiveBotRun, runBotDelivery, type BotRunOutcome } from "./run"
+import { cancelLiveBotRun } from "./live-runs"
+import { botRunId, runBotDelivery, type BotRunOutcome } from "./run"
 import {
   BOT_RUN_PUBLICATION_FLUSH_INTERVAL_MS,
   countLeftOverStagedBotRunPublications,
@@ -117,6 +123,12 @@ export type BotSkipReason =
    * the answer the first one asked for would be a duplicate.
    */
   | "consumed_by_wait"
+  /**
+   * The run this event would answer was just given another reply and has not
+   * read it. The row stays queued, uncharged, until that run asks again or
+   * moves on.
+   */
+  | "held_for_wait"
 
 /**
  * Run one pass. Exported so a Host can drive the loop on its own schedule and
@@ -154,8 +166,10 @@ async function attemptDelivery(
   // A run waiting on this correlation is the intended recipient. Checked
   // before the claim, by the rule the waiting step applies: a reply this hands
   // over is one the run accepts, and one it would refuse runs on its own.
-  if (delivery.correlation && (await handBotReplyToWaitingRun(delivery.id, now()))) {
-    return { status: "skipped", reason: "consumed_by_wait" }
+  if (delivery.correlation) {
+    const handover = await handBotReplyToWaitingRun(delivery.id, now())
+    if (handover === "consumed") return { status: "skipped", reason: "consumed_by_wait" }
+    if (handover === "held") return { status: "skipped", reason: "held_for_wait" }
   }
 
   // Recovery runs BEFORE the claim, for the same reason serialisation does: the
@@ -309,8 +323,7 @@ async function effectiveMaxConcurrentRuns(
   const resolved = await resolveInstalledBot(installation, {
     ...(options.organizationPolicy ? { organizationPolicy: options.organizationPolicy } : {}),
   })
-  const max = resolved?.policy.maxConcurrentRuns
-  return typeof max === "number" && Number.isFinite(max) && max >= 1 ? Math.floor(max) : undefined
+  return maxConcurrentBotRuns(resolved)
 }
 
 /**

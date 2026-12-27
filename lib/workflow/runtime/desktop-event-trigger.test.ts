@@ -92,8 +92,13 @@ function makeDeps() {
   }
 }
 
-/** Long enough for Dexie's live query to answer, which takes a timer of its own. */
-const flush = () => new Promise((r) => setTimeout(r, 5))
+/**
+ * Lets Dexie's live query answer. Counted in turns of the event loop: a fixed
+ * time is over before the query's own timers ran when the machine is busy.
+ */
+const flush = async () => {
+  for (let turn = 0; turn < 10; turn++) await new Promise((r) => setTimeout(r, 0))
+}
 
 function publish(...rows: WorkflowRow[]): void {
   workflowRows = rows

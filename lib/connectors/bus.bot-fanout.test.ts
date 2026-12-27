@@ -37,6 +37,7 @@ jest.mock("@/lib/bot/sources/connector-inbound", () => ({
 
 jest.mock("@/lib/workflow/runtime/trigger-subscriptions", () => ({
   __esModule: true,
+  ensureTriggerSubscriptions: async () => undefined,
   findMatchingWorkflows: () => [],
 }))
 

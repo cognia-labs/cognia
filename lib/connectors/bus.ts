@@ -20,10 +20,11 @@ import type { AdapterSendOptions } from "@cognia/plugin-contract/types/connector
 import * as personalSinkHost from "@/lib/execution/personal-sink"
 import { connectorRequester, recordAbsorbedRequester } from "@/lib/execution/acting-authority"
 import { bootReplayAllowed, heldAsLeftOver, whenBootReplayAllowed } from "@/lib/runtime/boot-replay"
-import { conversationAutomationState, waitForConversationAutomation } from "./automation-control"
+import { waitForConversationAutomation } from "./automation-control"
 import {
   captureSystemDeliveryContext,
   systemEventAuditFields,
+  systemTargetDeliveredByUs,
   capturedSystemAuditKind,
 } from "./event-context"
 import { validateOutboundFeatures } from "./outbound-features"
@@ -83,7 +84,6 @@ import {
   withTranscriptRuntimeLock,
 } from "@/lib/chat/transcript/revision-events"
 import { appendAudit } from "./audit"
-import { inboundReplyLookupIds } from "./inbound-reply-to"
 import { runInboundOcr, hasOcrableInboundImage } from "./inbound-ocr"
 import { hasTranscribableInboundVoice, runInboundVoiceTranscription } from "./inbound-voice"
 import {
@@ -97,9 +97,13 @@ import { routeInboundFromComposition, toRouteDecision, type RouteDecision } from
 import { resolveImEffectiveConfig } from "./effective-config"
 import { narrowAutonomy } from "@cognia/agent-config-types/agent-composition"
 import { recordConnectorRouteGovernance } from "@/lib/governance/producers/connector"
-import { findMatchingWorkflows } from "@/lib/workflow/runtime/trigger-subscriptions"
+import {
+  ensureTriggerSubscriptions,
+  findMatchingWorkflows,
+} from "@/lib/workflow/runtime/trigger-subscriptions"
 import { trackInboxEvent } from "@/lib/telemetry/inbox-events"
 import { loadPort } from "@/lib/modules/ports"
+import type { BotConnectorInboundResult } from "@/types/modules/ports/bot-dispatch"
 import { trackEvent } from "@/lib/telemetry/events/track-event"
 import { maybeHandleHelpCommand, maybeSendWelcome } from "./help/help-dispatch"
 import { maybeHandleControlCommand } from "./commands/dispatch"
@@ -123,7 +127,10 @@ import {
   completeConnectorInboundJob,
   acceptConnectorAutomationFanOut,
   settleConnectorAutomationFanOut,
+  beginConnectorAutomationHandOff,
+  deferConnectorAutomationFanOut,
   listPendingConnectorAutomationFanOuts,
+  INBOUND_HISTORY_RETENTION_MS,
   ensureConnectorInboundJob,
   listRecoverableConnectorInboundJobs,
   markConnectorInboundJobHistoryOnly,
@@ -281,6 +288,33 @@ const RATE_BUCKET_WINDOW_MS = 60_000
  * of queueing unboundedly.
  */
 const MAX_TURN_QUEUE_DEPTH = 100
+/** How soon, and how late, a Bot that was not ready is offered a message again. */
+const BOT_RETRY_MIN_MS = 5_000
+const BOT_RETRY_MAX_MS = 5 * 60_000
+
+/**
+ * The fan-out queue a record waits in. Gestures have their own: they never
+ * wait for a message's workflow, nor a message for theirs.
+ */
+function automationLane(job: ConnectorInboundJobRow): string {
+  return job.event.kind === "system" ? `${job.conversationKey}\u0000system` : job.conversationKey
+}
+
+/** Let every sibling finish before reporting the first failure. */
+async function settleAll(work: Promise<void>[]): Promise<void> {
+  const failed = (await Promise.allSettled(work)).find((result) => result.status === "rejected")
+  if (failed?.status === "rejected") throw failed.reason
+}
+
+/** The character a conversation is bound to; a dispatch rule may still pick another for one reply. */
+function conversationCharacterId(
+  adapter: AdapterInstanceRow,
+  override: ConversationOverrideRow | null
+): string | undefined {
+  return override?.characterDisabled
+    ? undefined
+    : (override?.characterId ?? adapter.defaultCharacterId)
+}
 const MAX_PREPARING_CONVERSATIONS = 64
 const MAX_PREPARING_PER_ADAPTER = 16
 const TURN_OVERFLOW_NOTICE_COOLDOWN_MS = 60_000
@@ -422,7 +456,11 @@ export class ConnectorBus {
    * independent lanes and keep only per-conversation ordering.
    */
   private automationFanOutInFlight = new Set<string>()
-  private automationPumpBusy = false
+  private automationPump: Promise<void> | null = null
+  /** A pass over the owed messages that has not started yet; wakes join it. */
+  private automationWake: {
+    ownsAdapter: ((id: string) => boolean | Promise<boolean>) | undefined
+  } | null = null
   private fanOutQueues = new Map<string, { tail: Promise<void>; depth: number }>()
 
   /**
@@ -792,41 +830,55 @@ export class ConnectorBus {
     return jobs.length
   }
 
-  /** Replay only observers; a completed responder must never be run again. */
-  async resumeAutomationFanOuts(
+  /**
+   * Hand over what observers are still owed; a completed responder is never run
+   * again. Wakes that arrive while a pass is reading share one more pass.
+   */
+  resumeAutomationFanOuts(ownsAdapter?: (id: string) => boolean | Promise<boolean>): Promise<void> {
+    const waiting = this.automationWake
+    // A wake for every adapter covers one for some of them.
+    this.automationWake = { ownsAdapter: waiting && !waiting.ownsAdapter ? undefined : ownsAdapter }
+    this.automationPump ??= (async () => {
+      try {
+        while (this.automationWake) {
+          const wake = this.automationWake
+          this.automationWake = null
+          await this.pumpAutomationFanOuts(wake.ownsAdapter)
+        }
+      } finally {
+        this.automationPump = null
+      }
+    })()
+    return this.automationPump
+  }
+
+  private async pumpAutomationFanOuts(
     ownsAdapter?: (id: string) => boolean | Promise<boolean>
   ): Promise<void> {
-    if (this.automationPumpBusy) return
-    this.automationPumpBusy = true
-    try {
-      const owned = new Set<string>()
-      for (const adapterId of this.adapters.keys()) {
-        if (!ownsAdapter || (await ownsAdapter(adapterId))) owned.add(adapterId)
-      }
-      const reserved = new Map<string, number>()
-      const jobs = await listPendingConnectorAutomationFanOuts(
-        MAX_TURN_QUEUE_DEPTH,
-        this.automationFanOutInFlight,
-        (job) => {
-          if (!owned.has(job.adapterId)) return false
-          // An observer left pending by an earlier run waits for the boot
-          // replay gate; observers of new messages keep flowing.
-          if (heldAsLeftOver(job.automationFanOut!.acceptedAt)) return false
-          const depth =
-            reserved.get(job.conversationKey) ??
-            this.fanOutQueues.get(job.conversationKey)?.depth ??
-            0
-          if (depth >= MAX_TURN_QUEUE_DEPTH) return false
-          reserved.set(job.conversationKey, depth + 1)
-          return true
-        }
-      )
-      for (const job of jobs) {
-        this.enqueueWorkflowFanOut(job.event, null, job.automationFanOut!.acceptedAt, job.id)
-      }
-    } finally {
-      this.automationPumpBusy = false
+    const owned = new Set<string>()
+    for (const adapterId of this.adapters.keys()) {
+      if (!ownsAdapter || (await ownsAdapter(adapterId))) owned.add(adapterId)
     }
+    const reserved = new Map<string, number>()
+    const now = Date.now()
+    const jobs = await listPendingConnectorAutomationFanOuts(
+      MAX_TURN_QUEUE_DEPTH,
+      this.automationFanOutInFlight,
+      (job) => {
+        if (!owned.has(job.adapterId)) return false
+        const receipt = job.automationFanOut!
+        if (receipt.retryAt !== undefined && receipt.retryAt > now) return false
+        // An observer left pending by an earlier run waits for the boot
+        // replay gate; observers of new messages keep flowing.
+        if (heldAsLeftOver(receipt.acceptedAt)) return false
+        const lane = automationLane(job)
+        const depth = reserved.get(lane) ?? this.fanOutQueues.get(lane)?.depth ?? 0
+        if (depth >= MAX_TURN_QUEUE_DEPTH) return false
+        reserved.set(lane, depth + 1)
+        return true
+      }
+    )
+    for (const job of jobs) this.enqueueAutomationFanOut(job)
   }
 
   /**
@@ -980,14 +1032,19 @@ export class ConnectorBus {
 
     // Capture provider authority before untrusted observers run. Each observer
     // receives an isolated copy and cannot change another consumer's event.
-    if (
-      event.kind === "system" &&
-      !(await captureSystemDeliveryContext(event, {
+    if (event.kind === "system") {
+      const captured = await captureSystemDeliveryContext(event, {
         onDeliveryConfirmed: (key) => this.recordBotReply(key),
-      }))
-    ) {
-      notifyAccepted()
-      return "deduped"
+      })
+      if (!captured.accepted) {
+        notifyAccepted()
+        return "deduped"
+      }
+      // The record now owes the workflows their run, so the transport is free.
+      if (captured.job) {
+        notifyAccepted()
+        this.enqueueAutomationFanOut(captured.job)
+      }
     }
 
     // ── Edit / Delete / System short-circuit ─────────────────────────────────
@@ -1265,13 +1322,7 @@ export class ConnectorBus {
     if (
       event.replyTo &&
       event.replyTo.parentSenderId === undefined &&
-      (
-        await Promise.all(
-          inboundReplyLookupIds(event).map((id) =>
-            wasDeliveredByUs(event.adapterId, event.conversationKey, id)
-          )
-        )
-      ).some(Boolean)
+      (await wasDeliveredByUs(event.adapterId, event.conversationKey, event.replyTo.messageId))
     ) {
       event = { ...event, replyTo: { ...event.replyTo, parentSenderId: event.selfId } }
       replyParentResolvedBy = "ledger"
@@ -1362,9 +1413,7 @@ export class ConnectorBus {
     //   • 4 character lookup: only this result feeds downstream binding.
     // All three are best-effort — a write/read failure must never break the
     // inbound pipeline.
-    const charId = override?.characterDisabled
-      ? undefined
-      : (override?.characterId ?? adapterRow.defaultCharacterId)
+    const charId = conversationCharacterId(adapterRow, override)
     // Slice 1B: the SLA target falls back to the bot-wide default. Without an
     // override row the write needs the bound session id (`ensureRow`); a
     // first-ever inbound has none yet, so the runtime re-stamps right after
@@ -2059,12 +2108,7 @@ export class ConnectorBus {
     // the durable completion rides the same chain — a crash mid-workflow must
     // still leave the job resumable by `resumeDurableInboundJobs`.
     if (automationAccepted) {
-      this.enqueueWorkflowFanOut(
-        event,
-        responderOwnsJob ? null : inboundJob.id,
-        inboundJob.createdAt,
-        inboundJob.id
-      )
+      this.enqueueAutomationFanOut(inboundJob, { completeJob: !responderOwnsJob })
     } else if (!responderOwnsJob) {
       await completeConnectorInboundJob(inboundJob.id, { now: Date.now() })
     }
@@ -2076,41 +2120,41 @@ export class ConnectorBus {
    * `bot-dispatch` port (the bot module imports its source on first use, so a
    * deployment with no Bot installed does not pay for the control plane's
    * module graph on every message). With no bot module there is nothing to
-   * hand it to, so the transfer is done. Failures are swallowed entirely: the
-   * conversation already has its answer by the time this runs.
+   * hand it to, so the transfer is done.
    */
   private async dispatchBotFanOut(
     event: NormalizedInboundEvent,
-    acceptedAt: number
-  ): Promise<boolean> {
-    try {
-      const bots = await loadPort("bot-dispatch")
-      if (!bots) return true
-      const result = await bots.connectorInbound({ event, acceptedAt })
-      return !result.deferred
-    } catch {
-      // The durable observer receipt retries this transfer after recovery.
-      return false
-    }
+    acceptedAt: number,
+    installationIds?: string[]
+  ): Promise<BotConnectorInboundResult> {
+    const bots = await loadPort("bot-dispatch")
+    if (!bots) return {}
+    return bots.connectorInbound({
+      event,
+      acceptedAt,
+      ...(installationIds ? { installationIds } : {}),
+    })
   }
 
   /**
-   * Chain a workflow fan-out onto the conversation's fan-out FIFO and return
-   * immediately. Depth is capped at {@link MAX_TURN_QUEUE_DEPTH} (the same bound
-   * the turn queue uses); beyond it the durable receipt waits with an audit rather
-   * than growing without limit. Entries are deleted once their tail settles.
+   * Chain the hand-off of one recorded message to its observers onto the
+   * conversation's fan-out FIFO and return immediately. The queue holds the
+   * record's id only: {@link handOffAutomation} reads the message when its turn
+   * comes, so an edit or a recall in between counts. Depth is capped at
+   * {@link MAX_TURN_QUEUE_DEPTH} (the same bound the turn queue uses); beyond it
+   * the durable receipt waits with an audit rather than growing without limit.
+   * Entries are deleted once their tail settles.
    *
-   * `completeJobId` is the inbound job to mark processed after the fan-out
-   * settles, or `null` when a route-handler turn already owns that lifecycle.
+   * `completeJob` when no route-handler turn owns the inbound job's lifecycle.
    */
-  private enqueueWorkflowFanOut(
-    event: NormalizedInboundEvent,
-    completeJobId: string | null,
-    acceptedAt: number,
-    jobId: string
+  private enqueueAutomationFanOut(
+    job: ConnectorInboundJobRow,
+    options: { completeJob?: boolean } = {}
   ): boolean {
-    if (this.automationFanOutInFlight.has(jobId)) return true
-    const key = event.conversationKey
+    const { id, adapterId, conversationKey, sourceMessageId } = job
+    if (this.automationFanOutInFlight.has(id)) return true
+    const acceptedAt = job.automationFanOut?.acceptedAt ?? job.createdAt
+    const key = automationLane(job)
     let queue = this.fanOutQueues.get(key)
     if (!queue) {
       queue = { tail: Promise.resolve(), depth: 0 }
@@ -2118,93 +2162,130 @@ export class ConnectorBus {
     }
     if (queue.depth >= MAX_TURN_QUEUE_DEPTH) {
       void appendAudit({
-        adapterId: event.adapterId,
+        adapterId,
         kind: "adapter.error",
         at: Date.now(),
-        conversationKey: key,
+        conversationKey,
         reason: "workflow_fanout_queue_overflow",
-        message: `deferred workflow fan-out for message ${event.messageId} (${queue.depth} fan-outs queued)`,
+        message: `deferred workflow fan-out for message ${sourceMessageId} (${queue.depth} fan-outs queued)`,
       }).catch(() => undefined)
       return false
     }
     queue.depth += 1
-    this.automationFanOutInFlight.add(jobId)
+    this.automationFanOutInFlight.add(id)
     let settled = false
     const step: Promise<void> = queue.tail
       .catch(() => undefined)
       .then(async () => {
-        if (event.kind === "system" && isConnectorSystemEventKind(event.systemKind)) {
-          // Durable recovery replay for system-event workflow triggers.
-          const targetMessageId = event.replacesMessageId ?? event.replyTo?.messageId
-          const targetDeliveredByUs =
-            (event.systemKind === "reaction_added" ||
-              event.systemKind === "reaction_removed" ||
-              event.systemKind === "poke") &&
-            targetMessageId
-              ? await wasDeliveredByUs(event.adapterId, event.conversationKey, targetMessageId)
-              : undefined
-          await this.dispatchSystemTriggerMatches(event, event.systemKind, targetDeliveredByUs, {
-            acceptedAt,
-            rethrowOnError: true,
-          })
-          await settleConnectorAutomationFanOut(jobId)
-          settled = true
-          return
-        }
-        while (await waitForConversationAutomation(event.conversationKey, acceptedAt)) {
-          // Re-apply the media model & PII gate under current policy on
-          // every fan-out (including crash recovery of pre-gate snapshots).
-          const fanOutEvent = structuredClone(event)
-          const currentAdapter = await getAdapterInstance(fanOutEvent.adapterId)
-          if (currentAdapter) {
-            const currentOverride = (await readForResolution(fanOutEvent.conversationKey)) ?? null
-            const sessionProviderOverride = await this.resolveSessionProviderOverride(
-              fanOutEvent.conversationKey,
-              currentOverride
-            )
-            applyMediaModelGate(
-              fanOutEvent,
-              resolveMediaModelPolicy({
-                adapter: currentAdapter,
-                override: currentOverride,
-                sessionProviderOverride,
-                adapterDefaultProvider: currentAdapter.defaultProvider,
-                now: Date.now(),
-              })
-            )
-          }
-          if (!(await this.executionContentAllowed(fanOutEvent, currentAdapter ?? undefined))) break
-          const [workflows, bots] = await Promise.allSettled([
-            this.fanOutWorkflowTriggers(fanOutEvent, acceptedAt),
-            this.dispatchBotFanOut(fanOutEvent, acceptedAt),
-          ])
-          if (workflows.status === "rejected") throw workflows.reason
-          if (bots.status === "rejected") throw bots.reason
-          if (bots.value) break
-          const state = await conversationAutomationState(fanOutEvent.conversationKey, acceptedAt)
-          if (!state.paused && !state.cancelled)
-            throw new Error("Bot observer transfer needs recovery")
-        }
-        await settleConnectorAutomationFanOut(jobId)
-        settled = true
-      })
-      .then(async () => {
-        if (completeJobId) await completeConnectorInboundJob(completeJobId, { now: Date.now() })
+        settled = await this.handOffAutomation({ id, adapterId, conversationKey, acceptedAt })
+        if (settled && options.completeJob)
+          await completeConnectorInboundJob(id, { now: Date.now() })
       })
       .catch((err) => {
         // The chain must never reject, or one failure would poison every later
-        // fan-out on this conversation. `fanOutWorkflowTriggers` already audits
-        // its own failures; this only catches the job-completion write.
+        // fan-out on this conversation. The receipt stays pending and is retried.
         console.error("[connector-bus] workflow fan-out chain failed", err)
       })
       .finally(() => {
-        this.automationFanOutInFlight.delete(jobId)
+        this.automationFanOutInFlight.delete(id)
         if (this.fanOutQueues.get(key) !== queue) return
         queue.depth -= 1
         if (queue.depth === 0 && queue.tail === step) this.fanOutQueues.delete(key)
         if (settled && queue.depth === 0) void this.resumeAutomationFanOuts().catch(() => undefined)
       })
     queue.tail = step
+    return true
+  }
+
+  /**
+   * Hand one recorded message to the observers it is still owed to. `true` once
+   * the receipt is settled; `false` when a Bot is not ready and is offered the
+   * message again later. Throws when a transfer failed: the receipt stays
+   * pending, without the observers that already have the message.
+   */
+  private async handOffAutomation(job: {
+    id: string
+    adapterId: string
+    conversationKey: string
+    acceptedAt: number
+  }): Promise<boolean> {
+    const { id, adapterId, conversationKey, acceptedAt } = job
+    while (await waitForConversationAutomation(conversationKey, acceptedAt)) {
+      const adapter = await getAdapterInstance(adapterId)
+      const override = (await readForResolution(conversationKey)) ?? null
+      const sessionProviderOverride = adapter
+        ? await this.resolveSessionProviderOverride(conversationKey, override)
+        : undefined
+      const owed = await beginConnectorAutomationHandOff(id)
+      if (!owed) return true
+      const event = structuredClone(owed.event)
+      if (event.kind === "system") {
+        await this.dispatchSystemTriggers(event, id, acceptedAt)
+        break
+      }
+      // Re-apply the media model & PII gate under current policy on every
+      // fan-out (including crash recovery of pre-gate snapshots).
+      if (adapter) {
+        applyMediaModelGate(
+          event,
+          resolveMediaModelPolicy({
+            adapter,
+            override,
+            sessionProviderOverride,
+            adapterDefaultProvider: adapter.defaultProvider,
+            now: Date.now(),
+          })
+        )
+      }
+      if (!(await this.executionContentAllowed(event, adapter ?? undefined))) break
+      const [workflows, bots] = await Promise.allSettled([
+        owed.taken.workflows
+          ? undefined
+          : this.fanOutWorkflowTriggers(
+              event,
+              acceptedAt,
+              adapter && conversationCharacterId(adapter, override)
+            ),
+        owed.taken.bots
+          ? ({} as BotConnectorInboundResult)
+          : this.dispatchBotFanOut(event, acceptedAt, owed.retryInstallationIds),
+      ])
+      const botResult = bots.status === "fulfilled" ? bots.value : undefined
+      const waiting = botResult?.deferred ? [] : (botResult?.retryInstallationIds ?? [])
+      const workflowsTaken = workflows.status === "fulfilled"
+      const botsTaken = botResult !== undefined && !botResult.deferred && waiting.length === 0
+      if (workflowsTaken && botsTaken) break
+      const now = Date.now()
+      const age = now - acceptedAt
+      if (workflowsTaken && waiting.length > 0 && age >= INBOUND_HISTORY_RETENTION_MS) {
+        await appendAudit({
+          adapterId,
+          kind: "adapter.error",
+          at: now,
+          conversationKey,
+          reason: "bot_never_registered",
+          fields: { inboundJobId: id, installationIds: waiting },
+        }).catch(() => undefined)
+        break
+      }
+      await deferConnectorAutomationFanOut(id, {
+        taken: {
+          ...(workflowsTaken ? { workflows: true as const } : {}),
+          ...(botsTaken ? { bots: true as const } : {}),
+        },
+        ...(waiting.length > 0 ? { retryInstallationIds: waiting } : {}),
+        // Wait as long again as the message has waited, within bounds: a plugin
+        // that is loading registers in seconds, one that is off in days.
+        ...(workflowsTaken && waiting.length > 0
+          ? { retryAt: now + Math.min(BOT_RETRY_MAX_MS, Math.max(BOT_RETRY_MIN_MS, age)) }
+          : {}),
+      })
+      if (workflows.status === "rejected") throw workflows.reason
+      if (bots.status === "rejected") throw bots.reason
+      if (waiting.length > 0) return false
+      // A pause got in first: wait it out and hand the message over again.
+    }
+    await settleConnectorAutomationFanOut(id)
     return true
   }
 
@@ -2276,9 +2357,7 @@ export class ConnectorBus {
       job = ensured.job
     }
     const override = (await readForResolution(event.conversationKey)) ?? null
-    const charId = override?.characterDisabled
-      ? undefined
-      : (override?.characterId ?? adapterRow.defaultCharacterId)
+    const charId = conversationCharacterId(adapterRow, override)
     const character = charId ? ((await resolveCharacterById(charId)) ?? null) : null
     const resolved = resolveBinding({ adapter: adapterRow, character, override })
     let decision: RouteDecision = "manual-store"
@@ -2807,9 +2886,7 @@ export class ConnectorBus {
     conversationKey: string | null
   ): Promise<string | null> {
     const override = conversationKey ? ((await readForResolution(conversationKey)) ?? null) : null
-    const charId = override?.characterDisabled
-      ? undefined
-      : (override?.characterId ?? adapterRow.defaultCharacterId)
+    const charId = conversationCharacterId(adapterRow, override)
     const character = charId ? ((await resolveCharacterById(charId)) ?? null) : null
     const { trigger } = resolveBinding({ adapter: adapterRow, character, override })
     return senderTriggerRefusal(trigger, event.user.id)
@@ -3315,10 +3392,7 @@ export class ConnectorBus {
       // `trigger.connector.system` workflow nodes so operators can react to
       // them (e.g. "👍 on the bot's answer → mark resolved").
       const targetMessageId = event.replacesMessageId ?? event.replyTo?.messageId
-      const targetDeliveredByUs =
-        (sk === "reaction_added" || sk === "reaction_removed" || sk === "poke") && targetMessageId
-          ? await wasDeliveredByUs(event.adapterId, event.conversationKey, targetMessageId)
-          : undefined
+      const targetDeliveredByUs = await systemTargetDeliveredByUs(event)
       const emojiSeg = event.segments.find((seg) => seg.type === "emoji")
       const emoji = emojiSeg && emojiSeg.type === "emoji" ? emojiSeg.code : undefined
       if (!capturedSystemAuditKind(event))
@@ -3346,10 +3420,6 @@ export class ConnectorBus {
           })
         }
       }
-      // Await durable system-trigger dispatch before returning so
-      // `notifyAccepted()` fires only after matched triggers are durably
-      // recorded or dispatched.
-      await this.fanOutSystemTriggers(event, sk, targetDeliveredByUs)
       return
     } else {
       // Unknown system variant — surface it as adapter.error so the
@@ -3397,169 +3467,62 @@ export class ConnectorBus {
   }
 
   /**
-   * Fan a gesture-class system event (reaction / poke / request / lifecycle)
-   * out to every matching `trigger.connector.system` workflow node.
+   * Hand a gesture-class system event (reaction / poke / request / lifecycle)
+   * to every matching `trigger.connector.system` workflow node. Resolves once
+   * each run is admitted: from there the workflow engine owns it, however long
+   * it takes. Rejects when one could not be, and the receipt is retried.
    *
-   * When the event carries a provider `originEventId` (e.g. Lark
-   * `header.event_id`), each matched trigger receives a deterministic
-   * `occurrenceKey` and a durable `automationFanOut` receipt is persisted
-   * before dispatch so a crash after ACK still recovers the workflow trigger
-   * via `resumeAutomationFanOuts` without duplicating runs on WS retries.
+   * The occurrence is the platform's event id (e.g. Lark `header.event_id`),
+   * so a redelivery on another host is the same run. A gesture without one is
+   * keyed on its record: a retry joins the run it started, and two deliveries
+   * are two runs.
    */
-  private async fanOutSystemTriggers(
+  private async dispatchSystemTriggers(
     event: NormalizedInboundEvent,
-    systemKind: NonNullable<NormalizedInboundEvent["systemKind"]>,
-    targetDeliveredByUs: boolean | undefined
+    jobId: string,
+    acceptedAt: number
   ): Promise<void> {
-    const acceptedAt = Date.now()
-    const state = await conversationAutomationState(event.conversationKey, acceptedAt)
-    if (state.paused || state.cancelled) return
-    let matches: Array<{ workflowId: string; nodeId: string; params: Record<string, unknown> }> = []
-    try {
-      matches = findMatchingWorkflows("trigger.connector.system", {
-        adapterId: event.adapterId,
-        conversationKey: event.conversationKey,
-        connectorSystemKind: systemKind,
-        ...(targetDeliveredByUs !== undefined ? { targetDeliveredByUs } : {}),
-      })
-    } catch (err) {
-      console.warn("[connector-bus] findMatchingWorkflows (system) failed", err)
-      await appendAudit({
-        adapterId: event.adapterId,
-        kind: "adapter.error",
-        at: Date.now(),
-        conversationKey: event.conversationKey,
-        reason: "workflow_match_failed",
-        message: err instanceof Error ? err.message : String(err),
-      }).catch(() => undefined)
-      return
-    }
-    if (matches.length === 0) return
-
-    // Persist a durable observer receipt when a real provider event id is
-    // present so a crash or transient dispatch error after ACK recovers the
-    // workflow trigger cleanly on restart.
-    let durableJobId: string | undefined
-    if (event.originEventId) {
-      try {
-        const ensured = await ensureConnectorInboundJob(event, "queue", {
-          now: acceptedAt,
-          historyOnly: false,
-        })
-        durableJobId = ensured.job.id
-        await acceptConnectorAutomationFanOut(durableJobId, {
-          completeJobOnSettle: true,
-        })
-      } catch (err) {
-        await appendAudit({
-          adapterId: event.adapterId,
-          kind: "adapter.error",
-          at: Date.now(),
-          conversationKey: event.conversationKey,
-          reason: "system_workflow_receipt_failed",
-          message: err instanceof Error ? err.message : String(err),
-        }).catch(() => undefined)
-      }
-    }
-
-    const hadFailure = await this.dispatchSystemTriggerMatches(
-      event,
-      systemKind,
-      targetDeliveredByUs,
-      { acceptedAt, matches, rethrowOnError: false }
-    )
-    if (durableJobId && !hadFailure) {
-      await settleConnectorAutomationFanOut(durableJobId).catch(() => undefined)
-      await completeConnectorInboundJob(durableJobId, { now: Date.now() }).catch(() => undefined)
-    }
-  }
-
-  private async dispatchSystemTriggerMatches(
-    event: NormalizedInboundEvent,
-    systemKind: NonNullable<NormalizedInboundEvent["systemKind"]>,
-    targetDeliveredByUs: boolean | undefined,
-    options: {
-      acceptedAt: number
-      matches?: Array<{ workflowId: string; nodeId: string; params: Record<string, unknown> }>
-      rethrowOnError: boolean
-    }
-  ): Promise<boolean> {
-    const matches =
-      options.matches ??
+    const targetDeliveredByUs = await systemTargetDeliveredByUs(event)
+    const matches = await this.matchWorkflows(event, () =>
       findMatchingWorkflows("trigger.connector.system", {
         adapterId: event.adapterId,
         conversationKey: event.conversationKey,
-        connectorSystemKind: systemKind,
+        connectorSystemKind: event.systemKind,
         ...(targetDeliveredByUs !== undefined ? { targetDeliveredByUs } : {}),
       })
-    if (matches.length === 0) return false
-    const originAt = options.acceptedAt
-    // When the platform supplies a unique provider event id (`originEventId`),
-    // key the trigger occurrence on it so WS/webhook redeliveries and durable
-    // recovery replays never duplicate workflow runs. Gestures without a
-    // provider event id remain unkeyed (ADR-0224).
+    )
     const occurrenceKey = event.originEventId
       ? `system:${event.platform}:${event.selfId}:${event.originEventId}`
-      : undefined
-    const results = await Promise.allSettled(
-      matches.map(async (m) => {
-        try {
-          const { dispatchTrigger } = await import("@/lib/workflow/runtime/trigger-bridge")
-          await dispatchTrigger({
-            workflowId: m.workflowId,
-            kind: "trigger.connector.system",
-            triggerId: m.nodeId,
-            payload: event,
-            originAt,
-            ...(occurrenceKey ? { occurrenceKey } : {}),
-            binding: { adapterId: event.adapterId, conversationKey: event.conversationKey },
+      : `system:${jobId}`
+    await settleAll(
+      matches.map(
+        (match) =>
+          new Promise<void>((resolve, reject) => {
+            this.dispatchWorkflowMatch(
+              event,
+              "trigger.connector.system",
+              match,
+              { originAt: acceptedAt, occurrenceKey },
+              resolve
+            ).then(resolve, reject)
           })
-        } catch (err) {
-          await appendAudit({
-            adapterId: event.adapterId,
-            kind: "adapter.error",
-            at: Date.now(),
-            conversationKey: event.conversationKey,
-            reason: "workflow_dispatch_failed",
-            message: err instanceof Error ? err.message : String(err),
-            fields: { workflowId: m.workflowId, nodeId: m.nodeId },
-          }).catch(() => undefined)
-          throw err
-        }
-      })
+      )
     )
-    const rejected = results.find((r) => r.status === "rejected")
-    if (rejected?.status === "rejected") {
-      if (options.rethrowOnError) throw rejected.reason
-      return true
-    }
-    return false
   }
 
   /**
-   * Fan a `trigger.connector.inbound` event out to every matching
-   * workflow. Failures in one workflow don't break the others or the
-   * bus — we collect rejections and log them once.
+   * Ask the trigger index who takes an event. A broken index would otherwise
+   * silently disable the whole fan-out, so it is audited, and the event stays
+   * owed.
    */
-  private async fanOutWorkflowTriggers(
+  private async matchWorkflows(
     event: NormalizedInboundEvent,
-    acceptedAt: number
-  ): Promise<void> {
-    let matches: Array<{ workflowId: string; nodeId: string; params: Record<string, unknown> }> = []
+    find: () => ReturnType<typeof findMatchingWorkflows>
+  ): Promise<ReturnType<typeof findMatchingWorkflows>> {
     try {
-      matches = findMatchingWorkflows("trigger.connector.inbound", {
-        adapterId: event.adapterId,
-        conversationKey: event.conversationKey,
-        // Fine-grained trigger filters (senderIds / channelKinds /
-        // keywords / requireMention on the trigger node) match on these.
-        senderId: event.sender.remoteUserId,
-        channelKind: event.channel.kind,
-        plainText: event.plainText,
-        selfMentioned: event.mentions.selfMentioned,
-      })
+      await ensureTriggerSubscriptions()
+      return find()
     } catch (err) {
-      // A broken subscription index would otherwise silently disable the
-      // entire workflow fan-out — warn + audit so the operator can see it.
       console.warn("[connector-bus] findMatchingWorkflows failed", err)
       await appendAudit({
         adapterId: event.adapterId,
@@ -3571,48 +3534,76 @@ export class ConnectorBus {
       }).catch(() => undefined)
       throw err
     }
-    if (matches.length === 0) return
+  }
 
-    const originAt = acceptedAt
+  /** Start one matched workflow and see it through; a failure is audited and rethrown. */
+  private async dispatchWorkflowMatch(
+    event: NormalizedInboundEvent,
+    kind: "trigger.connector.system" | "trigger.connector.inbound",
+    match: { workflowId: string; nodeId: string },
+    occurrence: { originAt: number; occurrenceKey: string },
+    onAdmitted?: () => void
+  ): Promise<void> {
+    try {
+      const { dispatchTrigger } = await import("@/lib/workflow/runtime/trigger-bridge")
+      await dispatchTrigger(
+        {
+          workflowId: match.workflowId,
+          kind,
+          triggerId: match.nodeId,
+          payload: event,
+          ...occurrence,
+          binding: { adapterId: event.adapterId, conversationKey: event.conversationKey },
+        },
+        onAdmitted ? { onAdmitted } : undefined
+      )
+    } catch (err) {
+      await appendAudit({
+        adapterId: event.adapterId,
+        kind: "adapter.error",
+        at: Date.now(),
+        conversationKey: event.conversationKey,
+        reason: "workflow_dispatch_failed",
+        message: err instanceof Error ? err.message : String(err),
+        fields: { workflowId: match.workflowId, nodeId: match.nodeId },
+      }).catch(() => undefined)
+      throw err
+    }
+  }
+
+  /**
+   * Fan a `trigger.connector.inbound` event out to every matching workflow, and
+   * wait for all of them before this conversation's FIFO advances: a workflow
+   * that keeps conversation state must see message N before N+1. Failures in
+   * one workflow don't break the others or the bus; one keeps the receipt.
+   */
+  private async fanOutWorkflowTriggers(
+    event: NormalizedInboundEvent,
+    acceptedAt: number,
+    characterId: string | undefined
+  ): Promise<void> {
+    const matches = await this.matchWorkflows(event, () =>
+      findMatchingWorkflows("trigger.connector.inbound", {
+        adapterId: event.adapterId,
+        conversationKey: event.conversationKey,
+        ...(characterId ? { characterId } : {}),
+        // Fine-grained trigger filters (senderIds / channelKinds /
+        // keywords / requireMention on the trigger node) match on these.
+        senderId: event.sender.remoteUserId,
+        channelKind: event.channel.kind,
+        plainText: event.plainText,
+        selfMentioned: event.mentions.selfMentioned,
+      })
+    )
     // Keyed on the platform's message, not on the second it arrived in: two
     // messages in one second are two runs, and a message replayed after a
     // restart is still one (ADR-0224).
-    const occurrenceKey = connectorOccurrenceKey(event)
-    const dispatches = matches.map(async (m) => {
-      try {
-        const { dispatchTrigger } = await import("@/lib/workflow/runtime/trigger-bridge")
-        await dispatchTrigger({
-          workflowId: m.workflowId,
-          kind: "trigger.connector.inbound",
-          triggerId: m.nodeId,
-          payload: event,
-          originAt,
-          occurrenceKey,
-          binding: {
-            adapterId: event.adapterId,
-            conversationKey: event.conversationKey,
-          },
-        })
-      } catch (err) {
-        // Per-workflow failure — never crash the bus. Audit so the
-        // operator can see the breakage.
-        await appendAudit({
-          adapterId: event.adapterId,
-          kind: "adapter.error",
-          at: Date.now(),
-          conversationKey: event.conversationKey,
-          reason: "workflow_dispatch_failed",
-          message: err instanceof Error ? err.message : String(err),
-          fields: { workflowId: m.workflowId, nodeId: m.nodeId },
-        })
-        throw err
-      }
-    })
-    // Wait for every sibling before advancing this conversation's FIFO. A
-    // failed transfer keeps the durable observer receipt available to retry.
-    const results = await Promise.allSettled(dispatches)
-    const failed = results.find((result) => result.status === "rejected")
-    if (failed?.status === "rejected") throw failed.reason
+    const occurrence = { originAt: acceptedAt, occurrenceKey: connectorOccurrenceKey(event) }
+    await settleAll(
+      matches.map((match) =>
+        this.dispatchWorkflowMatch(event, "trigger.connector.inbound", match, occurrence)
+      )
+    )
   }
 
   async sendOutbound(

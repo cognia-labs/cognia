@@ -4,6 +4,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 
 import type { BotWriteReadiness } from "@/hooks/bots/use-bot-control-writes"
 import type { BotConsoleRow } from "@/lib/bot/console/bot-rows"
+import { botRetryDeliveryId } from "@/lib/bot/events/envelope"
 import type { BotEventDeliveryRow } from "@/lib/db/bot-types"
 
 const replayDelivery = jest.fn(async (_deliveryId: string) => undefined)
@@ -15,9 +16,30 @@ let readiness: BotWriteReadiness = {
   can: true,
 }
 
+const showMoreRecent = jest.fn()
+const showMoreFailed = jest.fn()
+/** What the hook answers beyond the rows at hand: other pages, and what they link to. */
+let elsewhere: { failedTotal?: number; hasMoreRecent?: boolean; linked?: BotEventDeliveryRow[] } =
+  {}
 jest.mock("@/hooks/bots/use-bot-deliveries", () => ({
-  useBotDeliveries: () => deliveries,
-  BOT_DELIVERY_PAGE_SIZE: 40,
+  // The hook's split of the same rows into its two lists.
+  useBotDeliveries: () => {
+    const failed = deliveries.rows.filter((row) => row.status === "deadletter")
+    const total = elsewhere.failedTotal ?? failed.length
+    return {
+      loading: deliveries.loading,
+      recent: {
+        rows: deliveries.rows.filter((row) => row.status !== "deadletter"),
+        hasMore: elsewhere.hasMoreRecent ?? false,
+      },
+      failed: { rows: failed, total, hasMore: total > failed.length },
+      linked: new Map(
+        [...deliveries.rows, ...(elsewhere.linked ?? [])].map((row) => [row.id, row])
+      ),
+      showMoreRecent: () => showMoreRecent(),
+      showMoreFailed: () => showMoreFailed(),
+    }
+  },
 }))
 jest.mock("@/hooks/bots/use-bot-control-writes", () => ({
   useBotWriteReadiness: () => readiness,
@@ -85,6 +107,9 @@ beforeEach(() => {
   replayDelivery.mockClear()
   pending = new Set<string>()
   deliveries = { rows: [], loading: false }
+  elsewhere = {}
+  showMoreRecent.mockClear()
+  showMoreFailed.mockClear()
   readiness = {
     route: "local",
     availability: { state: "available", reason: "local-host" },
@@ -152,12 +177,12 @@ describe("BotDeliveriesSection", () => {
     // As a paired client's mirror holds it: a digest id and a shell envelope,
     // so `retryOf` is the only link back.
     const successor = delivery({
-      id: "bdl_retry",
+      id: botRetryDeliveryId(original),
       eventId: `bev_integration_retry:${"0".repeat(64)}`,
       status: "pending",
       retryOf: original.id,
       envelope: {
-        deliveryId: "bdl_retry",
+        deliveryId: botRetryDeliveryId(original),
         source: "integration",
         type: "pull_request.opened",
       } as BotEventDeliveryRow["envelope"],
@@ -177,6 +202,42 @@ describe("BotDeliveriesSection", () => {
     expect(screen.getByRole("link", { name: "Retry run" })).toHaveAttribute(
       "href",
       "/agent-runs?run=new%2Frun"
+    )
+  })
+
+  it("lists what gave up apart from the rest, with the count of all of them", () => {
+    deliveries = {
+      rows: [delivery({ id: "ok" }), delivery({ id: "dead", status: "deadletter" })],
+      loading: false,
+    }
+    elsewhere = { failedTotal: 501, hasMoreRecent: true }
+    render(<BotDeliveriesSection row={row()} />)
+
+    const failed = screen.getByRole("list", { name: "501 gave up" })
+    expect(within(failed).getByTestId("bot-delivery-dead")).toBeInTheDocument()
+    expect(within(failed).queryByTestId("bot-delivery-ok")).not.toBeInTheDocument()
+    expect(
+      within(screen.getByRole("list", { name: "Recent" })).getByTestId("bot-delivery-ok")
+    ).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole("button", { name: "Show more deliveries that gave up" }))
+    expect(showMoreFailed).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole("button", { name: "Show more recent deliveries" }))
+    expect(showMoreRecent).toHaveBeenCalledTimes(1)
+  })
+
+  it("never offers a second Retry, though the first one's delivery is on neither list", () => {
+    const dead = delivery({ id: "dead", status: "deadletter", runId: "old" })
+    deliveries = { rows: [dead], loading: false }
+    elsewhere = {
+      linked: [delivery({ id: botRetryDeliveryId(dead), retryOf: "dead", runId: "new" })],
+    }
+    render(<BotDeliveriesSection row={row()} />)
+
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument()
+    expect(screen.getByRole("link", { name: "Retry run" })).toHaveAttribute(
+      "href",
+      "/agent-runs?run=new"
     )
   })
 

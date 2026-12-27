@@ -31,13 +31,15 @@ export default defineHostModule({
     "usage",
     "workflow",
   ],
-  // What other modules may import: the run controls, the integration event
-  // source, a run's cost for the run detail, and the installation catalog and
+  // What other modules may import: the run controls, who an event reaches, the
+  // integration event source, a run's cost for the run detail, and the installation catalog and
   // lifecycle a Host migration moves bots with.
   api: [
     "lib/bot/console/catalog.ts",
     "lib/bot/control-writes/lifecycle-host.ts",
     "lib/bot/control-writes/lifecycle.ts",
+    "lib/bot/events/dispatch.ts",
+    "lib/bot/events/router.ts",
     "lib/bot/installed-bot.ts",
     "lib/bot/runtime/run-cost.ts",
     "lib/bot/runtime/run.ts",

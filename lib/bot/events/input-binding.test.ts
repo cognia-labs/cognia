@@ -1,4 +1,4 @@
-import { botInputStillMatches, resolveBotInputBinding } from "./input-binding"
+import { botInputStillMatches, botSlotFitsTrigger, resolveBotInputBinding } from "./input-binding"
 import type { BotEventEnvelopeV1 } from "@cognia/plugin-contract/types/bot/event"
 import type { PluginBotTriggerDef } from "@cognia/plugin-contract/types/plugin/plugin-bot"
 
@@ -37,13 +37,14 @@ it("keeps output credentials out of input routing and refuses wrong-source or mi
       definition,
       trigger
     )
-  ).toEqual({ kind: "invalid" })
+  ).toEqual({ kind: "invalid", problem: "wrong_kind" })
   expect(resolveBotInputBinding({ credentialBindings: {} }, definition, trigger)).toEqual({
     kind: "invalid",
+    problem: "unbound",
   })
   expect(
     resolveBotInputBinding(installation, definition, { ...trigger, inputCredentialSlot: "missing" })
-  ).toEqual({ kind: "invalid" })
+  ).toEqual({ kind: "invalid", problem: "undeclared" })
 })
 
 it("supports explicit installation selection and fences accepted events after rebind", () => {
@@ -64,6 +65,7 @@ it("allows one legacy account, refuses ambiguity, and preserves credential-free 
   const legacy = { ...trigger, inputCredentialSlot: undefined }
   expect(resolveBotInputBinding(installation, { triggers: [legacy] }, legacy)).toEqual({
     kind: "invalid",
+    problem: "unchosen",
   })
   expect(
     resolveBotInputBinding(
@@ -83,4 +85,43 @@ it("accepts a request from another Bot or Squad, which no declared trigger names
   expect(
     botInputStillMatches(installation, definition, { ...event, source: "integration" } as never)
   ).toBe(false)
+})
+
+describe("botSlotFitsTrigger", () => {
+  const ask: PluginBotTriggerDef = { id: "ask", kind: "interaction", adapterTypes: ["slack"] }
+  const nightly: PluginBotTriggerDef = { id: "nightly", kind: "schedule", cron: "0 9 * * *" }
+  const known = ["slack", "lark"]
+
+  it("judges a bound slot by the account it holds", () => {
+    const slot = { id: "input", label: "Input" }
+    expect(botSlotFitsTrigger(slot, { integrationAccountId: "a" }, trigger, known)).toBe(true)
+    expect(botSlotFitsTrigger(slot, { adapterId: "chat" }, trigger, known)).toBe(false)
+    expect(botSlotFitsTrigger(slot, { adapterId: "chat" }, ask, known)).toBe(true)
+    expect(botSlotFitsTrigger(slot, { integrationAccountId: "a" }, ask, known)).toBe(false)
+  })
+
+  it("judges an unbound slot by what its definition asks for", () => {
+    const github = { id: "repo", label: "Repository", integration: "acme:github" }
+    const slack = { id: "chat", label: "Chat", integration: "slack" }
+    const open = { id: "any", label: "Any" }
+    expect(
+      [github, slack, open].map((s) => botSlotFitsTrigger(s, undefined, trigger, known))
+    ).toEqual([true, false, true])
+    expect([github, slack, open].map((s) => botSlotFitsTrigger(s, undefined, ask, known))).toEqual([
+      false,
+      true,
+      true,
+    ])
+  })
+
+  it("refuses a slot of a platform the trigger does not listen on", () => {
+    const lark = { id: "chat", label: "Chat", integration: "lark" }
+    expect(botSlotFitsTrigger(lark, { adapterId: "adp_1" }, ask, known)).toBe(false)
+  })
+
+  it("gives a trigger that listens on no account no slot at all", () => {
+    expect(
+      botSlotFitsTrigger({ id: "any", label: "Any" }, { integrationAccountId: "a" }, nightly, known)
+    ).toBe(false)
+  })
 })

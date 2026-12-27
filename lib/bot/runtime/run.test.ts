@@ -37,12 +37,14 @@ import { BotRunParkedError } from "./step"
 import { pendingParks, recordPendingPark } from "./host-step"
 import {
   __resetLiveBotRunsForTesting,
-  botRunId,
-  cancelBotRun,
-  cancelAcceptedBotDeliveries,
   cancelLiveBotInstallation,
   cancelLiveBotRun,
   getLiveBotRunSignal,
+} from "./live-runs"
+import {
+  botRunId,
+  cancelBotRun,
+  cancelAcceptedBotDeliveries,
   runBotDelivery,
   recordedBotRunMetadata,
 } from "./run"
@@ -784,7 +786,7 @@ describe("runBotDelivery", () => {
   it("preserves progress and verified actor attribution in the shared run journal", async () => {
     const { delivery, resolved } = await seed()
     delivery.envelope.actor = { kind: "human", principalId: "principal", accountId: "account" }
-    resolved.installation.projectId = "project"
+    resolved.installation.workspaceId = "project"
     await runBotDelivery({
       delivery,
       resolved,

@@ -31,27 +31,25 @@ import { RunEstimateHint } from "@/components/usage/run-estimate-hint"
 import { useBotControlActions, useBotWriteReadiness } from "@/hooks/bots/use-bot-control-writes"
 import { BOT_WRITE_COMMANDS } from "@/lib/bot/control-writes"
 import type { BotConsoleRow } from "@/lib/bot/console/bot-rows"
-import { resolvePluginLabel } from "@/lib/plugin/i18n/plugin-label"
-import { parseBotDefinitionId } from "@/lib/plugin/registries/bot-registry"
+
+import { useBotTriggerTitle } from "./bot-visuals"
 
 export function RunBotNowButton({ row }: { row: BotConsoleRow }) {
   const t = useTranslations("bots")
-  const tRoot = useTranslations()
+  const triggerTitle = useBotTriggerTitle(row)
   const readiness = useBotWriteReadiness(BOT_WRITE_COMMANDS.runManual)
   const actions = useBotControlActions()
   const [selected, setSelected] = useState("")
-  const pluginId =
-    row.source === "plugin" ? parseBotDefinitionId(row.definitionId)?.pluginId : undefined
 
-  // A manual run needs somewhere to attribute itself. A definition with no
-  // manual trigger has not asked to be startable by hand, and starting its
-  // schedule instead would run work under a payload it never expects.
   const manuals = row.triggers.filter((trigger) => trigger.kind === "manual")
   const manual = manuals.find((trigger) => trigger.id === selected) ?? manuals[0]
+  // The refusal is the command's own rule, read from the row, so the button
+  // never offers a run the command turns down. An orphan is refused too; it
+  // only has a better reason to give.
   const blocked = row.orphaned
     ? t("run.blockedOrphan")
-    : !manual
-      ? t("run.blockedNoTrigger")
+    : row.manualRunRefusal
+      ? t(`run.blocked.${row.manualRunRefusal}`)
       : !readiness.can
         ? t(`write.reason.${readiness.availability.reason}`)
         : null
@@ -72,14 +70,7 @@ export function RunBotNowButton({ row }: { row: BotConsoleRow }) {
         >
           {manuals.map((trigger) => (
             <NativeSelectOption key={trigger.id} value={trigger.id}>
-              {pluginId
-                ? resolvePluginLabel(
-                    tRoot,
-                    pluginId,
-                    trigger.labelKey,
-                    trigger.label ?? t(`trigger.kind.${trigger.kind}`)
-                  )
-                : (trigger.label ?? t(`trigger.kind.${trigger.kind}`))}
+              {triggerTitle(trigger)}
             </NativeSelectOption>
           ))}
         </NativeSelect>

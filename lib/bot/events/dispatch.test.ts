@@ -7,12 +7,16 @@ import type {
   PluginBotTriggerDef,
 } from "@cognia/plugin-contract/types/plugin/plugin-bot"
 
-import { installBot, updateBotInstallation } from "@/lib/db/bot-installations"
+import {
+  installBot,
+  setBotInstallationPaused,
+  updateBotInstallation,
+} from "@/lib/db/bot-installations"
 import { __resetDbForTesting, getDb } from "@/lib/db/schema"
 import { __resetBotsForTesting, registerBot } from "@/lib/plugin/registries/bot-registry"
 import { buildBotEventEnvelope } from "./envelope"
 
-import { bindingsForInstalledBot, dispatchBotEvent } from "./dispatch"
+import { bindingsForInstalledBot, dispatchBotEvent, resolveBotEventRecipients } from "./dispatch"
 import { resolveInstalledBot } from "@/lib/bot/installed-bot"
 
 const NOW = 1_700_000_000_000
@@ -365,20 +369,172 @@ describe("dispatchBotEvent", () => {
     expect(row.concurrencyKey).toBe(`${installation.id}::42`)
   })
 
-  it("narrows to a workspace when the caller scopes it", async () => {
+  it("gives a workspace Bot only the events of its workspace", async () => {
+    await install("everywhere", def({ id: "everywhere" }), { id: "everywhere" })
     await install("a", def({ id: "a" }), {
+      id: "a",
       scope: { kind: "workspace", workspaceId: "ws_1" },
     })
     await install("b", def({ id: "b" }), {
-      scope: { kind: "workspace", workspaceId: "ws_2" },
+      id: "b",
+      scope: { kind: "project", projectId: "ws_2" },
     })
+    const reached = async (workspaceId: string | null | undefined, record: string) =>
+      (
+        await dispatchBotEvent({
+          envelope: envelope({ sourceRecordId: record }),
+          query: QUERY,
+          workspaceId,
+          now: NOW,
+        })
+      ).enqueued
+        .map((row) => row.installationId)
+        .sort()
 
-    const result = await dispatchBotEvent({
+    expect(await reached("ws_1", "one")).toEqual(["a", "everywhere"])
+    expect(await reached("ws_2", "two")).toEqual(["b", "everywhere"])
+    // Belongs to a workspace nobody could name: not to either of these.
+    expect(await reached(null, "unknown")).toEqual(["everywhere"])
+    // A source without workspaces reaches them all.
+    expect(await reached(undefined, "webhook")).toEqual(["a", "b", "everywhere"])
+  })
+})
+
+describe("resolveBotEventRecipients", () => {
+  const account = { credentialBindings: { repo: { integrationAccountId: "acct_a" } } }
+  const query = { ...QUERY, integrationAccountId: "acct_a" }
+  const requires = { credentials: [{ id: "repo", label: "Repository" }] }
+
+  it("names every installation with the first reason it does not get the event", async () => {
+    const add = async (id: string, definition: Partial<PluginBotDef>, overrides = {}) =>
+      install(id, def({ id, ...definition }), { id, ...account, ...overrides })
+    await add("gets-it", {})
+    await add("disabled", {})
+    await updateBotInstallation("disabled", { status: "disabled" })
+    await add("paused", {})
+    await setBotInstallationPaused("paused", true)
+    await add("mirrored", {})
+    await getDb().botInstallations.update("mirrored", { syncedFromHost: true })
+    await add("elsewhere", {}, { scope: { kind: "workspace", workspaceId: "ws_2" } })
+    await add("later", {}, { now: NOW + 1 })
+    await add("deaf", { triggers: [{ id: "run", kind: "manual" }] })
+    await add("off", { triggers: [{ ...OPENED, enabledByDefault: false }] })
+    await add(
+      "unbound",
+      { requires: { credentials: [{ id: "repo", label: "Repository", optional: true }] } },
+      { credentialBindings: {} }
+    )
+    await add(
+      "wrong-kind",
+      { requires, triggers: [{ ...OPENED, inputCredentialSlot: "repo" }] },
+      { credentialBindings: { repo: { adapterId: "adp_1" } } }
+    )
+    await add("other-account", {}, { credentialBindings: { repo: { integrationAccountId: "b" } } })
+    await add("picky", { triggers: [{ ...OPENED, conditions: { repositories: ["acme/api"] } }] })
+
+    const result = await resolveBotEventRecipients({
       envelope: envelope(),
-      query: QUERY,
-      scope: { workspaceId: "ws_1" },
+      query,
+      workspaceId: "ws_1",
+      installedBefore: NOW,
       now: NOW,
     })
-    expect(result.enqueued).toHaveLength(1)
+
+    expect(
+      Object.fromEntries(result.recipients.map((r) => [r.installationId, [r.triggerId, r.reason]]))
+    ).toEqual({
+      "gets-it": ["opened", undefined],
+      disabled: [undefined, "disabled"],
+      paused: [undefined, "paused"],
+      mirrored: [undefined, "runs_elsewhere"],
+      elsewhere: [undefined, "other_workspace"],
+      later: [undefined, "installed_later"],
+      deaf: [undefined, "not_listening"],
+      off: ["opened", "disarmed"],
+      unbound: ["opened", "input:unbound"],
+      "wrong-kind": ["opened", "input:wrong_kind"],
+      "other-account": ["opened", "other_account"],
+      picky: ["opened", "condition:repository"],
+    })
+    expect(result.deliveries.map((delivery) => delivery.installationId)).toEqual(["gets-it"])
+    expect(await getDb().botEventDeliveries.count()).toBe(0)
+  })
+
+  it("is what dispatch enqueues, trigger by trigger", async () => {
+    await install("a", def({ id: "a", triggers: [OPENED, { ...OPENED, id: "also" }] }), account)
+    await install("b", def({ id: "b" }), account)
+    const input = { envelope: envelope(), query, now: NOW }
+
+    const { recipients } = await resolveBotEventRecipients(input)
+    const { enqueued } = await dispatchBotEvent(input)
+
+    const key = (r: { installationId: string; triggerId?: string }) =>
+      `${r.installationId}/${r.triggerId}`
+    expect(
+      recipients
+        .filter((r) => !r.reason)
+        .map(key)
+        .sort()
+    ).toEqual(enqueued.map(key).sort())
+    expect(enqueued).toHaveLength(3)
+  })
+
+  it("owes the event only to a Bot that would take it once its handler registers", async () => {
+    const waiting = async (id: string, triggers: PluginBotTriggerDef[], overrides = {}) => {
+      await install(id, def({ id, triggers }), { id, ...account, ...overrides })
+      registerBot(id, { id: `acme:${id}`, definition: def({ id, triggers }) }, { pluginId: "acme" })
+    }
+    await waiting("wants-it", [OPENED])
+    await waiting("deaf", [{ id: "run", kind: "manual" }])
+    await waiting("elsewhere", [OPENED], { scope: { kind: "workspace", workspaceId: "ws_2" } })
+
+    const result = await resolveBotEventRecipients({
+      envelope: envelope(),
+      query,
+      workspaceId: "ws_1",
+      now: NOW,
+    })
+
+    expect(result.recipients).toContainEqual({
+      installationId: "wants-it",
+      triggerId: "opened",
+      reason: "not_ready",
+    })
+    expect(result.retryable).toEqual(["wants-it"])
+    expect(result.deliveries).toEqual([])
+  })
+
+  it("says when the conversation is paused or its messages were cancelled", async () => {
+    await install("a", def({ id: "a", triggers: [{ id: "ask", kind: "interaction" }] }))
+    const input = {
+      envelope: envelope({
+        source: "connector",
+        type: "connector.inbound",
+        binding: { adapterId: "adp_1", conversationKey: "slack:adp_1:C1" },
+      }),
+      query: { source: "connector" as const, type: "connector.inbound", adapterId: "adp_1" },
+      now: NOW,
+    }
+    const override = {
+      id: "o1",
+      sessionId: "s1",
+      conversationKey: "slack:adp_1:C1",
+      createdAt: NOW,
+      updatedAt: NOW,
+    }
+    await getDb().conversationOverrides.put({ ...override, automationPaused: true })
+    expect((await resolveBotEventRecipients(input)).recipients[0].reason).toBe(
+      "conversation_paused"
+    )
+    // The message is kept for when the conversation resumes.
+    expect(await dispatchBotEvent(input)).toMatchObject({ enqueued: [], deferred: true })
+
+    await getDb().conversationOverrides.put({ ...override, automationCancelledBefore: NOW })
+    expect((await resolveBotEventRecipients(input)).recipients[0].reason).toBe(
+      "conversation_cancelled"
+    )
+    const cancelled = await dispatchBotEvent(input)
+    expect(cancelled.enqueued).toEqual([])
+    expect(cancelled.deferred).toBeUndefined()
   })
 })

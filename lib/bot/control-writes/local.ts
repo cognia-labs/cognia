@@ -10,18 +10,35 @@
  */
 
 import { dispatchManualBotRun } from "@/lib/bot/events/dispatch"
-import { buildBotEventEnvelope, botEventId } from "@/lib/bot/events/envelope"
-import { isRunnableBot, resolveInstalledBot, setupRequirementsOf } from "@/lib/bot/installed-bot"
+import {
+  botEventId,
+  botRetrySourceRecordId,
+  buildBotEventEnvelope,
+} from "@/lib/bot/events/envelope"
+import { botInputStillMatches } from "@/lib/bot/events/input-binding"
+import {
+  botManualRunRefusal,
+  isRunnableBot,
+  maxConcurrentBotRuns,
+  resolveInstalledBot,
+  setupRequirementsOf,
+  type BotManualRunRefusal,
+} from "@/lib/bot/installed-bot"
 import {
   getBotInstallation,
   isBotTriggerArmed,
   updateBotInstallation,
 } from "@/lib/db/bot-installations"
-import { getBotDelivery, replayBotDelivery } from "@/lib/db/bot-event-deliveries"
+import {
+  countActiveBotDeliveriesForKey,
+  countRunningBotDeliveriesForInstallation,
+  getBotDelivery,
+  isTerminalBotDelivery,
+  replayBotDelivery,
+} from "@/lib/db/bot-event-deliveries"
 import { getExecutionRun } from "@/lib/db/execution-runs"
-import type { BotInstallationRow } from "@/lib/db/bot-types"
+import type { BotEventDeliveryRow, BotInstallationRow } from "@/lib/db/bot-types"
 import { getDb } from "@/lib/db/schema"
-import { sha256Hex } from "@/lib/share/hash"
 import { runBotLifecycleHook } from "./lifecycle-hooks"
 import { getBot } from "@/lib/plugin/registries/bot-registry"
 
@@ -41,7 +58,11 @@ export class BotControlTargetMissingError extends Error {
 
 export class BotDeliveryReplayUnavailableError extends Error {
   readonly code = "bot_delivery_replay_unavailable"
-  constructor(readonly deliveryId: string) {
+  constructor(
+    readonly deliveryId: string,
+    /** `input_changed`: its trigger no longer listens on the account the event came from. */
+    readonly reason: "not_runnable" | "input_changed" = "not_runnable"
+  ) {
     super(
       "Bot retry requires an enabled, locally owned installation with its current definition and original execution available"
     )
@@ -51,10 +72,11 @@ export class BotDeliveryReplayUnavailableError extends Error {
 
 export class BotManualRunUnavailableError extends Error {
   readonly code = "bot_manual_run_unavailable"
-  constructor(readonly installationId: string) {
-    super(
-      "Bot manual run requires an enabled, locally owned installation with its current definition and handler available"
-    )
+  constructor(
+    readonly installationId: string,
+    readonly reason: BotManualRunRefusal
+  ) {
+    super(`Bot manual run is unavailable: ${reason}`)
     this.name = "BotManualRunUnavailableError"
   }
 }
@@ -138,8 +160,19 @@ export interface RunBotManuallyInput {
   idempotencyKey: string
 }
 
+/**
+ * Where a manual run's delivery stands:
+ *
+ *   - `queued`: the next free runner takes it.
+ *   - `waiting`: work of the same Bot has to end first.
+ *   - `running`: it started, and may be waiting for a person.
+ *   - `finished`: it ended.
+ */
+export type BotManualRunState = "queued" | "waiting" | "running" | "finished"
+
 export interface RunBotManuallyResult {
   deliveryId: string
+  state: BotManualRunState
   /**
    * False when the delivery already existed, which is what a replayed relay
    * command produces. `enqueueBotDelivery` folds a redelivery of the same
@@ -147,6 +180,24 @@ export interface RunBotManuallyResult {
    * no-op rather than a second run.
    */
   created: boolean
+}
+
+/** For a caller's transaction over `botEventDeliveries`. */
+async function manualRunState(
+  row: BotEventDeliveryRow,
+  maxConcurrentRuns: number | undefined
+): Promise<BotManualRunState> {
+  if (isTerminalBotDelivery(row.status)) return "finished"
+  if (row.status !== "pending" && row.status !== "failed") return "running"
+  const now = Date.now()
+  const keyHeld =
+    row.concurrencyKey !== undefined &&
+    (await countActiveBotDeliveriesForKey(row.concurrencyKey, now, row.id)) > 0
+  const full =
+    maxConcurrentRuns !== undefined &&
+    (await countRunningBotDeliveriesForInstallation(row.installationId, now, row.id)) >=
+      maxConcurrentRuns
+  return keyHeld || full ? "waiting" : "queued"
 }
 
 /**
@@ -182,20 +233,25 @@ export async function runBotManuallyLocally(
             (!input.triggerId || row.triggerId === input.triggerId)
         )
         .first()
-      if (existing) return { deliveryId: existing.id, created: false }
+      const resolved = await resolveInstalledBot(installation)
+      const maxConcurrentRuns = maxConcurrentBotRuns(resolved)
+      if (existing)
+        return {
+          deliveryId: existing.id,
+          created: false,
+          state: await manualRunState(existing, maxConcurrentRuns),
+        }
+      // `version_drift` does not stop a press, as it stops no other trigger:
+      // the Bot runs on the version that exists.
+      const refusal = botManualRunRefusal(installation, resolved, input.triggerId)
+      if (refusal || !resolved)
+        throw new BotManualRunUnavailableError(installation.id, refusal ?? "not_ready")
       const registration =
         installation.definitionSource === "plugin" ? getBot(installation.definitionId) : undefined
       const registeredDefinition = registration
         ? JSON.stringify(registration.definition)
         : undefined
       const registeredHandler = registration?.handler
-      const resolved = await resolveInstalledBot(installation)
-      if (!resolved) throw new BotControlTargetMissingError("installation", input.installationId)
-      // `version_drift` does not stop a press, as it stops no other trigger:
-      // the Bot runs on the version that exists. `isRunnableBot` refuses the
-      // problems that do stop it.
-      if (installation.syncedFromHost || !isRunnableBot(resolved))
-        throw new BotManualRunUnavailableError(installation.id)
 
       // The named trigger, or the definition's own manual one. Falling back to
       // "the first trigger of any kind" would start a schedule's work under a
@@ -233,13 +289,17 @@ export async function runBotManuallyLocally(
                   registration.handler !== registeredHandler ||
                   JSON.stringify(registration.definition) !== registeredDefinition
                 )
-                  throw new BotManualRunUnavailableError(installation.id)
+                  throw new BotManualRunUnavailableError(installation.id, "not_ready")
                 return undefined
               },
             }
           : {}),
       })
-      return { deliveryId: row.id, created: true }
+      return {
+        deliveryId: row.id,
+        created: true,
+        state: await manualRunState(row, maxConcurrentRuns),
+      }
     }
   )
 }
@@ -251,13 +311,6 @@ export async function runBotManuallyLocally(
  * A dead letter whose execution is still resumable keeps its original identity.
  */
 export async function replayBotDeliveryLocally(deliveryId: string): Promise<boolean> {
-  // The successor's source record is a fixed-length digest of the delivery it
-  // retries, so a retry of a retry does not carry its whole ancestry in its
-  // id: those used to grow with every press until the run detail refused to
-  // open one. The link back is the successor row's `retryOf`, which a paired
-  // client's mirror carries too. Computed before the transaction, which must
-  // await nothing but the store.
-  const successorRecordId = `retry:${await sha256Hex(deliveryId)}`
   const db = getDb()
   return db.transaction(
     "rw",
@@ -282,6 +335,9 @@ export async function replayBotDeliveryLocally(deliveryId: string): Promise<bool
         throw new BotDeliveryReplayUnavailableError(deliveryId)
       if (!resolved.definition.triggers.some((trigger) => trigger.id === row.triggerId))
         throw new BotControlTargetMissingError("trigger", row.triggerId)
+      // The runner would cancel it on sight.
+      if (!botInputStillMatches(installation, resolved.definition, row.envelope))
+        throw new BotDeliveryReplayUnavailableError(deliveryId, "input_changed")
       const run = row.runId ? await getExecutionRun(row.runId) : undefined
       if (row.runId && (!run || run.kind !== "bot" || run.sourceId !== installation.id))
         throw new BotDeliveryReplayUnavailableError(deliveryId)
@@ -289,7 +345,7 @@ export async function replayBotDeliveryLocally(deliveryId: string): Promise<bool
       if (run && (run.status === "failed" || run.status === "cancelled")) {
         const envelope = buildBotEventEnvelope({
           ...row.envelope,
-          sourceRecordId: successorRecordId,
+          sourceRecordId: botRetrySourceRecordId(row.id),
           triggerId: row.triggerId,
           installationId: installation.id,
           actor: { kind: "human" },

@@ -63,7 +63,12 @@
     "viewRun": "查看运行",
     "previousRun": "上次运行",
     "retryRun": "重试运行",
-    "retryQueued": "重试已排队"
+    "retryQueued": "重试已排队",
+    "failedTitle": "{count, plural, other {# 条已放弃}}",
+    "recentTitle": "最近",
+    "showMore": "显示更多",
+    "showMoreFailedAria": "显示更多已放弃的投递",
+    "showMoreRecentAria": "显示更多最近的投递"
   },
   "description": "已安装的 Bot：各自被什么唤醒、由什么执行、被允许做什么。",
   "detail": {
@@ -224,10 +229,18 @@
     "needsAttention": "需要处理"
   },
   "run": {
-    "blockedNoTrigger": "这个 Bot 没有声明手动触发器，手动运行无处归属。",
     "blockedOrphan": "已经没有定义可以运行了。",
     "label": "立即运行",
-    "trigger": "手动操作"
+    "trigger": "手动操作",
+    "blocked": {
+      "runs_elsewhere": "这个 Bot 在另一台机器上运行，请到那里启动。",
+      "disabled": "这个 Bot 已停用。启用后才能运行。",
+      "needs_setup": "这个 Bot 还没有配置完成，暂时无法运行。",
+      "paused": "这个 Bot 已暂停。恢复接收后才能运行。",
+      "not_ready": "提供这个 Bot 的插件还没有在本机加载完成。",
+      "no_manual_trigger": "这个 Bot 没有声明手动触发器，手动运行无处归属。"
+    },
+    "refused": "没有启动运行"
   },
   "runs": {
     "description": "这个 Bot 产生的全部运行，与 /agent-runs 用的是同一个面板。",
@@ -289,6 +302,12 @@
       "manual": "手动运行",
       "poll": "轮询",
       "schedule": "定时"
+    },
+    "inputProblem": {
+      "undeclared": "收不到任何事件：它的输入槽位已不在这个 Bot 的定义里，请另选一个。",
+      "unbound": "收不到任何事件：它的输入槽位还没有连接账户。",
+      "wrong_kind": "收不到任何事件：输入槽位里的账户不是它能监听的类型。",
+      "unchosen": "收不到任何事件：有多个账户都可以作为输入，请选择一个。"
     }
   },
   "triggers": {
@@ -297,7 +316,9 @@
     "emptyTitle": "没有触发器",
     "orphanBody": "触发器读自定义，而这条安装记录已经没有定义可读。",
     "orphanTitle": "定义缺失",
-    "title": "触发器"
+    "title": "触发器",
+    "deafTitle": "还不能接收事件",
+    "deafItem": "{trigger}：{reason}"
   },
   "uninstall": {
     "action": "卸载",
@@ -337,11 +358,15 @@
       "vault-locked": "先解锁保险库才能改动。"
     },
     "replayed": "投递已重新排队",
-    "started": "运行已启动",
     "unavailable": "这项改动无法从这里进行",
     "retrySubmitted": "重试请求已排队，等待 Host 处理。",
     "retryUnavailable": "请先在所属 Host 上启用此 Bot，并恢复其定义和原运行记录，再重试。",
-    "submitted": "请求已排队，等待 Host 处理。"
+    "submitted": "请求已排队，等待 Host 处理。",
+    "runQueued": "运行已排队，有空闲的运行器就会开始。",
+    "runWaiting": "运行已排队，等这个 Bot 当前的任务结束后开始。",
+    "alreadyRunning": "这次运行已经在进行中。",
+    "alreadyFinished": "这次运行已经结束。",
+    "retryInputChanged": "这个事件来自触发器已不再监听的账户，因此无法重试。"
   },
   "monitor": {
     "activated": "监控开始时间",
@@ -376,9 +401,9 @@
       "invalidBinding": "请为此槽位选择一个账户。",
       "wrongAccount": "请选择与此槽位匹配的账户。",
       "wrongStrategy": "请选择使用所需登录方式的账户。",
-      "invalidInput": "请为此触发器选择已声明的凭据槽位。"
+      "invalidInput": "请选择这个触发器能监听的槽位。"
     },
-    "bindingHelp": "更改账户或输入槽位会取消已接受任务。"
+    "bindingHelp": "更改账户或输入槽位，会丢弃依赖旧账户的已接受任务。如果有这样的任务，会先征求你的确认。"
   },
   "peers": {
     "title": "与其他成员协作",
@@ -455,5 +480,14 @@
         "failed": "对方运行出错。"
       }
     }
+  },
+  "affectedWork": {
+    "title": "这项更改会丢弃已接受的任务",
+    "body": "以下任务来自你要替换的账户，或正在使用它。它们会停止，且无法重试：",
+    "queued": "{count, plural, other {# 个等待运行的事件}}",
+    "running": "{count, plural, other {# 个正在进行的运行}}",
+    "waiting": "{count, plural, other {# 个等待回复或审批的运行}}",
+    "cancel": "保留原设置",
+    "confirm": "更改并丢弃任务"
   }
 }

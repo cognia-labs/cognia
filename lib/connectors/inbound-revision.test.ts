@@ -2,6 +2,7 @@ import {
   inboundEditRevision,
   isNewerInboundEdit,
   mutationConversationMatches,
+  withInboundEdit,
 } from "./inbound-revision"
 import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 
@@ -50,4 +51,32 @@ it("matches threadless mutations without crossing Matrix server ports or adapter
   expect(mutationConversationMatches("matrix:a:!r:server", "matrix:a:!r:server:$thread")).toBe(true)
   expect(mutationConversationMatches("matrix:a:!r:server", "matrix:a:!r:server:8448")).toBe(false)
   expect(mutationConversationMatches("lark:a:chat", "lark:b:chat:thread")).toBe(false)
+})
+
+it("puts the edit's content under the original message's identity", () => {
+  const original = {
+    messageId: "m1",
+    kind: "create",
+    timestamp: 10,
+    plainText: "before",
+    segments: [{ type: "text", text: "before" }],
+  } as unknown as NormalizedInboundEvent
+  const edit = {
+    messageId: "m1:edit",
+    kind: "edit",
+    timestamp: 20,
+    plainText: "after",
+    segments: [{ type: "text", text: "after" }],
+    raw: { edited: true },
+  } as unknown as NormalizedInboundEvent
+  expect(withInboundEdit(original, edit)).toEqual({
+    messageId: "m1",
+    kind: "create",
+    timestamp: 10,
+    plainText: "after",
+    segments: [{ type: "text", text: "after" }],
+    raw: { edited: true },
+    mediaModelPolicy: "local_extract_only",
+  })
+  expect(original.plainText).toBe("before")
 })

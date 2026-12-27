@@ -10,8 +10,8 @@ import { __setBotWriteRouteDepsForTests } from "./route"
 import { mutateBotInstallationOnHost, readBotConsoleOnHost } from "./lifecycle-host"
 import { defaultsFromConfigSchema, resolveBotConfig } from "@/lib/bot/config/resolve-effective"
 
-jest.mock("@/lib/bot/runtime/run", () => {
-  const actual = jest.requireActual("@/lib/bot/runtime/run")
+jest.mock("@/lib/bot/runtime/live-runs", () => {
+  const actual = jest.requireActual("@/lib/bot/runtime/live-runs")
   return { ...actual, cancelLiveBotInstallation: jest.fn(actual.cancelLiveBotInstallation) }
 })
 
@@ -118,7 +118,7 @@ it("requires an explicit valid host grant and preserves unrelated installation c
     credentialBindings: { github: { integrationAccountId: "fixture-account" } },
     policyGrant: { maxConcurrentRuns: 1, maxRunDurationMs: 60_000 },
   })
-  const runtime = await import("@/lib/bot/runtime/run")
+  const runtime = await import("@/lib/bot/runtime/live-runs")
   const cancel = jest.mocked(runtime.cancelLiveBotInstallation)
   cancel.mockClear()
   const update = { operation: "config", operationId, installationId: installed.id, config: {} }

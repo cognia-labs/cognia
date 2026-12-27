@@ -201,6 +201,7 @@ const answer = await run.step.waitForEvent("review", {
 
 - `emit` 要求 `<pluginId>.<type>` 命名空间；自由形态的类型可以伪造宿主事件或别的插件的事件。
 - 发出的信封携带 `provenance`（`selfProduced`、`depth`、`causationEventIds`、`producedByInstallationId`）；路由器的兄弟 Bot 回环防护会拒绝 Bot 响应自己，除非定义设置 `allowSelfTriggering`。
+- 安装到某个工作区的 Bot 发出的事件，只到达该工作区的 Bot 和账户级 Bot。
 - 确定性的 `sourceRecordId`（runId + type + 规范化载荷的哈希）把重复发出的相同事件折叠到一条投递上。
 
 ## 限制

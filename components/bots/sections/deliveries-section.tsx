@@ -27,6 +27,7 @@ import { Spinner } from "@/components/ui/spinner"
 import { useBotControlActions, useBotWriteReadiness } from "@/hooks/bots/use-bot-control-writes"
 import { useBotDeliveries } from "@/hooks/bots/use-bot-deliveries"
 import { BOT_WRITE_COMMANDS } from "@/lib/bot/control-writes"
+import { botRetryDeliveryId } from "@/lib/bot/events/envelope"
 import type { BotConsoleRow } from "@/lib/bot/console/bot-rows"
 import type { BotDeliveryStatus, BotEventDeliveryRow } from "@/lib/db/bot-types"
 import { cn } from "@/lib/utils"
@@ -73,12 +74,7 @@ function DeliveryRow({
 }) {
   const t = useTranslations("bots")
   const relative = useBotRelativeTime()
-  const replayable =
-    delivery.cancelledAt === undefined &&
-    !successor &&
-    (delivery.status === "deadletter" ||
-      ((delivery.status === "dismissed" || delivery.status === "failed") &&
-        Boolean(delivery.runId)))
+  const replayable = isRetryable(delivery, successor)
 
   return (
     <li
@@ -162,9 +158,22 @@ function DeliveryRow({
   )
 }
 
+/** Can a person still retry this one? Not twice: a Retry leaves a successor. */
+function isRetryable(delivery: BotEventDeliveryRow, successor?: BotEventDeliveryRow): boolean {
+  return (
+    delivery.cancelledAt === undefined &&
+    !successor &&
+    (delivery.status === "deadletter" ||
+      ((delivery.status === "dismissed" || delivery.status === "failed") &&
+        Boolean(delivery.runId)))
+  )
+}
+
 export function BotDeliveriesSection({ row }: { row: BotConsoleRow }) {
   const t = useTranslations("bots")
-  const { rows, loading } = useBotDeliveries(row.id)
+  const { recent, failed, linked, loading, showMoreRecent, showMoreFailed } = useBotDeliveries(
+    row.id
+  )
   const readiness = useBotWriteReadiness(BOT_WRITE_COMMANDS.replayDelivery)
   const actions = useBotControlActions()
   const lifecycle = useBotLifecycleActions()
@@ -179,7 +188,7 @@ export function BotDeliveriesSection({ row }: { row: BotConsoleRow }) {
     )
   }
 
-  if (rows.length === 0) {
+  if (recent.rows.length === 0 && failed.total === 0) {
     return (
       <Empty className="border-none py-4">
         <EmptyHeader>
@@ -190,43 +199,70 @@ export function BotDeliveriesSection({ row }: { row: BotConsoleRow }) {
     )
   }
 
-  // The link the replay recorded on the successor, which a paired client's
-  // mirror carries as well: a Retry already taken is never offered again
-  // beside the successor it minted.
-  const successorFor = (delivery: BotEventDeliveryRow) =>
-    rows.find((candidate) => candidate.retryOf === delivery.id)
-  const hasRetryable = rows.some(
-    (delivery) =>
-      !successorFor(delivery) &&
-      (delivery.status === "deadletter" ||
-        ((delivery.status === "dismissed" || delivery.status === "failed") &&
-          Boolean(delivery.runId)))
+  const successorOf = (delivery: BotEventDeliveryRow) => linked.get(botRetryDeliveryId(delivery))
+  const hasRetryable = [...failed.rows, ...recent.rows].some((delivery) =>
+    isRetryable(delivery, successorOf(delivery))
   )
+
+  const list = (rows: readonly BotEventDeliveryRow[], testId: string, label: string) => (
+    <ul className="divide-y" aria-label={label} data-testid={testId}>
+      {rows.map((delivery) => (
+        <DeliveryRow
+          key={delivery.id}
+          delivery={delivery}
+          canReplay={readiness.can}
+          canCancel={
+            Boolean(automation.canAutomation) && !lifecycle.pending.has(`automation:${delivery.id}`)
+          }
+          onCancel={() => void lifecycle.controlAutomation(row.id, "cancel", delivery.id)}
+          busy={actions.pending.has(`delivery:${delivery.id}`)}
+          onReplay={() => void actions.replayDelivery(delivery.id)}
+          successor={successorOf(delivery)}
+          previousRunId={delivery.retryOf ? linked.get(delivery.retryOf)?.runId : undefined}
+        />
+      ))}
+    </ul>
+  )
+  const failedTitle = t("delivery.failedTitle", { count: failed.total })
 
   return (
     <div className="flex flex-col gap-2">
-      <ul className="divide-y" data-testid="bot-deliveries">
-        {rows.map((delivery) => (
-          <DeliveryRow
-            key={delivery.id}
-            delivery={delivery}
-            canReplay={readiness.can}
-            canCancel={
-              Boolean(automation.canAutomation) &&
-              !lifecycle.pending.has(`automation:${delivery.id}`)
-            }
-            onCancel={() => void lifecycle.controlAutomation(row.id, "cancel", delivery.id)}
-            busy={actions.pending.has(`delivery:${delivery.id}`)}
-            onReplay={() => void actions.replayDelivery(delivery.id)}
-            successor={successorFor(delivery)}
-            previousRunId={
-              delivery.retryOf
-                ? rows.find((previous) => previous.id === delivery.retryOf)?.runId
-                : undefined
-            }
-          />
-        ))}
-      </ul>
+      {/* Apart from the recent ones, so no amount of later work hides them:
+          each of these waits for a person. */}
+      {failed.total > 0 ? (
+        <>
+          <h4 className="text-xs font-medium">{failedTitle}</h4>
+          {list(failed.rows, "bot-failed-deliveries", failedTitle)}
+          {failed.hasMore ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              className="self-start"
+              aria-label={t("delivery.showMoreFailedAria")}
+              onClick={showMoreFailed}
+            >
+              {t("delivery.showMore")}
+            </Button>
+          ) : null}
+          {recent.rows.length > 0 ? (
+            <h4 className="text-xs font-medium">{t("delivery.recentTitle")}</h4>
+          ) : null}
+        </>
+      ) : null}
+      {recent.rows.length > 0
+        ? list(recent.rows, "bot-deliveries", t("delivery.recentTitle"))
+        : null}
+      {recent.hasMore ? (
+        <Button
+          size="sm"
+          variant="ghost"
+          className="self-start"
+          aria-label={t("delivery.showMoreRecentAria")}
+          onClick={showMoreRecent}
+        >
+          {t("delivery.showMore")}
+        </Button>
+      ) : null}
       {hasRetryable && !readiness.can ? (
         <p
           className="text-[11px] leading-snug text-muted-foreground"

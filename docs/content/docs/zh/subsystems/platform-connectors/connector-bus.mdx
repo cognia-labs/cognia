@@ -86,7 +86,9 @@ flowchart TD
 
 ## Edit / Delete / System 短路
 
-Edit、delete、system 事件在最前面就分支出去（`lib/connectors/bus.ts:215`），因为它们不携带新的用户消息。它们从不经过策略门，也**从不扇出到工作流**。
+Edit、delete、system 事件在最前面就分支出去，因为它们不携带新的用户消息，也从不经过策略门。编辑和删除不会启动任何东西：它们只修改已存的消息；如果这条消息还在等待移交给工作流和 Bot，就按编辑后的内容移交，已撤回的则不再移交。
+
+system 事件（表情回应、戳一戳、成员变动）可以通过 `trigger.connector.system` 启动工作流。`acceptConnectorSystemEvent`（`lib/db/connector-inbound-jobs.ts`）在同一个事务里写入事件记录和它所欠的移交，然后才向平台确认；移交从这条记录出发，因此慢工作流不会拖住其他消息，重启也不会丢失事件。
 
 `applyMessageEdit`（`lib/connectors/bus.ts:359`）与 `applyMessageDelete`（`lib/connectors/bus.ts:430`）都通过 **v49 `platformMessageId` 索引**加平台安全过滤来定位目标，因此 Telegram 的 `12345` 编辑不会误伤同样数字 id 的 Discord 行：
 

@@ -146,9 +146,11 @@ describe("pagerduty incident → responder routing", () => {
 
   it("deduplicates a redelivered webhook on the same delivery id", async () => {
     await installResponder("acct_pd")
-    const envelope = normalizePagerDuty(incidentDelivery("incident.triggered"), CONTEXT)
-    await dispatchIntegrationEventToBots(envelope)
-    await dispatchIntegrationEventToBots({ ...envelope, id: "ie_second" })
+    // The provider sends the same delivery again, and it is normalized again.
+    for (let attempt = 0; attempt < 2; attempt += 1)
+      await dispatchIntegrationEventToBots(
+        normalizePagerDuty(incidentDelivery("incident.triggered"), CONTEXT)
+      )
     expect(await getDb().botEventDeliveries.count()).toBe(1)
   })
 })

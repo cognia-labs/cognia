@@ -37,6 +37,7 @@ import type {
 import {
   albumGroupIdOf,
   parseTelegramUpdate,
+  parseTelegramReactions,
   parseTelegramCallbackQuery,
   parseTelegramForceReplyCorrelation,
   type TelegramUpdate,
@@ -726,7 +727,16 @@ export function createTelegramAdapter(opts: TelegramAdapterOptions): PlatformAda
         return
       }
 
-      // Regular message / edit / reaction → message event.
+      if (update.message_reaction !== undefined) {
+        lastActivityAt = Date.now()
+        // Each change is taken in under its own id, so a redelivery after a
+        // failure between two of them repeats neither.
+        for (const event of parseTelegramReactions(opts.id, opts.selfId, update))
+          await acceptInbound(event)
+        return
+      }
+
+      // Regular message / edit → message event.
       const event = parseTelegramUpdate(opts.id, opts.selfId, update)
       if (event) {
         lastActivityAt = Date.now()

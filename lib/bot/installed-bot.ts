@@ -186,13 +186,59 @@ async function resolveLocalDefinition(
   }
 }
 
+/** Why an installation cannot start work here right now. */
+export type BotNotRunnableReason =
+  /** Another machine runs it: it moved to a paired host, or is that host's row mirrored here. */
+  | "runs_elsewhere"
+  | "disabled"
+  | "needs_setup"
+  | "paused"
+  /** Its plugin has not registered the definition, or the handler, here yet. */
+  | "not_ready"
+
 /**
- * Can this resolution actually run, or only be looked at?
+ * The first reason this installation cannot start work here, or undefined when
+ * it can.
  *
  * Every start goes through here (event fan-out, the timed-trigger executor,
- * the delivery runner, a manual run), so this is where a placeholder for an
- * installation that moved to a paired host is refused (ADR-0224).
+ * the delivery runner, a manual run) and so does what the console says about
+ * it, so a button and the command behind it cannot disagree. This is also
+ * where a placeholder for an installation that moved to a paired host is
+ * refused (ADR-0224).
  */
+export function botNotRunnableReason(
+  installation: BotInstallationRow,
+  resolved: InstalledBot | null
+): BotNotRunnableReason | undefined {
+  if (installation.syncedFromHost || !runsHere(installation.owner)) return "runs_elsewhere"
+  if (installation.status !== "enabled") return installation.status
+  if (installation.paused) return "paused"
+  if (!resolved || resolved.problems.some((problem) => problem.kind === "handler_missing"))
+    return "not_ready"
+  return undefined
+}
+
+/** Why a person cannot start a run of an installation by hand. */
+export type BotManualRunRefusal = BotNotRunnableReason | "no_manual_trigger"
+
+/**
+ * The first reason Run now cannot start this installation, or undefined when
+ * it can. The button, and the command behind it, both ask this. A command that
+ * names its trigger needs no manual one.
+ */
+export function botManualRunRefusal(
+  installation: BotInstallationRow,
+  resolved: InstalledBot | null,
+  triggerId?: string
+): BotManualRunRefusal | undefined {
+  return (
+    botNotRunnableReason(installation, resolved) ??
+    (triggerId === undefined && !resolved?.definition.triggers.some((t) => t.kind === "manual")
+      ? "no_manual_trigger"
+      : undefined)
+  )
+}
+
 /**
  * Is this installation only waiting for its Bot to register here?
  *
@@ -206,15 +252,18 @@ export function awaitsBotRegistration(
   installation: BotInstallationRow,
   resolved: InstalledBot | null
 ): boolean {
-  if (installation.status !== "enabled" || installation.paused) return false
-  if (!runsHere(installation.owner)) return false
-  return !resolved || resolved.problems.some((problem) => problem.kind === "handler_missing")
+  return botNotRunnableReason(installation, resolved) === "not_ready"
 }
 
+/** How many of this installation's runs may go at once, or undefined for no limit. */
+export function maxConcurrentBotRuns(resolved: InstalledBot | null): number | undefined {
+  const max = resolved?.policy.maxConcurrentRuns
+  return typeof max === "number" && Number.isFinite(max) && max >= 1 ? Math.floor(max) : undefined
+}
+
+/** Can this resolution actually run, or only be looked at? */
 export function isRunnableBot(resolved: InstalledBot): boolean {
-  if (resolved.installation.status !== "enabled" || resolved.installation.paused) return false
-  if (!runsHere(resolved.installation.owner)) return false
-  return !resolved.problems.some((problem) => problem.kind === "handler_missing")
+  return botNotRunnableReason(resolved.installation, resolved) === undefined
 }
 
 /**

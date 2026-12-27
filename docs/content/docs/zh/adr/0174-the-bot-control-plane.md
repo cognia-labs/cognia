@@ -135,7 +135,7 @@ Disarm 改变未来的 trigger intake。安装暂停使用独立的 `paused` 字
 
 IM `/automation pause|resume|cancel|status` 控制当前 conversation 的独立 Workflow/Bot 订阅；主 responder 的 `manual`、mute 保持原语义。Observer 的接收或拒绝决定都会持久化；responder 完成不会丢失已接受的 observer，重启也不会补接暂停期间拒绝的消息。恢复只转交 observer，不重跑 responder；先排除不可用 adapter 和已满 conversation，再应用批量上限。延迟转交 Bot 时重新开始队列保留窗口，同时保留原始接受时间供 cancel 判断。
 
-账户型 trigger 声明 `inputCredentialSlot`，安装可以用 `triggerInputSlots` 覆盖。路由和执行都会将当前选定绑定与保存的来源身份核对；显式绑定缺失、来源错误或存在歧义时拒绝 intake。旧安装仅在输入账户唯一时推断；已经使用显式映射的定义不会从无关输出槽位推断输入。更换凭据或输入槽位会取消已接受工作，避免恢复后换账户执行。Host 和 companion 控制要求明确声明 `bots.automation` feature，并保持 owner/mirror 边界。这些字段均为可选字段，无需新增 Dexie schema 或索引。
+账户型 trigger 声明 `inputCredentialSlot`，安装可以用 `triggerInputSlots` 覆盖。路由和执行都会将当前选定绑定与保存的来源身份核对；显式绑定缺失、来源错误或存在歧义时拒绝 intake。旧安装仅在输入账户唯一时推断；已经使用显式映射的定义不会从无关输出槽位推断输入。更换输入槽位会取消该 trigger 来自旧账户、尚未完成的工作；更换凭据还会取消正在进行的 run，因为它们在执行中随时读取槽位。写入会先拒绝并给出将被取消的数量，经人确认后才生效。保存未改变的值不做任何事，死信保留。安装到某个 workspace 的 Bot 只接收该 workspace 的事件；不属于任何 workspace 的会话只到达账户级 Bot。Host 和 companion 控制要求明确声明 `bots.automation` feature，并保持 owner/mirror 边界。这些字段均为可选字段，无需新增 Dexie schema 或索引。
 
 ## 2026-11-08 修正：桌面与宠物事件独立到达 Bot
 

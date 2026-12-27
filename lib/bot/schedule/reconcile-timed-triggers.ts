@@ -191,9 +191,15 @@ export function syncBotTriggerSchedules(resolved: InstalledBot): Promise<void> {
 }
 
 async function reconcileSchedules(resolved: InstalledBot): Promise<void> {
-  const [{ isBotTriggerArmed, writeBotTriggerState }, { validateCronExpression }] =
-    await Promise.all([import("@/lib/db/bot-installations"), import("@/lib/scheduler/cron-parser")])
+  const [
+    { botInstallationWorkspaceId, isBotTriggerArmed, writeBotTriggerState },
+    { validateCronExpression },
+  ] = await Promise.all([
+    import("@/lib/db/bot-installations"),
+    import("@/lib/scheduler/cron-parser"),
+  ])
   const installation = resolved.installation
+  const workspaceId = botInstallationWorkspaceId(installation)
   // A row this device mirrored from a Host belongs to that Host's scheduler.
   // Reconciling one here would create a local `type: "bot"` task firing the
   // other machine's schedule, and both would run. The fence is here rather
@@ -272,7 +278,7 @@ async function reconcileSchedules(resolved: InstalledBot): Promise<void> {
         notification: BOT_TRIGGER_TASK_NOTIFICATION,
         // So the task lists in the workspace that owns the installation rather
         // than in every one of them.
-        ...(installation.projectId ? { projectId: installation.projectId } : {}),
+        ...(workspaceId ? { projectId: workspaceId } : {}),
       })
     } catch (error) {
       // Another window inserted this trigger's row first. Anything else, a

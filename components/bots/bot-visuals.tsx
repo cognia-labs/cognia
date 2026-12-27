@@ -33,7 +33,9 @@ import {
 import { useFormatter, useNow, useTranslations } from "next-intl"
 
 import { Badge } from "@/components/ui/badge"
-import type { BotTriggerKind } from "@/lib/bot/console/bot-rows"
+import type { BotConsoleRow, BotTriggerKind, BotTriggerSummary } from "@/lib/bot/console/bot-rows"
+import { resolvePluginLabel } from "@/lib/plugin/i18n/plugin-label"
+import { parseBotDefinitionId } from "@/lib/plugin/registries/bot-registry"
 import type { BotResolutionProblem } from "@/lib/bot/installed-bot"
 import type { BotDefinitionSource, BotInstallationStatus } from "@/lib/db/bot-types"
 import type { PluginBotExecutor } from "@cognia/plugin-contract/types/plugin/plugin-bot"
@@ -231,6 +233,20 @@ export function useBotIntervalText(): (everyMs: number) => string {
       return t("trigger.everyHours", { value: Math.round(everyMs / 3_600_000) })
     if (everyMs >= 60_000) return t("trigger.everyMinutes", { value: Math.round(everyMs / 60_000) })
     return t("trigger.everySeconds", { value: Math.round(everyMs / 1000) })
+  }
+}
+
+/** A trigger's name: the plugin's own translation, else its label, else its kind. */
+export function useBotTriggerTitle(
+  row: Pick<BotConsoleRow, "source" | "definitionId">
+): (trigger: Pick<BotTriggerSummary, "kind" | "label" | "labelKey">) => string {
+  const t = useTranslations("bots")
+  const tRoot = useTranslations()
+  const pluginId =
+    row.source === "plugin" ? parseBotDefinitionId(row.definitionId)?.pluginId : undefined
+  return (trigger) => {
+    const fallback = trigger.label ?? t(`trigger.kind.${trigger.kind}`)
+    return pluginId ? resolvePluginLabel(tRoot, pluginId, trigger.labelKey, fallback) : fallback
   }
 }
 

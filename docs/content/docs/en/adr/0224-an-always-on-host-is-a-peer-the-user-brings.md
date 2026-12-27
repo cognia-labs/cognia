@@ -59,7 +59,8 @@ A guided flow lists every movable item after pairing, flags machine-bound items 
 
 Two owners never arm the same item, and every trigger also carries a key derived from the occurrence, not from when the host noticed it:
 
-- Webhooks, integration events and connector messages use the provider's delivery id or the platform message id.
+- Webhooks, integration events and connector messages use the provider's delivery id or the platform message id. One delivery can carry several events, so an integration event adds its id inside the delivery; a message id is only unique inside its conversation, so a message adds that.
+- A platform event without an id (a poke, some reactions) is keyed on the record it is stored as. A retry of that record is the same run; the platform sending it again is a new one.
 - Cron and scheduled tasks use the scheduled slot, not the wake time.
 - Bot timed ticks use the slot, not a random record id.
 

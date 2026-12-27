@@ -63,7 +63,12 @@
     "viewRun": "View run",
     "previousRun": "Previous run",
     "retryRun": "Retry run",
-    "retryQueued": "Retry queued"
+    "retryQueued": "Retry queued",
+    "failedTitle": "{count, plural, =1 {1 gave up} other {# gave up}}",
+    "recentTitle": "Recent",
+    "showMore": "Show more",
+    "showMoreFailedAria": "Show more deliveries that gave up",
+    "showMoreRecentAria": "Show more recent deliveries"
   },
   "description": "Installed Bots: what wakes each one up, what runs it, and what it is allowed to do.",
   "detail": {
@@ -224,10 +229,18 @@
     "needsAttention": "Needs attention"
   },
   "run": {
-    "blockedNoTrigger": "This Bot declares no manual trigger, so there is nothing to attribute a hand-started run to.",
     "blockedOrphan": "There is no definition left to run.",
     "label": "Run now",
-    "trigger": "Manual action"
+    "trigger": "Manual action",
+    "blocked": {
+      "runs_elsewhere": "Another machine runs this Bot. Start it there.",
+      "disabled": "This Bot is switched off. Enable it to run it.",
+      "needs_setup": "This Bot's setup is not finished, so it cannot run yet.",
+      "paused": "This Bot is paused. Resume intake to run it.",
+      "not_ready": "The plugin behind this Bot has not loaded here yet.",
+      "no_manual_trigger": "This Bot declares no manual trigger, so there is nothing to attribute a hand-started run to."
+    },
+    "refused": "The run was not started"
   },
   "runs": {
     "description": "Every run this Bot has produced, from the same cockpit as /agent-runs.",
@@ -289,6 +302,12 @@
       "manual": "Run by hand",
       "poll": "Poll",
       "schedule": "Schedule"
+    },
+    "inputProblem": {
+      "undeclared": "Receives nothing: its input slot is no longer part of this Bot. Choose another one.",
+      "unbound": "Receives nothing: no account is connected to its input slot.",
+      "wrong_kind": "Receives nothing: the account in its input slot is not one it can listen on.",
+      "unchosen": "Receives nothing: several accounts could be its input. Choose one."
     }
   },
   "triggers": {
@@ -297,7 +316,9 @@
     "emptyTitle": "No triggers",
     "orphanBody": "Triggers are read from the definition, and this one has none to read.",
     "orphanTitle": "Definition missing",
-    "title": "Triggers"
+    "title": "Triggers",
+    "deafTitle": "Not ready to receive events",
+    "deafItem": "{trigger}: {reason}"
   },
   "uninstall": {
     "action": "Uninstall",
@@ -337,11 +358,15 @@
       "vault-locked": "Unlock the vault to make changes."
     },
     "replayed": "Delivery queued again",
-    "started": "Run started",
     "unavailable": "That change cannot be made from here",
     "retrySubmitted": "Retry request queued for the Host.",
     "retryUnavailable": "Enable this Bot on its owning Host and restore its definition and original run before retrying.",
-    "submitted": "Request queued for the Host."
+    "submitted": "Request queued for the Host.",
+    "runQueued": "Run queued. It starts as soon as a runner is free.",
+    "runWaiting": "Run queued. It starts when this Bot's current work is done.",
+    "alreadyRunning": "That run is already in progress.",
+    "alreadyFinished": "That run has already finished.",
+    "retryInputChanged": "This event came in on an account its trigger no longer listens on, so it cannot be retried."
   },
   "monitor": {
     "activated": "Monitoring started",
@@ -376,9 +401,9 @@
       "invalidBinding": "Choose one account for this slot.",
       "wrongAccount": "Choose an account that matches this slot.",
       "wrongStrategy": "Choose an account with the required sign-in method.",
-      "invalidInput": "Choose a declared credential slot for this trigger."
+      "invalidInput": "Choose a slot this trigger can listen on."
     },
-    "bindingHelp": "Changing an account or input slot cancels accepted work."
+    "bindingHelp": "Changing an account or input slot drops the accepted work that depends on the old one. You are asked first when there is any."
   },
   "peers": {
     "title": "Working with others",
@@ -455,5 +480,14 @@
         "failed": "It ended with an error."
       }
     }
+  },
+  "affectedWork": {
+    "title": "This change drops accepted work",
+    "body": "This work came in on the account you are replacing, or is using it. It stops and cannot be retried:",
+    "queued": "{count, plural, =1 {1 event waiting to run} other {# events waiting to run}}",
+    "running": "{count, plural, =1 {1 run in progress} other {# runs in progress}}",
+    "waiting": "{count, plural, =1 {1 run waiting for a reply or an approval} other {# runs waiting for a reply or an approval}}",
+    "cancel": "Keep the setting",
+    "confirm": "Change it and drop the work"
   }
 }

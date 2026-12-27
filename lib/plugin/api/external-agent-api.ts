@@ -325,7 +325,7 @@ async function dispatchPluginExternalAgent(
     throw new Error("Execution timeout must be positive")
   if (presetOrAgentId === "devin" && !["swe-2-medium", "swe-2-high", "swe-2-max"].includes(model))
     return needsSetup("Unsupported Devin SWE-2 model")
-  const { getLiveBotRunSignal } = await import("@/lib/bot/runtime/run")
+  const { getLiveBotRunSignal } = await import("@/lib/bot/runtime/live-runs")
   const hostSignal = getLiveBotRunSignal(runId)
   const signals = [hostSignal, options.signal].filter((signal): signal is AbortSignal =>
     Boolean(signal)

@@ -52,7 +52,7 @@ import {
   EmptyTitle,
 } from "@/components/ui/empty"
 import { Skeleton } from "@/components/ui/skeleton"
-import type { BotConsoleRow } from "@/lib/bot/console/bot-rows"
+import { botRowStatus, deafBotTriggers, type BotConsoleRow } from "@/lib/bot/console/bot-rows"
 import { missingRequiredBotConfig } from "@/lib/bot/config/resolve-effective"
 import { botPartyKey } from "@/lib/bot/peer/parties"
 
@@ -66,7 +66,7 @@ import { BotOutboundRecipientsSection } from "./sections/outbound-recipients-sec
 import { BotPolicySection } from "./sections/policy-section"
 import { BotRunsSection } from "./sections/runs-section"
 import { BotTriggersSection } from "./sections/triggers-section"
-import { useBotProblemText, useBotRelativeTime } from "./bot-visuals"
+import { useBotProblemText, useBotRelativeTime, useBotTriggerTitle } from "./bot-visuals"
 
 export interface BotDetailProps {
   row: BotConsoleRow | null
@@ -87,6 +87,29 @@ export interface BotDetailProps {
   empty?: boolean
   /** Opens the install sheet from the empty pane. */
   onInstall?: () => void
+}
+
+/** Why a Bot that is switched on reads "Needs setup": a trigger with nothing to listen on. */
+function DeafTriggersAlert({ row }: { row: BotConsoleRow }) {
+  const t = useTranslations("bots")
+  const triggerTitle = useBotTriggerTitle(row)
+  const triggers = row.status === "enabled" ? deafBotTriggers(row) : []
+  if (triggers.length === 0) return null
+  return (
+    <Alert className="mb-3.5" data-testid="bot-deaf-triggers">
+      <AlertTitle>{t("triggers.deafTitle")}</AlertTitle>
+      <AlertDescription>
+        {triggers.map((trigger) => (
+          <p key={trigger.id}>
+            {t("triggers.deafItem", {
+              trigger: triggerTitle(trigger),
+              reason: t(`trigger.inputProblem.${trigger.inputProblem}`),
+            })}
+          </p>
+        ))}
+      </AlertDescription>
+    </Alert>
+  )
 }
 
 export function BotDetail({
@@ -184,6 +207,8 @@ export function BotDetail({
           )
         })}
 
+        <DeafTriggersAlert row={row} />
+
         {/* `items-start` so a short card keeps its own height instead of being
             stretched to match the tall one beside it. */}
         <div className="grid items-start gap-3.5 @3xl/console-pane:grid-cols-2">
@@ -195,7 +220,7 @@ export function BotDetail({
               <FactRow label={t("overview.definition")} mono>
                 {row.definitionId}
               </FactRow>
-              <FactRow label={t("overview.status")}>{t(`status.${row.status}`)}</FactRow>
+              <FactRow label={t("overview.status")}>{t(`status.${botRowStatus(row)}`)}</FactRow>
               <FactRow label={t("overview.installation")} mono>
                 {row.id}
               </FactRow>

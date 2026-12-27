@@ -56,7 +56,21 @@ export interface BotRouteQuery {
 }
 
 /**
- * Does this binding accept an event of this shape?
+ * Is the event on the account this binding is bound to? One bound to none
+ * takes every account's.
+ */
+export function onBoundAccount(binding: BotTriggerBinding, query: BotRouteQuery): boolean {
+  if (query.source === "connector")
+    return !binding.adapterId || binding.adapterId === query.adapterId
+  if (query.source === "integration")
+    return (
+      !binding.integrationAccountId || binding.integrationAccountId === query.integrationAccountId
+    )
+  return true
+}
+
+/**
+ * Does this trigger listen for an event of this shape?
  *
  * Kind-specific, because the kinds answer genuinely different questions. An
  * `event` trigger matches on source and type. An `interaction` trigger matches
@@ -65,19 +79,7 @@ export interface BotRouteQuery {
  * matched from an inbound event, which is why they answer false here rather
  * than matching everything.
  */
-export function triggerMatches(binding: BotTriggerBinding, query: BotRouteQuery): boolean {
-  const trigger = binding.trigger
-
-  if (query.source === "connector" && binding.adapterId && binding.adapterId !== query.adapterId)
-    return false
-  if (
-    query.source === "integration" &&
-    binding.integrationAccountId &&
-    binding.integrationAccountId !== query.integrationAccountId
-  ) {
-    return false
-  }
-
+export function triggerListens(trigger: PluginBotTriggerDef, query: BotRouteQuery): boolean {
   switch (trigger.kind) {
     case "event":
       return trigger.source === query.source && trigger.types.includes(query.type)
@@ -93,6 +95,11 @@ export function triggerMatches(binding: BotTriggerBinding, query: BotRouteQuery)
       // Fired by the scheduler, never matched from an inbound event.
       return false
   }
+}
+
+/** Does this binding accept an event of this shape, on the account it came from? */
+export function triggerMatches(binding: BotTriggerBinding, query: BotRouteQuery): boolean {
+  return triggerListens(binding.trigger, query) && onBoundAccount(binding, query)
 }
 
 /** A delivery the caller should enqueue. */

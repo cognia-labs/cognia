@@ -963,7 +963,7 @@ describe("ConnectorBus dispatchInboundFull — end-to-end", () => {
       adapter.meta.type = platform
       bus.registerAdapter(adapter)
 
-      const conversationKey = `${platform}:${replyRow.id}:group`
+      const conversationKey = `${platform}:${replyRow.id}:${platform === "matrix" ? "!room:srv" : "group"}`
       const conversationRef = {
         platform,
         adapterId: replyRow.id,

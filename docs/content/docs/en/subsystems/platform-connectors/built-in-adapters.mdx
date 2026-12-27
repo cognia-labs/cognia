@@ -106,7 +106,8 @@ Factory `createTelegramAdapter(opts)` (`lib/connectors/adapters/telegram/index.t
 
 **Parse pipeline.** `parseTelegramUpdate` (`parse.ts:676-717`) demultiplexes the update envelope:
 `edited_message` / `edited_channel_post` → `kind:"edit"` with `replacesMessageId`; `message_reaction` →
-`reactionToEvent` system event; `callback_query` → `null` (handled on the callback channel); otherwise the
+`null` (`handleUpdate` reads it with `parseTelegramReactions`, one system event per removed or added emoji);
+`callback_query` → `null` (handled on the callback channel); otherwise the
 `message`/`channel_post` is projected by `messageToEvent` (`parse.ts:391-469`) which calls `buildConversationKey`,
 `detectMentions` (shared `MentionAccumulator`), and `buildSegments` (media → `tg://file/<file_id>` URLs).
 

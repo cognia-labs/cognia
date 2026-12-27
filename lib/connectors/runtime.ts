@@ -56,6 +56,7 @@ import {
   inboundEditRevision,
   isAuthorizedInboundEdit,
   isNewerInboundEdit,
+  withInboundEdit,
   type InboundEditRevision,
 } from "@/lib/connectors/inbound-revision"
 import { inboundReplyLookupIds, resolveInboundReplyTo } from "@/lib/connectors/inbound-reply-to"
@@ -1393,13 +1394,7 @@ async function insertInboundMessageWithRevision(
         }
       }
       if (mutation?.pendingEdit && recalledAt === undefined) {
-        effectiveEvent = {
-          ...event,
-          segments: mutation.pendingEdit.segments,
-          plainText: mutation.pendingEdit.plainText,
-          raw: mutation.pendingEdit.raw,
-          mediaModelPolicy: "local_extract_only",
-        }
+        effectiveEvent = withInboundEdit(event, mutation.pendingEdit)
         row.parts = inboundEventToStoredParts(effectiveEvent)
         const rich = projectInboundToA2UI(
           effectiveEvent.platform,

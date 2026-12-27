@@ -69,6 +69,20 @@ export function inboundEditRevision(event: NormalizedInboundEvent): InboundEditR
   return revision
 }
 
+/** The message as its sender last left it: the original's identity with the edit's content. */
+export function withInboundEdit(
+  event: NormalizedInboundEvent,
+  edit: NormalizedInboundEvent
+): NormalizedInboundEvent {
+  return {
+    ...event,
+    segments: edit.segments,
+    plainText: edit.plainText,
+    raw: edit.raw,
+    mediaModelPolicy: "local_extract_only",
+  }
+}
+
 export function isNewerInboundEdit(revision: InboundEditRevision, previous: unknown): boolean {
   const old = object(previous)
   if (typeof old.at !== "number") return true

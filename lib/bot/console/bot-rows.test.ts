@@ -9,7 +9,7 @@ import {
   buildBotRow,
   buildBotRows,
   buildBotStats,
-  countDeadLettersByInstallation,
+  botRowStatus,
   filterBotRows,
   matchesBotSearch,
   summarizeBotRows,
@@ -303,16 +303,87 @@ describe("configuration on the row", () => {
   })
 })
 
-describe("countDeadLettersByInstallation", () => {
-  it("counts only dead letters, per installation", () => {
+describe("a trigger with no account to listen on", () => {
+  const PUSH: PluginBotTriggerDef = {
+    id: "push",
+    kind: "event",
+    source: "integration",
+    types: ["push"],
+    inputCredentialSlot: "repo",
+  }
+  const ASK: PluginBotTriggerDef = { id: "ask", kind: "interaction", inputCredentialSlot: "chat" }
+  const requires = {
+    credentials: [
+      { id: "repo", label: "Repository", optional: true },
+      { id: "chat", label: "Chat", integration: "slack", optional: true },
+    ],
+  }
+  function row(over: Partial<BotInstallationRow> = {}) {
+    const inst = installation({
+      credentialBindings: { repo: { integrationAccountId: "acct" }, chat: { adapterId: "adp" } },
+      ...over,
+    })
+    return buildBotRow({
+      installation: inst,
+      resolved: resolved(inst, { triggers: [PUSH, ASK, MANUAL], requires }),
+    })
+  }
+
+  it("offers each trigger only the slots it can listen on", () => {
+    expect(row().triggers.map(({ id, inputSlots }) => [id, inputSlots])).toEqual([
+      ["push", ["repo"]],
+      ["ask", ["chat"]],
+      ["run", undefined],
+    ])
+  })
+
+  it.each([
+    ["nothing is connected", { credentialBindings: { chat: { adapterId: "adp" } } }, "unbound"],
+    ["the other kind of account is", { triggerInputSlots: { push: "chat" } }, "wrong_kind"],
+    ["the slot is gone", { triggerInputSlots: { push: "gone" } }, "undeclared"],
+  ] as const)("is shown as not ready when %s", (_case, over, problem) => {
+    const deaf = row(over)
+
+    expect(deaf.triggers[0]).toMatchObject({ armed: true, inputProblem: problem })
+    // The stored status is untouched, so the other triggers go on working.
+    expect(deaf.status).toBe("enabled")
+    expect(botRowStatus(deaf)).toBe("needs_setup")
+    expect(deaf.armedTriggers).toBe(2)
+    expect(botRowNeedsAttention(deaf)).toBe(true)
+    expect(filterBotRows([deaf], "", "needs_setup")).toEqual([deaf])
+    expect(filterBotRows([deaf], "", "enabled")).toEqual([])
+  })
+
+  it("is ready again once every armed trigger can listen", () => {
+    expect(botRowStatus(row())).toBe("enabled")
     expect(
-      countDeadLettersByInstallation([
-        { installationId: "a", status: "deadletter" },
-        { installationId: "a", status: "deadletter" },
-        { installationId: "a", status: "failed" },
-        { installationId: "b", status: "succeeded" },
-      ])
-    ).toEqual({ a: 2 })
+      botRowStatus(
+        row({
+          credentialBindings: { chat: { adapterId: "adp" } },
+          triggerOverrides: { push: false },
+        })
+      )
+    ).toBe("enabled")
+    expect(botRowStatus(row({ status: "disabled", credentialBindings: {} }))).toBe("disabled")
+  })
+})
+
+describe("manualRunRefusal", () => {
+  const refusal = (over: Partial<BotInstallationRow>, triggers = [MANUAL]) => {
+    const inst = installation(over)
+    return buildBotRow({ installation: inst, resolved: resolved(inst, { triggers }) })
+      .manualRunRefusal
+  }
+
+  it("says why Run now is off, by the rule the command applies", () => {
+    expect(refusal({})).toBeUndefined()
+    expect(refusal({ status: "disabled" })).toBe("disabled")
+    expect(refusal({ status: "needs_setup" })).toBe("needs_setup")
+    expect(refusal({ paused: true })).toBe("paused")
+    expect(refusal({}, [])).toBe("no_manual_trigger")
+    expect(buildBotRow({ installation: installation(), resolved: null }).manualRunRefusal).toBe(
+      "not_ready"
+    )
   })
 })
 
@@ -458,7 +529,7 @@ it("shows the selected input slot while paused rows do not count as armed", () =
   })
   expect(row).toMatchObject({
     paused: true,
-    triggers: [{ inputCredentialSlot: "second", acceptsAccount: true }],
+    triggers: [{ inputCredentialSlot: "second", inputProblem: "undeclared" }],
   })
   expect(summarizeBotRows([row]).armed).toBe(0)
 })

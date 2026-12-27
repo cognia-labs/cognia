@@ -194,6 +194,8 @@ describe("parseMatrixEvent", () => {
     expect(out!.systemKind).toBe("reaction_added")
     expect(out!.replacesMessageId).toBe(`${ROOM}|$target`)
     expect(out!.segments[0]).toEqual({ type: "emoji", code: "👍" })
+    // A sync that repeats the event is the same occurrence.
+    expect(out!.originEventId).toBe("$react1")
   })
 
   it("parses a redaction as a delete event", () => {

@@ -29,9 +29,14 @@ it("rolls back interaction occurrence dedup when atomic audit capture fails", as
   const spy = jest.spyOn(getDb().connectorAudit, "add").mockRejectedValueOnce(new Error("disk"))
   await expect(captureSystemDeliveryContext(event)).rejects.toThrow("disk")
   spy.mockRestore()
-  expect(await captureSystemDeliveryContext(event)).toBe(true)
-  expect(await captureSystemDeliveryContext(event)).toBe(false)
+  expect(await getDb().connectorInboundJobs.count()).toBe(0)
+  expect(await captureSystemDeliveryContext(event)).toMatchObject({
+    accepted: true,
+    job: { automationFanOut: { state: "pending" } },
+  })
+  expect(await captureSystemDeliveryContext(event)).toEqual({ accepted: false })
   expect(await getDb().connectorAudit.count()).toBe(1)
+  expect(await getDb().connectorInboundJobs.count()).toBe(1)
 })
 it("captures event authority and consent once, retaining the newest decision", async () => {
   const time = Date.now() - 1000
@@ -61,8 +66,8 @@ it("captures event authority and consent once, retaining the newest decision", a
     deliveryPermissionChange: { proactive: true },
     passiveEvent: { id: "event", expiresAt: time + 300000 },
   } satisfies NormalizedInboundEvent
-  expect(await captureSystemDeliveryContext(event)).toBe(true)
-  expect(await captureSystemDeliveryContext(event)).toBe(false)
+  expect(await captureSystemDeliveryContext(event)).toEqual({ accepted: true })
+  expect(await captureSystemDeliveryContext(event)).toEqual({ accepted: false })
   expect(
     (await getDb().connectorConversationStates.get(event.conversationKey))?.deliveryPermissions
       ?.proactive

@@ -1,3 +1,10 @@
+// The conversation of a parsed event has no chat here, so it is in no workspace.
+jest.mock("@/lib/connectors/session-bindings", () => ({
+  findActiveSessionForConversation: jest.fn(async () => undefined),
+}))
+jest.mock("@/lib/db/conversation-overrides", () => ({
+  readForResolution: jest.fn(async () => undefined),
+}))
 jest.mock("@/lib/plugin/api/agent-turn", () => ({ runPluginAgentTurn: jest.fn() }))
 jest.mock("@/lib/bot/events/dispatch", () => ({
   dispatchBotEvent: jest.fn(async () => ({ enqueued: [] })),
@@ -452,7 +459,7 @@ describe("createAgentTurnBotExecutor", () => {
     await createAgentTurnBotExecutor({ run })(
       ctx({
         runId: "run_9",
-        installation: { id: "boti_1", projectId: "proj_1" } as BotExecutorContext["installation"],
+        installation: { id: "boti_1", workspaceId: "proj_1" } as BotExecutorContext["installation"],
       })
     )
     expect(run.mock.calls[0][0].usage).toEqual({

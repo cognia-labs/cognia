@@ -66,6 +66,21 @@ describe("BotRowButton", () => {
     expect(screen.getByLabelText("Needs attention")).toBeInTheDocument()
   })
 
+  it("does not call a Bot enabled when a trigger that is on can hear nothing", () => {
+    render(
+      <BotRowButton
+        row={row({
+          triggers: [{ id: "push", kind: "event", armed: true, inputProblem: "unbound" }],
+        })}
+        selected={false}
+        onSelect={jest.fn()}
+      />
+    )
+    expect(screen.getByRole("img", { name: "Needs setup" })).toBeInTheDocument()
+    expect(screen.queryByRole("img", { name: "Enabled" })).not.toBeInTheDocument()
+    expect(screen.getByLabelText("Needs attention")).toBeInTheDocument()
+  })
+
   it("does not mark a healthy row", () => {
     render(<BotRowButton row={row()} selected={false} onSelect={jest.fn()} />)
     expect(screen.queryByLabelText("Needs attention")).not.toBeInTheDocument()

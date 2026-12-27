@@ -12,7 +12,11 @@ import type {
   PluginBotTriggerDef,
 } from "@cognia/plugin-contract/types/plugin/plugin-bot"
 
-import { CONNECTOR_INBOUND_EVENT_TYPE, dispatchConnectorInboundToBots } from "./connector-inbound"
+import {
+  CONNECTOR_INBOUND_EVENT_TYPE,
+  dispatchConnectorInboundToBots,
+  resolveConnectorInboundBots,
+} from "./connector-inbound"
 
 const NOW = 1_700_000_000_000
 
@@ -43,7 +47,7 @@ function inbound(overrides: Partial<NormalizedInboundEvent> = {}): NormalizedInb
 
 async function seedInstallation(
   trigger: PluginBotTriggerDef,
-  overrides: { id?: string; adapterId?: string } = {}
+  overrides: { id?: string; adapterId?: string; workspaceId?: string } = {}
 ) {
   const id = overrides.id ?? "boti_1"
   registerBot(
@@ -66,7 +70,9 @@ async function seedInstallation(
     definitionId: `acme:${id}`,
     definitionSource: "plugin",
     pinnedVersion: "1.0.0",
-    scope: { kind: "account" },
+    scope: overrides.workspaceId
+      ? { kind: "workspace", workspaceId: overrides.workspaceId }
+      : { kind: "account" },
     ...(overrides.adapterId
       ? { credentialBindings: { chat: { adapterId: overrides.adapterId } } }
       : {}),
@@ -95,6 +101,18 @@ describe("dispatchConnectorInboundToBots", () => {
       source: "connector",
       type: CONNECTOR_INBOUND_EVENT_TYPE,
     })
+  })
+
+  it("offers a retried message to the named installations only", async () => {
+    await seedInstallation({ id: "ask", kind: "interaction" }, { id: "boti_1" })
+    await seedInstallation({ id: "ask", kind: "interaction" }, { id: "boti_2" })
+
+    const result = await dispatchConnectorInboundToBots({
+      event: inbound(),
+      installationIds: ["boti_2"],
+    })
+
+    expect(result.enqueued.map((row) => row.installationId)).toEqual(["boti_2"])
   })
 
   it("matches a trigger that narrows by platform", async () => {
@@ -203,11 +221,100 @@ describe("dispatchConnectorInboundToBots", () => {
     expect(await listBotDeliveries({ installationId: "boti_1" })).toHaveLength(1)
   })
 
+  it("keeps messages with the same number in two chats apart", async () => {
+    // Telegram and others number messages per chat, so `m1` exists in each.
+    await seedInstallation({ id: "ask", kind: "interaction" })
+    await dispatchConnectorInboundToBots({ event: inbound() })
+    await dispatchConnectorInboundToBots({
+      event: inbound({ conversationKey: "slack:adp_1:C2", plainText: "and this one" }),
+    })
+
+    const rows = await listBotDeliveries({ installationId: "boti_1" })
+    expect(
+      rows.map((row) => (row.envelope.payload as { plainText: string }).plainText).sort()
+    ).toEqual(["and this one", "ship it"])
+  })
+
   it("fans one message out to every installation that wants it", async () => {
     await seedInstallation({ id: "ask", kind: "interaction" })
     await seedInstallation({ id: "ask", kind: "interaction" }, { id: "boti_2" })
 
     expect((await dispatchConnectorInboundToBots({ event: inbound() })).enqueued).toHaveLength(2)
+  })
+})
+
+describe("a Bot installed for a workspace", () => {
+  const chat = (id: string, projectId: string | undefined, updatedAt: number) =>
+    getDb().sessions.put({
+      id,
+      title: id,
+      createdAt: NOW,
+      updatedAt,
+      platformConversationKey: "slack:adp_1:C1",
+      ...(projectId ? { projectId } : {}),
+    } as never)
+  const reached = async () =>
+    (await dispatchConnectorInboundToBots({ event: inbound() })).enqueued.map(
+      (row) => row.installationId
+    )
+
+  beforeEach(async () => {
+    await getDb().sessions.clear()
+    await getDb().conversationOverrides.clear()
+    await seedInstallation({ id: "ask", kind: "interaction" })
+    await seedInstallation(
+      { id: "ask", kind: "interaction" },
+      { id: "boti_ws1", workspaceId: "ws_1" }
+    )
+    await seedInstallation(
+      { id: "ask", kind: "interaction" },
+      { id: "boti_ws2", workspaceId: "ws_2" }
+    )
+  })
+
+  it("hears the conversations of its workspace and no other's", async () => {
+    await chat("s1", "ws_1", NOW)
+
+    expect((await reached()).sort()).toEqual(["boti_1", "boti_ws1"])
+    const [row] = await listBotDeliveries({ installationId: "boti_ws1" })
+    expect(row.envelope.binding?.workspaceId).toBe("ws_1")
+  })
+
+  it("is told apart in advance, without handing the message to anyone", async () => {
+    await chat("s1", "ws_1", NOW)
+
+    const { recipients } = await resolveConnectorInboundBots({ event: inbound() })
+
+    expect(Object.fromEntries(recipients.map((r) => [r.installationId, r.reason]))).toEqual({
+      boti_1: undefined,
+      boti_ws1: undefined,
+      boti_ws2: "other_workspace",
+    })
+    expect(await getDb().botEventDeliveries.count()).toBe(0)
+  })
+
+  it("follows the chat the conversation is switched to", async () => {
+    await chat("s1", "ws_1", NOW + 1)
+    await chat("s2", "ws_2", NOW)
+    await getDb().conversationOverrides.put({
+      id: "o1",
+      sessionId: "s1",
+      activeSessionId: "s2",
+      conversationKey: "slack:adp_1:C1",
+      createdAt: NOW,
+      updatedAt: NOW,
+    })
+
+    expect((await reached()).sort()).toEqual(["boti_1", "boti_ws2"])
+  })
+
+  it.each([
+    ["has no chat yet", async () => {}],
+    ["is in no workspace", () => chat("s1", undefined, NOW)],
+  ])("does not hear a conversation that %s", async (_case, arrange) => {
+    await arrange()
+
+    expect(await reached()).toEqual(["boti_1"])
   })
 })
 

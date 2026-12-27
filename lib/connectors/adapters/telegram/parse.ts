@@ -6,7 +6,8 @@
  * - `channel_post`         → kind="create" (anonymous channel post).
  * - `edited_message`       → kind="edit" with `replacesMessageId` set so the bus
  *                            can update the existing StoredMessage in place.
- * - `message_reaction`     → kind="system" with systemKind="reaction_added"/"reaction_removed".
+ * - `message_reaction`     → kind="system", one "reaction_added"/"reaction_removed" per
+ *                            change, through `parseTelegramReactions`.
  * - `callback_query`       → routed through `parseTelegramCallbackQuery` to the
  *                            ConnectorBus callback channel (NOT messageToEvent).
  *
@@ -251,8 +252,8 @@ export interface TelegramCallbackQuery {
 }
 
 export interface TelegramReactionType {
-  /** `emoji` for standard reactions, `custom_emoji` for premium ones. */
-  type: "emoji" | "custom_emoji"
+  /** `emoji` for standard reactions, `custom_emoji` for premium ones, `paid` for stars. */
+  type: "emoji" | "custom_emoji" | "paid"
   emoji?: string
   custom_emoji_id?: string
 }
@@ -780,39 +781,43 @@ function messageToEvent(
 }
 
 /**
- * Project a `message_reaction` update into a system event. The bus walks
- * the `old_reaction` / `new_reaction` arrays and emits one `reaction_added`
- * or `reaction_removed` per delta — but the runtime currently consumes
- * `system` events at the audit-only layer, so for parity with Discord /
- * Lark we emit a single representative event tagged with the dominant
- * change (added wins over removed when both are present).
+ * Project a `message_reaction` update into one system event per change.
+ *
+ * Telegram sends the actor's whole reaction list before and after, so replacing
+ * an emoji is a removal and an addition; both are reported, removals first.
+ * Each is identified by the update and its own change, so the same update sent
+ * again names the same events and two updates in one second name different ones
+ * (https://core.telegram.org/bots/api#messagereactionupdated).
  */
-function reactionToEvent(
+export function parseTelegramReactions(
   adapterId: string,
   selfId: string,
-  reactionUpd: TelegramMessageReactionUpdated,
-  rawUpdate: TelegramUpdate
-): NormalizedInboundEvent | null {
+  update: TelegramUpdate
+): NormalizedInboundEvent[] {
+  const reactionUpd = update.message_reaction
+  if (!reactionUpd) return []
   // Anonymous group admins / channel reactions arrive with `actor_chat`
   // set instead of `user` — fall back to the chat as the actor rather
   // than dropping the event (audited fix #11).
   const actorChat = reactionUpd.actor_chat
-  if (!reactionUpd.user && !actorChat) return null
+  if (!reactionUpd.user && !actorChat) return []
 
-  const added = reactionUpd.new_reaction.filter(
-    (r) => !reactionUpd.old_reaction.some((o) => sameReaction(o, r))
-  )
-  const removed = reactionUpd.old_reaction.filter(
-    (r) => !reactionUpd.new_reaction.some((o) => sameReaction(o, r))
-  )
-  const isAdd = added.length > 0
-  const representative = (isAdd ? added : removed)[0]
-  if (!representative) return null
+  const missingFrom = (list: TelegramReactionType[], other: TelegramReactionType[]) =>
+    list.filter((reaction) => !other.some((o) => sameReaction(o, reaction)))
+  const changes = [
+    ...missingFrom(reactionUpd.old_reaction, reactionUpd.new_reaction).map((reaction) => ({
+      reaction,
+      systemKind: "reaction_removed" as const,
+    })),
+    ...missingFrom(reactionUpd.new_reaction, reactionUpd.old_reaction).map((reaction) => ({
+      reaction,
+      systemKind: "reaction_added" as const,
+    })),
+  ]
 
   const chat = reactionUpd.chat
   const chatId = chat.id
   const conversationKey = buildConversationKey("telegram", adapterId, String(chatId))
-  const actorId = reactionUpd.user?.id ?? actorChat!.id
   const sender = reactionUpd.user
     ? buildPlatformIdentity(adapterId, chatId, reactionUpd.user)
     : buildPlatformIdentity(adapterId, chatId, {
@@ -822,42 +827,39 @@ function reactionToEvent(
         username: actorChat!.username,
       })
 
-  return {
-    platform: "telegram",
-    adapterId,
-    selfId,
-    messageId: `tgreact:${reactionUpd.message_id}:${actorId}:${reactionUpd.date}`,
-    conversationRef: {
+  return changes.map(({ reaction, systemKind }) => {
+    const code = reactionCode(reaction)
+    const originEventId = `${update.update_id}:${systemKind}:${code}`
+    return {
       platform: "telegram",
       adapterId,
-      chatId: String(chatId),
-      messageId: String(reactionUpd.message_id),
-    },
-    conversationKey,
-    sender,
-    channel: {
-      id: conversationKey,
-      name: chat.title ?? chat.username ?? chat.first_name,
-      kind: chat.type === "private" ? "private" : chat.type === "channel" ? "channel" : "group",
-      platformChannelId: String(chatId),
-    },
-    segments: [
-      {
-        type: "emoji",
-        code:
-          representative.type === "emoji"
-            ? (representative.emoji ?? "?")
-            : `custom:${representative.custom_emoji_id ?? "?"}`,
+      selfId,
+      messageId: `tgreact:${originEventId}`,
+      originEventId,
+      conversationRef: {
+        platform: "telegram",
+        adapterId,
+        chatId: String(chatId),
+        messageId: String(reactionUpd.message_id),
       },
-    ],
-    plainText: representative.emoji ?? "[reaction]",
-    mentions: { selfMentioned: false, users: [] },
-    timestamp: reactionUpd.date * 1000,
-    raw: rawUpdate,
-    kind: "system",
-    systemKind: isAdd ? "reaction_added" : "reaction_removed",
-    replacesMessageId: String(reactionUpd.message_id),
-  }
+      conversationKey,
+      sender,
+      channel: {
+        id: conversationKey,
+        name: chat.title ?? chat.username ?? chat.first_name,
+        kind: chat.type === "private" ? "private" : chat.type === "channel" ? "channel" : "group",
+        platformChannelId: String(chatId),
+      },
+      segments: [{ type: "emoji", code }],
+      plainText: reaction.emoji ?? "[reaction]",
+      mentions: { selfMentioned: false, users: [] },
+      timestamp: reactionUpd.date * 1000,
+      raw: update,
+      kind: "system",
+      systemKind,
+      replacesMessageId: String(reactionUpd.message_id),
+    }
+  })
 }
 
 /** Statuses that mean the bot is actually in the chat and can act. */
@@ -907,9 +909,9 @@ function myChatMemberToEvent(
     platform: "telegram",
     adapterId,
     selfId,
-    // Deterministic: Telegram sends no id for this update, and a duplicate
-    // delivery of the same transition must not welcome the group twice.
-    messageId: `tgmember:${chatId}:${update.new_chat_member.status}:${update.date}`,
+    messageId: `tgmember:${rawUpdate.update_id}`,
+    // A second delivery of the same transition must not welcome the group twice.
+    originEventId: String(rawUpdate.update_id),
     conversationRef: {
       platform: "telegram",
       adapterId,
@@ -934,10 +936,13 @@ function myChatMemberToEvent(
   }
 }
 
+function reactionCode(reaction: TelegramReactionType): string {
+  if (reaction.type === "emoji") return reaction.emoji ?? "?"
+  return reaction.type === "custom_emoji" ? `custom:${reaction.custom_emoji_id ?? "?"}` : "paid"
+}
+
 function sameReaction(a: TelegramReactionType, b: TelegramReactionType): boolean {
-  if (a.type !== b.type) return false
-  if (a.type === "emoji") return a.emoji === b.emoji
-  return a.custom_emoji_id === b.custom_emoji_id
+  return a.type === b.type && reactionCode(a) === reactionCode(b)
 }
 
 // ---------------------------------------------------------------------------
@@ -1072,6 +1077,8 @@ export async function parseTelegramForceReplyCorrelation(
  * Parse a Telegram update envelope into a `NormalizedInboundEvent`.
  *
  * Returns `null` for updates we deliberately ignore:
+ * - message_reaction (use `parseTelegramReactions`: one update can be several
+ *   changes).
  * - callback_query (use `parseTelegramCallbackQuery` instead — the
  *   transport routes those through `ConnectorBus.dispatchConnectorCallback`).
  * - inline-message-only callback_query (no anchoring chat).
@@ -1114,11 +1121,6 @@ export function parseTelegramUpdate(
       "edit",
       String(update.edited_channel_post.message_id)
     )
-  }
-
-  // ── Reaction updates → system event ───────────────────────────────────
-  if (update.message_reaction !== undefined) {
-    return reactionToEvent(adapterId, selfId, update.message_reaction, update)
   }
 
   // ── This bot joined or left a chat → system event ─────────────────────

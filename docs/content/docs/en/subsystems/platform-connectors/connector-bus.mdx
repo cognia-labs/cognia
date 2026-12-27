@@ -86,7 +86,9 @@ The key invariant: the bus writes the `inbound.policy_blocked` / `inbound.receiv
 
 ## Edit / Delete / System short-circuits
 
-Edit, delete, and system events branch out at the very top (`lib/connectors/bus.ts:215`) because they carry no fresh user message. They never run the policy gate and they **never fan out to workflows**.
+Edit, delete, and system events branch out at the very top because they carry no fresh user message, and they never run the policy gate. Edits and deletes start nothing: they change the stored message, and one that is still waiting to be handed to workflows and Bots is handed over as edited, or not at all once it was withdrawn.
+
+A system event (a reaction, a poke, a member change) can start workflows through `trigger.connector.system`. `acceptConnectorSystemEvent` (`lib/db/connector-inbound-jobs.ts`) records it and what is owed for it in one transaction, then the platform is acknowledged; the hand-off runs from that record, so a slow workflow holds nothing back and a restart loses nothing.
 
 `applyMessageEdit` (`lib/connectors/bus.ts:359`) and `applyMessageDelete` (`lib/connectors/bus.ts:430`) both resolve the target via the **v49 `platformMessageId` index** plus a platform safety filter, so a Telegram `12345` edit cannot clobber a Discord row with the same numeric id:
 

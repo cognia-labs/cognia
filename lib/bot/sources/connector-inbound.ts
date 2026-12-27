@@ -17,9 +17,19 @@
  */
 
 import { buildBotEventEnvelope } from "@/lib/bot/events/envelope"
-import { dispatchBotEvent, type DispatchBotEventResult } from "@/lib/bot/events/dispatch"
-import { externalProvenance } from "@/lib/bot/events/provenance"
 import {
+  dispatchBotEvent,
+  resolveBotEventRecipients,
+  type BotEventRecipients,
+  type DispatchBotEventInput,
+  type DispatchBotEventResult,
+} from "@/lib/bot/events/dispatch"
+import { externalProvenance } from "@/lib/bot/events/provenance"
+import { findActiveSessionForConversation } from "@/lib/connectors/session-bindings"
+import { readForResolution } from "@/lib/db/conversation-overrides"
+import { sessionWorkspaceId } from "@/lib/workspace/session-workspace"
+import {
+  connectorOccurrenceKey,
   deliveryTargetFromEvent,
   type NormalizedInboundEvent,
 } from "@cognia/plugin-contract/types/connectors/event"
@@ -62,28 +72,39 @@ export interface DispatchConnectorInboundToBotsInput {
   now?: number
   /** Original durable IM acceptance, distinct from this delivery attempt. */
   acceptedAt?: number
-  /** The workspace the conversation belongs to, when it has one. */
-  projectId?: string
+  /** Offer it to these installations only: the ones that were not ready before. */
+  installationIds?: readonly string[]
 }
 
 /**
- * Project one inbound message onto the Bot plane.
+ * The workspace a conversation belongs to: the one of the chat its messages go
+ * to now. `null` when that chat is in none, or when there is no chat yet. Never
+ * the workspace the app happens to show.
+ */
+async function conversationWorkspaceId(conversationKey: string): Promise<string | null> {
+  const override = await readForResolution(conversationKey)
+  return sessionWorkspaceId(await findActiveSessionForConversation(conversationKey, override))
+}
+
+/**
+ * One inbound message as the router takes it, naming no recipient yet.
  *
  * The adapter INSTANCE is the routing key, so an installation bound to one
  * workspace's Slack never sees another's messages. The PLATFORM travels beside
  * it because `PluginBotInteractionTrigger.adapterTypes` narrows by platform,
  * which is a different question from which account it arrived on.
  */
-export async function dispatchConnectorInboundToBots(
+async function botEventOf(
   input: DispatchConnectorInboundToBotsInput
-): Promise<DispatchBotEventResult> {
+): Promise<DispatchBotEventInput> {
   const now = input.now ?? Date.now()
   const event = input.event
+  const workspaceId = await conversationWorkspaceId(event.conversationKey)
   const envelope = buildBotEventEnvelope({
     source: "connector",
-    // The platform's own message id, scoped to the adapter, so a redelivery is
-    // the same event rather than a new one.
-    sourceRecordId: `${event.adapterId}:${event.messageId}`,
+    // Platforms number messages per chat, so the id names the chat as well. The
+    // same message again is the same event.
+    sourceRecordId: connectorOccurrenceKey(event),
     type: CONNECTOR_INBOUND_EVENT_TYPE,
     // Routing decides the real values, overwriting these per recipient.
     installationId: "",
@@ -94,7 +115,7 @@ export async function dispatchConnectorInboundToBots(
     binding: {
       adapterId: event.adapterId,
       conversationKey: event.conversationKey,
-      ...(input.projectId ? { projectId: input.projectId } : {}),
+      ...(workspaceId ? { workspaceId } : {}),
     },
     provenance: externalProvenance(),
     actor: {
@@ -117,7 +138,7 @@ export async function dispatchConnectorInboundToBots(
 
   const { installationId: _i, triggerId: _t, deliveryId: _d, ...routable } = envelope
 
-  return dispatchBotEvent({
+  return {
     envelope: routable,
     query: {
       source: "connector",
@@ -125,8 +146,23 @@ export async function dispatchConnectorInboundToBots(
       adapterId: event.adapterId,
       adapterType: event.platform,
     },
-    ...(input.projectId ? { scope: { projectId: input.projectId } } : {}),
+    workspaceId,
     now,
     ...(input.acceptedAt !== undefined ? { installedBefore: input.acceptedAt } : {}),
-  })
+    ...(input.installationIds ? { installationIds: input.installationIds } : {}),
+  }
+}
+
+/** Which Bots a message reaches, and why not the others, without handing it to any of them. */
+export async function resolveConnectorInboundBots(
+  input: DispatchConnectorInboundToBotsInput
+): Promise<BotEventRecipients> {
+  return resolveBotEventRecipients(await botEventOf(input))
+}
+
+/** Hand one inbound message to every Bot it reaches. */
+export async function dispatchConnectorInboundToBots(
+  input: DispatchConnectorInboundToBotsInput
+): Promise<DispatchBotEventResult> {
+  return dispatchBotEvent(await botEventOf(input))
 }

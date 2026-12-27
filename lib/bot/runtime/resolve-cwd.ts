@@ -17,21 +17,16 @@
  * this installation own".
  */
 
-import { getBotInstallation } from "@/lib/db/bot-installations"
+import { botInstallationWorkspaceId, getBotInstallation } from "@/lib/db/bot-installations"
 import { resolveCharacterById } from "@/lib/db/characters"
 import { getDb } from "@/lib/db/schema"
 import { getSettings } from "@/lib/db/settings"
 import { resolveInstalledBot } from "@/lib/bot/installed-bot"
 import { resolveEffectiveCwd } from "@/lib/workspace/effective-cwd"
 
-/**
- * The workspace an installation is scoped to, if any.
- *
- * `projectId` first: a project-scoped installation names the narrower of the
- * two, and `workspaceId` is denormalized onto the row alongside it.
- */
-async function scopedProject(input: { projectId?: string; workspaceId?: string }) {
-  const id = input.projectId ?? input.workspaceId
+/** The workspace an installation is scoped to, if any. */
+async function scopedProject(installation: { projectId?: string; workspaceId?: string }) {
+  const id = botInstallationWorkspaceId(installation)
   if (!id) return null
   return (await getDb().projects.get(id)) ?? null
 }

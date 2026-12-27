@@ -39,7 +39,7 @@ function envelope(overrides: Partial<BotEventEnvelopeV1> = {}): BotEventEnvelope
     triggerId: "ask",
     occurredAt: NOW,
     receivedAt: NOW,
-    binding: { adapterId: "adp_1", conversationKey: "lark:adp_1:oc_chat" },
+    binding: { adapterId: "adp_1", conversationKey: "lark:adp_1:oc_chat", workspaceId: "ws_1" },
     payload: { messageId: "om_src", plainText: "hi", deliveryTarget: target() },
     provenance: { selfProduced: false, depth: 0 },
     actor: { kind: "human", id: "ou_user", displayName: "Ada" },
@@ -68,6 +68,7 @@ describe("bindImPresentationForBotDelivery", () => {
       botImPresentationBindingId("run_bot_bdl_1", "adp_1", "lark:adp_1:oc_chat")
     )
     expect(binding).toMatchObject({
+      projectId: "ws_1",
       runId: "run_bot_bdl_1",
       adapterId: "adp_1",
       conversationKey: "lark:adp_1:oc_chat",

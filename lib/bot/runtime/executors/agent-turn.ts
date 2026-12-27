@@ -11,6 +11,7 @@
 
 import { interpolateEnvelopeTemplate } from "@/lib/bot/events/envelope"
 import { peerRequestBriefOf } from "@/lib/bot/peer/prompt"
+import { botInstallationWorkspaceId } from "@/lib/db/bot-installations"
 import type {
   ConversationAddress,
   ConversationDeliveryTarget,
@@ -63,11 +64,12 @@ export function agentTurnPrompt(ctx: BotExecutorContext): string {
  * the id is stable across a crash-replayed handler and a re-booking overwrites.
  */
 export function agentTurnUsageBooking(ctx: BotExecutorContext): PluginAgentTurnUsageBooking {
+  const workspaceId = botInstallationWorkspaceId(ctx.installation)
   return {
     operationId: `bot:${ctx.runId}:agent-turn`,
     sessionId: `bot:${ctx.runId}`,
     runId: ctx.runId,
-    ...(ctx.installation.projectId ? { projectId: ctx.installation.projectId } : {}),
+    ...(workspaceId ? { projectId: workspaceId } : {}),
   }
 }
 

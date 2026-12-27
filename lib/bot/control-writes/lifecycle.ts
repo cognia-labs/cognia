@@ -39,7 +39,13 @@ import {
   botSetupRequirements,
   resolveInstalledBot,
   setupRequirementsOf,
+  type ResolvedBotDefinition,
 } from "@/lib/bot/installed-bot"
+import {
+  botInputStillMatches,
+  botSlotFitsTrigger,
+  botTriggerInputSource,
+} from "@/lib/bot/events/input-binding"
 import { defaultsFromConfigSchema } from "@/lib/bot/config/resolve-effective"
 import { validateAgainstJsonSchema } from "@/lib/workflow/nodes/ai/schema-validate"
 import {
@@ -57,16 +63,26 @@ import {
 import { runBotLifecycleHook } from "./lifecycle-hooks"
 import type {
   BotCredentialBinding,
+  BotEventDeliveryRow,
   BotInstallationRow,
   BotInstallationScope,
 } from "@/lib/db/bot-types"
 import type { OperationAvailability } from "@/lib/runtime/operation-availability"
-import type { PluginBotCredentialSlot } from "@cognia/plugin-contract/types/plugin/plugin-bot"
+import type {
+  PluginBotCredentialSlot,
+  PluginBotTriggerDef,
+} from "@cognia/plugin-contract/types/plugin/plugin-bot"
 import { z } from "zod"
 import type { OutboundRecipientGrant } from "@cognia/agent-config-types/action-review"
 import { tightenedPermissionClasses } from "@cognia/agent-config-types/unattended-permission"
 
 import type { BotCatalogEntry } from "@/lib/bot/console/catalog"
+import {
+  affectedBotWorkOf,
+  BotWorkAffectedError,
+  collectAffectedBotWork,
+  hasStartedBotWork,
+} from "./affected-work"
 import { BotControlTargetMissingError } from "./local"
 import {
   BOT_WRITE_COMMANDS,
@@ -288,15 +304,8 @@ export async function installBotFromCatalogLocally(
     )
   for (const [triggerId, slotId] of Object.entries(input.triggerInputSlots ?? {})) {
     const trigger = input.entry.triggers.find((candidate) => candidate.id === triggerId)
-    if (
-      !trigger ||
-      !(
-        trigger.kind === "interaction" ||
-        (trigger.kind === "event" && ["connector", "integration"].includes(trigger.source))
-      ) ||
-      !input.entry.slots.some((slot) => slot.id === slotId)
-    )
-      throw new BotCredentialBindingError("invalidInput", "Bot input slot is not declared")
+    if (!trigger) throw new BotCredentialBindingError("invalidInput", "Bot trigger is not declared")
+    await assertInputSlotFits(input.entry.slots, input.credentialBindings ?? {}, trigger, slotId)
   }
   const installInput: InstallBotInput = {
     ...(id ? { id } : {}),
@@ -406,10 +415,22 @@ export async function updateBotConfigLocally(
         grant.permissionProfile
       ).length > 0)
   ) {
-    const { cancelLiveBotInstallation } = await import("@/lib/bot/runtime/run")
+    const { cancelLiveBotInstallation } = await import("@/lib/bot/runtime/live-runs")
     cancelLiveBotInstallation(installationId)
   }
   return updated
+}
+
+function sameExecutionRoute(
+  current: BotInstallationRow["executionRoute"],
+  next: BotInstallationRow["executionRoute"]
+): boolean {
+  if (current?.mode !== "gateway" || next?.mode !== "gateway") return current?.mode === next?.mode
+  return (
+    current.providerId === next.providerId &&
+    current.modelId === next.modelId &&
+    current.accountId === next.accountId
+  )
 }
 
 /**
@@ -431,12 +452,16 @@ export async function setBotExecutionRouteLocally(
   if (installation.syncedFromHost)
     throw new BotLifecycleUnavailableError({ state: "unsupported", reason: "requires-companion" })
   const parsed = route === null ? undefined : botExecutionRouteSchema.parse(route)
-  const updated = await setBotInstallationExecutionRoute(installationId, parsed, Date.now(), {
-    humanEdit: true,
-  })
-  if (!updated) throw new BotControlTargetMissingError("installation", installationId)
-  const { cancelLiveBotInstallation } = await import("@/lib/bot/runtime/run")
-  cancelLiveBotInstallation(installationId)
+  let updated: BotInstallationRow | undefined = installation
+  // Saving the route it already has ends no run.
+  if (!sameExecutionRoute(installation.executionRoute, parsed)) {
+    updated = await setBotInstallationExecutionRoute(installationId, parsed, Date.now(), {
+      humanEdit: true,
+    })
+    if (!updated) throw new BotControlTargetMissingError("installation", installationId)
+    const { cancelLiveBotInstallation } = await import("@/lib/bot/runtime/live-runs")
+    cancelLiveBotInstallation(installationId)
+  }
   if (updated.monitor?.lastError) {
     const cleared = await updateBotInstallation(installationId, (latest) => ({
       monitor: { ...latest.monitor, lastError: null },
@@ -470,6 +495,26 @@ export async function setBotOutboundRecipientsLocally(
   return updated
 }
 
+/** What a person agreed to when they confirmed a settings change. */
+export interface BotSettingChangeOptions {
+  /**
+   * Drop the accepted work the change makes invalid. Without it such a change
+   * is refused with a `BotWorkAffectedError` that says how much there is.
+   */
+  cancelAffectedWork?: boolean
+}
+
+/** Does the slot already hold this account? */
+function sameCredential(
+  current: BotCredentialBinding | undefined,
+  next: Pick<BotCredentialBinding, "integrationAccountId" | "adapterId"> | null
+): boolean {
+  return (
+    (current?.integrationAccountId || undefined) === (next?.integrationAccountId || undefined) &&
+    (current?.adapterId || undefined) === (next?.adapterId || undefined)
+  )
+}
+
 /**
  * Bind one credential slot, or clear it with `null`.
  *
@@ -478,11 +523,16 @@ export async function setBotOutboundRecipientsLocally(
  * session with no account is a pair the broker cannot resolve. The session is
  * deliberately not copied off the account either: it rotates, and a copy would
  * go stale while continuing to look bound.
+ *
+ * Binding the account the slot already holds changes nothing. A different one
+ * drops the work that came in on the old account, and every run in progress:
+ * a run reads its slots as it goes, so it would carry on under two accounts.
  */
 export async function bindBotCredentialLocally(
   installationId: string,
   slotId: string,
-  binding: Pick<BotCredentialBinding, "integrationAccountId" | "adapterId"> | null
+  binding: Pick<BotCredentialBinding, "integrationAccountId" | "adapterId"> | null,
+  options: BotSettingChangeOptions = {}
 ): Promise<BotInstallationRow> {
   assertAvailable()
   const installation = await getBotInstallation(installationId)
@@ -490,11 +540,17 @@ export async function bindBotCredentialLocally(
   if (installation.syncedFromHost)
     throw new BotLifecycleUnavailableError({ state: "unsupported", reason: "requires-companion" })
 
-  const requirements = await setupRequirementsFor(installation)
+  const resolved = await resolveInstalledBot(installation)
+  if (!resolved) {
+    throw new BotDefinitionMissingError(installation.id, installation.definitionId)
+  }
+  const requirements = setupRequirementsOf(resolved.definition)
   await validateBotCredentialBinding(
     requirements.credentials.find((slot) => slot.id === slotId),
     binding
   )
+  if (sameCredential(installation.credentialBindings[slotId], binding)) return installation
+  let affected: string[] = []
   const updated = await updateBotInstallation(
     installationId,
     (latest) => {
@@ -516,12 +572,45 @@ export async function bindBotCredentialLocally(
       }
       return { credentialBindings: next, requirements }
     },
-    { humanEdit: true }
+    {
+      humanEdit: true,
+      beforeWrite: async (next, previous) => {
+        const held = previous.credentialBindings[slotId]
+        const wasBound = Boolean(held?.integrationAccountId || held?.adapterId)
+        const switchedOff = previous.status === "enabled" && next.status !== "enabled"
+        affected = await collectAffectedBotWork(
+          installationId,
+          (row) =>
+            switchedOff ||
+            (wasBound && hasStartedBotWork(row)) ||
+            losesItsInput(previous, next, resolved.definition, row),
+          options.cancelAffectedWork === true
+        )
+      },
+    }
   )
   if (!updated) throw new BotControlTargetMissingError("installation", installationId)
-  const { cancelAcceptedBotDeliveries } = await import("@/lib/bot/runtime/run")
-  await cancelAcceptedBotDeliveries(installationId)
+  await cancelWork(installationId, affected)
   return updated
+}
+
+/** Did the event come in on an account its trigger listened on before the change, and not after? */
+function losesItsInput(
+  previous: BotInstallationRow,
+  next: BotInstallationRow,
+  definition: ResolvedBotDefinition,
+  row: BotEventDeliveryRow
+): boolean {
+  return (
+    botInputStillMatches(previous, definition, row.envelope) &&
+    !botInputStillMatches(next, definition, row.envelope)
+  )
+}
+
+async function cancelWork(installationId: string, deliveryIds: readonly string[]): Promise<void> {
+  if (deliveryIds.length === 0) return
+  const { cancelUndeliveredBotWork } = await import("@/lib/bot/runtime/run")
+  await cancelUndeliveredBotWork(installationId, deliveryIds)
 }
 
 /**
@@ -625,6 +714,8 @@ async function relayLifecycle(input: BotLifecycleMutation): Promise<BotInstallat
         match[1] as BotCredentialBindingError["reason"],
         message.replace(match[0], "").trim()
       )
+    const work = affectedBotWorkOf(error)
+    if (work) throw new BotWorkAffectedError(work)
     throw error
   }
 }
@@ -712,10 +803,11 @@ export async function setBotExecutionRoute(
 export async function bindBotCredential(
   installationId: string,
   slotId: string,
-  binding: Pick<BotCredentialBinding, "integrationAccountId" | "adapterId"> | null
+  binding: Pick<BotCredentialBinding, "integrationAccountId" | "adapterId"> | null,
+  options: BotSettingChangeOptions = {}
 ): Promise<BotInstallationRow> {
   if (resolveBotWriteRoute(BOT_WRITE_COMMANDS.mutateInstallation) === "local")
-    return bindBotCredentialLocally(installationId, slotId, binding)
+    return bindBotCredentialLocally(installationId, slotId, binding, options)
   if (binding?.integrationAccountId && binding.adapterId)
     throw new BotCredentialBindingError(
       "invalidBinding",
@@ -731,6 +823,7 @@ export async function bindBotCredential(
       : binding?.adapterId
         ? { adapterId: binding.adapterId }
         : null,
+    ...(options.cancelAffectedWork ? { cancelAffectedWork: true } : {}),
   })
 }
 export async function setBotInstallationEnabled(
@@ -852,10 +945,39 @@ export async function validateBotCredentialBinding(
   }
 }
 
+/**
+ * Refuse a slot that cannot be the trigger's input. The picker offers what the
+ * same rule allows, so this only answers a write that did not come from it.
+ */
+async function assertInputSlotFits(
+  slots: readonly PluginBotCredentialSlot[],
+  bindings: Record<string, BotCredentialBinding>,
+  trigger: PluginBotTriggerDef,
+  slotId: string
+): Promise<void> {
+  const slot = slots.find((candidate) => candidate.id === slotId)
+  if (!slot) throw new BotCredentialBindingError("invalidInput", "Bot input slot is not declared")
+  const adapterTypes = (await getDb().adapterInstances.toArray()).map((adapter) => adapter.type)
+  if (!botSlotFitsTrigger(slot, bindings[slotId], trigger, adapterTypes))
+    throw new BotCredentialBindingError(
+      "invalidInput",
+      "Bot input slot holds an account this trigger cannot listen on"
+    )
+}
+
+/**
+ * Choose which slot a trigger listens on, or go back to the definition's own
+ * with `null`.
+ *
+ * Choosing the slot it already listens on changes nothing. Another one drops
+ * the trigger's undelivered work that came in on the old account; the other
+ * triggers' work, dead letters, and work accepted after the change stay.
+ */
 export async function setBotInputSlotLocally(
   installationId: string,
   triggerId: string,
-  slotId: string | null
+  slotId: string | null,
+  options: BotSettingChangeOptions = {}
 ): Promise<BotInstallationRow> {
   assertAvailable()
   const installation = await getBotInstallation(installationId)
@@ -863,16 +985,17 @@ export async function setBotInputSlotLocally(
     throw new BotControlTargetMissingError("installation", installationId)
   const resolved = await resolveInstalledBot(installation)
   const trigger = resolved?.definition.triggers.find((item) => item.id === triggerId)
-  if (
-    !trigger ||
-    !(
-      trigger.kind === "interaction" ||
-      (trigger.kind === "event" && ["connector", "integration"].includes(trigger.source))
-    )
-  )
+  if (!resolved || !trigger || !botTriggerInputSource(trigger))
     throw new BotControlTargetMissingError("trigger", triggerId)
-  if (slotId && !resolved?.definition.requires?.credentials?.some((slot) => slot.id === slotId))
-    throw new BotCredentialBindingError("invalidInput", "Bot input slot is not declared")
+  if ((installation.triggerInputSlots?.[triggerId] ?? null) === slotId) return installation
+  if (slotId)
+    await assertInputSlotFits(
+      resolved.definition.requires?.credentials ?? [],
+      installation.credentialBindings,
+      trigger,
+      slotId
+    )
+  let affected: string[] = []
   const row = await updateBotInstallation(
     installationId,
     (latest) => {
@@ -881,21 +1004,32 @@ export async function setBotInputSlotLocally(
       else delete triggerInputSlots[triggerId]
       return { triggerInputSlots }
     },
-    { humanEdit: true }
+    {
+      humanEdit: true,
+      beforeWrite: async (next, previous) => {
+        affected = await collectAffectedBotWork(
+          installationId,
+          (work) =>
+            work.triggerId === triggerId &&
+            losesItsInput(previous, next, resolved.definition, work),
+          options.cancelAffectedWork === true
+        )
+      },
+    }
   )
   if (!row) throw new BotControlTargetMissingError("installation", installationId)
-  const { cancelAcceptedBotDeliveries } = await import("@/lib/bot/runtime/run")
-  await cancelAcceptedBotDeliveries(installationId)
+  await cancelWork(installationId, affected)
   return row
 }
 
 export async function setBotInputSlot(
   installationId: string,
   triggerId: string,
-  slotId: string | null
+  slotId: string | null,
+  options: BotSettingChangeOptions = {}
 ): Promise<BotInstallationRow> {
   if (resolveBotWriteRoute(BOT_WRITE_COMMANDS.mutateInstallation) === "local")
-    return setBotInputSlotLocally(installationId, triggerId, slotId)
+    return setBotInputSlotLocally(installationId, triggerId, slotId, options)
   const { resolveBotAutomationAvailability } = await import("./route")
   const availability = resolveBotAutomationAvailability()
   if (availability.state !== "available") throw new BotLifecycleUnavailableError(availability)
@@ -905,5 +1039,6 @@ export async function setBotInputSlot(
     installationId,
     triggerId,
     slotId,
+    ...(options.cancelAffectedWork ? { cancelAffectedWork: true } : {}),
   })
 }

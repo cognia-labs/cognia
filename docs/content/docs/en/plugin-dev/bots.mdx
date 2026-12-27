@@ -212,6 +212,7 @@ Hooks run inside the administrative mutation on the owning host. Remote callers 
 
 - `emit` requires a `<pluginId>.<type>` namespace; a free-form type could spoof host events or another plugin's.
 - Emitted envelopes carry `provenance` (`selfProduced`, `depth`, `causationEventIds`, `producedByInstallationId`); the router's sibling-bot loop guard rejects a Bot answering itself unless the definition sets `allowSelfTriggering`.
+- An event emitted by a Bot installed for a workspace reaches the Bots of that workspace and the account-wide ones.
 - A deterministic `sourceRecordId` (hash of runId + type + canonical payload) folds re-emitted identical events onto one delivery.
 
 ## Limits

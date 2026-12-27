@@ -32,7 +32,7 @@ function cause(depth = 0): BotEventEnvelopeV1 {
   }
 }
 
-async function seed(policyGrant?: PluginBotPolicyV1, id = "boti_1") {
+async function seed(policyGrant?: PluginBotPolicyV1, id = "boti_1", workspaceId?: string) {
   registerBot(
     id,
     {
@@ -53,7 +53,7 @@ async function seed(policyGrant?: PluginBotPolicyV1, id = "boti_1") {
     definitionId: `acme:${id}`,
     definitionSource: "plugin",
     pinnedVersion: "1.0.0",
-    scope: { kind: "account" },
+    scope: workspaceId ? { kind: "workspace", workspaceId } : { kind: "account" },
     ...(policyGrant ? { policyGrant } : {}),
     now: NOW,
   })
@@ -105,6 +105,17 @@ describe("dispatchBotRunToBots", () => {
 
     // Produced by boti_1, so it is not boti_2's own echo.
     expect((await dispatchBotRunToBots({ ...settled, cause: cause() })).enqueued).toHaveLength(1)
+  })
+
+  it("keeps a workspace Bot's results from the Bots of another workspace", async () => {
+    await seed(undefined, "boti_1", "ws_1")
+    await seed(undefined, "same", "ws_1")
+    await seed(undefined, "other", "ws_2")
+    await seed(undefined, "everywhere")
+
+    const result = await dispatchBotRunToBots({ ...settled, cause: cause() })
+
+    expect(result.enqueued.map((row) => row.installationId).sort()).toEqual(["everywhere", "same"])
   })
 
   it("carries the causation chain, by id and never by name", async () => {

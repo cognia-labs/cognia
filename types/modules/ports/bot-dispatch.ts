@@ -18,6 +18,20 @@ export interface BotConnectorInboundInput {
   event: NormalizedInboundEvent
   /** When the conversation admitted the message. */
   acceptedAt?: number
+  /** Offer it to these installations only: the ones an earlier hand-off returned. */
+  installationIds?: readonly string[]
+}
+
+/** What a caller that keeps a durable receipt still owes after a hand-off. */
+export interface BotConnectorInboundResult {
+  /** The transfer lost a race to a conversation pause: hand the message over again. */
+  deferred?: true
+  /**
+   * Installations whose plugin has not registered their Bot yet. The others
+   * have the message; only these are offered it again. Nobody listening is not
+   * a debt, and returns nothing.
+   */
+  retryInstallationIds?: string[]
 }
 
 export interface BotDesktopEventInput {
@@ -97,12 +111,8 @@ export interface BotRunSpend {
 }
 
 export interface BotDispatchPort {
-  /**
-   * Route an admitted inbound IM message to the installed bots. `deferred`
-   * when the transfer lost a race to a conversation pause, so the caller keeps
-   * its durable receipt and retries.
-   */
-  connectorInbound(input: BotConnectorInboundInput): Promise<{ deferred?: true }>
+  /** Route an admitted inbound IM message to the installed bots. */
+  connectorInbound(input: BotConnectorInboundInput): Promise<BotConnectorInboundResult>
   /** Route one desktop or pet occurrence to the installed bots. */
   desktopEvent(input: BotDesktopEventInput): Promise<void>
   /**

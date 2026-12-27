@@ -21,6 +21,8 @@
  * callers can batch-prune.
  */
 
+import { parseConversationKey } from "@cognia/plugin-contract/types/connectors/event"
+
 import type { InboundLedgerNamespace, InboundLedgerRow } from "./connector-types"
 import { getDb } from "./schema"
 
@@ -35,12 +37,50 @@ const QQ_REFERENCE_NAMESPACE: InboundLedgerNamespace = "qq-reference"
 const QQ_STREAM_NAMESPACE: InboundLedgerNamespace = "qq-stream"
 
 /**
+ * A message's identity inside its conversation. An adapter's `send()` returns
+ * an id that also names the chat (`<chat>:<id>`, `<room>|<id>`,
+ * `<scene>:<chat>:<id>`), because edit, delete and react get nothing else; a
+ * reply, a quote or a reaction arrives with the platform's bare id. Both name
+ * the same message, so both become the bare id here. An id that names another
+ * chat stays whole: it is not a message of this conversation.
+ */
+export function messageIdInConversation(conversationKey: string, messageId: string): string {
+  let chat: string
+  try {
+    chat = parseConversationKey(conversationKey).remoteChatId
+  } catch {
+    return messageId
+  }
+  if (!chat) return messageId
+  for (const separator of [":", "|"]) {
+    const named = `${chat}${separator}`
+    if (messageId.startsWith(named)) return messageId.slice(named.length)
+  }
+  const scene = messageId.indexOf(":")
+  const named = `${chat}:`
+  return scene > 0 && messageId.startsWith(named, scene + 1)
+    ? messageId.slice(scene + 1 + named.length)
+    : messageId
+}
+
+/**
  * Compose the conversation-scoped dedup key stored in the row's
  * `platformMessageId` field. `#` cannot appear in a conversationKey
  * (they are `:`-joined tuples), so the composition is unambiguous.
+ * A delivered message is kept under its {@link messageIdInConversation},
+ * whoever records it and whoever asks.
  */
-function composeDedupId(platformMessageId: string, conversationKey?: string): string {
-  return conversationKey ? `${conversationKey}#${platformMessageId}` : platformMessageId
+function composeDedupId(
+  platformMessageId: string,
+  namespace: InboundLedgerNamespace,
+  conversationKey?: string
+): string {
+  if (!conversationKey) return platformMessageId
+  const id =
+    namespace === DELIVERED_NAMESPACE
+      ? messageIdInConversation(conversationKey, platformMessageId)
+      : platformMessageId
+  return `${conversationKey}#${id}`
 }
 
 /**
@@ -57,7 +97,7 @@ export async function isInboundRecorded(
 ): Promise<boolean> {
   const existing = await getDb()
     .inboundLedger.where("[adapterId+namespace+platformMessageId]")
-    .equals([adapterId, namespace, composeDedupId(platformMessageId, conversationKey)])
+    .equals([adapterId, namespace, composeDedupId(platformMessageId, namespace, conversationKey)])
     .first()
   return existing !== undefined
 }
@@ -73,7 +113,7 @@ export async function listRecordedIds(
   conversationKey: string
 ): Promise<string[]> {
   if (!conversationKey) return []
-  const prefix = composeDedupId("", conversationKey)
+  const prefix = composeDedupId("", namespace, conversationKey)
   const rows = await getDb()
     .inboundLedger.where("[adapterId+namespace+platformMessageId]")
     .between([adapterId, namespace, prefix], [adapterId, namespace, `${prefix}\uffff`])
@@ -112,7 +152,7 @@ export async function recordInbound(
   conversationKey?: string
 ): Promise<boolean> {
   const db = getDb()
-  const dedupId = composeDedupId(platformMessageId, conversationKey)
+  const dedupId = composeDedupId(platformMessageId, namespace, conversationKey)
   // O(1) duplicate check via the v38 compound index (fast common path).
   const existing = await db.inboundLedger
     .where("[adapterId+namespace+platformMessageId]")

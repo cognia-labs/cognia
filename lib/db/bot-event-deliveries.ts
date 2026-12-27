@@ -18,6 +18,7 @@ import { isBotTriggerArmed } from "./bot-installations"
 import { deleteBotRunStepsForRuns } from "./bot-run-steps"
 import { recordTombstones } from "./tombstones"
 import type { BotDeliveryStatus, BotEventDeliveryRow, BotEventWait } from "@/lib/db/bot-types"
+import type { ConversationOverrideRow } from "@/lib/db/connector-types"
 import type { PluginBotRetryPolicy } from "@cognia/plugin-contract/types/plugin/plugin-bot"
 import type { BotEventEnvelopeV1 } from "@cognia/plugin-contract/types/bot/event"
 import { decideNextAttempt } from "@/lib/queue/retry-policy"
@@ -29,6 +30,15 @@ export const BOT_DELIVERY_LEASE_MS = 2 * 60_000
 export const BOT_DELIVERY_RETENTION_MS = 14 * 24 * 60 * 60_000
 
 const TERMINAL_STATUSES = new Set<BotDeliveryStatus>(["succeeded", "deadletter", "dismissed"])
+
+/** Accepted and still owed: not settled, and not a failure waiting for a person. */
+export const UNDELIVERED_BOT_STATUSES = [
+  "pending",
+  "leased",
+  "running",
+  "parked",
+  "failed",
+] as const satisfies readonly BotDeliveryStatus[]
 
 /** Is this delivery finished, for better or worse? */
 export function isTerminalBotDelivery(status: BotDeliveryStatus): boolean {
@@ -235,6 +245,87 @@ function coalesceGroup(envelope: BotEventEnvelopeV1, concurrencyKey?: string): s
   return JSON.stringify([...source, "event", envelope.eventId])
 }
 
+/** When the source accepted the event. Never when it reached the Bot: a recovery hands it over late. */
+function acceptedAt(row: BotEventDeliveryRow): number {
+  return row.envelope.receivedAt ?? row.receivedAt
+}
+
+/**
+ * Is `a` the later of two events? In the order the source accepted them, then
+ * the order it says they happened. Only two events it accepted at one instant
+ * fall back to the order they reached the queue.
+ */
+function acceptedAfter(a: BotEventDeliveryRow, b: BotEventDeliveryRow): boolean {
+  return (
+    (acceptedAt(a) - acceptedAt(b) ||
+      a.envelope.occurredAt - b.envelope.occurredAt ||
+      a.receivedAt - b.receivedAt) > 0
+  )
+}
+
+const SUPERSEDED = "Superseded by a newer event in the debounce window"
+
+/**
+ * Settle a debounced `latest` burst around a row that was just added.
+ *
+ * The newest event wins, by {@link acceptedAfter}. A row whose burst already
+ * moved past it loses even when that newer event is no longer waiting: an
+ * event handed over late must not run the Bot again on older content. "Its
+ * burst" is every event the source accepted within the row's own debounce
+ * window. Inside the intake transaction.
+ */
+async function coalesceLatest(row: BotEventDeliveryRow, now: number): Promise<void> {
+  const windowMs = (row.notBefore ?? 0) - now
+  if (row.coalesce !== "latest" || windowMs <= 0) return
+  const table = getDb().botEventDeliveries
+  const sameGroup = (other: BotEventDeliveryRow) =>
+    other.id !== row.id &&
+    isLocallyOwned(other) &&
+    other.triggerId === row.triggerId &&
+    other.coalesce === "latest" &&
+    other.coalesceKey === row.coalesceKey
+  const [pending, acceptedSince] = await Promise.all([
+    table.where("[installationId+status]").equals([row.installationId, "pending"]).toArray(),
+    // Nothing is handed over before its source accepted it, so every event
+    // newer than this one is in this range.
+    table
+      .where("[installationId+receivedAt]")
+      .between([row.installationId, acceptedAt(row)], [row.installationId, Dexie.maxKey])
+      .toArray(),
+  ])
+  const waiting = pending.filter(
+    (other) =>
+      sameGroup(other) && other.attempts === 0 && !other.runId && (other.notBefore ?? 0) > now
+  )
+  const superseded =
+    waiting.some((other) => acceptedAfter(other, row)) ||
+    acceptedSince.some(
+      (other) =>
+        sameGroup(other) &&
+        acceptedAfter(other, row) &&
+        acceptedAt(other) - acceptedAt(row) < windowMs
+    )
+  const dismissed = {
+    status: "dismissed" as const,
+    settledAt: now,
+    updatedAt: now,
+    lastError: SUPERSEDED,
+  }
+  for (const loser of superseded ? [row] : waiting) await table.update(loser.id, dismissed)
+  if (superseded) Object.assign(row, dismissed)
+}
+
+/** Why a conversation's messages start no Bot work now, or undefined when they do. */
+export function conversationIntakeRefusal(
+  conversation:
+    Pick<ConversationOverrideRow, "automationPaused" | "automationCancelledBefore"> | undefined,
+  acceptedAt: number
+): "conversation" | "cancelled" | undefined {
+  if (conversation?.automationPaused) return "conversation"
+  const cancelledBefore = conversation?.automationCancelledBefore
+  return cancelledBefore !== undefined && acceptedAt <= cancelledBefore ? "cancelled" : undefined
+}
+
 /**
  * Record a delivery, or return the one that already exists.
  *
@@ -303,45 +394,14 @@ export async function enqueueBotDelivery(
         if (!isBotTriggerArmed(installation, input.armedTrigger))
           throw new BotIntakePausedError("disarmed")
       }
-      if (conversation?.automationPaused) throw new BotIntakePausedError("conversation")
-      if (
-        conversation?.automationCancelledBefore !== undefined &&
-        (row.envelope.receivedAt ?? row.receivedAt) <= conversation.automationCancelledBefore
+      const refused = conversationIntakeRefusal(
+        conversation,
+        row.envelope.receivedAt ?? row.receivedAt
       )
-        throw new BotIntakePausedError("cancelled")
+      if (refused) throw new BotIntakePausedError(refused)
       input.assertReady?.()
       await db.botEventDeliveries.add(row)
-      if (row.coalesce === "latest" && (row.notBefore ?? 0) > now) {
-        const candidates = await db.botEventDeliveries
-          .where("[installationId+status]")
-          .equals([row.installationId, "pending"])
-          .toArray()
-        const eligible = candidates.filter(
-          (previous) =>
-            isLocallyOwned(previous) &&
-            previous.attempts === 0 &&
-            !previous.runId &&
-            previous.triggerId === row.triggerId &&
-            previous.coalesce === "latest" &&
-            previous.coalesceKey === row.coalesceKey &&
-            (previous.notBefore ?? 0) > now
-        )
-        const winner = eligible.reduce(
-          (latest, candidate) => (candidate.receivedAt > latest.receivedAt ? candidate : latest),
-          row
-        )
-        for (const previous of eligible) {
-          if (previous.id === winner.id) continue
-          const dismissed = {
-            status: "dismissed" as const,
-            settledAt: now,
-            updatedAt: now,
-            lastError: "Superseded by a newer event in the debounce window",
-          }
-          await db.botEventDeliveries.update(previous.id, dismissed)
-          if (previous.id === row.id) Object.assign(row, dismissed)
-        }
-      }
+      await coalesceLatest(row, now)
       return row
     }
   )
@@ -958,9 +1018,28 @@ export async function getBotDelivery(id: string): Promise<BotEventDeliveryRow | 
   return getDb().botEventDeliveries.get(id)
 }
 
+/** Several deliveries by id, without the ones that are gone. */
+export async function getBotDeliveries(ids: readonly string[]): Promise<BotEventDeliveryRow[]> {
+  const rows = await getDb().botEventDeliveries.bulkGet([...ids])
+  return rows.filter((row): row is BotEventDeliveryRow => row !== undefined)
+}
+
+/** How many of an installation's deliveries are in this status. Exact, from the index. */
+export function countBotDeliveries(
+  installationId: string,
+  status: BotDeliveryStatus
+): Promise<number> {
+  return getDb()
+    .botEventDeliveries.where("[installationId+status]")
+    .equals([installationId, status])
+    .count()
+}
+
 export async function listBotDeliveries(query: {
   installationId?: string
   status?: BotDeliveryStatus
+  /** Leave this status out. For one installation, without `status`. */
+  exceptStatus?: BotDeliveryStatus
   limit?: number
 }): Promise<BotEventDeliveryRow[]> {
   const limit = query.limit ?? 100
@@ -988,6 +1067,7 @@ export async function listBotDeliveries(query: {
         true,
         true
       )
+      .filter((row) => row.status !== query.exceptStatus)
       .reverse()
       .limit(limit)
       .toArray()
@@ -1103,7 +1183,7 @@ export async function openBotEventWait(
   })
 }
 
-/** Close the run's open wait, when it timed out. */
+/** Close the run's open wait, when something other than a delivery answered it. */
 export async function closeBotEventWait(runId: string, now = Date.now()): Promise<void> {
   const db = getDb()
   await db.transaction("rw", db.botEventDeliveries, async () => {
@@ -1126,10 +1206,30 @@ export async function wakeParkedBotDelivery(runId: string, now = Date.now()): Pr
 }
 
 /**
- * Take the reply that answers a wait, oldest first, and close the wait.
+ * The reply this wait already consumed, if one did. A wait takes exactly one
+ * reply, and `consumedBy` is the record of it: written in the transaction that
+ * hands the reply over, it still answers the step when the run comes back
+ * after a crash. Inside a transaction over `botEventDeliveries`.
+ */
+async function consumedReplyOf(
+  runId: string,
+  wait: BotEventWait
+): Promise<BotEventDeliveryRow | undefined> {
+  return getDb()
+    .botEventDeliveries.where("correlation")
+    .equals(wait.key)
+    .filter((row) => row.consumedBy?.runId === runId && row.consumedBy.step === wait.step)
+    .first()
+}
+
+/**
+ * Take the one reply that answers a wait and close the wait: the reply already
+ * consumed for it when there is one, else the oldest that answers it.
  *
  * Consumed in the same transaction it is chosen in, so the runner cannot claim
- * it for its own handler in between: one arrival answers one wait, once.
+ * it for its own handler in between: one arrival answers one wait, once. A
+ * wait whose deadline has passed is closed in that transaction too, so no
+ * reply can be handed to a step that has just given up on it.
  */
 export async function takeBotEventReply(
   waiter: BotEventWaiter,
@@ -1138,57 +1238,93 @@ export async function takeBotEventReply(
 ): Promise<BotEventEnvelopeV1 | undefined> {
   const db = getDb()
   return db.transaction("rw", db.botEventDeliveries, async () => {
-    const candidates = await db.botEventDeliveries.where("correlation").equals(wait.key).toArray()
-    const reply = candidates
-      .filter((row) => answersBotEventWait(waiter, wait, row))
-      .sort((a, b) => a.receivedAt - b.receivedAt || a.id.localeCompare(b.id))[0]
-    if (!reply) return undefined
-    await consumeReply(reply, waiter, wait, now)
-    const own = await db.botEventDeliveries.where("runId").equals(waiter.runId).first()
-    if (own?.eventWait?.step === wait.step) {
-      const next: BotEventDeliveryRow = { ...own, updatedAt: now }
-      delete next.eventWait
-      await db.botEventDeliveries.put(next)
+    let reply = await consumedReplyOf(waiter.runId, wait)
+    if (!reply) {
+      const candidates = await db.botEventDeliveries.where("correlation").equals(wait.key).toArray()
+      reply = candidates
+        .filter((row) => answersBotEventWait(waiter, wait, row))
+        .sort((a, b) => a.receivedAt - b.receivedAt || a.id.localeCompare(b.id))[0]
+      if (reply) await consumeReply(reply, waiter, wait, now)
     }
-    return reply.envelope
+    if (reply || now >= wait.deadline) {
+      const own = await db.botEventDeliveries.where("runId").equals(waiter.runId).first()
+      if (own?.eventWait?.step === wait.step) {
+        const next: BotEventDeliveryRow = { ...own, updatedAt: now }
+        delete next.eventWait
+        await db.botEventDeliveries.put(next)
+      }
+    }
+    return reply?.envelope
   })
 }
+
+/** How long a reply that arrived behind an unread one is held before it is offered again. */
+export const BOT_REPLY_HOLD_MS = 2_000
+
+/**
+ * What became of a just-arrived delivery that may answer a run.
+ *
+ * - `consumed`: an open wait took it. The run reads it; no handler starts.
+ * - `held`: the run it would answer has already been given another reply and
+ *   has not read it yet. Whether that run asks again is decided when it does,
+ *   so the delivery stays queued for its next wait, or for its own handler.
+ */
+export type BotReplyHandover = "consumed" | "held"
 
 /**
  * Hand a just-arrived delivery to the run already waiting for it, if one is.
  *
  * Checked before the delivery is claimed, by the same rule the waiting step
  * applies. The reply is consumed for that run and a parked run is woken now
- * rather than at its next interval. Returns the waiting run's delivery, or
- * undefined when no open wait accepts this reply and it should run on its own.
+ * rather than at its next interval. Returns undefined when no open wait
+ * accepts this reply and it should run on its own.
+ *
+ * A wait stays open through a retry and a re-entry, so every unsettled status
+ * of the waiting run counts, not only `parked` and `running`.
  */
 export async function handBotReplyToWaitingRun(
   replyId: string,
   now = Date.now()
-): Promise<BotEventDeliveryRow | undefined> {
+): Promise<BotReplyHandover | undefined> {
   const db = getDb()
   return db.transaction("rw", db.botEventDeliveries, async () => {
     const reply = await db.botEventDeliveries.get(replyId)
     if (!reply?.correlation) return undefined
     const rows = await db.botEventDeliveries
       .where("[installationId+status]")
-      .anyOf([
-        [reply.installationId, "parked"],
-        [reply.installationId, "running"],
-      ])
+      .anyOf(
+        (["parked", "running", "leased", "pending"] as const).map((status) => [
+          reply.installationId,
+          status,
+        ])
+      )
       .toArray()
+    let answeredRun: BotEventDeliveryRow | undefined
     for (const row of rows) {
       const wait = row.eventWait
-      if (!wait || !row.runId || (row.status !== "parked" && row.status !== "running")) continue
+      if (!wait || !row.runId) continue
       const waiter = { runId: row.runId, installationId: row.installationId, origin: row.envelope }
       if (!answersBotEventWait(waiter, wait, reply)) continue
+      const taken = await consumedReplyOf(row.runId, wait)
+      if (taken && taken.id !== reply.id) {
+        answeredRun ??= row
+        continue
+      }
       await consumeReply(reply, waiter, wait, now)
       if (row.status === "parked") {
         await db.botEventDeliveries.put({ ...row, nextAttemptAt: now, updatedAt: now })
       }
-      return row
+      return "consumed"
     }
-    return undefined
+    if (!answeredRun) return undefined
+    // Pushed past the run's own next look, so it does not fill every batch
+    // with a delivery that can only be looked at again.
+    await db.botEventDeliveries.put({
+      ...reply,
+      nextAttemptAt: Math.max(now, answeredRun.nextAttemptAt) + BOT_REPLY_HOLD_MS,
+      updatedAt: now,
+    })
+    return "held"
   })
 }
 

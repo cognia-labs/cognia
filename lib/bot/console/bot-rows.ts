@@ -20,12 +20,23 @@ import type { ItemOwnerRemoteHost } from "@cognia/plugin-contract/types/placemen
 import { isBotTriggerArmed, unboundCredentialSlots } from "@/lib/db/bot-installations"
 import type {
   BotDefinitionSource,
-  BotEventDeliveryRow,
   BotInstallationRow,
   BotInstallationScope,
   BotInstallationStatus,
 } from "@/lib/db/bot-types"
-import type { BotResolutionProblem, InstalledBot } from "@/lib/bot/installed-bot"
+import {
+  botManualRunRefusal,
+  type BotManualRunRefusal,
+  type BotResolutionProblem,
+  type InstalledBot,
+  type ResolvedBotDefinition,
+} from "@/lib/bot/installed-bot"
+import {
+  botTriggerInputSlots,
+  botTriggerInputSource,
+  resolveBotInputBinding,
+  type BotInputProblem,
+} from "@/lib/bot/events/input-binding"
 import type { ResolvedBotPolicy } from "@/lib/bot/policy/ceilings"
 import type {
   PluginBotCredentialSlot,
@@ -52,8 +63,11 @@ export interface BotTriggerSummary {
   /** Present for `poll` and `derivedState`. The caller formats it. */
   everyMs?: number
   inputSchema?: Record<string, unknown>
-  acceptsAccount?: boolean
+  /** The slots it could listen on. Present for a trigger that listens on an account. */
+  inputSlots?: readonly string[]
   inputCredentialSlot?: string
+  /** Why it hears nothing although it listens on an account. */
+  inputProblem?: BotInputProblem
   /**
    * Why the schedule this row describes fell back to the definition's value.
    * A code (`"missing"`, `"invalid-cron"`, `"invalid-timezone"`,
@@ -109,7 +123,10 @@ export interface BotConsoleRow {
   orphaned: boolean
   problems: readonly BotResolutionProblem[]
   triggers: readonly BotTriggerSummary[]
+  /** Triggers that are on and have what they need to fire. */
   armedTriggers: number
+  /** Why Run now cannot start it. Absent when it can. */
+  manualRunRefusal?: BotManualRunRefusal
   /** Required slots this installation has not bound yet. */
   unboundSlots: readonly string[]
   requiredSlots: readonly PluginBotCredentialSlot[]
@@ -157,6 +174,8 @@ export interface BotRowInput {
   /** `null` when the definition is gone. See {@link BotConsoleRow.orphaned}. */
   resolved: InstalledBot | null
   deadLetters?: number
+  /** The kinds of connector that exist here, to tell a chat slot from an account slot. */
+  adapterTypes?: readonly string[]
 }
 
 /**
@@ -183,9 +202,15 @@ export function triggerDetail(trigger: PluginBotTriggerDef): string | undefined 
 }
 
 export function summarizeTrigger(
-  installation: Pick<BotInstallationRow, "triggerOverrides" | "triggerState" | "triggerInputSlots">,
-  trigger: PluginBotTriggerDef
+  installation: Pick<
+    BotInstallationRow,
+    "credentialBindings" | "triggerOverrides" | "triggerState" | "triggerInputSlots"
+  >,
+  definition: Pick<ResolvedBotDefinition, "triggers" | "requires">,
+  trigger: PluginBotTriggerDef,
+  adapterTypes: readonly string[] = []
 ): BotTriggerSummary {
+  const input = resolveBotInputBinding(installation, definition, trigger)
   const everyMs =
     trigger.kind === "poll" || trigger.kind === "derivedState" ? trigger.everyMs : undefined
   const detail = triggerDetail(trigger)
@@ -193,10 +218,17 @@ export function summarizeTrigger(
     id: trigger.id,
     kind: trigger.kind,
     armed: isBotTriggerArmed(installation, trigger),
-    ...(trigger.kind === "interaction" ||
-    (trigger.kind === "event" && ["connector", "integration"].includes(trigger.source))
-      ? { acceptsAccount: true }
+    ...(botTriggerInputSource(trigger)
+      ? {
+          inputSlots: botTriggerInputSlots(
+            installation.credentialBindings,
+            definition,
+            trigger,
+            adapterTypes
+          ).map((slot) => slot.id),
+        }
       : {}),
+    ...(input.kind === "invalid" ? { inputProblem: input.problem } : {}),
     ...((installation.triggerInputSlots?.[trigger.id] ?? trigger.inputCredentialSlot) !== undefined
       ? {
           inputCredentialSlot:
@@ -220,9 +252,12 @@ export function buildBotRow(input: BotRowInput): BotConsoleRow {
   const { installation, resolved } = input
   const definition = resolved?.definition
   const requiredSlots = definition?.requires?.credentials ?? []
-  const triggers = (definition?.triggers ?? []).map((trigger) =>
-    summarizeTrigger(installation, trigger)
-  )
+  const triggers = definition
+    ? definition.triggers.map((trigger) =>
+        summarizeTrigger(installation, definition, trigger, input.adapterTypes)
+      )
+    : []
+  const manualRunRefusal = botManualRunRefusal(installation, resolved)
 
   const unbound = unboundCredentialSlots(requiredSlots, installation.credentialBindings)
 
@@ -239,7 +274,8 @@ export function buildBotRow(input: BotRowInput): BotConsoleRow {
     orphaned: !resolved,
     problems: resolved?.problems ?? [],
     triggers,
-    armedTriggers: triggers.filter((trigger) => trigger.armed).length,
+    armedTriggers: triggers.filter((trigger) => trigger.armed && !trigger.inputProblem).length,
+    ...(manualRunRefusal ? { manualRunRefusal } : {}),
     unboundSlots: unbound,
     requiredSlots,
     credentials: requiredSlots.map((slot) => {
@@ -282,21 +318,23 @@ export function buildBotRows(inputs: readonly BotRowInput[]): BotConsoleRow[] {
   return inputs.map(buildBotRow).sort((a, b) => b.updatedAt - a.updatedAt)
 }
 
+/** The triggers that are on and hear nothing, because they have no account to listen on. */
+export function deafBotTriggers(
+  row: Pick<BotConsoleRow, "triggers">
+): Array<BotTriggerSummary & { inputProblem: BotInputProblem }> {
+  return row.triggers.filter(
+    (trigger): trigger is BotTriggerSummary & { inputProblem: BotInputProblem } =>
+      trigger.armed && trigger.inputProblem !== undefined
+  )
+}
+
 /**
- * Dead letters per installation, from one pass over the delivery rows.
- *
- * A per-row query would be one Dexie read per Bot on every live-query tick,
- * and the console already has the rows in hand.
+ * The status to show. An installation that is switched on with a trigger that
+ * can hear nothing is not ready, whatever its row says: the stored status
+ * covers only what the whole installation needs, so its other triggers run.
  */
-export function countDeadLettersByInstallation(
-  deliveries: readonly Pick<BotEventDeliveryRow, "installationId" | "status">[]
-): Record<string, number> {
-  const counts: Record<string, number> = {}
-  for (const delivery of deliveries) {
-    if (delivery.status !== "deadletter") continue
-    counts[delivery.installationId] = (counts[delivery.installationId] ?? 0) + 1
-  }
-  return counts
+export function botRowStatus(row: BotConsoleRow): BotInstallationStatus {
+  return row.status === "enabled" && deafBotTriggers(row).length > 0 ? "needs_setup" : row.status
 }
 
 export interface BotConsoleSummary {
@@ -320,7 +358,7 @@ export interface BotConsoleSummary {
  */
 export function botRowNeedsAttention(row: BotConsoleRow): boolean {
   if (row.monitor?.lastError) return true
-  if (row.status === "needs_setup") return true
+  if (botRowStatus(row) === "needs_setup") return true
   if (row.deadLetters > 0) return true
   return row.problems.some((problem) => problem.kind === "handler_missing")
 }
@@ -374,7 +412,7 @@ export function filterBotRows(
 ): BotConsoleRow[] {
   return rows.filter((row) => {
     if (status === "attention" && !botRowNeedsAttention(row)) return false
-    if (status !== "all" && status !== "attention" && row.status !== status) return false
+    if (status !== "all" && status !== "attention" && botRowStatus(row) !== status) return false
     return matchesBotSearch(row, search)
   })
 }

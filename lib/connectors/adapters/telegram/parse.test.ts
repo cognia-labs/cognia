@@ -1,4 +1,4 @@
-import { parseTelegramUpdate, parseTelegramCallbackQuery } from "./parse"
+import { parseTelegramUpdate, parseTelegramReactions, parseTelegramCallbackQuery } from "./parse"
 import type { TelegramUpdate, TelegramRichBlock } from "./parse"
 
 import privateMsgFixture from "./fixtures/private-message.json"
@@ -690,89 +690,102 @@ describe("parseTelegramUpdate", () => {
     })
   })
 
-  describe("message_reaction → system event", () => {
-    it("reports reaction_added as systemKind", () => {
-      const u: TelegramUpdate = {
-        update_id: 1,
+  describe("message_reaction → system events", () => {
+    type Reaction = NonNullable<TelegramUpdate["message_reaction"]>["old_reaction"][number]
+    const emoji = (value: string): Reaction => ({ type: "emoji", emoji: value })
+
+    function reaction(
+      before: Reaction[],
+      after: Reaction[],
+      update_id = 1,
+      actor: object = { user: { id: 7, first_name: "Bob" } }
+    ): TelegramUpdate {
+      return {
+        update_id,
         message_reaction: {
           chat: { id: -100, type: "supergroup", title: "Team" },
           message_id: 42,
-          user: { id: 7, first_name: "Bob" },
           date: 1700000000,
-          old_reaction: [],
-          new_reaction: [{ type: "emoji", emoji: "👍" }],
+          old_reaction: before,
+          new_reaction: after,
+          ...actor,
         },
       }
-      const r = parseTelegramUpdate(ADAPTER_ID, SELF_ID, u)
-      expect(r!.kind).toBe("system")
-      expect(r!.systemKind).toBe("reaction_added")
-      expect(r!.segments).toEqual([{ type: "emoji", code: "👍" }])
-      expect(r!.replacesMessageId).toBe("42")
+    }
+    const changes = (update: TelegramUpdate) =>
+      parseTelegramReactions(ADAPTER_ID, SELF_ID, update).map((event) => [
+        event.systemKind,
+        event.segments[0]?.type === "emoji" ? event.segments[0].code : undefined,
+      ])
+
+    it("reports an added and a removed reaction on the message they are on", () => {
+      const [added] = parseTelegramReactions(ADAPTER_ID, SELF_ID, reaction([], [emoji("👍")]))
+      expect(added).toMatchObject({
+        kind: "system",
+        systemKind: "reaction_added",
+        segments: [{ type: "emoji", code: "👍" }],
+        replacesMessageId: "42",
+        conversationKey: `telegram:${ADAPTER_ID}:-100`,
+        timestamp: 1700000000000,
+      })
+      expect(changes(reaction([emoji("👍")], []))).toEqual([["reaction_removed", "👍"]])
     })
 
-    it("reports reaction_removed when new_reaction is empty", () => {
-      const u: TelegramUpdate = {
-        update_id: 1,
-        message_reaction: {
-          chat: { id: -100, type: "supergroup", title: "Team" },
-          message_id: 42,
-          user: { id: 7, first_name: "Bob" },
-          date: 1700000000,
-          old_reaction: [{ type: "emoji", emoji: "👍" }],
-          new_reaction: [],
-        },
-      }
-      const r = parseTelegramUpdate(ADAPTER_ID, SELF_ID, u)
-      expect(r!.systemKind).toBe("reaction_removed")
+    it("reports a replaced emoji as its removal and its replacement", () => {
+      expect(changes(reaction([emoji("👍")], [emoji("🔥")]))).toEqual([
+        ["reaction_removed", "👍"],
+        ["reaction_added", "🔥"],
+      ])
     })
 
-    it("returns null when neither old nor new reaction changed", () => {
-      const u: TelegramUpdate = {
-        update_id: 1,
-        message_reaction: {
-          chat: { id: -100, type: "supergroup", title: "Team" },
-          message_id: 42,
-          user: { id: 7, first_name: "Bob" },
-          date: 1700000000,
-          old_reaction: [{ type: "emoji", emoji: "👍" }],
-          new_reaction: [{ type: "emoji", emoji: "👍" }],
-        },
-      }
-      expect(parseTelegramUpdate(ADAPTER_ID, SELF_ID, u)).toBeNull()
+    it("reports every change of one update, custom and paid ones included", () => {
+      expect(
+        changes(
+          reaction(
+            [emoji("👍"), emoji("🎉")],
+            [emoji("🎉"), { type: "custom_emoji", custom_emoji_id: "5" }, { type: "paid" }]
+          )
+        )
+      ).toEqual([
+        ["reaction_removed", "👍"],
+        ["reaction_added", "custom:5"],
+        ["reaction_added", "paid"],
+      ])
+    })
+
+    it("names each change by its update: the same one twice, two of one second apart", () => {
+      const ids = (update: TelegramUpdate) =>
+        parseTelegramReactions(ADAPTER_ID, SELF_ID, update).map((event) => event.originEventId)
+      const swap = reaction([emoji("👍")], [emoji("🔥")], 10)
+      expect(ids(swap)).toEqual(["10:reaction_removed:👍", "10:reaction_added:🔥"])
+      expect(ids(structuredClone(swap))).toEqual(ids(swap))
+      expect(ids(reaction([], [emoji("👍")], 11))).not.toEqual(ids(reaction([], [emoji("👍")], 12)))
+      const messageIds = [10, 11].flatMap((id) =>
+        parseTelegramReactions(ADAPTER_ID, SELF_ID, reaction([], [emoji("👍")], id)).map(
+          (event) => event.messageId
+        )
+      )
+      expect(new Set(messageIds).size).toBe(2)
+    })
+
+    it("reports nothing when no reaction changed or nobody is named", () => {
+      expect(changes(reaction([emoji("👍")], [emoji("👍")]))).toEqual([])
+      expect(changes(reaction([], [emoji("👍")], 1, {}))).toEqual([])
+      expect(parseTelegramUpdate(ADAPTER_ID, SELF_ID, reaction([], [emoji("👍")]))).toBeNull()
     })
 
     it("falls back to actor_chat for anonymous / channel reactions (audited fix #11)", () => {
-      const u: TelegramUpdate = {
-        update_id: 1,
-        message_reaction: {
-          chat: { id: -100, type: "channel", title: "Team" },
-          message_id: 42,
+      const [event] = parseTelegramReactions(
+        ADAPTER_ID,
+        SELF_ID,
+        reaction([], [emoji("🔥")], 1, {
           actor_chat: { id: -100200, type: "channel", title: "Anon Channel" },
-          date: 1700000000,
-          old_reaction: [],
-          new_reaction: [{ type: "emoji", emoji: "🔥" }],
-        },
-      }
-      const r = parseTelegramUpdate(ADAPTER_ID, SELF_ID, u)
-      expect(r).not.toBeNull()
-      expect(r!.systemKind).toBe("reaction_added")
-      expect(r!.sender.remoteUserId).toBe("-100200")
-      expect(r!.sender.displayName).toBe("Anon Channel")
-      expect(r!.messageId).toBe("tgreact:42:-100200:1700000000")
-    })
-
-    it("still drops reactions with neither user nor actor_chat", () => {
-      const u: TelegramUpdate = {
-        update_id: 1,
-        message_reaction: {
-          chat: { id: -100, type: "supergroup", title: "Team" },
-          message_id: 42,
-          date: 1700000000,
-          old_reaction: [],
-          new_reaction: [{ type: "emoji", emoji: "👍" }],
-        },
-      }
-      expect(parseTelegramUpdate(ADAPTER_ID, SELF_ID, u)).toBeNull()
+        })
+      )
+      expect(event.sender).toMatchObject({
+        remoteUserId: "-100200",
+        displayName: "Anon Channel",
+      })
     })
   })
 
@@ -855,6 +868,8 @@ describe("parseTelegramUpdate", () => {
       const first = parseTelegramUpdate(ADAPTER_ID, SELF_ID, membership("left", "member"))
       const again = parseTelegramUpdate(ADAPTER_ID, SELF_ID, membership("left", "member"))
       expect(first!.messageId).toBe(again!.messageId)
+      expect(first!.originEventId).toBe("1")
+      expect(again!.originEventId).toBe("1")
     })
 
     it("carries no message body — it is an audit event, not a turn", () => {

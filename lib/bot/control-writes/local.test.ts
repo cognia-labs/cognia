@@ -13,7 +13,9 @@ import {
 } from "@/lib/db/bot-event-deliveries"
 import { botRunId, runBotDelivery, cancelAcceptedBotDeliveries } from "@/lib/bot/runtime/run"
 import { botSetupRequirements, resolveInstalledBot } from "@/lib/bot/installed-bot"
-import { buildBotEventEnvelope } from "@/lib/bot/events/envelope"
+import { loadBotRows } from "@/lib/bot/console/load-bot-rows"
+import { botRetryDeliveryId, buildBotEventEnvelope } from "@/lib/bot/events/envelope"
+import type { BotEventDeliveryRow } from "@/lib/db/bot-types"
 import { __resetDbForTesting, getDb } from "@/lib/db/schema"
 import { createExecutionRun, getExecutionRun } from "@/lib/db/execution-runs"
 import { BOT_RUN_RESULT_STEP, completeBotRunStep, getBotRunStep } from "@/lib/db/bot-run-steps"
@@ -114,6 +116,7 @@ it("retains a prior manual creation receipt after disable while refusing a new g
   expect(await runBotManuallyLocally(input)).toEqual({
     deliveryId: original.deliveryId,
     created: false,
+    state: "queued",
   })
   await expect(runBotManuallyLocally({ ...input, idempotencyKey: "new" })).rejects.toBeInstanceOf(
     BotManualRunUnavailableError
@@ -129,6 +132,7 @@ it("returns an accepted gesture receipt after its plugin unloads", async () => {
   expect(await runBotManuallyLocally(input)).toEqual({
     deliveryId: original.deliveryId,
     created: false,
+    state: "queued",
   })
   expect(await listBotDeliveries({ installationId: installed.id })).toHaveLength(1)
 })
@@ -143,6 +147,7 @@ it("does not move an implicit gesture to a changed default manual trigger", asyn
   expect(await runBotManuallyLocally(input)).toEqual({
     deliveryId: original.deliveryId,
     created: false,
+    state: "queued",
   })
   expect(await listBotDeliveries({ installationId: installed.id })).toHaveLength(1)
 })
@@ -305,7 +310,56 @@ describe("runBotManuallyLocally", () => {
     )
     await expect(
       runBotManuallyLocally({ installationId: row.id, idempotencyKey: "k1" })
-    ).rejects.toBeInstanceOf(BotControlTargetMissingError)
+    ).rejects.toMatchObject({ code: "bot_manual_run_unavailable", reason: "no_manual_trigger" })
+  })
+
+  it.each([
+    [{ status: "disabled" as const }, "disabled"],
+    [{ status: "needs_setup" as const }, "needs_setup"],
+    [{ paused: true }, "paused"],
+  ])("refuses for the reason the button shows (%o)", async (change, reason) => {
+    const row = await install()
+    await getDb().botInstallations.update(row.id, change)
+    const shown = (await loadBotRows()).find(({ id }) => id === row.id)
+
+    expect(shown?.manualRunRefusal).toBe(reason)
+    await expect(
+      runBotManuallyLocally({ installationId: row.id, idempotencyKey: "k1" })
+    ).rejects.toMatchObject({ reason })
+    expect(await listBotDeliveries({ installationId: row.id })).toEqual([])
+  })
+
+  it("says whether the run is next, waits for the Bot's own work, runs, or has ended", async () => {
+    const row = await install(
+      def({
+        triggers: [
+          { id: "run", kind: "manual", concurrencyKey: "one-at-a-time" },
+          { id: "free", kind: "manual" },
+        ],
+        policy: { maxConcurrentRuns: 2 },
+      })
+    )
+    const press = (idempotencyKey: string, triggerId = "run") =>
+      runBotManuallyLocally({ installationId: row.id, triggerId, idempotencyKey })
+    const settle = (deliveryId: string, change: Partial<BotEventDeliveryRow>) =>
+      getDb().botEventDeliveries.update(deliveryId, change)
+    const live = { status: "running" as const, leaseExpiresAt: Date.now() + 60_000 }
+
+    const first = await press("first")
+    expect(first).toMatchObject({ created: true, state: "queued" })
+    await settle(first.deliveryId, live)
+    expect(await press("first")).toMatchObject({ created: false, state: "running" })
+
+    // Its key is held, while the other trigger still has a free slot.
+    expect(await press("second")).toMatchObject({ created: true, state: "waiting" })
+    const third = await press("third", "free")
+    expect(third).toMatchObject({ created: true, state: "queued" })
+    await settle(third.deliveryId, live)
+    // Both of the Bot's slots are taken.
+    expect(await press("fourth", "free")).toMatchObject({ created: true, state: "waiting" })
+
+    await settle(first.deliveryId, { status: "succeeded" })
+    expect(await press("first")).toMatchObject({ created: false, state: "finished" })
   })
 
   it("carries the trigger's concurrency key, so it waits its turn", async () => {
@@ -339,6 +393,31 @@ describe("replayBotDeliveryLocally", () => {
     return row.id
   }
 
+  it("refuses a dead letter whose trigger no longer listens on its account", async () => {
+    const installed = await install(
+      def({
+        triggers: [
+          {
+            id: "run",
+            kind: "event",
+            source: "integration",
+            types: ["x"],
+            inputCredentialSlot: "repo",
+          },
+        ],
+        requires: { credentials: [{ id: "repo", label: "Repository" }] },
+      }),
+      { credentialBindings: { repo: { integrationAccountId: "new-account" } } }
+    )
+    const id = await deadLetter(installed.id)
+
+    await expect(replayBotDeliveryLocally(id)).rejects.toMatchObject({
+      code: "bot_delivery_replay_unavailable",
+      reason: "input_changed",
+    })
+    expect((await getBotDelivery(id))?.status).toBe("deadletter")
+  })
+
   it("puts a dead-lettered delivery back on the queue", async () => {
     const install1 = await install()
     const id = await deadLetter(install1.id)
@@ -346,6 +425,64 @@ describe("replayBotDeliveryLocally", () => {
 
     expect(await replayBotDeliveryLocally(id)).toBe(true)
     expect((await getBotDelivery(id))?.status).toBe("pending")
+  })
+
+  it("retries an old event without dropping a newer one that waits for its window", async () => {
+    const installation = await install(
+      def({
+        triggers: [
+          {
+            id: "run",
+            kind: "event",
+            source: "integration",
+            types: ["x"],
+            debounceMs: 60_000,
+            coalesce: "latest",
+          },
+        ],
+      })
+    )
+    const event = (record: string, receivedAt: number) =>
+      buildBotEventEnvelope({
+        source: "integration",
+        sourceRecordId: record,
+        type: "x",
+        installationId: installation.id,
+        triggerId: "run",
+        occurredAt: receivedAt,
+        receivedAt,
+        payload: {},
+        resource: { kind: "issue", id: "25" },
+      })
+    const old = await enqueueBotDelivery({ envelope: event("old", NOW), now: NOW })
+    await getDb().botEventDeliveries.update(old.id, { runId: "old-run", status: "deadletter" })
+    await createExecutionRun({
+      id: "old-run",
+      kind: "bot",
+      sourceId: installation.id,
+      title: "Digest",
+      status: "failed",
+      currentRevision: 0,
+      startedAt: NOW,
+      updatedAt: NOW,
+      endedAt: NOW,
+    })
+    const at = Date.now()
+    const newer = await enqueueBotDelivery({
+      envelope: event("newer", at),
+      now: at,
+      notBefore: at + 60_000,
+      coalesce: "latest",
+    })
+
+    expect(await replayBotDeliveryLocally(old.id)).toBe(true)
+
+    const rows = await listBotDeliveries({ installationId: installation.id })
+    expect(rows.find((row) => row.id === newer.id)?.status).toBe("pending")
+    // Asked for by hand, so it neither waits for a window nor joins the burst.
+    const successor = rows.find((row) => row.retryOf === old.id)!
+    expect(successor.status).toBe("pending")
+    expect(successor.notBefore).toBeUndefined()
   })
 
   it("replays a dead letter after the plugin moved on (B12)", async () => {
@@ -433,6 +570,8 @@ describe("replayBotDeliveryLocally", () => {
       // The link the console reads to stop offering a second Retry: the
       // successor's id is a digest, so it cannot be read back out of that.
       expect(successor.retryOf).toBe(id)
+      // And the way forward: whoever holds the original derives the successor.
+      expect(successor.id).toBe(botRetryDeliveryId(original))
       expect(successor.envelope.correlation).toBeUndefined()
       expect(successor.envelope.eventId).not.toBe(original.eventId)
       expect(await getBotDelivery(id)).toEqual(before)

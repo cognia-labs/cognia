@@ -27,6 +27,7 @@ import type { TriggerPolicy } from "@cognia/plugin-contract/types/connectors/pol
 
 const dispatchTriggerMock = jest.fn()
 const findMatchingWorkflowsMock = jest.fn()
+const ensureTriggerSubscriptionsMock = jest.fn()
 
 jest.mock("@/lib/workflow/runtime/trigger-bridge", () => ({
   __esModule: true,
@@ -35,6 +36,7 @@ jest.mock("@/lib/workflow/runtime/trigger-bridge", () => ({
 
 jest.mock("@/lib/workflow/runtime/trigger-subscriptions", () => ({
   __esModule: true,
+  ensureTriggerSubscriptions: () => ensureTriggerSubscriptionsMock(),
   findMatchingWorkflows: (...args: unknown[]) => findMatchingWorkflowsMock(...args),
 }))
 
@@ -120,6 +122,7 @@ beforeEach(async () => {
   __resetPruneCounterForTesting()
   dispatchTriggerMock.mockReset()
   findMatchingWorkflowsMock.mockReset()
+  ensureTriggerSubscriptionsMock.mockReset().mockResolvedValue(undefined)
   jest
     .mocked(dispatchConnectorInboundToBots)
     .mockReset()
@@ -165,7 +168,8 @@ describe("ConnectorBus workflow trigger fan-out", () => {
         payload: expect.objectContaining({
           interaction: { kind: "model_change", action: "selected" },
         }),
-      })
+      }),
+      expect.anything()
     )
     expect(await getDb().messages.count()).toBe(0)
     expect(await getDb().connectorConversationStates.count()).toBe(0)
@@ -205,7 +209,8 @@ describe("ConnectorBus workflow trigger fan-out", () => {
       expect.objectContaining({
         kind: "trigger.connector.system",
         payload: expect.objectContaining({ referral: { source: "campaign", state: "spring" } }),
-      })
+      }),
+      expect.anything()
     )
     const audit = await getDb().connectorAudit.toArray()
     expect(audit).toContainEqual(
@@ -487,11 +492,16 @@ describe("ConnectorBus workflow trigger fan-out", () => {
       triggerId: "n1",
       payload: evt,
       originAt: expect.any(Number),
+      occurrenceKey: expect.stringMatching(/^system:/),
       binding: { adapterId, conversationKey },
     })
-    // A gesture's id is the adapter's construction and nothing deduplicates
-    // it, so the run is not keyed: a second identical reaction is its own run.
-    expect(arg.occurrenceKey).toBeUndefined()
+    // The platform named no event, so the run is keyed on this delivery's own
+    // record: a retry joins it, and a second identical reaction is its own run.
+    await getBus().dispatchInboundFull(evt)
+    await getBus().flushInboundTurns()
+    const [second] = dispatchTriggerMock.mock.calls[1] as [{ occurrenceKey?: string }]
+    expect(second.occurrenceKey).toMatch(/^system:/)
+    expect(second.occurrenceKey).not.toBe(arg.occurrenceKey)
 
     // …and the gesture is audited under its own kind (never adapter.error).
     const audits = await getDb().connectorAudit.where("adapterId").equals(adapterId).toArray()
@@ -595,6 +605,23 @@ describe("ConnectorBus workflow trigger fan-out", () => {
     )
     expect(row).toBeDefined()
     expect(row?.message).toContain("subscription index corrupted")
+  })
+
+  it("still owes a message the trigger index could not be read for", async () => {
+    const adapterId = await seedAutoAdapter()
+    ensureTriggerSubscriptionsMock.mockRejectedValueOnce(new Error("database closed"))
+    findMatchingWorkflowsMock.mockReturnValue([{ workflowId: "wf", nodeId: "n", params: {} }])
+    jest.spyOn(console, "warn").mockImplementationOnce(() => {})
+    jest.spyOn(console, "error").mockImplementationOnce(() => {})
+
+    await getBus().dispatchInboundFull(privateEvent(adapterId, "msg_index_down"))
+    await getBus().flushInboundTurns()
+    expect(findMatchingWorkflowsMock).not.toHaveBeenCalled()
+    expect(dispatchTriggerMock).not.toHaveBeenCalled()
+
+    await getBus().resumeAutomationFanOuts()
+    await getBus().flushInboundTurns()
+    expect(dispatchTriggerMock).toHaveBeenCalledTimes(1)
   })
 
   it("audits a workflow failure, dispatches its siblings and drains the next inbound turn", async () => {
@@ -714,17 +741,20 @@ describe("ConnectorBus workflow trigger fan-out", () => {
 
     // First delivery dispatches with deterministic occurrenceKey; transient failure leaves durable pending receipt.
     await getBus().dispatchInboundFull(reactionEvt)
+    await getBus().flushInboundTurns()
     expect(dispatchTriggerMock).toHaveBeenCalledTimes(1)
     expect(dispatchTriggerMock).toHaveBeenCalledWith(
       expect.objectContaining({
         kind: "trigger.connector.system",
         workflowId: "wf_lark_react",
         occurrenceKey: "system:lark:bot_1:evt_r_1",
-      })
+      }),
+      expect.anything()
     )
 
     // Duplicate WS redelivery with the same originEventId is deduplicated cleanly.
     await getBus().dispatchInboundFull({ ...reactionEvt })
+    await getBus().flushInboundTurns()
     expect(dispatchTriggerMock).toHaveBeenCalledTimes(1)
 
     // Durable recovery replays the unsettled reaction workflow receipt cleanly.
@@ -735,7 +765,8 @@ describe("ConnectorBus workflow trigger fan-out", () => {
       expect.objectContaining({
         workflowId: "wf_lark_react",
         occurrenceKey: "system:lark:bot_1:evt_r_1",
-      })
+      }),
+      expect.anything()
     )
   })
 })

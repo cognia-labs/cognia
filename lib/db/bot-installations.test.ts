@@ -5,6 +5,7 @@ import "fake-indexeddb/auto"
 import type { PluginBotCredentialSlot } from "@cognia/plugin-contract/types/plugin/plugin-bot"
 
 import {
+  botInstallationWorkspaceId,
   getBotInstallation,
   holdBotInstallationForSetup,
   installBot,
@@ -195,19 +196,20 @@ describe("botInstallations", () => {
     expect(await updateBotInstallation("boti_missing", { status: "disabled" })).toBeUndefined()
   })
 
-  it("includes account-wide installations in a workspace query", async () => {
-    await installBot(input({ id: "boti_acct", now: NOW }))
-    await installBot(
-      input({ id: "boti_ws1", scope: { kind: "workspace", workspaceId: "ws_1" }, now: NOW + 1 })
+  it("names the workspace of either scope kind, and none for an account-wide Bot", async () => {
+    const account = await installBot(input({ id: "boti_acct" }))
+    const workspace = await installBot(
+      input({ id: "boti_ws", scope: { kind: "workspace", workspaceId: "ws_1" } })
     )
-    await installBot(
-      input({ id: "boti_ws2", scope: { kind: "workspace", workspaceId: "ws_2" }, now: NOW + 2 })
+    const project = await installBot(
+      input({ id: "boti_pr", scope: { kind: "project", projectId: "ws_2" } })
     )
 
-    const ids = (await listBotInstallations({ workspaceId: "ws_1" })).map((r) => r.id)
-    // An account-scoped Bot is armed everywhere, so omitting it would say it is
-    // not running here when it is.
-    expect(ids).toEqual(["boti_ws1", "boti_acct"])
+    expect([account, workspace, project].map(botInstallationWorkspaceId)).toEqual([
+      undefined,
+      "ws_1",
+      "ws_2",
+    ])
   })
 
   it("filters by definition and status", async () => {

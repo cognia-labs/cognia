@@ -24,8 +24,9 @@ import {
   failBotDelivery,
   markBotDeliveryRunning,
   parkBotDelivery,
+  UNDELIVERED_BOT_STATUSES,
 } from "@/lib/db/bot-event-deliveries"
-import type { BotEventDeliveryRow, BotRunPublication } from "@/lib/db/bot-types"
+import type { BotDeliveryStatus, BotEventDeliveryRow, BotRunPublication } from "@/lib/db/bot-types"
 import {
   appendRunEventInsideTransaction,
   getExecutionRun,
@@ -49,7 +50,11 @@ import { NEEDS_APPROVAL_STATUS } from "@/lib/ai/agent/execution/permissions/unat
 import { UNATTENDED_PARK_TTL_MS } from "@/lib/ai/agent/execution/permissions/unattended-park"
 import { startManagedExecutionClock } from "@/lib/execution/execution-clock"
 import { expireRunInterruptFromSource } from "@/lib/execution/run-control"
-import { readBotTriggerState, writeBotTriggerState } from "@/lib/db/bot-installations"
+import {
+  botInstallationWorkspaceId,
+  readBotTriggerState,
+  writeBotTriggerState,
+} from "@/lib/db/bot-installations"
 import { resolveBotExecutionComposition, resolveBotPolicy } from "@/lib/bot/policy/ceilings"
 import { projectBotComposition } from "@/lib/bot/composition/project-bot-composition"
 import { defaultsFromConfigSchema, resolveBotConfig } from "@/lib/bot/config/resolve-effective"
@@ -84,6 +89,7 @@ import { appendBotRunLog, appendBotRunProgress } from "./journal"
 import { publishStagedBotRunEvent } from "./run-publication"
 import { unlessAborted } from "@/lib/utils/abort"
 import { clearPendingPark } from "./host-step"
+import { cancelLiveBotRun, registerLiveBotRun } from "./live-runs"
 import { bindImPresentationForBotDelivery } from "./im-presentation"
 import { beginBotOutboundRun } from "@/lib/policy/action-review/configured-grants"
 import { resolveVerifiedBotOriginThread } from "./origin-thread"
@@ -171,33 +177,50 @@ export function botRunId(deliveryId: string): string {
   return `run_bot_${deliveryId}`
 }
 
-/** Live runs, so a control command can stop one. */
-const liveRuns = new Map<string, AbortController>()
-const liveInstallations = new Map<string, string>()
-
-export function cancelLiveBotInstallation(installationId: string): void {
-  for (const [runId, owner] of liveInstallations) {
-    if (owner === installationId) cancelLiveBotRun(runId)
-  }
-}
-
-export function getLiveBotRunSignal(runId: string): AbortSignal | undefined {
-  return liveRuns.get(runId)?.signal
-}
-
-/** Abort a running Bot run. Returns false when it is not running here. */
-export function cancelLiveBotRun(runId: string): boolean {
-  const controller = liveRuns.get(runId)
-  if (!controller) return false
-  controller.abort()
-  return true
-}
-
-/** Cancel a fixed accepted set first; late engine writes cannot undo the durable fence. */
+/** Cancel one delivery, or everything the installation has accepted, dead letters included. */
 export async function cancelAcceptedBotDeliveries(
   installationId: string,
   deliveryId?: string,
   operationId?: string
+): Promise<number> {
+  return cancelBotDeliveries(installationId, {
+    ...(deliveryId ? { deliveryId } : {}),
+    ...(operationId ? { operationId } : {}),
+    statuses: [...UNDELIVERED_BOT_STATUSES, "deadletter"],
+  })
+}
+
+/**
+ * Cancel the undelivered work a change to the installation drops: these
+ * deliveries, or all of them. A dead letter is not work any more and stays for
+ * the person to look at.
+ */
+export async function cancelUndeliveredBotWork(
+  installationId: string,
+  deliveryIds?: readonly string[]
+): Promise<number> {
+  const only = deliveryIds && new Set(deliveryIds)
+  if (only?.size === 0) return 0
+  return cancelBotDeliveries(installationId, {
+    statuses: UNDELIVERED_BOT_STATUSES,
+    ...(only ? { only } : {}),
+  })
+}
+
+/** Cancel a fixed accepted set first; late engine writes cannot undo the durable fence. */
+async function cancelBotDeliveries(
+  installationId: string,
+  {
+    deliveryId,
+    operationId,
+    statuses,
+    only,
+  }: {
+    deliveryId?: string
+    operationId?: string
+    statuses: readonly BotDeliveryStatus[]
+    only?: ReadonlySet<string>
+  }
 ): Promise<number> {
   const db = getDb()
   const expiredRootInterrupts: Array<{ runId: string; interruptId: string }> = []
@@ -230,17 +253,14 @@ export async function cancelAcceptedBotDeliveries(
           })()
         : db.botEventDeliveries
             .where("[installationId+status]")
-            .anyOf(
-              (["pending", "leased", "running", "parked", "failed", "deadletter"] as const).map(
-                (status) => [installationId, status]
-              )
-            )
+            .anyOf(statuses.map((status) => [installationId, status]))
             .toArray()
       const accepted = (await candidates).filter(
         (row) =>
           !row.syncedFromHost &&
           (!deliveryId || row.id === deliveryId) &&
-          !["succeeded", "dismissed"].includes(row.status)
+          statuses.includes(row.status) &&
+          (!only || only.has(row.id))
       )
       const now = Date.now()
       for (const row of accepted) {
@@ -432,12 +452,6 @@ export async function cancelBotRun(runId: string): Promise<boolean> {
   for (const row of rows.filter((item) => !item.syncedFromHost))
     cancelled = (await cancelAcceptedBotDeliveries(row.installationId, row.id)) > 0 || cancelled
   return cancelled
-}
-
-/** Test-only: drop every live registration. */
-export function __resetLiveBotRunsForTesting(): void {
-  liveRuns.clear()
-  liveInstallations.clear()
 }
 
 export type BotRunOutcome =
@@ -671,6 +685,7 @@ export async function runBotDelivery(input: RunBotDeliveryInput): Promise<BotRun
   const now = input.now ?? Date.now
   const { delivery } = input
   let resolved = input.resolved
+  const workspaceId = botInstallationWorkspaceId(resolved.installation)
   const runId = botRunId(delivery.id)
   const ts = now()
 
@@ -690,10 +705,7 @@ export async function runBotDelivery(input: RunBotDeliveryInput): Promise<BotRun
   // workspace is restored, and events after the restore run again. A run
   // already started (a re-entry, a resumed park) finishes.
   if (!existing) {
-    const archived = await findArchivedWorkspace([
-      resolved.installation.projectId,
-      resolved.installation.workspaceId,
-    ])
+    const archived = await findArchivedWorkspace([workspaceId])
     if (archived) {
       const error = archivedWorkspaceRunMessage(archived)
       await dismissBotDelivery(delivery.id, error, ts)
@@ -727,9 +739,7 @@ export async function runBotDelivery(input: RunBotDeliveryInput): Promise<BotRun
           currentRevision: 0,
           startedAt: ts,
           updatedAt: ts,
-          ...(resolved.installation.projectId
-            ? { projectId: resolved.installation.projectId }
-            : {}),
+          ...(workspaceId ? { projectId: workspaceId } : {}),
           ...(delivery.envelope.actor?.principalId || delivery.envelope.actor?.id
             ? {
                 initiator: {
@@ -812,8 +822,7 @@ export async function runBotDelivery(input: RunBotDeliveryInput): Promise<BotRun
   const event = await eventWithTimedTriggerState(resolved, delivery, runId, ts)
 
   const controller = new AbortController()
-  liveRuns.set(runId, controller)
-  liveInstallations.set(runId, resolved.installation.id)
+  const unregisterLiveRun = registerLiveBotRun(runId, resolved.installation.id, controller)
   const abort = () => controller.abort()
   input.signal?.addEventListener("abort", abort, { once: true })
   if (input.signal?.aborted) controller.abort()
@@ -870,7 +879,7 @@ export async function runBotDelivery(input: RunBotDeliveryInput): Promise<BotRun
   const step = createBotStepApi({
     runId,
     signal: controller.signal,
-    ...(resolved.installation.projectId ? { projectId: resolved.installation.projectId } : {}),
+    ...(workspaceId ? { projectId: workspaceId } : {}),
     ...(input.stepDeps ? { deps: input.stepDeps } : {}),
   })
 
@@ -1184,10 +1193,7 @@ export async function runBotDelivery(input: RunBotDeliveryInput): Promise<BotRun
       ? { status: "unavailable", runId, error: message }
       : { status: "failed", runId, error: message }
   } finally {
-    if (liveRuns.get(runId) === controller) {
-      liveRuns.delete(runId)
-      liveInstallations.delete(runId)
-    }
+    unregisterLiveRun()
     // A parked intent recorded by a cross-process host call must not outlive
     // the attempt that recorded it: a stale entry would park the next entry.
     clearPendingPark(runId)

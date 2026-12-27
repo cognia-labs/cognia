@@ -11,6 +11,7 @@ import { __resetBotsForTesting, registerBot } from "@/lib/plugin/registries/bot-
 
 import {
   awaitsBotRegistration,
+  botNotRunnableReason,
   botSetupRequirements,
   isRunnableBot,
   resolveInstalledBot,
@@ -149,6 +150,23 @@ describe("resolveInstalledBot", () => {
     expect(resolved?.definition.workflow).toBe("wf_1")
     expect("team" in (resolved?.definition ?? {})).toBe(false)
     expect("prompt" in (resolved?.definition ?? {})).toBe(false)
+  })
+})
+
+describe("botNotRunnableReason", () => {
+  it("names the first thing that stops the installation here", async () => {
+    const installation = await installPluginBot(pluginDef(), {}, jest.fn())
+    const resolved = await resolveInstalledBot(installation)
+    const reason = (overrides: Partial<typeof installation>, bot = resolved) =>
+      botNotRunnableReason({ ...installation, ...overrides }, bot)
+
+    expect(reason({})).toBeUndefined()
+    expect(reason({}, null)).toBe("not_ready")
+    expect(reason({ paused: true }, null)).toBe("paused")
+    expect(reason({ status: "needs_setup", paused: true })).toBe("needs_setup")
+    expect(reason({ status: "disabled", paused: true })).toBe("disabled")
+    // Another machine's row says so first: nothing here can be changed about it.
+    expect(reason({ status: "disabled", syncedFromHost: true })).toBe("runs_elsewhere")
   })
 })
 

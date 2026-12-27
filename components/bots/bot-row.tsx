@@ -17,7 +17,7 @@
 
 import { useTranslations } from "next-intl"
 
-import { botRowNeedsAttention, type BotConsoleRow } from "@/lib/bot/console/bot-rows"
+import { botRowNeedsAttention, botRowStatus, type BotConsoleRow } from "@/lib/bot/console/bot-rows"
 import { cn } from "@/lib/utils"
 
 import { BotExecutorIcon, BotOrphanBadge, BotStatusDot } from "./bot-visuals"
@@ -51,7 +51,7 @@ export function BotRowButton({ row, selected, onSelect }: BotRowButtonProps) {
       )}
       <span className="min-w-0 flex-1">
         <span className="flex items-center gap-1.5">
-          <BotStatusDot status={row.status} />
+          <BotStatusDot status={botRowStatus(row)} />
           <span className="min-w-0 flex-1 truncate text-sm font-medium">{row.name}</span>
           {needsAttention ? (
             <span

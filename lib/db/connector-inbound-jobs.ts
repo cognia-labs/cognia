@@ -6,6 +6,7 @@
  * lease recovery, and terminal-event retention compaction.
  */
 
+import Dexie from "dexie"
 import { mergeTelegramAlbumEdit } from "@/lib/connectors/adapters/telegram/album"
 import type { ActiveRunDispatchMode } from "@cognia/plugin-contract/types/connectors/policy"
 import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
@@ -18,6 +19,7 @@ import {
   isNewerInboundEdit,
   mutationConversationMatches,
   isAuthorizedInboundEdit,
+  withInboundEdit,
 } from "@/lib/connectors/inbound-revision"
 
 const PENDING_STATUSES = new Set<ConnectorInboundJobRow["status"]>(["queued", "steering"])
@@ -56,6 +58,31 @@ function compactTerminalEvent(
   return compacted as NormalizedInboundEvent
 }
 
+/** What a finished row keeps of its payload; observers still owed the message need all of it. */
+function terminalPayload(
+  row: ConnectorInboundJobRow,
+  options: { retainRecoveryChannelData?: boolean } = {}
+): Pick<ConnectorInboundJobRow, "event" | "pendingEdit"> {
+  if (row.automationFanOut?.state === "pending")
+    return { event: row.event, pendingEdit: row.pendingEdit }
+  return {
+    event: compactTerminalEvent(row.event, options),
+    pendingEdit: row.pendingEdit && compactTerminalEvent(row.pendingEdit, options),
+  }
+}
+
+/** Two rows of one instant follow the platform's own counter: 9 before 10. */
+const messageIdOrder = new Intl.Collator("en", { numeric: true })
+function byIdentity(a: ConnectorInboundJobRow, b: ConnectorInboundJobRow): number {
+  return (
+    messageIdOrder.compare(a.sourceMessageId, b.sourceMessageId) ||
+    (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+  )
+}
+function byArrival(a: ConnectorInboundJobRow, b: ConnectorInboundJobRow): number {
+  return a.receivedAt - b.receivedAt || a.createdAt - b.createdAt || byIdentity(a, b)
+}
+
 /** Lease fencing token proving a mutation belongs to the current claim attempt (L04). */
 export interface ConnectorInboundJobClaimFence {
   leaseOwner: string
@@ -87,21 +114,7 @@ async function updateTerminalJob(
       }
       await db.connectorInboundJobs.update(id, {
         ...changes,
-        event:
-          current.automationFanOut?.state === "pending"
-            ? current.event
-            : compactTerminalEvent(current.event, options),
-        pendingEdit: current.pendingEdit
-          ? compactTerminalEvent(current.pendingEdit, options)
-          : undefined,
-        pendingEditsBySender: current.pendingEditsBySender
-          ? Object.fromEntries(
-              Object.entries(current.pendingEditsBySender).map(([sender, edit]) => [
-                sender,
-                compactTerminalEvent(edit, options),
-              ])
-            )
-          : undefined,
+        ...terminalPayload(current, options),
       })
       return true
     })
@@ -213,7 +226,7 @@ export async function ensureConnectorInboundJob(
         const candidate =
           current.matrixEditRevisions !== undefined
             ? selectMatrixEdit(current, event.sender.remoteUserId)
-            : (current.pendingEditsBySender?.[event.sender.remoteUserId] ?? current.pendingEdit)
+            : current.pendingEdit
         const promoted = {
           ...row,
           matrixEditRevisions: current.matrixEditRevisions,
@@ -291,6 +304,10 @@ export async function recordConnectorInboundRecall(
           await db.connectorInboundJobs.update(job.id, {
             recalledAt: now,
             ...mutationStamp(job, now),
+            ...(job.automationFanOut?.state === "pending" &&
+            job.automationFanOut.handedOffAt === undefined
+              ? settledFanOut(job, now, { cancelled: true })
+              : {}),
           })
         }
         if (
@@ -342,7 +359,7 @@ export async function findConnectorInboundMutation(
       const candidate =
         job.matrixEditRevisions !== undefined
           ? selectMatrixEdit(job, event.sender.remoteUserId)
-          : (job.pendingEditsBySender?.[event.sender.remoteUserId] ?? job.pendingEdit)
+          : job.pendingEdit
       return {
         ...job,
         pendingEdit:
@@ -488,7 +505,7 @@ export async function listPendingConnectorInboundJobs(
     .equals(conversationKey)
     .filter((row) => PENDING_STATUSES.has(row.status))
     .toArray()
-  return rows.sort((a, b) => a.receivedAt - b.receivedAt || a.createdAt - b.createdAt)
+  return rows.sort(byArrival)
 }
 
 export async function countPendingConnectorInboundJobs(conversationKey: string): Promise<number> {
@@ -500,7 +517,7 @@ export async function listRecoverableConnectorInboundJobs(): Promise<ConnectorIn
     .connectorInboundJobs.where("status")
     .anyOf("queued", "steering")
     .toArray()
-  return rows.sort((a, b) => a.receivedAt - b.receivedAt || a.createdAt - b.createdAt)
+  return rows.sort(byArrival)
 }
 
 export async function updateConnectorInboundJobPayload(
@@ -561,9 +578,7 @@ export async function claimNextConnectorInboundJob(
         .filter((row) => PENDING_STATUSES.has(row.status))
         .toArray()
         .then((rows) => {
-          const next = rows.sort(
-            (a, b) => a.receivedAt - b.receivedAt || a.createdAt - b.createdAt
-          )[0]
+          const next = rows.sort(byArrival)[0]
           if (!next) return undefined
           const now = options.now ?? Date.now()
           const claimed: ConnectorInboundJobRow = {
@@ -745,21 +760,7 @@ export async function recoverStaleConnectorInboundJobs(
           leaseOwner: undefined,
           leaseExpiresAt: undefined,
           updatedAt: now,
-          event:
-            fresh.automationFanOut?.state === "pending"
-              ? fresh.event
-              : compactTerminalEvent(fresh.event, { retainRecoveryChannelData: true }),
-          pendingEdit: fresh.pendingEdit
-            ? compactTerminalEvent(fresh.pendingEdit, { retainRecoveryChannelData: true })
-            : undefined,
-          pendingEditsBySender: fresh.pendingEditsBySender
-            ? Object.fromEntries(
-                Object.entries(fresh.pendingEditsBySender).map(([sender, edit]) => [
-                  sender,
-                  compactTerminalEvent(edit, { retainRecoveryChannelData: true }),
-                ])
-              )
-            : undefined,
+          ...terminalPayload(fresh, { retainRecoveryChannelData: true }),
         })
         return true
       })
@@ -933,7 +934,7 @@ export async function dismissConnectorInboundJobRecovery(
     status: "dismissed",
     recoveryReason: "operator_dismissed",
     updatedAt: now,
-    event: compactTerminalEvent(current.event),
+    ...terminalPayload(current),
   }))
   if (!dismissed) return false
   await reconcileRemovedRecoveryJobs([dismissed], "Inbound recovery dismissed by operator", now)
@@ -1058,53 +1059,183 @@ export async function acceptConnectorAutomationFanOut(
   })
 }
 
+const TERMINAL_STATUSES = new Set<ConnectorInboundJobRow["status"]>([
+  "completed",
+  "history_only",
+  "dismissed",
+  "failed",
+  "recovery_required",
+])
+
+/** The row once nothing is owed to its observers; `cancelled` when a recall got there first. */
+function settledFanOut(
+  row: ConnectorInboundJobRow,
+  now: number,
+  options: { cancelled?: true } = {}
+): Partial<ConnectorInboundJobRow> {
+  const { retryInstallationIds: _retry, retryAt: _retryAt, ...receipt } = row.automationFanOut!
+  const automationFanOut = { ...receipt, state: "settled" as const, ...options }
+  const completesJob = receipt.completeJobOnSettle && COMPLETABLE_STATUSES.has(row.status)
+  const status = !completesJob ? row.status : options.cancelled ? "history_only" : "completed"
+  return {
+    automationFanOut,
+    ...(completesJob
+      ? {
+          status,
+          leaseOwner: undefined,
+          leaseExpiresAt: undefined,
+          ...(options.cancelled ? { recoveryReason: "source_recalled" } : {}),
+        }
+      : {}),
+    ...(TERMINAL_STATUSES.has(status)
+      ? terminalPayload(
+          { ...row, automationFanOut },
+          { retainRecoveryChannelData: status === "recovery_required" }
+        )
+      : {}),
+    updatedAt: now,
+  }
+}
+
 export async function settleConnectorAutomationFanOut(id: string): Promise<void> {
   const db = getDb()
   await db.transaction("rw", db.connectorInboundJobs, async () => {
     const row = await db.connectorInboundJobs.get(id)
-    if (!row?.automationFanOut) return
-    const completeJob =
-      row.automationFanOut.completeJobOnSettle && COMPLETABLE_STATUSES.has(row.status)
-    const terminal =
-      completeJob ||
-      ["completed", "history_only", "dismissed", "failed", "recovery_required"].includes(row.status)
-    await db.connectorInboundJobs.update(id, {
-      automationFanOut: { ...row.automationFanOut, state: "settled" },
-      ...(completeJob
-        ? {
-            status: "completed",
-            leaseOwner: undefined,
-            leaseExpiresAt: undefined,
-            pendingEdit: row.pendingEdit ? compactTerminalEvent(row.pendingEdit) : undefined,
-            pendingEditsBySender: row.pendingEditsBySender
-              ? Object.fromEntries(
-                  Object.entries(row.pendingEditsBySender).map(([sender, edit]) => [
-                    sender,
-                    compactTerminalEvent(edit),
-                  ])
-                )
-              : undefined,
-          }
-        : {}),
-      ...(terminal ? { event: compactTerminalEvent(row.event) } : {}),
-      updatedAt: Date.now(),
+    if (row?.automationFanOut?.state !== "pending") return
+    await db.connectorInboundJobs.update(id, settledFanOut(row, Date.now()))
+  })
+}
+
+/** What the observers are handed: the message as it stands now, and who still needs it. */
+export interface ConnectorAutomationHandOff {
+  event: NormalizedInboundEvent
+  taken: { workflows?: true; bots?: true }
+  retryInstallationIds?: string[]
+}
+
+/**
+ * Take a message for its observers, at the moment they are handed it. The
+ * record decides, so an edit or a recall that arrived while it was queued
+ * counts: an edited message is handed over as edited, and a recalled one is
+ * settled here instead. `undefined` when nothing is owed any more.
+ */
+export async function beginConnectorAutomationHandOff(
+  id: string,
+  now = Date.now()
+): Promise<ConnectorAutomationHandOff | undefined> {
+  return withDbReopenRetry(() => {
+    const db = getDb()
+    return db.transaction("rw", db.connectorInboundJobs, async () => {
+      const row = await db.connectorInboundJobs.get(id)
+      const receipt = row?.automationFanOut
+      if (!row || receipt?.state !== "pending") return undefined
+      if (row.recalledAt !== undefined) {
+        // What the observers started before the recall keeps running.
+        await db.connectorInboundJobs.update(
+          id,
+          settledFanOut(row, now, receipt.handedOffAt === undefined ? { cancelled: true } : {})
+        )
+        return undefined
+      }
+      if (receipt.handedOffAt === undefined)
+        await db.connectorInboundJobs.update(id, {
+          automationFanOut: { ...receipt, handedOffAt: now },
+        })
+      return {
+        event:
+          row.pendingEdit &&
+          isAuthorizedInboundEdit(row.pendingEdit, row.event.sender?.remoteUserId)
+            ? withInboundEdit(row.event, row.pendingEdit)
+            : row.event,
+        taken: receipt.taken ?? {},
+        ...(receipt.retryInstallationIds
+          ? { retryInstallationIds: receipt.retryInstallationIds }
+          : {}),
+      }
     })
   })
 }
 
+/** Keep a hand-off that did not reach everyone: who has the message, and who is still owed it. */
+export async function deferConnectorAutomationFanOut(
+  id: string,
+  owed: Pick<
+    NonNullable<ConnectorInboundJobRow["automationFanOut"]>,
+    "taken" | "retryInstallationIds" | "retryAt"
+  >
+): Promise<void> {
+  const db = getDb()
+  await db.transaction("rw", db.connectorInboundJobs, async () => {
+    const receipt = (await db.connectorInboundJobs.get(id))?.automationFanOut
+    if (receipt?.state !== "pending") return
+    const { retryAt: _retryAt, ...kept } = receipt
+    await db.connectorInboundJobs.update(id, { automationFanOut: { ...kept, ...owed } })
+  })
+}
+
+/**
+ * Write a system event's record and the receipt its workflows are owed.
+ * Called inside the transaction that marks the event as seen, so there is no
+ * moment where it is seen and nobody owes it a run. `undefined` when it is
+ * recorded already or the conversation takes no automation now.
+ */
+export async function acceptConnectorSystemEvent(
+  event: NormalizedInboundEvent,
+  now: number
+): Promise<ConnectorInboundJobRow | undefined> {
+  const db = getDb()
+  // Not the message id: an adapter builds that itself for a gesture. Without
+  // a platform event id every delivery is its own occurrence.
+  const platformMessageId = `${event.conversationKey}\u001fsystem:${event.originEventId ?? crypto.randomUUID()}`
+  const id = inboundJobId(event.adapterId, platformMessageId)
+  if (await db.connectorInboundJobs.get(id)) return undefined
+  await db.connectorInboundJobs.add({
+    id,
+    adapterId: event.adapterId,
+    platformMessageId,
+    sourceMessageId: event.messageId,
+    conversationKey: event.conversationKey,
+    event,
+    dispatchMode: "queue",
+    // No responder answers a gesture; only the receipt is outstanding.
+    status: "completed",
+    attempts: 0,
+    receivedAt: Number.isFinite(event.timestamp) ? event.timestamp : now,
+    createdAt: now,
+    updatedAt: now,
+  })
+  if (!(await acceptConnectorAutomationFanOut(id))) return undefined
+  return db.connectorInboundJobs.get(id)
+}
+
+/**
+ * The messages observers are still owed, in the order they were accepted.
+ * Reads the pending receipts only, however long the history is. Rows `ready`
+ * refuses do not count towards `limit`, so they never hide the ones behind
+ * them; it is asked in the final order.
+ */
 export async function listPendingConnectorAutomationFanOuts(
   limit = 100,
   excludeIds: ReadonlySet<string> = new Set(),
   ready: (row: ConnectorInboundJobRow) => boolean = () => true
 ): Promise<ConnectorInboundJobRow[]> {
-  return getDb()
-    .connectorInboundJobs.filter(
-      (row) =>
-        row.automationFanOut?.state === "pending" &&
-        row.recalledAt === undefined &&
-        !excludeIds.has(row.id) &&
-        ready(row)
-    )
-    .limit(limit)
-    .toArray()
+  const owed: ConnectorInboundJobRow[] = []
+  // The index orders rows of one millisecond by their key, as text.
+  let sameInstant: ConnectorInboundJobRow[] = []
+  const take = () => {
+    for (const row of sameInstant.sort(byArrival))
+      if (owed.length < limit && ready(row)) owed.push(row)
+    sameInstant = []
+  }
+  await getDb()
+    .connectorInboundJobs.where("[automationFanOut.state+createdAt]")
+    .between(["pending", Dexie.minKey], ["pending", Dexie.maxKey])
+    .until(() => owed.length >= limit)
+    .each((row) => {
+      if (excludeIds.has(row.id)) return
+      if (sameInstant.length > 0 && sameInstant[0].createdAt !== row.createdAt) take()
+      sameInstant.push(row)
+    })
+  take()
+  return owed
 }

@@ -271,8 +271,8 @@ describe("syncBotTriggerSchedules", () => {
   it("attributes the task to the workspace the installation belongs to", async () => {
     await syncBotTriggerSchedules(
       resolved([{ id: "daily", kind: "schedule", cron: "0 9 * * *" }], {
-        scope: { kind: "project", projectId: "proj_1" },
-        projectId: "proj_1",
+        scope: { kind: "workspace", workspaceId: "proj_1" },
+        workspaceId: "proj_1",
       })
     )
 

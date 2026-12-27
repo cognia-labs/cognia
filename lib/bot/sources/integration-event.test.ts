@@ -10,10 +10,8 @@ import type {
   PluginBotTriggerDef,
 } from "@cognia/plugin-contract/types/plugin/plugin-bot"
 import type { IntegrationEventEnvelope } from "@cognia/plugin-contract/types/plugin/plugin-integration"
-import { enqueueBotDelivery } from "@/lib/db/bot-event-deliveries"
-import { buildBotEventEnvelope } from "@/lib/bot/events/envelope"
 
-import { dispatchIntegrationEventToBots } from "./integration-event"
+import { dispatchIntegrationEventToBots, resolveIntegrationEventBots } from "./integration-event"
 
 const NOW = "2026-09-05T09:00:00.000Z"
 
@@ -98,9 +96,17 @@ describe("dispatchIntegrationEventToBots", () => {
   it("makes a redelivered webhook the same event", async () => {
     await install("acct_a")
     await dispatchIntegrationEventToBots(event())
-    await dispatchIntegrationEventToBots(event({ id: "ie_2" }))
+    await dispatchIntegrationEventToBots(event({ receivedAt: "2026-01-01T00:00:09.000Z" }))
 
     expect(await getDb().botEventDeliveries.count()).toBe(1)
+  })
+
+  it("delivers each event of a webhook that carries several", async () => {
+    await install("acct_a")
+    await dispatchIntegrationEventToBots(event())
+    await dispatchIntegrationEventToBots(event({ id: "ie_2" }))
+
+    expect(await getDb().botEventDeliveries.count()).toBe(2)
   })
 
   it("keeps the same provider delivery ID independent across two accounts", async () => {
@@ -138,85 +144,6 @@ describe("dispatchIntegrationEventToBots", () => {
     expect(delivery.eventId.length).toBeLessThanOrEqual(100)
   })
 
-  it("keeps the new identity namespace disjoint from valid legacy provider IDs", async () => {
-    await install("acct_a")
-    const original = event({ pluginId: "v2", integrationId: "integration", deliveryId: "new-id" })
-    const oldProviderId = JSON.stringify([
-      original.pluginId,
-      original.integrationId,
-      original.accountId,
-      original.deliveryId,
-    ])
-    const legacy = await enqueueBotDelivery({
-      envelope: buildBotEventEnvelope({
-        source: "integration",
-        sourceRecordId: `v2:${oldProviderId}`,
-        type: original.eventType,
-        installationId: "boti_1",
-        triggerId: "opened",
-        occurredAt: Date.parse(NOW),
-        payload: {},
-        binding: { integrationAccountId: "acct_a" },
-      }),
-    })
-    const [fresh] = (await dispatchIntegrationEventToBots(original)).enqueued
-    expect(fresh.id).not.toBe(legacy.id)
-    expect(await getDb().botEventDeliveries.count()).toBe(2)
-  })
-
-  it.each(["pending", "succeeded"] as const)(
-    "reuses a %s legacy delivery and its run identity on projection recovery",
-    async (status) => {
-      await install("acct_a")
-      const original = event()
-      const legacy = await enqueueBotDelivery({
-        envelope: buildBotEventEnvelope({
-          source: "integration",
-          sourceRecordId: `${original.pluginId}:${original.deliveryId}`,
-          type: original.eventType,
-          installationId: "boti_1",
-          triggerId: "opened",
-          occurredAt: Date.parse(NOW),
-          payload: original.payload,
-          binding: { integrationAccountId: "acct_a" },
-        }),
-      })
-      await getDb().botEventDeliveries.update(legacy.id, { status, runId: "existing-run" })
-      const [replayed] = (await dispatchIntegrationEventToBots(original)).enqueued
-      expect(replayed).toMatchObject({
-        id: legacy.id,
-        eventId: legacy.eventId,
-        runId: "existing-run",
-        status,
-      })
-      expect(await getDb().botEventDeliveries.count()).toBe(1)
-    }
-  )
-
-  it("does not borrow a legacy event identity belonging to another account", async () => {
-    await install("acct_a", "a")
-    await install("acct_b", "b")
-    const original = event()
-    const legacy = await enqueueBotDelivery({
-      envelope: buildBotEventEnvelope({
-        source: "integration",
-        sourceRecordId: `${original.pluginId}:${original.deliveryId}`,
-        type: original.eventType,
-        installationId: "b",
-        triggerId: "opened",
-        occurredAt: Date.parse(NOW),
-        payload: original.payload,
-        binding: { integrationAccountId: "acct_b" },
-      }),
-    })
-    const [newAccount] = (await dispatchIntegrationEventToBots(original)).enqueued
-    expect(newAccount.eventId).not.toBe(legacy.eventId)
-    const [replayed] = (await dispatchIntegrationEventToBots(event({ accountId: "acct_b" })))
-      .enqueued
-    expect(replayed.id).toBe(legacy.id)
-    expect(await getDb().botEventDeliveries.count()).toBe(2)
-  })
-
   it("projects the actor without claiming a verified identity", async () => {
     await install("acct_a")
     const [row] = (await dispatchIntegrationEventToBots(event())).enqueued
@@ -249,6 +176,16 @@ describe("dispatchIntegrationEventToBots", () => {
     await install("acct_a")
     const [row] = (await dispatchIntegrationEventToBots(event())).enqueued
     expect(row.envelope.provenance).toEqual({ selfProduced: false, depth: 0 })
+  })
+})
+
+describe("resolveIntegrationEventBots", () => {
+  it("names the installations a dispatch would reach and enqueues nothing", async () => {
+    await install("acct_a", "a")
+    await install("acct_b", "b")
+    const recipients = await resolveIntegrationEventBots(event())
+    expect(recipients.deliveries.map((delivery) => delivery.installationId)).toEqual(["a"])
+    expect(await getDb().botEventDeliveries.count()).toBe(0)
   })
 })
 

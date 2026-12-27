@@ -483,18 +483,20 @@ export function createBotStepApi(input: {
       assertLive(signal, runId)
       // The answer to a request this Bot sent is a stored message, not a
       // delivery: nothing arrives that could start this Bot a second time.
-      const answer = await peerReplyEvent(waitInput.key, waiter.installationId, now())
-      if (answer) await closeBotEventWait(runId, now())
-      const reply = answer ?? (await takeBotEventReply(waiter, wait, now()))
+      // One instant for the read and the deadline: the read closes a wait whose
+      // time is up, so a reply taken by the runner between the two is not lost.
+      const at = now()
+      const answer = await peerReplyEvent(waitInput.key, waiter.installationId, at)
+      if (answer) await closeBotEventWait(runId, at)
+      const reply = answer ?? (await takeBotEventReply(waiter, wait, at))
       if (reply) {
         await completeBotRunStep(runId, name, reply, now())
         await journal("step.completed", name, { eventId: reply.eventId })
         return reply
       }
-      if (now() >= deadline) {
+      if (at >= deadline) {
         // Resolving to null rather than throwing: "it never came" is an
         // ordinary branch for a Bot that is watching something.
-        await closeBotEventWait(runId, now())
         await completeBotRunStep(runId, name, null, now())
         await journal("step.completed", name, { timedOut: true })
         return null

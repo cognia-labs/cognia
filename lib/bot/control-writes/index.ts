@@ -104,6 +104,7 @@ export {
   type BotWriteRoute,
 }
 export { BotControlTargetMissingError, MANUAL_RUN_EVENT_TYPE } from "./local"
+export { BotManualRunUnavailableError } from "./local"
 export type { RunBotManuallyInput, RunBotManuallyResult, SetTriggerArmedInput } from "./local"
 export { botWriteIdempotencyKey } from "./remote"
 
@@ -128,7 +129,12 @@ export {
   uninstallBotInstallation,
   updateBotConfig,
 } from "./lifecycle"
-export type { BotExecutionRouteInput, InstallBotFromCatalogInput } from "./lifecycle"
+export type {
+  BotExecutionRouteInput,
+  BotSettingChangeOptions,
+  InstallBotFromCatalogInput,
+} from "./lifecycle"
+export { BotWorkAffectedError, type AffectedBotWork } from "./affected-work"
 export { canWriteBotLifecycle, resolveBotLifecycleWriteAvailability } from "./route"
 
 export { resolveBotAutomationAvailability } from "./route"

@@ -7,6 +7,9 @@ import {
   claimNextConnectorInboundJob,
   completeConnectorInboundJob,
   acceptConnectorAutomationFanOut,
+  acceptConnectorSystemEvent,
+  beginConnectorAutomationHandOff,
+  deferConnectorAutomationFanOut,
   settleConnectorAutomationFanOut,
   listPendingConnectorAutomationFanOuts,
   countPendingConnectorInboundJobs,
@@ -967,4 +970,199 @@ it("does not revoke a concurrent claim after a failed claim attempt", async () =
     markConnectorInboundJobRecoveryRequired(job.id, "control_command_failed", { pendingOnly: true })
   ).resolves.toBe(false)
   expect(await getDb().connectorInboundJobs.get(job.id)).toEqual(winner)
+})
+
+describe("work owed to observers", () => {
+  const recallOf = (messageId: string) => ({
+    ...event(`recall-${messageId}`, 2),
+    kind: "delete" as const,
+    replacesMessageId: messageId,
+  })
+  const owed = async (messageId: string, options: { answered?: boolean; now?: number } = {}) => {
+    const job = await enqueueConnectorInboundJob(event(messageId, 1), "queue", {
+      now: options.now ?? 1,
+    })
+    await acceptConnectorAutomationFanOut(job.id, { completeJobOnSettle: !options.answered })
+    if (options.answered) await completeConnectorInboundJob(job.id, { now: options.now ?? 1 })
+    return job.id
+  }
+
+  it("cancels a recalled message nobody was handed, with the recall, and lets retention take it", async () => {
+    const answered = await owed("answered", { answered: true })
+    const observed = await owed("observed")
+    await recordConnectorInboundRecall(recallOf("answered"), 10)
+    await recordConnectorInboundRecall(recallOf("observed"), 10)
+    expect(await listPendingConnectorAutomationFanOuts()).toEqual([])
+    expect(await getDb().connectorInboundJobs.get(answered)).toMatchObject({
+      status: "completed",
+      recalledAt: 10,
+      automationFanOut: { state: "settled", cancelled: true },
+    })
+    // It had no other consumer, so it is history, not work to resume.
+    expect(await getDb().connectorInboundJobs.get(observed)).toMatchObject({
+      status: "history_only",
+      recoveryReason: "source_recalled",
+      automationFanOut: { state: "settled", cancelled: true },
+    })
+    expect(await listRecoverableConnectorInboundJobs()).toEqual([])
+    expect(await beginConnectorAutomationHandOff(answered)).toBeUndefined()
+
+    // The evidence of the recall stays for the history window, then goes.
+    await sweepTerminalConnectorInboundJobs({ now: 10 + INBOUND_HISTORY_RETENTION_MS - 1 })
+    expect(await getDb().connectorInboundJobs.get(answered)).toBeDefined()
+    await sweepTerminalConnectorInboundJobs({ now: 10 + INBOUND_HISTORY_RETENTION_MS })
+    expect(await getDb().connectorInboundJobs.get(answered)).toBeUndefined()
+    expect(await getDb().connectorInboundJobs.get(observed)).toBeUndefined()
+  })
+
+  it("does not call a message cancelled once it was handed over", async () => {
+    const id = await owed("handed", { answered: true })
+    expect((await beginConnectorAutomationHandOff(id, 5))?.event.plainText).toBe("handed")
+    await recordConnectorInboundRecall(recallOf("handed"), 10)
+    expect((await getDb().connectorInboundJobs.get(id))?.automationFanOut).toMatchObject({
+      state: "pending",
+      handedOffAt: 5,
+    })
+    // A retry after the recall hands nothing over again, and closes the receipt.
+    expect(await beginConnectorAutomationHandOff(id, 20)).toBeUndefined()
+    const receipt = (await getDb().connectorInboundJobs.get(id))?.automationFanOut
+    expect(receipt).toMatchObject({ state: "settled", handedOffAt: 5 })
+    expect(receipt?.cancelled).toBeUndefined()
+  })
+
+  it("hands over an edited message as it reads now, after the responder finished too", async () => {
+    const id = await owed("edited")
+    await recordConnectorInboundEdit({
+      ...event("edited", 3),
+      kind: "edit",
+      replacesMessageId: "edited",
+      segments: [{ type: "text", text: "corrected" }],
+      plainText: "corrected",
+      raw: { edited: true },
+    })
+    await completeConnectorInboundJob(id)
+    const handOff = await beginConnectorAutomationHandOff(id)
+    expect(handOff?.event).toMatchObject({
+      messageId: "edited",
+      plainText: "corrected",
+      segments: [{ type: "text", text: "corrected" }],
+      raw: { edited: true },
+    })
+    expect(handOff?.event.kind ?? "create").toBe("create")
+    await settleConnectorAutomationFanOut(id)
+    const settled = await getDb().connectorInboundJobs.get(id)
+    expect(settled?.event).not.toHaveProperty("raw")
+    expect(settled?.pendingEdit).not.toHaveProperty("raw")
+  })
+
+  it("reads owed messages in the order they were accepted, then limits", async () => {
+    // Accepted in one millisecond: the platform's counter decides, not the text of the id.
+    for (const id of ["10", "9", "11"]) await owed(id, { answered: true, now: 100 })
+    await owed("2", { answered: true, now: 101 })
+    await owed("30", { answered: true, now: 99 })
+    const names = (rows: ConnectorInboundJobRow[]) => rows.map((row) => row.sourceMessageId)
+    expect(names(await listPendingConnectorAutomationFanOuts())).toEqual([
+      "30",
+      "9",
+      "10",
+      "11",
+      "2",
+    ])
+    expect(names(await listPendingConnectorAutomationFanOuts(2))).toEqual(["30", "9"])
+    // A full page that is not ready hides nothing behind it.
+    expect(
+      names(
+        await listPendingConnectorAutomationFanOuts(
+          1,
+          new Set(),
+          (row) => row.sourceMessageId === "2"
+        )
+      )
+    ).toEqual(["2"])
+  })
+
+  it("orders messages of one second by the platform's counter for the responder too", async () => {
+    for (const id of ["10", "9"])
+      await enqueueConnectorInboundJob(event(id, 1_000), "queue", { now: 5 })
+    const names = (rows: ConnectorInboundJobRow[]) => rows.map((row) => row.sourceMessageId)
+    expect(names(await listRecoverableConnectorInboundJobs())).toEqual(["9", "10"])
+    expect(names(await listPendingConnectorInboundJobs("lark:lk-1:oc-1:omt-1"))).toEqual([
+      "9",
+      "10",
+    ])
+    const claimed = await claimNextConnectorInboundJob("lark:lk-1:oc-1:omt-1", {
+      leaseOwner: "a",
+      leaseMs: 1_000,
+    })
+    expect(claimed?.sourceMessageId).toBe("9")
+  })
+
+  it("reads no history when nothing is owed", async () => {
+    const template = await getDb().connectorInboundJobs.get(await owed("settled"))
+    await getDb().connectorInboundJobs.clear()
+    await getDb().connectorInboundJobs.bulkAdd(
+      Array.from({ length: 300 }, (_, index) => ({
+        ...template!,
+        id: `settled-${index}`,
+        platformMessageId: `settled-${index}`,
+        automationFanOut: { state: "settled" as const, acceptedAt: 1 },
+      }))
+    )
+    let read = 0
+    const count = <T>(row: T) => {
+      read += 1
+      return row
+    }
+    getDb().connectorInboundJobs.hook("reading", count)
+    try {
+      expect(await listPendingConnectorAutomationFanOuts()).toEqual([])
+      expect(read).toBe(0)
+      await getDb().connectorInboundJobs.update("settled-7", {
+        automationFanOut: { state: "pending", acceptedAt: 1 },
+      })
+      read = 0
+      expect(await listPendingConnectorAutomationFanOuts()).toHaveLength(1)
+      expect(read).toBe(1)
+    } finally {
+      getDb().connectorInboundJobs.hook("reading").unsubscribe(count)
+    }
+  })
+
+  it("keeps who already has the message and who is still owed it", async () => {
+    const id = await owed("partly", { answered: true })
+    await beginConnectorAutomationHandOff(id, 5)
+    await deferConnectorAutomationFanOut(id, {
+      taken: { workflows: true },
+      retryInstallationIds: ["late"],
+      retryAt: 50,
+    })
+    expect(await beginConnectorAutomationHandOff(id, 60)).toMatchObject({
+      taken: { workflows: true },
+      retryInstallationIds: ["late"],
+    })
+    await settleConnectorAutomationFanOut(id)
+    expect((await getDb().connectorInboundJobs.get(id))?.automationFanOut).toEqual({
+      state: "settled",
+      acceptedAt: 1,
+      handedOffAt: 5,
+      taken: { workflows: true },
+    })
+  })
+
+  it("records a system event once per platform event and never as responder work", async () => {
+    const gesture = {
+      ...event("gesture", 1),
+      kind: "system" as const,
+      systemKind: "reaction_added" as const,
+      originEventId: "evt-1",
+    }
+    const job = await acceptConnectorSystemEvent(gesture, 5)
+    expect(job).toMatchObject({ automationFanOut: { state: "pending", acceptedAt: 5 } })
+    expect(await acceptConnectorSystemEvent(gesture, 6)).toBeUndefined()
+    expect(
+      await acceptConnectorSystemEvent({ ...gesture, originEventId: "evt-2" }, 7)
+    ).toBeDefined()
+    expect(await listRecoverableConnectorInboundJobs()).toEqual([])
+    expect(await listPendingConnectorAutomationFanOuts()).toHaveLength(2)
+  })
 })

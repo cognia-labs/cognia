@@ -136,6 +136,15 @@ describe("inbound-ledger", () => {
     )
   })
 
+  it("keeps a delivered message under one identity, and every other id as given", async () => {
+    const key = "telegram:adp_1:-100"
+    expect(await recordInbound("adp_1", "-100:42", "outbound", key)).toBe(true)
+    expect(await recordInbound("adp_1", "42", "outbound", key)).toBe(false)
+    expect(await isInboundRecorded("adp_1", "-200:42", "outbound", key)).toBe(false)
+    expect(await recordInbound("adp_1", "-100:42", "inbound", key)).toBe(true)
+    expect(await isInboundRecorded("adp_1", "42", "inbound", key)).toBe(false)
+  })
+
   it("maps a lost check-then-add race (ConstraintError) to the duplicate result", async () => {
     // Force the read-side duplicate check to miss so both calls reach `.add`
     // for the same primary key — deterministically reproducing two concurrent

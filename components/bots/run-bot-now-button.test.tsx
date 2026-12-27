@@ -213,12 +213,29 @@ describe("RunBotNowButton", () => {
     // Starting its schedule instead would run work under a payload that
     // trigger never expects.
     render(
-      <RunBotNowButton row={row({ triggers: [{ id: "n", kind: "schedule", armed: true }] })} />
+      <RunBotNowButton
+        row={row({
+          triggers: [{ id: "n", kind: "schedule", armed: true }],
+          manualRunRefusal: "no_manual_trigger",
+        })}
+      />
     )
     expect(screen.getByTestId("bot-run-now")).toBeDisabled()
     expect(screen.getByTestId("bot-run-now-blocked")).toHaveTextContent(
       "declares no manual trigger"
     )
+  })
+
+  it.each([
+    ["disabled", "This Bot is switched off. Enable it to run it."],
+    ["needs_setup", "This Bot's setup is not finished, so it cannot run yet."],
+    ["paused", "This Bot is paused. Resume intake to run it."],
+    ["not_ready", "The plugin behind this Bot has not loaded here yet."],
+    ["runs_elsewhere", "Another machine runs this Bot. Start it there."],
+  ] as const)("is off with the reason the command would refuse for (%s)", (refusal, text) => {
+    render(<RunBotNowButton row={row({ manualRunRefusal: refusal })} />)
+    expect(screen.getByTestId("bot-run-now")).toBeDisabled()
+    expect(screen.getByTestId("bot-run-now-blocked")).toHaveTextContent(text)
   })
 
   it("refuses an orphan with its own reason", () => {

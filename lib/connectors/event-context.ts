@@ -11,7 +11,10 @@ import {
   getConnectorConversationState,
   refreshConnectorConversationDeliveryTarget,
 } from "@/lib/db/connector-conversation-state"
+import { acceptConnectorSystemEvent } from "@/lib/db/connector-inbound-jobs"
+import type { ConnectorInboundJobRow } from "@/lib/db/connector-types"
 import { isInboundRecorded, recordInbound } from "@/lib/db/inbound-ledger"
+import { wasDeliveredByUs } from "./delivered-messages"
 import { recordOutboundDeliveryStatus } from "@/lib/db/outbound-jobs"
 
 /** One projection for atomic interaction capture and ordinary system audit. */
@@ -41,10 +44,36 @@ export function capturedSystemAuditKind(event: NormalizedInboundEvent): AuditKin
     : undefined
 }
 
+/** What became of a system event at intake. */
+export type SystemEventCapture =
+  /** Seen before, or refused: nothing more to do. */
+  | { accepted: false }
+  /** `job` is the record its workflows are owed a run from, when there is one. */
+  | { accepted: true; job?: ConnectorInboundJobRow }
+
+/**
+ * Whether the event's target message is one of ours. `undefined` for a kind
+ * that has no target, or an event that names none.
+ */
+export async function systemTargetDeliveredByUs(
+  event: NormalizedInboundEvent
+): Promise<boolean | undefined> {
+  const kind = event.systemKind
+  const target = event.replacesMessageId ?? event.replyTo?.messageId
+  if ((kind !== "reaction_added" && kind !== "reaction_removed" && kind !== "poke") || !target)
+    return undefined
+  return wasDeliveredByUs(event.adapterId, event.conversationKey, target)
+}
+
+/**
+ * Take a system event in. The mark that says "seen" and the record its
+ * workflows are owed a run from commit together: once this resolves the
+ * transport may be told, whatever the workflows take.
+ */
 export async function captureSystemDeliveryContext(
   event: NormalizedInboundEvent,
   options?: { onDeliveryConfirmed?: (conversationKey: string) => void }
-): Promise<boolean> {
+): Promise<SystemEventCapture> {
   // Reconciliation is durable/idempotent independently of best-effort observers.
   // Apply before occurrence dedup so a prior downstream failure cannot lose evidence.
   const confirmed = event.deliveryStatus
@@ -62,33 +91,41 @@ export async function captureSystemDeliveryContext(
       /* observational callback */
     }
   }
-  if (!event.originEventId) return true
-  if (!Number.isFinite(event.timestamp) || event.timestamp > Date.now() + 60_000) return false
-  const db = getDb(),
-    dedup = `system:${event.originEventId}`
+  const owesWorkflows = isConnectorSystemEventKind(event.systemKind)
+  if (!event.originEventId && !owesWorkflows) return { accepted: true }
+  const db = getDb()
+  const recordWork = async (): Promise<SystemEventCapture> => {
+    const job = owesWorkflows ? await acceptConnectorSystemEvent(event, Date.now()) : undefined
+    return { accepted: true, ...(job ? { job } : {}) }
+  }
+  if (!event.originEventId)
+    return db.transaction("rw", db.connectorInboundJobs, db.conversationOverrides, recordWork)
+  // A reply window or a consent is kept by its time; one from the future would
+  // outlast every real one. Any other event is taken whatever this clock says.
+  if (
+    (event.passiveEvent || event.deliveryPermissionChange) &&
+    (!Number.isFinite(event.timestamp) || event.timestamp > Date.now() + 60_000)
+  )
+    return { accepted: false }
+  const dedup = `system:${event.originEventId}`
   return db.transaction(
     "rw",
     db.connectorConversationStates,
     db.inboundLedger,
     db.connectorAudit,
-    async () => {
+    db.connectorInboundJobs,
+    db.conversationOverrides,
+    async (): Promise<SystemEventCapture> => {
       if (await isInboundRecorded(event.adapterId, dedup, "inbound", event.conversationKey))
-        return false
+        return { accepted: false }
       const kind = capturedSystemAuditKind(event)
       if (kind) {
-        const target = event.replacesMessageId ?? event.replyTo?.messageId
-        const reaction =
-          event.systemKind === "reaction_added" || event.systemKind === "reaction_removed"
-        const delivered =
-          reaction && target
-            ? await isInboundRecorded(event.adapterId, target, "outbound", event.conversationKey)
-            : undefined
         await appendAudit({
           adapterId: event.adapterId,
           conversationKey: event.conversationKey,
           kind,
           at: Date.now(),
-          fields: systemEventAuditFields(event, delivered),
+          fields: systemEventAuditFields(event, await systemTargetDeliveredByUs(event)),
         })
       }
       const current = await getConnectorConversationState(event.conversationKey)
@@ -108,7 +145,7 @@ export async function captureSystemDeliveryContext(
           },
         })
       await recordInbound(event.adapterId, dedup, "inbound", event.conversationKey)
-      return true
+      return recordWork()
     }
   )
 }

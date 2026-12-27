@@ -22,7 +22,7 @@ import {
   recoverStaleBotAttempts,
   startBotDeliveryRunner,
 } from "./delivery-runner"
-import { __resetLiveBotRunsForTesting } from "./run"
+import { __resetLiveBotRunsForTesting } from "./live-runs"
 
 jest.mock("@/lib/bot/sources/bot-run", () => ({
   dispatchBotRunToBots: jest.fn().mockResolvedValue({}),
@@ -611,6 +611,39 @@ describe("drainBotDeliveries", () => {
     // The row survives, because the waiting run reads its envelope on re-entry.
     expect(await getDb().botEventDeliveries.get("bdl_2")).toMatchObject({
       consumedBy: { runId: "run_bot_bdl_1", step: "ci" },
+    })
+    expect(handler).not.toHaveBeenCalled()
+  })
+
+  it("queues a second reply behind an unread first one instead of spending both on one wait", async () => {
+    const { parkBotDelivery } = await import("@/lib/db/bot-event-deliveries")
+    const handler = jest.fn()
+    await seedInstallation(handler)
+    await enqueueBotDelivery({ envelope: envelope(), now: NOW })
+    await getDb().botEventDeliveries.update("bdl_1", {
+      runId: "run_bot_bdl_1",
+      eventWait: { step: "ci", key: "boti_1::ci:42", deadline: NOW + 60_000 },
+    })
+    await parkBotDelivery("bdl_1", NOW + 20_000, NOW)
+    for (const id of ["2", "3"])
+      await enqueueBotDelivery({
+        envelope: envelope({
+          eventId: `bev_${id}`,
+          deliveryId: `bdl_${id}`,
+          correlation: "boti_1::ci:42",
+        }),
+        now: NOW,
+      })
+
+    const attempts = await drainBotDeliveries({ owner: "host-a", now })
+
+    expect(attempts.map((attempt) => [attempt.deliveryId, attempt.outcome])).toEqual([
+      ["bdl_2", { status: "skipped", reason: "consumed_by_wait" }],
+      ["bdl_3", { status: "skipped", reason: "held_for_wait" }],
+    ])
+    expect(await getDb().botEventDeliveries.get("bdl_3")).toMatchObject({
+      status: "pending",
+      attempts: 0,
     })
     expect(handler).not.toHaveBeenCalled()
   })

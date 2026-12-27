@@ -12,7 +12,7 @@ import { dispatchManualBotRun } from "@/lib/bot/events/dispatch"
 import { buildBotEventEnvelope } from "@/lib/bot/events/envelope"
 import { resolveInstalledBot } from "@/lib/bot/installed-bot"
 import { drainBotDeliveries } from "@/lib/bot/runtime/delivery-runner"
-import { __resetLiveBotRunsForTesting } from "@/lib/bot/runtime/run"
+import { __resetLiveBotRunsForTesting } from "@/lib/bot/runtime/live-runs"
 import { getBotInstallation, installBot } from "@/lib/db/bot-installations"
 import {
   getPeerMessage,

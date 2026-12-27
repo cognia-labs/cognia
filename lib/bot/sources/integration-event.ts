@@ -14,28 +14,27 @@
  * per installation and event).
  */
 
-import { buildBotEventEnvelope, botEventId } from "@/lib/bot/events/envelope"
-import { getDb } from "@/lib/db/schema"
-import { sha256Hex } from "@/lib/share/hash"
-import { dispatchBotEvent, type DispatchBotEventResult } from "@/lib/bot/events/dispatch"
+import { buildBotEventEnvelope } from "@/lib/bot/events/envelope"
+import { integrationEventIdentity } from "@/lib/db/integration-types"
+import {
+  dispatchBotEvent,
+  resolveBotEventRecipients,
+  type BotEventRecipients,
+  type DispatchBotEventInput,
+  type DispatchBotEventResult,
+} from "@/lib/bot/events/dispatch"
 import { externalProvenance } from "@/lib/bot/events/provenance"
 import type { IntegrationEventEnvelope } from "@cognia/plugin-contract/types/plugin/plugin-integration"
+
+export type { BotEventRecipients }
 
 function epochMs(value: string, fallback: number): number {
   const parsed = Date.parse(value)
   return Number.isFinite(parsed) ? parsed : fallback
 }
 
-/**
- * Project one integration event onto the Bot plane.
- *
- * The account id is carried as the routing key so an installation bound to one
- * GitHub account never sees another's events, which is the difference between
- * two teams sharing a Cognia install and two teams reading each other's pull
- * requests.
- */
 export interface DispatchIntegrationEventToBotsOptions {
-  /** Re-route to these installations only (a retry of the unready ones). */
+  /** Route to these installations only: the ones still owed the event. */
   installationIds?: readonly string[]
   /**
    * A retry passes the epoch-ms instant the event was first projected, so an
@@ -46,33 +45,23 @@ export interface DispatchIntegrationEventToBotsOptions {
   installedBefore?: number
 }
 
-export async function dispatchIntegrationEventToBots(
+/**
+ * One integration event as the router takes it, naming no recipient yet.
+ *
+ * The account id is carried as the routing key so an installation bound to one
+ * GitHub account never sees another's events, which is the difference between
+ * two teams sharing a Cognia install and two teams reading each other's pull
+ * requests.
+ */
+function botEventOf(
   event: IntegrationEventEnvelope,
-  options: DispatchIntegrationEventToBotsOptions = {}
-): Promise<DispatchBotEventResult> {
+  options: DispatchIntegrationEventToBotsOptions
+): DispatchBotEventInput {
   const now = Date.now()
   const integrationAccountId = event.accountId
-  const legacySourceId = `${event.pluginId}:${event.deliveryId}`
-  const legacy = await getDb()
-    .botEventDeliveries.where("eventId")
-    .equals(botEventId("integration", legacySourceId))
-    .toArray()
-  // An unfinished projection may have already admitted work before the
-  // identity upgrade. Keep those run/step identities for this exact account.
-  const hasLegacy = legacy.some(
-    (row) =>
-      row.source === "integration" &&
-      row.type === event.eventType &&
-      row.envelope.binding?.integrationAccountId === integrationAccountId
-  )
   const envelope = buildBotEventEnvelope({
     source: "integration",
-    // Provider IDs are scoped to an integration account, not the whole plugin.
-    // A slash cannot start a valid legacy plugin ID. The fixed-size digest
-    // also keeps derived delivery/run IDs within the public RPC contract.
-    sourceRecordId: hasLegacy
-      ? legacySourceId
-      : `/v2/${await sha256Hex(JSON.stringify([event.pluginId, event.integrationId, integrationAccountId, event.deliveryId]))}`,
+    sourceRecordId: integrationEventIdentity(event),
     type: event.eventType,
     // Routing decides the real values. These are placeholders the router
     // overwrites per recipient.
@@ -109,7 +98,7 @@ export async function dispatchIntegrationEventToBots(
 
   const { installationId: _i, triggerId: _t, deliveryId: _d, ...routable } = envelope
 
-  return dispatchBotEvent({
+  return {
     envelope: routable,
     query: {
       source: "integration",
@@ -119,5 +108,20 @@ export async function dispatchIntegrationEventToBots(
     ...(options.installationIds ? { installationIds: options.installationIds } : {}),
     ...(options.installedBefore !== undefined ? { installedBefore: options.installedBefore } : {}),
     now,
-  })
+  }
+}
+
+/** Which Bots the event reaches, without handing it to any of them. */
+export function resolveIntegrationEventBots(
+  event: IntegrationEventEnvelope,
+  options: DispatchIntegrationEventToBotsOptions = {}
+): Promise<BotEventRecipients> {
+  return resolveBotEventRecipients(botEventOf(event, options))
+}
+
+export function dispatchIntegrationEventToBots(
+  event: IntegrationEventEnvelope,
+  options: DispatchIntegrationEventToBotsOptions = {}
+): Promise<DispatchBotEventResult> {
+  return dispatchBotEvent(botEventOf(event, options))
 }

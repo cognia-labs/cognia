@@ -26,6 +26,7 @@ import {
   BotCredentialBindingError,
   BotLifecycleUnavailableError,
   BotNotInstallableError,
+  BotWorkAffectedError,
   bindBotCredential,
   controlBotAutomation,
   setBotInputSlot,
@@ -37,7 +38,9 @@ import {
   setBotOutboundRecipients,
   uninstallBotInstallation,
   updateBotConfig,
+  type AffectedBotWork,
   type BotExecutionRouteInput,
+  type BotSettingChangeOptions,
   type InstallBotFromCatalogInput,
 } from "@/lib/bot/control-writes"
 import {
@@ -89,7 +92,18 @@ export function useBotLifecycleReadiness(): BotLifecycleReadiness {
   return JSON.parse(serialised) as BotLifecycleReadiness
 }
 
+/** A settings change that was not made, because it would drop accepted work. */
+export interface AffectingBotChange {
+  work: AffectedBotWork
+  /** Make the change and drop the work. Settles the question only if it succeeds. */
+  confirm: () => Promise<void>
+  /** Leave the setting as it is. */
+  dismiss: () => void
+}
+
 export interface BotLifecycleActions {
+  /** Set while a `bindCredential` or `setInputSlot` waits for the person's answer. */
+  affecting: AffectingBotChange | null
   /** Keys of the writes in flight, so one row can show its own spinner. */
   pending: ReadonlySet<string>
   /** Resolves to the new installation id, or undefined when it failed. */
@@ -124,6 +138,7 @@ export interface BotLifecycleActions {
 export function useBotLifecycleActions(): BotLifecycleActions {
   const t = useTranslations("bots")
   const [pending, setPending] = useState<ReadonlySet<string>>(() => new Set())
+  const [affecting, setAffecting] = useState<AffectingBotChange | null>(null)
 
   const withPending = useCallback(async <T>(key: string, run: () => Promise<T>): Promise<T> => {
     setPending((current) => new Set(current).add(key))
@@ -217,22 +232,54 @@ export function useBotLifecycleActions(): BotLifecycleActions {
     [report, t, withPending]
   )
 
+  /**
+   * A change that can cost accepted work. The write refuses it with the counts
+   * the first time; `affecting` puts the question to the person, and the same
+   * change goes out again with their answer.
+   */
+  const changeSetting = useCallback(
+    async (
+      key: string,
+      write: (options: BotSettingChangeOptions) => Promise<unknown>,
+      done: string
+    ) => {
+      const attempt = (options: BotSettingChangeOptions): Promise<void> =>
+        withPending(key, async () => {
+          try {
+            await write(options)
+            setAffecting(null)
+            toast.success(done)
+          } catch (error) {
+            if (error instanceof BotWorkAffectedError) {
+              setAffecting({
+                work: error.work,
+                confirm: () => attempt({ cancelAffectedWork: true }),
+                dismiss: () => setAffecting(null),
+              })
+              return
+            }
+            report(error)
+          }
+        })
+      await attempt({})
+    },
+    [report, withPending]
+  )
+
   const bindCredential = useCallback(
-    async (installationId: string, slotId: string, candidate: BotCredentialCandidate | null) => {
-      await withPending(`credential:${slotId}`, async () => {
-        try {
-          await bindBotCredential(
+    (installationId: string, slotId: string, candidate: BotCredentialCandidate | null) =>
+      changeSetting(
+        `credential:${slotId}`,
+        (options) =>
+          bindBotCredential(
             installationId,
             slotId,
-            candidate ? bindingForCandidate(candidate) : null
-          )
-          toast.success(candidate ? t("lifecycle.bound") : t("lifecycle.unbound"))
-        } catch (error) {
-          report(error)
-        }
-      })
-    },
-    [report, t, withPending]
+            candidate ? bindingForCandidate(candidate) : null,
+            options
+          ),
+        candidate ? t("lifecycle.bound") : t("lifecycle.unbound")
+      ),
+    [changeSetting, t]
   )
 
   const controlAutomation = useCallback(
@@ -249,17 +296,13 @@ export function useBotLifecycleActions(): BotLifecycleActions {
     [report, t, withPending]
   )
   const setInputSlot = useCallback(
-    async (installationId: string, triggerId: string, slotId: string | null) => {
-      await withPending(`input:${triggerId}`, async () => {
-        try {
-          await setBotInputSlot(installationId, triggerId, slotId)
-          toast.success(t("automation.inputSaved"))
-        } catch (error) {
-          report(error)
-        }
-      })
-    },
-    [report, t, withPending]
+    (installationId: string, triggerId: string, slotId: string | null) =>
+      changeSetting(
+        `input:${triggerId}`,
+        (options) => setBotInputSlot(installationId, triggerId, slotId, options),
+        t("automation.inputSaved")
+      ),
+    [changeSetting, t]
   )
 
   const setEnabled = useCallback(
@@ -327,6 +370,7 @@ export function useBotLifecycleActions(): BotLifecycleActions {
   return useMemo(
     () => ({
       pending,
+      affecting,
       install,
       saveConfig,
       saveRoute,
@@ -339,6 +383,7 @@ export function useBotLifecycleActions(): BotLifecycleActions {
     }),
     [
       pending,
+      affecting,
       install,
       saveConfig,
       saveRoute,

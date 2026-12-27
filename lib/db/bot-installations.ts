@@ -219,6 +219,11 @@ export type BotInstallationPatch = Partial<
 export interface BotInstallationWriteOptions {
   /** A person's change through the control plane: advances `humanRevision`. */
   humanEdit?: boolean
+  /**
+   * Checked in the write's own transaction, which also covers the
+   * installation's deliveries. A throw leaves the row as it was.
+   */
+  beforeWrite?: (next: BotInstallationRow, previous: BotInstallationRow) => Promise<void>
 }
 
 function nextHumanRevision(
@@ -241,13 +246,16 @@ function nextHumanRevision(
  */
 async function mutateBotInstallationRow(
   id: string,
-  derive: (existing: BotInstallationRow) => BotInstallationRow
+  derive: (existing: BotInstallationRow) => BotInstallationRow,
+  beforeWrite?: BotInstallationWriteOptions["beforeWrite"]
 ): Promise<BotInstallationRow | undefined> {
   const db = getDb()
-  return db.transaction("rw", db.botInstallations, async () => {
+  const tables = [db.botInstallations, ...(beforeWrite ? [db.botEventDeliveries] : [])]
+  return db.transaction("rw", tables, async () => {
     const existing = await db.botInstallations.get(id)
     if (!existing) return undefined
     const next = derive(existing)
+    await beforeWrite?.(next, existing)
     await db.botInstallations.put(next)
     return next
   })
@@ -267,44 +275,52 @@ export async function updateBotInstallation(
   patch: BotInstallationPatchInput,
   options: BotInstallationWriteOptions = {}
 ): Promise<BotInstallationRow | undefined> {
-  const merged = await mutateBotInstallationRow(id, (existing) => {
-    // A placeholder records where the installation went (ADR-0224). An edit
-    // here would not reach the host, and enabling it would run the Bot twice.
-    assertRunsHere("bot-installation", existing.owner)
+  let switchedOff = false
+  const merged = await mutateBotInstallationRow(
+    id,
+    (existing) => {
+      // A placeholder records where the installation went (ADR-0224). An edit
+      // here would not reach the host, and enabling it would run the Bot twice.
+      assertRunsHere("bot-installation", existing.owner)
 
-    const { now, requirements, ...fields } = typeof patch === "function" ? patch(existing) : patch
-    // The type keeps the recipient list out of a patch; a caller that casts
-    // past it is not a person either (ADR-0239).
-    delete (fields as { outboundRecipients?: unknown }).outboundRecipients
-    const next: BotInstallationRow = {
-      ...existing,
-      ...fields,
-      ...nextHumanRevision(existing, options),
-      updatedAt: now ?? Date.now(),
-    }
-    if (fields.scope) {
-      // The denormalized copies exist only so the index can answer
-      // per-workspace queries. Letting them drift from `scope` would hide an
-      // installation from the workspace that owns it.
-      delete next.workspaceId
-      delete next.projectId
-      if (fields.scope.workspaceId) next.workspaceId = fields.scope.workspaceId
-      if (fields.scope.projectId) next.projectId = fields.scope.projectId
-    }
-    if (requirements || fields.credentialBindings || fields.config || fields.status) {
-      next.status = resolveInstallationStatus({
-        requested: next.status,
-        requirements,
-        credentialBindings: next.credentialBindings,
-        config: next.config,
-      })
-    }
-    return next
-  })
+      const { now, requirements, ...fields } = typeof patch === "function" ? patch(existing) : patch
+      // The type keeps the recipient list out of a patch; a caller that casts
+      // past it is not a person either (ADR-0239).
+      delete (fields as { outboundRecipients?: unknown }).outboundRecipients
+      const next: BotInstallationRow = {
+        ...existing,
+        ...fields,
+        ...nextHumanRevision(existing, options),
+        updatedAt: now ?? Date.now(),
+      }
+      if (fields.scope) {
+        // The denormalized copies exist only so the index can answer
+        // per-workspace queries. Letting them drift from `scope` would hide an
+        // installation from the workspace that owns it.
+        delete next.workspaceId
+        delete next.projectId
+        if (fields.scope.workspaceId) next.workspaceId = fields.scope.workspaceId
+        if (fields.scope.projectId) next.projectId = fields.scope.projectId
+      }
+      if (requirements || fields.credentialBindings || fields.config || fields.status) {
+        next.status = resolveInstallationStatus({
+          requested: next.status,
+          requirements,
+          credentialBindings: next.credentialBindings,
+          config: next.config,
+        })
+      }
+      switchedOff = existing.status === "enabled" && next.status !== "enabled"
+      return next
+    },
+    options.beforeWrite
+  )
   if (!merged) return undefined
-  if (merged.status !== "enabled") {
-    const { cancelAcceptedBotDeliveries } = await import("@/lib/bot/runtime/run")
-    await cancelAcceptedBotDeliveries(id)
+  // Only when it goes off: an installation that already was has no work left to
+  // drop, and an edit to it must not take what a person still has to look at.
+  if (switchedOff) {
+    const { cancelUndeliveredBotWork } = await import("@/lib/bot/runtime/run")
+    await cancelUndeliveredBotWork(id)
   }
   await syncSchedules(merged)
   return merged
@@ -440,7 +456,7 @@ export async function setBotInstallationOwner(
   })
   if (!next) return undefined
   if (next.status !== "enabled") {
-    const { cancelLiveBotInstallation } = await import("@/lib/bot/runtime/run")
+    const { cancelLiveBotInstallation } = await import("@/lib/bot/runtime/live-runs")
     cancelLiveBotInstallation(id)
   }
   await syncSchedules(next)
@@ -504,20 +520,23 @@ export async function getBotInstallation(id: string): Promise<BotInstallationRow
   return getDb().botInstallations.get(id)
 }
 
+/**
+ * The workspace an installation belongs to, or undefined for an account-wide
+ * one. A workspace IS a project row, so both scope kinds name the same thing
+ * and every reader asks here instead of choosing a field.
+ */
+export function botInstallationWorkspaceId(
+  installation: Pick<BotInstallationRow, "workspaceId" | "projectId">
+): string | undefined {
+  return installation.projectId ?? installation.workspaceId
+}
+
 export interface ListBotInstallationsQuery {
   definitionId?: string
   status?: BotInstallationStatus
-  workspaceId?: string
-  projectId?: string
 }
 
-/**
- * Installations matching a query, newest first.
- *
- * A workspace query returns the workspace's own installations PLUS the
- * account-wide ones, because an account-scoped Bot is armed everywhere and
- * omitting it would tell a user it is not running when it is.
- */
+/** Installations matching a query, newest first. */
 export async function listBotInstallations(
   query: ListBotInstallationsQuery = {}
 ): Promise<BotInstallationRow[]> {
@@ -526,10 +545,6 @@ export async function listBotInstallations(
     .filter((row) => {
       if (query.definitionId && row.definitionId !== query.definitionId) return false
       if (query.status && row.status !== query.status) return false
-      if (query.projectId && row.projectId && row.projectId !== query.projectId) return false
-      if (query.workspaceId && row.workspaceId && row.workspaceId !== query.workspaceId) {
-        return false
-      }
       return true
     })
     .sort((a, b) => b.updatedAt - a.updatedAt)

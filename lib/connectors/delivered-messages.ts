@@ -21,8 +21,16 @@
  * plugin's reply to one is then placed by the platform, if it can be.
  */
 
+import { CONVERSATION_KEY_SEP } from "@cognia/plugin-contract/types/connectors/event"
+
 import { getDb } from "@/lib/db/schema"
-import { isInboundRecorded, listRecordedIds, recordInbound } from "@/lib/db/inbound-ledger"
+import {
+  isInboundRecorded,
+  listRecordedIds,
+  messageIdInConversation,
+  recordInbound,
+} from "@/lib/db/inbound-ledger"
+import { mutationConversationMatches } from "./inbound-revision"
 
 export const DELIVERED_LEDGER_NAMESPACE = "outbound" as const
 /**
@@ -72,7 +80,9 @@ export async function landedChatsOf(adapterId: string, conversationKey: string):
 
 /**
  * `true` when `platformMessageId` was delivered by us into `conversationKey`.
- * Never throws (a Dexie failure reads as "unknown", i.e. `false`).
+ * A key without a thread covers the chat's threads: a Telegram or Matrix
+ * reaction names the chat only, whichever topic the message is in. Never
+ * throws (a Dexie failure reads as "unknown", i.e. `false`).
  */
 export async function wasDeliveredByUs(
   adapterId: string,
@@ -81,12 +91,33 @@ export async function wasDeliveredByUs(
 ): Promise<boolean> {
   if (!adapterId || !conversationKey || !platformMessageId) return false
   try {
-    return await isInboundRecorded(
-      adapterId,
-      platformMessageId,
-      DELIVERED_LEDGER_NAMESPACE,
-      conversationKey
+    if (
+      await isInboundRecorded(
+        adapterId,
+        platformMessageId,
+        DELIVERED_LEDGER_NAMESPACE,
+        conversationKey
+      )
     )
+      return true
+    const threads = `${conversationKey}${CONVERSATION_KEY_SEP}`
+    const suffix = `#${messageIdInConversation(conversationKey, platformMessageId)}`
+    const inThread = await getDb()
+      .inboundLedger.where("[adapterId+namespace+platformMessageId]")
+      .between(
+        [adapterId, DELIVERED_LEDGER_NAMESPACE, threads],
+        [adapterId, DELIVERED_LEDGER_NAMESPACE, `${threads}\uffff`]
+      )
+      .filter(
+        (row) =>
+          row.platformMessageId.endsWith(suffix) &&
+          mutationConversationMatches(
+            conversationKey,
+            row.platformMessageId.slice(0, -suffix.length)
+          )
+      )
+      .first()
+    return inThread !== undefined
   } catch {
     return false
   }

@@ -785,6 +785,16 @@ export interface ConnectorInboundJobRow {
     acceptedAt: number
     /** This observer was the source job's only consumer when intake was accepted. */
     completeJobOnSettle?: true
+    /** When the observers were first handed the message. A later recall undoes nothing they started. */
+    handedOffAt?: number
+    /** The sender withdrew the message before any observer was handed it. */
+    cancelled?: true
+    /** The observers that already have the message; a retry leaves them out. */
+    taken?: { workflows?: true; bots?: true }
+    /** Bots whose plugin had not registered yet: the only ones a retry offers the message to. */
+    retryInstallationIds?: string[]
+    /** Not offered again before this time. */
+    retryAt?: number
   }
   id: string
   adapterId: string
@@ -801,8 +811,6 @@ export interface ConnectorInboundJobRow {
   recalledAt?: number
   /** Latest edit while the create is waiting to enter the transcript. */
   pendingEdit?: NormalizedInboundEvent
-  /** Matrix candidates remain separate until the original author's identity is known. */
-  pendingEditsBySender?: Record<string, NormalizedInboundEvent>
   /** Retained Matrix replacement candidates, including superseded revisions. */
   matrixEditRevisions?: Record<string, NormalizedInboundEvent>
   matrixRedactedEditIds?: string[]

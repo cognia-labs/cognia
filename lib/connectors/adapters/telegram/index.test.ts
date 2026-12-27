@@ -183,6 +183,42 @@ describe("createTelegramAdapter", () => {
     expect(emitted[0].messageId).toBe("1")
   })
 
+  it("emits every change of a replaced reaction under the update that made it", async () => {
+    let polls = 0
+    mockInvoke.mockImplementation(async () => {
+      polls += 1
+      if (polls > 1) return new Promise(() => undefined)
+      return makeOkUpdateResp([
+        {
+          update_id: 9,
+          message_reaction: {
+            chat: { id: 111, type: "private" },
+            message_id: 4,
+            user: { id: 111, first_name: "Alice" },
+            date: 1000000,
+            old_reaction: [{ type: "emoji", emoji: "👀" }],
+            new_reaction: [{ type: "emoji", emoji: "👍" }],
+          },
+        },
+      ])
+    })
+    const adapter = createTelegramAdapter({
+      id: "tg-react",
+      displayName: "Test Bot",
+      transport: "longpoll",
+      botToken: async () => "TOKEN",
+      selfId: "987654321",
+    })
+    const { ctx, emitted } = makeCtx()
+    await adapter.start(ctx)
+    await new Promise((r) => setTimeout(r, 30))
+    await adapter.stop()
+    expect(emitted.map((event) => [event.systemKind, event.originEventId])).toEqual([
+      ["reaction_removed", "9:reaction_removed:👀"],
+      ["reaction_added", "9:reaction_added:👍"],
+    ])
+  })
+
   it.each(["message", "album"])(
     "replays an unconfirmed %s after a storage outage",
     async (kind) => {

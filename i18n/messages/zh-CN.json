@@ -7058,15 +7058,24 @@
     "actions": {
       "refresh": "刷新"
     },
+    "affectedWork": {
+      "body": "以下任务来自你要替换的账户，或正在使用它。它们会停止，且无法重试：",
+      "cancel": "保留原设置",
+      "confirm": "更改并丢弃任务",
+      "queued": "{count, plural, other {# 个等待运行的事件}}",
+      "running": "{count, plural, other {# 个正在进行的运行}}",
+      "title": "这项更改会丢弃已接受的任务",
+      "waiting": "{count, plural, other {# 个等待回复或审批的运行}}"
+    },
     "attentionCount": "{count, plural, =1 {1 项需要处理} other {# 项需要处理}}",
     "automation": {
-      "bindingHelp": "更改账户或输入槽位会取消已接受任务。",
+      "bindingHelp": "更改账户或输入槽位，会丢弃依赖旧账户的已接受任务。如果有这样的任务，会先征求你的确认。",
       "cancel": "取消已接受任务",
       "cancelDelivery": "取消",
       "cancelDone": "已取消已接受任务",
       "error": {
         "invalidBinding": "请为此槽位选择一个账户。",
-        "invalidInput": "请为此触发器选择已声明的凭据槽位。",
+        "invalidInput": "请选择这个触发器能监听的槽位。",
         "missingSlot": "此凭据槽位已不可用。",
         "wrongAccount": "请选择与此槽位匹配的账户。",
         "wrongStrategy": "请选择使用所需登录方式的账户。"
@@ -7126,10 +7135,15 @@
       "description": "这个 Bot 背后的队列。一条从未跑起来的投递，在别处看不到任何运行记录。",
       "emptyBody": "还没有任何东西投递给这个 Bot。武装一个触发器，或者手动跑一次。",
       "emptyTitle": "没有投递",
+      "failedTitle": "{count, plural, other {# 条已放弃}}",
       "previousRun": "上次运行",
+      "recentTitle": "最近",
       "replay": "重试",
       "retryQueued": "重试已排队",
       "retryRun": "重试运行",
+      "showMore": "显示更多",
+      "showMoreFailedAria": "显示更多已放弃的投递",
+      "showMoreRecentAria": "显示更多最近的投递",
       "status": {
         "deadletter": "已放弃",
         "dismissed": "已作废",
@@ -7392,9 +7406,17 @@
       "needsAttention": "需要处理"
     },
     "run": {
-      "blockedNoTrigger": "这个 Bot 没有声明手动触发器，手动运行无处归属。",
+      "blocked": {
+        "disabled": "这个 Bot 已停用。启用后才能运行。",
+        "needs_setup": "这个 Bot 还没有配置完成，暂时无法运行。",
+        "no_manual_trigger": "这个 Bot 没有声明手动触发器，手动运行无处归属。",
+        "not_ready": "提供这个 Bot 的插件还没有在本机加载完成。",
+        "paused": "这个 Bot 已暂停。恢复接收后才能运行。",
+        "runs_elsewhere": "这个 Bot 在另一台机器上运行，请到那里启动。"
+      },
       "blockedOrphan": "已经没有定义可以运行了。",
       "label": "立即运行",
+      "refused": "没有启动运行",
       "trigger": "手动操作"
     },
     "runs": {
@@ -7451,6 +7473,12 @@
       "everyHours": "每 {value} 小时",
       "everyMinutes": "每 {value} 分钟",
       "everySeconds": "每 {value} 秒",
+      "inputProblem": {
+        "unbound": "收不到任何事件：它的输入槽位还没有连接账户。",
+        "unchosen": "收不到任何事件：有多个账户都可以作为输入，请选择一个。",
+        "undeclared": "收不到任何事件：它的输入槽位已不在这个 Bot 的定义里，请另选一个。",
+        "wrong_kind": "收不到任何事件：输入槽位里的账户不是它能监听的类型。"
+      },
       "kind": {
         "derivedState": "状态变化",
         "event": "事件",
@@ -7461,6 +7489,8 @@
       }
     },
     "triggers": {
+      "deafItem": "{trigger}：{reason}",
+      "deafTitle": "还不能接收事件",
       "description": "什么会唤醒这个 Bot。关闭的触发器同样列出，好让「没有定时」和「定时被关了」不会看起来一样。",
       "emptyBody": "这个 Bot 没有声明任何触发器，只能由手动运行启动。",
       "emptyTitle": "没有触发器",
@@ -7477,8 +7507,10 @@
       "title": "卸载 {name}？"
     },
     "write": {
+      "alreadyFinished": "这次运行已经结束。",
       "alreadyQueued": "这次运行已经在排队了。",
       "alreadyReplayed": "已有重试任务，或这条投递无法重试。",
+      "alreadyRunning": "这次运行已经在进行中。",
       "armed": "触发器已武装",
       "disarmed": "触发器已关闭",
       "failed": "改动未能保存",
@@ -7506,9 +7538,11 @@
         "vault-locked": "先解锁保险库才能改动。"
       },
       "replayed": "投递已重新排队",
+      "retryInputChanged": "这个事件来自触发器已不再监听的账户，因此无法重试。",
       "retrySubmitted": "重试请求已排队，等待 Host 处理。",
       "retryUnavailable": "请先在所属 Host 上启用此 Bot，并恢复其定义和原运行记录，再重试。",
-      "started": "运行已启动",
+      "runQueued": "运行已排队，有空闲的运行器就会开始。",
+      "runWaiting": "运行已排队，等这个 Bot 当前的任务结束后开始。",
       "submitted": "请求已排队，等待 Host 处理。",
       "unavailable": "这项改动无法从这里进行"
     }

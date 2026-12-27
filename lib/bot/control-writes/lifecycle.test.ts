@@ -7,10 +7,16 @@ import {
   __resetIntegrationRegistryForTesting,
 } from "@/lib/integrations/registry"
 
-import type { PluginBotDef } from "@cognia/plugin-contract/types/plugin/plugin-bot"
+import type {
+  PluginBotDef,
+  PluginBotTriggerDef,
+} from "@cognia/plugin-contract/types/plugin/plugin-bot"
 
 import type { BotCatalogEntry } from "@/lib/bot/console/catalog"
+import { buildBotEventEnvelope } from "@/lib/bot/events/envelope"
+import { enqueueBotDelivery } from "@/lib/db/bot-event-deliveries"
 import { getBotInstallation, installBot, listBotInstallations } from "@/lib/db/bot-installations"
+import type { BotDeliveryStatus } from "@/lib/db/bot-types"
 import { getDb, __resetDbForTesting } from "@/lib/db/schema"
 import { __resetBotsForTesting, registerBot } from "@/lib/plugin/registries/bot-registry"
 
@@ -40,8 +46,8 @@ import { __setBotWriteRouteDepsForTests } from "./route"
 
 const mockRelay = jest.fn()
 const cancelLiveBotInstallation = jest.fn((_installationId: string) => 0)
-jest.mock("@/lib/bot/runtime/run", () => ({
-  ...jest.requireActual("@/lib/bot/runtime/run"),
+jest.mock("@/lib/bot/runtime/live-runs", () => ({
+  ...jest.requireActual("@/lib/bot/runtime/live-runs"),
   cancelLiveBotInstallation: (installationId: string) => cancelLiveBotInstallation(installationId),
 }))
 jest.mock("@/lib/tauri", () => ({
@@ -456,6 +462,19 @@ describe("setBotExecutionRoute", () => {
       expect(stored?.executionRoute).not.toHaveProperty("providerAccountId")
     }
   )
+
+  it("ends no run when the route is saved unchanged", async () => {
+    const row = await installed()
+    const route = { mode: "gateway" as const, providerId: "openai", modelId: "gpt-5" }
+    const saved = await setBotExecutionRoute(row.id, route)
+    cancelLiveBotInstallation.mockClear()
+
+    expect(await setBotExecutionRoute(row.id, { ...route })).toEqual(saved)
+    expect(cancelLiveBotInstallation).not.toHaveBeenCalled()
+
+    await setBotExecutionRoute(row.id, { ...route, modelId: "gpt-5-mini" })
+    expect(cancelLiveBotInstallation).toHaveBeenCalledWith(row.id)
+  })
 
   it("clears a route with null", async () => {
     const row = await installed()
@@ -1190,6 +1209,225 @@ it("pauses intake without disabling and persists a per-trigger input choice", as
   ).rejects.toMatchObject({ code: "bot_credential_binding_invalid" })
 })
 
+describe("changing the account a trigger listens on", () => {
+  const PUSHED: PluginBotTriggerDef = {
+    id: "pushed",
+    kind: "event",
+    source: "integration",
+    types: ["push"],
+    inputCredentialSlot: "repo",
+  }
+  const OPENED: PluginBotTriggerDef = { ...PUSHED, id: "opened", types: ["opened"] }
+  const ASK: PluginBotTriggerDef = { id: "ask", kind: "interaction", inputCredentialSlot: "chat" }
+
+  async function installed() {
+    register(
+      definition({
+        triggers: [PUSHED, OPENED, ASK, { id: "nightly", kind: "schedule", cron: "0 9 * * *" }],
+        requires: {
+          credentials: [
+            { id: "repo", label: "Repository" },
+            { id: "other", label: "Other repository", optional: true },
+            { id: "chat", label: "Chat", integration: "slack", optional: true },
+          ],
+        },
+      })
+    )
+    await getDb().integrationAccounts.put({
+      id: "iacc_2",
+      pluginId: "acme",
+      integrationId: "github",
+      enabled: true,
+    } as never)
+    return installBot({
+      definitionId: "acme:digest",
+      definitionSource: "plugin",
+      pinnedVersion: "1.0.0",
+      scope: { kind: "account" },
+      credentialBindings: {
+        repo: { integrationAccountId: "iacc_1" },
+        other: { integrationAccountId: "iacc_2" },
+        chat: { adapterId: "adp_1" },
+      },
+      now: NOW,
+    })
+  }
+
+  /** One accepted delivery of `trigger` that came in on `account`. */
+  async function accept(
+    installationId: string,
+    trigger: PluginBotTriggerDef,
+    record: string,
+    status: BotDeliveryStatus = "pending",
+    account = "iacc_1"
+  ) {
+    const row = await enqueueBotDelivery({
+      envelope: buildBotEventEnvelope({
+        source: trigger.kind === "interaction" ? "connector" : "integration",
+        sourceRecordId: record,
+        type: "push",
+        installationId,
+        triggerId: trigger.id,
+        occurredAt: NOW,
+        payload: {},
+        binding:
+          trigger.kind === "interaction"
+            ? { adapterId: "adp_1", conversationKey: "slack:adp_1:C1" }
+            : { integrationAccountId: account },
+      }),
+    })
+    await getDb().botEventDeliveries.update(row.id, { status })
+    return row.id
+  }
+
+  const statuses = async (ids: Record<string, string>) =>
+    Object.fromEntries(
+      await Promise.all(
+        Object.entries(ids).map(async ([name, id]) => [
+          name,
+          (await getDb().botEventDeliveries.get(id))?.status,
+        ])
+      )
+    )
+
+  it("does nothing at all when the setting is saved unchanged", async () => {
+    const bot = await installed()
+    await setBotInputSlot(bot.id, "pushed", "other")
+    const before = await getBotInstallation(bot.id)
+    const ids = {
+      queued: await accept(bot.id, PUSHED, "queued", "pending", "iacc_2"),
+      running: await accept(bot.id, PUSHED, "running", "running", "iacc_2"),
+      failed: await accept(bot.id, PUSHED, "failed", "deadletter", "iacc_2"),
+    }
+
+    await setBotInputSlot(bot.id, "pushed", "other")
+    await setBotInputSlot(bot.id, "opened", null)
+    await bindBotCredential(bot.id, "other", { integrationAccountId: "iacc_2" })
+
+    expect(await getBotInstallation(bot.id)).toEqual(before)
+    expect(await statuses(ids)).toEqual({
+      queued: "pending",
+      running: "running",
+      failed: "deadletter",
+    })
+  })
+
+  it("says how much work a change would drop, and changes nothing until that is agreed", async () => {
+    const bot = await installed()
+    const ids = {
+      queued: await accept(bot.id, PUSHED, "queued"),
+      retrying: await accept(bot.id, PUSHED, "retrying", "failed"),
+      running: await accept(bot.id, PUSHED, "running", "running"),
+      waiting: await accept(bot.id, PUSHED, "waiting", "parked"),
+    }
+    const before = await statuses(ids)
+
+    await expect(setBotInputSlot(bot.id, "pushed", "other")).rejects.toMatchObject({
+      code: "bot_work_affected",
+      work: { queued: 2, running: 1, waiting: 1 },
+    })
+
+    expect(await getBotInstallation(bot.id)).toEqual(bot)
+    expect(await statuses(ids)).toEqual(before)
+  })
+
+  it("drops only the trigger's own undelivered work, once agreed", async () => {
+    const bot = await installed()
+    const ids = {
+      queued: await accept(bot.id, PUSHED, "queued"),
+      running: await accept(bot.id, PUSHED, "running", "running"),
+      failed: await accept(bot.id, PUSHED, "failed", "deadletter"),
+      otherTrigger: await accept(bot.id, OPENED, "opened"),
+      otherRunning: await accept(bot.id, OPENED, "opened-running", "running"),
+      chat: await accept(bot.id, ASK, "ask", "parked"),
+    }
+
+    const row = await setBotInputSlot(bot.id, "pushed", "other", { cancelAffectedWork: true })
+    const later = await accept(bot.id, PUSHED, "later", "pending", "iacc_2")
+
+    expect(row.triggerInputSlots).toEqual({ pushed: "other" })
+    expect(await statuses({ ...ids, later })).toEqual({
+      queued: "dismissed",
+      running: "dismissed",
+      failed: "deadletter",
+      otherTrigger: "pending",
+      otherRunning: "running",
+      chat: "parked",
+      later: "pending",
+    })
+  })
+
+  it("needs no agreement when nothing is lost", async () => {
+    const bot = await installed()
+    const failed = await accept(bot.id, PUSHED, "failed", "deadletter")
+    const other = await accept(bot.id, OPENED, "opened", "running")
+
+    await setBotInputSlot(bot.id, "pushed", "other")
+
+    expect(await statuses({ failed, other })).toEqual({ failed: "deadletter", other: "running" })
+  })
+
+  it("drops what came in on a rebound account and every run in progress", async () => {
+    const bot = await installed()
+    const ids = {
+      pushed: await accept(bot.id, PUSHED, "queued"),
+      chatQueued: await accept(bot.id, ASK, "chat-queued"),
+      chatRunning: await accept(bot.id, ASK, "chat-running", "running"),
+      failed: await accept(bot.id, PUSHED, "failed", "deadletter"),
+    }
+    const rebind = (options?: { cancelAffectedWork: boolean }) =>
+      bindBotCredential(bot.id, "repo", { integrationAccountId: "iacc_2" }, options)
+
+    await expect(rebind()).rejects.toMatchObject({ work: { queued: 1, running: 1, waiting: 0 } })
+    await rebind({ cancelAffectedWork: true })
+
+    expect(await statuses(ids)).toEqual({
+      pushed: "dismissed",
+      chatQueued: "pending",
+      chatRunning: "dismissed",
+      failed: "deadletter",
+    })
+  })
+
+  it("counts all of it when clearing a slot switches the Bot off", async () => {
+    const bot = await installed()
+    const ids = {
+      chat: await accept(bot.id, ASK, "chat"),
+      failed: await accept(bot.id, ASK, "failed", "deadletter"),
+    }
+
+    await expect(bindBotCredential(bot.id, "repo", null)).rejects.toMatchObject({
+      work: { queued: 1, running: 0, waiting: 0 },
+    })
+    const row = await bindBotCredential(bot.id, "repo", null, { cancelAffectedWork: true })
+
+    expect(row.status).toBe("needs_setup")
+    expect(await statuses(ids)).toEqual({ chat: "dismissed", failed: "deadletter" })
+  })
+
+  it("refuses a slot the trigger cannot listen on, at the write and at install", async () => {
+    const bot = await installed()
+    const invalid = { code: "bot_credential_binding_invalid", reason: "invalidInput" }
+
+    // A chat trigger on the repository, and a repository trigger on the chat.
+    await expect(setBotInputSlot(bot.id, "ask", "repo")).rejects.toMatchObject(invalid)
+    await expect(setBotInputSlot(bot.id, "pushed", "chat")).rejects.toMatchObject(invalid)
+    await expect(setBotInputSlot(bot.id, "nightly", "repo")).rejects.toBeInstanceOf(
+      BotControlTargetMissingError
+    )
+    expect(await getBotInstallation(bot.id)).toEqual(bot)
+
+    await expect(
+      installBotFromCatalog({
+        entry: entry({ triggers: [ASK], slots: [{ id: "repo", label: "Repository" }] }),
+        scope: { kind: "account" },
+        credentialBindings: { repo: { integrationAccountId: "iacc_1" } },
+        triggerInputSlots: { ask: "repo" },
+      })
+    ).rejects.toMatchObject(invalid)
+  })
+})
+
 it.each(["remote", "companion"])(
   "relays automation and input-slot controls only with advertised support: %s",
   async (kind) => {
@@ -1237,7 +1475,25 @@ it.each(["remote", "companion"])(
     await expect(
       bindBotCredential("host", "github", { integrationAccountId: "wrong" })
     ).rejects.toMatchObject({ code: "bot_credential_binding_invalid", reason: "wrongAccount" })
+    // How much work the Host would drop comes back as counts, and the answer to
+    // that goes out as a flag.
+    mockRelay.mockRejectedValueOnce(new Error("Host: [bot_work_affected:3:1:0] refused"))
+    await expect(setBotInputSlot("host", "in", "github")).rejects.toMatchObject({
+      code: "bot_work_affected",
+      work: { queued: 3, running: 1, waiting: 0 },
+    })
     mockRelay.mockResolvedValue({ id: "host", status: "enabled", credentialBindings: {} })
+    for (const change of [
+      () => setBotInputSlot("host", "in", "github", { cancelAffectedWork: true }),
+      () => bindBotCredential("host", "gh", null, { cancelAffectedWork: true }),
+    ]) {
+      await change()
+      expect(mockRelay).toHaveBeenLastCalledWith(
+        "bot_installation_mutate",
+        expect.objectContaining({ cancelAffectedWork: true }),
+        expect.any(Object)
+      )
+    }
     await controlBotAutomation("host", "cancel", "delivery")
     expect(mockRelay).toHaveBeenLastCalledWith(
       "bot_installation_mutate",

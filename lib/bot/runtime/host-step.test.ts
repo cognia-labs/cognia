@@ -10,7 +10,8 @@ import type { InstalledBot } from "@/lib/bot/installed-bot"
 import type { BotEventEnvelopeV1 } from "@cognia/plugin-contract/types/bot/event"
 
 import { BotRunParkedError } from "./step"
-import { __resetLiveBotRunsForTesting, botRunId, runBotDelivery } from "./run"
+import { __resetLiveBotRunsForTesting } from "./live-runs"
+import { botRunId, runBotDelivery } from "./run"
 import {
   clearPendingPark,
   createHostStepApi,

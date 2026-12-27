@@ -18,6 +18,7 @@ import {
   enqueueBotDelivery,
   failBotDelivery,
   handBotReplyToWaitingRun,
+  openBotEventWait,
   isTerminalBotDelivery,
   listBotDeliveries,
   listDueBotDeliveries,
@@ -196,6 +197,49 @@ describe("botEventDeliveries", () => {
     await enqueue("newer", NOW + 2)
     expect((await enqueue("older", NOW + 1)).status).toBe("dismissed")
     expect((await listDueBotDeliveries(10, NOW + 6000)).map((row) => row.id)).toEqual(["newer"])
+  })
+
+  describe("latest follows the order the source accepted the events", () => {
+    const enqueue = (id: string, acceptedAt: number, handedOverAt: number, windowMs = 50) =>
+      enqueueBotDelivery({
+        envelope: envelope({ eventId: id, deliveryId: id, receivedAt: acceptedAt }),
+        concurrencyKey: "same",
+        coalesce: "latest",
+        notBefore: handedOverAt + windowMs,
+        now: handedOverAt,
+      })
+    const statusOf = async (id: string) => (await getDb().botEventDeliveries.get(id))?.status
+
+    it("keeps the newest event when an older one is handed over after it", async () => {
+      await enqueue("newer", NOW + 10, NOW + 100)
+      expect((await enqueue("older", NOW, NOW + 101)).status).toBe("dismissed")
+      expect(await statusOf("newer")).toBe("pending")
+      // The same event delivered twice changes nothing either.
+      await enqueue("older", NOW, NOW + 102)
+      await enqueue("newer", NOW + 10, NOW + 103)
+      expect([await statusOf("newer"), await statusOf("older")]).toEqual(["pending", "dismissed"])
+    })
+
+    it("does not run an older event of a burst whose newest already ran", async () => {
+      await enqueue("newer", NOW + 10, NOW + 100)
+      await getDb().botEventDeliveries.update("newer", {
+        status: "succeeded",
+        settledAt: NOW + 160,
+      })
+      expect(await enqueue("older", NOW, NOW + 500)).toMatchObject({
+        status: "dismissed",
+        lastError: "Superseded by a newer event in the debounce window",
+      })
+    })
+
+    it("still runs a late event that no newer one followed within the window", async () => {
+      await enqueue("newer", NOW + 90, NOW + 100)
+      await getDb().botEventDeliveries.update("newer", {
+        status: "succeeded",
+        settledAt: NOW + 160,
+      })
+      expect((await enqueue("older", NOW, NOW + 500)).status).toBe("pending")
+    })
   })
 
   it("coalesces latest events atomically within the same resource debounce window", async () => {
@@ -959,11 +1003,84 @@ describe("event waits", () => {
     expect(await handBotReplyToWaitingRun("other", NOW + 5)).toBeUndefined()
     expect((await getDb().botEventDeliveries.get("other"))?.status).toBe("pending")
 
-    expect((await handBotReplyToWaitingRun("answer", NOW + 5))?.id).toBe("del_w")
+    expect(await handBotReplyToWaitingRun("answer", NOW + 5)).toBe("consumed")
     expect((await getDb().botEventDeliveries.get("del_w"))?.nextAttemptAt).toBe(NOW + 5)
     // And the run, re-entering its step, accepts exactly what it was handed.
     expect((await takeBotEventReply(waiter, wait, NOW + 6))?.deliveryId).toBe("answer")
     expect((await getDb().botEventDeliveries.get("del_w"))?.eventWait).toBeUndefined()
+  })
+
+  describe("two replies to one wait", () => {
+    beforeEach(async () => {
+      await enqueueBotDelivery({ envelope: envelope({ deliveryId: "del_w" }), now: NOW })
+      await getDb().botEventDeliveries.update("del_w", { runId: waiter.runId, eventWait: wait })
+      await parkBotDelivery("del_w", NOW + 20_000, NOW)
+    })
+
+    it("gives the wait exactly one of two replies handed over at once", async () => {
+      await reply("one")
+      await reply("two", {}, NOW + 1)
+      const outcomes = await Promise.all([
+        handBotReplyToWaitingRun("one", NOW + 5),
+        handBotReplyToWaitingRun("two", NOW + 5),
+      ])
+      expect(outcomes).toEqual(["consumed", "held"])
+      expect(await getDb().botEventDeliveries.get("two")).toMatchObject({ status: "pending" })
+      expect((await getDb().botEventDeliveries.get("two"))?.consumedBy).toBeUndefined()
+
+      // Reading again, after a crash included, returns the same reply.
+      expect((await takeBotEventReply(waiter, wait, NOW + 6))?.deliveryId).toBe("one")
+      expect((await takeBotEventReply(waiter, wait, NOW + 7))?.deliveryId).toBe("one")
+    })
+
+    it("keeps the reply it was handed even when an older one is still queued", async () => {
+      await reply("newer", {}, NOW + 2)
+      await reply("older", {}, NOW + 1)
+      expect(await handBotReplyToWaitingRun("newer", NOW + 5)).toBe("consumed")
+      expect((await takeBotEventReply(waiter, wait, NOW + 6))?.deliveryId).toBe("newer")
+      expect((await getDb().botEventDeliveries.get("older"))?.status).toBe("pending")
+    })
+
+    it("gives the second reply to the next step that waits for it", async () => {
+      await reply("one")
+      await reply("two", {}, NOW + 1)
+      await handBotReplyToWaitingRun("one", NOW + 5)
+      await handBotReplyToWaitingRun("two", NOW + 5)
+      await takeBotEventReply(waiter, wait, NOW + 6)
+      const next = { ...wait, step: "answer-2" }
+      await openBotEventWait(waiter.runId, next, NOW + 7)
+      expect((await takeBotEventReply(waiter, next, NOW + 7))?.deliveryId).toBe("two")
+    })
+
+    it("lets the second reply run on its own once the run has read the first and moved on", async () => {
+      await reply("one")
+      await reply("two", {}, NOW + 1)
+      await handBotReplyToWaitingRun("one", NOW + 5)
+      expect(await handBotReplyToWaitingRun("two", NOW + 5)).toBe("held")
+      const held = await getDb().botEventDeliveries.get("two")
+      expect(held).toMatchObject({ status: "pending", attempts: 0 })
+      await takeBotEventReply(waiter, wait, NOW + 6)
+      expect(await handBotReplyToWaitingRun("two", held!.nextAttemptAt)).toBeUndefined()
+    })
+
+    it.each(["pending", "leased"] as const)(
+      "answers a run that is coming back to its wait (%s)",
+      async (status) => {
+        await getDb().botEventDeliveries.update("del_w", { status })
+        await reply("one")
+        expect(await handBotReplyToWaitingRun("one", NOW + 5)).toBe("consumed")
+        expect((await takeBotEventReply(waiter, wait, NOW + 6))?.deliveryId).toBe("one")
+      }
+    )
+
+    it("closes a wait that timed out, so a reply read later is not lost to it", async () => {
+      expect(await takeBotEventReply(waiter, wait, wait.deadline)).toBeUndefined()
+      expect((await getDb().botEventDeliveries.get("del_w"))?.eventWait).toBeUndefined()
+      // Received in time, looked at only after the step gave up.
+      await reply("in-time", {}, wait.deadline - 1)
+      expect(await handBotReplyToWaitingRun("in-time", wait.deadline + 5)).toBeUndefined()
+      expect((await getDb().botEventDeliveries.get("in-time"))?.status).toBe("pending")
+    })
   })
 
   it("wakes a parked run whose answer is elsewhere, and leaves any other delivery alone", async () => {

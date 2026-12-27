@@ -44,7 +44,7 @@ beforeEach(() => {
 })
 
 describe("bot-dispatch", () => {
-  it("routes an inbound message and reports only a deferred transfer", async () => {
+  it("routes an inbound message and reports only what is still owed", async () => {
     const event = { adapterId: "a", messageId: "m" } as never
     dispatchConnectorInboundToBots.mockResolvedValueOnce({
       enqueued: [],
@@ -60,6 +60,21 @@ describe("bot-dispatch", () => {
       unresolved: [],
     })
     await expect(port.connectorInbound({ event })).resolves.toEqual({ deferred: true })
+    // A Bot whose plugin has not registered is owed the message; one that is
+    // disabled or lives on another Host is not.
+    dispatchConnectorInboundToBots.mockResolvedValueOnce({
+      enqueued: [],
+      rejected: [],
+      unresolved: ["late", "elsewhere"],
+      retryable: ["late"],
+    })
+    await expect(port.connectorInbound({ event, installationIds: ["late"] })).resolves.toEqual({
+      retryInstallationIds: ["late"],
+    })
+    expect(dispatchConnectorInboundToBots).toHaveBeenLastCalledWith({
+      event,
+      installationIds: ["late"],
+    })
   })
 
   it("routes desktop events and finished runs to their sources", async () => {

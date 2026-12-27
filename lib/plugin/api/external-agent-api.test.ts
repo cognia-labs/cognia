@@ -4,7 +4,7 @@ import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { pluginHasApiPermission } from "./permission-api"
 import { assertOwnedBotWorkspace } from "../workspace/bot-run"
 import type { PluginWorkspaceHandle } from "../workspace/acquire"
-import { getLiveBotRunSignal } from "@/lib/bot/runtime/run"
+import { getLiveBotRunSignal } from "@/lib/bot/runtime/live-runs"
 import { holdBotInstallationForSetup } from "@/lib/db/bot-installations"
 import { agentInvoke } from "@/lib/ai/agent/external/agent-transport"
 import { createBotStepApi } from "@/lib/bot/runtime/step"
@@ -106,7 +106,7 @@ jest.mock("@/lib/ai/agent/external/config/presets", () => ({
       ? undefined
       : { id: "preset-id", protocol: "acp", process: { command: "devin", args: ["acp"] } },
 }))
-jest.mock("@/lib/bot/runtime/run", () => ({ getLiveBotRunSignal: jest.fn() }))
+jest.mock("@/lib/bot/runtime/live-runs", () => ({ getLiveBotRunSignal: jest.fn() }))
 const mockPlaceDispatchedAgent = jest.fn(async (..._args: unknown[]) => undefined)
 jest.mock("@/lib/sandbox/host-agent-placement", () => ({
   placeDispatchedAgent: (...args: unknown[]) => mockPlaceDispatchedAgent(...args),

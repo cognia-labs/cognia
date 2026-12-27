@@ -94,8 +94,8 @@ export async function bindImPresentationForBotDelivery(
     const binding: ExecutionRunBinding = {
       id,
       runId,
-      ...(delivery.envelope.binding?.projectId
-        ? { projectId: delivery.envelope.binding.projectId }
+      ...(delivery.envelope.binding?.workspaceId
+        ? { projectId: delivery.envelope.binding.workspaceId }
         : {}),
       adapterId,
       conversationKey,

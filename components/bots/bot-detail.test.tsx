@@ -208,6 +208,27 @@ describe("BotDetail", () => {
     expect(screen.getByTestId("bot-orphan-alert")).toHaveTextContent("This Bot has no definition")
   })
 
+  it("reads as not ready, with the reason, when a trigger that is on can hear nothing", () => {
+    render(
+      <BotDetail
+        row={row({
+          triggers: [
+            { id: "run", kind: "manual", armed: true },
+            { id: "ask", kind: "interaction", armed: true, label: "Ask", inputProblem: "unbound" },
+            { id: "off", kind: "event", armed: false, label: "Off", inputProblem: "unbound" },
+          ],
+        })}
+      />
+    )
+    expect(screen.getByTestId("bot-status-badge")).toHaveAttribute("data-status", "needs_setup")
+    const alert = screen.getByTestId("bot-deaf-triggers")
+    expect(alert).toHaveTextContent("Not ready to receive events")
+    expect(alert).toHaveTextContent(
+      "Ask: Receives nothing: no account is connected to its input slot."
+    )
+    expect(alert).not.toHaveTextContent("Off")
+  })
+
   it("resets the scroll when the selection changes", () => {
     // Carrying the old offset lands you in the middle of a different Bot's
     // trigger list with nothing to say that is what happened.

@@ -14,7 +14,10 @@ export const port: BotDispatchPort = {
   connectorInbound: async (input) => {
     const { dispatchConnectorInboundToBots } = await import("../sources/connector-inbound")
     const result = await dispatchConnectorInboundToBots(input)
-    return result?.deferred ? { deferred: true } : {}
+    return {
+      ...(result?.deferred ? { deferred: true as const } : {}),
+      ...(result?.retryable?.length ? { retryInstallationIds: result.retryable } : {}),
+    }
   },
 
   desktopEvent: async (input) => {

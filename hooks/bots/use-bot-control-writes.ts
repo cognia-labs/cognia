@@ -22,6 +22,7 @@ import { toast } from "sonner"
 import {
   BOT_WRITE_COMMANDS,
   BotControlTargetMissingError,
+  BotManualRunUnavailableError,
   BotWriteUnavailableError,
   replayBotDeliveryWrite,
   resolveBotWriteAvailability,
@@ -30,6 +31,7 @@ import {
   setBotTriggerArmed,
   type BotWriteCommand,
   type BotWriteRoute,
+  type RunBotManuallyResult,
 } from "@/lib/bot/control-writes"
 import type { OperationAvailability } from "@/lib/runtime/operation-availability"
 import { subscribeRuntimeSnapshot } from "@/lib/runtime/runtime-snapshot-store"
@@ -71,6 +73,27 @@ export function useBotWriteReadiness(command: BotWriteCommand): BotWriteReadines
   const getServerSnapshot = useCallback(() => JSON.stringify(SERVER_READINESS), [])
   const serialised = useSyncExternalStore(subscribeRouteInputs, getSnapshot, getServerSnapshot)
   return JSON.parse(serialised) as BotWriteReadiness
+}
+
+/**
+ * What a press led to. A new delivery is in the queue, not running: a runner
+ * picks it up next, or once the Bot's current work is done.
+ */
+const MANUAL_RUN_MESSAGE = {
+  queued: "write.runQueued",
+  waiting: "write.runWaiting",
+  alreadyQueued: "write.alreadyQueued",
+  alreadyRunning: "write.alreadyRunning",
+  alreadyFinished: "write.alreadyFinished",
+} as const
+
+function manualRunOutcome({
+  created,
+  state,
+}: RunBotManuallyResult): keyof typeof MANUAL_RUN_MESSAGE {
+  if (state === "running") return "alreadyRunning"
+  if (state === "finished") return "alreadyFinished"
+  return created ? state : "alreadyQueued"
 }
 
 export interface BotControlActions {
@@ -124,7 +147,12 @@ export function useBotControlActions(): BotControlActions {
         "code" in error &&
         error.code === "bot_delivery_replay_unavailable"
       ) {
-        toast.error(t("write.retryUnavailable"))
+        const inputChanged = "reason" in error && error.reason === "input_changed"
+        toast.error(t(inputChanged ? "write.retryInputChanged" : "write.retryUnavailable"))
+        return
+      }
+      if (error instanceof BotManualRunUnavailableError) {
+        toast.error(t("run.refused"), { description: t(`run.blocked.${error.reason}`) })
         return
       }
       if (error instanceof BotControlTargetMissingError) {
@@ -172,11 +200,7 @@ export function useBotControlActions(): BotControlActions {
             idempotencyKey: crypto.randomUUID(),
           })
           toast.success(
-            result === undefined
-              ? t("write.submitted")
-              : result.created
-                ? t("write.started")
-                : t("write.alreadyQueued")
+            t(result ? MANUAL_RUN_MESSAGE[manualRunOutcome(result)] : "write.submitted")
           )
         } catch (error) {
           report(error)

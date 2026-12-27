@@ -3,6 +3,8 @@
 import { render, screen } from "@testing-library/react"
 import { renderHook } from "@testing-library/react"
 
+import { registerPluginI18n, unregisterPluginI18n } from "@/lib/i18n/plugin-i18n-registry"
+
 import {
   BotExecutorIcon,
   BotOrphanBadge,
@@ -13,6 +15,7 @@ import {
   useBotIntervalText,
   useBotProblemText,
   useBotRelativeTime,
+  useBotTriggerTitle,
 } from "./bot-visuals"
 
 describe("BotStatusBadge", () => {
@@ -138,5 +141,25 @@ describe("useBotRelativeTime", () => {
     expect(result.current(undefined)).toBe("Never")
     expect(result.current(0)).toBe("Never")
     expect(result.current(1_700_000_000_000)).not.toBe("Never")
+  })
+})
+
+describe("useBotTriggerTitle", () => {
+  it("prefers the owning plugin's translation, then the label, then the kind", () => {
+    registerPluginI18n({
+      pluginId: "acme",
+      messages: { en: { "plugin.acme.trigger.push": "New pull request" } },
+    })
+    try {
+      const { result } = renderHook(() =>
+        useBotTriggerTitle({ source: "plugin", definitionId: "acme:review" })
+      )
+      const labelled = { kind: "event" as const, label: "On new PR" }
+      expect(result.current({ ...labelled, labelKey: "trigger.push" })).toBe("New pull request")
+      expect(result.current(labelled)).toBe("On new PR")
+      expect(result.current({ kind: "manual" })).toBe("Run by hand")
+    } finally {
+      unregisterPluginI18n("acme")
+    }
   })
 })

@@ -32,15 +32,14 @@ import { Switch } from "@/components/ui/switch"
 import { useBotControlActions, useBotWriteReadiness } from "@/hooks/bots/use-bot-control-writes"
 import { BOT_WRITE_COMMANDS } from "@/lib/bot/control-writes"
 import type { BotConsoleRow, BotTriggerSummary } from "@/lib/bot/console/bot-rows"
-import { resolvePluginLabel } from "@/lib/plugin/i18n/plugin-label"
-import { parseBotDefinitionId } from "@/lib/plugin/registries/bot-registry"
 import { cn } from "@/lib/utils"
 
-import { BotTriggerIcon, useBotIntervalText } from "../bot-visuals"
+import { AffectedWorkDialog } from "../affected-work-dialog"
+import { BotTriggerIcon, useBotIntervalText, useBotTriggerTitle } from "../bot-visuals"
 
 interface TriggerRowProps {
   trigger: BotTriggerSummary
-  pluginId?: string
+  title: string
   installation: BotConsoleRow
   canArm: boolean
   busy: boolean
@@ -49,22 +48,23 @@ interface TriggerRowProps {
 
 function TriggerRow({
   trigger,
-  pluginId,
+  title,
   canArm,
   busy,
   onArmedChange,
   installation,
 }: TriggerRowProps) {
   const t = useTranslations("bots")
-  const tRoot = useTranslations()
   const interval = useBotIntervalText()
   const lifecycle = useBotLifecycleActions()
   const automation = useBotLifecycleReadiness()
 
-  const fallback = trigger.label ?? t(`trigger.kind.${trigger.kind}`)
-  const title = pluginId
-    ? resolvePluginLabel(tRoot, pluginId, trigger.labelKey, fallback)
-    : fallback
+  // Only the slots it could listen on. The one it is set to stays visible even
+  // when it cannot, so the picker does not show a choice nobody made.
+  const slots = installation.requiredSlots.filter(
+    (slot) => trigger.inputSlots?.includes(slot.id) || slot.id === trigger.inputCredentialSlot
+  )
+  const inputBusy = lifecycle.pending.has(`input:${trigger.id}`)
 
   const detail =
     trigger.everyMs !== undefined
@@ -100,7 +100,7 @@ function TriggerRow({
           {t(`trigger.kind.${trigger.kind}`)}
           {detail ? ` · ${detail}` : ""}
         </p>
-        {trigger.acceptsAccount && installation.requiredSlots.length > 0 ? (
+        {trigger.inputSlots && slots.length > 0 ? (
           <label className="mt-1 flex items-center gap-2 text-xs">
             {t("automation.inputSlot")}
             {/* Preserve native change events, including parent form capture listeners. */}
@@ -111,19 +111,34 @@ function TriggerRow({
               className="text-xs"
               aria-label={t("automation.inputSlotAria", { name: title })}
               value={trigger.inputCredentialSlot ?? ""}
-              disabled={!automation.canAutomation || lifecycle.pending.has(`input:${trigger.id}`)}
+              disabled={!automation.canAutomation || inputBusy}
               onChange={(event) =>
                 void lifecycle.setInputSlot(installation.id, trigger.id, event.target.value || null)
               }
             >
               <NativeSelectOption value="">{t("automation.inputDefault")}</NativeSelectOption>
-              {installation.requiredSlots.map((slot) => (
-                <NativeSelectOption key={slot.id} value={slot.id}>
+              {slots.map((slot) => (
+                <NativeSelectOption
+                  key={slot.id}
+                  value={slot.id}
+                  disabled={!trigger.inputSlots?.includes(slot.id)}
+                >
                   {slot.label}
                 </NativeSelectOption>
               ))}
             </NativeSelect>
           </label>
+        ) : null}
+        {trigger.inputProblem ? (
+          <p
+            className={cn(
+              "mt-1 break-words text-[11px] leading-snug",
+              trigger.armed ? "text-amber-700 dark:text-amber-400" : "text-muted-foreground"
+            )}
+            data-testid={`bot-trigger-input-problem-${trigger.id}`}
+          >
+            {t(`trigger.inputProblem.${trigger.inputProblem}`)}
+          </p>
         ) : null}
         {trigger.configFallback ? (
           <Badge
@@ -134,6 +149,7 @@ function TriggerRow({
             {t(`trigger.configFallback.${trigger.configFallback}`)}
           </Badge>
         ) : null}
+        <AffectedWorkDialog change={lifecycle.affecting} busy={inputBusy} />
       </div>
     </li>
   )
@@ -143,8 +159,7 @@ export function BotTriggersSection({ row }: { row: BotConsoleRow }) {
   const t = useTranslations("bots")
   const readiness = useBotWriteReadiness(BOT_WRITE_COMMANDS.setTriggerArmed)
   const actions = useBotControlActions()
-  const pluginId =
-    row.source === "plugin" ? parseBotDefinitionId(row.definitionId)?.pluginId : undefined
+  const triggerTitle = useBotTriggerTitle(row)
 
   if (row.triggers.length === 0) {
     return (
@@ -174,7 +189,7 @@ export function BotTriggersSection({ row }: { row: BotConsoleRow }) {
             key={trigger.id}
             trigger={trigger}
             installation={row}
-            pluginId={pluginId}
+            title={triggerTitle(trigger)}
             canArm={canArm}
             busy={actions.pending.has(`trigger:${trigger.id}`)}
             onArmedChange={(armed) => void actions.setTriggerArmed(row.id, trigger.id, armed)}

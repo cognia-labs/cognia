@@ -21,9 +21,10 @@ import {
   dismissBotDelivery,
   isTerminalBotDelivery,
 } from "@/lib/db/bot-event-deliveries"
-import { writeBotTriggerState } from "@/lib/db/bot-installations"
+import { botInstallationWorkspaceId, writeBotTriggerState } from "@/lib/db/bot-installations"
 import { setBotTriggerArmedLocally } from "@/lib/bot/control-writes/local"
-import { cancelBotRun, getLiveBotRunSignal } from "@/lib/bot/runtime/run"
+import { getLiveBotRunSignal } from "@/lib/bot/runtime/live-runs"
+import { cancelBotRun } from "@/lib/bot/runtime/run"
 import { sha256Hex } from "@/lib/share/hash"
 import {
   BOT_RUN_RESULT_STEP,
@@ -257,10 +258,8 @@ export function createBotsAPI(
     },
     async waitForApproval(runId, name, request) {
       const { installation } = await own(runId)
-      const step = createHostStepApi({
-        runId,
-        ...(installation.projectId ? { projectId: installation.projectId } : {}),
-      })
+      const projectId = botInstallationWorkspaceId(installation)
+      const step = createHostStepApi({ runId, ...(projectId ? { projectId } : {}) })
       try {
         const value = await step.waitForApproval(name, request)
         return { status: "settled", value }
@@ -279,10 +278,8 @@ export function createBotsAPI(
     },
     async waitForEvent(runId, name, input) {
       const { installation } = await own(runId)
-      const step = createHostStepApi({
-        runId,
-        ...(installation.projectId ? { projectId: installation.projectId } : {}),
-      })
+      const projectId = botInstallationWorkspaceId(installation)
+      const step = createHostStepApi({ runId, ...(projectId ? { projectId } : {}) })
       try {
         const value = await step.waitForEvent(name, input)
         return { status: "settled", value }
@@ -445,6 +442,7 @@ export function createBotsAPI(
       const result = await dispatchBotEvent({
         envelope: routable,
         query: { source: "bot", type: input.type },
+        workspaceId: botInstallationWorkspaceId(installation),
         now,
       })
       // One installation may take an event on several of its triggers: a

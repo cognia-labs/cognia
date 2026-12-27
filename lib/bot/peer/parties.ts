@@ -10,7 +10,7 @@ import { tokenizeMultilingual } from "@cognia/rag/cjk-tokenizer"
 import type { AgentTeam, AgentTeammate } from "@cognia/plugin-contract/types/agent/agent-team"
 
 import { isRunnableBot, resolveInstalledBot, type InstalledBot } from "@/lib/bot/installed-bot"
-import { listBotInstallations } from "@/lib/db/bot-installations"
+import { botInstallationWorkspaceId, listBotInstallations } from "@/lib/db/bot-installations"
 import type { BotInstallationRow } from "@/lib/db/bot-types"
 import {
   isPeerRouteOpen,
@@ -74,7 +74,7 @@ function botParty(installation: BotInstallationRow, resolved: InstalledBot | nul
     kind: "bot",
     id: installation.id,
     name: resolved?.definition.name ?? installation.definitionId,
-    workspaceId: installation.projectId ?? installation.workspaceId ?? "",
+    workspaceId: botInstallationWorkspaceId(installation) ?? "",
     description: resolved?.definition.description ?? "",
     capabilities: resolved ? [resolved.definition.executor] : [],
     takesRequests: Boolean(

@@ -9,7 +9,6 @@ jest.mock("./use-bot-host-read", () => ({ useBotHostRead: () => mockHost }))
 
 import { renderHook } from "@testing-library/react"
 
-import type { BotInstallationRow } from "@/lib/db/bot-types"
 import type { Plugin } from "@cognia/plugin-contract/types/plugin/index"
 
 let liveDeps: unknown[] = []
@@ -26,22 +25,8 @@ jest.mock("dexie-react-hooks", () => ({
 
 let lastRead: (() => unknown) | undefined
 
-const listBotInstallations = jest.fn(async (): Promise<BotInstallationRow[]> => [])
-const listBotDeliveries = jest.fn(async () => [] as unknown[])
-const resolveInstalledBot = jest.fn(async (_row: BotInstallationRow) => null)
-
-jest.mock("@/lib/db/bot-installations", () => ({
-  listBotInstallations: (...args: unknown[]) => listBotInstallations(...(args as [])),
-  // The row model imports these two, and they are pure.
-  isBotTriggerArmed: jest.requireActual("@/lib/db/bot-installations").isBotTriggerArmed,
-  unboundCredentialSlots: jest.requireActual("@/lib/db/bot-installations").unboundCredentialSlots,
-}))
-jest.mock("@/lib/db/bot-event-deliveries", () => ({
-  listBotDeliveries: (...args: unknown[]) => listBotDeliveries(...(args as [])),
-}))
-jest.mock("@/lib/bot/installed-bot", () => ({
-  resolveInstalledBot: (row: BotInstallationRow) => resolveInstalledBot(row),
-}))
+const loadBotRows = jest.fn(async () => [] as unknown[])
+jest.mock("@/lib/bot/console/load-bot-rows", () => ({ loadBotRows: () => loadBotRows() }))
 
 let plugins: Record<string, Plugin> = {}
 jest.mock("@/stores/plugin-runtime/plugin-store", () => ({
@@ -50,31 +35,13 @@ jest.mock("@/stores/plugin-runtime/plugin-store", () => ({
 
 import { enabledPluginKey, useBotInstallations } from "./use-bot-installations"
 
-function installation(over: Partial<BotInstallationRow> = {}): BotInstallationRow {
-  return {
-    id: "boti_1",
-    definitionId: "acme:review",
-    definitionSource: "plugin",
-    pinnedVersion: "1.0.0",
-    scope: { kind: "account" },
-    status: "enabled",
-    config: {},
-    credentialBindings: {},
-    createdAt: 1,
-    updatedAt: 10,
-    ...over,
-  }
-}
-
 beforeEach(() => {
   mockHost = { remote: false }
   liveValue = undefined
   liveDeps = []
   lastRead = undefined
   plugins = {}
-  listBotInstallations.mockReset().mockResolvedValue([])
-  listBotDeliveries.mockReset().mockResolvedValue([])
-  resolveInstalledBot.mockReset().mockResolvedValue(null)
+  loadBotRows.mockReset().mockResolvedValue([])
 })
 
 describe("enabledPluginKey", () => {
@@ -107,27 +74,12 @@ describe("useBotInstallations", () => {
     expect(result.current.loading).toBe(false)
   })
 
-  it("joins installations, resolutions and dead letters into rows", async () => {
-    listBotInstallations.mockResolvedValue([installation()])
-    listBotDeliveries.mockResolvedValue([
-      { installationId: "boti_1", status: "deadletter" },
-      { installationId: "boti_1", status: "deadletter" },
-    ])
+  it("reads the rows of this device's own installations", async () => {
+    const rows = [{ id: "boti_1" }]
+    loadBotRows.mockResolvedValue(rows)
     renderHook(() => useBotInstallations())
 
-    const rows = (await lastRead?.()) as Array<{ id: string; deadLetters: number }>
-    expect(rows).toHaveLength(1)
-    expect(rows[0]).toMatchObject({ id: "boti_1", deadLetters: 2, orphaned: true })
-    expect(listBotDeliveries).toHaveBeenCalledWith({ status: "deadletter", limit: 500 })
-  })
-
-  it("keeps an installation whose definition is gone", async () => {
-    listBotInstallations.mockResolvedValue([installation()])
-    resolveInstalledBot.mockResolvedValue(null)
-    renderHook(() => useBotInstallations())
-
-    const rows = (await lastRead?.()) as Array<{ orphaned: boolean }>
-    expect(rows[0].orphaned).toBe(true)
+    expect(await lastRead?.()).toEqual(rows)
   })
 
   it("summarizes the rows it has", () => {
@@ -137,6 +89,7 @@ describe("useBotInstallations", () => {
         status: "enabled",
         orphaned: false,
         problems: [],
+        triggers: [],
         armedTriggers: 1,
         deadLetters: 0,
       },
@@ -145,6 +98,7 @@ describe("useBotInstallations", () => {
         status: "needs_setup",
         orphaned: false,
         problems: [],
+        triggers: [],
         armedTriggers: 0,
         deadLetters: 2,
       },
@@ -166,6 +120,7 @@ it("uses authoritative host configuration rows when paired", () => {
       status: "needs_setup",
       problems: [],
       orphaned: false,
+      triggers: [],
       armedTriggers: 0,
       deadLetters: 0,
       config: { repository: "owner/repo" },

@@ -304,8 +304,13 @@ override it with `triggerInputSlots`. Routing and execution verify the selected
 binding against the saved source identity. An explicit missing, ambiguous or
 wrong-source binding rejects intake. Legacy installs may infer one unambiguous
 input account; definitions using explicit mappings do not infer input from
-unrelated output slots. Changing a credential or input slot cancels accepted work
-before it can resume under the new account. Host and companion controls require
+unrelated output slots. Changing an input slot cancels that trigger's undelivered
+work from the old account; changing a credential also cancels the runs in
+progress, which read their slots as they go. The write first refuses with the
+number of deliveries it would cancel, and goes through once a person confirms.
+Saving an unchanged value does nothing, and dead letters stay. A Bot installed for
+a workspace receives only events of that workspace, and a conversation in no
+workspace reaches account-wide Bots only. Host and companion controls require
 an explicit `bots.automation` feature advertisement and keep owner/mirror fences.
 No new Dexie schema or indexes are required for these optional fields.
 

@@ -7,8 +7,11 @@
  * fan-out, debouncing and replay are written once instead of five times.
  */
 
+import { sha256 } from "@noble/hashes/sha2.js"
+import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js"
 import { nanoid } from "nanoid"
 
+import type { BotEventDeliveryRow } from "@/lib/db/bot-types"
 import type {
   BotEventActor,
   BotEventEnvelopeV1,
@@ -50,6 +53,30 @@ export function assertBotEventPayloadSize(payload: unknown): void {
 /** Each matching trigger is an independent recipient, so the trigger is part of the id. */
 export function botDeliveryId(eventId: string, installationId: string, triggerId: string): string {
   return `bdl_v2_${encodeURIComponent(JSON.stringify([installationId, triggerId, eventId]))}`
+}
+
+/**
+ * The source record of a delivery's Retry. A fixed-length digest of the
+ * delivery it retries, so a retry of a retry does not carry its whole ancestry
+ * in its id: those used to grow with every press until the run detail refused
+ * to open one.
+ */
+export function botRetrySourceRecordId(deliveryId: string): string {
+  return `retry:${bytesToHex(sha256(utf8ToBytes(deliveryId)))}`
+}
+
+/**
+ * The delivery a Retry of this one creates. Derived, so there is at most one,
+ * and anything holding the original finds it with a single read.
+ */
+export function botRetryDeliveryId(
+  delivery: Pick<BotEventDeliveryRow, "id" | "source" | "installationId" | "triggerId">
+): string {
+  return botDeliveryId(
+    botEventId(delivery.source, botRetrySourceRecordId(delivery.id)),
+    delivery.installationId,
+    delivery.triggerId
+  )
 }
 
 export interface BuildBotEventInput {

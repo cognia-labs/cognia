@@ -46,6 +46,8 @@ import {
 } from "@/lib/bot/console/credential-candidates"
 import { cn } from "@/lib/utils"
 
+import { AffectedWorkDialog } from "../affected-work-dialog"
+
 /** The sentinel a Select uses for "none", since Radix refuses an empty value. */
 const UNBOUND_VALUE = "__unbound__"
 
@@ -227,6 +229,10 @@ export function BotCredentialsSection({ row }: { row: BotConsoleRow }) {
             : t(`write.reason.${readiness.availability.reason}`)}
         </p>
       ) : null}
+      <AffectedWorkDialog
+        change={actions.affecting}
+        busy={row.credentials.some(({ id }) => actions.pending.has(`credential:${id}`))}
+      />
     </div>
   )
 }
