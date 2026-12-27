@@ -48,7 +48,6 @@ import type {
 import { runWorkflow, type RunWorkflowResult } from "./orchestrator"
 import { readSeedOutputs } from "./seed-history"
 import { assertRunnableAlone } from "./step-scope"
-import { isWorkflowDeploymentControlPlaneEnabled } from "./feature-flags"
 import { startInputsOf } from "./start-inputs"
 import { isWorkflowTriggerPaused, WORKFLOW_TRIGGER_PAUSED_CODE } from "./trigger-pauses"
 import { resolveTeamWorkflowKnowledgeBaseIds } from "../nodes/teams/team-runtime-port"
@@ -374,11 +373,6 @@ export async function executeDeployedWorkflow(
       : {}),
   }
   input = { ...input, securityContext }
-  // A version-bound approval cannot degrade to the compatibility path, which
-  // resolves the latest publication and has no durable admission identity.
-  if (!isWorkflowDeploymentControlPlaneEnabled() && !input.lockedDependency) {
-    return executeLegacyPublishedWorkflow(input)
-  }
   const provenance = {
     entrypoint: input.entrypoint,
     caller: input.caller,
@@ -694,110 +688,6 @@ export async function executeDeployedWorkflow(
     if (activeInvocations.get(admission.invocation.id) === driving) {
       activeInvocations.delete(admission.invocation.id)
     }
-  }
-}
-
-async function executeLegacyPublishedWorkflow(
-  input: ExecuteDeployedWorkflowInput
-): Promise<ExecuteDeployedWorkflowResult> {
-  const stored = await getDb().workflows.get(input.workflowId)
-  if (!stored?.published) {
-    throw new WorkflowAdmissionError(
-      "deployment-not-found",
-      `Workflow ${input.workflowId} has no legacy publication`
-    )
-  }
-  const persistedVersion = stored.published.versionId
-    ? await getDb().workflowVersions.get(stored.published.versionId)
-    : undefined
-  if (!persistedVersion) {
-    throw new WorkflowAdmissionError(
-      "publication-version-missing",
-      `Workflow ${input.workflowId} publication has no immutable version artifact`
-    )
-  }
-  const version = persistedVersion
-  const immutableWorkflow = version.definition
-  assertTriggerBinding(immutableWorkflow, input.triggerId, input.triggerKind)
-  await assertTriggerNotPaused(input)
-  const runId = input.requestedRunId ?? `run_${nanoid(12)}`
-  const traceId = input.traceId ?? generateTraceId()
-  const lineage: WorkflowRunLineage = input.lineage ?? {
-    rootRunId: runId,
-    ...(input.authorityParentRunId ? { authorityParentRunId: input.authorityParentRunId } : {}),
-    ...(input.retry
-      ? { retryOfRunId: input.retry.retryOfRunId, retryMode: input.retry.retryMode }
-      : {}),
-  }
-  const securityContext: WorkflowRunSecurityContext = input.securityContext ?? {
-    piiEgressRequired:
-      input.triggerKind === "trigger.connector.inbound" ||
-      input.triggerKind === "trigger.connector.system",
-    sourceTriggerKind: input.triggerKind,
-  }
-  const executionBinding: WorkflowExecutionBinding = {
-    versionId: version.id,
-    deploymentId: stored.published.deploymentId ?? `legacy:${immutableWorkflow.id}`,
-    deploymentRevision: stored.published.deploymentRevision ?? 0,
-    entrypoint: input.entrypoint,
-    caller: input.caller,
-    ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
-  }
-  const seedOutputs =
-    input.retry?.seedRunId && input.retry.startStepId
-      ? await readSeedOutputs({
-          workflow: immutableWorkflow,
-          startStepId: input.retry.startStepId,
-          seedRunId: input.retry.seedRunId,
-        })
-      : undefined
-  if (input.triggerKind.startsWith("trigger.connector.") && input.triggerBinding?.conversationKey) {
-    if (
-      !(await waitForTriggerConversation(
-        input.triggerBinding,
-        input.triggerOriginAt ?? Date.now(),
-        {
-          signal: input.signal,
-          runId,
-        }
-      ))
-    ) {
-      const { cancelWorkflowRun } = await import("./cancel-run")
-      await cancelWorkflowRun(runId, "Conversation automation cancelled")
-      throw new Error("Conversation automation cancelled")
-    }
-  }
-  await input.onAdmitted?.(runId, false)
-  const result = await runWorkflow({
-    workflow: immutableWorkflow,
-    runId,
-    trigger: {
-      workflowId: immutableWorkflow.id,
-      kind: input.triggerKind,
-      ...(input.triggerId ? { triggerId: input.triggerId } : {}),
-      ...(input.triggerBinding ? { binding: input.triggerBinding } : {}),
-      payload: input.payload,
-      originAt: input.triggerOriginAt ?? Date.now(),
-    },
-    executionBinding,
-    traceId,
-    lineage,
-    securityContext,
-    ...(input.retry?.startStepId ? { startStepId: input.retry.startStepId } : {}),
-    ...(seedOutputs ? { seedOutputs } : {}),
-    signal: input.signal,
-    triggeredBy: input.triggeredBy,
-    onPersisted: (persistedRunId) => {
-      input.onPersisted?.(persistedRunId)
-    },
-  })
-  return {
-    invocationId: `legacy:${runId}`,
-    runId,
-    reused: false,
-    version,
-    executionBinding,
-    result,
   }
 }
 

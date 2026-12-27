@@ -169,34 +169,6 @@ describe("ExecutionAuthority", () => {
     expect(resumed.result.status).toBe(kind === "caller" ? "succeeded" : "cancelled")
   })
 
-  it("aborts a paused legacy connector before any executor starts", async () => {
-    const input = await pausedConnectorInput()
-    const previous = process.env.NEXT_PUBLIC_WORKFLOW_VERSIONED_DEPLOYMENTS
-    process.env.NEXT_PUBLIC_WORKFLOW_VERSIONED_DEPLOYMENTS = "0"
-    const caller = new AbortController()
-    const listener = observeWaitListener(caller.signal)
-    const execution = executeDeployedWorkflow({ ...input, signal: caller.signal })
-    const result = execution.catch((error: Error) => error)
-    try {
-      await withinWaitDeadline(listener.ready)
-      caller.abort(new Error("legacy caller stopped"))
-      expect(await withinWaitDeadline(result)).toMatchObject({ message: "legacy caller stopped" })
-      expect(await getDb().workflowRuns.count()).toBe(0)
-      expect(await getDb().workflowRunEvents.count()).toBe(0)
-      await getDb().conversationOverrides.update("cancel-control", { automationPaused: false })
-      expect(await executeDeployedWorkflow(input)).toMatchObject({
-        result: { status: "succeeded" },
-      })
-    } finally {
-      caller.abort()
-      listener.restore()
-      if (previous === undefined) delete process.env.NEXT_PUBLIC_WORKFLOW_VERSIONED_DEPLOYMENTS
-      else process.env.NEXT_PUBLIC_WORKFLOW_VERSIONED_DEPLOYMENTS = previous
-      await getDb().conversationOverrides.update("cancel-control", { automationPaused: false })
-      await result
-    }
-  })
-
   it("keeps concurrent reuse behind the conversation pause gate", async () => {
     const workflow = await createWorkflow({
       name: "Paused observer",
@@ -244,36 +216,29 @@ describe("ExecutionAuthority", () => {
     expect(results[0].result).toMatchObject({ status: "succeeded" })
   })
 
-  it("deduplicates concurrent version-bound approvals when the rollback flag is disabled", async () => {
+  it("deduplicates concurrent version-bound approvals", async () => {
     const workflow = await createWorkflow({ name: "Approved" })
     const first = await publishWorkflow(workflow.id, 10)
     const lockedDependency = await createPublishedWorkflowDependencyBinding(workflow.id)
     await updateWorkflow(workflow.id, { name: "Changed" })
     await publishWorkflow(workflow.id, 20)
-    const previous = process.env.NEXT_PUBLIC_WORKFLOW_VERSIONED_DEPLOYMENTS
-    process.env.NEXT_PUBLIC_WORKFLOW_VERSIONED_DEPLOYMENTS = "0"
-    try {
-      const input = {
-        workflowId: workflow.id,
-        entrypoint: "skill" as const,
-        caller: "im",
-        triggerKind: "trigger.manual" as const,
-        payload: {},
-        idempotencyKey: "concurrent-approval",
-        lockedDependency,
-      }
-      const results = await Promise.all([
-        executeDeployedWorkflow(input),
-        executeDeployedWorkflow(input),
-      ])
-      expect(results[0].runId).toBe(results[1].runId)
-      expect(await getDb().workflowInvocations.count()).toBe(1)
-      expect(await getDb().workflowRuns.count()).toBe(1)
-      expect((await getDb().workflowRuns.get(results[0].runId))?.versionId).toBe(first.versionId)
-    } finally {
-      if (previous === undefined) delete process.env.NEXT_PUBLIC_WORKFLOW_VERSIONED_DEPLOYMENTS
-      else process.env.NEXT_PUBLIC_WORKFLOW_VERSIONED_DEPLOYMENTS = previous
+    const input = {
+      workflowId: workflow.id,
+      entrypoint: "skill" as const,
+      caller: "im",
+      triggerKind: "trigger.manual" as const,
+      payload: {},
+      idempotencyKey: "concurrent-approval",
+      lockedDependency,
     }
+    const results = await Promise.all([
+      executeDeployedWorkflow(input),
+      executeDeployedWorkflow(input),
+    ])
+    expect(results[0].runId).toBe(results[1].runId)
+    expect(await getDb().workflowInvocations.count()).toBe(1)
+    expect(await getDb().workflowRuns.count()).toBe(1)
+    expect((await getDb().workflowRuns.get(results[0].runId))?.versionId).toBe(first.versionId)
   })
 
   it("rejects a published admission when another active run owns the workflow capacity", async () => {
@@ -712,67 +677,53 @@ describe("ExecutionAuthority", () => {
     expect(await getDb().workflowRuns.count()).toBe(1)
   })
 
-  it("keeps the immutable publication authoritative when the control plane is disabled", async () => {
-    const previous = process.env.NEXT_PUBLIC_WORKFLOW_VERSIONED_DEPLOYMENTS
-    process.env.NEXT_PUBLIC_WORKFLOW_VERSIONED_DEPLOYMENTS = "false"
-    try {
-      const workflow = await createWorkflow({ name: "Published name", nodes: [], edges: [] })
-      await publishWorkflow(workflow.id, 10)
-      await updateWorkflow(workflow.id, { name: "Edited legacy draft" })
+  it("runs the published version, not the draft edited since", async () => {
+    const workflow = await createWorkflow({ name: "Published name", nodes: [], edges: [] })
+    await publishWorkflow(workflow.id, 10)
+    await updateWorkflow(workflow.id, { name: "Edited draft" })
 
-      const execution = await executeDeployedWorkflow({
+    const execution = await executeDeployedWorkflow({
+      workflowId: workflow.id,
+      entrypoint: "trigger",
+      caller: "trigger.manual",
+      triggerKind: "trigger.manual",
+      payload: {},
+    })
+
+    expect(execution.result.status).toBe("succeeded")
+    const row = await getDb().workflowRuns.get(execution.runId)
+    expect(row?.workflowSnapshot.name).toBe("Published name")
+    expect(row?.traceId).toEqual(expect.any(String))
+    expect(row?.lineage).toMatchObject({ rootRunId: execution.runId })
+  })
+
+  it("refuses a trigger the published version does not have", async () => {
+    const workflow = await createWorkflow({
+      name: "Trigger validation",
+      nodes: [
+        {
+          id: "manual",
+          type: "trigger.manual",
+          typeVersion: 1,
+          position: { x: 0, y: 0 },
+          data: { label: "manual", params: {} },
+        },
+      ],
+      edges: [],
+    })
+    await publishWorkflow(workflow.id, 10)
+
+    await expect(
+      executeDeployedWorkflow({
         workflowId: workflow.id,
         entrypoint: "trigger",
         caller: "trigger.manual",
         triggerKind: "trigger.manual",
+        triggerId: "deleted-trigger",
         payload: {},
       })
-
-      expect(execution.result.status).toBe("succeeded")
-      const row = await getDb().workflowRuns.get(execution.runId)
-      expect(row?.workflowSnapshot.name).toBe("Published name")
-      expect(row?.traceId).toEqual(expect.any(String))
-      expect(row?.lineage).toMatchObject({ rootRunId: execution.runId })
-    } finally {
-      if (previous === undefined) delete process.env.NEXT_PUBLIC_WORKFLOW_VERSIONED_DEPLOYMENTS
-      else process.env.NEXT_PUBLIC_WORKFLOW_VERSIONED_DEPLOYMENTS = previous
-    }
-  })
-
-  it("keeps legacy rollback trigger validation", async () => {
-    const previous = process.env.NEXT_PUBLIC_WORKFLOW_VERSIONED_DEPLOYMENTS
-    process.env.NEXT_PUBLIC_WORKFLOW_VERSIONED_DEPLOYMENTS = "0"
-    try {
-      const workflow = await createWorkflow({
-        name: "Legacy trigger validation",
-        nodes: [
-          {
-            id: "manual",
-            type: "trigger.manual",
-            typeVersion: 1,
-            position: { x: 0, y: 0 },
-            data: { label: "manual", params: {} },
-          },
-        ],
-        edges: [],
-      })
-      await publishWorkflow(workflow.id, 10)
-
-      await expect(
-        executeDeployedWorkflow({
-          workflowId: workflow.id,
-          entrypoint: "trigger",
-          caller: "trigger.manual",
-          triggerKind: "trigger.manual",
-          triggerId: "deleted-trigger",
-          payload: {},
-        })
-      ).rejects.toMatchObject({ code: "trigger-binding-invalid" })
-      expect(await getDb().workflowRuns.count()).toBe(0)
-    } finally {
-      if (previous === undefined) delete process.env.NEXT_PUBLIC_WORKFLOW_VERSIONED_DEPLOYMENTS
-      else process.env.NEXT_PUBLIC_WORKFLOW_VERSIONED_DEPLOYMENTS = previous
-    }
+    ).rejects.toMatchObject({ code: "trigger-binding-invalid" })
+    expect(await getDb().workflowRuns.count()).toBe(0)
   })
 
   it("recovers an orphaned pending admission on an idempotent retry", async () => {
@@ -1389,134 +1340,6 @@ describe("ExecutionAuthority", () => {
     ).rejects.toMatchObject({ code: "trigger-binding-invalid" })
   })
 
-  it("fails legacy formal execution without a publication or immutable artifact", async () => {
-    const previous = process.env.NEXT_PUBLIC_WORKFLOW_VERSIONED_DEPLOYMENTS
-    process.env.NEXT_PUBLIC_WORKFLOW_VERSIONED_DEPLOYMENTS = "false"
-    try {
-      const unpublished = await createWorkflow({ name: "Legacy draft", nodes: [], edges: [] })
-      const request = {
-        workflowId: unpublished.id,
-        entrypoint: "http" as const,
-        caller: "legacy-client",
-        triggerKind: "trigger.manual" as const,
-        payload: {},
-      }
-      await expect(executeDeployedWorkflow(request)).rejects.toMatchObject({
-        code: "deployment-not-found",
-      })
-
-      const publication = await publishWorkflow(unpublished.id, 10)
-      await getDb().workflowVersions.delete(publication.versionId)
-      await expect(executeDeployedWorkflow(request)).rejects.toMatchObject({
-        code: "publication-version-missing",
-      })
-
-      const stored = (await getDb().workflows.get(unpublished.id))!
-      await getDb().workflows.put({
-        ...stored,
-        published: { ...stored.published!, versionId: undefined },
-      })
-      await expect(executeDeployedWorkflow(request)).rejects.toMatchObject({
-        code: "publication-version-missing",
-      })
-    } finally {
-      if (previous === undefined) delete process.env.NEXT_PUBLIC_WORKFLOW_VERSIONED_DEPLOYMENTS
-      else process.env.NEXT_PUBLIC_WORKFLOW_VERSIONED_DEPLOYMENTS = previous
-    }
-  })
-
-  it("keeps legacy retries bound to their frozen artifact and prior step outputs", async () => {
-    const previous = process.env.NEXT_PUBLIC_WORKFLOW_VERSIONED_DEPLOYMENTS
-    process.env.NEXT_PUBLIC_WORKFLOW_VERSIONED_DEPLOYMENTS = "false"
-    try {
-      const workflow = await createWorkflow({
-        name: "Legacy retry",
-        nodes: [
-          {
-            id: "manual",
-            type: "trigger.manual",
-            typeVersion: 1,
-            position: { x: 0, y: 0 },
-            data: { label: "Manual", params: {} },
-          },
-          {
-            id: "set",
-            type: "flow.set",
-            typeVersion: 1,
-            position: { x: 200, y: 0 },
-            data: { label: "Set", params: { variable: "answer", value: 42 } },
-          },
-        ],
-        edges: [{ id: "edge", source: "manual", target: "set" }],
-      })
-      await publishWorkflow(workflow.id, 10)
-      const stored = (await getDb().workflows.get(workflow.id))!
-      await getDb().workflows.put({
-        ...stored,
-        published: {
-          ...stored.published!,
-          deploymentId: undefined,
-          deploymentRevision: undefined,
-        },
-      })
-      const seed = await executeDeployedWorkflow({
-        workflowId: workflow.id,
-        entrypoint: "trigger",
-        caller: "legacy-trigger",
-        triggerKind: "trigger.manual",
-        payload: {},
-      })
-      const admitted = jest.fn()
-      const persisted = jest.fn()
-
-      const retried = await executeDeployedWorkflow({
-        workflowId: workflow.id,
-        entrypoint: "desktop",
-        caller: "legacy-operator",
-        idempotencyKey: "legacy-retry",
-        triggerKind: "trigger.manual",
-        triggerId: "manual",
-        triggerBinding: { sessionId: "legacy-session" },
-        triggerOriginAt: 456,
-        payload: {},
-        requestedRunId: "run_legacy_retry",
-        traceId: "trace_legacy_retry",
-        retry: {
-          retryOfRunId: seed.runId,
-          retryMode: "failed-step",
-          operatedBy: "legacy-operator",
-          startStepId: "set",
-          seedRunId: seed.runId,
-        },
-        onAdmitted: admitted,
-        onPersisted: persisted,
-      })
-
-      expect(retried.result.error).toBeUndefined()
-      expect(retried.result.status).toBe("succeeded")
-      expect(retried.executionBinding).toMatchObject({
-        deploymentId: `legacy:${workflow.id}`,
-        deploymentRevision: 0,
-        idempotencyKey: "legacy-retry",
-      })
-      expect(admitted).toHaveBeenCalledWith("run_legacy_retry", false)
-      expect(persisted).toHaveBeenCalledWith("run_legacy_retry")
-      await expect(getDb().workflowRuns.get("run_legacy_retry")).resolves.toMatchObject({
-        triggerId: "manual",
-        triggerBinding: { sessionId: "legacy-session" },
-        traceId: "trace_legacy_retry",
-        lineage: {
-          rootRunId: "run_legacy_retry",
-          retryOfRunId: seed.runId,
-          retryMode: "failed-step",
-        },
-      })
-    } finally {
-      if (previous === undefined) delete process.env.NEXT_PUBLIC_WORKFLOW_VERSIONED_DEPLOYMENTS
-      else process.env.NEXT_PUBLIC_WORKFLOW_VERSIONED_DEPLOYMENTS = previous
-    }
-  })
-
   it("detects corrupt reused invocations and missing immutable versions", async () => {
     const workflow = await createWorkflow({ name: "Corrupt reuse", nodes: [], edges: [] })
     await publishWorkflow(workflow.id, 10)
@@ -1853,48 +1676,38 @@ describe("ExecutionAuthority", () => {
   })
 })
 
-it.each(["1", "0"])(
-  "retains the Host caller through deployed workflow admission (control plane %s)",
-  async (enabled) => {
-    const old = process.env.NEXT_PUBLIC_WORKFLOW_VERSIONED_DEPLOYMENTS
-    process.env.NEXT_PUBLIC_WORKFLOW_VERSIONED_DEPLOYMENTS = enabled
-    try {
-      const { startToolExecutionRun } = await import("@/lib/execution/acting-authority")
-      const parent = await startToolExecutionRun(undefined, {
-        authority: { schemaVersion: 1, caps: "explicit-v1", maxTurns: 2 },
-      })
-      const workflow = await createWorkflow({
-        name: "Host tool child",
-        nodes: [
-          {
-            id: "manual",
-            type: "trigger.manual",
-            typeVersion: 1,
-            position: { x: 0, y: 0 },
-            data: { label: "Manual", params: {} },
-          },
-        ],
-      })
-      await publishWorkflow(workflow.id, 10)
-      const result = await executeDeployedWorkflow({
-        workflowId: workflow.id,
-        entrypoint: "agent-tool",
-        caller: "wf_run_workflow_typed",
-        authorityParentRunId: parent.id,
-        triggerKind: "trigger.manual",
-        payload: { input: {} },
-      })
-      expect(result.result.status).toBe("succeeded")
-      expect(await getDb().executionRuns.get(`execution:workflow:${result.runId}`)).toMatchObject({
-        parentRunId: parent.id,
-        authority: parent.authority,
-      })
-    } finally {
-      if (old === undefined) delete process.env.NEXT_PUBLIC_WORKFLOW_VERSIONED_DEPLOYMENTS
-      else process.env.NEXT_PUBLIC_WORKFLOW_VERSIONED_DEPLOYMENTS = old
-    }
-  }
-)
+it("retains the Host caller through deployed workflow admission", async () => {
+  const { startToolExecutionRun } = await import("@/lib/execution/acting-authority")
+  const parent = await startToolExecutionRun(undefined, {
+    authority: { schemaVersion: 1, caps: "explicit-v1", maxTurns: 2 },
+  })
+  const workflow = await createWorkflow({
+    name: "Host tool child",
+    nodes: [
+      {
+        id: "manual",
+        type: "trigger.manual",
+        typeVersion: 1,
+        position: { x: 0, y: 0 },
+        data: { label: "Manual", params: {} },
+      },
+    ],
+  })
+  await publishWorkflow(workflow.id, 10)
+  const result = await executeDeployedWorkflow({
+    workflowId: workflow.id,
+    entrypoint: "agent-tool",
+    caller: "wf_run_workflow_typed",
+    authorityParentRunId: parent.id,
+    triggerKind: "trigger.manual",
+    payload: { input: {} },
+  })
+  expect(result.result.status).toBe("succeeded")
+  expect(await getDb().executionRuns.get(`execution:workflow:${result.runId}`)).toMatchObject({
+    parentRunId: parent.id,
+    authority: parent.authority,
+  })
+})
 
 it("refuses deployed background workflow admission in an archived workspace before persisting a run (F02)", async () => {
   const db = getDb()

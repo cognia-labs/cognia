@@ -554,7 +554,8 @@ describe("resumeInFlightRuns", () => {
         lease: {
           ownerId: "exec_dead",
           claimedAt: Date.now() - 10_000,
-          expiresAt: Date.now() + 5,
+          // Long enough to still be live when the scan reads it on a busy machine.
+          expiresAt: Date.now() + 200,
         },
       })
       await db.workflowRuns.add(baseRow)
