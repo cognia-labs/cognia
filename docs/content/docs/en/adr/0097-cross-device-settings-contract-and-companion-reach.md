@@ -113,6 +113,14 @@ pushing a phone's policy onto a laptop with no biometric hardware could lock it
 out), `workflowEditorPerformanceTier` (chosen for one device's GPU), and
 `selectedMicId` (an identifier that addresses nothing elsewhere).
 
+**Model aliases (2026-12-27).** `modelMappings` was desktop-only, so an agent or
+default that named an alias arrived on a phone that had never heard of it. It is
+server-authoritative now. A paired client uses the Host's aliases, skips the models
+it has no key for and says why, and writes nothing into the list: no edit, no tier
+refresh, no cleanup when a provider is switched off there, no section reset and no
+profile import (`aliasesFollowHost`, `lib/ai/routing/alias-authority.ts`). A phone in
+standalone mode keeps its own list in its own database.
+
 ### D4 — Mirroring hangs off the persistence funnel, not off pages
 
 Every settings write funnels through `lib/db/settings.ts:saveSettings`. The

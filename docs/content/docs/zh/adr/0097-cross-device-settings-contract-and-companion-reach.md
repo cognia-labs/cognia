@@ -53,6 +53,8 @@ description: "分类表定义哪些 AppSettings 字段可同步及其方向，�
 
 有三个字段停止被记录，因为这样做是错误而非有用：`biometricRequiredFor`（该设备自身认证器的属性——将手机策略推送到没有生物识别硬件的笔记本可能会被锁定）、`workflowEditorPerformanceTier`（为某一设备的GPU选择）和`selectedMicId`（一个不指向其他地方的标识符）。
 
+**模型别名（2026-12-27）。** `modelMappings` 原先仅限桌面端，因此引用别名的智能体或默认值到了手机上会找不到这个别名。现在它由主机决定：配对客户端使用主机的别名，跳过自己没有密钥的模型并说明原因，并且不向列表写入任何内容，包括编辑、刷新档位、在该设备上关闭服务商后的清理、重置分区和导入配置（`aliasesFollowHost`，`lib/ai/routing/alias-authority.ts`）。独立模式的手机在自己的数据库中保留自己的列表。
+
 ### D4 — 镜像挂在持久漏斗上，而不是页面上
 
 每个设置都会通过`lib/db/settings.ts:saveSettings`写漏斗。排队会移到那里（`lib/settings/mirror-to-host.ts`），这样可以一次性修复所有嵌入的桌面部分，并在到达时使下一个重复使用的部分正确。`saveSettings`会为用户未完成的写入——启动时修复路径——进行`{ mirrorToHost: false }`，因此本地清理不会作为有意的编辑重播到主机上。

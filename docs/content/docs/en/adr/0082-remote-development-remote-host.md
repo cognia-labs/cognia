@@ -591,8 +591,8 @@ and of Router + Fusion engine roles stay as they were.
   branches, the integration branch and changeset pins stay. Every run, at
   admission, prunes the worktrees and branches of runs on that host that ended
   without cleaning up.
-- **A plan's `teammate_dispatch`** works in the conversation's folder itself,
-  as the plan's other steps do, with no worktree.
+- **A plan's `teammate_dispatch`** is a run of its Squad (ADR-0045, amendment
+  2026-12-27), so its member works in a worktree like every other member's.
 - **Refused, by name.** What has no counterpart on the host is refused before
   a run starts, each with where to change it: more than one repository
   (`remote_additional_repositories`), GitHub stacked delivery or PR feedback

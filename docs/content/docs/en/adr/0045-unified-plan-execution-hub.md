@@ -497,3 +497,25 @@ team context, `action.team.run` runs a whole team toward a goal,
 another team). `action.plan.step.dispatch` is now plan-only: it runs inside its
 own plan's ephemeral `__plan__:<planId>:` run, and the `synthesizerOnly`
 diagnostic flags a hand-placed copy.
+
+## Teammate-step amendment (2026-12-27)
+
+A `teammate_dispatch` step called `dispatchTeammate` with a context built for the
+occasion. A member's turn is admitted by the Squad's run record and works in the
+worktree and environment of that run, and the step had none of them, so a member
+that needs them was refused.
+
+The step is now one run of its Squad (`lib/squads/squad/plan-teammate-step.ts`):
+
+- It puts one task on the Squad's board, assigned to the member the step names, and
+  starts the Squad for that task alone (`taskScope`) through the one launch of
+  ADR-0169. The board and Agent Runs show it, and stopping the plan stops it.
+- The task records the plan's run and step. A plan taken up again after a restart
+  waits for the run it had started, or takes the finished result, instead of doing the
+  work twice.
+- A Squad runs one thing at a time, so steps of one plan for the same Squad take
+  turns. A busy Squad is a failure that a later try can get past. A missing Squad or
+  member is not.
+- A refused launch leaves no task behind.
+
+This supersedes "reuses `dispatchTeammate`" in §1, §2 and P3.

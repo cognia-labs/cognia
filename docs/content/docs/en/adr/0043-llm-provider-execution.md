@@ -90,9 +90,11 @@ The M3 inbound gateway (`src-tauri/src/gateway/`) exposes the configured provide
 
 Gateway requests now resolve through the Rust `RoutePlanner` from a validated, versioned policy snapshot. Explicit aliases own their `priority`, `weighted`, or `round-robin` distribution; the virtual `auto` model applies the configured built-in strategy after capability, availability, protocol, context, mapping-condition, and cooldown filters. OpenAI and Anthropic remain the only executable wire protocols. Other providers stay visible in configuration but cannot enter an executable walk.
 
-Deployment rotation and credential rotation are separate reservations. Deployment cursors are scoped to the policy revision, route, and eligible-candidate fingerprint; credential cursors are scoped to the deployment and credential-pool fingerprint. Pool changes reset selection safely, duplicate/blank keys are removed, and an all-cooling pool fails with `503` plus `Retry-After`. Authentication errors do not switch credentials or providers unless a verified route ticket explicitly permits auth failover.
+Deployment rotation and credential rotation are separate reservations. A round-robin alias keeps one deployment cursor by its name; credential cursors are scoped to the deployment and credential-pool fingerprint. Pool changes reset selection safely, duplicate/blank keys are removed, and an all-cooling pool fails with `503` plus `Retry-After`. Authentication errors do not switch credentials or providers unless a verified route ticket explicitly permits auth failover.
 
-Retries remain pre-response-byte only. The candidate walk is bounded by both Gateway retry configuration and policy fallback limits, and its capped exponential waits share one total wait budget while respecting upstream recovery headers. Snapshot compilation remains outside the request path, and invalid V2 snapshots retain the previous valid snapshot rather than falling through to an unfiltered chain.
+Retries remain pre-response-byte only. The candidate walk is bounded by both Gateway retry configuration and policy fallback limits, and its capped exponential waits share one total wait budget while respecting upstream recovery headers. Snapshot compilation remains outside the request path. A provider, alias, or limit the gateway cannot use is left out and named in its status, and the rest goes into service. Only a snapshot with a broken envelope (schema, revision, or authority) keeps the previous one.
+
+The app's `ProviderRoutingEngine` is the reference for every one of these rules. `protocol/gateway-routing-fixtures.json` holds the cases both planners have to answer alike. The snapshot carries what only the app knows: thresholds, tiers, the ranked model catalog, prices, health, limits, and the data policy. The data policy binds aliases, `auto`, and bare model ids, because Cognia picks the provider for them. `provider:model` is the caller's own choice.
 
 ### Phase 10 — Difficulty signals and the second-opinion judge (Accepted, implemented)
 
@@ -132,7 +134,7 @@ through the same runtime seam as pricing and capabilities, and the gate is read
 from the runtime adapters when a request does not carry its own — so a caller
 that never heard of the feature still honours the user's switch. Off by default
 twice over: `autoRouting.judge.enabled` does nothing unless `autoRouting.enabled`
-is also on, and shadow mode remains the intended rollout path.
+is also on.
 
 `routing.plan` attributes are now built in one place. Both emit sites hand-wrote
 them and had already drifted — the teammate dispatcher omitted the classification
@@ -230,10 +232,75 @@ Chat, controller, and room runners attach it to completed assistant messages,
 and `RoutingIndicator` (`components/chat/routing-indicator.tsx`) renders it as
 a tooltip chip gated by `showRoutingIndicator`. Chat spans emit the shared
 `routingPlanTraceAttributes` projection. Three legacy fields —
-`routingMode`, `allowOverride`, `customTierModels` — are now dormant on all
-three axes: documented at the type, labeled inactive in the settings UI, and
-pinned by `dormant-auto-router-settings.test.ts`, which fails if any
-identifier reappears in the routing engine or the send path. The new reason
+`routingMode`, `allowOverride`, `customTierModels` — went dormant here, and
+Phase 13 removed them. The new reason
 codes (`auto-category-fit`, `provider-preference`, `cost-cap-exceeded`,
 `judge-agreed`, `judge-overrode`, `judge-unavailable`) are localized under
 `providers.routingView.reasonCode.*` in both locales.
+
+### Phase 13: one owner per question (2026-12-24, Accepted, implemented)
+
+An audit found the same four questions answered in several places with different
+inputs. The picker, Auto, the Gateway and the send path could each name a
+different model for one conversation. Phase 13 gives each question one owner. It
+replaces the parts of Phases 9 to 12 that disagree with it.
+
+- **A choice is a pair.** Every setting, field and record stores a provider and a
+  model together. An alias stores no provider, because the planner picks one.
+- **One catalog.** `provider-model-catalog.ts` lists the offered models with their
+  metadata for pickers, Auto, comparison and the Gateway snapshot. A capability is
+  yes, no or unknown. Only a known "no" rejects.
+- **One provider state.** `ready`, `needs_setup`, `unknown`, `disabled` or
+  `missing`. Cognia skips a provider that is off, missing or not set up, and tries
+  an unknown one last. `lib/ai/provider-availability.ts` asks for sign-ins once for
+  the whole app.
+- **One starting pair.** `resolveEffectiveBuiltInModelSelection` decides for the
+  picker and the send path. Removing or disabling the default provider clears the
+  default. With no default and one ready provider, that one is used in memory and
+  never saved, because the default syncs and sign-ins do not.
+- **Auto is an ordered list.** Category alias, matching tier, cheaper tiers,
+  stronger tiers, live catalog, then the configured fallbacks. Every step passes the
+  same checks. `planRoute` is the only entry. The synchronous routing path and shadow
+  mode are gone. Router + Fusion plans its own direct runs. When none of its tiers
+  can run, it takes the first model of this list that its budget and data rules allow.
+- **One attempt loop.** `run-attempts.ts` runs Agent, Squad, Room and workflow turns.
+  Chat asks the same controller from `routing-fallback.ts`. The controller stops
+  after visible output, a tool call, an abort, a refusal or an error no other
+  provider can cure. Each candidate gets its own key, headers, address and engine.
+- **A plan is never swapped for a bill unasked** (2026-12-27). Auto and the tiers
+  Cognia fills stay on the way of paying they started on. When their first choice is
+  a plan that is held up, metered candidates are left out (`keeps-plan`) and the turn
+  fails with `autoKeepsPlan`. An alias the person wrote may cross
+  (`RoutingPlan.mayChangePayer`), and the turn that starts to bill says so
+  (`billingStarted`). "Held up" means what routing knows before it asks: a refused
+  credential, an open breaker or a spent quota. The rule holds before the first
+  request and between attempts, in the app and in the Gateway.
+- **A refused credential is remembered** (2026-12-27). A 401, or an error that calls
+  the key invalid, marks what the request signed in with: a saved key on its row
+  (`refusedAt`), a sign-in, relay or sealed key in memory. Aliases and Auto pass over
+  a provider whose every credential is refused and say which one needs a hand. The
+  mark goes with the key, its address, a new sign-in, a passing test or a successful
+  call. It is not a health score: the breaker never sees it. A pair the person named
+  is still asked.
+- **A waiting turn lends its place.** A turn that waits for a tool or a sub-agent sends
+  nothing, so the work it called may use its place under the provider's
+  `concurrentLimit` at once. `readCallerSession` reads who called from the run tree.
+  Nothing is lent through a run that is over or through a delegation, which hands work
+  over. A launcher that answers at once says that nobody waits (`calledFrom: null`,
+  `awaited` on `launchChildRun`), and one that waits for a plan names its own run
+  (`callerRunId` on `runPlan`).
+  Other work may use a place only after every turn that holds one has waited for ten
+  seconds (`IDLE_PLACE_MS`). Work whose caller is not recorded therefore starts late
+  and never hangs, and two full providers do not wait for each other forever. A
+  provider runs over its limit when a turn sends again before the borrower ends.
+- **The data policy binds what Cognia picks**, on every rail: chat, background calls,
+  images, video, speech and the Gateway. A provider and model the person named are
+  outside it. "Local" is a property of the address.
+- **A key stays with its row.** It travels only with the address and headers saved
+  beside it. This covers diagnostics, balance checks, OCR, embeddings and external
+  agents.
+- **No settings without a reader.** The three dormant fields of Phase 12 and the
+  per-provider circuit-breaker override, which no screen ever wrote, are removed.
+
+The Gateway's Rust planner answers the shared cases in
+`protocol/gateway-routing-fixtures.json` the same way as the TypeScript engine.

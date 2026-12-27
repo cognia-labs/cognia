@@ -266,3 +266,16 @@ Plan persistence、approval、projection、execution 以及 plan/goal/team integ
 **`/plan to-workflow` 导出的工作流可独立运行。** 过去导出的是只含 `planId` / `stepId` 的 `action.plan.step.dispatch` 节点，运行时会重新读取并回写源计划：编辑或删除计划会改变工作流，多次运行共享同一组步骤状态。现在 `planWorkflowDraft` 为每个步骤生成承担同样工作的普通节点，并携带步骤内容：`action.agent.turn`（提示词、角色）、`action.approval.request`（后继步骤只走其 `approved` 出口）、编辑器审阅导出为 `action.editor.showDiff`（失败时继续）再接一个携带提议内容的审批、`flow.subworkflow`、`action.plugin.invoke`（导出时解析工具所属插件）和 `action.mcp.invokeTool`。结果中不出现计划；计划只记录 `metadata.exportedWorkflows`（`lib/agent/plan/workflow-export.ts`）。
 
 `teammate_dispatch` 步骤会被拒绝导出，并指出该步骤：没有节点能在团队运行之外执行单个队友回合（`action.team.task.dispatch` 需要每次运行的团队上下文，`action.team.run` 以目标运行整个团队，`action.team.delegate` 把工作交给数字分身、后台或外部智能体，或另一个团队）。`action.plan.step.dispatch` 现在仅供计划使用：只在其所属计划的临时 `__plan__:<planId>:` 运行中执行，手动放置的副本会被 `synthesizerOnly` 诊断标记。
+
+## 队友步骤修订（2026-12-27）
+
+`teammate_dispatch` 步骤过去用临时拼出的上下文调用 `dispatchTeammate`。成员的回合需要 Squad 的运行记录才能准入，并且在该运行的工作树和环境中工作；这个步骤一样都没有，因此需要这些条件的成员都会被拒绝。
+
+现在这个步骤是其 Squad 的一次运行（`lib/squads/squad/plan-teammate-step.ts`）：
+
+- 它在 Squad 的看板上放一个任务，分配给步骤指定的成员，并通过 ADR-0169 的唯一启动入口，只为这个任务启动 Squad（`taskScope`）。看板和 Agent Runs 都会显示它，停止计划也会停止它。
+- 任务记录了计划的运行和步骤。重启后继续的计划会等待已经启动的运行，或直接取用已完成的结果，不会重复工作。
+- 一个 Squad 同一时间只做一件事，因此同一计划中交给同一个 Squad 的步骤会依次执行。Squad 正忙属于可以重试的失败；Squad 或成员不存在则不可重试。
+- 启动被拒绝时不会留下任务。
+
+第 1、2 节和 P3 中“复用 `dispatchTeammate`”的描述作废。

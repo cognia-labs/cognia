@@ -1,6 +1,6 @@
 ---
 title: Provider System
-description: A directory of 70+ built-in providers, API key persistence, dynamic registry, local inference service discovery, and a projection layer that folds all paths into a unified selector.
+description: Which providers and models Cognia knows, where keys are kept, how one model is chosen for a turn, and what happens when a call fails.
 ---
 
 # Provider System
@@ -8,14 +8,14 @@ description: A directory of 70+ built-in providers, API key persistence, dynamic
 <Status variant="stable">stable</Status>
 
 <TLDR>
-  Cognia maintains 70+ built-in providers (OpenAI / Anthropic / Google / DeepSeek / local Ollama …)
-  in a static catalog, maps them to 5 adapters across 6 protocol families; plugins can dynamically
-  register their own providers; finally, a pure-function projection layer merges built-in + custom +
-  local + plugin paths into a flat array for the UI.
+  Cognia knows 80+ built-in providers, plus your own endpoints, local engines, subscription accounts
+  and plugin providers. One catalog says which models exist and what they can do, one check says
+  which providers can run on this device, and one planner decides which model answers and what is
+  tried next.
 </TLDR>
 
 <StatGrid>
-  <Stat label="Built-in providers" value="70+" hint="cloud + local combined" />
+  <Stat label="Built-in providers" value="80+" hint="cloud + local combined" />
   <Stat
     label="Adapter id"
     value="5"
@@ -28,14 +28,6 @@ description: A directory of 70+ built-in providers, API key persistence, dynamic
   />
   <Stat label="Routing preset" value="3" hint="budget / performance / reliability" />
 </StatGrid>
-
-The Provider System covers five responsibilities:
-
-1. **Catalog** — metadata for 70+ built-in providers (id, display name, protocol, pricing, model list).
-2. **Adapter** — maps providers to 5 unified HTTP clients.
-3. **Registry** — dynamically registered providers at plugin runtime.
-4. **Persistence** — API keys (OS keyring) + user preferences (Dexie `settings`) + verification state.
-5. **Projection** — folds all sources into a unified projection for the UI / picker.
 
 The OAuth subscription path has its own subsystem; see [Claude Subscription OAuth](./claude-subscription-oauth).
 Embedding-only providers are consumed through [Vector Store](../data/vector-store).
@@ -91,57 +83,36 @@ Search compensation handles declared vendor web-search tools; client-owned funct
 
 For a server without a frontend, see [Headless gateway setup](../subsystems/companion-api/headless-service-plane#llm-gateway-without-a-frontend).
 
-## Architecture Overview
+## How the parts fit
 
 ```mermaid
-flowchart TB
-  subgraph Types["📐 types/provider/"]
-    Catalog["built-in-provider-catalog.ts<br/>70+ catalog entries"]
-    PT["provider.ts<br/>ProviderConfig / ModelConfig / OAuthConfig"]
-    LP["local-provider.ts<br/>local inference port + URL"]
-    Mapping["model-mapping.ts<br/>logical model → physical model"]
-  end
-
-  subgraph Lib["📚 lib/ai/providers/"]
-    Loader["provider-loader.ts<br/>plugin dynamic registry"]
-    Adapter["provider-adapters.ts<br/>5 HTTP client strategies"]
-    Norm["provider-normalization.ts<br/>merge built-in defaults + user preferences"]
-    Persist["provider-persistence.ts<br/>read / write Dexie settings"]
-    Conn["connectivity.ts<br/>API health check + credential validation"]
-    Disco["model-discovery.ts<br/>list models + recommendations"]
-    Proj["projection.ts<br/>merge 4 paths → ProviderStateProjection[]"]
-    OAuth["oauth.ts<br/>PKCE utilities"]
-    EmbReg["embedding/embedding-provider-registry.ts<br/>plugin embedding providers"]
-    LocalSvc["local-provider-service.ts<br/>start/stop + port probing"]
-  end
-
-  subgraph UI["🌐 settings UI"]
-    AddWiz["AddProviderWizard"]
-    CustomList["CustomProvidersList"]
-    LocalCard["LocalProviderCard"]
-  end
-
-  Storage[("Dexie settings<br/>OS keyring (api keys)")]
-
-  Catalog --> Adapter
-  Catalog --> Proj
-  Loader --> Proj
-  Norm --> Proj
-  Persist <--> Storage
-  AddWiz --> Persist
-  CustomList --> Persist
-  LocalCard --> LocalSvc
-  Proj --> UI
-
-  classDef layer fill:#1e293b,stroke:#475569,color:#e2e8f0
-  classDef storage fill:#0f172a,stroke:#475569,color:#e2e8f0
-  class Types,Lib,UI layer
-  class Storage storage
+flowchart LR
+  Rows["Settings rows<br/>providerSettings · customProviders"] --> Catalog
+  Built["Built-in catalog · live listings<br/>models.dev · plugin providers"] --> Catalog
+  Catalog["provider-model-catalog.ts<br/>which models, what each can do"]
+  SignIn["Keys · accounts · sign-ins"] --> Avail["provider-availability.ts<br/>can this provider run here"]
+  Catalog --> Pickers["Model pickers and fields"]
+  Avail --> Pickers
+  Catalog --> Choice
+  Avail --> Choice["app-default-model.ts<br/>which pair this turn starts from"]
+  Choice --> Engine["ProviderRoutingEngine.planRoute<br/>candidates in order"]
+  Engine --> Attempts["run-attempts.ts · routing-fallback.ts<br/>send, then the next candidate"]
 ```
 
-## Catalog — 70+ Built-in Providers
+Each question has one owner. Everything else asks it.
 
-`types/provider/built-in-provider-catalog.ts` is the static catalog. `BUILT_IN_PROVIDER_IDS`
+| Question | Owner |
+| --- | --- |
+| Which models does a provider offer, and what can each do? | `packages/provider-routing/src/provider-model-catalog.ts` |
+| Can this provider run on this device? | `lib/ai/provider-availability.ts` (one round of sign-in questions for the whole app) |
+| Which provider and model does a turn start from? | `lib/ai/app-default-model.ts`; in the composer through `hooks/chat/use-composer-model.ts` |
+| Which model does a background call use? | `lib/ai/background-model.ts` |
+| In which order are candidates tried? | `ProviderRoutingEngine.planRoute` |
+| May the next candidate be tried? | `packages/provider-routing/src/routing-attempt-controller.ts`, with the policy from `lib/ai/routing/attempt-policy.ts` |
+
+## Catalog: the built-in providers
+
+`packages/provider-types/src/built-in-provider-catalog.ts` is the static catalog. `BUILT_IN_PROVIDER_IDS`
 is grouped by theme:
 
 | Group               | Example ids                                                          |
@@ -172,11 +143,11 @@ Each `CATALOG_ENTRIES[id]` is a `BuiltInProviderCatalogEntry`. Key fields:
     },
     family: {
       type: "BuiltInProviderFamily",
-      description: "One of 6 families; determines which adapter is selected.",
+      description: "One of seven families; determines which adapter is selected.",
     },
     adapter: {
       type: "BuiltInProviderAdapterId",
-      description: "One of 5 adapter ids — the HTTP client implementation.",
+      description: "One of seven adapter ids: the HTTP client implementation.",
     },
     apiKeyRequired: {
       type: "boolean",
@@ -207,18 +178,19 @@ Quick-add presets (`BUILT_IN_PROVIDER_QUICK_ADD_PRESETS`) are lightweight entrie
 they don't need a full catalog entry, only a baseURL + model list — mainly for "add an OpenAI-compatible endpoint"
 semi-finished scenarios.
 
-## Adapter — 5 HTTP Clients
+## Adapters
 
-`provider-adapters.ts` defines five adapters, each corresponding to a set of wire-protocol behaviors:
+`packages/provider-core/src/providers/provider-adapters.ts` defines seven adapters, each corresponding to a set of wire-protocol behaviors:
 
 | Adapter id                | Family                    | Protocol  | Primary Consumers                                       |
 | ------------------------- | ------------------------- | --------- | ------------------------------------------------------- |
 | `openai-compatible`       | `openai-compatible`       | openai    | OpenAI itself + almost all compatible endpoints         |
 | `anthropic`               | `anthropic-native`        | anthropic | Anthropic direct (API key path)                         |
 | `gemini`                  | `gemini-native`           | gemini    | Google Gemini native API                                |
-| `openrouter`              | `openrouter`              | openai    | OpenRouter aggregator (passes through `X-OR-*` headers) |
+| `openrouter`              | `openrouter`              | openai    | OpenRouter aggregator                                   |
 | `local-openai-compatible` | `local-openai-compatible` | openai    | Ollama / LM Studio / vLLM / llama.cpp …                 |
 | `cliproxyapi`             | `proxy-openai-compatible` | openai    | Local CLI proxy service (special: base URL only)        |
+| `bedrock`                 | `bedrock-native`          | bedrock   | Amazon Bedrock (address from the region, AWS sign-in)   |
 
 Each adapter maintains two default `ProviderAdapterRequirements`:
 
@@ -228,121 +200,67 @@ Each adapter maintains two default `ProviderAdapterRequirements`:
 This way "built-in OpenAI" doesn't need a base URL, while "custom OpenAI-compatible endpoint" must provide one —
 both rules derive from the same adapter.
 
-## Dynamic Registry — Plugin Registration
+## Plugin providers
 
-```ts title="lib/ai/providers/provider-loader.ts"
-export interface ProviderDefinition {
-  id: string
-  name: string
-  type: "cloud" | "local" | "self-hosted"
-  protocol: "openai" | "anthropic" | "google" | "mistral" | "cohere"
-  apiKeyRequired: boolean
-  baseURLRequired: boolean
-  defaultModel: string
-  defaultEnabled: boolean
-  category: "core" | "specialized" | "experimental"
-  description?: string
-  models: ProviderModelDefinition[]
-}
-```
+A plugin with the `ai-provider` capability registers a provider with `ctx.ai.registerProvider`, or declares one under `aiProviders` in its manifest. Its models appear in the same pickers and routes as every other provider. The registry lives in memory only. Disabling the plugin removes the provider, and a saved choice that names it shows as unavailable until the plugin is back.
 
-Plugins call `registerProviderDefinition(definition, "plugin")` on activation via the `ai-provider` capability;
-on deactivation they call `unregisterProvidersBySource("plugin")` to clean up.
+## Where settings are kept
 
-The registry is **in-memory only** — plugins must re-register after restart. This is intentional: it prevents
-trust-level plugin data from being written into the catalog, and makes "disable plugin" the authoritative revocation action.
+| What | Where |
+| --- | --- |
+| API keys, key pools, refresh tokens, credential headers | A secret blob per settings database, in the platform's secret store ([ADR-0256](../adr/0256-provider-credentials-leave-the-settings-row)) |
+| Address, enabled models, custom models, listed models, checks | `settings.providerSettings[id]` and `settings.customProviders[]` |
+| Default provider and model | `settings.defaultProvider` and `settings.defaultModel`, always written together |
+| Subscription accounts | The subscription vault; see [Claude Subscription OAuth](./claude-subscription-oauth) |
 
-Embedding-only providers go through the independent `lib/ai/embedding/embedding-provider-registry.ts`: because
-embedding doesn't need chat tools / streaming / vision fields, the definition structure is more compact.
+A key belongs to the address and headers of its own row. A relay's key is never sent to the vendor's address, and the other way round.
 
-## Persistence — Three-layer Storage
+The default pair and the aliases cross devices. Providers, keys and Auto settings stay on the device they were set up on. When a synced default names a provider this device does not have, the device behaves as if it had no default and leaves the stored value alone.
 
-| Content                                   | Location                              | Reason                                                       |
-| ----------------------------------------- | ------------------------------------- | ------------------------------------------------------------ |
-| API key                                   | OS keyring (`api_key` Rust module)    | No plaintext on disk; web mode falls back to memory          |
-| Base URL / custom models / verified state | Dexie `settings.providerSettings[id]` | Used for cross-device sync                                   |
-| Selected active provider id               | Dexie `settings.activeProviderId`     | Shared field with CCSwitch                                   |
-| Custom providers list                     | Dexie `settings.customProviders[]`    | User-added endpoints                                         |
-| OAuth credentials (Claude)                | OS keyring, independent service       | See [Claude Subscription OAuth](./claude-subscription-oauth) |
+A paired phone or browser uses its Host's aliases and cannot edit them. A model whose provider has no key on that device, and none sealed on the Host for it, is skipped, and the alias list says why (**Me → Model providers** on a phone).
 
-`provider-persistence.ts` handles four things:
+## Which models are offered
 
-1. Reads `UserProviderSettings` and merges with catalog defaults (`provider-normalization.ts`).
-2. Strips empty fields on write to avoid repeated diffs in the settings table.
-3. Caches "verification state" `ProviderVerificationStatus` — to avoid running connectivity checks every time Settings is opened.
-4. Deconstructs legacy fields (pre-v15 schema compatibility path).
+- `enabledModels` with entries is the exact set, plus the provider's own default model. Without entries, every model the provider has is offered. A model left out is turned off: Auto, aliases and background work do not run it.
+- `customModels` on a built-in provider holds the model ids you added on its **Models** tab, for a model or deployment the provider does not list. They count as models the provider has.
+- `autoExcludedModels` keeps a model in the pickers and out of Auto, the tier aliases Cognia fills and background work. An alias of your own may still name it.
+- A capability is yes, no or unknown. Unknown never hides a model the user picks. Auto uses such a model only when nothing known to fit is left.
+- Lists come from the provider's own endpoint when it has one, then models.dev, then the built-in catalog.
 
-## Connectivity & Discovery
+## Which model a turn runs on
 
-- **`connectivity.ts`** — provides `verifyProvider`, sends the cheapest possible request to cloud providers
-  (`/models` or `/me`), returns `outcome: "verified" | "failed" | "limited"`. `limited` means
-  "credentials valid but endpoint lacks /models"; the UI still marks it green.
-- **`model-discovery.ts`** — parses model lists from provider responses, merges with statically declared models in the catalog,
-  and tags them with `recommendedFor: "coding"` etc.
-- **`local-provider-service.ts`** — local inference (Ollama / vLLM / LM Studio …) port health checks
-  - start/stop. Ollama also has a `pull` command hook.
+A choice is always a provider and a model together. The first of these that names either decides:
 
-## Routing Presets
+1. The run's own override, such as an IM channel or a scheduled task
+2. The conversation's pick
+3. The team member, then the mode or preset
+4. The agent
+5. Auto, when new conversations start on it, else the app default
 
-```mermaid
-flowchart LR
-  Budget["💰 preset-budget<br/>haiku / 3.5-flash / glm-4-flash"]
-  Perf["⚡ preset-performance<br/>sonnet / gpt-4.1 / gemini-2.5-pro"]
-  Rel["🛡 preset-reliability<br/>fallback chain"]
+With no default saved and exactly one provider ready, that provider is used, without being saved. With none ready, the composer offers setup instead of a model. With several ready and Anthropic not among them, Cognia does not guess: it asks you to choose.
 
-  classDef preset fill:#1e293b,stroke:#475569,color:#e2e8f0
-  class Budget,Perf,Rel preset
-```
+An agent names up to three models: one for its turns, one for planning (`/plan`) and one for light utility work such as titles and labels. Each is saved with its provider, or as an alias, or as Auto while Auto is on. `/plan` runs on the conversation's pick when there is one, then on the agent's planning model, then on its main one. Utility work without a model of its own runs on the provider's cheapest one. A chat preset saves a provider and model the same way.
 
-`built-in-presets.ts` ships 3 built-in routing presets — they are not providers but _strategies_: a preset references model ids,
-and the routing layer (`lib/ai/routing/`) maps requests to the cheapest / strongest / most stable actual provider available under the current account.
+A run that only writes text can also use a provider you signed in to with a subscription: when this process has no key for it, the agent host answers. Personal content never takes that route.
 
-## Projection — The UI's Only Entry Point
+## Auto and aliases
 
-`projection.buildProviderStateProjections` is the only pure function called by the settings UI. Its input has 4 paths:
+An alias (`fast`, `balanced`, or a name of yours) lists models to try. Cognia creates the tier aliases from the providers that can run here and keeps them current until you edit them. A tier no model is left for stays empty until one is. Auto scores the request, picks a tier and tries, in order: the matching tier, cheaper tiers, stronger tiers, the live catalog, then the configured fallback. A model you pick by hand skips all of this and is refused only when its provider is off or missing.
 
-```ts title="lib/ai/providers/projection.ts"
-interface BuildProviderStateProjectionInput {
-  appSettings: AppSettings
-  customProviders?: CustomProviderProjectionInput[]
-  dynamicProviders?: ProviderConfig[] // from provider-loader registry
-  verificationByProviderId?: Record<string, ProviderVerificationStatus>
-}
-```
+An alias can be picked wherever a turn's model is chosen, the conversation's own picker included. It is saved without a provider. A model of the same name picked from a provider stays that model.
 
-The output is `ProviderStateProjection[]` grouped by category. Each entry carries:
+When an alias is removed or loses its last enabled provider, every setting that names it is cleared: the app default, the models of background features, the external agents' defaults and the retrieval models. Nothing is picked in its place. A conversation, agent, preset, bot or schedule keeps the name, and the model fields say that the alias is gone or off.
 
-- **Full catalog metadata** — name, icon, dashboardUrl, protocol;
-- **Current user configuration** — whether API key exists, custom base URL, custom models;
-- **Completeness** — `evaluateBuiltInProviderCompleteness` / `evaluateCustomProviderCompleteness`
-  encode "missing api key / missing base URL / no model selected" etc. into the `ProviderNextAction` enum;
-- **Next-step suggestions** — "Add API key", "Select default model", "Get started" etc. copy keys;
-- **Model discovery snapshot** — `ProviderModelDiscoverySnapshot`, recording the most recent model listing result.
+The data policy (allowed and excluded providers, local only) binds every model Cognia picks for you, including background calls and unnamed image and video requests. "Local" is decided by the address, so an `ollama` row that points at a rented server is not local.
 
-The settings UI does not read catalog or registry directly — this fan-in compresses scattered sources into a single unidirectional data stream,
-so the add wizard, provider list, CCSwitch picker, and model selector all see a consistent view.
+When a call fails, the next candidate is tried only if the error can be cured by another provider, nothing was shown yet and no tool ran. Each candidate is sent with its own key, address, headers and engine.
 
-## Data Flow
+- **Who pays.** Auto and the tier aliases Cognia fills never move from a subscription to a metered key. While the subscription they would use cannot answer, the turn fails and says so. An alias of your own may list a key as the backup, and Cognia tells you when a turn starts to be billed per use.
+- **A refused key.** When a provider refuses a key or sign-in, Cognia remembers it until you replace the key, sign in again or a connection test passes. Aliases and Auto skip it and say which one needs you. A model you name yourself is still asked. The provider's page in Settings marks the refused key.
 
-<Steps>
-  <Step>User pastes an API key in Settings → Provider.</Step>
-  <Step>
-    `AddProviderWizard` writes the key to keyring via `lib/tauri`, and writes other preferences to
-    Dexie `settings`.
-  </Step>
-  <Step>
-    `SettingsSyncProvider` detects the change and triggers a new round of
-    `buildProviderStateProjections`.
-  </Step>
-  <Step>
-    The projection injects the new entry into UI state; meanwhile, providers with SDKs like Claude
-    are pushed to the sidecar via `setProviderEnv`.
-  </Step>
-  <Step>
-    The first send triggers `verifyProvider`; the result is written back to
-    `providerSettings[id].verificationStatus`, and the dot on the provider list turns green.
-  </Step>
-</Steps>
+The reply records the pair that answered, what was passed over and why. See [ADR-0043](../adr/0043-llm-provider-execution).
+
+Chats, agents, Squads, workflows, bot replies, plugin agent turns, generated A2UI and the built-in gateway all follow these rules. Two cases stay on one provider: a bot message sent with its raw images or files, because the conversation allows one provider to see them, and scheduled goals.
 
 ## Related Subsystems
 
@@ -369,17 +287,16 @@ so the add wizard, provider list, CCSwitch picker, and model selector all see a 
   />
 </Cards>
 
-## Extension Points
+## Extension points
 
-- **New built-in provider** — add an id to `BUILT_IN_PROVIDER_IDS`, add an entry to `CATALOG_ENTRIES`, pick an adapter; no new code needed.
-- **New adapter (rare)** — usually means a new protocol. Add an entry in `provider-adapters.ts`, add an HTTP client strategy in `provider-helpers.tsx`, and if necessary add normalization rules in `provider-normalization.ts`.
-- **Plugin-level chat provider** — implement `ProviderDefinition` and call `registerProviderDefinition` in plugin activate.
-- **Plugin-level embedding provider** — implement `EmbeddingProvider` and call `registerEmbeddingProvider`; the vector store will automatically pick it up.
-- **New local inference engine** — add port/URL constants in `types/provider/local-provider.ts`, and add health check logic in `local-provider-service.ts`.
+- **Built-in provider**: add its id to `BUILT_IN_PROVIDER_IDS` and an entry to the catalog, then pick an adapter.
+- **Adapter**: only for a new wire protocol. Add it in `packages/provider-core/src/providers/provider-adapters.ts`.
+- **Plugin provider**: declare the `ai-provider` capability and register with `ctx.ai.registerProvider`.
+- **Local engine**: add its port and address in `packages/provider-types/src/local-provider.ts` and its health check in `packages/provider-core/src/providers/local-provider-service.ts`.
 
-## Known Limitations
+## Known limits
 
-- **Verification cache may be stale** — if a user revokes an API key externally, the UI will still show green until the next explicit health check. The simplest fix is to invalidate the cache to `failed` on every 401 path during send failures.
-- **Dynamic registry is not persisted** — plugins must re-register on every activation. This is by design — it prevents plugins from writing data outside their trust level and dirtying the catalog — but it makes "user still sees the provider after disabling the plugin" impossible.
-- **OAuth in the catalog is only metadata** — the actual OAuth flow is only wired for Anthropic ([Subscription OAuth](./claude-subscription-oauth)) and special cases like OpenRouter; other `supportsOAuth: true` flags are not yet connected.
-- **Model mapping is string-based** — `logical model id → physical provider model id` has no type guarantee; it relies on manual correct entry during catalog editing.
+- The gateway of a Host that runs without the app knows its Host profiles and not the app's settings. It applies no data policy, and tries up to three fallbacks for an alias whatever the app says. Keep a provider you do not want used out of the Host profiles.
+- A paired phone or browser resolves its own turns with its own providers. A custom provider that exists only on the Host does not work from it.
+- A refused sign-in is remembered for the provider, not for one of several accounts. While one account is refused, aliases and Auto skip the provider's other accounts too, until one of them answers.
+- Sign-in flows exist for Anthropic, OpenRouter and the subscription providers. `supportsOAuth` on another catalog entry is only a label.

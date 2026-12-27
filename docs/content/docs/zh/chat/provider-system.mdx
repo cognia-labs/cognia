@@ -1,19 +1,11 @@
 ---
 title: Provider 系统
-description: 内置 70+ 服务商的目录、API key 持久化、动态注册表、本地推理服务发现，以及把所有路径折叠成统一选择器的投影层。
+description: Cognia 认识哪些服务商和模型、密钥保存在哪里、一轮对话如何选定模型，以及调用失败后怎么办。
 ---
 
 # Provider 系统
 
-Cognia 通过静态 catalog 维护 70+ 内置服务商（OpenAI / Anthropic / Google / DeepSeek / 本地 Ollama 等），并将 6 个 protocol family 映射到 5 个 adapter。插件可动态注册服务商。最后，纯函数投影层将内置、自定义、本地和插件四类来源合并为 UI 使用的扁平数组。
-
-Provider 系统覆盖五条职责：
-
-1. **Catalog** —— 70+ 内置服务商的元数据（id、显示名、protocol、价格、模型列表）。
-2. **Adapter** —— 把服务商映射到 5 个统一 HTTP 客户端。
-3. **Registry** —— 插件运行时注册的动态服务商。
-4. **Persistence** —— API key（OS keyring）+ 用户偏好（Dexie `settings`）+ 验证态。
-5. **Projection** —— 把全部来源折叠成 UI / picker 用的统一投影。
+Cognia 内置 80 多个服务商，并支持你自己的端点、本地引擎、订阅账号和插件服务商。一份目录说明有哪些模型、各自能做什么；一处检查说明这台设备能用哪些服务商；一个规划器决定由哪个模型作答，以及失败后接着试哪个。
 
 OAuth 订阅路径单独有自己的子系统，见 [Claude 订阅 OAuth](./claude-subscription-oauth)；embedding-only 服务商通过 [向量存储](../data/vector-store) 消费。
 
@@ -65,57 +57,36 @@ curl -H "x-goog-api-key: $GATEWAY_KEY" http://127.0.0.1:47823/v1beta/models
 
 无前端的服务器配置参见 [Headless 网关配置](../subsystems/companion-api/headless-service-plane#无前端-llm-网关)。
 
-## 总览架构
+## 各部分如何配合
 
 ```mermaid
-flowchart TB
-  subgraph Types["📐 types/provider/"]
-    Catalog["built-in-provider-catalog.ts<br/>70+ catalog entries"]
-    PT["provider.ts<br/>ProviderConfig / ModelConfig / OAuthConfig"]
-    LP["local-provider.ts<br/>本地推理端口 + URL"]
-    Mapping["model-mapping.ts<br/>逻辑模型 → 物理模型"]
-  end
-
-  subgraph Lib["📚 lib/ai/providers/"]
-    Loader["provider-loader.ts<br/>插件动态 registry"]
-    Adapter["provider-adapters.ts<br/>5 个 HTTP 客户端策略"]
-    Norm["provider-normalization.ts<br/>合并内置默认 + 用户偏好"]
-    Persist["provider-persistence.ts<br/>读 / 写 Dexie settings"]
-    Conn["connectivity.ts<br/>API 探活 + 凭据校验"]
-    Disco["model-discovery.ts<br/>列模型 + 推荐"]
-    Proj["projection.ts<br/>合并 4 路 → ProviderStateProjection[]"]
-    OAuth["oauth.ts<br/>PKCE 工具"]
-    EmbReg["embedding/embedding-provider-registry.ts<br/>插件 embedding 提供者"]
-    LocalSvc["local-provider-service.ts<br/>启停 + 端口探测"]
-  end
-
-  subgraph UI["🌐 settings UI"]
-    AddWiz["AddProviderWizard"]
-    CustomList["CustomProvidersList"]
-    LocalCard["LocalProviderCard"]
-  end
-
-  Storage[("Dexie settings<br/>OS keyring (api keys)")]
-
-  Catalog --> Adapter
-  Catalog --> Proj
-  Loader --> Proj
-  Norm --> Proj
-  Persist <--> Storage
-  AddWiz --> Persist
-  CustomList --> Persist
-  LocalCard --> LocalSvc
-  Proj --> UI
-
-  classDef layer fill:#1e293b,stroke:#475569,color:#e2e8f0
-  classDef storage fill:#0f172a,stroke:#475569,color:#e2e8f0
-  class Types,Lib,UI layer
-  class Storage storage
+flowchart LR
+  Rows["设置行<br/>providerSettings · customProviders"] --> Catalog
+  Built["内置目录 · 实时模型列表<br/>models.dev · 插件服务商"] --> Catalog
+  Catalog["provider-model-catalog.ts<br/>有哪些模型、各自能做什么"]
+  SignIn["密钥 · 账号 · 登录"] --> Avail["provider-availability.ts<br/>本机能否使用该服务商"]
+  Catalog --> Pickers["模型选择器与表单字段"]
+  Avail --> Pickers
+  Catalog --> Choice
+  Avail --> Choice["app-default-model.ts<br/>这一轮从哪一对开始"]
+  Choice --> Engine["ProviderRoutingEngine.planRoute<br/>按顺序排好候选"]
+  Engine --> Attempts["run-attempts.ts · routing-fallback.ts<br/>发送，失败后试下一个候选"]
 ```
 
-## Catalog —— 70+ 内置服务商
+每个问题只有一个负责模块，其余代码都向它询问。
 
-`types/provider/built-in-provider-catalog.ts` 是静态 catalog。`BUILT_IN_PROVIDER_IDS` 按主题分组：
+| 问题 | 负责模块 |
+| --- | --- |
+| 服务商提供哪些模型、各自能做什么？ | `packages/provider-routing/src/provider-model-catalog.ts` |
+| 这台设备能用该服务商吗？ | `lib/ai/provider-availability.ts`（整个应用只查询一轮登录状态） |
+| 一轮对话从哪个服务商和模型开始？ | `lib/ai/app-default-model.ts`；输入框经由 `hooks/chat/use-composer-model.ts` |
+| 后台调用使用哪个模型？ | `lib/ai/background-model.ts` |
+| 候选按什么顺序尝试？ | `ProviderRoutingEngine.planRoute` |
+| 能否继续试下一个候选？ | `packages/provider-routing/src/routing-attempt-controller.ts`，策略来自 `lib/ai/routing/attempt-policy.ts` |
+
+## Catalog：内置服务商
+
+`packages/provider-types/src/built-in-provider-catalog.ts` 是静态 catalog。`BUILT_IN_PROVIDER_IDS` 按主题分组：
 
 | 分组        | 示例 id                                                              |
 | ----------- | -------------------------------------------------------------------- |
@@ -139,11 +110,11 @@ flowchart TB
     },
     family: {
       type: "BuiltInProviderFamily",
-      description: "6 种 family 之一，决定 adapter 选哪个。",
+      description: "七种 family 之一，决定 adapter 选哪个。",
     },
     adapter: {
       type: "BuiltInProviderAdapterId",
-      description: "5 个 adapter id 之一——HTTP 客户端实现。",
+      description: "七个 adapter id 之一，即 HTTP 客户端实现。",
     },
     apiKeyRequired: { type: "boolean", description: "false 时跳过 keyring 写入校验。" },
     baseURLRequired: { type: "boolean", description: "默认 false——使用厂商官方域名。" },
@@ -160,18 +131,19 @@ flowchart TB
 
 Quick-add 预设（`BUILT_IN_PROVIDER_QUICK_ADD_PRESETS`）是 catalog 之外的轻量入口：不需要完整 catalog 条目，只声明 baseURL + model 列表即可——主要用于"加一个 OpenAI 兼容端点"这种半成品场景。
 
-## Adapter —— 5 个 HTTP 客户端
+## Adapter
 
-`provider-adapters.ts` 定义了五个 adapter，每个对应一组 wire-protocol 行为：
+`packages/provider-core/src/providers/provider-adapters.ts` 定义了七个 adapter，每个对应一组 wire-protocol 行为：
 
 | Adapter id                | Family                    | Protocol  | 主要消费方                              |
 | ------------------------- | ------------------------- | --------- | --------------------------------------- |
 | `openai-compatible`       | `openai-compatible`       | openai    | OpenAI 自家 + 几乎所有兼容端点          |
 | `anthropic`               | `anthropic-native`        | anthropic | Anthropic 直连（API key 路径）          |
 | `gemini`                  | `gemini-native`           | gemini    | Google Gemini 原生 API                  |
-| `openrouter`              | `openrouter`              | openai    | OpenRouter 聚合（透传 `X-OR-*` 头）     |
+| `openrouter`              | `openrouter`              | openai    | OpenRouter 聚合                         |
 | `local-openai-compatible` | `local-openai-compatible` | openai    | Ollama / LM Studio / vLLM / llama.cpp … |
 | `cliproxyapi`             | `proxy-openai-compatible` | openai    | 本地 CLI 代理服务（特殊：仅基础 URL）   |
+| `bedrock`                 | `bedrock-native`          | bedrock   | Amazon Bedrock（地址来自区域，AWS 登录） |
 
 每个 adapter 维护两份默认 `ProviderAdapterRequirements`：
 
@@ -180,110 +152,67 @@ Quick-add 预设（`BUILT_IN_PROVIDER_QUICK_ADD_PRESETS`）是 catalog 之外的
 
 这样"OpenAI 内置"不需要填 base URL，而"自定义 OpenAI 兼容端点"必须填，这两条规则都从同一个 adapter 派生而来。
 
-## Dynamic registry —— 插件注册
+## 插件服务商
 
-```ts title="lib/ai/providers/provider-loader.ts"
-export interface ProviderDefinition {
-  id: string
-  name: string
-  type: "cloud" | "local" | "self-hosted"
-  protocol: "openai" | "anthropic" | "google" | "mistral" | "cohere"
-  apiKeyRequired: boolean
-  baseURLRequired: boolean
-  defaultModel: string
-  defaultEnabled: boolean
-  category: "core" | "specialized" | "experimental"
-  description?: string
-  models: ProviderModelDefinition[]
-}
-```
+具有 `ai-provider` 能力的插件用 `ctx.ai.registerProvider` 注册服务商，或在清单的 `aiProviders` 中声明。它的模型出现在与其他服务商相同的选择器和路由里。注册表只在内存中。停用插件后该服务商随之消失，已保存的选择会显示为不可用，直到插件恢复。
 
-插件通过 `ai-provider` capability 在激活时调用 `registerProviderDefinition(definition, "plugin")`；禁用时调用 `unregisterProvidersBySource("plugin")` 清理。
+## 设置保存在哪里
 
-注册表 **纯内存**——重启后插件必须重新注册。这是有意为之：避免把插件信任级别的数据写入 catalog，并让"禁用插件"成为权威撤销动作。
+| 内容 | 位置 |
+| --- | --- |
+| API 密钥、密钥池、刷新令牌、含凭据的请求头 | 每个设置数据库对应一份密文，存放在平台的密钥存储中（[ADR-0256](../adr/0256-provider-credentials-leave-the-settings-row)） |
+| 地址、启用的模型、自定义模型、拉取到的模型、检测结果 | `settings.providerSettings[id]` 与 `settings.customProviders[]` |
+| 默认服务商和模型 | `settings.defaultProvider` 与 `settings.defaultModel`，始终一起写入 |
+| 订阅账号 | 订阅保险库，见 [Claude 订阅 OAuth](./claude-subscription-oauth) |
 
-embedding-only 服务商走独立的 `lib/ai/embedding/embedding-provider-registry.ts`：因为 embedding 不需要 chat tools / streaming / vision 这套字段，定义结构更紧凑。
+密钥只属于它所在那一行的地址和请求头。中转服务的密钥不会发到官方地址，反之亦然。
 
-## Persistence —— 三层存储
+默认的服务商和模型，以及别名，会跨设备同步。服务商、密钥和 Auto 设置留在配置它们的设备上。同步来的默认值如果指向本机没有的服务商，本机按“没有默认值”处理，并保留原值不改。
 
-| 内容                                | 位置                                  | 原因                                                |
-| ----------------------------------- | ------------------------------------- | --------------------------------------------------- |
-| API key                             | OS keyring（`api_key` Rust 模块）     | 不落盘明文；Web 模式降级到内存                      |
-| Base URL / 自定义模型 / verified 态 | Dexie `settings.providerSettings[id]` | 跨设备同步会用                                      |
-| 选中的活动 provider id              | Dexie `settings.activeProviderId`     | 与 CCSwitch 共享同一字段                            |
-| Custom providers 列表               | Dexie `settings.customProviders[]`    | 用户自加的端点                                      |
-| OAuth 凭据 (Claude)                 | OS keyring，独立 service              | 见 [Claude 订阅 OAuth](./claude-subscription-oauth) |
+已配对的手机或浏览器使用主机的别名，但不能修改。如果某个模型的服务商在该设备上没有密钥，主机也没有代为保管，就会跳过它，别名列表会显示原因（手机上在 **我的 → 模型提供商**）。
 
-`provider-persistence.ts` 负责四件事：
+## 提供哪些模型
 
-1. 读 `UserProviderSettings`，与 catalog 默认合并（`provider-normalization.ts`）。
-2. 写入时去除空字段，避免 settings 表反复 diff。
-3. 把"验证状态" `ProviderVerificationStatus` 缓存——以避免每次进 Settings 都跑 connectivity。
-4. 解构旧版字段（pre-v15 schema 的兼容路径）。
+- `enabledModels` 有内容时就是确切的集合，再加上该服务商自己的默认模型；没有内容时提供它的全部模型。不在集合中的模型视为已关闭：Auto、别名和后台工作都不会运行它。
+- 内置服务商的 `customModels` 保存你在它的**模型管理**标签页中添加的模型 ID，用于服务商没有列出的模型或部署。它们算作该服务商拥有的模型。
+- `autoExcludedModels` 中的模型仍可手选，但不参与 Auto、由 Cognia 填充的档位别名和后台工作。你自己的别名仍可以列出它。
+- 能力有“支持、不支持、未知”三种状态。未知不会让用户手选的模型消失；Auto 只在没有已知合适的模型时才使用它。
+- 模型列表依次来自服务商自己的接口、models.dev 和内置目录。
 
-## Connectivity & Discovery
+## 一轮对话用哪个模型
 
-- **`connectivity.ts`** —— 提供 `verifyProvider`，对 cloud 服务商发一个最便宜的请求
-  （/models 或 /me），返回 `outcome: "verified" | "failed" | "limited"`。`limited` 表示
-  "凭据合法但端点缺少 /models"，UI 仍把它标绿。
-- **`model-discovery.ts`** —— 从服务商响应解析模型列表，与 catalog 中静态声明的模型合并、打上 `recommendedFor: "coding"` 等标签。
-- **`local-provider-service.ts`** —— 本地推理（Ollama / vLLM / LM Studio …）的端口探活
-  - 启停。Ollama 还多一个 `pull` 命令钩子。
+一次选择始终是服务商和模型成对出现。下列来源中，第一个指定了任意一项的生效：
 
-## Routing presets
+1. 本次运行自带的指定，例如 IM 频道或定时任务
+2. 对话中的选择
+3. 团队成员，其次是模式或预设
+4. 智能体
+5. 新对话默认使用 Auto 时为 Auto，否则为应用默认值
 
-```mermaid
-flowchart LR
-  Budget["💰 preset-budget<br/>haiku / 3.5-flash / glm-4-flash"]
-  Perf["⚡ preset-performance<br/>sonnet / gpt-4.1 / gemini-2.5-pro"]
-  Rel["🛡 preset-reliability<br/>fallback chain"]
+没有保存默认值、且恰好只有一个服务商可用时，使用该服务商，但不写入设置。一个都不可用时，输入框会引导你完成设置，而不是显示一个模型。有多个可用、其中又没有 Anthropic 时，Cognia 不会替你猜，而是请你选择。
 
-  classDef preset fill:#1e293b,stroke:#475569,color:#e2e8f0
-  class Budget,Perf,Rel preset
-```
+一个智能体最多指定三个模型：用于对话的模型、用于规划（`/plan`）的模型，以及用于标题、标签等轻量任务的模型。每个模型都与服务商一起保存，也可以保存为别名；开启 Auto 时还可以保存为 Auto。`/plan` 依次使用对话里选择的模型、智能体的规划模型、智能体的主模型；没有指定轻量任务模型时，使用服务商最便宜的模型。对话预设以同样的方式保存服务商和模型。
 
-`built-in-presets.ts` 内置了 3 套路由预设——它们不是服务商而是 _策略_：preset 引用模型 id，路由层 (`lib/ai/routing/`) 把请求映射到当前账号下可用的最便宜 / 最强 / 最稳的实际服务商。
+只生成文本的运行也可以使用通过订阅登录的服务商：当前进程没有它的密钥时，由智能体主机作答。个人内容不会走这条路径。
 
-## Projection —— UI 唯一入口
+## Auto 与别名
 
-`projection.buildProviderStateProjections` 是 settings UI 唯一调用的纯函数。它的输入有 4 路：
+别名（`fast`、`balanced` 或你自己起的名字）列出要依次尝试的模型。Cognia 根据本机可用的服务商创建档位别名，并在你编辑之前保持更新。没有模型可用的档位会留空，直到有模型可以填入。Auto 先给请求评分并选出档位，然后依次尝试：匹配的档位、更便宜的档位、更强的档位、实时目录，最后是配置的回退。手动选择的模型不经过这些步骤，只有服务商被关闭或不存在时才会被拒绝。
 
-```ts title="lib/ai/providers/projection.ts"
-interface BuildProviderStateProjectionInput {
-  appSettings: AppSettings
-  customProviders?: CustomProviderProjectionInput[]
-  dynamicProviders?: ProviderConfig[] // 来自 provider-loader registry
-  verificationByProviderId?: Record<string, ProviderVerificationStatus>
-}
-```
+凡是为一轮对话选择模型的地方都可以选别名，包括对话自己的模型选择器。别名保存时不带服务商。从某个服务商中选出的同名模型仍然是那个模型。
 
-输出是按 category 分组的 `ProviderStateProjection[]`，每个条目带：
+别名被删除，或失去最后一个已开启的服务商时，所有引用它的设置都会清空：应用默认模型、后台功能的模型、外部智能体的默认模型和检索用的模型。系统不会自动选一个替代。对话、智能体、预设、机器人和定时任务会保留这个名称，模型字段会提示该别名不存在或已关闭。
 
-- **完整 catalog 元数据**——name、icon、dashboardUrl、protocol；
-- **当前用户配置**——api key 是否存在、自定义 base URL、自定义模型；
-- **完成度**——`evaluateBuiltInProviderCompleteness` / `evaluateCustomProviderCompleteness` 把"缺 api key / 缺 base URL / 无模型选中" 等编码为枚举 `ProviderNextAction`；
-- **下一步建议**——"添加 API key"、"选择默认模型"、"开始使用" 等文案 key；
-- **模型 discovery 快照**——`ProviderModelDiscoverySnapshot`，记录最近一次列模型的结果。
+数据策略（允许和排除的服务商、仅限本地）约束所有由 Cognia 代为选择的模型，包括后台调用以及未指定模型的图片和视频请求。是否“本地”由地址决定，因此指向租用服务器的 `ollama` 不算本地。
 
-settings UI 不直接读 catalog 或 registry——这种 fan-in 把分散来源压成一份单向数据，让 add wizard、provider list、CCSwitch picker、model selector 都看到一致视图。
+调用失败后，只有在换服务商可能解决该错误、尚未显示任何内容，也没有执行过工具时，才会尝试下一个候选。每个候选都使用自己的密钥、地址、请求头和引擎。
 
-## 数据流
+- **由谁付费。** Auto 和由 Cognia 填充的档位别名不会从订阅改用按量计费的密钥。它们要用的订阅暂时无法作答时，这一轮会失败并说明原因。你自己的别名可以把密钥列为备用；某一轮开始按量计费时，Cognia 会提示你。
+- **被拒绝的密钥。** 服务商拒绝某个密钥或登录后，Cognia 会记住，直到你更换密钥、重新登录或连接测试通过。别名和 Auto 会跳过它，并提示是哪一个需要处理。你点名使用的模型仍会照常请求。设置中该服务商的页面会标出被拒绝的密钥。
 
-<Steps>
-  <Step>用户在 Settings → Provider 里粘贴 API key。</Step>
-  <Step>
-    `AddProviderWizard` 把 key 经 `lib/tauri` 写进 keyring，把其他偏好写进 Dexie `settings`。
-  </Step>
-  <Step>`SettingsSyncProvider` 注意到变更，触发新一轮 `buildProviderStateProjections`。</Step>
-  <Step>
-    projection 把新 entry 注入 UI 状态；同时把 Claude 这类有 SDK 的服务商通过 `setProviderEnv` 推到
-    sidecar。
-  </Step>
-  <Step>
-    首次发送会触发 `verifyProvider`；结果回写 `providerSettings[id].verificationStatus`， provider
-    list 上的圆点变绿。
-  </Step>
-</Steps>
+回复会记录实际作答的服务商和模型、跳过了哪些候选以及原因。参见 [ADR-0043](../adr/0043-llm-provider-execution)。
+
+对话、智能体、Squad、工作流、机器人回复、插件智能体回合、生成的 A2UI 和内置网关都遵循这些规则。有两种情况始终只用一个服务商：附带原始图片或文件的机器人消息（会话只允许一个服务商查看它们），以及定时目标。
 
 ## 与其他子系统
 
@@ -308,15 +237,14 @@ settings UI 不直接读 catalog 或 registry——这种 fan-in 把分散来源
 
 ## 扩展点
 
-- **新的内置服务商** —— 在 `BUILT_IN_PROVIDER_IDS` 加 id、在 `CATALOG_ENTRIES` 加条目、选好 adapter；不需要新代码。
-- **新的 adapter（罕见）** —— 通常意味着新 protocol。在 `provider-adapters.ts` 加条目、在 `provider-helpers.tsx` 加一个 HTTP 客户端策略，必要时在 `provider-normalization.ts` 添加 normalization 规则。
-- **插件级 chat provider** —— 实现 `ProviderDefinition` 并在 plugin activate 中调 `registerProviderDefinition`。
-- **插件级 embedding provider** —— 实现 `EmbeddingProvider` 并调 `registerEmbeddingProvider`；向量存储会自动看见。
-- **本地推理新引擎** —— 在 `types/provider/local-provider.ts` 加端口/URL 常量，并在 `local-provider-service.ts` 加探活逻辑。
+- **内置服务商**：在 `BUILT_IN_PROVIDER_IDS` 中加入 id，在目录中添加条目，并选择适配器。
+- **适配器**：仅在出现新的线上协议时需要，添加到 `packages/provider-core/src/providers/provider-adapters.ts`。
+- **插件服务商**：声明 `ai-provider` 能力，并用 `ctx.ai.registerProvider` 注册。
+- **本地引擎**：在 `packages/provider-types/src/local-provider.ts` 中添加端口和地址，在 `packages/provider-core/src/providers/local-provider-service.ts` 中添加健康检查。
 
 ## 已知限制
 
-- **Verification 缓存可能过期**——如果用户在外部撤销了 API key，UI 还会显示绿色直到下次显式探活。最简单的修复是在每次发送失败的 401 路径上把缓存置为 `failed`。
-- **Dynamic registry 不持久化**——插件每次激活都得 re-register。这是设计——避免插件写入级别外的数据脏掉 catalog——但它使得"禁用插件后用户还看到该 provider"成为不可能。
-- **OAuth 在 catalog 中只是元数据**——真正的 OAuth 流程只针对 Anthropic（[订阅 OAuth](./claude-subscription-oauth)）和 OpenRouter 这种特殊情况；其他 `supportsOAuth: true` 标记目前未通线。
-- **Model-mapping 是字符串映射**——`logical model id → 物理 provider model id` 没有类型保证，依赖 catalog 编辑时手工正确填写。
+- 不带应用运行的 Host，其网关只知道 Host Profile，不知道应用中的设置。它不执行数据策略，并且无论应用如何设置，别名最多尝试三次回退。不希望被使用的服务商，不要放进 Host Profile。
+- 已配对的手机或浏览器用自己的服务商解析自己发起的对话。只存在于主机上的自定义服务商在它们上面无法使用。
+- 被拒绝的登录按服务商记录，不区分多个账户。其中一个账户被拒绝期间，别名和 Auto 也会跳过该服务商的其他账户，直到其中一个成功作答。
+- 只有 Anthropic、OpenRouter 和各订阅服务商有登录流程。其他目录条目上的 `supportsOAuth` 只是标注。
