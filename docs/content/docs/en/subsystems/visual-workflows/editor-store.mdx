@@ -182,7 +182,7 @@ flowchart LR
   AP --> SN["setNodes (store)"]
 ```
 
-`loadElk()` (`auto-layout.ts:49`) dynamically imports `elkjs/lib/elk.bundled.js` (~250KB, lazy), caches it in `cachedElk` (`auto-layout.ts:47`), and returns `null` on failure. `autoLayout` (`auto-layout.ts:68`) returns `{}` if ELK is absent or the graph is empty. Defaults are `DEFAULT_NODE_WIDTH = 220` / `HEIGHT = 80` (`auto-layout.ts:44-45`).
+`loadElk()` (`lib/utils/elk.ts`) loads elkjs on first use and lays graphs out in a worker, so a large graph does not hold up the canvas. It returns `null` when it cannot be loaded and tries again the next time. `autoLayout` (`auto-layout.ts`) returns `{}` in that case and for an empty graph. `runAutoLayoutForStore` applies the result to the store as it is then: a node that was moved, added or removed meanwhile keeps what the person did, and a result for another workflow or an older request is dropped.
 
 ```ts
 // lib/workflow/editor/auto-layout.ts:35
@@ -247,6 +247,12 @@ export function resolveEffectiveTier(tier, opts): ResolvedPerformanceTier {
 `viewport-bookmarks-db.ts`: `WorkflowViewportBookmarkRow` (`:20`, id `vb_` + `nanoid`) with `listBookmarks` (`:34`, `[workflowId+createdAt]` index), `saveBookmark` (`:45`), `deleteBookmark` (`:63`), `renameBookmark` (`:67`). `node-icons.ts` maps ~40 kinds (`ICONS` `:40`) with `FALLBACK_NODE_ICON = WorkflowIcon` (`:82`) and `getNodeIcon` (`:84`). `export-image.ts` clamps to `MIN_DIMENSION 512` / `MAX_DIMENSION 4096` (`:16-17`); `renderWorkflowImageCanvas` (`:39`) chains `getNodesBounds → getViewportForBounds → html2canvas` on `.react-flow__viewport`, applying the fit transform on a **cloned** DOM via `onclone` (default padding `0.12`); `exportWorkflowImage` (`:69`), `renderWorkflowImageBlob` (`:83`).
 
 `persistEditorWorkflow(store)` (`persist-workflow.ts:19`) runs `toWorkflow → replaceWorkflow → markSaved → revalidateAll` (`saveWorkflowThroughHost` instead of `replaceWorkflow` on a paired client), returns the saved revision, and is **never** blocked on validation. Publishing names that revision (`expectedUpdatedAt`): a draft saved elsewhere since is refused, and `syncPublication` moves the editor to the revision the publication wrote. `workflow-json.ts`: `safeFileName` (`:9`), `downloadWorkflowJson` (`:14`), `parseWorkflowImport` (shallow validation that throws readable errors), `importWorkflowJson` (replaces the open graph and settings as one step Undo takes back; the workflow keeps its identity).
+
+### Unsaved edits
+
+There are many ways out of the editor (its back link, a gesture, a reload, a crash), and most cannot be held up to ask. The editor therefore keeps a copy of edits that were not saved, in the `workflowUnsavedEdits` table (`lib/workflow/editor/unsaved-edits.ts`), at most 0.8 s after the last change. Saving removes the copy.
+
+Opening the workflow again puts the edits back as one step that Undo takes back, with a notice that offers to discard them. If the workflow was saved elsewhere in between, which the digest of its definition shows, a dialog asks which of the two to keep. The rows stay on the device and are encrypted like other content.
 
 ## Gotchas
 

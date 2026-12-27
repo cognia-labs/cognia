@@ -166,7 +166,7 @@ flowchart TD
 | Grid | `WorkflowLibraryGrid` | `workflow-library-grid.tsx:23` | folders + workflows grids; **not** virtualized |
 | List | `WorkflowLibraryList` | `workflow-library-list.tsx:29` | virtualized via `@tanstack/react-virtual` `:41`, row 64 `:18`, overscan 8 |
 | Card | `WorkflowCard` | `workflow-card.tsx:189` | checkbox, node/trigger/action/builtin/template/tag badges `:137-168`, pin |
-| Stat bar | `LibraryStatBar` | `library-stat-bar.tsx:16` | 4 cards runs7d/successRate/active/failedToday; self-hides when zero `:36-43` |
+| Stat bar | `LibraryStatBar` | `library-stat-bar.tsx` | 4 cards: deployed, drafts, production success rate over 7 days (with the number of finished runs behind it), production failures today. Test runs, staging runs and runs started by another run are not counted; hidden while there is nothing to count |
 | Toolbar | header view bar | `workflow-library-toolbar.tsx` | `useWorkflowLibrarySearch` (200ms debounced, fed to the header `search`) + `WorkflowLibraryControls` (filter + sort + view, the header `controls`); Import and New folder are header secondary actions |
 | Filter | filter bar | `workflow-filter-bar.tsx` | type all/user/template/builtin + hasTrigger/recentlyFailed |
 | Sort | sort menu | `workflow-sort-menu.tsx` | nameAsc/nameDesc/updated/created/runCount |
@@ -184,14 +184,7 @@ The backend name→id resolver `lib/workflow/library/lookup.ts` is distinct from
 
 ## Runs
 
-Run history is a Gantt timeline built from the durable event log. `RunTimeline` (`run-timeline.tsx:48`) renders bars; the pure `buildSpans` (`run-timeline.tsx:172`) rolls per-event logs into one `StepSpan` per `stepId`: first `step_started` wins (a retry bumps `attemptCount`, `:177-191`), `step_completed → succeeded` (`:192`), `step_failed → failed` (`:195`), `step_skipped` (`:198-211`), sorted by `startTs` (`:214`), with running steps using `fallbackEnd` = latest event ts (`:67-72`). Bars are positioned proportionally `left = (startTs - startedAt) / total * 100` with a 0.5% min-width clamp (`:92-94`), per-category colors (`:20-38`), click → `onSelectStep`, attempt counter `xN` (`:154`).
-
-```ts
-// run-timeline.tsx:172
-export function buildSpans(events, fallbackEnd): StepSpan[] {
-  // retry collapses into one bar via existing.attemptCount += 1 (line 180)
-}
-```
+Run history is a Gantt timeline built from the durable event log. `RunTimeline` (`run-timeline.tsx:48`) renders bars; the pure `buildSpans` (`components/workflow/runs/format.ts`) rolls the events of one step into one `StepSpan`, from the first time the step ran to the last time it ended. It works on step executions (`groupStepExecutions`): only a repeated attempt raises `attemptCount`, the span is running while any loop item is, and an item that failed for good shows as failed even when a later one succeeded. A running step ends at `fallbackEnd`, the time of the latest event. Bars are positioned proportionally `left = (startTs - startedAt) / total * 100` with a 0.5% min-width clamp (`:92-94`), per-category colors (`:20-38`), click → `onSelectStep`, attempt counter `xN` (`:154`).
 
 ```mermaid
 flowchart TD
@@ -202,7 +195,7 @@ flowchart TD
   RDI --> SPARK["RunDurationSparkline<br/>run-duration-sparkline.tsx:23"]
   RDI --> RERUN["retryWorkflowRun<br/>original · current · failed-step"]
   RDI --> RT["RunTimeline<br/>run-timeline.tsx:48"]
-  RT --> BS["buildSpans (pure)<br/>run-timeline.tsx:172"]
+  RT --> BS["buildSpans (pure)<br/>format.ts"]
   RDI --> RSD["RunStepDetail<br/>run-step-detail.tsx:42"]
 ```
 
@@ -210,9 +203,12 @@ flowchart TD
 | --- | --- | --- |
 | `RunDetail` | `run-detail.tsx:31` | joins run + events live; auto-picks failed/last step `:50-61` |
 | `RunDetailInner` | `run-detail.tsx` | status, trigger/caller, version/deployment/revision, trace, parent/child/retry navigation |
-| `retryWorkflowRun` | `execution-authority.ts` | creates a new invocation from the original version, current production, or failed step |
+| `retryWorkflowRun` | `execution-authority.ts` | creates a new invocation from the original version, current production, or a chosen step |
+| `useRetryRun` | `use-retry-run.ts` | the retry of the list, the detail and the dead-letter panel: one toast follows the new run until it ends and links to it |
 | `RunStepDetail` | `run-step-detail.tsx:42` | params from `step_started.payload.params`, output from `step_completed`, error+stack `:163` retryable `:175`, filterable logs `:202-210` |
-| `RunList` | `run-list.tsx:28` | full-page table, live `[workflowId+startedAt]` reversed |
+| `RunList` | `run-list.tsx` | full-page table, one page at a time through `queryWorkflowRunListPage`; the filters and the figures above it cover the whole history, not the loaded page |
+| `RunExportMenu` | `run-export-menu.tsx` | exports a summary (status, times, version, kind of failure) by default; the full content only after a dialog that says what it holds |
+| `RunLineage` | `run-lineage.tsx` | links to the parent run, the run it retries, its retries and its sub-workflow runs |
 | `RunStatusPill` | `run-status-pill.tsx:48` | `STATUS_META` `:17` maps 7 statuses → color+icon; running spins |
 | `RunDurationSparkline` | `run-duration-sparkline.tsx:23` | last 20 runs recharts; hidden when `<2`, `MAX_RUNS` 20 `:21` |
 
@@ -231,12 +227,12 @@ flowchart LR
 ```
 
 - **Run from here** → node toolbar / context-menu → `requestRunFromStep`/`requestedRunFromStepId` → `handleRun({startStepId})` (`canvas.tsx:389`, scoped to the descendant subgraph).
-- **Run this step** → `requestRunSingleStep`/`requestedRunSingleStepId` → `handleRunSingleStep` → `runSingleNode` (`canvas.tsx:438`); the NDV Output empty-state CTA also fires `requestRunSingleStep` (`data-tabs.tsx:96`).
+- **Run this step** → `requestRunSingleStep`/`requestedRunSingleStepId` → `handleRunSingleStep` → `runSingleNode`. If earlier steps have no data and would run for real, the editor lists them and asks first; the NDV Output empty-state CTA also fires `requestRunSingleStep` (`data-tabs.tsx:96`).
 - **Original version** → starts from the original immutable version and dependency lock.
 - **Current deployment** → resolves the active production deployment at admission time.
-- **Failed step** → uses the original immutable version, seeds completed outputs, skips their side effects, and resumes at the selected/failed step.
+- **Continue from a step** (`failed-step`) → uses the original immutable version and runs the chosen step, or the one that failed, and everything after it. Earlier steps are not run; their results are taken from that run. If those are gone, or the step is inside a loop, the retry is refused before a run is created and running it all again is offered.
 
-Every retry creates a new run and invocation with `retryOfRunId`, `retryMode`, and operator identity. Legacy draft runs without an immutable binding remain inspectable but cannot masquerade as formal retries.
+Every retry creates a new run and invocation with `retryOfRunId`, `retryMode`, and operator identity, and is recorded on the run it retries (`replayedByRunIds`). Legacy draft runs without an immutable binding remain inspectable but cannot masquerade as formal retries.
 
 ## Routes & settings
 

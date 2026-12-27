@@ -21,7 +21,7 @@ CLI、API、MCP、trigger、IM、运行历史与 Dead Letter 运维操作会先�
 - **maxConcurrency 默认** 1（保持顺序执行）
 - **timeoutMs 默认** 600000（0 禁用）
 - **errorPolicy 默认** `"stop"`
-- **事件类型** 9 种 + long-step checkpoint/progress
+- **事件类型** 见下文的事件日志
 </StatGrid>
 
 ## 模块地图
@@ -33,7 +33,7 @@ CLI、API、MCP、trigger、IM、运行历史与 Dead Letter 运维操作会先�
 | `topo-sort.ts` | 145 | 带回边剔除的确定性 Kahn 拓扑排序 |
 | `step-executor.ts` | 228 | 单步执行：缓存、参数、重试/退避、超时 |
 | `event-log.ts` | 123 | `workflowRunEvents` 追加/列出 + `RunLogger` |
-| `idempotency.ts` | 45 | 按 `stepId` 键控的内存 memo，run 作用域 `hydrate` |
+| `idempotency.ts` | — | 一次运行中按 memo 键保存的步骤结果，从该运行的事件日志恢复 |
 | `secret-resolver.ts` | — | `SecretResolver` 接口 + `NoopSecretResolver` |
 | `stored-key-resolver.ts` | — | 默认 resolver：只提供为工作流步骤填写的密钥，且每个密钥只用于自己的网站 |
 | `concurrency-controller.ts` | 53 | 单调非递增的 in-run 节点预算 |
@@ -100,7 +100,7 @@ flowchart TD
 
 ## 调度与 ready-set 循环
 
-`stepDeps` 是排除回边的前向边映射（`orchestrator.ts:235-240`），因此 `flow.loop` / `flow.wait` 环不会死锁。`startStepId` BFS 前向跳过不可达节点（`:247-274`）；`restrictToStepIds` 跳过非许可节点（`:278-283`）。
+`stepDeps` 是排除回边的前向边映射（`orchestrator.ts:235-240`），因此 `flow.loop` / `flow.wait` 环不会死锁。`startStepId` 运行该步骤及其后的所有步骤，跳过其余步骤；`restrictToStepIds` 跳过未列出的步骤。循环内的步骤不能作为 `startStepId`：它对每一项各运行一次，因此应从循环开始。
 
 `isReady(stepId)`（`orchestrator.ts:307-317`）为真的条件是：步骤未完成/未跳过/未在飞行中、不存在 `firstFailure`、且所有依赖均已完成或已跳过。编排器每个 tick 都轮询 `concurrency.get()`（`:449`）。
 
@@ -208,7 +208,9 @@ export async function appendEvent(input) {
 
 `appendEvents` 批量并递增 `ts` + `idx` 以保持顺序（`event-log.ts:36-50`）；`listRunEvents` 在 `[runId+ts]` 上做区间查询（`:56-61`）；`completedStepIds` 在 `[runId+stepId]` 上过滤 `step_completed`（`:67-74`）。`createRunLogger(runId)`（`:79-120`）暴露 `runStarted`、`runCompleted`、`runFailed(error{message,stack?,nodeId?})`、`runCancelled`、`stepStarted(stepId,params)`、`stepCompleted(stepId,output)`、`stepFailed(stepId,{message,retryable?})`、`stepSkipped(stepId,reason)`、`log(level,message,payload?,stepId?)`。
 
-事件类型：`run_started` | `run_completed` | `run_failed` | `run_cancelled` | `step_started` | `step_completed` | `step_failed` | `step_skipped` | `run_log`（+ long-step `checkpoint` / `progress`）。
+事件类型：`run_started` | `run_completed` | `run_failed` | `run_cancelled` | `step_started` | `step_completed` | `step_failed` | `step_skipped` | `step_retrying` | `step_stream` | `step_commentary` | `step_usage` | `loop_item_failed` | `run_log`（另有长步骤的 `checkpoint` / `progress`）。
+
+重复尝试或位于循环中的步骤会执行多次。同一次执行的所有事件都带有相同的 `stepExecutionId` 与 `attempt`；循环项还带有 `loopId` 与 `iterationIndex`。读取方按它分组（`lib/workflow/runs/step-executions.ts`），不能只按 `stepId` 分组。
 
 ## 运行与步骤状态机
 
@@ -219,9 +221,10 @@ stateDiagram-v2
   running --> failed : validation fail L132<br/>topo cycle L215<br/>startStepId missing
   running --> failed : errorPolicy stop<br/>firstFailure + ac.abort
   running --> failed : wall-clock timeout<br/>error.code timeout L489
-  running --> failed : external cancel<br/>routes through failure path
+  running --> cancelled : cancel requested<br/>and its steps have stopped
   succeeded --> [*]
   failed --> [*]
+  cancelled --> [*]
 
   state step {
     [*] --> pending
@@ -241,30 +244,30 @@ stateDiagram-v2
   }
 ```
 
-run 状态写入：`running` 于 `orchestrator.ts:143` / `:155`；`succeeded` 于 `:527`；`failed` 来自校验失败（`:132`）、拓扑环（`:215`）、缺失 `startStepId`、`errorPolicy` stop 或实际经过时间的超时（`error.code "timeout"`，`:489`）。取消表现为 `failed`——`run_cancelled` 事件存在，但外部 abort 走失败收尾路径。
+run 状态写入：`running` 于 `orchestrator.ts:143` / `:155`；`succeeded` 于 `:527`；`failed` 来自校验失败（`:132`）、拓扑环（`:215`）、缺失 `startStepId`、`errorPolicy` stop 或实际经过时间的超时（`error.code "timeout"`，`:489`）。
+
+运行行、终态事件、invocation 与未结束的等待在同一个事务中收尾，因此不会出现其中一个已结束而另一个仍在进行的情况。
+
+**取消**使运行以 `cancelled` 结束。对于正在被驱动的运行，`cancel-run.ts` 写入 `cancelRequestedAt`；驱动者先停止各步骤，再提交 `cancelled`，因此不会出现运行已显示取消、步骤却仍在写入的情况。无人驱动的运行会立即取消。
 
 ## 通过重放 + 幂等实现崩溃恢复
 
-```ts
-// lib/workflow/runtime/idempotency.ts:33-43
-static async hydrate(runId) {
-  // 读取 listRunEvents；对每个 step_completed 设置 cache[stepId] = payload.output
-}
-```
-
-`IdempotencyCache` 是内存 `Map<stepId, output>`（`idempotency.ts`），含 `has/get/set/clear`。memo 键是 `stepId`；run 作用域来自 `hydrate(runId)`，它只读取该 run 的 `step_completed` 事件。因此恢复的运行不会重放任何已完成的步骤。
+`IdempotencyCache`（`idempotency.ts`，基于共享的 `lib/durable/idempotency.ts`）保存一次运行已有的结果。memo 键是 `stepId`；循环项的键还包含所属循环与项的序号。`hydrate(runId)` 读取该运行自身的日志：每个 `step_completed`、从更早的运行复用的结果、被循环记为失败的项，以及路由步骤选择的分支。因此恢复的运行不会重复已完成的步骤，并沿用相同的分支。
 
 ```mermaid
 flowchart LR
-  A[boot] --> B[resumeInFlightRuns<br/>resume-controller.ts:29-52]
-  B --> C[workflow_reload_in_flight_runs<br/>web no-op empty]
-  C --> D[replayRow per row<br/>:56-70]
-  D --> E[runWorkflow snapshot<br/>trigger.manual resumedFrom<br/>REUSE original runId]
-  E --> F[hydrate runId<br/>seed completed steps as cache]
-  F --> G[scheduler re-enters only<br/>unfinished + long-step checkpoints]
+  A[启动] --> B[resumeInFlightRuns]
+  B --> C[未完成的运行：<br/>Rust 镜像 + workflowRuns 表]
+  C --> D{由另一个存活的<br/>执行者持有？}
+  D -->|是| E[跟踪它的租约]
+  D -->|否| F[以同一 runId 继续<br/>快照、触发器与绑定取自运行行]
+  F --> G[从事件日志恢复 memo]
+  G --> H[只调度未完成的步骤]
 ```
 
-`resumeInFlightRuns()`（`resume-controller.ts:29-52`）向 Rust 请求 `workflow_reload_in_flight_runs`（web 返回 `[]`）；每行携带快照，通过 `runWorkflow({workflow: snapshot, trigger: {kind:"trigger.manual", payload:{resumedFrom: row.runId}}, runId: row.runId})` 重放——复用原 `runId` 使 `hydrate` 跳过已完成步骤（`replayRow` `:56-70`）。坏快照会被跳过。
+`resumeInFlightRuns()`（`resume-controller.ts`）从 Rust 镜像（`workflow_reload_in_flight_runs`）取得未完成的运行；在负责执行的 Host 上还会查 `workflowRuns` 表，因为崩溃可能早于第一次镜像写入。运行行说明要继续什么：冻结的快照、原始触发器与正式绑定。正式运行经由它的 invocation 继续（`resumeAdmittedRun`）。仍由另一个执行者以有效租约持有的运行，会在租约到期时再次检查；排队中的运行等待轮到自己。
+
+如果步骤的外部效果在崩溃前刚刚发生、完成记录却还没写入，恢复时该步骤会再次执行。若重复调用会造成损害，请为外部调用提供幂等键。
 
 ### 长任务步骤
 
@@ -294,22 +297,17 @@ export interface ConcurrencyController { get(): number; reduceTo(n: number): voi
 
 ## 编辑器入口
 
-`runSingleNode(input)`（`run-single-node.ts:53-86`）用 pin 然后 last-run 从祖先构建 `seedOutputs`，设置 `restrictToStepIds = [nodeId, ...ancestors]`、`trigger.manual`、`honorPinData: true`。`ancestorsOf`（`:30-51`）是对入边的 BFS 并删除自身（`:49`）。
+`planSingleNode(workflow, nodeId)`（`run-single-node.ts`）决定“运行此步骤”如何对待它之前的步骤：`pinned` 使用固定的数据，`reused` 使用最近一次运行的输出，`runs` 没有数据、会真实执行。编辑器会列出最后一组并先征求同意；在用户同意的正是这些步骤之前，运行时会拒绝执行。
 
-```ts
-// lib/workflow/runtime/run-single-node.ts:53-85
-// 对每个 ancestor：存在 pin[a] 则用之，否则用 latestOutputs[a]
-// restrictToStepIds = [nodeId, ...ancestors]
-// runWorkflow({ workflow, trigger, seedOutputs, restrictToStepIds, honorPinData: true, ... })
-```
+随后 `runSingleNode(input)` 以固定与复用的结果作为 `seedOutputs`、以 `restrictToStepIds = [nodeId, ...ancestors]` 调用 `runWorkflow`。
 
-对比：`startStepId` 运行 target + 所有后代；`runSingleNode` 仅运行 target + 祖先（有数据的祖先作为缓存命中被填充，无数据的祖先实际执行）。
+对比：`startStepId`（“从此处运行”）运行该步骤及其后的所有步骤。之前的步骤不会执行，其结果取自种子运行（`seed-history.ts`）；如果这些结果已不存在，则拒绝启动。运行会记录复用了什么，因此之后仅凭自身日志就能恢复或重试。
 
-`run-cancel-registry.ts` 是模块单例 `Map<runId, AbortController>`：`registerRun`（`:20`）、`unregisterRun`（`:25`）、`requestCancelRun(runId,reason?)`（`:34-40`，不在线时返回 `false` 以便调用方退回 Dexie 软取消）、`liveRunCount`（`:43-45`）。生产调用方：Companion API `workflow_cancel_run` RPC。
+`run-cancel-registry.ts` 是模块单例 `Map<runId, AbortController>`：`registerRun`、`unregisterRun`、`requestCancelRun(runId, reason?)`（本进程未驱动该运行时返回 `false`）与 `liveRunCount`。所有界面都经由 `cancelWorkflowRun`（`cancel-run.ts`）取消。
 
 `error-explainer.ts` 是纯函数，支撑 copilot 工具 `wf_explain_validation` / `wf_explain_last_run`：`explainValidation`（`:62-93`）、`explainLastRun`（`:100-137`，按 `finishedAt` 选最近一次失败；状态 `no-run` | `succeeded` | `partial` | `failed`）、`suggestionFor`（`:144-158`）、`suggestionForRunError`（`:165-180`，匹配 `timeout` / `401` / `404` / `429`）。
 
-`last-run-by-step.ts` 与 `last-run-summary.ts` 是用于画布徽标的 `"use client"` Dexie `useLiveQuery` hooks：`useLastRunByStep`（`:21-52`）→ `Map<stepId, ts>`；`deriveLastRunSummary(events)`（`:75-106`，按 `ts` 排序、最近终态胜出、`durationMs = finishedAt - startedAt`）；`useLastRunSummaryByStep`（`:113-139`，跨所有运行聚合、较旧在前以便较新覆盖）。
+`last-run-summary.ts` 为画布徽标提供数据：`useLastRunSummaryByStep` 读取最近 50 次运行的步骤事件，`deriveLastRunSummary(events)` 保留每个步骤的最新结果。开始时间与失败按执行分别记录，因此并行的循环项不会互相混淆。
 
 ## 注意事项
 
@@ -317,9 +315,9 @@ export interface ConcurrencyController { get(): number; reduceTo(n: number): voi
 - `computeBackoffMs` 从 1 起计且**无抖动**。
 - 子工作流递归深度上限（`MAX_SUBWORKFLOW_DEPTH` 10）位于 `built-ins.ts`，**不**在引擎中。
 - 单一 run 级 `AbortController` 链接到各步骤内层 `AbortController`；挂钟 `setTimeout` 调用 `ac.abort`。
-- 取消是带外的，经由 `run-cancel-registry`，表现为 `failed`。
+- 取消是带外的，在各步骤停止之后以 `cancelled` 结束。
 - `tauri-bridge` 的 persist/reload/ack 在 web 下为 no-op，因此 web 崩溃恢复仅依赖 Dexie 事件日志。
-- 幂等键是 `stepId`，由 `hydrate(runId)` 做 run 作用域。
+- memo 键是 `stepId`，循环内还包含循环与项的序号，并由 `hydrate(runId)` 限定在该运行内。
 - 回边被排除在 `stepDeps` 之外，使 loop/wait 环不死锁；只有所有进入的连线都断了，步骤才会被跳过（分支重新汇聚）；确定性来自稳定的拓扑队列排序。
 
 ## 另见

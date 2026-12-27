@@ -201,12 +201,12 @@ if (cycleNodes.size > 0) {
 
 ## Dexie 表
 
-12 张工作流表覆盖 v22 的原始图/运行存储、v148 的 immutable deployment control plane，以及 v156 的 durable waitpoint store。合并后的索引与兼容升级以 `lib/db/schema.ts` 为准。
+以下是图、运行、部署与等待所用的表。Workflow App、会话、批处理、评审与人工输入另有各自的表（`workflowApps`、`workflowConversations` 等）。合并后的索引与兼容升级以 `lib/db/schema.ts` 为准。
 
 | 表 | 版本 | 索引串 |
 | --- | --- | --- |
 | `workflows` | v22（v52 重新声明） | `&id, name, updatedAt, createdAt, isBuiltIn, isTemplate, *tags, schemaVersion[, folderId @v52]` |
-| `workflowRuns` | v22 | `&id, workflowId, status, startedAt, completedAt, [workflowId+startedAt], [workflowId+status]` |
+| `workflowRuns` | v22、v292 | v22 的索引，加上 `[workflowId+startedAt+completedAt+status+triggerKind], [completedAt+deploymentId+status], versionId, *lockedVersionIds, lineage.parentRunId` |
 | `workflowRunEvents` | v22 | `&id, runId, [runId+ts], stepId, [runId+stepId], type` |
 | `workflowViewportBookmarks` | v35 | `&id, workflowId, [workflowId+createdAt]` |
 | `workflowProposalHistory` | v42 | `&id, workflowId, createdAt, [workflowId+createdAt]` |
@@ -214,12 +214,13 @@ if (cycleNodes.size > 0) {
 | `workflowFanoutSubscriptions` | v56 | `&id, workflowId, [workflowId+enabled], enabled, adapterId, conversationKey, createdAt` |
 | `workflowVersions` | v148 | `&id, workflowId, [workflowId+sequence], digest, createdAt` |
 | `workflowDeployments` | v148 | `&id, &[accountId+workflowId+environment], workflowId, environment, versionId, status, updatedAt` |
-| `workflowInvocations` | v148 | `&id, &[accountId+entrypoint+deploymentId+caller+idempotencyKey], deploymentId, versionId, runId, status, createdAt` |
+| `workflowInvocations` | v148、v292 | `&id, &[accountId+entrypoint+deploymentId+caller+idempotencyKey], deploymentId, versionId, runId, status, createdAt, *lockedVersionIds` |
 | `workflowWaitpoints` | v156 | `&id, status, kind, runId, workflowId, stepId, key, expiresAt, [kind+status], [key+status], [runId+status]` |
 | `workflowWaitEvents` | v156 | `&id, key, correlationId, emittedAt, expiresAt, consumedByWaitpointId, [key+emittedAt]` |
+| `workflowUnsavedEdits` | v293 | `&workflowId, updatedAt` |
 
 ```ts
-// 原始 v22 bootstrap；后续版本扩展到 v156。
+// 原始 v22 bootstrap；后续版本在其上扩展。
 this.version(22).stores({
   workflows: "&id, name, updatedAt, createdAt, isBuiltIn, isTemplate, *tags, schemaVersion",
   workflowRuns: "&id, workflowId, status, startedAt, completedAt, [workflowId+startedAt], [workflowId+status]",
@@ -230,23 +231,17 @@ this.version(22).stores({
 
 `workflowTriggers` 已在 v260 删除：触发器从已发布版本自身的节点读取（触发器索引、cron 守护进程与 Scheduler 列表），草稿修改不会改变实际触发的内容。
 
+运行行包含完整的工作流快照，因此运行列表、库的统计以及“哪些运行使用该版本”都由索引键回答，只读取一页的行。复合索引的某一部分没有值时，该行不在此索引中：未结束的运行没有 `completedAt`，草稿运行没有 `deploymentId`。`lockedVersionIds` 列出运行绑定的所有版本（包括子工作流的版本），因此仍在使用的版本不会被删除。
+
+进入生产环境只有一条路径：直接发布与从预发提升经过同一道门禁，其结论只对它读取的版本、策略与生产修订号有效。如果策略要求评测，版本必须先经过预发。回滚只接受生产环境曾经使用过的版本（`previousVersionIds`）。
+
 IndexedDB 的注意事项塑造了这些索引：布尔值不可靠地可索引，因此 `isTemplate` 的过滤在内存中完成；`folderId` 使用 `"root"` 哨兵而非 `null`。
 
 ## CRUD 层
 
 `lib/db/workflows.ts` 是唯一受认可的变更面。`newWorkflowId()`（`lib/db/workflows.ts:22-24`）铸造 `wf_` + base36(now) + random。读：`listWorkflows()`（L30-32，按 name 排序）、`listWorkflowsByUpdated()`（L34-36）、`getWorkflow(id)`（L46-48）、`listWorkflowRuns(query)`（L132-142）。写：`createWorkflow(draft)`（L67-89，`folderId` 默认为 `ROOT_FOLDER_ID`，强制 `isBuiltIn:false`）、`updateWorkflow(id,patch)`（L100-102，自动顶起 `updatedAt`，调用方绝不可传它）、`replaceWorkflow(wf)`（L109-115，整体 put，id 缺失则抛错）。
 
-```ts
-// lib/db/workflows.ts:144-149
-export async function deleteWorkflow(id: string): Promise<void> {
-  const existing = await getDb().workflows.get(id)
-  if (existing?.isBuiltIn) { throw new Error("Built-in workflows cannot be deleted. Duplicate first.") }
-  await getDb().workflows.delete(id)
-  await recordTombstones("workflows", [id])
-}
-```
-
-`deleteWorkflow(id)`（`lib/db/workflows.ts:144-165`）拒绝删除内置，记录 v61 同步墓碑，并级联删除 fan-out 订阅。用户在本进程内新建的工作流都经由 `lib/workflow/remote/host-writes.ts`：`createAuthoredWorkflows` 一次添加多个，要么全部成功要么都不添加；`duplicateAuthoredWorkflow(id)` 以新 id 与 "(copy)" 后缀复制；`saveAuthoredWorkflowAsTemplate(id)` 复制为模板。副本未发布，并保留节点 id。在已配对的客户端上，镜像行与排队发往 Host 的写入处于同一事务，新建与保存（`saveWorkflowThroughHost`）都是如此。`seedBuiltInWorkflows()`（L207-216）批量 put 并打上 `isBuiltIn:true`。辅助函数：`moveWorkflowToFolder` / `moveWorkflowsToFolder`（L263-279）、`addTagToWorkflows`（L283-297）、`getRunCounts(ids)`、`getRecentlyFailedWorkflowIds(sinceMs)`（L333-341）。编辑器如何封装这些见 [./editor-store](./editor-store)。
+内置工作流不能删除。删除工作流时，在一个事务中移除该行并写入同步墓碑、关闭各环境的部署，并让其 App 下线；它的 fan-out 订阅、未保存的编辑与视口书签也会删除，排队中、进行中或放置在其他 Host 上的运行会被停止。运行只有一种删除方式 `deleteFinishedRuns`：连同其事件、等待与墓碑一起删除。用户在本进程内新建的工作流都经由 `lib/workflow/remote/host-writes.ts`：`createAuthoredWorkflows` 一次添加多个，要么全部成功要么都不添加；`duplicateAuthoredWorkflow(id)` 以新 id 与 "(copy)" 后缀复制；`saveAuthoredWorkflowAsTemplate(id)` 复制为模板。副本未发布，并保留节点 id。在已配对的客户端上，镜像行与排队发往 Host 的写入处于同一事务，新建与保存（`saveWorkflowThroughHost`）都是如此。`seedBuiltInWorkflows()`（L207-216）批量 put 并打上 `isBuiltIn:true`。辅助函数：`moveWorkflowToFolder` / `moveWorkflowsToFolder`（L263-279）、`addTagToWorkflows`（L283-297）、`getRunCounts(ids)`、`getRecentlyFailedWorkflowIds(sinceMs)`（L333-341）。编辑器如何封装这些见 [./editor-store](./editor-store)。
 
 ## 22 个内置模板
 

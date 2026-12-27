@@ -201,12 +201,12 @@ if (cycleNodes.size > 0) {
 
 ## Dexie tables
 
-Twelve workflow tables span the original v22 graph/run storage through the v148 immutable deployment control plane and v156 durable waitpoint store. `lib/db/schema.ts` is authoritative for the merged index definitions and compatibility upgrades.
+These are the tables of the graph, its runs, its deployments and its waits. Workflow Apps, conversations, batches, reviews and human input have their own (`workflowApps`, `workflowConversations`, …). `lib/db/schema.ts` is authoritative for the merged index definitions and compatibility upgrades.
 
 | Table | Version | Index string |
 | --- | --- | --- |
 | `workflows` | v22 (re-declared v52) | `&id, name, updatedAt, createdAt, isBuiltIn, isTemplate, *tags, schemaVersion[, folderId @v52]` |
-| `workflowRuns` | v22 | `&id, workflowId, status, startedAt, completedAt, [workflowId+startedAt], [workflowId+status]` |
+| `workflowRuns` | v22, v292 | the v22 indexes, `[workflowId+startedAt+completedAt+status+triggerKind], [completedAt+deploymentId+status], versionId, *lockedVersionIds, lineage.parentRunId` |
 | `workflowRunEvents` | v22 | `&id, runId, [runId+ts], stepId, [runId+stepId], type` |
 | `workflowViewportBookmarks` | v35 | `&id, workflowId, [workflowId+createdAt]` |
 | `workflowProposalHistory` | v42 | `&id, workflowId, createdAt, [workflowId+createdAt]` |
@@ -214,12 +214,13 @@ Twelve workflow tables span the original v22 graph/run storage through the v148 
 | `workflowFanoutSubscriptions` | v56 | `&id, workflowId, [workflowId+enabled], enabled, adapterId, conversationKey, createdAt` |
 | `workflowVersions` | v148 | `&id, workflowId, [workflowId+sequence], digest, createdAt` |
 | `workflowDeployments` | v148 | `&id, &[accountId+workflowId+environment], workflowId, environment, versionId, status, updatedAt` |
-| `workflowInvocations` | v148 | `&id, &[accountId+entrypoint+deploymentId+caller+idempotencyKey], deploymentId, versionId, runId, status, createdAt` |
+| `workflowInvocations` | v148, v292 | `&id, &[accountId+entrypoint+deploymentId+caller+idempotencyKey], deploymentId, versionId, runId, status, createdAt, *lockedVersionIds` |
 | `workflowWaitpoints` | v156 | `&id, status, kind, runId, workflowId, stepId, key, expiresAt, [kind+status], [key+status], [runId+status]` |
 | `workflowWaitEvents` | v156 | `&id, key, correlationId, emittedAt, expiresAt, consumedByWaitpointId, [key+emittedAt]` |
+| `workflowUnsavedEdits` | v293 | `&workflowId, updatedAt` |
 
 ```ts
-// Original v22 bootstrap; later versions extend this through v156.
+// Original v22 bootstrap; later versions extend it.
 this.version(22).stores({
   workflows: "&id, name, updatedAt, createdAt, isBuiltIn, isTemplate, *tags, schemaVersion",
   workflowRuns: "&id, workflowId, status, startedAt, completedAt, [workflowId+startedAt], [workflowId+status]",
@@ -230,23 +231,17 @@ this.version(22).stores({
 
 `workflowTriggers` was dropped in v260: triggers are read from the published version's own nodes (the trigger index, the cron daemon and the Scheduler list), so a draft edit never changes what fires.
 
+A run row holds a whole workflow snapshot, so the run list, the library figures and "which runs use this version" are answered from index keys and read only the rows of one page. A row with no value for a part of a compound index is not in that index: an unfinished run has no `completedAt` and a draft run no `deploymentId`. `lockedVersionIds` names every version a run is bound to, its sub-workflows included, so a version still in use is not deleted.
+
+Production has one way in: publishing directly and promoting from staging pass the same gate, and its verdict holds only for the version, the policy and the production revision it read. If the policy requires an evaluation, a version has to go through staging. Rollback accepts only versions production has had before (`previousVersionIds`).
+
 IndexedDB caveats shape these indexes: booleans are not reliably indexable, so `isTemplate` filtering is done in memory, and `folderId` uses the `"root"` sentinel rather than `null`.
 
 ## CRUD layer
 
 `lib/db/workflows.ts` is the only sanctioned mutation surface. `newWorkflowId()` (`lib/db/workflows.ts:22-24`) creates `wf_` + base36(now) + random. Reads: `listWorkflows()` (L30-32, ordered by name), `listWorkflowsByUpdated()` (L34-36), `getWorkflow(id)` (L46-48), `listWorkflowRuns(query)` (L132-142). Writes: `createWorkflow(draft)` (L67-89, defaults `folderId` to `ROOT_FOLDER_ID`, forces `isBuiltIn:false`), `updateWorkflow(id,patch)` (L100-102, auto-bumps `updatedAt` so callers must never pass it), `replaceWorkflow(wf)` (L109-115, full put, throws if id absent).
 
-```ts
-// lib/db/workflows.ts:144-149
-export async function deleteWorkflow(id: string): Promise<void> {
-  const existing = await getDb().workflows.get(id)
-  if (existing?.isBuiltIn) { throw new Error("Built-in workflows cannot be deleted. Duplicate first.") }
-  await getDb().workflows.delete(id)
-  await recordTombstones("workflows", [id])
-}
-```
-
-`deleteWorkflow(id)` (`lib/db/workflows.ts:144-165`) refuses built-ins, records a v61 sync tombstone, and cascade-drops fan-out subscriptions. Workflows a user makes in this process go through `lib/workflow/remote/host-writes.ts`: `createAuthoredWorkflows` adds several together or none, `duplicateAuthoredWorkflow(id)` copies one under a new id with a "(copy)" suffix, and `saveAuthoredWorkflowAsTemplate(id)` copies one as a template. A copy is unpublished and keeps its node ids. On a paired client the mirror row and the write queued to the Host are one transaction, for creates and for saves (`saveWorkflowThroughHost`). `seedBuiltInWorkflows()` (L207-216) bulk-puts and stamps `isBuiltIn:true`. Helpers: `moveWorkflowToFolder` / `moveWorkflowsToFolder` (L263-279), `addTagToWorkflows` (L283-297), `getRunCounts(ids)`, `getRecentlyFailedWorkflowIds(sinceMs)` (L333-341). See [./editor-store](./editor-store) for how the editor wraps these.
+Deleting a workflow refuses built-ins. In one transaction it removes the row with a sync tombstone, closes the deployment of every environment and takes its Apps offline. Its fan-out subscriptions, unsaved edits and viewport bookmarks go too, and runs that are queued, in progress or placed on another Host are stopped. `deleteFinishedRuns` is the one way runs are deleted: with their events, waits and tombstones. Workflows a user makes in this process go through `lib/workflow/remote/host-writes.ts`: `createAuthoredWorkflows` adds several together or none, `duplicateAuthoredWorkflow(id)` copies one under a new id with a "(copy)" suffix, and `saveAuthoredWorkflowAsTemplate(id)` copies one as a template. A copy is unpublished and keeps its node ids. On a paired client the mirror row and the write queued to the Host are one transaction, for creates and for saves (`saveWorkflowThroughHost`). `seedBuiltInWorkflows()` (L207-216) bulk-puts and stamps `isBuiltIn:true`. Helpers: `moveWorkflowToFolder` / `moveWorkflowsToFolder` (L263-279), `addTagToWorkflows` (L283-297), `getRunCounts(ids)`, `getRecentlyFailedWorkflowIds(sinceMs)` (L333-341). See [./editor-store](./editor-store) for how the editor wraps these.
 
 ## The 22 built-in templates
 

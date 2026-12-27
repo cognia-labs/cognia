@@ -21,7 +21,7 @@ CLI, API, MCP, trigger, IM, run-history, and dead-letter operations first pass t
 - **maxConcurrency default** 1 (sequential preserved)
 - **timeoutMs default** 600000 (0 disables)
 - **errorPolicy default** `"stop"`
-- **Event types** 9 + long-step checkpoint/progress
+- **Event types** listed with the event log below
 </StatGrid>
 
 ## Module map
@@ -33,7 +33,7 @@ CLI, API, MCP, trigger, IM, run-history, and dead-letter operations first pass t
 | `topo-sort.ts` | 145 | Deterministic Kahn topo-sort with back-edge removal |
 | `step-executor.ts` | 228 | Per-step run: cache, params, retry/backoff, timeout |
 | `event-log.ts` | 123 | `workflowRunEvents` append/list + `RunLogger` |
-| `idempotency.ts` | 45 | In-memory memo keyed by `stepId`, run-scoped `hydrate` |
+| `idempotency.ts` | — | Step results of one run by memo key, hydrated from its event log |
 | `secret-resolver.ts` | — | `SecretResolver` iface + `NoopSecretResolver` |
 | `stored-key-resolver.ts` | — | Default resolver: the keys entered for workflow steps, each for its own site |
 | `concurrency-controller.ts` | 53 | Monotone non-increasing in-run node budget |
@@ -100,7 +100,7 @@ flowchart TD
 
 ## Scheduling and the ready-set loop
 
-`stepDeps` is a forward-edge map with back-edges excluded (`orchestrator.ts:235-240`), so `flow.loop` / `flow.wait` cycles never deadlock. `startStepId` BFS forward-skips unreachable nodes (`:247-274`); `restrictToStepIds` skips non-allowed nodes (`:278-283`).
+`stepDeps` is a forward-edge map with back-edges excluded (`orchestrator.ts:235-240`), so `flow.loop` / `flow.wait` cycles never deadlock. `startStepId` runs that step and everything after it, and skips the rest; `restrictToStepIds` skips every step that is not listed. A step inside a loop cannot be a `startStepId`: it runs once per item, so the run starts from the loop.
 
 `isReady(stepId)` (`orchestrator.ts:307-317`) is true when the step is not completed/skipped/inflight, there is no `firstFailure`, and all deps are completed-or-skipped. The orchestrator polls `concurrency.get()` every tick (`:449`).
 
@@ -208,7 +208,9 @@ export async function appendEvent(input) {
 
 `appendEvents` batches and bumps `ts` + `idx` to preserve order (`event-log.ts:36-50`); `listRunEvents` ranges over `[runId+ts]` (`:56-61`); `completedStepIds` filters `step_completed` over `[runId+stepId]` (`:67-74`). `createRunLogger(runId)` (`:79-120`) exposes `runStarted`, `runCompleted`, `runFailed(error{message,stack?,nodeId?})`, `runCancelled`, `stepStarted(stepId,params)`, `stepCompleted(stepId,output)`, `stepFailed(stepId,{message,retryable?})`, `stepSkipped(stepId,reason)`, `log(level,message,payload?,stepId?)`.
 
-Event types: `run_started` | `run_completed` | `run_failed` | `run_cancelled` | `step_started` | `step_completed` | `step_failed` | `step_skipped` | `run_log` (+ long-step `checkpoint` / `progress`).
+Event types: `run_started` | `run_completed` | `run_failed` | `run_cancelled` | `step_started` | `step_completed` | `step_failed` | `step_skipped` | `step_retrying` | `step_stream` | `step_commentary` | `step_usage` | `loop_item_failed` | `run_log` (+ long-step `checkpoint` / `progress`).
+
+A step runs more than once when an attempt is repeated or when it is in a loop. Every event of one execution carries the same `stepExecutionId`, its `attempt`, and for a loop item `loopId` and `iterationIndex`. Readers group by it (`lib/workflow/runs/step-executions.ts`), never by `stepId` alone.
 
 ## Run and step state machine
 
@@ -219,9 +221,10 @@ stateDiagram-v2
   running --> failed : validation fail L132<br/>topo cycle L215<br/>startStepId missing
   running --> failed : errorPolicy stop<br/>firstFailure + ac.abort
   running --> failed : wall-clock timeout<br/>error.code timeout L489
-  running --> failed : external cancel<br/>routes through failure path
+  running --> cancelled : cancel requested<br/>and its steps have stopped
   succeeded --> [*]
   failed --> [*]
+  cancelled --> [*]
 
   state step {
     [*] --> pending
@@ -241,30 +244,30 @@ stateDiagram-v2
   }
 ```
 
-Run-status writes: `running` at `orchestrator.ts:143` / `:155`; `succeeded` at `:527`; `failed` via validation (`:132`), topo cycle (`:215`), missing `startStepId`, `errorPolicy` stop, or wall-clock timeout (`error.code "timeout"`, `:489`). Cancellation surfaces as `failed` — a `run_cancelled` event exists, but an external abort routes through the failure finalize path.
+Run-status writes: `running` at `orchestrator.ts:143` / `:155`; `succeeded` at `:527`; `failed` via validation (`:132`), topo cycle (`:215`), missing `startStepId`, `errorPolicy` stop, or wall-clock timeout (`error.code "timeout"`, `:489`).
+
+The run row, its terminal event, the invocation and its open waits end in one transaction, so no reader sees one of them finished and another not.
+
+**Cancellation** ends a run as `cancelled`. `cancel-run.ts` marks a run that somebody drives with `cancelRequestedAt`; the driver stops its steps first and then commits `cancelled`, so a run never reads as cancelled while a step still writes. A run nobody drives is cancelled at once.
 
 ## Crash recovery via replay + idempotency
 
-```ts
-// lib/workflow/runtime/idempotency.ts:33-43
-static async hydrate(runId) {
-  // reads listRunEvents; for each step_completed sets cache[stepId] = payload.output
-}
-```
-
-`IdempotencyCache` is an in-memory `Map<stepId, output>` (`idempotency.ts`) with `has/get/set/clear`. The memo key is `stepId`; run scoping comes from `hydrate(runId)`, which reads only that run's `step_completed` events. A resumed run therefore replays nothing already completed.
+`IdempotencyCache` (`idempotency.ts`, over the shared `lib/durable/idempotency.ts`) holds the results a run already has. The memo key is the `stepId`, and for a loop item a key that also names the loop and the item. `hydrate(runId)` reads the run's own log: each `step_completed`, each result reused from an earlier run, each loop item its loop settled as failed, and the route a routing step chose. A resumed run therefore does not repeat a finished step and takes the same branches.
 
 ```mermaid
 flowchart LR
-  A[boot] --> B[resumeInFlightRuns<br/>resume-controller.ts:29-52]
-  B --> C[workflow_reload_in_flight_runs<br/>web no-op empty]
-  C --> D[replayRow per row<br/>:56-70]
-  D --> E[runWorkflow snapshot<br/>trigger.manual resumedFrom<br/>REUSE original runId]
-  E --> F[hydrate runId<br/>seed completed steps as cache]
-  F --> G[scheduler re-enters only<br/>unfinished + long-step checkpoints]
+  A[boot] --> B[resumeInFlightRuns]
+  B --> C[unfinished runs:<br/>Rust mirror + workflowRuns table]
+  C --> D{held by another<br/>live executor?}
+  D -->|yes| E[follow its lease]
+  D -->|no| F[continue under the same runId<br/>snapshot, trigger and binding from the row]
+  F --> G[memo hydrated from the event log]
+  G --> H[only unfinished steps are scheduled]
 ```
 
-`resumeInFlightRuns()` (`resume-controller.ts:29-52`) asks Rust `workflow_reload_in_flight_runs` (returns `[]` in web); each row carries the snapshot and replays via `runWorkflow({workflow: snapshot, trigger: {kind:"trigger.manual", payload:{resumedFrom: row.runId}}, runId: row.runId})` — reusing the original `runId` so `hydrate` skips completed steps (`replayRow` `:56-70`). A bad snapshot is skipped.
+`resumeInFlightRuns()` (`resume-controller.ts`) takes the unfinished runs from the Rust mirror (`workflow_reload_in_flight_runs`) and, on a Host that executes runs, from the `workflowRuns` table, because a crash can come before the first mirror write. The row says what to continue: the frozen snapshot, the original trigger and the formal binding. A formal run continues through its invocation (`resumeAdmittedRun`). A run another executor still holds by a live lease is looked at again when that lease expires, and a queued run waits for its place in the queue.
+
+A step whose effect happened just before the crash, but whose completion was not yet recorded, runs again on resume. Give an external call an idempotency key if a second call would do harm.
 
 ### Long-running steps
 
@@ -294,22 +297,17 @@ Model preference: `createModelPreferenceController` (`model-preference-controlle
 
 ## Editor entry points
 
-`runSingleNode(input)` (`run-single-node.ts:53-86`) builds `seedOutputs` from ancestors using pin then last-run, sets `restrictToStepIds = [nodeId, ...ancestors]`, `trigger.manual`, `honorPinData: true`. `ancestorsOf` (`:30-51`) is a BFS over incoming edges that deletes self (`:49`).
+`planSingleNode(workflow, nodeId)` (`run-single-node.ts`) decides what "Run this step" does with the steps before it: `pinned` use their pinned data, `reused` use their output of the latest run, and `runs` have no data and would run for real. The editor names the last group and asks first, and the runtime refuses until exactly those steps were agreed to.
 
-```ts
-// lib/workflow/runtime/run-single-node.ts:53-85
-// for each ancestor: pin[a] if present else latestOutputs[a]
-// restrictToStepIds = [nodeId, ...ancestors]
-// runWorkflow({ workflow, trigger, seedOutputs, restrictToStepIds, honorPinData: true, ... })
-```
+`runSingleNode(input)` then calls `runWorkflow` with the pinned and reused results as `seedOutputs` and `restrictToStepIds = [nodeId, ...ancestors]`.
 
-Contrast: `startStepId` runs target + ALL descendants; `runSingleNode` runs target + ancestors only (ancestors with data are seeded as cache-hits, ancestors without data execute).
+Contrast: `startStepId` ("Run from here") runs the step and everything after it. The steps before it are not run; their results come from the seed run (`seed-history.ts`), and a start whose results are gone is refused. The run records what it reused, so its own log is enough to resume or retry it later.
 
-`run-cancel-registry.ts` is a module-singleton `Map<runId, AbortController>`: `registerRun` (`:20`), `unregisterRun` (`:25`), `requestCancelRun(runId,reason?)` (`:34-40`, returns `false` when not live so the caller falls back to Dexie soft-cancel), `liveRunCount` (`:43-45`). Production caller: the Companion API `workflow_cancel_run` RPC.
+`run-cancel-registry.ts` is a module-singleton `Map<runId, AbortController>`: `registerRun`, `unregisterRun`, `requestCancelRun(runId, reason?)` (`false` when this process does not drive the run) and `liveRunCount`. Every surface cancels through `cancelWorkflowRun` (`cancel-run.ts`).
 
 `error-explainer.ts` is pure, powering copilot tools `wf_explain_validation` / `wf_explain_last_run`: `explainValidation` (`:62-93`), `explainLastRun` (`:100-137`, picks most-recent failed by `finishedAt`; status `no-run` | `succeeded` | `partial` | `failed`), `suggestionFor` (`:144-158`), `suggestionForRunError` (`:165-180`, matches `timeout` / `401` / `404` / `429`).
 
-`last-run-by-step.ts` and `last-run-summary.ts` are `"use client"` Dexie `useLiveQuery` hooks for canvas badges: `useLastRunByStep` (`:21-52`) → `Map<stepId, ts>`; `deriveLastRunSummary(events)` (`:75-106`, sort by `ts`, latest-terminal-wins, `durationMs = finishedAt - startedAt`); `useLastRunSummaryByStep` (`:113-139`, aggregates across every run, older first so newer overwrites).
+`last-run-summary.ts` feeds the canvas badges: `useLastRunSummaryByStep` reads the step events of the 50 latest runs, and `deriveLastRunSummary(events)` keeps each step's latest result. Start times and failures are kept per execution, so loop items that run side by side do not mix.
 
 ## Gotchas
 
@@ -317,9 +315,9 @@ Contrast: `startStepId` runs target + ALL descendants; `runSingleNode` runs targ
 - `computeBackoffMs` is 1-indexed with **no jitter**.
 - Subworkflow recursion depth cap (`MAX_SUBWORKFLOW_DEPTH` 10) lives in `built-ins.ts`, **not** the engine.
 - One run-level `AbortController` chains to per-step inner `AbortController`s; the wall-clock `setTimeout` calls `ac.abort`.
-- Cancellation is out-of-band via `run-cancel-registry` and manifests as `failed`.
-- Secret resolver is a no-op in web (`Noop`); `tauri-bridge` persist/reload/ack are no-ops in web, so web crash recovery relies on the Dexie event log alone.
-- Idempotency key is `stepId`, run-scoped by `hydrate(runId)`.
+- Cancellation is out-of-band and ends as `cancelled`, after the steps have stopped.
+- `tauri-bridge` persist/reload/ack are no-ops in web, so web crash recovery relies on the Dexie event log alone.
+- The memo key is the `stepId`, extended by loop and item inside a loop, and scoped to the run by `hydrate(runId)`.
 - Back-edges are excluded from `stepDeps` so loop/wait cycles don't deadlock; a step is skipped only when every connection into it is dead (branch re-convergence); determinism comes from the stable topo-queue sort.
 
 ## See also

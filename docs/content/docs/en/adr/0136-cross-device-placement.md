@@ -128,6 +128,14 @@ clicks are two runs.
 >   first one's row instead of running again. A Bot's timed tick keys its
 >   event on the slot.
 
+An occurrence that has a key stays on the Host that took it first. Load and
+settings change between two deliveries, so before anything is placed the source
+looks up where the occurrence was admitted: here (its invocation) or on another
+Host (its handoff job). The local admission and the handoff check each other in
+their own write transactions, so two deliveries at once end in one place. When
+`auto` finds every Host full, the run stays on the source Host, whose admission
+queues or refuses it as the workflow's overflow policy says.
+
 ### 5. Visible degradation (`lib/placement/degraded-audit.ts`)
 
 A `placement.degraded` record goes to the notification center **and** the

@@ -166,7 +166,7 @@ flowchart TD
 | 网格 | `WorkflowLibraryGrid` | `workflow-library-grid.tsx:23` | 文件夹 + 工作流网格；**非**虚拟化 |
 | 列表 | `WorkflowLibraryList` | `workflow-library-list.tsx:29` | 经 `@tanstack/react-virtual` 虚拟化 `:41`，行高 64 `:18`，overscan 8 |
 | 卡片 | `WorkflowCard` | `workflow-card.tsx:189` | 复选框、node/trigger/action/builtin/template/tag 徽标 `:137-168`、pin |
-| 统计条 | `LibraryStatBar` | `library-stat-bar.tsx:16` | 4 卡 runs7d/successRate/active/failedToday；全零时自动隐藏 `:36-43` |
+| 统计条 | `LibraryStatBar` | `library-stat-bar.tsx` | 4 张卡片：已部署、草稿、近 7 天生产成功率（附其依据的已结束运行数）、今日生产失败。不计测试运行、预发运行以及由其他运行启动的运行；没有可统计内容时隐藏 |
 | 工具条 | 页头视图栏 | `workflow-library-toolbar.tsx` | `useWorkflowLibrarySearch`（200ms 防抖，交给页头 `search`）+ `WorkflowLibraryControls`（过滤 + 排序 + 视图，即页头 `controls`）；导入和新建文件夹是页头次要操作 |
 | 过滤 | filter bar | `workflow-filter-bar.tsx` | 类型 all/user/template/builtin + hasTrigger/recentlyFailed |
 | 排序 | sort menu | `workflow-sort-menu.tsx` | nameAsc/nameDesc/updated/created/runCount |
@@ -184,14 +184,7 @@ flowchart TD
 
 ## 运行历史
 
-运行历史是从持久事件日志构建的甘特图时间线。`RunTimeline`（`run-timeline.tsx:48`）渲染条形；纯函数 `buildSpans`（`run-timeline.tsx:172`）将逐事件日志按 `stepId` 卷积成一个 `StepSpan`：首个 `step_started` 胜出（重试递增 `attemptCount`，`:177-191`），`step_completed → succeeded`（`:192`），`step_failed → failed`（`:195`），`step_skipped`（`:198-211`），按 `startTs` 排序（`:214`），运行中的步使用 `fallbackEnd` = 最新事件 ts（`:67-72`）。条形按比例定位 `left = (startTs - startedAt) / total * 100`，最小宽度钳制 0.5%（`:92-94`），按类别配色（`:20-38`），点击 → `onSelectStep`，尝试计数 `xN`（`:154`）。
-
-```ts
-// run-timeline.tsx:172
-export function buildSpans(events, fallbackEnd): StepSpan[] {
-  // 重试经 existing.attemptCount += 1 折叠为同一条形（第 180 行）
-}
-```
+运行历史是从持久事件日志构建的甘特图时间线。`RunTimeline`（`run-timeline.tsx:48`）渲染条形；纯函数 `buildSpans`（`components/workflow/runs/format.ts`）把一个步骤的事件合并为一个 `StepSpan`，从该步骤首次运行到最后一次结束。它以步骤执行为单位（`groupStepExecutions`）：只有重复的尝试才增加 `attemptCount`；只要还有循环项在运行，条形就是运行中；某一项最终失败时，即使之后的项成功也显示为失败。运行中的步骤以 `fallbackEnd`（最新事件的时间）为终点。条形按比例定位 `left = (startTs - startedAt) / total * 100`，最小宽度钳制 0.5%（`:92-94`），按类别配色（`:20-38`），点击 → `onSelectStep`，尝试计数 `xN`（`:154`）。
 
 ```mermaid
 flowchart TD
@@ -202,7 +195,7 @@ flowchart TD
   RDI --> SPARK["RunDurationSparkline<br/>run-duration-sparkline.tsx:23"]
   RDI --> RERUN["retryWorkflowRun<br/>original · current · failed-step"]
   RDI --> RT["RunTimeline<br/>run-timeline.tsx:48"]
-  RT --> BS["buildSpans（纯）<br/>run-timeline.tsx:172"]
+  RT --> BS["buildSpans（纯）<br/>format.ts"]
   RDI --> RSD["RunStepDetail<br/>run-step-detail.tsx:42"]
 ```
 
@@ -210,9 +203,12 @@ flowchart TD
 | --- | --- | --- |
 | `RunDetail` | `run-detail.tsx:31` | 实时联接 run + events；自动选失败/最后步 `:50-61` |
 | `RunDetailInner` | `run-detail.tsx` | 状态、trigger/caller、version/deployment/revision、trace 与父子/重试导航 |
-| `retryWorkflowRun` | `execution-authority.ts` | 从原版本、当前 production 或失败步骤创建新的 invocation |
+| `retryWorkflowRun` | `execution-authority.ts` | 从原版本、当前 production 或选定步骤创建新的 invocation |
+| `useRetryRun` | `use-retry-run.ts` | 列表、详情与死信面板共用的重试：一条 toast 跟随新运行直到结束，并提供链接 |
 | `RunStepDetail` | `run-step-detail.tsx:42` | params 来自 `step_started.payload.params`，output 来自 `step_completed`，错误+栈 `:163` 可重试 `:175`，可过滤日志 `:202-210` |
-| `RunList` | `run-list.tsx:28` | 整页表格，实时 `[workflowId+startedAt]` 倒序 |
+| `RunList` | `run-list.tsx` | 整页表格，经由 `queryWorkflowRunListPage` 逐页读取；筛选与上方的统计覆盖全部历史，而非已加载的一页 |
+| `RunExportMenu` | `run-export-menu.tsx` | 默认导出摘要（状态、时间、版本、失败类型）；导出完整内容前会弹出对话框说明其中包含什么 |
+| `RunLineage` | `run-lineage.tsx` | 链接到父运行、被重试的运行、它的重试以及子工作流运行 |
 | `RunStatusPill` | `run-status-pill.tsx:48` | `STATUS_META` `:17` 将 7 种状态映射为颜色+图标；running 旋转 |
 | `RunDurationSparkline` | `run-duration-sparkline.tsx:23` | 近 20 次 recharts；`<2` 时隐藏，`MAX_RUNS` 20 `:21` |
 
@@ -231,12 +227,12 @@ flowchart LR
 ```
 
 - **从此处运行** → 节点工具条 / 上下文菜单 → `requestRunFromStep`/`requestedRunFromStepId` → `handleRun({startStepId})`（`canvas.tsx:389`，作用域限定到后代子图）。
-- **运行此步** → `requestRunSingleStep`/`requestedRunSingleStepId` → `handleRunSingleStep` → `runSingleNode`（`canvas.tsx:438`）；NDV Output 空态 CTA 也触发 `requestRunSingleStep`（`data-tabs.tsx:96`）。
+- **运行此步** → `requestRunSingleStep`/`requestedRunSingleStepId` → `handleRunSingleStep` → `runSingleNode`。如果之前的步骤没有数据、会真实执行，编辑器会先列出并征求同意；NDV Output 空态 CTA 也触发 `requestRunSingleStep`（`data-tabs.tsx:96`）。
 - **原版本** → 使用原始 immutable version 与 dependency lock 从头执行。
 - **当前 deployment** → admission 时解析 active production deployment。
-- **失败步骤** → 使用原 immutable version，复用已完成输出、跳过其副作用，从失败/选定步骤恢复。
+- **从某一步继续**（`failed-step`）→ 使用原 immutable version，运行选定的步骤（或失败的步骤）及其后的所有步骤。更早的步骤不会执行，结果取自那次运行。如果这些结果已不存在，或该步骤位于循环内，则在创建运行之前拒绝，并提供全部重新运行的选项。
 
-每次重试都会创建新的 run 与 invocation，并记录 `retryOfRunId`、`retryMode` 和操作者。缺少 immutable binding 的历史 draft run 仍可查看，但不能伪装为正式重试。
+每次重试都会创建新的 run 与 invocation，记录 `retryOfRunId`、`retryMode` 和操作者，并登记在被重试的运行上（`replayedByRunIds`）。缺少 immutable binding 的历史 draft run 仍可查看，但不能伪装为正式重试。
 
 ## 路由与设置
 
