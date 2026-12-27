@@ -54,6 +54,12 @@ jest.mock("@/lib/mcp/credentials", () => ({
   }),
   purgeWebMcpCredentialsForAccount: jest.fn(async () => 0),
 }))
+const mockEraseKeys = jest.fn(async (_ids: readonly string[], _account: string) => [] as string[])
+const mockPurgeKeys = jest.fn(async (_account: string) => false)
+jest.mock("@/lib/credentials/http-credential-store", () => ({
+  eraseHttpCredentials: (ids: readonly string[], account: string) => mockEraseKeys(ids, account),
+  purgeWebHttpCredentials: (account: string) => mockPurgeKeys(account),
+}))
 jest.mock("@/lib/accounts/active-account-id", () => ({
   ...jest.requireActual("@/lib/accounts/active-account-id"),
   getActiveAccountId: jest.fn(
@@ -1049,6 +1055,7 @@ describe("MCP credentials", () => {
       interrupted: false,
       steps: ["mcpSecrets"],
       mcp: { secretRefs: [REF], oauthKeys: [] },
+      workflowKeys: [],
     })
     expect(await retryUnfinishedReset()).toEqual([])
     expect(secretsOf(account).size).toBe(0)
@@ -1079,6 +1086,49 @@ describe("MCP credentials", () => {
     // On the Web everything the account stored can still be dropped without a list.
     expect(await retryUnfinishedReset()).toEqual([])
     expect(purgeWebMcpCredentialsForAccount).toHaveBeenLastCalledWith(getActiveAccountId())
+  })
+})
+
+describe("keys of workflow steps", () => {
+  const KEY = "wfcred_aaaaaaaaaaaaaaaaaaaaa"
+  const OTHER = "wfcred_bbbbbbbbbbbbbbbbbbbbb"
+  const workflow = (id: string, key: string) =>
+    ({
+      id,
+      name: id,
+      nodes: [],
+      edges: [],
+      credentials: {
+        [key]: { id: key, name: "a.example", kind: "http" },
+        plain: { id: "keyring:ns:key", name: "Someone else's secret" },
+      },
+    }) as never
+
+  it("are removed with all data, retried when they could not be, and kept once used again", async () => {
+    const account = getActiveAccountId()
+    await getDb().workflows.bulkPut([workflow("wf_a", KEY), workflow("wf_b", OTHER)])
+    mockEraseKeys.mockResolvedValueOnce([KEY, OTHER])
+    expect((await clearAll()).cleanupFailures).toEqual(["workflowKeys"])
+    expect(mockEraseKeys).toHaveBeenLastCalledWith([KEY, OTHER], account)
+    expect(readUnfinishedReset()).toMatchObject({
+      steps: ["workflowKeys"],
+      workflowKeys: [KEY, OTHER],
+    })
+
+    await getDb().open()
+    await getDb().workflows.put(workflow("wf_a", KEY))
+    expect(await retryUnfinishedReset()).toEqual([])
+    expect(mockEraseKeys).toHaveBeenLastCalledWith([OTHER], account)
+    expect(readUnfinishedReset()).toBeNull()
+  })
+
+  it("that could not be listed are a failure, unless a browser can drop them all", async () => {
+    const db = getDb()
+    jest.spyOn(db.workflows, "toArray").mockRejectedValueOnce(new Error("corrupt"))
+    expect((await clearAll()).cleanupFailures).toEqual(["workflowKeys"])
+    mockPurgeKeys.mockResolvedValueOnce(true)
+    expect(await retryUnfinishedReset()).toEqual([])
+    expect(mockPurgeKeys).toHaveBeenLastCalledWith(getActiveAccountId())
   })
 })
 

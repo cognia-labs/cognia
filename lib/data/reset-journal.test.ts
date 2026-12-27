@@ -15,6 +15,7 @@ const record = (over: Partial<ResetRecord> = {}): ResetRecord => ({
   interrupted: false,
   steps: ["providerSecrets"],
   mcp: { secretRefs: ["mcp/s/env/KEY"], oauthKeys: [] },
+  workflowKeys: ["wfcred_aaaaaaaaaaaaaaaaaaaaa"],
   ...over,
 })
 
@@ -41,7 +42,7 @@ it("drops itself once nothing is owed", () => {
 it("ignores unknown steps and unreadable records", () => {
   const key = "cognia-reset-pending:acct:db-a"
   localStorage.setItem(key, JSON.stringify({ steps: ["providerSecrets", "nope"], mcp: 1 }))
-  expect(readResetRecord(record())).toEqual(record({ mcp: null }))
+  expect(readResetRecord(record())).toEqual(record({ mcp: null, workflowKeys: null }))
   for (const raw of ["{", "null", "{}"]) {
     localStorage.setItem(key, raw)
     expect(readResetRecord(record())).toBeNull()

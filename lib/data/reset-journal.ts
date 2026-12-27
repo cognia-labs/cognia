@@ -12,7 +12,13 @@ import type { McpStoredCredentials } from "@/lib/mcp/stored-credentials"
 
 /** What a reset removes outside the database. */
 export type ResetCleanupStep =
-  "providerSecrets" | "syncSecrets" | "mcpSecrets" | "browserPreview" | "passwordVault" | "appData"
+  | "providerSecrets"
+  | "syncSecrets"
+  | "mcpSecrets"
+  | "workflowKeys"
+  | "browserPreview"
+  | "passwordVault"
+  | "appData"
 
 export interface ResetTarget {
   databaseName: string
@@ -28,6 +34,8 @@ export interface ResetRecord extends ResetTarget {
   steps: ResetCleanupStep[]
   /** Names of the MCP credentials to remove. `null`: they could not be listed. */
   mcp: McpStoredCredentials | null
+  /** Ids of the workflow step keys to remove. `null`: they could not be listed. */
+  workflowKeys: string[] | null
 }
 
 /** Account first, so deleting an account sweeps its records (`account-storage-registry`). */
@@ -37,6 +45,7 @@ const STEPS: readonly ResetCleanupStep[] = [
   "providerSecrets",
   "syncSecrets",
   "mcpSecrets",
+  "workflowKeys",
   "browserPreview",
   "passwordVault",
   "appData",
@@ -61,6 +70,7 @@ function parseRecord(raw: string, target: ResetTarget): ResetRecord | null {
         value.mcp && isStringArray(value.mcp.secretRefs) && isStringArray(value.mcp.oauthKeys)
           ? { secretRefs: value.mcp.secretRefs, oauthKeys: value.mcp.oauthKeys }
           : null,
+      workflowKeys: isStringArray(value.workflowKeys) ? value.workflowKeys : null,
     }
   } catch {
     return null

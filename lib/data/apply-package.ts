@@ -148,11 +148,7 @@ import {
   PROVIDER_SECRETS_REF_FIELD,
   type ProviderSecretsRef,
 } from "@/lib/settings/provider-secret-store"
-import {
-  commitRestoredProviderSecrets,
-  discardRestoredProviderSecrets,
-  stageRestoredProviderSecrets,
-} from "@/lib/db/settings"
+import { withRestoredProviderSecrets } from "@/lib/db/settings"
 import type {
   RetrievalEncryptedContentRow,
   RetrievalProfileRow,
@@ -623,25 +619,21 @@ async function applyBackupPackageLocked(
     : {}
 
   // ADR-0256: provider credentials never enter the restore transaction. With
-  // "Include API keys" they are merged into this database's secret blob first
+  // "Include API keys" they are staged in this database's secret blob around it
   // (the backup winning per credential), and the restored row only carries the
   // pointer. Without it, this device keeps the keys of providers that remain.
   const restoredSettings = env.settings
     ? splitSettingsSecrets(withoutProviderSecretsRef(env.settings))
     : null
-  const restoreScope = { db, assertActive: assertTarget }
   let restoredSecretsRef: ProviderSecretsRef | undefined
-  if (restoredSettings && opts.includeApiKey && !isEmptySecretSet(restoredSettings.secrets)) {
-    restoreScope.assertActive()
-    const existingSettings = await db.settings.get("singleton")
-    restoreScope.assertActive()
-    if (!(existingSettings && opts.mergeStrategy === "skip")) {
-      restoredSecretsRef = await stageRestoredProviderSecrets(
-        restoredSettings.secrets,
-        restoreScope
-      )
-    }
-  }
+  const restoredSecrets =
+    restoredSettings &&
+    opts.includeApiKey &&
+    !isEmptySecretSet(restoredSettings.secrets) &&
+    !(opts.mergeStrategy === "skip" && (await db.settings.get("singleton")))
+      ? restoredSettings.secrets
+      : null
+  assertTarget()
 
   // Media keys Twin sources stopped holding during the restore; collected
   // once the restore has committed.
@@ -1966,20 +1958,24 @@ async function applyBackupPackageLocked(
     }
   )
 
-  try {
+  const restoreRows = async () => {
     if (env.agentTeams?.length || env.agentTeammates?.length || env.agentTeamTasks?.length) {
       const { withAgentTeamDefinitionRestore } =
         await import("@/stores/squads/agent-team-store/dexie-bridge")
       await withAgentTeamDefinitionRestore(restoreTransaction)
     } else await restoreTransaction()
-  } catch (error) {
-    if (restoredSecretsRef) {
-      await discardRestoredProviderSecrets(restoredSecretsRef).catch(() => undefined)
-    }
-    throw error
   }
-  if (restoredSecretsRef) {
-    await commitRestoredProviderSecrets(restoredSecretsRef).catch(() => undefined)
+  if (restoredSecrets) {
+    await withRestoredProviderSecrets(
+      restoredSecrets,
+      { db, assertActive: assertTarget },
+      (ref) => {
+        restoredSecretsRef = ref
+        return restoreRows()
+      }
+    )
+  } else {
+    await restoreRows()
   }
 
   // The rows are committed. What follows writes to stores of this device or of

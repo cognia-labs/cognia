@@ -24,5 +24,6 @@ export {
 } from "./use-dexie-first-query"
 export { useFullBackup, type RunBackupArgs, type RunBackupResult } from "./use-full-backup"
 export { useImportFlow, type ImportFlowState } from "./use-import-flow"
+export { useLiveRows, type LiveRows } from "./use-live-rows"
 export { useSingleExport, type SingleExportResult } from "./use-single-export"
 export { useStorageStats, type StorageStats } from "./use-storage-stats"

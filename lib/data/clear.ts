@@ -40,6 +40,11 @@ import {
   type CleanupRowOwnership,
 } from "@/lib/storage/cleanup-ownership"
 import { getRuntimeTargetScopeKey } from "@/lib/runtime/runtime-target-context"
+import { httpCredentialIdsOf } from "@/lib/credentials/http-credential"
+import {
+  eraseHttpCredentials,
+  purgeWebHttpCredentials,
+} from "@/lib/credentials/http-credential-store"
 import { fusionDatabaseName } from "@/lib/router-fusion/gate/database-name"
 import {
   deletePluginDatabasesForMain,
@@ -342,6 +347,7 @@ function oweCleanup(
     interrupted: earlier?.interrupted ?? false,
     steps: [...new Set([...(earlier?.steps ?? []), ...steps])],
     mcp: unlisted ? null : mergeMcpStoredCredentials(earlier?.mcp ?? noMcpCredentials(), mcp),
+    workflowKeys: earlier ? earlier.workflowKeys : [],
   })
 }
 
@@ -362,7 +368,12 @@ interface LiveCredentials {
   providerSecrets: boolean
   sync: SyncSecret[]
   mcp: McpStoredCredentials
+  workflowKeys: string[]
 }
+
+const listWorkflowKeys = async (db: CogniaDB): Promise<string[]> => [
+  ...new Set((await db.workflows.toArray()).flatMap(httpCredentialIdsOf)),
+]
 
 /** The sync secrets a database set up again since the reset may have stored anew. */
 function liveSyncSecrets(sync: AppSettings["webdavSync"]): SyncSecret[] {
@@ -379,6 +390,7 @@ async function readLiveCredentials(db: CogniaDB): Promise<LiveCredentials> {
     providerSecrets: settings?.[PROVIDER_SECRETS_REF_FIELD] !== undefined,
     sync: liveSyncSecrets(settings?.webdavSync as AppSettings["webdavSync"]),
     mcp: await listMcpStoredCredentials(await db.mcpServers.toArray()),
+    workflowKeys: await listWorkflowKeys(db),
   }
 }
 
@@ -398,6 +410,23 @@ async function removeMcpCredentials(
 }
 
 /**
+ * Remove the keys of workflow steps and answer the ones still owed. The Web store
+ * can drop everything the account stored, including keys no workflow names.
+ */
+async function removeWorkflowKeys(
+  keys: string[] | null,
+  localAccountId: string,
+  live: string[]
+): Promise<string[] | null> {
+  if (live.length === 0 && (await purgeWebHttpCredentials(localAccountId))) return []
+  if (!keys) return null
+  return eraseHttpCredentials(
+    keys.filter((id) => !live.includes(id)),
+    localAccountId
+  )
+}
+
+/**
  * Run the record's steps, writing down after each one what is still owed.
  * Returns the steps that failed.
  */
@@ -410,7 +439,12 @@ async function runCleanupSteps(
   } = {}
 ): Promise<ResetCleanupStep[]> {
   const { databaseName, localAccountId } = record
-  const live = options.live ?? { providerSecrets: false, sync: [], mcp: noMcpCredentials() }
+  const live = options.live ?? {
+    providerSecrets: false,
+    sync: [],
+    mcp: noMcpCredentials(),
+    workflowKeys: [],
+  }
   const owed = { ...record, steps: [...record.steps] }
   const run: Record<ResetCleanupStep, () => Promise<void>> = {
     async providerSecrets() {
@@ -428,6 +462,15 @@ async function runCleanupSteps(
       owed.mcp = await removeMcpCredentials(record.mcp, localAccountId, live.mcp)
       if (!owed.mcp || hasMcpStoredCredentials(owed.mcp))
         throw new Error("Some MCP credentials could not be removed")
+    },
+    async workflowKeys() {
+      owed.workflowKeys = await removeWorkflowKeys(
+        record.workflowKeys,
+        localAccountId,
+        live.workflowKeys
+      )
+      if (!owed.workflowKeys || owed.workflowKeys.length > 0)
+        throw new Error("Some keys of workflow steps could not be removed")
     },
     async browserPreview() {
       await clearBrowserPreviewData()
@@ -500,8 +543,8 @@ export async function retryUnfinishedReset(
  * silently did nothing must not be reported as "all data cleared". A failure
  * here leaves the main database in place, and running the reset again finishes.
  *
- * What the database kept elsewhere goes next: its provider, backup sync and MCP
- * credentials (ADR-0256), the built-in browser's preferences and cookies (otherwise a reset
+ * What the database kept elsewhere goes next: its provider, backup sync, MCP
+ * and workflow HTTP credentials (ADR-0256), the built-in browser's preferences and cookies (otherwise a reset
  * device stays signed in to every site the preview visited) and its files under
  * AppData. A step that fails is recorded and returned, never thrown: the data
  * is already gone. A file held open is removed by the retention sweep once no
@@ -517,6 +560,12 @@ export async function clearAll(options: ClearAllOptions = {}): Promise<ClearAllR
   } catch (error) {
     loggers.store.warn("clear all: MCP credentials could not be listed", { error: String(error) })
   }
+  let workflowKeys: string[] | null = null
+  try {
+    workflowKeys = await listWorkflowKeys(db)
+  } catch (error) {
+    loggers.store.warn("clear all: workflow keys could not be listed", { error: String(error) })
+  }
   // Fails before anything is deleted when the plugin databases cannot be found.
   await listPluginDatabaseNamesForMain(mainName, { requireVerified: true })
 
@@ -525,6 +574,7 @@ export async function clearAll(options: ClearAllOptions = {}): Promise<ClearAllR
     "providerSecrets",
     "syncSecrets",
     "mcpSecrets",
+    "workflowKeys",
     "browserPreview",
   ])
   if (options.includePasswordVault || earlier?.steps.includes("passwordVault"))
@@ -535,6 +585,7 @@ export async function clearAll(options: ClearAllOptions = {}): Promise<ClearAllR
     interrupted: true,
     steps: [...steps],
     mcp: mcp && mergeMcpStoredCredentials(mcp, earlier?.mcp ?? noMcpCredentials()),
+    workflowKeys: workflowKeys && [...new Set([...workflowKeys, ...(earlier?.workflowKeys ?? [])])],
   }
   writeResetRecord(record)
   await deletePluginDatabasesForMain(mainName, { verifyDeleted: true })
