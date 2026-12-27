@@ -191,3 +191,40 @@ describe("reading team files on a phone (ADR-0262 S5)", () => {
     expect(screen.getByTestId("files-mobile-bulk-delete-forever")).toBeDisabled()
   })
 })
+
+it("offers what the selection takes, not what the place does (F04)", () => {
+  const selected = [entry("artifact:a")]
+  const capabilitiesOf = jest.fn(() => ({
+    ...createLocalFilesOps().capabilities,
+    write: true as const,
+    relocate: { reason: "team-files-folder-access", remedy: "none" as const },
+  }))
+  render(
+    <FilesBackendProvider
+      backend={{
+        source: { entries: [], imagesTruncated: false, loadMoreImages: () => {}, folders: [] },
+        ops: { ...createLocalFilesOps(), capabilitiesOf },
+      }}
+    >
+      <FilesMobileBulkBar
+        selected={selected}
+        visibleCount={1}
+        folders={[]}
+        trash={false}
+        actions={{
+          setFavorite: jest.fn(),
+          exportZip: jest.fn(),
+          trash: jest.fn(),
+          restore: jest.fn(),
+        }}
+        confirmPartialExport={jest.fn()}
+        onSelectAll={jest.fn()}
+        onClear={jest.fn()}
+        onDone={jest.fn()}
+      />
+    </FilesBackendProvider>
+  )
+  expect(capabilitiesOf).toHaveBeenCalledWith({ entries: selected })
+  expect(screen.getByTestId("files-mobile-bulk-move")).toBeDisabled()
+  expect(screen.getByTestId("files-mobile-bulk-trash")).toBeEnabled()
+})

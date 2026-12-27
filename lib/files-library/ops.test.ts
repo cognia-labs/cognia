@@ -36,12 +36,14 @@ import { createLibraryFolder, deleteLibraryFolder } from "@/lib/db/files-library
 import { useArtifactStore } from "@/stores/artifact/artifact-store"
 import { duplicateFilesEntry } from "./duplicate"
 import {
+  capabilitiesFor,
   createLocalFilesOps,
   FILES_WORKSPACE_FILES_HELD_BACK,
   LOCAL_FILES_CAPABILITIES,
   localFilesCapabilities,
   FilesBackendError,
   heldBackOf,
+  relocateHeldBack,
 } from "./ops"
 import { purgeTrashedItems } from "./trash"
 import type { FilesEntry } from "./types"
@@ -167,5 +169,26 @@ describe("held-back capabilities and backend errors (ADR-0262 S5)", () => {
     expect(local.mode).toBe("local")
     expect(local.listVersions).toBeUndefined()
     expect(local.promoteVersion).toBeUndefined()
+  })
+})
+
+describe("capabilitiesFor", () => {
+  const held = { reason: "team-files-read-access", remedy: "none" as const }
+
+  it("answers for the item where the library does, for everything alike where it does not", () => {
+    const local = createLocalFilesOps()
+    expect(capabilitiesFor(local, { entries: [entry()] })).toBe(local.capabilities)
+    const each = {
+      ...local,
+      capabilitiesOf: () => ({ ...local.capabilities, write: held }),
+    }
+    expect(capabilitiesFor(each, { folderId: "f" }).write).toBe(held)
+  })
+
+  it("reads renaming and moving from write unless the library tells them apart", () => {
+    expect(relocateHeldBack({})).toBeNull()
+    expect(relocateHeldBack({ write: held })).toBe(held)
+    expect(relocateHeldBack({ write: true, relocate: held })).toBe(held)
+    expect(relocateHeldBack({ write: held, relocate: true })).toBeNull()
   })
 })

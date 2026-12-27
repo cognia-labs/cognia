@@ -5,6 +5,8 @@ import { render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
 import type { LibraryFolder } from "@/lib/db/files-library-types"
+import { FilesBackendProvider } from "@/hooks/files-library/files-backend"
+import { createLocalFilesOps } from "@/lib/files-library/ops"
 import type { FilesEntry } from "@/lib/files-library/types"
 import { useFilesLibraryStore } from "@/stores/files-library"
 import { FilesMoveDialog, FilesMoveFolderDialog } from "./files-move-dialog"
@@ -155,4 +157,49 @@ describe("in a team files place (ADR-0262 S5)", () => {
     await user.click(screen.getByTestId("files-move-folder-confirm"))
     expect(moveFolder).toHaveBeenCalledWith("team-folder:ws_a:Docs", "team-folder:ws_a:Media")
   })
+})
+
+it("says which folders take nothing and does not move there (F04)", async () => {
+  const readAccess = { reason: "team-files-read-access", remedy: "none" as const }
+  const ops = createLocalFilesOps()
+  const backend = {
+    source: { entries: [], imagesTruncated: false, loadMoreImages: () => {}, folders: [] },
+    ops: {
+      ...ops,
+      capabilitiesOf: (target: Parameters<NonNullable<typeof ops.capabilitiesOf>>[0]) => ({
+        ...ops.capabilities,
+        ...("folderId" in target && target.folderId === "lbf_a" ? { write: readAccess } : {}),
+      }),
+    },
+  }
+  useFilesLibraryStore.setState({
+    moveTarget: ["a"],
+    moveFolderTarget: null,
+    section: { kind: "all" },
+  })
+  const { rerender } = render(
+    <FilesBackendProvider backend={backend}>
+      <FilesMoveDialog
+        entries={[entry("a", "lbf_a")]}
+        folders={folders}
+        actions={{ moveToFolder: jest.fn() }}
+      />
+    </FilesBackendProvider>
+  )
+  // It starts on the file's own folder, which takes nothing.
+  expect(screen.getByTestId("files-move-confirm")).toBeDisabled()
+  const specs = screen.getByTestId("files-move-option-lbf_a")
+  expect(specs).toBeDisabled()
+  expect(specs).toHaveAccessibleDescription("You can read this but not change it")
+  await userEvent.setup().click(screen.getByLabelText("Drafts"))
+  expect(screen.getByTestId("files-move-confirm")).toBeEnabled()
+
+  useFilesLibraryStore.setState({ moveTarget: null, moveFolderTarget: "lbf_b" })
+  rerender(
+    <FilesBackendProvider backend={backend}>
+      <FilesMoveFolderDialog folders={folders} actions={{ moveFolder: jest.fn() }} />
+    </FilesBackendProvider>
+  )
+  expect(screen.getByTestId("files-move-folder-option-lbf_a")).toBeDisabled()
+  expect(screen.getByTestId("files-move-folder-confirm")).toBeDisabled()
 })

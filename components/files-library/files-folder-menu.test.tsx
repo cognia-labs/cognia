@@ -168,3 +168,30 @@ describe("a team folder (ADR-0262 S5)", () => {
     }
   })
 })
+
+it("offers what this folder takes, not what the place does (F04)", async () => {
+  const readAccess = { reason: "team-files-read-access", remedy: "none" as const }
+  const folderAccess = { reason: "team-files-folder-access", remedy: "none" as const }
+  const capabilitiesOf = jest.fn(() => ({
+    ...createLocalFilesOps().capabilities,
+    write: true as const,
+    createFiles: readAccess,
+    relocate: folderAccess,
+  }))
+  render(
+    <FilesBackendProvider
+      backend={{
+        source: { entries: [], imagesTruncated: false, loadMoreImages: () => {}, folders: [] },
+        ops: { ...createLocalFilesOps(), capabilitiesOf },
+      }}
+    >
+      <Menu setFolderStyle={jest.fn()} />
+    </FilesBackendProvider>
+  )
+  await open()
+  expect(capabilitiesOf).toHaveBeenCalledWith({ folderId: "lbf_a" })
+  expect(screen.getByTestId("f-new-subfolder")).toHaveTextContent("You can read this")
+  expect(screen.getByTestId("f-rename")).toHaveTextContent("Needs edit access to its folder")
+  expect(screen.getByTestId("f-move")).toHaveTextContent("Needs edit access to its folder")
+  expect(screen.getByTestId("f-delete")).not.toHaveAttribute("aria-disabled", "true")
+})

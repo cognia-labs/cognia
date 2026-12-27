@@ -4,8 +4,9 @@
  * The bar over the Files list while items are selected (ADR-0223): favorite,
  * move, export as a zip, share as one link and move to Trash — or, in the Trash, restore and
  * delete forever. Every action takes the whole selection and lands in one
- * write. Esc or "Clear" ends the selection. Share stays on the bar, disabled
- * with where to do it, when the library holds it back (ADR-0223 §9).
+ * write. Esc or "Clear" ends the selection. An action stays on the bar,
+ * disabled with why or where to do it, when nothing selected takes it
+ * (ADR-0223 §9).
  */
 
 import { useTranslations } from "next-intl"
@@ -23,7 +24,12 @@ import {
 
 import { Button } from "@/components/ui/button"
 import { useFilesOps } from "@/hooks/files-library/files-backend"
-import { heldBackOf, type FilesHeldBack } from "@/lib/files-library/ops"
+import {
+  capabilitiesFor,
+  heldBackOf,
+  relocateHeldBack,
+  type FilesHeldBack,
+} from "@/lib/files-library/ops"
 import type { FilesActions, FilesZipConfirm } from "@/hooks/files-library/use-files-actions"
 import type { LibraryFolder } from "@/lib/db/files-library-types"
 import type { FilesEntry } from "@/lib/files-library/types"
@@ -88,9 +94,10 @@ export function FilesBulkBar({
   const openDeleteForever = useFilesLibraryStore((s) => s.openDeleteForever)
   const openShare = useFilesLibraryStore((s) => s.openShare)
   const openTags = useFilesLibraryStore((s) => s.openTags)
-  const { capabilities } = useFilesOps()
+  const ops = useFilesOps()
   const hint = useFilesHeldBackHint()
   if (selected.length === 0) return null
+  const capabilities = capabilitiesFor(ops, { entries: selected })
   /** The held-back label of a button, when this library holds its action back. */
   const gate = (heldBack: FilesHeldBack | null) => (heldBack ? { heldBack: hint(heldBack) } : {})
   const writeHeldBack = heldBackOf(capabilities.write)
@@ -152,7 +159,7 @@ export function FilesBulkBar({
               icon={FolderInputIcon}
               onClick={() => openMove(keys)}
               testId="files-bulk-move"
-              {...gate(writeHeldBack)}
+              {...gate(relocateHeldBack(capabilities))}
             />
             <BulkButton
               label={t("bulk.export")}

@@ -6,8 +6,8 @@
  * folder view's own menu (`FilesMenuNodes`).
  *
  * What the library holds back stays listed and says why (CLAUDE.md rule 7):
- * colors and icons in a team files place (ADR-0262), and every change where
- * changes are held back (a phone reading team files, a Viewer).
+ * colors and icons in a team files place (ADR-0262), and every change to a
+ * folder this person may only read, or on a phone.
  */
 
 import { useTranslations } from "next-intl"
@@ -29,7 +29,12 @@ import {
 import { useFilesBackendContext, useFilesOps } from "@/hooks/files-library/files-backend"
 import type { FilesActions } from "@/hooks/files-library/use-files-actions"
 import { usePort } from "@/hooks/modules/use-port"
-import { heldBackOf, type FilesHeldBack } from "@/lib/files-library/ops"
+import {
+  capabilitiesFor,
+  heldBackOf,
+  relocateHeldBack,
+  type FilesHeldBack,
+} from "@/lib/files-library/ops"
 import { parseTeamFolderId } from "@/lib/files-library/team-section"
 import { cn } from "@/lib/utils"
 import { useFilesLibraryStore } from "@/stores/files-library"
@@ -48,7 +53,7 @@ export function useFilesFolderMenu(
   const openDeleteFolder = useFilesLibraryStore((s) => s.openDeleteFolder)
   const openTeamAccess = useFilesLibraryStore((s) => s.openTeamAccess)
   const setFolderExpanded = useFilesLibraryStore((s) => s.setFolderExpanded)
-  const { capabilities } = useFilesOps()
+  const capabilities = capabilitiesFor(useFilesOps(), { folderId: folder.id })
   const backend = useFilesBackendContext()
   const teamFiles = usePort("team-files")
   const parsedTeamFolder = parseTeamFolderId(folder.id)
@@ -57,6 +62,7 @@ export function useFilesFolderMenu(
   const gate = (heldBack: FilesHeldBack | null) =>
     heldBack ? { disabled: true, hint: hint(heldBack) } : {}
   const write = gate(heldBackOf(capabilities.write))
+  const relocate = gate(relocateHeldBack(capabilities))
   const create = gate(heldBackOf(capabilities.createFiles) ?? heldBackOf(capabilities.write))
   const organize = gate(heldBackOf(capabilities.organize))
 
@@ -77,7 +83,7 @@ export function useFilesFolderMenu(
       id: "rename",
       label: t("folders.rename"),
       icon: PencilIcon,
-      ...write,
+      ...relocate,
       onSelect: () => openFolderDialog({ mode: "rename", folderId: folder.id, name: folder.name }),
     },
     {
@@ -85,7 +91,7 @@ export function useFilesFolderMenu(
       id: "move",
       label: t("folders.move"),
       icon: FolderInputIcon,
-      ...write,
+      ...relocate,
       onSelect: () => openMoveFolder(folder.id),
     },
     ...(parsedTeamFolder && teamFolderMeta?.serverId && teamFiles?.ShareAccessDialog

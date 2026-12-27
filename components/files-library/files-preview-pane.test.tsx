@@ -48,7 +48,7 @@ import { goToSession } from "@/lib/files-library/open"
 import type { FilesEntry } from "@/lib/files-library/types"
 import { useArtifactStore } from "@/stores/artifact/artifact-store"
 import { FilesBackendProvider, type FilesBackend } from "@/hooks/files-library/files-backend"
-import type { FilesOps } from "@/lib/files-library/ops"
+import { createLocalFilesOps, type FilesOps } from "@/lib/files-library/ops"
 import { FilesRemoteError } from "@/lib/files-library/remote/client"
 import { PAIRED_FILES_CAPABILITIES } from "@/lib/files-library/remote/remote-ops"
 import { FilesPreviewPane } from "./files-preview-pane"
@@ -766,7 +766,10 @@ describe("says a file is not shared only when that was checked (F01)", () => {
 
 describe("a team file (ADR-0262 S5)", () => {
   const held = (reason: string) => ({ reason, remedy: "none" as const })
-  function team(capabilities: Partial<FilesOps["capabilities"]> = {}) {
+  function team(
+    capabilities: Partial<FilesOps["capabilities"]> = {},
+    capabilitiesOf?: FilesOps["capabilitiesOf"]
+  ) {
     const ops = {
       mode: "team",
       capabilities: {
@@ -781,6 +784,7 @@ describe("a team file (ADR-0262 S5)", () => {
         deleteForever: true,
         ...capabilities,
       },
+      capabilitiesOf,
       payloadFor: jest.fn(async () => ({
         blob: new Blob(["# team"], { type: "text/markdown" }),
         filename: "notes.md",
@@ -899,6 +903,24 @@ describe("a team file (ADR-0262 S5)", () => {
     const restore = screen.getByTestId("files-preview-restore")
     expect(restore).toBeDisabled()
     expect(restore).toHaveAttribute("title", "Viewers can only read")
+    expect(screen.getByTestId("files-preview-delete-forever")).toBeDisabled()
+  })
+
+  it("goes by this item's access in the Trash where the library knows it (F04)", () => {
+    const { wrapper } = team({ write: held("team-files-viewer") }, (target) => ({
+      ...createLocalFilesOps().capabilities,
+      write: "entries" in target && target.entries.length === 1 ? true : held("team-files-viewer"),
+      deleteForever: held("team-files-maintainer"),
+    }))
+    render(
+      <FilesPreviewPane
+        entry={teamEntry({ trashedAt: 5 })}
+        actions={actions()}
+        onClose={jest.fn()}
+      />,
+      { wrapper }
+    )
+    expect(screen.getByTestId("files-preview-restore")).toBeEnabled()
     expect(screen.getByTestId("files-preview-delete-forever")).toBeDisabled()
   })
 })

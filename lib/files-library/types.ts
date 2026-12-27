@@ -150,6 +150,9 @@ export interface FilesEntry {
   searchText: string
 }
 
+/** What somebody may do with one item of a library that others share. */
+export type FilesAccess = "none" | "read" | "write" | "manage"
+
 /** Where a team file lives and which version the card shows. */
 export interface FilesTeamFile {
   workspaceId: string
@@ -160,6 +163,8 @@ export interface FilesTeamFile {
   revision: number
   /** The current version: what Download, the preview and a new upload build on. */
   version: { id: string; byteLength: number; sha256: string; mediaType: string }
+  /** What this person may do with it, when the server said. */
+  access?: FilesAccess
   /** Present when listed from the grant-backed "Shared with me" inbox. */
   sharedGrant?: {
     grantId: string

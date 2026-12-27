@@ -49,7 +49,7 @@ import { downloadPayloadFor, type FilesDownloadPayload } from "./download"
 import { duplicateFilesEntry, type FilesDuplicateOptions } from "./duplicate"
 import { renameFilesEntry } from "./rename"
 import { purgeTrashedItems } from "./trash"
-import { entrySource, type FilesEntry } from "./types"
+import { entrySource, type FilesAccess, type FilesEntry } from "./types"
 import { uploadFileToLibrary } from "./upload"
 import { hasLocalWorkspaceFiles } from "./workspace-files-io"
 import {
@@ -142,6 +142,8 @@ export interface FilesFolderMeta {
   revision: number
   restricted: boolean
   canAccess: boolean
+  /** What this person may do in it, when the server said. */
+  access?: FilesAccess
 }
 
 /** A trashed persistent folder listed in Trash for whole-folder restore/purge. */
@@ -152,6 +154,29 @@ export interface FilesTrashedFolder {
   trashedAt: number
   revision: number
   restricted?: boolean
+  access?: FilesAccess
+}
+
+/** Something in a library that an action is about. */
+export type FilesTarget =
+  { entries: readonly FilesEntry[] } | { folderId: string } | { trashedFolder: FilesTrashedFolder }
+
+/**
+ * What the library can do with `target`. A library whose items are not all
+ * open to the same changes answers for each; any other answers for all alike.
+ */
+export function capabilitiesFor(
+  ops: Pick<FilesOps, "capabilities" | "capabilitiesOf">,
+  target: FilesTarget
+): FilesCapabilities {
+  return ops.capabilitiesOf?.(target) ?? ops.capabilities
+}
+
+/** Why something can be neither renamed nor moved, or null when it can. */
+export function relocateHeldBack(
+  capabilities: Pick<FilesCapabilities, "write" | "relocate">
+): FilesHeldBack | null {
+  return heldBackOf(capabilities.relocate ?? capabilities.write)
 }
 
 /** The held-back reason of a capability, or null when the library can. */
@@ -197,6 +222,11 @@ export interface FilesCapabilities {
    * files take changes; an upload over one of them is still offered.
    */
   createFiles?: true | FilesHeldBack
+  /**
+   * Renaming and moving, which change the folder an item is in as well as the
+   * item. Absent: whatever `write` says.
+   */
+  relocate?: true | FilesHeldBack
   /** Ending trashed items for good. Absent: the library can. A team workspace needs a Maintainer. */
   deleteForever?: true | FilesHeldBack
   /**
@@ -285,6 +315,13 @@ export interface FilesDuplicateOutcome {
 export interface FilesOps {
   mode: "local" | "remote" | "team"
   capabilities: FilesCapabilities
+  /**
+   * What can be done with one item, folder or selection, where that is not the
+   * same for all of them (read through {@link capabilitiesFor}). A selection
+   * holds an action back only when none of it takes the action; the rest is
+   * refused item by item.
+   */
+  capabilitiesOf?(target: FilesTarget): FilesCapabilities
   setFavorite(entries: readonly FilesEntry[], favorite: boolean): Promise<void>
   setTags(entries: readonly FilesEntry[], tags: readonly string[]): Promise<void>
   moveToFolder(entries: readonly FilesEntry[], folderId: string | null): Promise<void>

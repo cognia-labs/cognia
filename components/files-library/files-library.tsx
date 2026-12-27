@@ -28,9 +28,10 @@
  * branch on which backend they draw.
  */
 
-import { useMemo } from "react"
+import { useCallback, useMemo } from "react"
 import { useRouter } from "next/navigation"
 import { useTranslations } from "next-intl"
+import { toast } from "sonner"
 import { FolderIcon, FolderOpenIcon, RotateCcwIcon, SettingsIcon, Trash2Icon } from "lucide-react"
 
 import { FeaturePageHeader } from "@/components/feature-shell/feature-page-header"
@@ -51,7 +52,7 @@ import { useCompactLayout } from "@/hooks/ui/use-compact-layout"
 import { useRuntimeSnapshot } from "@/hooks/use-runtime-snapshot"
 import { normalizeLibraryTags } from "@/lib/db/files-library-types"
 import { isFilesLens } from "@/lib/files-library/deep-link"
-import { heldBackOf } from "@/lib/files-library/ops"
+import { capabilitiesFor, heldBackOf, type FilesHeldBack } from "@/lib/files-library/ops"
 import type { FilesEntry } from "@/lib/files-library/types"
 import { settingsHref } from "@/lib/settings/deep-link"
 import {
@@ -70,6 +71,7 @@ import { FilesDndProvider } from "./files-dnd"
 import { FilesDropZone } from "./files-drop-zone"
 import { FilesEmpty } from "./files-empty"
 import { FilesFolderTile } from "./files-folder-item"
+import { useFilesHeldBackHint } from "./files-held-back"
 import { useFilesLensOptions } from "./files-lens-tabs"
 import { FilesListTable } from "./files-list-table"
 import { FilesLocation } from "./files-location"
@@ -163,6 +165,11 @@ function FilesLibraryBody() {
   const setLens = useFilesLibraryStore((s) => s.setLens)
   const placeTitle = useFilesPlaceTitle(folders, collections)
   const lensOptions = useFilesLensOptions()
+  const heldBackHint = useFilesHeldBackHint()
+  const onHeldBack = useCallback(
+    (heldBack: FilesHeldBack) => void toast.info(heldBackHint(heldBack)),
+    [heldBackHint]
+  )
   const availableTags = useMemo(
     () => normalizeLibraryTags((entries ?? []).flatMap((entry) => entry.tags ?? [])),
     [entries]
@@ -173,6 +180,8 @@ function FilesLibraryBody() {
     selection,
     trash,
     actions,
+    ops: files.ops,
+    onHeldBack,
     ensureRendered: files.ensureRendered,
   })
 
@@ -363,8 +372,9 @@ function FilesLibraryBody() {
                 </h2>
                 <ul className="grid grid-cols-[repeat(auto-fill,minmax(16rem,1fr))] gap-2">
                   {files.trashedFolders.map((folder) => {
-                    const deleteHeldBack = heldBackOf(files.ops.capabilities.deleteForever)
-                    const writeHeldBack = heldBackOf(files.ops.capabilities.write)
+                    const allowed = capabilitiesFor(files.ops, { trashedFolder: folder })
+                    const deleteHeldBack = heldBackOf(allowed.deleteForever)
+                    const writeHeldBack = heldBackOf(allowed.write)
                     return (
                       <li
                         key={folder.id}
@@ -387,6 +397,7 @@ function FilesLibraryBody() {
                             variant="outline"
                             className="h-7 px-2 text-xs"
                             disabled={writeHeldBack !== null}
+                            title={writeHeldBack ? heldBackHint(writeHeldBack) : undefined}
                             onClick={() => void actions.restoreFolder(folder)}
                             data-testid={`files-restore-folder-${folder.id}`}
                           >
@@ -398,6 +409,7 @@ function FilesLibraryBody() {
                             variant="ghost"
                             className="h-7 px-2 text-xs text-destructive hover:text-destructive"
                             disabled={deleteHeldBack !== null}
+                            title={deleteHeldBack ? heldBackHint(deleteHeldBack) : undefined}
                             onClick={() => void actions.purgeFolder(folder)}
                             aria-label={t("trash.deleteFolderForever")}
                             data-testid={`files-purge-folder-${folder.id}`}

@@ -30,7 +30,12 @@ import {
 
 import { Button } from "@/components/ui/button"
 import { useFilesOps } from "@/hooks/files-library/files-backend"
-import { heldBackOf, type FilesHeldBack } from "@/lib/files-library/ops"
+import {
+  capabilitiesFor,
+  heldBackOf,
+  relocateHeldBack,
+  type FilesHeldBack,
+} from "@/lib/files-library/ops"
 import type { FilesActions, FilesZipConfirm } from "@/hooks/files-library/use-files-actions"
 import { impact } from "@/lib/capacitor/haptics"
 import type { LibraryFolder } from "@/lib/db/files-library-types"
@@ -115,7 +120,7 @@ export function FilesMobileBulkBar({
   const openDeleteForever = useFilesLibraryStore((s) => s.openDeleteForever)
   const openShare = useFilesLibraryStore((s) => s.openShare)
   const openTags = useFilesLibraryStore((s) => s.openTags)
-  const { capabilities } = useFilesOps()
+  const capabilities = capabilitiesFor(useFilesOps(), { entries: selected })
   const hint = useFilesHeldBackHint()
   const shareHeldBack = heldBackOf(capabilities.share)
   const writeHeldBack = heldBackOf(capabilities.write)
@@ -210,7 +215,7 @@ export function FilesMobileBulkBar({
           <DockButton
             label={t("mobile.dock.move")}
             icon={FolderInputIcon}
-            {...gate(writeHeldBack, none)}
+            {...gate(relocateHeldBack(capabilities), none)}
             onClick={() => openMove(keys)}
             testId="files-mobile-bulk-move"
           />

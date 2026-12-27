@@ -48,6 +48,7 @@ import {
   FilesBackendError,
   FilesBatchError,
   FilesUploadSkippedError,
+  type FilesHeldBack,
   type FilesOps,
   type FilesTrashedFolder,
   type FilesUploadConflict,
@@ -87,6 +88,16 @@ function errorKey(error: unknown): string {
     return error.code
   }
   return "unknown"
+}
+
+/** The reason behind a refusal of something the library holds back, or null for any other. */
+function heldBackCause(error: unknown): FilesHeldBack | null {
+  if (!(error instanceof FilesBackendError) || error.code !== "team_files_held_back") return null
+  const cause = error.cause
+  if (cause instanceof FilesBackendError) return heldBackCause(cause)
+  return typeof cause === "object" && cause !== null && "reason" in cause && "remedy" in cause
+    ? (cause as FilesHeldBack)
+    : null
 }
 
 const DEFAULT_OPS = createLocalFilesOps()
@@ -173,6 +184,9 @@ export function useFilesActions(ops: FilesOps = DEFAULT_OPS): FilesActions {
   // reads as the generic one rather than as a raw key.
   const message = useCallback(
     (error: unknown) => {
+      // Refused here, before the library was asked: its reason says more.
+      const heldBack = heldBackCause(error)
+      if (heldBack && t.has(`heldBack.${heldBack.reason}`)) return t(`heldBack.${heldBack.reason}`)
       const key = `errors.${errorKey(error)}`
       return t.has(key) ? t(key) : t("errors.unknown")
     },

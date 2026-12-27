@@ -4,8 +4,8 @@
  * A team file's versions in the preview (ADR-0262): every immutable version,
  * newest first, the current one marked, with who uploaded it and how, and the
  * runs that pin it. Any version downloads (checked against its digest);
- * an older one can be made current again as a new version, where changes are
- * allowed here.
+ * an older one can be made current again as a new version by whoever may
+ * change the file.
  */
 
 import { useCallback, useEffect, useState } from "react"
@@ -18,6 +18,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { downloadBlob } from "@/lib/files/download"
 import {
+  capabilitiesFor,
   FilesBackendError,
   heldBackOf,
   type FilesOps,
@@ -47,13 +48,18 @@ export function FilesVersionSection({
   entry: FilesEntry
   ops: Pick<
     FilesOps,
-    "listVersions" | "downloadVersion" | "downloadToDevice" | "promoteVersion" | "capabilities"
+    | "listVersions"
+    | "downloadVersion"
+    | "downloadToDevice"
+    | "promoteVersion"
+    | "capabilities"
+    | "capabilitiesOf"
   >
 }) {
   const t = useTranslations("files")
   const format = useFormatter()
   const hint = useFilesHeldBackHint()
-  const writeHeldBack = heldBackOf(ops.capabilities.write)
+  const writeHeldBack = heldBackOf(capabilitiesFor(ops, { entries: [entry] }).write)
   // A new current version re-reads the list.
   const listKey = `${entry.key}|${entry.team?.version.id ?? ""}`
   const [state, setState] = useState<VersionsState>({ for: listKey, status: "loading" })

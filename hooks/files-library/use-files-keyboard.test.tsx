@@ -4,6 +4,7 @@
 import { useState } from "react"
 import { act, fireEvent, render, screen } from "@testing-library/react"
 
+import { createLocalFilesOps, type FilesOps } from "@/lib/files-library/ops"
 import type { FilesEntry } from "@/lib/files-library/types"
 import { useFilesLibraryStore } from "@/stores/files-library"
 
@@ -54,9 +55,21 @@ const actions = {
   preview: jest.fn((_entry: FilesEntry) => {}),
 }
 
-function List({ trash = false }: { trash?: boolean }) {
+type HeldBackOps = Pick<FilesOps, "capabilities" | "capabilitiesOf">
+
+const onHeldBack = jest.fn()
+const OPS: HeldBackOps = { capabilities: createLocalFilesOps().capabilities }
+
+function List({ trash = false, ops = OPS }: { trash?: boolean; ops?: HeldBackOps }) {
   const selection = useFilesSelection(ENTRIES)
-  const onKeyDown = useFilesKeyboard({ entries: ENTRIES, selection, trash, actions })
+  const onKeyDown = useFilesKeyboard({
+    entries: ENTRIES,
+    selection,
+    trash,
+    actions,
+    ops,
+    onHeldBack,
+  })
   return (
     <div>
       <div data-testid="list" onKeyDown={onKeyDown}>
@@ -228,6 +241,8 @@ it("expands a paged list on ArrowDown/End via ensureRendered, and never selects 
       selection,
       trash: false,
       actions,
+      ops: OPS,
+      onHeldBack,
       ...(expandable
         ? {
             ensureRendered: (key: string) => {
@@ -268,4 +283,44 @@ it("expands a paged list on ArrowDown/End via ensureRendered, and never selects 
   expect(document.activeElement).toBe(item("image:c"))
   expect(selected()).toBe("image:c")
   expect(actions.preview).toHaveBeenLastCalledWith(expect.objectContaining({ key: "image:c" }))
+})
+
+describe("what the items do not take (F04)", () => {
+  const readAccess = { reason: "team-files-read-access", remedy: "none" as const }
+  const folderAccess = { reason: "team-files-folder-access", remedy: "none" as const }
+  /** `a` may only be read; the others can change but not move. */
+  const ops: HeldBackOps = {
+    capabilities: OPS.capabilities,
+    capabilitiesOf: (target) => {
+      const keys = "entries" in target ? target.entries.map((e) => e.key) : []
+      const writable = keys.some((key) => key !== "artifact:a")
+      return {
+        ...OPS.capabilities,
+        write: writable ? true : readAccess,
+        relocate: writable ? folderAccess : readAccess,
+        deleteForever: readAccess,
+      }
+    },
+  }
+
+  beforeEach(() => jest.clearAllMocks())
+
+  it("says why instead of trashing or renaming", () => {
+    render(<List ops={ops} />)
+    press(item("artifact:a"), { key: "Delete" })
+    expect(onHeldBack).toHaveBeenLastCalledWith(readAccess)
+    expect(actions.trash).not.toHaveBeenCalled()
+    press(item("canvas:b"), { key: "F2" })
+    expect(onHeldBack).toHaveBeenLastCalledWith(folderAccess)
+    expect(useFilesLibraryStore.getState().renameTarget).toBeNull()
+    press(item("canvas:b"), { key: "Delete" })
+    expect(actions.trash).toHaveBeenCalled()
+  })
+
+  it("asks nothing about deleting for good what stays", () => {
+    render(<List ops={ops} trash />)
+    press(item("canvas:b"), { key: "Delete" })
+    expect(onHeldBack).toHaveBeenCalledWith(readAccess)
+    expect(useFilesLibraryStore.getState().deleteForeverTarget).toBeNull()
+  })
 })

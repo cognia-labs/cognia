@@ -8,6 +8,7 @@ import type { FilesActions } from "@/hooks/files-library/use-files-actions"
 import type { FilesEntry } from "@/lib/files-library/types"
 import { useFilesLibraryStore } from "@/stores/files-library"
 import { FilesBackendProvider } from "@/hooks/files-library/files-backend"
+import { createLocalFilesOps } from "@/lib/files-library/ops"
 import { createRemoteFilesOps } from "@/lib/files-library/remote/remote-ops"
 import { FilesBulkBar } from "./files-bulk-bar"
 
@@ -243,4 +244,38 @@ describe("in a team files place (ADR-0262 S5)", () => {
     expect(deleteForever).toHaveAttribute("title", "Needs a Maintainer")
     expect(screen.getByRole("button", { name: "Restore" })).not.toBeDisabled()
   })
+})
+
+it("offers what the selection takes, not what the place does (F04)", () => {
+  const folderAccess = { reason: "team-files-folder-access", remedy: "none" as const }
+  const capabilitiesOf = jest.fn(() => ({
+    ...createLocalFilesOps().capabilities,
+    write: true as const,
+    relocate: folderAccess,
+  }))
+  const selected = two()
+  render(
+    <FilesBackendProvider
+      backend={{
+        source: { entries: [], imagesTruncated: false, loadMoreImages: () => {}, folders: [] },
+        ops: { ...createLocalFilesOps(), capabilitiesOf },
+      }}
+    >
+      <FilesBulkBar
+        selected={selected}
+        folders={[]}
+        trash={false}
+        actions={actions()}
+        confirmPartialExport={confirmPartialExport}
+        onClear={jest.fn()}
+      />
+    </FilesBackendProvider>
+  )
+  expect(capabilitiesOf).toHaveBeenCalledWith({ entries: selected })
+  expect(screen.getByTestId("files-bulk-move")).toBeDisabled()
+  expect(screen.getByTestId("files-bulk-move")).toHaveAttribute(
+    "title",
+    "Needs edit access to its folder"
+  )
+  expect(screen.getByTestId("files-bulk-trash")).toBeEnabled()
 })

@@ -13,14 +13,17 @@ import type { FilesActions } from "@/hooks/files-library/use-files-actions"
 import type { FilesEntry } from "@/lib/files-library/types"
 import { useFilesLibraryStore } from "@/stores/files-library"
 import { FilesBackendProvider } from "@/hooks/files-library/files-backend"
-import { createLocalFilesOps, type FilesCapabilities } from "@/lib/files-library/ops"
+import { createLocalFilesOps, type FilesCapabilities, type FilesOps } from "@/lib/files-library/ops"
 import { createRemoteFilesOps } from "@/lib/files-library/remote/remote-ops"
 import { __resetPortsForTesting, __setPortForTesting } from "@/lib/modules/ports"
 import type { TeamFilesPort } from "@/types/modules/ports/team-files"
 import { FilesItemContextMenu, FilesItemMenu } from "./files-item-menu"
 
 /** A team files place's backend: what its first version and this person hold back. */
-function teamWrapper(capabilities: Partial<FilesCapabilities> = {}) {
+function teamWrapper(
+  capabilities: Partial<FilesCapabilities> = {},
+  capabilitiesOf?: FilesOps["capabilitiesOf"]
+) {
   const backend = {
     source: { entries: [], imagesTruncated: false, loadMoreImages: () => {}, folders: [] },
     ops: {
@@ -35,6 +38,7 @@ function teamWrapper(capabilities: Partial<FilesCapabilities> = {}) {
         duplicate: { reason: "team-files-duplicate", remedy: "none" as const },
         ...capabilities,
       },
+      ...(capabilitiesOf ? { capabilitiesOf } : {}),
     },
   }
   return function Team({ children }: { children: React.ReactNode }) {
@@ -345,4 +349,30 @@ it("keeps every change inert for a Viewer of the workspace", async () => {
     expect(item).toHaveTextContent("Viewers can only read")
   }
   expect(screen.getByRole("menuitem", { name: /^Download/ })).not.toHaveAttribute("aria-disabled")
+})
+
+it("offers what this file takes, not what the place does (F04)", async () => {
+  const folderAccess = { reason: "team-files-folder-access", remedy: "none" as const }
+  const readOnly = { reason: "team-files-viewer", remedy: "none" as const }
+  const capabilitiesOf = jest.fn(() => ({
+    ...createLocalFilesOps().capabilities,
+    write: true as const,
+    relocate: folderAccess,
+  }))
+  const Team = teamWrapper({ write: readOnly }, capabilitiesOf)
+  const file = teamEntry()
+  render(
+    <Team>
+      <FilesItemMenu entry={file} title="plan.md" actions={actions()} />
+    </Team>
+  )
+  await userEvent.setup().click(screen.getByTestId(`files-item-menu-${file.key}`))
+  expect(capabilitiesOf).toHaveBeenCalledWith({ entries: [file] })
+  expect(screen.getByTestId("files-action-trash")).not.toHaveAttribute("aria-disabled", "true")
+  for (const id of ["rename", "move"]) {
+    expect(screen.getByTestId(`files-action-${id}`)).toHaveAttribute("aria-disabled", "true")
+    expect(screen.getByTestId(`files-action-${id}`)).toHaveTextContent(
+      "Needs edit access to its folder"
+    )
+  }
 })

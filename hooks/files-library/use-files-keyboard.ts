@@ -5,7 +5,8 @@
  * (ADR-0223). The handler goes on the list container, so the keys act only
  * while focus is inside the list — never while typing a search or a name.
  * Arrow keys move focus between items (`data-files-key`) and select the one
- * they land on; Shift extends from the anchor.
+ * they land on; Shift extends from the anchor. A key for something the items
+ * do not take says so instead, as their menu does.
  */
 
 import { useCallback, type KeyboardEvent } from "react"
@@ -13,6 +14,13 @@ import { flushSync } from "react-dom"
 
 import type { FilesActions } from "@/hooks/files-library/use-files-actions"
 import { isEditableTarget, resolveFilesKey } from "@/lib/files-library/keyboard"
+import {
+  capabilitiesFor,
+  heldBackOf,
+  relocateHeldBack,
+  type FilesHeldBack,
+  type FilesOps,
+} from "@/lib/files-library/ops"
 import type { FilesEntry } from "@/lib/files-library/types"
 import { useFilesLibraryStore } from "@/stores/files-library"
 
@@ -34,12 +42,17 @@ export function useFilesKeyboard({
   selection,
   trash,
   actions,
+  ops,
+  onHeldBack,
   ensureRendered,
 }: {
   entries: readonly FilesEntry[] | undefined
   selection: FilesSelection
   trash: boolean
   actions: Pick<FilesActions, "trash" | "preview">
+  ops: Pick<FilesOps, "capabilities" | "capabilitiesOf">
+  /** A key asked for something held back for these items. */
+  onHeldBack: (heldBack: FilesHeldBack) => void
   /** Mounts paged-out items synchronously so focus and selection never split. */
   ensureRendered?: (key: string) => void
 }) {
@@ -73,17 +86,25 @@ export function useFilesKeyboard({
           selectAll()
           break
         case "delete": {
-          if (trash) store.openDeleteForever(command.keys)
+          const chosen = command.keys.map(byKey).filter((entry) => entry !== undefined)
+          const allowed = capabilitiesFor(ops, { entries: chosen })
+          const heldBack = heldBackOf(trash ? allowed.deleteForever : allowed.write)
+          if (heldBack) onHeldBack(heldBack)
+          else if (trash) store.openDeleteForever(command.keys)
           else {
-            const chosen = command.keys.map(byKey).filter((entry) => entry !== undefined)
             void actions.trash(chosen)
             clear()
           }
           break
         }
-        case "rename":
-          if (!trash) store.openRename(command.key)
+        case "rename": {
+          const entry = byKey(command.key)
+          if (trash || !entry) break
+          const heldBack = relocateHeldBack(capabilitiesFor(ops, { entries: [entry] }))
+          if (heldBack) onHeldBack(heldBack)
+          else store.openRename(command.key)
           break
+        }
         case "move": {
           const container = event.currentTarget
           const selector = `[${FILES_ITEM_KEY_ATTR}="${CSS.escape(command.key)}"]`
@@ -120,6 +141,8 @@ export function useFilesKeyboard({
       entries,
       trash,
       actions,
+      ops,
+      onHeldBack,
       ensureRendered,
     ]
   )

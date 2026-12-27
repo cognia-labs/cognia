@@ -13,8 +13,9 @@
  *
  * What the library holds back here (a paired device: sharing, and saving a
  * template; a team files place: favorites, tags, duplicate, sharing and use
- * in chat, and every change on a phone or for a Viewer) stays listed,
- * disabled, with where to do it instead or why (ADR-0223 §9, ADR-0262).
+ * in chat, and every change on a phone or to an item this person may only
+ * read) stays listed, disabled, with where to do it instead or why (ADR-0223
+ * §9, ADR-0262).
  *
  * "Save to team files" (ADR-0262) is offered on this library's items when
  * the team files module is active; it opens the module's dialog through its
@@ -55,7 +56,7 @@ import { useFilesOps } from "@/hooks/files-library/files-backend"
 import type { FilesActions } from "@/hooks/files-library/use-files-actions"
 import { usePort } from "@/hooks/modules/use-port"
 import { hasDocumentDraft } from "@/lib/files-library/document-draft"
-import { heldBackOf } from "@/lib/files-library/ops"
+import { capabilitiesFor, heldBackOf, relocateHeldBack } from "@/lib/files-library/ops"
 import { isFilesShareAvailable } from "@/lib/files-library/share"
 import { isUnifiedTemplatePlatformEnabled } from "@/lib/templates/feature-flags"
 import type { FilesEntry } from "@/lib/files-library/types"
@@ -74,12 +75,13 @@ export function useFilesItemMenu(entry: FilesEntry, actions: FilesActions): File
   const openTags = useFilesLibraryStore((s) => s.openTags)
   const openSaveToTeam = useFilesLibraryStore((s) => s.openSaveToTeam)
   const openTeamAccess = useFilesLibraryStore((s) => s.openTeamAccess)
-  const { capabilities } = useFilesOps()
+  const capabilities = capabilitiesFor(useFilesOps(), { entries: [entry] })
   const teamFiles = usePort("team-files")
   const hint = useFilesHeldBackHint()
   const shareHeldBack = heldBackOf(capabilities.share)
   const createHeldBack = heldBackOf(capabilities.createDocuments)
   const writeHeldBack = heldBackOf(capabilities.write)
+  const placeHeldBack = relocateHeldBack(capabilities)
   const organizeHeldBack = heldBackOf(capabilities.organize)
   const duplicateHeldBack = heldBackOf(capabilities.duplicate)
   const useInChatHeldBack = heldBackOf(capabilities.useInChat)
@@ -164,7 +166,7 @@ export function useFilesItemMenu(entry: FilesEntry, actions: FilesActions): File
       id: "move",
       label: t("actions.moveToFolder"),
       icon: FolderInputIcon,
-      ...gate(writeHeldBack),
+      ...gate(placeHeldBack),
       onSelect: () => openMove([entry.key]),
     },
   ]
@@ -185,7 +187,7 @@ export function useFilesItemMenu(entry: FilesEntry, actions: FilesActions): File
       label: t("actions.rename"),
       icon: PencilIcon,
       hint: "F2",
-      ...gate(writeHeldBack),
+      ...gate(placeHeldBack),
       onSelect: () => openRename(entry.key),
     },
     {

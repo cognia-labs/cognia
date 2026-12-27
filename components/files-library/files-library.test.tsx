@@ -3,6 +3,7 @@
  */
 import { act, fireEvent, render as rtlRender, screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
+import { toast } from "sonner"
 
 const entriesState: { entries: unknown; imagesTruncated: boolean; loadMoreImages: jest.Mock } = {
   entries: undefined,
@@ -377,7 +378,10 @@ describe("on a device paired to a desktop (ADR-0223 §9)", () => {
 
 describe("in a team files place (ADR-0262 S5)", () => {
   const held = (reason: string) => ({ reason, remedy: "none" as const })
-  function teamPort(capabilities: Record<string, unknown> = {}): TeamFilesPort {
+  function teamPort(
+    capabilities: Record<string, unknown> = {},
+    more: { ops?: Partial<FilesBackend["ops"]>; source?: Partial<FilesBackend["source"]> } = {}
+  ): TeamFilesPort {
     const entries = [
       entry("team:ws_a:e1", {
         kind: "upload",
@@ -410,9 +414,11 @@ describe("in a team files place (ADR-0262 S5)", () => {
             updatedAt: 1,
           },
         ],
+        ...more.source,
       },
       ops: {
         ...createLocalFilesOps(),
+        ...more.ops,
         mode: "team",
         capabilities: {
           createDocuments: held("team-files-documents"),
@@ -481,5 +487,50 @@ describe("in a team files place (ADR-0262 S5)", () => {
     })
     render(<FilesLibrary />)
     expect(screen.getByRole("button", { name: "Empty Trash" })).toBeDisabled()
+  })
+
+  it("offers on each trashed folder what that folder takes (F04)", () => {
+    const folder = { name: "Old", path: "Old", trashedAt: 1, revision: 1 }
+    const locked = { ...folder, id: "f_read", access: "read" as const }
+    const open = { ...folder, id: "f_write", access: "write" as const }
+    __setPortForTesting(
+      "team-files",
+      teamPort(
+        {},
+        {
+          source: { trashedFolders: [locked, open] },
+          ops: {
+            capabilitiesOf: (target) => ({
+              ...createLocalFilesOps().capabilities,
+              ...("trashedFolder" in target && target.trashedFolder.access === "read"
+                ? { write: held("team-files-read-access") }
+                : {}),
+              deleteForever: held("team-files-maintainer"),
+            }),
+          },
+        }
+      )
+    )
+    useFilesLibraryStore.setState({
+      section: { kind: "team", workspaceId: "ws_a", path: "", trash: true },
+    })
+    render(<FilesLibrary />)
+    expect(screen.getByTestId("files-restore-folder-f_read")).toBeDisabled()
+    expect(screen.getByTestId("files-restore-folder-f_read")).toHaveAttribute(
+      "title",
+      "You can read this but not change it"
+    )
+    expect(screen.getByTestId("files-restore-folder-f_write")).toBeEnabled()
+    expect(screen.getByTestId("files-purge-folder-f_write")).toBeDisabled()
+  })
+
+  it("says why a key does nothing (F04)", () => {
+    const info = jest.spyOn(toast, "info")
+    __setPortForTesting("team-files", teamPort({ write: held("team-files-viewer") }))
+    useFilesLibraryStore.setState({ section: { kind: "team", workspaceId: "ws_a", path: "" } })
+    render(<FilesLibrary />)
+    fireEvent.keyDown(document.querySelector('[data-files-key="team:ws_a:e1"]')!, { key: "F2" })
+    expect(info).toHaveBeenCalledWith("Viewers can only read")
+    info.mockRestore()
   })
 })

@@ -7,7 +7,8 @@
  *
  * In a team files place (ADR-0262) the choices are that workspace's root
  * and the folders the place has listed (the way down and the folder in view's
- * subfolders); a team file has no "out of Folders".
+ * subfolders); a team file has no "out of Folders", and a folder this person
+ * may not change says so and cannot be chosen.
  */
 
 import { useState } from "react"
@@ -25,15 +26,19 @@ import {
 } from "@/components/ui/dialog"
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 import { Label } from "@/components/ui/label"
+import { useFilesOps } from "@/hooks/files-library/files-backend"
 import type { FilesActions } from "@/hooks/files-library/use-files-actions"
 import { ROOT_LIBRARY_FOLDER_ID, type LibraryFolder } from "@/lib/db/files-library-types"
 import { flattenLibraryFolders, libraryFolderDescendants } from "@/lib/files-library/folder-tree"
+import { capabilitiesFor, heldBackOf } from "@/lib/files-library/ops"
 import { teamFolderId } from "@/lib/files-library/team-section"
 import type { FilesEntry } from "@/lib/files-library/types"
+import { cn } from "@/lib/utils"
 import type { FilesSection } from "@/types/files-library/places"
 import { useFilesLibraryStore } from "@/stores/files-library"
 
 import { FilesFolderGlyph } from "./files-folder-glyph"
+import { useFilesHeldBackHint } from "./files-held-back"
 
 const NONE = "__none__"
 
@@ -46,6 +51,16 @@ function moveRoot(
   if (section.kind !== "team") return { id: ROOT_LIBRARY_FOLDER_ID, label: rootLabel, team: false }
   const id = teamFolderId(section.workspaceId, "")
   return { id, label: folders.find((folder) => folder.id === id)?.name ?? rootLabel, team: true }
+}
+
+/** Why nothing can be put in a folder, as the choices read it; undefined when it can. */
+function useFolderHeldBack(): (folderId: string) => string | undefined {
+  const ops = useFilesOps()
+  const hint = useFilesHeldBackHint()
+  return (folderId) => {
+    const heldBack = heldBackOf(capabilitiesFor(ops, { folderId }).write)
+    return heldBack ? hint(heldBack) : undefined
+  }
 }
 
 export interface FilesMoveDialogProps {
@@ -67,6 +82,7 @@ export function FilesMoveDialog({ entries, folders, actions }: FilesMoveDialogPr
   const key = target?.join("\n") ?? ""
   const value = choice?.for === key ? choice.value : initial
   const flat = flattenLibraryFolders(folders, root.id)
+  const heldBack = useFolderHeldBack()
 
   return (
     <Dialog open={open} onOpenChange={(next) => (next ? undefined : close())}>
@@ -82,7 +98,13 @@ export function FilesMoveDialog({ entries, folders, actions }: FilesMoveDialogPr
           onValueChange={(next) => setChoice({ for: key, value: next })}
           className="max-h-72 gap-1 overflow-y-auto"
         >
-          <FolderOption id={root.id} label={root.label} depth={0} icon="root" />
+          <FolderOption
+            id={root.id}
+            label={root.label}
+            depth={0}
+            icon="root"
+            heldBack={heldBack(root.id)}
+          />
           {flat.map(({ folder, depth }) => (
             <FolderOption
               key={folder.id}
@@ -91,6 +113,7 @@ export function FilesMoveDialog({ entries, folders, actions }: FilesMoveDialogPr
               depth={depth + 1}
               icon="folder"
               folder={folder}
+              heldBack={heldBack(folder.id)}
             />
           ))}
           {flat.length === 0 ? (
@@ -105,7 +128,7 @@ export function FilesMoveDialog({ entries, folders, actions }: FilesMoveDialogPr
             {t("moveDialog.cancel")}
           </Button>
           <Button
-            disabled={moving.length === 0}
+            disabled={moving.length === 0 || (value !== NONE && heldBack(value) !== undefined)}
             onClick={() => {
               close()
               void actions.moveToFolder(moving, value === NONE ? null : value)
@@ -126,6 +149,7 @@ function FolderOption({
   depth,
   icon,
   folder,
+  heldBack,
   prefix = "files-move",
 }: {
   id: string
@@ -134,19 +158,31 @@ function FolderOption({
   icon: "root" | "folder" | "none"
   /** Drawn in its own color and glyph. */
   folder?: LibraryFolder
+  /** Why it cannot be chosen. */
+  heldBack?: string
   prefix?: string
 }) {
   const Icon = icon === "root" ? HomeIcon : icon === "none" ? FolderMinusIcon : FolderIcon
   const inputId = `${prefix}-${id}`
+  const reasonId = `${inputId}-held-back`
   return (
     <div
       className="flex min-w-0 items-center gap-2 rounded-md px-2 py-1 hover:bg-accent/50"
       style={{ paddingLeft: `min(${0.5 + depth}rem, 40%)` }}
     >
-      <RadioGroupItem value={id} id={inputId} data-testid={`${prefix}-option-${id}`} />
+      <RadioGroupItem
+        value={id}
+        id={inputId}
+        disabled={heldBack !== undefined}
+        aria-describedby={heldBack ? reasonId : undefined}
+        data-testid={`${prefix}-option-${id}`}
+      />
       <Label
         htmlFor={inputId}
-        className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 font-normal"
+        className={cn(
+          "flex min-w-0 flex-1 items-center gap-2 font-normal",
+          heldBack ? "cursor-not-allowed text-muted-foreground" : "cursor-pointer"
+        )}
       >
         {folder ? (
           <FilesFolderGlyph folder={folder} className="size-4 shrink-0" />
@@ -155,6 +191,11 @@ function FolderOption({
         )}
         <span className="truncate">{label}</span>
       </Label>
+      {heldBack ? (
+        <span id={reasonId} className="shrink-0 text-xs text-muted-foreground">
+          {heldBack}
+        </span>
+      ) : null}
     </div>
   )
 }
@@ -182,6 +223,7 @@ export function FilesMoveFolderDialog({ folders, actions }: FilesMoveFolderDialo
   const value = choice?.for === key ? choice.value : initial
   const excluded = moving ? libraryFolderDescendants(folders, moving.id) : new Set<string>()
   if (moving) excluded.add(moving.id)
+  const heldBack = useFolderHeldBack()
   const eligible = flattenLibraryFolders(folders, root.id).filter(
     ({ folder }) => !excluded.has(folder.id)
   )
@@ -208,6 +250,7 @@ export function FilesMoveFolderDialog({ folders, actions }: FilesMoveFolderDialo
             label={root.label}
             depth={0}
             icon="root"
+            heldBack={heldBack(root.id)}
             prefix="files-move-folder"
           />
           {eligible.map(({ folder, depth }) => (
@@ -218,6 +261,7 @@ export function FilesMoveFolderDialog({ folders, actions }: FilesMoveFolderDialo
               depth={depth + 1}
               icon="folder"
               folder={folder}
+              heldBack={heldBack(folder.id)}
               prefix="files-move-folder"
             />
           ))}
@@ -230,7 +274,7 @@ export function FilesMoveFolderDialog({ folders, actions }: FilesMoveFolderDialo
             {t("moveFolderDialog.cancel")}
           </Button>
           <Button
-            disabled={!moving}
+            disabled={!moving || heldBack(value) !== undefined}
             onClick={() => {
               if (!moving) return
               close()

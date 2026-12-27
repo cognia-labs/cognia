@@ -135,6 +135,18 @@ describe("FilesVersionSection", () => {
     expect(promote).toHaveAttribute("title", "Viewers can only read")
   })
 
+  it("goes by this file's access where the library knows it (F04)", async () => {
+    const capabilitiesOf = jest.fn(() => ({ write: true as const }))
+    render(
+      <FilesVersionSection
+        entry={ENTRY}
+        ops={ops({ capabilities: { write: TEAM_FILES_HELD_BACK.viewer }, capabilitiesOf })}
+      />
+    )
+    expect(await screen.findByTestId("files-version-promote-tfv_old")).toBeEnabled()
+    expect(capabilitiesOf).toHaveBeenCalledWith({ entries: [ENTRY] })
+  })
+
   it("words a failed list and reads again on Retry", async () => {
     let fail = true
     const backend = ops({
@@ -145,7 +157,7 @@ describe("FilesVersionSection", () => {
     })
     render(<FilesVersionSection entry={ENTRY} ops={backend} />)
     expect(await screen.findByTestId("files-versions-failed")).toHaveTextContent(
-      "Your role in this workspace does not allow that."
+      "You don’t have permission to do that here."
     )
     fail = false
     fireEvent.click(screen.getByTestId("files-versions-retry"))

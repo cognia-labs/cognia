@@ -50,7 +50,7 @@ import {
 } from "@/lib/files-library/access"
 import { goToSession } from "@/lib/files-library/open"
 import { getProviderDisplayName } from "@/lib/ai/icons"
-import { heldBackOf, type FilesOps } from "@/lib/files-library/ops"
+import { capabilitiesFor, heldBackOf, type FilesOps } from "@/lib/files-library/ops"
 import { FilesRemoteError } from "@/lib/files-library/remote/client"
 import { entryKindLabelKey, type FilesEntry, type FilesTeamFile } from "@/lib/files-library/types"
 import { formatBytes } from "@/lib/storage/usage"
@@ -361,7 +361,7 @@ function TrashFooter({
   const t = useTranslations("files")
   const format = useFormatter()
   const openDeleteForever = useFilesLibraryStore((s) => s.openDeleteForever)
-  const { capabilities } = useFilesOps()
+  const capabilities = capabilitiesFor(useFilesOps(), { entries: [entry] })
   const hint = useFilesHeldBackHint()
   const writeHeldBack = heldBackOf(capabilities.write)
   const deleteHeldBack = heldBackOf(capabilities.deleteForever)
