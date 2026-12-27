@@ -36,6 +36,8 @@ const MIN_TRANSFER_RATE = 100_000
 
 export type SyncApiErrorCode =
   | SyncErrorCode
+  /** The service does not know the route: it is older than this client. */
+  | "not_found"
   | "signed_out"
   | "network"
   | "server"
@@ -446,9 +448,19 @@ export class SyncApi {
     return view
   }
 
-  /** The space's snapshots, newest first. */
+  /**
+   * The space's snapshots, newest first. The service is deployed on its own
+   * schedule, and one from before snapshots has no such route. It has never
+   * dropped an op either, so its log is whole and the answer is "none".
+   */
   async snapshots(device: Signer): Promise<SnapshotManifest[]> {
-    const view = await this.send<{ snapshots?: unknown } | null>("GET", "/snapshots", { device })
+    let view: { snapshots?: unknown } | null
+    try {
+      view = await this.send("GET", "/snapshots", { device })
+    } catch (error) {
+      if (error instanceof SyncApiError && error.code === "not_found") return []
+      throw error
+    }
     if (!Array.isArray(view?.snapshots))
       throw new SyncApiError("server", 200, "the snapshot list is malformed")
     return view.snapshots as SnapshotManifest[]

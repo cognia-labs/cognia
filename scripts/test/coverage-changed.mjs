@@ -271,9 +271,10 @@ export function classifyCiImpact(changedFiles, mode = "incremental") {
       /^(?:crates\/cognia-codeserver\/|sidecar\/(?:codeserver-agent-ext|vscode-ext-host)\/|lib\/codeserver\/|lib\/plugin\/ide\/|scripts\/gates\/(?:check-pro-ide-perf|pro-ide-perf-baseline)|scripts\/test\/run-pro-ide-e2e)/
     ),
     // The pinned cognia-labs/cognia-services consumer: the pin, its check, the
-    // vendored contract copies, and the app code that reads them.
+    // vendored contract copies, the app code that reads them, and the account
+    // sync client, whose routes the pinned service must serve.
     cogniaServices: any(
-      /^(?:integrations\/cognia-services\.json|scripts\/gates\/check-cognia-services\.mjs|Cargo\.(?:toml|lock)|package\.json|pnpm-lock\.yaml|lib\/plugin\/character-pack\/__fixtures__\/jcs-vectors\.json)$|^(?:protocol\/cognia-services|lib\/diagnostic-service|crates\/cognia-tenant-auth)\//
+      /^(?:integrations\/cognia-services\.json|scripts\/gates\/check-cognia-services\.mjs|Cargo\.(?:toml|lock)|package\.json|pnpm-lock\.yaml|lib\/plugin\/character-pack\/__fixtures__\/jcs-vectors\.json|lib\/account-sync\/sync-api\.ts)$|^(?:protocol\/cognia-services|lib\/diagnostic-service|crates\/cognia-tenant-auth)\//
     ),
     // The pinned cognia-labs/cognia-plugins release: the pin, its check, the
     // fetch and staging path, and what the source proof produces from

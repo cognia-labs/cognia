@@ -11,8 +11,9 @@
  *       pin consistency only (Cargo.toml, package.json, cli/package.json and
  *       both lockfiles)
  *   node scripts/gates/check-cognia-services.mjs --services-root <dir>
- *       also: the checkout is the pinned revision and every vendored
- *       contract copy matches it
+ *       also: the checkout is the pinned revision, every vendored contract
+ *       copy matches it, and its sync service serves every route the account
+ *       sync client calls
  *   node scripts/gates/check-cognia-services.mjs --fetch [<dir>]
  *       clone the pinned revision into <dir> (default .cache/cognia-services)
  *       for local runs of the checks and suites that read service sources
@@ -57,6 +58,71 @@ export const PACKAGE_REFERENCES = {
 const PACKAGE_DIRECTORIES = {
   "@cognia/status-contract": "/packages/status-contract",
   "@cognia/sync-protocol": "/packages/sync-protocol",
+}
+
+/** The account sync client, and the route table of the service it talks to. */
+export const SYNC_CLIENT = "lib/account-sync/sync-api.ts"
+export const SYNC_ROUTES = "services/sync-server/src/routes.ts"
+
+/**
+ * Client routes the pinned service does not serve yet. Each has no caller in
+ * the app; the check fails once the service serves one, so the entry goes.
+ */
+export const UNSERVED_SYNC_ROUTES = {
+  "POST /leases/acquire": "execution leases, ADR-0215 phase 4",
+  "POST /leases/renew": "execution leases, ADR-0215 phase 4",
+  "POST /leases/release": "execution leases, ADR-0215 phase 4",
+}
+
+/** `METHOD /path`, with every parameter as `:` and without a query string. */
+const routeKey = (method, path) =>
+  `${method} ${path
+    .replace(/\/\$\{[^}]*\}/g, "/:")
+    .replace(/[?$].*$/s, "")
+    .replace(/:[a-z]+/gi, ":")}`
+
+/** Every route the client calls. Throws on a call it cannot read. */
+export function clientSyncRoutes(source) {
+  const routes = new Set()
+  for (const [call, first] of source.matchAll(
+    /this\.(?:send|exchange)(?:<[^(]*>)?\(\s*("[A-Z]+",\s*["`][^"`]+["`]|[^\s,]+)/g
+  )) {
+    if (first === "method") continue
+    const literal = /^"([A-Z]+)",\s*["`]([^"`]+)["`]$/.exec(first)
+    if (!literal) throw new Error(`${SYNC_CLIENT}: cannot read the route of ${call}`)
+    routes.add(routeKey(literal[1], literal[2]))
+  }
+  return routes
+}
+
+/** Every route the service's table lists. */
+export function serviceSyncRoutes(source) {
+  return new Set(
+    [...source.matchAll(/method: "([A-Z]+)", path: "([^"]+)"/g)].map(([, method, path]) =>
+      routeKey(method, path)
+    )
+  )
+}
+
+/** Routes the client needs and the service lacks, and exceptions that ended. */
+export function syncRouteProblems(clientSource, serviceSource, unserved = UNSERVED_SYNC_ROUTES) {
+  const called = clientSyncRoutes(clientSource)
+  const served = serviceSyncRoutes(serviceSource)
+  const problems = []
+  if (called.size === 0) problems.push(`${SYNC_CLIENT} calls no route this check can read`)
+  if (served.size === 0) problems.push(`${SYNC_ROUTES} lists no route this check can read`)
+  for (const route of called)
+    if (!served.has(route) && !(route in unserved))
+      problems.push(
+        `${SYNC_CLIENT} calls ${route}, which ${SYNC_ROUTES} does not serve at the pinned revision`
+      )
+  for (const route of Object.keys(unserved)) {
+    if (served.has(route))
+      problems.push(`${route} is served at the pinned revision; drop it from UNSERVED_SYNC_ROUTES`)
+    if (!called.has(route))
+      problems.push(`${SYNC_CLIENT} does not call ${route}; drop it from UNSERVED_SYNC_ROUTES`)
+  }
+  return problems
 }
 
 export async function readPin(root) {
@@ -136,6 +202,12 @@ export async function contractProblems(root, servicesRoot, head = servicesHead) 
     if (JSON.stringify(ours.vectors) !== JSON.stringify(theirs.vectors))
       problems.push(`${appPath} and ${servicesPath} list different vectors`)
   }
+
+  const [client, service] = await Promise.all([
+    readFile(resolve(root, SYNC_CLIENT), "utf8"),
+    readFile(resolve(servicesRoot, SYNC_ROUTES), "utf8"),
+  ])
+  problems.push(...syncRouteProblems(client, service))
   return problems
 }
 
@@ -185,7 +257,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   }
   console.log(
     servicesRoot
-      ? `cognia-services pin and ${VENDORED_COPIES.length + SHARED_VECTORS.length} contract copies verified`
+      ? `cognia-services pin and ${VENDORED_COPIES.length + SHARED_VECTORS.length} contract copies verified, and every sync route is served`
       : "cognia-services pin is consistent"
   )
 }

@@ -215,7 +215,7 @@
     "@cognia/provider-types": "workspace:*",
     "@cognia/redact": "workspace:*",
     "@cognia/security-findings": "workspace:*",
-    "@cognia/sync-protocol": "git+https://github.com/cognia-labs/cognia-services.git#7a2cd53f8294ca28508eadf953c2eed37c0a0578&path:/packages/sync-protocol",
+    "@cognia/sync-protocol": "git+https://github.com/cognia-labs/cognia-services.git#0469b7f89316649cc6df5b7dbe495e4e72385108&path:/packages/sync-protocol",
     "@cognia/vector": "workspace:*",
     "@cognia/web-search": "workspace:*",
     "@testing-library/jest-dom": "^7.0.1",

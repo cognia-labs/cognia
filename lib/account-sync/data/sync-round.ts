@@ -19,6 +19,7 @@ import type { DeviceKeys, EpochKeyChain } from "@/lib/account-sync/crypto"
 import { currentKeyChain, verifyRegistry } from "@/lib/account-sync/registry-sync"
 import { SyncApiError, type SyncApi } from "@/lib/account-sync/sync-api"
 import type { AccountSyncVault } from "@/lib/account-sync/vault-store"
+import { combineAbortSignals } from "@/lib/connectivity/capacitor-http"
 import type { CogniaDB } from "@/lib/db/schema"
 
 import { applyBatches, replayInbox, type ApplyDeps } from "./applier"
@@ -61,6 +62,11 @@ export interface SyncRoundContext {
 export interface SyncRoundOptions {
   /** Let the first pull wait up to this long for new ops (long-poll mode). */
   waitS?: number
+  /**
+   * Ends that wait: the round then finishes without a pull (`waitEnded`). A pull
+   * that has its answer is applied as usual, so the cursor moves in one place.
+   */
+  waitUntil?: AbortSignal
   /** Skip pushing (a round started only to pull). */
   pullOnly?: boolean
   /**
@@ -84,6 +90,8 @@ export interface SyncRoundResult {
    * null when it did not ask, or it is not this device's to make.
    */
   snapshotAfterMs: number | null
+  /** Its wait was ended (`waitUntil`) before anything came, so nothing was pulled. */
+  waitEnded?: boolean
 }
 
 /** A desktop or a headless host makes the snapshot at once; a browser only if none did. */
@@ -221,6 +229,13 @@ export async function runSyncRound(
     snapshotError = outcome.kind === "unusable" ? outcome.error : null
     if (outcome.kind === "restored") absorb({ ...outcome, parked: 0 })
   }
+  /** The API for a pull: one that waits also ends with `waitUntil`. */
+  const waitingApi = (seconds: number): SyncApi => {
+    if (seconds <= 0 || !options.waitUntil) return ctx.api
+    return ctx.api.scoped(
+      ctx.signal ? combineAbortSignals(ctx.signal, options.waitUntil) : options.waitUntil
+    )
+  }
   for (;;) {
     if (options.pushOnly) break
     assertRunning(ctx.signal)
@@ -232,8 +247,12 @@ export async function runSyncRound(
         await restore()
         continue
       }
-      view = await ctx.api.pullOps(device, pulledFrom, waitS)
+      view = await waitingApi(waitS).pullOps(device, pulledFrom, waitS)
     } catch (error) {
+      if (waitS > 0 && options.waitUntil?.aborted && !ctx.signal?.aborted) {
+        result.waitEnded = true
+        break
+      }
       if (error instanceof CursorMovedError) continue
       if (error instanceof SyncApiError && error.code === "device_revoked")
         throw new SyncDeviceRemovedError()

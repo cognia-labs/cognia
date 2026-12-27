@@ -234,6 +234,7 @@ test("CI impact distinguishes an ordinary UI edit from native and independent wo
     "scripts/gates/check-cognia-services.mjs",
     "protocol/cognia-services/diagnostic-openapi.yaml",
     "lib/diagnostic-service/types.ts",
+    "lib/account-sync/sync-api.ts",
     "crates/cognia-tenant-auth/fixtures/grant-wire-vector.json",
     "lib/plugin/character-pack/__fixtures__/jcs-vectors.json",
   ])

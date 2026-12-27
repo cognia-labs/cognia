@@ -8,10 +8,16 @@ import { fileURLToPath } from "node:url"
 import {
   PACKAGE_REFERENCES,
   SHARED_VECTORS,
+  SYNC_CLIENT,
+  SYNC_ROUTES,
+  UNSERVED_SYNC_ROUTES,
   VENDORED_COPIES,
+  clientSyncRoutes,
   contractProblems,
   pinProblems,
   readPin,
+  serviceSyncRoutes,
+  syncRouteProblems,
 } from "./check-cognia-services.mjs"
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "../..")
@@ -124,7 +130,23 @@ async function servicesFixture(app) {
       await cp(resolve(REPO, appPath), target)
     }
   }
+  const client = await readFile(resolve(REPO, SYNC_CLIENT), "utf8")
+  await mkdir(dirname(join(app, SYNC_CLIENT)), { recursive: true })
+  await writeFile(join(app, SYNC_CLIENT), client)
+  await mkdir(dirname(join(services, SYNC_ROUTES)), { recursive: true })
+  await writeFile(
+    join(services, SYNC_ROUTES),
+    routeTable([...clientSyncRoutes(client)].filter((route) => !(route in UNSERVED_SYNC_ROUTES)))
+  )
   return services
+}
+
+/** The service's route table with these `METHOD /path` routes. */
+function routeTable(routes) {
+  return routes
+    .map((route) => route.split(" "))
+    .map(([method, path]) => `  { method: "${method}", path: "${path}", name: "x" },`)
+    .join("\n")
 }
 
 test("contract copies must match the pinned checkout byte for byte", async () => {
@@ -164,4 +186,63 @@ test("shared vectors compare by content, and the checkout must be the pinned rev
     await rm(app, { recursive: true, force: true })
     await rm(services, { recursive: true, force: true })
   }
+})
+
+test("a route the client calls and the pinned service lacks is named", async () => {
+  const app = await appFixture()
+  const services = await servicesFixture(app)
+  try {
+    const table = await readFile(join(services, SYNC_ROUTES), "utf8")
+    await writeFile(
+      join(services, SYNC_ROUTES),
+      table
+        .split("\n")
+        .filter((line) => !line.includes('"/snapshots"'))
+        .join("\n")
+    )
+    const problems = await contractProblems(app, services, () => SHA)
+    assert.deepEqual(
+      problems.map((problem) => /calls (\S+ \S+),/.exec(problem)?.[1]),
+      ["GET /snapshots", "POST /snapshots"]
+    )
+  } finally {
+    await rm(app, { recursive: true, force: true })
+    await rm(services, { recursive: true, force: true })
+  }
+})
+
+test("routes are read with their parameters and without their query", () => {
+  const client = [
+    'this.send("GET", `/ops?${params.toString()}`, { device })',
+    'this.send<{ requests: View[] }>("GET", "/enroll/requests", { device })',
+    'this.exchange(\n  "PUT",\n  `/snapshots/${snapshotId}/chunks/${index}`,\n  {}\n)',
+    'this.send("GET", `/registry${cursor >= 0 ? `?since=${cursor}` : ""}`)',
+    "this.exchange(\n  method,\n  path,\n  {}\n)",
+  ].join("\n")
+  assert.deepEqual(
+    [...clientSyncRoutes(client)],
+    ["GET /ops", "GET /enroll/requests", "PUT /snapshots/:/chunks/:", "GET /registry"]
+  )
+  assert.throws(() => clientSyncRoutes("this.send(verb, path)"), /cannot read the route/)
+  assert.deepEqual(
+    [
+      ...serviceSyncRoutes(
+        '{ method: "PUT", path: "/snapshots/:snapshot/chunks/:index", name: 1 }'
+      ),
+    ],
+    ["PUT /snapshots/:/chunks/:"]
+  )
+})
+
+test("an exception ends when the service serves the route or the client stops calling it", () => {
+  const client = 'this.send("POST", "/a")\nthis.send("POST", "/b")'
+  assert.deepEqual(syncRouteProblems(client, routeTable(["POST /a"]), { "POST /b": "" }), [])
+  const problems = syncRouteProblems(client, routeTable(["POST /a", "POST /b"]), {
+    "POST /b": "not built",
+    "POST /c": "not built",
+  })
+  assert.equal(problems.length, 2)
+  assert.match(problems[0], /POST \/b is served/)
+  assert.match(problems[1], /does not call POST \/c/)
+  assert.equal(syncRouteProblems("", "", {}).length, 2)
 })

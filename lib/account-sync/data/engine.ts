@@ -361,6 +361,8 @@ export function startAccountSyncEngine(deps: AccountSyncEngineDeps): AccountSync
   let pushFailures = 0
   let debounce: ReturnType<typeof setTimeout> | null | undefined = null
   let deadline: ReturnType<typeof setTimeout> | null | undefined = null
+  /** The next try after a failed push; any push that starts takes its place. */
+  let pushRetry: ReturnType<typeof setTimeout> | null | undefined = null
 
   function schedulePush(): void {
     cancel(debounce)
@@ -371,7 +373,8 @@ export function startAccountSyncEngine(deps: AccountSyncEngineDeps): AccountSync
   async function push(): Promise<void> {
     cancel(debounce)
     cancel(deadline)
-    debounce = deadline = null
+    cancel(pushRetry)
+    debounce = deadline = pushRetry = null
     if (stopped()) return
     if (pushing) {
       pushAgain = true
@@ -384,7 +387,7 @@ export function startAccountSyncEngine(deps: AccountSyncEngineDeps): AccountSync
     } catch (error) {
       pushFailures += 1
       await failed(error, "push")
-      later(delays.retryMs(pushFailures), () => void push())
+      pushRetry = later(delays.retryMs(pushFailures), () => void push())
     } finally {
       pushing = false
       if (!stopped()) await refreshCounts().catch(() => undefined)
@@ -420,44 +423,68 @@ export function startAccountSyncEngine(deps: AccountSyncEngineDeps): AccountSync
   let pullFailures = 0
   let pullWanted = false
   let pollGeneration = 0
+  /** The next try after a failed pull over the socket; any pull takes its place. */
+  let pullRetry: ReturnType<typeof setTimeout> | null | undefined = null
+  /** Ends the wait of the long poll in flight. */
+  let endPollWait: AbortController | null = null
 
-  /** One pull round; never rejects, says whether it worked. */
-  async function runPull(waitS: number): Promise<boolean> {
-    if (stopped()) return true
+  /** `ended`: a long poll whose wait was no longer wanted. */
+  type PullOutcome = "pulled" | "failed" | "ended"
+
+  /** One pull round; never rejects. */
+  async function runPull(waitS: number, waitUntil?: AbortSignal): Promise<PullOutcome> {
+    if (stopped()) return "ended"
+    cancel(pullRetry)
+    pullRetry = null
     try {
-      const result = await runSyncRound(roundContext, device, { pullOnly: true, waitS })
+      const result = await runSyncRound(roundContext, device, {
+        pullOnly: true,
+        waitS,
+        ...(waitUntil ? { waitUntil } : {}),
+      })
+      if (result.waitEnded) return "ended"
       absorb(result, "pull")
       pullFailures = 0
       if (result.snapshotAfterMs !== null) scheduleSnapshot(result.snapshotAfterMs)
-      return true
+      return "pulled"
     } catch (error) {
       pullFailures += 1
       await failed(error, "pull")
-      return false
+      return "failed"
     } finally {
       if (!stopped()) await refreshCounts().catch(() => undefined)
     }
   }
 
   /** Pulls run one at a time, in the order asked. */
-  function enqueuePull(waitS: number, before?: () => void): Promise<boolean> {
+  function enqueuePull(
+    waitS: number,
+    { before, waitUntil }: { before?: () => void; waitUntil?: AbortSignal } = {}
+  ): Promise<PullOutcome> {
     const next = pullQueue.then(() => {
       before?.()
-      return runPull(waitS)
+      return runPull(waitS, waitUntil)
     })
     pullQueue = next
     return next
   }
 
-  /** An immediate pull; asks made while one waits coalesce into it. */
+  /**
+   * An immediate pull; asks made while one waits coalesce into it. A long poll
+   * still waiting for news has lost its use: this pull asks for the same, now.
+   */
   function pull(): Promise<void> {
     if (pullWanted) return pullQueue.then(() => undefined)
     pullWanted = true
-    return enqueuePull(0, () => {
+    endPollWait?.abort()
+    const before = () => {
       pullWanted = false
-    }).then((ok) => {
+    }
+    return enqueuePull(0, { before }).then((outcome) => {
       // A socket only speaks when something changes: retry a failed pull ourselves.
-      if (!ok && mode === "socket") later(delays.retryMs(pullFailures), () => void pull())
+      if (outcome !== "failed" || mode !== "socket") return
+      cancel(pullRetry)
+      pullRetry = later(delays.retryMs(pullFailures), () => void pull())
     })
   }
 
@@ -468,10 +495,14 @@ export function startAccountSyncEngine(deps: AccountSyncEngineDeps): AccountSync
         continue
       }
       const started = Date.now()
-      const ok = await enqueuePull(delays.longPollWaitS)
-      if (!ok) {
+      const wait = new AbortController()
+      endPollWait = wait
+      const outcome = await enqueuePull(delays.longPollWaitS, { waitUntil: wait.signal })
+      if (endPollWait === wait) endPollWait = null
+      if (outcome === "failed") {
         await pause(delays.retryMs(pullFailures))
       } else if (
+        outcome === "pulled" &&
         delays.pollEmptyIdleMs > 0 &&
         !isHidden() &&
         Date.now() - started < Math.min(1_000, Math.max(50, delays.longPollWaitS * 500))

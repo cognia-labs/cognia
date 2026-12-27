@@ -20,7 +20,7 @@ Smaller contracts are kept as byte-identical copies beside the code that reads t
 
 `integrations/cognia-services.json` names the revision. The Cargo dependency, both `package.json` entries and both lockfiles must name the same one; `pnpm cognia-services:check` fails otherwise. The `cognia-services` lane in `test.yml` checks the pinned revision out under `.cache/cognia-services` and:
 
-1. runs `scripts/gates/check-cognia-services.mjs --services-root .cache/cognia-services`, which also compares every copy above against that checkout;
+1. runs `scripts/gates/check-cognia-services.mjs --services-root .cache/cognia-services`, which also compares every copy above against that checkout, and fails when the account sync client (`lib/account-sync/sync-api.ts`) calls a route the pinned sync Worker does not serve;
 2. runs the signaling room-id vector of the pinned crate;
 3. runs the suites that read service sources with `COGNIA_SERVICES_ROOT` set: tenant RLS against the diagnostic server migrations, diagnostic audit actions, and the status-site headers against the status Worker. Without the variable those suites skip, so a plain local run stays green.
 
@@ -43,6 +43,8 @@ A breaking contract change needs the services and the app out together, because 
 1. deploy the signaling, status and sync Workers from the pinned revision (the share Worker is compatible and can go first);
 2. publish the app builds;
 3. tell users to pair their devices again and to set account sync up again. Until step 1 is done, a new build reaches paired devices on the local network only; after it, older builds do.
+
+The revision pinned on 2026-12-27 adds the snapshot routes of ADR-0215 phase 3b and changes no contract. It is the oldest sync Worker that keeps an account's log from growing without end. The client also works against the one before: a sync Worker that answers `not_found` for `GET /snapshots` has never dropped an op, so a new device replays its whole log. Deploying the snapshot routes needs the Worker's R2 bucket first (`docs/runbooks/sync-worker.md` in cognia-services).
 
 The status Worker builds the public status page from a pinned revision of this repository (`integrations/cognia-next.json` in cognia-services). Bump that pin there when the page changes.
 

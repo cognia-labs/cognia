@@ -133,6 +133,19 @@ describe("runSyncRound", () => {
     closeAll(devices)
   })
 
+  it("starts a new device from the log on a service that has no snapshots (A01)", async () => {
+    const server = testServer({ withoutSnapshots: true })
+    const { devices } = await syncedDevices(["a", "b"], server)
+    const [a, b] = devices as [SyncDevice, SyncDevice]
+    await a.db.sessions.bulkPut([session("s1"), session("s2")])
+    await a.round()
+    server.calls.length = 0
+    expect(await b.round()).toMatchObject({ applied: 2 })
+    expect(server.calls).toContain("GET /snapshots")
+    expect((await b.db.sessions.toArray()).map(({ id }) => id).sort()).toEqual(["s1", "s2"])
+    closeAll(devices)
+  })
+
   it("pulls again from where the cursor went when it moved during a pull (S10)", async () => {
     // A class switched on in another window rewinds the cursor. The answer in
     // flight was pulled past the ops the rewind asked for.

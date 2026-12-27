@@ -2,11 +2,13 @@
  * Whether this build shows account sync (ADR-0215): device keys, the
  * sync recovery key and approving new devices.
  *
- * DORMANT BY DEFAULT. Phase 2 enrolls devices but syncs no data, so the
- * feature stays out of production builds until phase 3 has something to
- * sync. It is on when `NEXT_PUBLIC_COGNIA_ACCOUNT_SYNC` is `1`/`true`/`on`
- * (staging builds set it), and in `next dev` unless that variable says
- * `0`/`false`/`off`. With the flag off nothing mounts, nothing polls and
+ * DORMANT BY DEFAULT. Enrolling devices and syncing eleven tables work, and
+ * the feature stays out of production builds until the hosted sync service is
+ * released with snapshots and the phone shells have been checked (ADR-0215,
+ * "Still open" of phases 3a and 3b). It is on when
+ * `NEXT_PUBLIC_COGNIA_ACCOUNT_SYNC` is `1`/`true`/`on` (staging builds set
+ * it), and in `next dev` unless that variable says `0`/`false`/`off`. With the
+ * flag off nothing mounts, nothing polls and
  * nothing talks to the sync host: the account page names the feature as
  * "not in this build" (`AccountSyncSummary`), and `feature-flag.test.ts`,
  * the section's and the poller's tests pin that.

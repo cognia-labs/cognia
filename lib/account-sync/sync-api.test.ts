@@ -168,6 +168,24 @@ describe("SyncApi", () => {
     expect(await errorOf(api.pullOps(device, 0))).toMatchObject({ code: "server" })
   })
 
+  it("takes a service without the snapshot route for one that has no snapshots (A01)", async () => {
+    let body: unknown = { error: "not_found" }
+    const api = new SyncApi({
+      baseUrl: "https://sync.test",
+      spaceId: "spc_1",
+      accessToken: async () => "token",
+      fetchImpl: (async () => Response.json(body, { status: 404 })) as unknown as typeof fetch,
+    })
+    const device = await makeDevice()
+    expect(await api.snapshots(device)).toEqual([])
+    // Only the service itself can say so: this 404 came from something in between.
+    body = {}
+    expect(await errorOf(api.snapshots(device))).toMatchObject({ code: "bad_request" })
+    // A device that means to store one hears that the service cannot.
+    body = { error: "not_found" }
+    expect(await errorOf(api.openSnapshot(device))).toMatchObject({ code: "not_found" })
+  })
+
   it("speaks the snapshot and lease routes", async () => {
     const calls: { method: string; path: string }[] = []
     let listed: { status: number; body: unknown } = {

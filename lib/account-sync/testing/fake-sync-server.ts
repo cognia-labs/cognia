@@ -105,6 +105,8 @@ export interface FakeSyncServerOptions {
   now?: () => number
   /** Ops after the newest snapshot that make another one due; never by default. */
   snapshotTailOps?: number
+  /** A service from before snapshots: it does not know their routes. */
+  withoutSnapshots?: boolean
   /**
    * Accept a request whose names are not sealed to exactly the active
    * devices, as a malicious server would forward a request built against a
@@ -547,11 +549,15 @@ export function createFakeSyncServer(options: FakeSyncServerOptions): FakeSyncSe
           const timer = setTimeout(resolve, wait * 1000)
           // A waiting pull must not keep a test process alive after its engine stopped.
           ;(timer as { unref?: () => void }).unref?.()
-          pushWaiters.push(() => {
+          const answer = () => {
             clearTimeout(timer)
             resolve()
-          })
+          }
+          pushWaiters.push(answer)
+          request.signal.addEventListener("abort", answer, { once: true })
         })
+        // What a real fetch does with an answer nobody waits for any more.
+        if (request.signal.aborted) throw request.signal.reason
       }
       return {
         batches: batches.filter((batch) => batch.lastSeq > after),
@@ -561,6 +567,8 @@ export function createFakeSyncServer(options: FakeSyncServerOptions): FakeSyncSe
         ...(snapshotDue() && !upload ? { snapshotDue: true } : {}),
       }
     }
+    if (options.withoutSnapshots && path.startsWith("/snapshots"))
+      throw new Refusal(404, "not_found")
     if (method === "GET" && path === "/snapshots") {
       await active(request, body)
       return { snapshots: snapshots.map(({ manifest }) => manifest) }

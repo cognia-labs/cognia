@@ -588,6 +588,118 @@ describe("startAccountSyncEngine", () => {
     closeAll(devices)
   })
 
+  describe("a retry that is no longer needed (A05)", () => {
+    const RETRY_MS = 150
+    const delays = { ...SLOW, retryMs: () => RETRY_MS }
+
+    it("is not made once the push went up another way", async () => {
+      const { server, devices } = await syncedDevices(["a"])
+      const a = devices[0] as SyncDevice
+      const socket = quietSocket()
+      const { engine } = await engineFor(a, { delays, openSocket: socket.openSocket })
+      socket.open()
+      await until(() => syncState(engine)?.live === "socket")
+      const push = jest.spyOn(a.context.api, "pushOps").mockRejectedValueOnce(new Error("offline"))
+      await a.db.sessions.put(session("s1"))
+      await until(() => syncState(engine)?.pending === 1)
+      engine.syncNow()
+      await until(() => syncState(engine)?.error === "offline")
+      engine.syncNow()
+      await until(() => syncState(engine)?.error === null && syncState(engine)?.pending === 0)
+      await tick()
+      const calls = server.calls.length
+      await new Promise((resolve) => setTimeout(resolve, RETRY_MS * 2))
+      expect(server.calls.slice(calls)).toEqual([])
+      expect(push).toHaveBeenCalledTimes(2)
+      engine.stop()
+      closeAll(devices)
+    })
+
+    it("is not made once a pull got through another way", async () => {
+      const { server, devices } = await syncedDevices(["a"])
+      const a = devices[0] as SyncDevice
+      const socket = quietSocket()
+      const { engine } = await engineFor(a, { delays, openSocket: socket.openSocket })
+      socket.open()
+      await until(() => syncState(engine)?.lastSyncedAt != null)
+      jest.spyOn(a.context.api, "pullOps").mockRejectedValueOnce(new Error("offline"))
+      engine.syncNow()
+      await until(() => syncState(engine)?.error === "offline")
+      engine.syncNow()
+      await until(() => syncState(engine)?.error === null)
+      await tick()
+      const calls = server.calls.length
+      await new Promise((resolve) => setTimeout(resolve, RETRY_MS * 2))
+      expect(server.calls.slice(calls)).toEqual([])
+      engine.stop()
+      closeAll(devices)
+    })
+
+    it("still comes when nothing else got through", async () => {
+      const { devices } = await syncedDevices(["a"])
+      const a = devices[0] as SyncDevice
+      const socket = quietSocket()
+      const { engine } = await engineFor(a, { delays, openSocket: socket.openSocket })
+      socket.open()
+      await until(() => syncState(engine)?.lastSyncedAt != null)
+      jest.spyOn(a.context.api, "pullOps").mockRejectedValueOnce(new Error("offline"))
+      engine.syncNow()
+      await until(() => syncState(engine)?.error === "offline")
+      await until(() => syncState(engine)?.error === null)
+      engine.stop()
+      closeAll(devices)
+    })
+  })
+
+  describe("a long poll nobody needs to wait for (A06)", () => {
+    const LONG = { ...SLOW, longPollWaitS: 20 }
+    const waits = (server: FakeSyncServer) =>
+      server.calls.filter((call) => call.startsWith("GET /ops")).length
+
+    it("gives way to a sync asked for now, and waits again after it", async () => {
+      const { server, devices } = await syncedDevices(["a"])
+      const a = devices[0] as SyncDevice
+      const { engine, statuses } = await engineFor(a, { delays: LONG })
+      await until(() => syncState(engine)?.live === "poll" && waits(server) === 1)
+      expect(syncState(engine)?.lastSyncedAt).toBeNull()
+
+      const asked = Date.now()
+      engine.syncNow()
+      await until(() => syncState(engine)?.lastSyncedAt != null, 2_000)
+      expect(Date.now() - asked).toBeLessThan(2_000)
+      // The immediate pull, then the next wait, without an idle pause between.
+      await until(() => waits(server) === 3, 1_000)
+      expect(statuses.every((status) => status.kind !== "running" || status.error === null)).toBe(
+        true
+      )
+      engine.stop()
+      closeAll(devices)
+    })
+
+    it("gives way to the socket that replaces it", async () => {
+      const { server, devices } = await syncedDevices(["a"])
+      const a = devices[0] as SyncDevice
+      const hub = socketHub(server)
+      let refuse = true
+      const { engine } = await engineFor(a, {
+        delays: { ...LONG, retryMs: () => 30 },
+        openSocket: async (url, options) => {
+          if (refuse) throw new Error("not yet")
+          return hub.open(url, options)
+        },
+      })
+      await until(() => syncState(engine)?.live === "poll" && waits(server) === 1)
+      refuse = false
+      await until(() => syncState(engine)?.live === "socket")
+      await until(() => syncState(engine)?.lastSyncedAt != null, 2_000)
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      expect(waits(server)).toBe(2)
+      engine.stop()
+      hub.dispose()
+      closeAll(devices)
+    })
+  })
+
   it("clears a row from the too-large list once it went up", async () => {
     const { devices } = await syncedDevices(["a"])
     const a = devices[0] as SyncDevice
