@@ -111,7 +111,14 @@ describe("evaluation project inputs", () => {
   it("uses the shared provider resolver instead of treating non-empty text as readiness", () => {
     const settings = {
       defaultProvider: "cloud",
-      providerSettings: { cloud: { enabled: true, apiKey: "secret", defaultModel: "m" } },
+      providerSettings: {
+        cloud: {
+          enabled: true,
+          apiKey: "secret",
+          baseURL: "https://cloud.example/v1",
+          defaultModel: "m",
+        },
+      },
       customProviders: [],
     } as unknown as AppSettings
     const ready = resolveEvalVariantReadiness(

@@ -35,6 +35,7 @@ function reportError(message: string) {
 
 export interface RunConfiguredDeps {
   judgeModel?: string
+  judgeProvider?: string
   freezeDataset?(
     id: string
   ): Promise<{ dataset: EvalDataset; cases: EvalCase[]; version: EvalDatasetVersion }>
@@ -113,10 +114,19 @@ export async function runConfiguredEval(
       ...(spec.kind === "prompt-slot"
         ? { targetId: spec.promptId, targetVersionId: spec.templateDigest }
         : {}),
+      ...("model" in spec
+        ? {
+            targetModel: spec.model,
+            ...(spec.providerId ? { targetProvider: spec.providerId } : {}),
+          }
+        : {}),
       scorerIds: scorers.map((scorer) => scorer.id),
       ...(config.collectOnly ? { collectOnly: true } : {}),
       ...(deps.judgeModel && scorers.some((s) => s.requiresLlm)
-        ? { judgeModel: deps.judgeModel }
+        ? {
+            judgeModel: deps.judgeModel,
+            ...(deps.judgeProvider ? { judgeProvider: deps.judgeProvider } : {}),
+          }
         : {}),
       k,
       ...(config.subset ? { subset: config.subset } : {}),

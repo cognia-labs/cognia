@@ -73,14 +73,34 @@ it("uses saved judge settings across hosts and never starts a judge in determini
   expect(client).not.toHaveBeenCalled()
   client.mockReturnValue({ model: "selected", complete: jest.fn() })
   const { deps } = buildConfiguredRunDeps({
-    appSettings: { evalSettings: { judgeModel: "chosen" } } as never,
+    appSettings: { evalSettings: { judgeModel: "chosen", judgeProvider: "openai" } } as never,
   })
-  expect(client).toHaveBeenCalledWith(expect.objectContaining({ modelOverride: "chosen" }))
+  expect(client).toHaveBeenCalledWith(
+    expect.objectContaining({ modelOverride: "chosen", providerOverride: "openai" })
+  )
   expect(deps.judgeModel).toBe("selected")
+
+  // A model named for this run is not the saved provider's.
+  buildConfiguredRunDeps({
+    appSettings: { evalSettings: { judgeModel: "chosen", judgeProvider: "openai" } } as never,
+    judgeModel: "claude-opus-4-8",
+  })
+  expect(client).toHaveBeenLastCalledWith(
+    expect.not.objectContaining({ providerOverride: expect.anything() })
+  )
+
+  buildConfiguredRunDeps({
+    appSettings: { evalSettings: { judgeModel: "chosen", judgeProvider: "openai" } } as never,
+    judgeModel: "claude-opus-4-8",
+    judgeProvider: "anthropic",
+  })
+  expect(client).toHaveBeenLastCalledWith(
+    expect.objectContaining({ modelOverride: "claude-opus-4-8", providerOverride: "anthropic" })
+  )
 })
 
 jest.mock("@cognia/provider-core/providers/model-pricing", () => ({
-  resolveModelPricing: () => ({
+  resolveModelPricingUsd: () => ({
     promptPer1M: 1,
     completionPer1M: 1,
     cachedInputPer1M: 0.1,

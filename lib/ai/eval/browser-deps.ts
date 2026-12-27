@@ -14,7 +14,7 @@ import { getDataset, listCases } from "@/lib/db/eval-datasets"
 import { saveRun } from "@/lib/db/eval-runs"
 import { freezeDataset, snapshotVersion } from "@/lib/db/eval-dataset-versions"
 import { saveCaseResult } from "@/lib/db/eval-run-cases"
-import { resolveModelPricing } from "@cognia/provider-core/providers/model-pricing"
+import { resolveModelPricingUsd } from "@cognia/provider-core/providers/model-pricing"
 import { deterministicScorers, llmScorers } from "@cognia/eval-core"
 import type { UsageDelta } from "@/lib/ai/llm-client-contract"
 import { resolveEvalSettings } from "./settings"
@@ -30,6 +30,8 @@ export interface BrowserRunDepsArgs {
   session?: ChatSession | null
   /** Override the judge model (cross-model). Defaults to the resolver's choice. */
   judgeModel?: string
+  /** The provider `judgeModel` runs on. Without it, one that offers the model. */
+  judgeProvider?: string
   /**
    * Skip the LLM judge entirely — run the deterministic tier only, even if a
    * judge client would otherwise resolve. Surfaces the settings "deterministic
@@ -57,6 +59,7 @@ export interface ConfiguredRunDepsResult {
 export function buildConfiguredRunDeps(args: BrowserRunDepsArgs): ConfiguredRunDepsResult {
   const settings = resolveEvalSettings(args.appSettings)
   const judgeModel = args.judgeModel ?? settings.judgeModel
+  const judgeProvider = args.judgeModel ? args.judgeProvider : settings.judgeProvider
   const client =
     args.forceDeterministic || settings.deterministicOnly
       ? null
@@ -65,12 +68,12 @@ export function buildConfiguredRunDeps(args: BrowserRunDepsArgs): ConfiguredRunD
           appSettings: args.appSettings,
           featureId: "eval-judge",
           ...(judgeModel ? { modelOverride: judgeModel } : {}),
+          ...(judgeProvider ? { providerOverride: judgeProvider } : {}),
         })
   const pricing =
     client?.provider && client.model
-      ? resolveModelPricing(client.provider, client.model, {
-          providerSettings: args.appSettings?.providerSettings,
-          customProviders: args.appSettings?.customProviders,
+      ? resolveModelPricingUsd(client.provider, client.model, {
+          settings: args.appSettings ?? undefined,
         })
       : null
   function priceUsage(usage: UsageDelta) {
@@ -112,6 +115,7 @@ export function buildConfiguredRunDeps(args: BrowserRunDepsArgs): ConfiguredRunD
       snapshot: snapshotVersion,
       freezeDataset,
       ...(client && (client.model || judgeModel) ? { judgeModel: client.model ?? judgeModel } : {}),
+      ...(client?.provider ? { judgeProvider: client.provider } : {}),
       buildTarget: (spec) => createTargetFromSpec(spec, targetDeps),
       allScorers,
       saveRun,

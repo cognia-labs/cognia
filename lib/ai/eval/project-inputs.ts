@@ -176,18 +176,6 @@ export function resolveEvalVariantReadiness(
   }
 }
 
-export function listEvalProviderIds(appSettings: AppSettings | null): string[] {
-  if (!appSettings) return []
-  return [
-    ...new Set([
-      ...Object.keys(appSettings.providerSettings ?? {}),
-      ...(appSettings.customProviders ?? [])
-        .filter((provider) => provider.enabled !== false)
-        .map((provider) => provider.id),
-    ]),
-  ].sort((a, b) => a.localeCompare(b))
-}
-
 export function resolveEvalProviderLocality(
   providerId: string,
   appSettings: AppSettings | null

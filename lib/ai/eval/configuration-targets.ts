@@ -1,4 +1,5 @@
 import type { AppSettings, Character } from "@cognia/agent-config-types"
+import { agentModelTarget } from "@cognia/agent-config-types/agent-models"
 import type { WorkflowPatch } from "@/lib/db/workflows"
 import type { WorkflowRow } from "@cognia/plugin-contract/types/workflow/visual"
 import type { EvalConfigurationApplyRow } from "@/lib/db/eval-lab"
@@ -12,7 +13,7 @@ interface ConfigurationTargetDependencies {
   getSettings(): Promise<AppSettings>
   saveSettings(patch: Partial<Omit<AppSettings, "id">>): Promise<AppSettings>
   getCharacter(id: string): Promise<Character | undefined>
-  /** The effective agent (variants resolved); the `agent-harness` target reads through it. */
+  /** The effective agent (variants resolved), which the agent targets read through. */
   resolveCharacter?(id: string): Promise<Character | undefined>
   updateCharacter(
     id: string,
@@ -29,6 +30,7 @@ interface ConfigurationTargetDependencies {
 
 const CHARACTER_KEYS = [
   "model",
+  "providerId",
   "systemPrompt",
   "permissionMode",
   "allowedTools",
@@ -123,9 +125,14 @@ export function createEvalConfigurationApplicationDeps(
         return (await harnessTarget(dependencies)).read(target)
       }
       if (target.targetType === "character") {
-        const character = await dependencies.getCharacter(target.targetId)
+        const character = await (dependencies.resolveCharacter ?? dependencies.getCharacter)(
+          target.targetId
+        )
         if (!character) throw new Error(`Character ${target.targetId} not found`)
-        return pick(character as unknown as Record<string, unknown>, CHARACTER_KEYS)
+        return {
+          ...pick(character as unknown as Record<string, unknown>, CHARACTER_KEYS),
+          ...agentModelTarget("execute", character),
+        }
       }
       const workflow = await dependencies.getWorkflow(target.targetId)
       if (!workflow) throw new Error(`Workflow ${target.targetId} not found`)
@@ -133,9 +140,11 @@ export function createEvalConfigurationApplicationDeps(
     },
     async write(target: EvalConfigurationTarget, value: Record<string, unknown>) {
       if (target.targetType === "default-model") {
+        // Undoing an apply may restore "no default"; half a pair is never valid.
+        const cleared = value.providerId === undefined && value.modelId === undefined
         await dependencies.saveSettings({
-          defaultProvider: assertString(value.providerId, "providerId"),
-          defaultModel: assertString(value.modelId, "modelId"),
+          defaultProvider: cleared ? undefined : assertString(value.providerId, "providerId"),
+          defaultModel: cleared ? undefined : assertString(value.modelId, "modelId"),
         })
         return
       }

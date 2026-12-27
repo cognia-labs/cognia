@@ -50,7 +50,7 @@ describe("recommendation application", () => {
         const apply = applyEvalRecommendation(
           experimentId,
           target,
-          { modelId: "new" },
+          { providerId: "openai", modelId: "new" },
           {
             read: async () => current,
             write: async (_, value) => {

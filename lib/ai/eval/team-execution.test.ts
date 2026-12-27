@@ -476,3 +476,35 @@ describe("default member runner", () => {
     })
   })
 })
+
+it("prices members by the model each runs on, not by how it was written down", async () => {
+  const source = definition()
+  source.settings = {
+    defaultProvider: "openai",
+    defaultModel: "gpt-4o",
+    providerSettings: { openai: { enabled: true, apiKey: "sk", defaultModel: "gpt-4o" } },
+  } as unknown as TeamEvalDefinition["settings"]
+  const evaluate = (second: { provider?: string; model?: string }) => {
+    source.members[0].config = { provider: "openai", model: "gpt-4o" }
+    source.members[1].config = second as (typeof source.members)[number]["config"]
+    return runIsolatedTeamEval(
+      {
+        teamId: "source",
+        prompt: "goal",
+        traceId: "priced",
+        maxCostUsd: 10,
+        price: { inputPerMillion: 1, outputPerMillion: 1, currency: "USD" },
+      },
+      {
+        loadDefinition: async () => structuredClone(source),
+        runMember: async () => result("answer"),
+      }
+    )
+  }
+  expect((await evaluate({ provider: "openai" })).status).toBe("completed")
+  expect((await evaluate({})).status).toBe("completed")
+  expect(await evaluate({ provider: "openai", model: "gpt-4.1" })).toMatchObject({
+    status: "blocked",
+    reason: "heterogeneous_evaluation_rates_required",
+  })
+})

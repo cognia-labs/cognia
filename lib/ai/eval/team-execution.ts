@@ -22,14 +22,15 @@ import { buildSquadStartInput } from "@/lib/squads/squad/build-start-input"
 import { isAutonomousSquad } from "@/lib/squads/autonomy/mode"
 import { runTeamWaves } from "@/lib/squads/team-wave-runner"
 import type { TeamRunContext } from "@/lib/squads/team-run-context"
-import { buildLeadExecutionConfig } from "@/lib/squads/squad/lead-execution"
 import {
   resolveTeammateModelSelection,
   resolveTeammateTemperature,
   teammateModelCatalog,
 } from "@/lib/squads/teammate/teammate-model-selection"
-import { resolveDefaultModelForProvider } from "@/lib/ai/model-options"
-import { createPureModelEvalTarget } from "./targets/model"
+import { resolveEffectiveBuiltInModelSelection } from "@/lib/ai/app-default-model"
+import { resolveDerivedDefault, resolveModelForBuiltInProvider } from "@/lib/ai/model-options"
+import { providerAvailabilityContext } from "@/lib/ai/provider-availability"
+import { createPureModelEvalTarget, type PureModelEvalTargetConfig } from "./targets/model"
 import { applyPiiGate } from "@/lib/workflow/nodes/ai/pii-gate"
 
 export interface TeamEvalDefinition {
@@ -106,6 +107,40 @@ const MAX_TASKS = 32
 const MAX_OUTPUT_TOKENS = 2048
 const MAX_RUN_TOKENS = 131_072
 
+/**
+ * The one provider and model a member's calls run on. Never a member's provider
+ * with the Team's model: the level that names either half owns both, the same
+ * rule the live dispatch applies, then the app default fills what nothing names.
+ */
+function memberModel({
+  member,
+  team,
+  settings,
+}: Pick<Parameters<TeamEvalExecutionDeps["runMember"]>[0], "member" | "team" | "settings">) {
+  const pair = resolveTeammateModelSelection({
+    teammate: member,
+    team,
+    catalog: teammateModelCatalog(settings),
+  })
+  const selection = resolveEffectiveBuiltInModelSelection({
+    overrides: [pair],
+    // One run measures one model, so Auto stands for the default pair here.
+    appSettings: settings && { ...settings, autoRouting: undefined },
+    ...resolveDerivedDefault(providerAvailabilityContext(settings)),
+  })
+  const modelId = resolveModelForBuiltInProvider(
+    selection.provider,
+    selection.model,
+    settings?.providerSettings,
+    settings?.customProviders
+  )
+  return {
+    alias: pair.alias,
+    providerId: selection.provider,
+    modelId: selection.unconfigured ? undefined : modelId,
+  }
+}
+
 const defaults: TeamEvalExecutionDeps = {
   async loadDefinition(teamId, scope) {
     scope?.assertActive()
@@ -129,43 +164,10 @@ const defaults: TeamEvalExecutionDeps = {
     return { ...definition, settings }
   },
   async runMember(input) {
-    // One provider/model pair, never a member's provider with the Team's
-    // model: the level that names either half owns both (the same rule the
-    // live dispatch applies), then the app default fills what nothing names.
-    const pair = resolveTeammateModelSelection({
-      teammate: input.member,
-      team: input.team,
-      catalog: teammateModelCatalog(input.settings),
-    })
-    if (pair.alias)
-      throw new Error("Evaluation member requires a concrete model, not a routing alias")
-    const { provider: _provider, model: _model, ...memberConfig } = input.member.config
-    const selection = buildLeadExecutionConfig({
-      lead: {
-        ...input.member,
-        config: {
-          ...memberConfig,
-          ...(pair.provider
-            ? { provider: pair.provider as AgentTeammate["config"]["provider"] }
-            : {}),
-          ...(pair.model ? { model: pair.model } : {}),
-        },
-      },
-      settings: input.settings,
-    })
-    const providerId = selection.provider ?? selection.defaultProvider
-    const modelId =
-      selection.model ??
-      (providerId
-        ? resolveDefaultModelForProvider(
-            providerId,
-            undefined,
-            input.settings?.providerSettings,
-            input.settings?.customProviders
-          )
-        : undefined)
-    if (!providerId || !modelId)
-      throw new Error("Evaluation member requires an explicit provider and model")
+    const { settings } = input
+    const { alias, providerId, modelId } = memberModel(input)
+    if (alias) throw new Error("Evaluation member requires a concrete model, not a routing alias")
+    if (!modelId) throw new Error("Evaluation member requires an explicit provider and model")
     const gated = applyPiiGate("redact", {
       user: input.prompt,
       system: input.member.config.systemPrompt ?? input.team.config.defaultSystemPrompt,
@@ -178,10 +180,10 @@ const defaults: TeamEvalExecutionDeps = {
       modelId,
       isLocal: false,
       settings: {
-        defaultProvider: selection.defaultProvider,
-        providerSettings: selection.providerSettings,
-        customProviders: selection.customProviders,
-      },
+        defaultProvider: providerId,
+        providerSettings: settings?.providerSettings,
+        customProviders: settings?.customProviders,
+      } as PureModelEvalTargetConfig["settings"],
       systemPrompt: gated.system,
       reasoningEffort: input.reasoningEffort,
       parameters: {
@@ -333,12 +335,7 @@ export async function runIsolatedTeamEval(
       frozen.members
         .filter((member) => member.role === "teammate")
         .map((member) =>
-          JSON.stringify([
-            member.config.provider ??
-              frozen.team.config.defaultProvider ??
-              frozen.settings?.defaultProvider,
-            member.config.model ?? frozen.team.config.defaultModel ?? frozen.settings?.defaultModel,
-          ])
+          JSON.stringify(memberModel({ member, team: frozen.team, settings: frozen.settings }))
         )
     )
     if (selections.size > 1) return answer("blocked", "heterogeneous_evaluation_rates_required")

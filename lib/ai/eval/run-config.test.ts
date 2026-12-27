@@ -135,6 +135,29 @@ describe("runConfiguredEval", () => {
     expect(reports[0].config?.targetKind).toBe("chat")
   })
 
+  it("records the model and provider of the target and of a judge that ran", async () => {
+    const { deps } = makeDeps({
+      allScorers: [{ ...passScorer, requiresLlm: true }],
+      judgeModel: "judge",
+      judgeProvider: "anthropic",
+    })
+    const [report] = await runConfiguredEval(
+      "d",
+      {
+        targets: [{ kind: "chat", label: "mine", model: "gpt-4o", providerId: "relay" }],
+        scorerIds: [],
+        k: 1,
+      },
+      deps
+    )
+    expect(report.config).toMatchObject({
+      targetModel: "gpt-4o",
+      targetProvider: "relay",
+      judgeModel: "judge",
+      judgeProvider: "anthropic",
+    })
+  })
+
   it("persists exact workflow identity for deployment-quality evidence", async () => {
     const { deps } = makeDeps()
     const reports = await runConfiguredEval(

@@ -86,6 +86,8 @@ export async function applyEvalRecommendation(
   deps: EvalConfigurationApplicationDeps,
   preview?: Pick<import("@cognia/eval-core").EvalReportRecommendation, "id" | "evidenceDigest">
 ): Promise<EvalConfigurationApplyRow> {
+  if (target.targetType === "default-model" && !(configuration.providerId && configuration.modelId))
+    throw new Error("A recommended default model needs a provider and a model")
   const previousConfiguration = projectApplicationFields(
     target,
     await deps.read(target),

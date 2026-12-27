@@ -52,6 +52,8 @@ export interface RunEvalServiceInput {
   appSettings: AppSettings | null
   /** Override the cross-model judge. */
   judgeModel?: string
+  /** The provider `judgeModel` runs on. Without it, one that offers the model. */
+  judgeProvider?: string
   /** Skip the LLM judge tier — deterministic scorers only. */
   forceDeterministic?: boolean
   signal?: AbortSignal
@@ -158,6 +160,7 @@ export async function runEvalService(input: RunEvalServiceInput): Promise<RunEva
     const wired = buildConfiguredRunDeps({
       appSettings: input.appSettings,
       ...(input.judgeModel ? { judgeModel: input.judgeModel } : {}),
+      ...(input.judgeProvider ? { judgeProvider: input.judgeProvider } : {}),
       ...(input.forceDeterministic ? { forceDeterministic: true } : {}),
     })
     deps = wired.deps
