@@ -16,10 +16,21 @@ import type { Page } from "@playwright/test"
 export interface DragOptions {
   /** Intermediate touchMove points. Default 12. */
   steps?: number
-  /** Delay between move frames (ms). Default 16 (~60fps). */
+  /** Optional minimum move interval (ms). Default one browser frame. */
   frameDelayMs?: number
   /** Hold time before releasing at the end point (ms). Default 0. */
   holdMs?: number
+}
+
+// Touch moves can be coalesced before the renderer consumes them. Pump one
+// frame per point, accounting for an explicit gesture duration on slow drags.
+async function advanceGestureFrame(page: Page, minimumMs: number) {
+  await page.evaluate(async (interval) => {
+    const deadline = performance.now() + interval
+    do {
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+    } while (performance.now() < deadline)
+  }, minimumMs)
 }
 
 /** Touch-drag from `from` to `to` in viewport coordinates. */
@@ -27,28 +38,9 @@ export async function touchDrag(
   page: Page,
   from: { x: number; y: number },
   to: { x: number; y: number },
-  { steps = 12, frameDelayMs = 16, holdMs = 0 }: DragOptions = {}
+  options: DragOptions = {}
 ): Promise<void> {
-  const cdp = await page.context().newCDPSession(page)
-  try {
-    await cdp.send("Input.dispatchTouchEvent", {
-      type: "touchStart",
-      touchPoints: [{ x: from.x, y: from.y }],
-    })
-    for (let i = 1; i <= steps; i++) {
-      const x = from.x + ((to.x - from.x) * i) / steps
-      const y = from.y + ((to.y - from.y) * i) / steps
-      await cdp.send("Input.dispatchTouchEvent", {
-        type: "touchMove",
-        touchPoints: [{ x, y }],
-      })
-      await page.waitForTimeout(frameDelayMs)
-    }
-    if (holdMs > 0) await page.waitForTimeout(holdMs)
-    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] })
-  } finally {
-    await cdp.detach().catch(() => undefined)
-  }
+  return touchDragHold(page, from, to, undefined, options)
 }
 
 /**
@@ -60,15 +52,17 @@ export async function touchDragHold(
   page: Page,
   from: { x: number; y: number },
   to: { x: number; y: number },
-  whileHeld: () => Promise<void>,
-  { steps = 12, frameDelayMs = 16 }: DragOptions = {}
+  whileHeld?: () => Promise<void>,
+  { steps = 12, frameDelayMs = 0, holdMs = 0 }: DragOptions = {}
 ): Promise<void> {
   const cdp = await page.context().newCDPSession(page)
+  let active = false
   try {
     await cdp.send("Input.dispatchTouchEvent", {
       type: "touchStart",
       touchPoints: [{ x: from.x, y: from.y }],
     })
+    active = true
     for (let i = 1; i <= steps; i++) {
       const x = from.x + ((to.x - from.x) * i) / steps
       const y = from.y + ((to.y - from.y) * i) / steps
@@ -76,11 +70,18 @@ export async function touchDragHold(
         type: "touchMove",
         touchPoints: [{ x, y }],
       })
-      await page.waitForTimeout(frameDelayMs)
+      await advanceGestureFrame(page, frameDelayMs)
     }
-    await whileHeld()
+    if (holdMs > 0) await advanceGestureFrame(page, holdMs)
+    await whileHeld?.()
     await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] })
+    active = false
   } finally {
+    if (active) {
+      await cdp
+        .send("Input.dispatchTouchEvent", { type: "touchCancel", touchPoints: [] })
+        .catch(() => undefined)
+    }
     await cdp.detach().catch(() => undefined)
   }
 }

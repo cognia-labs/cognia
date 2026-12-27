@@ -8,7 +8,12 @@
 
 import { expect, test, type Page } from "@/tests/e2e/fixtures/test"
 
-import { bootstrapCogniaMobile, readDexieRow, readDexieRows } from "../helpers/db-reset"
+import {
+  bootstrapCogniaMobile,
+  readDexieRow,
+  readDexieRows,
+  setCogniaSettings,
+} from "../helpers/db-reset"
 import { injectCapacitor } from "../helpers/inject-capacitor"
 import {
   companionConfigSecureStorage,
@@ -30,6 +35,7 @@ interface CharacterRow {
   description?: string
   systemPrompt: string
   model?: string
+  providerId?: string
   avatarEmoji?: string
   createdAt: number
   updatedAt: number
@@ -122,6 +128,16 @@ test.describe("mobile — paired character management", () => {
     })
     await page.goto("/onboarding")
     await bootstrapCogniaMobile(page, "paired")
+    await setCogniaSettings(page, {
+      providerSettings: {
+        anthropic: {
+          providerId: "anthropic",
+          enabled: true,
+          apiKey: "e2e-key",
+          discoveredModels: [{ id: "claude-opus-4-6", name: "Claude Opus 4.6" }],
+        },
+      },
+    })
 
     await page.goto("/discover?category=characters", { waitUntil: "domcontentloaded" })
     await expect(page.getByTestId("discover-page")).toBeVisible()
@@ -147,7 +163,9 @@ test.describe("mobile — paired character management", () => {
     await page
       .getByTestId("character-system-prompt")
       .fill("Guide releases and require an explicit rollback checkpoint.")
-    await page.getByTestId("character-default-model").fill("claude-opus-4-6")
+    await page.getByTestId("character-model").click()
+    await page.getByTestId("model-select-panel").getByRole("combobox").fill("opus")
+    await page.getByRole("option", { name: /Claude Opus 4\.6/ }).click()
     await page.getByTestId("character-avatar-emoji").fill("🛰️")
     await page.getByTestId("character-save").click()
 
@@ -167,6 +185,7 @@ test.describe("mobile — paired character management", () => {
         description: "Coordinates verified releases",
         systemPrompt: "Guide releases and require an explicit rollback checkpoint.",
         model: "claude-opus-4-6",
+        providerId: "anthropic",
         avatarEmoji: "🛰️",
       })
     await expect

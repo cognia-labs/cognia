@@ -66,8 +66,6 @@ import { injectCapacitor } from "../helpers/inject-capacitor"
 /** The message list's scroll container. */
 const LOG = '[role="log"]'
 
-const TIER = resolveChatPerfTier(process.env)
-
 /** How this run was started, recorded with its result. */
 const TRIGGER = {
   ci: Boolean(process.env.CI),
@@ -305,10 +303,10 @@ async function openSeededConversation(
   seedMs: number
   openMs: number
 }> {
+  await page.goto("/")
   if (process.env.CHAT_PERF_SHELL !== "web") {
     await injectCapacitor(page, { platform: "android", persistSecureStorage: true })
   }
-  await page.goto("/")
   await bootstrapCogniaMobile(page, "standalone", {
     onboardingProgress: {
       version: 2,
@@ -353,19 +351,17 @@ async function openSeededConversation(
  * Fail a named tier's run whose seeded workload is smaller than the tier's own.
  * Called after the result is written, so a refused run still shows its numbers.
  */
-function expectTierWorkload(workload: PerfWorkload): void {
-  if (!TIER.minimum) return
+function expectTierWorkload(workload: PerfWorkload, tier: ResolvedChatPerfTier): void {
+  if (!tier.minimum) return
   expect(
-    workloadShortfall(workload, TIER.minimum),
-    `${TIER.name} tier seeded less than its own workload; use CHAT_PERF_TIER=custom for smaller runs`
+    workloadShortfall(workload, tier.minimum),
+    `${tier.name} tier seeded less than its own workload; use CHAT_PERF_TIER=custom for smaller runs`
   ).toEqual([])
 }
 
 test.describe("chat render performance", () => {
-  test.skip(
-    process.env.CHAT_PERF_BENCH !== "1",
-    "Benchmark — set CHAT_PERF_BENCH=1 to run. The scheduled job enables it."
-  )
+  if (process.env.CHAT_PERF_BENCH !== "1") return
+  const TIER = resolveChatPerfTier(process.env)
   test.describe.configure({ mode: "serial" })
 
   test(`@perf image- and chart-heavy conversation (${TIER.name} tier)`, async ({
@@ -399,8 +395,8 @@ test.describe("chat render performance", () => {
     }
 
     const out = resolve(
-      process.cwd(),
-      `test-results/chat-render-perf-${TIER.name}-${testInfo.project.name}-${testInfo.repeatEachIndex}.json`
+      testInfo.project.outputDir,
+      `chat-render-perf-${TIER.name}-${testInfo.project.name}-${testInfo.repeatEachIndex}.json`
     )
     mkdirSync(dirname(out), { recursive: true })
     writeFileSync(out, JSON.stringify(snapshot, null, 2))
@@ -415,7 +411,7 @@ test.describe("chat render performance", () => {
     // The only unconditional assertions are the workload and robustness
     // invariants — timings are reported, never gated by default, because they
     // move with the machine.
-    expectTierWorkload(seeded.workload)
+    expectTierWorkload(seeded.workload, TIER)
     expect(seeded.workload.messages).toBeGreaterThan(0)
     expect(scroll.samples).toBeGreaterThan(0)
     // Survived the sweep: the list is still mounted and still has rows.
@@ -577,8 +573,8 @@ test.describe("chat render performance", () => {
     }
 
     const out = resolve(
-      process.cwd(),
-      `test-results/chat-render-perf-stream-${TIER.name}-${testInfo.project.name}.json`
+      testInfo.project.outputDir,
+      `chat-render-perf-stream-${TIER.name}-${testInfo.project.name}.json`
     )
     mkdirSync(dirname(out), { recursive: true })
     writeFileSync(out, JSON.stringify(snapshot, null, 2))
@@ -589,7 +585,7 @@ test.describe("chat render performance", () => {
     console.log("[chat-render-perf-stream]", JSON.stringify(snapshot))
 
     // Workload and robustness only: the reply landed and the transcript kept its history.
-    expectTierWorkload(seeded.workload)
+    expectTierWorkload(seeded.workload, TIER)
     expect(stream.frames).toBeGreaterThan(0)
     expect(stream.overlappingKeys, "typing must overlap a live reply").toBe(50)
     if (TRIGGER.gated) expect(stream.p95KeyFrameMs).toBeLessThan(200)

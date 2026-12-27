@@ -1,7 +1,8 @@
-import { IDBFactory } from "fake-indexeddb"
+import { IDBFactory } from "@/lib/db/sqlite-indexeddb"
 import type { Page } from "@playwright/test"
 import {
   bootstrapCogniaMobile,
+  bootstrapStandaloneMobile,
   ensureAppMounted,
   ensureCogniaAccount,
   resetCogniaDb,
@@ -31,6 +32,7 @@ function createPage({
   existingAccount = false,
   blocked = false,
   autoProvision = false,
+  pendingRecovery = false,
 } = {}) {
   const reset = jest.fn(async () => {})
   const setSettings = jest.fn(async () => {})
@@ -55,7 +57,7 @@ function createPage({
   let currentUrl = "http://localhost:3000/workflows"
   let seeded = false
   const goto = jest.fn(async (url: string) => {
-    currentUrl = url
+    currentUrl = new URL(url, currentUrl).href
     if (url !== "about:blank" && seeded) fixtureWindow.__cogniaPluginRuntimeReady = true
   })
   const waitForFunction = jest.fn(
@@ -82,7 +84,17 @@ function createPage({
     fixtureWindow.__cogniaPluginRuntimeReady = true
   })
   const waitForAccountForm = jest.fn(async () => {})
-  const getByRole = jest.fn(() => ({ waitFor: waitForAccountForm }))
+  const checkRecovery = jest.fn(async () => {})
+  const continueRecovery = jest.fn(async () => {})
+  const readPendingKey = jest.fn(() => {
+    const pending = pendingRecovery
+    pendingRecovery = false
+    return pending ? ["acct_e2e_seed_account", "pending-recovery-key"] : undefined
+  })
+  const recoveryControl = jest.fn((role: string) =>
+    role === "checkbox" ? { check: checkRecovery } : { click: continueRecovery }
+  )
+  const getByRole = jest.fn(() => ({ waitFor: waitForAccountForm, getByRole: recoveryControl }))
   const getByTestId = jest.fn(() => ({ click: reload }))
   const page = {
     getByTestId,
@@ -99,6 +111,7 @@ function createPage({
           seeded = true
           return true
         }
+        if (argument?.db === "cognia-browser-vault") return readPendingKey()
         return argument?.table === "accounts" ? [{ id: "existing-profile" }] : callback(argument)
       }
     ),
@@ -113,6 +126,10 @@ function createPage({
     getByTestId,
     reload,
     getByRole,
+    checkRecovery,
+    continueRecovery,
+    readPendingKey,
+    recoveryControl,
     waitForAccountForm,
   }
 }
@@ -228,6 +245,62 @@ test("account seeding retries a resolved false result until its transaction comm
   expect(page.evaluate).toHaveBeenCalledTimes(2)
   expect(waitForFunction).not.toHaveBeenCalled()
 })
+
+test("a fixture cannot navigate away while the vault acknowledgement is still pending", async () => {
+  const { page, continueRecovery, readPendingKey } = createPage({ pendingRecovery: true })
+  Object.assign(page, { addInitScript: jest.fn(), waitForFunction: jest.fn(async () => {}) })
+  await bootstrapCogniaMobile(page, "standalone")
+  expect(page.evaluate).toHaveBeenCalledWith(expect.any(Function), {
+    db: "cognia-browser-vault",
+    table: "secrets",
+    key: ["acct_e2e_seed_account", "pending-recovery-key"],
+    keyOnly: true,
+  })
+  expect(readPendingKey).toHaveBeenCalledTimes(2)
+  expect(continueRecovery.mock.invocationCallOrder[0]).toBeLessThan(
+    readPendingKey.mock.invocationCallOrder[0]
+  )
+})
+
+test("standalone fixtures open a browser registry before the first Capacitor document", async () => {
+  const { page, goto, continueRecovery } = createPage()
+  const install = jest.fn()
+  const waitForFunction = jest.fn(async () => ({ jsonValue: async () => "ready" }))
+  Object.assign(page, { addInitScript: install, waitForFunction })
+  await bootstrapStandaloneMobile(page)
+  expect(goto.mock.calls[0]).toEqual(["/"])
+  expect(install.mock.calls[0][1]).toMatchObject({
+    platform: "android",
+    persistSecureStorage: true,
+  })
+  expect(goto.mock.invocationCallOrder[0]).toBeLessThan(install.mock.invocationCallOrder[0])
+  expect(install.mock.invocationCallOrder[0]).toBeLessThan(goto.mock.invocationCallOrder[1])
+  expect(waitForFunction).toHaveBeenLastCalledWith(expect.any(Function), true, { timeout: 30_000 })
+  expect(continueRecovery.mock.invocationCallOrder[0]).toBeLessThan(
+    waitForFunction.mock.invocationCallOrder.at(-1)!
+  )
+})
+
+test.each(["standalone", "paired"] as const)(
+  "%s mobile bootstrap acknowledges the disposable vault on the final app document",
+  async (mode) => {
+    const { page, goto, getByRole, recoveryControl, checkRecovery, continueRecovery } = createPage()
+    Object.assign(page, { addInitScript: jest.fn(), waitForFunction: jest.fn(async () => {}) })
+    await bootstrapCogniaMobile(page, mode)
+    expect(goto).toHaveBeenLastCalledWith("http://localhost:3000/", {
+      waitUntil: "domcontentloaded",
+    })
+    expect(getByRole).toHaveBeenCalledWith("region", { name: "Save recovery key" })
+    expect(recoveryControl).toHaveBeenCalledWith("checkbox")
+    expect(recoveryControl).toHaveBeenCalledWith("button", { name: "Continue" })
+    expect(goto.mock.invocationCallOrder.at(-1)).toBeLessThan(
+      checkRecovery.mock.invocationCallOrder[0]
+    )
+    expect(checkRecovery.mock.invocationCallOrder[0]).toBeLessThan(
+      continueRecovery.mock.invocationCallOrder[0]
+    )
+  }
+)
 
 test("mobile bootstrap seeds its prepared account without modifying an earlier legacy database", async () => {
   const { page } = createPage()

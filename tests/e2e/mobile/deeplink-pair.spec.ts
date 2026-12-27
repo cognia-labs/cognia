@@ -4,8 +4,7 @@
  * The Capacitor mobile shell receives `cognia://share?...` / `cognia://pair?...`
  * URLs via `App.addListener("appUrlOpen", ...)`; the dispatch table in
  * `lib/capacitor/deeplink-router.ts` routes them to specific Next.js paths.
- * E2E proxies the final navigation directly and asserts the receiving
- * route handles the payload.
+ * Exercise both direct navigation and dispatch through the app's listener.
  *
  * Coverage:
  *   - Share-target deeplink → /share-target?text=&url= renders preview
@@ -13,14 +12,11 @@
  */
 
 import { expect, test } from "@/tests/e2e/fixtures/test"
-import { injectCapacitor } from "../helpers/inject-capacitor"
-import { resetCogniaDb } from "../helpers/db-reset"
+import { bootstrapStandaloneMobile } from "../helpers/db-reset"
 
 test.describe("mobile — deep-link routing", () => {
   test.beforeEach(async ({ page }) => {
-    await injectCapacitor(page, { platform: "android" })
-    await page.goto("/")
-    await resetCogniaDb(page)
+    await bootstrapStandaloneMobile(page)
   })
 
   test("share deeplink lands on /share-target with the captured payload", async ({ page }) => {
@@ -42,36 +38,24 @@ test.describe("mobile — deep-link routing", () => {
   test("Capacitor App.appUrlOpen listener is wired and receives events without errors", async ({
     page,
   }) => {
-    await page.goto("/")
-    // Subscribe through our mock and push an event; the assertion is "no
-    // pageerror" — the listener registration itself is the artifact under
-    // test.
     const errors: string[] = []
     page.on("pageerror", (err) => errors.push(err.message))
-    await page.evaluate(async () => {
-      const cap = (
-        window as unknown as {
-          Capacitor: {
-            Plugins: {
-              App: {
-                addListener: (
-                  e: string,
-                  cb: (p: { url: string }) => void
-                ) => Promise<{ remove: () => void }>
-              }
-            }
-          }
-        }
-      ).Capacitor.Plugins.App
-      const sub = await cap.addListener("appUrlOpen", () => {})
-      sub.remove()
-    })
-    await page.evaluate(() => {
+    await page.waitForFunction(
+      () =>
+        (
+          window as unknown as { __cogniaCapMock: { getAppUrlOpenListenerCount: () => number } }
+        ).__cogniaCapMock.getAppUrlOpenListenerCount() > 0
+    )
+    const text = "Shared from Android & received"
+    await page.evaluate((payload) => {
       ;(
         window as unknown as { __cogniaCapMock: { pushAppUrlOpen: (u: string) => void } }
-      ).__cogniaCapMock.pushAppUrlOpen("cognia://share?text=test")
-    })
-    await page.waitForTimeout(200)
+      ).__cogniaCapMock.pushAppUrlOpen("cognia://share?text=" + encodeURIComponent(payload))
+    }, text)
+    await expect(page).toHaveURL((url) => url.pathname === "/share-target")
+    const preview = page.getByTestId("share-target-preview")
+    await expect(preview).toBeVisible()
+    await expect(preview).toContainText(text)
     expect(errors).toEqual([])
   })
 })

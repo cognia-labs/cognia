@@ -18,9 +18,17 @@
  */
 
 import { expect, type Page } from "@playwright/test"
+import { injectCapacitor } from "./inject-capacitor"
 
 const E2E_ACCOUNT_ID = "acct_e2e_seed_account"
 const ACCOUNT_REGISTRY_DB_NAME = "cognia-account-registry"
+const completedOnboarding = {
+  onboardingProgress: {
+    version: 2,
+    path: "completed",
+    completedAt: "2026-09-28T00:00:00.000Z",
+  },
+}
 
 declare global {
   interface Window {
@@ -296,6 +304,26 @@ async function installMobileBootstrapMode(
   )
 }
 
+// Only use on a freshly seeded disposable profile. Unlock alone can precede
+// this step, and AccountGate holds back the app until the key is acknowledged.
+async function acknowledgeFixtureRecoveryKey(page: Page): Promise<void> {
+  const recovery = page.getByRole("region", { name: "Save recovery key" })
+  await recovery.getByRole("checkbox").check()
+  await recovery.getByRole("button", { name: "Continue" }).click()
+  // AccountGate can disappear before the vault deletion commits. A navigation
+  // in that window reopens the handover on the next route. Read only the key.
+  await expect
+    .poll(() =>
+      readDexieRow(page, {
+        db: "cognia-browser-vault",
+        table: "secrets",
+        key: [E2E_ACCOUNT_ID, "pending-recovery-key"],
+        keyOnly: true,
+      })
+    )
+    .toBe(undefined)
+}
+
 /**
  * Mobile-only bootstrap that does not depend on `ExposeTestGlobals`.
  * Useful for specs whose subject is the mobile boot/queue path itself: it
@@ -329,6 +357,17 @@ export async function bootstrapCogniaMobile(
   )
   await page.goto("about:blank")
   await page.goto(appUrl, { waitUntil: "domcontentloaded" })
+  await acknowledgeFixtureRecoveryKey(page)
+}
+
+/** Start a standalone feature test in a fresh context with onboarding complete. */
+export async function bootstrapStandaloneMobile(page: Page): Promise<void> {
+  // A native first load races the fixture by provisioning a device account
+  // in the empty registry. Start Capacitor on the next document instead.
+  await page.goto("/")
+  await injectCapacitor(page, { platform: "android", persistSecureStorage: true })
+  await bootstrapCogniaMobile(page, "standalone", completedOnboarding)
+  await waitForTestGlobals(page, 30_000, true)
 }
 
 /**
@@ -398,11 +437,7 @@ export async function ensureAppMounted(page: Page): Promise<void> {
   if (needsBrowserAccount) {
     await page.goto("about:blank")
     await page.goto(url, { waitUntil: "domcontentloaded" })
-    // Only the disposable profile seeded above reaches this branch. Its
-    // first vault must complete setup before the account runtime can mount.
-    const recovery = page.getByRole("region", { name: "Save recovery key" })
-    await recovery.getByRole("checkbox").check()
-    await recovery.getByRole("button", { name: "Continue" }).click()
+    await acknowledgeFixtureRecoveryKey(page)
   }
   // This signal is owned by the initializer BELOW AccountGate. Reuse the
   // bounded blocked-upgrade recovery without an unconditional timeout probe.
@@ -426,13 +461,7 @@ export async function resetCogniaDb(
   })
   expect(ok, "window.__cogniaResetDb should be callable").toBe(true)
   if (onboarding === "completed") {
-    await setCogniaSettings(page, {
-      onboardingProgress: {
-        version: 2,
-        path: "completed",
-        completedAt: "2026-09-28T00:00:00.000Z",
-      },
-    })
+    await setCogniaSettings(page, completedOnboarding)
   }
 }
 
@@ -471,9 +500,9 @@ export async function setCogniaSettings(page: Page, patch: Record<string, unknow
  */
 export async function readDexieRow<T>(
   page: Page,
-  opts: { db?: string; table: string; key: string }
+  opts: { db?: string; table: string; key: string | string[]; keyOnly?: boolean }
 ): Promise<T | undefined> {
-  return (await page.evaluate(async ({ db, table, key }) => {
+  return (await page.evaluate(async ({ db, table, key, keyOnly }) => {
     const names = db
       ? [db]
       : (await indexedDB.databases())
@@ -497,7 +526,8 @@ export async function readDexieRow<T>(
             return
           }
           const tx = conn.transaction(table, "readonly")
-          const get = tx.objectStore(table).get(key)
+          const store = tx.objectStore(table)
+          const get = keyOnly ? store.getKey(key) : store.get(key)
           get.onsuccess = () => {
             conn.close()
             resolve(get.result)

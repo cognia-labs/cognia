@@ -27,7 +27,7 @@ import { openNodeInspector } from "../../helpers/workflow-spec-helpers"
 function isI18nKeyError(text: string): boolean {
   return (
     /MISSING_MESSAGE|IntlError|INSUFFICIENT_PATH/.test(text) &&
-    /workflows?\.|forms?\.|nodes?\./.test(text)
+    /workflows?\.|workflowEditor\.|forms?\.|nodes?\./.test(text)
   )
 }
 
@@ -52,17 +52,21 @@ test.describe("workflow editor — copilot tab + i18n guard", () => {
 
     // Render an inspector form (translated field labels) for a real node.
     await openNodeInspector(page, "ai.prompt")
+    await expect(
+      page.getByTestId("workflow-inspector").getByText("User prompt", { exact: true })
+    ).toBeVisible()
 
     // Open the copilot tab — it must hydrate its own session, not stay stuck on
     // the loading/empty placeholder.
-    await page
-      .getByTestId("context-workbench-activity-rail")
-      .getByRole("button", { name: "Conversation" })
-      .click()
-    await expect(page.getByTestId("workflow-chat-tab")).toBeVisible({ timeout: 15_000 })
-
-    // Settle a tick so any deferred translation calls flush.
-    await page.waitForTimeout(300)
+    await page.getByRole("tab", { name: "Conversation", exact: true }).click()
+    const chat = page.getByTestId("workflow-chat-tab")
+    await expect(chat).toBeVisible({ timeout: 15_000 })
+    await expect(chat.getByRole("button", { name: "E2E Multi-step — chat" })).toBeVisible()
+    // The starters appear after history loads and fill this session's composer.
+    await chat.getByRole("button", { name: "Explain this workflow" }).click()
+    await expect(chat.getByRole("textbox", { name: "Message" })).toHaveValue(
+      /Walk me through what the current workflow does/
+    )
 
     expect(i18nErrors, `Unexpected missing-i18n-key errors:\n${i18nErrors.join("\n")}`).toEqual([])
   })

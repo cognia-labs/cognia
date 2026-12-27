@@ -9,6 +9,11 @@
 
 import { expect, test, type Page, type WebSocketRoute } from "@/tests/e2e/fixtures/test"
 import type { TranscriptTimelineItem } from "@cognia/agent-config-types"
+import {
+  createEmptyHostStateSession,
+  hostStateDigest,
+  type HostStateChannelState,
+} from "@cognia/agent-config-types/host-state"
 import { transcriptCapabilitiesV1 } from "@/lib/chat/transcript/source"
 import { buildLocalHostFeatureManifest } from "@/lib/platform/host-feature-manifest"
 
@@ -23,6 +28,11 @@ import { companionConfigSecureStorage, provisionMockCompanionConfig } from "./co
 const SESSION_ID = "session-e2e-remote-control"
 const SESSION_TITLE = "Release incident response"
 const FOLLOW_UP = "Summarize the rollback evidence"
+const onboardingProgress = {
+  version: 2,
+  path: "completed",
+  completedAt: "2026-09-07T00:00:00.000Z",
+} as const
 
 interface CapturedRpc {
   command: string
@@ -48,18 +58,17 @@ async function installDesktopBoundaries(
   let socket: WebSocketRoute | null = null
   let sequence = 0
   const baseUrl = mockV2BaseUrl()
+  const host = { hostId: "remote-session-host", hostGeneration: 1 }
 
   await page.routeWebSocket(/\/ws\/events(?:\?|$)/, (route) => {
-    socket = route
-    if (timeline) {
-      route.onMessage((raw) => {
-        const frame = JSON.parse(String(raw)) as { type?: string; channels?: string[] }
-        if (frame.type === "subscribe") {
-          route.send(JSON.stringify({ type: "subscribed", channels: frame.channels ?? [] }))
-          route.send(JSON.stringify({ type: "stream_ready", cursor: sequence }))
-        }
-      })
-    }
+    route.onMessage((raw) => {
+      const frame = JSON.parse(String(raw)) as { type?: string; channels?: string[] }
+      if (frame.type === "subscribe") {
+        if (frame.channels?.includes("claude://message")) socket = route
+        route.send(JSON.stringify({ type: "subscribed", channels: frame.channels ?? [] }))
+        route.send(JSON.stringify({ type: "stream_ready", cursor: sequence }))
+      }
+    })
   })
 
   await page.route(`${baseUrl}/api/_rpc/**`, async (route) => {
@@ -68,7 +77,7 @@ async function installDesktopBoundaries(
     const body = (request.postDataJSON() ?? {}) as Record<string, unknown>
     calls.push({ command, body })
 
-    if (timeline && command === "host_feature_manifest") {
+    if (command === "host_feature_manifest") {
       await route.fulfill({
         contentType: "application/json",
         body: JSON.stringify(buildLocalHostFeatureManifest({ platform: "tauri" })),
@@ -76,25 +85,62 @@ async function installDesktopBoundaries(
       return
     }
 
-    if (timeline && (command === "transcript_capabilities" || command === "session_timeline")) {
+    if (command === "transcript_capabilities" || command === "session_timeline") {
       await route.fulfill({
         contentType: "application/json",
         body: JSON.stringify(
           command === "transcript_capabilities"
             ? transcriptCapabilitiesV1()
-            : { items: timeline, revision: 1, hasMore: false }
+            : { items: timeline ?? [], revision: timeline ? 1 : 0, hasMore: false }
         ),
       })
       return
     }
 
-    if (command === "session_list") {
+    if (command === "host_state_status") {
       await route.fulfill({
-        contentType: "application/json",
-        body: JSON.stringify({
-          rows: [{ id: SESSION_ID, title: SESSION_TITLE, kind: "direct", updatedAt: Date.now() }],
-          total: 1,
-        }),
+        json: {
+          ...host,
+          hostSeq: 0,
+          leaseExpiresAt: Date.now() + 60_000,
+          pendingDispatch: 0,
+          pendingBroadcast: 0,
+          recovery: "ready",
+        },
+      })
+      return
+    }
+
+    // The real remote-session list reads the local mirror of the Host's index.
+    if (command === "host_state_snapshot") {
+      const channel = String(body.channel)
+      const sessionId = channel.split("/sessions/")[1]
+      const state: HostStateChannelState = sessionId
+        ? createEmptyHostStateSession(channel, decodeURIComponent(sessionId))
+        : {
+            kind: "session-index",
+            channel,
+            revision: 1,
+            sessions: [
+              {
+                sessionId: SESSION_ID,
+                title: SESSION_TITLE,
+                transcriptRevision: timeline ? 1 : 0,
+                conversation: "present",
+                turn: "idle",
+                revision: 1,
+              },
+            ],
+          }
+      await route.fulfill({
+        json: {
+          ...host,
+          channel,
+          cutHostSeq: 0,
+          revision: state.revision,
+          state,
+          digest: hostStateDigest(state),
+        },
       })
       return
     }
@@ -127,8 +173,12 @@ async function installDesktopBoundaries(
 }
 
 test.describe("mobile — remote session control", () => {
-  test("@perf reads settled history while remote tokens stream", async ({ page }, testInfo) => {
-    test.skip(process.env.CHAT_PERF_BENCH !== "1", "Opt-in renderer benchmark")
+  if (process.env.CHAT_PERF_BENCH === "1") {
+    test("@perf reads settled history while remote tokens stream", measureRemoteStream)
+  }
+
+  async function measureRemoteStream({ page }: { page: Page }) {
+    const testInfo = test.info()
     test.setTimeout(180_000)
     const timeline: TranscriptTimelineItem[] = Array.from({ length: 30 }, (_, index) => ({
       kind: "completed-turn",
@@ -157,21 +207,16 @@ test.describe("mobile — remote session control", () => {
       mockV2BaseUrl(),
       "device-e2e-remote-perf"
     )
+    await page.goto("/onboarding")
     if (process.env.CHAT_PERF_SHELL !== "web") {
       await injectCapacitor(page, {
         platform: "android",
         network: { connected: true, connectionType: "wifi" },
         secureStorage: companionConfigSecureStorage(companionConfig),
+        persistSecureStorage: true,
       })
     }
-    await page.goto("/onboarding")
-    await bootstrapCogniaMobile(page, "paired", {
-      onboardingProgress: {
-        version: 1,
-        path: "completed",
-        completedAt: "2026-09-07T00:00:00.000Z",
-      },
-    })
+    await bootstrapCogniaMobile(page, "paired", { onboardingProgress })
     await page.goto("/plugins", { waitUntil: "domcontentloaded" })
     await waitForPluginRuntimeReady(page, 60_000)
     await page.waitForFunction(() => typeof window.__cogniaSaveCompanionConfig === "function")
@@ -185,19 +230,19 @@ test.describe("mobile — remote session control", () => {
         deviceKeyThumbprint: companionConfig.deviceKeyThumbprint!,
       }
     )
-    await setCogniaSettings(page, {
-      mobileRuntimeMode: "paired",
-      onboardingProgress: {
-        version: 1,
-        path: "completed",
-        completedAt: "2026-09-07T00:00:00.000Z",
-      },
-    })
+    await setCogniaSettings(page, { mobileRuntimeMode: "paired", onboardingProgress })
     await page.goto("/remote-sessions", { waitUntil: "domcontentloaded" })
     await expect(page.getByTestId("remote-sessions-page")).toBeVisible()
     await page.getByTestId(`remote-session-row-${SESSION_ID}`).click()
     const log = page.getByRole("log")
-    await expect(log.getByText("Question 0", { exact: true })).toBeVisible()
+    // The virtualized transcript can open at its newest turn. Move to the
+    // oldest turn as a reader would before measuring whether it stays put.
+    await expect(log.getByText(/^Question \d+$/).first()).toBeVisible()
+    await log.hover()
+    const historyHeight = await log.evaluate((element) => element.scrollHeight)
+    await page.mouse.wheel(0, -historyHeight)
+    const oldest = log.getByText("Question 0", { exact: true })
+    await expect(oldest).toBeInViewport()
     await expect(page.getByTestId("remote-connection-pill")).toHaveAttribute(
       "data-state",
       "connected"
@@ -233,7 +278,7 @@ test.describe("mobile — remote session control", () => {
       const duration = (await taskDuration()) - start
       if (sample > 0) samples.push(duration)
       // Reading older content must not be interrupted by the arriving reply.
-      await expect(log.getByText("Question 0", { exact: true })).toBeVisible()
+      await expect(oldest).toBeInViewport()
       expect(await log.evaluate((element) => element.scrollTop)).toBeLessThan(2)
     }
     await log.evaluate((element) => {
@@ -253,7 +298,7 @@ test.describe("mobile — remote session control", () => {
     })
     console.log("[remote-stream-perf]", JSON.stringify(snapshot))
     await cdp.detach()
-  })
+  }
 
   test("attaches, controls a turn, resolves approval, and detaches", async ({ page }) => {
     const desktop = await installDesktopBoundaries(page)
@@ -262,13 +307,14 @@ test.describe("mobile — remote session control", () => {
       "device-e2e-remote-session"
     )
 
+    await page.goto("/onboarding")
     await injectCapacitor(page, {
       platform: "android",
       network: { connected: true, connectionType: "wifi" },
       secureStorage: companionConfigSecureStorage(companionConfig),
+      persistSecureStorage: true,
     })
-    await page.goto("/onboarding")
-    await bootstrapCogniaMobile(page, "paired")
+    await bootstrapCogniaMobile(page, "paired", { onboardingProgress })
 
     await page.goto("/remote-sessions", { waitUntil: "domcontentloaded" })
     await expect(page.getByTestId("remote-sessions-page")).toBeVisible()

@@ -9,7 +9,7 @@
  */
 
 import { expect, type Page } from "@playwright/test"
-import { waitForTestGlobals } from "./db-reset"
+import { bootstrapStandaloneMobile, waitForTestGlobals } from "./db-reset"
 import type { SeededWorkflowKind } from "@/lib/dev/workflow-fixtures"
 
 export type { SeededWorkflowKind }
@@ -69,6 +69,23 @@ export async function seedAndOpenWorkflow(page: Page, kind: SeededWorkflowKind):
   const id = await seedWorkflow(page, kind)
   await page.goto(`/workflows/editor?id=${id}`, { waitUntil: "domcontentloaded" })
   return id
+}
+
+/** Prepare a seeded workflow for a single pointer gesture on its mobile row. */
+export async function seedAndOpenMobileWorkflowRow(page: Page) {
+  await bootstrapStandaloneMobile(page)
+  const wfId = await seedWorkflow(page, "manual-ai")
+  await page.goto("/workflows")
+  await waitForTestGlobals(page, 30_000, true)
+
+  const row = page.getByTestId(`workflow-row-${wfId}`)
+  await expect(row).toBeVisible({ timeout: 15_000 })
+  // The list item animates in around the row. A raw pointer stream needs
+  // the final position and an unobstructed hit target before pressing.
+  const item = page.getByTestId("mobile-workflow-list").getByRole("listitem").filter({ has: row })
+  await expect(item).toHaveCSS("opacity", "1")
+  await row.click({ trial: true })
+  return { wfId, row }
 }
 
 export async function seedCharacter(
