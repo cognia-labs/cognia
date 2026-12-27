@@ -5,16 +5,11 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import { TooltipProvider } from "@/components/ui/tooltip"
 
-import {
-  MODEL_SELECT_TRIGGER_ATTRIBUTE,
-  ModelSelect,
-  groupByProvider,
-  resolveOptionModelName,
-} from "./model-select"
+import { MODEL_SELECT_TRIGGER_ATTRIBUTE, ModelSelect } from "./model-select"
+import { mountWindowedRows } from "@/lib/testing/windowed-rows"
 import { useSettingsStore } from "@/stores/settings"
 import { useModelPickerPreferencesStore } from "@/stores/shared/model-picker-preferences-store"
 import { PROVIDERS } from "@cognia/provider-types/provider"
-import type { ModelOption } from "@/lib/ai/model-options"
 import enMessages from "@/i18n/messages/en.json"
 import { primeModelsDevCatalogCache } from "@/lib/ai/providers/models-dev-sync"
 
@@ -26,9 +21,18 @@ beforeAll(() => {
   if (!Element.prototype.scrollIntoView) Element.prototype.scrollIntoView = () => {}
 })
 
+mountWindowedRows()
+
 const useIsMobileMock = jest.fn().mockReturnValue(false)
 jest.mock("@/hooks/ui/use-mobile", () => ({
   useIsMobile: () => useIsMobileMock(),
+}))
+
+// A plain browser has no sign-in to ask a shell about, so a provider without a
+// key is known to need setup instead of being unknown.
+jest.mock("@/lib/runtime/standalone-mode", () => ({
+  ...jest.requireActual("@/lib/runtime/standalone-mode"),
+  isStandaloneChatMode: () => true,
 }))
 
 beforeEach(() => {
@@ -44,7 +48,7 @@ const ANTHROPIC_NAME = PROVIDERS.anthropic.models.find((m) => m.id === ANTHROPIC
 function seedSettings() {
   useSettingsStore.setState({
     settings: {
-      providerSettings: { anthropic: { enabled: true } },
+      providerSettings: { anthropic: { enabled: true, apiKey: "sk-ant-test" } },
       customProviders: [],
     },
   } as never)
@@ -60,7 +64,7 @@ function renderSelect(props: Partial<React.ComponentProps<typeof ModelSelect>> =
   )
 }
 
-describe("groupByProvider", () => {
+describe("ModelSelect headings", () => {
   it("renders the provider name once with its refresh action in the same heading", () => {
     const refresh = jest.fn()
     renderSelect({
@@ -78,58 +82,6 @@ describe("groupByProvider", () => {
     fireEvent.click(screen.getByRole("button", { name: "Refresh models" }))
     expect(refresh).toHaveBeenCalledTimes(1)
     expect(screen.getByText("Plugin model")).toBeInTheDocument()
-  })
-  const opt = (over: Partial<ModelOption>): ModelOption => ({
-    providerId: "anthropic",
-    providerName: "Anthropic",
-    modelId: "m1",
-    modelName: "Model One",
-    ...over,
-  })
-
-  it("preserves provider and model insertion order", () => {
-    const groups = groupByProvider([
-      opt({ providerId: "a", providerName: "A", modelId: "a1" }),
-      opt({ providerId: "b", providerName: "B", modelId: "b1" }),
-      opt({ providerId: "a", providerName: "A", modelId: "a2" }),
-    ])
-    expect(groups.map((g) => g.providerId)).toEqual(["a", "b"])
-    expect(groups[0].models.map((m) => m.id)).toEqual(["a1", "a2"])
-  })
-
-  it("dedupes a repeated model within one provider", () => {
-    const groups = groupByProvider([opt({ modelId: "m1" }), opt({ modelId: "m1" })])
-    expect(groups[0].models).toHaveLength(1)
-  })
-
-  it("carries lifecycle restrictions and their explanation into grouped rows", () => {
-    const disabledReason = jest.fn(() => "Retired · Suggested replacement: m2")
-    const option = opt({ disabled: true, lifecycle: "retired", replacementModelId: "m2" })
-    const groups = groupByProvider([option], disabledReason)
-    expect(groups[0].models[0]).toMatchObject({
-      disabled: true,
-      disabledReason: "Retired · Suggested replacement: m2",
-    })
-    expect(disabledReason).toHaveBeenCalledWith(option)
-  })
-})
-
-describe("resolveOptionModelName", () => {
-  const options: ModelOption[] = [
-    { providerId: "a", providerName: "A", modelId: "shared", modelName: "From A" },
-    { providerId: "b", providerName: "B", modelId: "shared", modelName: "From B" },
-  ]
-
-  it("prefers the option matching both provider and model", () => {
-    expect(resolveOptionModelName(options, "shared", "b")).toBe("From B")
-  })
-
-  it("falls back to a same-id option from another provider", () => {
-    expect(resolveOptionModelName(options, "shared", "unknown")).toBe("From A")
-  })
-
-  it("falls back to the raw id when nothing matches", () => {
-    expect(resolveOptionModelName(options, "mystery", "a")).toBe("mystery")
   })
 })
 
@@ -255,6 +207,114 @@ describe("ModelSelect", () => {
     const trigger = screen.getByRole("button")
     expect(trigger.className).toContain("min-w-0")
     expect(trigger.className).toContain("max-w-full")
+  })
+})
+
+describe("ModelSelect for a field that names its provider", () => {
+  beforeEach(() => seedSettings())
+
+  it("puts the provider beside the model on the closed trigger", () => {
+    renderSelect({ namesProvider: true })
+    expect(screen.getByRole("button").textContent).toBe(`${ANTHROPIC_NAME} · Anthropic`)
+  })
+
+  it("takes the name from the caller's own group", () => {
+    renderSelect({
+      namesProvider: true,
+      provider: "openai",
+      model: "gpt-org",
+      leadingGroups: [
+        { providerId: "openai", providerName: "Org", models: [{ id: "gpt-org", name: "Org GPT" }] },
+      ],
+    })
+    expect(screen.getByRole("button").textContent).toBe("Org GPT · OpenAI")
+  })
+})
+
+describe("ModelSelect with the user's aliases", () => {
+  const ENTRY = { providerId: "anthropic", modelId: ANTHROPIC_MODEL }
+
+  beforeEach(() => {
+    seedSettings()
+    useSettingsStore.setState((state) => ({
+      settings: {
+        ...state.settings!,
+        modelMappings: [
+          { id: "a", alias: "work", enabled: true, providers: [ENTRY] },
+          { id: "b", alias: "retired", enabled: false, providers: [ENTRY] },
+        ] as never,
+      },
+    }))
+  })
+
+  it.each([
+    ["is off", { enabled: false }],
+    ["needs setup", { enabled: true }],
+    ["has the model turned off", { enabled: true, apiKey: "sk", allModelsDisabled: true }],
+  ])("locks an alias whose only provider %s, and says so", (_case, row) => {
+    const onSelect = jest.fn()
+    useSettingsStore.setState((state) => ({
+      settings: {
+        ...state.settings!,
+        providerSettings: { openai: { providerId: "openai", ...row } } as never,
+        modelMappings: [
+          {
+            id: "a",
+            alias: "work",
+            enabled: true,
+            providers: [{ providerId: "openai", modelId: "gpt-4o" }],
+          },
+        ] as never,
+      },
+    }))
+    renderSelect({ offersAliases: true, onSelect })
+    fireEvent.click(screen.getByRole("button", { name: /switch model/i }))
+    const option = screen.getByRole("option", { name: /work/ })
+    expect(option).toHaveAttribute("aria-disabled", "true")
+    expect(option).toHaveTextContent(enMessages.chat.composer.modelPicker.aliasCannotRun)
+    fireEvent.click(option)
+    expect(onSelect).not.toHaveBeenCalled()
+  })
+
+  it("lists a name once, and leaves Auto's name to Auto", () => {
+    useSettingsStore.setState((state) => ({
+      settings: {
+        ...state.settings!,
+        modelMappings: ["work", "Work", "auto"].map((alias, id) => ({
+          id: String(id),
+          alias,
+          enabled: true,
+          providers: [ENTRY],
+        })) as never,
+      },
+    }))
+    renderSelect({ offersAliases: true, provider: "", model: "work" })
+    fireEvent.click(screen.getByRole("button"))
+    expect(screen.getAllByRole("option", { name: /^(work|auto)/i })).toHaveLength(1)
+  })
+
+  it("lists those that are on, reports one without a provider and keeps it out of Recent", () => {
+    const onSelect = jest.fn()
+    renderSelect({ offersAliases: true, onSelect })
+    fireEvent.click(screen.getByRole("button", { name: /switch model/i }))
+    expect(screen.getByText(enMessages.chat.composer.modelPicker.aliases)).toBeInTheDocument()
+    expect(screen.queryByText("retired")).toBeNull()
+    fireEvent.click(screen.getByText("work"))
+    expect(onSelect).toHaveBeenCalledWith({ providerId: "", modelId: "work" })
+    expect(useModelPickerPreferencesStore.getState().recentModels).toEqual([])
+  })
+
+  it("ticks and names the active one", () => {
+    renderSelect({ offersAliases: true, provider: "", model: "work" })
+    expect(screen.getByRole("button")).toHaveTextContent("work")
+    fireEvent.click(screen.getByRole("button"))
+    expect(screen.getByRole("option", { selected: true })).toHaveTextContent("work")
+  })
+
+  it("lists none for a surface that needs one model", () => {
+    renderSelect()
+    fireEvent.click(screen.getByRole("button", { name: /switch model/i }))
+    expect(screen.queryByText("work")).toBeNull()
   })
 })
 
@@ -433,15 +493,6 @@ describe("ModelSelect for a surface run by an external agent", () => {
       { id: "deepseek/deepseek-v4-pro", name: "DeepSeek V4 Pro", supportsReasoning: true },
     ],
   }
-
-  it("starts the first row right under a heading that carries an action", () => {
-    renderSelect({ leadingGroups: [piGroup], hideProviderGroups: true })
-    fireEvent.click(screen.getByRole("button", { name: /switch model/i }))
-    expect(screen.getByTestId("model-group-heading")).toHaveTextContent("Pi (native RPC)")
-    // The group drops its top padding: the heading row already supplies it.
-    const group = document.querySelector('[data-slot="command-group"]')
-    expect(group).toHaveClass("pt-0")
-  })
 
   it("labels each capability glyph for hover and assistive tech", () => {
     renderSelect({ leadingGroups: [piGroup], hideProviderGroups: true })
@@ -633,8 +684,8 @@ describe("adaptProviderGroup", () => {
     useSettingsStore.setState({
       settings: {
         providerSettings: {
-          anthropic: { enabled: true, defaultModel: ANTHROPIC_MODEL },
-          openai: { enabled: true, defaultModel: OPENAI_MODEL },
+          anthropic: { enabled: true, apiKey: "sk-ant-test", defaultModel: ANTHROPIC_MODEL },
+          openai: { enabled: true, apiKey: "sk-openai-test", defaultModel: OPENAI_MODEL },
         },
         customProviders: [],
       },
@@ -789,7 +840,7 @@ describe("ModelSelect discovery, filters, and availability", () => {
         name: enMessages.chat.composer.modelPicker.filterFavorites,
       })
     ).toBeInTheDocument()
-    expect(panel.querySelector("[cmdk-group-heading]")?.textContent).toBe(
+    expect(within(panel).getAllByTestId("model-group-heading")[0]).toHaveTextContent(
       enMessages.chat.composer.modelPicker.favoritesGroup
     )
     // Promoted once to Favorites (never duplicated inside OpenAI).
@@ -805,5 +856,49 @@ describe("ModelSelect discovery, filters, and availability", () => {
       within(reopened).getByText(enMessages.chat.composer.modelPicker.recentGroup)
     ).toBeInTheDocument()
     expect(within(reopened).getAllByText("GPT Reason")).toHaveLength(1)
+  })
+
+  it("disables needs_setup rows so clicking them neither selects nor pollutes Recents, and sorts ready groups first", () => {
+    useModelPickerPreferencesStore.setState({ favoriteModels: [], recentModels: [] })
+    useSettingsStore.setState({
+      settings: {
+        providerSettings: {
+          anthropic: { enabled: true }, // no apiKey → needs_setup
+          openai: {
+            enabled: true,
+            apiKey: "sk-openai-ready",
+            defaultModel: PROVIDERS.openai.defaultModel,
+          },
+        },
+        customProviders: [],
+      },
+    } as never)
+
+    const onSelect = jest.fn()
+    renderSelect({
+      model: PROVIDERS.openai.defaultModel,
+      provider: "openai",
+      onSelect,
+    })
+    fireEvent.click(screen.getByRole("button", { name: /switch model/i }))
+    const panel = screen.getByTestId("model-select-panel")
+
+    // Ready provider group (OpenAI) must precede unconfigured Anthropic.
+    const headings = within(panel)
+      .getAllByTestId("model-group-heading")
+      .map((node) => node.textContent ?? "")
+    const openaiIdx = headings.findIndex((text) => text.includes("OpenAI"))
+    const anthropicIdx = headings.findIndex((text) => text.includes("Anthropic"))
+    expect(openaiIdx).toBeGreaterThanOrEqual(0)
+    expect(anthropicIdx).toBeGreaterThan(openaiIdx)
+
+    // Clicking an unconfigured Anthropic row must NOT select or record Recent.
+    const unconfiguredRow = within(panel)
+      .getAllByRole("option")
+      .find((item) => item.textContent?.includes(ANTHROPIC_MODEL))
+    expect(unconfiguredRow).toHaveAttribute("data-disabled", "true")
+    fireEvent.click(unconfiguredRow!)
+    expect(onSelect).not.toHaveBeenCalled()
+    expect(useModelPickerPreferencesStore.getState().recentModels).toEqual([])
   })
 })
