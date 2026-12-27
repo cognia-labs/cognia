@@ -106,11 +106,10 @@ jest.mock("@tauri-apps/api/window", () => ({
   getCurrentWindow: () => mockGetCurrentWindow(),
 }))
 
-const mockAppDataDir = jest.fn()
-const mockJoin = jest.fn()
-jest.mock("@tauri-apps/api/path", () => ({
-  appDataDir: () => mockAppDataDir(),
-  join: (...parts: string[]) => mockJoin(...parts),
+const mockInvoke = jest.fn()
+jest.mock("@tauri-apps/api/core", () => ({
+  ...jest.requireActual("@tauri-apps/api/core"),
+  invoke: (...args: unknown[]) => mockInvoke(...args),
 }))
 
 const mockRouterPush = jest.fn()
@@ -218,7 +217,7 @@ describe("PluginRuntimeInitializer", () => {
     expect(mockMarkBootCapabilityReady).toHaveBeenCalledWith("plugin-runtime")
     // The Tauri path/window APIs must not be touched in web mode.
     expect(mockGetCurrentWindow).not.toHaveBeenCalled()
-    expect(mockAppDataDir).not.toHaveBeenCalled()
+    expect(mockInvoke).not.toHaveBeenCalledWith("plugin_get_directory")
   })
 
   it("does not boot while the LocalProfile is locked", () => {
@@ -329,19 +328,18 @@ describe("PluginRuntimeInitializer", () => {
     })
     // Mobile has no Tauri bridge — the window/path APIs stay untouched.
     expect(mockGetCurrentWindow).not.toHaveBeenCalled()
-    expect(mockAppDataDir).not.toHaveBeenCalled()
+    expect(mockInvoke).not.toHaveBeenCalledWith("plugin_get_directory")
   })
 
   it("resolves window label + plugin directory on Tauri before booting", async () => {
     mockDetectPlatform.mockReturnValue("tauri")
     mockGetCurrentWindow.mockReturnValue({ label: "main" })
-    mockAppDataDir.mockResolvedValue("C:\\Users\\u\\AppData\\Roaming\\app")
-    mockJoin.mockResolvedValue("C:\\Users\\u\\AppData\\Roaming\\app\\cognia\\plugins")
+    mockInvoke.mockResolvedValue("C:\\Users\\u\\AppData\\Roaming\\cognia\\plugins")
     mockResolveBootstrap.mockReturnValue({
       shouldInitialize: true,
       config: {
         runtimeProfile: "tauri",
-        pluginDirectory: "C:\\Users\\u\\AppData\\Roaming\\app\\cognia\\plugins",
+        pluginDirectory: "C:\\Users\\u\\AppData\\Roaming\\cognia\\plugins",
         enablePython: true,
       },
     })
@@ -349,16 +347,12 @@ describe("PluginRuntimeInitializer", () => {
     render(<PluginRuntimeInitializer />)
 
     await waitFor(() => expect(mockInitializeManager).toHaveBeenCalledTimes(1))
-    expect(mockJoin).toHaveBeenCalledWith(
-      "C:\\Users\\u\\AppData\\Roaming\\app",
-      "cognia",
-      "plugins"
-    )
+    expect(mockInvoke).toHaveBeenCalledWith("plugin_get_directory")
     expect(mockResolveBootstrap).toHaveBeenCalledWith({
       isTauri: true,
       isMobile: false,
       windowLabel: "main",
-      pluginDirectory: "C:\\Users\\u\\AppData\\Roaming\\app\\cognia\\plugins",
+      pluginDirectory: "C:\\Users\\u\\AppData\\Roaming\\cognia\\plugins",
     })
   })
 
@@ -374,8 +368,7 @@ describe("PluginRuntimeInitializer", () => {
     mockBeginStartupBoot.mockResolvedValue(decision)
     mockDetectPlatform.mockReturnValue("tauri")
     mockGetCurrentWindow.mockReturnValue({ label: "main" })
-    mockAppDataDir.mockResolvedValue("/data")
-    mockJoin.mockResolvedValue("/data/cognia/plugins")
+    mockInvoke.mockResolvedValue("/data/cognia/plugins")
     mockResolveBootstrap.mockReturnValue({
       shouldInitialize: true,
       config: { runtimeProfile: "tauri", pluginDirectory: "/data/cognia/plugins" },
@@ -421,8 +414,7 @@ describe("PluginRuntimeInitializer", () => {
     // case in this file hang instead of failing here alone.
     mockDetectPlatform.mockReturnValue("tauri")
     mockGetCurrentWindow.mockReturnValue({ label: "main" })
-    mockAppDataDir.mockResolvedValue("/data")
-    mockJoin.mockResolvedValue("/data/cognia/plugins")
+    mockInvoke.mockResolvedValue("/data/cognia/plugins")
     mockResolveBootstrap.mockReturnValue({
       shouldInitialize: true,
       config: { runtimeProfile: "tauri", pluginDirectory: "/data/cognia/plugins" },
@@ -437,8 +429,7 @@ describe("PluginRuntimeInitializer", () => {
   it("skips manager boot when the bootstrap resolution refuses", async () => {
     mockDetectPlatform.mockReturnValue("tauri")
     mockGetCurrentWindow.mockReturnValue({ label: "plugin-devtools" })
-    mockAppDataDir.mockResolvedValue("/data")
-    mockJoin.mockResolvedValue("/data/cognia/plugins")
+    mockInvoke.mockResolvedValue("/data/cognia/plugins")
     mockResolveBootstrap.mockReturnValue({
       shouldInitialize: false,
       reason: "non-main-window",

@@ -1,29 +1,16 @@
 "use client"
 
-// Fires once on app boot. Three jobs, in order:
+// Repairs the per-day cost projection once per schema generation (ADR-0165), then
+// reads the budget mirror again: a rebuild changes the totals the mirror was
+// seeded with. `installRoutingRuntime` owns the mirror itself; rolling
+// usage/cost retention belongs to the central daily sweep.
 //
-//  1. Install the budget-mirror sink on the canonical usage ledger, so every
-//     committed turn snaps the in-memory mirror to the durable day total.
-//     This must happen BEFORE anything can send, which is why it runs
-//     synchronously in the effect body rather than after an await. (The
-//     user's own rates reach the ledger from `SettingsHydrator`.)
-//  2. Hydrate that mirror from `providerCostDaily` so the routing engine's
-//     dailyCostBudget check survives reloads.
-//  3. Reconcile the projection once per schema generation (ADR-0165).
-//     Rolling usage/cost retention belongs to the central daily sweep.
-//
-// Best-effort throughout: a failed hydration leaves the mirror at zero and
-// budgets degrade to advisory-from-now. Boot is never blocked.
+// Best effort: a failed rebuild is tried again on the next boot.
 
 import { useEffect, useRef } from "react"
 
-import { getTodaysCostByProvider, localDayString } from "@/lib/db/provider-cost-daily"
-import {
-  rebuildProviderCostDaily,
-  setBudgetMirrorSink,
-  USAGE_LEDGER_RECONCILE_MARKER,
-} from "@/lib/usage/usage-ledger"
-import { useProviderCostMirrorStore } from "@/stores/settings/provider-cost-mirror-store"
+import { hydrateProviderCostMirror } from "@/lib/ai/routing/install-runtime"
+import { rebuildProviderCostDaily, USAGE_LEDGER_RECONCILE_MARKER } from "@/lib/usage/usage-ledger"
 
 const COST_RETENTION_DAYS = 90
 
@@ -68,37 +55,17 @@ export function ProviderCostMirrorInitializer() {
     if (hasInitialized.current) return
     hasInitialized.current = true
 
-    // (1) The ledger reconciles the mirror on every commit from here on.
-    const disposeSink = setBudgetMirrorSink((committed) => {
-      useProviderCostMirrorStore
-        .getState()
-        .reconcileProvider(committed.providerId, committed.day, committed.providerTotalUsd)
-    })
-
+    const storage = safeLocalStorage()
+    if (!reconcileNeeded(storage)) return
     void (async () => {
-      const storage = safeLocalStorage()
-      // (3) before (2): a rebuild changes the very totals the mirror hydrates
-      // from, so hydrating first would seed it with numbers the next few
-      // milliseconds invalidate.
-      if (reconcileNeeded(storage)) {
-        try {
-          await rebuildProviderCostDaily(COST_RETENTION_DAYS)
-          markReconciled(storage)
-        } catch {
-          // Left unmarked on purpose. The next boot tries again.
-        }
-      }
       try {
-        const totals = await getTodaysCostByProvider()
-        useProviderCostMirrorStore.getState().hydrate(totals, localDayString())
+        await rebuildProviderCostDaily(COST_RETENTION_DAYS)
+        markReconciled(storage)
+        await hydrateProviderCostMirror()
       } catch {
-        // Mirror stays at zero, so budgets stay advisory until the next commit.
+        // Unmarked after a failed rebuild, so the next boot tries again.
       }
     })()
-
-    return () => {
-      disposeSink()
-    }
   }, [])
 
   return null

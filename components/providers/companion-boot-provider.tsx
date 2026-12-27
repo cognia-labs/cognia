@@ -60,7 +60,10 @@ import {
   type PushDelivery,
   type PushRegistration,
 } from "@/lib/push/push-notifications"
-import { installPushNotificationBridge } from "@/lib/notifications/inbound-push"
+import {
+  installPushNotificationBridge,
+  type PushTopicResolver,
+} from "@/lib/notifications/inbound-push"
 import {
   installEventDrivenSync,
   installForegroundSync,
@@ -137,6 +140,14 @@ const EMPTY_PLUGIN_THEMES: PluginTheme[] = []
 const getServerPluginThemes = () => EMPTY_PLUGIN_THEMES
 
 const log = loggers.shell
+
+/** What a push is about where its ids say more than the Host's own link. */
+const pushTopic: PushTopicResolver = (data) => {
+  const workflow = workflowPushTopic(data)
+  if (workflow) return workflow
+  const href = runApprovalTapHref(data)
+  return href ? { href } : null
+}
 
 type AccountProfile = Pick<
   ReturnType<typeof useAccountStore.getState>,
@@ -1029,7 +1040,7 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
         // A push names the device id its Host issued this phone; open it on
         // that Host, never on whichever Host happens to be selected.
         openOnPushHost(pushDeviceIdOf(delivery.data), open)
-      }, workflowPushTopic).then(addNativeCleanup, (error: unknown) => {
+      }, pushTopic).then(addNativeCleanup, (error: unknown) => {
         if (cancelled) return
         log.warn("companion: push listener unavailable", {
           error: error instanceof Error ? error.message : String(error),

@@ -129,16 +129,15 @@ export function PluginRuntimeInitializer({
         let windowLabel: string | null = null
         let pluginDirectory: string | undefined
         if (tauri) {
-          const [{ getCurrentWindow }, { appDataDir, join }] = await Promise.all([
+          const [{ getCurrentWindow }, { invoke }] = await Promise.all([
             import("@tauri-apps/api/window"),
-            import("@tauri-apps/api/path"),
+            import("@tauri-apps/api/core"),
           ])
           windowLabel = getCurrentWindow().label
-          // Matches the `<appDataDir()>/cognia/<area>` convention used by
-          // `lib/plugin/character-pack/local-pack-store.ts`. Only consumed
-          // for descriptor display and the (optional) directory scan —
-          // built-in plugins are discovered from the static registry.
-          pluginDirectory = await join(await appDataDir(), "cognia", "plugins")
+          // The native side installs there, and it is not under Tauri's
+          // `appDataDir()`. Any other answer would leave every plugin installed
+          // from a folder or a package undiscovered.
+          pluginDirectory = await invoke<string>("plugin_get_directory")
         }
 
         const { resolvePluginRuntimeBootstrap } = await import("@/lib/plugin/core/bootstrap")

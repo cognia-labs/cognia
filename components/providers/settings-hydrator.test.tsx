@@ -16,7 +16,8 @@ jest.mock("@/lib/db/settings", () => ({
     builtinTools: {},
     theme: "dark",
   }),
-  saveSettings: jest.fn(),
+  // Loading stores the tier aliases a new user starts with.
+  saveSettings: jest.fn(async (patch: object) => ({ id: "singleton", theme: "dark", ...patch })),
   addAlwaysAllow: jest.fn(),
   removeAlwaysAllow: jest.fn(),
 }))

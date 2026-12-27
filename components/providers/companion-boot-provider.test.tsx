@@ -1942,7 +1942,11 @@ describe("<CompanionBootProvider /> — host bindings detail", () => {
     pushObserver!({ data: { interruptId: "i1", href: "/settings" }, foreground: false })
     expect(pushMock).not.toHaveBeenCalled()
     pushObserver!({ data: { interruptId: "i1", href: "/scheduler" }, foreground: false })
-    expect(pushMock).toHaveBeenCalledWith("/scheduler")
+    expect(pushMock).toHaveBeenCalledWith("/scheduler?approval=i1")
+    // The Notification Center keeps the same link, under the source the Host named.
+    expect(
+      installPushBridgeMock.mock.calls[0][1]({ interruptId: "i1", href: "/bots", source: "system" })
+    ).toEqual({ href: "/bots?approval=i1" })
   })
 
   it("opens the request or the run a tapped workflow push is about", async () => {
