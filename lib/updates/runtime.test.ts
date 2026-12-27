@@ -112,7 +112,7 @@ beforeEach(() => {
       options?.scope?.assertActive()
       const current = settingsState.settings!
       const patch = typeof input === "function" ? input(current) : input
-      settingsState.saved.push(patch.updateCenter)
+      settingsState.saved.push(patch?.updateCenter)
       await Promise.resolve()
       return { ...current, ...patch }
     })

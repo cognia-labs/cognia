@@ -35,7 +35,6 @@ import { SELECTION_SUMMARY_PROMPT } from "@/lib/ai/generation/summarize-material
 import { CONVERSATION_SUMMARY_PROMPT } from "@/lib/ai/generation/summarizer"
 import { COMMAND_JUDGE_PROMPT } from "@/lib/ai/agent/execution/permissions/command-judge"
 import { DIFFICULTY_JUDGE_PROMPT } from "@/lib/ai/routing/difficulty-judge"
-import { ROUTER_FUSION_ROLE_PROMPTS } from "@/lib/router-fusion/prompts/role-prompts"
 import { TITLE_CHAT_PROMPT, TITLE_WORK_PROMPT } from "@/lib/ai/generation/title"
 import { DICTATION_SYSTEM_PROMPT } from "@/lib/chat/completion/dictation"
 import { ENHANCE_STYLE_PROMPTS, ENHANCE_SYSTEM_PROMPT } from "@/lib/chat/completion/enhance"
@@ -235,7 +234,6 @@ export const PROMPT_DEFINITIONS: readonly PromptDefinitionV1[] = [
   COMMAND_JUDGE_PROMPT,
   // routing
   DIFFICULTY_JUDGE_PROMPT,
-  ...Object.values(ROUTER_FUSION_ROLE_PROMPTS),
 ]
 
 const BY_ID = new Map<string, PromptDefinitionV1>()
@@ -248,6 +246,19 @@ for (const def of PROMPT_DEFINITIONS) {
 const MODULE_DEFINITIONS = new Map<string, readonly PromptDefinitionV1[]>()
 const MODULE_BY_ID = new Map<string, PromptDefinitionV1>()
 const moduleLoads = new Map<string, Promise<void>>()
+
+const LAZY_PROMPT_ENTRIES: readonly ModulePromptsEntry[] = [
+  ...MODULE_PROMPTS,
+  {
+    module: "router-fusion",
+    stage: "kernel",
+    load: async () => {
+      const { ROUTER_FUSION_ROLE_PROMPTS } =
+        await import("@/lib/router-fusion/prompts/role-prompts")
+      return { prompts: Object.values(ROUTER_FUSION_ROLE_PROMPTS) }
+    },
+  },
+]
 
 /** A module whose prompts did not join the catalog, and why. */
 export interface PromptCatalogFailure {
@@ -275,7 +286,7 @@ async function loadModulePrompts(entry: ModulePromptsEntry): Promise<void> {
  * contributes nothing; the others still join, and the next call retries it.
  */
 export async function loadPromptCatalog(
-  entries: readonly ModulePromptsEntry[] = MODULE_PROMPTS
+  entries: readonly ModulePromptsEntry[] = LAZY_PROMPT_ENTRIES
 ): Promise<{ failures: PromptCatalogFailure[] }> {
   const active = entries.filter((entry) => entry.stage !== "experimental")
   const settled = await Promise.allSettled(

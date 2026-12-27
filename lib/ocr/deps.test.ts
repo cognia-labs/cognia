@@ -26,12 +26,16 @@ jest.mock("./credentials", () => ({
   createOcrCredentialsResolver: () => sentinelResolver,
 }))
 
+let mockAppSettings: Record<string, unknown> = {}
+jest.mock("@/lib/db/settings", () => ({ getSettings: async () => mockAppSettings }))
+
 function setUserAgent(ua: string) {
   Object.defineProperty(globalThis.navigator, "userAgent", { value: ua, configurable: true })
 }
 
 beforeEach(() => {
   mockPlatform = "web"
+  mockAppSettings = {}
   ;(transport.call as jest.Mock).mockReset()
 })
 
@@ -99,6 +103,67 @@ describe("buildOcrDeps", () => {
     expect(deps.attachmentResolver).toBe(attachmentResolver)
     expect(deps.onResult).toBe(onResult)
     expect(deps.runtimeStatus).toBe(runtimeStatus)
+  })
+})
+
+describe("the data policy", () => {
+  const cloud = (id: string) =>
+    ({
+      id,
+      category: "llm-vision",
+      credentialKeys: [],
+      reusesMainProviderKey: id.endsWith("-vision"),
+    }) as unknown as OcrProvider
+  const connected = (...ids: string[]) =>
+    jest.fn(async () => ({
+      secrets: {},
+      getMainProviderConnection: async (id: string) =>
+        ids.includes(id) ? { apiKey: `FAKE-${id}` } : null,
+    }))
+
+  it("keeps automatic selection off a provider it rules out", async () => {
+    mockAppSettings = { autoRouting: { dataPolicy: { locality: "local-only" } } }
+    const { allowsProvider } = buildOcrDeps({
+      credentialsResolver: connected("openai", "google"),
+    })
+    expect(await allowsProvider?.(cloud("openai-vision"))).toBe(false)
+    expect(await allowsProvider?.(cloud("aws-textract"))).toBe(false)
+    expect(await allowsProvider?.({ id: "tesseract-wasm", category: "local" } as OcrProvider)).toBe(
+      true
+    )
+
+    mockAppSettings = { autoRouting: { excludedProviders: ["google"] } }
+    expect(await allowsProvider?.(cloud("gemini-vision"))).toBe(false)
+    expect(await allowsProvider?.(cloud("openai-vision"))).toBe(true)
+  })
+
+  it("asks about the provider that supplies the key, not about its other id", async () => {
+    mockAppSettings = {
+      autoRouting: { dataPolicy: { locality: "any", allowedProviderIds: ["google"] } },
+    }
+    const allows = (...ids: string[]) =>
+      buildOcrDeps({ credentialsResolver: connected(...ids) }).allowsProvider?.(
+        cloud("gemini-vision")
+      )
+    expect(await allows("google")).toBe(true)
+    // The engine would send to the first one connected, which is not allowed.
+    expect(await allows("gemini", "google")).toBe(false)
+    expect(await allows()).toBe(false)
+  })
+
+  it("does not bind the default or the cloud fallback chosen in the OCR settings", async () => {
+    mockAppSettings = { autoRouting: { dataPolicy: { locality: "local-only" } } }
+    const { allowsProvider } = buildOcrDeps({
+      settings: {
+        ...DEFAULT_OCR_SETTINGS,
+        defaultProviderId: "openai-vision",
+        cloudFallbackProviderId: "aws-textract",
+      },
+      credentialsResolver: connected("openai", "anthropic"),
+    })
+    expect(await allowsProvider?.(cloud("openai-vision"))).toBe(true)
+    expect(await allowsProvider?.(cloud("aws-textract"))).toBe(true)
+    expect(await allowsProvider?.(cloud("anthropic-vision"))).toBe(false)
   })
 })
 

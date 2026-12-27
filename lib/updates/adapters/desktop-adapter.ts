@@ -19,6 +19,7 @@ import type { UpdateCandidate } from "@cognia/agent-config-types"
 import { APP_VERSION } from "@/lib/app-version"
 import { detectOsFamily, type OsFamily } from "@/lib/platform/os"
 import { isTauri } from "@/lib/tauri"
+import { askAboutProcessesAtQuit } from "@/lib/tauri/process-handover"
 
 import type {
   UpdateAdapter,
@@ -46,6 +47,7 @@ export interface DesktopAdapterDeps {
   installUpdate?: typeof import("@/lib/tauri/updater").installUpdate
   relaunchApp?: typeof import("@/lib/tauri/updater").relaunchApp
   openExternal?: (url: string) => Promise<void>
+  askAboutProcessesAtQuit?: () => Promise<void>
   /** Platform triple used to filter catalog entries. */
   target?: string
 }
@@ -185,6 +187,7 @@ export function createDesktopAdapter(deps: DesktopAdapterDeps = {}): UpdateAdapt
         }
         const open = deps.openExternal ?? (await import("@/lib/tauri/opener")).openExternal
         await open(url)
+        await (deps.askAboutProcessesAtQuit ?? askAboutProcessesAtQuit)()
         return { state: "awaiting-store", externalUrl: url }
       }
 

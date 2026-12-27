@@ -119,6 +119,7 @@ const squad = z.strictObject({
   squadId: text,
   kind: z.literal("squad"),
   runId: text,
+  report: text.optional(),
   status: z.enum([
     "queued",
     "running",

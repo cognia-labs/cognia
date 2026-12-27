@@ -113,14 +113,71 @@ export async function handoffSessionToLocal(
   }
   const snapshotted = transitionManagedWorktree(context, "snapshotted", Date.now())
   await updateSession(sessionId, {
-    executionContext: { ...snapshotted, location: "local" },
+    executionContext: clearManagedToLocalContext(snapshotted),
   })
   return outcome
 }
 
+/**
+ * Transition a managed-worktree `SessionExecutionContext` back to local
+ * execution cleanly (FE02): resets `location`, `execution.mode`, clears stale
+ * `aliasPath` / `bundleId` / `worktreePath` so UI chips, Setup, and cwd
+ * resolution immediately point at the local checkout instead of the departed
+ * worktree.
+ */
+function clearManagedToLocalContext(
+  context: ReturnType<typeof transitionManagedWorktree>
+): ReturnType<typeof transitionManagedWorktree> {
+  const { execution, worktreePath, taskWorkspace } = context
+  const { runId, bundleTurnId } = taskWorkspace
+  const primary = execution?.roots.find((root) => root.role === "primary")
+  const localRoot =
+    context.workspaceBinding?.kind === "managed"
+      ? context.managedWorkspace?.localRoot
+      : context.projectRoot
+  return {
+    ...context,
+    location: "local",
+    taskWorkspace: {
+      ...taskWorkspace,
+      handoff: { execution, worktreePath, runId, bundleTurnId },
+    },
+    worktreePath: undefined,
+    execution: execution
+      ? {
+          ...execution,
+          mode: "local",
+          bundleId: undefined,
+          roots: localRoot
+            ? [
+                {
+                  logicalRootId: primary?.logicalRootId ?? context.rootId ?? "primary",
+                  role: "primary",
+                  aliasPath: localRoot,
+                },
+              ]
+            : [],
+        }
+      : undefined,
+  }
+}
+
+function managedBeforeHandoff(context: SessionExecutionContext): SessionExecutionContext {
+  const { handoff, ...taskWorkspace } = context.taskWorkspace
+  if (!handoff) return { ...context, location: "managedWorktree" }
+  const { execution, worktreePath, runId, bundleTurnId } = handoff
+  return {
+    ...context,
+    location: "managedWorktree",
+    execution,
+    worktreePath,
+    taskWorkspace: { ...taskWorkspace, runId, bundleTurnId },
+  }
+}
+
 export async function undoSessionHandoff(sessionId: string, now = Date.now()) {
   const session = await getSession(sessionId)
-  const context = session?.executionContext
+  const context = session?.executionContext && managedBeforeHandoff(session.executionContext)
   const bundleId = context?.execution?.bundleId
   const bundleTurnId = context?.taskWorkspace.bundleTurnId
   if (bundleId || bundleTurnId) {
@@ -129,9 +186,8 @@ export async function undoSessionHandoff(sessionId: string, now = Date.now()) {
     }
     const outcome = await undoWorkspaceBundleHandoff(bundleId, bundleTurnId)
     if (outcome.state === "active" && outcome.conflicts.length === 0) {
-      const managed = { ...context, location: "managedWorktree" as const }
       await updateSession(sessionId, {
-        executionContext: transitionManagedWorktree(managed, "ready", now),
+        executionContext: transitionManagedWorktree(context, "ready", now),
       })
     }
     return outcome
@@ -140,9 +196,8 @@ export async function undoSessionHandoff(sessionId: string, now = Date.now()) {
   if (!context || !runId) throw new Error("Session has no handoff to undo")
   const outcome = await undoTaskWorkspace(runId)
   if (outcome.state === "reverted") {
-    const managed = { ...context, location: "managedWorktree" as const }
     await updateSession(sessionId, {
-      executionContext: transitionManagedWorktree(managed, "ready", now),
+      executionContext: transitionManagedWorktree(context, "ready", now),
     })
   }
   return outcome
@@ -152,11 +207,7 @@ export async function restoreSessionSnapshot(sessionId: string, runId: string, n
   const session = await getSession(sessionId)
   const context = session?.executionContext
   if (!context) throw new Error("Session has no Task Workspace snapshot to restore")
-  const restoring = transitionManagedWorktree(
-    { ...context, location: "managedWorktree" },
-    "restoring",
-    now
-  )
+  const restoring = transitionManagedWorktree(managedBeforeHandoff(context), "restoring", now)
   await updateSession(sessionId, { executionContext: restoring })
   try {
     const run = await restoreTaskWorkspaceSnapshot(runId)
@@ -206,12 +257,16 @@ export async function resolveSessionHandoffConflict(
     const previous = await getBundleHandoffOutcome(bundleTurnId)
     if (!previous) throw new Error("Managed workspace Bundle has no persisted handoff")
     const retried = await retryWorkspaceBundleHandoff(bundleId, previous.request)
+    const nextContext = transitionManagedWorktree(
+      context,
+      retried.outcome.state === "conflict" ? "conflict" : "ready",
+      now
+    )
     await updateSession(sessionId, {
-      executionContext: transitionManagedWorktree(
-        context,
-        retried.outcome.state === "conflict" ? "conflict" : "ready",
-        now
-      ),
+      executionContext:
+        retried.outcome.state === "conflict"
+          ? nextContext
+          : clearManagedToLocalContext(nextContext),
     })
     return retried.outcome
   }
@@ -223,12 +278,16 @@ export async function resolveSessionHandoffConflict(
     selection,
     allowIrreversible
   )
+  const resolvedContext = transitionManagedWorktree(
+    context,
+    outcome.state === "conflict" ? "conflict" : "ready",
+    now
+  )
   await updateSession(sessionId, {
-    executionContext: transitionManagedWorktree(
-      context,
-      outcome.state === "conflict" ? "conflict" : "ready",
-      now
-    ),
+    executionContext:
+      outcome.state === "conflict" || resolution === "keepCurrent"
+        ? resolvedContext
+        : clearManagedToLocalContext(resolvedContext),
   })
   return outcome
 }

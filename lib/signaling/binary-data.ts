@@ -21,6 +21,8 @@
 
 import { Inflate, deflateSync, inflateSync } from "fflate"
 
+import { base64UrlToBytes } from "@/lib/utils/base64"
+
 import type { PeerRole } from "./types"
 
 export const BINARY_DATA_MAGIC = 0xc1
@@ -439,16 +441,6 @@ const BYTE_TO_CHANNEL: Record<number, RelayMuxChannelLabel> = {
   2: "cognia.rfb",
 }
 
-function b64UrlToBytes(b64: string): Uint8Array {
-  if (!b64) return new Uint8Array(0)
-  if (typeof Buffer !== "undefined") return new Uint8Array(Buffer.from(b64, "base64url"))
-  const padded = b64.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (b64.length % 4)) % 4)
-  const bin = atob(padded)
-  const out = new Uint8Array(bin.length)
-  for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i)
-  return out
-}
-
 /**
  * Encode a `RelayMuxFrame` into compact binary (zero Base64) matching Rust
  * `cognia_companion_connectivity::signaling::binary_data::encode_binary_mux_frame`.
@@ -465,7 +457,7 @@ export function encodeBinaryMuxFrame(frame: RelayMuxFrame): Uint8Array {
       return out
     }
     case "data": {
-      const raw = frame.raw ?? b64UrlToBytes(frame.b64 ?? "")
+      const raw = frame.raw ?? base64UrlToBytes(frame.b64 ?? "")
       const out = new Uint8Array(14 + raw.byteLength)
       const view = new DataView(out.buffer)
       out[0] = BINARY_MUX_OP_DATA

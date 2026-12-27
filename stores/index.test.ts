@@ -60,18 +60,16 @@ describe("stores root barrel — synthetic adapters", () => {
             shellAdvanced: false,
           },
           defaultModel: "claude-haiku",
-          apiKey: "sk-test",
         },
       })
       expect(useSessionStore.getState().getActiveSession()).toEqual({
         id: "session-xyz",
         provider: "anthropic",
         model: "claude-haiku",
-        apiKey: "sk-test",
       })
     })
 
-    it("leaves model and apiKey undefined when settings is null", () => {
+    it("leaves the model undefined when settings is null", () => {
       jest.spyOn(useArtifactStore, "getState").mockReturnValue({
         currentSessionId: "session-1",
       } as unknown as ReturnType<typeof useArtifactStore.getState>)
@@ -80,7 +78,6 @@ describe("stores root barrel — synthetic adapters", () => {
         id: "session-1",
         provider: "anthropic",
         model: undefined,
-        apiKey: undefined,
       })
     })
   })

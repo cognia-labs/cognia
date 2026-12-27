@@ -6,6 +6,7 @@ import { act, render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import type { RouterFusionRunSummary } from "@cognia/agent-config-types"
 
+import { useFusionCollabStore } from "@/stores/chat/fusion-collab-store"
 import { useFusionProgressStore } from "@/stores/chat/fusion-progress-store"
 
 import { RouterFusionProgressCard } from "./router-fusion-progress-card"
@@ -38,7 +39,10 @@ const summary: RouterFusionRunSummary = {
   },
 }
 
-beforeEach(() => useFusionProgressStore.setState({ bySession: {} }))
+beforeEach(() => {
+  useFusionProgressStore.setState({ bySession: {} })
+  useFusionCollabStore.setState({ bySession: {} })
+})
 
 describe("RouterFusionProgressCard", () => {
   it("[ACC:OFF-02] renders nothing without a fusion run in flight", () => {
@@ -77,5 +81,87 @@ describe("RouterFusionProgressCard", () => {
 
     act(() => useFusionProgressStore.getState().clear("s1"))
     expect(screen.queryByTestId("router-fusion-progress")).toBeNull()
+  })
+
+  it("renders the live Plan-Execute collaboration strip, expands role-split usage, and dismisses after settlement", async () => {
+    const user = userEvent.setup()
+    useFusionCollabStore.getState().applyEvent("s1", {
+      mode: "plan_execute",
+      event: "phase_changed",
+      phase: "execute",
+      activeRole: "executor",
+      reason: "handoff",
+      handoffCount: 1,
+      allowedPaths: ["src/search/store.ts"],
+      roleUsage: {
+        planner: {
+          calls: 1,
+          inputTokens: 1200,
+          outputTokens: 200,
+          cacheReadTokens: 800,
+          cacheWriteTokens: 0,
+          missingUsageCalls: 0,
+          providerId: "anthropic",
+          model: "claude-opus",
+        },
+        executor: {
+          calls: 3,
+          inputTokens: 4200,
+          outputTokens: 600,
+          cacheReadTokens: 2500,
+          cacheWriteTokens: 0,
+          missingUsageCalls: 1,
+          providerId: "openai",
+          model: "gpt-5-mini",
+        },
+      },
+    })
+
+    render(<RouterFusionProgressCard sessionId="s1" />)
+    const strip = screen.getByTestId("router-fusion-collab-strip")
+    expect(strip).toHaveAttribute("data-mode", "plan_execute")
+    expect(strip).toHaveAttribute("data-active", "true")
+    expect(strip).toHaveTextContent("Balanced · Plan-Execute · Economic executor working")
+    expect(strip).toHaveTextContent("Handed off to executor")
+    expect(screen.queryByTestId("router-fusion-collab-dismiss")).toBeNull()
+
+    await user.click(screen.getByTestId("router-fusion-collab-usage-trigger"))
+    const details = await screen.findByTestId("router-fusion-collab-usage-details")
+    expect(details).toHaveTextContent("Planner")
+    expect(details).toHaveTextContent("anthropic / claude-opus")
+    expect(details).toHaveTextContent("800 cached")
+    expect(details).toHaveTextContent("Executor")
+    expect(details).toHaveTextContent("1 unbilled / estimated call")
+    expect(details).toHaveTextContent("src/search/store.ts")
+
+    act(() =>
+      useFusionCollabStore.getState().applyEvent("s1", {
+        mode: "plan_execute",
+        event: "turn_summary",
+      })
+    )
+    expect(screen.getByTestId("router-fusion-collab-strip")).toHaveAttribute("data-active", "false")
+    expect(screen.getByTestId("router-fusion-collab-strip")).toHaveTextContent("Completed")
+    await user.click(screen.getByTestId("router-fusion-collab-dismiss"))
+    expect(screen.queryByTestId("router-fusion-collab-strip")).toBeNull()
+  })
+
+  it("renders aborted/failed terminal states distinctly and surfaces requestedScopeExpansion", () => {
+    useFusionCollabStore.getState().applyEvent("s2", {
+      mode: "plan_execute",
+      event: "phase_changed",
+      phase: "plan",
+      activeRole: "planner",
+      reason: "handback_active",
+      requestedScopeExpansion: ["src/cache/store.ts"],
+    })
+    const { rerender } = render(<RouterFusionProgressCard sessionId="s2" />)
+    expect(screen.getByTestId("router-fusion-collab-strip")).toHaveTextContent(
+      "Requested scope expansion: src/cache/store.ts"
+    )
+    act(() => useFusionCollabStore.getState().settle("s2", "failed", "error"))
+    rerender(<RouterFusionProgressCard sessionId="s2" />)
+    expect(screen.getByTestId("router-fusion-collab-strip")).toHaveTextContent("Ended with error")
+    expect(screen.getByTestId("router-fusion-collab-strip")).not.toHaveTextContent("Completed")
   })
 })

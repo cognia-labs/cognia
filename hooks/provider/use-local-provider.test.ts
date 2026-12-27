@@ -173,6 +173,46 @@ describe("useLocalProvider — initial state and refresh", () => {
   })
 })
 
+describe("useLocalProvider — an answer for an earlier connection", () => {
+  type Args = Parameters<typeof useLocalProvider>[0]
+
+  /** Mount, let the first request hang, change the arguments, then let it answer. */
+  async function answerLate(change: Partial<Args> | "unmount") {
+    let answer!: (models: LocalModelInfo[]) => void
+    listModels.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)))
+    listModels.mockImplementation(() => new Promise(() => {}))
+    const onModelsDiscovered = jest.fn()
+    const initialProps: Args = {
+      providerId: "ollama",
+      baseUrl: "http://old",
+      apiKey: "fake-old",
+      onModelsDiscovered,
+    }
+    const hook = renderHook((props: Args) => useLocalProvider(props), { initialProps })
+    await waitFor(() => expect(listModels).toHaveBeenCalledTimes(1))
+    if (change === "unmount") hook.unmount()
+    else hook.rerender({ ...initialProps, ...change })
+    await act(async () => answer([{ id: "of-the-old-one" } as LocalModelInfo]))
+    return { onModelsDiscovered, result: hook.result }
+  }
+
+  it.each([
+    ["the base URL", { baseUrl: "http://new" }],
+    ["the key", { apiKey: "fake-new" }],
+    ["the headers", { customHeaders: { "x-tenant-id": "b" } }],
+    ["the engine", { providerId: "lmstudio" as const }],
+  ])("reports nothing after %s changed", async (_what, change) => {
+    const { onModelsDiscovered, result } = await answerLate(change)
+    expect(onModelsDiscovered).not.toHaveBeenCalled()
+    expect(result.current.models).toEqual([])
+  })
+
+  it("reports nothing after the hook unmounted", async () => {
+    const { onModelsDiscovered } = await answerLate("unmount")
+    expect(onModelsDiscovered).not.toHaveBeenCalled()
+  })
+})
+
 describe("useLocalProvider — testServer", () => {
   it("returns null and skips service when baseUrl is missing", async () => {
     const { result } = renderHook(() => useLocalProvider({ providerId: "ollama" }))

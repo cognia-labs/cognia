@@ -37,6 +37,7 @@ import { useStoredModeChoices } from "@/hooks/agent/use-preset-catalog"
 import type { Character, Skill, Team, SendOptions } from "@cognia/agent-config-types"
 import type { ScheduledTaskType } from "@/types/scheduler"
 import { cn } from "@/lib/utils"
+import { ModelField } from "@/components/shared/model-field"
 import { ToolPicker } from "./tool-picker"
 import { McpPicker } from "./mcp-picker"
 import { BuiltinToolsToggles } from "./builtin-tools-toggles"
@@ -270,14 +271,25 @@ export function ChatPayloadEditor({
       {/* Model + Effort + Max turns */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
         <div className="space-y-2">
-          <Label className="text-sm font-medium">{t("payload.model")}</Label>
-          <Input
-            value={draft.model ?? ""}
-            onChange={(e) => update("model", e.target.value || undefined)}
-            placeholder={t("payload.modelPlaceholder")}
+          <Label className="text-sm font-medium" htmlFor={`${testId}-model`}>
+            {t("payload.model")}
+          </Label>
+          <ModelField
+            id={`${testId}-model`}
+            label={t("payload.model")}
+            provider={draft.provider}
+            model={draft.model}
+            emptyLabel={t("payload.modelInherit")}
+            offersRouting
+            onChange={(choice) =>
+              onDraftChange({
+                ...draft,
+                model: choice?.modelId,
+                provider: choice?.providerId || undefined,
+              })
+            }
             disabled={disabled}
-            className="h-10 font-mono text-sm"
-            data-testid={`${testId}-model-input`}
+            className="h-10"
           />
         </div>
         <div className="space-y-2">

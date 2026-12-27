@@ -35,6 +35,8 @@ import {
   undoSessionHandoff,
 } from "./handoff"
 
+import { resolveSessionWorkspaceRoot } from "./session-execution-context"
+
 const managed = {
   id: "session-1",
   executionContext: {
@@ -312,6 +314,24 @@ it("supports exact undo and historical restoration", async () => {
       }),
     })
   )
+})
+
+it.each(["apply", "retry"])("round-trips persisted Bundle handoff after %s", async (path) => {
+  getSessionMock.mockResolvedValueOnce(managedBundle)
+  if (path === "apply") await handoffSessionToLocal("session-1")
+  else await resolveSessionHandoffConflict("session-1", "retryMerge")
+  const local = structuredClone(updateSessionMock.mock.calls.at(-1)![1].executionContext)
+  getSessionMock.mockResolvedValueOnce({ ...managedBundle, executionContext: local })
+  await undoSessionHandoff("session-1", 20)
+  expect(undoBundleMock).toHaveBeenCalledWith("bundle-1", "bundle-turn-1")
+  expect(undoMock).not.toHaveBeenCalled()
+  expect(local.execution.mode).toBe("local")
+  expect(local.execution.bundleId).toBeUndefined()
+  expect(resolveSessionWorkspaceRoot(local)).toBe("/repo")
+  const restored = updateSessionMock.mock.calls.at(-1)![1].executionContext
+  expect(restored.execution).toEqual(managedBundle.executionContext.execution)
+  expect(restored.location).toBe("managedWorktree")
+  expect(restored.taskWorkspace).toEqual(managedBundle.executionContext.taskWorkspace)
 })
 
 it("undoes a Bundle handoff in one host transaction and never through the primary run", async () => {

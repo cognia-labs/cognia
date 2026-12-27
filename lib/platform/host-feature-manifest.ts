@@ -481,11 +481,14 @@ export const ALWAYS_ON_PLUGIN_TRANSFER_HOST_OPERATIONS = Object.freeze([
 /**
  * What a paired device may ask of this host's plugin packages. An update is
  * an install of the newer commit; a rollback has no remote form, because
- * nothing lists the backups a device could choose from.
+ * nothing lists the backups a device could choose from. The trust commands
+ * read and change whether this host runs a plugin's unsandboxed code.
  */
 export const PLUGIN_PACKAGE_HOST_OPERATIONS = Object.freeze([
   "plugin_install_from_github",
   "plugin_uninstall",
+  "plugin_frontend_trust_get",
+  "plugin_frontend_trust_set",
 ] as const)
 
 /**
@@ -993,7 +996,8 @@ export function buildLocalHostFeatureManifest({
       version: 1,
       operations: ["discovery_read", "discovery_mutate", "mcp_sign_in"],
     }
-    // Both hosts apply a device's request through `host-package-change.ts`.
+    // Both hosts apply a device's request through `host-package-change.ts`
+    // and `host-frontend-trust.ts`.
     features["plugins.packages"] = {
       version: 1,
       operations: [...PLUGIN_PACKAGE_HOST_OPERATIONS],

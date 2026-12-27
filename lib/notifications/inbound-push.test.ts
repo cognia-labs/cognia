@@ -195,10 +195,14 @@ describe("installPushNotificationBridge", () => {
     )
   })
 
-  it("files a push that carries ids only under the topic its owner names", async () => {
+  it("files a push under the topic the owner of its ids names", async () => {
     const observer = jest.fn()
     const topicOf = jest.fn((data: PushDelivery["data"]) =>
-      data?.runId ? { source: "workflow" as const, href: "/workflows?form=hir-1" } : null
+      data?.interruptId
+        ? { href: "/bots?approval=i-1" }
+        : data?.runId
+          ? { source: "workflow" as const, href: "/workflows?form=hir-1" }
+          : null
     )
     await installPushNotificationBridge(observer, topicOf)
     const handler = mockSubscribe.mock.calls[0][0] as (d: PushDelivery) => void
@@ -222,10 +226,10 @@ describe("installPushNotificationBridge", () => {
     )
     expect(observer).toHaveBeenLastCalledWith(tap)
 
-    // What the Host did name stands.
-    handler(delivery({ id: "2", data: { runId: "run-1", source: "scheduler", href: "/inbox" } }))
+    // The entry replaces the page the Host named; the source it named stands.
+    handler(delivery({ id: "2", data: { interruptId: "i-1", source: "system", href: "/bots" } }))
     expect(mockNotify).toHaveBeenLastCalledWith(
-      expect.objectContaining({ source: "scheduler", href: "/inbox" }),
+      expect.objectContaining({ source: "system", href: "/bots?approval=i-1" }),
       expect.anything()
     )
 

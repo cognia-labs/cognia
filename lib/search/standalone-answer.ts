@@ -4,9 +4,9 @@
 // keeps the historical `@/lib/search/standalone-answer` specifier stable and
 // supplies the app's `StandaloneAnswerDeps`:
 //  - config from the settings store (search-provider keys + result cap);
-//  - the answer-synthesis model through the same standalone transport seam
-//    the BYOK chat engine uses: `resolveStandaloneProvider` (provider+key
-//    from local settings) + `createFeatureProviderModel` with
+//  - the answer-synthesis model `resolveBackgroundConnection` picks (the app
+//    default pair, under the data policy), through the standalone transport the
+//    BYOK chat engine uses: `createFeatureProviderModel` with
 //    `getStreamingFetch()` (native WebView fetch, bypasses CapacitorHttp
 //    buffering) and `browserDirectHeaders()` (the Anthropic browser-direct
 //    CORS opt-in);
@@ -29,7 +29,7 @@ import {
 
 import { ledgeredGenerationSeam } from "@/lib/ai/ledgered-generation-seam"
 import { createFeatureProviderModel } from "@/lib/ai/provider-consumption"
-import { resolveStandaloneProvider } from "@/lib/ai/chat/resolve-standalone-provider"
+import { resolveBackgroundConnection } from "@/lib/ai/background-model"
 import { browserDirectHeaders, getStreamingFetch } from "@/lib/runtime/streaming-fetch"
 import { searchWithAppSettings } from "./configured-search"
 import { hasNoLeakingPii, redactText } from "@cognia/redact"
@@ -105,13 +105,15 @@ export async function runStandaloneSearchAnswer(
         }
       },
       resolveModel: () => {
-        const settings = useSettingsStore.getState().settings
-        const resolution = resolveStandaloneProvider(settings)
-        if (resolution.kind !== "resolved") return null
-        resolvedProviderId = resolution.providerId
-        return createFeatureProviderModel(resolution, {
+        const connection = resolveBackgroundConnection({
+          settings: useSettingsStore.getState().settings,
+          featureId: STANDALONE_SEARCH_ANSWER_FEATURE,
+        })
+        if (connection.kind === "refused") return null
+        resolvedProviderId = connection.providerId
+        return createFeatureProviderModel(connection, {
           fetch: getStreamingFetch(),
-          headers: browserDirectHeaders(resolution.protocol),
+          headers: browserDirectHeaders(connection.protocol),
         })
       },
       resolveGenerate: () =>

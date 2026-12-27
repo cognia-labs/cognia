@@ -309,6 +309,17 @@ describe("Binary relay data lane", () => {
       b64: Buffer.from(raw).toString("base64url"),
     })
     expect(legacyWire).toEqual(dataWire)
+    // The `Buffer` of a browser bundle knows no "base64url".
+    const b64 = Buffer.from(raw).toString("base64url")
+    const nodeBuffer = globalThis.Buffer
+    globalThis.Buffer = jest.requireActual<{ Buffer: typeof Buffer }>(
+      "next/dist/compiled/buffer"
+    ).Buffer
+    try {
+      expect(encodeBinaryMuxFrame({ op: "data", streamId: 5, seq: 77, b64 })).toEqual(dataWire)
+    } finally {
+      globalThis.Buffer = nodeBuffer
+    }
 
     const credit = { op: "credit" as const, streamId: 5, bytes: 65_536 }
     const creditWire = encodeBinaryMuxFrame(credit)

@@ -16,25 +16,25 @@ jest.mock("next/link", () => ({
   ),
 }))
 jest.mock("sonner", () => ({ toast: { error: jest.fn() } }))
-jest.mock("@/components/shared/model-select", () => ({
-  ModelSelect: ({
+jest.mock("@/components/shared/model-field", () => ({
+  ModelField: ({
+    label,
     model,
-    provider,
-    onSelect,
+    onChange,
   }: {
-    model: string
-    provider: string
-    onSelect: (choice: { providerId: string; modelId: string }) => void
+    label: string
+    model?: string
+    onChange: (choice: { providerId: string; modelId: string } | null) => void
   }) => (
-    <button
-      type="button"
-      data-testid="model-select-stub"
-      data-model={model}
-      data-provider={provider}
-      onClick={() => onSelect({ providerId: "openai", modelId: "gpt-5" })}
-    >
-      {model}
-    </button>
+    <>
+      <button
+        type="button"
+        aria-label={label}
+        data-model={model ?? ""}
+        onClick={() => onChange({ providerId: "openai", modelId: "gpt-5" })}
+      />
+      <button type="button" aria-label={`${label}: clear`} onClick={() => onChange(null)} />
+    </>
   ),
 }))
 jest.mock("@/lib/project-coordinator/user-actions", () => ({
@@ -203,10 +203,9 @@ describe("WorkspaceCoordinationSection", () => {
     const user = userEvent.setup()
     settingsState.settings = { defaultModel: "claude-sonnet-5", defaultProvider: "anthropic" }
     const { current, rerender } = mount({ enabled: true })
-    const threads = screen.getByTestId("project-model-threads")
-    const picker = threads.querySelector("[data-testid=model-select-stub]") as HTMLElement
-    // Unset shows what the next conversation will really use: the app default.
-    expect(picker).toHaveAttribute("data-model", "claude-sonnet-5")
+    const picker = screen.getByRole("button", { name: "Threads model" })
+    // An unset row does not pretend the app default was chosen for it.
+    expect(picker).toHaveAttribute("data-model", "")
     fireEvent.click(picker)
     expect(current().coordinator?.model).toEqual({
       threads: { modelId: "gpt-5", providerId: "openai" },
@@ -222,7 +221,7 @@ describe("WorkspaceCoordinationSection", () => {
     })
 
     rerender(<WorkspaceCoordinationSection project={current()} />)
-    fireEvent.click(screen.getByTestId("project-model-threads-reset"))
+    fireEvent.click(screen.getByRole("button", { name: "Threads model: clear" }))
     expect(current().coordinator?.model).toEqual({ threads: { effort: "high" } })
 
     rerender(<WorkspaceCoordinationSection project={current()} />)

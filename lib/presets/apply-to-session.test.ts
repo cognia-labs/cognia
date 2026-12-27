@@ -100,6 +100,24 @@ describe("buildPresetApplicationPlan — overwrite-all", () => {
   })
 })
 
+describe("a preset's provider", () => {
+  const preset = makePreset({ model: "claude-x", providerId: "gw" })
+
+  it("goes wherever its model goes", () => {
+    const plan = (session: Parameters<typeof makeSession>[0]) =>
+      buildPresetApplicationPlan(preset, makeSession(session), "fill-empty").sessionPatch
+    expect(plan({})).toMatchObject({ model: "claude-x", providerId: "gw" })
+    expect(plan({ model: "claude-y" })).not.toHaveProperty("providerId")
+    expect(buildAutoApplySessionPatch(preset, {})).toMatchObject({
+      model: "claude-x",
+      providerId: "gw",
+    })
+    expect(buildAutoApplySessionPatch(preset, { model: "claude-y" })).not.toHaveProperty(
+      "providerId"
+    )
+  })
+})
+
 describe("buildPresetApplicationPlan — fill-empty", () => {
   it("only writes fields the session left empty", () => {
     const plan = buildPresetApplicationPlan(

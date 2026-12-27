@@ -7,7 +7,46 @@ jest.mock("@/hooks/agent/use-preset-catalog", () => ({
   useStoredModeChoices: () => [{ id: "plugin:work", name: "Work", source: "plugin" }],
 }))
 
+jest.mock("@/components/shared/model-field", () => ({
+  ModelField: (props: {
+    label: string
+    model?: string
+    emptyLabel: string
+    onChange: (choice: { providerId: string; modelId: string } | null) => void
+  }) => (
+    <>
+      <button onClick={() => props.onChange({ providerId: "openai", modelId: "gpt-5" })}>
+        {props.model ?? props.emptyLabel}
+      </button>
+      <button onClick={() => props.onChange(null)}>clear model</button>
+    </>
+  ),
+}))
+
 describe("ChatPayloadEditor", () => {
+  it("stores the model with its provider, and clears both", async () => {
+    const user = userEvent.setup()
+    const onDraftChange = jest.fn()
+    render(
+      <ChatPayloadEditor
+        taskType="chat"
+        draft={{ ...EMPTY_CHAT_LIKE_DRAFT }}
+        onDraftChange={onDraftChange}
+        charactersForTesting={[]}
+        skillsForTesting={[]}
+        teamsForTesting={[]}
+      />
+    )
+    await user.click(screen.getByRole("button", { name: "Same as the agent" }))
+    expect(onDraftChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({ model: "gpt-5", provider: "openai" })
+    )
+    await user.click(screen.getByRole("button", { name: "clear model" }))
+    expect(onDraftChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({ model: undefined, provider: undefined })
+    )
+  })
+
   it("saves the enabled host's plugin mode id", async () => {
     const user = userEvent.setup()
     const onDraftChange = jest.fn()

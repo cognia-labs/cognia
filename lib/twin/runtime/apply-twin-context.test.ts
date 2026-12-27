@@ -19,11 +19,6 @@ jest.mock("@cognia/vector/embedding", () => ({
     return { ...mockEmbeddingResult, usage: undefined }
   }),
   generateEmbeddings: jest.fn(async () => ({ embeddings: [], usage: undefined })),
-  // The twin-embedding resolver reads provider credentials through these; keep
-  // them real so a cross-provider override resolves like production.
-  embeddingProviderSettingsKey: jest.requireActual("@cognia/vector/embedding")
-    .embeddingProviderSettingsKey,
-  resolveEmbeddingApiKey: jest.requireActual("@cognia/vector/embedding").resolveEmbeddingApiKey,
 }))
 
 // The kernel embeds expansion queries through the provider-embedding module.

@@ -36,7 +36,6 @@ export interface SessionStoreLike {
     id: string | null
     provider?: string
     model?: string
-    apiKey?: string
     workingDir?: string
     title?: string
   } | null
@@ -57,7 +56,6 @@ export const useSessionStore = create<SessionStoreLike>(() => ({
       id: artifactSessionId,
       provider: "anthropic",
       model: settings?.defaultModel,
-      apiKey: settings?.apiKey,
     }
   },
 }))

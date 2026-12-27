@@ -67,6 +67,7 @@ import { buildGoalJudgeClient } from "@/lib/goal/judge-client"
 import { handleTurnComplete } from "@/lib/goal/turn-driver"
 import { getGoalRuntime } from "@/lib/goal/runtime"
 import { gateContinuation } from "@/lib/goal/pacing"
+import { turnCostAuthority } from "@/lib/usage/turn-cost-authority"
 import {
   createUnattendedPermissionResponder,
   needsApprovalSummary,
@@ -463,7 +464,7 @@ async function driveGoalLoop(
             ...(resolved.model ? { model: resolved.model } : {}),
             ...(projectId ? { projectId } : {}),
             runId: turnRun.id,
-            costAuthority: resolved.execution?.runtimeAdapter === "claude-agent-sdk",
+            costAuthority: turnCostAuthority(resolved),
           })
         )
       }

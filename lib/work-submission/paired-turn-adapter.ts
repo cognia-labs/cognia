@@ -266,7 +266,7 @@ async function ownerSpendingLimitReason(
   const provider = options?.provider
   const model = options?.model
   const gate = await import("@/lib/usage/cost-budget-gate")
-  const usesApiKeyAuth = gate.isAnthropicApiKeyAuth(options)
+  const usesApiKeyAuth = gate.isApiKeyAuth(options)
   const scope = {
     ...(provider ? { providerId: provider } : {}),
     ...(model ? { modelId: model } : {}),

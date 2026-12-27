@@ -130,11 +130,11 @@ export type LatencyTarget =
  * usable URL (a Bedrock-only setup with a malformed signaling URL).
  */
 export function resolveLatencyTarget(input: {
-  provider: ProviderResolution
+  provider: ProviderResolution | undefined
   signalingUrl: string
 }): LatencyTarget | null {
   const { provider, signalingUrl } = input
-  if (provider.kind === "resolved") {
+  if (provider?.kind === "resolved") {
     const base = restBaseOf(provider)
     if (base && isHttpUrl(base)) {
       return { kind: "provider", providerId: provider.providerId, url: base }

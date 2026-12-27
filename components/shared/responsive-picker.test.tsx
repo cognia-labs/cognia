@@ -1,7 +1,8 @@
 /**
  * @jest-environment jsdom
  */
-import { fireEvent, render, screen } from "@testing-library/react"
+import { useRef, useState } from "react"
+import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 
 import { CommandEmpty, CommandInput, CommandItem, CommandList } from "@/components/ui/command"
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
@@ -25,7 +26,7 @@ beforeEach(() => {
 })
 
 function renderPicker(
-  props: Partial<React.ComponentProps<typeof ResponsivePicker>> = {},
+  props: Partial<Omit<React.ComponentProps<typeof ResponsivePicker>, "trigger" | "anchorRef">> = {},
   onSelect = jest.fn()
 ) {
   const utils = render(
@@ -202,5 +203,43 @@ describe("ResponsivePicker trigger composition", () => {
     expect(triggers).toHaveLength(1)
     expect(triggers[0]).toHaveAttribute("aria-haspopup", "dialog")
     expect(triggers[0]).toHaveAttribute("aria-label", "pick a runtime")
+  })
+})
+
+describe("ResponsivePicker beside an element of the caller's", () => {
+  function Host() {
+    const [open, setOpen] = useState(true)
+    const anchor = useRef<HTMLButtonElement>(null)
+    return (
+      <>
+        <button ref={anchor}>more</button>
+        <button>elsewhere</button>
+        <ResponsivePicker
+          open={open}
+          onOpenChange={setOpen}
+          anchorRef={anchor}
+          title="Pick a thing"
+          testId="anchored"
+        >
+          <CommandInput placeholder="Search things" />
+          <CommandList>
+            <CommandItem value="alpha">Alpha</CommandItem>
+          </CommandList>
+        </ResponsivePicker>
+      </>
+    )
+  }
+
+  it.each([
+    ["popover", false],
+    ["drawer", true],
+  ])("adds no button of its own and gives the focus back to it: %s", async (_shell, isMobile) => {
+    useIsMobileMock.mockReturnValue(isMobile)
+    render(<Host />)
+    expect(screen.getAllByRole("button", { hidden: true })).toHaveLength(2)
+    screen.getByPlaceholderText("Search things").focus()
+    fireEvent.keyDown(screen.getByTestId("anchored"), { key: "Escape" })
+    await waitFor(() => expect(screen.queryByTestId("anchored")).toBeNull())
+    await waitFor(() => expect(screen.getByRole("button", { name: "more" })).toHaveFocus())
   })
 })

@@ -242,6 +242,10 @@ function miseStepDepsFor(route: EnvironmentHostRoute): MiseStepPlanDeps {
       route.assertCurrent()
       return readWorkspaceFile(root, relPath, undefined, route.transport)
     },
+    restricted: async (projectId) => {
+      route.assertCurrent()
+      return miseStepDeps.restricted(projectId)
+    },
   }
 }
 

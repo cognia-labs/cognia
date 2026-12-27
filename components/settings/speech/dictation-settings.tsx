@@ -24,9 +24,9 @@ import {
 
 // Keep provider catalogs off the default browser dictation path.
 const ProviderPicker = lazy(async () => {
-  const [{ ModelSelect }, { dictationGroup }, { dictationDestination, hasDictationConsent }] =
+  const [{ ModelField }, { dictationGroup }, { dictationDestination, hasDictationConsent }] =
     await Promise.all([
-      import("@/components/shared/model-select"),
+      import("@/components/shared/model-field"),
       import("@/components/shared/transcription-models"),
       import("@/lib/speech/dictation-upload"),
     ])
@@ -47,12 +47,18 @@ const ProviderPicker = lazy(async () => {
       const unavailable = prefs.providerId && prefs.modelId && !available
       return (
         <>
-          <ModelSelect
-            provider={prefs.providerId ?? ""}
-            model={prefs.modelId ?? ""}
+          <ModelField
+            label={t("model")}
+            provider={prefs.providerId}
+            model={prefs.modelId}
             adaptProviderGroup={adapt}
-            onSelect={({ providerId, modelId }) =>
-              update({ providerId, modelId, allowUpload: false })
+            emptyLabel={t("modelNone")}
+            onChange={(choice) =>
+              update({
+                providerId: choice?.providerId,
+                modelId: choice?.modelId,
+                allowUpload: false,
+              })
             }
           />
           <p className="text-xs text-muted-foreground">

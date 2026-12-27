@@ -100,16 +100,17 @@ let dispose: (() => Promise<void>) | null = null
 export type PushDeliveryObserver = (delivery: PushDelivery) => void
 
 /**
- * What a push is about when it carries ids only. The Host names a source and a
- * page on some channels; for the others the shell asks whoever owns the ids.
+ * What a push is about, read from its ids by whoever owns them. The Host names a
+ * source and a page on some channels, the page without the entry on it; what
+ * the owner says goes first.
  */
 export type PushTopicResolver = (
   data: PushDelivery["data"]
-) => { source: NotificationSource; href: string } | null
+) => { source?: NotificationSource; href?: string } | null
 
 function withTopic(delivery: PushDelivery, topicOf: PushTopicResolver | undefined): PushDelivery {
   const topic = topicOf?.(delivery.data)
-  return topic ? { ...delivery, data: { ...topic, ...delivery.data } } : delivery
+  return topic ? { ...delivery, data: { ...delivery.data, ...topic } } : delivery
 }
 
 const log = loggers.native

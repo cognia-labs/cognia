@@ -351,6 +351,7 @@ function buildSchedulerCapabilityGrant(
   }
   if (payload.model?.trim()) {
     grant.model = payload.model.trim()
+    grant.provider = payload.provider
   }
   if (payload.effort) {
     grant.effort = payload.effort
@@ -451,7 +452,7 @@ async function resolveOrCreateSession(
     kind: isTeam ? "team" : "direct",
     characterId: options.characterId,
     teamId: payload.teamId,
-    model: payload.model,
+    ...(payload.model ? { model: payload.model, providerOverride: payload.provider } : {}),
     executionContext: payload.executionContext,
     ...scheduledSessionAttribution(task, options.runId),
   })
@@ -1559,6 +1560,21 @@ async function executeScriptTask(
     return { success: false, error: "Script execution aborted before start" }
   }
 
+  // AGT08: enforce Workspace Trust before running a scheduled script against a project.
+  if (task.projectId) {
+    const [{ getAllProjects }, { isWorkspaceRestricted }] = await Promise.all([
+      import("@/lib/db/projects"),
+      import("@/lib/workspace/trust-gate"),
+    ])
+    const project = (await getAllProjects()).find((p) => p.id === task.projectId)
+    if (project && (await isWorkspaceRestricted(project))) {
+      return {
+        success: false,
+        error: "Scheduled script refused: target workspace is restricted (untrusted).",
+      }
+    }
+  }
+
   const workspaceLease = payload.working_dir
     ? await openScheduledWritableBundle(
         task,
@@ -1634,6 +1650,21 @@ async function executeExternalAgentTask(
     return { success: false, error: "External agent task aborted" }
   }
 
+  // AGT08: enforce Workspace Trust before running a scheduled external-agent task.
+  if (task.projectId) {
+    const [{ getAllProjects }, { isWorkspaceRestricted }] = await Promise.all([
+      import("@/lib/db/projects"),
+      import("@/lib/workspace/trust-gate"),
+    ])
+    const project = (await getAllProjects()).find((p) => p.id === task.projectId)
+    if (project && (await isWorkspaceRestricted(project))) {
+      return {
+        success: false,
+        error: "Scheduled external-agent task refused: target workspace is restricted (untrusted).",
+      }
+    }
+  }
+
   const timeout = payload.timeoutMs ?? task.config.timeout ?? 300_000
   let workspaceLease: Awaited<ReturnType<typeof openScheduledWritableBundle>> | null = null
   let hostRunId: string | undefined
@@ -1686,6 +1717,7 @@ async function executeExternalAgentTask(
         : null
     // An always-on Host starts the agent in the project's runtime environment
     // (ADR-0224); a refusal fails the run before anything starts.
+    let isRemotePlaced = false
     if (isHeadlessHost()) {
       const workingDirectory = workspaceLease?.primaryAlias ?? cwd
       const placement = await ensureHostAgentPlacement(
@@ -1704,6 +1736,7 @@ async function executeExternalAgentTask(
         placement.outcome.kind === "placed" &&
         placement.outcome.target?.kind === "remote"
       ) {
+        isRemotePlaced = true
         if (workspaceLease) {
           const staleLease = workspaceLease
           workspaceLease = null
@@ -1715,6 +1748,13 @@ async function executeExternalAgentTask(
           }
         }
       }
+    } else {
+      // F16: run non-chat external placement on Desktop hosts too.
+      const { placeDispatchedAgent } = await import("@/lib/sandbox/host-agent-placement")
+      await placeDispatchedAgent(payload.agentId, workspaceLease?.primaryAlias ?? cwd, manager, {
+        ...(task.projectId ? { projectId: task.projectId } : {}),
+        ...(cwd ? { projectPath: cwd } : {}),
+      })
     }
     // Mint the Host executionRuns authority row before dispatching to
     // ExternalAgentManager so `enforceExternalRunAuthority` resolves a live
@@ -1736,14 +1776,39 @@ async function executeExternalAgentTask(
     })
     hostRunId = hostRun.id
 
+    // AGT08: clamp scheduled external-agent permissionMode against the Host's
+    // configured settings ceiling so scheduled tasks cannot silently escalate
+    // to bypassPermissions, and avoid passing local host paths when remotely placed.
+    const [{ getSettings }, { deriveExternalSessionPermission }] = await Promise.all([
+      import("@/lib/db/settings"),
+      import("@/lib/ai/agent/external/policy/permission-cascade"),
+    ])
+    const hostSettings = await getSettings().catch(() => undefined)
+    const hostPermissionCeiling =
+      hostSettings?.permissionMode && hostSettings.permissionMode !== "auto"
+        ? { permissionMode: hostSettings.permissionMode }
+        : {}
+    const clampedScheduledPermission = deriveExternalSessionPermission(
+      hostPermissionCeiling,
+      payload.permissionMode ? { permissionMode: payload.permissionMode } : {}
+    )
+    const effectivePermissionMode =
+      clampedScheduledPermission.permissionMode ?? payload.permissionMode
+    const effectiveWorkingDirectory = isRemotePlaced
+      ? undefined
+      : (workspaceLease?.primaryAlias ?? cwd)
+
     dispatched = true
     const result = await executeOnExternalAgent(
       payload.prompt,
       bindPersonalEgressOptions(
         {
           agentId: payload.agentId,
-          permissionMode: payload.permissionMode,
-          workingDirectory: workspaceLease?.primaryAlias ?? cwd,
+          permissionMode: effectivePermissionMode,
+          ...(effectiveWorkingDirectory ? { workingDirectory: effectiveWorkingDirectory } : {}),
+          ...(clampedScheduledPermission.permissionMode
+            ? { permissionCeiling: clampedScheduledPermission }
+            : {}),
           timeout,
           signal,
           onExecutorStopped: () => confirmExecutorStop(),

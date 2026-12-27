@@ -38,7 +38,7 @@ import { codeServerClient } from "@/lib/codeserver/client"
 import { COMPANION_CONTRACT_VERSION } from "@/lib/tauri/command-descriptors"
 import { onHostBrainChange, onHostContractChange } from "@/lib/tauri/companion-contract"
 import { nextHostVersionState, type HostVersionState } from "@/lib/remote-host/host-version"
-import { CompanionTransport } from "@/lib/tauri/transport-companion"
+import { CompanionTransport, retainedRouteTransport } from "@/lib/tauri/transport-companion"
 import { transport } from "@/lib/tauri/transport-instance"
 import { setActiveRemoteEndpoint, setActiveRemoteTransport } from "@/lib/tauri/transport-routing"
 import { importSigningPrivateKey } from "@/lib/signaling/crypto"
@@ -806,7 +806,11 @@ export const useRemoteHostStore = create<RemoteHostState>()(
         const captured = host.config
         const configProvider = (): CompanionConfig =>
           get().hosts.find((h) => h.id === id)?.config ?? captured
-        setActiveRemoteTransport(transportFactory(configProvider))
+        // A console or a probe may already hold this pairing's connection. A
+        // second one would close it, or be closed by it, over the relay.
+        setActiveRemoteTransport(
+          retainedRouteTransport(captured) ?? transportFactory(configProvider)
+        )
         setActiveRemoteEndpoint({
           remoteHost: { id: host.id, label: host.label },
           baseUrl: host.config.baseUrl,

@@ -16,7 +16,7 @@
  * now call the service that was sitting there the entire time.
  */
 
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import type {
   LocalProviderName,
   LocalServerStatus,
@@ -112,7 +112,7 @@ export interface UseLocalProviderResult {
   stopModel: (modelName: string) => Promise<void>
 }
 
-/** A check that the managed machine is still the one a request started on. */
+/** A check that the managed machine is still the one a scan started on. */
 function sameTarget(targetKey: string): () => boolean {
   return () => localEngineTargetKey(getLocalEngineTarget()) === targetKey
 }
@@ -153,6 +153,26 @@ export function useLocalProvider(args: UseLocalProviderArgs): UseLocalProviderRe
     onModelsDiscoveredRef.current = onModelsDiscovered
   }, [onModelsDiscovered])
 
+  // What a request was made with. An answer from another machine, engine,
+  // address or account describes none of what is shown now, and the discovery
+  // callback would store it under the provider now selected.
+  const connection = useMemo(
+    () => JSON.stringify([targetKey, providerId, baseUrl, apiKey, customHeaders]),
+    [targetKey, providerId, baseUrl, apiKey, customHeaders]
+  )
+  const connectionRef = useRef<string | null>(null)
+  useEffect(() => {
+    connectionRef.current = connection
+    return () => {
+      connectionRef.current = null
+    }
+  }, [connection])
+  /** Whether the hook is still mounted on the connection a request started on. */
+  const bindRequest = useCallback(() => {
+    const isSameMachine = sameTarget(targetKey)
+    return () => isSameMachine() && connectionRef.current === connection
+  }, [connection, targetKey])
+
   /**
    * Detach handles for in-flight pulls, keyed by model. Held in a ref, not
    * state: unsubscribing must not re-render, and a stale closure over a state
@@ -171,20 +191,21 @@ export function useLocalProvider(args: UseLocalProviderArgs): UseLocalProviderRe
     }
   }, [])
 
-  // A switch of the managed machine drops what the previous one reported.
-  const [shownTargetKey, setShownTargetKey] = useState(targetKey)
-  if (shownTargetKey !== targetKey) {
-    setShownTargetKey(targetKey)
+  // Another connection drops what the previous one reported.
+  const [shownConnection, setShownConnection] = useState(connection)
+  if (shownConnection !== connection) {
+    setShownConnection(connection)
     setStatus(null)
     setModels([])
     setError(null)
-    // Another machine's download rows are not this one's.
+    setIsLoading(false)
+    // Another engine's download rows are not this one's.
     setPullStates(new Map())
   }
 
   const refresh = useCallback(async () => {
     if (!baseUrl) return
-    const isCurrent = sameTarget(targetKey)
+    const isCurrent = bindRequest()
     setIsLoading(true)
     setError(null)
     try {
@@ -201,9 +222,9 @@ export function useLocalProvider(args: UseLocalProviderArgs): UseLocalProviderRe
       setModels([])
       setError(err instanceof Error ? err.message : String(err))
     } finally {
-      setIsLoading(false)
+      if (isCurrent()) setIsLoading(false)
     }
-  }, [providerId, baseUrl, apiKey, customHeaders, targetKey])
+  }, [providerId, baseUrl, apiKey, customHeaders, bindRequest])
 
   useEffect(() => {
     const initial = setTimeout(() => void refresh(), 0)
@@ -245,7 +266,7 @@ export function useLocalProvider(args: UseLocalProviderArgs): UseLocalProviderRe
 
   const testServer = useCallback(async () => {
     if (!baseUrl) return null
-    const isCurrent = sameTarget(targetKey)
+    const isCurrent = bindRequest()
     setIsLoading(true)
     setError(null)
     try {
@@ -258,13 +279,13 @@ export function useLocalProvider(args: UseLocalProviderArgs): UseLocalProviderRe
       if (isCurrent()) setError(err instanceof Error ? err.message : String(err))
       return null
     } finally {
-      setIsLoading(false)
+      if (isCurrent()) setIsLoading(false)
     }
-  }, [providerId, baseUrl, apiKey, customHeaders, targetKey])
+  }, [providerId, baseUrl, apiKey, customHeaders, bindRequest])
 
   const fetchModels = useCallback(async () => {
     if (!baseUrl) return []
-    const isCurrent = sameTarget(targetKey)
+    const isCurrent = bindRequest()
     setIsLoading(true)
     setError(null)
     try {
@@ -278,14 +299,14 @@ export function useLocalProvider(args: UseLocalProviderArgs): UseLocalProviderRe
       if (isCurrent()) setError(err instanceof Error ? err.message : String(err))
       return []
     } finally {
-      setIsLoading(false)
+      if (isCurrent()) setIsLoading(false)
     }
-  }, [providerId, baseUrl, apiKey, customHeaders, targetKey])
+  }, [providerId, baseUrl, apiKey, customHeaders, bindRequest])
 
   const pullModel = useCallback(
     async (modelName: string) => {
       if (!baseUrl) return
-      const isCurrent = sameTarget(targetKey)
+      const isCurrent = bindRequest()
       setError(null)
       setPullStates((prev) => {
         const next = new Map(prev)
@@ -353,8 +374,8 @@ export function useLocalProvider(args: UseLocalProviderArgs): UseLocalProviderRe
       } catch (err) {
         pullHandles.current.get(modelName)?.()
         pullHandles.current.delete(modelName)
-        // The managed machine changed under the pull: its row was dropped
-        // with the rest of that machine's state, and the error is not news.
+        // The connection changed under the pull: its row was dropped with the
+        // rest of what that engine reported, and the error is not news.
         if (err instanceof LocalEngineHostChangedError || !isCurrent()) return
         const message = err instanceof Error ? err.message : String(err)
         setError(message)
@@ -372,7 +393,7 @@ export function useLocalProvider(args: UseLocalProviderArgs): UseLocalProviderRe
         })
       }
     },
-    [providerId, baseUrl, apiKey, customHeaders, refresh, targetKey]
+    [providerId, baseUrl, apiKey, customHeaders, refresh, bindRequest]
   )
 
   /**
@@ -403,39 +424,43 @@ export function useLocalProvider(args: UseLocalProviderArgs): UseLocalProviderRe
   const deleteModel = useCallback(
     async (modelName: string) => {
       if (!baseUrl) return
+      const isCurrent = bindRequest()
       setError(null)
       try {
         const service = createLocalEngineClient(providerId, { baseUrl, apiKey, customHeaders })
         const ok = await service.deleteModel(modelName)
+        if (!isCurrent()) return
         if (!ok) {
           setError(DELETE_UNSUPPORTED)
           return
         }
         await refresh()
       } catch (err) {
-        setError(err instanceof Error ? err.message : String(err))
+        if (isCurrent()) setError(err instanceof Error ? err.message : String(err))
       }
     },
-    [providerId, baseUrl, apiKey, customHeaders, refresh]
+    [providerId, baseUrl, apiKey, customHeaders, refresh, bindRequest]
   )
 
   const stopModel = useCallback(
     async (modelName: string) => {
       if (!baseUrl) return
+      const isCurrent = bindRequest()
       setError(null)
       try {
         const service = createLocalEngineClient(providerId, { baseUrl, apiKey, customHeaders })
         const ok = await service.stopModel(modelName)
+        if (!isCurrent()) return
         if (!ok) {
           setError(STOP_UNSUPPORTED)
           return
         }
         await refresh()
       } catch (err) {
-        setError(err instanceof Error ? err.message : String(err))
+        if (isCurrent()) setError(err instanceof Error ? err.message : String(err))
       }
     },
-    [providerId, baseUrl, apiKey, customHeaders, refresh]
+    [providerId, baseUrl, apiKey, customHeaders, refresh, bindRequest]
   )
 
   return {

@@ -64,7 +64,7 @@ export function makeVersion(overrides: Partial<SiteVersionRow> = {}): SiteVersio
       compatibilityDate: "2026-07-18",
       compatibilityFlags: ["nodejs_compat"],
       routes: [],
-      bindings: [{ kind: "d1", name: "DB", resourceId: "d1_1" }],
+      bindings: [{ kind: "d1", name: "DB", resourceName: "docs-db", resourceId: "d1_1" }],
       installNetworkHosts: ["registry.npmjs.org"],
       buildNetworkHosts: [],
     },

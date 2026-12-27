@@ -8,7 +8,17 @@ import {
   startWorkSubmissionTerminalEvents,
 } from "./terminal-events"
 import type { Unsubscribe } from "./outbox-runner"
-import { __resetClaimedTurnUsageForTesting, claimTurnUsage } from "@/lib/usage/claimed-turn-usage"
+import {
+  __resetClaimedTurnUsageForTesting,
+  claimTurnOutcome,
+  claimTurnUsage,
+} from "@/lib/usage/claimed-turn-usage"
+import { recordProviderOutcome } from "@/lib/claude/provider-telemetry"
+
+jest.mock("@/lib/claude/provider-telemetry", () => ({
+  ...jest.requireActual("@/lib/claude/provider-telemetry"),
+  recordProviderOutcome: jest.fn(),
+}))
 
 async function flushEvents(): Promise<void> {
   for (let tick = 0; tick < 5; tick += 1) await Promise.resolve()
@@ -80,6 +90,7 @@ describe("work submission terminal events", () => {
       applyEvent: (messages, event) =>
         (event as { type: string }).type === "result" ? { messages, result: capped } : { messages },
       hasOpenSubmission: async () => true,
+      loadSession: async () => undefined,
       settleSession,
       recordUsage: jest.fn(async () => null),
     })
@@ -310,6 +321,165 @@ describe("work submission terminal events", () => {
       result,
     })
     stop()
+  })
+
+  describe("the deployment and the reply a turn belongs to", () => {
+    const priorReply = {
+      id: "assistant-prior",
+      role: "assistant",
+      parts: [{ type: "text", text: "earlier" }],
+      metadata: { sdkUsage: { costUsd: 0.5 } },
+    }
+    const history = [
+      { id: "user-1", role: "user", parts: [{ type: "text", text: "one" }] },
+      priorReply,
+      { id: "user-2", role: "user", parts: [{ type: "text", text: "two" }] },
+    ]
+    const usage = { input_tokens: 10, output_tokens: 2 }
+
+    async function run(frames: ClaudeEvent[]) {
+      let handler: ((event: ClaudeEvent) => void) | undefined
+      const recordUsage = jest.fn(async () => null)
+      const persisted: unknown[][] = []
+      let settled!: () => void
+      const done = new Promise<void>((resolve) => (settled = resolve))
+      const stop = startWorkSubmissionTerminalEvents({
+        subscribe: async (next) => {
+          handler = next
+          return () => {}
+        },
+        loadMessages: async () => structuredClone(history) as never,
+        persistMessages: (async (_id: string, messages: unknown[]) => {
+          persisted.push(messages)
+        }) as never,
+        hasOpenSubmission: async () => true,
+        loadSession: async () =>
+          ({ id: "session-1", model: "stale-model", providerOverride: "stale" }) as never,
+        loadLastSend: async (_sessionId, turnId) =>
+          ({
+            content: "two",
+            attemptIndex: 0,
+            options: { provider: "openai", model: "gpt-4o", turnId, traceId: "trace-1" },
+          }) as never,
+        recordUsage: recordUsage as never,
+        settleSession: async (_sessionId, input) => {
+          await input.writeTranscript?.()
+          settled()
+          return true
+        },
+      })
+      await Promise.resolve()
+      frames.forEach((frame) => handler?.(frame))
+      await done
+      stop()
+      return { recordUsage, messages: persisted.at(-1) as (typeof priorReply)[] }
+    }
+    const frame = (event: Record<string, unknown>) =>
+      ({ type: "event", sessionId: "session-1", turnId: "turn-1", event }) as unknown as ClaudeEvent
+    const answer = [
+      frame({
+        type: "assistant",
+        uuid: "reply-frame",
+        message: { id: "m1", role: "assistant", content: [{ type: "text", text: "hi" }] },
+      }),
+      frame({
+        type: "result",
+        subtype: "success",
+        uuid: "result-1",
+        duration_ms: 40,
+        usage,
+        served_by: { provider_id: "openai", model_id: "gpt-4o-2024-08-06" },
+      }),
+      { type: "session_ended", sessionId: "session-1", turnId: "turn-1" } as ClaudeEvent,
+    ]
+
+    beforeEach(() => {
+      jest.mocked(recordProviderOutcome).mockClear()
+      __resetClaimedTurnUsageForTesting()
+    })
+
+    it("files a dated answer under the deployment the Host sent the turn to", async () => {
+      const { recordUsage, messages } = await run(answer)
+
+      const reply = messages.at(-1)!
+      expect(reply.id).not.toBe("assistant-prior")
+      expect(reply.metadata).toMatchObject({
+        run: {
+          providerId: "openai",
+          modelId: "gpt-4o",
+          reportedModelId: "gpt-4o-2024-08-06",
+        },
+      })
+      expect((reply.metadata as unknown as { run: object }).run).not.toHaveProperty("fallback")
+      expect(recordUsage).toHaveBeenCalledTimes(1)
+      expect(recordUsage).toHaveBeenCalledWith(
+        expect.objectContaining({ messageId: reply.id, providerId: "openai", model: "gpt-4o" })
+      )
+      expect(recordProviderOutcome).toHaveBeenCalledTimes(1)
+      expect(recordProviderOutcome).toHaveBeenCalledWith(
+        expect.objectContaining({
+          providerId: "openai",
+          modelId: "gpt-4o",
+          ok: true,
+          latencyMs: 40,
+          traceId: "trace-1",
+        })
+      )
+    })
+
+    it("leaves the outcome to whoever claimed it", async () => {
+      claimTurnOutcome("session-1", "turn-1")
+      await run(answer)
+      expect(recordProviderOutcome).not.toHaveBeenCalled()
+    })
+
+    it("changes nothing of the previous reply when the turn failed before it wrote one", async () => {
+      const { recordUsage, messages } = await run([
+        frame({
+          type: "result",
+          subtype: "error_during_execution",
+          is_error: true,
+          uuid: "result-1",
+          usage,
+          served_by: { provider_id: "openai", model_id: "gpt-4o" },
+        }),
+        {
+          type: "session_ended",
+          sessionId: "session-1",
+          turnId: "turn-1",
+          error: "upstream unavailable",
+          httpStatus: 503,
+        } as ClaudeEvent,
+      ])
+
+      expect(messages).toEqual(history)
+      // What the failed request spent has a row of its own.
+      expect(recordUsage).toHaveBeenCalledTimes(1)
+      expect(recordUsage).toHaveBeenCalledWith(expect.objectContaining({ messageId: "result-1" }))
+      expect(recordProviderOutcome).toHaveBeenCalledTimes(1)
+      expect(recordProviderOutcome).toHaveBeenCalledWith(
+        expect.objectContaining({
+          providerId: "openai",
+          modelId: "gpt-4o",
+          ok: false,
+          errorClass: "server-error",
+        })
+      )
+    })
+
+    it("holds a member's usage cap against no provider", async () => {
+      await run([
+        {
+          type: "session_ended",
+          sessionId: "session-1",
+          turnId: "turn-1",
+          error: "cap",
+          code: "member_usage_cap_reached",
+          httpStatus: 429,
+        } as ClaudeEvent,
+      ])
+      expect(recordProviderOutcome).not.toHaveBeenCalled()
+    })
   })
 
   it("leaves a turn a headless caller claimed, and survives a failed usage write", async () => {

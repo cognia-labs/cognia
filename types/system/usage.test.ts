@@ -1,62 +1,11 @@
 import {
   cacheHitRate,
   formatDuration,
-  formatModelPricing,
   formatPercent,
   formatTokens,
   formatTokensPerSec,
-  getModelPricingUSD,
   tokensPerSecond,
 } from "./usage"
-
-describe("getModelPricingUSD", () => {
-  it("looks up USD static pricing without providerId", () => {
-    expect(getModelPricingUSD("claude-sonnet-4-6")).toEqual({ input: 3, output: 15 })
-  })
-
-  it("converts CNY static pricing to USD", () => {
-    const pricing = getModelPricingUSD("glm-4.7")
-    expect(pricing).not.toBeNull()
-    // CNY price: input 4, output 16; rate 7.25 (1 USD = 7.25 CNY)
-    expect(pricing!.input).toBeCloseTo(4 / 7.25, 6)
-    expect(pricing!.output).toBeCloseTo(16 / 7.25, 6)
-  })
-
-  it("falls back to the built-in provider catalog when providerId is given", () => {
-    // OpenCode Go model that does not exist in the global USD/CNY tables.
-    expect(getModelPricingUSD("kimi-k2.6", "opencode-go")).toEqual({ input: 0.95, output: 4 })
-    expect(getModelPricingUSD("glm-5.1", "opencode-go")).toEqual({ input: 1.4, output: 4.4 })
-  })
-
-  it("falls back to the built-in provider catalog for OpenCode Zen models", () => {
-    expect(getModelPricingUSD("qwen3.5-plus", "opencode")).toEqual({ input: 0.2, output: 1.2 })
-  })
-
-  it("prefers the global USD table over the catalog when both have the model", () => {
-    // claude-sonnet-4-6 exists in both; the global table should win.
-    expect(getModelPricingUSD("claude-sonnet-4-6", "opencode")).toEqual({ input: 3, output: 15 })
-  })
-
-  it("returns null for unknown models", () => {
-    expect(getModelPricingUSD("totally-unknown-model")).toBeNull()
-    expect(getModelPricingUSD("totally-unknown-model", "opencode")).toBeNull()
-  })
-})
-
-// `calculateCost` / `calculateCostFromTokens` were removed: a second,
-// cache-blind costing path with no production callers. Costing now lives only
-// in `lib/usage/pricing.ts`, and the catalog-fallback rates these tests
-// exercised are pinned there (see "prices catalog-fallback models through the
-// unified path") plus by the `getModelPricingUSD` cases above.
-
-describe("formatModelPricing", () => {
-  it("uses the catalog fallback when providerId is supplied", () => {
-    const formatted = formatModelPricing("kimi-k2.6", "USD", "opencode-go")
-    expect(formatted).not.toBeNull()
-    expect(formatted!.input).toContain("0.95")
-    expect(formatted!.output).toContain("4.00")
-  })
-})
 
 describe("tokensPerSecond", () => {
   it("divides output tokens by the duration in seconds", () => {

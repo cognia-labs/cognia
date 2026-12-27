@@ -51,7 +51,7 @@
  * as an element for the caller to place.
  */
 
-import { type ComponentProps, type ReactNode } from "react"
+import { type ComponentProps, type ReactNode, type RefObject } from "react"
 
 import { Command } from "@/components/ui/command"
 import {
@@ -62,7 +62,7 @@ import {
   DrawerTitle,
   DrawerTrigger,
 } from "@/components/ui/drawer"
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
+import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Surface } from "@/components/surface/surface"
 import { useIsMobile } from "@/hooks/ui/use-mobile"
 import { cn } from "@/lib/utils"
@@ -85,11 +85,26 @@ const DRAWER_DENSITY = [
   "[&_[data-slot=command-list]]:max-h-[min(60vh,calc(100dvh-13rem))]",
 ].join(" ")
 
-export interface ResponsivePickerProps {
+export type ResponsivePickerProps = ResponsivePickerFrameProps &
+  (
+    | {
+        /** The chip or button that opens it. Rendered `asChild` in both shells. */
+        trigger: ReactNode
+        anchorRef?: undefined
+      }
+    | {
+        trigger?: undefined
+        /**
+         * An element rendered elsewhere, for a picker something else opens (a
+         * menu row): the popover sits beside it and closing returns the focus.
+         */
+        anchorRef: RefObject<HTMLElement | null>
+      }
+  )
+
+interface ResponsivePickerFrameProps {
   open: boolean
   onOpenChange: (next: boolean) => void
-  /** The chip or button that opens it. Rendered `asChild` in both shells. */
-  trigger: ReactNode
   /**
    * Names the surface. Visible as the drawer's heading. The popover carries it
    * as `aria-label`, because a popover with a rendered title would grow a
@@ -120,6 +135,7 @@ export function ResponsivePicker({
   open,
   onOpenChange,
   trigger,
+  anchorRef,
   title,
   description,
   children,
@@ -132,12 +148,19 @@ export function ResponsivePicker({
   testId,
 }: ResponsivePickerProps) {
   const isMobile = useIsMobile()
+  const returnFocus = (event: Event) => {
+    if (!anchorRef) return
+    event.preventDefault()
+    // Not when a click elsewhere closed it: the focus went there.
+    if (document.activeElement === document.body) anchorRef.current?.focus()
+  }
 
   if (isMobile) {
     return (
       <Drawer open={open} onOpenChange={onOpenChange}>
-        <DrawerTrigger asChild>{trigger}</DrawerTrigger>
+        {anchorRef ? null : <DrawerTrigger asChild>{trigger}</DrawerTrigger>}
         <DrawerContent
+          onCloseAutoFocus={anchorRef && returnFocus}
           data-testid={testId ?? "responsive-picker-drawer"}
           // Bounded from the top so the sheet cannot swallow the screen, and
           // padded at the bottom for the home indicator. The list inside does
@@ -182,7 +205,11 @@ export function ResponsivePicker({
 
   return (
     <Popover open={open} onOpenChange={onOpenChange}>
-      <PopoverTrigger asChild>{trigger}</PopoverTrigger>
+      {anchorRef ? (
+        <PopoverAnchor virtualRef={anchorRef} />
+      ) : (
+        <PopoverTrigger asChild>{trigger}</PopoverTrigger>
+      )}
       {/*
         `asChild` so the tier lands ON the popover panel. `Surface` sets
         `bg-[var(--surface-bg)]`, and Tailwind sorts arbitrary values after
@@ -194,6 +221,7 @@ export function ResponsivePicker({
           align={align}
           side={side}
           sideOffset={sideOffset}
+          onCloseAutoFocus={anchorRef && returnFocus}
           aria-label={title}
           data-testid={testId ?? "responsive-picker-popover"}
           className={cn(

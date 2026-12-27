@@ -7,7 +7,6 @@ import type {
   CustomProviderSettings,
   ModelConfig,
   ProviderModelDiscoveryEntry,
-  ProviderModelUsageEntry,
   UserProviderSettings,
 } from "@cognia/provider-types/provider"
 import type {
@@ -21,7 +20,6 @@ import { DEFAULT_ROUTING_CONFIG } from "@cognia/provider-types/model-mapping"
 let providerSeq = 0
 let customSeq = 0
 let mappingSeq = 0
-let usageSeq = 0
 
 /** A realistic enabled+verified built-in provider config row. */
 export function makeUserProviderSettings(
@@ -160,22 +158,6 @@ export function makeProviderConstraint(over: Partial<ProviderConstraint> = {}): 
 export function makeRoutingConfig(over: Partial<RoutingConfig> = {}): RoutingConfig {
   return {
     ...DEFAULT_ROUTING_CONFIG,
-    ...over,
-  }
-}
-
-/** A single per-(provider:model) usage entry for the cost tab. */
-export function makeProviderUsageEntry(
-  over: Partial<ProviderModelUsageEntry> = {}
-): ProviderModelUsageEntry {
-  usageSeq += 1
-  return {
-    at: new Date(Date.UTC(2026, 5, 20, 9, 0, 0) + usageSeq * 3_600_000).toISOString(),
-    modelId: "gpt-4.1",
-    promptTokens: 1_200 + usageSeq * 100,
-    completionTokens: 800 + usageSeq * 50,
-    estimatedCost: 0.012 * usageSeq,
-    ok: true,
     ...over,
   }
 }

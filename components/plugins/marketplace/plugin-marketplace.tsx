@@ -39,9 +39,12 @@ import {
 } from "@/hooks/plugins/use-github-marketplace-sources"
 import { useRecommendedSources } from "@/hooks/plugins/use-recommended-sources"
 import {
+  cogpackFields,
   matchesQuery,
+  pluginEntryFields,
   pluginEntryKey,
   pluginEntrySource,
+  presetFields,
 } from "@/lib/plugin/package/entry-identity"
 import { runPresetInstall } from "@/lib/plugin/marketplace/preset-install"
 import { RECOMMENDED_MARKETPLACE_SOURCES } from "@/lib/plugin/package/recommended-marketplace-sources"
@@ -431,9 +434,7 @@ export function PluginMarketplace() {
 
   const query = storeQuery.trim().toLowerCase()
   const matching = <T extends PluginMarketplaceEntry>(entries: readonly T[]): T[] =>
-    entries.filter((entry) =>
-      matchesQuery(query, [entry.name, entry.id, entry.description, entry.author])
-    )
+    entries.filter((entry) => matchesQuery(query, pluginEntryFields(entry)))
 
   /**
    * The curation axis: which of the cognia registry's lists to read. The
@@ -563,17 +564,9 @@ export function PluginMarketplace() {
    * workspace presets would render a blank pane.
    */
   const showCatalog = origin === "workspace" || (origin === "all" && curation === "all")
-  const presets = sources.presets.filter((preset) =>
-    matchesQuery(query, [
-      preset.name,
-      preset.description,
-      ...preset.members.map((member) => member.name),
-    ])
-  )
+  const presets = sources.presets.filter((preset) => matchesQuery(query, presetFields(preset)))
   const showPresets = showCatalog && presets.length > 0
-  const cogpacks = sources.cogpacks.filter((pack) =>
-    matchesQuery(query, [pack.name, pack.description, pack.catalogId])
-  )
+  const cogpacks = sources.cogpacks.filter((pack) => matchesQuery(query, cogpackFields(pack)))
   const rejectedCogpacks = query ? [] : sources.rejectedCogpacks
   const showCogpacks = showCatalog && (cogpacks.length > 0 || rejectedCogpacks.length > 0)
 

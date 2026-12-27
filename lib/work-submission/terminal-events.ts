@@ -1,25 +1,43 @@
 import { personChatCapability } from "@/lib/headless/person-chat"
 import type { UIMessage } from "ai"
-import type { ClaudeEvent, SDKMessage, SDKResultMessage } from "@cognia/agent-config-types"
+import type {
+  ClaudeEvent,
+  SDKMessage,
+  SDKResultMessage,
+  SendOptions,
+} from "@cognia/agent-config-types"
+import { classifyTurnResult } from "@cognia/agent-config-types/turn-outcome"
 
 import { applySdkEvent } from "@/lib/chat/sdk-message-adapter"
-import { servedRouteOfResult } from "@/lib/ai/chat/sdk-event-mapper"
+import {
+  answeredDeployment,
+  answeredRunMetadata,
+  type AnsweredDeployment,
+} from "@/lib/chat/answered-deployment"
 import {
   attachRunMetadataToLastAssistant,
   buildCompletedRunMetadata,
 } from "@/lib/chat/message-run-metadata"
+import { turnReplyOf, unansweredTurnUsageId, writesTurnReply } from "@/lib/chat/turn-reply"
 import { isExternalAgentProviderId } from "@/lib/ai/agent/external/session/session-models"
 import { onClaudeMessage } from "@/lib/ai/agent/execution/sidecar-client"
 import { listMessages, persistMessages } from "@/lib/db/messages"
 import { resultUsageRow, type recordResultUsage } from "@/lib/db/session-usage"
 import { getSession } from "@/lib/db/sessions"
 import { listWorkSubmissions } from "@/lib/db/work-submissions"
-import { isTurnUsageClaimed } from "@/lib/usage/claimed-turn-usage"
+import { attemptFailureOf, sessionEndError } from "@/lib/ai/routing/attempt-failure"
+import { credentialOfSend } from "@/lib/ai/routing/provider-credential"
+import { recordProviderOutcome } from "@/lib/claude/provider-telemetry"
+import { isTurnOutcomeClaimed, isTurnUsageClaimed } from "@/lib/usage/claimed-turn-usage"
+import { turnCostAuthority } from "@/lib/usage/turn-cost-authority"
+import { extractUsage } from "@/lib/usage/usage-info"
 import { bookUsageRow, startUsageWriteOutbox } from "@/lib/usage/usage-write-outbox"
 import { priceMemberUsageRow } from "@/lib/headless/person-agent/model-pricing"
 import { bindPersonalMessageChanges } from "@/lib/execution/personal-marks"
 import { toolCallExecutionRunId } from "@/lib/execution/acting-authority"
 import { applyArmedBranchReply, disarmBranchReply } from "@/lib/chat/branch-arming"
+
+import type { LastSendCacheEntry } from "@/stores/chat/chat-store"
 
 import { settleChatTurnForSession } from "./chat-adapter"
 import { unfinishedSessionEnd } from "./session-end"
@@ -45,6 +63,8 @@ interface WorkSubmissionTerminalEventDeps {
    */
   recordUsage?: typeof recordResultUsage
   loadSession?: typeof getSession
+  /** The send behind a turn. Defaults to the one the Host's dispatcher cached. */
+  loadLastSend?: (sessionId: string, turnId: string) => Promise<LastSendCacheEntry | undefined>
   onReady?: () => void
   onError?: (error: unknown) => void
   retryMs?: number
@@ -67,6 +87,16 @@ export function registerInteractiveWorkSubmissionEvents(): Unsubscribe {
     active = false
     interactiveConsumers = Math.max(0, interactiveConsumers - 1)
   }
+}
+
+/** The send the Host's dispatcher cached for this very turn (`host-state-service.ts`). */
+async function lastSendOf(
+  sessionId: string,
+  turnId: string
+): Promise<LastSendCacheEntry | undefined> {
+  const { useChatStore } = await import("@/stores/chat")
+  const last = useChatStore.getState().lastSendBySession[sessionId]
+  return last?.options.turnId === turnId ? last : undefined
 }
 
 async function settleSidecarExit(
@@ -114,6 +144,8 @@ export function startWorkSubmissionTerminalEvents(
   // The last `result` frame each session's turn reported, for a session end
   // that does not carry it itself.
   const results = new Map<string, SDKResultMessage>()
+  // Sessions whose running turn wrote into its reply while this listener watched.
+  const repliedTurns = new Set<string>()
   const activeSessions = new Set<string>()
   const subscribe = deps.subscribe ?? onClaudeMessage
   const settleSession = deps.settleSession ?? settleChatTurnForSession
@@ -122,6 +154,82 @@ export function startWorkSubmissionTerminalEvents(
   const project = deps.applyEvent ?? applySdkEvent
   const recordUsage = deps.recordUsage ?? bookResultUsage
   const loadSession = deps.loadSession ?? getSession
+  const loadLastSend = deps.loadLastSend ?? lastSendOf
+  const lastSendFor = async (sessionId: string, turnId: string | undefined) =>
+    turnId ? loadLastSend(sessionId, turnId).catch(() => undefined) : undefined
+
+  type TurnRoute = {
+    session?: Awaited<ReturnType<typeof loadSession>>
+    /** Absent for a turn this process did not dispatch. */
+    last?: LastSendCacheEntry
+    /** The pair the turn was sent to; the session's own when the send is not known. */
+    sent: Pick<SendOptions, "provider" | "model" | "fallbackModel">
+  }
+  const routeOfTurn = async (sessionId: string, turnId: string | undefined): Promise<TurnRoute> => {
+    const session = await loadSession(sessionId).catch(() => undefined)
+    const last = await lastSendFor(sessionId, turnId)
+    if (last) return { session, last, sent: last.options }
+    // An external agent's name and model id are not a Cognia provider pair.
+    return isExternalAgentProviderId(session?.providerOverride)
+      ? { session, sent: {} }
+      : { session, sent: { provider: session?.providerOverride, model: session?.model } }
+  }
+  /** How the turn's provider did, unless whoever ran the turn records it. */
+  const recordOutcome = (
+    sessionId: string,
+    turnId: string | undefined,
+    last: LastSendCacheEntry | undefined,
+    outcome: Omit<
+      Parameters<typeof recordProviderOutcome>[0],
+      "providerId" | "sessionId" | "surface"
+    > & { providerId?: string }
+  ) => {
+    const { providerId } = outcome
+    if (!providerId || !last || isTurnOutcomeClaimed(sessionId, turnId)) return
+    recordProviderOutcome({
+      ...outcome,
+      providerId,
+      ...(last.options.provider === providerId
+        ? { credential: credentialOfSend(last.options) }
+        : {}),
+      sessionId,
+      traceId: last.options.traceId,
+      parentSpanId: last.options.spanId,
+      surface: "chat",
+    })
+  }
+  const recordAnswer = (
+    sessionId: string,
+    turnId: string | undefined,
+    route: TurnRoute,
+    answered: AnsweredDeployment,
+    result: SDKResultMessage
+  ) => {
+    // A failed frame is recorded by the session end that carries its error, a
+    // Stop by nobody: the caller cut the request short.
+    const outcome = classifyTurnResult(result)
+    if (outcome.kind === "failed") return
+    if (outcome.kind === "incomplete" && outcome.reason.startsWith("aborted")) return
+    const usage = extractUsage(result, "accounting")
+    recordOutcome(sessionId, turnId, route.last, {
+      providerId: answered.providerId,
+      modelId: answered.modelId,
+      ok: true,
+      latencyMs: usage?.durationMs ?? 0,
+      ...(turnCostAuthority(route.last?.options) !== false
+        ? { estimatedCostUsd: usage?.totalCostUsd }
+        : {}),
+      ...(usage
+        ? {
+            tokensUsed: (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0),
+            inputTokens: usage.inputTokens,
+            outputTokens: usage.outputTokens,
+            cacheReadTokens: usage.cacheReadInputTokens,
+            cacheCreationTokens: usage.cacheCreationInputTokens,
+          }
+        : {}),
+    })
+  }
   /**
    * Book the turn's usage, as the chat view does for the turns it renders
    * (`hooks/chat/agent-chat-events.ts`). A turn this listener settles is one
@@ -133,30 +241,24 @@ export function startWorkSubmissionTerminalEvents(
    */
   const recordTurnUsage = async (
     sessionId: string,
-    messages: UIMessage[],
-    result: SDKResultMessage,
     turnId: string | undefined,
-    preloadedSession?: Awaited<ReturnType<typeof loadSession>>
+    reply: UIMessage | undefined,
+    { session, last }: TurnRoute,
+    answered: AnsweredDeployment,
+    result: SDKResultMessage
   ) => {
     if (isTurnUsageClaimed(sessionId, turnId)) return
-    const reply = [...messages].reverse().find((message) => message.role === "assistant")
-    if (!reply) return
+    const messageId = reply?.id ?? unansweredTurnUsageId(result, turnId, last?.attemptIndex)
+    if (!messageId) return
+    const costAuthority = turnCostAuthority(last?.options)
     try {
-      const session =
-        preloadedSession !== undefined
-          ? preloadedSession
-          : await loadSession(sessionId).catch(() => undefined)
-      const servedRoute = servedRouteOfResult(result)
-      const sessionMarked = isExternalAgentProviderId(session?.providerOverride)
-      const resolvedModel = servedRoute?.modelId ?? (sessionMarked ? undefined : session?.model)
-      const resolvedProvider =
-        servedRoute?.providerId ?? (sessionMarked ? undefined : session?.providerOverride)
       await recordUsage({
         sessionId,
-        messageId: reply.id,
+        messageId,
         characterId: session?.characterId,
-        model: resolvedModel,
-        providerId: resolvedProvider,
+        model: answered.modelId,
+        providerId: answered.providerId,
+        ...(costAuthority !== undefined ? { costAuthority } : {}),
         ...(session?.projectId ? { projectId: session.projectId } : {}),
         ...(turnId ? { turnId } : {}),
         result,
@@ -217,63 +319,61 @@ export function startWorkSubmissionTerminalEvents(
         const current = mirrors.get(event.sessionId) ?? (await loadMirror(event.sessionId))
         const frame = event as ClaudeEvent & { turnId?: string; attemptId?: string }
         const projected = project(current, event.event)
-        // A turn the HostState dispatcher sent as a branch (a paired device's
-        // regenerate or edit) is stamped as the chat view stamps its own.
-        const applied = {
-          ...projected,
-          messages: applyArmedBranchReply(
+        const { result } = projected
+        if (writesTurnReply(event.event, current, projected.messages)) {
+          repliedTurns.add(event.sessionId)
+        }
+        const reply = result
+          ? turnReplyOf(projected.messages, {
+              wrote: repliedTurns.delete(event.sessionId),
+              finished: classifyTurnResult(result).kind === "completed",
+            })
+          : undefined
+        // A turn that ended before it wrote anything leaves the transcript, and
+        // so the previous turn's reply, as it was.
+        let nextMessages = current
+        if (!result || reply) {
+          // A turn the HostState dispatcher sent as a branch (a paired device's
+          // regenerate or edit) is stamped as the chat view stamps its own.
+          nextMessages = applyArmedBranchReply(
             event.sessionId,
             frame.turnId,
             current,
             projected.messages,
             projected.turnComplete === true
-          ).messages,
-        }
-        bindPersonalMessageChanges(
-          current,
-          applied.messages,
-          toolCallExecutionRunId(event.sessionId, frame.turnId, frame.attemptId)
-        )
-        let nextMessages = applied.messages
-        let preloadedSession: Awaited<ReturnType<typeof loadSession>> | undefined
-        if (applied.result) {
-          results.set(event.sessionId, applied.result)
-          const hasAssistant = nextMessages.some((message) => message.role === "assistant")
-          if (hasAssistant) {
-            const servedRoute = servedRouteOfResult(applied.result)
-            preloadedSession = await loadSession(event.sessionId).catch(() => undefined)
-            const sessionMarked = isExternalAgentProviderId(preloadedSession?.providerOverride)
-            const resultObj = applied.result as unknown as {
-              duration_ms?: number
-              subtype?: string
-            }
-            nextMessages = attachRunMetadataToLastAssistant(
-              nextMessages,
-              buildCompletedRunMetadata({
-                providerId:
-                  servedRoute?.providerId ??
-                  (sessionMarked ? undefined : preloadedSession?.providerOverride),
-                modelId:
-                  servedRoute?.modelId ?? (sessionMarked ? undefined : preloadedSession?.model),
-                ...(servedRoute?.modelId ? { reportedModelId: servedRoute.modelId } : {}),
-                completedAt: Date.now(),
-                reportedDurationMs: resultObj.duration_ms,
-                finishReason: resultObj.subtype,
-              })
-            )
-          }
-        }
-        mirrors.set(event.sessionId, nextMessages)
-        if (applied.result) {
-          const turnId = (event as { turnId?: unknown }).turnId
-          await recordTurnUsage(
-            event.sessionId,
+          ).messages
+          bindPersonalMessageChanges(
+            current,
             nextMessages,
-            applied.result,
-            typeof turnId === "string" ? turnId : undefined,
-            preloadedSession
+            toolCallExecutionRunId(event.sessionId, frame.turnId, frame.attemptId)
           )
         }
+        if (!result) {
+          mirrors.set(event.sessionId, nextMessages)
+          return
+        }
+        results.set(event.sessionId, result)
+        const route = await routeOfTurn(event.sessionId, frame.turnId)
+        const answered = answeredDeployment(route.sent, result)
+        if (reply) {
+          nextMessages = attachRunMetadataToLastAssistant(
+            nextMessages,
+            buildCompletedRunMetadata({
+              ...answeredRunMetadata(route.sent, answered, {
+                requestedProviderId: route.last?.requestedProviderId,
+                requestedModelId: route.last?.requestedModelId,
+                attempts: route.last?.attemptIndex ?? 0,
+                reason: route.last?.fallbackReason,
+              }),
+              completedAt: Date.now(),
+              reportedDurationMs: (result as { duration_ms?: number }).duration_ms,
+              finishReason: result.subtype,
+            })
+          )
+        }
+        mirrors.set(event.sessionId, nextMessages)
+        recordAnswer(event.sessionId, frame.turnId, route, answered, result)
+        await recordTurnUsage(event.sessionId, frame.turnId, reply, route, answered, result)
       })
     } else if (event.type === "session_ended") {
       enqueue(event.sessionId, async () => {
@@ -283,8 +383,25 @@ export function startWorkSubmissionTerminalEvents(
             : null
         // The turn is over; its branch stamp, spent or not, goes with it.
         disarmBranchReply(event.sessionId)
+        repliedTurns.delete(event.sessionId)
         const terminal = personChat ? await personChat.personChatTerminalEvent(event) : event
         if (!terminal) return
+        if (terminal.error) {
+          const failure = attemptFailureOf(sessionEndError(terminal))
+          if (failure.kind === "provider") {
+            const { turnId } = terminal as { turnId?: string }
+            const last = await lastSendFor(event.sessionId, turnId)
+            recordOutcome(event.sessionId, turnId, last, {
+              providerId: last?.options.provider,
+              modelId: last?.options.model,
+              ok: false,
+              errorMessage: failure.message,
+              errorClass: failure.errorClass,
+              httpStatus: failure.httpStatus,
+              retryAfterMs: failure.retryAfterMs,
+            })
+          }
+        }
         try {
           const messages = mirrors.get(event.sessionId)
           // A clean end that did not finish — a step, money or schema-retry
@@ -320,6 +437,7 @@ export function startWorkSubmissionTerminalEvents(
       void Promise.all([...queues.values()].map((queue) => queue.catch(() => undefined)))
         .then(() => {
           results.clear()
+          repliedTurns.clear()
           return settleSidecarExit(deps, mirrors, load, persistMirror)
         })
         .catch((error) => deps.onError?.(error))

@@ -14,6 +14,7 @@
  */
 
 import { toast } from "sonner"
+import type { LlmClient } from "@/lib/ai/llm-client-contract"
 import { prepareOwnerDerivedHistory } from "@/lib/execution/personal-visibility"
 
 import {
@@ -447,9 +448,7 @@ export async function buildEnvelope(locale: string): Promise<GenerationEnvelope>
 export interface GenerateOptions {
   locale: string
   /** `null` when no utility model resolves; the caller falls back to a template. */
-  client: { complete: (prompt: string, opts: unknown) => Promise<string> } | null
-  provider: string
-  model: string
+  client: Pick<LlmClient, "complete" | "provider" | "model"> | null
   fallbackName: string
   asCandidate?: boolean
 }
@@ -484,7 +483,7 @@ export async function generate(options: GenerateOptions): Promise<boolean> {
 
   try {
     const toolCatalog = await collectRegisteredToolNames()
-    const result = await generateSkillFromEnvelope(envelope, options.client as never, {
+    const result = await generateSkillFromEnvelope(envelope, options.client, {
       toolCatalog,
       fallbackName: options.fallbackName,
     })
@@ -493,8 +492,9 @@ export async function generate(options: GenerateOptions): Promise<boolean> {
       type: "GENERATED",
       draft: result.draft,
       provenance: {
-        provider: options.provider,
-        model: options.model,
+        // What the client ran on, which is not always the app default.
+        provider: options.client.provider ?? "",
+        model: options.client.model ?? "",
         locale: store().options.localeOverride ?? options.locale,
         redacted: result.redacted,
         generatedAt: Date.now(),

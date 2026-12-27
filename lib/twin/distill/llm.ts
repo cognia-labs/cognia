@@ -20,8 +20,6 @@ import type { ApiFlavor, ProviderName } from "@cognia/provider-types/provider"
 import { getBuiltInProviderDefaultBaseURL } from "@cognia/provider-types/built-in-provider-catalog"
 import {
   anthropicSdkBaseURL,
-  normalizeProtocol,
-  resolveProviderProtocol,
   decideOpenAiEndpointFlavor,
 } from "@cognia/provider-types/provider-protocol"
 import { keylessSdkCredential } from "@cognia/provider-types/keyless-credentials"
@@ -29,6 +27,7 @@ import {
   resolvePerplexityEndpoint,
   withPerplexityAgentFetch,
 } from "@cognia/provider-types/perplexity-agent"
+import { llmProtocol } from "@/lib/ai/llm-request-url"
 import { createTextStreamTerminal, TextStreamFinishError } from "@/lib/ai/text-stream-terminal"
 import { webviewSafeTelemetry } from "../../ai/webview-safe-telemetry"
 import { platformStreamingFetch } from "@/lib/network/platform-streaming-fetch"
@@ -77,6 +76,8 @@ export interface LlmConfig {
   apiFlavor?: ApiFlavor
   defaultMaxTokens?: number
   defaultTemperature?: number
+  /** Sends the requests. Defaults to `platformStreamingFetch`. */
+  fetch?: typeof globalThis.fetch
 }
 
 function buildProviderSettings(
@@ -103,33 +104,21 @@ function buildProviderSettings(
       ? getBuiltInProviderDefaultBaseURL(config.provider as string)
       : undefined)
   const baseURL = opts?.normalizeBaseURL ? opts.normalizeBaseURL(configured) : configured
+  const send = opts?.fetch ?? config.fetch ?? platformStreamingFetch
   // Same keyless rule as the main chat clients: a key-less endpoint gets a
   // stripped placeholder rather than the SDK's ambient `*_API_KEY` fallback.
   const credential = keylessSdkCredential({
     sdk,
     apiKey: config.apiKey,
     baseURL,
-    fetch: opts?.fetch ?? platformStreamingFetch,
+    fetch: send,
   })
   return {
     ...(credential.apiKey !== undefined ? { apiKey: credential.apiKey } : {}),
-    fetch: credential.fetch ?? opts?.fetch ?? platformStreamingFetch,
+    fetch: credential.fetch ?? send,
     ...(baseURL ? { baseURL } : {}),
     ...(config.headers ? { headers: config.headers } : {}),
   }
-}
-
-/** Protocol for a config: explicit, then by provider (and model), then the id itself. */
-function protocolOfConfig(config: LlmConfig): string {
-  const providerId = config.provider as string
-  // CommandCode serves Claude models on the Anthropic wire and the rest on
-  // OpenAI; the model decides, whatever a caller passed as `protocol`.
-  if (providerId === "commandcode") {
-    return normalizeProtocol(resolveProviderProtocol(providerId, config.model) ?? "openai")
-  }
-  return normalizeProtocol(
-    config.protocol ?? resolveProviderProtocol(providerId, config.model) ?? providerId
-  )
 }
 
 function selectOpenAiFamilyModel(
@@ -158,7 +147,7 @@ function selectOpenAiFamilyModel(
 
 async function buildLanguageModel(config: LlmConfig): Promise<LanguageModel> {
   const providerId = config.provider as string
-  const protocol = protocolOfConfig(config)
+  const protocol = llmProtocol({ ...config, provider: providerId })
 
   switch (protocol) {
     case "anthropic": {
@@ -186,7 +175,7 @@ async function buildLanguageModel(config: LlmConfig): Promise<LanguageModel> {
             { ...config, baseURL: endpoint.baseURL },
             "perplexity",
             endpoint.flavor === "responses"
-              ? { fetch: withPerplexityAgentFetch(platformStreamingFetch) }
+              ? { fetch: withPerplexityAgentFetch(config.fetch ?? platformStreamingFetch) }
               : undefined
           ),
           baseURL: endpoint.baseURL,

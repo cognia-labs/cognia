@@ -671,6 +671,7 @@ describe("buildSchedulerCapabilityGrant", () => {
       buildSchedulerCapabilityGrant(task, {
         prompt: "p",
         model: " m ",
+        provider: "openai",
         effort: "high",
         maxTurns: 5,
         appendSystemPrompt: " extra ",
@@ -684,6 +685,7 @@ describe("buildSchedulerCapabilityGrant", () => {
       schemaVersion: 1,
       source: { kind: "scheduler", id: "task-1" },
       model: "m",
+      provider: "openai",
       effort: "high",
       maxTurns: 5,
       instructions: ["extra"],

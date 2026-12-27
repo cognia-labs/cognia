@@ -96,7 +96,9 @@ export function TemplateBindingField({ input, value, onChange }: TemplateBinding
           </Select>
         )
       case "model":
-        return <ModelPicker id={id} value={value} onChange={onChange} />
+        return (
+          <ModelPicker id={id} model={value} provider="" onChange={(model) => onChange(model)} />
+        )
       case "character":
         return <CharacterPicker id={id} value={value} onChange={onChange} />
       case "workflow":

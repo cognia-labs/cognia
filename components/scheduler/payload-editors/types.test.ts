@@ -92,10 +92,11 @@ describe("payloadToChatLikeDraft", () => {
     const d = payloadToChatLikeDraft("chat", {
       prompt: "p",
       model: "claude-x",
+      provider: "anthropic",
       effort: "high",
       appendSystemPrompt: "extra",
     })
-    expect(d.model).toBe("claude-x")
+    expect(d).toMatchObject({ model: "claude-x", provider: "anthropic" })
     expect(d.effort).toBe("high")
     expect(d.appendSystemPrompt).toBe("extra")
   })
@@ -211,6 +212,14 @@ describe("chatLikeDraftToPayload", () => {
       sessionId: "s",
       sessionTitle: "t",
     })
+  })
+
+  it("keeps a provider only together with its model", () => {
+    const pair = { model: "gpt-5", provider: "openai" }
+    expect(chatLikeDraftToPayload("chat", { ...base(), ...pair })).toMatchObject(pair)
+    expect(
+      chatLikeDraftToPayload("chat", { ...base(), ...pair, model: undefined })
+    ).not.toHaveProperty("provider")
   })
 
   it("strips empty optional fields and trims strings", () => {

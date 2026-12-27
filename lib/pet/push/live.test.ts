@@ -96,13 +96,15 @@ const publish = (messages: unknown[]) => {
 
 describe("the push engine over the app", () => {
   it("speaks with no tools, on the Character's cheap model when it names one", async () => {
-    character.mockResolvedValueOnce({ modelRouting: { utility: "small" } })
+    character.mockResolvedValueOnce({
+      modelRouting: { utility: "small", utilityProviderId: "gw" },
+    })
     await petPushDeps.send("c1", "hi", { kind: "reminder" })
     expect(submitUnattendedChatTurn).toHaveBeenLastCalledWith("c1", "hi", "pet", {
       legKind: "pet",
       capabilityGrants: [PET_PUSH_GRANT],
       metadata: { petPush: { kind: "reminder" } },
-      modelOverride: { modelId: "small" },
+      modelOverride: { modelId: "small", providerId: "gw" },
     })
     expect(PET_PUSH_GRANT).toMatchObject({
       tools: { restrictTo: [] },

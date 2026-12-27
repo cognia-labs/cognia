@@ -192,13 +192,16 @@ describe("apply", () => {
       openExternal: async (url) => {
         opened.push(url)
       },
+      askAboutProcessesAtQuit: async () => {
+        opened.push("question for the next quit")
+      },
     })
     const result = await adapter.apply(
       { ...candidate, action: "open-store", externalUrl: "https://example.test/dmg" },
       { consented: true }
     )
     expect(result.state).toBe("awaiting-store")
-    expect(opened).toEqual(["https://example.test/dmg"])
+    expect(opened).toEqual(["https://example.test/dmg", "question for the next quit"])
   })
 
   it("refuses a handoff with no download URL instead of opening nothing", async () => {

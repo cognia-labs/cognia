@@ -14,6 +14,8 @@
  * `file-path` sources supply the matching resolver.
  */
 
+import { mayCogniaPickProvider } from "@/lib/ai/routing/data-policy"
+import { getSettings } from "@/lib/db/settings"
 import { detectPlatform, isHeadlessHost, type Platform } from "@/lib/platform/detect"
 import { getSharedOcrRegistry } from "./registry"
 import { createPdfLoader } from "./pdf-loader"
@@ -106,6 +108,7 @@ export function buildOcrDeps(opts: BuildOcrDepsOptions = {}): ExtractDeps {
     platform,
     osTag: opts.osTag ?? detectOcrOsTag(platform),
     credentialsResolver,
+    allowsProvider: (provider) => mayPickOcrProvider(provider, settings, credentialsResolver),
     runtimeStatus:
       opts.runtimeStatus ?? createOcrRuntimeStatusResolver(settings, credentialsResolver),
     cache: opts.cache ?? dexieOcrResultCache,
@@ -118,10 +121,43 @@ export function buildOcrDeps(opts: BuildOcrDepsOptions = {}): ExtractDeps {
 }
 
 const OPTIONAL_CREDENTIAL_KEYS = new Set(["sessionToken"])
+/** Provider ids a vision engine takes its connection from, in the order it asks. */
 const MAIN_PROVIDER_IDS: Record<string, readonly string[]> = {
   "anthropic-vision": ["anthropic"],
   "openai-vision": ["openai"],
   "gemini-vision": ["gemini", "google"],
+}
+
+/**
+ * The data policy for an OCR provider nobody asked for. The default and the
+ * cloud fallback are choices made in the OCR settings; every other cloud
+ * provider that happens to have a key is Cognia's own pick.
+ */
+async function mayPickOcrProvider(
+  provider: OcrProvider,
+  settings: UserOcrSettings,
+  credentialsResolver: CredentialsResolver
+): Promise<boolean> {
+  if (provider.category === "local") return true
+  if ([settings.defaultProviderId, settings.cloudFallbackProviderId].includes(provider.id)) {
+    return true
+  }
+  const servedBy = provider.reusesMainProviderKey
+    ? await connectedMainProvider(provider, credentialsResolver)
+    : provider.id
+  return servedBy !== undefined && mayCogniaPickProvider(servedBy, await getSettings())
+}
+
+/** The provider a vision engine sends to: the first of its ids the user connected. */
+async function connectedMainProvider(
+  provider: OcrProvider,
+  resolver: CredentialsResolver
+): Promise<string | undefined> {
+  const credentials = await resolver(provider.id, provider.credentialKeys)
+  for (const id of MAIN_PROVIDER_IDS[provider.id] ?? []) {
+    if (await credentials.getMainProviderConnection?.(id)) return id
+  }
+  return undefined
 }
 
 interface NativeModelStatus {
@@ -226,13 +262,10 @@ async function hasProviderCredentials(
   provider: OcrProvider,
   resolver: CredentialsResolver
 ): Promise<boolean> {
-  const credentials = await resolver(provider.id, provider.credentialKeys)
   if (provider.reusesMainProviderKey) {
-    for (const id of MAIN_PROVIDER_IDS[provider.id] ?? []) {
-      if (await credentials.getMainProviderKey?.(id)) return true
-    }
-    return false
+    return (await connectedMainProvider(provider, resolver)) !== undefined
   }
+  const credentials = await resolver(provider.id, provider.credentialKeys)
   return provider.credentialKeys
     .filter((key) => !OPTIONAL_CREDENTIAL_KEYS.has(key))
     .every((key) => !!credentials.secrets[key]?.trim())

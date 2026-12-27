@@ -2,12 +2,16 @@ import type { SendContent, SendOptions } from "@cognia/agent-config-types"
 
 import { sendPrompt, TranscriptRuntimeRecoveryError } from "@/lib/ai/agent/execution/sidecar-client"
 import { getWorkSubmissionBundle, type WorkSubmissionRow } from "@/lib/db/work-submissions"
-import { abortRouterFusionSend, prepareRouterFusionSend } from "@/lib/router-fusion/gate/chat-send"
+import {
+  abortRouterFusionSend,
+  needsRouterFusionSend,
+  prepareRouterFusionSend,
+} from "@/lib/router-fusion/gate/chat-send"
 import {
   budgetRejectionCode,
   enforceCostBudget,
   enforceOfficialQuotaProtection,
-  isAnthropicApiKeyAuth,
+  isApiKeyAuth,
   isCostBudgetConfigured,
 } from "@/lib/usage/cost-budget-gate"
 import { useSettingsStore } from "@/stores/settings"
@@ -137,7 +141,7 @@ export function createStoredChatDispatch(
     // the window that accepted the turn. A replay is a new run on the SAME
     // deployment — re-checked against the hard filters, never re-resolved.
     let sendOptions = context.sendOptions as SendOptions
-    if (sendOptions.routerFusion) {
+    if (needsRouterFusionSend(sendOptions, true)) {
       const fusionSend = await (deps.prepareRouterFusionSend ?? prepareRouterFusionSend)({
         sessionId: row.sessionId,
         options: sendOptions,
@@ -156,7 +160,7 @@ export function createStoredChatDispatch(
     // no run left once Router + Fusion is off or faulted, so the ceiling
     // applies to it too — the same late check the chat controller makes.
     if ((deps.isCostBudgetConfigured ?? isCostBudgetConfigured)()) {
-      const usesApiKeyAuth = isAnthropicApiKeyAuth(sendOptions)
+      const usesApiKeyAuth = isApiKeyAuth(sendOptions)
       const gateInput = {
         ...(sendOptions.provider ? { providerId: sendOptions.provider } : {}),
         ...(sendOptions.model ? { modelId: sendOptions.model } : {}),

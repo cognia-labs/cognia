@@ -20,6 +20,7 @@ import {
 import { useFormatter, useTranslations } from "next-intl"
 
 import { Badge } from "@/components/ui/badge"
+import { useTimeAgo } from "@/hooks/ui/use-time-ago"
 import type { OperationState, ServerHealth } from "@/lib/server-ops/client"
 import { cn } from "@/lib/utils"
 
@@ -138,13 +139,13 @@ export function useAbsoluteTime(): (value: string | null | undefined) => string 
  * rather than flickering between seconds on every re-render.
  */
 export function useRelativeTime(): (value: string | null | undefined) => string {
-  const format = useFormatter()
+  const ago = useTimeAgo()
   const t = useTranslations("servers")
   return (value) => {
     if (!value) return t("never")
     const parsed = new Date(value)
     if (Number.isNaN(parsed.getTime())) return t("never")
-    return format.relativeTime(parsed)
+    return ago(parsed)
   }
 }
 

@@ -9,6 +9,7 @@ import type { CompanionConfig } from "@/lib/tauri/companion-storage"
 import { __setCompanionStorageForTests } from "@/lib/tauri/companion-storage"
 import type { Transport } from "@/lib/tauri/transport-types"
 import {
+  CompanionTransport,
   __setCompanionConfigCacheForTests,
   loadCompanionConfig,
   updateCompanionConfigMetadata,
@@ -18,6 +19,8 @@ import {
   clearActiveRuntimeTargetContext,
 } from "@/lib/runtime/runtime-target-context"
 import { bumpPerformanceSecurityGeneration } from "@/lib/perf/security-generation"
+import * as transportInstance from "@/lib/tauri/transport-instance"
+import { __resetRoutingForTests, setActiveRemoteTransport } from "@/lib/tauri/transport-routing"
 import { useRemoteHostStore } from "@/stores/remote-host/remote-host-store"
 import {
   isPairedHostTargetCurrent,
@@ -142,7 +145,7 @@ it("uses an inline credential and disposes the isolated transport", async () => 
 it("keeps the direct route when the signaling key will not import", async () => {
   mockImportSigningPrivateKey.mockRejectedValueOnce(new Error("bad key"))
   const createTransport = jest.fn((_provider: () => CompanionConfig) => transport)
-  await openRemoteHostTarget("local-row", {
+  const target = await openRemoteHostTarget("local-row", {
     loadCredential: jest.fn(async () => ({
       devicePrivateKeyJwk: { kty: "EC", crv: "P-256", d: "private" },
       signalingPrivateKeyJwk: { kty: "EC", crv: "P-256", d: "bad" },
@@ -152,6 +155,76 @@ it("keeps the direct route when the signaling key will not import", async () => 
   const config = createTransport.mock.calls[0]?.[0]()
   expect(config?.devicePrivateKeyJwk?.d).toBe("private")
   expect(config?.signalingPrivateKey).toBeUndefined()
+  target.close()
+})
+
+describe("one connection per configured Host", () => {
+  const credential = { devicePrivateKeyJwk: { kty: "EC", crv: "P-256", d: "private" } }
+  const loadCredential = async () => credential
+  const rowConfig = () => useRemoteHostStore.getState().hosts[0]!.config
+
+  afterEach(() => __resetRoutingForTests())
+
+  it("shares one connection between callers and refuses calls on a closed lease", async () => {
+    const destroy = jest.fn()
+    const stop = jest.fn()
+    const shared = {
+      call: jest.fn(async () => "answer") as Transport["call"],
+      subscribe: jest.fn(() => stop),
+      destroy,
+    }
+    const createTransport = jest.fn(() => shared)
+    const first = await openRemoteHostTarget("local-row", { loadCredential, createTransport })
+    const second = await openRemoteHostTarget("local-row", { loadCredential, createTransport })
+    expect(createTransport).toHaveBeenCalledTimes(1)
+
+    first.transport.subscribe("run://event", jest.fn())
+    first.close()
+    // The connection stays for the other caller; what the first one left on it does not.
+    expect(stop).toHaveBeenCalledTimes(1)
+    expect(destroy).not.toHaveBeenCalled()
+    await expect(first.transport.call("companion_info")).rejects.toThrow("was closed")
+    expect(() => first.transport.subscribe("run://event", jest.fn())).toThrow("was closed")
+    await expect(second.transport.call("companion_info")).resolves.toBe("answer")
+
+    second.close()
+    second.close()
+    expect(destroy).toHaveBeenCalledTimes(1)
+  })
+
+  it("joins the connection of the Host this desktop is driving, and leaves it open", async () => {
+    const active = new CompanionTransport({ configProvider: rowConfig })
+    const call = jest.spyOn(active, "call").mockResolvedValue("answer")
+    const destroy = jest.spyOn(active, "destroy")
+    setActiveRemoteTransport(active)
+    const createTransport = jest.fn()
+    const target = await openRemoteHostTarget("local-row", { loadCredential, createTransport })
+    expect(createTransport).not.toHaveBeenCalled()
+    await expect(target.transport.call("companion_info")).resolves.toBe("answer")
+    expect(call).toHaveBeenCalledTimes(1)
+    target.close()
+    expect(destroy).not.toHaveBeenCalled()
+  })
+
+  it("hands a console's connection to the Host when this desktop starts driving it", async () => {
+    useRemoteHostStore.setState((state) => ({
+      hosts: state.hosts.map((host) => ({ ...host, config: { ...host.config, ...credential } })),
+    }))
+    const console = await openRemoteHostTarget("local-row")
+    const opened = jest.spyOn(CompanionTransport.prototype, "destroy")
+    try {
+      useRemoteHostStore.getState().activateHost("local-row")
+      const again = await openRemoteHostTarget("local-row", { createTransport: jest.fn() })
+      again.close()
+      console.close()
+      // Both consoles are gone; the connection now belongs to the active route.
+      expect(opened).not.toHaveBeenCalled()
+      useRemoteHostStore.getState().deactivate()
+      expect(opened).toHaveBeenCalledTimes(1)
+    } finally {
+      opened.mockRestore()
+    }
+  })
 })
 
 describe("the /pair Host this app is connected to", () => {
@@ -236,6 +309,48 @@ describe("the /pair Host this app is connected to", () => {
       ).rejects.toThrow("connection changed")
     }
   )
+
+  it("shares the app's own connection and gives its share back when the route changes", async () => {
+    const previous = transportInstance.transport
+    const config = { ...liveConfig, accountId: "account-a", rendezvousId: "room" }
+    __setCompanionConfigCacheForTests(config)
+    setActiveRuntimeTargetContext("account-a", "box", 1)
+    const app = new CompanionTransport()
+    const call = jest.spyOn(app, "call").mockResolvedValue("answer")
+    const stop = jest.fn()
+    const subscribe = jest.spyOn(app, "subscribe").mockReturnValue(stop)
+    transportInstance.setTransport(app)
+    const createTransport = jest.fn()
+    const open = () =>
+      openRemoteHostTarget("companion:box", {
+        createTransport,
+        paired: { loadRecord: async () => record as never },
+      })
+    try {
+      // A second relay session for this device would close the app's own one.
+      const [first, second] = await Promise.all([open(), open()])
+      expect(createTransport).not.toHaveBeenCalled()
+      await expect(first.transport.call("host_secret_list")).resolves.toBe("answer")
+      await expect(second.transport.call("bot_console_read")).resolves.toBe("answer")
+      expect(call).toHaveBeenCalledTimes(2)
+      first.transport.subscribe("host://changed", jest.fn())
+      expect(subscribe).toHaveBeenCalledTimes(1)
+
+      second.close()
+      expect(app.matchesPairing(config)).toBe(true)
+      setActiveRuntimeTargetContext("account-a", "desk", 2)
+      expect(stop).toHaveBeenCalledTimes(1)
+      await expect(first.transport.call("host_secret_list")).rejects.toThrow("connection changed")
+      // Nothing holds the old Host's connection any more, so the route can end it.
+      transportInstance.setTransport(previous)
+      expect(app.matchesPairing(config)).toBe(false)
+      first.close()
+    } finally {
+      transportInstance.setTransport(previous)
+      __setCompanionConfigCacheForTests(null)
+      clearActiveRuntimeTargetContext()
+    }
+  })
 
   it("does not send to a same-account replacement Host after opening the paired target", async () => {
     let active = { accountId: "acct", targetId: "box", routingGeneration: 1 }

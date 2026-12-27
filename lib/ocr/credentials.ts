@@ -9,8 +9,9 @@
  *      (which silently returns null until a passphrase is set — cloud OCR then
  *      degrades and the auto-router falls through to a local engine).
  *   2. LLM-vision providers (`anthropic-vision`, `openai-vision`,
- *      `gemini-vision`) reuse the main provider keys via the same
- *      `resolveFeatureProvider` path that chat uses — no second credential.
+ *      `gemini-vision`) reuse the main provider's connection, resolved like any
+ *      other background call — no second credential, and never the key without
+ *      the address it was saved for.
  *
  * This is the single production `CredentialsResolver`; `buildOcrDeps()` wires
  * it into every surface (composer, slash command, agent tool, connectors, …).
@@ -18,12 +19,8 @@
 
 import { getSecret, setSecret, clearSecret } from "@/lib/keyring"
 import { getSettings } from "@/lib/db/settings"
-import {
-  createProviderSettingsSnapshot,
-  resolveFeatureProvider,
-  type ProviderSettingsEntry,
-  type RichCustomProviderEntry,
-} from "@/lib/ai/provider-resolution"
+import { resolveBackgroundConnection } from "@/lib/ai/background-model"
+import type { OcrProviderConnection } from "@cognia/ocr/types"
 import type { CredentialsResolver } from "./index"
 
 /** Keyring namespace for OCR cloud-provider secrets. */
@@ -59,30 +56,34 @@ export async function clearOcrSecret(providerId: string, credentialKey: string):
   await clearSecret(secretRef(providerId, credentialKey))
 }
 
+/** The protocol each vision OCR provider speaks to the main provider it reuses. */
+const VISION_PROTOCOLS: Record<string, string> = {
+  anthropic: "anthropic",
+  openai: "openai",
+  google: "google",
+  gemini: "google",
+}
+
 /**
- * Resolve a main-provider API key (for LLM-vision OCR providers that reuse the
- * chat keys). Returns null when the provider isn't configured.
+ * The connection of a main provider (for LLM-vision OCR providers that reuse the
+ * chat keys). Returns null when it isn't configured, or when its endpoint speaks
+ * another protocol than the OCR provider does.
  */
-export async function resolveMainProviderKey(mainProviderId: string): Promise<string | null> {
-  const settings = await getSettings()
-  const snapshot = createProviderSettingsSnapshot({
-    defaultProvider: settings.defaultProvider,
-    providerSettings: settings.providerSettings as
-      Record<string, ProviderSettingsEntry> | undefined,
-    customProviders: settings.customProviders as RichCustomProviderEntry[] | undefined,
+export async function resolveMainProviderConnection(
+  mainProviderId: string
+): Promise<OcrProviderConnection | null> {
+  const connection = resolveBackgroundConnection({
+    settings: await getSettings(),
+    featureId: "ocr",
+    routeProfile: "vision",
+    // Which OCR provider may run is decided before this; see `buildOcrDeps`.
+    override: { provider: mainProviderId },
   })
-  const resolution = resolveFeatureProvider(
-    {
-      featureId: "ocr",
-      routeProfile: "vision",
-      selectionMode: "explicit-provider",
-      providerId: mainProviderId,
-      fallbackMode: "none",
-    },
-    snapshot
-  )
-  if (resolution.kind === "resolved" && resolution.apiKey) return resolution.apiKey
-  return null
+  if (connection.kind === "refused" || connection.protocol !== VISION_PROTOCOLS[mainProviderId]) {
+    return null
+  }
+  const { apiKey, baseURL, headers } = connection
+  return { apiKey, baseURL, headers }
 }
 
 /**
@@ -91,16 +92,16 @@ export async function resolveMainProviderKey(mainProviderId: string): Promise<st
  */
 export function createOcrCredentialsResolver(deps?: {
   readSecret?: (providerId: string, key: string) => Promise<string | null>
-  getMainProviderKey?: (mainProviderId: string) => Promise<string | null>
+  getMainProviderConnection?: (mainProviderId: string) => Promise<OcrProviderConnection | null>
 }): CredentialsResolver {
   const readSecret = deps?.readSecret ?? getOcrSecret
-  const getMainProviderKey = deps?.getMainProviderKey ?? resolveMainProviderKey
+  const getMainProviderConnection = deps?.getMainProviderConnection ?? resolveMainProviderConnection
   return async (providerId, keys) => {
     const secrets: Record<string, string> = {}
     for (const key of keys) {
       const value = await readSecret(providerId, key)
       if (value) secrets[key] = value
     }
-    return { secrets, getMainProviderKey }
+    return { secrets, getMainProviderConnection }
   }
 }

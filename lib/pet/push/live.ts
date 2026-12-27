@@ -7,6 +7,7 @@ import {
 } from "@cognia/agent-config-types/agent-capability-grant"
 import { submitUnattendedChatTurn } from "@/hooks/chat/chat-send-bridge"
 import type { AppSettings, ChatSession } from "@cognia/agent-config-types"
+import { agentModelTarget } from "@cognia/agent-config-types/agent-models"
 import { chatTurnOutcomeOf } from "@/lib/chat/continuation"
 import { petPushMetadata, readPetPush } from "@/lib/chat/pet-turns"
 import { resolveCharacterById } from "@/lib/db/characters"
@@ -198,13 +199,15 @@ export const petPushDeps: PetPushDeps = {
     const character = session?.characterId
       ? await resolveCharacterById(session.characterId)
       : undefined
-    const utility = character?.modelRouting?.utility?.trim()
+    const utility = agentModelTarget("utility", character)
     const outcome = await submitUnattendedChatTurn(conversationId, text, "pet", {
       legKind: "pet",
       capabilityGrants: [PET_PUSH_GRANT],
       metadata: petPushMetadata(marker),
       // The Character's cheap model when it names one, else its usual model.
-      ...(utility ? { modelOverride: { modelId: utility } } : {}),
+      ...(utility.model
+        ? { modelOverride: { modelId: utility.model, providerId: utility.providerId } }
+        : {}),
     })
     return outcome === "accepted" ? { outcome, replied: repliedTo(conversationId) } : { outcome }
   },

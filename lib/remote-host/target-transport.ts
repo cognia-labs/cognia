@@ -19,7 +19,7 @@ import type { CompanionConfig } from "@/lib/tauri/companion-storage"
 import {
   CompanionTransport,
   loadCompanionConfig,
-  retainCompanionRunConnection,
+  retainCompanionConnection,
 } from "@/lib/tauri/transport-companion"
 import type { Transport } from "@/lib/tauri/transport-types"
 import {
@@ -131,6 +131,56 @@ export function isPairedHostTargetCurrent(
     config?.targetId === hostId &&
     (deviceId === undefined || config.deviceId === deviceId)
   )
+}
+
+/**
+ * Lease the connection of `config`'s pairing: the app's own transport when it
+ * is connected to that Host, else one every later caller joins. Releasing it
+ * also drops the subscriptions made through this lease, because the connection
+ * they were made on may live on for its other holders.
+ */
+function leaseConnection(
+  config: CompanionConfig,
+  candidates: readonly (Transport | null | undefined)[],
+  createTransport: RemoteHostTargetDeps["createTransport"]
+): {
+  transport: DisposableTransport
+  subscribe: Transport["subscribe"]
+  release(): void
+  invalidate(): void
+} {
+  const active = candidates.find(
+    (candidate) => candidate instanceof CompanionTransport && candidate.matchesPairing(config)
+  )
+  const lease = retainCompanionConnection(
+    config,
+    active ?? undefined,
+    createTransport ??
+      (getRemoteTransportFactory() as (provider: () => CompanionConfig) => DisposableTransport)
+  )
+  const subscriptions = new Set<() => void>()
+  const dropSubscriptions = () => {
+    for (const unsubscribe of [...subscriptions]) unsubscribe()
+  }
+  return {
+    transport: lease.transport,
+    subscribe<T>(event: string, handler: (payload: T) => void) {
+      const stop = lease.transport.subscribe<T>(event, handler)
+      const unsubscribe = () => {
+        if (subscriptions.delete(unsubscribe)) stop()
+      }
+      subscriptions.add(unsubscribe)
+      return unsubscribe
+    },
+    release() {
+      dropSubscriptions()
+      lease.release()
+    },
+    invalidate() {
+      dropSubscriptions()
+      lease.invalidate()
+    },
+  }
 }
 
 /**
@@ -246,18 +296,15 @@ async function openPairedHostTarget(
     const admittedConfig = { ...config, accountId: localAccountId, targetId: hostId }
     const pinnedConfig = await withSigningKey(admittedConfig).catch(() => admittedConfig)
     assertCurrent()
-    const create =
-      options.createTransport ??
-      (getRemoteTransportFactory() as (provider: () => CompanionConfig) => DisposableTransport)
-    const activeConnection = [deps.transport?.(), getActiveRemoteTransport(), appTransport].find(
-      (candidate) =>
-        candidate instanceof CompanionTransport && candidate.matchesRunPairing(pinnedConfig)
-    )
-    const connection = retained
-      ? retainCompanionRunConnection(pinnedConfig, activeConnection ?? undefined, create)
-      : undefined
-    const pinned =
-      connection?.transport ?? (deps.transport ? deps.transport() : create(() => pinnedConfig))
+    const connection =
+      retained || !deps.transport
+        ? leaseConnection(
+            pinnedConfig,
+            [deps.transport?.(), getActiveRemoteTransport(), appTransport],
+            options.createTransport
+          )
+        : undefined
+    const pinned = connection?.transport ?? deps.transport!()
     invalidateConnection = () => {
       invalid = true
       connection?.invalidate()
@@ -272,6 +319,18 @@ async function openPairedHostTarget(
         }, 1_000)
       : undefined
     ;(timer as { unref?: () => void } | undefined)?.unref?.()
+    // A management channel ends with the route it was opened on. Give its share
+    // back at that moment, or the connection would outlive a Host switch or an
+    // unpair for as long as the channel stays cached.
+    const stopWatchingRoute = retained
+      ? undefined
+      : subscribeRuntimeTargetContext(() => {
+          try {
+            assertCurrent()
+          } catch {
+            connection?.release()
+          }
+        })
     const transport: Transport = {
       ...(pinned.whenSubscribed
         ? {
@@ -304,7 +363,7 @@ async function openPairedHostTarget(
       },
       subscribe<T>(event: string, handler: (payload: T) => void) {
         assertCurrent()
-        return pinned.subscribe<T>(event, (payload) => {
+        return (connection ?? pinned).subscribe<T>(event, (payload) => {
           try {
             assertCurrent()
           } catch {
@@ -355,9 +414,9 @@ async function openPairedHostTarget(
         if (closed) return
         closed = true
         if (timer) clearInterval(timer)
+        stopWatchingRoute?.()
         authorization?.close()
-        if (connection) connection.release()
-        else if (!deps.transport) (pinned as DisposableTransport).destroy?.()
+        connection?.release()
       },
     }
   } finally {
@@ -366,9 +425,38 @@ async function openPairedHostTarget(
 }
 
 /**
- * Open an isolated transport to a configured Host without changing the app's
- * active routing target. Placement probes and dispatch must not make the whole
- * desktop start driving whichever candidate is being evaluated.
+ * Everything the leased transport offers, until the lease is given back. The
+ * connection may live on for its other holders, so a closed lease has to
+ * refuse calls itself.
+ */
+function leasedTransport(
+  { transport, subscribe }: ReturnType<typeof leaseConnection>,
+  assertOpen: () => void
+): Transport {
+  return new Proxy(transport, {
+    get(target, property) {
+      const member: unknown = Reflect.get(target, property, target)
+      if (typeof member !== "function") return member
+      if (property === "call") {
+        return async (...args: unknown[]) => {
+          assertOpen()
+          return member.apply(target, args)
+        }
+      }
+      return (...args: unknown[]) => {
+        assertOpen()
+        return property === "subscribe"
+          ? subscribe(...(args as Parameters<Transport["subscribe"]>))
+          : member.apply(target, args)
+      }
+    },
+  })
+}
+
+/**
+ * Open a configured Host without changing the app's active routing target.
+ * Placement probes and dispatch must not make the whole desktop start driving
+ * whichever candidate is being evaluated.
  */
 export async function openRemoteHostTarget(
   stableHostRef: string,
@@ -411,13 +499,17 @@ export async function openRemoteHostTarget(
   // Same construction the store activates a host through, so a transport seam
   // installed for one covers the other and there is one place to change how a
   // companion transport is built.
-  const transport = (
-    deps.createTransport ??
-    (getRemoteTransportFactory() as (p: () => CompanionConfig) => DisposableTransport)
-  )(() => config)
+  const connection = leaseConnection(config, [getActiveRemoteTransport()], deps.createTransport)
+  let closed = false
   return {
     host,
-    transport,
-    close: () => transport.destroy?.(),
+    transport: leasedTransport(connection, () => {
+      if (closed) throw new Error(`the connection to ${host.label} was closed`)
+    }),
+    close: () => {
+      if (closed) return
+      closed = true
+      connection.release()
+    },
   }
 }

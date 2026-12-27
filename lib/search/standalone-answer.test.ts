@@ -9,7 +9,6 @@ jest.mock("@/lib/router-fusion/gate/load-engine", () => ({
  * itself is covered in `@cognia/web-search`.
  */
 
-import type { ProviderResolution } from "@/lib/ai/provider-consumption"
 import type { StandaloneAnswerDeps } from "@cognia/web-search/standalone-answer"
 
 const runCoreMock = jest.fn()
@@ -23,15 +22,11 @@ jest.mock("@cognia/web-search/standalone-answer", () => ({
 }))
 
 const settingsRef: { current: Record<string, unknown> | undefined } = { current: undefined }
-const resolveMock = jest.fn<ProviderResolution, [unknown]>()
 const createModelMock = jest.fn(() => ({ __model: true }))
 const configuredSearchMock = jest.fn()
 
 jest.mock("@/stores/settings", () => ({
   useSettingsStore: { getState: () => ({ settings: settingsRef.current }) },
-}))
-jest.mock("@/lib/ai/chat/resolve-standalone-provider", () => ({
-  resolveStandaloneProvider: (s: unknown) => resolveMock(s),
 }))
 jest.mock("@/lib/ai/provider-consumption", () => ({
   createFeatureProviderModel: (...args: unknown[]) => createModelMock(...(args as [])),
@@ -59,15 +54,13 @@ import type { BeginLedgeredUtilityCallInput } from "@/lib/router-fusion/gate/uti
 
 const loadHostMock = loadRouterFusionHost as jest.Mock
 
-const resolved: ProviderResolution = {
-  kind: "resolved",
-  providerId: "anthropic",
-  protocol: "anthropic",
-  apiKey: "sk-ant",
-  baseURL: undefined,
-  model: "claude-sonnet-4-6",
-  isCustomProvider: false,
-  useProxy: false,
+/** A connected provider and the app default on it. */
+const connected = {
+  defaultProvider: "openai",
+  defaultModel: "gpt-5",
+  providerSettings: {
+    openai: { enabled: true, apiKey: "sk-openai", baseURL: "https://relay.example.com/v1" },
+  },
 }
 
 function capturedDeps(): StandaloneAnswerDeps {
@@ -77,9 +70,9 @@ function capturedDeps(): StandaloneAnswerDeps {
 
 beforeEach(() => {
   runCoreMock.mockReset().mockResolvedValue({ query: "q", sources: [], provider: "exa" })
-  resolveMock.mockReset().mockReturnValue(resolved)
   createModelMock.mockClear()
   settingsRef.current = {
+    ...connected,
     searchProviders: { exa: { providerId: "exa", enabled: true } },
     searchMaxResults: 7,
   }
@@ -141,19 +134,30 @@ describe("lib/search/standalone-answer binding", () => {
     const deps = capturedDeps()
     const model = deps.resolveModel()
     expect(model).toEqual({ __model: true })
-    expect(resolveMock).toHaveBeenCalledWith(settingsRef.current)
-    expect(createModelMock).toHaveBeenCalledWith(resolved, {
-      fetch: "fetch-impl",
-      headers: { proto: "anthropic" },
-    })
+    // The app default pair, with the key and the address of one row.
+    expect(createModelMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        providerId: "openai",
+        model: "gpt-5",
+        apiKey: "sk-openai",
+        baseURL: "https://relay.example.com/v1",
+      }),
+      { fetch: "fetch-impl", headers: { proto: "openai" } }
+    )
+  })
+
+  it("resolveModel returns null when the data policy leaves no provider", async () => {
+    settingsRef.current = {
+      ...settingsRef.current,
+      autoRouting: { enabled: false, dataPolicy: { locality: "local-only" } },
+    }
+    await runStandaloneSearchAnswer({ query: "hello" })
+    expect(capturedDeps().resolveModel()).toBeNull()
+    expect(createModelMock).not.toHaveBeenCalled()
   })
 
   it("resolveModel returns null when no provider resolves", async () => {
-    resolveMock.mockReturnValue({
-      kind: "unresolved",
-      reason: "no key",
-      attemptedProviderIds: [],
-    })
+    settingsRef.current = { ...settingsRef.current, providerSettings: {} }
     await runStandaloneSearchAnswer({ query: "hello" })
     const deps = capturedDeps()
     expect(deps.resolveModel()).toBeNull()
@@ -179,7 +183,7 @@ describe("lib/search/standalone-answer ledger seam", () => {
   beforeEach(() => {
     __resetBreakerForTesting()
     reserved.length = 0
-    createModelMock.mockReturnValue({ modelId: "claude-sonnet-4-6" } as never)
+    createModelMock.mockReturnValue({ modelId: "gpt-5" } as never)
     loadHostMock.mockReset().mockResolvedValue({
       beginLedgeredUtilityCall: async (input: BeginLedgeredUtilityCallInput) => {
         reserved.push(input)
@@ -198,6 +202,7 @@ describe("lib/search/standalone-answer ledger seam", () => {
   })
 
   it("[ACC:OFF-03] hands the pipeline no seam while the switch is off", async () => {
+    settingsRef.current = { ...settingsRef.current, routerFusion: { enabled: false } }
     await runStandaloneSearchAnswer({ query: "hello" })
     const deps = capturedDeps()
     deps.resolveModel()
@@ -208,9 +213,9 @@ describe("lib/search/standalone-answer ledger seam", () => {
   it("hands no seam when no provider resolved, even with the switch on", async () => {
     settingsRef.current = {
       ...settingsRef.current,
+      providerSettings: {},
       routerFusion: { enabled: true, surfaces: { utilityLedger: true } },
     }
-    resolveMock.mockReturnValue({ kind: "unresolved", reason: "no key", attemptedProviderIds: [] })
     await runStandaloneSearchAnswer({ query: "hello" })
     const deps = capturedDeps()
     expect(deps.resolveModel()).toBeNull()
@@ -251,8 +256,8 @@ describe("lib/search/standalone-answer ledger seam", () => {
     expect(reserved).toEqual([
       expect.objectContaining({
         featureId: "standalone-search-answer:web-search.standalone-answer",
-        providerId: "anthropic",
-        modelId: "claude-sonnet-4-6",
+        providerId: "openai",
+        modelId: "gpt-5",
         workspaceId: null,
       }),
     ])

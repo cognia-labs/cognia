@@ -18,15 +18,19 @@ interface Props {
   onManage: () => void
 }
 
+/** Words a source's failure message in the person's language when it is a known one. */
+export function useSourceFailureText(): (message: string) => string {
+  const t = useTranslations("plugins.marketplaceSources")
+  return (message) => {
+    const code = sourceFailureCode(message)
+    return code ? t(`catalogError.${code}` as never) : message
+  }
+}
+
 export function PluginSourceFailures({ errors, retrying, onRetry, onManage }: Props) {
   const t = useTranslations("plugins.marketplace")
-  const tSources = useTranslations("plugins.marketplaceSources")
+  const describe = useSourceFailureText()
   if (errors.length === 0) return null
-
-  const describe = (message: string) => {
-    const code = sourceFailureCode(message)
-    return code ? tSources(`catalogError.${code}` as never) : message
-  }
 
   return (
     <Alert role="status" data-testid="plugin-marketplace-source-failures">

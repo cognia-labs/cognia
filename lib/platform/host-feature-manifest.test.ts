@@ -316,7 +316,12 @@ describe("host feature manifest", () => {
       const manifest = buildLocalHostFeatureManifest({ platform })
       expect(manifest.features["plugins.packages"]).toEqual({
         version: 1,
-        operations: ["plugin_install_from_github", "plugin_uninstall"],
+        operations: [
+          "plugin_install_from_github",
+          "plugin_uninstall",
+          "plugin_frontend_trust_get",
+          "plugin_frontend_trust_set",
+        ],
       })
       // Both need the lease this one mints.
       expect(manifest.operations.map((operation) => operation.name)).toContain(

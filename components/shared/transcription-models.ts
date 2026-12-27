@@ -3,7 +3,7 @@ import {
   liveTranscriptionModels,
 } from "@cognia/provider-types/transcription-models"
 import { transcriptionSupport } from "@cognia/provider-core/operations/capability-matrix"
-import type { ModelProviderGroup } from "./model-select"
+import type { ModelProviderGroup } from "./model-select-rows"
 
 /**
  * A provider's group as a transcription picker offers it. A provider with a

@@ -3,7 +3,7 @@ import {
   getOcrSecret,
   setOcrSecret,
   clearOcrSecret,
-  resolveMainProviderKey,
+  resolveMainProviderConnection,
   OCR_KEYRING_NAMESPACE,
 } from "./credentials"
 
@@ -21,18 +21,11 @@ jest.mock("@/lib/db/settings", () => ({
   getSettings: () => getSettings(),
 }))
 
-const resolveFeatureProvider = jest.fn()
-jest.mock("@/lib/ai/provider-resolution", () => ({
-  createProviderSettingsSnapshot: (x: unknown) => x,
-  resolveFeatureProvider: (...args: unknown[]) => resolveFeatureProvider(...args),
-}))
-
 beforeEach(() => {
   getSecret.mockReset()
   setSecret.mockReset()
   clearSecret.mockReset()
   getSettings.mockReset()
-  resolveFeatureProvider.mockReset()
   getSettings.mockResolvedValue({
     defaultProvider: "anthropic",
     providerSettings: {},
@@ -73,35 +66,55 @@ describe("OCR secret keyring helpers", () => {
   })
 })
 
-describe("resolveMainProviderKey", () => {
-  it("returns the resolved apiKey", async () => {
-    resolveFeatureProvider.mockReturnValue({ kind: "resolved", apiKey: "main-key" })
-    expect(await resolveMainProviderKey("anthropic")).toBe("main-key")
-  })
-
-  it("returns null when unresolved", async () => {
-    resolveFeatureProvider.mockReturnValue({
-      kind: "unresolved",
-      reason: "x",
-      attemptedProviderIds: [],
+describe("resolveMainProviderConnection", () => {
+  it("returns the key with the address and headers of its row", async () => {
+    getSettings.mockResolvedValue({
+      // The user chose this OCR provider; the data policy binds only automatic picks.
+      autoRouting: { enabled: false, dataPolicy: { locality: "local-only" } },
+      providerSettings: {
+        openai: {
+          enabled: true,
+          apiKey: "sk-relay",
+          baseURL: "https://relay.example.com/v1",
+          customHeaders: { "x-tenant": "acme" },
+        },
+      },
     })
-    expect(await resolveMainProviderKey("anthropic")).toBeNull()
+    expect(await resolveMainProviderConnection("openai")).toEqual({
+      apiKey: "sk-relay",
+      baseURL: "https://relay.example.com/v1",
+      headers: { "x-tenant": "acme" },
+    })
   })
 
-  it("returns null when resolved without a key (base-url only)", async () => {
-    resolveFeatureProvider.mockReturnValue({ kind: "resolved", apiKey: undefined })
-    expect(await resolveMainProviderKey("anthropic")).toBeNull()
+  it("returns a configured endpoint that needs no key", async () => {
+    getSettings.mockResolvedValue({
+      providerSettings: { openai: { enabled: true, baseURL: "http://192.168.1.5:8000/v1" } },
+    })
+    expect(await resolveMainProviderConnection("openai")).toMatchObject({
+      apiKey: undefined,
+      baseURL: "http://192.168.1.5:8000/v1",
+    })
+  })
+
+  it.each([
+    ["no row", {}],
+    ["no key for the vendor's own API", { openai: { enabled: true } }],
+    ["a disabled row", { openai: { enabled: false, apiKey: "sk" } }],
+  ])("returns null with %s", async (_label, providerSettings) => {
+    getSettings.mockResolvedValue({ providerSettings })
+    expect(await resolveMainProviderConnection("openai")).toBeNull()
   })
 })
 
 describe("createOcrCredentialsResolver", () => {
   it("collects only the declared keys that have stored values", async () => {
     const readSecret = jest.fn(async (_p: string, k: string) => (k === "apiKey" ? "v" : null))
-    const getMainProviderKey = jest.fn(async () => "main")
-    const resolve = createOcrCredentialsResolver({ readSecret, getMainProviderKey })
+    const getMainProviderConnection = jest.fn(async () => ({ apiKey: "main" }))
+    const resolve = createOcrCredentialsResolver({ readSecret, getMainProviderConnection })
     const creds = await resolve("aws-textract", ["apiKey", "secretAccessKey"])
     expect(creds.secrets).toEqual({ apiKey: "v" })
-    expect(creds.getMainProviderKey).toBe(getMainProviderKey)
+    expect(creds.getMainProviderConnection).toBe(getMainProviderConnection)
     expect(readSecret).toHaveBeenCalledTimes(2)
   })
 
@@ -110,6 +123,6 @@ describe("createOcrCredentialsResolver", () => {
     const resolve = createOcrCredentialsResolver()
     const creds = await resolve("mistral-ocr", ["apiKey"])
     expect(creds.secrets).toEqual({ apiKey: "kv" })
-    expect(typeof creds.getMainProviderKey).toBe("function")
+    expect(typeof creds.getMainProviderConnection).toBe("function")
   })
 })

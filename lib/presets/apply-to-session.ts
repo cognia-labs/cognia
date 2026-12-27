@@ -32,6 +32,8 @@ export type ApplyPresetStrategy = "overwrite-all" | "fill-empty" | "merge"
 export interface SessionPresetPatch {
   systemPrompt?: string
   model?: string
+  /** The provider of `model`. The two are written together, through `buildCoherentSessionModelPatch`. */
+  providerId?: string
   permissionMode?: ChatSession["permissionMode"]
   workingDir?: string
 }
@@ -182,6 +184,8 @@ export function buildPresetApplicationPlan(
     }
   }
 
+  if (sessionPatch.model && preset.providerId) sessionPatch.providerId = preset.providerId
+
   // --- Array fields (extended; not on ChatSession directly) ---------
   const arrayFields = [
     {
@@ -257,7 +261,10 @@ export function buildAutoApplySessionPatch(
 ): SessionPresetPatch {
   const patch: SessionPresetPatch = {}
   if (!isEmpty(preset.content) && isEmpty(partial.systemPrompt)) patch.systemPrompt = preset.content
-  if (!isEmpty(preset.model) && isEmpty(partial.model)) patch.model = preset.model
+  if (!isEmpty(preset.model) && isEmpty(partial.model)) {
+    patch.model = preset.model
+    if (preset.providerId) patch.providerId = preset.providerId
+  }
   if (!isEmpty(preset.permissionMode) && isEmpty(partial.permissionMode))
     patch.permissionMode = preset.permissionMode
   if (!isEmpty(preset.workingDir) && isEmpty(partial.workingDir))

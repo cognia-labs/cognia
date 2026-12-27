@@ -28,7 +28,7 @@ import type {
   ProjectCoordinatorPreferences,
   ProjectThreadExecution,
 } from "@cognia/plugin-contract/types/plugin/_compat"
-import { ModelSelect } from "@/components/shared/model-select"
+import { ModelField } from "@/components/shared/model-field"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -307,8 +307,6 @@ type ModelRole = keyof NonNullable<ProjectCoordinatorConfig["model"]>
 function ModelDefaultsFields({ project }: { project: Project }) {
   const t = useTranslations("projectCoordinator.settings")
   const config = resolveCoordinatorConfig(project)
-  const defaultModel = useSettingsStore((s) => s.settings?.defaultModel ?? "")
-  const defaultProvider = useSettingsStore((s) => s.settings?.defaultProvider ?? "")
   const externalAgents = useExternalAgentStore((s) => s.agents)
   // The same tier names the composer's effort control uses; "off" reads "Auto".
   const tLevels = useTranslations("chat.composer.effort.level")
@@ -395,15 +393,19 @@ function ModelDefaultsFields({ project }: { project: Project }) {
                 {t("models.externalManaged")}
               </span>
             ) : (
-              <ModelSelect
-                model={choice?.modelId ?? defaultModel}
-                provider={choice?.providerId ?? defaultProvider}
-                onSelect={({ providerId, modelId }) =>
-                  write(role, { ...choice, modelId, providerId })
-                }
-                placeholder={t("models.appDefault")}
-                className="h-8 min-w-0 flex-1"
-              />
+              <div className="min-w-0 flex-1">
+                <ModelField
+                  label={t("models.model", { role: t(`models.${role}`) })}
+                  model={choice?.modelId}
+                  provider={choice?.providerId}
+                  emptyLabel={t("models.appDefault")}
+                  onChange={(pair) => {
+                    const { modelId: _m, providerId: _p, ...rest } = choice ?? {}
+                    write(role, { ...rest, ...pair })
+                  }}
+                  className="h-8"
+                />
+              </div>
             )}
             <Select
               value={choice?.effort ?? "default"}
@@ -431,21 +433,6 @@ function ModelDefaultsFields({ project }: { project: Project }) {
                 ))}
               </SelectContent>
             </Select>
-            {choice?.modelId || choice?.runtimeRef ? (
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                className="h-8"
-                onClick={() => {
-                  const { modelId: _m, providerId: _p, runtimeRef: _r, ...rest } = choice
-                  write(role, rest)
-                }}
-                data-testid={`project-model-${role}-reset`}
-              >
-                {t("models.useDefault")}
-              </Button>
-            ) : null}
           </div>
         )
       })}

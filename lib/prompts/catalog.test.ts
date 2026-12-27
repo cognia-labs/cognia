@@ -397,6 +397,19 @@ describe("module prompt contributions", () => {
     for (const prompt of petPrompts) expect(getPromptDefinition(prompt.id)).toBe(prompt)
   })
 
+  it("loads the Router + Fusion role definitions only when the catalog is requested", async () => {
+    expect(getPromptDefinition("routing.fusion.role.judge")).toBeUndefined()
+    expect(await loadPromptCatalog()).toEqual({ failures: [] })
+
+    const { ROUTER_FUSION_ROLE_PROMPTS } = await import("@/lib/router-fusion/prompts/role-prompts")
+    const roles = Object.values(ROUTER_FUSION_ROLE_PROMPTS)
+    const listed = listPromptDefinitions().filter((def) =>
+      def.id.startsWith("routing.fusion.role.")
+    )
+    expect(listed).toEqual(roles)
+    for (const role of roles) expect(getPromptDefinition(role.id)).toBe(role)
+  })
+
   it("reads the pet and radar contributions from the generated registry, by module id", async () => {
     expect(MODULE_PROMPTS.map((item) => item.module)).toEqual(
       expect.arrayContaining(["pet", "radar"])

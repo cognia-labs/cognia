@@ -51,6 +51,7 @@ export interface ChatLikeDraft {
   // Mode + model
   agentModeId?: string | null
   model?: string
+  provider?: string
 
   // Permission + tool
   permissionMode?: SendOptions["permissionMode"]
@@ -207,6 +208,7 @@ export function payloadToChatLikeDraft(taskType: ScheduledTaskType, raw: unknown
   if (typeof p.sessionTitle === "string") draft.sessionTitle = p.sessionTitle
   if (typeof p.teamId === "string") draft.teamId = p.teamId
   if (typeof p.model === "string") draft.model = p.model
+  if (typeof p.provider === "string") draft.provider = p.provider
   if (p.agentModeId === null) draft.agentModeId = null
   else if (typeof p.agentModeId === "string") draft.agentModeId = p.agentModeId
 
@@ -318,6 +320,7 @@ export function chatLikeDraftToPayload(
   if (draft.teamId) out.teamId = trimOrUndef(draft.teamId)
 
   if (draft.model) out.model = trimOrUndef(draft.model)
+  if (out.model && draft.provider) out.provider = draft.provider
 
   if (draft.agentModeId === null) out.agentModeId = null
   else if (typeof draft.agentModeId === "string" && draft.agentModeId.trim().length > 0)

@@ -599,9 +599,7 @@ describe("generate", () => {
     await expect(
       generate({
         locale: "en",
-        client: { complete },
-        provider: "anthropic",
-        model: "claude",
+        client: { complete, provider: "anthropic", model: "claude" },
         fallbackName: "fb",
       })
     ).resolves.toBe(true)
@@ -620,9 +618,7 @@ describe("generate", () => {
 
   it("fails closed with `noModel` when nothing is configured", async () => {
     await reachReview()
-    await expect(
-      generate({ locale: "en", client: null, provider: "", model: "", fallbackName: "fb" })
-    ).resolves.toBe(false)
+    await expect(generate({ locale: "en", client: null, fallbackName: "fb" })).resolves.toBe(false)
     // Non-retriable: retrying without a model would fail identically.
     expect(store().error).toMatchObject({ code: "noModel", retriable: false })
   })
@@ -633,8 +629,6 @@ describe("generate", () => {
       generate({
         locale: "en",
         client: { complete: jest.fn(async () => "not json") },
-        provider: "p",
-        model: "m",
         fallbackName: "fb",
       })
     ).resolves.toBe(false)
@@ -650,16 +644,12 @@ describe("generate", () => {
     await generate({
       locale: "en",
       client: { complete },
-      provider: "p",
-      model: "m",
       fallbackName: "fb",
     })
     complete.mockResolvedValue(JSON.stringify({ name: "Second", content: "## Steps\n1. Two" }))
     await generate({
       locale: "en",
       client: { complete },
-      provider: "p",
-      model: "m",
       fallbackName: "fb",
       asCandidate: true,
     })
@@ -673,8 +663,6 @@ describe("generate", () => {
     await generate({
       locale: "en",
       client: { complete: jest.fn(async () => JSON.stringify({ content: "## Steps\n1. Go" })) },
-      provider: "p",
-      model: "m",
       fallbackName: "fb",
     })
     expect(store().toolsConfirmed).toBe(false)
@@ -686,8 +674,6 @@ describe("generate", () => {
     await generate({
       locale: "en",
       client: { complete: jest.fn(async () => JSON.stringify({ content: "## Steps\n1. Go" })) },
-      provider: "p",
-      model: "m",
       fallbackName: "fb",
     })
     expect(store().generation?.locale).toBe("zh-CN")

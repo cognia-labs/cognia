@@ -15,6 +15,7 @@ export default defineHostModule({
   stage: "stable",
   acceptance: { realSmoke: "pending" },
   dependsOn: [
+    "ai",
     "chat",
     "data",
     "fleet",
