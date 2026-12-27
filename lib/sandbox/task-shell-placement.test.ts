@@ -1,5 +1,5 @@
 import type { SandboxPlacementOutcome } from "./environment-placement"
-import type { RunEnvironmentSources } from "./run-environment"
+import { placeOnTarget, type RunEnvironmentSources } from "./run-environment"
 import {
   defaultTaskShellPlacementSources,
   resolveTaskShellPlacement,
@@ -98,6 +98,50 @@ describe("resolveTaskShellPlacement", () => {
       requiresLocalDriver: true,
     })
   })
+
+  it("refuses a named remote driver during placement before preparing its workspace", async () => {
+    const remoteWorkspace = jest.fn()
+    const { all } = sources({
+      prepare: (request) =>
+        placeOnTarget(
+          {
+            kind: "placed",
+            placement: { spec: { isolation: { minimum: "container" } } } as never,
+            notices: [],
+          },
+          {
+            runtime: {
+              source: { kind: "auto" },
+              updatedAt: 1,
+              target: { kind: "provider", providerId: "cloud" },
+            },
+            policy: undefined,
+          },
+          request,
+          { remoteWorkspace }
+        ),
+    })
+    await expect(
+      resolveTaskShellPlacement({ sessionId: "s1", workspaceRoot: "/w" }, all)
+    ).rejects.toThrow("sandbox_task_shell_remote_unsupported")
+    expect(remoteWorkspace).not.toHaveBeenCalled()
+  })
+
+  it.each(["__none__", ""])(
+    "passes an explicit no-environment choice %j through selection",
+    async (environmentId) => {
+      const { all, prepare, base } = sources({
+        session: async () => ({
+          projectId: "p1",
+          executionContext: { projectId: "p1", environmentId } as never,
+        }),
+      })
+      await resolveTaskShellPlacement({ sessionId: "s1", workspaceRoot: "/w" }, all)
+      const [request, scoped] = prepare.mock.calls[0]
+      await scoped.selection(request.projectId, request.environmentId)
+      expect(base.selection).toHaveBeenCalledWith("p1", environmentId)
+    }
+  )
 
   it("gives a project with no runtime selection the deployment default", async () => {
     const { all, prepare } = setup()

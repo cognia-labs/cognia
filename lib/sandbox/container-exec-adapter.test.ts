@@ -121,6 +121,21 @@ describe("createContainerExecAdapter", () => {
     })
   })
 
+  it("accepts secret references only from the bound session, never the tool payload", async () => {
+    const { adapter, call } = setup()
+    const attached = [{ variable: "TOKEN", keyringRef: "project-token" }]
+    await adapter.preflight!("ref-1", "/workspaces/p", "s1", attached)
+    const untrusted = {
+      ...payload(),
+      secretRefs: [{ variable: "TOKEN", keyringRef: "tool-supplied" }],
+    }
+    await adapter.execute("ref-1", untrusted)
+    expect(call.mock.calls[0][1].secretRefs).toEqual(attached)
+    await adapter.preflight!("ref-2", "/workspaces/p", "s1")
+    await adapter.execute("ref-2", untrusted)
+    expect(call.mock.calls[1][1]).not.toHaveProperty("secretRefs")
+  })
+
   it("defaults the cwd and timeout and omits absent input", async () => {
     const { adapter, call } = setup()
     await adapter.preflight!("ref-1", "/workspaces/p", "s1")

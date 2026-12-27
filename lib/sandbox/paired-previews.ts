@@ -15,7 +15,11 @@ import {
   stopRemotePortRelay,
   type DesktopRelayStatus,
 } from "@/lib/codeserver/remote-relay"
-import { companionAuthorizationHeaders, type AuthFetcher } from "@/lib/tauri/companion-auth"
+import {
+  companionAuthorizationHeaders,
+  sendWithCompanionAuthorization,
+  type AuthFetcher,
+} from "@/lib/tauri/companion-auth"
 import { pinnedFetch } from "@/lib/tauri/pinned-fetch"
 import type { RemoteHostEndpoint } from "@/lib/tauri/transport-routing"
 import type { PairedPreviewSummary } from "./previews"
@@ -71,17 +75,18 @@ export async function listSharedPreviews(
   if (!endpoint.serverFingerprint) {
     throw new Error("remote host is missing its paired certificate fingerprint")
   }
-  const headers = await companionAuthorizationHeaders(
+  const response = await sendWithCompanionAuthorization(
     remoteEndpointCompanionConfig(endpoint),
     "GET",
     SHARED_PREVIEWS_PATH,
-    fetcher
+    (headers) =>
+      fetcher(`${endpoint.baseUrl.replace(/\/+$/, "")}${SHARED_PREVIEWS_PATH}`, {
+        method: "GET",
+        headers: { ...headers, Accept: "application/json" },
+        serverFingerprint: endpoint.serverFingerprint,
+      }),
+    (...request) => companionAuthorizationHeaders(...request, fetcher)
   )
-  const response = await fetcher(`${endpoint.baseUrl.replace(/\/+$/, "")}${SHARED_PREVIEWS_PATH}`, {
-    method: "GET",
-    headers: { ...headers, Accept: "application/json" },
-    serverFingerprint: endpoint.serverFingerprint,
-  })
   if (!response.ok) throw new SharedPreviewsError(response.status)
   const body = (await response.json()) as { items?: unknown }
   if (!Array.isArray(body.items)) throw new Error("preview_list_malformed")

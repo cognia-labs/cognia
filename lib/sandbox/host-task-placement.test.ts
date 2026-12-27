@@ -106,4 +106,16 @@ describe("resolveHostTaskPlacement", () => {
       kind: "container",
     })
   })
+
+  it("forbids hostProcess opt-out on multi-tenant deployments (F01)", async () => {
+    const { sources: s } = sources({
+      isMultiTenant: () => true,
+      selection: jest.fn(async () => ({
+        runtime: { source: { kind: "auto" }, hostProcess: true, updatedAt: 1 } as const,
+      })),
+    })
+    await expect(resolveHostTaskPlacement({ projectId: "p1" }, s)).resolves.toEqual({
+      kind: "container",
+    })
+  })
 })

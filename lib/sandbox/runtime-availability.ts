@@ -5,6 +5,7 @@ import {
 } from "@cognia/plugin-sdk/api/sandbox"
 import { getContainerExec } from "@/lib/sandbox/container-exec-adapter"
 import { getMicrovmExec, subscribeMicrovmAvailability } from "@/lib/sandbox/microvm-bridge"
+import { subscribeActiveRemoteTransport } from "@/lib/tauri/transport-routing"
 import type {
   SandboxCapabilities,
   SandboxConnectionRow,
@@ -136,6 +137,20 @@ export function updateOsSandboxAvailability(status: CodeSandboxStatus): void {
   cachedKey = ""
   for (const listener of listeners) listener()
 }
+
+/**
+ * Reset the cached OS sandbox availability when the active Host switches so
+ * Host A's sandbox status is never displayed for Host B (FE05).
+ */
+export function resetOsSandboxAvailabilityForHostSwitch(): void {
+  osStatus = EMPTY_STATUS
+  cachedKey = ""
+  for (const listener of listeners) listener()
+}
+
+subscribeActiveRemoteTransport(() => {
+  resetOsSandboxAvailabilityForHostSwitch()
+})
 
 export function getSandboxRuntimeAvailability(): SandboxRuntimeAvailability {
   const microvmAvailable = getMicrovmExec() !== null

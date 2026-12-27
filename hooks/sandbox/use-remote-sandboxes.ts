@@ -15,6 +15,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { subscribeActiveRemoteTransport } from "@/lib/tauri/transport-routing"
 
 import {
   environmentDriverStatus,
@@ -131,9 +132,11 @@ function withoutSharedDeletes(
 async function readRunningPool(): Promise<RunningPool> {
   try {
     const status = await environmentDriverStatus()
+    // Keep both local (Desktop Docker) and remote providers so the Local Docker
+    // connection status badge receives live driver reachability (FE06).
     return {
       kind: "providers",
-      providers: (status.providers ?? []).filter((provider) => provider.remote),
+      providers: status.providers ?? [],
     }
   } catch (cause) {
     return isPoolDisabled(cause)
@@ -171,6 +174,18 @@ export function useRemoteSandboxes(): RemoteSandboxesState & RemoteSandboxesActi
   useEffect(() => {
     void read()
   }, [read])
+
+  // Clear cached Host A view and reload when the active remote Host changes
+  // so settings fetched from Host A can never be written back to Host B (FE05).
+  useEffect(
+    () =>
+      subscribeActiveRemoteTransport(() => {
+        viewRef.current = undefined
+        setState({ status: "loading", busy: false })
+        void read()
+      }),
+    [read]
+  )
 
   const reload = useCallback(async () => {
     setState((prev) => ({ ...prev, busy: true }))

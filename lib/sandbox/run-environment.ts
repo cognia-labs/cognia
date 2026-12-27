@@ -72,8 +72,12 @@ import {
   type SandboxTargetChoice,
 } from "./sandbox-target"
 import {
+  clearAllScopedSpawnPlacementsForAgent,
+  clearScopedSpawnPlacement,
   clearSpawnPlacement,
   placementIdentity,
+  pooledSpawnAgentId,
+  registerScopedSpawnPlacement,
   registerSpawnPlacement,
   spawnedPlacementDigest,
   spawnOriginFor,
@@ -125,6 +129,10 @@ export interface RunEnvironmentSources {
   buildRecord?: (projectId: string, buildKey: string) => Promise<EnvironmentBuildRecord | undefined>
   /** The device approval (ADR-0147) recorded against the workspace's primary root. */
   deviceApproval: (approvalKey: string) => Promise<ApprovedEnvironmentDeclaration | undefined>
+  /** The checkout's git coordinates (remote + HEAD SHA) for repository-declared environments (FE01). */
+  repositoryCoordinates?: (
+    root: string
+  ) => Promise<{ remote: string; commitSha: string } | undefined>
   /**
    * The Host's driver status, for its provider set (ADR-0221). Absent: the
    * Host's only driver places every run, as before remote providers.
@@ -223,7 +231,18 @@ export async function applicableApproval(
 
   // A device cannot approve an image on a Host several tenants share.
   if (catalog.multiTenant) return undefined
-  const key = approvalKeyFor(request.project)
+  // Resolve the approval key against the active execution root (so secondary
+  // roots in a multi-root workspace look up their own device approval rather
+  // than always looking up primaryRootOf, fixing FE03).
+  const matchedRoot =
+    request.executionRoot && request.project?.roots?.length
+      ? request.project.roots.find((root) => {
+          const normRoot = root.path.replace(/\\/g, "/").replace(/\/+$/, "")
+          const normExec = request.executionRoot!.replace(/\\/g, "/").replace(/\/+$/, "")
+          return normExec === normRoot || normExec.startsWith(`${normRoot}/`)
+        })
+      : undefined
+  const key = matchedRoot?.path ?? approvalKeyFor(request.project)
   if (!key) return undefined
   const device = await sources.deviceApproval(key).catch(() => undefined)
   // Whether the row still matches the declaration is the resolver's check
@@ -300,6 +319,16 @@ export async function prepareRunEnvironment(
 
   const approval = await applicableApproval(request, declaration, catalog, sources)
 
+  // Always resolve git repository coordinates when a repository declaration is
+  // present and the caller did not supply them (FE01), so `devcontainer.json` /
+  // `workspace.json` environments never silently fail version/commit checks in
+  // real runs while Settings preview showed Ready & Placed.
+  const repository =
+    request.repository ??
+    (root && declaration.kind === "declared" && sources.repositoryCoordinates
+      ? await sources.repositoryCoordinates(root).catch(() => undefined)
+      : undefined)
+
   const resolution = await resolveEnvironmentSpec({
     projectId: request.projectId,
     runtime: project.runtime,
@@ -308,7 +337,7 @@ export async function prepareRunEnvironment(
     surface: request.surface,
     declaration,
     ...(approval ? { approval } : {}),
-    ...(request.repository ? { repository: request.repository } : {}),
+    ...(repository ? { repository } : {}),
     ...(approvedWorkspaceConfigDigest
       ? { workspaceConfigDigest: approvedWorkspaceConfigDigest }
       : {}),
@@ -469,7 +498,12 @@ export function runEnvironmentOutcome(agentId: string): SandboxPlacementOutcome 
 
 export function forgetRunEnvironmentOutcome(agentId: string): void {
   preparations.delete(agentId)
+  const prefix = `${agentId}\0`
+  for (const key of [...preparations.keys()]) {
+    if (key.startsWith(prefix)) preparations.delete(key)
+  }
   outcomes.delete(agentId)
+  clearAllScopedSpawnPlacementsForAgent(agentId)
   clearSpawnPlacement(agentId)
 }
 
@@ -499,29 +533,40 @@ export async function placeAgentRun(
   request: RunEnvironmentRequest,
   sources: RunEnvironmentSources = defaultRunEnvironmentSources()
 ): Promise<SandboxPlacementOutcome> {
-  const { agentId } = request
-  const preparation = Symbol(agentId)
-  preparations.set(agentId, preparation)
+  const { agentId, executionRoot } = request
+  // Scope in-flight preparations by `(agentId, executionRoot)` so concurrent
+  // turns on two different projects/worktrees never cancel each other with
+  // AbortError or clobber each other's registered placement (F04).
+  const normRoot = executionRoot?.trim() ?? ""
+  const prepKey = normRoot ? `${agentId}\0${normRoot}` : agentId
+  const preparation = Symbol(prepKey)
+  preparations.set(prepKey, preparation)
   try {
     const outcome = await prepareRunEnvironment(request, sources)
-    if (preparations.get(agentId) !== preparation) {
+    if (preparations.get(prepKey) !== preparation) {
       throw new DOMException("Environment preparation was superseded", "AbortError")
     }
-    if (outcome.kind === "placed") registerSpawnPlacement(agentId, outcome.placement)
-    else clearSpawnPlacement(agentId)
+    if (outcome.kind === "placed") {
+      if (normRoot) registerScopedSpawnPlacement(agentId, normRoot, outcome.placement)
+      registerSpawnPlacement(agentId, outcome.placement)
+    } else {
+      if (normRoot) clearScopedSpawnPlacement(agentId, normRoot)
+      clearSpawnPlacement(agentId)
+    }
     recordRunEnvironmentOutcome(agentId, outcome)
     return outcome
   } catch (cause) {
     // An old failure must not remove a newer run's placement, and the caller
     // must not continue connecting with a superseded resolution.
-    if (preparations.get(agentId) !== preparation) {
+    if (preparations.get(prepKey) !== preparation) {
       throw new DOMException("Environment preparation was superseded", "AbortError")
     }
     outcomes.delete(agentId)
+    if (normRoot) clearScopedSpawnPlacement(agentId, normRoot)
     clearSpawnPlacement(agentId)
     throw cause
   } finally {
-    if (preparations.get(agentId) === preparation) preparations.delete(agentId)
+    if (preparations.get(prepKey) === preparation) preparations.delete(prepKey)
   }
 }
 
@@ -537,6 +582,11 @@ export function defaultRunEnvironmentSources(): RunEnvironmentSources {
     buildRecord: async (projectId, buildKey) =>
       (await environmentBuildGet({ projectId, buildKey })).record,
     selection: async (projectId, environmentId) => {
+      // Explicit "run with no environment" sentinel (F08): never silently fall
+      // back to `defaultEnvironmentId` or the first enabled environment.
+      if (environmentId === "" || environmentId === "__none__") {
+        return { runtime: undefined, policy: undefined }
+      }
       const [{ listProjectEnvironments, pickProjectEnvironment }, { useProjectStore }] =
         await Promise.all([
           import("@/lib/db/project-environments"),
@@ -579,6 +629,7 @@ export function defaultRunEnvironmentSources(): RunEnvironmentSources {
       const { getWorkspaceApproval } = await import("@/lib/workspace/approvals")
       return (await getWorkspaceApproval(approvalKey))?.approvedEnvironment
     },
+    repositoryCoordinates: (root) => readRepositoryCoordinates(root),
     driverStatus: async () => {
       const { environmentDriverStatus } =
         await import("@/lib/project-environment/environment-client")
@@ -617,8 +668,18 @@ export function placementDigestOf(outcome: SandboxPlacementOutcome): string | nu
  * asked for a sandbox. A process with no spawn record was started before the
  * feature was used in this realm, which means on the host.
  */
-export function agentNeedsRespawn(agentId: string, outcome: SandboxPlacementOutcome): boolean {
-  return (spawnedPlacementDigest(agentId) ?? null) !== placementDigestOf(outcome)
+export function agentNeedsRespawn(
+  agentId: string,
+  outcome: SandboxPlacementOutcome,
+  executionRoot?: string | null
+): boolean {
+  const targetDigest = placementDigestOf(outcome)
+  if (executionRoot?.trim()) {
+    const poolId = pooledSpawnAgentId(agentId, executionRoot, targetDigest)
+    const poolDigest = spawnedPlacementDigest(poolId)
+    if (poolDigest !== undefined) return poolDigest !== targetDigest
+  }
+  return (spawnedPlacementDigest(agentId) ?? null) !== targetDigest
 }
 
 /**

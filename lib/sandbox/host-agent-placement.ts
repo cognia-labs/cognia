@@ -25,12 +25,17 @@
  */
 
 import { isHeadlessHost } from "@/lib/platform/detect"
+import { isTauri } from "@/lib/tauri"
 import { hostProcessConflictsWithIsolation } from "@/lib/project-environment/runtime-selection"
 import type { ResolutionSurface } from "@/lib/project-environment/resolve-environment-spec"
 import { allRootPaths } from "@/lib/workspace/roots"
 import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 
-import type { PlacementProjectInput, SandboxPlacementOutcome } from "./environment-placement"
+import {
+  isolationMandatory,
+  type PlacementProjectInput,
+  type SandboxPlacementOutcome,
+} from "./environment-placement"
 import { isPathUnderRoot } from "./policy-bridge"
 import type { RunEnvironmentRequest, RunEnvironmentSources } from "./run-environment"
 
@@ -63,8 +68,10 @@ type HostProject = Pick<Project, "id" | "roots"> & { defaultEnvironmentId?: stri
 
 export interface HostAgentPlacementSources {
   isHost(): boolean
+  /** A plain Desktop project runs locally unless it selected a runtime. */
+  desktop?: boolean
   /** True when this Host runs in multi-tenant organization mode (ADR-0272 F09/§4.2). */
-  isMultiTenant?(): boolean
+  isMultiTenant?(): boolean | Promise<boolean>
   projects(): Promise<readonly HostProject[]>
   selection(projectId: string, environmentId?: string): Promise<PlacementProjectInput>
   runEnvironment(): Promise<RunEnvironmentSources>
@@ -73,7 +80,7 @@ export interface HostAgentPlacementSources {
     sources: RunEnvironmentSources
   ): Promise<SandboxPlacementOutcome>
   /** Forget any placement for the agent and record that it runs on the host. */
-  runOnHost(agentId: string): Promise<void>
+  runOnHost(agentId: string, cwd?: string): Promise<void>
 }
 
 /** The project whose root holds `cwd` most closely. */
@@ -95,7 +102,8 @@ export async function placeHostAgentRun(
 ): Promise<HostAgentPlacement> {
   if (!sources.isHost()) return { kind: "not-a-host" }
   const projects = await sources.projects()
-  const isMultiTenant = input.multiTenant === true || sources.isMultiTenant?.() === true
+  const isMultiTenant =
+    input.multiTenant === true || (await Promise.resolve(sources.isMultiTenant?.())) === true
   const project = input.projectId
     ? projects.find((candidate) => candidate.id === input.projectId)
     : (input.projectPath ?? input.cwd)
@@ -114,12 +122,15 @@ export async function placeHostAgentRun(
         },
       }
     }
-    await sources.runOnHost(input.agentId)
+    await sources.runOnHost(input.agentId, input.cwd)
     return { kind: "host-process", reason: "no-project" }
   }
   const environmentId = input.environmentId ?? project?.defaultEnvironmentId
-  // Unreadable is not an opt-out; placement reads it again and decides.
-  const selected = await sources.selection(projectId, environmentId).catch(() => undefined)
+  // Only an always-on Host honours hostProcess. Desktop uses the project's
+  // actual runtime selection below. An unreadable selection is never an opt-out.
+  const selected = sources.desktop
+    ? undefined
+    : await sources.selection(projectId, environmentId).catch(() => undefined)
   if (selected?.runtime?.hostProcess === true) {
     if (isMultiTenant) {
       return {
@@ -138,7 +149,7 @@ export async function placeHostAgentRun(
         outcome: { kind: "refused", code: "host_process_isolation_conflict", notices: [] },
       }
     }
-    await sources.runOnHost(input.agentId)
+    await sources.runOnHost(input.agentId, input.cwd)
     return { kind: "host-process", reason: "opted-out" }
   }
   const base = await sources.runEnvironment()
@@ -147,7 +158,8 @@ export async function placeHostAgentRun(
     selection: async (id, environment) => {
       const resolved = await base.selection(id, environment)
       // On an always-on Host a container is the default, not an opt-in.
-      return resolved.runtime
+      return resolved.runtime ||
+        (sources.desktop && !isMultiTenant && !isolationMandatory(resolved))
         ? resolved
         : { ...resolved, runtime: { source: { kind: "auto" }, updatedAt: 0 } }
     },
@@ -156,7 +168,7 @@ export async function placeHostAgentRun(
     {
       agentId: input.agentId,
       projectId,
-      ...(environmentId ? { environmentId } : {}),
+      ...(environmentId !== undefined ? { environmentId } : {}),
       project: project ?? null,
       executionRoot: input.cwd,
       surface: input.surface ?? "unattended",
@@ -195,25 +207,47 @@ export async function ensureHostAgentPlacement(
   }
   if (
     manager.getAgent(input.agentId)?.connectionStatus === "connected" &&
-    agentNeedsRespawn(input.agentId, outcome)
+    agentNeedsRespawn(input.agentId, outcome, input.cwd)
   ) {
     await manager.reconnect(input.agentId)
   }
   return placement
 }
 
+export interface DispatchedAgentContext {
+  projectId?: string
+  environmentId?: string
+  projectPath?: string
+}
+
 /**
- * {@link ensureHostAgentPlacement} for a dispatch site that knows only the
- * agent and where it works: a teammate, a delegation, a plugin's call. Off an
- * always-on Host it returns without loading anything.
+ * {@link ensureHostAgentPlacement} for a non-chat dispatch site (teammate,
+ * delegation, plugin, background task, scheduler). Runs on BOTH headless Hosts
+ * and Desktop Tauri hosts (F16), and accepts explicit `projectId`/`environmentId`
+ * /`projectPath` so managed git worktrees never lose project attribution.
  */
 export async function placeDispatchedAgent(
   agentId: string,
   cwd: string | undefined,
-  manager: HostAgentManager
+  manager: HostAgentManager,
+  context?: DispatchedAgentContext
 ): Promise<void> {
-  if (!isHeadlessHost()) return
-  await ensureHostAgentPlacement({ agentId, ...(cwd ? { cwd } : {}) }, manager)
+  const headless = isHeadlessHost()
+  if (!headless && !isTauri()) return
+  const input: HostAgentRunInput = {
+    agentId,
+    ...(cwd ? { cwd } : {}),
+    ...(context?.projectId ? { projectId: context.projectId } : {}),
+    ...(context?.environmentId !== undefined ? { environmentId: context.environmentId } : {}),
+    ...(context?.projectPath ? { projectPath: context.projectPath } : {}),
+  }
+  // Desktop only differs in the default selection. A refusal or failed
+  // placement must stop dispatch before the caller starts an agent.
+  await ensureHostAgentPlacement(input, manager, {
+    ...defaultHostAgentPlacementSources(),
+    isHost: () => true,
+    desktop: !headless,
+  })
 }
 
 /**
@@ -244,6 +278,19 @@ export function withHostRoots<T extends HostProject>(
 export function defaultHostAgentPlacementSources(): HostAgentPlacementSources {
   return {
     isHost: isHeadlessHost,
+    isMultiTenant: async () => {
+      if (
+        typeof process !== "undefined" &&
+        process.env?.COGNIA_DEPLOYMENT_MODE === "multi-tenant"
+      ) {
+        return true
+      }
+      const { defaultRunEnvironmentSources } = await import("./run-environment")
+      const catalog = await defaultRunEnvironmentSources()
+        .catalog()
+        .catch(() => undefined)
+      return catalog?.multiTenant === true
+    },
     projects: async () => {
       const [{ useProjectStore }, { knownHostRoots }, { getDb }] = await Promise.all([
         import("@/stores/project/project-store"),
@@ -288,11 +335,10 @@ export function defaultHostAgentPlacementSources(): HostAgentPlacementSources {
       const { placeAgentRun } = await import("./run-environment")
       return placeAgentRun(request, runEnvironment)
     },
-    runOnHost: async (agentId) => {
-      const [{ recordRunEnvironmentOutcome }, { clearSpawnPlacement }] = await Promise.all([
-        import("./run-environment"),
-        import("./spawn-placement-registry"),
-      ])
+    runOnHost: async (agentId, cwd) => {
+      const [{ recordRunEnvironmentOutcome }, { clearScopedSpawnPlacement, clearSpawnPlacement }] =
+        await Promise.all([import("./run-environment"), import("./spawn-placement-registry")])
+      if (cwd) clearScopedSpawnPlacement(agentId, cwd)
       clearSpawnPlacement(agentId)
       recordRunEnvironmentOutcome(agentId, { kind: "off" })
     },

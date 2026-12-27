@@ -143,12 +143,15 @@ export function clampNetwork(
  *
  * A ceiling exists only when one is configured: `policy.readableRoots` /
  * `policy.writableRoots`, or the session's frozen confinement roots
- * (`ceilingRoots`). Then the ceiling is those roots plus the context roots
- * (the session's workspace root) and the command cwd, and every requested
- * readable path must sit under it (an ancestor is narrowed to the roots
- * beneath it; anything else is refused). With no configured ceiling the
- * readable set passes through unchanged, as before: a workspace root or cwd
- * alone never creates one, and the native floor still hides secrets.
+ * (`ceilingRoots`). Then the ceiling is strictly those configured roots plus
+ * host-owned `contextRoots` (the session's workspace root) — NEVER the
+ * caller-supplied `request.cwd`, which a model could otherwise forge to
+ * widen `readableRoots` to an arbitrary host directory (e.g. via
+ * `sandbox_text_editor(view)` or `sandbox_bash` with an arbitrary `cwd`).
+ * Every requested readable path AND any supplied `request.cwd` must sit under
+ * that ceiling. With no configured ceiling the readable set passes through
+ * unchanged, as before: a workspace root or cwd alone never creates one, and
+ * the native floor still hides secrets.
  */
 export function clampReadableRequest<
   T extends Pick<ClampableRequest, "readable" | "cwd" | "readableRoots">,
@@ -166,9 +169,12 @@ export function clampReadableRequest<
     const { readableRoots: _ignored, ...rest } = request
     return rest as T
   }
-  const readRoots = Array.from(
-    new Set([...configured, ...contextRoots, ...(request.cwd ? [request.cwd] : [])])
-  )
+  const readRoots = Array.from(new Set([...configured, ...contextRoots]))
+  if (request.cwd && !readRoots.some((root) => isPathUnderRoot(request.cwd!, root))) {
+    throw new Error(
+      `sandbox: working directory "${request.cwd}" is outside the configured readable roots (${readRoots.join(", ")}); add the directory to Settings → Sandbox readable roots and retry`
+    )
+  }
   return {
     ...request,
     readableRoots: readRoots,

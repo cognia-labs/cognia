@@ -230,6 +230,35 @@ describe("containerPathFor", () => {
   it("does not treat a sibling directory as inside the mount", () => {
     expect(containerPathFor(mounted, "/Users/me/project-other/a.ts")).toBeNull()
   })
+
+  it("refuses readable paths and cwd outside the workspace mount (SC08)", () => {
+    const mounted: DockerSandboxConfig = {
+      image: "alpine:3.20",
+      host: "127.0.0.1",
+      port: 2375,
+      containerId: "cid-1",
+      networkMode: "none",
+      cpus: "1.5",
+      memoryMb: 512,
+      workspaceMount: { hostPath: "/Users/me/project", containerPath: "/workspace" },
+    }
+    const baseReq = {
+      cwd: "/Users/me/project",
+      readable: ["/Users/me/project"],
+      writable: ["/Users/me/project"],
+      targetFiles: [],
+      network: "off" as const,
+      networkHosts: [],
+      maxCpuSeconds: 10,
+      maxMemoryMb: 512,
+    }
+    expect(attestDockerPolicy(mounted, baseReq, "/Users/me/project/sub").attested).toBe(true)
+    expect(
+      attestDockerPolicy(mounted, { ...baseReq, readable: ["/etc/passwd"] }, "/Users/me/project")
+        .attested
+    ).toBe(false)
+    expect(attestDockerPolicy(mounted, baseReq, "/Users/me/other").attested).toBe(false)
+  })
 })
 
 describe("docker unit conversions", () => {

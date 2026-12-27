@@ -205,14 +205,25 @@ export function buildDockerSandboxAdapter(
       // refused rather than run, because running it would execute under weaker
       // isolation than the caller believes it obtained.
       if (request.policy) {
-        const attestation = attestDockerPolicy(config, request.policy)
+        const attestation = attestDockerPolicy(config, request.policy, request.cwd)
         if (!attestation.attested) {
           throw new MicrovmAdapterError("policy-not-attested", attestation.reason)
         }
       }
+      // Translate host `cwd` into the container mount path just like
+      // `workspaceRead` does, refusing paths outside the mount instead of
+      // passing an unmapped host path to `docker exec` (SC08).
+      const resolvedCwd =
+        request.cwd && config.workspaceMount ? containerPathFor(config, request.cwd) : request.cwd
+      if (request.cwd && config.workspaceMount && resolvedCwd === null) {
+        throw new MicrovmAdapterError(
+          "workspace-boundary",
+          `"${request.cwd}" is outside the directory mounted into this machine, so commands cannot run there.`
+        )
+      }
       const result = await client.exec(ctx.connectionId, {
         argv: request.argv,
-        cwd: request.cwd,
+        cwd: resolvedCwd ?? undefined,
         env: request.env,
         stdin: request.stdin,
         timeoutMs: request.timeoutMs,

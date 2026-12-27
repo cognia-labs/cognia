@@ -1244,4 +1244,39 @@ describe("local Docker container driver eligibility (Wave 3 / D3.1)", () => {
     })
     expect(catalogSpy).not.toHaveBeenCalled()
   })
+
+  it("automatically resolves repository coordinates when a repository declaration is present (FE01)", async () => {
+    const repoCoordsSpy = jest.fn(async () => ({
+      remote: "github.com/acme/app",
+      commitSha: "a".repeat(40),
+    }))
+    const outcome = await prepareRunEnvironment(
+      request({ executionRoot: "/repo", surface: "unattended" }),
+      sources({
+        selection: async () => ({
+          runtime: { source: { kind: "auto" }, updatedAt: 0 },
+          policy: undefined,
+        }),
+        declarationFiles: async () => ({
+          files: [
+            {
+              path: "/repo/.devcontainer/devcontainer.json",
+              relativePath: ".devcontainer/devcontainer.json",
+              file: "devcontainer",
+              contents: JSON.stringify({ image: "ghcr.io/acme/dev:1" }),
+              bytesSha256: "d".repeat(64),
+            },
+          ],
+          searched: [".devcontainer/devcontainer.json"],
+        }),
+        repositoryCoordinates: repoCoordsSpy,
+      })
+    )
+    expect(repoCoordsSpy).toHaveBeenCalledWith("/repo")
+    // Because repository coordinates were resolved, it proceeds past
+    // `environment_declaration_unversioned` to approval check instead.
+    expect(outcome.kind === "refused" ? outcome.code : undefined).not.toBe(
+      "environment_declaration_unversioned"
+    )
+  })
 })

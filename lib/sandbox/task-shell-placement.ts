@@ -103,12 +103,12 @@ export async function resolveTaskShellPlacement(
     {
       agentId: `task-shell:${input.sessionId}`,
       projectId,
-      ...(environmentId ? { environmentId } : {}),
+      ...(environmentId !== undefined ? { environmentId } : {}),
       project: project ?? null,
       executionRoot: input.workspaceRoot,
       surface: isTauri() && !isHeadlessHost() ? "interactive" : "unattended",
-      // Task shell commands run only on the local driver; a project that would
-      // run on a remote provider is refused here, before the first command.
+      // Remote providers cannot execute task shells. Refuse the binding
+      // before preparing a remote workspace or accepting a command.
       requiresLocalDriver: true,
     },
     runEnvironment

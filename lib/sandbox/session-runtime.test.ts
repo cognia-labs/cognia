@@ -1254,26 +1254,42 @@ describe("SandboxSessionRuntime", () => {
       runtime.clampRequest(ref, {
         ...payload.request,
         readable: ["/"],
-        cwd: "/call",
+        cwd: "/workspace/sub",
       }).readable
-    ).toEqual(["/reference", "/scratch", "/workspace", "/call"])
+    ).toEqual(["/reference", "/scratch", "/workspace"])
+    // SC01: an attacker-controlled cwd outside configured read roots must be refused,
+    // never appended to the read ceiling.
+    expect(() =>
+      runtime.clampRequest(ref, {
+        ...payload.request,
+        readable: ["/"],
+        cwd: "/call",
+      })
+    ).toThrow(/configured readable roots/)
     await expect(
       runtime.executeSandbox(ref, {
         ...payload,
         request: { ...payload.request, readable: ["/outside"] },
       })
     ).rejects.toThrow(/configured readable roots/)
+    await expect(
+      runtime.executeSandbox(ref, {
+        ...payload,
+        command: { ...payload.command, cwd: "/actual-cwd" },
+        request: { ...payload.request, readable: ["/"] },
+      })
+    ).rejects.toThrow(/configured readable roots/)
     expect(deps.executeOsSandbox).not.toHaveBeenCalled()
     await runtime.executeSandbox(ref, {
       ...payload,
-      command: { ...payload.command, cwd: "/actual-cwd" },
+      command: { ...payload.command, cwd: "/workspace/sub" },
       request: { ...payload.request, readable: ["/"] },
     })
     expect(deps.executeOsSandbox).toHaveBeenCalledWith(
       expect.objectContaining({
         request: expect.objectContaining({
-          readable: ["/reference", "/scratch", "/workspace", "/actual-cwd"],
-          readableRoots: ["/reference", "/scratch", "/workspace", "/actual-cwd"],
+          readable: ["/reference", "/scratch", "/workspace"],
+          readableRoots: ["/reference", "/scratch", "/workspace"],
         }),
       })
     )
@@ -2378,11 +2394,119 @@ describe("OS-tier audit", () => {
       const targetFiles = ["/workspace/read/note.txt"]
       await runtime.executeSandbox(ref, {
         ...payload,
+        command: { ...payload.command, cwd: "/workspace/read" },
         request: { ...payload.request, writable: [], targetFiles },
       })
       expect(adapter.execute).toHaveBeenCalledWith(
         ref,
         expect.objectContaining({ request: expect.objectContaining({ targetFiles }) })
+      )
+    })
+
+    it("refreshes changed or removed env and carries only the current binding into a worktree", async () => {
+      const deps = createDeps()
+      let refs = 0
+      deps.makeRef.mockImplementation(() => `sandbox-runtime:c-${++refs}`)
+      const adapter = containerAdapter()
+      jest.mocked(deps.getContainerAdapter!).mockReturnValue(adapter)
+      const runtime = new SandboxSessionRuntime(deps)
+      const env = { KEEP: "one", DROP: "stale" }
+      const first = await runtime.bindSession({ ...input, env })
+      env.KEEP = "mutated"
+      await runtime.executeSandbox(first, payload)
+      expect(adapter.execute).toHaveBeenLastCalledWith(
+        first,
+        expect.objectContaining({
+          command: expect.objectContaining({ env: { KEEP: "one", DROP: "stale" } }),
+        })
+      )
+      const changed = await runtime.bindSession({ ...input, env: { KEEP: "two" } })
+      expect(changed).not.toBe(first)
+      const moved = await runtime.rebindWorkspaceRoot(changed, "/workspace")
+      await runtime.executeSandbox(moved, payload)
+      expect(adapter.execute).toHaveBeenLastCalledWith(
+        moved,
+        expect.objectContaining({
+          command: expect.objectContaining({ env: { KEEP: "two" } }),
+        })
+      )
+      const cleared = await runtime.bindSession({ ...input, workspaceRoot: "/workspace" })
+      expect(cleared).not.toBe(moved)
+      await runtime.executeSandbox(cleared, payload)
+      expect(adapter.execute).toHaveBeenLastCalledWith(
+        cleared,
+        expect.objectContaining({
+          command: expect.objectContaining({ env: {} }),
+        })
+      )
+    })
+
+    it("binds opaque project refs through a workspace move and sends only non-overridden refs to the Host", async () => {
+      const deps = createDeps()
+      let refs = 0
+      deps.makeRef.mockImplementation(() => `sandbox-runtime:c-${++refs}`)
+      const call = jest.fn(async () => ({
+        exitCode: 0,
+        stdout: "",
+        stderr: "",
+        durationMs: 1,
+        timedOut: false,
+      }))
+      const adapter = createContainerExecAdapter({
+        call: call as never,
+        resolvePlacement: async () =>
+          ({ kind: "container", spec: { egress: { tier: "off" } } }) as never,
+      })
+      jest.mocked(deps.getContainerAdapter!).mockReturnValue(adapter)
+      const runtime = new SandboxSessionRuntime(deps)
+      const first = await runtime.bindSession({
+        ...input,
+        projectSecretRefs: [{ variable: "API_KEY", keyringRef: "old" }],
+      })
+      const projectSecretRefs = [
+        { variable: "API_KEY", keyringRef: "current" },
+        { variable: "OVERRIDE", keyringRef: "unused" },
+      ]
+      const second = await runtime.bindSession({ ...input, projectSecretRefs })
+      expect(second).not.toBe(first)
+      projectSecretRefs[0].keyringRef = "mutated"
+      const moved = await runtime.rebindWorkspaceRoot(second, "/workspace")
+      await runtime.executeSandbox(moved, {
+        ...payload,
+        command: { ...payload.command, env: { OVERRIDE: "command" } },
+      })
+      expect(call).toHaveBeenCalledWith(
+        "environment_task_shell_exec",
+        expect.objectContaining({
+          env: { OVERRIDE: "command" },
+          secretRefs: [{ variable: "API_KEY", keyringRef: "current" }],
+        })
+      )
+    })
+
+    it("injects bound layered session env into sandbox_bash commands without overriding explicit command env (F13/F14)", async () => {
+      const deps = createDeps()
+      const runtime = new SandboxSessionRuntime(deps)
+      const ref = await runtime.bindSession({
+        sessionId: "layered-env-session",
+        binding: { shellTier: "os", computerTarget: "local" },
+        policy: null,
+        confine: { readable: ["/workspace"], writable: ["/workspace"] },
+        workspaceRoot: "/workspace",
+        sandboxEnabled: true,
+        computerUseEnabled: false,
+        env: { PROJ_VAR: "p1", OVERRIDE_ME: "base" },
+      })
+      await runtime.executeSandbox(ref, {
+        ...payload,
+        command: { ...payload.command, cwd: "/workspace", env: { OVERRIDE_ME: "cmd" } },
+      })
+      expect(deps.executeOsSandbox).toHaveBeenCalledWith(
+        expect.objectContaining({
+          command: expect.objectContaining({
+            env: { PROJ_VAR: "p1", OVERRIDE_ME: "cmd" },
+          }),
+        })
       )
     })
 

@@ -248,7 +248,10 @@ describe("useProjectRuntimeEnvironment", () => {
     await waitFor(() => expect(result.current.loading).toBe(false))
     expect(result.current.poolEnabled).toBe(true)
     expect(result.current.driver?.driver).toBe("docker")
-    expect(client.fetchEnvironmentApprovals).toHaveBeenCalledWith("prj1")
+    expect(client.fetchEnvironmentApprovals).toHaveBeenCalledWith(
+      "prj1",
+      expect.objectContaining({ call: expect.any(Function) })
+    )
   })
 
   // Q39. A deployment that never opted in is not an error, and the panel must
@@ -383,17 +386,21 @@ describe("useProjectRuntimeEnvironment", () => {
 
       const declaration = await declared()
       expect(client.environmentImageInspect).toHaveBeenCalledWith(
-        "docker.io/library/python:3.12-slim"
+        "docker.io/library/python:3.12-slim",
+        expect.objectContaining({ call: expect.any(Function) })
       )
-      expect(client.environmentApprovalApprove).toHaveBeenCalledWith({
-        id: expect.stringMatching(/^env-approval:/),
-        projectId: "prj1",
-        normalizedRemote: "git@github.com:acme/app.git",
-        path: ".devcontainer.json",
-        declarationDigest: await environmentDeclarationDigest(declaration),
-        resolvedImage: { registry: "docker.io", repository: "library/python", digest: DIGEST },
-        runtimeFieldsDigest: await declarationRuntimeFieldsDigest(declaration),
-      })
+      expect(client.environmentApprovalApprove).toHaveBeenCalledWith(
+        {
+          id: expect.stringMatching(/^env-approval:/),
+          projectId: "prj1",
+          normalizedRemote: "git@github.com:acme/app.git",
+          path: ".devcontainer.json",
+          declarationDigest: await environmentDeclarationDigest(declaration),
+          resolvedImage: { registry: "docker.io", repository: "library/python", digest: DIGEST },
+          runtimeFieldsDigest: await declarationRuntimeFieldsDigest(declaration),
+        },
+        expect.objectContaining({ call: expect.any(Function) })
+      )
       expect(result.current.error).toBeUndefined()
     })
 
@@ -422,7 +429,10 @@ describe("useProjectRuntimeEnvironment", () => {
 
     await act(() => result.current.revoke("apr1"))
 
-    expect(client.environmentApprovalRevoke).toHaveBeenCalledWith("apr1")
+    expect(client.environmentApprovalRevoke).toHaveBeenCalledWith(
+      "apr1",
+      expect.objectContaining({ call: expect.any(Function) })
+    )
     expect(client.fetchEnvironmentApprovals).toHaveBeenCalled()
   })
 
@@ -433,12 +443,15 @@ describe("useProjectRuntimeEnvironment", () => {
 
     await act(() => result.current.grantEgress("allowlist", ["pypi.org"]))
 
-    expect(client.environmentEgressGrantCreate).toHaveBeenCalledWith({
-      id: expect.stringMatching(/^egress-grant:/),
-      projectId: "prj1",
-      tier: "allowlist",
-      domains: ["pypi.org"],
-    })
+    expect(client.environmentEgressGrantCreate).toHaveBeenCalledWith(
+      {
+        id: expect.stringMatching(/^egress-grant:/),
+        projectId: "prj1",
+        tier: "allowlist",
+        domains: ["pypi.org"],
+      },
+      expect.objectContaining({ call: expect.any(Function) })
+    )
   })
 })
 
@@ -504,7 +517,8 @@ describe("build-backed declarations", () => {
     )
     await act(() => result.current.approve())
     expect(client.environmentApprovalApprove).toHaveBeenCalledWith(
-      expect.objectContaining({ buildKey: record.buildKey })
+      expect.objectContaining({ buildKey: record.buildKey }),
+      expect.objectContaining({ call: expect.any(Function) })
     )
     expect(client.environmentApprovalApprove.mock.calls[0][0]).not.toHaveProperty("resolvedImage")
     expect(client.environmentApprovalApprove.mock.calls[0][0].runtimeFieldsDigest).toBe(

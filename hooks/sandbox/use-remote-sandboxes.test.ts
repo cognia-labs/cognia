@@ -114,6 +114,7 @@ describe("useRemoteSandboxes", () => {
       availableTiers: ["vm"],
       usage: { instances: 1, sessions: 2 },
     }
+    const local = { ...e2b, id: "local", remote: false }
     client.environmentDriverStatus.mockResolvedValue({
       driver: "provider-set",
       deploymentId: "d",
@@ -123,10 +124,12 @@ describe("useRemoteSandboxes", () => {
       availableTiers: ["vm"],
       reachable: true,
       bundles: [],
-      providers: [{ ...e2b, id: "local", remote: false }, e2b],
+      providers: [local, e2b],
     })
     const { result } = await ready(view())
-    expect(result.current.running).toEqual({ kind: "providers", providers: [e2b] })
+    // Includes local (Docker) alongside remote providers so local Docker
+    // driver health reaches the Remote Sandboxes UI badge (FE06).
+    expect(result.current.running).toEqual({ kind: "providers", providers: [local, e2b] })
   })
 
   it("says the running pool could not be read, apart from the settings", async () => {

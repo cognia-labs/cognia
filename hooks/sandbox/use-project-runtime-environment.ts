@@ -103,6 +103,8 @@ export interface ProjectRuntimeEnvironmentState {
 
 export interface UseProjectRuntimeEnvironmentInput {
   projectId: string
+  /** Environment definition id so unsaved runtime drafts reset cleanly on switch (F07). */
+  environmentId?: string
   executionRoot: string
   project: RunEnvironmentRequest["project"]
   /** The enabled definition's saved selection and policy. */
@@ -237,14 +239,14 @@ export function useProjectRuntimeEnvironment(
 
   // The saved value is the form's origin. Re-seeding on every change would
   // discard what the user is typing, so it only follows a save or a switch to
-  // a different project.
+  // a different project or environment definition (F07).
   const seeded = useRef<string>("")
   useEffect(() => {
-    const key = `${projectId}:${saved?.updatedAt ?? "none"}`
+    const key = `${projectId}:${input.environmentId ?? "none"}:${saved?.updatedAt ?? "none"}`
     if (seeded.current === key) return
     seeded.current = key
     setDraft(saved)
-  }, [projectId, saved])
+  }, [projectId, input.environmentId, saved])
 
   const reloadEpoch = useRef(0)
   const reload = useCallback(async () => {
@@ -277,7 +279,7 @@ export function useProjectRuntimeEnvironment(
       let catalog: EnvironmentCatalogView | undefined
       let error: string | undefined
       try {
-        catalog = await fetchEnvironmentCatalog()
+        catalog = await fetchEnvironmentCatalog(200, route.transport)
         poolEnabled = catalog.poolEnabled
       } catch (cause) {
         // The pool being off is the ordinary state of a deployment that never
@@ -290,16 +292,18 @@ export function useProjectRuntimeEnvironment(
       // nothing can be admitted, and the driver answers for itself.
       const [files, driver, approvals, ports] = await Promise.all([
         current.executionRoot
-          ? environmentDeclarationRead(current.executionRoot).catch((cause) => {
+          ? environmentDeclarationRead(current.executionRoot, route.transport).catch((cause) => {
               if (!isPoolDisabled(cause)) error ??= messageOf(cause)
               return undefined
             })
           : undefined,
-        poolEnabled ? environmentDriverStatus().catch(() => undefined) : undefined,
+        poolEnabled ? environmentDriverStatus(route.transport).catch(() => undefined) : undefined,
         poolEnabled
-          ? fetchEnvironmentApprovals(current.projectId).catch((): ApprovalRecord[] => [])
+          ? fetchEnvironmentApprovals(current.projectId, route.transport).catch(
+              (): ApprovalRecord[] => []
+            )
           : [],
-        poolEnabled ? environmentPortsList(current.projectId).catch(() => []) : [],
+        poolEnabled ? environmentPortsList(current.projectId, route.transport).catch(() => []) : [],
       ])
       if (reloadEpoch.current !== epoch || !route.isCurrent()) return
 
@@ -391,7 +395,7 @@ export function useProjectRuntimeEnvironment(
   // Resolve the draft through the real resolver, with the unsaved selection
   // substituted for the stored one and the reads this panel already made
   // reused rather than repeated on every keystroke.
-  const { loading, catalog, files, approvals } = state
+  const { loading, catalog, driver, files, approvals } = state
   useEffect(() => {
     // A failed read cannot stand in for an empty checkout or keep a previous
     // Host's preview alive. Action errors (for example save) are independent.
@@ -407,6 +411,7 @@ export function useProjectRuntimeEnvironment(
         if (!catalog) throw { code: "sandbox_pool_disabled", message: "no catalog" }
         return catalog
       },
+      ...(driver ? { driverStatus: async () => driver } : {}),
       declarationFiles: async () => files ?? { files: [], searched: [] },
       serverApprovals: async () => approvals,
     }
@@ -420,7 +425,18 @@ export function useProjectRuntimeEnvironment(
     return () => {
       cancelled = true
     }
-  }, [draft, policy, loading, loadError, catalog, files, approvals])
+  }, [
+    draft,
+    policy,
+    loading,
+    loadError,
+    catalog,
+    driver,
+    files,
+    approvals,
+    input.repository?.remote,
+    input.repository?.commitSha,
+  ])
 
   const run = useCallback(async (action: () => Promise<void>) => {
     const startScope = hostScopeRef.current
@@ -624,7 +640,10 @@ export function useProjectRuntimeEnvironment(
           const metadata = declared.build
             ? undefined
             : declared.image
-              ? await environmentImageInspect(canonicalImageReference(declared.image))
+              ? await environmentImageInspect(
+                  canonicalImageReference(declared.image),
+                  route.transport
+                )
               : undefined
           if (!record && !metadata) return
           if (!route.isCurrent() || hostScopeRef.current !== startScope) {
@@ -637,29 +656,32 @@ export function useProjectRuntimeEnvironment(
             throw new Error(
               effective.problems.map((problem) => `${problem.field}: ${problem.code}`).join("; ")
             )
-          await environmentApprovalApprove({
-            id: `env-approval:${crypto.randomUUID()}`,
-            projectId: current.projectId,
-            // Sent as the checkout reports it; the Host states the canonical
-            // form, which is what a run looks the approval up by.
-            normalizedRemote: current.repository?.remote ?? "",
-            path: declared.path,
-            // Keyed on the declaration's own digest, so an edited file needs a
-            // new approval rather than inheriting this one.
-            declarationDigest: declaration.digest,
-            ...(declared.build
-              ? { buildKey: record!.buildKey }
-              : {
-                  resolvedImage: {
-                    registry: metadata!.registry,
-                    repository: metadata!.repository,
-                    digest: metadata!.digest,
-                  },
-                }),
-            runtimeFieldsDigest: await declarationRuntimeFieldsDigest(
-              effective?.ok ? effective.declaration : declared
-            ),
-          })
+          await environmentApprovalApprove(
+            {
+              id: `env-approval:${crypto.randomUUID()}`,
+              projectId: current.projectId,
+              // Sent as the checkout reports it; the Host states the canonical
+              // form, which is what a run looks the approval up by.
+              normalizedRemote: current.repository?.remote ?? "",
+              path: declared.path,
+              // Keyed on the declaration's own digest, so an edited file needs a
+              // new approval rather than inheriting this one.
+              declarationDigest: declaration.digest,
+              ...(declared.build
+                ? { buildKey: record!.buildKey }
+                : {
+                    resolvedImage: {
+                      registry: metadata!.registry,
+                      repository: metadata!.repository,
+                      digest: metadata!.digest,
+                    },
+                  }),
+              runtimeFieldsDigest: await declarationRuntimeFieldsDigest(
+                effective?.ok ? effective.declaration : declared
+              ),
+            },
+            route.transport
+          )
           if (hostScopeRef.current === startScope) {
             await reload()
           }
@@ -675,9 +697,14 @@ export function useProjectRuntimeEnvironment(
       run(async () => {
         const startScope = hostScopeRef.current
         if (loadedHostScopeRef.current !== startScope) return
-        await environmentApprovalRevoke(approvalId)
-        if (hostScopeRef.current === startScope) {
-          await reload()
+        const route = captureEnvironmentHostRoute()
+        try {
+          await environmentApprovalRevoke(approvalId, route.transport)
+          if (hostScopeRef.current === startScope) {
+            await reload()
+          }
+        } finally {
+          route.release()
         }
       }),
     [reload, run]
@@ -688,14 +715,22 @@ export function useProjectRuntimeEnvironment(
       run(async () => {
         const startScope = hostScopeRef.current
         if (loadedHostScopeRef.current !== startScope) return
-        await environmentEgressGrantCreate({
-          id: `egress-grant:${crypto.randomUUID()}`,
-          projectId: inputRef.current.projectId,
-          tier,
-          domains,
-        })
-        if (hostScopeRef.current === startScope) {
-          await reload()
+        const route = captureEnvironmentHostRoute()
+        try {
+          await environmentEgressGrantCreate(
+            {
+              id: `egress-grant:${crypto.randomUUID()}`,
+              projectId: inputRef.current.projectId,
+              tier,
+              domains,
+            },
+            route.transport
+          )
+          if (hostScopeRef.current === startScope) {
+            await reload()
+          }
+        } finally {
+          route.release()
         }
       }),
     [reload, run]

@@ -1,5 +1,6 @@
 const mockAuthHeaders = jest.fn()
 jest.mock("@/lib/tauri/companion-auth", () => ({
+  ...jest.requireActual<object>("@/lib/tauri/companion-auth"),
   companionAuthorizationHeaders: (...args: unknown[]) => mockAuthHeaders(...args),
 }))
 jest.mock("@/lib/tauri/pinned-fetch", () => ({ pinnedFetch: jest.fn() }))

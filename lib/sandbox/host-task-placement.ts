@@ -35,6 +35,8 @@ export type HostTaskPlacement =
 
 export interface HostTaskPlacementSources {
   isHost(): boolean
+  /** True when this Host runs in multi-tenant organization mode (ADR-0272 §4.2). */
+  isMultiTenant?(): boolean | Promise<boolean>
   selection(projectId: string, environmentId?: string): Promise<IsolationInput>
 }
 
@@ -47,6 +49,10 @@ export async function resolveHostTaskPlacement(
   if (!sources.isHost()) return { kind: "not-a-host" }
   // Default is data attribution for a private scratch, never a runtime grant.
   if (isSessionScratchWorkspace(session)) return { kind: "container" }
+  // Multi-tenant deployments forbid `hostProcess` opt-outs so built-in turns
+  // can never escape into the shared Host process.
+  const isMultiTenant = (await Promise.resolve(sources.isMultiTenant?.())) === true
+  if (isMultiTenant) return { kind: "container" }
   const projectId = session?.executionContext?.projectId || session?.projectId
   if (projectId) {
     const selected = await sources
@@ -63,6 +69,19 @@ export async function resolveHostTaskPlacement(
 export function defaultHostTaskPlacementSources(): HostTaskPlacementSources {
   return {
     isHost: isHeadlessHost,
+    isMultiTenant: async () => {
+      if (
+        typeof process !== "undefined" &&
+        process.env?.COGNIA_DEPLOYMENT_MODE === "multi-tenant"
+      ) {
+        return true
+      }
+      const { defaultRunEnvironmentSources } = await import("./run-environment")
+      const catalog = await defaultRunEnvironmentSources()
+        .catalog()
+        .catch(() => undefined)
+      return catalog?.multiTenant === true
+    },
     selection: async (projectId, environmentId) => {
       const { defaultRunEnvironmentSources } = await import("./run-environment")
       return defaultRunEnvironmentSources().selection(projectId, environmentId)

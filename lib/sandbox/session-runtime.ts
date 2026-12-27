@@ -4,6 +4,8 @@ import { getDb } from "@/lib/db/schema"
 import { registerSessionReleaseHook } from "@/lib/db/session-release-hooks"
 import { isTerminalRunStatus } from "@cognia/plugin-contract/types/execution/run"
 import type { SandboxAttestationV1, SandboxResourcePolicy } from "@cognia/agent-config-types"
+import { sha256Hex } from "@cognia/agent-contracts/session-operations"
+import type { ProjectEnvironmentKeyringReference } from "@cognia/plugin-contract/types/project-environment"
 import {
   HOST_FALLBACK_RUNTIME_REF,
   SandboxRuntimeError,
@@ -26,7 +28,7 @@ import type {
 import { validateSandboxSessionBinding } from "./binding"
 import { runSandboxConnectionOperation } from "./connection-lifecycle"
 import { assertSandboxOperationAllowed } from "./lifecycle-contract"
-import { getContainerExec } from "./container-exec-adapter"
+import { getContainerExec, type ContainerExecAdapter } from "./container-exec-adapter"
 import {
   getMicrovmExec,
   type MicrovmExecAdapter,
@@ -75,6 +77,17 @@ export interface BindSandboxSessionInput {
   sandboxEnabled: boolean
   computerUseEnabled: boolean
   workspaceRoot?: string
+  /**
+   * Layered session runtime environment (`ProjectEnv < Character < Session`)
+   * injected host-side into `sandbox_bash` calls so `plugins/cognia-sandboxed-tools`
+   * receives user/project variables without touching the frozen plugin bundle (F13/F14).
+   */
+  env?: Readonly<Record<string, string>>
+  /**
+   * Opaque project keyring secret references dereferenced host-side at
+   * execution time (never materialized as plaintext in renderer state).
+   */
+  projectSecretRefs?: readonly ProjectEnvironmentKeyringReference[]
 }
 
 export interface SandboxSessionRuntimeDeps {
@@ -85,7 +98,7 @@ export interface SandboxSessionRuntimeDeps {
    * The `container` tier's adapter (ADR-0224 A8): present on a headless Host
    * with a sandbox pool, absent everywhere else, where the tier refuses.
    */
-  getContainerAdapter?(): MicrovmExecAdapter | null
+  getContainerAdapter?(): ContainerExecAdapter | null
   executeOsSandbox(
     payload: MicrovmExecPayload,
     onFirstOutput?: () => void,
@@ -149,7 +162,17 @@ function copyConfine(confine: SandboxConfine | null): SandboxConfine | null {
   })
 }
 
+function copyRuntimeEnvironment({ env, projectSecretRefs }: BindSandboxSessionInput) {
+  return {
+    ...(env ? { env: Object.freeze({ ...env }) } : {}),
+    ...(projectSecretRefs
+      ? { projectSecretRefs: projectSecretRefs.map((ref) => Object.freeze({ ...ref })) }
+      : {}),
+  }
+}
+
 function fingerprint(input: BindSandboxSessionInput): string {
+  const env = input.env
   return JSON.stringify({
     binding: input.binding,
     policy: input.policy,
@@ -158,6 +181,17 @@ function fingerprint(input: BindSandboxSessionInput): string {
     computerUseEnabled: input.computerUseEnabled,
     workspaceRoot: input.workspaceRoot,
     characterId: input.characterId,
+    // Include changes and removals without keeping another plaintext copy.
+    env:
+      env &&
+      sha256Hex(
+        JSON.stringify(
+          Object.keys(env)
+            .sort()
+            .map((key) => [key, env[key]])
+        )
+      ),
+    projectSecretRefs: input.projectSecretRefs,
   })
 }
 
@@ -299,6 +333,7 @@ export class SandboxSessionRuntime {
     // Own the requested policy before yielding to a provider or a release.
     input = {
       ...input,
+      ...copyRuntimeEnvironment(input),
       binding: { ...input.binding },
       policy: copyPolicy(input.policy),
       confine: copyConfine(input.confine),
@@ -408,10 +443,16 @@ export class SandboxSessionRuntime {
           policy: readonly string[] | undefined,
           confined: readonly string[] | undefined
         ) => (policy?.length ? policy : confined?.length ? confined : [root])
+        const allowlist = input.policy?.networkAllowlist?.length
+          ? [...input.policy.networkAllowlist]
+          : input.confine?.networkHosts?.length
+            ? [...input.confine.networkHosts]
+            : undefined
         const binding = await api.bind(lumeReference(row), input.sessionId, {
           groupId: input.sessionId,
           workspaceRoot: root,
           network: input.policy?.network ?? input.confine?.network ?? "on",
+          ...(allowlist ? { networkAllowlist: allowlist } : {}),
           maxCpuSeconds: input.policy?.maxCpuSeconds ?? 0,
           maxMemoryMb: input.policy?.maxMemoryMb ?? 0,
           readable: roots(input.policy?.readableRoots, input.confine?.readable).map(logical),
@@ -426,7 +467,7 @@ export class SandboxSessionRuntime {
         lume = { binding: Object.freeze(binding), root, row: { ...row, config: { ...row.config } } }
       }
     }
-    let tierAdapter: MicrovmExecAdapter | undefined
+    let tierAdapter: ContainerExecAdapter | undefined
     if (input.sandboxEnabled && input.binding.shellTier === "microvm") {
       tierAdapter = this.deps.getMicrovmAdapter() ?? undefined
       if (!tierAdapter) {
@@ -456,7 +497,16 @@ export class SandboxSessionRuntime {
       ...(lume ? { lume } : {}),
     })
     try {
-      await tierAdapter?.preflight?.(ref, input.workspaceRoot, input.sessionId)
+      if (input.binding.shellTier === "container" && input.projectSecretRefs?.length) {
+        await tierAdapter?.preflight?.(
+          ref,
+          input.workspaceRoot,
+          input.sessionId,
+          input.projectSecretRefs
+        )
+      } else {
+        await tierAdapter?.preflight?.(ref, input.workspaceRoot, input.sessionId)
+      }
       assertBindingCurrent(attempt)
     } catch (cause) {
       if (tierAdapter?.release || lume) {
@@ -518,6 +568,8 @@ export class SandboxSessionRuntime {
       confine: record.confine,
       sandboxEnabled: record.sandboxEnabled,
       computerUseEnabled: record.computerUseEnabled,
+      env: record.env,
+      projectSecretRefs: record.projectSecretRefs,
       workspaceRoot,
     }
     try {
@@ -565,6 +617,7 @@ export class SandboxSessionRuntime {
       ref,
       Object.freeze({
         ...input,
+        ...copyRuntimeEnvironment(input),
         binding: Object.freeze({ ...input.binding }),
         policy: copyPolicy(input.policy),
         confine: copyConfine(input.confine),
@@ -763,12 +816,19 @@ export class SandboxSessionRuntime {
       }
       throw error
     }
-    // Enforce the read ceiling again at the execution boundary, including
-    // callers that skipped clampRequest. Use the actual command cwd, never a
-    // caller-stamped request ceiling. File views intentionally carry a target
-    // outside the write ceiling, so this boundary only clamps the read scope.
+    // Merge session layered env (`ProjectEnv < Character < Session`) under any
+    // per-command overrides at the host execution boundary (F13 / F14), and
+    // enforce the read ceiling again on the actual command cwd.
+    const mergedCommandEnv =
+      record.env && Object.keys(record.env).length > 0
+        ? { ...record.env, ...payload.command.env }
+        : payload.command.env
     payload = {
       ...payload,
+      command:
+        mergedCommandEnv === payload.command.env
+          ? payload.command
+          : { ...payload.command, env: mergedCommandEnv },
       request: clampReadableRequest(
         { ...payload.request, cwd: payload.command.cwd },
         record.policy,

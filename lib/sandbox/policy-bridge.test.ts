@@ -220,15 +220,17 @@ describe("clampPolicyRequest — readable-root ceiling", () => {
     expect(clampPolicyRequest(request, { maxCpuSeconds: 10 }).readable).toEqual(request.readable)
   })
 
-  it("unites readable, writable, frozen runtime roots and cwd even without a policy", () => {
-    const request = req({ readable: ["/"], cwd: "/cwd" })
+  it("unites readable, writable and frozen runtime roots without letting caller cwd widen the ceiling", () => {
+    const request = req({ readable: ["/"], cwd: "/read/sub" })
     const out = clampPolicyRequest(
       request,
       { readableRoots: ["/read"], writableRoots: ["/write"] },
       ["/session"]
     )
-    expect(out.readable).toEqual(["/read", "/write", "/session", "/cwd"])
-    expect(clampPolicyRequest(request, null, ["/session"]).readable).toEqual(["/session", "/cwd"])
+    expect(out.readable).toEqual(["/read", "/write", "/session"])
+    expect(
+      clampPolicyRequest(req({ readable: ["/"], cwd: "/session/sub" }), null, ["/session"]).readable
+    ).toEqual(["/session"])
   })
 
   it("never invents a ceiling from the workspace root or cwd alone", () => {
@@ -242,14 +244,24 @@ describe("clampPolicyRequest — readable-root ceiling", () => {
     ])
   })
 
-  it("widens a configured ceiling with the workspace root and cwd", () => {
-    const request = req({ readable: ["/proj/src", "/cwd/x"], cwd: "/cwd" })
+  it("includes host context workspace root in the ceiling while refusing forged caller cwd outside it", () => {
+    const request = req({ readable: ["/proj/src", "/read/x"], cwd: "/proj/src" })
     const out = clampPolicyRequest(request, { readableRoots: ["/read"] }, [], ["/proj"])
-    expect(out.readable).toEqual(["/proj/src", "/cwd/x"])
-    expect(out.readableRoots).toEqual(["/read", "/proj", "/cwd"])
+    expect(out.readable).toEqual(["/proj/src", "/read/x"])
+    expect(out.readableRoots).toEqual(["/read", "/proj"])
+    // A caller-forged cwd outside the configured ceiling MUST be rejected
+    // rather than widening `readableRoots` (SC01).
     expect(() =>
       clampPolicyRequest(
-        req({ readable: ["/home/u/.cargo"], cwd: "/cwd" }),
+        req({ readable: ["/etc/hosts"], cwd: "/etc" }),
+        { readableRoots: ["/read"] },
+        [],
+        ["/proj"]
+      )
+    ).toThrow(/Settings → Sandbox readable roots/)
+    expect(() =>
+      clampPolicyRequest(
+        req({ readable: ["/home/u/.cargo"], cwd: "/proj" }),
         { readableRoots: ["/read"] },
         [],
         ["/proj"]

@@ -28,6 +28,7 @@ import {
   type SandboxRuntimeRef,
 } from "@cognia/plugin-sdk/api/sandbox"
 import { isHeadlessHost, isTauri } from "@/lib/platform/detect"
+import type { ProjectEnvironmentKeyringReference } from "@cognia/plugin-contract/types/project-environment"
 import type { SandboxPlacement } from "@cognia/plugin-contract/types/sandbox/environment-spec"
 import { isPathUnderRoot } from "./policy-bridge"
 
@@ -63,10 +64,21 @@ export interface ContainerExecDeps {
   resolvePlacement(input: { sessionId: string; workspaceRoot: string }): Promise<SandboxPlacement>
 }
 
+/** Only the Host's binding step can grant access to project keyring entries. */
+export interface ContainerExecAdapter extends MicrovmExecAdapter {
+  preflight?(
+    ref: SandboxRuntimeRef,
+    workspaceRoot?: string,
+    ownerGroup?: string,
+    secretRefs?: readonly ProjectEnvironmentKeyringReference[]
+  ): Promise<void> | void
+}
+
 interface Binding {
   placement: SandboxPlacement
   workspaceRoot: string
   owner: string
+  secretRefs?: readonly ProjectEnvironmentKeyringReference[]
   /** Set once `release()` begins so new commands cannot use a retiring binding while failed provider releases stay retryable (X15). */
   released: boolean
   /** Runtimes this generation ran in, by provider, for its release. */
@@ -99,7 +111,7 @@ function createOperationId(): string {
   return `task-shell-${Date.now()}-${Math.random().toString(16).slice(2)}`
 }
 
-export function createContainerExecAdapter(deps: ContainerExecDeps): MicrovmExecAdapter {
+export function createContainerExecAdapter(deps: ContainerExecDeps): ContainerExecAdapter {
   const bindings = new Map<SandboxRuntimeRef, Binding>()
 
   const release = async (ref: SandboxRuntimeRef): Promise<void> => {
@@ -138,7 +150,7 @@ export function createContainerExecAdapter(deps: ContainerExecDeps): MicrovmExec
       const binding = bindings.get(ref)
       return !!binding && !binding.released && egressTier(binding.placement) === "off"
     },
-    async preflight(ref, workspaceRoot, ownerGroup) {
+    async preflight(ref, workspaceRoot, ownerGroup, secretRefs) {
       if (!workspaceRoot) {
         throw new SandboxRuntimeError(
           "placement-unavailable",
@@ -156,6 +168,7 @@ export function createContainerExecAdapter(deps: ContainerExecDeps): MicrovmExec
         placement,
         workspaceRoot,
         owner: `session:${ownerGroup}`,
+        secretRefs,
         released: false,
         runtimes: new Map(),
       })
@@ -219,6 +232,9 @@ export function createContainerExecAdapter(deps: ContainerExecDeps): MicrovmExec
       payload.signal?.addEventListener("abort", sendCancel, { once: true })
       let result: TaskShellResultWire
       try {
+        const secretRefs = binding.secretRefs?.filter(
+          ({ variable }) => !Object.hasOwn(command.env ?? {}, variable)
+        )
         result = await deps.call<TaskShellResultWire>("environment_task_shell_exec", {
           placement: binding.placement,
           owner: binding.owner,
@@ -226,6 +242,7 @@ export function createContainerExecAdapter(deps: ContainerExecDeps): MicrovmExec
           cwd: command.cwd || binding.workspaceRoot,
           argv: command.argv,
           env: command.env ?? {},
+          ...(secretRefs?.length ? { secretRefs } : {}),
           ...(command.stdin != null ? { stdin: command.stdin } : {}),
           ...(operationId ? { operationId } : {}),
           timeoutMs: Math.max(1, Math.round(seconds * 1000)),
@@ -306,14 +323,14 @@ export function createContainerExecAdapter(deps: ContainerExecDeps): MicrovmExec
   }
 }
 
-let containerExec: MicrovmExecAdapter | null | undefined
+let containerExec: ContainerExecAdapter | null | undefined
 
 /**
  * The container adapter on a headless Host or Desktop Tauri shell (D3.2), else
  * null. Created on first use; the transport and the placement resolver load
  * only when a command runs.
  */
-export function getContainerExec(): MicrovmExecAdapter | null {
+export function getContainerExec(): ContainerExecAdapter | null {
   if (containerExec !== undefined) return containerExec
   containerExec =
     isHeadlessHost() || isTauri()

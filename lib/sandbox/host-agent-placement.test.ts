@@ -1,7 +1,17 @@
 jest.mock("./environment-outcome-message", () => ({
   outcomeMessage: async () => "Approve this project's environment first.",
 }))
+jest.mock("@/lib/tauri", () => ({ ...jest.requireActual("@/lib/tauri"), isTauri: jest.fn() }))
+jest.mock("./run-environment", () => {
+  const real = jest.requireActual("./run-environment")
+  return {
+    ...real,
+    defaultRunEnvironmentSources: jest.fn(real.defaultRunEnvironmentSources),
+    placeAgentRun: jest.fn(real.placeAgentRun),
+  }
+})
 
+import { isTauri } from "@/lib/tauri"
 import type { SandboxPlacementOutcome } from "./environment-placement"
 import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
@@ -15,10 +25,16 @@ import {
   placeHostAgentRun,
   type HostAgentPlacementSources,
 } from "./host-agent-placement"
-import type { RunEnvironmentSources } from "./run-environment"
+import {
+  defaultRunEnvironmentSources,
+  placeAgentRun,
+  type RunEnvironmentSources,
+} from "./run-environment"
 import {
   __resetSpawnPlacementsForTests,
+  registerScopedSpawnPlacement,
   registerSpawnPlacement,
+  scopedSpawnPlacementFor,
   withSpawnPlacement,
 } from "./spawn-placement-registry"
 
@@ -117,7 +133,7 @@ describe("placeHostAgentRun", () => {
     await expect(
       placeHostAgentRun({ agentId: "a", cwd: "/somewhere/else" }, none.all)
     ).resolves.toEqual({ kind: "host-process", reason: "no-project" })
-    expect(none.runOnHost).toHaveBeenCalledWith("a")
+    expect(none.runOnHost).toHaveBeenCalledWith("a", "/somewhere/else")
     expect(none.place).not.toHaveBeenCalled()
 
     const optedOut = sources({
@@ -129,7 +145,7 @@ describe("placeHostAgentRun", () => {
     await expect(
       placeHostAgentRun({ agentId: "a", projectId: "repo" }, optedOut.all)
     ).resolves.toEqual({ kind: "host-process", reason: "opted-out" })
-    expect(optedOut.runOnHost).toHaveBeenCalledWith("a")
+    expect(optedOut.runOnHost).toHaveBeenCalledWith("a", undefined)
     expect(optedOut.place).not.toHaveBeenCalled()
   })
 
@@ -154,6 +170,12 @@ describe("placeHostAgentRun", () => {
     await expect(
       placeHostAgentRun({ agentId: "a", projectId: "repo", multiTenant: true }, all)
     ).resolves.toMatchObject({ outcome: { code: "org_host_process_forbidden" } })
+
+    // A desktop ignores the opt-out, so the same row still gets its sandbox.
+    const desktop = sources({ desktop: true, selection: all.selection })
+    await expect(
+      placeHostAgentRun({ agentId: "a", projectId: "repo" }, desktop.all)
+    ).resolves.toEqual({ kind: "resolved", outcome: placed })
   })
 
   it("does not read an unreadable selection as an opt-out", async () => {
@@ -235,7 +257,96 @@ describe("placeDispatchedAgent", () => {
   const globals = globalThis as Record<string, unknown>
   afterEach(() => {
     delete globals.__COGNIA_HEADLESS__
+    jest.mocked(isTauri).mockReset()
+    jest
+      .mocked(defaultRunEnvironmentSources)
+      .mockReset()
+      .mockImplementation(jest.requireActual("./run-environment").defaultRunEnvironmentSources)
+    jest
+      .mocked(placeAgentRun)
+      .mockReset()
+      .mockImplementation(jest.requireActual("./run-environment").placeAgentRun)
     __resetSpawnPlacementsForTests()
+  })
+
+  function desktop(selection: RunEnvironmentSources["selection"]) {
+    jest.mocked(isTauri).mockReturnValue(true)
+    jest.mocked(defaultRunEnvironmentSources).mockReturnValue({
+      selection,
+      catalog: async () => ({ multiTenant: false }),
+    } as RunEnvironmentSources)
+    return { getAgent: jest.fn(), reconnect: jest.fn() }
+  }
+
+  it("propagates a desktop project's refusal and failed placement lookup", async () => {
+    const manager = desktop(async () => ({
+      runtime: { source: { kind: "auto" }, updatedAt: 1 },
+      policy: undefined,
+    }))
+    jest
+      .mocked(placeAgentRun)
+      .mockResolvedValueOnce({ kind: "refused", code: "environment_approval_pending", notices: [] })
+      .mockRejectedValueOnce(new Error("catalog unavailable"))
+    const dispatch = () => placeDispatchedAgent("a", "/repo", manager, { projectId: "repo" })
+    await expect(dispatch()).rejects.toMatchObject({ code: "environment_approval_pending" })
+    await expect(dispatch()).rejects.toThrow("catalog unavailable")
+    expect(manager.getAgent).not.toHaveBeenCalled()
+  })
+
+  it("leaves an unconfigured desktop project local and surfaces reconnect failures", async () => {
+    const manager = desktop(async () => ({ runtime: undefined, policy: undefined }))
+    spawnedIn("a", placement)
+    manager.getAgent.mockReturnValue({ connectionStatus: "connected" })
+    manager.reconnect.mockRejectedValueOnce(new Error("disconnect failed"))
+    await expect(
+      placeDispatchedAgent("a", "/repo", manager, { projectId: "repo" })
+    ).rejects.toThrow("disconnect failed")
+    const [request, run] = jest.mocked(placeAgentRun).mock.calls[0]
+    await expect(run!.selection(request.projectId, request.environmentId)).resolves.toMatchObject({
+      runtime: undefined,
+    })
+  })
+
+  it("ignores an always-on Host opt-out when Desktop needs a runtime", async () => {
+    const manager = desktop(async () => ({
+      runtime: { source: { kind: "auto" }, hostProcess: true, updatedAt: 1 },
+      policy: { requireSandbox: true, requiredRuntimeCapabilities: [] },
+    }))
+    jest.mocked(placeAgentRun).mockResolvedValueOnce({
+      kind: "refused",
+      code: "environment_approval_pending",
+      notices: [],
+    })
+    await expect(
+      placeDispatchedAgent("a", "/repo", manager, { projectId: "repo" })
+    ).rejects.toMatchObject({ code: "environment_approval_pending" })
+  })
+
+  it("uses the deployment default for mandatory isolation without a selected image", async () => {
+    const { all, place } = sources({ desktop: true })
+    const base = await all.runEnvironment()
+    base.selection = async () => ({
+      runtime: undefined,
+      policy: { requireSandbox: true, requiredRuntimeCapabilities: [] },
+    })
+    await placeHostAgentRun({ agentId: "a", projectId: "repo" }, all)
+    await expect(place.mock.calls[0][1].selection("repo")).resolves.toMatchObject({
+      runtime: { source: { kind: "auto" } },
+      policy: { requireSandbox: true },
+    })
+  })
+
+  it("clears an always-on Host opt-out's prior placement without losing sibling projects", async () => {
+    globals.__COGNIA_HEADLESS__ = true
+    const manager = desktop(async () => ({
+      runtime: { source: { kind: "auto" }, hostProcess: true, updatedAt: 1 },
+      policy: undefined,
+    }))
+    registerScopedSpawnPlacement("a", "/repo", placement)
+    registerScopedSpawnPlacement("a", "/other", placement)
+    await placeDispatchedAgent("a", "/repo", manager, { projectId: "repo" })
+    expect(scopedSpawnPlacementFor("a", "/repo")).toBeUndefined()
+    expect(scopedSpawnPlacementFor("a", "/other")).toBe(placement)
   })
 
   it("returns without touching anything off an always-on host", async () => {

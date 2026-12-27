@@ -153,7 +153,8 @@ export function attestManagedPolicy(
  */
 export function attestDockerPolicy(
   config: DockerSandboxConfig,
-  request: MicrovmRequest
+  request: MicrovmRequest,
+  cwd?: string
 ): SandboxAttestation {
   // "off" is the only network setting a container can be built to guarantee.
   // "allowlist" cannot be honoured by a container flag at all, so it is
@@ -166,7 +167,12 @@ export function attestDockerPolicy(
     memory: hasMemoryCeiling(config),
     memoryMb: config.memoryMb,
     root: config.workspaceMount?.hostPath,
-    paths: [...request.writable, ...request.targetFiles],
+    paths: [
+      ...request.readable,
+      ...request.writable,
+      ...request.targetFiles,
+      ...(cwd ? [cwd] : []),
+    ],
   })
 }
 

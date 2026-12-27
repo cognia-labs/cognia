@@ -1,11 +1,17 @@
 import {
   __resetSpawnPlacementsForTests,
   acquireSpawnToolHostLeases,
+  clearAllSpawnPlacementsForHostSwitch,
+  clearScopedSpawnPlacement,
   clearSpawnPlacement,
   holdPersonSpawn,
   holdSpawnRun,
   pendingSpawnPlacementIds,
+  placementIdentity,
+  pooledSpawnAgentId,
+  registerScopedSpawnPlacement,
   registerSpawnPlacement,
+  scopedSpawnPlacementFor,
   spawnOriginFor,
   spawnedPlacementDigest,
   spawnPlacementFor,
@@ -295,5 +301,43 @@ describe("spawn run (ADR-0269 C8)", () => {
     expect(spawnRunFor("pixel")).toBeUndefined()
     outer()
     inner()
+  })
+})
+
+describe("pooled workspace placements and Pi digest propagation (F04 / EXT01 / EXT06 / FE05)", () => {
+  afterEach(() => __resetSpawnPlacementsForTests())
+
+  it("isolates concurrent workspace placements per (agentId, cwd, placementDigest)", () => {
+    const pA = placement("prj-a", "a".repeat(64))
+    const pB = placement("prj-b", "b".repeat(64))
+    registerScopedSpawnPlacement("codex-1", "/proj/a", pA)
+    registerScopedSpawnPlacement("codex-1", "/proj/b", pB)
+
+    expect(scopedSpawnPlacementFor("codex-1", "/proj/a")).toEqual(pA)
+    expect(scopedSpawnPlacementFor("codex-1", "/proj/b")).toEqual(pB)
+
+    const poolA = pooledSpawnAgentId("codex-1", "/proj/a", placementIdentity(pA))
+    const poolB = pooledSpawnAgentId("codex-1", "/proj/b", placementIdentity(pB))
+    expect(poolA).not.toBe(poolB)
+    expect(spawnPlacementFor(poolA)).toEqual(pA)
+    expect(spawnPlacementFor(poolB)).toEqual(pB)
+
+    clearScopedSpawnPlacement("codex-1", "/proj/b")
+    expect(scopedSpawnPlacementFor("codex-1", "/proj/a")).toEqual(pA)
+    expect(spawnPlacementFor(poolA)).toEqual(pA)
+    expect(spawnPlacementFor(poolB)).toBeUndefined()
+
+    clearAllSpawnPlacementsForHostSwitch()
+    expect(scopedSpawnPlacementFor("codex-1", "/proj/a")).toBeUndefined()
+    expect(pendingSpawnPlacementIds()).toEqual([])
+  })
+
+  it("propagates spawned digest from Pi session process (<agentId>:<sid>) back to owning agentId (EXT06)", () => {
+    const p = placement("prj-pi", "c".repeat(64))
+    registerSpawnPlacement("pi-1", p)
+    const args = withSpawnPlacement({ config: { id: "pi-1:sess-42" } })
+    expect((args.config as { sandbox?: unknown }).sandbox).toEqual(p)
+    expect(spawnedPlacementDigest("pi-1:sess-42")).toBe("c".repeat(64))
+    expect(spawnedPlacementDigest("pi-1")).toBe("c".repeat(64))
   })
 })
