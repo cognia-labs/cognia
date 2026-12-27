@@ -2,7 +2,10 @@ const isTauriMock = jest.fn<boolean, []>(() => true)
 jest.mock("@/lib/tauri", () => ({ isTauri: () => isTauriMock() }))
 
 const checkMock = jest.fn()
-const invokeMock = jest.fn((command: string, args: unknown) => checkMock(command, args))
+/** Announcing a restart (`process-handover.ts`) is no request to the updater. */
+const answerInvoke = (command: string, args: unknown) =>
+  command === "plugin_persistent_process_plan_handover" ? undefined : checkMock(command, args)
+const invokeMock = jest.fn(answerInvoke)
 jest.mock("@tauri-apps/api/core", () => ({
   ...jest.requireActual("@tauri-apps/api/core"),
   // Bypass the global core mapper's no-op Resource.close for the real Update test.
@@ -113,7 +116,7 @@ import {
 beforeEach(() => {
   jest.clearAllMocks()
   checkMock.mockReset()
-  invokeMock.mockImplementation((command: string, args: unknown) => checkMock(command, args))
+  invokeMock.mockImplementation(answerInvoke)
   isTauriMock.mockReturnValue(true)
   settingsState.settings.updates = {
     autoCheck: true,
@@ -922,6 +925,11 @@ describe("downloadUpdate + installUpdate", () => {
     await expect(relaunchAfterUpdate()).rejects.toEqual(
       expect.objectContaining({ code: "relaunch", phase: "relaunch" })
     )
+    // The Host heard of the restart, and that it did not happen (ADR-0277).
+    const plans = invokeMock.mock.calls
+      .filter(([command]) => command === "plugin_persistent_process_plan_handover")
+      .map(([, args]) => args)
+    expect(plans).toEqual([{ plan: { kind: "restart" } }, { plan: { kind: "cancelRestart" } }])
   })
 })
 

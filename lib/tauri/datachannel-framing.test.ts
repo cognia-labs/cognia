@@ -30,6 +30,39 @@ describe("RTC DataChannel framing", () => {
     if (completed?.kind === "message") expect(reassembler.decode(completed)).toBe(message)
   })
 
+  it("carries a large message with the Buffer a browser bundle gets", () => {
+    // Next.js gives browser code this package for `Buffer`. It knows no
+    // "base64url": every chunk was refused, so no answer over 32 KiB arrived.
+    const { Buffer: browserBuffer } = jest.requireActual<{ Buffer: typeof Buffer }>(
+      "next/dist/compiled/buffer"
+    )
+    expect(() => browserBuffer.from("aa", "base64url")).toThrow("Unknown encoding")
+    const nodeBuffer = globalThis.Buffer
+    globalThis.Buffer = browserBuffer
+    try {
+      const message = JSON.stringify({ value: "\u00ff\u4e2d".repeat(20_000) })
+      const frames = encodeRtcLogicalMessage(message, "m1")
+      const reassembler = new RtcChunkReassembler()
+      const results = frames.map((frame) => reassembler.accept(frame))
+      expect(results.slice(0, -1).every((result) => result.kind === "partial")).toBe(true)
+      const completed = results.at(-1)!
+      expect(completed.kind).toBe("message")
+      if (completed.kind === "message") expect(reassembler.decode(completed)).toBe(message)
+    } finally {
+      globalThis.Buffer = nodeBuffer
+    }
+  })
+
+  it.each(["", "a", "ab=", "a b", "ab+/"])("refuses the chunk data %j", (data) => {
+    const reassembler = new RtcChunkReassembler()
+    reassembler.accept(
+      JSON.stringify({ kind: "chunk/start", messageId: "m1", totalBytes: 4, totalChunks: 2 })
+    )
+    expect(
+      reassembler.accept(JSON.stringify({ kind: "chunk/data", messageId: "m1", index: 0, data }))
+    ).toEqual({ kind: "cancel", messageId: "m1", reason: "invalid_chunk" })
+  })
+
   it("rejects oversized logical messages and bounded reassembly overflow", () => {
     expect(() => encodeRtcLogicalMessage("x".repeat(RTC_MAX_MESSAGE_BYTES + 1), "huge")).toThrow(
       "rtc_message_too_large"

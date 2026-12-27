@@ -12,11 +12,13 @@ import {
   devicePlatformLabel,
   fetchCompanionAuthConfig,
   isMultiTenantAuthConfig,
+  invalidateCompanionAccessToken,
   issueSocketTicket,
   parseCompanionAuthConfig,
   registerCompanionDevice,
   registerCompanionWorker,
   reportedHostName,
+  sendWithCompanionAuthorization,
   type AuthFetcher,
 } from "./companion-auth"
 import {
@@ -881,5 +883,144 @@ describe("single-flight refresh, cached DPoP key import, and tunnelBaseUrl passt
       importSpy.mockRestore()
       clearCompanionAccessTokens()
     }
+  })
+})
+
+describe("a Host that restarted refuses the tokens it issued before", () => {
+  let privateKeyJwk: JsonWebKey
+  beforeAll(async () => {
+    const pair = (await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, [
+      "sign",
+      "verify",
+    ])) as CryptoKeyPair
+    privateKeyJwk = await crypto.subtle.exportKey("jwk", pair.privateKey)
+  })
+  beforeEach(() => clearCompanionAccessTokens())
+  afterAll(() => clearCompanionAccessTokens())
+
+  const problem = (status: number, code: string) =>
+    new Response(JSON.stringify({ status, code, detail: code }), { status })
+
+  /** A Host whose access tokens are only good for the process that issued them. */
+  function host() {
+    const state = { boot: 1, issued: 0, revoked: false, served: [] as string[] }
+    const fetcher = jest.fn(async (url: string, init: RequestInit) => {
+      if (url.endsWith("/api/auth/device/challenge")) {
+        return Response.json({ challengeId: "c", nonce: "n", expiresAt: Date.now() + 60_000 })
+      }
+      if (url.endsWith("/api/auth/token")) {
+        if (state.revoked) return problem(401, "device_revoked")
+        const accessToken = unsignedToken({
+          jti: `${state.boot}.${++state.issued}`,
+          exp: Math.floor(Date.now() / 1_000) + 300,
+        })
+        return Response.json({ accessToken, expiresIn: 300 })
+      }
+      const bearer = new Headers(init.headers).get("Authorization") ?? ""
+      const claims = JSON.parse(Buffer.from(bearer.split(".")[1]!, "base64url").toString())
+      if (state.revoked) return problem(401, "device_revoked")
+      if (!claims.jti.startsWith(`${state.boot}.`)) return problem(401, "invalid_access_token")
+      state.served.push(url)
+      return Response.json({ ticket: `ticket-${state.served.length}`, expiresIn: 60 })
+    })
+    return { state, fetcher: fetcher as jest.Mock & AuthFetcher }
+  }
+  const config = () => ({
+    baseUrl: "https://host.test",
+    deviceId: "device-a",
+    devicePrivateKeyJwk: privateKeyJwk,
+    deviceKeyThumbprint: "thumb",
+    serverVersion: "1.0.0",
+    serverFingerprint: "pin",
+  })
+
+  it("issues the socket ticket with a new token, not the cached one", async () => {
+    const { state, fetcher } = host()
+    await expect(issueSocketTicket(config(), "events", fetcher)).resolves.toMatchObject({
+      ticket: "ticket-1",
+    })
+    state.boot = 2
+    await expect(issueSocketTicket(config(), "events", fetcher)).resolves.toMatchObject({
+      ticket: "ticket-2",
+    })
+    expect(state.issued).toBe(2)
+  })
+
+  it("renews once for every request refused at the same time", async () => {
+    const { state, fetcher } = host()
+    await issueSocketTicket(config(), "events", fetcher)
+    state.boot = 2
+    await Promise.all(
+      (["events", "terminal", "acp", "worker"] as const).map((channel) =>
+        issueSocketTicket(config(), channel, fetcher)
+      )
+    )
+    expect(state.issued).toBe(2)
+  })
+
+  it("keeps a newer token when an older refusal arrives late", async () => {
+    const { state, fetcher } = host()
+    const old = await companionAuthorizationHeaders(config(), "GET", "/x", fetcher)
+    state.boot = 2
+    invalidateCompanionAccessToken("device-a", old.Authorization)
+    const renewed = await companionAuthorizationHeaders(config(), "GET", "/x", fetcher)
+    invalidateCompanionAccessToken("device-a", old.Authorization)
+    const next = await companionAuthorizationHeaders(config(), "GET", "/x", fetcher)
+    expect(next.Authorization).toBe(renewed.Authorization)
+    expect(state.issued).toBe(2)
+  })
+
+  it("answers a second refusal as it is, and never asks a third time", async () => {
+    const { fetcher } = host()
+    const send = jest.fn(async () => problem(401, "invalid_dpop"))
+    const response = await sendWithCompanionAuthorization(
+      config(),
+      "GET",
+      "/x",
+      send,
+      (...request) => companionAuthorizationHeaders(...request, fetcher)
+    )
+    expect(response.status).toBe(401)
+    expect(send).toHaveBeenCalledTimes(2)
+  })
+
+  it("keeps the Host's reason when it will not issue this device a token either", async () => {
+    const { state, fetcher } = host()
+    await issueSocketTicket(config(), "events", fetcher)
+    state.revoked = true
+    await expect(issueSocketTicket(config(), "events", fetcher)).rejects.toMatchObject({
+      code: "device_revoked",
+      status: 401,
+      retryable: false,
+    })
+  })
+
+  it("reports a renewal that could not reach the Host, which is worth another try", async () => {
+    const { fetcher } = host()
+    await companionAuthorizationHeaders(config(), "GET", "/x", fetcher)
+    const failure = new TypeError("Load failed")
+    await expect(
+      sendWithCompanionAuthorization(
+        config(),
+        "GET",
+        "/x",
+        async () => problem(401, "invalid_access_token"),
+        (...request) =>
+          companionAuthorizationHeaders(...request, async () => {
+            throw failure
+          })
+      )
+    ).rejects.toBe(failure)
+  })
+
+  it("does not sign again for a service token, which renewing cannot change", async () => {
+    const send = jest.fn(async () => problem(401, "unauthorized"))
+    await sendWithCompanionAuthorization(
+      { ...config(), devicePrivateKeyJwk: undefined, serviceToken: "service" },
+      "GET",
+      "/x",
+      send
+    )
+    expect(send).toHaveBeenCalledTimes(1)
   })
 })

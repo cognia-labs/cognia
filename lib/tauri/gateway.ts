@@ -20,7 +20,10 @@ import type {
   GatewayKeyCooldown,
   GatewayMintedRouteTicket,
   GatewayMintRouteTicketRequest,
+  GatewayPreparedLocalTask,
+  GatewayPrepareLocalTaskRequest,
   GatewayPushSnapshotResult,
+  GatewayReleaseLocalTaskRequest,
   GatewayRouteTicket,
   GatewayRoutingSnapshot,
   GatewaySnapshotEntry,
@@ -70,6 +73,23 @@ export async function gatewayStart(): Promise<void> {
 /** Stop the listener. */
 export async function gatewayStop(): Promise<void> {
   await transport.call<void>("gateway_stop")
+}
+
+/**
+ * Mint an isolated local task route ticket and acquire the transient loopback
+ * listener without requiring or mutating manual Gateway API keys/config.
+ */
+export async function gatewayPrepareLocalTask(
+  request: GatewayPrepareLocalTaskRequest
+): Promise<GatewayPreparedLocalTask> {
+  return transport.call<GatewayPreparedLocalTask>("gateway_prepare_local_task", { request })
+}
+
+/** Release one generation-bound local task lease. */
+export async function gatewayReleaseLocalTask(
+  request: GatewayReleaseLocalTaskRequest
+): Promise<boolean> {
+  return transport.call<boolean>("gateway_release_local_task", { request })
 }
 
 /**

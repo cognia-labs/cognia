@@ -1,3 +1,5 @@
+import { base64UrlToBytes, bytesToBase64Url } from "@/lib/utils/base64"
+
 const TEXT_ENCODER = new TextEncoder()
 const TEXT_DECODER = new TextDecoder("utf-8", { fatal: true })
 
@@ -190,10 +192,12 @@ export class RtcChunkReassembler {
     if (pending.chunks.has(frame.index)) return { kind: "partial" }
     let chunk: Uint8Array
     try {
-      chunk = base64UrlToBytes(frame.data)
+      // The decoder skips foreign characters, which would corrupt the message.
+      chunk = /^[A-Za-z0-9_-]+$/u.test(frame.data)
+        ? base64UrlToBytes(frame.data)
+        : new Uint8Array(0)
     } catch {
-      this.remove(frame.messageId)
-      return { kind: "cancel", messageId: frame.messageId, reason: "invalid_chunk" }
+      chunk = new Uint8Array(0)
     }
     if (chunk.byteLength === 0) {
       this.remove(frame.messageId)
@@ -268,31 +272,4 @@ function parseChunkFrame(raw: string): ChunkFrame | null {
   if (kind === "chunk/data" && typeof rec.data !== "string") return null
   if (kind === "chunk/cancel" && typeof rec.reason !== "string") return null
   return value as ChunkFrame
-}
-
-function bytesToBase64Url(bytes: Uint8Array): string {
-  if (typeof Buffer !== "undefined") {
-    return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64url")
-  }
-  const CHUNK = 0x8000
-  const parts: string[] = []
-  for (let i = 0; i < bytes.length; i += CHUNK) {
-    parts.push(String.fromCharCode(...bytes.subarray(i, i + CHUNK)))
-  }
-  return btoa(parts.join("")).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/u, "")
-}
-
-function base64UrlToBytes(value: string): Uint8Array {
-  if (!/^[A-Za-z0-9_-]*$/u.test(value)) throw new Error("invalid base64url")
-  if (typeof Buffer !== "undefined") {
-    return new Uint8Array(Buffer.from(value, "base64url"))
-  }
-  const padded = value
-    .replace(/-/g, "+")
-    .replace(/_/g, "/")
-    .padEnd(Math.ceil(value.length / 4) * 4, "=")
-  const binary = atob(padded)
-  const out = new Uint8Array(binary.length)
-  for (let i = 0; i < binary.length; i += 1) out[i] = binary.charCodeAt(i)
-  return out
 }

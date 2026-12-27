@@ -12,6 +12,8 @@ import {
   gatewayUpdateConfig,
   gatewayStart,
   gatewayStop,
+  gatewayPrepareLocalTask,
+  gatewayReleaseLocalTask,
   gatewayProbeUpstream,
   gatewayMintRouteTicket,
   gatewayRevokeRouteTicket,
@@ -52,6 +54,38 @@ describe("lib/tauri/gateway", () => {
       ["gateway_start"],
       ["gateway_stop"],
       ["gateway_probe_upstream", { model: "fast" }],
+    ])
+  })
+
+  it("forwards isolated local task prepare and release commands", async () => {
+    const call = jest.spyOn(transport, "call").mockResolvedValue({
+      ticketId: "tkt_1",
+      secret: "sk-cognia-rt-secret",
+      boundPort: 49152,
+      accountGeneration: 2,
+      leaseHandle: "ltl-2-1",
+      claimDeadlineMs: 99999,
+    })
+    const prepReq = {
+      requestId: "req-1",
+      expectedOwnerAccountId: "acct-1",
+      expectedAccountGeneration: 2,
+      mint: {
+        sessionId: "sess-1",
+        executionFingerprint: "fp-1",
+        candidates: [{ deploymentId: "openai", modelId: "gpt-6.1-sol" }],
+        credentialAffinity: "session-sticky",
+        routePolicy: "gateway-required",
+      } as GatewayMintRouteTicketRequest,
+    }
+    await gatewayPrepareLocalTask(prepReq)
+    await gatewayReleaseLocalTask({ leaseHandle: "ltl-2-1", expectedAccountGeneration: 2 })
+    expect(call.mock.calls).toEqual([
+      ["gateway_prepare_local_task", { request: prepReq }],
+      [
+        "gateway_release_local_task",
+        { request: { leaseHandle: "ltl-2-1", expectedAccountGeneration: 2 } },
+      ],
     ])
   })
 

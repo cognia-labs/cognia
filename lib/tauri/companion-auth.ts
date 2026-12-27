@@ -610,6 +610,39 @@ export async function companionAuthorizationHeaders(
   }
 }
 
+/**
+ * Sends one signed request, and once more with a new access token when the Host
+ * refuses the cached one. A restarted Host signs with a new key, so it refuses
+ * every token it issued before, however long they still had to live.
+ *
+ * A second refusal is the answer. So is the first when the Host will not issue
+ * this device a token either: it says why, such as `device_revoked`.
+ */
+export async function sendWithCompanionAuthorization(
+  config: CompanionConfig,
+  method: string,
+  path: string,
+  send: (headers: Record<string, string>) => Promise<Response>,
+  authorize: (
+    config: CompanionConfig,
+    method: string,
+    path: string
+  ) => Promise<Record<string, string>> = companionAuthorizationHeaders
+): Promise<Response> {
+  const headers = await authorize(config, method, path)
+  const response = await send(headers)
+  if (response.status !== 401 || !config.devicePrivateKeyJwk) return response
+  invalidateCompanionAccessToken(config.deviceId, headers.Authorization)
+  let renewed: Record<string, string>
+  try {
+    renewed = await authorize(config, method, path)
+  } catch (error) {
+    if (error instanceof CompanionApiError && [401, 403].includes(error.status)) return response
+    throw error
+  }
+  return send(renewed)
+}
+
 export async function issueSocketTicket(
   config: CompanionConfig,
   request: SocketTicketRequest | "events" | "terminal" | "acp" | "worker",
@@ -624,17 +657,23 @@ export async function issueSocketTicket(
     throw new Error("remote desktop socket tickets require a sessionId")
   }
   const path = "/api/auth/socket-ticket"
-  const headers = await companionAuthorizationHeaders(config, "POST", path, fetcher, options)
   const body = await expectJson(
-    fetcher(`${trimSlash(config.baseUrl)}${path}`, {
-      method: "POST",
-      headers: { ...headers, "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-      serverFingerprint: config.serverFingerprint,
-      ...(config.tunnelBaseUrl ? { tunnelBaseUrl: config.tunnelBaseUrl } : {}),
-      timeoutMs: options.timeoutMs ?? DEFAULT_AUTH_TIMEOUT_MS,
-      ...(options.signal ? { signal: options.signal } : {}),
-    })
+    sendWithCompanionAuthorization(
+      config,
+      "POST",
+      path,
+      (headers) =>
+        fetcher(`${trimSlash(config.baseUrl)}${path}`, {
+          method: "POST",
+          headers: { ...headers, "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+          serverFingerprint: config.serverFingerprint,
+          ...(config.tunnelBaseUrl ? { tunnelBaseUrl: config.tunnelBaseUrl } : {}),
+          timeoutMs: options.timeoutMs ?? DEFAULT_AUTH_TIMEOUT_MS,
+          ...(options.signal ? { signal: options.signal } : {}),
+        }),
+      (...request) => companionAuthorizationHeaders(...request, fetcher, options)
+    )
   )
   const ticket = body.ticket
   const expiresIn = body.expiresIn
@@ -649,9 +688,17 @@ export function clearCompanionAccessTokens(): void {
   inFlightRefreshes.clear()
 }
 
-export function invalidateCompanionAccessToken(deviceId: string): void {
-  tokens.delete(deviceId)
-  inFlightRefreshes.delete(deviceId)
+/**
+ * Forgets the access token the Host refused, given as the `Authorization` it
+ * was sent in. One request may learn of the refusal after another has renewed
+ * the token; the new one, and a renewal under way, stay.
+ */
+export function invalidateCompanionAccessToken(
+  deviceId: string,
+  refusedAuthorization: string | undefined
+): void {
+  const token = tokens.get(deviceId)
+  if (token && refusedAuthorization === `Bearer ${token.accessToken}`) tokens.delete(deviceId)
 }
 
 function refreshAccessTokenSingleFlight(

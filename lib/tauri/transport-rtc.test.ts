@@ -3561,6 +3561,124 @@ describe("TransportRtc request ownership and session resumption", () => {
     })
   })
 
+  describe("the lane's event stream", () => {
+    const resumed = (barrier: unknown) =>
+      envelope("data", { text: JSON.stringify({ kind: "event-resumed", barrier }) })
+    const askedFor = (sig: FakeSignaling) =>
+      relayed(sig)
+        .filter((frame) => frame.kind === "event-resume")
+        .at(-1)!.barrier
+    function watched(rtc: TransportRtc) {
+      const seen: string[] = []
+      rtc.onEventStreamChange((state) => seen.push(state))
+      return seen
+    }
+
+    it("is ready once the Host has replayed what was missed", async () => {
+      const fixture = makeRtc({ p2p: false, persistEventCursor: false })
+      const seen = watched(fixture.rtc)
+      expect(fixture.rtc.getEventStreamState()).toBe("connecting")
+      const connected = fixture.rtc.connect()
+      await tick()
+      fixture.sig.emitEnvelope(hostHello({ eventBarrier: true }))
+      await connected
+      expect(fixture.rtc.getEventStreamState()).toBe("replaying")
+      fixture.sig.emitEnvelope(resumed("someone else's"))
+      expect(fixture.rtc.getEventStreamState()).toBe("replaying")
+      fixture.sig.emitEnvelope(resumed(askedFor(fixture.sig)))
+      expect(fixture.rtc.getEventStreamState()).toBe("ready")
+      expect(seen).toEqual(["replaying", "ready"])
+      fixture.rtc.close()
+    })
+
+    it("is ready as soon as it asked a Host that names no barrier", async () => {
+      const { rtc } = await openRelay({ persistEventCursor: false })
+      expect(rtc.getEventStreamState()).toBe("ready")
+      rtc.close()
+      expect(rtc.getEventStreamState()).toBe("connecting")
+    })
+
+    it("starts over after the lane was lost, not after it changed carriers", async () => {
+      const { rtc, sig, pcs } = await openRelay(
+        { p2p: true, persistEventCursor: false },
+        hostHello({ eventBarrier: true })
+      )
+      const seen = watched(rtc)
+      sig.emitEnvelope(resumed(askedFor(sig)))
+      pcs[0].channels[0].open()
+      expect(rtc.getCarrier()).toBe("datachannel")
+      pcs[0].channels[0].readyState = "closed"
+      pcs[0].channels[0].onclose?.()
+      expect(rtc.getCarrier()).toBe("relay")
+      expect(seen).toEqual(["ready"])
+      lost(sig)
+      expect(rtc.getEventStreamState()).toBe("connecting")
+      expect(seen).toEqual(["ready", "connecting"])
+      rtc.close()
+    })
+
+    it("replays while the caller rebuilds what the Host no longer has", async () => {
+      let rebuilt!: () => void
+      const detach = remoteEventResyncCoordinator.register(
+        "sessions",
+        () =>
+          new Promise<void>((resolve) => {
+            rebuilt = resolve
+          })
+      )
+      const { rtc, sig } = await openRelay({ persistEventCursor: false })
+      const seen = watched(rtc)
+      sig.emitEnvelope(
+        envelope("data", {
+          text: JSON.stringify({ kind: "resync_required", domains: ["sessions"], cursor: 7 }),
+        })
+      )
+      expect(rtc.getEventStreamState()).toBe("replaying")
+      await tick()
+      rebuilt()
+      await tick()
+      expect(seen).toEqual(["replaying", "ready"])
+      rtc.close()
+      detach()
+    })
+
+    it("is gone while the relay's quota is spent", async () => {
+      jest.useFakeTimers()
+      try {
+        const { rtc, sig } = makeRtc({ p2p: false, persistEventCursor: false })
+        const connected = rtc.connect()
+        await jest.advanceTimersByTimeAsync(0)
+        sig.emitEnvelope(hostHello())
+        await connected
+        const seen = watched(rtc)
+        sig.emitError(RELAY_QUOTA_EXCEEDED_CODE, "room relay quota exhausted; retry_after_ms=60000")
+        expect(rtc.getEventStreamState()).toBe("connecting")
+        await jest.advanceTimersByTimeAsync(60_000)
+        expect(seen).toEqual(["connecting", "ready"])
+        rtc.close()
+      } finally {
+        jest.useRealTimers()
+      }
+    })
+
+    it("tells the other listeners when one throws, and none that left", async () => {
+      const fixture = makeRtc({ p2p: false, persistEventCursor: false })
+      fixture.rtc.onEventStreamChange(() => {
+        throw new Error("listener failed")
+      })
+      const seen = watched(fixture.rtc)
+      const left = jest.fn()
+      fixture.rtc.onEventStreamChange(left)()
+      const connected = fixture.rtc.connect()
+      await tick()
+      fixture.sig.emitEnvelope(hostHello())
+      await connected
+      expect(seen).toEqual(["ready"])
+      expect(left).not.toHaveBeenCalled()
+      fixture.rtc.close()
+    })
+  })
+
   it.each(["onclose", "onerror"] as const)(
     "R07: asks the relay for the events a data channel lost on %s",
     async (handler) => {

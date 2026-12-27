@@ -654,7 +654,8 @@ export async function relaunchApp(
       })
     }
     const { relaunch } = await import("@tauri-apps/plugin-process")
-    await relaunch()
+    const { relaunchKeepingProcesses } = await import("./process-handover")
+    await relaunchKeepingProcesses(relaunch)
   } catch (error) {
     throw classifyError(error, "relaunch")
   }

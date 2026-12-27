@@ -61,6 +61,7 @@ import {
   CompanionApiError,
   companionAuthorizationHeaders,
   invalidateCompanionAccessToken,
+  sendWithCompanionAuthorization,
   issueSocketTicket,
   type SocketTicketRequest,
 } from "./companion-auth"
@@ -135,17 +136,19 @@ function wanTargetKey(config: CompanionConfig): string {
     .join(":")
 }
 
-type RetainedRunTransport = Transport & { destroy?: () => void }
-interface RetainedRunConnection {
+type RetainedTransport = Transport & { destroy?: () => void }
+interface RetainedConnection {
   config: CompanionConfig
-  transport: RetainedRunTransport
+  transport: RetainedTransport
   refs: number
   routeOwned: boolean
+  /** The transport was built on {@link config}, not on the app's own config. */
+  ownsConfig: boolean
   invalid: boolean
 }
-const retainedRunConnections = new Map<string, RetainedRunConnection>()
+const retainedConnections = new Map<string, RetainedConnection>()
 
-function retainedRunKey(config: CompanionConfig): string {
+function retainedConnectionKey(config: CompanionConfig): string {
   return JSON.stringify([
     config.accountId,
     config.targetId,
@@ -155,56 +158,67 @@ function retainedRunKey(config: CompanionConfig): string {
   ])
 }
 
-/** One signaling session per pairing, shared by the active route and its runs. */
-export function retainCompanionRunConnection(
+function forgetRetainedConnection(entry: RetainedConnection): void {
+  const key = retainedConnectionKey(entry.config)
+  if (retainedConnections.get(key) === entry) retainedConnections.delete(key)
+}
+
+/**
+ * One connection per pairing, shared by the active route, its runs and every
+ * management channel. The relay admits one session per device and closes the
+ * older one (`session_replaced`), so a second transport for the same pairing
+ * would cut off the first.
+ */
+export function retainCompanionConnection(
   config: CompanionConfig,
   active: Transport | undefined,
-  create: (provider: () => CompanionConfig) => RetainedRunTransport
+  create: (provider: () => CompanionConfig) => RetainedTransport
 ): { transport: Transport; release(): void; invalidate(): void } {
-  const key = retainedRunKey(config)
-  let entry = retainedRunConnections.get(key)
+  const key = retainedConnectionKey(config)
+  let entry = retainedConnections.get(key)
   if (!entry) {
-    const reusable = active instanceof CompanionTransport && active.matchesRunPairing(config)
+    const reusable = active instanceof CompanionTransport && active.matchesPairing(config)
     const retainedConfig = { ...config }
     entry = {
       config: retainedConfig,
       transport: reusable ? active : create(() => retainedConfig),
       refs: 0,
       routeOwned: reusable,
+      ownsConfig: !reusable,
       invalid: false,
     }
-    retainedRunConnections.set(key, entry)
-    if (entry.transport instanceof CompanionTransport)
-      entry.transport.bindRetainedRunConnection(entry)
+    retainedConnections.set(key, entry)
+    if (entry.transport instanceof CompanionTransport) entry.transport.bindRetainedConnection(entry)
   }
   const current = entry
   current.refs += 1
   let released = false
-  const forget = () => {
-    if (retainedRunConnections.get(key) === current) retainedRunConnections.delete(key)
-  }
   return {
     transport: current.transport,
     release() {
       if (released) return
       released = true
       if (--current.refs > 0 || current.invalid) return
-      forget()
+      // The active route adopted this transport and still reads its addresses
+      // from this entry, so the entry stays until the route closes it.
+      if (current.routeOwned && current.ownsConfig) return
+      forgetRetainedConnection(current)
       if (current.transport instanceof CompanionTransport)
-        current.transport.bindRetainedRunConnection(null)
+        current.transport.bindRetainedConnection(null)
       if (!current.routeOwned) current.transport.destroy?.()
     },
     invalidate() {
       if (current.invalid) return
       current.invalid = true
-      forget()
+      forgetRetainedConnection(current)
       current.transport.destroy?.()
     },
   }
 }
 
-function retainedRouteTransport(config: CompanionConfig): CompanionTransport | undefined {
-  const entry = retainedRunConnections.get(retainedRunKey(config))
+/** The connection already open for this pairing, handed to the active route. */
+export function retainedRouteTransport(config: CompanionConfig): CompanionTransport | undefined {
+  const entry = retainedConnections.get(retainedConnectionKey(config))
   if (!entry || entry.invalid || !(entry.transport instanceof CompanionTransport)) return
   entry.routeOwned = true
   return entry.transport
@@ -226,7 +240,7 @@ export function isSameCompanionTarget(
   )
 }
 
-function isSameRetainedRunPairing(left: CompanionConfig, right: CompanionConfig): boolean {
+function isSameRetainedPairing(left: CompanionConfig, right: CompanionConfig): boolean {
   // These credential records are flat; normalize property order after storage hydration.
   const sameRecord = (a: object | undefined, b: object | undefined) =>
     JSON.stringify(a, a && Object.keys(a).sort()) === JSON.stringify(b, b && Object.keys(b).sort())
@@ -282,8 +296,8 @@ export async function updateCompanionConfigMetadata(
         return cachedConfig
       }
       cachedConfig = next
-      const retained = retainedRunConnections.get(retainedRunKey(next))
-      if (retained && !retained.invalid && isSameRetainedRunPairing(next, retained.config)) {
+      const retained = retainedConnections.get(retainedConnectionKey(next))
+      if (retained && !retained.invalid && isSameRetainedPairing(next, retained.config)) {
         // Refresh verified endpoints in place so fixed providers and the active
         // shared transport see them. Pairing identity and credentials stay pinned.
         Object.assign(retained.config, {
@@ -609,8 +623,16 @@ export interface CompanionPlaneHealth {
    * which takes matching host and app versions, not a reconnect.
    */
   rpc: "unknown" | "ready" | "unavailable" | "unauthenticated" | "incompatible"
+  /** Of whichever lane is furthest: the event socket, or the peer lane that mirrors it. */
   events: "idle" | "connecting" | "replaying" | "ready"
 }
+
+const EVENT_STAGES: readonly CompanionPlaneHealth["events"][] = [
+  "idle",
+  "connecting",
+  "replaying",
+  "ready",
+]
 
 /**
  * Whether this build can use the paired Host's direct HTTPS/WebSocket route.
@@ -714,6 +736,25 @@ export { classifyWsHost }
  * Native shells are unaffected: they dial `https://`, so this still answers
  * true for them and the pinned WebSocket stays required.
  */
+/** The direct route is down, as opposed to the Host refusing the call. */
+function isDirectOutage(error: unknown): boolean {
+  if (error instanceof CompanionApiError) return [502, 503, 504].includes(error.status)
+  return (
+    error instanceof CompanionError &&
+    error.retryable &&
+    ["network", "server_error", "timeout"].includes(error.code)
+  )
+}
+
+/** {@link isDirectOutage} for the catalog, whose reader reports a bare status. */
+function isCatalogOutage(error: unknown): boolean {
+  return (
+    error instanceof CompanionError &&
+    error.retryable &&
+    (error.code === "network" || /^http_50[234]$/.test(error.code))
+  )
+}
+
 function requiresNativePinnedWebSocket(config: CompanionConfig): boolean {
   if (!config.serverFingerprint) return false
   if (classifyWsHost(config.baseUrl) !== "ws-lan") return false
@@ -810,6 +851,9 @@ const QUOTA_MAX_EXTRA_ROUNDS = 3
 const QUOTA_MAX_WAIT_MS = 5_000
 /** Floor for a wait: the Host rounds its seconds down, so `0` means "soon". */
 const QUOTA_MIN_WAIT_MS = 250
+/** How often, and for how long, the direct route is tried again while the relay opens. */
+const DIRECT_RECHECK_MS = 2_000
+const DIRECT_RECHECK_BUDGET_MS = 4_000
 const HTTP_BACKOFF_BASE_MS = 250
 const HTTP_BACKOFF_CAP_MS = 2_000
 const HTTP_RETRY_AFTER_CAP_MS = 30_000
@@ -880,8 +924,8 @@ function withJitter(ms: number): number {
  * storage adapter; short-lived access tokens remain memory-only.
  */
 export class CompanionTransport implements Transport {
-  private retainedRunConnection: RetainedRunConnection | null = null
-  private retainedRunTargetBinding = false
+  private retainedConnection: RetainedConnection | null = null
+  private retainedTargetBinding = false
   private readonly pendingCalls = new Set<AbortController>()
   // ── WebSocket state ────────────────────────────────────────────────────────
   private ws: WebSocket | null = null
@@ -943,6 +987,8 @@ export class CompanionTransport implements Transport {
   private connectionState: ConnectionState = "offline"
   private connectionStateHandlers: Set<(state: ConnectionState) => void> = new Set()
   private planeHealth: CompanionPlaneHealth = { rpc: "unknown", events: "idle" }
+  /** The event socket's own stage; `planeHealth.events` also counts the peer lane. */
+  private socketEvents: CompanionPlaneHealth["events"] = "idle"
   private planeHealthHandlers: Set<(health: CompanionPlaneHealth) => void> = new Set()
   /** Unsubscribe from host-contract verdict changes. */
   private contractDetach: (() => void) | null = null
@@ -1039,29 +1085,29 @@ export class CompanionTransport implements Transport {
 
   /** The active config: injected provider first, storage cache otherwise. */
   private config(): CompanionConfig | null {
-    if (this.retainedRunConnection?.invalid) return null
+    if (this.retainedConnection?.invalid) return null
     return (
-      this.retainedRunConnection?.config ??
+      this.retainedConnection?.config ??
       (this.configProvider ? this.configProvider() : loadCompanionConfig())
     )
   }
 
-  /** Internal run ownership; route teardown must not retire an owned lane. */
-  public bindRetainedRunConnection(entry: RetainedRunConnection | null): void {
-    // A fixed-provider run connection can later become the app's active route.
-    if (entry) this.retainedRunTargetBinding = true
-    this.retainedRunConnection = entry
+  /** Internal lease ownership; route teardown must not retire a lane still leased. */
+  public bindRetainedConnection(entry: RetainedConnection | null): void {
+    // A fixed-provider connection can later become the app's active route.
+    if (entry) this.retainedTargetBinding = true
+    this.retainedConnection = entry
   }
 
-  public matchesRunPairing(config: CompanionConfig): boolean {
+  public matchesPairing(config: CompanionConfig): boolean {
     return !this.wsDestroyed && isSameCompanionTarget(config, this.config())
   }
 
   /** Refuse history reads during the gap between database and pairing activation. */
   public assertRuntimeTargetBinding(): void {
-    if (this.retainedRunConnection?.invalid) throw new Error("Companion run authority expired")
+    if (this.retainedConnection?.invalid) throw new Error("Companion run authority expired")
     // Headless service transports have an explicit provider and no browser target binding.
-    if (this.configProvider && !this.retainedRunTargetBinding) return
+    if (this.configProvider && !this.retainedTargetBinding) return
     const scope = getActiveRuntimeTargetContext()
     if (!scope) return
     const config = this.config()
@@ -1131,22 +1177,29 @@ export class CompanionTransport implements Transport {
     try {
       return await this.httpCatalog(config)
     } catch (error) {
-      const routeUnavailable =
-        error instanceof CompanionError &&
-        error.retryable &&
-        (error.code === "network" || /^http_50[234]$/.test(error.code))
-      if (!devicePlane || !routeUnavailable || !relayRoom) throw error
-      return this.relayCatalog(config)
+      if (!devicePlane || !isCatalogOutage(error) || !relayRoom) throw error
+      return this.relayCatalog(config, isCatalogOutage)
     }
   }
 
-  /** The catalog through the paired relay room, judged like the HTTP one. */
-  private async relayCatalog(config: CompanionConfig): Promise<CompanionCommandCatalog> {
-    const controller = new AbortController()
+  /**
+   * The catalog through the paired relay room, judged like the HTTP one.
+   * `isOutage` is given when there is a direct route that may come back.
+   */
+  private async relayCatalog(
+    config: CompanionConfig,
+    isOutage?: (error: unknown) => boolean
+  ): Promise<CompanionCommandCatalog> {
+    const { signal } = new AbortController()
     const deadlineAt = Date.now() + CALL_TIMEOUT_MS
-    const rtc = await this.awaitRelayRoute(config, deadlineAt, controller.signal)
+    const route = isOutage
+      ? await this.relayUnlessDirectReturns(config, deadlineAt, signal, isOutage, (_until, ended) =>
+          this.httpCatalog(config, ended)
+        )
+      : { rtc: await this.awaitRelayRoute(config, deadlineAt, signal) }
+    if ("answer" in route) return route.answer
     try {
-      return this.judgeCatalog(config, await rtc.catalog({ deadlineAt }))
+      return this.judgeCatalog(config, await route.rtc.catalog({ deadlineAt }))
     } catch (error) {
       throw relayCatalogError(error)
     }
@@ -1166,21 +1219,31 @@ export class CompanionTransport implements Transport {
     return document
   }
 
-  private async httpCatalog(config: CompanionConfig): Promise<CompanionCommandCatalog> {
+  private async httpCatalog(
+    config: CompanionConfig,
+    ended?: AbortSignal
+  ): Promise<CompanionCommandCatalog> {
     const path = this.rpcPath.startsWith("/internal") ? "/internal/catalog" : "/api/catalog"
-    const headers = await authorizationHeadersProvider(config, "GET", path)
-    let response: Response
-    try {
-      response = await pinnedFetch(`${config.baseUrl}${path}`, {
-        method: "GET",
-        headers,
-        serverFingerprint: config.serverFingerprint,
-        tunnelBaseUrl: config.tunnelBaseUrl,
-      })
-    } catch (err: unknown) {
-      this.setPlaneHealth({ rpc: "unavailable" })
-      throw networkFailure(err)
-    }
+    const response = await sendWithCompanionAuthorization(
+      config,
+      "GET",
+      path,
+      async (headers) => {
+        try {
+          return await pinnedFetch(`${config.baseUrl}${path}`, {
+            method: "GET",
+            headers,
+            serverFingerprint: config.serverFingerprint,
+            tunnelBaseUrl: config.tunnelBaseUrl,
+          })
+        } catch (err: unknown) {
+          ended?.throwIfAborted()
+          this.setPlaneHealth({ rpc: "unavailable" })
+          throw networkFailure(err)
+        }
+      },
+      authorizationHeadersProvider
+    )
     if (!response.ok) {
       if (response.status === 401) this.setPlaneHealth({ rpc: "unauthenticated" })
       const body = await safeJson(response)
@@ -1522,19 +1585,36 @@ export class CompanionTransport implements Transport {
         // starts. A failed or timed-out direct route must be able to open the
         // paired relay here, including failures while acquiring the HTTP access
         // token.
-        const routeUnavailable =
-          (error instanceof CompanionApiError && [502, 503, 504].includes(error.status)) ||
-          (error instanceof CompanionError &&
-            error.retryable &&
-            ["network", "server_error", "timeout"].includes(error.code))
-        if (!hasRelayFallback || !routeUnavailable || deadlineAt - Date.now() <= 0) throw error
+        if (!hasRelayFallback || !isDirectOutage(error) || deadlineAt - Date.now() <= 0) throw error
         signal.throwIfAborted()
         // Measure relay route negotiation/open under `http-to-relay` without nesting `rtc-attempt`.
-        const rtc = await runRelayFallback(() => this.awaitRelayRoute(config, deadlineAt, signal))
+        const route = await runRelayFallback(() =>
+          this.relayUnlessDirectReturns(
+            config,
+            deadlineAt,
+            signal,
+            isDirectOutage,
+            (until, ended) =>
+              this.fetchWithRetry<T>(
+                url,
+                config,
+                path,
+                headers,
+                JSON.stringify(args ?? {}),
+                retryable,
+                timeoutMs,
+                until,
+                ended,
+                traceparent,
+                observed
+              )
+          )
+        )
+        if ("answer" in route) return route.answer
         try {
           signal.throwIfAborted()
           const result = await runRtcAttempt(() =>
-            rtc.call<T>(name, args ?? {}, {
+            route.rtc.call<T>(name, args ?? {}, {
               idempotencyKey,
               deadlineAt,
               traceparent,
@@ -1607,7 +1687,8 @@ export class CompanionTransport implements Transport {
   /**
    * One-shot raw content upload for the headless managed IDE broker. This is
    * intentionally not implemented through `call`: binary values must not be
-   * expanded into JSON arrays/base64, and actions are never auto-retried.
+   * expanded into JSON arrays/base64, and actions are never auto-retried. Only
+   * a refused access token is, since the Host reads no upload it cannot place.
    */
   async uploadManagedIdeContent<T>(
     context: ManagedIdeContentContext,
@@ -1618,17 +1699,24 @@ export class CompanionTransport implements Transport {
     const body = new ArrayBuffer(bytes.byteLength)
     new Uint8Array(body).set(bytes)
     const path = "/ide/content"
-    const response = await pinnedFetch(`${config.baseUrl.replace(/\/+$/, "")}${path}`, {
-      method: "POST",
-      headers: {
-        ...(await authorizationHeadersProvider(config, "POST", path)),
-        "Content-Type": context.mediaType ?? "application/octet-stream",
-        "X-Cognia-Content-Context": encodeContentContext(context),
-      },
-      body,
-      serverFingerprint: config.serverFingerprint,
-      tunnelBaseUrl: config.tunnelBaseUrl,
-    })
+    const response = await sendWithCompanionAuthorization(
+      config,
+      "POST",
+      path,
+      (headers) =>
+        pinnedFetch(`${config.baseUrl.replace(/\/+$/, "")}${path}`, {
+          method: "POST",
+          headers: {
+            ...headers,
+            "Content-Type": context.mediaType ?? "application/octet-stream",
+            "X-Cognia-Content-Context": encodeContentContext(context),
+          },
+          body,
+          serverFingerprint: config.serverFingerprint,
+          tunnelBaseUrl: config.tunnelBaseUrl,
+        }),
+      authorizationHeadersProvider
+    )
     if (!response.ok) {
       throw new Error(
         `managed IDE content upload failed (${response.status}): ${await response.text()}`
@@ -1645,16 +1733,20 @@ export class CompanionTransport implements Transport {
     const config = this.config()
     if (!config) throw new Error("companion not paired")
     const path = `/ide/content/${encodeURIComponent(handleId)}`
-    const response = await pinnedFetch(`${config.baseUrl.replace(/\/+$/, "")}${path}`, {
-      method: "GET",
-      binaryResponse: true,
-      headers: {
-        ...(await authorizationHeadersProvider(config, "GET", path)),
-        "X-Cognia-Content-Context": encodeContentContext(context),
-      },
-      serverFingerprint: config.serverFingerprint,
-      tunnelBaseUrl: config.tunnelBaseUrl,
-    })
+    const response = await sendWithCompanionAuthorization(
+      config,
+      "GET",
+      path,
+      (headers) =>
+        pinnedFetch(`${config.baseUrl.replace(/\/+$/, "")}${path}`, {
+          method: "GET",
+          binaryResponse: true,
+          headers: { ...headers, "X-Cognia-Content-Context": encodeContentContext(context) },
+          serverFingerprint: config.serverFingerprint,
+          tunnelBaseUrl: config.tunnelBaseUrl,
+        }),
+      authorizationHeadersProvider
+    )
     if (!response.ok) {
       throw new Error(
         `managed IDE content redemption failed (${response.status}): ${await response.text()}`
@@ -1887,11 +1979,11 @@ export class CompanionTransport implements Transport {
       configOverride?: CompanionConfig
     }
   ): Promise<void> {
-    if (this.wsDestroyed || this.retainedRunConnection?.invalid) return
+    if (this.wsDestroyed || this.retainedConnection?.invalid) return
     if (
-      this.retainedRunConnection &&
+      this.retainedConnection &&
       options.configOverride &&
-      !isSameCompanionTarget(options.configOverride, this.retainedRunConnection.config)
+      !isSameCompanionTarget(options.configOverride, this.retainedConnection.config)
     )
       throw new Error("Retained run connection cannot change pairing")
     // Retain the options for `reconnectRtc()`'s re-establish path even when
@@ -1963,8 +2055,13 @@ export class CompanionTransport implements Transport {
       // Any RTC state transition can shift the tier (open → rtc-*,
       // closed → ws-* / offline). Re-run classification.
       void this.recomputeTier()
+      this.setPlaneHealth({})
     })
     this.rtcDetach = detach
+    // A tier torn down or replaced no longer answers for the event plane.
+    rtc.onEventStreamChange?.(() => {
+      if (this.rtcLane() === rtc) this.setPlaneHealth({})
+    })
 
     // Attached before the lane opens: the Host replays from our cursor the
     // moment it does, for the channels named by then. A channel added later
@@ -2009,6 +2106,7 @@ export class CompanionTransport implements Transport {
         if (this.rtcConnectingInstance === rtc) {
           this.rtcConnectingInstance = null
           if (!this.rtc) this.rtcTargetKey = null
+          this.setPlaneHealth({})
         }
         if (this.rtcConnecting === connecting) this.rtcConnecting = null
       }
@@ -2136,6 +2234,7 @@ export class CompanionTransport implements Transport {
     // Falling back to the WS tier — recompute so subscribers see the
     // change immediately rather than on the next setConnectionState.
     void this.recomputeTier()
+    this.setPlaneHealth({})
   }
 
   /**
@@ -2285,6 +2384,8 @@ export class CompanionTransport implements Transport {
     this.openRelayRoute(config)
     const opened = await this.untilRtcOpen(deadlineAt, signal)
     if (!opened) {
+      // Nobody waits for this route any more, which says nothing about it.
+      signal.throwIfAborted()
       this.setPlaneHealth({ rpc: "unavailable" })
       throw new CompanionError({
         code: "network",
@@ -2293,6 +2394,46 @@ export class CompanionTransport implements Transport {
       })
     }
     return opened
+  }
+
+  /**
+   * The relay route, or the answer itself if the direct route returns first.
+   *
+   * A Host that restarts is gone for a few seconds. A call made in them moved
+   * to the relay and stayed there: with a relay that does not open it waited out
+   * its whole deadline beside a Host that had long been back, and so did the
+   * resync queued behind it, without which the event stream stays closed.
+   * Only for a call that may be sent twice; `isOutage` tells a route that is
+   * down from an answer of the Host.
+   */
+  private async relayUnlessDirectReturns<T>(
+    config: CompanionConfig,
+    deadlineAt: number,
+    signal: AbortSignal,
+    isOutage: (error: unknown) => boolean,
+    tryDirect: (until: number, ended: AbortSignal) => Promise<T>
+  ): Promise<{ rtc: TransportRtc } | { answer: T }> {
+    const settled = new AbortController()
+    const cancel = () => settled.abort(signal.reason)
+    signal.addEventListener("abort", cancel, { once: true })
+    const direct = async (): Promise<{ answer: T }> => {
+      for (;;) {
+        await sleep(DIRECT_RECHECK_MS, settled.signal)
+        try {
+          const until = Math.min(deadlineAt, Date.now() + DIRECT_RECHECK_BUDGET_MS)
+          return { answer: await tryDirect(until, settled.signal) }
+        } catch (error) {
+          if (settled.signal.aborted || !isOutage(error)) throw error
+        }
+      }
+    }
+    const relay = this.awaitRelayRoute(config, deadlineAt, settled.signal)
+    try {
+      return await Promise.race([relay.then((rtc) => ({ rtc })), direct()])
+    } finally {
+      signal.removeEventListener("abort", cancel)
+      settled.abort()
+    }
   }
 
   /**
@@ -2561,6 +2702,7 @@ export class CompanionTransport implements Transport {
           if (!keepRtcFallback) settleRtcFallback(outcome)
         }
         let response: Response
+        let sentAuthorization: string | undefined
         try {
           const headers: Record<string, string> = {
             ...(await unlessAborted(
@@ -2569,6 +2711,7 @@ export class CompanionTransport implements Transport {
             )),
             ...baseHeaders,
           }
+          sentAuthorization = headers.Authorization
           // Decided after the authorization, whose device token answer says
           // which headers this Host's CORS preflight allows.
           if (traceparent && mayCarryTraceparent(url, initialConfig.deviceId)) {
@@ -2666,7 +2809,7 @@ export class CompanionTransport implements Transport {
           if (!authRetryUsed && initialConfig.devicePrivateKeyJwk) {
             settleAttempt("error", true)
             authRetryUsed = true
-            invalidateCompanionAccessToken(initialConfig.deviceId)
+            invalidateCompanionAccessToken(initialConfig.deviceId, sentAuthorization)
             attempt--
             continue
           }
@@ -2766,11 +2909,13 @@ export class CompanionTransport implements Transport {
       const controller = new AbortController()
       const timeoutId = setTimeout(() => controller.abort(), CALL_TIMEOUT_MS)
       let response: Response
+      let sentAuthorization: string | undefined
       try {
         const headers = await unlessAborted(
           authorizationHeadersProvider(initialConfig, "GET", path),
           controller.signal
         )
+        sentAuthorization = headers.Authorization
         response = await pinnedFetch(url, {
           method: "GET",
           binaryResponse: true,
@@ -2823,7 +2968,7 @@ export class CompanionTransport implements Transport {
 
       if (response.status === 401 && !authRetryUsed && initialConfig.devicePrivateKeyJwk) {
         authRetryUsed = true
-        invalidateCompanionAccessToken(initialConfig.deviceId)
+        invalidateCompanionAccessToken(initialConfig.deviceId, sentAuthorization)
         attempt--
         continue
       }
@@ -2910,7 +3055,7 @@ export class CompanionTransport implements Transport {
     const current = () =>
       !this.wsDestroyed &&
       attempt === this.wsTicketAttempt &&
-      (this.retainedRunConnection !== null ||
+      (this.retainedConnection !== null ||
         this.configProvider !== null ||
         pairing === getCompanionConfigGeneration()) &&
       isSameCompanionTarget(config, this.config())
@@ -3400,8 +3545,15 @@ export class CompanionTransport implements Transport {
     void this.recomputeTier()
   }
 
+  /** `events` is the socket's stage. With no patch, only the peer lane's part is read again. */
   private setPlaneHealth(patch: Partial<CompanionPlaneHealth>): void {
-    const next = { ...this.planeHealth, ...patch }
+    this.socketEvents = patch.events ?? this.socketEvents
+    const peerEvents = this.rtcLane()?.getEventStreamState?.() ?? "idle"
+    const events =
+      EVENT_STAGES[
+        Math.max(EVENT_STAGES.indexOf(this.socketEvents), EVENT_STAGES.indexOf(peerEvents))
+      ]
+    const next = { ...this.planeHealth, ...patch, events }
     if (next.rpc === this.planeHealth.rpc && next.events === this.planeHealth.events) return
     this.planeHealth = next
     for (const handler of this.planeHealthHandlers) {
@@ -3436,7 +3588,7 @@ export class CompanionTransport implements Transport {
     this.offlineListener = () => {
       // Shown at once, but not acted on: the socket may well survive, and its
       // next frame takes this back (`socketAnswered`).
-      if (this.wsState === "connected") this.eventsBeforeOffline ??= this.planeHealth.events
+      if (this.wsState === "connected") this.eventsBeforeOffline ??= this.socketEvents
       this.setConnectionState("offline")
       this.setPlaneHealth({ events: "idle" })
     }
@@ -3448,13 +3600,14 @@ export class CompanionTransport implements Transport {
   /** Release all resources. Intended for cleanup in tests. */
   public destroy(): void {
     if (
-      this.retainedRunConnection &&
-      !this.retainedRunConnection.invalid &&
-      this.retainedRunConnection.refs > 0
+      this.retainedConnection &&
+      !this.retainedConnection.invalid &&
+      this.retainedConnection.refs > 0
     ) {
-      this.retainedRunConnection.routeOwned = false
+      this.retainedConnection.routeOwned = false
       return
     }
+    if (this.retainedConnection) forgetRetainedConnection(this.retainedConnection)
     this.wsDestroyed = true
     for (const controller of this.pendingCalls) {
       controller.abort(new Error("Companion run authority expired"))

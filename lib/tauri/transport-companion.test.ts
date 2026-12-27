@@ -44,7 +44,7 @@ import {
   updateCompanionConfigMetadata,
   getCompanionConfigGeneration,
   suspendCompanionTransport,
-  retainCompanionRunConnection,
+  retainCompanionConnection,
   type CompanionConfig,
   type TransportTier,
 } from "./transport-companion"
@@ -61,7 +61,7 @@ import {
 import { COMPANION_CONTRACT_VERSION } from "./command-descriptors"
 import { remoteEventResyncCoordinator } from "./resync-coordinator"
 import { RtcCarrierError, RtcCatalogUnsupportedError, TransportRtc } from "./transport-rtc"
-import { CompanionApiError } from "./companion-auth"
+import { clearCompanionAccessTokens, CompanionApiError } from "./companion-auth"
 import {
   clearActiveRuntimeTargetContext,
   setActiveRuntimeTargetContext,
@@ -3003,6 +3003,56 @@ describe("WebSocket reconnect", () => {
     }
   )
 
+  it("comes back by itself after a Host restart, which voids every access token", async () => {
+    jest.useRealTimers()
+    __setBackoffRandomForTests(() => 0)
+    clearCompanionAccessTokens()
+    __setEventSocketTicketIssuerForTests(null)
+    const keys = (await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, [
+      "sign",
+    ])) as CryptoKeyPair
+    await setConfig({
+      ...MOCK_CONFIG,
+      devicePrivateKeyJwk: await crypto.subtle.exportKey("jwk", keys.privateKey),
+    })
+    let boot = 1
+    fetchSpy.mockImplementation(async (url: string, init: { headers: Record<string, string> }) => {
+      if (url.endsWith("/api/auth/device/challenge"))
+        return mockResponse({ challengeId: "c", nonce: "n", expiresAt: Date.now() + 60_000 }, 200)
+      if (url.endsWith("/api/auth/token")) {
+        const claims = { jti: `boot-${boot}`, exp: Math.floor(Date.now() / 1_000) + 300 }
+        return mockResponse(
+          {
+            accessToken: `h.${btoa(JSON.stringify(claims))}.s`,
+            expiresIn: 300,
+            contractVersion: COMPANION_CONTRACT_VERSION,
+          },
+          200
+        )
+      }
+      const token = init.headers.Authorization.split(".")[1]!
+      return JSON.parse(atob(token)).jti === `boot-${boot}`
+        ? mockResponse({ ticket: `ticket-${boot}`, expiresIn: 60 }, 200)
+        : mockResponse({ status: 401, code: "invalid_access_token", detail: "expired" }, 401)
+    })
+    const sockets = async (count: number) => {
+      while (MockWebSocket.instances.length < count) await new Promise((r) => setTimeout(r, 10))
+      return MockWebSocket.instances[count - 1]!
+    }
+    transport = new CompanionTransport()
+    transport.subscribe("ch:first", jest.fn())
+    const first = await sockets(1)
+    first.triggerOpen()
+    boot = 2
+    first.triggerClose()
+    const second = await sockets(2)
+    second.triggerOpen()
+    expect(second.url).toContain("ticket=ticket-2")
+    expect(transport.getConnectionState()).toBe("connected")
+    clearCompanionAccessTokens()
+    __resetHostContractsForTests()
+  })
+
   it("does not issue duplicate tickets while a handshake is pending", async () => {
     let resolve!: (value: { ticket: string; expiresAt: number }) => void
     const issue = jest.fn(
@@ -3605,7 +3655,7 @@ describe("retained run signaling ownership", () => {
       clear: async () => undefined,
     })
     let retainedConfig!: () => CompanionConfig
-    const lease = retainCompanionRunConnection(config, undefined, (provider) => {
+    const lease = retainCompanionConnection(config, undefined, (provider) => {
       retainedConfig = provider
       return { call: jest.fn(), subscribe: jest.fn() }
     })
@@ -3629,7 +3679,7 @@ describe("retained run signaling ownership", () => {
       clear: async () => undefined,
     })
     let retainedConfig!: () => CompanionConfig
-    const lease = retainCompanionRunConnection(config, undefined, (provider) => {
+    const lease = retainCompanionConnection(config, undefined, (provider) => {
       retainedConfig = provider
       return { call: jest.fn(), subscribe: jest.fn() }
     })
@@ -3684,7 +3734,7 @@ describe("retained run signaling ownership", () => {
         clear: async () => undefined,
       })
       let retainedConfig!: () => CompanionConfig
-      const lease = retainCompanionRunConnection(config, undefined, (provider) => {
+      const lease = retainCompanionConnection(config, undefined, (provider) => {
         retainedConfig = provider
         return { call: jest.fn(), subscribe: jest.fn() }
       })
@@ -3708,7 +3758,7 @@ describe("retained run signaling ownership", () => {
       clear: async () => undefined,
     })
     const tx = new CompanionTransport()
-    const lease = retainCompanionRunConnection(config, tx, () => {
+    const lease = retainCompanionConnection(config, tx, () => {
       throw new Error("unexpected second connection")
     })
     const topic = "external-agent://session-event"
@@ -3759,7 +3809,7 @@ describe("retained run signaling ownership", () => {
       clear: async () => undefined,
     })
     const tx = new CompanionTransport({ configProvider: () => config })
-    const lease = retainCompanionRunConnection(config, undefined, () => tx)
+    const lease = retainCompanionConnection(config, undefined, () => tx)
     try {
       setActiveRuntimeTargetContext("account-a", "host-a")
       await reloadCompanionConfigForActiveTarget()
@@ -3778,7 +3828,7 @@ describe("retained run signaling ownership", () => {
     const config = { ...MOCK_CONFIG, accountId: "account-a", targetId: "host-a" }
     __setCompanionConfigCacheForTests(config)
     const tx = new CompanionTransport()
-    const lease = retainCompanionRunConnection(config, tx, () => {
+    const lease = retainCompanionConnection(config, tx, () => {
       throw new Error("unexpected second connection")
     })
     try {
@@ -3805,7 +3855,7 @@ describe("retained run signaling ownership", () => {
       })
     })
     const tx = new CompanionTransport({ configProvider: () => MOCK_CONFIG })
-    const lease = retainCompanionRunConnection(MOCK_CONFIG, tx, () => {
+    const lease = retainCompanionConnection(MOCK_CONFIG, tx, () => {
       throw new Error("unexpected second connection")
     })
     const pending = tx.call("external_agent_run_turn", { runId: "revoked" })
@@ -3842,8 +3892,8 @@ describe("retained run signaling ownership", () => {
     const create = jest.fn(() => {
       throw new Error("session_replaced")
     })
-    const first = retainCompanionRunConnection(config, tx, create)
-    const second = retainCompanionRunConnection(config, tx, create)
+    const first = retainCompanionConnection(config, tx, create)
+    const second = retainCompanionConnection(config, tx, create)
     try {
       stored = { ...config, deviceId: "other-device", targetId: "host-b" }
       await reloadCompanionConfigForActiveTarget()
@@ -3865,6 +3915,46 @@ describe("retained run signaling ownership", () => {
       instance.setTransport(previous)
     }
   })
+
+  it("keeps a connection the route adopted on refreshed addresses after its leases end", async () => {
+    const instance = await import("./transport-instance")
+    const previous = instance.transport
+    const config = { ...MOCK_CONFIG, accountId: "account-a", targetId: "host-a" }
+    __setCompanionStorageForTests({
+      load: async () => config,
+      save: async () => undefined,
+      clear: async () => undefined,
+    })
+    let tx!: CompanionTransport
+    const create = (provider: () => CompanionConfig) =>
+      (tx = new CompanionTransport({ configProvider: provider }))
+    const lease = retainCompanionConnection(config, undefined, create)
+    try {
+      await reloadCompanionConfigForActiveTarget()
+      expect(instance.transport).toBe(tx)
+      lease.release()
+      const next = await updateCompanionConfigMetadata(config, {
+        baseUrl: "https://192.168.1.99:7890",
+      })
+      fetchSpy.mockResolvedValue(mockResponse({ ok: true }, 200))
+      await tx.call("companion_info")
+      expect(String(fetchSpy.mock.calls.at(-1)?.[0])).toContain("https://192.168.1.99:7890")
+
+      // Closing the route ends the connection for good: the next lease opens one.
+      instance.setTransport(previous)
+      expect(tx.matchesPairing(next!)).toBe(false)
+      const reopened = retainCompanionConnection(next!, undefined, () => ({
+        call: jest.fn(),
+        subscribe: jest.fn(),
+      }))
+      expect(reopened.transport).not.toBe(tx)
+      reopened.release()
+    } finally {
+      lease.release()
+      instance.setTransport(previous)
+    }
+  })
+
   it("shares exactly one signaling session with the active route and concurrent runs", () => {
     let sessionOpen = false
     let sessions = 0
@@ -3883,8 +3973,8 @@ describe("retained run signaling ownership", () => {
       (provider: () => CompanionConfig) =>
         join(new CompanionTransport({ configProvider: provider })).tx
     )
-    const first = retainCompanionRunConnection(MOCK_CONFIG, tx, create)
-    const second = retainCompanionRunConnection(MOCK_CONFIG, tx, create)
+    const first = retainCompanionConnection(MOCK_CONFIG, tx, create)
+    const second = retainCompanionConnection(MOCK_CONFIG, tx, create)
     expect(first.transport).toBe(tx)
     expect(second.transport).toBe(tx)
     expect(create).not.toHaveBeenCalled()
@@ -4504,6 +4594,28 @@ describe("host contract verdict (ADR-0175)", () => {
     expect((fetchSpy.mock.calls[0] as [string])[0]).toBe("http://127.0.0.1:7890/internal/catalog")
   })
 
+  it("reads the catalog again with a renewed token when the Host refuses the cached one", async () => {
+    let proof = 0
+    __setAuthorizationHeadersProviderForTests(async () => ({ DPoP: `proof-${++proof}` }))
+    fetchSpy
+      .mockResolvedValueOnce(mockResponse({ code: "invalid_access_token" }, 401))
+      .mockResolvedValueOnce(
+        mockResponse(
+          {
+            contractVersion: COMPANION_CONTRACT_VERSION,
+            catalogHash: "c".repeat(64),
+            plane: "device",
+            commands: [],
+          },
+          200
+        )
+      )
+    transport = new CompanionTransport()
+    await expect(transport.catalog()).resolves.toMatchObject({ plane: "device" })
+    expect(fetchSpy.mock.calls.map(([, init]) => init.headers.DPoP)).toEqual(["proof-1", "proof-2"])
+    expect(transport.getPlaneHealth().rpc).toBe("ready")
+  })
+
   it("refuses a catalog on another contract, and surfaces a problem refusal by its code", async () => {
     fetchSpy.mockResolvedValueOnce(
       mockResponse(
@@ -4519,7 +4631,7 @@ describe("host contract verdict (ADR-0175)", () => {
     transport = new CompanionTransport()
     await expect(transport.catalog()).rejects.toMatchObject({ code: "contract_incompatible" })
     expect(transport.getPlaneHealth().rpc).toBe("incompatible")
-    fetchSpy.mockResolvedValueOnce(
+    fetchSpy.mockResolvedValue(
       mockResponse(
         {
           type: "https://cognia.dev/problems/missing_authorization",
@@ -4635,6 +4747,73 @@ describe("WAN tier activation lifecycle", () => {
     expect(transport.getTerminalDataChannel()).toBeNull()
     unsubscribe()
     expect(detachSubscription).toHaveBeenCalledTimes(1)
+  })
+
+  describe("event plane over the peer lane", () => {
+    let lane: ReturnType<TransportRtc["getEventStreamState"]>
+    let laneChanged: Parameters<TransportRtc["onEventStreamChange"]>[0]
+    const laneIs = (state: typeof lane) => {
+      lane = state
+      laneChanged(state)
+    }
+    const events = () => transport.getPlaneHealth().events
+
+    beforeEach(async () => {
+      lane = "connecting"
+      jest.spyOn(TransportRtc.prototype, "getEventStreamState").mockImplementation(() => lane)
+      jest.spyOn(TransportRtc.prototype, "onEventStreamChange").mockImplementation((listener) => {
+        laneChanged = listener
+        return () => undefined
+      })
+      await setConfig(wanConfig)
+      transport = new CompanionTransport()
+    })
+
+    it("is ready when the lane has caught up, without an events socket", async () => {
+      const seen: string[] = []
+      transport.onPlaneHealthChange((health) => seen.push(health.events))
+      await transport.enableWanTier(options)
+      laneIs("replaying")
+      laneIs("ready")
+      expect(events()).toBe("ready")
+      stateListener("closed")
+      expect(seen).toEqual(["idle", "connecting", "replaying", "ready", "idle"])
+    })
+
+    it("keeps the further of the two stages, and the socket's own when the lane goes", async () => {
+      transport.subscribe("task:changed", jest.fn())
+      const socket = MockWebSocket.lastInstance!
+      socket.triggerOpen()
+      const own = events()
+      expect(own).toBe("replaying")
+      await transport.enableWanTier(options)
+      expect(events()).toBe("replaying")
+      laneIs("ready")
+      window.dispatchEvent(new Event("offline"))
+      expect(events()).toBe("ready")
+      // Taken back by the next frame: the socket's stage, not the lane's.
+      socket.triggerMessage(JSON.stringify({ type: "heartbeat" }))
+      await transport.disableWebRtcTier()
+      expect(events()).toBe(own)
+    })
+
+    it("stops counting a handshake that failed", async () => {
+      connect.mockRejectedValueOnce(new Error("no peer"))
+      const enabling = transport.enableWanTier(options)
+      laneIs("connecting")
+      expect(events()).toBe("connecting")
+      await enabling
+      expect(events()).toBe("idle")
+    })
+
+    it("ignores a lane it no longer uses", async () => {
+      await transport.enableWanTier(options)
+      const stale = laneChanged
+      laneIs("ready")
+      await transport.disableWebRtcTier()
+      stale("ready")
+      expect(events()).toBe("idle")
+    })
   })
 
   it("mirrors one handler onto every event it listens to, and releases only the one left", async () => {
@@ -5469,6 +5648,98 @@ describe("relay-only route when the native stack cannot pin", () => {
     transport = new CompanionTransport()
     await expect(transport.call("claude_sidecar_status")).resolves.toEqual({ via: "relay" })
     expect(fetchSpy).toHaveBeenCalledTimes(3)
+  })
+
+  describe("a Host that comes back while the relay is still opening", () => {
+    // A restart takes the Host away for a few seconds. The call made in them
+    // moved to a relay that never opened, and waited out all thirty.
+    const rtcState = () => TransportRtc.prototype.getState as unknown as jest.Mock
+    beforeEach(async () => {
+      await setConfig(relayConfig)
+      __setAuthorizationHeadersProviderForTests(async () => ({ Authorization: "Bearer t" }))
+      __setBackoffRandomForTests(() => 0)
+      jest.useFakeTimers()
+      connect.mockReturnValue(new Promise<void>(() => {}))
+      rtcState().mockReturnValue("connecting")
+      fetchSpy
+        .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+        .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+        .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+      transport = new CompanionTransport()
+    })
+
+    it("answers over the direct route, without the relay", async () => {
+      fetchSpy.mockResolvedValue(mockResponse({ result: { via: "https" } }, 200))
+      const settled = jest.fn()
+      void transport.call("claude_sidecar_status").then(settled, settled)
+      await jest.advanceTimersByTimeAsync(1_900)
+      expect(settled).not.toHaveBeenCalled()
+      expect(fetchSpy).toHaveBeenCalledTimes(3)
+      await jest.advanceTimersByTimeAsync(200)
+      expect(settled).toHaveBeenCalledWith({ via: "https" })
+      expect(rtcCall).not.toHaveBeenCalled()
+      // The abandoned wait says nothing about the route the answer came over.
+      await jest.advanceTimersByTimeAsync(60_000)
+      expect(transport.getPlaneHealth().rpc).toBe("ready")
+      expect(fetchSpy).toHaveBeenCalledTimes(4)
+    })
+
+    it("keeps trying while the Host stays away, and takes its refusal as the answer", async () => {
+      for (let i = 0; i < 3; i += 1)
+        fetchSpy.mockRejectedValueOnce(new TypeError("Failed to fetch"))
+      fetchSpy.mockResolvedValue(
+        mockResponse({ error: { code: "forbidden", message: "no grant" } }, 403)
+      )
+      const settled = jest.fn()
+      void transport.call("claude_sidecar_status").then(settled, settled)
+      await jest.advanceTimersByTimeAsync(2_100)
+      expect(settled).not.toHaveBeenCalled()
+      await jest.advanceTimersByTimeAsync(2_100)
+      expect(settled).toHaveBeenCalledWith(expect.objectContaining({ code: "forbidden" }))
+    })
+
+    it("sends the retry under the call's own idempotency key", async () => {
+      fetchSpy.mockResolvedValue(mockResponse({ result: null }, 200))
+      const settled = jest.fn()
+      void transport.call("plugin_set_enabled", { id: "a", enabled: true }).then(settled, settled)
+      await jest.advanceTimersByTimeAsync(2_100)
+      expect(settled).toHaveBeenCalledWith(null)
+      const keys = fetchSpy.mock.calls.map(
+        ([, init]) => (init as { headers: Record<string, string> }).headers["Idempotency-Key"]
+      )
+      expect(keys).toHaveLength(4)
+      expect(new Set(keys).size).toBe(1)
+      expect(keys[0]).toBeTruthy()
+    })
+
+    it("reads the catalog over the direct route too", async () => {
+      fetchSpy.mockReset()
+      fetchSpy
+        .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+        .mockResolvedValue(
+          mockResponse({ contractVersion: COMPANION_CONTRACT_VERSION, commands: [] }, 200)
+        )
+      const settled = jest.fn()
+      void transport.catalog().then(settled, settled)
+      await jest.advanceTimersByTimeAsync(2_100)
+      expect(settled).toHaveBeenCalledWith(expect.objectContaining({ commands: [] }))
+    })
+
+    it("stops trying once the relay has opened", async () => {
+      fetchSpy.mockRejectedValue(new TypeError("Failed to fetch"))
+      let open: () => void = () => {}
+      connect.mockReturnValue(new Promise<void>((resolve) => (open = resolve)))
+      const settled = jest.fn()
+      void transport.call("claude_sidecar_status").then(settled, settled)
+      await jest.advanceTimersByTimeAsync(1_000)
+      rtcState().mockReturnValue("open")
+      open()
+      await jest.advanceTimersByTimeAsync(0)
+      expect(settled).toHaveBeenCalledWith({ via: "relay" })
+      await jest.advanceTimersByTimeAsync(30_000)
+      expect(fetchSpy).toHaveBeenCalledTimes(3)
+      expect(transport.getPlaneHealth().rpc).toBe("ready")
+    })
   })
 
   it("attributes logical call, http-attempt body completion, and http-to-relay fallback (F04)", async () => {
