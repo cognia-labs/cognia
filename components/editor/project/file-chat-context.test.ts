@@ -4,6 +4,7 @@ import {
   buildFolderContextSelection,
   buildProblemContextSelection,
   buildProblemsContextSelection,
+  fileRangeOf,
   FILE_SNAPSHOT_MAX_BYTES,
   PROBLEM_LIST_MAX_MARKERS,
   type FileContextChatDeps,
@@ -98,6 +99,85 @@ describe("buildFileContextSelection", () => {
     expect(sel.snapshot.length).toBe(FILE_SNAPSHOT_MAX_BYTES + 2)
     expect(sel.snapshot.endsWith("…")).toBe(true)
   })
+
+  const bodyOf = async (draftContent: string) =>
+    (
+      await buildFileContextSelection({
+        rootPath: "/repo",
+        relPath: "big.ts",
+        draftContent,
+        deps: makeDeps(),
+      })
+    ).snapshot
+  const bytes = (text: string) => new TextEncoder().encode(text).length
+
+  // The cap was compared with the string's length, so CJK text went through at
+  // three times the size (ED03).
+  it("counts the cap in bytes, whatever the script", async () => {
+    const snapshot = await bodyOf("字".repeat(FILE_SNAPSHOT_MAX_BYTES))
+    const kept = snapshot.slice(0, -"\n…".length)
+    expect(snapshot.endsWith("\n…")).toBe(true)
+    expect(bytes(kept)).toBeLessThanOrEqual(FILE_SNAPSHOT_MAX_BYTES)
+    expect(bytes(kept)).toBeGreaterThan(FILE_SNAPSHOT_MAX_BYTES - 3)
+    await expect(bodyOf("x".repeat(FILE_SNAPSHOT_MAX_BYTES))).resolves.toBe(
+      "x".repeat(FILE_SNAPSHOT_MAX_BYTES)
+    )
+  })
+
+  it.each([
+    ["an emoji", "😀"],
+    ["a joined family emoji", "👨‍👩‍👧‍👦"],
+    ["a letter with a combining mark", "e\u0301"],
+  ])("never cuts through %s", async (_label, character) => {
+    const size = bytes(character)
+    for (let short = 1; short < size; short += 1) {
+      const filler = "x".repeat(FILE_SNAPSHOT_MAX_BYTES - short)
+      await expect(bodyOf(`${filler}${character} tail`)).resolves.toBe(`${filler}\n…`)
+    }
+  })
+
+  it("marks a closed file that the read cut short", async () => {
+    const readFile = jest.fn(async (_root: string, _path: string, max?: number) => "x".repeat(max!))
+    const sel = await buildFileContextSelection({
+      rootPath: "/repo",
+      relPath: "big.ts",
+      deps: makeDeps({ readFile }),
+    })
+    expect(sel.snapshot.endsWith("\n…")).toBe(true)
+  })
+
+  // The whole buffer, or the file on disk, was read and then not used (ED04).
+  it("does not read the file when the selection's text is given", async () => {
+    const deps = makeDeps()
+    const sel = await buildFileContextSelection({
+      rootPath: "/repo",
+      relPath: "src/a.ts",
+      range: { startLine: 1, endLine: 1, startColumn: 1, endColumn: 4 },
+      selectedText: "abc",
+      deps,
+    })
+    expect(sel.snapshot).toBe("abc")
+    expect(deps.readFile).not.toHaveBeenCalled()
+  })
+})
+
+describe("fileRangeOf", () => {
+  const range = (
+    startLineNumber: number,
+    startColumn: number,
+    endLineNumber: number,
+    endColumn: number
+  ) => fileRangeOf({ startLineNumber, startColumn, endLineNumber, endColumn })
+
+  it("keeps the columns of a selection inside its lines", () => {
+    expect(range(3, 5, 4, 2)).toEqual({ startLine: 3, endLine: 4, startColumn: 5, endColumn: 2 })
+  })
+
+  // Selecting line 3 whole ends at line 4, column 1 (ED02).
+  it("does not count a line the selection only reaches the start of", () => {
+    expect(range(3, 1, 4, 1)).toEqual({ startLine: 3, endLine: 3, startColumn: 1 })
+    expect(range(3, 1, 3, 1)).toEqual({ startLine: 3, endLine: 3, startColumn: 1, endColumn: 1 })
+  })
 })
 
 describe("buildFolderContextSelection", () => {
@@ -147,7 +227,12 @@ describe("buildProblemContextSelection", () => {
     expect(sel.snapshot).toBe(
       "src/a.ts:2:5 — error: Cannot find module './x' (typescript)\n\n2 | import x from './x'"
     )
-    expect(sel.range).toEqual({ startLine: 2, endLine: 2 })
+    expect(sel.range).toEqual({ startLine: 2, endLine: 2, startColumn: 5, endColumn: 20 })
+    // Told apart from the line itself, and from another problem on it (ED01).
+    expect(sel.subject).toEqual({
+      kind: "diagnostic",
+      id: "error:typescript:Cannot find module './x'",
+    })
   })
 
   it("omits the code line when the file cannot be read", async () => {
@@ -216,6 +301,7 @@ describe("buildDiffContextSelection", () => {
       title: "a.ts",
       snapshot: "@@ -1 +1 @@",
       comment: "",
+      subject: { kind: "diff" },
     })
   })
 

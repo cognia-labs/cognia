@@ -112,7 +112,7 @@ it("stages a FileSelectionRef when chatContextRequested event fires", async () =
       title: "src/index.ts",
       snapshot: "const x = 1;",
       comment: "",
-      range: { startLine: 10, endLine: 15 },
+      range: { startLine: 10, startColumn: 1, endLine: 15, endColumn: 20 },
     })
   )
 })
@@ -213,24 +213,34 @@ it("interpolates ${selection} in custom action prompts", async () => {
   )
 })
 
-it("deduplicates staging when the same file+range is already staged", async () => {
-  mockChatState.contextSelections = [
-    {
-      kind: "file",
-      relPath: "src/index.ts",
-      range: { startLine: 10, endLine: 15 },
-    },
-  ]
-
+it("keeps two selections on one line apart, and does not double one staged again (ED01)", async () => {
+  const { contextSelectionIdentity } = jest.requireActual<
+    typeof import("@/lib/chat/mentions/selection-identity")
+  >("@/lib/chat/mentions/selection-identity")
   renderHook(() => useCodeServerChatBridge(true, "/work/proj"))
   await flush()
+  const at = (startColumn: number, endColumn: number) =>
+    makeChatEvent({ selection: { startLine: 3, startColumn, endLine: 3, endColumn } })
+  for (const event of [at(1, 5), at(9, 14), at(1, 5)]) {
+    emit(event)
+    await flush()
+  }
+  // The store goes by this identity.
+  const [first, second, again] = addContextSelection.mock.calls.map(([selection]) =>
+    contextSelectionIdentity(selection)
+  )
+  expect(second).not.toBe(first)
+  expect(again).toBe(first)
+})
 
-  emit(makeChatEvent())
+it("does not claim the line a whole-line selection ends in front of (ED02)", async () => {
+  renderHook(() => useCodeServerChatBridge(true, "/work/proj"))
   await flush()
-
-  expect(addContextSelection).not.toHaveBeenCalled()
-  // Intent is still staged even when deduped — the user triggered an action
-  expect(stage).toHaveBeenCalledTimes(1)
+  emit(makeChatEvent({ selection: { startLine: 3, startColumn: 1, endLine: 4, endColumn: 1 } }))
+  await flush()
+  expect(addContextSelection).toHaveBeenCalledWith(
+    expect.objectContaining({ range: { startLine: 3, startColumn: 1, endLine: 3 } })
+  )
 })
 
 it("ignores events from another project's pane when root is specified", async () => {

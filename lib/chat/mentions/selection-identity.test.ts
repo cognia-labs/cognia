@@ -109,6 +109,51 @@ describe("contextSelectionIdentity", () => {
     expect(web("same")).toBe(web("same"))
   })
 
+  // Two words on one line, the line's diagnostic and its diff all replaced each
+  // other in the composer (ED01).
+  it("keeps parts of one line, its diagnostics and its diff apart, and refreshes each", () => {
+    type FileRef = Extract<ContextSelectionRef, { kind: "file" }>
+    const file = (over: Partial<FileRef>, snapshot = "x") =>
+      contextSelectionIdentity({
+        kind: "file",
+        relPath: "a.ts",
+        title: "a.ts",
+        snapshot,
+        comment: "",
+        ...over,
+      })
+    const columns = (startColumn: number, endColumn: number) => ({
+      range: { startLine: 3, endLine: 3, startColumn, endColumn },
+    })
+    const refs: Partial<FileRef>[] = [
+      {},
+      { range: { startLine: 3, endLine: 3 } },
+      columns(1, 5),
+      columns(7, 9),
+      { ...columns(1, 5), subject: { kind: "diagnostic", id: "error:ts:unused" } },
+      { ...columns(1, 5), subject: { kind: "diagnostic", id: "error:ts:no such name" } },
+      { subject: { kind: "diagnostic" } },
+      { subject: { kind: "diff" } },
+      { range: { startLine: 3, endLine: 3 }, subject: { kind: "diff" } },
+    ]
+    expect(new Set(refs.map((ref) => file(ref))).size).toBe(refs.length)
+    for (const ref of refs) expect(file(ref, "newer text")).toBe(file(ref))
+  })
+
+  it("keeps the identity of a chip saved before ranges had columns", () => {
+    const saved = {
+      kind: "file",
+      relPath: "a.ts",
+      title: "a.ts",
+      snapshot: "x",
+      comment: "",
+    } as const
+    expect(contextSelectionIdentity({ ...saved, range: { startLine: 1, endLine: 3 } })).toBe(
+      "file:a.ts:1-3"
+    )
+    expect(contextSelectionIdentity(saved)).toBe("file:a.ts:whole")
+  })
+
   it("keys an external capture by its native candidate id", () => {
     const external = (candidateId: string) =>
       contextSelectionIdentity({

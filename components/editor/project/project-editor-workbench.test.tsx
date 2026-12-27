@@ -2186,6 +2186,40 @@ describe("context-menu agent linkage", () => {
     )
   })
 
+  // The capsule and the right-click action stage the same reference.
+  it("stages a selection by its place, without copying the whole file out of the editor", async () => {
+    const onSendToChat = jest.fn()
+    render(<Harness workbenchProps={{ onSendToChat }} />)
+    const getValue = jest.fn(() => "a whole large file")
+    const { selectionActions } = monacoProps.mock.calls.at(-1)![0] as {
+      selectionActions: { onAddToChat: (editor: unknown) => void }
+    }
+    act(() =>
+      selectionActions.onAddToChat({
+        getModel: () => ({
+          uri: { toString: () => "file:///repo/src/a.ts" },
+          getValue,
+          getValueInRange: () => "const a = 1\n",
+        }),
+        // Line 2 selected whole: the selection ends in front of line 3.
+        getSelection: () => ({
+          isEmpty: () => false,
+          startLineNumber: 2,
+          startColumn: 1,
+          endLineNumber: 3,
+          endColumn: 1,
+        }),
+      })
+    )
+    await waitFor(() => expect(onSendToChat).toHaveBeenCalledTimes(1))
+    expect(onSendToChat.mock.calls[0][0]).toMatchObject({
+      relPath: "src/a.ts",
+      snapshot: "const a = 1\n",
+      range: { startLine: 2, endLine: 2, startColumn: 1 },
+    })
+    expect(getValue).not.toHaveBeenCalled()
+  })
+
   it("without a chat sink the default channel is the chat store", async () => {
     const { useChatStore } = await import("@/stores/chat")
     useChatStore.setState({ contextSelections: [] })
@@ -2222,7 +2256,8 @@ describe("context-menu agent linkage", () => {
         kind: "file",
         relPath: "src/a.ts",
         title: "a.ts:3",
-        range: { startLine: 3, endLine: 3 },
+        range: expect.objectContaining({ startLine: 3, endLine: 3, startColumn: 5 }),
+        subject: expect.objectContaining({ kind: "diagnostic" }),
       })
     )
   })

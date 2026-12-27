@@ -59,6 +59,7 @@ function fakeEditor(overrides: Partial<FakeState> = {}) {
     },
     getLayoutInfo: () => ({ width: state.width, height: state.height }),
     hasTextFocus: () => state.focused,
+    focus: jest.fn(),
     onDidChangeCursorSelection: on("selection"),
     onDidScrollChange: on("scroll"),
     onDidLayoutChange: on("layout"),
@@ -75,6 +76,9 @@ function fakeEditor(overrides: Partial<FakeState> = {}) {
     Array.from(listeners.values()).reduce((count, set) => count + set.size, 0)
   return { editor, state, emit, listenerCount }
 }
+
+/** Past the wait for where the focus lands after a blur. */
+const settle = () => act(async () => new Promise((resolve) => setTimeout(resolve, 0)))
 
 describe("placeSelectionToolbar", () => {
   it("sits above the selection's first line", () => {
@@ -150,7 +154,39 @@ describe("EditorSelectionToolbar", () => {
     expect(event.defaultPrevented).toBe(true)
   })
 
-  it("follows the selection, scroll and focus", () => {
+  // Moving the keyboard into the capsule blurs the editor, which hid the
+  // capsule before the focus could land in it (ED05).
+  it("stays while the keyboard is in it, and goes when the keyboard leaves both", async () => {
+    const { editor, state, emit } = fakeEditor()
+    render(
+      <>
+        <EditorSelectionToolbar editor={editor} actions={{ onAddToChat: jest.fn() }} />
+        <button type="button">elsewhere</button>
+      </>
+    )
+    state.focused = false
+    emit("blur")
+    act(() => screen.getByTestId("editor-selection-add-to-chat").focus())
+    await settle()
+    expect(screen.getByTestId("editor-selection-add-to-chat")).toHaveFocus()
+    // Scrolling while in the capsule moves it rather than dropping it.
+    state.lineTops = { 10: 100, 12: 140 }
+    emit("scroll")
+    expect(screen.getByTestId("editor-selection-toolbar").style.top).toBe("58px")
+
+    act(() => screen.getByRole("button", { name: "elsewhere" }).focus())
+    await settle()
+    expect(screen.queryByTestId("editor-selection-toolbar")).not.toBeInTheDocument()
+  })
+
+  it("gives the keyboard back to the editor on Escape", () => {
+    const { editor } = fakeEditor()
+    render(<EditorSelectionToolbar editor={editor} actions={{ onAddToChat: jest.fn() }} />)
+    fireEvent.keyDown(screen.getByTestId("editor-selection-add-to-chat"), { key: "Escape" })
+    expect(editor.focus).toHaveBeenCalledTimes(1)
+  })
+
+  it("follows the selection, scroll and focus", async () => {
     const { editor, state, emit } = fakeEditor({ empty: true })
     render(<EditorSelectionToolbar editor={editor} actions={{ onAddToChat: jest.fn() }} />)
     expect(screen.queryByTestId("editor-selection-toolbar")).not.toBeInTheDocument()
@@ -165,6 +201,7 @@ describe("EditorSelectionToolbar", () => {
 
     state.focused = false
     emit("blur")
+    await settle()
     expect(screen.queryByTestId("editor-selection-toolbar")).not.toBeInTheDocument()
     state.focused = true
     emit("focus")

@@ -13,6 +13,7 @@
 //  - a problem stages "location — diagnostic + the offending line", so the
 //    agent sees both the complaint and the code it complains about.
 
+import { clipToBytes } from "@cognia/companion-client/clip-to-bytes"
 import type { FileSelectionRef } from "@cognia/plugin-contract/types/artifact/artifact"
 import type { WorkspaceEntry } from "@/lib/files/types"
 import type { readWorkspaceFile } from "@/lib/files/workspace-fs"
@@ -22,16 +23,53 @@ export interface FileContextChatDeps {
   listDir: (root: string, rel?: string) => Promise<WorkspaceEntry[]>
 }
 
-/** Whole-file snapshots beyond this are truncated — a chip is context, not a transfer. */
+/** Snapshots beyond this many UTF-8 bytes are truncated — a chip is context, not a transfer. */
 export const FILE_SNAPSHOT_MAX_BYTES = 64 * 1024
 /** Folder listings beyond this keep the first entries and a "… and N more" tail. */
 const FOLDER_LISTING_MAX_ENTRIES = 200
 
 const basename = (relPath: string) => relPath.split("/").pop() ?? relPath
 
+/** Characters looked at to find where a character that spans several code points starts. */
+const GRAPHEME_WINDOW = 256
+
+/** `at`, or the start of the character it falls inside. */
+function graphemeStart(text: string, at: number): number {
+  const from = Math.max(0, at - GRAPHEME_WINDOW, text.lastIndexOf("\n", at - 1) + 1)
+  const segment = new Intl.Segmenter(undefined, { granularity: "grapheme" })
+    .segment(text.slice(from, at + GRAPHEME_WINDOW))
+    .containing(at - from)
+  return segment ? from + segment.index : at
+}
+
 function truncate(body: string): string {
-  if (body.length <= FILE_SNAPSHOT_MAX_BYTES) return body
-  return `${body.slice(0, FILE_SNAPSHOT_MAX_BYTES)}\n…`
+  // Every character is at least one byte, so one past the cap is enough to
+  // measure and a huge buffer is never encoded whole.
+  const head = body.slice(0, FILE_SNAPSHOT_MAX_BYTES + 1)
+  const clipped = clipToBytes(head, FILE_SNAPSHOT_MAX_BYTES)
+  if (!clipped.truncated) return body
+  return `${body.slice(0, graphemeStart(body, clipped.text.length))}\n…`
+}
+
+/** Where a Monaco selection or marker starts and ends, both 1-based. */
+interface EditorRange {
+  startLineNumber: number
+  startColumn: number
+  endLineNumber: number
+  endColumn: number
+}
+
+/**
+ * The lines an editor range covers. One that ends in front of a line's first
+ * character — selecting a whole line, or dragging to the start of the next —
+ * does not cover that line.
+ */
+export function fileRangeOf(range: EditorRange): NonNullable<FileSelectionRef["range"]> {
+  const { startLineNumber, startColumn, endLineNumber, endColumn } = range
+  if (endColumn <= 1 && endLineNumber > startLineNumber) {
+    return { startLine: startLineNumber, endLine: endLineNumber - 1, startColumn }
+  }
+  return { startLine: startLineNumber, endLine: endLineNumber, startColumn, endColumn }
 }
 
 /**
@@ -47,7 +85,8 @@ async function fileBody(
 ): Promise<string> {
   if (draftContent !== undefined) return draftContent
   try {
-    return await deps.readFile(rootPath, relPath, FILE_SNAPSHOT_MAX_BYTES)
+    // One byte past the cap, so a file the read cut short is marked as cut.
+    return await deps.readFile(rootPath, relPath, FILE_SNAPSHOT_MAX_BYTES + 1)
   } catch {
     return ""
   }
@@ -67,10 +106,11 @@ interface FileContextOptions {
   /** Live buffer when the file is open — wins over the disk read. */
   draftContent?: string
   /** Narrow the chip to a line range (Monaco selection, marker span). */
-  range?: { startLine: number; endLine: number }
+  range?: FileSelectionRef["range"]
   /**
    * Pre-captured text for the range (the editor's `getValueInRange`), so the
-   * chip holds exactly what was selected rather than a re-sliced guess.
+   * chip holds exactly what was selected rather than a re-sliced guess. The
+   * file itself is then not read.
    */
   selectedText?: string
   deps: FileContextChatDeps
@@ -80,10 +120,13 @@ interface FileContextOptions {
 export async function buildFileContextSelection(
   opts: FileContextOptions
 ): Promise<FileSelectionRef> {
-  const body = await fileBody(opts.deps, opts.rootPath, opts.relPath, opts.draftContent)
-  const snapshot = opts.range
-    ? truncate(opts.selectedText ?? lineRangeExcerpt(body, opts.range))
-    : truncate(body)
+  let snapshot: string
+  if (opts.range && opts.selectedText !== undefined) {
+    snapshot = truncate(opts.selectedText)
+  } else {
+    const body = await fileBody(opts.deps, opts.rootPath, opts.relPath, opts.draftContent)
+    snapshot = truncate(opts.range ? lineRangeExcerpt(body, opts.range) : body)
+  }
   return {
     kind: "file",
     relPath: opts.relPath,
@@ -118,6 +161,7 @@ export function buildDiffContextSelection(opts: {
     snapshot: truncate(opts.diffText),
     comment: "",
     ...(range ? { range } : {}),
+    subject: { kind: "diff" },
   }
 }
 
@@ -189,7 +233,8 @@ export async function buildProblemContextSelection(opts: {
     title: `${basename(opts.relPath)}:${marker.startLineNumber}`,
     snapshot: codeLine ? `${head}\n\n${marker.startLineNumber} | ${codeLine}` : head,
     comment: "",
-    range: { startLine: marker.startLineNumber, endLine: marker.endLineNumber },
+    range: fileRangeOf(marker),
+    subject: { kind: "diagnostic", id: `${marker.kind}:${marker.source ?? ""}:${marker.message}` },
   }
 }
 
@@ -220,5 +265,6 @@ export function buildProblemsContextSelection(opts: {
     title: `${basename(opts.relPath)} (${opts.markers.length})`,
     snapshot: `${opts.relPath} — ${opts.markers.length} problems\n${lines.join("\n")}`,
     comment: "",
+    subject: { kind: "diagnostic" },
   }
 }

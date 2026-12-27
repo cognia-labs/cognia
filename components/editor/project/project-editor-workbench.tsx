@@ -98,6 +98,7 @@ import {
   buildFolderContextSelection,
   buildProblemContextSelection,
   buildProblemsContextSelection,
+  fileRangeOf,
 } from "./file-chat-context"
 import type { WorkbenchMarker } from "./project-problems-panel"
 import {
@@ -1849,7 +1850,9 @@ export function ProjectEditorFileWorkbench({
         getSelection?: () => {
           isEmpty(): boolean
           startLineNumber: number
+          startColumn: number
           endLineNumber: number
+          endColumn: number
         } | null
       }
       const model = editor.getModel?.()
@@ -1864,16 +1867,17 @@ export function ProjectEditorFileWorkbench({
       if (!relPath) return
       const sel = editor.getSelection?.()
       const range = sel && !sel.isEmpty() ? sel : null
+      const selectedText = range ? model?.getValueInRange?.(range) : undefined
       void buildFileContextSelection({
         rootPath,
         relPath,
         // The live model IS the draft — this also covers files whose openFiles
-        // entry hasn't been looked up yet.
-        draftContent: model?.getValue?.() ?? chatDraftOf(relPath),
-        range: range
-          ? { startLine: range.startLineNumber, endLine: range.endLineNumber }
-          : undefined,
-        selectedText: range ? model?.getValueInRange?.(range) : undefined,
+        // entry hasn't been looked up yet. Copied out of the model only when
+        // the selection's own text is not enough.
+        draftContent:
+          selectedText === undefined ? (model?.getValue?.() ?? chatDraftOf(relPath)) : undefined,
+        range: range ? fileRangeOf(range) : undefined,
+        selectedText,
         deps: fileChatDeps,
       })
         .then((sel) => {

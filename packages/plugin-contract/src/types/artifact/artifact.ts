@@ -148,8 +148,17 @@ export interface ArtifactSelectionRef extends ContextSelectionBase {
 export interface FileSelectionRef extends ContextSelectionBase {
   kind: "file"
   relPath: string
-  /** Absent when the whole file was referenced rather than a range inside it. */
-  range?: { startLine: number; endLine: number }
+  /**
+   * Absent when the whole file was referenced rather than a range inside it.
+   * Columns are 1-based, and present when the range covers part of its lines.
+   */
+  range?: { startLine: number; endLine: number; startColumn?: number; endColumn?: number }
+  /**
+   * What the reference says about the file, when it is not the file's own text:
+   * a change made to it, or diagnostics reported on it. `id` tells several of
+   * them at one place apart.
+   */
+  subject?: { kind: "diff" | "diagnostic"; id?: string }
 }
 
 /** A review comment handed over from the workbench's comments panel. */

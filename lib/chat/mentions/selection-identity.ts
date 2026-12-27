@@ -8,15 +8,26 @@
  * snapshot) instead of adding a second one.
  *
  * The identity is the thing pointed at, not the words captured from it: two
- * different excerpts of one page, or two different ranges of one file, are two
- * references. Pure, so the store and the chips agree on it.
+ * different excerpts of one page, two different ranges of one file, or a line
+ * and the diagnostic on it, are two references. Pure, so the store and the chips
+ * agree on it.
  */
 
 import type { ContextSelectionRef } from "@cognia/plugin-contract/types/artifact/artifact"
 import { contentFingerprint } from "./content-fingerprint"
 
-function rangeKey(range: { startLine: number; endLine: number } | undefined): string {
-  return range ? `${range.startLine}-${range.endLine}` : "whole"
+interface LineRange {
+  startLine: number
+  endLine: number
+  startColumn?: number
+  endColumn?: number
+}
+
+function rangeKey(range: LineRange | undefined): string {
+  if (!range) return "whole"
+  const at = (line: number, column: number | undefined) =>
+    column === undefined ? `${line}` : `${line}.${column}`
+  return `${at(range.startLine, range.startColumn)}-${at(range.endLine, range.endColumn)}`
 }
 
 /**
@@ -47,7 +58,13 @@ export function contextSelectionIdentity(selection: ContextSelectionRef): string
         selection.element?.selector ?? "",
       ].join(":")
     case "file":
-      return ["file", selection.relPath, rangeKey(selection.range)].join(":")
+      // A change to some lines and a diagnostic on them are not the lines.
+      return [
+        "file",
+        selection.relPath,
+        rangeKey(selection.range),
+        ...(selection.subject ? [selection.subject.kind, selection.subject.id ?? ""] : []),
+      ].join(":")
     case "web":
       // One page can be the source of several distinct excerpts.
       return ["web", selection.url, contentFingerprint(selection.snapshot)].join(":")

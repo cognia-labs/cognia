@@ -4,7 +4,10 @@ import { useEffect, useRef } from "react"
 import { useRouter } from "next/navigation"
 import { useTranslations } from "next-intl"
 
-import { buildProblemsContextSelection } from "@/components/editor/project/file-chat-context"
+import {
+  buildProblemsContextSelection,
+  fileRangeOf,
+} from "@/components/editor/project/file-chat-context"
 import {
   CODESERVER_EVENTS,
   type CodeServerDiagnosticsHandoff,
@@ -166,31 +169,24 @@ async function stageContext(
 ): Promise<void> {
   const sessionId = await stagingSessionId()
 
-  // Build the FileSelectionRef from the extension payload
+  const { selection: selected } = payload
   const selection: FileSelectionRef = {
     kind: "file",
     relPath: payload.relativePath,
     title: payload.relativePath,
     snapshot: payload.selectedText ?? "",
     comment: "",
-    range: payload.selection
-      ? { startLine: payload.selection.startLine, endLine: payload.selection.endLine }
+    range: selected
+      ? fileRangeOf({
+          startLineNumber: selected.startLine,
+          startColumn: selected.startColumn,
+          endLineNumber: selected.endLine,
+          endColumn: selected.endColumn,
+        })
       : undefined,
   }
-
-  // Avoid duplicate staging (same file + same range)
-  const alreadyStaged = useChatStore
-    .getState()
-    .contextSelections.some(
-      (s) =>
-        s.kind === "file" &&
-        s.relPath === selection.relPath &&
-        s.range?.startLine === selection.range?.startLine &&
-        s.range?.endLine === selection.range?.endLine
-    )
-  if (!alreadyStaged) {
-    useChatStore.getState().addContextSelection(selection)
-  }
+  // The store tells a range staged twice from another one on the same lines.
+  useChatStore.getState().addContextSelection(selection)
 
   // Determine the prompt to stage
   let prompt: string | null = null

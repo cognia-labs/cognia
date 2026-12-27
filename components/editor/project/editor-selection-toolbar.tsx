@@ -8,10 +8,10 @@
 // It sits in the editor's own box (absolutely positioned from Monaco's
 // scrolled-visible coordinates) so it scrolls, resizes and splits with the
 // editor group it belongs to. Hidden while a mouse drag is still extending the
-// selection, while the editor text is not focused, and when neither end of the
-// selection is on screen.
+// selection, while neither the editor text nor the capsule itself is focused,
+// and when neither end of the selection is on screen.
 
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
 import { MessageSquareIcon, MessageSquarePlusIcon, SparklesIcon } from "lucide-react"
 
@@ -39,6 +39,7 @@ export interface SelectionToolbarEditor {
   ): { top: number; left: number; height: number } | null
   getLayoutInfo(): { width: number; height: number }
   hasTextFocus(): boolean
+  focus(): void
   onDidChangeCursorSelection(listener: () => void): Disposable
   onDidScrollChange(listener: () => void): Disposable
   onDidLayoutChange(listener: () => void): Disposable
@@ -74,10 +75,14 @@ export interface ToolbarPlacement {
  * Where the toolbar goes for the editor's current state, or null when it must
  * not show. Above the selection's first line when that line is on screen, else
  * below its last line, else nowhere — a toolbar pinned to a selection the user
- * cannot see would float over unrelated code.
+ * cannot see would float over unrelated code. `toolbarFocused`: the keyboard is
+ * in the capsule, which took it from the editor and still acts on its selection.
  */
-export function placeSelectionToolbar(editor: SelectionToolbarEditor): ToolbarPlacement | null {
-  if (!editor.hasTextFocus()) return null
+export function placeSelectionToolbar(
+  editor: SelectionToolbarEditor,
+  toolbarFocused = false
+): ToolbarPlacement | null {
+  if (!editor.hasTextFocus() && !toolbarFocused) return null
   const selection = editor.getSelection()
   if (!selection || selection.isEmpty()) return null
   const { width, height } = editor.getLayoutInfo()
@@ -115,16 +120,32 @@ export function EditorSelectionToolbar({
 }) {
   const t = useTranslations("projectEditor.selectionToolbar")
   const [placement, setPlacement] = useState<ToolbarPlacement | null>(null)
+  const toolbarRef = useRef<HTMLDivElement>(null)
+  const focusLeft = useRef<() => void>(() => undefined)
 
   useEffect(() => {
     let dragging = false
-    const update = () => setPlacement(dragging ? null : placeSelectionToolbar(editor))
+    let settling: ReturnType<typeof setTimeout> | null = null
+    const update = () => {
+      const focused = toolbarRef.current?.contains(document.activeElement) ?? false
+      setPlacement(dragging ? null : placeSelectionToolbar(editor, focused))
+    }
+    // A blur is reported before the next element has focus, so whether the
+    // keyboard only moved between the editor and the capsule is known after it.
+    const updateAfterBlur = () => {
+      if (settling !== null) clearTimeout(settling)
+      settling = setTimeout(() => {
+        settling = null
+        update()
+      }, 0)
+    }
+    focusLeft.current = updateAfterBlur
     const subscriptions = [
       editor.onDidChangeCursorSelection(update),
       editor.onDidScrollChange(update),
       editor.onDidLayoutChange(update),
       editor.onDidFocusEditorText(update),
-      editor.onDidBlurEditorText(update),
+      editor.onDidBlurEditorText(updateAfterBlur),
       editor.onMouseDown(() => {
         dragging = true
         update()
@@ -143,6 +164,7 @@ export function EditorSelectionToolbar({
     window.addEventListener("mouseup", release)
     update()
     return () => {
+      if (settling !== null) clearTimeout(settling)
       for (const subscription of subscriptions) subscription.dispose()
       window.removeEventListener("mouseup", release)
     }
@@ -154,6 +176,7 @@ export function EditorSelectionToolbar({
   if (!placement) return null
   return (
     <Surface
+      ref={toolbarRef}
       layer="overlay"
       elevation={2}
       role="toolbar"
@@ -162,6 +185,13 @@ export function EditorSelectionToolbar({
       className="absolute z-20 flex items-center gap-0.5 rounded-lg border p-0.5 text-popover-foreground animate-in fade-in-0 zoom-in-95 duration-100"
       style={{ top: placement.top, left: placement.left }}
       onMouseDown={keepFocus}
+      onBlur={() => focusLeft.current()}
+      onKeyDown={(event) => {
+        if (event.key !== "Escape") return
+        event.preventDefault()
+        event.stopPropagation()
+        editor.focus()
+      }}
     >
       <Button
         type="button"
