@@ -29,7 +29,12 @@ jest.mock("@/lib/tauri", () => ({
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 
-import { ACK_THRESHOLD_BYTES, createPlatformStreamingFetch } from "./platform-streaming-fetch"
+import {
+  ACK_BATCH_BYTES,
+  ACK_MAX_DELAY_MS,
+  ACK_THRESHOLD_BYTES,
+  createPlatformStreamingFetch,
+} from "./platform-streaming-fetch"
 
 type StreamEvent =
   | { kind: "chunk"; seq: number; bodyBase64: string }
@@ -172,16 +177,47 @@ describe("createPlatformStreamingFetch on Tauri", () => {
       )
     })
 
-    it("reports every chunk a slow reader takes from a full window", async () => {
+    it("reports what a slow reader takes from a full window in batches (N32)", async () => {
       respondWithHead(headOk())
       const response = await createPlatformStreamingFetch()("https://api.example.com/file")
       const reader = response.body!.getReader()
-      for (let seq = 0; seq < perThreshold * 2; seq += 1) block(seq)
-      const before = acks().length
-      for (let reads = 1; reads <= 3; reads += 1) {
+      const chunk = 1024
+      const total = 2 * ACK_THRESHOLD_BYTES
+      const bodyBase64 = encode("x".repeat(chunk))
+      for (let seq = 0; seq < total / chunk; seq += 1) fire({ kind: "chunk", seq, bodyBase64 })
+
+      let received = 0
+      while (received < total) received += (await reader.read()).value!.byteLength
+
+      const reported = acks()
+      expect(reported.length).toBeGreaterThan(0)
+      expect(reported.length).toBeLessThanOrEqual(ACK_THRESHOLD_BYTES / ACK_BATCH_BYTES + 1)
+      // What is still unreported leaves the native window open.
+      expect(total - reported.reduce((sum, bytes) => sum + bytes, 0)).toBeLessThanOrEqual(
+        ACK_THRESHOLD_BYTES
+      )
+    })
+
+    it("reports a batch that does not fill in time, and none once the stream is over", async () => {
+      jest.useFakeTimers()
+      try {
+        respondWithHead(headOk())
+        const response = await createPlatformStreamingFetch()("https://api.example.com/file")
+        const reader = response.body!.getReader()
+        const bodyBase64 = encode("x".repeat(1024))
+        for (let seq = 0; seq < ACK_THRESHOLD_BYTES / 1024 + 8; seq += 1)
+          fire({ kind: "chunk", seq, bodyBase64 })
         await reader.read()
-        await Promise.resolve()
-        expect(acks()).toHaveLength(before + reads)
+        const before = acks().length
+        await jest.advanceTimersByTimeAsync(ACK_MAX_DELAY_MS)
+        expect(acks().length).toBe(before + 1)
+
+        await reader.read()
+        await reader.cancel()
+        await jest.advanceTimersByTimeAsync(ACK_MAX_DELAY_MS)
+        expect(acks().length).toBe(before + 1)
+      } finally {
+        jest.useRealTimers()
       }
     })
 

@@ -154,6 +154,28 @@ export function describeResponse(
   })
 }
 
+/**
+ * `source` with another body, and everything else it says: the address that
+ * answered, whether it redirected, its type and the timing measured for it.
+ * None of these can be passed to the `Response` constructor, so a wrapper that
+ * calls it directly loses them.
+ */
+export function responseWithBody(source: Response, body: BodyInit | null): Response {
+  const copy = new Response(body, {
+    status: source.status,
+    statusText: source.statusText,
+    headers: source.headers,
+  })
+  Object.defineProperties(copy, {
+    url: { value: source.url },
+    redirected: { value: source.redirected },
+    type: { value: source.type },
+  })
+  const timing = getResponseTimingMeta(source)
+  if (timing) setResponseTimingMeta(copy, timing)
+  return copy
+}
+
 /** Consumes the body: `request` must be the bridge's own. */
 export async function bodyBase64(request: Request): Promise<string | undefined> {
   if (request.method === "GET" || request.method === "HEAD") return undefined
@@ -342,12 +364,7 @@ async function browserFetch(
     const bytes = await readBrowserResponseBytes(response, maxResponseBytes, method)
     if (fetchSignal?.aborted) throw fetchSignal.reason ?? abortError()
     const body = isBodylessResponse(response, method) ? null : (bytes as Uint8Array<ArrayBuffer>)
-    const bounded = new Response(body, response)
-    return Object.defineProperties(bounded, {
-      url: { value: response.url },
-      redirected: { value: response.redirected },
-      type: { value: response.type },
-    })
+    return responseWithBody(response, body)
   } catch (error) {
     timeoutController?.abort()
     throw error

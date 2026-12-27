@@ -40,6 +40,7 @@ import {
 import {
   createProxyFetch,
   getResponseTimingMeta,
+  responseWithBody,
   setResponseTimingMeta,
 } from "@/lib/network/proxy-fetch"
 import type { BinaryDownloadPolicy } from "@/lib/network/proxy-fetch"
@@ -166,7 +167,7 @@ async function capacitorFetch(
     },
     { signal: request.signal, timeoutMs }
   )
-  if (redirectMode === "error" && response.status >= 300 && response.status < 400) {
+  if (redirectMode === "error" && REDIRECT_STATUSES.has(response.status)) {
     throw new TypeError(`Failed to fetch: redirect mode is error (HTTP ${response.status})`)
   }
   const built = new Response(
@@ -187,6 +188,13 @@ async function capacitorFetch(
 }
 
 const DEFAULT_TIMEOUT_MS = 30_000
+
+/**
+ * The Fetch standard's redirect statuses, the same set the desktop bridge
+ * follows (`is_redirect` in `crates/cognia-net/src/guarded_http.rs`).
+ * Any other 3xx is an answer, such as the 304 of a conditional request.
+ */
+const REDIRECT_STATUSES: ReadonlySet<number> = new Set([301, 302, 303, 307, 308])
 
 type CapacitorMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" | "OPTIONS"
 
@@ -298,28 +306,10 @@ function wrapStreamingResponseBody(
 
   let wrapped: Response
   try {
-    wrapped = new Response(stream, {
-      status: response.status,
-      statusText: response.statusText,
-      headers: response.headers,
-    })
+    wrapped = responseWithBody(response, stream)
   } catch {
     settle(statusOutcome)
     return response
-  }
-  if (response.url) {
-    try {
-      Object.defineProperty(wrapped, "url", { value: response.url })
-    } catch {
-      /* Non-configurable in some test polyfills. */
-    }
-  }
-  if (response.redirected) {
-    try {
-      Object.defineProperty(wrapped, "redirected", { value: true })
-    } catch {
-      /* Non-configurable in some test polyfills. */
-    }
   }
   // Register on `stream` (not `wrapped`) so dropping the Response wrapper while
   // holding `res.body.getReader()` never settles an active stream prematurely,

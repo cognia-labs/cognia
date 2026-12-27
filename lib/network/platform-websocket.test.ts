@@ -192,10 +192,40 @@ describe("createPlatformWebSocket on Tauri", () => {
     await new Promise((resolve) => setTimeout(resolve, 0))
     lifetime.abort(new Error("stopped"))
     expect(listeners.size).toBe(0)
-    reply.resolve(HANDLE_ID)
+    // At once: the native handshake may take its whole time limit.
     await expect(pending).rejects.toThrow("stopped")
+    expect(connectorsWsClose).not.toHaveBeenCalled()
+    reply.resolve(HANDLE_ID)
+    await new Promise((resolve) => setTimeout(resolve, 0))
     expect(connectorsWsClose).toHaveBeenCalledWith(HANDLE_ID)
     expect(onClose).not.toHaveBeenCalled()
+  })
+
+  it("keeps the reason it was given up for when the handshake fails later", async () => {
+    const lifetime = new AbortController()
+    const reply = Promise.withResolvers<string>()
+    connectorsWsOpen.mockReturnValue(reply.promise)
+    const pending = createPlatformWebSocket("wss://sync.example.com/socket", {
+      signal: lifetime.signal,
+    })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    lifetime.abort(new Error("stopped"))
+    reply.reject(new Error("handshake timed out"))
+    await expect(pending).rejects.toThrow("stopped")
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(connectorsWsClose).not.toHaveBeenCalled()
+  })
+
+  it("does not open when it is given up while listeners are being attached", async () => {
+    const lifetime = new AbortController()
+    const pending = createPlatformWebSocket("wss://sync.example.com/socket", {
+      signal: lifetime.signal,
+    })
+    lifetime.abort(new Error("stopped"))
+    await expect(pending).rejects.toThrow("stopped")
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(connectorsWsOpen).not.toHaveBeenCalled()
+    expect(listeners.size).toBe(0)
   })
 
   it("leaves an open connection to close(), not to the signal that guarded opening it", async () => {

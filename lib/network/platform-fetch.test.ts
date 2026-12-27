@@ -324,6 +324,23 @@ describe("createPlatformFetch", () => {
       platformFetch("https://diag.test/start", { redirect: "error" })
     ).rejects.toBeInstanceOf(TypeError)
   })
+
+  it.each([
+    [300, false],
+    [304, false],
+    [302, true],
+    [307, true],
+  ])("treats a %i as a redirect only when Fetch does (N44)", async (status, redirects) => {
+    getCapacitorHttp.mockReturnValue({
+      request: jest.fn().mockResolvedValue({ status, headers: {}, data: "", url: "" }),
+    })
+    const answer = createPlatformFetch({ kind: "capacitor" })("https://diag.test/feed", {
+      redirect: "error",
+      headers: { "if-none-match": '"v1"' },
+    })
+    if (redirects) await expect(answer).rejects.toBeInstanceOf(TypeError)
+    else await expect(answer).resolves.toMatchObject({ status })
+  })
 })
 
 describe("platform fetch operation measurements (F01)", () => {

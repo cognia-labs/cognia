@@ -1,7 +1,12 @@
 import { invoke } from "@tauri-apps/api/core"
 import { isTauri } from "@/lib/platform/detect"
 import { ResponseTooLargeError } from "@cognia/web-search/bounded-response"
-import { createProxyFetch } from "./proxy-fetch"
+import {
+  createProxyFetch,
+  getResponseTimingMeta,
+  responseWithBody,
+  setResponseTimingMeta,
+} from "./proxy-fetch"
 
 jest.mock("@tauri-apps/api/core", () => ({ invoke: jest.fn() }))
 jest.mock("@/lib/platform/detect", () => ({ isTauri: jest.fn() }))
@@ -447,5 +452,32 @@ describe("null-body statuses", () => {
     await expect(
       createProxyFetch()("https://example.test/hang", { timeout: 15 })
     ).rejects.toMatchObject({ name: "TimeoutError" })
+  })
+})
+
+describe("responseWithBody (N45)", () => {
+  it("keeps what the Response constructor cannot be given", async () => {
+    const source = Object.defineProperties(
+      new Response("old", { status: 203, statusText: "Copied", headers: { "x-a": "1" } }),
+      {
+        url: { value: "https://api.example.com/final" },
+        redirected: { value: true },
+        type: { value: "cors" },
+      }
+    )
+    setResponseTimingMeta(source, { headersMs: 42 })
+
+    const copy = responseWithBody(source, "new")
+
+    expect(copy).toMatchObject({
+      status: 203,
+      statusText: "Copied",
+      url: "https://api.example.com/final",
+      redirected: true,
+      type: "cors",
+    })
+    expect(copy.headers.get("x-a")).toBe("1")
+    expect(getResponseTimingMeta(copy)).toEqual({ headersMs: 42 })
+    expect(await copy.text()).toBe("new")
   })
 })

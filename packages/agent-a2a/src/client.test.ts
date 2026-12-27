@@ -2,6 +2,8 @@ import {
   A2A_TASK_FOLLOW_INITIAL_DELAY_MS,
   A2A_TASK_FOLLOW_MAX_DELAY_MS,
   A2A_TASK_FOLLOW_MS,
+  A2A_TASK_FOLLOW_QUIET_MS,
+  A2A_TASK_FOLLOW_REQUEST_MS,
   A2aClientAdapter,
   mapA2aResult,
   type A2aSessionRecord,
@@ -1380,7 +1382,7 @@ describe("A2aClientAdapter — host ports", () => {
 // turn failed while the agent kept working; `message/send` answering with a
 // task still working ended the turn with no terminal at all.
 describe("A2aClientAdapter — following a task to its end", () => {
-  type Reply = Response | (() => Response)
+  type Reply = Response | ((init?: RequestInit) => Response | Promise<Response>)
   function sse(...results: unknown[]): Response {
     const body = new ReadableStream<Uint8Array>({
       start(c) {
@@ -1427,7 +1429,7 @@ describe("A2aClientAdapter — following a task to its end", () => {
       calls.push(method)
       const next = script[method]?.shift()
       if (!next) throw new Error(`unexpected ${method}`)
-      return typeof next === "function" ? next() : next
+      return typeof next === "function" ? next(init) : next
     })
     return { fetchImpl, calls }
   }
@@ -1463,6 +1465,100 @@ describe("A2aClientAdapter — following a task to its end", () => {
     expect(events.at(-1)).toMatchObject({ type: "done", success: true })
     expect(calls).not.toContain("message/send")
     expect(calls.filter((m) => m === "message/stream")).toHaveLength(1)
+  })
+
+  /** A stream that says `results`, then breaks when `fail` is called or hangs. */
+  function live(...results: unknown[]) {
+    let controller!: ReadableStreamDefaultController<Uint8Array>
+    const body = new ReadableStream<Uint8Array>({ start: (c) => void (controller = c) })
+    const say = (result: unknown) =>
+      controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(result)}\n\n`))
+    results.forEach(say)
+    return {
+      response: { ok: true, status: 200, body } as unknown as Response,
+      say,
+      fail: () => controller.error(new Error("connection reset")),
+    }
+  }
+
+  it("follows its task when the connection breaks, and never sends the prompt again", async () => {
+    const first = live(status("working", "on it"))
+    const { fetchImpl, calls } = agent(true, {
+      "message/stream": [first.response],
+      "tasks/resubscribe": [sse(task("working", "on it"), status("completed", "done"))],
+    })
+    const { events, done } = await run(fetchImpl)
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    first.fail()
+    await done
+    expect(calls).toEqual(["message/stream", "tasks/resubscribe"])
+    expect(events.some((e) => e.type === "error")).toBe(false)
+    expect(texts(events)).toEqual(["on it", "done"])
+    expect(events.at(-1)).toMatchObject({ type: "done", success: true })
+  })
+
+  it("reports a broken connection when the agent had not named a task yet", async () => {
+    const first = live()
+    const { fetchImpl, calls } = agent(true, { "message/stream": [first.response] })
+    const { events, done } = await run(fetchImpl)
+    first.fail()
+    await done
+    expect(calls).toEqual(["message/stream"])
+    expect(events.at(-1)).toMatchObject({ type: "error", error: "connection reset" })
+  })
+
+  it("does not wait for ever on a request that never answers", async () => {
+    jest.useFakeTimers()
+    // Accepts the connection and never answers; only the request's own signal ends it.
+    const hang = (init?: RequestInit) =>
+      new Promise<Response>((_, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(init.signal?.reason))
+      })
+    const { fetchImpl, calls } = agent(true, {
+      "message/stream": [sse(status("working"))],
+      "tasks/resubscribe": Array.from({ length: 200 }, () => hang),
+      "tasks/get": Array.from({ length: 200 }, () => hang),
+    })
+    const { events, done } = await run(fetchImpl)
+    await jest.advanceTimersByTimeAsync(A2A_TASK_FOLLOW_MS + 2 * A2A_TASK_FOLLOW_REQUEST_MS)
+    await done
+    expect(calls.length).toBeGreaterThan(20)
+    expect(events.at(-1)).toMatchObject({ type: "done", success: false })
+  })
+
+  it("reads the task when a subscription goes silent after its first frame", async () => {
+    jest.useFakeTimers()
+    const { fetchImpl, calls } = agent(true, {
+      "message/stream": [sse(status("working"))],
+      "tasks/resubscribe": [live(task("working")).response],
+      "tasks/get": [json(task("completed", "finished"))],
+    })
+    const { events, done } = await run(fetchImpl)
+    await jest.advanceTimersByTimeAsync(A2A_TASK_FOLLOW_QUIET_MS)
+    await done
+    expect(calls).toEqual(["message/stream", "tasks/resubscribe", "tasks/get"])
+    expect(texts(events)).toEqual(["finished"])
+    expect(events.at(-1)).toMatchObject({ type: "done", success: true })
+  })
+
+  it("keeps a subscription that still has news, however long the task takes", async () => {
+    jest.useFakeTimers()
+    const subscription = live(task("working"))
+    const { fetchImpl, calls } = agent(true, {
+      "message/stream": [sse(status("working"))],
+      "tasks/resubscribe": [subscription.response],
+    })
+    const { events, done } = await run(fetchImpl)
+    const steps = (2 * A2A_TASK_FOLLOW_MS) / (A2A_TASK_FOLLOW_QUIET_MS - 1_000)
+    for (let step = 0; step < steps; step += 1) {
+      await jest.advanceTimersByTimeAsync(A2A_TASK_FOLLOW_QUIET_MS - 1_000)
+      subscription.say(status("working", `step ${step}`))
+    }
+    subscription.say(status("completed", "finally"))
+    await jest.advanceTimersByTimeAsync(0)
+    await done
+    expect(calls).toEqual(["message/stream", "tasks/resubscribe"])
+    expect(texts(events).at(-1)).toBe("finally")
   })
 
   it("reads how a task ended when re-subscribing is refused because it already finished", async () => {

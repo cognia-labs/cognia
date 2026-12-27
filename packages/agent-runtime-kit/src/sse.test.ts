@@ -40,9 +40,73 @@ describe("readServerSentEvents", () => {
     ).toEqual(["payload"])
   })
 
-  it("accepts CRLF and bare-CR line endings", async () => {
-    expect(await collect(streamOf("data: crlf\r\n\r\n"))).toEqual(["crlf"])
-    expect(await collect(streamOf("data: cr\r\r"))).toEqual(["cr"])
+  describe.each([
+    ["LF", "\n"],
+    ["CR", "\r"],
+    ["CRLF", "\r\n"],
+  ])("with %s line endings", (_, eol) => {
+    const wire = [
+      ": hello",
+      "",
+      'data: {"id":1,',
+      'data: "text":"\u4f60\u597d"}',
+      "",
+      "event: message",
+      "data:tight",
+      "data:  indented",
+      "",
+      "",
+      "id: 7",
+      "",
+      "data: last",
+      "",
+      "",
+    ].join(eol)
+    const events = ['{"id":1,\n"text":"\u4f60\u597d"}', "tight\n indented", "last"]
+
+    it("ends an event at a blank line and nowhere else", async () => {
+      expect(await collect(streamOf(wire))).toEqual(events)
+    })
+
+    it("reads the same events wherever the chunks were cut", async () => {
+      const bytes = new TextEncoder().encode(wire)
+      for (let cut = 1; cut < bytes.length; cut += 1) {
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(bytes.slice(0, cut))
+            controller.enqueue(new Uint8Array())
+            controller.enqueue(bytes.slice(cut))
+            controller.close()
+          },
+        })
+        expect(await collect(body)).toEqual(events)
+      }
+    })
+  })
+
+  it("delivers an event as soon as its blank line is there, also when that is a CR", async () => {
+    let controller!: ReadableStreamDefaultController<Uint8Array>
+    const body = new ReadableStream<Uint8Array>({ start: (c) => void (controller = c) })
+    const events = readServerSentEvents(body)
+    const encoder = new TextEncoder()
+    controller.enqueue(encoder.encode("data: one\r\n\r"))
+    expect((await events.next()).value).toBe("one")
+    controller.enqueue(encoder.encode("\ndata: two\r\n\r\n"))
+    expect((await events.next()).value).toBe("two")
+    await events.return()
+  })
+
+  it("ends with the signal's reason although the source never answers", async () => {
+    const cancel = jest.fn(() => new Promise<void>(() => {}))
+    const body = new ReadableStream<Uint8Array>({ cancel })
+    const stop = new AbortController()
+    const next = readServerSentEvents(body, stop.signal).next()
+    stop.abort(new Error("too long"))
+    await expect(next).rejects.toThrow("too long")
+    expect(cancel).toHaveBeenCalledTimes(1)
+
+    const late = readServerSentEvents(streamOf("data: x\n\n"), stop.signal).next()
+    await expect(late).rejects.toThrow("too long")
   })
 
   it("emits a final event that arrives without a trailing blank line", async () => {

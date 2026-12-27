@@ -27,8 +27,12 @@
  * events and the TTS download each carry protocol-specific framing on the Rust
  * side and stay as they are; this serves callers that want HTTP semantics.
  *
- * Off Tauri it delegates to the platform `fetch`, whose body is already a
- * stream — so the web and Capacitor builds are unchanged.
+ * Off Tauri it delegates to the platform `fetch`, whose body is a stream, with
+ * one exception: in the Capacitor shell a `POST` goes through the native
+ * bridge, which returns the whole body at once. `window.CapacitorWebFetch`
+ * would stream it, but only from an endpoint that allows the app's origin, so
+ * it cannot serve every caller here. External agents, which do stream from a
+ * `POST`, run on the paired Host instead.
  */
 
 import { Channel, invoke } from "@tauri-apps/api/core"
@@ -36,7 +40,12 @@ import { decodeBase64Bytes, isBodylessResponse } from "@cognia/web-search/bounde
 
 import { isTauri } from "@/lib/tauri"
 import { instrumentHttpFetch } from "@/lib/network/platform-fetch"
-import { bodyBase64, describeResponse, headerRecord } from "@/lib/network/proxy-fetch"
+import {
+  bodyBase64,
+  describeResponse,
+  headerRecord,
+  responseWithBody,
+} from "@/lib/network/proxy-fetch"
 
 export interface StreamingFetchOptions extends RequestInit {
   /**
@@ -101,11 +110,24 @@ function abortError(): Error {
  * Received bytes the native side may be left waiting for before they are
  * acknowledged: half of `MAX_UNACKED_BYTES` in
  * `src-tauri/src/proxy_config/stream.rs`. Below it the native window is open
- * anyway, so a token stream costs no acknowledgement calls at all. Above it
- * every chunk handed over is acknowledged at once, which is what keeps a slow
- * reader's stream from being taken for a stalled one.
+ * anyway, so a token stream costs no acknowledgement calls at all.
  */
 export const ACK_THRESHOLD_BYTES = 2 * 1024 * 1024
+
+/**
+ * Above the threshold, consumed bytes are reported in batches this large, not
+ * chunk by chunk: a reader working through a backlog would otherwise cost one
+ * IPC call per read. The reader still has most of the window queued here, so it
+ * never waits for a batch to fill.
+ */
+export const ACK_BATCH_BYTES = 256 * 1024
+
+/**
+ * Longest an incomplete batch is held back. The native side takes a full window
+ * with no acknowledgement for `ACK_STALL_TIMEOUT` as a renderer that is gone, so
+ * a reader slower than a batch a minute must still be heard.
+ */
+export const ACK_MAX_DELAY_MS = 1_000
 
 /**
  * Bridge one native stream onto a `ReadableStream`.
@@ -137,13 +159,29 @@ function nativeBodyStream(
   let outstanding = 0
   let handedOver = 0
 
-  const ack = () => {
-    if (handedOver === 0 || outstanding < ACK_THRESHOLD_BYTES) return
+  let ackTimer: ReturnType<typeof setTimeout> | undefined
+
+  const ackNow = () => {
+    clearTimeout(ackTimer)
+    ackTimer = undefined
     void invoke("proxy_http_stream_ack", { requestId: id, bytes: handedOver }).catch(
       () => undefined
     )
     outstanding -= handedOver
     handedOver = 0
+  }
+
+  const ack = () => {
+    // After the end nothing is left to resume.
+    if (ended || handedOver === 0 || outstanding < ACK_THRESHOLD_BYTES) return
+    if (handedOver >= ACK_BATCH_BYTES) ackNow()
+    else ackTimer ??= setTimeout(ackNow, ACK_MAX_DELAY_MS)
+  }
+
+  /** The native side has ended or was cancelled: it takes no more reports. */
+  const stopAcks = () => {
+    clearTimeout(ackTimer)
+    ackTimer = undefined
   }
 
   const drain = () => {
@@ -186,6 +224,7 @@ function nativeBodyStream(
         break
       case "end":
         ended = true
+        stopAcks()
         drain()
         break
     }
@@ -201,6 +240,7 @@ function nativeBodyStream(
     },
     cancel() {
       cancelled = true
+      stopAcks()
       controller = undefined
       queue.length = 0
       void invoke("proxy_http_stream_cancel", { requestId: id }).catch(() => undefined)
@@ -217,6 +257,7 @@ function nativeBodyStream(
   const abort = (reason: Error) => {
     if (cancelled) return
     cancelled = true
+    stopAcks()
     queue.length = 0
     void invoke("proxy_http_stream_cancel", { requestId: id }).catch(() => undefined)
     if (controller) {
@@ -335,12 +376,7 @@ async function browserStreamingFetch(
   } = init
   const response = await browserHead(input, requestInit, connectTimeout)
   if (!readTimeout || !response.body) return response
-  const guarded = new Response(withReadTimeout(response.body, readTimeout), response)
-  return Object.defineProperties(guarded, {
-    url: { value: response.url },
-    redirected: { value: response.redirected },
-    type: { value: response.type },
-  })
+  return responseWithBody(response, withReadTimeout(response.body, readTimeout))
 }
 
 /**

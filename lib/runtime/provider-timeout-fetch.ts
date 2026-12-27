@@ -11,6 +11,8 @@
 // own event loop (`sidecar/src/providers/stream-watchdog.ts`); it cannot import
 // this module because `sidecar/` is a separate Node project.
 
+import { responseWithBody } from "@/lib/network/proxy-fetch"
+
 export const PROVIDER_HEADERS_TIMEOUT_MS = 5 * 60_000
 export const PROVIDER_CHUNK_TIMEOUT_MS = 5 * 60_000
 
@@ -135,7 +137,7 @@ function wrapBodyWithIdleTimeout(
 
 /**
  * Wrap a `fetch` so the response-headers wait and the per-chunk idle gap are
- * both bounded. The caller's `init.signal` still governs — a user abort wins
+ * both bounded. The caller's signal still governs — a user abort wins
  * over (and is distinct from) either timeout. Bodies that are not streams
  * (null body, fully-buffered responses) pass through unwrapped.
  */
@@ -147,7 +149,14 @@ export function withProviderTimeouts(
   const chunkMs = options.chunkMs ?? PROVIDER_CHUNK_TIMEOUT_MS
 
   return (async (input: RequestInfo | URL, init?: RequestInit) => {
-    const callerSignal = init?.signal ?? null
+    // As `fetch` reads its input: an `init.signal`, even null, replaces the
+    // request's own.
+    const callerSignal =
+      init?.signal !== undefined
+        ? init.signal
+        : typeof Request !== "undefined" && input instanceof Request
+          ? input.signal
+          : null
     if (callerSignal?.aborted) {
       throw abortReasonOf(callerSignal)
     }
@@ -203,16 +212,12 @@ export function withProviderTimeouts(
       // Keep forwarding `callerSignal` to `ctrl` while the body is read so
       // `response.text()` / `response.json()` and stalled readers still abort.
       keepAbortAttached = Boolean(callerSignal)
-      return new Response(
+      return responseWithBody(
+        response,
         wrapBodyWithIdleTimeout(response.body, chunkMs, {
           signal: callerSignal,
           onDone: detachAbort,
-        }),
-        {
-          status: response.status,
-          statusText: response.statusText,
-          headers: response.headers,
-        }
+        })
       )
     } finally {
       if (!keepAbortAttached) detachAbort()

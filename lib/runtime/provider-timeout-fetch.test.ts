@@ -1,3 +1,4 @@
+import { getResponseTimingMeta, setResponseTimingMeta } from "@/lib/network/proxy-fetch"
 import { ProviderTimeoutError, withProviderTimeouts } from "@/lib/runtime/provider-timeout-fetch"
 
 function streamResponse(chunks: Array<Uint8Array | "hang" | "close">): Response {
@@ -175,5 +176,53 @@ describe("withProviderTimeouts", () => {
 
     await expect(reading).rejects.toThrow("stop json body")
     expect(innerSignal?.aborted).toBe(true)
+  })
+
+  describe("a signal that comes with the Request (N27)", () => {
+    const url = "https://api.test/v1"
+
+    it("is checked before anything is sent, unless init replaces it", async () => {
+      const fetchImpl = jest.fn(async () => new Response("ok"))
+      const wrapped = withProviderTimeouts(fetchImpl as unknown as typeof fetch)
+      const cancelled = new Request(url, { signal: AbortSignal.abort(new Error("cancelled")) })
+
+      await expect(wrapped(cancelled)).rejects.toThrow("cancelled")
+      await expect(wrapped(cancelled, { signal: undefined })).rejects.toThrow("cancelled")
+      expect(fetchImpl).not.toHaveBeenCalled()
+
+      await wrapped(cancelled, { signal: new AbortController().signal })
+      await wrapped(cancelled, { signal: null })
+      expect(fetchImpl).toHaveBeenCalledTimes(2)
+    })
+
+    it("ends the wait for the headers and the read of the body", async () => {
+      const early = new AbortController()
+      const waiting = withProviderTimeouts(hangingFetch)(new Request(url, { signal: early.signal }))
+      early.abort(new Error("no headers"))
+      await expect(waiting).rejects.toThrow("no headers")
+
+      const late = new AbortController()
+      const response = await withProviderTimeouts(
+        fetchReturning(streamResponse([new TextEncoder().encode("first"), "hang"]))
+      )(new Request(url, { signal: late.signal }))
+      const reader = response.body!.getReader()
+      await reader.read()
+      const stalled = reader.read()
+      late.abort(new Error("mid-body"))
+      await expect(stalled).rejects.toThrow("mid-body")
+    })
+  })
+
+  it("keeps the final address and the measured header time (N45)", async () => {
+    const answer = Object.defineProperties(new Response("hello"), {
+      url: { value: "https://api.test/final" },
+      redirected: { value: true },
+    })
+    setResponseTimingMeta(answer, { headersMs: 12 })
+    const response = await withProviderTimeouts(fetchReturning(answer))("https://api.test/v1")
+    expect(response).not.toBe(answer)
+    expect(response).toMatchObject({ url: "https://api.test/final", redirected: true })
+    expect(getResponseTimingMeta(response)).toEqual({ headersMs: 12 })
+    expect(await response.text()).toBe("hello")
   })
 })

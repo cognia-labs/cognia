@@ -44,6 +44,10 @@ export const A2A_TASK_FOLLOW_MS = 60 * 60_000
 /** First wait between recovery attempts; doubles up to {@link A2A_TASK_FOLLOW_MAX_DELAY_MS}. */
 export const A2A_TASK_FOLLOW_INITIAL_DELAY_MS = 1_000
 export const A2A_TASK_FOLLOW_MAX_DELAY_MS = 30_000
+/** How long one request of the follower may take to answer. */
+export const A2A_TASK_FOLLOW_REQUEST_MS = 30_000
+/** How long a re-subscription may say nothing before the task is read instead. */
+export const A2A_TASK_FOLLOW_QUIET_MS = 5 * 60_000
 
 /**
  * What one session needs to go on in another process: the context the agent
@@ -85,6 +89,41 @@ async function endpointKeyOf(endpoint: string, rpcEndpoint: string | undefined):
   const bytes = new TextEncoder().encode(`${endpoint}\n${rpcEndpoint ?? ""}`)
   const digest = await crypto.subtle.digest("SHA-256", bytes)
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("")
+}
+
+/** A connection that failed while its stream was read. `cause` says how. */
+class StreamBroken {
+  constructor(readonly cause: unknown) {}
+}
+
+/**
+ * A signal that fires with `outer`, or when `allow` was not called again within
+ * the time it gave last.
+ */
+function silenceLimit(outer?: AbortSignal): {
+  signal: AbortSignal
+  allow: (ms: number) => void
+  stop: () => void
+} {
+  const controller = new AbortController()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const onOuter = () => controller.abort(outer?.reason)
+  if (outer?.aborted) onOuter()
+  else outer?.addEventListener("abort", onOuter, { once: true })
+  return {
+    signal: controller.signal,
+    allow(ms) {
+      clearTimeout(timer)
+      timer = setTimeout(
+        () => controller.abort(new DOMException("The A2A agent did not answer", "TimeoutError")),
+        ms
+      )
+    },
+    stop() {
+      clearTimeout(timer)
+      outer?.removeEventListener("abort", onOuter)
+    },
+  }
 }
 
 function abortableDelay(ms: number, signal?: AbortSignal): Promise<void> {
@@ -1039,8 +1078,8 @@ export class A2aClientAdapter extends BaseProtocolAdapter {
 
   /**
    * Streaming `message/stream` — Server-Sent Events of JSON-RPC responses.
-   * If the SSE stream drops before a terminal event and the agent assigned a
-   * task id, recover once via `tasks/resubscribe` (A2A §7.9) so a transient
+   * If the SSE stream drops before a terminal event, whether it ended or broke,
+   * and the agent assigned a task id, follow that task (A2A §7.9) so a transient
    * disconnect does not strand the turn with no `done`/`error`.
    */
   private async *streamPrompt(
@@ -1053,8 +1092,10 @@ export class A2aClientAdapter extends BaseProtocolAdapter {
       this.params({ message }),
       signal
     )
-    const done = yield* this.consumeSse(initial, ctx, signal)
-    if (done) return
+    const outcome = yield* this.consumeSse(initial, ctx, signal)
+    if (outcome === true) return
+    // Without a task nothing can tell how far the agent came.
+    if (outcome instanceof StreamBroken && !ctx.taskId) throw outcome.cause
     // The stream ended without a terminal event. Follow the task, if one was
     // created; the prompt is never sent again.
     if (yield* this.followTask(ctx, signal)) return
@@ -1065,10 +1106,13 @@ export class A2aClientAdapter extends BaseProtocolAdapter {
    * Follow the session's task to a terminal or interrupted state after the
    * stream that started it ended: re-subscribe (A2A SubscribeToTask) while the
    * agent streams, and read it (GetTask) between attempts, backing off from
-   * {@link A2A_TASK_FOLLOW_INITIAL_DELAY_MS} to {@link A2A_TASK_FOLLOW_MAX_DELAY_MS}
-   * until {@link A2A_TASK_FOLLOW_MS}. A re-subscription refused for a task that
-   * already finished (the spec answers UnsupportedOperation) is not the turn's
-   * failure: the next read reports how it ended. Returns whether it ended.
+   * {@link A2A_TASK_FOLLOW_INITIAL_DELAY_MS} to {@link A2A_TASK_FOLLOW_MAX_DELAY_MS},
+   * until a subscription has had no news for {@link A2A_TASK_FOLLOW_MS}. No
+   * single request can hold it longer than that: each has its own limit, and a
+   * subscription that stays open is limited by its silence, not its length. A
+   * re-subscription refused for a task that already finished (the spec answers
+   * UnsupportedOperation) is not the turn's failure: the next read reports how
+   * it ended. Returns whether it ended.
    */
   private async *followTask(
     ctx: A2aSessionCtx,
@@ -1076,28 +1120,49 @@ export class A2aClientAdapter extends BaseProtocolAdapter {
   ): AsyncGenerator<ExternalAgentEvent, boolean, undefined> {
     const taskId = ctx.taskId
     if (!taskId) return false
-    const deadline = Date.now() + A2A_TASK_FOLLOW_MS
+    let deadline = Date.now() + A2A_TASK_FOLLOW_MS
+    /** `limit`, or what is left of the time to follow. */
+    const within = (limit: number) => Math.max(1, Math.min(limit, deadline - Date.now()))
     let delay = A2A_TASK_FOLLOW_INITIAL_DELAY_MS
     let subscribe = this.card?.capabilities?.streaming === true
     for (;;) {
       signal?.throwIfAborted()
       if (subscribe) {
+        const limit = silenceLimit(signal)
         try {
+          limit.allow(within(A2A_TASK_FOLLOW_REQUEST_MS))
           const stream = await this.openSseStream(
             this.method("tasks/resubscribe", "SubscribeToTask"),
             this.params({ id: taskId }),
-            signal
+            limit.signal
           )
-          const outcome = yield* this.consumeSse(stream, ctx, signal, { rpcErrors: "return" })
+          limit.allow(within(A2A_TASK_FOLLOW_QUIET_MS))
+          const outcome = yield* this.consumeSse(stream, ctx, limit.signal, {
+            rpcErrors: "return",
+            onFrame: (index) => {
+              // Every subscription opens with the task as it is (A2A §7.9). Only
+              // what follows is news, or an agent that closes each time after
+              // that first frame would be followed for ever.
+              if (index > 0) {
+                deadline = Date.now() + A2A_TASK_FOLLOW_MS
+                delay = A2A_TASK_FOLLOW_INITIAL_DELAY_MS
+              }
+              limit.allow(within(A2A_TASK_FOLLOW_QUIET_MS))
+            },
+          })
           if (outcome === true) return true
           if (outcome === "rpc-error") subscribe = false
         } catch (error) {
           if (signal?.aborted) throw error
           // Unreachable for now, or no such method: the read below decides.
+        } finally {
+          limit.stop()
         }
       }
+      const limit = silenceLimit(signal)
       try {
-        const polled = await this.getTask(taskId, signal)
+        limit.allow(within(A2A_TASK_FOLLOW_REQUEST_MS))
+        const polled = await this.getTask(taskId, limit.signal)
         if (polled) {
           const { events, done } = mapA2aResult(polled, ctx)
           this.remember(ctx)
@@ -1120,6 +1185,8 @@ export class A2aClientAdapter extends BaseProtocolAdapter {
           yield { type: "done", timestamp: new Date(), success: false }
           return true
         }
+      } finally {
+        limit.stop()
       }
       if (Date.now() + delay > deadline) return false
       await abortableDelay(delay, signal)
@@ -1170,15 +1237,28 @@ export class A2aClientAdapter extends BaseProtocolAdapter {
 
   /**
    * Consume one SSE response: yield mapped events, surface JSON-RPC error
-   * frames as `error` events, and return whether a terminal event was seen.
+   * frames as `error` events, and return whether a terminal event was seen. A
+   * connection that broke is returned, so the caller can tell it from a fault in
+   * what the agent sent. Cancelling with `signal` throws.
    */
   private async *consumeSse(
     response: Response,
     ctx: A2aSessionCtx,
-    _signal?: AbortSignal,
-    options: { rpcErrors?: "fail" | "return" } = {}
-  ): AsyncGenerator<ExternalAgentEvent, boolean | "rpc-error", undefined> {
-    for await (const data of readServerSentEvents(response.body as ReadableStream<Uint8Array>)) {
+    signal?: AbortSignal,
+    options: { rpcErrors?: "fail" | "return"; onFrame?: (index: number) => void } = {}
+  ): AsyncGenerator<ExternalAgentEvent, boolean | "rpc-error" | StreamBroken, undefined> {
+    const frames = readServerSentEvents(response.body as ReadableStream<Uint8Array>, signal)
+    let broken: StreamBroken | undefined
+    let index = 0
+    const readable = async function* () {
+      try {
+        yield* frames
+      } catch (error) {
+        if (signal?.aborted) throw error
+        broken = new StreamBroken(error)
+      }
+    }
+    for await (const data of readable()) {
       let parsed: { result?: A2aWireResult; error?: A2aRpcErrorBody } | A2aWireResult
       try {
         parsed = JSON.parse(data)
@@ -1201,10 +1281,12 @@ export class A2aClientAdapter extends BaseProtocolAdapter {
       const result = ((parsed as { result?: A2aWireResult }).result ?? parsed) as A2aWireResult
       const { events, done } = mapA2aResult(result, ctx)
       this.remember(ctx)
+      options.onFrame?.(index)
+      index += 1
       for (const ev of events) yield ev
       if (done) return true
     }
-    return false
+    return broken ?? false
   }
 
   /** `tasks/get` — fetch the current state of a task (poll / drop recovery). */

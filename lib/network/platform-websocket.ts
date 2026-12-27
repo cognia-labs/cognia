@@ -125,83 +125,96 @@ async function openNative(
     }
     unlisteners.length = 0
   }
-  const giveUp = () => {
-    cancelled = true
-    closed = true
-    teardown()
-  }
-  signal?.addEventListener("abort", giveUp, { once: true })
 
-  try {
-    unlisteners.push(
-      await connectorListen<string>(`connectors://ws/${id}/message`, (event) => {
-        options.onMessage?.(event.payload)
-      })
-    )
+  const connect = async (): Promise<PlatformWebSocket> => {
+    try {
+      unlisteners.push(
+        await connectorListen<string>(`connectors://ws/${id}/message`, (event) => {
+          options.onMessage?.(event.payload)
+        })
+      )
 
-    unlisteners.push(
-      await connectorListen<string>(`connectors://ws/${id}/binary`, (event) => {
-        options.onBinary?.(decodeBase64Bytes(event.payload))
-      })
-    )
-    unlisteners.push(
-      await connectorListen<string>(`connectors://ws/${id}/error`, (event) => {
-        options.onError?.(event.payload)
-      })
-    )
-    unlisteners.push(
-      await connectorListen<unknown>(`connectors://ws/${id}/close`, (event) => {
-        if (closed) return
-        closed = true
-        const payload = event.payload as { code?: unknown; reason?: unknown } | null | undefined
-        const code = typeof payload?.code === "number" ? payload.code : null
-        const reason = typeof payload?.reason === "string" ? payload.reason : null
-        teardown()
-        // Rust pumps frames as soon as the upgrade succeeds, so a peer that
-        // hangs up at once can overtake the reply to `open`.
-        if (opening) closedByPeer = true
-        else options.onClose?.({ code, reason })
-      })
-    )
+      unlisteners.push(
+        await connectorListen<string>(`connectors://ws/${id}/binary`, (event) => {
+          options.onBinary?.(decodeBase64Bytes(event.payload))
+        })
+      )
+      unlisteners.push(
+        await connectorListen<string>(`connectors://ws/${id}/error`, (event) => {
+          options.onError?.(event.payload)
+        })
+      )
+      unlisteners.push(
+        await connectorListen<unknown>(`connectors://ws/${id}/close`, (event) => {
+          if (closed) return
+          closed = true
+          const payload = event.payload as { code?: unknown; reason?: unknown } | null | undefined
+          const code = typeof payload?.code === "number" ? payload.code : null
+          const reason = typeof payload?.reason === "string" ? payload.reason : null
+          teardown()
+          // Rust pumps frames as soon as the upgrade succeeds, so a peer that
+          // hangs up at once can overtake the reply to `open`.
+          if (opening) closedByPeer = true
+          else options.onClose?.({ code, reason })
+        })
+      )
 
-    const socket: PlatformWebSocket = {
-      id,
-      kind: "native",
-      send: (data) => connectorsWsSend(id, data),
-      close: async () => {
-        if (closed) return
-        closed = true
-        teardown()
-        // The native handle enters the registry only after the upgrade succeeds.
-        // During that wait detach now and release the handle as soon as it exists.
-        if (opening) {
-          cancelled = true
-          return
-        }
-        await connectorsWsClose(id)
-      },
-    }
-    onPrepared?.(socket)
-    signal?.throwIfAborted()
-    if (cancelled) return socket
-    // Rust raises here when the target would be proxied but the user disabled
-    // WebSocket proxying. Every listener already exists before the handshake.
-    const openedId = await open(id)
-    opening = false
-    if (openedId !== id) {
-      await connectorsWsClose(openedId).catch(() => undefined)
-      throw new Error("native WebSocket returned a different handle id")
-    }
-    if (cancelled) {
-      await connectorsWsClose(id)
+      const socket: PlatformWebSocket = {
+        id,
+        kind: "native",
+        send: (data) => connectorsWsSend(id, data),
+        close: async () => {
+          if (closed) return
+          closed = true
+          teardown()
+          // The native handle enters the registry only after the upgrade succeeds.
+          // During that wait detach now and release the handle as soon as it exists.
+          if (opening) {
+            cancelled = true
+            return
+          }
+          await connectorsWsClose(id)
+        },
+      }
+      onPrepared?.(socket)
       signal?.throwIfAborted()
-    } else if (closedByPeer) throw new Error("WebSocket connection closed while opening")
-    return socket
-  } catch (error) {
-    teardown()
-    throw error
+      if (cancelled) return socket
+      // Rust raises here when the target would be proxied but the user disabled
+      // WebSocket proxying. Every listener already exists before the handshake.
+      const openedId = await open(id)
+      opening = false
+      if (openedId !== id) {
+        await connectorsWsClose(openedId).catch(() => undefined)
+        throw new Error("native WebSocket returned a different handle id")
+      }
+      if (cancelled) await connectorsWsClose(id)
+      else if (closedByPeer) throw new Error("WebSocket connection closed while opening")
+      return socket
+    } catch (error) {
+      teardown()
+      throw error
+    }
+  }
+
+  if (!signal) return connect()
+  // The native handshake cannot be interrupted and may take its whole time
+  // limit. An abort ends the caller's wait at once, with the signal's reason;
+  // `connect` runs on behind it to release a handle that still arrives.
+  let giveUp = () => {}
+  const givenUp = new Promise<never>((_, reject) => {
+    giveUp = () => {
+      if (!opening) return
+      cancelled = true
+      closed = true
+      teardown()
+      reject(signal.reason)
+    }
+  })
+  signal.addEventListener("abort", giveUp, { once: true })
+  try {
+    return await Promise.race([connect(), givenUp])
   } finally {
-    signal?.removeEventListener("abort", giveUp)
+    signal.removeEventListener("abort", giveUp)
   }
 }
 
