@@ -11,6 +11,7 @@
  */
 
 import { useRouter } from "next/navigation"
+import { useTranslations } from "next-intl"
 import { useTheme } from "next-themes"
 import { useEffect, useRef } from "react"
 
@@ -93,6 +94,7 @@ export interface UseMenuEventRouterOptions {
 export function useMenuEventRouter(options: UseMenuEventRouterOptions = {}): void {
   const router = useRouter()
   const { setTheme } = useTheme()
+  const tTools = useTranslations("desktop.menu.tools")
   const optionsRef = useRef(options)
   // eslint-disable-next-line react-hooks/refs -- WIP: sync ref during render so the next render's effect captures latest options. Standard pattern for ref-tracked callbacks; refactor to useEffect+ref-sync if it surfaces a render bug.
   optionsRef.current = options
@@ -206,7 +208,7 @@ export function useMenuEventRouter(options: UseMenuEventRouterOptions = {}): voi
             pluginDevtoolsAction(router)
             break
           case "sidecar-restart":
-            await restartSidecarAction()
+            await restartSidecarAction(tTools)
             break
           case "clear-cache":
             await clearCacheAction()
@@ -288,5 +290,5 @@ export function useMenuEventRouter(options: UseMenuEventRouterOptions = {}): voi
         }
       }
     }
-  }, [router, setTheme])
+  }, [router, setTheme, tTools])
 }

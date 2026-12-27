@@ -137,6 +137,7 @@ export function useAppMenuController({
   onShowShortcuts: () => void
 }): AppMenuController {
   const t = useTranslations("desktop.titleBar")
+  const tTools = useTranslations("desktop.menu.tools")
   const router = useRouter()
   const { theme: rawTheme, setTheme } = useTheme()
 
@@ -325,7 +326,7 @@ export function useAppMenuController({
           pluginDevtoolsAction(router)
           return
         case "sidecar-restart":
-          void logged("sidecar-restart", restartSidecarAction)
+          void logged("sidecar-restart", () => restartSidecarAction(tTools))
           return
         case "clear-cache":
           void logged("clear-cache", clearCacheAction)
@@ -394,6 +395,7 @@ export function useAppMenuController({
       saveSettings,
       setTerminalPanelOpen,
       t,
+      tTools,
       toggleSidebar,
       toggleTerminalPanel,
       win,

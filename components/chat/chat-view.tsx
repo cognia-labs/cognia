@@ -555,6 +555,7 @@ function ChatPaneContent({
   const tConcurrent = useTranslations("chat.concurrent")
   const tInlineErr = useTranslations("chat.inlineError")
   const tEmpty = useTranslations("chat.empty")
+  const tTools = useTranslations("desktop.menu.tools")
   const router = useRouter()
   // The pane is bound to its own session slice (defaulting to the focused
   // session) so a background pane reads + streams its own state independently.
@@ -1332,9 +1333,17 @@ function ChatPaneContent({
               "interrupt-turn": () => void onStop(),
               "reload-app": () => window.location.reload(),
               "restart-sidecar": () => {
-                void import("@/lib/native/local-runtime").then(({ restartSidecar }) =>
-                  restartSidecar()
-                )
+                void import("@/lib/native/local-runtime")
+                  .then(({ restartSidecar }) => restartSidecar())
+                  .then(
+                    () => toast.success(tTools("sidecarRestartToastDone")),
+                    (error: unknown) =>
+                      toast.error(
+                        tTools("sidecarRestartToastFail", {
+                          message: error instanceof Error ? error.message : String(error),
+                        })
+                      )
+                  )
               },
             }}
             onDismiss={() => boundId && useChatStore.getState().setSessionError(boundId, null)}

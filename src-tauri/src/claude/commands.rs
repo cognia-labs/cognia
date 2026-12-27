@@ -1,6 +1,6 @@
 //! Desktop command shells for the shared sidecar command core.
 use super::host::TauriSidecarHost;
-use super::sidecar::{spawn as spawn_sidecar, SidecarState};
+use super::sidecar::SidecarState;
 pub use cognia_sidecar::commands::*;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -196,10 +196,12 @@ pub async fn claude_feature_call(
     state: State<'_, SidecarState>,
     request: Value,
 ) -> Result<(), String> {
-    spawn_sidecar(Arc::new(TauriSidecarHost(app)), state.inner().clone()).await?;
-    state
-        .write_command(&build_local_feature_call_payload(request)?)
-        .await
+    local_feature_call_impl(
+        Arc::new(TauriSidecarHost(app)),
+        state.inner().clone(),
+        request,
+    )
+    .await
 }
 
 #[tauri::command]

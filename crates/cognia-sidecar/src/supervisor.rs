@@ -1100,10 +1100,28 @@ impl SidecarState {
 ///
 /// Safe to call multiple times — subsequent calls become no-ops while the
 /// child is alive.
+///
+/// A live child is enough here whatever the proxy policy says, because replies,
+/// cancellations and reads belong to work that has already started. Whatever
+/// starts work goes through [`spawn_for_new_work`].
 pub async fn spawn(host: Arc<dyn SidecarHost>, state: SidecarState) -> Result<(), String> {
     let config =
         RuntimeConfig::from_env(RuntimeRole::Sidecar).map_err(|error| error.to_string())?;
     spawn_with_runtime(host, state, config, SIDECAR_READY_TIMEOUT).await
+}
+
+/// [`spawn`] for a request that starts work.
+///
+/// While the policy is blocked nothing may go out, and a child started before
+/// that still carries the old route: turns already running finish on it, new
+/// ones are refused. A child that is merely `restart-pending` keeps accepting,
+/// since its policy was valid and the user can restart it when it suits them.
+pub async fn spawn_for_new_work(
+    host: Arc<dyn SidecarHost>,
+    state: SidecarState,
+) -> Result<(), String> {
+    cognia_net::proxy_config::current().map_err(|error| error.to_string())?;
+    spawn(host, state).await
 }
 
 async fn spawn_with_runtime(
@@ -1679,17 +1697,37 @@ async fn shutdown_sidecar_locked(state: &SidecarState) -> Result<(), String> {
 /// Take the child out of `inner` and wait for it to exit, escalating to a
 /// process-group kill. The caller has already latched the intentional stop and
 /// closed stdin.
+///
+/// The process keeps its place in the proxy ledger until it is gone: one that
+/// survives the kill is still sending through the policy it was started with,
+/// and the settings page must keep saying so.
 async fn reap_sidecar_child(state: &SidecarState) -> Result<(), String> {
-    let child = {
+    let (child, proxy_owner) = {
         let mut guard = state.inner.lock().await;
         guard.ready = false;
-        guard.proxy_owner = None;
-        guard.child.take()
+        (guard.child.take(), guard.proxy_owner.take())
     };
     let Some(mut child) = child else {
         return Ok(());
     };
+    let stopped = stop_child(&mut child, Duration::from_secs(3)).await;
+    if stopped.is_err() {
+        keep_on_record_until_exit(child, proxy_owner);
+    }
+    stopped
+}
 
+fn keep_on_record_until_exit(
+    mut child: Child,
+    proxy_owner: Option<cognia_net::proxy_config::application::OwnerRegistration>,
+) {
+    tokio::spawn(async move {
+        let _ = child.wait().await;
+        drop(proxy_owner);
+    });
+}
+
+async fn stop_child(child: &mut Child, kill_timeout: Duration) -> Result<(), String> {
     // Give the stdin-EOF handler a bounded opportunity to close active SDK
     // sessions and their descendants before escalating. A credential boundary
     // must not report success while the old process is still alive.
@@ -1704,7 +1742,7 @@ async fn reap_sidecar_child(state: &SidecarState) -> Result<(), String> {
     child
         .start_kill()
         .map_err(|error| format!("failed to kill sidecar: {error}"))?;
-    tokio::time::timeout(Duration::from_secs(3), child.wait())
+    tokio::time::timeout(kill_timeout, child.wait())
         .await
         .map_err(|_| "timed out waiting for sidecar process to exit".to_string())?
         .map_err(|error| format!("failed reaping sidecar process: {error}"))?;
@@ -3149,6 +3187,87 @@ mod tests {
             cognia_net::proxy_config::application::OwnerKind::AgentRuntime,
             u64::MAX,
         )
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_blocked_policy_refuses_new_work_and_leaves_the_running_process_alone() {
+        use cognia_net::proxy_config::{apply_current, block_current, ProxyError, ProxyErrorCode};
+        const CHILD: &str = "COGNIA_SIDECAR_POLICY_TEST";
+        if std::env::var_os(CHILD).is_none() {
+            // The policy is process-wide and other tests here need a ready one.
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "supervisor::tests::a_blocked_policy_refuses_new_work_and_leaves_the_running_process_alone"])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&output.stdout).into_owned();
+            assert!(
+                output.status.success() && text.contains("1 passed"),
+                "{text}"
+            );
+            return;
+        }
+
+        let host = Arc::new(crate::host::tests::TestHost::default());
+        let state = SidecarState::new();
+        publish_stand_in(&state, stale_proxy_owner()).await;
+        // Saved and valid, only not carried by this process yet.
+        spawn_for_new_work(host.clone(), state.clone())
+            .await
+            .expect("restart-pending still accepts work");
+
+        block_current(ProxyError::new(
+            ProxyErrorCode::ProxyInvalidConfig,
+            "no port",
+        ));
+        let error = spawn_for_new_work(host.clone(), state.clone())
+            .await
+            .unwrap_err();
+        assert!(error.contains("no port"), "{error}");
+        spawn(host.clone(), state.clone())
+            .await
+            .expect("a running turn can still be answered and stopped");
+        assert!(state.inner.lock().await.child.is_some());
+
+        apply_current(Default::default()).unwrap();
+        spawn_for_new_work(host, state.clone()).await.unwrap();
+        shutdown_sidecar(state).await.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_process_that_outlives_its_stop_stays_in_the_proxy_ledger() {
+        // A revision of its own finds this row among those of other tests.
+        const REVISION: u64 = u64::MAX - 7;
+        let label = cognia_net::proxy_config::policy_revision_label(REVISION);
+        let on_record = || {
+            cognia_net::proxy_config::application::applications()
+                .iter()
+                .any(|row| row.applied_revision == label)
+        };
+        let owner = cognia_net::proxy_config::application::register(
+            cognia_net::proxy_config::application::OwnerKind::AgentRuntime,
+            REVISION,
+        );
+        let child = Command::new("sleep")
+            .arg("30")
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let pid = child.id().unwrap() as libc::pid_t;
+        keep_on_record_until_exit(child, Some(owner));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(on_record(), "still running, still on the old policy");
+
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while on_record() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the record goes with the process");
     }
 
     #[tokio::test]

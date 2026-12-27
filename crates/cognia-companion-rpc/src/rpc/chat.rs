@@ -469,7 +469,9 @@ pub(super) async fn dispatch(
         }
 
         "claude_restart_sidecar" => {
-            kill_sidecar(host.sidecar_state()).await;
+            shutdown_sidecar(host.sidecar_state())
+                .await
+                .map_err(RpcError::internal)?;
             Ok(Value::Null)
         }
 

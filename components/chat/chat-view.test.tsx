@@ -18,6 +18,11 @@ const mockPaneRuntime = {
     rewindFiles: jest.fn(),
   },
 }
+const restartSidecarMock = jest.fn(async () => {})
+jest.mock("@/lib/native/local-runtime", () => ({
+  restartSidecar: () => restartSidecarMock(),
+}))
+
 jest.mock("@/hooks/chat/use-chat-pane-runtime", () => ({
   useChatPaneRuntime: () => mockPaneRuntime,
 }))
@@ -364,6 +369,7 @@ import { TooltipProvider } from "@/components/ui/tooltip"
 import { MessageList } from "./message-list"
 import { DiagnosticCard, InlineError } from "@/components/error/diagnostic-card"
 import { chatDockColumnClass } from "./chat-column"
+import { toast } from "sonner"
 import { createDiagnostic } from "@cognia/diagnostics"
 import type { CogniaDiagnostic } from "@cognia/diagnostics"
 import type { ChatSession, SendContent } from "@cognia/agent-config-types"
@@ -1255,6 +1261,34 @@ describe("ChatPane", () => {
       }
     } finally {
       storeState.errorDiagnostic = null
+    }
+  })
+
+  it("restarts the sidecar and says how it went", async () => {
+    const MockDiagnosticCard = DiagnosticCard as jest.Mock
+    MockDiagnosticCard.mockClear()
+    const succeeded = jest.spyOn(toast, "success").mockReturnValue("")
+    const failed = jest.spyOn(toast, "error").mockReturnValue("")
+    storeState.errorDiagnostic = createDiagnostic("sidecarExited", {
+      source: "chat",
+      now: () => 0,
+      id: "restart",
+    })
+    try {
+      render(<ChatPane {...makeProps()} />)
+      const handlers = MockDiagnosticCard.mock.calls[0]?.[0]?.handlers ?? {}
+
+      restartSidecarMock.mockRejectedValueOnce(new Error("still running"))
+      handlers["restart-sidecar"]({ kind: "restart-sidecar" })
+      await waitFor(() => expect(failed).toHaveBeenCalledWith("sidecarRestartToastFail"))
+      expect(succeeded).not.toHaveBeenCalled()
+
+      handlers["restart-sidecar"]({ kind: "restart-sidecar" })
+      await waitFor(() => expect(succeeded).toHaveBeenCalledWith("sidecarRestartToastDone"))
+    } finally {
+      storeState.errorDiagnostic = null
+      succeeded.mockRestore()
+      failed.mockRestore()
     }
   })
 

@@ -188,6 +188,23 @@ describe("applySwitch", () => {
     })
   })
 
+  it.each([
+    ["the restart is refused", () => mRestart.mockRejectedValueOnce(new Error("still running"))],
+    ["the credentials push fails", () => mSetProviderEnv.mockRejectedValueOnce(new Error("ipc"))],
+  ])("still writes the agents' files when %s, and says Cognia did not switch", async (_, fail) => {
+    mWriteClaude.mockResolvedValue({ path: "/u/.claude/settings.json" })
+    fail()
+    const plan = planSwitch(
+      provider({}),
+      { cognia: true, agents: ["claude-code"] },
+      { apiKey: "old", apiBaseUrl: undefined }
+    )
+    const result = await applySwitch(plan)
+
+    expect(result.cogniaApplied).toBe(false)
+    expect(result.agentResults).toMatchObject([{ agentId: "claude-code", ok: true }])
+  })
+
   it("records unsupported agents as not-ok rather than failing", async () => {
     const plan = planSwitch(provider({}), { cognia: true, agents: ["claude-desktop"] }, {})
     const result = await applySwitch(plan)

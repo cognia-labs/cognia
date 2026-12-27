@@ -2,6 +2,8 @@
 // then independently reported external-agent writes. Pure planning and matching
 // live beside this module and are re-exported as the public interop surface.
 
+import { loggers } from "@cognia/logging"
+
 import { setProviderEnv } from "@/lib/ai/providers/sidecar-credentials"
 import { restartSidecar } from "@/lib/native/local-runtime"
 import { putProvider } from "@/lib/settings/provider-mutations"
@@ -51,6 +53,33 @@ export interface ApplyResult {
 }
 
 /**
+ * Hand the switched provider to the running sidecar. False when the old child
+ * would not go away: it still holds the previous credentials, so Cognia is not
+ * on the new provider yet, but the coding agents' own files can still be
+ * written.
+ */
+async function pushSwitchToSidecar(plan: SwitchPlan): Promise<boolean> {
+  try {
+    // Always pass an explicit headers object so a switch to a provider without
+    // headers clears a previous relay's (e.g. drops a stale 1M `anthropic-beta`).
+    await setProviderEnv(
+      plan.cogniaChanges.apiKeyAfter ?? null,
+      plan.cogniaChanges.baseUrlAfter ?? null,
+      plan.provider.customHeaders ?? {}
+    )
+    // Official (OAuth) Claude provider: activate the Anthropic subscription so
+    // cognia doesn't end up keyless. `subscription_set_active` pushes the
+    // bearer into the in-process env state and kills the sidecar itself, so
+    // the restart below re-spawns with the bearer either way.
+    if (plan.cogniaChanges.restartSidecar) await restartSidecar()
+    return true
+  } catch (error) {
+    loggers.app.warn("The sidecar did not take the switched provider", { error })
+    return false
+  }
+}
+
+/**
  * Apply a plan. Order is deliberate: cognia-next first (cheap, reversible
  * — just a Dexie write + sidecar respawn), then per-agent writes (each
  * atomic but file-system-touching).
@@ -92,23 +121,7 @@ export async function applySwitch(plan: SwitchPlan): Promise<ApplyResult> {
       activeProviderId: plan.cogniaChanges.activeProviderIdAfter,
     }
   })
-  if (isTauri()) {
-    // Always pass an explicit headers object so a switch to a provider without
-    // headers clears a previous relay's (e.g. drops a stale 1M `anthropic-beta`).
-    await setProviderEnv(
-      plan.cogniaChanges.apiKeyAfter ?? null,
-      plan.cogniaChanges.baseUrlAfter ?? null,
-      plan.provider.customHeaders ?? {}
-    )
-    // Official (OAuth) Claude provider: activate the Anthropic subscription so
-    // cognia doesn't end up keyless. `subscription_set_active` pushes the
-    // bearer into the in-process env state and kills the sidecar itself, so
-    // the restart below re-spawns with the bearer either way.
-    if (plan.cogniaChanges.restartSidecar) {
-      await restartSidecar()
-    }
-  }
-  result.cogniaApplied = true
+  result.cogniaApplied = !isTauri() || (await pushSwitchToSidecar(plan))
 
   // Per-agent: write the env patch via the appropriate IPC.
   for (const patch of plan.agentChanges) {

@@ -212,7 +212,7 @@ mod startup;
 mod tray;
 
 use api_key::ApiKeyState;
-use claude::sidecar::{kill_sidecar, SidecarState};
+use claude::sidecar::{shutdown_sidecar, SidecarState};
 use tauri::{Emitter, Manager, State};
 use window_behavior::WindowBehavior;
 
@@ -280,11 +280,12 @@ async fn claude_has_oauth_bearer(state: State<'_, ApiKeyState>) -> Result<bool, 
 }
 
 /// Stop the running sidecar so the next `agent_send` spawns a new one. Used
-/// after API key changes — the SDK reads `ANTHROPIC_API_KEY` at init time.
+/// after API key changes — the SDK reads `ANTHROPIC_API_KEY` at init time. Fails
+/// when the old process could not be confirmed gone, because it would keep
+/// running on the environment the caller wants replaced.
 #[tauri::command]
 async fn claude_restart_sidecar(state: State<'_, SidecarState>) -> Result<(), String> {
-    kill_sidecar(state.inner().clone()).await;
-    Ok(())
+    shutdown_sidecar(state.inner().clone()).await
 }
 
 /// Forwards `cognia-vector`'s credential persistence to the OS keyring via

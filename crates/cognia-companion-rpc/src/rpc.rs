@@ -71,7 +71,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use cognia_agents::commands as agent_commands;
-use cognia_sidecar::{commands as claude_commands, supervisor::kill_sidecar};
+use cognia_sidecar::{commands as claude_commands, supervisor::shutdown_sidecar};
 use cognia_skills::{install, native as skills_native, registry};
 
 use cognia_companion::{middleware::DeviceContext, SharedState};

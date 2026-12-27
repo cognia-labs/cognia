@@ -73,6 +73,15 @@ jest.mock("@/lib/workspace/open-folder", () => ({
   openFolderAsWorkspace: (...args: unknown[]) => openFolderAsWorkspace(...args),
 }))
 
+const toastSuccess = jest.fn()
+const toastError = jest.fn()
+jest.mock("sonner", () => ({
+  toast: {
+    success: (...args: unknown[]) => toastSuccess(...args),
+    error: (...args: unknown[]) => toastError(...args),
+  },
+}))
+
 const killSwitch = jest.fn().mockResolvedValue(undefined)
 jest.mock("@/lib/automation/client", () => ({
   desktop: { killSwitch: () => killSwitch() },
@@ -543,9 +552,17 @@ test("pluginDevtoolsAction routes to the plugins settings tab", () => {
   expect(router.push).toHaveBeenCalledWith("/settings?section=plugins")
 })
 
-test("restartSidecarAction invokes claude_restart_sidecar", async () => {
-  await restartSidecarAction()
+test("restartSidecarAction says how the restart went", async () => {
+  const t = (key: string, values?: { message: string }) => `${key}:${values?.message ?? ""}`
+  await restartSidecarAction(t)
   expect(transportCall).toHaveBeenCalledWith("claude_restart_sidecar", {})
+  expect(toastSuccess).toHaveBeenCalledWith("sidecarRestartToastDone:")
+
+  // The running one did not stop: it goes on with its old settings.
+  transportCall.mockRejectedValueOnce(new Error("still running"))
+  await expect(restartSidecarAction(t)).rejects.toThrow("still running")
+  expect(toastError).toHaveBeenCalledWith("sidecarRestartToastFail:still running")
+  expect(toastSuccess).toHaveBeenCalledTimes(1)
 })
 
 test("clearCacheAction wipes openVsxCache and Service Worker caches", async () => {

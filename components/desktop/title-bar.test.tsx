@@ -9,6 +9,14 @@ const logWarn = jest.fn()
 const logError = jest.fn()
 
 // A root-scoped translator (Go-menu labels are full keys) reads keys as given.
+const toastErrorMock = jest.fn()
+jest.mock("sonner", () => ({
+  toast: Object.assign(jest.fn(), {
+    success: jest.fn(),
+    error: (...args: unknown[]) => toastErrorMock(...args),
+  }),
+}))
+
 jest.mock("next-intl", () => ({
   useTranslations: (ns?: string) => (key: string) => (ns ? `${ns}.${key}` : key),
 }))
@@ -1843,6 +1851,9 @@ test("Tools > Restart Sidecar logs warning when invoke fails", async () => {
       "title-bar tools sidecar-restart failed",
       expect.objectContaining({ error: "offline" })
     )
+  )
+  expect(toastErrorMock).toHaveBeenCalledWith(
+    expect.stringContaining("desktop.menu.tools.sidecarRestartToastFail")
   )
 })
 

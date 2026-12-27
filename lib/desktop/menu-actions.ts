@@ -19,6 +19,7 @@ import { DOCS_URL } from "@/lib/constants/external-urls"
 import { settingsHref } from "@/lib/settings/deep-link"
 import { newAgentHref } from "@/lib/agents/routes"
 import { invoke } from "@tauri-apps/api/core"
+import { toast } from "sonner"
 import type { AppRouterInstance } from "next/dist/shared/lib/app-router-context.shared-runtime"
 
 import { transport } from "@/lib/tauri"
@@ -480,9 +481,25 @@ export function pluginDevtoolsAction(router: AppRouterInstance): void {
   router.push("/settings?section=plugins")
 }
 
-export async function restartSidecarAction(): Promise<void> {
+/**
+ * Restart the sidecar and say how it went: the running one may not stop, and
+ * then it goes on with its old settings. `t` reads `desktop.menu.tools`.
+ */
+export async function restartSidecarAction(
+  t: (
+    key: "sidecarRestartToastDone" | "sidecarRestartToastFail",
+    values?: { message: string }
+  ) => string
+): Promise<void> {
   log.info("menu action sidecar-restart")
-  await transport.call<void>("claude_restart_sidecar", {})
+  try {
+    await transport.call<void>("claude_restart_sidecar", {})
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err)
+    toast.error(t("sidecarRestartToastFail", { message }))
+    throw err
+  }
+  toast.success(t("sidecarRestartToastDone"))
 }
 
 /**

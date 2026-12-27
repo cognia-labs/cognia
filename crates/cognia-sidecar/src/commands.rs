@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::host::SidecarHost;
-use super::supervisor::{spawn as spawn_sidecar, SidecarState};
+use super::supervisor::{spawn as spawn_sidecar, spawn_for_new_work, SidecarState};
 use cognia_hooks as hooks;
 
 /// Options the frontend can pass per-send. Mirrors a subset of the SDK's
@@ -493,7 +493,7 @@ pub async fn claude_send_with_host_and_id(
     // Pending holds are not owned by the old process generation being replaced.
     let token = state.begin_pending_run(&session_id, command_id.as_deref());
     let result = async {
-        spawn_sidecar(Arc::clone(&host), state.clone()).await?;
+        spawn_for_new_work(Arc::clone(&host), state.clone()).await?;
         let person_tool_less = options
             .as_ref()
             .is_some_and(|options| options.person_tool_less);
@@ -1127,8 +1127,39 @@ pub async fn remote_tool_host_control_impl(
     remote_context: Value,
 ) -> Result<(), String> {
     let payload = build_remote_tool_host_payload(request, device_id, remote_context)?;
-    spawn_sidecar(host, state.clone()).await?;
-    state.write_command(&payload).await
+    write_feature_call(host, state, &payload).await
+}
+
+/// The body behind the desktop's `claude_feature_call`.
+pub async fn local_feature_call_impl(
+    host: Arc<dyn SidecarHost>,
+    state: SidecarState,
+    request: Value,
+) -> Result<(), String> {
+    let payload = build_local_feature_call_payload(request)?;
+    write_feature_call(host, state, &payload).await
+}
+
+async fn write_feature_call(
+    host: Arc<dyn SidecarHost>,
+    state: SidecarState,
+    payload: &Value,
+) -> Result<(), String> {
+    if feature_call_starts_work(payload) {
+        spawn_for_new_work(host, state.clone()).await?;
+    } else {
+        spawn_sidecar(host, state.clone()).await?;
+    }
+    state.write_command(payload).await
+}
+
+/// Stopping, answering or renewing a tool host serves a turn that is running.
+fn feature_call_starts_work(payload: &Value) -> bool {
+    match payload.get("operation").and_then(Value::as_str) {
+        Some("tool-host-stop" | "tool-host-reply") => false,
+        Some("tool-host-start") => payload["toolHost"]["renew"] != Value::Bool(true),
+        _ => true,
+    }
 }
 
 /// Build the `plugin_tool_response` JSON line written to the sidecar stdin.
@@ -1281,6 +1312,22 @@ pub async fn claude_protocol_adapter_message_impl(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_calls_that_begin_something_count_as_new_work() {
+        let starts = |payload: Value| feature_call_starts_work(&payload);
+        assert!(starts(json!({ "operation": "language-stream" })));
+        assert!(starts(
+            json!({ "operation": "tool-host-start", "toolHost": { "leaseId": "a" } })
+        ));
+        for running in [
+            json!({ "operation": "tool-host-start", "toolHost": { "leaseId": "a", "renew": true } }),
+            json!({ "operation": "tool-host-reply", "toolHost": { "leaseId": "a" } }),
+            json!({ "operation": "tool-host-stop", "toolHost": { "leaseId": "a" } }),
+        ] {
+            assert!(!starts(running.clone()), "{running}");
+        }
+    }
+
     #[test]
     fn build_feature_call_payload_allows_mcp_call_tool_and_rejects_unknown() {
         let ok = build_feature_call_payload(serde_json::json!({
