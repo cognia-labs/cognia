@@ -184,6 +184,27 @@ pub fn clear(namespace: &str, key: &str) -> Result<(), String> {
     secret_store::delete(&service, key)
 }
 
+/// Remove many entries of one namespace in a single store write. All of them
+/// go or none does; missing entries count as removed.
+pub fn clear_many(namespace: &str, keys: &[String]) -> Result<(), String> {
+    if keys.is_empty() {
+        return Ok(());
+    }
+    for key in keys {
+        validate_key(key)?;
+    }
+    validate_namespace(namespace)?;
+    let service = service_name(namespace);
+    let mutations: Vec<_> = keys
+        .iter()
+        .map(|key| secret_store::SecretMutation::Delete {
+            service: &service,
+            account: key,
+        })
+        .collect();
+    secret_store::apply_batch(&mutations)
+}
+
 /// Records that only a Rust Host controller reads or writes (ADR-0246): the
 /// Google lineage record with its refresh tokens and client secrets, and the
 /// keys older builds wrote, which can still hold live tokens on disk. The
@@ -239,6 +260,24 @@ mod tests {
             ("webhooks", "k")
         );
         assert_eq!(input.value, None);
+    }
+
+    #[test]
+    fn clear_many_removes_every_named_entry_or_none() {
+        for key in ["a", "b", "kept"] {
+            set("clear-many", key, "body").unwrap();
+        }
+        let keys = vec!["a".to_string(), "missing".to_string(), "b".to_string()];
+        secret_store::fail_next_mutation_for_test(&service_name("clear-many"), "b");
+        assert!(clear_many("clear-many", &keys).is_err());
+        assert_eq!(get("clear-many", "a").unwrap().as_deref(), Some("body"));
+
+        clear_many("clear-many", &keys).unwrap();
+        assert_eq!(get("clear-many", "a").unwrap(), None);
+        assert_eq!(get("clear-many", "b").unwrap(), None);
+        assert_eq!(get("clear-many", "kept").unwrap().as_deref(), Some("body"));
+        assert!(clear_many("clear-many", &[" ".to_string()]).is_err());
+        clear_many("clear-many", &[]).unwrap();
     }
 
     #[test]

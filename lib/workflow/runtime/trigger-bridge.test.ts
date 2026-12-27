@@ -1,28 +1,29 @@
 import "fake-indexeddb/auto"
-const mockAckFileWatch = jest.fn(async (_w: string, _t: string) => undefined)
-jest.mock("./tauri-bridge", () => {
-  const actual = jest.requireActual("./tauri-bridge")
-  return {
-    ...actual,
-    ackFileWatch: (w: string, t: string) => mockAckFileWatch(w, t),
-  }
-})
-
-import { dispatchTrigger, installTriggerBridge, isTriggerEvent } from "./trigger-bridge"
+import {
+  dispatchTrigger,
+  installTriggerBridge,
+  isTriggerEvent,
+  type TriggerBridgeInstallDeps,
+} from "./trigger-bridge"
 import { resetWorkflowCronCatchupForTest, settleWorkflowCronReplaysForTest } from "./cron-catchup"
 import { WorkflowAdmissionError } from "./execution-authority"
 import {
   dispatchPlacedWorkflowTrigger,
   type DispatchPlacedWorkflowTriggerInput,
 } from "./placed-trigger"
-import { getWorkflowTriggerHealth } from "./trigger-registration-health"
+import { createFileWatchRuns } from "./file-watch-runs"
+import type { FileWatchStatus } from "./tauri-bridge"
+import { fileWatchStatusOf, getWorkflowTriggerHealth } from "./trigger-registration-health"
 import { webhookAdmissionAck } from "./webhook-admission"
 import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { createWorkflow, listWorkflowRuns } from "@/lib/db/workflows"
 import { publishWorkflow } from "@/lib/workflow/publish/publish-workflow"
 import { getPluginEventHooks } from "@/lib/plugin/messaging/hooks-system"
-import type { TriggerEvent } from "@cognia/plugin-contract/types/workflow/visual"
+import {
+  DEFAULT_WORKFLOW_SETTINGS,
+  type TriggerEvent,
+} from "@cognia/plugin-contract/types/workflow/visual"
 
 jest.setTimeout(15_000)
 
@@ -64,72 +65,72 @@ describe("isTriggerEvent", () => {
   })
 })
 
-describe("installTriggerBridge file-watch ack", () => {
-  async function driveFileWatch(dispatch: jest.Mock) {
-    let subscriber: ((raw: unknown) => void) | undefined
-    const listen = jest.fn(async (handler: (raw: unknown) => void) => {
-      subscriber = handler
-      return () => undefined
+/** Everything an install needs besides the trigger subscription under test. */
+function installDeps(patch: Partial<TriggerBridgeInstallDeps> = {}) {
+  const fileWatchRuns = {
+    take: jest.fn(async (..._args: unknown[]) => undefined),
+    onStatus: jest.fn(),
+    dispose: jest.fn(),
+  }
+  const stopStatuses = jest.fn()
+  const deps: TriggerBridgeInstallDeps = {
+    listen: jest.fn(async () => jest.fn()),
+    listenFileWatches: jest.fn(async () => stopStatuses),
+    dispatch: jest.fn() as never,
+    fileWatchRuns: () => fileWatchRuns as never,
+    ...patch,
+  }
+  return { deps, fileWatchRuns, stopStatuses }
+}
+
+describe("installTriggerBridge file watches", () => {
+  it("hands a file watch's occurrences over with the dispatch, and no others", async () => {
+    let subscriber: ((raw: unknown) => unknown) | undefined
+    const { deps, fileWatchRuns } = installDeps({
+      listen: async (handler) => {
+        subscriber = handler
+        return () => undefined
+      },
     })
-    const off = await installTriggerBridge({
-      listen: listen as never,
-      dispatch: dispatch as never,
-    })
-    await subscriber?.({
+    await installTriggerBridge(deps)
+    const event = {
       workflowId: "wf1",
       kind: "trigger.file.watch",
       triggerId: "t1",
       payload: {},
       originAt: 1,
-    } satisfies TriggerEvent)
-    off()
-  }
-
-  beforeEach(() => mockAckFileWatch.mockClear())
-
-  it("acks after the run finishes, which is what lifts the daemon's mute", async () => {
-    // The mute holds from the fire until this lands, and `dispatch` awaits the
-    // whole run, so the mute window strictly contains the run's execution
-    // window. That is the self-feed guarantee.
-    const order: string[] = []
-    const dispatch = jest.fn(async () => {
-      order.push("run")
-    })
-    mockAckFileWatch.mockImplementation(async () => {
-      order.push("ack")
-    })
-    await driveFileWatch(dispatch)
-    expect(order).toEqual(["run", "ack"])
-    expect(mockAckFileWatch).toHaveBeenCalledWith("wf1", "t1")
+      occurrenceKey: "o1",
+    } satisfies TriggerEvent
+    await subscriber?.(event)
+    expect(fileWatchRuns.take).toHaveBeenCalledWith(event, deps.dispatch)
+    expect(deps.dispatch).not.toHaveBeenCalled()
+    await subscriber?.({ ...event, kind: "trigger.cron" })
+    expect(deps.dispatch).toHaveBeenCalledTimes(1)
+    expect(fileWatchRuns.take).toHaveBeenCalledTimes(1)
   })
 
-  it("acks even when the run fails, so a failure does not strand the watch", async () => {
-    const dispatch = jest.fn(async () => {
-      throw new Error("the run blew up")
+  it("keeps what a watch says about itself and follows the run it names", async () => {
+    let onStatus: ((status: FileWatchStatus) => void) | undefined
+    const { deps, fileWatchRuns, stopStatuses } = installDeps({
+      listenFileWatches: async (handler) => {
+        onStatus = handler
+        return stopStatuses
+      },
     })
-    await driveFileWatch(dispatch)
-    expect(mockAckFileWatch).toHaveBeenCalledWith("wf1", "t1")
-  })
-
-  it("does not ack for any other trigger kind", async () => {
-    let subscriber: ((raw: unknown) => void) | undefined
-    const listen = jest.fn(async (handler: (raw: unknown) => void) => {
-      subscriber = handler
-      return () => undefined
-    })
-    const off = await installTriggerBridge({
-      listen: listen as never,
-      dispatch: (async () => undefined) as never,
-    })
-    await subscriber?.({
+    const off = await installTriggerBridge(deps)
+    const status: FileWatchStatus = {
       workflowId: "wf1",
-      kind: "trigger.cron",
       triggerId: "t1",
-      payload: {},
-      originAt: 1,
-    } satisfies TriggerEvent)
+      root: "/r",
+      runId: "r1",
+      problem: { code: "events-lost", since: 5 },
+    }
+    onStatus?.(status)
+    expect(fileWatchRuns.onStatus).toHaveBeenCalledWith(status)
+    expect(fileWatchStatusOf("wf1", "t1")).toBe(status)
     off()
-    expect(mockAckFileWatch).not.toHaveBeenCalled()
+    expect(stopStatuses).toHaveBeenCalledTimes(1)
+    expect(fileWatchRuns.dispose).toHaveBeenCalledTimes(1)
   })
 })
 
@@ -150,7 +151,7 @@ describe("installTriggerBridge", () => {
       originAt: 1,
     }
 
-    const off = await installTriggerBridge({ listen, dispatch })
+    const off = await installTriggerBridge(installDeps({ listen, dispatch }).deps)
     await subscriber?.(null)
     await subscriber?.(event)
     off()
@@ -170,7 +171,7 @@ describe("installTriggerBridge", () => {
     const dispatch = jest.fn().mockRejectedValue("offline")
     const error = jest.spyOn(console, "error").mockImplementation(() => undefined)
 
-    await installTriggerBridge({ listen, dispatch })
+    await installTriggerBridge(installDeps({ listen, dispatch }).deps)
     await subscriber?.({
       workflowId: "workflow-1",
       kind: "trigger.webhook",
@@ -551,39 +552,89 @@ describe("dispatchTrigger", () => {
     spy.mockRestore()
   })
 
-  it("reports the receipt, and fires the hook once for a redelivered occurrence", async () => {
+  it.each([
+    ["here", undefined, { kind: "run", runId: expect.any(String) }],
+    [
+      "on another Host",
+      { mode: "pinned", ref: "other-host" },
+      { kind: "handoff", dispatchId: expect.any(String), targetRef: "other-host" },
+    ],
+  ] as const)(
+    "fires the hook once for an occurrence that runs %s",
+    async (_label, runOn, receipt) => {
+      const wf = await createWorkflow({
+        name: "hook",
+        nodes: [
+          {
+            id: "trg_hook",
+            type: "trigger.webhook",
+            typeVersion: 1,
+            position: { x: 0, y: 0 },
+            data: { label: "hook", params: { path: "hook" } },
+          },
+        ],
+        edges: [],
+        settings: { ...DEFAULT_WORKFLOW_SETTINGS, ...(runOn ? { runOn } : {}) },
+      })
+      await publishWorkflow(wf.id, 1)
+      const spy = jest.spyOn(getPluginEventHooks(), "dispatchWorkflowTriggerFired")
+      const event: TriggerEvent = {
+        workflowId: wf.id,
+        kind: "trigger.webhook",
+        triggerId: "trg_hook",
+        payload: {},
+        originAt: 1,
+        occurrenceKey: "delivery-1",
+      }
+      const first = await dispatchTrigger(event)
+      const again = await dispatchTrigger({ ...event, originAt: 2 })
+      expect(first).toEqual({ kind: "admitted", receipt })
+      expect(again).toEqual({
+        kind: "admitted",
+        receipt: { ...(first as { receipt: object }).receipt, reused: true },
+      })
+      expect(spy).toHaveBeenCalledTimes(1)
+      spy.mockRestore()
+    }
+  )
+
+  it("runs a file-watch occurrence once, also when it is offered to a later process", async () => {
     const wf = await createWorkflow({
-      name: "hook",
+      name: "watch",
       nodes: [
         {
-          id: "trg_hook",
-          type: "trigger.webhook",
+          id: "watch",
+          type: "trigger.file.watch",
           typeVersion: 1,
           position: { x: 0, y: 0 },
-          data: { label: "hook", params: { path: "hook" } },
+          data: { label: "watch", params: { root: "/repo" } },
         },
       ],
       edges: [],
     })
     await publishWorkflow(wf.id, 1)
-    const spy = jest.spyOn(getPluginEventHooks(), "dispatchWorkflowTriggerFired")
     const event: TriggerEvent = {
       workflowId: wf.id,
-      kind: "trigger.webhook",
-      triggerId: "trg_hook",
+      kind: "trigger.file.watch",
+      triggerId: "watch",
       payload: {},
       originAt: 1,
-      occurrenceKey: "delivery-1",
+      occurrenceKey: "file-watch:1",
     }
-    const first = await dispatchTrigger(event)
-    const again = await dispatchTrigger({ ...event, originAt: 2 })
-    expect(first).toEqual({ kind: "admitted", receipt: { kind: "run", runId: expect.any(String) } })
-    expect(again).toEqual({
-      kind: "admitted",
-      receipt: { ...(first as { receipt: object }).receipt, reused: true },
-    })
-    expect(spy).toHaveBeenCalledTimes(1)
-    spy.mockRestore()
+    const answers: unknown[] = []
+    for (let process = 0; process < 2; process += 1) {
+      const runs = createFileWatchRuns({
+        ack: async (_workflowId, _triggerId, answer) => void answers.push(answer),
+        waitForEnd: async () => new Promise(() => undefined),
+        readWrites: async () => [],
+      })
+      await runs.take(event, dispatchTrigger)
+      runs.dispose()
+    }
+    const [run, ...others] = await listWorkflowRuns({ workflowId: wf.id })
+    expect(others).toEqual([])
+    const admitted = { state: "admitted", occurrenceKey: "file-watch:1", runId: run.id }
+    expect(answers).toEqual([admitted, admitted])
   })
 
   it("says that a workflow with no published version ran nothing", async () => {
@@ -652,7 +703,7 @@ describe("dispatchTrigger webhook admission receipts (WF-08)", () => {
     expect(respond).toHaveBeenCalledWith("wha_1", {
       status: 202,
       body: "",
-      headers: { "x-cognia-run-id": run.id },
+      headers: { "x-cognia-run-id": run.id, "x-cognia-delivery": "no-id" },
     })
   })
 
@@ -824,17 +875,19 @@ describe("dispatchTrigger cron slots", () => {
 
 describe("installTriggerBridge health (T08)", () => {
   it("records a failed subscription and rejects, then a working one until it is disposed", async () => {
-    const listen = jest.fn().mockRejectedValueOnce(new Error("event plane refused"))
-    await expect(installTriggerBridge({ listen, dispatch: jest.fn() as never })).rejects.toThrow(
-      "event plane refused"
-    )
+    const refused = installDeps({
+      listen: jest.fn().mockRejectedValue(new Error("event plane refused")),
+    })
+    await expect(installTriggerBridge(refused.deps)).rejects.toThrow("event plane refused")
+    // The half that was up is taken down with it.
+    expect(refused.stopStatuses).toHaveBeenCalledTimes(1)
     expect(getWorkflowTriggerHealth().listener).toMatchObject({
       status: "failed",
       error: "event plane refused",
     })
     const stop = jest.fn()
-    listen.mockResolvedValueOnce(stop)
-    const dispose = await installTriggerBridge({ listen, dispatch: jest.fn() as never })
+    const working = installDeps({ listen: jest.fn().mockResolvedValue(stop) })
+    const dispose = await installTriggerBridge(working.deps)
     expect(getWorkflowTriggerHealth().listener).toMatchObject({ status: "listening" })
     dispose()
     expect(stop).toHaveBeenCalledTimes(1)

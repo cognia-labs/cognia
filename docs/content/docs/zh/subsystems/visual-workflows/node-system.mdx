@@ -96,7 +96,7 @@ flowchart LR
 | `KNOWN_KINDS` | L492 | 拥有具体 schema 的 kind。 |
 | `paramsSchemaFor(kind)` | L499-501 | 回退宽松 `z.record(z.string(), z.unknown())`。 |
 
-GitHub Delivery 与 Desktop Automation 现在也在该 registry 中拥有具体 schema，尽管它们的执行器不在 `built-ins.ts`。当前仍保持宽松的只剩 6 个仅由合成器生成的 `pattern.*` 节点；它们的 params 由编排合成器产出，而不是直接在 inspector 中编辑。
+Desktop Automation 也在该 registry 中拥有具体 schema，尽管它的执行器不在 `built-ins.ts`。当前仍保持宽松的只剩 6 个仅由合成器生成的 `pattern.*` 节点；它们的 params 由编排合成器产出，而不是直接在 inspector 中编辑。
 
 ```ts
 // lib/workflow/nodes/params-schemas.ts — flow.loop is a container sub-canvas
@@ -212,7 +212,7 @@ execute: async (ctx) => {
 | `action.mcp.invokeTool` | L1700 | 调用 MCP 工具。 |
 | `action.plugin.invoke` | L1777 | 调用插件暴露的 action。 |
 
-> 13 个 `action.github.*` kind 曾由 github-delivery 插件提供，已于 2026-07 随该插件一并**移除**（ADR-0018）。12 个 desktop kind + `trigger.desktop.event` 位于 `desktop.ts`；`action.system.terminal` 位于 `terminal.ts`。
+> 13 个 `action.github.*` kind 与 `trigger.github.webhook` 曾由内置的 github-delivery 插件提供，已在 0.2.0 随该插件一并**移除**（ADR-0018）；编辑器会把已保存的这类节点标为已移除。12 个 desktop kind + `trigger.desktop.event` 位于 `desktop.ts`；`action.system.terminal` 位于 `terminal.ts`。
 
 ### AI 原语（摘要——完整细节见姊妹页）
 
@@ -238,7 +238,7 @@ execute: async (ctx) => {
 | windowClose | L223 | windowResize | L236 |
 | wait（轮询，感知 abort） | L262 | `trigger.desktop.event`（透传） | L285 |
 
-`trigger.desktop.event` 在 runtime 中透传；真正的 UIA 触发由 Rust trigger 桥完成。它的 params schema 仍会把 `kinds` 限定为受支持的 UIA 事件类型。`invokePattern` 的值与 automation `PatternKind` wire value 对齐，例如 `invoke`、`toggle`、`expandCollapse`。
+`trigger.desktop.event` 在 runtime 中透传；原生监听器把事件交给 `desktop-event-trigger.ts`，由它启动匹配的已发布工作流（见[触发器](./triggers-rust#触发器分类)）。它的 params schema 仍会把 `kinds` 限定为受支持的 UIA 事件类型。`invokePattern` 的值与 automation `PatternKind` wire value 对齐，例如 `invoke`、`toggle`、`expandCollapse`。
 
 ## Terminal 节点（`lib/terminal/workflow-nodes/dock.ts`)
 

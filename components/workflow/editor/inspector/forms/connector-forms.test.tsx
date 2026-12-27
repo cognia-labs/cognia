@@ -50,7 +50,9 @@ describe("connector-forms export surface", () => {
 describe("ConnectorForwardConfig — merge forwarding", () => {
   it("edits the id list and drops it when emptied", () => {
     const onChange = jest.fn()
-    const { container } = render(<ConnectorForwardConfig params={{}} onChange={onChange} />)
+    const { container } = render(
+      <ConnectorForwardConfig params={{ messageIds: ["a"] }} onChange={onChange} />
+    )
     const box = container.querySelector('[data-field="messageIds"] input')!
     fireEvent.change(box, { target: { value: "a, b ," } })
     expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ messageIds: ["a", "b"] }))

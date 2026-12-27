@@ -67,7 +67,8 @@
  *   through the shared bridge, before schedulers and connectors accept turns.
  * - `workflow-trigger-bridge` — subscribes to `workflow:trigger` on the brain's
  *   events plane so the Rust cron daemon / webhook router in cognia-server
- *   actually start workflow runs (host-neutral `installTriggerBridge`).
+ *   actually start workflow runs (host-neutral `installTriggerBridge`), then
+ *   arms the published triggers.
  * - `file-share-host-sync` — pushes the effective file-sharing policy and the
  *   granted conversations' mount tables to the server's live file-share host
  *   (ADR-0222); the host pulls tables and asset slices back over the bridge.

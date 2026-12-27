@@ -1,8 +1,11 @@
 import {
+  fileWatchStatusOf,
   getWorkflowTriggerHealth,
   offerTriggerListenerRetry,
   recordTriggerListener,
   retryTriggerListener,
+  triggerRegistrationOf,
+  recordFileWatchStatus,
   recordTriggerRegistration,
   recordMirrorPersistFailure,
   subscribeWorkflowTriggerHealth,
@@ -32,6 +35,17 @@ it("retains the latest outcome per workflow-scoped trigger and notifies subscrib
     workflowId: "a",
     error: "disk full",
   })
+})
+
+it("keeps one trigger's outcome the same object until the next attempt", () => {
+  expect(triggerRegistrationOf("a", "t")).toBeUndefined()
+  recordTriggerRegistration({ workflowId: "a", triggerId: "t", status: "registered" })
+  const registered = triggerRegistrationOf("a", "t")
+  recordTriggerRegistration({ workflowId: "b", triggerId: "t", status: "failed", error: "no" })
+  expect(triggerRegistrationOf("a", "t")).toBe(registered)
+  recordTriggerRegistration({ workflowId: "a", triggerId: "t", status: "registered" })
+  expect(triggerRegistrationOf("a", "t")).not.toBe(registered)
+  expect(triggerRegistrationOf("b", "t")).toMatchObject({ status: "failed", error: "no" })
 })
 
 it("records every mirror failure while leaving registration outcomes intact", () => {
@@ -95,4 +109,19 @@ it("does not subscribe for an owner that withdrew", async () => {
   offerTriggerListenerRetry(install)()
   await retryTriggerListener()
   expect(install).not.toHaveBeenCalled()
+})
+
+it("keeps the word of an armed file watch until it is disarmed", () => {
+  const status = { workflowId: "wf", triggerId: "t", root: "/r" }
+  const observer = jest.fn()
+  const off = subscribeWorkflowTriggerHealth(observer)
+  // The watch speaks before the call that armed it returns.
+  recordFileWatchStatus(status)
+  recordTriggerRegistration({ workflowId: "wf", triggerId: "t", status: "registered" })
+  expect(observer).toHaveBeenCalledTimes(2)
+  expect(fileWatchStatusOf("wf", "t")).toBe(status)
+  expect(fileWatchStatusOf("copy", "t")).toBeUndefined()
+  recordTriggerRegistration({ workflowId: "wf", triggerId: "t", status: "failed", error: "no" })
+  expect(fileWatchStatusOf("wf", "t")).toBeUndefined()
+  off()
 })

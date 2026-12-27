@@ -7,6 +7,7 @@
  * integration events, chat, goal, subworkflow, webhook, team, desktop, and pet triggers.
  */
 
+import { useSyncExternalStore } from "react"
 import { useTranslations } from "next-intl"
 import { Input } from "@/components/ui/input"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -33,6 +34,8 @@ import {
   SubworkflowPicker,
 } from "./shared/entity-picker"
 import { CronBuilder } from "./shared/cron-builder"
+import { ListField, readStringList } from "./shared/list-field"
+import { useInspectorExpressionCtx } from "./shared/inspector-context"
 import { OutputSchemaField } from "./output-schema-field"
 import {
   CONNECTOR_CHANNEL_KINDS,
@@ -42,6 +45,11 @@ import {
   clampNumberInput,
 } from "./form-support"
 import type { ConfigProps } from "./form-support"
+import {
+  WEBHOOK_ADMISSION_WAIT_MS,
+  WEBHOOK_REPLY_WAIT_MS,
+  webhookAwaitsReply,
+} from "@/lib/workflow/definition/webhook-reply"
 
 // ── trigger.manual ────────────────────────────────────────────────────────
 export function ManualTriggerConfig({ params, onChange }: ConfigProps) {
@@ -196,17 +204,10 @@ export function ConnectorInboundConfig({ params, onChange }: ConfigProps) {
   const adapterId = readString(params, "adapterId")
   const conversationKey = readString(params, "conversationKey")
   const characterId = readString(params, "characterId")
-  const senderIds = Array.isArray(params.senderIds) ? (params.senderIds as string[]).join(", ") : ""
-  const keywords = Array.isArray(params.keywords) ? (params.keywords as string[]).join(", ") : ""
   const channelKinds = Array.isArray(params.channelKinds) ? (params.channelKinds as string[]) : []
   const requireMention = readBoolean(params, "requireMention", false)
-  const patchList = (key: string, raw: string) => {
-    const list = raw
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean)
+  const patchList = (key: string, list: string[]) =>
     onChange(patchParam(params, key, list.length > 0 ? list : undefined))
-  }
   const toggleChannelKind = (kind: string) => {
     const next = channelKinds.includes(kind)
       ? channelKinds.filter((k) => k !== kind)
@@ -240,7 +241,12 @@ export function ConnectorInboundConfig({ params, onChange }: ConfigProps) {
           onChange={(e) => onChange(patchParam(params, "conversationKey", e.target.value))}
         />
       </Field>
-      <Field label={t("characterId.label")} htmlFor="ci-char" name="characterId">
+      <Field
+        label={t("characterId.label")}
+        htmlFor="ci-char"
+        hint={t("characterId.hint")}
+        name="characterId"
+      >
         <CharacterPicker
           id="ci-char"
           value={characterId}
@@ -253,10 +259,10 @@ export function ConnectorInboundConfig({ params, onChange }: ConfigProps) {
         hint={t("senderIds.hint")}
         name="senderIds"
       >
-        <Input
+        <ListField
           id="ci-senders"
-          value={senderIds}
-          onChange={(e) => patchList("senderIds", e.target.value)}
+          value={readStringList(params, "senderIds")}
+          onChange={(list) => patchList("senderIds", list)}
           placeholder={t("senderIds.placeholder")}
         />
       </Field>
@@ -266,10 +272,10 @@ export function ConnectorInboundConfig({ params, onChange }: ConfigProps) {
         hint={t("keywords.hint")}
         name="keywords"
       >
-        <Input
+        <ListField
           id="ci-keywords"
-          value={keywords}
-          onChange={(e) => patchList("keywords", e.target.value)}
+          value={readStringList(params, "keywords")}
+          onChange={(list) => patchList("keywords", list)}
           placeholder={t("keywords.placeholder")}
         />
       </Field>
@@ -380,17 +386,6 @@ export function ConnectorSystemTriggerConfig({ params, onChange }: ConfigProps) 
 // ── trigger.integration.event ────────────────────────────────────────────
 export function IntegrationEventTriggerConfig({ params, onChange }: ConfigProps) {
   const t = useTranslations("workflows.forms.integrationEventTrigger")
-  const eventTypes = Array.isArray(params.eventTypes)
-    ? (params.eventTypes as string[]).join(", ")
-    : ""
-  const patchEventTypes = (raw: string) => {
-    const next = raw
-      .split(",")
-      .map((value) => value.trim())
-      .filter(Boolean)
-    onChange(patchParam(params, "eventTypes", next.length > 0 ? next : undefined))
-  }
-
   return (
     <FieldGroup>
       {(
@@ -423,10 +418,12 @@ export function IntegrationEventTriggerConfig({ params, onChange }: ConfigProps)
         htmlFor="integration-event-types"
         name="eventTypes"
       >
-        <Input
+        <ListField
           id="integration-event-types"
-          value={eventTypes}
-          onChange={(event) => patchEventTypes(event.target.value)}
+          value={readStringList(params, "eventTypes")}
+          onChange={(list) =>
+            onChange(patchParam(params, "eventTypes", list.length > 0 ? list : undefined))
+          }
           placeholder={t("eventTypes.placeholder")}
         />
       </Field>
@@ -564,7 +561,7 @@ export function WebhookTriggerConfig({ params, onChange }: ConfigProps) {
   const responseTemplate = readString(params, "responseTemplate")
   return (
     <FieldGroup>
-      <WebhookUrlBanner />
+      <WebhookUrlBanner draftPath={path} />
       <FieldRow>
         <Field label={t("method.label")} htmlFor="wh-method" name="method">
           <Select value={method} onValueChange={(v) => onChange(patchParam(params, "method", v))}>
@@ -657,9 +654,50 @@ export function WebhookTriggerConfig({ params, onChange }: ConfigProps) {
           />
         </Field>
       </FieldRow>
+      <WebhookReplyWaitField params={params} onChange={onChange} />
     </FieldGroup>
   )
 }
+
+function WebhookReplyWaitField({ params, onChange }: ConfigProps) {
+  const t = useTranslations("workflows.forms.webhookTrigger.responseTimeoutMs")
+  const inspector = useInspectorExpressionCtx()
+  const awaitsReply = useSyncExternalStore(
+    inspector?.store.subscribe ?? subscribeToNothing,
+    () =>
+      !inspector ||
+      webhookAwaitsReply(inspector.store.getState().toWorkflow(), inspector.currentNodeId),
+    () => true
+  )
+  const { min, max, default: fallback } = WEBHOOK_REPLY_WAIT_MS
+  const waitMs = readNumber(params, "responseTimeoutMs", fallback)
+  const seconds = {
+    admission: WEBHOOK_ADMISSION_WAIT_MS / 1000,
+    total: Math.ceil((WEBHOOK_ADMISSION_WAIT_MS + Math.min(waitMs, max)) / 1000),
+  }
+  return (
+    <Field
+      label={t("label")}
+      htmlFor="wh-reply-wait"
+      hint={awaitsReply ? t("hint", seconds) : t("hintUnused", seconds)}
+      name="responseTimeoutMs"
+    >
+      <Input
+        id="wh-reply-wait"
+        type="number"
+        min={min}
+        max={max}
+        step={1000}
+        value={waitMs}
+        onChange={(e) =>
+          onChange(patchParam(params, "responseTimeoutMs", Number(e.target.value) || fallback))
+        }
+      />
+    </Field>
+  )
+}
+
+const subscribeToNothing = () => () => undefined
 
 // Entity pickers (Character/Team/Skill/McpServer/Plugin/Subworkflow/Twin) now
 // live in `./shared/entity-picker` as searchable comboboxes — imported above.

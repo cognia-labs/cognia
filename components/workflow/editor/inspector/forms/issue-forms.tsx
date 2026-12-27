@@ -27,6 +27,7 @@ import {
 } from "@cognia/plugin-contract/types/issues/index"
 import type { ConfigProps } from "./form-support"
 import { Field, FieldGroup, FieldRow, patchParam, readNumber, readString } from "./shared"
+import { ListField, readStringList } from "./shared/list-field"
 
 const ISSUE_TRIGGER_KINDS = [
   "created",
@@ -39,18 +40,13 @@ const ISSUE_TRIGGER_KINDS = [
   "run_cancelled",
 ] as const
 
-/** `"a, b"` in the box, `["a", "b"]` in the params. */
-function readNames(params: Record<string, unknown>, key: string): string {
+/** The stored names; a single one may be stored as plain text. */
+function readNames(params: Record<string, unknown>, key: string): string[] {
   const value = params[key]
-  if (Array.isArray(value)) return value.filter((v) => typeof v === "string").join(", ")
-  return typeof value === "string" ? value : ""
+  return typeof value === "string" && value ? [value] : readStringList(params, key)
 }
 
-function patchNames(params: Record<string, unknown>, key: string, raw: string) {
-  const names = raw
-    .split(",")
-    .map((part) => part.trim())
-    .filter(Boolean)
+function patchNames(params: Record<string, unknown>, key: string, names: string[]) {
   return patchParam(params, key, names.length ? names : undefined)
 }
 
@@ -219,10 +215,10 @@ export function IssueCreateConfig({ params, onChange }: ConfigProps) {
         hint={tc("labels.hint")}
         name="labels"
       >
-        <Input
+        <ListField
           id="issue-create-labels"
           value={readNames(params, "labels")}
-          onChange={(e) => onChange(patchNames(params, "labels", e.target.value))}
+          onChange={(list) => onChange(patchNames(params, "labels", list))}
         />
       </Field>
       <FieldRow>
@@ -556,10 +552,10 @@ export function IssueLabelConfig({ params, onChange }: ConfigProps) {
     <FieldGroup>
       <IssueRefField params={params} onChange={onChange} id="issue-label-ref" />
       <Field label={t("add.label")} htmlFor="issue-label-add" hint={t("add.hint")} name="add">
-        <Input
+        <ListField
           id="issue-label-add"
           value={readNames(params, "add")}
-          onChange={(e) => onChange(patchNames(params, "add", e.target.value))}
+          onChange={(list) => onChange(patchNames(params, "add", list))}
         />
       </Field>
       <Field
@@ -568,10 +564,10 @@ export function IssueLabelConfig({ params, onChange }: ConfigProps) {
         hint={t("remove.hint")}
         name="remove"
       >
-        <Input
+        <ListField
           id="issue-label-remove"
           value={readNames(params, "remove")}
-          onChange={(e) => onChange(patchNames(params, "remove", e.target.value))}
+          onChange={(list) => onChange(patchNames(params, "remove", list))}
         />
       </Field>
     </FieldGroup>

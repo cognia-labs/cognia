@@ -30,7 +30,7 @@ use chrono_tz::Tz;
 use cron::Schedule;
 
 use crate::timing::{Alarm, AlarmDaemonCore, DueEmitter};
-use crate::workflow::types::{TriggerBinding, TriggerEvent};
+use crate::workflow::types::{FileWatchStatus, TriggerBinding, TriggerEvent};
 
 /// One tracked cron entry. `next_fire_at` is computed at insert time and
 /// recomputed after every fire — this avoids re-walking the schedule
@@ -188,6 +188,8 @@ pub trait TriggerEmitter: Send + Sync + 'static {
     fn emit(&self, event: TriggerEvent);
 
     fn emit_integration_delivery_available(&self, _route_id: &str, _delivery_id: &str) {}
+
+    fn emit_file_watch_status(&self, _status: FileWatchStatus) {}
 }
 
 /// In-test emitter that records every fired event for assertions.

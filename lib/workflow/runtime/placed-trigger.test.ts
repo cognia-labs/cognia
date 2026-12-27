@@ -22,13 +22,15 @@ import { getDb } from "@/lib/db/schema"
 import { resolveWorkflowDeployment } from "@/lib/db/workflow-deployments"
 import type { ResolvedWorkflowDeployment } from "@/lib/db/workflow-deployments"
 import { openRemoteHostTarget } from "@/lib/remote-host/target-transport"
-import { useRemoteHostStore } from "@/stores/remote-host/remote-host-store"
+import type { TransportCallOptions } from "@/lib/tauri/transport-types"
+import { useRemoteHostStore, type RemoteHost } from "@/stores/remote-host/remote-host-store"
 import type { HostDispatchJobRow } from "@/types/placement/host-dispatch"
 import type { TriggerEvent } from "@cognia/plugin-contract/types/workflow/visual"
 import { executeDeployedWorkflow } from "./execution-authority"
 import {
   dispatchPlacedWorkflowTrigger,
   listWorkflowExecutionHosts,
+  probeWorkflowExecutionHost,
   resolveWorkflowExecutionHost,
   TRIGGER_HANDOFF_OPERATIONS,
   type PlacedTriggerDeps,
@@ -520,10 +522,11 @@ describe("dispatchPlacedWorkflowTrigger", () => {
       dispatchId: "dispatch-1",
       targetRef: "cloud-stable",
     })
-    expect(call).toHaveBeenCalledWith("workflow_placement_probe", {
-      deploymentId: "deployment-1",
-      expectedVersionDigest: "wfv1:abc",
-    })
+    expect(call).toHaveBeenCalledWith(
+      "workflow_placement_probe",
+      { deploymentId: "deployment-1", expectedVersionDigest: "wfv1:abc" },
+      { signal: expect.any(AbortSignal) }
+    )
     expect(close).toHaveBeenCalledTimes(1)
     expect(enqueueHostDispatch).toHaveBeenCalledWith(
       expect.objectContaining({ accountId: "account-default", targetRef: "cloud-stable" })
@@ -602,6 +605,31 @@ describe("dispatchPlacedWorkflowTrigger", () => {
     })
     expect(close).toHaveBeenCalledTimes(1)
   })
+})
+
+it("gives up on a Host that does not report its load in time (ET82)", async () => {
+  const close = jest.fn()
+  jest.mocked(openRemoteHostTarget).mockResolvedValue({
+    host: { id: "silent" } as RemoteHost,
+    transport: {
+      call: <T>(_name: string, _args?: unknown, options?: TransportCallOptions) =>
+        new Promise<T>((_resolve, reject) => {
+          const signal = options!.signal!
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true })
+        }),
+      subscribe: jest.fn(() => () => undefined),
+    },
+    close,
+  })
+
+  await expect(
+    probeWorkflowExecutionHost(
+      "silent",
+      { deploymentId: "deployment-1", expectedVersionDigest: "wfv1:abc" },
+      10
+    )
+  ).rejects.toMatchObject({ name: "TimeoutError" })
+  expect(close).toHaveBeenCalledTimes(1)
 })
 
 describe("resolveWorkflowExecutionHost (the shared Run Policy decision)", () => {

@@ -889,6 +889,13 @@ pub static EVENT_CHANNELS: &[EventChannelSpec] = &[
         note: "workflow trigger fired; ids and trigger kind",
     },
     EventChannelSpec {
+        pattern: "workflow:file-watch-status",
+        audience: ChannelAudience::Any,
+        default_on: false,
+        tauri_forwarded: true,
+        note: "how a workflow's file watch is doing; ids, its root and a problem code",
+    },
+    EventChannelSpec {
         pattern: "workflow://run-terminal",
         audience: ChannelAudience::Any,
         default_on: false,

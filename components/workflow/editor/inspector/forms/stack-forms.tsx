@@ -15,28 +15,15 @@
  */
 
 import { useTranslations } from "next-intl"
-import { Input } from "@/components/ui/input"
 import { Field, FieldGroup, patchParam, readString } from "./shared"
 import { ExpressionField } from "./shared/expression-field"
+import { ListField, readStringList } from "./shared/list-field"
 
 type Params = Record<string, unknown>
 
 interface ConfigProps {
   params: Params
   onChange: (next: Params) => void
-}
-
-function readStringList(params: Params, key: string): string {
-  const value = params[key]
-  if (!Array.isArray(value)) return ""
-  return value.filter((item): item is string => typeof item === "string").join(", ")
-}
-
-function parseStringList(raw: string): string[] {
-  return raw
-    .split(",")
-    .map((item) => item.trim())
-    .filter(Boolean)
 }
 
 /** Repository addressing, shared by every stack node. */
@@ -88,12 +75,10 @@ function LayerFields({ params, onChange }: ConfigProps) {
         hint={t("branches.hint")}
         name="branches"
       >
-        <Input
+        <ListField
           id="stack-branches"
           value={readStringList(params, "branches")}
-          onChange={(event) =>
-            onChange(patchParam(params, "branches", parseStringList(event.target.value)))
-          }
+          onChange={(list) => onChange(patchParam(params, "branches", list))}
           placeholder={t("branches.placeholder")}
         />
       </Field>

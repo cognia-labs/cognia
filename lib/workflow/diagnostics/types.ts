@@ -46,6 +46,7 @@ export type DiagnosticCode =
   | "synthesizerOnly"
   | "webhookReplyPinnedRemote"
   | "waitBeyondRunLimit"
+  | "riskyStepUnasked"
 
 export interface Diagnostic {
   /** Stable identity across recomputes — `diagId(code, {nodeId,edgeId,field})`. */

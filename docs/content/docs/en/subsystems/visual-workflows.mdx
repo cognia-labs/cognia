@@ -202,7 +202,8 @@ Cross-boundary communication occurs only through Tauri events (`workflow:trigger
 ## Node Categories (153 kinds)
 
 ```text
-trigger.*    manual · cron · connector/chat/integration/team/goal/desktop/terminal/workflow events
+trigger.*    manual · cron · webhook · file watch · connector/chat/integration/team/goal/desktop/terminal/workflow events
+             issue/plan/scheduled task/capture/memory events
 action.*     character · agent · goal · team · plan · scheduler · skill · twin · memory
              connector · approval · mobile · MCP · plugin · git · desktop · terminal
 ai.*         prompt · classify · extract · embed · browserModel
@@ -308,7 +309,7 @@ Permission gate: `extension:workflow`. Auditing via `auditPluginPointContracts`.
 | `trigger.manual`            | Editor Run button                                     | —                                                            |
 | `trigger.cron`              | TS fallback (webview alive)                           | `cron_daemon.rs` (fires even when minimized to tray)         |
 | `trigger.connector.inbound` | `ConnectorBus.dispatchInbound` hook                   | —                                                            |
-| `trigger.chat.message`      | `lib/claude/build-options.ts:resolveSendOptions` hook | —                                                            |
+| `trigger.chat.message`      | `lib/db/messages.ts`, when a user message is saved    | —                                                            |
 | `trigger.webhook`           | —                                                     | `webhook_router.rs` (desktop only, HMAC-SHA256 verification) |
 
 ## Related Subsystems

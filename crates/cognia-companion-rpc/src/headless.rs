@@ -41,6 +41,13 @@ impl cognia_scheduling::workflow::TriggerEmitter for HeadlessWorkflowEmitter {
             }),
         );
     }
+
+    fn emit_file_watch_status(&self, status: cognia_scheduling::workflow::types::FileWatchStatus) {
+        if let Ok(payload) = serde_json::to_value(status) {
+            self.0
+                .publish("workflow:file-watch-status".to_string(), payload);
+        }
+    }
 }
 
 pub const VSCODE_EXT_HOST_SCRIPT_ENV: &str = "COGNIA_VSCODE_EXT_HOST_SCRIPT";
@@ -246,9 +253,12 @@ impl HeadlessServices {
                 format!("headless workflow runtime requires an active Tokio runtime: {error}")
             })?;
             runtime.spawn(workflow.cron.clone().run_loop());
-            let webhook = workflow.webhook.clone();
+            let listening = workflow.webhook.launch(
+                workflow_emitter,
+                cognia_scheduling::workflow::triggers::webhook_router::default_port_path(&data_dir),
+            );
             runtime.spawn(async move {
-                if let Err(error) = webhook.start(workflow_emitter, 0).await {
+                if let Err(error) = listening.await {
                     log::warn!("headless workflow webhook router start failed: {error}");
                 }
             });
@@ -529,6 +539,26 @@ mod tests {
         let dir = brain_layout_dir_from(Some("/app/brain/cli.mjs".into()));
         assert_eq!(dir, Some(std::path::PathBuf::from("/app/brain")));
         assert_eq!(brain_layout_dir_from(None), None);
+    }
+
+    #[test]
+    fn a_file_watch_status_reaches_the_event_plane() {
+        use cognia_scheduling::workflow::{types::FileWatchStatus, TriggerEmitter};
+        let bus = EventBus::new();
+        HeadlessWorkflowEmitter(Arc::clone(&bus)).emit_file_watch_status(FileWatchStatus {
+            workflow_id: "wf".into(),
+            trigger_id: "node".into(),
+            root: "/r".into(),
+            run_id: Some("r1".into()),
+            problem: None,
+        });
+        let cognia_companion::event_bus::SubscribeResult::Ok { replay, .. } =
+            bus.subscribe(Some(0), 0)
+        else {
+            panic!("replays from the start");
+        };
+        assert_eq!(replay[0].event_type, "workflow:file-watch-status");
+        assert_eq!(replay[0].payload["runId"], "r1");
     }
 
     #[test]

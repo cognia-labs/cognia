@@ -48,6 +48,8 @@ log.workspace = true
 # pairs them the same way).
 notify.workspace = true
 ignore.workspace = true
+# The authored include and exclude patterns, with `ignore`'s own glob engine.
+globset = "0.4"
 async-trait.workspace = true
 reqwest = { workspace = true, features = ["json", "rustls-no-provider", "stream", "socks", "http2", "multipart"] }
 # Workflow webhook-trigger HTTP surface + HMAC signature verification.

@@ -9,10 +9,11 @@ use tauri::State;
 
 use super::run_mirror::MirrorError;
 use super::state::WorkflowState;
+use super::triggers::file_watch::FileWatchKey;
 use super::triggers::webhook_router::{IntegrationIngressEntry, WebhookEntry};
 use super::types::{
-    InFlightRunRow, PersistRunStateInput, RegisterTriggerInput, WorkflowWaitEventRow,
-    WorkflowWaitpointDecisionInput, WorkflowWaitpointRow,
+    FileWatchAckInput, InFlightRunRow, PersistRunStateInput, RegisterTriggerInput,
+    WorkflowWaitEventRow, WorkflowWaitpointDecisionInput, WorkflowWaitpointRow,
 };
 
 fn map_mirror_err(e: MirrorError) -> String {
@@ -86,30 +87,10 @@ pub fn workflow_register_trigger_for_state(
             state.webhook.upsert(entry)?;
             Ok(())
         }
+        "trigger.file.watch" => state.file_watch.upsert(&input),
         // TS-hook triggers ride browser-side subscription/fan-out paths (or
         // synthesized agent-team runs). Accept them as no-op registrations so
         // the renderer can sync every first-class trigger kind uniformly.
-        // We accept the call as a no-op so the TS bridge can register all
-        // trigger kinds uniformly.
-        // A real registration: the daemon owns a notify watcher per trigger.
-        "trigger.file.watch" => {
-            state
-                .file_watch
-                .upsert(&input, state.emitter.clone())
-                .map_err(|e| e.to_string())?;
-            let cursor = state.mirror.file_watch_cursor(&input.trigger_id).ok().flatten();
-            if let Some(at) = state
-                .file_watch
-                .catch_up(&input.trigger_id, cursor, state.emitter.clone())
-            {
-                if let Some(root) = input.file_watch_root.as_deref() {
-                    let _ = state
-                        .mirror
-                        .set_file_watch_cursor(&input.trigger_id, &input.workflow_id, root, at);
-                }
-            }
-            Ok(())
-        }
         "trigger.connector.inbound"
         // `trigger.connector.system` and `trigger.issue.event` were missing
         // here while `SYNCED_TRIGGER_KINDS` on the TS side registers the
@@ -157,45 +138,42 @@ pub fn workflow_unregister_trigger_for_state(
 ) -> Result<(), String> {
     state.cron.remove(&workflow_id, &trigger_id);
     state.webhook.unregister(&workflow_id, &trigger_id);
-    state.file_watch.remove(&trigger_id);
+    state
+        .file_watch
+        .remove(&FileWatchKey::new(&workflow_id, &trigger_id));
     Ok(())
 }
 
-/// `workflow_file_watch_ack` — the run this trigger started has finished.
-///
-/// Half of what the mute needs. The other half is `settleMs` of filesystem
-/// quiet, so a run whose writes are still landing keeps the mute alive even
-/// after it acks. The TS bridge calls this in a `finally` around the dispatch,
-/// and `dispatchTrigger` awaits the whole run, so the mute window strictly
-/// contains the run's execution window: every file the run wrote under the
-/// watched root was observed while muted and dropped.
-///
-/// A lost ack is not fatal. The daemon's `mute_timeout_ms` lifts the mute with
-/// a warning, so a crashed webview costs a late re-arm rather than a dead
-/// trigger.
+/// `workflow_file_watch_ack` — what became of an occurrence a file watch
+/// offered: a run has it, nothing runs for it, or that run has ended. The watch
+/// offers again what was not answered, and asks every minute about a run whose
+/// end it has not heard of, so a lost answer costs time and nothing else.
 #[cfg(feature = "tauri-host")]
 #[tauri::command]
 pub async fn workflow_file_watch_ack(
     state: State<'_, WorkflowState>,
-    workflow_id: String,
-    trigger_id: String,
+    input: FileWatchAckInput,
 ) -> Result<(), String> {
-    workflow_file_watch_ack_for_state(state.inner(), workflow_id, trigger_id)
+    workflow_file_watch_ack_for_state(state.inner(), input)
 }
 
 pub fn workflow_file_watch_ack_for_state(
     state: &WorkflowState,
-    workflow_id: String,
-    trigger_id: String,
+    input: FileWatchAckInput,
 ) -> Result<(), String> {
-    state.file_watch.ack(&workflow_id, &trigger_id);
-    let _ = state.mirror.touch_file_watch_cursor(&trigger_id);
-    Ok(())
+    state
+        .file_watch
+        .answer(
+            &FileWatchKey::new(&input.workflow_id, &input.trigger_id),
+            input.answer,
+        )
+        .map_err(map_mirror_err)
 }
 
 /// `workflow_get_webhook_url` — returns the http URL the user can hit to
-/// fire a registered webhook trigger. Returns `None` when the trigger is
-/// not registered or the router has not yet bound a port.
+/// fire a registered webhook trigger. Waits for a listener that is still
+/// starting. Returns `None` when the trigger is not registered or nothing
+/// listens on this Host.
 #[cfg(feature = "tauri-host")]
 #[tauri::command]
 pub async fn workflow_get_webhook_url(
@@ -203,15 +181,18 @@ pub async fn workflow_get_webhook_url(
     workflow_id: String,
     trigger_id: String,
 ) -> Result<Option<String>, String> {
-    workflow_get_webhook_url_for_state(state.inner(), workflow_id, trigger_id)
+    workflow_get_webhook_url_for_state(state.inner(), workflow_id, trigger_id).await
 }
 
-pub fn workflow_get_webhook_url_for_state(
+pub async fn workflow_get_webhook_url_for_state(
     state: &WorkflowState,
     workflow_id: String,
     trigger_id: String,
 ) -> Result<Option<String>, String> {
-    Ok(state.webhook.url_for_trigger(&workflow_id, &trigger_id))
+    Ok(state
+        .webhook
+        .url_for_trigger(&workflow_id, &trigger_id)
+        .await)
 }
 
 /// `workflow_webhook_respond` — deliver a dynamic HTTP response to a webhook
@@ -305,95 +286,123 @@ pub fn integration_ingress_get_url_for_state(
     Ok(state.webhook.integration_url(&route_id))
 }
 
+/// Claim the due deliveries of the named routes. Only the returned token
+/// settles a delivery; an unsettled one is offered again when its claim ends.
 #[cfg(feature = "tauri-host")]
 #[tauri::command]
 pub async fn integration_ingress_poll(
     state: State<'_, WorkflowState>,
+    route_ids: Vec<String>,
     limit: Option<usize>,
-) -> Result<Vec<super::integration_spool::SpoolDelivery>, String> {
-    integration_ingress_poll_for_state(state.inner(), limit)
+) -> Result<Vec<super::integration_spool::ClaimedDelivery>, String> {
+    let spool = state.integration_spool.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        spool
+            .claim(&route_ids, poll_limit(limit))
+            .map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 pub fn integration_ingress_poll_for_state(
     state: &WorkflowState,
+    route_ids: Vec<String>,
     limit: Option<usize>,
-) -> Result<Vec<super::integration_spool::SpoolDelivery>, String> {
+) -> Result<Vec<super::integration_spool::ClaimedDelivery>, String> {
     state
         .integration_spool
-        .pending(limit.unwrap_or(100).min(500))
+        .claim(&route_ids, poll_limit(limit))
         .map_err(|error| error.to_string())
 }
 
+fn poll_limit(limit: Option<usize>) -> usize {
+    limit.unwrap_or(100).min(500)
+}
+
+/// `false` when the token is no longer the delivery's current claim.
 #[cfg(feature = "tauri-host")]
 #[tauri::command]
 pub async fn integration_ingress_ack(
     state: State<'_, WorkflowState>,
     route_id: String,
     delivery_id: String,
-) -> Result<(), String> {
-    integration_ingress_ack_for_state(state.inner(), route_id, delivery_id)
+    claim_token: String,
+) -> Result<bool, String> {
+    integration_ingress_ack_for_state(state.inner(), route_id, delivery_id, claim_token)
 }
 
 pub fn integration_ingress_ack_for_state(
     state: &WorkflowState,
     route_id: String,
     delivery_id: String,
-) -> Result<(), String> {
+    claim_token: String,
+) -> Result<bool, String> {
     state
         .integration_spool
-        .ack(&route_id, &delivery_id)
+        .ack(&route_id, &delivery_id, &claim_token)
         .map_err(|error| error.to_string())
 }
 
+/// `release` gives the delivery back untried, which charges no attempt.
+/// `false` when the token is no longer the delivery's current claim.
 #[cfg(feature = "tauri-host")]
 #[tauri::command]
 pub async fn integration_ingress_nack(
     state: State<'_, WorkflowState>,
     route_id: String,
     delivery_id: String,
-) -> Result<(), String> {
-    integration_ingress_nack_for_state(state.inner(), route_id, delivery_id)
+    claim_token: String,
+    release: Option<bool>,
+) -> Result<bool, String> {
+    integration_ingress_nack_for_state(state.inner(), route_id, delivery_id, claim_token, release)
 }
 
 pub fn integration_ingress_nack_for_state(
     state: &WorkflowState,
     route_id: String,
     delivery_id: String,
-) -> Result<(), String> {
+    claim_token: String,
+    release: Option<bool>,
+) -> Result<bool, String> {
     state
         .integration_spool
-        .nack(&route_id, &delivery_id)
+        .nack(
+            &route_id,
+            &delivery_id,
+            &claim_token,
+            release.unwrap_or(false),
+        )
         .map_err(|error| error.to_string())
 }
 
-/// One page of dead letters (ADR-0175). The spool answers its newest 500
-/// at most and the page walks them.
+/// One page of a route's dead letters (ADR-0175).
 #[cfg(feature = "tauri-host")]
 #[tauri::command]
 pub async fn integration_ingress_deadletters(
     state: State<'_, WorkflowState>,
+    route_id: String,
     page_size: Option<u32>,
     page_token: Option<String>,
-) -> Result<cognia_problem::paging::Page<super::integration_spool::SpoolDeadLetter>, String> {
+) -> Result<super::integration_spool::SpoolDeadLetterPage, String> {
     let page = cognia_problem::paging::PageRequest::from_parts(page_size, page_token.as_deref())
         .map_err(|error| error.to_string())?;
     let spool = state.integration_spool.clone();
-    let all = tauri::async_runtime::spawn_blocking(move || {
-        spool.deadletters(500).map_err(|error| error.to_string())
+    tauri::async_runtime::spawn_blocking(move || {
+        spool
+            .deadletters(&route_id, &page)
+            .map_err(|error| error.to_string())
     })
     .await
-    .map_err(|error| error.to_string())??;
-    cognia_problem::paging::Page::slice_all(all, &page, 100).map_err(|error| error.to_string())
+    .map_err(|error| error.to_string())?
 }
 
 pub fn integration_ingress_deadletters_for_state(
     state: &WorkflowState,
-    limit: Option<usize>,
-) -> Result<Vec<super::integration_spool::SpoolDeadLetter>, String> {
-    state
-        .integration_spool
-        .deadletters(limit.unwrap_or(100).min(500))
-        .map_err(|error| error.to_string())
+    route_id: String,
+    page: &cognia_problem::paging::PageRequest,
+) -> Result<super::integration_spool::SpoolDeadLetterPage, super::integration_spool::SpoolError> {
+    state.integration_spool.deadletters(&route_id, page)
 }
 
 #[cfg(feature = "tauri-host")]
@@ -430,7 +439,7 @@ pub async fn integration_ingress_requeue(
     state: State<'_, WorkflowState>,
     route_id: String,
     delivery_id: String,
-) -> Result<bool, String> {
+) -> Result<super::integration_spool::RequeueOutcome, String> {
     let spool = state.integration_spool.clone();
     tauri::async_runtime::spawn_blocking(move || {
         spool
@@ -445,7 +454,7 @@ pub fn integration_ingress_requeue_for_state(
     state: &WorkflowState,
     route_id: String,
     delivery_id: String,
-) -> Result<bool, String> {
+) -> Result<super::integration_spool::RequeueOutcome, String> {
     state
         .integration_spool
         .requeue(&route_id, &delivery_id)
@@ -659,12 +668,21 @@ mod tests {
             attempts: 0,
         };
         state.integration_spool.enqueue(&row).unwrap();
+        let waiting = || {
+            integration_ingress_deadletters_for_state(
+                &state,
+                row.route_id.clone(),
+                &Default::default(),
+            )
+            .unwrap()
+            .waiting
+        };
         for purge in [None, Some(false)] {
             integration_ingress_unregister_for_state(&state, row.route_id.clone(), purge).unwrap();
-            assert_eq!(state.integration_spool.pending(10).unwrap().len(), 1);
+            assert_eq!(waiting(), 1);
         }
         integration_ingress_unregister_for_state(&state, row.route_id.clone(), Some(true)).unwrap();
-        assert!(state.integration_spool.pending(10).unwrap().is_empty());
+        assert_eq!(waiting(), 0);
         integration_ingress_unregister_for_state(&state, row.route_id.clone(), Some(true)).unwrap();
     }
 
@@ -729,6 +747,47 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("unsupported kind"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn file_watch_commands_name_a_watch_by_workflow_and_node() {
+        let dir = tempfile::tempdir().unwrap();
+        let (state, _) = WorkflowState::open_in_memory_for_testing();
+        for workflow_id in ["wf", "copy"] {
+            workflow_register_trigger_for_state(
+                &state,
+                RegisterTriggerInput {
+                    trigger_id: "node".into(),
+                    workflow_id: workflow_id.into(),
+                    kind: "trigger.file.watch".into(),
+                    enabled: true,
+                    file_watch_root: Some(dir.path().display().to_string()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        }
+        assert_eq!(state.file_watch.len(), 2);
+        workflow_unregister_trigger_for_state(&state, "copy".into(), "node".into()).unwrap();
+        assert_eq!(state.file_watch.len(), 1);
+
+        // Taken by a run after the watch was removed: the next one waits for it.
+        let ack = |answer| {
+            let input = json!({ "workflowId": "copy", "triggerId": "node" });
+            let mut input = input.as_object().unwrap().clone();
+            input.extend(serde_json::from_value::<serde_json::Map<_, _>>(answer).unwrap());
+            let input = serde_json::from_value(input.into()).unwrap();
+            workflow_file_watch_ack_for_state(&state, input).unwrap();
+        };
+        let held = |workflow_id| {
+            let key = FileWatchKey::new(workflow_id, "node");
+            state.mirror.file_watch_run(&key).unwrap()
+        };
+        ack(json!({ "state": "admitted", "occurrenceKey": "o1", "runId": "r1" }));
+        assert_eq!(held("copy"), Some(("r1".into(), false)));
+        assert_eq!(held("wf"), None);
+        ack(json!({ "state": "ended", "runId": "r1" }));
+        assert_eq!(held("copy"), None);
     }
 
     #[test]

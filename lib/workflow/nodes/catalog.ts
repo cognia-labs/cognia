@@ -115,7 +115,14 @@ const ENTRIES: Partial<Record<WorkflowNodeKind, Omit<NodeCatalogEntry, "kind" | 
             "manual",
           ],
         },
-        cooldownMs: { type: "integer", title: "Cooldown (ms)", minimum: 0, default: 2000 },
+        cooldownMs: {
+          type: "integer",
+          title: "Cooldown (ms)",
+          minimum: 0,
+          default: 2000,
+          description:
+            "Minimum time between two events this trigger hands to the workflow. Empty is 2000, 0 is no pause.",
+        },
       },
     },
   },
@@ -146,7 +153,14 @@ const ENTRIES: Partial<Record<WorkflowNodeKind, Omit<NodeCatalogEntry, "kind" | 
           items: { type: "string" },
         },
         projectId: { type: "string", format: "expression", title: "Only this workspace" },
-        cooldownMs: { type: "integer", title: "Cooldown (ms)", minimum: 0, default: 2000 },
+        cooldownMs: {
+          type: "integer",
+          title: "Cooldown (ms)",
+          minimum: 0,
+          default: 2000,
+          description:
+            "Minimum time between two events this trigger hands to the workflow. Empty is 2000, 0 is no pause.",
+        },
       },
     },
   },
@@ -181,7 +195,14 @@ const ENTRIES: Partial<Record<WorkflowNodeKind, Omit<NodeCatalogEntry, "kind" | 
             "Off by default. The text is your clipboard, and it still passes the redaction gate.",
           default: false,
         },
-        cooldownMs: { type: "integer", title: "Cooldown (ms)", minimum: 0, default: 2000 },
+        cooldownMs: {
+          type: "integer",
+          title: "Cooldown (ms)",
+          minimum: 0,
+          default: 2000,
+          description:
+            "Minimum time between two events this trigger hands to the workflow. Empty is 2000, 0 is no pause.",
+        },
       },
     },
   },
@@ -218,14 +239,21 @@ const ENTRIES: Partial<Record<WorkflowNodeKind, Omit<NodeCatalogEntry, "kind" | 
         projectId: { type: "string", format: "expression", title: "Only this workspace" },
         agentId: { type: "string", format: "expression", title: "Only this agent" },
         keyPrefix: { type: "string", format: "expression", title: "Key starts with" },
-        cooldownMs: { type: "integer", title: "Cooldown (ms)", minimum: 0, default: 2000 },
+        cooldownMs: {
+          type: "integer",
+          title: "Cooldown (ms)",
+          minimum: 0,
+          default: 2000,
+          description:
+            "Minimum time between two events this trigger hands to the workflow. Empty is 2000, 0 is no pause.",
+        },
       },
     },
   },
   "trigger.file.watch": {
     label: "On file changed",
     description:
-      "Fires when a file changes under a watched directory. Stays muted for the whole run it starts, so a workflow that writes files cannot re-trigger itself.",
+      "Fires once for the files that changed together under a watched directory. It waits while the run it started is going, so a workflow that writes files does not keep starting itself.",
     iconName: "FolderSync",
     keywords: ["file", "watch", "changed", "directory", "folder", "fs", "monitor"],
     desktopOnly: true,
@@ -244,10 +272,23 @@ const ENTRIES: Partial<Record<WorkflowNodeKind, Omit<NodeCatalogEntry, "kind" | 
           type: "array",
           title: "Only these paths",
           items: { type: "string" },
-          description: "Globs relative to the root, such as src/**/*.ts. Empty watches everything.",
+          description:
+            "Globs relative to the root, such as src/**/*.ts. * and ? stay inside one name, ** spans directories. Empty watches everything.",
         },
-        ignoreGlobs: { type: "array", title: "Ignore these paths", items: { type: "string" } },
-        respectGitignore: { type: "boolean", title: "Honour .gitignore", default: true },
+        ignoreGlobs: {
+          type: "array",
+          title: "Ignore these paths",
+          items: { type: "string" },
+          description:
+            "The same kind of patterns. Name what the workflow writes itself here, and its own output never starts it.",
+        },
+        respectGitignore: {
+          type: "boolean",
+          title: "Honour .gitignore",
+          description:
+            "Every .gitignore in the directory counts and, inside a repository, those above it.",
+          default: true,
+        },
         events: {
           type: "array",
           title: "Only these events",
@@ -258,13 +299,17 @@ const ENTRIES: Partial<Record<WorkflowNodeKind, Omit<NodeCatalogEntry, "kind" | 
         debounceMs: {
           type: "integer",
           title: "Debounce (ms)",
+          description:
+            "How long nothing may change before it fires. While files keep changing it still fires, after ten times this, but at least 5 seconds and at most 5 minutes.",
           minimum: 50,
           maximum: 60000,
           default: 250,
         },
         settleMs: {
           type: "integer",
-          title: "Quiet needed before re-arming (ms)",
+          title: "Quiet needed after a run (ms)",
+          description:
+            "When the run has ended and nothing changed for this long, changes that somebody else made meanwhile start one more run. So do changes that may be the run's own, and the run they start is the last one for such changes.",
           minimum: 0,
           maximum: 600000,
           default: 2000,
@@ -272,12 +317,14 @@ const ENTRIES: Partial<Record<WorkflowNodeKind, Omit<NodeCatalogEntry, "kind" | 
         catchUpOnStart: {
           type: "boolean",
           title: "Report changes made while the app was closed",
-          description: "One summary event with a count, never a replay. Off by default.",
+          description:
+            "One event at the start, with how many files were created, modified and deleted and up to 100 of their paths. For this the app remembers a list of the watched files, up to 50,000. Turning it on takes the first list and reports nothing. Off by default.",
           default: false,
         },
         maxFiresPerMinute: {
           type: "integer",
           title: "Fires per minute",
+          description: "Changes past this wait and fire together later.",
           minimum: 1,
           maximum: 600,
           default: 30,

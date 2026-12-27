@@ -753,6 +753,7 @@
       }
     },
     "characterId": {
+      "hint": "可选。只有由该角色接待的会话中的消息才会启动工作流。",
       "label": "角色（可选）"
     },
     "conversationKey": {
@@ -966,7 +967,7 @@
   },
   "desktopEventTrigger": {
     "cooldownMs": {
-      "hint": "本工作流两次触发之间的最短间隔——防止工作流自身的桌面操作再次触发它。",
+      "hint": "这个触发器先后两次把事件交给工作流的最短间隔，0 表示不间隔。工作流自身的桌面步骤引起的事件始终会被跳过。",
       "label": "冷却时间（毫秒）"
     },
     "desktopOnly": "Windows 支持下列全部事件。macOS 支持焦点和文本选区变化。",
@@ -1245,6 +1246,24 @@
         "placeholder": "wf_…"
       }
     }
+  },
+  "fileWatch": {
+    "failed": "目录没有被监听：{error}",
+    "notWatched": "这里还没有开始监听。工作流已发布、触发器没有暂停并且在本机运行时才会监听。",
+    "pairedHost": "这个目录由你配对的 Host 监听。",
+    "problem": {
+      "deletions-unknown": "系统丢弃了部分变化，当时删除了哪些文件无法得知。",
+      "events-lost": "系统丢弃了部分变化，正在比对目录找出它们。",
+      "listing-failed": "文件清单无法保存，应用关闭期间的变化可能会遗漏。",
+      "not-taken": "工作流还没有接收最近的变化，会再次发送。",
+      "root-missing": "目录不存在或无法打开，恢复后会继续监听。",
+      "too-many-files": "监听的文件超过 50,000 个，无法记住清单，应用关闭期间的变化不会报告。缩小监听范围即可恢复。",
+      "unreadable": "部分文件夹无法读取，其中的变化会遗漏。",
+      "watch-failed": "系统停止了对这个目录的监听，会自动重试。"
+    },
+    "unhosted": "没有 Host 运行这个工作流，因此没有程序监听这个目录。",
+    "waiting": "正在等待它启动的运行结束，期间的变化会在运行结束后判断。",
+    "watching": "正在监听 {root}"
   },
   "genericJson": {
     "errorInvalidJson": "无效的 JSON",
@@ -3358,9 +3377,17 @@
     }
   },
   "webhookBanner": {
-    "desktopOnly": "仅桌面端。Webhook 接收器运行在 Tauri sidecar 中。",
+    "draftPath": "草稿使用的路径是 {path}。发布后地址会移到新路径，上面的地址随即失效。",
+    "failed": "Webhook 注册失败：{error}",
     "loading": "正在加载 Webhook URL…",
-    "saveFirst": "保存工作流以注册 Webhook 并显示其 URL。",
+    "moved": {
+      "body": "{previous} 的端口被其他程序占用，本机的 Webhook 现在监听 {address}。请在仍使用旧地址的发送方中改用新地址。",
+      "title": "Webhook 地址已变更"
+    },
+    "pairedHost": "这个 Webhook 由你配对的 Host 监听。请在那台机器上打开工作流查看地址。",
+    "publishFirst": "发布工作流后才会注册 Webhook 并显示其 URL。",
+    "reach": "只有本机上的程序能访问这个地址，其他位置的发送方需要通过隧道访问。Cognia 重启后地址保持不变。",
+    "unhosted": "没有 Host 运行这个工作流，因此没有程序监听这个 Webhook。",
     "urlLabel": "URL："
   },
   "webhookRespond": {
@@ -3380,7 +3407,7 @@
   },
   "webhookTrigger": {
     "deliveryIdHeader": {
-      "hint": "发送方重试同一次投递时会重复发送的请求头，例如 X-GitHub-Delivery。这样重试的投递不会再次启动运行。留空则读取 Idempotency-Key。",
+      "hint": "发送方重试同一次投递时会重复发送的请求头，例如 X-GitHub-Delivery。重试的投递会并入第一次投递的运行，并得到相同的回复。留空则读取 Idempotency-Key。请求没有这个请求头，或值超过 256 个字符时，每次都会启动新的运行。响应的 X-Cognia-Delivery 头会标明 new、duplicate 或 no-id。",
       "label": "投递 ID 请求头（可选）",
       "placeholder": "X-GitHub-Delivery"
     },
@@ -3403,9 +3430,14 @@
       "label": "响应状态码"
     },
     "responseTemplate": {
-      "hint": "可选。默认为工作流运行 ID。",
-      "label": "响应正文模板",
-      "placeholder": "'{ \"ok\": true, \"runId\": \"{{ $run.id }}\" }'"
+      "hint": "可选。按原文发送，不解析表达式。留空则返回包含运行 ID 的 JSON。如果触发器通向“Webhook 响应”节点，只有运行成功但没有经过该节点时才会发送它。",
+      "label": "响应正文",
+      "placeholder": "'{ \"ok\": true }'"
+    },
+    "responseTimeoutMs": {
+      "hint": "请求为这个触发器通向的“Webhook 响应”节点保持打开的时间。接受请求最多另需 {admission} 秒，因此调用方最多等待 {total} 秒。届时运行仍未结束，则返回 504 和运行 ID，运行会继续。如果运行先失败或被取消，则返回 502。",
+      "hintUnused": "这个触发器没有通向任何已启用的“Webhook 响应”节点。请求在运行被接受后立即得到响应，最多需要 {admission} 秒，这里的时间不起作用。",
+      "label": "等待回复的时间（毫秒）"
     }
   },
   "workflowCompletedTrigger": {
@@ -3567,7 +3599,7 @@
     },
     "cooldownMs": {
       "label": "冷却（毫秒）",
-      "hint": "同一工作流两次触发之间的最短间隔。"
+      "hint": "这个触发器先后两次把事件交给工作流的最短间隔，0 表示不间隔。工作流自己做出的变更始终会被跳过。"
     }
   },
   "schemaForm": {

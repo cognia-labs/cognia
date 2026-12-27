@@ -24,7 +24,7 @@ description: n8n-style visual orchestration layer — wire characters, teams, sk
     hint="7 categories · trigger / action / ai / flow / data / io / annotation (+pattern→action)"
   />
   <Stat label="Execution" value="Authority + orchestrator" hint="immutable formal runs · draft preview/test" />
-  <Stat label="Built-in templates" value="22" hint="10 seed · 4 advanced pack · 8 GitHub Delivery" />
+  <Stat label="Built-in templates" value="16" hint="10 core · 6 advanced" />
   <Stat
     label="Dexie tables"
     value="13"
@@ -118,7 +118,7 @@ Each card is a documentation page with line-accurate internals. Read the per-mod
   <Card title="Node system & executors" href="./node-system" description="The kind@typeVersion registry, catalog metadata, per-kind Zod param schemas, validation, and the action/flow/data/io built-in executor families" />
   <Card title="AI & pattern nodes" href="./ai-pattern-nodes" description="ai.prompt / classify / extract / embed internals (LLM client, structured output, fall-open) and the 6 synthesizer-only Ultracode pattern.* nodes" />
   <Card title="Runtime execution engine" href="./runtime-execution" description="runWorkflow pipeline, Kahn topo-sort with back-edges, retry/timeout step executor, the durable event log, idempotency, concurrency control, long steps, run-single-node, crash recovery, and the run state machine" />
-  <Card title="Triggers & Rust backend" href="./triggers-rust" description="The 5-way trigger taxonomy, the TS bridges, the in-process cron daemon, the HMAC webhook router, and the SQLite run mirror" />
+  <Card title="Triggers & Rust backend" href="./triggers-rust" description="Every trigger kind and who fires it, the TS bridges, the in-process cron daemon, the HMAC webhook router, and the SQLite run mirror" />
   <Card title="UI, library & runs" href="./ui-runs" description="The 3-pane editor shell, the Config/Input/Output NDV inspector, the 6-tab right sidebar, the folder-aware library, and the Gantt run history" />
 </Cards>
 
@@ -131,12 +131,12 @@ Each card is a documentation page with line-accurate internals. Read the per-mod
 | RAG-backed FAQ reply               | `trigger.chat.message` → `retrieval.search` → `ai.prompt` → `action.character.send`   |
 | Webhook bridge                     | `trigger.webhook` → `ai.extract` → `io.webhook.respond`                               |
 | Complex aggregation                | `flow.split` → N× `ai.prompt` → `flow.join` → `data.template`                         |
-| GitHub PR auto-review              | `trigger.github.webhook` → `ai.prompt` → `action.github.reviewPr`                     |
+| GitHub PR summary to a chat         | `trigger.integration.event` (`pull_request.opened`) → `ai.prompt` → `action.connector.send` |
 | Multi-character orchestration      | `action.team.run` drives the agent-team lifecycle                                     |
 
 ## Trigger taxonomy (hybrid distribution)
 
-All five trigger paths fan into one TS chokepoint — `trigger-bridge.ts:43 dispatchTrigger` → `runWorkflow`.
+All 18 trigger kinds fan into one TS chokepoint, `dispatchTrigger` in `trigger-bridge.ts`, which starts the published version. These are the most used ones; [Triggers & Rust backend](./triggers-rust#trigger-taxonomy) lists every kind.
 
 | Trigger                     | Fired by              | Path                                                                                 |
 | --------------------------- | --------------------- | ------------------------------------------------------------------------------------ |
@@ -145,6 +145,7 @@ All five trigger paths fan into one TS chokepoint — `trigger-bridge.ts:43 disp
 | `trigger.webhook`           | **Rust** axum         | `webhook_router.rs:292` HMAC → emit → bridge (desktop only)                           |
 | `trigger.connector.inbound` | TS hook               | `ConnectorBus` → `findMatchingWorkflows` → `dispatchTrigger`                          |
 | `trigger.chat.message`      | TS hook               | `lib/db/messages.ts` → `findMatchingWorkflows` → `dispatchTrigger`                    |
+| `trigger.integration.event` | TS hook               | an event of a connected integration (GitHub and others) → `lib/integrations/events.ts` → `dispatchTrigger` |
 
 See [Triggers & Rust backend](./triggers-rust) for the full plumbing.
 

@@ -96,7 +96,7 @@ Each kind owns a Zod schema validating `node.data.params`; all errors surface as
 | `KNOWN_KINDS` | L492 | Kinds with a concrete schema. |
 | `paramsSchemaFor(kind)` | L499-501 | Fallback permissive `z.record(z.string(), z.unknown())`. |
 
-GitHub Delivery and Desktop Automation now have concrete schemas in this registry, even though their executors live outside `built-ins.ts`. The remaining permissive family is the 6 synthesizer-only `pattern.*` nodes, whose params are emitted by the orchestration synthesizer instead of edited directly.
+Desktop Automation has concrete schemas in this registry, even though its executors live outside `built-ins.ts`. The remaining permissive family is the 6 synthesizer-only `pattern.*` nodes, whose params are emitted by the orchestration synthesizer instead of edited directly.
 
 ```ts
 // lib/workflow/nodes/params-schemas.ts — flow.loop is a container sub-canvas
@@ -212,7 +212,7 @@ execute: async (ctx) => {
 | `action.mcp.invokeTool` | L1700 | Call an MCP tool. |
 | `action.plugin.invoke` | L1777 | Call a plugin-exposed action. |
 
-> The 13 `action.github.*` kinds were provided by the github-delivery plugin and were **removed in 2026-07** along with it (ADR-0018). The 12 desktop kinds + `trigger.desktop.event` live in `desktop.ts`; `action.system.terminal` lives in `terminal.ts`.
+> The 13 `action.github.*` kinds and `trigger.github.webhook` were provided by the bundled github-delivery plugin and were **removed in 0.2.0** along with it (ADR-0018); the editor marks saved nodes of those kinds as removed. The 12 desktop kinds + `trigger.desktop.event` live in `desktop.ts`; `action.system.terminal` lives in `terminal.ts`.
 
 ### AI primitives (summary — full detail on the sibling page)
 
@@ -238,7 +238,7 @@ Registers 12 desktop executors + `trigger.desktop.event`, each wrapping a deskto
 | windowClose | L223 | windowResize | L236 |
 | wait (poll, abort-aware) | L262 | `trigger.desktop.event` (passthrough) | L285 |
 
-`trigger.desktop.event` is a runtime passthrough; real UIA firing happens via the Rust trigger bridge. Its params schema still constrains `kinds` to the supported UIA event kinds. `invokePattern` values are aligned with the automation `PatternKind` wire values such as `invoke`, `toggle`, and `expandCollapse`.
+`trigger.desktop.event` is a runtime passthrough; the native listener hands its events to `desktop-event-trigger.ts`, which starts the published workflows that match (see [Triggers](./triggers-rust#trigger-taxonomy)). Its params schema still constrains `kinds` to the supported UIA event kinds. `invokePattern` values are aligned with the automation `PatternKind` wire values such as `invoke`, `toggle`, and `expandCollapse`.
 
 ## Terminal node (`lib/terminal/workflow-nodes/dock.ts`)
 

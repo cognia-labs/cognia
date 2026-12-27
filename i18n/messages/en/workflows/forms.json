@@ -753,6 +753,7 @@
       }
     },
     "characterId": {
+      "hint": "Optional. Only messages in conversations this character answers start the workflow.",
       "label": "Character (optional)"
     },
     "conversationKey": {
@@ -966,7 +967,7 @@
   },
   "desktopEventTrigger": {
     "cooldownMs": {
-      "hint": "Minimum time between fires for this workflow — guards against the workflow's own desktop actions re-triggering it.",
+      "hint": "Minimum time between two events this trigger hands to the workflow. 0 is no pause. What the workflow's own desktop steps cause is skipped either way.",
       "label": "Cooldown (ms)"
     },
     "desktopOnly": "Windows supports all listed events. macOS supports focus and text selection changes.",
@@ -1245,6 +1246,24 @@
         "placeholder": "wf_…"
       }
     }
+  },
+  "fileWatch": {
+    "failed": "The directory is not watched: {error}",
+    "notWatched": "Nothing is watched here yet. Watching starts when the workflow is published, this trigger is not paused and the runs stay on this computer.",
+    "pairedHost": "The Host you are paired with watches this directory.",
+    "problem": {
+      "deletions-unknown": "The system dropped some changes. Files deleted at that moment are not known.",
+      "events-lost": "The system dropped some changes. The directory is being compared to find them.",
+      "listing-failed": "The list of files could not be saved. Changes made while the app is closed may be missing.",
+      "not-taken": "The workflow has not taken the last changes yet. They are offered again.",
+      "root-missing": "The directory is gone or cannot be opened. Watching goes on when it is back.",
+      "too-many-files": "More than 50,000 files are watched, too many to remember. Changes made while the app is closed are not reported. Watch fewer paths to change that.",
+      "unreadable": "Some folders could not be read. Changes in them are missing.",
+      "watch-failed": "The system stopped watching this directory. It is tried again automatically."
+    },
+    "unhosted": "No Host runs this workflow, so nothing watches this directory.",
+    "waiting": "Waits for the run it started. Changes made meanwhile are judged when that run has ended.",
+    "watching": "Watches {root}"
   },
   "genericJson": {
     "errorInvalidJson": "Invalid JSON",
@@ -3358,9 +3377,17 @@
     }
   },
   "webhookBanner": {
-    "desktopOnly": "Desktop only. The webhook receiver runs inside the Tauri sidecar.",
+    "draftPath": "The draft uses the path {path}. The address moves there when you publish, and the one above stops working.",
+    "failed": "The webhook could not be registered: {error}",
     "loading": "Loading webhook URL…",
-    "saveFirst": "Save the workflow to register the webhook and reveal its URL.",
+    "moved": {
+      "body": "Another program took the port of {previous}. This computer's webhooks now listen at {address}. Change the address in everything that still calls the old one.",
+      "title": "Webhook address changed"
+    },
+    "pairedHost": "This webhook listens on the Host you are paired with. Open the workflow there to see its address.",
+    "publishFirst": "Publish the workflow to register the webhook and see its URL.",
+    "reach": "Only programs on this computer can reach this address. A sender elsewhere needs a tunnel to it. The address stays the same when Cognia restarts.",
+    "unhosted": "No Host runs this workflow, so nothing listens for this webhook.",
     "urlLabel": "URL: "
   },
   "webhookRespond": {
@@ -3380,7 +3407,7 @@
   },
   "webhookTrigger": {
     "deliveryIdHeader": {
-      "hint": "A header the sender repeats when it retries a delivery, such as X-GitHub-Delivery. A retried delivery then does not start a second run. Leave blank to read Idempotency-Key.",
+      "hint": "A header the sender repeats when it retries a delivery, such as X-GitHub-Delivery. A retried delivery joins the run of the first one and gets the same reply. Leave blank to read Idempotency-Key. A request without this header, or with a value over 256 characters, always starts a new run. The X-Cognia-Delivery header of the answer says new, duplicate or no-id.",
       "label": "Delivery ID header (optional)",
       "placeholder": "X-GitHub-Delivery"
     },
@@ -3403,9 +3430,14 @@
       "label": "Response status"
     },
     "responseTemplate": {
-      "hint": "Optional. Defaults to the workflow run id.",
-      "label": "Response body template",
-      "placeholder": "'{ \"ok\": true, \"runId\": \"{{ $run.id }}\" }'"
+      "hint": "Optional. Sent as written, without expressions. If left blank, the answer is JSON with the run id. When the trigger leads to a \"Webhook respond\" step, this is sent only if the run succeeds without reaching it.",
+      "label": "Response body",
+      "placeholder": "'{ \"ok\": true }'"
+    },
+    "responseTimeoutMs": {
+      "hint": "How long a request stays open for the \"Webhook respond\" step this trigger leads to. Accepting the request can take up to {admission} seconds more, so a caller waits {total} seconds at most. If the run is still going then, the answer is 504 with the run id, and the run goes on. If the run fails or is cancelled first, the answer is 502.",
+      "hintUnused": "This trigger leads to no enabled \"Webhook respond\" step. Requests are answered as soon as the run is accepted, which takes {admission} seconds at most, and this time is not used.",
+      "label": "Wait for the reply (ms)"
     }
   },
   "workflowCompletedTrigger": {
@@ -3567,7 +3599,7 @@
     },
     "cooldownMs": {
       "label": "Cooldown (ms)",
-      "hint": "Minimum time between fires for the same workflow."
+      "hint": "Minimum time between two events this trigger hands to the workflow. 0 is no pause. Changes the workflow makes itself are skipped either way."
     }
   },
   "schemaForm": {

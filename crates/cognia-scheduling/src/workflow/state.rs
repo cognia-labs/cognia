@@ -19,17 +19,12 @@ pub struct WorkflowState {
     pub webhook: WebhookRouter,
     pub file_watch: FileWatchDaemon,
     pub integration_spool: std::sync::Arc<IntegrationSpool>,
-    /// Kept so `workflow_register_trigger` can hand it to a new file watch.
-    /// The cron daemon and the webhook router each captured their own copy at
-    /// construction; a file watch is built per registration, so the state has
-    /// to hold one.
-    pub emitter: Arc<dyn TriggerEmitter>,
 }
 
 impl WorkflowState {
     /// Open the mirror DB and wire the cron daemon + webhook router. Does NOT
     /// spawn the daemons' loops — callers run `cron.clone().spawn()` and
-    /// `webhook.start(emitter, port)` once after this so they run once per
+    /// `webhook.launch(emitter, port_file)` once after this so they run once per
     /// process.
     pub fn open(
         mirror_path: PathBuf,
@@ -39,13 +34,13 @@ impl WorkflowState {
         let mirror = Arc::new(RunMirror::open(mirror_path)?);
         let cron = CronDaemon::new(emitter.clone());
         let webhook = WebhookRouter::with_integration_spool(integration_spool.clone());
+        let file_watch = FileWatchDaemon::new(mirror.clone(), emitter);
         Ok(Self {
             mirror,
             cron,
             webhook,
-            file_watch: FileWatchDaemon::new(),
+            file_watch,
             integration_spool,
-            emitter,
         })
     }
 
@@ -63,14 +58,14 @@ impl WorkflowState {
         let cron = CronDaemon::new(emitter.clone());
         let integration_spool = std::sync::Arc::new(IntegrationSpool::open_in_memory());
         let webhook = WebhookRouter::with_integration_spool(integration_spool.clone());
+        let file_watch = FileWatchDaemon::new(mirror.clone(), emitter);
         (
             Self {
                 mirror,
                 cron,
                 webhook,
-                file_watch: FileWatchDaemon::new(),
+                file_watch,
                 integration_spool,
-                emitter,
             },
             recorder,
         )

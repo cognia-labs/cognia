@@ -149,18 +149,74 @@ export async function unregisterTrigger(workflowId: string, triggerId: string): 
   await requiredInvoke("workflow_unregister_trigger", { workflowId, triggerId })
 }
 
+/** A time (epoch ms) in which a run may have written files itself. */
+export interface RunWriteWindow {
+  from: number
+  to: number
+  /** The absolute paths it wrote, when they are known exactly. */
+  paths?: string[]
+}
+
+/** What became of an occurrence a file watch offered, or of the run it started. */
+export type FileWatchAnswer =
+  /** A run has it. No `runId` when it runs on another Host. */
+  | { state: "admitted"; occurrenceKey: string; runId?: string }
+  /** Nothing runs for it, and offering it again would not change that. */
+  | { state: "skipped"; occurrenceKey: string }
+  /** The run is over. No `writes` when its steps are not known. */
+  | { state: "ended"; runId: string; writes?: RunWriteWindow[] }
+
 /**
- * Tell the file-watch daemon the run it started has finished.
- *
- * Half of what the mute needs; the daemon also waits for `settleMs` of quiet,
- * so a run whose writes are still landing keeps its own watch muted even after
- * this returns. `safeInvoke` no-ops off Tauri, and the daemon's mute timeout
- * covers a lost ack, so a failure here costs a late re-arm rather than a
- * stuck trigger.
+ * Answer the file-watch daemon. It offers an occurrence until it is answered
+ * and asks every minute about a run it has not heard the end of, so a lost
+ * answer costs time and nothing else.
  */
-export async function ackFileWatch(workflowId: string, triggerId: string): Promise<void> {
-  // The daemon mute timeout re-arms a watch even if this acknowledgement is lost.
-  await safeInvoke("workflow_file_watch_ack", { workflowId, triggerId })
+export async function ackFileWatch(
+  workflowId: string,
+  triggerId: string,
+  answer: FileWatchAnswer
+): Promise<void> {
+  // The daemon asks again when this is lost.
+  await safeInvoke("workflow_file_watch_ack", { input: { workflowId, triggerId, ...answer } })
+}
+
+/** Why a file watch may be missing changes. */
+export type FileWatchProblemCode =
+  | "watch-failed"
+  | "root-missing"
+  | "events-lost"
+  | "too-many-files"
+  | "unreadable"
+  | "deletions-unknown"
+  | "not-taken"
+  | "listing-failed"
+
+/**
+ * How a file watch is doing. The daemon sends it whenever it changes, when the
+ * watch is registered again, and every minute while the watch waits for a run.
+ */
+export interface FileWatchStatus {
+  workflowId: string
+  triggerId: string
+  /** The directory watched, resolved. */
+  root: string
+  /** The run whose end the watch waits for before it fires again. */
+  runId?: string
+  /** Absent while the watch sees everything. */
+  problem?: { code: FileWatchProblemCode; detail?: string; since: number }
+}
+
+/** Subscribe to file-watch statuses, like {@link listenTriggerEvents}. */
+export async function listenFileWatchStatus(
+  handler: (status: FileWatchStatus) => void
+): Promise<() => void> {
+  const channel = "workflow:file-watch-status"
+  if (!isTauri()) {
+    return subscribeViaTransport(channel, (status) => handler(status as FileWatchStatus))
+  }
+  const mod = await import("@tauri-apps/api/event")
+  const stop = await mod.listen<FileWatchStatus>(channel, (e) => handler(e.payload))
+  return () => safeUnlisten(stop)
 }
 
 /**
@@ -230,8 +286,9 @@ export function pruneNativeWorkflowWaitEvents(now: number): Promise<number | nul
 
 /**
  * Returns the http URL that fires a registered webhook trigger. The Rust
- * router binds to an ephemeral 127.0.0.1 port, so the URL is only known
- * after `register_trigger` has been called for the same workflow and trigger.
+ * router listens on 127.0.0.1 and keeps its port between starts; a listener
+ * that is still starting is waited for. The path is known once
+ * `register_trigger` has been called for the same workflow and trigger.
  *
  * In web mode (no Tauri) this returns null — the inspector form surfaces
  * a "desktop-only" hint in that case.
@@ -285,7 +342,11 @@ async function subscribeViaTransport(
     }
     return () => undefined
   }
-  return transport.subscribe<unknown>(channel, (payload) => handler(payload))
+  const stop = transport.subscribe<unknown>(channel, (payload) => handler(payload))
+  // Subscribing only asks for the channel. Before the host has answered, what
+  // it emits for a trigger armed right after this would reach nobody.
+  if (hasNativeWorkflowPlane()) await transport.whenSubscribed?.([channel])
+  return stop
 }
 
 /**

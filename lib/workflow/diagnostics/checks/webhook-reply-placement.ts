@@ -1,12 +1,12 @@
 /**
  * Webhook-reply placement check.
  *
- * A workflow with an `io.webhook.respond` node asks the receiver to hold the
- * inbound request open until the run replies. Only the Host that received the
- * request holds that connection, so a run that needs a dynamic reply is always
- * admitted on the ingress Host (`dispatchPlacedWorkflowTrigger` overrides the
- * Run Policy for it). A pin to another Host can therefore never be honoured for
- * those runs; refusing it here is what keeps the setting from silently lying.
+ * A webhook trigger that leads to an `io.webhook.respond` step asks the receiver
+ * to hold the inbound request open until the run replies. Only the Host that
+ * received the request holds that connection, so such a run is always admitted
+ * on the ingress Host (`dispatchPlacedWorkflowTrigger` overrides the Run Policy
+ * for it). A pin to another Host can therefore never be honoured for those
+ * runs; refusing it here is what keeps the setting from silently lying.
  *
  * `colocate` and `auto` stay allowed (auto resolves to the ingress Host for a
  * held request), and so does a pin to `local` or to this Host's own ref. The
@@ -14,6 +14,7 @@
  */
 
 import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
+import { webhookReplyNodesOf } from "@/lib/workflow/definition/webhook-reply"
 import { isLocalWorkflowHostRef } from "@/lib/workflow/runtime/local-host-ref"
 import { makeDiagnostic } from "../diagnostic-id"
 import type { Diagnostic } from "../types"
@@ -24,20 +25,15 @@ export function checkWebhookReplyPlacement(
 ): Diagnostic[] {
   const runOn = wf.settings?.runOn
   if (runOn?.mode !== "pinned" || isLocalWorkflowHostRef(runOn.ref, localHostRef)) return []
-  // The same predicate the trigger sync uses to ask the router to hold the
-  // request: any reply node, and a webhook trigger that is actually armed.
-  const receivesWebhooks = wf.nodes.some(
-    (node) => node.type === "trigger.webhook" && !node.data?.disabled
+  const replyIds = new Set(
+    wf.nodes.flatMap((node) => webhookReplyNodesOf(wf, node.id).map((reply) => reply.id))
   )
-  if (!receivesWebhooks) return []
-  return wf.nodes
-    .filter((node) => node.type === "io.webhook.respond")
-    .map((node) =>
-      makeDiagnostic({
-        severity: "error",
-        code: "webhookReplyPinnedRemote",
-        nodeId: node.id,
-        messageParams: { ref: runOn.ref },
-      })
-    )
+  return [...replyIds].map((nodeId) =>
+    makeDiagnostic({
+      severity: "error",
+      code: "webhookReplyPinnedRemote",
+      nodeId,
+      messageParams: { ref: runOn.ref },
+    })
+  )
 }

@@ -55,12 +55,7 @@ jest.mock("@/lib/thread-handoff/delivery", () => ({
 jest.mock("@/lib/placement/host-dispatch-runtime", () => ({
   installHostDispatchRuntime: () => ({ stop: jest.fn() }),
 }))
-jest.mock("@/lib/db/workflows", () => ({ listWorkflows: jest.fn() }))
-jest.mock("@/lib/db/workflow-deployments", () => ({ resolveWorkflowDeployment: jest.fn() }))
-jest.mock("@/lib/workflow/runtime/webhook-bridge", () => ({
-  syncWorkflowTriggers: jest.fn(),
-  unsyncWorkflowTriggers: jest.fn(),
-}))
+jest.mock("../arm-workflow-triggers", () => ({ armWorkflowTriggers: jest.fn() }))
 jest.mock("@/lib/workflow/runtime/resume-controller", () => ({
   resumeInFlightRuns: jest.fn(),
   registerRunRecoveryOwner: jest.fn(() => jest.fn()),
@@ -69,9 +64,8 @@ jest.mock("@/lib/templates/runtime", () => ({
   getTemplateRuntime: () => ({ service: { hydrateCatalog: mockHydrateCatalog } }),
 }))
 const mockHydrateCatalog = jest.fn()
-import { listWorkflows } from "@/lib/db/workflows"
-import { resolveWorkflowDeployment } from "@/lib/db/workflow-deployments"
-import { syncWorkflowTriggers } from "@/lib/workflow/runtime/webhook-bridge"
+import { recordTriggerListener } from "@/lib/workflow/runtime/trigger-registration-health"
+import { armWorkflowTriggers } from "../arm-workflow-triggers"
 import { resumeInFlightRuns } from "@/lib/workflow/runtime/resume-controller"
 import { initIssueEventTrigger } from "@/lib/workflow/runtime/issue-event-trigger"
 import { disposeTriggerSubscriptions } from "@/lib/workflow/runtime/trigger-subscriptions"
@@ -118,18 +112,23 @@ it("cleans up and reports a scheduler installation failure, then recovers on res
   await result.stop()
 })
 
-it("keeps required workflow infrastructure running when individual sync and resume fail", async () => {
+it("keeps required workflow infrastructure running when resuming runs fails", async () => {
   select("workflow-runtime")
-  jest.mocked(listWorkflows).mockResolvedValue([{ id: "bad" }, { id: "good" }] as never)
-  jest
-    .mocked(resolveWorkflowDeployment)
-    .mockImplementation(async (id) => ({ workflow: { id } }) as never)
-  jest.mocked(syncWorkflowTriggers).mockRejectedValueOnce(new Error("bad workflow"))
   jest.mocked(resumeInFlightRuns).mockRejectedValueOnce(new Error("bad run"))
   const result = await bootstrapHeadlessRuntimes(context)
-  expect(syncWorkflowTriggers).toHaveBeenCalledTimes(2)
   expect(result.status()[0]).toMatchObject({ criticality: "required", state: "running" })
   expect(context.log).toHaveBeenCalledWith("warn", expect.stringContaining("bad run"))
+  await result.stop()
+})
+
+it("arms the triggers on a restart, and leaves that to their listener at boot", async () => {
+  select("workflow-runtime")
+  const result = await bootstrapHeadlessRuntimes(context)
+  expect(armWorkflowTriggers).not.toHaveBeenCalled()
+  recordTriggerListener("listening")
+  await expect(result.restart("workflow-runtime")).resolves.toMatchObject({ state: "running" })
+  expect(armWorkflowTriggers).toHaveBeenCalledTimes(1)
+  recordTriggerListener(null)
   await result.stop()
 })
 
@@ -152,7 +151,6 @@ it("fails workflow installation and releases already installed subscriptions", a
 
 it("retries only failed workflow cleanups and blocks reinstallation until they succeed", async () => {
   select("workflow-runtime")
-  jest.mocked(listWorkflows).mockResolvedValue([])
   const result = await bootstrapHeadlessRuntimes(context)
   jest
     .mocked(disposePluginTriggerLifecycle)
@@ -174,7 +172,6 @@ it("retries only failed workflow cleanups and blocks reinstallation until they s
 
 it("retains failed cleanup after a partial workflow installation before allowing another start", async () => {
   select("workflow-runtime")
-  jest.mocked(listWorkflows).mockResolvedValue([])
   jest.mocked(initIssueEventTrigger).mockImplementationOnce(() => {
     throw new Error("installation failed")
   })

@@ -28,7 +28,11 @@ function workflow(
     createdAt: 1,
     updatedAt: 1,
     nodes,
-    edges: [],
+    edges: nodes.some((it) => it.id === "hook")
+      ? nodes
+          .filter((it) => it.type === "io.webhook.respond" && it.id !== "loose")
+          .map((it) => ({ id: `hook-${it.id}`, source: "hook", target: it.id }))
+      : [],
     settings: { ...DEFAULT_WORKFLOW_SETTINGS, runOn },
   }
 }
@@ -76,6 +80,28 @@ describe("checkWebhookReplyPlacement (WF-09)", () => {
         "host_a"
       )
     ).toEqual([])
+    // A reply step this trigger does not lead to, or one that is off.
+    expect(
+      checkWebhookReplyPlacement(
+        workflow(pinned, [
+          node("hook", "trigger.webhook"),
+          node("loose", "io.webhook.respond"),
+          node("off", "io.webhook.respond", true),
+        ]),
+        "host_a"
+      )
+    ).toEqual([])
+  })
+
+  it("names a reply step two webhooks share once", () => {
+    const pinned = { mode: "pinned" as const, ref: "host_b" }
+    const wf = workflow(pinned, [
+      node("hook", "trigger.webhook"),
+      node("hook2", "trigger.webhook"),
+      node("reply", "io.webhook.respond"),
+    ])
+    wf.edges.push({ id: "e2", source: "hook2", target: "reply" })
+    expect(checkWebhookReplyPlacement(wf, "host_a")).toHaveLength(1)
   })
 
   it("reaches the Problems panel and the publish gate through the engine", () => {

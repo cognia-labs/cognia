@@ -20,22 +20,12 @@ import {
 import { Field, FieldGroup, patchParam, readNumber, readString } from "./shared"
 import { ModelPicker } from "./shared/entity-picker"
 import { ExpressionField } from "./shared/expression-field"
+import { ListField, readStringList } from "./shared/list-field"
 
 type Params = Record<string, unknown>
 interface ConfigProps {
   params: Params
   onChange: (next: Params) => void
-}
-
-function readList(params: Params, key: string): string {
-  const v = params[key]
-  return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string").join(", ") : ""
-}
-function parseList(raw: string): string[] {
-  return raw
-    .split(",")
-    .map((s) => s.trim())
-    .filter(Boolean)
 }
 
 // ── eval.run ─────────────────────────────────────────────────────────────────
@@ -180,10 +170,10 @@ export function EvalRunConfig({ params, onChange }: ConfigProps) {
         hint={t("scorerIds.hint")}
         name="scorerIds"
       >
-        <Input
+        <ListField
           id="eval-scorers"
-          value={readList(params, "scorerIds")}
-          onChange={(e) => onChange(patchParam(params, "scorerIds", parseList(e.target.value)))}
+          value={readStringList(params, "scorerIds")}
+          onChange={(list) => onChange(patchParam(params, "scorerIds", list))}
           placeholder={t("scorerIds.placeholder")}
         />
       </Field>
@@ -195,10 +185,10 @@ export function EvalRunConfig({ params, onChange }: ConfigProps) {
         />
       </Field>
       <Field label={t("capabilities.label")} htmlFor="eval-caps" name="capabilities">
-        <Input
+        <ListField
           id="eval-caps"
-          value={readList(params, "capabilities")}
-          onChange={(e) => onChange(patchParam(params, "capabilities", parseList(e.target.value)))}
+          value={readStringList(params, "capabilities")}
+          onChange={(list) => onChange(patchParam(params, "capabilities", list))}
         />
       </Field>
     </FieldGroup>

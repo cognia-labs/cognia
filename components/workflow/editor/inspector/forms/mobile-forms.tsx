@@ -20,6 +20,7 @@ import {
   patchParam,
   FieldRow,
 } from "./shared"
+import { ListField, readStringList } from "./shared/list-field"
 import { MobileRoutingFields } from "./form-support"
 import type { ConfigProps } from "./form-support"
 
@@ -117,8 +118,6 @@ export function MobileCameraConfig({ params, onChange }: ConfigProps) {
 
 export function MobileScanBarcodeConfig({ params, onChange }: ConfigProps) {
   const t = useTranslations("workflows.forms.mobileScanBarcode")
-  const raw = params.formats
-  const formats = Array.isArray(raw) ? (raw as string[]).join(", ") : ""
   return (
     <FieldGroup>
       <Field
@@ -127,21 +126,10 @@ export function MobileScanBarcodeConfig({ params, onChange }: ConfigProps) {
         hint={t("formats.hint")}
         name="formats"
       >
-        <Input
+        <ListField
           id="ms-formats"
-          value={formats}
-          onChange={(e) =>
-            onChange(
-              patchParam(
-                params,
-                "formats",
-                e.target.value
-                  .split(",")
-                  .map((s) => s.trim())
-                  .filter(Boolean)
-              )
-            )
-          }
+          value={readStringList(params, "formats")}
+          onChange={(list) => onChange(patchParam(params, "formats", list))}
         />
       </Field>
       <MobileRoutingFields params={params} onChange={onChange} />

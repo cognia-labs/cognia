@@ -10234,6 +10234,8 @@ paths:
                                 - adapterId
                               additionalProperties: false
                         - type: "null"
+                    cancelAffectedWork:
+                      type: boolean
                   required:
                     - operationId
                     - operation
@@ -10434,6 +10436,8 @@ paths:
                       type:
                         - string
                         - "null"
+                    cancelAffectedWork:
+                      type: boolean
                     adminLease:
                       type: string
                   required:
@@ -112219,6 +112223,10 @@ paths:
                   type: string
                   example: ""
                   description: Also accepted as `deliveryId`.
+                claim_token:
+                  type: string
+                  example: ""
+                  description: The `claimToken` integration_ingress_poll answered. Also accepted as `claimToken`.
                 routeId:
                   type: string
                   example: ""
@@ -112227,6 +112235,10 @@ paths:
                   type: string
                   example: ""
                   description: Also accepted as `deliveryId`.
+                claimToken:
+                  type: string
+                  example: ""
+                  description: The `claimToken` integration_ingress_poll answered. Also accepted as `claimToken`.
               additionalProperties: false
               allOf:
                 - anyOf:
@@ -112239,13 +112251,18 @@ paths:
                         - delivery_id
                     - required:
                         - deliveryId
+                - anyOf:
+                    - required:
+                        - claim_token
+                    - required:
+                        - claimToken
       responses:
         "200":
           description: Command completed.
           content:
             application/json:
               schema:
-                type: "null"
+                type: boolean
         "202":
           description: Command is still running under the durable operation ledger. The body is the Operation document.
           content:
@@ -112599,6 +112616,10 @@ paths:
             schema:
               type: object
               properties:
+                route_id:
+                  type: string
+                  example: ""
+                  description: Also accepted as `routeId`.
                 pageSize:
                   type: integer
                   minimum: 1
@@ -112608,7 +112629,17 @@ paths:
                   type: string
                   minLength: 1
                   description: The nextPageToken of the previous page, handed back unchanged.
+                routeId:
+                  type: string
+                  example: ""
+                  description: Also accepted as `routeId`.
               additionalProperties: false
+              allOf:
+                - anyOf:
+                    - required:
+                        - route_id
+                    - required:
+                        - routeId
       responses:
         "200":
           description: Command completed.
@@ -112616,30 +112647,68 @@ paths:
             application/json:
               schema:
                 type: object
-                description: One page of ingress dead letters (ADR-0175 B3). The spool answers its newest 500 at most and the page walks
-                  them. Item shape stays owned by the workflow domain.
+                description: One page of one route's ingress dead letters, the one set aside last first (ADR-0175 B3).
                 required:
                   - items
+                  - total
+                  - waiting
                 properties:
                   items:
                     type: array
                     items:
-                      type:
-                        - object
-                        - array
-                        - string
-                        - number
-                        - boolean
-                        - "null"
-                      x-cognia-opaque-reason: The legacy dispatch seam intentionally carries provider-, plugin-, or bridge-defined JSON. The
-                        command remains contract-covered at the JSON value boundary until its owning domain publishes a
-                        narrower stable wire type.
-                    x-cognia-opaque-reason: The page envelope is the contract; the items are an existing domain collection whose
-                      compatibility remains owned by that domain.
+                      type: object
+                      x-cognia-wire-source: crates/cognia-scheduling/src/workflow/integration_spool.rs SpoolDeadLetter (serde rename_all =
+                        camelCase).
+                      required:
+                        - routeId
+                        - deliveryId
+                        - eventType
+                        - receivedAt
+                        - attempts
+                        - reason
+                        - failedAt
+                        - expiresAt
+                      properties:
+                        routeId:
+                          type: string
+                        deliveryId:
+                          type: string
+                        eventType:
+                          type:
+                            - string
+                            - "null"
+                        receivedAt:
+                          type: string
+                        attempts:
+                          type: integer
+                          minimum: 0
+                          maximum: 255
+                        reason:
+                          type: string
+                          enum:
+                            - attemptsExhausted
+                            - bodyMissing
+                          description: "attemptsExhausted: every attempt to handle it failed. bodyMissing: the stored body is gone, so only the
+                            sender can deliver it again."
+                        failedAt:
+                          type: integer
+                          description: Epoch milliseconds when it was set aside.
+                        expiresAt:
+                          type: integer
+                          description: Epoch milliseconds when it is deleted.
+                      additionalProperties: false
                   nextPageToken:
                     type: string
                     description: Opaque. Hand back unchanged as `pageToken` to read the next page; absent on the last page.
-                x-cognia-schema-owner: integration-ingress
+                  total:
+                    type: integer
+                    minimum: 0
+                    description: All dead letters of the route.
+                  waiting:
+                    type: integer
+                    minimum: 0
+                    description: Deliveries of the route that still wait or are being handled.
+                additionalProperties: false
         "202":
           description: Command is still running under the durable operation ledger. The body is the Operation document.
           content:
@@ -112982,6 +113051,13 @@ paths:
                   type: string
                   minLength: 1
                   description: Also accepted as deliveryId.
+                claim_token:
+                  type: string
+                  minLength: 1
+                  description: The claimToken integration_ingress_poll answered. Also accepted as claimToken.
+                release:
+                  description: Give the delivery back untried, which charges no attempt. Defaults to false.
+                  type: boolean
                 routeId:
                   type: string
                   minLength: 1
@@ -112990,6 +113066,10 @@ paths:
                   type: string
                   minLength: 1
                   description: Also accepted as deliveryId.
+                claimToken:
+                  type: string
+                  minLength: 1
+                  description: The claimToken integration_ingress_poll answered. Also accepted as claimToken.
               additionalProperties: false
               allOf:
                 - anyOf:
@@ -113002,13 +113082,18 @@ paths:
                         - delivery_id
                     - required:
                         - deliveryId
+                - anyOf:
+                    - required:
+                        - claim_token
+                    - required:
+                        - claimToken
       responses:
         "200":
           description: Command completed.
           content:
             application/json:
               schema:
-                type: "null"
+                type: boolean
         "202":
           description: Command is still running under the durable operation ledger. The body is the Operation document.
           content:
@@ -113163,11 +113248,29 @@ paths:
             schema:
               type: object
               properties:
+                route_ids:
+                  type: array
+                  items:
+                    type: string
+                  description: The routes whose deliveries the caller can handle now; the others keep their backlog. Also accepted as
+                    `routeIds`.
                 limit:
                   type: integer
                   format: int64
                   minimum: 0
+                routeIds:
+                  type: array
+                  items:
+                    type: string
+                  description: The routes whose deliveries the caller can handle now; the others keep their backlog. Also accepted as
+                    `routeIds`.
               additionalProperties: false
+              allOf:
+                - anyOf:
+                    - required:
+                        - route_ids
+                    - required:
+                        - routeIds
       responses:
         "200":
           description: Command completed.
@@ -113177,9 +113280,9 @@ paths:
                 type: array
                 items:
                   type: object
-                  x-cognia-wire-source: crates/cognia-scheduling/src/workflow/integration_spool.rs SpoolDelivery (serde rename_all =
-                    camelCase). `eventType` carries no skip_serializing_if, so it is always present and null when the
-                    route declares no event-type header.
+                  x-cognia-wire-source: crates/cognia-scheduling/src/workflow/integration_spool.rs ClaimedDelivery (SpoolDelivery
+                    flattened, serde rename_all = camelCase). `eventType` carries no skip_serializing_if, so it is
+                    always present and null when the route declares no event-type header.
                   required:
                     - routeId
                     - deliveryId
@@ -113188,6 +113291,8 @@ paths:
                     - body
                     - receivedAt
                     - attempts
+                    - claimToken
+                    - claimExpiresAt
                   properties:
                     routeId:
                       type: string
@@ -113209,6 +113314,13 @@ paths:
                       type: integer
                       minimum: 0
                       maximum: 255
+                    claimToken:
+                      type: string
+                      description: Settles this delivery with integration_ingress_ack or integration_ingress_nack. Useless once another reader
+                        has claimed it.
+                    claimExpiresAt:
+                      type: integer
+                      description: Epoch milliseconds. After this another reader may claim the delivery.
                   additionalProperties: false
         "202":
           description: Command is still running under the durable operation ledger. The body is the Operation document.
@@ -113572,7 +113684,13 @@ paths:
           content:
             application/json:
               schema:
-                type: boolean
+                type: string
+                enum:
+                  - requeued
+                  - notFound
+                  - queueFull
+                  - bodyMissing
+                description: queueFull and bodyMissing leave the dead letter where it was.
         "202":
           description: Command is still running under the durable operation ledger. The body is the Operation document.
           content:
@@ -236889,31 +237007,17 @@ paths:
           application/json:
             schema:
               type: object
+              required:
+                - input
               properties:
-                workflowId:
-                  type: string
-                  example: ""
-                triggerId:
-                  type: string
-                  example: ""
-                workflow_id:
-                  type: string
-                  example: ""
-                trigger_id:
-                  type: string
-                  example: ""
+                input:
+                  type: object
+                  additionalProperties: {}
+                  example: {}
+                  description: "`FileWatchAckInput`: workflowId, triggerId and `state`. `admitted` and `skipped` carry the occurrenceKey
+                    they answer (`admitted` also the local runId), `ended` the runId and optional `writes` ({from, to,
+                    paths?})."
               additionalProperties: false
-              allOf:
-                - anyOf:
-                    - required:
-                        - workflow_id
-                    - required:
-                        - workflowId
-                - anyOf:
-                    - required:
-                        - trigger_id
-                    - required:
-                        - triggerId
       responses:
         "200":
           description: Command completed.

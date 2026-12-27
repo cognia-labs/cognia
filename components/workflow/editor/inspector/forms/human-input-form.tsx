@@ -21,6 +21,7 @@ import type {
   HumanInputFieldType,
 } from "@/types/workflow/human-input"
 import { Field, FieldGroup, patchParam, readNumber, readString, FieldRow } from "./shared"
+import { ListField } from "./shared/list-field"
 import type { ConfigProps } from "./form-support"
 
 const FIELD_TYPES: HumanInputFieldType[] = [
@@ -179,17 +180,13 @@ export function HumanInputRequestConfig({ params, onChange }: ConfigProps) {
               </Button>
             </div>
             {(field.type === "single-select" || field.type === "multi-select") && (
-              <Input
+              <ListField
                 aria-label={t("fields.options")}
                 placeholder={t("fields.optionsPlaceholder")}
-                value={(field.options ?? []).map((option) => option.value).join(", ")}
-                onChange={(event) => {
+                value={(field.options ?? []).map((option) => option.value)}
+                onChange={(list) => {
                   const next = [...fields]
-                  const options = event.target.value
-                    .split(",")
-                    .map((value) => value.trim())
-                    .filter(Boolean)
-                    .map((value) => ({ value, label: value }))
+                  const options = list.map((value) => ({ value, label: value }))
                   next[index] = { ...field, options }
                   setFields(next)
                 }}

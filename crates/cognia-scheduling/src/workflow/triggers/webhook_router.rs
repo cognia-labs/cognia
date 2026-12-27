@@ -7,10 +7,11 @@
 //! the user's explicit relay configuration.
 //!
 //! Lifecycle:
-//!   * On app boot, `start` launches the listener on a random port (or a
-//!     port supplied by `AppSettings.workflowWebhookPort`). The bound port
-//!     is exposed back to TS via `workflow_get_webhook_url` so the inspector
-//!     form can show the user a copy-pastable URL.
+//!   * On app boot, `launch` starts the listener on the port it had last
+//!     time, so an address already handed out keeps working. The first start
+//!     takes a port the OS picks, and so does one that finds its port taken.
+//!     TS reads the address through `workflow_get_webhook_url`, which waits
+//!     until the listener is up.
 //!   * Every workflow with a `trigger.webhook` registers a path through
 //!     `register`. Paths are unique within the process; a second register
 //!     with the same trigger id is treated as an update.
@@ -21,13 +22,17 @@
 //!     durable handoff to another Host) in `x-cognia-run-id` /
 //!     `x-cognia-handoff-id`; a refusal reaches the sender as the runtime's
 //!     own 4xx/5xx; no acknowledgement in time is a 503 with `Retry-After`.
-//!   * A workflow with an `io.webhook.respond` node keeps the request open
-//!     a second time, after admission, for the dynamic reply
-//!     (`correlationId`), and falls back to the configured response.
+//!   * A trigger that leads to an `io.webhook.respond` node keeps the request
+//!     open a second time, after admission, for the run's reply
+//!     (`correlationId`). The runtime also answers for a run that ends
+//!     without one: the configured response when it ended well, a 502 when it
+//!     failed. A run still going when the wait is over is a 504. The
+//!     configured response never stands in for either.
 
 use std::collections::{BTreeMap, HashMap};
+use std::future::Future;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::{Path as FsPath, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -46,7 +51,7 @@ use hmac::{Hmac, KeyInit, Mac};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 use tower_http::limit::RequestBodyLimitLayer;
 
 use super::cron_daemon::TriggerEmitter;
@@ -66,16 +71,27 @@ const ADMISSION_RETRY_AFTER_SECONDS: &str = "5";
 
 /// Receipt headers the runtime's admission acknowledgement may carry. Only
 /// these are copied from the acknowledgement onto the sender's response.
-const RECEIPT_HEADERS: [&str; 2] = ["x-cognia-run-id", "x-cognia-handoff-id"];
+const RECEIPT_HEADERS: [&str; 3] = [
+    "x-cognia-run-id",
+    "x-cognia-handoff-id",
+    "x-cognia-delivery",
+];
 
-/// Fallback hold time for `await_response` webhooks when the entry doesn't
-/// specify one. Kept under the ~30 s most SaaS senders allow before they give
-/// up, so a workflow that never calls `io.webhook.respond` still returns the
-/// static fallback before the caller times out.
+/// Marks a reply that says only that the run ended well and wrote none, so
+/// the trigger's configured response is the answer. Set by the runtime's
+/// `webhook-reply.ts`.
+const RUN_ENDED_HEADER: &str = "x-cognia-run-ended";
+
+/// How long an `await_response` request waits for the reply when its trigger
+/// names no time. Kept under the ~30 s most SaaS senders allow, so the sender
+/// still reads the 504 and its run id.
 const DEFAULT_RESPONSE_TIMEOUT_MS: u64 = 25_000;
 
-/// A dynamic response supplied by an `io.webhook.respond` node, delivered back
-/// to a held-open inbound request via [`WebhookRouter::respond`].
+/// The longest wait a trigger may ask for. Same bound as the form's.
+const MAX_RESPONSE_TIMEOUT_MS: u64 = 300_000;
+
+/// An answer the runtime supplies for a held-open inbound request via
+/// [`WebhookRouter::respond`].
 #[derive(Debug, Clone)]
 pub struct DynamicResponse {
     pub status: u16,
@@ -83,39 +99,73 @@ pub struct DynamicResponse {
     pub headers: BTreeMap<String, String>,
 }
 
-/// In-flight `await_response` requests, keyed by correlation id. Each entry is
-/// a oneshot the axum handler is blocked on; `io.webhook.respond` (via the
-/// `workflow_webhook_respond` command) resolves it, or the handler's timeout
-/// removes it and falls back to the static response.
+/// How long a start waits for the previous process to let its port go. A
+/// relaunch overlaps with the shutdown of the app it replaces.
+const PORT_HANDOVER: Duration = Duration::from_secs(5);
+const PORT_RETRY_INTERVAL: Duration = Duration::from_millis(200);
+
+/// How long a request for an address waits for the listener to come up.
+const ADDRESS_WAIT: Duration = Duration::from_secs(10);
+
+/// Where the listener's port is remembered between starts, beside the mirror.
+pub fn default_port_path(app_data_dir: &FsPath) -> PathBuf {
+    app_data_dir.join("cognia").join("workflow-webhook-port")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Listener {
+    Down,
+    Starting,
+    Up(SocketAddr),
+}
+
+/// Requests held open for the runtime, keyed by the id their trigger payload
+/// carries. `workflow_webhook_respond` resolves them.
 #[derive(Default)]
 struct PendingResponses {
     map: RwLock<HashMap<String, oneshot::Sender<DynamicResponse>>>,
-    counter: AtomicU64,
 }
 
 impl PendingResponses {
-    /// Allocate a correlation id and register a waiter. Returns the id (handed
-    /// to the workflow via the trigger payload) and the receiver to await.
-    /// `prefix` keeps the two holds apart: `whr` for a dynamic reply, `wha`
-    /// for the admission acknowledgement.
-    fn register(&self, prefix: &str) -> (String, oneshot::Receiver<DynamicResponse>) {
-        let id = format!("{prefix}_{}", self.counter.fetch_add(1, Ordering::Relaxed));
+    /// Hold a request open. `prefix` keeps the two holds apart: `whr` for the
+    /// run's reply, `wha` for the admission acknowledgement. The id is never
+    /// used again, also not after a restart: a run resumed then still names
+    /// the request that started it, and must not answer a newer one.
+    fn hold(self: &Arc<Self>, prefix: &str) -> Hold {
+        let id = format!("{prefix}_{}", uuid::Uuid::new_v4().simple());
         let (tx, rx) = oneshot::channel();
         self.map.write().insert(id.clone(), tx);
-        (id, rx)
+        Hold {
+            id,
+            rx,
+            pending: self.clone(),
+        }
     }
 
     /// Resolve a waiting request. Returns true when a waiter was still pending.
     fn resolve(&self, id: &str, response: DynamicResponse) -> bool {
-        match self.map.write().remove(id) {
-            Some(tx) => tx.send(response).is_ok(),
-            None => false,
-        }
+        let waiter = self.map.write().remove(id);
+        waiter.is_some_and(|tx| tx.send(response).is_ok())
     }
+}
 
-    /// Drop a waiter without resolving it (timeout / handler giving up).
-    fn cancel(&self, id: &str) {
-        self.map.write().remove(id);
+/// One held request. Dropping it gives the hold up, also when the caller went
+/// away and axum dropped the handler.
+struct Hold {
+    id: String,
+    rx: oneshot::Receiver<DynamicResponse>,
+    pending: Arc<PendingResponses>,
+}
+
+impl Hold {
+    async fn answer(&mut self, wait: Duration) -> Option<DynamicResponse> {
+        tokio::time::timeout(wait, &mut self.rx).await.ok()?.ok()
+    }
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        self.pending.map.write().remove(&self.id);
     }
 }
 
@@ -217,17 +267,14 @@ pub struct WebhookEntry {
     pub binding: Option<TriggerBinding>,
     /// HTTP status to respond with (default 200).
     pub response_status: u16,
-    /// Optional response body template; the workflow's terminal output is
-    /// substituted when present. Returned verbatim when the workflow has no
-    /// `io.webhook.respond` node, or as the fallback when the dynamic response
-    /// times out.
+    /// Optional response body, returned verbatim when the trigger waits for no
+    /// reply, and when its run ended well without writing one.
     pub response_body: Option<String>,
-    /// When true, the handler holds the inbound request open and waits for an
-    /// `io.webhook.respond` node to supply a dynamic response (set by the TS
-    /// bridge when the workflow contains such a node). Falls back to the
-    /// static `response_status` / `response_body` on timeout.
+    /// When true, the handler holds the inbound request open for the reply of
+    /// an `io.webhook.respond` node (set by the TS bridge when this trigger
+    /// leads to one).
     pub await_response: bool,
-    /// How long to hold the request before falling back. 0 = use the default.
+    /// How long to hold the request before it is a 504. 0 = use the default.
     pub response_timeout_ms: u64,
     /// Request header naming the sender's delivery id. `None` reads the
     /// standard `Idempotency-Key` header.
@@ -268,8 +315,7 @@ struct RouterInner {
     integration_spool: Arc<IntegrationSpool>,
     /// Held-open `await_response` requests. Shared with the axum handler.
     pending: Arc<PendingResponses>,
-    /// Bound socket address; populated once `start` succeeds.
-    bound: RwLock<Option<SocketAddr>>,
+    listener: watch::Sender<Listener>,
     /// Shutdown signal — when triggered, the axum server graceful-stops.
     shutdown_tx: RwLock<Option<oneshot::Sender<()>>>,
 }
@@ -291,16 +337,15 @@ impl WebhookRouter {
                 integration_entries: Arc::new(RwLock::new(BTreeMap::new())),
                 integration_spool,
                 pending: Arc::new(PendingResponses::default()),
-                bound: RwLock::new(None),
+                listener: watch::Sender::new(Listener::Down),
                 shutdown_tx: RwLock::new(None),
             }),
         }
     }
 
-    /// Deliver a dynamic response to a held-open `await_response` request.
-    /// Returns true when a request was still waiting on `correlation_id`
-    /// (false if it already timed out or the id is unknown). Called from the
-    /// `workflow_webhook_respond` command when an `io.webhook.respond` node runs.
+    /// Answer a held-open request. Returns true when a request was still
+    /// waiting on `correlation_id` (false if it already timed out or the id is
+    /// unknown). Called from the `workflow_webhook_respond` command.
     pub fn respond(&self, correlation_id: &str, response: DynamicResponse) -> bool {
         self.inner.pending.resolve(correlation_id, response)
     }
@@ -347,10 +392,19 @@ impl WebhookRouter {
             .retain(|_, e| e.workflow_id != workflow_id || e.trigger_id != trigger_id);
     }
 
-    /// Look up the URL for an already-registered trigger.
-    pub fn url_for_trigger(&self, workflow_id: &str, trigger_id: &str) -> Option<String> {
-        let entries = self.inner.entries.read();
-        let path = entries
+    /// Look up the URL for an already-registered trigger. A listener that is
+    /// still starting is waited for: its port is not known before.
+    pub async fn url_for_trigger(&self, workflow_id: &str, trigger_id: &str) -> Option<String> {
+        let mut listener = self.inner.listener.subscribe();
+        let _ = tokio::time::timeout(
+            ADDRESS_WAIT,
+            listener.wait_for(|listener| *listener != Listener::Starting),
+        )
+        .await;
+        let path = self
+            .inner
+            .entries
+            .read()
             .iter()
             .find(|(_, e)| e.workflow_id == workflow_id && e.trigger_id == trigger_id)
             .map(|(p, _)| p.clone())?;
@@ -395,20 +449,86 @@ impl WebhookRouter {
         self.bound_integration_url_for_path(&path)
     }
 
+    fn bound(&self) -> Option<SocketAddr> {
+        match *self.inner.listener.borrow() {
+            Listener::Up(addr) => Some(addr),
+            Listener::Down | Listener::Starting => None,
+        }
+    }
+
     fn bound_url_for_path(&self, path: &str) -> Option<String> {
-        let bound = self.inner.bound.read();
-        bound.map(|addr| format!("http://{addr}/webhook/{path}"))
+        self.bound()
+            .map(|addr| format!("http://{addr}/webhook/{path}"))
     }
 
     fn bound_integration_url_for_path(&self, path: &str) -> Option<String> {
-        let bound = self.inner.bound.read();
-        bound.map(|addr| format!("http://{addr}/integration/{path}"))
+        self.bound()
+            .map(|addr| format!("http://{addr}/integration/{path}"))
     }
 
     /// Number of registered entries (test helper).
     #[cfg(test)]
     pub fn entry_count(&self) -> usize {
         self.inner.entries.read().len()
+    }
+
+    /// Start the listener on the port `port_file` remembers from last time.
+    /// Only when another program holds that port does it move to a new one,
+    /// which is remembered instead. An address asked for after this call waits
+    /// for the returned future to finish.
+    pub fn launch<E: TriggerEmitter + 'static>(
+        &self,
+        emitter: Arc<E>,
+        port_file: PathBuf,
+    ) -> impl Future<Output = Result<SocketAddr, String>> + Send + 'static {
+        self.inner.listener.send_replace(Listener::Starting);
+        let router = self.clone();
+        async move {
+            let started = router
+                .start_on_last_port(emitter, &port_file, PORT_HANDOVER)
+                .await;
+            if started.is_err() {
+                router.inner.listener.send_replace(Listener::Down);
+            }
+            started
+        }
+    }
+
+    async fn start_on_last_port<E: TriggerEmitter + 'static>(
+        &self,
+        emitter: Arc<E>,
+        port_file: &FsPath,
+        handover: Duration,
+    ) -> Result<SocketAddr, String> {
+        let last: Option<u16> = std::fs::read_to_string(port_file)
+            .ok()
+            .and_then(|port| port.trim().parse().ok());
+        if let Some(port) = last {
+            let deadline = tokio::time::Instant::now() + handover;
+            loop {
+                match self.start(emitter.clone(), port).await {
+                    Ok(bound) => return Ok(bound),
+                    Err(_) if tokio::time::Instant::now() < deadline => {
+                        tokio::time::sleep(PORT_RETRY_INTERVAL).await;
+                    }
+                    Err(error) => {
+                        log::warn!("workflow webhook port {port} is not free: {error}");
+                        break;
+                    }
+                }
+            }
+        }
+        let bound = self.start(emitter, 0).await?;
+        if let Some(port) = last {
+            log::warn!(
+                "workflow webhook address changed from http://127.0.0.1:{port} to http://{bound}; \
+                 callers of the old one must be given the new one"
+            );
+        }
+        if let Err(error) = std::fs::write(port_file, bound.port().to_string()) {
+            log::warn!("workflow webhook port could not be remembered: {error}");
+        }
+        Ok(bound)
     }
 
     /// Spawn the axum listener. The router binds to `127.0.0.1:port`; pass
@@ -424,7 +544,7 @@ impl WebhookRouter {
         let bound = listener
             .local_addr()
             .map_err(|e| format!("workflow webhook addr failed: {e}"))?;
-        *self.inner.bound.write() = Some(bound);
+        self.inner.listener.send_replace(Listener::Up(bound));
 
         let app_state = WebhookAppState {
             entries: self.inner.entries.clone(),
@@ -468,6 +588,7 @@ impl WebhookRouter {
     pub fn stop(&self) {
         if let Some(tx) = self.inner.shutdown_tx.write().take() {
             let _ = tx.send(());
+            self.inner.listener.send_replace(Listener::Down);
         }
     }
 }
@@ -829,35 +950,20 @@ async fn handle_webhook(
         admission_id: None,
     };
 
-    // Every request waits for the runtime to confirm admission; register the
-    // hold before emitting so an acknowledgement can never outrun it.
-    let (admission_id, admission_rx) = state.pending.register("wha");
-    payload.admission_id = Some(admission_id.clone());
+    // Every request waits for the runtime to confirm admission; hold it before
+    // emitting so an acknowledgement can never outrun it.
+    let mut admission = state.pending.hold("wha");
+    payload.admission_id = Some(admission.id.clone());
 
-    // When the workflow has an `io.webhook.respond` node the TS bridge sets
-    // `await_response`. Register a correlation id + waiter BEFORE emitting so
-    // the workflow's respond node can resolve us by the time it runs, and
-    // surface the id to the workflow via the trigger payload.
-    let pending_rx = if entry.await_response {
-        let (correlation_id, rx) = state.pending.register("whr");
-        payload.correlation_id = Some(correlation_id);
-        Some(rx)
-    } else {
-        None
-    };
-    let holds = state.pending.clone();
-    let release_holds = |correlation_id: Option<&str>| {
-        holds.cancel(&admission_id);
-        if let Some(cid) = correlation_id {
-            holds.cancel(cid);
-        }
-    };
+    // Held before emitting as well: the reply node may run before the
+    // admission is read here.
+    let reply = entry.await_response.then(|| state.pending.hold("whr"));
+    payload.correlation_id = reply.as_ref().map(|hold| hold.id.clone());
 
     let payload_value = match serde_json::to_value(&payload) {
         Ok(v) => v,
         Err(err) => {
             log::warn!("workflow webhook payload serialize failed: {err}");
-            release_holds(payload.correlation_id.as_deref());
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 axum::Json(ErrorBody {
@@ -881,14 +987,10 @@ async fn handle_webhook(
 
     // A success must name what was admitted. Until the runtime says so, the
     // sender has no evidence anything durable exists.
-    let receipt = match tokio::time::timeout(state.admission_timeout, admission_rx).await {
-        Ok(Ok(ack)) if (200..300).contains(&ack.status) => receipt_headers(&ack.headers),
-        Ok(Ok(refusal)) => {
-            release_holds(payload.correlation_id.as_deref());
-            return dynamic_response(refusal);
-        }
-        _ => {
-            release_holds(payload.correlation_id.as_deref());
+    let receipt = match admission.answer(state.admission_timeout).await {
+        Some(ack) if (200..300).contains(&ack.status) => receipt_headers(&ack.headers),
+        Some(refusal) => return dynamic_response(refusal),
+        None => {
             let mut headers = HeaderMap::new();
             headers.insert(
                 axum::http::header::RETRY_AFTER,
@@ -905,22 +1007,22 @@ async fn handle_webhook(
         }
     };
 
-    // Hold the request open until `io.webhook.respond` resolves us or the
-    // timeout elapses. On timeout we drop the waiter and fall through to the
-    // static response so the caller never hangs indefinitely.
-    if let Some(rx) = pending_rx {
-        let timeout_ms = if entry.response_timeout_ms == 0 {
-            DEFAULT_RESPONSE_TIMEOUT_MS
-        } else {
-            entry.response_timeout_ms
-        };
-        match tokio::time::timeout(Duration::from_millis(timeout_ms), rx).await {
-            Ok(Ok(resp)) => return with_receipt(dynamic_response(resp), &receipt),
-            _ => {
-                if let Some(cid) = payload.correlation_id.as_deref() {
-                    state.pending.cancel(cid);
-                }
-                // fall through to the static fallback below
+    if let Some(mut hold) = reply {
+        match hold.answer(reply_wait(entry.response_timeout_ms)).await {
+            // The run ended well and wrote no reply: the configured response.
+            Some(reply) if reply.headers.contains_key(RUN_ENDED_HEADER) => {}
+            Some(reply) => return with_receipt(dynamic_response(reply), &receipt),
+            None => {
+                let mut body = receipt_body(&receipt);
+                body.insert(
+                    "error".into(),
+                    "the workflow run is still going and has not replied yet".into(),
+                );
+                body.insert("code".into(), "reply-timeout".into());
+                return with_receipt(
+                    (StatusCode::GATEWAY_TIMEOUT, axum::Json(body)).into_response(),
+                    &receipt,
+                );
             }
         }
     }
@@ -930,12 +1032,19 @@ async fn handle_webhook(
     if configured.is_empty() && status_allows_body(status) {
         // No authored body: the receipt itself is the body, so a sender that
         // logs only bodies still records which run its delivery started.
-        return with_receipt(
-            (status, axum::Json(receipt_body(&receipt))).into_response(),
-            &receipt,
-        );
+        let mut body = receipt_body(&receipt);
+        body.insert("status".into(), "accepted".into());
+        return with_receipt((status, axum::Json(body)).into_response(), &receipt);
     }
     with_receipt((status, configured).into_response(), &receipt)
+}
+
+/// The wait for a run's reply, within the bounds the trigger form offers.
+fn reply_wait(configured_ms: u64) -> Duration {
+    Duration::from_millis(match configured_ms {
+        0 => DEFAULT_RESPONSE_TIMEOUT_MS,
+        ms => ms.min(MAX_RESPONSE_TIMEOUT_MS),
+    })
 }
 
 /// The receipt headers an admission acknowledgement carried, lower-cased.
@@ -950,20 +1059,16 @@ fn receipt_headers(headers: &BTreeMap<String, String>) -> BTreeMap<String, Strin
         .collect()
 }
 
-/// `{"status":"accepted","runId":…}` / `…"handoffId":…` for an empty static body.
-fn receipt_body(receipt: &BTreeMap<String, String>) -> serde_json::Value {
-    let mut body = serde_json::Map::new();
-    body.insert("status".into(), serde_json::Value::from("accepted"));
-    if let Some(run_id) = receipt.get("x-cognia-run-id") {
-        body.insert("runId".into(), serde_json::Value::from(run_id.as_str()));
-    }
-    if let Some(handoff_id) = receipt.get("x-cognia-handoff-id") {
-        body.insert(
-            "handoffId".into(),
-            serde_json::Value::from(handoff_id.as_str()),
-        );
-    }
-    serde_json::Value::Object(body)
+/// The receipt as JSON fields, for an answer whose body Cognia writes.
+fn receipt_body(receipt: &BTreeMap<String, String>) -> serde_json::Map<String, serde_json::Value> {
+    [
+        ("x-cognia-run-id", "runId"),
+        ("x-cognia-handoff-id", "handoffId"),
+        ("x-cognia-delivery", "delivery"),
+    ]
+    .into_iter()
+    .filter_map(|(header, field)| Some((field.to_string(), receipt.get(header)?.as_str().into())))
+    .collect()
 }
 
 /// Attach the receipt headers to an outgoing response; an author-supplied
@@ -990,7 +1095,7 @@ fn status_allows_body(status: StatusCode) -> bool {
         || status == StatusCode::NOT_MODIFIED)
 }
 
-/// Build an axum response from a workflow-supplied [`DynamicResponse`].
+/// Build an axum response from a [`DynamicResponse`].
 /// Invalid header names / values are skipped rather than failing the response.
 fn dynamic_response(resp: DynamicResponse) -> axum::response::Response {
     let status = StatusCode::from_u16(resp.status).unwrap_or(StatusCode::OK);
@@ -1424,28 +1529,107 @@ mod tests {
         router.stop();
     }
 
-    #[tokio::test]
-    async fn await_response_falls_back_to_static_on_timeout() {
+    /// Posts to a trigger that waits for a reply and answers its hold with
+    /// `reply`, or not at all.
+    async fn post_awaiting(e: WebhookEntry, reply: Option<DynamicResponse>) -> reqwest::Response {
         let router = WebhookRouter::new();
-        let mut e = entry("slow");
-        e.await_response = true;
-        e.response_timeout_ms = 50; // fall back almost immediately
-        e.response_status = 202;
-        e.response_body = Some("queued".into());
+        let url_path = e.path.clone();
         router.upsert(e).unwrap();
         let recorder = acking(&router, AdmissionAnswer::Run("run_1"));
-        let bound = router.start(recorder, 0).await.unwrap();
+        let bound = router.start(recorder.clone(), 0).await.unwrap();
+        let post = tokio::spawn(async move {
+            http_client()
+                .post(format!("http://{bound}/webhook/{url_path}"))
+                .body("{}")
+                .send()
+                .await
+                .unwrap()
+        });
+        if let Some(reply) = reply {
+            while recorder.fired.lock().is_empty() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            let id = recorder.fired.lock()[0].payload["correlationId"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            assert!(router.respond(&id, reply));
+        }
+        let response = post.await.unwrap();
+        assert!(router.inner.pending.map.read().is_empty());
+        router.stop();
+        response
+    }
 
-        let resp = http_client()
-            .post(format!("http://{bound}/webhook/slow"))
-            .body("{}")
-            .send()
-            .await
-            .unwrap();
+    fn awaiting(path: &str, response_timeout_ms: u64) -> WebhookEntry {
+        let mut e = entry(path);
+        e.await_response = true;
+        e.response_timeout_ms = response_timeout_ms;
+        e.response_status = 202;
+        e.response_body = Some("queued".into());
+        e
+    }
+
+    #[tokio::test]
+    async fn a_run_still_going_when_the_wait_is_over_is_a_504_with_its_id() {
+        let resp = post_awaiting(awaiting("slow", 50), None).await;
+        assert_eq!(resp.status(), reqwest::StatusCode::GATEWAY_TIMEOUT);
+        assert_eq!(resp.headers().get("x-cognia-run-id").unwrap(), "run_1");
+        let body = resp.json::<serde_json::Value>().await.unwrap();
+        assert_eq!(body["code"], "reply-timeout");
+        assert_eq!(body["runId"], "run_1");
+    }
+
+    #[tokio::test]
+    async fn a_run_that_ended_well_without_a_reply_gets_the_configured_response() {
+        let ended = DynamicResponse {
+            status: 200,
+            body: String::new(),
+            headers: BTreeMap::from([(RUN_ENDED_HEADER.to_string(), "run_1".to_string())]),
+        };
+        let resp = post_awaiting(awaiting("ended", 5_000), Some(ended)).await;
         assert_eq!(resp.status(), reqwest::StatusCode::ACCEPTED);
+        assert!(resp.headers().get(RUN_ENDED_HEADER).is_none());
         assert_eq!(resp.headers().get("x-cognia-run-id").unwrap(), "run_1");
         assert_eq!(resp.text().await.unwrap(), "queued");
-        router.stop();
+    }
+
+    #[tokio::test]
+    async fn a_run_that_failed_is_the_runtimes_answer_not_the_configured_one() {
+        let failed = DynamicResponse {
+            status: 502,
+            body: r#"{"code":"run-failed"}"#.into(),
+            headers: BTreeMap::new(),
+        };
+        let resp = post_awaiting(awaiting("failed", 5_000), Some(failed)).await;
+        assert_eq!(resp.status(), reqwest::StatusCode::BAD_GATEWAY);
+        assert_eq!(resp.headers().get("x-cognia-run-id").unwrap(), "run_1");
+        assert_eq!(resp.text().await.unwrap(), r#"{"code":"run-failed"}"#);
+    }
+
+    #[test]
+    fn the_wait_for_a_reply_is_bounded() {
+        assert_eq!(reply_wait(0), Duration::from_secs(25));
+        assert_eq!(reply_wait(60_000), Duration::from_secs(60));
+        assert_eq!(reply_wait(u64::MAX), Duration::from_secs(300));
+    }
+
+    #[test]
+    fn a_hold_is_never_named_twice_and_ends_with_its_request() {
+        let before_restart = Arc::new(PendingResponses::default());
+        let after_restart = Arc::new(PendingResponses::default());
+        let stale = before_restart.hold("whr").id.clone();
+        assert!(before_restart.map.read().is_empty());
+        let waiting = after_restart.hold("whr");
+        assert_ne!(stale, waiting.id);
+        assert!(waiting.id.starts_with("whr_"));
+        let answer = DynamicResponse {
+            status: 200,
+            body: String::new(),
+            headers: BTreeMap::new(),
+        };
+        assert!(!after_restart.resolve(&stale, answer.clone()));
+        assert!(after_restart.resolve(&waiting.id, answer));
     }
 
     #[tokio::test]
@@ -1554,18 +1738,27 @@ mod tests {
         let ack = BTreeMap::from([
             ("X-Cognia-Run-Id".to_string(), "run_1".to_string()),
             ("x-cognia-handoff-id".to_string(), String::new()),
+            ("X-Cognia-Delivery".to_string(), "duplicate".to_string()),
             ("set-cookie".to_string(), "nope".to_string()),
         ]);
+        let receipt = receipt_headers(&ack);
         assert_eq!(
-            receipt_headers(&ack),
-            BTreeMap::from([("x-cognia-run-id".to_string(), "run_1".to_string())])
+            receipt,
+            BTreeMap::from([
+                ("x-cognia-run-id".to_string(), "run_1".to_string()),
+                ("x-cognia-delivery".to_string(), "duplicate".to_string()),
+            ])
         );
         assert_eq!(
-            receipt_body(&BTreeMap::from([(
+            serde_json::Value::Object(receipt_body(&receipt)),
+            serde_json::json!({ "runId": "run_1", "delivery": "duplicate" })
+        );
+        assert_eq!(
+            serde_json::Value::Object(receipt_body(&BTreeMap::from([(
                 "x-cognia-handoff-id".to_string(),
                 "hdq_1".to_string()
-            )])),
-            serde_json::json!({ "status": "accepted", "handoffId": "hdq_1" })
+            )]))),
+            serde_json::json!({ "handoffId": "hdq_1" })
         );
     }
 
@@ -1580,6 +1773,74 @@ mod tests {
                 headers: BTreeMap::new()
             },
         ));
+    }
+
+    #[tokio::test]
+    async fn a_restart_keeps_the_port_and_so_the_address() {
+        let dir = tempfile::tempdir().unwrap();
+        let port_file = dir.path().join("port");
+        let first = WebhookRouter::new();
+        let bound = first
+            .launch(Arc::new(RecordingEmitter::default()), port_file.clone())
+            .await
+            .unwrap();
+
+        // The next process starts while this one still holds the port.
+        let second = WebhookRouter::new();
+        second.upsert(entry("hello")).unwrap();
+        let launching =
+            tokio::spawn(second.launch(Arc::new(RecordingEmitter::default()), port_file));
+        let asked = tokio::spawn({
+            let second = second.clone();
+            async move { second.url_for_trigger("wf_hello", "trg_hello").await }
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!asked.is_finished());
+        first.stop();
+
+        assert_eq!(launching.await.unwrap().unwrap(), bound);
+        assert_eq!(
+            asked.await.unwrap(),
+            Some(format!("http://{bound}/webhook/hello"))
+        );
+        second.stop();
+        assert_eq!(second.url_for_trigger("wf_hello", "trg_hello").await, None);
+    }
+
+    #[tokio::test]
+    async fn a_taken_port_moves_the_listener_once_and_the_new_port_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let port_file = dir.path().join("port");
+        let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let old_port = taken.local_addr().unwrap().port();
+        std::fs::write(&port_file, format!("{old_port}\n")).unwrap();
+
+        let router = WebhookRouter::new();
+        let bound = router
+            .start_on_last_port(
+                Arc::new(RecordingEmitter::default()),
+                &port_file,
+                Duration::ZERO,
+            )
+            .await
+            .unwrap();
+        assert_ne!(bound.port(), old_port);
+        assert_eq!(
+            std::fs::read_to_string(&port_file).unwrap(),
+            bound.port().to_string()
+        );
+        router.stop();
+    }
+
+    #[tokio::test]
+    async fn no_address_is_waited_for_when_nothing_listens() {
+        let router = WebhookRouter::new();
+        router.upsert(entry("hello")).unwrap();
+        let asked = tokio::time::timeout(
+            Duration::from_secs(1),
+            router.url_for_trigger("wf_hello", "trg_hello"),
+        );
+        assert_eq!(asked.await.unwrap(), None);
     }
 
     #[tokio::test]
@@ -1995,9 +2256,16 @@ mod tests {
         renamed.path = "renamed".into();
         router.upsert_integration(renamed).unwrap();
         assert!(!router.inner.integration_entries.read().contains_key("demo"));
-        let pending = router.inner.integration_spool.pending(10).unwrap();
+        let pending = router
+            .inner
+            .integration_spool
+            .claim(&["route-1".to_string()], 10)
+            .unwrap();
         assert_eq!(pending.len(), 1);
-        assert_eq!(pending[0].event_type.as_deref(), Some("issue.created"));
+        assert_eq!(
+            pending[0].delivery.event_type.as_deref(),
+            Some("issue.created")
+        );
         keyring_secrets::clear(INGRESS_SECRET_NAMESPACE, &secret_handle).unwrap();
         router.stop();
     }

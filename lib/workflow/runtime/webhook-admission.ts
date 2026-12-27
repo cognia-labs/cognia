@@ -19,7 +19,11 @@
  *   - no reply within the router's bound is a 503 with `Retry-After`.
  *
  * A redelivery with the same delivery id resolves to the same invocation, so
- * it receives the same run id.
+ * it receives the same run id. `x-cognia-delivery` says which it was: `new`,
+ * `duplicate`, or `no-id` for a request that named none and always runs.
+ *
+ * A request held for `io.webhook.respond` is followed after its admission, so
+ * a redelivery gets the run's reply and a run that ends without one is told.
  */
 
 import type { TriggerEvent } from "@cognia/plugin-contract/types/workflow/visual"
@@ -27,19 +31,16 @@ import { WorkflowAdmissionError } from "./execution-authority"
 import type { WorkflowAdmissionReceipt } from "./placed-trigger"
 import { respondToWebhook } from "./tauri-bridge"
 import { WORKFLOW_TRIGGER_PAUSED_CODE } from "./trigger-pauses"
+import { waitForWebhookReply, webhookJsonReply, type WebhookReply } from "./webhook-reply"
 
 /** Receipt header naming the admitted run. Lower-case: HTTP header names fold. */
 export const WEBHOOK_RUN_ID_HEADER = "x-cognia-run-id"
 /** Receipt header naming the durable handoff to another Host. */
 export const WEBHOOK_HANDOFF_ID_HEADER = "x-cognia-handoff-id"
+/** Receipt header saying whether this request started its run. */
+export const WEBHOOK_DELIVERY_HEADER = "x-cognia-delivery"
 /** Seconds a sender should wait before retrying a request the runtime could not take. */
 export const WEBHOOK_RETRY_AFTER_SECONDS = "5"
-
-export interface WebhookReply {
-  status: number
-  body: string
-  headers: Record<string, string>
-}
 
 function webhookPayload(event: TriggerEvent): Record<string, unknown> | undefined {
   if (event.kind !== "trigger.webhook") return undefined
@@ -59,20 +60,37 @@ export function webhookAdmissionIdOf(event: TriggerEvent): string | undefined {
  * admitted here.
  */
 export function webhookHoldsResponse(event: TriggerEvent): boolean {
+  return webhookCorrelationIdOf(event) !== undefined
+}
+
+function webhookCorrelationIdOf(event: TriggerEvent): string | undefined {
   const id = webhookPayload(event)?.correlationId
-  return typeof id === "string" && id.length > 0
+  return typeof id === "string" && id.length > 0 ? id : undefined
 }
 
 /** The 2xx acknowledgement the router turns into the sender's receipt. */
-export function webhookAdmittedReply(receipt: WorkflowAdmissionReceipt): WebhookReply {
+export function webhookAdmittedReply(
+  receipt: WorkflowAdmissionReceipt,
+  event: TriggerEvent
+): WebhookReply {
+  const delivery = !event.occurrenceKey ? "no-id" : receipt.reused ? "duplicate" : "new"
   return {
     status: 202,
     body: "",
-    headers:
-      receipt.kind === "run"
+    headers: {
+      ...(receipt.kind === "run"
         ? { [WEBHOOK_RUN_ID_HEADER]: receipt.runId }
-        : { [WEBHOOK_HANDOFF_ID_HEADER]: receipt.dispatchId },
+        : { [WEBHOOK_HANDOFF_ID_HEADER]: receipt.dispatchId }),
+      [WEBHOOK_DELIVERY_HEADER]: delivery,
+    },
   }
+}
+
+/** The answer to a request the router holds past its admission. */
+async function heldReply(receipt: WorkflowAdmissionReceipt): Promise<WebhookReply | undefined> {
+  if (receipt.kind === "run") return waitForWebhookReply(receipt.runId, receipt.reused === true)
+  // The Host that took it over has no way to answer this request.
+  return webhookJsonReply(202, { status: "accepted", handoffId: receipt.dispatchId })
 }
 
 /** HTTP status for an admission refusal the sender can act on. */
@@ -132,20 +150,36 @@ export function webhookAdmissionAck(
   const admissionId = webhookAdmissionIdOf(event)
   if (!admissionId) return undefined
   let sent = false
-  const send = async (reply: WebhookReply): Promise<void> => {
-    if (sent) return
+  const send = async (reply: WebhookReply): Promise<boolean> => {
+    if (sent) return false
     sent = true
     try {
       // `false` means the router already gave up on this request (its own
       // bound elapsed and the sender got a 503). Nothing more to do here: the
       // admission stands and a redelivery resolves to the same run.
-      await respond(admissionId, reply)
+      return await respond(admissionId, reply)
     } catch (error) {
       console.warn("workflow webhook admission: acknowledgement failed", error)
+      return false
+    }
+  }
+  const answerHeld = async (id: string, receipt: WorkflowAdmissionReceipt): Promise<void> => {
+    try {
+      const reply = await heldReply(receipt)
+      if (reply) await respond(id, reply)
+    } catch (error) {
+      console.warn("workflow webhook reply: could not answer the held request", error)
     }
   }
   return {
-    admitted: (receipt) => send(webhookAdmittedReply(receipt)),
-    rejected: (error) => send(webhookRejectedReply(error)),
+    admitted: async (receipt) => {
+      const waiting = await send(webhookAdmittedReply(receipt, event))
+      const heldId = webhookCorrelationIdOf(event)
+      // Not awaited: the run starts once this admission is acknowledged.
+      if (waiting && heldId) void answerHeld(heldId, receipt)
+    },
+    rejected: async (error) => {
+      await send(webhookRejectedReply(error))
+    },
   }
 }

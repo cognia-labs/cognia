@@ -133,16 +133,15 @@ pub(crate) fn workflow(app: &App) {
                     // and the spawned loop drive the same schedule registry.
                     state.cron.clone().spawn();
 
-                    // Spawn the webhook router on a tokio task so the axum
-                    // listener is up by the time the renderer calls
-                    // `workflow_get_webhook_url`. Port 0 lets the OS pick —
-                    // the bound port flows back through the URL command.
-                    // Errors (port collision, etc.) are logged but don't block
-                    // app startup.
-                    let webhook_clone = state.webhook.clone();
-                    let webhook_emitter = emitter.clone();
+                    // Start the webhook listener on the port it had last time.
+                    // `workflow_get_webhook_url` waits for it, so it does not
+                    // block app startup, and neither does an error.
+                    let listening = state.webhook.launch(
+                        emitter.clone(),
+                        crate::workflow::triggers::webhook_router::default_port_path(&data_dir),
+                    );
                     tauri::async_runtime::spawn(async move {
-                        if let Err(err) = webhook_clone.start(webhook_emitter, 0).await {
+                        if let Err(err) = listening.await {
                             log::warn!("workflow webhook router start failed: {err}");
                         }
                     });

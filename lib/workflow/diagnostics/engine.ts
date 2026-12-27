@@ -22,6 +22,7 @@ import { checkDesktopOnly } from "./checks/desktop-only"
 import { checkSynthesizerOnly } from "./checks/synthesizer-only"
 import { checkWebhookReplyPlacement } from "./checks/webhook-reply-placement"
 import { checkWaitLimits } from "./checks/wait-limit"
+import { checkRiskGating } from "./checks/risk-gating"
 import type { Diagnostic, DiagnosticCode, DiagnosticsInput, DiagnosticsResult } from "./types"
 
 /** Per-node param validation (built-in and plugin) → one diagnostic per failing field. */
@@ -104,6 +105,7 @@ export function runDiagnostics(input: DiagnosticsInput): DiagnosticsResult {
     ...checkSynthesizerOnly(workflow),
     ...checkWebhookReplyPlacement(workflow),
     ...checkWaitLimits(workflow),
+    ...checkRiskGating(workflow),
   ]
   return indexDiagnostics(all)
 }

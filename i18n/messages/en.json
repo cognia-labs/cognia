@@ -75779,6 +75779,7 @@
       "pluginUnavailable": "The plugin providing this node ({kind}) isn't installed.",
       "pluginVersionUnavailable": "The installed plugin no longer provides version {typeVersion} of {kind}. Add the node again to use the current version.",
       "revealOnCanvas": "Reveal on canvas",
+      "riskyStepUnasked": "This workflow starts on its own and runs this step without asking anyone. Put an approval step before it, or turn on “Approve risky steps” in the workflow settings: a run nobody watches then fails here. To keep it as it is, turn that switch on and off once.",
       "runWithWarnings": "Running with {count} warning(s).",
       "savedWithWarnings": "Saved with {count} warning(s).",
       "selfParent": "A node can't be its own container.",
@@ -76795,6 +76796,7 @@
           }
         },
         "characterId": {
+          "hint": "Optional. Only messages in conversations this character answers start the workflow.",
           "label": "Character (optional)"
         },
         "conversationKey": {
@@ -77008,7 +77010,7 @@
       },
       "desktopEventTrigger": {
         "cooldownMs": {
-          "hint": "Minimum time between fires for this workflow — guards against the workflow's own desktop actions re-triggering it.",
+          "hint": "Minimum time between two events this trigger hands to the workflow. 0 is no pause. What the workflow's own desktop steps cause is skipped either way.",
           "label": "Cooldown (ms)"
         },
         "desktopOnly": "Windows supports all listed events. macOS supports focus and text selection changes.",
@@ -77287,6 +77289,24 @@
             "placeholder": "wf_…"
           }
         }
+      },
+      "fileWatch": {
+        "failed": "The directory is not watched: {error}",
+        "notWatched": "Nothing is watched here yet. Watching starts when the workflow is published, this trigger is not paused and the runs stay on this computer.",
+        "pairedHost": "The Host you are paired with watches this directory.",
+        "problem": {
+          "deletions-unknown": "The system dropped some changes. Files deleted at that moment are not known.",
+          "events-lost": "The system dropped some changes. The directory is being compared to find them.",
+          "listing-failed": "The list of files could not be saved. Changes made while the app is closed may be missing.",
+          "not-taken": "The workflow has not taken the last changes yet. They are offered again.",
+          "root-missing": "The directory is gone or cannot be opened. Watching goes on when it is back.",
+          "too-many-files": "More than 50,000 files are watched, too many to remember. Changes made while the app is closed are not reported. Watch fewer paths to change that.",
+          "unreadable": "Some folders could not be read. Changes in them are missing.",
+          "watch-failed": "The system stopped watching this directory. It is tried again automatically."
+        },
+        "unhosted": "No Host runs this workflow, so nothing watches this directory.",
+        "waiting": "Waits for the run it started. Changes made meanwhile are judged when that run has ended.",
+        "watching": "Watches {root}"
       },
       "genericJson": {
         "errorInvalidJson": "Invalid JSON",
@@ -77768,7 +77788,7 @@
       },
       "issueEventTrigger": {
         "cooldownMs": {
-          "hint": "Minimum time between fires for the same workflow.",
+          "hint": "Minimum time between two events this trigger hands to the workflow. 0 is no pause. Changes the workflow makes itself are skipped either way.",
           "label": "Cooldown (ms)"
         },
         "intro": "Fires when a tracker issue's activity trail gains an entry.",
@@ -79602,9 +79622,17 @@
         }
       },
       "webhookBanner": {
-        "desktopOnly": "Desktop only. The webhook receiver runs inside the Tauri sidecar.",
+        "draftPath": "The draft uses the path {path}. The address moves there when you publish, and the one above stops working.",
+        "failed": "The webhook could not be registered: {error}",
         "loading": "Loading webhook URL…",
-        "saveFirst": "Save the workflow to register the webhook and reveal its URL.",
+        "moved": {
+          "body": "Another program took the port of {previous}. This computer's webhooks now listen at {address}. Change the address in everything that still calls the old one.",
+          "title": "Webhook address changed"
+        },
+        "pairedHost": "This webhook listens on the Host you are paired with. Open the workflow there to see its address.",
+        "publishFirst": "Publish the workflow to register the webhook and see its URL.",
+        "reach": "Only programs on this computer can reach this address. A sender elsewhere needs a tunnel to it. The address stays the same when Cognia restarts.",
+        "unhosted": "No Host runs this workflow, so nothing listens for this webhook.",
         "urlLabel": "URL: "
       },
       "webhookRespond": {
@@ -79624,7 +79652,7 @@
       },
       "webhookTrigger": {
         "deliveryIdHeader": {
-          "hint": "A header the sender repeats when it retries a delivery, such as X-GitHub-Delivery. A retried delivery then does not start a second run. Leave blank to read Idempotency-Key.",
+          "hint": "A header the sender repeats when it retries a delivery, such as X-GitHub-Delivery. A retried delivery joins the run of the first one and gets the same reply. Leave blank to read Idempotency-Key. A request without this header, or with a value over 256 characters, always starts a new run. The X-Cognia-Delivery header of the answer says new, duplicate or no-id.",
           "label": "Delivery ID header (optional)",
           "placeholder": "X-GitHub-Delivery"
         },
@@ -79647,9 +79675,14 @@
           "label": "Response status"
         },
         "responseTemplate": {
-          "hint": "Optional. Defaults to the workflow run id.",
-          "label": "Response body template",
-          "placeholder": "'{ \"ok\": true, \"runId\": \"{{ $run.id }}\" }'"
+          "hint": "Optional. Sent as written, without expressions. If left blank, the answer is JSON with the run id. When the trigger leads to a \"Webhook respond\" step, this is sent only if the run succeeds without reaching it.",
+          "label": "Response body",
+          "placeholder": "'{ \"ok\": true }'"
+        },
+        "responseTimeoutMs": {
+          "hint": "How long a request stays open for the \"Webhook respond\" step this trigger leads to. Accepting the request can take up to {admission} seconds more, so a caller waits {total} seconds at most. If the run is still going then, the answer is 504 with the run id, and the run goes on. If the run fails or is cancelled first, the answer is 502.",
+          "hintUnused": "This trigger leads to no enabled \"Webhook respond\" step. Requests are answered as soon as the run is accepted, which takes {admission} seconds at most, and this time is not used.",
+          "label": "Wait for the reply (ms)"
         }
       },
       "workflowCompletedTrigger": {
@@ -82016,6 +82049,7 @@
             "description": "Fires when content capture saves an item. Carries ids and classification; the captured text rides only when you ask for it, and always through the redaction gate.",
             "fields": {
               "cooldownMs": {
+                "description": "Minimum time between two events this trigger hands to the workflow. Empty is 2000, 0 is no pause.",
                 "label": "Cooldown (ms)"
               },
               "enrichedOnly": {
@@ -82067,13 +82101,14 @@
         },
         "file": {
           "watch": {
-            "description": "Fires when a file changes under a watched directory. Stays muted for the whole run it starts, so a workflow that writes files cannot re-trigger itself.",
+            "description": "Fires once for the files that changed together under a watched directory. It waits while the run it started is going, so a workflow that writes files does not keep starting itself.",
             "fields": {
               "catchUpOnStart": {
-                "description": "One summary event with a count, never a replay. Off by default.",
+                "description": "One event at the start, with how many files were created, modified and deleted and up to 100 of their paths. For this the app remembers a list of the watched files, up to 50,000. Turning it on takes the first list and reports nothing. Off by default.",
                 "label": "Report changes made while the app was closed"
               },
               "debounceMs": {
+                "description": "How long nothing may change before it fires. While files keep changing it still fires, after ten times this, but at least 5 seconds and at most 5 minutes.",
                 "label": "Debounce (ms)"
               },
               "events": {
@@ -82081,19 +82116,22 @@
                 "label": "Only these events"
               },
               "globs": {
-                "description": "Globs relative to the root, such as src/**/*.ts. Empty watches everything.",
+                "description": "Globs relative to the root, such as src/**/*.ts. * and ? stay inside one name, ** spans directories. Empty watches everything.",
                 "label": "Only these paths"
               },
               "ignoreGlobs": {
+                "description": "The same kind of patterns. Name what the workflow writes itself here, and its own output never starts it.",
                 "label": "Ignore these paths"
               },
               "maxFiresPerMinute": {
+                "description": "Changes past this wait and fire together later.",
                 "label": "Fires per minute"
               },
               "recursive": {
                 "label": "Include subdirectories"
               },
               "respectGitignore": {
+                "description": "Every .gitignore in the directory counts and, inside a repository, those above it.",
                 "label": "Honour .gitignore"
               },
               "root": {
@@ -82101,7 +82139,8 @@
                 "label": "Directory to watch"
               },
               "settleMs": {
-                "label": "Quiet needed before re-arming (ms)"
+                "description": "When the run has ended and nothing changed for this long, changes that somebody else made meanwhile start one more run. So do changes that may be the run's own, and the run they start is the last one for such changes.",
+                "label": "Quiet needed after a run (ms)"
               }
             },
             "label": "On file changed"
@@ -82140,6 +82179,7 @@
                 "label": "Only this character"
               },
               "cooldownMs": {
+                "description": "Minimum time between two events this trigger hands to the workflow. Empty is 2000, 0 is no pause.",
                 "label": "Cooldown (ms)"
               },
               "keyPrefix": {
@@ -82175,6 +82215,7 @@
                 "label": "Only this character"
               },
               "cooldownMs": {
+                "description": "Minimum time between two events this trigger hands to the workflow. Empty is 2000, 0 is no pause.",
                 "label": "Cooldown (ms)"
               },
               "kinds": {
@@ -82210,6 +82251,7 @@
             "description": "Fires when a scheduled task settles, including when it fails. Distinct from a workflow's own cron trigger: this reacts to somebody else's task.",
             "fields": {
               "cooldownMs": {
+                "description": "Minimum time between two events this trigger hands to the workflow. Empty is 2000, 0 is no pause.",
                 "label": "Cooldown (ms)"
               },
               "projectId": {

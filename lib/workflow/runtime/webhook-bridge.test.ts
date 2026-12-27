@@ -20,6 +20,10 @@ jest.mock("./tauri-bridge", () => ({
   unregisterTrigger: (...args: unknown[]) => mockUnregister(...args),
   getWebhookUrl: (...args: unknown[]) => mockGetUrl(...args),
 }))
+const mockNoteAddress = jest.fn().mockResolvedValue(undefined)
+jest.mock("./webhook-address", () => ({
+  noteWebhookAddress: (...args: unknown[]) => mockNoteAddress(...args),
+}))
 jest.mock("@/lib/workflow/triggers/lifecycle", () => ({
   syncPluginTriggerInstances: (...args: unknown[]) => mockPluginSync(...args),
   unsyncPluginTriggerInstances: (...args: unknown[]) => mockPluginUnsync(...args),
@@ -178,19 +182,21 @@ describe("syncWorkflowTriggers", () => {
     expect(calls.find((c) => c.triggerId === "blank")?.webhookDeliveryIdHeader).toBeUndefined()
   })
 
-  it("sets webhookAwaitResponse when the workflow has an io.webhook.respond node", async () => {
-    await syncWorkflowTriggers(
-      workflow([
-        node("trg", "trigger.webhook", { path: "incoming", responseTimeoutMs: 8000 }),
+  it("holds only the requests of the webhook that leads to a reply node", async () => {
+    await syncWorkflowTriggers({
+      ...workflow([
+        node("asks", "trigger.webhook", { path: "a", responseTimeoutMs: 8000 }),
+        node("tells", "trigger.webhook", { path: "b" }),
         node("resp", "io.webhook.respond", { status: 200 }),
-      ])
-    )
-    expect(mockRegister).toHaveBeenCalledTimes(1)
-    expect(mockRegister.mock.calls[0][0]).toMatchObject({
-      kind: "trigger.webhook",
+      ]),
+      edges: [{ id: "e", source: "asks", target: "resp" }],
+    })
+    const byId = new Map(mockRegister.mock.calls.map(([input]) => [input.triggerId, input]))
+    expect(byId.get("asks")).toMatchObject({
       webhookAwaitResponse: true,
       webhookResponseTimeoutMs: 8000,
     })
+    expect(byId.get("tells")).toMatchObject({ webhookAwaitResponse: false })
   })
 
   it("does not register disabled triggers", async () => {
@@ -475,6 +481,37 @@ describe("unsyncWorkflowTriggers", () => {
   })
 })
 
+describe("webhook address", () => {
+  const hook = () => workflow([node("hook", "trigger.webhook", { path: "x" })])
+
+  it("is compared with the last known one once a webhook is armed here", async () => {
+    mockNoteAddress.mockClear()
+    await syncWorkflowTriggers(hook())
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(mockNoteAddress).toHaveBeenCalledWith("wf_a", "http://127.0.0.1:9999/webhook/x")
+  })
+
+  it("does not hold up or fail the registration", async () => {
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => undefined)
+    let answer!: (error: Error) => void
+    mockGetUrl.mockReturnValueOnce(new Promise((_, reject) => (answer = reject)))
+    await syncWorkflowTriggers(hook())
+    expect(getWorkflowTriggerHealth().registrations[0].status).toBe("registered")
+    answer(new Error("no listener"))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(warn).toHaveBeenCalled()
+    warn.mockRestore()
+  })
+
+  it("is left to the Host that armed it", async () => {
+    mockNoteAddress.mockClear()
+    mockRegister.mockResolvedValueOnce("paired-host")
+    await syncWorkflowTriggers(hook())
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(mockNoteAddress).not.toHaveBeenCalled()
+  })
+})
+
 describe("getWebhookUrl re-export", () => {
   it("forwards to the tauri-bridge implementation", async () => {
     const url = await getWebhookUrl("wf_a", "trg")
@@ -630,3 +667,59 @@ it.each(["paired-host", "unhosted"])(
     )
   }
 )
+
+describe("each trigger converges on its own", () => {
+  const statuses = () =>
+    Object.fromEntries(
+      getWorkflowTriggerHealth().registrations.map((it) => [it.triggerId, it.status])
+    )
+
+  it("keeps the healthy entries armed when a sibling is invalid", async () => {
+    const one = node("one", "trigger.webhook", { path: "one" })
+    const two = node("two", "trigger.webhook", { path: "two" })
+    await syncWorkflowTriggers(workflow([one, two]))
+    mockUnregister.mockClear()
+
+    await expect(
+      syncWorkflowTriggers(workflow([one, two, node("bad", "trigger.cron", { cron: "nope" })]))
+    ).rejects.toThrow(/Cannot register workflow cron/)
+
+    // Neither healthy entry had a moment without a registration.
+    expect(mockUnregister.mock.calls.map(([, triggerId]) => triggerId)).toEqual(["bad"])
+    expect(statuses()).toEqual({ one: "registered", two: "registered", bad: "failed" })
+  })
+
+  it("still updates the plugin sources when a native registration fails, and names both", async () => {
+    mockRegister.mockRejectedValueOnce(new Error("path taken"))
+    mockPluginSync.mockResolvedValueOnce(["Plugin trigger trigger.acme.x did not start: refused"])
+    const wf = workflow([node("hook", "trigger.webhook", { path: "h" })])
+    await expect(syncWorkflowTriggers(wf)).rejects.toThrow(
+      "path taken; Plugin trigger trigger.acme.x did not start: refused"
+    )
+    expect(mockPluginSync).toHaveBeenCalledWith(wf)
+  })
+
+  it("arms the rest when one obsolete trigger cannot be taken down, and does not arm it twice", async () => {
+    await syncWorkflowTriggers(workflow([node("trg", "trigger.cron", { cron: "* * * * *" })]))
+    mockRegister.mockClear()
+    mockUnregister.mockRejectedValueOnce(new Error("native down"))
+    await expect(
+      syncWorkflowTriggers(
+        workflow([
+          node("trg", "trigger.webhook", { path: "x" }),
+          node("ok", "trigger.webhook", { path: "y" }),
+        ])
+      )
+    ).rejects.toThrow("native down")
+    expect(mockRegister.mock.calls.map(([input]) => input.triggerId)).toEqual(["ok"])
+    expect(statuses()).toEqual({ trg: "failed", ok: "registered" })
+  })
+
+  it("stops the plugin sources even when a native entry cannot be taken down", async () => {
+    const wf = workflow([node("trg", "trigger.cron", { cron: "* * * * *" })])
+    await syncWorkflowTriggers(wf)
+    mockUnregister.mockRejectedValueOnce(new Error("native down"))
+    await expect(unsyncWorkflowTriggers(wf)).rejects.toThrow("native down")
+    expect(mockPluginUnsync).toHaveBeenCalledWith(wf)
+  })
+})

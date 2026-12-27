@@ -19,8 +19,9 @@ import { reconcileLiveWorkflowCronEvent, type WorkflowCronSlotTicket } from "./c
 import { WORKFLOW_TRIGGER_PAUSED_CODE } from "./trigger-pauses"
 import { dispatchPlacedWorkflowTrigger, type WorkflowAdmissionReceipt } from "./placed-trigger"
 import { deterministicTriggerIdempotencyKey } from "./trigger-idempotency"
-import { ackFileWatch, listenTriggerEvents } from "./tauri-bridge"
-import { recordTriggerListener } from "./trigger-registration-health"
+import { createFileWatchRuns, type FileWatchRuns } from "./file-watch-runs"
+import { listenFileWatchStatus, listenTriggerEvents } from "./tauri-bridge"
+import { recordFileWatchStatus, recordTriggerListener } from "./trigger-registration-health"
 import { webhookAdmissionAck } from "./webhook-admission"
 
 export type TriggerBridgeDisposer = () => void
@@ -56,56 +57,69 @@ export interface TriggerBridgeDeps {
 
 export interface TriggerBridgeInstallDeps {
   listen: typeof listenTriggerEvents
+  listenFileWatches: typeof listenFileWatchStatus
   dispatch: typeof dispatchTrigger
+  fileWatchRuns: () => FileWatchRuns
 }
 
 const defaultTriggerBridgeDeps: TriggerBridgeDeps = {
   dispatchPlaced: dispatchPlacedWorkflowTrigger,
 }
 
+const defaultInstallDeps: TriggerBridgeInstallDeps = {
+  listen: listenTriggerEvents,
+  listenFileWatches: listenFileWatchStatus,
+  dispatch: dispatchTrigger,
+  fileWatchRuns: createFileWatchRuns,
+}
+
 /**
- * Subscribe to `workflow:trigger` events. Returns a disposer. A failed
- * subscription rejects and stays visible in the trigger health.
+ * Subscribe to `workflow:trigger` events and to what file watches say about
+ * themselves. Returns a disposer. A failed subscription rejects and stays
+ * visible in the trigger health.
  */
 export async function installTriggerBridge(
-  deps: TriggerBridgeInstallDeps = { listen: listenTriggerEvents, dispatch: dispatchTrigger }
+  deps: TriggerBridgeInstallDeps = defaultInstallDeps
 ): Promise<TriggerBridgeDisposer> {
+  const fileWatchRuns = deps.fileWatchRuns()
   const onEvent = async (raw: unknown) => {
     if (!isTriggerEvent(raw)) {
       console.warn("workflow trigger bridge: discarding malformed event", raw)
       return
     }
     try {
-      await deps.dispatch(raw)
+      if (raw.kind === "trigger.file.watch") await fileWatchRuns.take(raw, deps.dispatch)
+      else await deps.dispatch(raw)
     } catch (err) {
       console.error("workflow trigger bridge: dispatch failed", {
         workflowId: raw.workflowId,
         kind: raw.kind,
         error: err instanceof Error ? err.message : String(err),
       })
-    } finally {
-      // A file watch stays muted from the moment it fires until this lands,
-      // and `dispatch` above awaits the entire run. That is what makes the
-      // mute window strictly contain the run's execution window: every file
-      // the run wrote under the watched root was observed while muted and
-      // dropped. In a `finally` because a failed run must re-arm the watch
-      // just as a successful one does, and the daemon's own timeout is a
-      // fail-safe rather than the mechanism.
-      if (raw.kind === "trigger.file.watch" && raw.triggerId) {
-        await ackFileWatch(raw.workflowId, raw.triggerId)
-      }
     }
   }
-  try {
-    const stop = await deps.listen(onEvent)
-    recordTriggerListener("listening")
-    return () => {
-      recordTriggerListener(null)
-      stop()
-    }
-  } catch (error) {
-    recordTriggerListener({ error })
-    throw error
+  const [events, statuses] = await Promise.allSettled([
+    deps.listen(onEvent),
+    deps.listenFileWatches((status) => {
+      recordFileWatchStatus(status)
+      fileWatchRuns.onStatus(status)
+    }),
+  ])
+  const stop = () => {
+    fileWatchRuns.dispose()
+    if (events.status === "fulfilled") events.value()
+    if (statuses.status === "fulfilled") statuses.value()
+  }
+  const failed = [events, statuses].find((result) => result.status === "rejected")
+  if (failed) {
+    stop()
+    recordTriggerListener({ error: failed.reason })
+    throw failed.reason
+  }
+  recordTriggerListener("listening")
+  return () => {
+    recordTriggerListener(null)
+    stop()
   }
 }
 
@@ -224,7 +238,7 @@ async function dispatchSingleTrigger(
       onAdmitted: async (receipt) => {
         // A redelivered occurrence joins the run its first delivery started;
         // the trigger fired once.
-        if (receipt.kind === "handoff" || !receipt.reused) {
+        if (!receipt.reused) {
           getPluginEventHooks().dispatchWorkflowTriggerFired(
             normalizedEvent.workflowId,
             normalizedEvent.kind,

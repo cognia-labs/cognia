@@ -28,6 +28,7 @@ import {
 } from "./shared"
 import { ExpressionField } from "./shared/expression-field"
 import { DurationField } from "./shared/duration-field"
+import { ListField, readStringList } from "./shared/list-field"
 import {
   CharacterPicker,
   ExternalAgentPicker,
@@ -1061,9 +1062,6 @@ export function TeamTaskDispatchConfig({ params, onChange }: ConfigProps) {
   const description = readString(params, "description")
   const expectedOutput = readString(params, "expectedOutput")
   const assignedTo = readString(params, "assignedTo")
-  const dependencies = Array.isArray(params.dependencies)
-    ? (params.dependencies as string[]).join(", ")
-    : ""
   // `access` / `taskKind` / `repositoryId` / `fileOwnership` are what
   // `synthesizeTeamWorkflow` stamps onto a task when an agent team is turned
   // into a workflow. They decide whether the teammate may write, which prompt
@@ -1072,16 +1070,8 @@ export function TeamTaskDispatchConfig({ params, onChange }: ConfigProps) {
   const access = readString(params, "access", "write")
   const taskKind = readString(params, "taskKind", "code")
   const repositoryId = readString(params, "repositoryId")
-  const fileOwnership = Array.isArray(params.fileOwnership)
-    ? (params.fileOwnership as string[]).join(", ")
-    : ""
-  const patchList = (key: string, raw: string) => {
-    const list = raw
-      .split(",")
-      .map((v) => v.trim())
-      .filter(Boolean)
+  const patchList = (key: string, list: string[]) =>
     onChange(patchParam(params, key, list.length > 0 ? list : undefined))
-  }
   return (
     <FieldGroup>
       <Field label={t("teamId.label")} htmlFor="ttd-team" name="teamId" required>
@@ -1155,10 +1145,10 @@ export function TeamTaskDispatchConfig({ params, onChange }: ConfigProps) {
           hint={t("dependencies.hint")}
           name="dependencies"
         >
-          <Input
+          <ListField
             id="ttd-deps"
-            value={dependencies}
-            onChange={(e) => patchList("dependencies", e.target.value)}
+            value={readStringList(params, "dependencies")}
+            onChange={(list) => patchList("dependencies", list)}
             placeholder={t("dependencies.placeholder")}
           />
         </Field>
@@ -1214,10 +1204,10 @@ export function TeamTaskDispatchConfig({ params, onChange }: ConfigProps) {
         hint={t("fileOwnership.hint")}
         name="fileOwnership"
       >
-        <Input
+        <ListField
           id="ttd-files"
-          value={fileOwnership}
-          onChange={(e) => patchList("fileOwnership", e.target.value)}
+          value={readStringList(params, "fileOwnership")}
+          onChange={(list) => patchList("fileOwnership", list)}
           placeholder={t("fileOwnership.placeholder")}
         />
       </Field>

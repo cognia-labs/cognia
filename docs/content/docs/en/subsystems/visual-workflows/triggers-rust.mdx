@@ -1,6 +1,6 @@
 ---
 title: Triggers & Rust backend
-description: The five-way workflow trigger taxonomy, the seven TS runtime bridges that funnel every trigger into one dispatchTrigger chokepoint, and the Tauri/Rust backend that owns cron firing, the local axum webhook receiver, and crash-recoverable run mirroring.
+description: Every workflow trigger kind and who fires it, the TS runtime bridges that funnel them into one dispatchTrigger chokepoint, and the Tauri/Rust backend that owns cron firing, file watching, the local axum webhook receiver, and crash-recoverable run mirroring.
 ---
 
 # Triggers & Rust backend
@@ -13,17 +13,38 @@ Rust owns two questions — "when does a workflow start" (cron daemon + axum web
 
 ## Trigger taxonomy
 
-Five trigger kinds (plus `trigger.goal.completed`) split by who fires them. Rust fires the two that must run while the webview is closed (cron, webhook); TS fires the three that tap in-process event buses (connector inbound, chat message, goal completed); `trigger.manual` is TS-only.
+There are 18 trigger kinds, split by who fires them. Rust fires the three that must work while the webview is closed: cron, webhook and file watch. The others tap event sources inside the app: the TS side looks up the published workflows that listen and calls `dispatchTrigger` for each. For those kinds `workflow_register_trigger` is a no-op.
 
 | Kind | Fired by | Path & file:line |
 | --- | --- | --- |
 | `trigger.manual` | TS only | Editor Preview/Test calls the draft orchestrator; IM, CLI, MCP, API, and operational runs enter Execution Authority. Crash resume re-enters the frozen run snapshot with the same run id. Steps read a start input as `$trigger.payload.<field>` from every one of them; when the trigger declares inputs, the editor asks for their values before a run. |
 | `trigger.cron` | Rust daemon | `cron_daemon.rs` -> `workflow:trigger` -> `listenTriggerEvents` -> `dispatchTrigger` -> `executeDeployedWorkflow`. |
-| `trigger.webhook` (+`trigger.github.webhook`) | Rust axum | `webhook_router.rs:292` `handle_webhook` -> HMAC `L404` -> `state.emitter.emit` (`kind:"trigger.webhook"`) -> `mod.rs:40` -> `workflow:trigger` -> `trigger-bridge.ts:43`. Register `commands.rs:47` `state.webhook.upsert` |
+| `trigger.webhook` | Rust axum | `webhook_router.rs:292` `handle_webhook` -> HMAC `L404` -> `state.emitter.emit` (`kind:"trigger.webhook"`) -> `mod.rs:40` -> `workflow:trigger` -> `trigger-bridge.ts:43`. Register `commands.rs:47` `state.webhook.upsert` |
+| `trigger.file.watch` | Rust watcher | `triggers/file_watch/` -> `workflow:trigger` -> `trigger-bridge.ts`. |
 | `trigger.connector.inbound` | TS hook | `ConnectorBus` -> `findMatchingWorkflows("trigger.connector.inbound")` -> `dispatchTrigger`. Rust no-op `commands.rs:83` |
 | `trigger.chat.message` | TS hook | `lib/db/messages.ts` `findMatchingWorkflows("trigger.chat.message",{characterId,sessionId})` -> `dispatchTrigger` (lazy-imported to avoid memory spikes). Payload: `{ messageId, sessionId, characterId, text }`. Rust no-op |
+| `trigger.connector.system` | TS hook | `ConnectorBus` -> reactions, pokes, requests and lifecycle events of a platform. |
+| `trigger.integration.event` | TS hook | `lib/integrations/events.ts` -> an event of a connected integration, matched by plugin, account, event type and resource. |
+| `trigger.goal.completed`, `trigger.team` | TS hook | `lib/goal/completion-linkage.ts` and `lib/squads/team-completion-linkage.ts` -> `lib/runtime/completion-linkage-core.ts`. |
+| `trigger.workflow.completed` | TS hook | `workflow-completion-fanout.ts`, when another workflow's run ends. |
+| `trigger.issue.event`, `trigger.plan.event` | TS hook | `issue-event-trigger.ts`, `plan-event-trigger.ts`. |
+| `trigger.scheduler.taskCompleted` | TS hook | `lib/scheduler/task-completion-linkage.ts`. |
+| `trigger.capture.item`, `trigger.memory.written` | TS hook | `capture-event-trigger.ts`, `memory-written-trigger.ts`. The capture payload carries the captured text only for a trigger that asks for it. |
+| `trigger.desktop.event` | TS hook | `desktop-event-trigger.ts`. The native listener runs only while a published, unpaused trigger wants it. |
+| `trigger.terminal.command` | TS hook | `lib/terminal/command-trigger.ts`, for commands typed in the terminal dock. A command the shell gave no exit code for has the status `unknown` and matches neither the `success` nor the `failure` filter. |
 
-`trigger.goal.completed` is also indexed (`trigger-subscriptions.ts:32`) and fired from goal completion-linkage in `lib/goal`.
+`trigger.github.webhook` is not a kind of this app any more: it left with the bundled GitHub plugin in 0.2.0, and the editor marks a saved node of that kind as removed. For GitHub, use `trigger.integration.event` with a connected GitHub account, or a plain `trigger.webhook`. A compatibility plugin that registers the old kind still runs old definitions.
+
+### What an event does to a workflow that listens
+
+- **Published versions only.** The index holds the trigger nodes of the published versions. Saving a draft changes nothing; publishing, pausing and rolling back do.
+- **Each matching node counts.** Two trigger nodes of one workflow that both match are two starts.
+
+The issue, plan, capture, memory, scheduled-task and desktop triggers share one dispatch loop (`trigger-fan-out.ts`), which adds:
+
+- **Loop guard.** An event that a run of the same workflow caused is skipped. Nothing else is held back while a run is active: whether a second run starts, waits or is refused is up to the workflow's concurrency settings.
+- **Cooldown.** `cooldownMs` belongs to one trigger node and spaces out the events it hands on. Empty is 2000, 0 is none.
+- **A reason for every refusal.** An event that starts nothing leaves a log entry with the workflow, the node and the reason (`caused-by-own-run`, `cooldown`, or the refusal of the run admission).
 
 ## TS runtime bridges (lib/workflow/runtime/)
 
@@ -32,9 +53,10 @@ Five trigger kinds (plus `trigger.goal.completed`) split by who fires them. Rust
 | `trigger-bridge.ts` | `installTriggerBridge:21` | Mounts once on boot; wraps `listenTriggerEvents`, validates, calls `dispatchTrigger` |
 | `trigger-bridge.ts` | `dispatchTrigger` | Formal trigger chokepoint — admits the active production deployment through Execution Authority |
 | `trigger-bridge.ts` | `isTriggerEvent:61` | Shape guard for inbound `workflow:trigger` payloads |
-| `trigger-subscriptions.ts` | `INDEXED_KINDS:32` | In-memory index of TS-side trigger nodes; only `connector.inbound` / `chat.message` / `goal.completed` (cron/webhook EXCLUDED — Rust owns them) |
-| `trigger-subscriptions.ts` | `rebuildIndex:45` / `initTriggerSubscriptions:66` | Rebuilt from a Dexie `liveQuery` over workflows; idempotent, window-guarded |
-| `trigger-subscriptions.ts` | `findMatchingWorkflows:128` / `matches:137` | Synchronous cache read; required vs optional params, empty param = match any |
+| `trigger-subscriptions.ts` | `INDEXED_KINDS` | In-memory index of the trigger nodes the TS side fires. Cron, webhook and file watch are not in it: Rust owns them |
+| `trigger-subscriptions.ts` | `initTriggerSubscriptions` / `ensureTriggerSubscriptions` | Follows the published versions through a Dexie `liveQuery` and retries a failed read. A caller that settles a stored event from "nobody listens" awaits `ensureTriggerSubscriptions()` first: it rejects when the index cannot be read, and the event stays owed |
+| `trigger-subscriptions.ts` | `findMatchingWorkflows` / `explainTriggerMatches` | Synchronous reads over one list of rules; an empty param matches anything. The second also says which condition a trigger failed |
+| `trigger-fan-out.ts` / `event-cause.ts` | `fanOutTrigger` | The dispatch loop of the event triggers: loop guard, cooldown, one payload per node, and the reason when nothing starts |
 | `webhook-bridge.ts` | `syncWorkflowTriggers:35` / `syncOneTrigger:40` | Filters `n.type.startsWith("trigger.")`, eager-registers each (Rust handlers idempotent, no diff computed) |
 | `tauri-bridge.ts` | `safeInvoke:34` + 6 commands `L46-81` | `persistRunState` / `registerTrigger` / `unregisterTrigger` / `reloadInFlightRuns` / `ackRunCompleted` / `getWebhookUrl` |
 | `tauri-bridge.ts` | `listenTriggerEvents:90` / `listenResumeEvents:101` | Subscribe to `workflow:trigger` and `workflow:resume`; ALL no-op when `!isTauri()` |
@@ -54,7 +76,7 @@ await executeDeployedWorkflow({
 })
 ```
 
-`webhook-bridge.ts` maps node config into the Rust register shape. `flow.wait(event)` persists an event before matching by key, optional correlation id, and the run start boundary; unmatched events expire after 24 hours. **Resume does not go through `dispatchTrigger`**: it reuses the frozen snapshot, original run id, trace, lineage, security context, and completed-step cache without firing the trigger hook again.
+`webhook-bridge.ts` maps node config into the Rust register shape. `flow.wait(event)` persists an event before matching by key, correlation id, and the run start boundary. An event with a correlation id goes only to a wait with the same id, and one without only to a wait without. Unmatched events expire after 24 hours. **Resume does not go through `dispatchTrigger`**: it reuses the frozen snapshot, original run id, trace, lineage, security context, and completed-step cache without firing the trigger hook again.
 
 ## Rust backend (src-tauri/src/workflow/)
 
@@ -63,13 +85,13 @@ await executeDeployedWorkflow({
 | `mod.rs` | `AppHandleEmitter:34` / `impl TriggerEmitter:38` | The single Rust->TS emit point: `Emitter::emit(&handle, "workflow:trigger", event)` |
 | `state.rs` | `WorkflowState:14` / `open:25` | Holds `{mirror, cron, webhook}`; `open(mirror_path, emitter)` wires all three but does NOT spawn loops; `impl Drop:51` calls `webhook.stop()` |
 | `types.rs` | workflow DTOs | camelCase trigger/run DTOs plus `WorkflowWaitpointRow`, decision input, and durable wait-event rows |
-| `commands.rs` | `workflow_register_trigger:21` | Dispatch `L26-85`: cron -> `state.cron.upsert`; webhook/github.webhook -> `WebhookEntry` + `state.webhook.upsert`; connector/chat/manual -> no-op Ok `L83`; else error |
+| `commands.rs` | `workflow_register_trigger:21` | Dispatch `L26-85`: cron -> `state.cron.upsert`; webhook -> `WebhookEntry` + `state.webhook.upsert`; file.watch -> `state.file_watch.upsert`; the kinds the TS side fires -> no-op Ok; else error |
 | `commands.rs` | run + waitpoint commands | Run mirror commands plus create/get/list/decide waitpoints and persist/prune wait events |
 | `run_mirror.rs` | `RunMirror` | SQLite shadow for in-flight runs, durable waitpoints, first-writer-wins decisions, and 24-hour wait events |
 | `triggers/cron_daemon.rs` | `CronDaemon:110` / `upsert:127` / `spawn:177` / `fire:229` | In-process cron (`cron::Schedule`, 6-7 field with seconds), fires while the Tauri process runs regardless of webview |
 | `triggers/webhook_router.rs` | `WebhookRouter:120` / `start:210` / `handle_webhook:292` / `verify_hmac_signature:404` | Local axum receiver, binds `127.0.0.1` only, 1 MiB body cap, HMAC-SHA256 |
 
-Boot wiring (`lib.rs:872-903`): `default_mirror_path` -> `AppHandleEmitter` -> `WorkflowState::open` -> `cron.clone().spawn()` `L884` -> `async_runtime::spawn webhook.start(emitter, 0)` `L894-896` (port 0 = OS picks) -> `app.manage(state)`. Web mode never reaches this branch. `triggers/mod.rs:1` exposes only `cron_daemon` and `webhook_router` (connector-inbound + chat taps stay TS-side).
+Boot wiring (`lib.rs:872-903`): `default_mirror_path` -> `AppHandleEmitter` -> `WorkflowState::open` -> `cron.clone().spawn()` `L884` -> `webhook.launch(emitter, default_port_path(data_dir))` on a task (the port of the last start; the OS picks one the first time) -> `app.manage(state)`. Web mode never reaches this branch. `triggers/mod.rs:1` exposes only `cron_daemon` and `webhook_router` (connector-inbound + chat taps stay TS-side).
 
 ```rust
 // src-tauri/src/workflow/mod.rs:38
@@ -108,9 +130,19 @@ sequenceDiagram
   Disp->>Disp: getWorkflow + plugin hook + runWorkflow
 ```
 
+### File watch — one occurrence at a time
+
+`triggers/file_watch/` keeps one watch per workflow id and node id. A batch goes out when nothing changed for `debounceMs`, or when its first change is ten times that old (5 s to 5 min). Over `maxFiresPerMinute` it waits and grows. The event carries `eventKind`, `changedCount`, `counts` per kind, up to 100 relative `paths`, `catchUp` and `followUp`.
+
+- **Answers.** `file-watch-runs.ts` answers every occurrence through `workflow_file_watch_ack`: `admitted` with the local run id, `skipped`, later `ended`. An unanswered one is offered again after 15 s, 30 s and so on, with the same `occurrenceKey`, so it runs once.
+- **Its own output.** The watch fires nothing until that run has ended, however long it is queued, waits for a person or is resumed. The run id is stored natively, so registering again or a restart changes nothing. With `ended` comes when each step may have written and, for file nodes, which paths (`run-file-writes.ts`). A change outside those times or paths is somebody else's and fires once, merged. A change the run may have made itself starts one follow-up run (`followUp: true`), and a follow-up run starts no other.
+- **While the app was closed.** With `catchUpOnStart` the native database holds a listing (relative path, date, size, file id; up to 50,000 files). The next start compares and sends one event. The listing only takes over changes that a run accepted or that were passed over on purpose, so a crash repeats a change instead of losing it. Another root, other filters or the first start take a new listing and report nothing. Without the option nothing is listed.
+- **What is covered.** Live events and the comparison ask the same filter: `globset` patterns, where `*` and `?` stay inside one name, and the ignore rules of the `ignore` crate.
+- **Health.** `workflow:file-watch-status` says what is watched, which run is waited for and why changes may be missing (dropped system events, a missing root, too many files). After dropped events the tree is compared before the watch counts as complete again. The node inspector shows it.
+
 ### Webhook receiver — POST path
 
-`start:210` binds `127.0.0.1`, routes `/webhook/{*path}` (any method) plus a 404 `/webhook/`, applies `RequestBodyLimitLayer`, and supports graceful shutdown via `stop:257`. `upsert:153` is path-keyed and rejects cross-trigger collisions; `bound_url_for_path:197` returns `http://{addr}/webhook/{path}` (knowable only after bind, via `workflow_get_webhook_url`). `handle_webhook:292` gates in order: 404 unknown -> 503 disabled -> 405 method -> 401 HMAC -> parse body -> emit `kind:"trigger.webhook"` -> respond with `response_status` / `response_body`. `SignatureMode:63` defaults `Cognia` (header `x-signature-256`) vs `github` (`x-hub-signature-256`); register defaults to github when the kind is github-flavored, else cognia. The emitted event's `occurrenceKey` is the sender's delivery id, read from the header the trigger names (`deliveryIdHeader`) or from `Idempotency-Key`. A retried delivery repeats it and does not start a second run; without one the run is unkeyed, so two requests in the same second are two runs.
+`start:210` binds `127.0.0.1`, routes `/webhook/{*path}` (any method) plus a 404 `/webhook/`, applies `RequestBodyLimitLayer`, and supports graceful shutdown via `stop:257`. `upsert:153` is path-keyed and rejects cross-trigger collisions; `bound_url_for_path:197` returns `http://{addr}/webhook/{path}` (read through `workflow_get_webhook_url`, which waits for a listener that is still starting). `handle_webhook:292` gates in order: 404 unknown -> 503 disabled -> 405 method -> 401 HMAC -> parse body -> emit `kind:"trigger.webhook"` -> wait up to 10 s for the admission -> respond with `response_status` / `response_body`. A trigger that leads to an enabled `io.webhook.respond` node (`webhookAwaitsReply`) keeps the request open longer, `responseTimeoutMs` (1 s to 300 s, 25 s by default): the reply of the run is the answer, a run that failed or was cancelled first is a 502, a run still going at the end of the wait is a 504, and the configured response is sent only when the run succeeds without a reply. All of them name the run in `X-Cognia-Run-Id`. The signature is read from `x-signature-256`, the only convention (`SignatureMode::Cognia`). The emitted event's `occurrenceKey` is the sender's delivery id, read from the header the trigger names (`deliveryIdHeader`) or from `Idempotency-Key`. A retried delivery repeats it, joins the run of the first one and gets the same reply, from the run history when the run has ended; without one the run is unkeyed, so two requests in the same second are two runs. `X-Cognia-Delivery` on the answer says `new`, `duplicate` or `no-id`.
 
 ```rust
 // src-tauri/src/workflow/triggers/webhook_router.rs:404
@@ -174,13 +206,13 @@ sequenceDiagram
 ## Gotchas
 
 - **Web-mode total no-op** — `isTauri()` gate (`tauri-bridge.ts:21`): `safeInvoke` returns null, `reloadInFlightRuns` returns `[]`, listeners no-op. The entire Rust plane never boots.
-- **Webhook desktop-only & ephemeral port** — binds `127.0.0.1:0`, so the URL is knowable only after bind via `workflow_get_webhook_url`.
-- **HMAC specifics** — `sha256=` hex prefix, header per `SignatureMode`, constant-time `verify_slice`, uniform 401 on any failure; a github-mode trigger will NOT verify a cognia-mode signature and vice-versa.
+- **Webhook address** — binds `127.0.0.1` on the port remembered in `workflow-webhook-port` beside the run mirror, so an address survives a restart. When another program holds that port for 5 s the listener moves to a new one: the log says so, and on the desktop so does a notification.
+- **HMAC specifics** — `sha256=` hex prefix, header `x-signature-256`, constant-time `verify_slice`, uniform 401 on any failure. A sender that signs with a header of its own, such as GitHub with `x-hub-signature-256`, is refused by a trigger that has a secret: connect it as an integration.
 - **Body cap 1 MiB** — `RequestBodyLimitLayer` rejects with 413 before the handler runs.
 - **Mirror is a thin shadow** — Dexie event log is canonical; snapshot mandatory only on first persist; open is lazy; `ack_completed` deletes the row.
 - **Resume bypasses the chokepoint** — uses `trigger.manual` and does NOT call `dispatchTrigger`, so the plugin trigger hook does not re-fire.
 - **Cron daemon vs OS scheduler** — in-process, `cron` crate 6-7 field (seconds), `spawn` must use `tauri::async_runtime::spawn`, `next_fire_at` cached, sleep floored 25ms, 1h idle woken by `Notify`.
-- **Index scope** — `trigger-subscriptions` indexes only `connector.inbound` / `chat.message` / `goal.completed`; `run-status-bridge` is locked to the `[workflowId+startedAt]` v22 index.
+- **Index scope** — `trigger-subscriptions` holds the kinds the TS side fires, and answers "nobody" until it has loaded; `run-status-bridge` is locked to the `[workflowId+startedAt]` v22 index.
 
 ## See also
 

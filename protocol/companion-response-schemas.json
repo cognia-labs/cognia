@@ -5700,7 +5700,7 @@
     },
     "IntegrationSpoolDelivery": {
       "type": "object",
-      "x-cognia-wire-source": "crates/cognia-scheduling/src/workflow/integration_spool.rs SpoolDelivery (serde rename_all = camelCase). `eventType` carries no skip_serializing_if, so it is always present and null when the route declares no event-type header.",
+      "x-cognia-wire-source": "crates/cognia-scheduling/src/workflow/integration_spool.rs ClaimedDelivery (SpoolDelivery flattened, serde rename_all = camelCase). `eventType` carries no skip_serializing_if, so it is always present and null when the route declares no event-type header.",
       "required": [
         "routeId",
         "deliveryId",
@@ -5708,7 +5708,9 @@
         "headers",
         "body",
         "receivedAt",
-        "attempts"
+        "attempts",
+        "claimToken",
+        "claimExpiresAt"
       ],
       "properties": {
         "routeId": {
@@ -5736,6 +5738,14 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 255
+        },
+        "claimToken": {
+          "type": "string",
+          "description": "Settles this delivery with integration_ingress_ack or integration_ingress_nack. Useless once another reader has claimed it."
+        },
+        "claimExpiresAt": {
+          "type": "integer",
+          "description": "Epoch milliseconds. After this another reader may claim the delivery."
         }
       },
       "additionalProperties": false
@@ -10319,23 +10329,85 @@
       ],
       "additionalProperties": false
     },
+    "IngressDeadletter": {
+      "type": "object",
+      "x-cognia-wire-source": "crates/cognia-scheduling/src/workflow/integration_spool.rs SpoolDeadLetter (serde rename_all = camelCase).",
+      "required": [
+        "routeId",
+        "deliveryId",
+        "eventType",
+        "receivedAt",
+        "attempts",
+        "reason",
+        "failedAt",
+        "expiresAt"
+      ],
+      "properties": {
+        "routeId": {
+          "type": "string"
+        },
+        "deliveryId": {
+          "type": "string"
+        },
+        "eventType": {
+          "type": ["string", "null"]
+        },
+        "receivedAt": {
+          "type": "string"
+        },
+        "attempts": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 255
+        },
+        "reason": {
+          "type": "string",
+          "enum": ["attemptsExhausted", "bodyMissing"],
+          "description": "attemptsExhausted: every attempt to handle it failed. bodyMissing: the stored body is gone, so only the sender can deliver it again."
+        },
+        "failedAt": {
+          "type": "integer",
+          "description": "Epoch milliseconds when it was set aside."
+        },
+        "expiresAt": {
+          "type": "integer",
+          "description": "Epoch milliseconds when it is deleted."
+        }
+      },
+      "additionalProperties": false
+    },
     "IngressDeadletterPage": {
       "type": "object",
-      "description": "One page of ingress dead letters (ADR-0175 B3). The spool answers its newest 500 at most and the page walks them. Item shape stays owned by the workflow domain.",
-      "required": ["items"],
+      "description": "One page of one route's ingress dead letters, the one set aside last first (ADR-0175 B3).",
+      "required": ["items", "total", "waiting"],
       "properties": {
         "items": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/LegacyResult"
-          },
-          "x-cognia-opaque-reason": "The page envelope is the contract; the items are an existing domain collection whose compatibility remains owned by that domain."
+            "$ref": "#/$defs/IngressDeadletter"
+          }
         },
         "nextPageToken": {
           "type": "string",
           "description": "Opaque. Hand back unchanged as `pageToken` to read the next page; absent on the last page."
+        },
+        "total": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "All dead letters of the route."
+        },
+        "waiting": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Deliveries of the route that still wait or are being handled."
         }
-      }
+      },
+      "additionalProperties": false
+    },
+    "IngressRequeueOutcome": {
+      "type": "string",
+      "enum": ["requeued", "notFound", "queueFull", "bodyMissing"],
+      "description": "queueFull and bodyMissing leave the dead letter where it was."
     },
     "RoomSendResult": {
       "type": "object",
@@ -21581,7 +21653,7 @@
       "$ref": "#/$defs/HostTurnObserveAck"
     },
     "integration_ingress_ack": {
-      "$ref": "#/$defs/NullResult"
+      "$ref": "#/$defs/BooleanResult"
     },
     "integration_ingress_deadletter": {
       "$ref": "#/$defs/LegacyResult"
@@ -21593,7 +21665,7 @@
       "$ref": "#/$defs/NullableString"
     },
     "integration_ingress_nack": {
-      "$ref": "#/$defs/NullResult"
+      "$ref": "#/$defs/BooleanResult"
     },
     "integration_ingress_poll": {
       "$ref": "#/$defs/IntegrationSpoolDeliveryList"
@@ -21602,7 +21674,7 @@
       "$ref": "#/$defs/NullableString"
     },
     "integration_ingress_requeue": {
-      "$ref": "#/$defs/BooleanResult"
+      "$ref": "#/$defs/IngressRequeueOutcome"
     },
     "integration_ingress_unregister": {
       "$ref": "#/$defs/NullResult"

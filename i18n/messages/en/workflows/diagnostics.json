@@ -37,5 +37,6 @@
   "selfParent": "A node can't be its own container.",
   "synthesizerOnly": "This node is emitted by the {lifecycle, select, team {Squad} plan {plan} other {}} synthesizer and needs that run's context. Run it through action.team.run (or action.plan.run) instead of this workflow's Run button.",
   "title": "Problems",
-  "waitBeyondRunLimit": "This step waits at least as long as the whole run may take, so the run times out before the wait ends. Raise the run timeout in the workflow settings, or wait for less time."
+  "waitBeyondRunLimit": "This step waits at least as long as the whole run may take, so the run times out before the wait ends. Raise the run timeout in the workflow settings, or wait for less time.",
+  "riskyStepUnasked": "This workflow starts on its own and runs this step without asking anyone. Put an approval step before it, or turn on “Approve risky steps” in the workflow settings: a run nobody watches then fails here. To keep it as it is, turn that switch on and off once."
 }

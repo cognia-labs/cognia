@@ -19,6 +19,7 @@
  *   uses toast i18n; the brain's provider creds arrive via the `claude_set_*`
  *   arms instead (R7).
  */
+import { armWorkflowTriggers } from "../arm-workflow-triggers"
 import { registerHeadlessRuntime } from "../registry"
 import { personChatCapability } from "../person-chat"
 
@@ -53,7 +54,9 @@ registerHeadlessRuntime({
   },
 })
 
-// ── A7: workflow runtime (TS-hook triggers + trigger sync + resume) ─────────
+// ── A7: workflow runtime (TS-hook triggers + resume) ────────────────────────
+// The triggers cognia-server fires are armed by ./workflow-trigger-bridge.ts,
+// once something listens to them.
 
 // A failed start cannot return its teardown to the registry. Keep unfinished
 // cleanup here so another start cannot install over partially live resources.
@@ -79,7 +82,7 @@ registerHeadlessRuntime({
       { initIssueEventTrigger, disposeIssueEventTrigger },
       { initPlanEventTrigger, disposePlanEventTrigger },
       { initMemoryWrittenTrigger, disposeMemoryWrittenTrigger },
-      { reconcileWorkflowTriggerRegistrations },
+      { getWorkflowTriggerHealth },
       { resumeInFlightRuns },
       { initPluginTriggerLifecycle, disposePluginTriggerLifecycle },
       { reconcilePendingGoalVerifications },
@@ -91,7 +94,7 @@ registerHeadlessRuntime({
       import("@/lib/workflow/runtime/issue-event-trigger"),
       import("@/lib/workflow/runtime/plan-event-trigger"),
       import("@/lib/workflow/runtime/memory-written-trigger"),
-      import("@/lib/workflow/runtime/reconcile-trigger-registrations"),
+      import("@/lib/workflow/runtime/trigger-registration-health"),
       import("@/lib/workflow/runtime/resume-controller"),
       import("@/lib/workflow/triggers/lifecycle"),
       import("@/lib/goal/verification"),
@@ -131,14 +134,9 @@ registerHeadlessRuntime({
       initMemoryWrittenTrigger()
       cleanups.push(disposePluginTriggerLifecycle)
       initPluginTriggerLifecycle()
-      try {
-        await reconcileWorkflowTriggerRegistrations({ log: ctx.log })
-      } catch (error) {
-        ctx.log(
-          "warn",
-          `workflow trigger sync failed: ${error instanceof Error ? error.message : String(error)}`
-        )
-      }
+      // Stopping this runtime stopped the plugin triggers, so a restart arms
+      // them again. At boot nothing listens yet, and the bridge arms them.
+      if (getWorkflowTriggerHealth().listener) await armWorkflowTriggers(ctx)
       try {
         // Dispatches the replays and returns; the runtime's start must not wait
         // for a resumed run that may block on a human for hours.

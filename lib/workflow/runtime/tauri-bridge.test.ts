@@ -134,6 +134,39 @@ describe("tauri-bridge listeners (non-Tauri host with an events plane)", () => {
     expect(subscribe).toHaveBeenLastCalledWith("workflow:resume", expect.any(Function))
   })
 
+  it("is subscribed once a host that arms triggers has answered", async () => {
+    ;(globalThis as { __COGNIA_HEADLESS__?: unknown }).__COGNIA_HEADLESS__ = true
+    let answer = () => {}
+    const whenSubscribed = jest.fn(
+      (_channels: string[]) => new Promise<void>((resolve) => (answer = resolve))
+    )
+    const subscribe = jest.fn((_channel: string, _handler: (payload: unknown) => void) => jest.fn())
+    jest.doMock("@/lib/tauri", () => ({ transport: { subscribe, whenSubscribed } }))
+    try {
+      const { listenFileWatchStatus, listenTriggerEvents } = await import("./tauri-bridge")
+      let listening = false
+      const waiting = listenTriggerEvents(() => {}).then(() => (listening = true))
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(whenSubscribed).toHaveBeenCalledWith(["workflow:trigger"])
+      expect(listening).toBe(false)
+      answer()
+      await waiting
+
+      const onStatus = jest.fn()
+      const statuses = listenFileWatchStatus(onStatus)
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      answer()
+      await statuses
+      const status = { workflowId: "wf", triggerId: "t", root: "/r", runId: "r1" }
+      const [channel, deliver] = subscribe.mock.calls[1]
+      expect(channel).toBe("workflow:file-watch-status")
+      deliver(status)
+      expect(onStatus).toHaveBeenCalledWith(status)
+    } finally {
+      delete (globalThis as { __COGNIA_HEADLESS__?: unknown }).__COGNIA_HEADLESS__
+    }
+  })
+
   it("rejects when the subscription fails (T08)", async () => {
     jest.doMock("@/lib/tauri", () => ({
       transport: {
@@ -339,7 +372,8 @@ describe("tauri-bridge native calls (headless brain)", () => {
     const warn = jest.spyOn(console, "warn").mockImplementation(() => undefined)
     try {
       const bridge = await loadHeadlessBridge(jest.fn().mockRejectedValue(new Error("unavailable")))
-      await expect(bridge.ackFileWatch("wf", "t")).resolves.toBeUndefined()
+      const ended = { state: "ended", runId: "r" } as const
+      await expect(bridge.ackFileWatch("wf", "t", ended)).resolves.toBeUndefined()
       await expect(bridge.ackRunCompleted("r")).resolves.toBeUndefined()
       await expect(bridge.pruneNativeWorkflowWaitEvents(1)).resolves.toBeNull()
     } finally {
@@ -394,6 +428,42 @@ describe("tauri-bridge native calls (Tauri desktop and companions)", () => {
     expect(call).toHaveBeenCalledWith("workflow_persist_run_state", {
       input: { runId: "run_1", workflowId: "wf_1", status: "succeeded" },
     })
+  })
+
+  it("answers a file watch and hears its status on the desktop", async () => {
+    jest.resetModules()
+    ;(window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {}
+    const call = jest.fn(async () => null)
+    const unlisten = jest.fn()
+    const listen = jest.fn(
+      async (_channel: string, _handler: (event: { payload: unknown }) => void) => unlisten
+    )
+    jest.doMock("@/lib/tauri", () => ({ transport: { call } }))
+    jest.doMock("@tauri-apps/api/event", () => ({ listen }))
+    try {
+      const bridge = await import("./tauri-bridge")
+      await bridge.ackFileWatch("wf", "t", { state: "admitted", occurrenceKey: "o", runId: "r" })
+      expect(call).toHaveBeenCalledWith("workflow_file_watch_ack", {
+        input: {
+          workflowId: "wf",
+          triggerId: "t",
+          state: "admitted",
+          occurrenceKey: "o",
+          runId: "r",
+        },
+      })
+      const onStatus = jest.fn()
+      const stop = await bridge.listenFileWatchStatus(onStatus)
+      const [channel, deliver] = listen.mock.calls[0]
+      expect(channel).toBe("workflow:file-watch-status")
+      const status = { workflowId: "wf", triggerId: "t", root: "/r" }
+      deliver({ payload: status })
+      expect(onStatus).toHaveBeenCalledWith(status)
+      stop()
+      expect(unlisten).toHaveBeenCalledTimes(1)
+    } finally {
+      jest.dontMock("@tauri-apps/api/event")
+    }
   })
 
   it("never puts a mirror write on the wire from a shell with no workflow state", async () => {

@@ -25,6 +25,7 @@ import {
 } from "@/components/ui/select"
 import { Field, FieldGroup, patchParam, readBoolean, readString } from "./shared"
 import { ExpressionField } from "./shared/expression-field"
+import { ListField, readStringList } from "./shared/list-field"
 
 type Params = Record<string, unknown>
 type ChangeFn = (next: Params) => void
@@ -32,21 +33,6 @@ type ChangeFn = (next: Params) => void
 interface ConfigProps {
   params: Params
   onChange: ChangeFn
-}
-
-/** Read a string[]-typed param as a comma-separated editable string. */
-function readStringList(params: Params, key: string): string {
-  const v = params[key]
-  if (!Array.isArray(v)) return ""
-  return v.filter((x): x is string => typeof x === "string").join(", ")
-}
-
-/** Parse a comma-separated input into a trimmed, non-empty string[]. */
-function parseStringList(raw: string): string[] {
-  return raw
-    .split(",")
-    .map((s) => s.trim())
-    .filter(Boolean)
 }
 
 // ── Reusable: repo path input (optional — defaults to the workspace root) ────
@@ -73,10 +59,10 @@ export function GitStageConfig({ params, onChange }: ConfigProps) {
     <FieldGroup>
       <RepoPathField params={params} onChange={onChange} />
       <Field label={t("paths.label")} htmlFor="git-paths" hint={t("paths.hint")} name="paths">
-        <Input
+        <ListField
           id="git-paths"
           value={readStringList(params, "paths")}
-          onChange={(e) => onChange(patchParam(params, "paths", parseStringList(e.target.value)))}
+          onChange={(list) => onChange(patchParam(params, "paths", list))}
           placeholder={t("paths.placeholder")}
         />
       </Field>
@@ -230,12 +216,10 @@ export function OcrExtractConfig({ params, onChange }: ConfigProps) {
         name="languages"
         hint={t("languages.hint")}
       >
-        <Input
+        <ListField
           id="ocr-langs"
           value={readStringList(params, "languages")}
-          onChange={(e) =>
-            onChange(patchParam(params, "languages", parseStringList(e.target.value)))
-          }
+          onChange={(list) => onChange(patchParam(params, "languages", list))}
           placeholder={t("languages.placeholder")}
         />
       </Field>

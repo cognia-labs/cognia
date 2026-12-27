@@ -22,6 +22,7 @@ import {
 } from "./shared"
 import { ExpressionField } from "./shared/expression-field"
 import { CharacterPicker } from "./shared/entity-picker"
+import { ListField, readStringList } from "./shared/list-field"
 import { TypedOutputFields } from "./output-schema-field"
 import { getTransformersCapabilities } from "@cognia/transformers-runtime/capabilities"
 import { TRANSFORMERS_MODEL_PRESETS } from "@cognia/transformers-runtime/models"
@@ -279,7 +280,6 @@ export function AiExtractConfig({ params, onChange }: ConfigProps) {
   const input = readString(params, "input")
   const schemaJson = readString(params, "schemaJson", "{}")
   const hint = readString(params, "hint")
-  const requiredStr = Array.isArray(params.required) ? (params.required as string[]).join(", ") : ""
   return (
     <FieldGroup>
       <AiExplicitProviderFields params={params} onChange={onChange} t={t} idPrefix="ae" />
@@ -322,22 +322,11 @@ export function AiExtractConfig({ params, onChange }: ConfigProps) {
         hint={t("required.hint")}
         name="required"
       >
-        <Input
+        <ListField
           id="ae-required"
-          value={requiredStr}
+          value={readStringList(params, "required")}
           placeholder={t("required.placeholder")}
-          onChange={(e) =>
-            onChange(
-              patchParam(
-                params,
-                "required",
-                e.target.value
-                  .split(",")
-                  .map((s) => s.trim())
-                  .filter(Boolean)
-              )
-            )
-          }
+          onChange={(list) => onChange(patchParam(params, "required", list))}
         />
       </Field>
       <Field label={t("hint.label")} htmlFor="ae-hint" name="hint">
@@ -455,9 +444,6 @@ export function BrowserModelConfig({ params, onChange }: ConfigProps) {
   const capabilities = getTransformersCapabilities()
   const presets = TRANSFORMERS_MODEL_PRESETS.filter((preset) => preset.task === task)
   const needsModel = operation !== "status" && operation !== "disposeAll"
-  const candidateLabels = Array.isArray(params.candidateLabels)
-    ? params.candidateLabels.filter((item): item is string => typeof item === "string").join(", ")
-    : ""
 
   return (
     <FieldGroup>
@@ -752,21 +738,10 @@ export function BrowserModelConfig({ params, onChange }: ConfigProps) {
             </Field>
           </FieldRow>
           <Field label={t("candidateLabels.label")} htmlFor="abm-candidates" name="candidateLabels">
-            <Input
+            <ListField
               id="abm-candidates"
-              value={candidateLabels}
-              onChange={(event) =>
-                onChange(
-                  patchParam(
-                    params,
-                    "candidateLabels",
-                    event.target.value
-                      .split(",")
-                      .map((item) => item.trim())
-                      .filter(Boolean)
-                  )
-                )
-              }
+              value={readStringList(params, "candidateLabels")}
+              onChange={(list) => onChange(patchParam(params, "candidateLabels", list))}
               placeholder={t("candidateLabels.placeholder")}
             />
           </Field>

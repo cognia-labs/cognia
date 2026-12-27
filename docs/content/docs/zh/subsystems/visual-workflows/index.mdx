@@ -23,7 +23,7 @@ description: n8n 风格的可视化编排层 —— 把角色、团队、技能�
     hint="7 大类 · trigger / action / ai / flow / data / io / annotation（pattern→action）"
   />
   <Stat label="执行" value="Authority + orchestrator" hint="immutable 正式运行 · draft preview/test" />
-  <Stat label="内置模板" value="22" hint="10 seed · 4 进阶包 · 8 GitHub Delivery" />
+  <Stat label="内置模板" value="16" hint="10 核心 · 6 进阶" />
   <Stat
     label="Dexie 表"
     value="13"
@@ -117,7 +117,7 @@ flowchart TB
   <Card title="节点系统与执行器" href="./node-system" description="kind@typeVersion 注册表、catalog 元数据、按种类的 Zod 参数 schema、校验，以及 action/flow/data/io 内置执行器家族" />
   <Card title="AI 与 pattern 节点" href="./ai-pattern-nodes" description="ai.prompt / classify / extract / embed 内部实现（LLM 客户端、结构化输出、fall-open），以及 6 个仅由合成器产生的 Ultracode pattern.* 节点" />
   <Card title="运行时执行引擎" href="./runtime-execution" description="runWorkflow 流水线、带回边的 Kahn 拓扑排序、重试/超时步骤执行器、持久化事件日志、幂等、并发控制、长步骤、run-single-node、崩溃恢复，以及运行状态机" />
-  <Card title="触发器与 Rust 后端" href="./triggers-rust" description="五路触发器分类法、TS 桥接、进程内 cron 守护进程、HMAC webhook 路由器，以及 SQLite 运行镜像" />
+  <Card title="触发器与 Rust 后端" href="./triggers-rust" description="每一种触发器及其触发方、TS 桥接、进程内 cron 守护进程、HMAC webhook 路由器，以及 SQLite 运行镜像" />
   <Card title="UI、库与运行历史" href="./ui-runs" description="三栏编辑器外壳、Config/Input/Output NDV 检查器、六标签右侧栏、支持文件夹的库，以及甘特图运行历史" />
 </Cards>
 
@@ -130,12 +130,12 @@ flowchart TB
 | RAG 支撑的 FAQ 回复   | `trigger.chat.message` → `retrieval.search` → `ai.prompt` → `action.character.send`   |
 | Webhook 桥接          | `trigger.webhook` → `ai.extract` → `io.webhook.respond`                               |
 | 复杂聚合              | `flow.split` → N× `ai.prompt` → `flow.join` → `data.template`                         |
-| GitHub PR 自动评审    | `trigger.github.webhook` → `ai.prompt` → `action.github.reviewPr`                     |
+| GitHub PR 摘要发到会话 | `trigger.integration.event`（`pull_request.opened`）→ `ai.prompt` → `action.connector.send` |
 | 多角色编排            | `action.team.run` 驱动智能体团队生命周期                                              |
 
 ## 触发器分类法（混合分布）
 
-五条触发路径全部汇入一个 TS 收口处 —— `trigger-bridge.ts:43 dispatchTrigger` → `runWorkflow`。
+18 种触发器全部汇入一个 TS 收口处：`trigger-bridge.ts` 的 `dispatchTrigger`，由它启动已发布的版本。下面是最常用的几种，完整列表见[触发器与 Rust 后端](./triggers-rust#触发器分类)。
 
 | 触发器                      | 触发方                | 路径                                                                                 |
 | --------------------------- | --------------------- | ------------------------------------------------------------------------------------ |
@@ -144,6 +144,7 @@ flowchart TB
 | `trigger.webhook`           | **Rust** axum         | `webhook_router.rs:292` HMAC → emit → bridge（仅桌面）                                |
 | `trigger.connector.inbound` | TS 钩子               | `ConnectorBus` → `findMatchingWorkflows` → `dispatchTrigger`                          |
 | `trigger.chat.message`      | TS 钩子               | `lib/db/messages.ts` → `findMatchingWorkflows` → `dispatchTrigger`                    |
+| `trigger.integration.event` | TS 钩子               | 已连接集成（GitHub 等）的事件 → `lib/integrations/events.ts` → `dispatchTrigger`      |
 
 完整管道见 [触发器与 Rust 后端](./triggers-rust)。
 

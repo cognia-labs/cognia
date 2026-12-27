@@ -24,7 +24,7 @@ mod tests {
     /// `contract_output_violation`.
     ///
     /// `integration_ingress_poll` shipped exactly that way. It returns
-    /// `Vec<SpoolDelivery>`, which serializes to `[]` on an empty spool, and
+    /// a list, which serializes to `[]` on an empty spool, and
     /// `{"type":"object"}` refuses an array. So the headless Node backend's
     /// Integration ingress runtime failed to install on *every* boot, whether
     /// or not any Integration account existed.
@@ -36,21 +36,26 @@ mod tests {
     fn output_contracts_accept_what_the_dispatch_arms_actually_serialize() {
         let contract = headless_contract().expect("embedded Headless contract");
 
-        // `integration_ingress_poll` returns `Vec<SpoolDelivery>`.
+        // `integration_ingress_poll` returns `Vec<ClaimedDelivery>`.
         contract
             .validate_output("integration_ingress_poll", &serde_json::json!([]))
             .expect("an empty ingress spool is the common case, not an error");
-        let delivery = crate::workflow::integration_spool::SpoolDelivery {
-            route_id: "route-a".to_string(),
-            delivery_id: "delivery-a".to_string(),
-            event_type: None,
-            headers: std::collections::BTreeMap::from([(
-                "x-github-event".to_string(),
-                "push".to_string(),
-            )]),
-            body: "{}".to_string(),
-            received_at: "2026-08-20T00:00:00Z".to_string(),
-            attempts: 0,
+        use crate::workflow::integration_spool as spool;
+        let delivery = spool::ClaimedDelivery {
+            delivery: spool::SpoolDelivery {
+                route_id: "route-a".to_string(),
+                delivery_id: "delivery-a".to_string(),
+                event_type: None,
+                headers: std::collections::BTreeMap::from([(
+                    "x-github-event".to_string(),
+                    "push".to_string(),
+                )]),
+                body: "{}".to_string(),
+                received_at: "2026-08-20T00:00:00Z".to_string(),
+                attempts: 0,
+            },
+            claim_token: "claim-a".to_string(),
+            claim_expires_at: 1,
         };
         contract
             .validate_output(
@@ -58,6 +63,47 @@ mod tests {
                 &serde_json::to_value(vec![delivery]).expect("serialize spool delivery"),
             )
             .expect("a spooled delivery must satisfy its own output contract");
+        for reason in [
+            spool::DeadLetterReason::AttemptsExhausted,
+            spool::DeadLetterReason::BodyMissing,
+        ] {
+            let page = spool::SpoolDeadLetterPage {
+                page: cognia_problem::paging::Page::from_cursor(
+                    vec![spool::SpoolDeadLetter {
+                        route_id: "route-a".to_string(),
+                        delivery_id: "delivery-a".to_string(),
+                        event_type: None,
+                        received_at: "2026-08-20T00:00:00Z".to_string(),
+                        attempts: 5,
+                        reason,
+                        failed_at: 1,
+                        expires_at: 2,
+                    }],
+                    Some("1:delivery-a".to_string()),
+                ),
+                total: 2,
+                waiting: 0,
+            };
+            contract
+                .validate_output(
+                    "integration_ingress_deadletters",
+                    &serde_json::to_value(page).expect("serialize dead-letter page"),
+                )
+                .expect("a dead-letter page must satisfy its own output contract");
+        }
+        for outcome in [
+            spool::RequeueOutcome::Requeued,
+            spool::RequeueOutcome::NotFound,
+            spool::RequeueOutcome::QueueFull,
+            spool::RequeueOutcome::BodyMissing,
+        ] {
+            contract
+                .validate_output(
+                    "integration_ingress_requeue",
+                    &serde_json::to_value(outcome).expect("serialize requeue outcome"),
+                )
+                .expect("every requeue outcome must satisfy the output contract");
+        }
         assert!(
             contract
                 .validate_output("integration_ingress_poll", &serde_json::json!({}))

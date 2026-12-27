@@ -33,6 +33,7 @@ jest.mock("@/lib/plugin/contracts/diagnostics-store", () => ({
 }))
 
 import {
+  PLUGIN_TRIGGER_START_TIMEOUT_MS,
   _waitForPluginTriggerReconciliationForTest,
   disposePluginTriggerLifecycle,
   initPluginTriggerLifecycle,
@@ -366,4 +367,73 @@ it("serves the triggers a plugin registers together with one pass over the deplo
 
   expect(resolveWorkflowDeployment).toHaveBeenCalledTimes(5)
   expect(reg.instances.size).toBe(5)
+})
+
+it("starts a workflow's sources side by side, so a slow one holds up no sibling", async () => {
+  let finishSlow!: (handle: { stop: jest.Mock }) => void
+  const started: string[] = []
+  const start = jest.fn((ctx: PluginTriggerStartContext) => {
+    started.push(ctx.triggerId)
+    return ctx.triggerId === "slow"
+      ? new Promise<{ stop: jest.Mock }>((resolve) => (finishSlow = resolve))
+      : Promise.resolve({ stop: jest.fn(async () => undefined) })
+  })
+  registerPluginTrigger(registration(start as unknown as jest.Mock))
+  await Promise.resolve()
+  await _waitForPluginTriggerReconciliationForTest()
+  const base = workflow()
+  const wf = {
+    ...base,
+    nodes: ["slow", "quick"].map((id) => ({ ...base.nodes[0], id })),
+  }
+  const syncing = syncPluginTriggerInstances(wf)
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(started).toEqual(["slow", "quick"])
+  expect(health("quick")).toEqual({ status: "registered" })
+  finishSlow({ stop: jest.fn(async () => undefined) })
+  await expect(syncing).resolves.toEqual([])
+})
+
+it("gives up on a source that never starts, and stops it if it comes after all", async () => {
+  jest.useFakeTimers()
+  try {
+    let finish!: (handle: { stop: jest.Mock }) => void
+    const start = jest.fn(() => new Promise<{ stop: jest.Mock }>((resolve) => (finish = resolve)))
+    const reg = registration(start as unknown as jest.Mock)
+    registerPluginTrigger(reg)
+    await Promise.resolve()
+    await _waitForPluginTriggerReconciliationForTest()
+    const syncing = syncPluginTriggerInstances(workflow())
+    await jest.advanceTimersByTimeAsync(PLUGIN_TRIGGER_START_TIMEOUT_MS)
+    await expect(syncing).resolves.toEqual([expect.stringContaining("longer than 30 s")])
+    expect(health("root-1")).toMatchObject({ status: "failed" })
+
+    const stop = jest.fn(async () => undefined)
+    finish({ stop })
+    await jest.advanceTimersByTimeAsync(0)
+    expect(stop).toHaveBeenCalledTimes(1)
+    expect(reg.instances.size).toBe(0)
+  } finally {
+    jest.useRealTimers()
+  }
+})
+
+it("goes on to the next workflow when one deployment cannot be read", async () => {
+  const warn = jest.spyOn(console, "warn").mockImplementation(() => undefined)
+  try {
+    const healthy = { ...workflow(), id: "wf-2" }
+    listWorkflows.mockResolvedValue([workflow(), healthy])
+    resolveWorkflowDeployment.mockImplementation(async (id: string) => {
+      if (id === "wf-1") throw new Error("unreadable version")
+      return { workflow: healthy }
+    })
+    const start = jest.fn(async (_ctx: unknown) => ({ stop: jest.fn(async () => undefined) }))
+    registerPluginTrigger(registration(start))
+    await Promise.resolve()
+    await _waitForPluginTriggerReconciliationForTest()
+    expect(start).toHaveBeenCalledTimes(1)
+    expect(start.mock.calls[0][0]).toMatchObject({ workflowId: "wf-2" })
+  } finally {
+    warn.mockRestore()
+  }
 })

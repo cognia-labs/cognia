@@ -9,9 +9,10 @@
  * - **Time-derived triggers** (cron, schedule) key on the slot the schedule
  *   named. The cron daemon reports the slot, not its wake time, so a host that
  *   slept through the slot and fires it late computes the same key.
- * - **Event triggers** (webhook, connector, integration, and every trigger a
- *   plugin contributes) key on the source's own id for the event: a provider
- *   delivery id, a platform message id, the `eventId` a plugin emits with. A
+ * - **Event triggers** (webhook, connector, integration, file watch, and every
+ *   trigger a plugin contributes) key on the source's own id for the event: a
+ *   provider delivery id, a platform message id, the id a file watch gives each
+ *   occurrence it offers, the `eventId` a plugin emits with. A
  *   timestamp is never an event's identity — two webhooks in the same second
  *   are two runs. An event with no such id gets no key and runs once per
  *   arrival.
@@ -38,6 +39,8 @@ const EVENT_TRIGGER_KINDS = new Set([
   "trigger.connector.inbound",
   "trigger.connector.system",
   "trigger.integration.event",
+  // The native watch offers one occurrence until it is answered.
+  "trigger.file.watch",
 ])
 
 /**
@@ -91,7 +94,7 @@ export function deterministicTriggerIdempotencyKey(
 }
 
 /**
- * The key for one scheduled occurrence of a task.
+ * The key for one attempt at one occurrence of a scheduled task.
  *
  * Deliberately keyed on the occurrence, never on the local execution row: the
  * execution id is minted per host, which is what let the same cron tick run on
@@ -99,13 +102,23 @@ export function deterministicTriggerIdempotencyKey(
  */
 export function scheduledOccurrenceIdempotencyKey(input: {
   taskId: string
+  /** The key the task was given. It names the task's work, not one slot of it. */
+  key?: string
+  /** Whether the task has only one occurrence, which its own key then names. */
+  once?: boolean
   scheduledFor?: number
   fallbackExecutionId: string
+  /** A retry is a new run, so each attempt has a key of its own. */
+  attempt?: number
 }): string {
-  if (typeof input.scheduledFor === "number" && Number.isFinite(input.scheduledFor)) {
-    return `sched:${input.taskId}:${alignOccurrenceInstant(input.scheduledFor)}`
-  }
+  const slotted = typeof input.scheduledFor === "number" && Number.isFinite(input.scheduledFor)
   // An ad-hoc "run now" has no scheduled instant to agree on, and two of them
-  // really are two runs — fall back to the per-host execution id.
-  return `${input.taskId}:${input.fallbackExecutionId}`
+  // really are two runs, so it falls back to the per-host execution id.
+  const occurrence =
+    input.key && input.once
+      ? input.key
+      : slotted
+        ? `${input.key ?? `sched:${input.taskId}`}:${alignOccurrenceInstant(input.scheduledFor!)}`
+        : `${input.key ?? input.taskId}:${input.fallbackExecutionId}`
+  return input.attempt ? `${occurrence}:retry-${input.attempt}` : occurrence
 }

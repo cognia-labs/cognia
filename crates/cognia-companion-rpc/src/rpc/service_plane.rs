@@ -1641,12 +1641,11 @@ pub(super) async fn dispatch(
             .map_err(RpcError::internal)
         }
         "workflow_file_watch_ack" => {
-            let workflow_id: String = required_aliased(&args, "workflow_id", "workflowId")?;
-            let trigger_id: String = required_aliased(&args, "trigger_id", "triggerId")?;
+            let input: cognia_scheduling::workflow::types::FileWatchAckInput =
+                required(&args, "input")?;
             cognia_scheduling::workflow::commands::workflow_file_watch_ack_for_state(
                 workflow_state(host)?,
-                workflow_id,
-                trigger_id,
+                input,
             )
             .map(|_| Value::Null)
             .map_err(RpcError::internal)
@@ -1659,6 +1658,7 @@ pub(super) async fn dispatch(
                 workflow_id,
                 trigger_id,
             )
+            .await
             .map_err(RpcError::internal)?;
             to_json(url)
         }
@@ -1809,11 +1809,12 @@ pub(super) async fn dispatch(
         }
 
         "integration_ingress_poll" => {
+            let route_ids: Vec<String> = required_aliased(&args, "route_ids", "routeIds")?;
             let limit: Option<usize> = optional(&args, "limit")?;
             let result = {
                 let workflow = workflow_state(host)?;
                 cognia_scheduling::workflow::commands::integration_ingress_poll_for_state(
-                    workflow, limit,
+                    workflow, route_ids, limit,
                 )
             }
             .map_err(RpcError::internal)?;
@@ -1821,18 +1822,15 @@ pub(super) async fn dispatch(
         }
 
         "integration_ingress_deadletters" => {
+            use cognia_scheduling::workflow::{commands, integration_spool::SpoolError};
+            let route_id: String = required_aliased(&args, "route_id", "routeId")?;
             let page = page_request(&args)?;
-            // The spool answers its newest 500 at most. The page walks them.
-            let limit = Some(500usize);
-            let result = {
-                let workflow = workflow_state(host)?;
-                cognia_scheduling::workflow::commands::integration_ingress_deadletters_for_state(
-                    workflow, limit,
-                )
-            }
-            .map_err(RpcError::internal)?;
-            cognia_companion::paging::Page::slice_all(result, &page, 100)
-                .map_err(paging_error)
+            let workflow = workflow_state(host)?;
+            commands::integration_ingress_deadletters_for_state(workflow, route_id, &page)
+                .map_err(|error| match error {
+                    SpoolError::Paging(error) => paging_error(error),
+                    error => RpcError::internal(error.to_string()),
+                })
                 .and_then(to_json)
         }
 
@@ -1952,6 +1950,7 @@ pub(super) async fn dispatch(
         "integration_ingress_ack" | "integration_ingress_nack" => {
             let route_id: String = required_aliased(&args, "route_id", "routeId")?;
             let delivery_id: String = required_aliased(&args, "delivery_id", "deliveryId")?;
+            let claim_token: String = required_aliased(&args, "claim_token", "claimToken")?;
             let result = {
                 let workflow = workflow_state(host)?;
                 if name == "integration_ingress_ack" {
@@ -1959,16 +1958,19 @@ pub(super) async fn dispatch(
                         workflow,
                         route_id,
                         delivery_id,
+                        claim_token,
                     )
                 } else {
                     cognia_scheduling::workflow::commands::integration_ingress_nack_for_state(
                         workflow,
                         route_id,
                         delivery_id,
+                        claim_token,
+                        optional(&args, "release")?,
                     )
                 }
             };
-            result.map(|_| Value::Null).map_err(RpcError::internal)
+            result.map_err(RpcError::internal).and_then(to_json)
         }
 
         // ── Provider Profile Store admin plane (ADR-0090) ───────────
@@ -3187,6 +3189,41 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn a_file_watch_answer_reaches_the_watch_it_names() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = bound_state(temp.path().into());
+        let host = crate::headless::HeadlessServices::stub_for_tests();
+        let answer = |input: Value| {
+            let args = json!({ "input": input });
+            let name = "workflow_file_watch_ack";
+            dispatch(name, args, &state, &host, "operator", None, Some("service"))
+        };
+        let key =
+            cognia_scheduling::workflow::triggers::file_watch::FileWatchKey::new("wf", "node");
+        for (more, held) in [
+            (
+                json!({ "state": "admitted", "occurrenceKey": "o1", "runId": "r1" }),
+                Some(("r1".to_string(), false)),
+            ),
+            (
+                json!({ "state": "ended", "runId": "r1", "writes": [{ "from": 1, "to": 2 }] }),
+                None,
+            ),
+        ] {
+            let mut input = json!({ "workflowId": "wf", "triggerId": "node" });
+            input
+                .as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            assert_eq!(answer(input).await.unwrap(), Value::Null);
+            assert_eq!(host.workflow.mirror.file_watch_run(&key).unwrap(), held);
+        }
+        assert!(answer(json!({ "workflowId": "wf", "triggerId": "node" }))
+            .await
+            .is_err());
+    }
+
+    #[tokio::test]
     async fn integration_ingress_unregister_passes_purge_and_accepts_route_aliases() {
         let temp = tempfile::tempdir().unwrap();
         let state = bound_state(temp.path().into());
@@ -3219,12 +3256,80 @@ mod tests {
                 )
                 .await
                 .unwrap();
-                assert_eq!(
-                    host.workflow.integration_spool.pending(10).unwrap().len(),
-                    usize::from(purge != Some(true))
-                );
+                let waiting = host
+                    .workflow
+                    .integration_spool
+                    .deadletters(&row.route_id, &Default::default())
+                    .unwrap()
+                    .waiting;
+                assert_eq!(waiting, i64::from(purge != Some(true)));
             }
         }
+    }
+
+    #[tokio::test]
+    async fn an_ingress_claim_is_settled_only_with_the_token_the_poll_answered() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = bound_state(temp.path().into());
+        let host = crate::headless::HeadlessServices::stub_for_tests();
+        let row = cognia_scheduling::workflow::integration_spool::SpoolDelivery {
+            route_id: "rpc-claim".into(),
+            delivery_id: "delivery".into(),
+            event_type: None,
+            headers: Default::default(),
+            body: "private".into(),
+            received_at: "2026-11-01T00:00:00Z".into(),
+            attempts: 0,
+        };
+        host.workflow.integration_spool.enqueue(&row).unwrap();
+        let call = |name: &'static str, args: Value| {
+            let (state, host) = (&state, &host);
+            async move { dispatch(name, args, state, host, "operator", None, Some("service")).await }
+        };
+        assert!(call("integration_ingress_poll", json!({ "limit": 5 }))
+            .await
+            .is_err());
+        let claimed = call(
+            "integration_ingress_poll",
+            json!({ "routeIds": ["rpc-claim"], "limit": 5 }),
+        )
+        .await
+        .unwrap();
+        let token = claimed[0]["claimToken"].as_str().unwrap().to_string();
+        let settle = |token: &str, release: bool| {
+            json!({
+                "routeId": "rpc-claim", "deliveryId": "delivery",
+                "claimToken": token, "release": release,
+            })
+        };
+        let nack = "integration_ingress_nack";
+        assert_eq!(
+            call(nack, settle("stale", false)).await.unwrap(),
+            json!(false)
+        );
+        assert_eq!(call(nack, settle(&token, true)).await.unwrap(), json!(true));
+        let page = call(
+            "integration_ingress_deadletters",
+            json!({ "routeId": "rpc-claim" }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(page, json!({ "items": [], "total": 0, "waiting": 1 }));
+        assert_eq!(
+            call(
+                "integration_ingress_requeue",
+                json!({ "routeId": "rpc-claim", "deliveryId": "delivery" }),
+            )
+            .await
+            .unwrap(),
+            json!("notFound")
+        );
+        assert!(call(
+            "integration_ingress_deadletters",
+            json!({ "routeId": "rpc-claim", "pageToken": "not-issued-here" }),
+        )
+        .await
+        .is_err());
     }
 
     #[test]

@@ -893,6 +893,14 @@ const schemas = {
   integration_ingress_nack: z.object({
     route_id: z.string().min(1).describe("Also accepted as routeId."),
     delivery_id: z.string().min(1).describe("Also accepted as deliveryId."),
+    claim_token: z
+      .string()
+      .min(1)
+      .describe("The claimToken integration_ingress_poll answered. Also accepted as claimToken."),
+    release: z
+      .boolean()
+      .optional()
+      .describe("Give the delivery back untried, which charges no attempt. Defaults to false."),
   }),
 
   provider_diagnostics_status: z.object({ providerId: z.string().optional() }),

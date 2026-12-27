@@ -46,6 +46,13 @@ interface PendingPluginTriggerStart {
 const pendingStarts = new Map<string, PendingPluginTriggerStart>()
 
 /**
+ * How long a source may take to start. Past it the root counts as failed, so
+ * one plugin that never answers cannot keep the workflow's next publish, or
+ * the schedules of the workflows after it at start-up, waiting for ever.
+ */
+export const PLUGIN_TRIGGER_START_TIMEOUT_MS = 30_000
+
+/**
  * Give each plugin trigger root of a published workflow its live source, stop
  * the sources it no longer wants, and record per root whether it is served
  * (`getWorkflowTriggerHealth`). Resolves with one message per root that is not.
@@ -110,35 +117,31 @@ async function syncPluginTriggerInstancesForEpoch(
     )
   )
 
-  const failures: string[] = []
-  for (const root of roots) {
-    if (!isLifecycleCurrent(epoch)) return failures
-    const registration = getPluginTrigger(root.type, root.typeVersion)
-    if (!registration) {
-      const message = `No running plugin provides ${root.type} version ${root.typeVersion}`
-      recordTriggerRegistration({
-        workflowId: workflow.id,
-        triggerId: root.id,
-        status: "failed",
-        error: message,
-      })
-      failures.push(message)
-      continue
-    }
-    if (registration.instances.has(pluginTriggerInstanceKey(workflow.id, root.id))) {
-      recordTriggerRegistration({
-        workflowId: workflow.id,
-        triggerId: root.id,
-        status: "registered",
-      })
-      continue
-    }
-    // Another pass is starting it, and records what comes of that.
-    if (pendingStarts.has(pendingStartKey(registration, workflow.id, root.id))) continue
-    const failure = await startExactInstance(registration, workflow.id, root)
-    if (failure) failures.push(failure)
+  if (!isLifecycleCurrent(epoch)) return []
+  const failures = await Promise.all(roots.map((root) => serveRoot(workflow.id, root)))
+  return failures.filter((failure) => failure !== undefined)
+}
+
+/** Give one root its source; resolves with why it has none, or nothing. */
+async function serveRoot(workflowId: string, root: WorkflowNode): Promise<string | undefined> {
+  const registration = getPluginTrigger(root.type, root.typeVersion)
+  if (!registration) {
+    const message = `No running plugin provides ${root.type} version ${root.typeVersion}`
+    recordTriggerRegistration({
+      workflowId,
+      triggerId: root.id,
+      status: "failed",
+      error: message,
+    })
+    return message
   }
-  return failures
+  if (registration.instances.has(pluginTriggerInstanceKey(workflowId, root.id))) {
+    recordTriggerRegistration({ workflowId, triggerId: root.id, status: "registered" })
+    return undefined
+  }
+  // Another pass is starting it, and records what comes of that.
+  if (pendingStarts.has(pendingStartKey(registration, workflowId, root.id))) return undefined
+  return startExactInstance(registration, workflowId, root)
 }
 
 async function startExactInstance(
@@ -167,7 +170,7 @@ async function runPendingStart(
 ): Promise<string | undefined> {
   const { registration, workflowId, triggerId, controller, key } = pending
   try {
-    const instance = await startPluginTriggerInstance(registration.kind, registration.typeVersion, {
+    const starting = startPluginTriggerInstance(registration.kind, registration.typeVersion, {
       workflowId,
       triggerId,
       params,
@@ -183,6 +186,7 @@ async function runPendingStart(
       signal: controller.signal,
       logger: pluginTriggerLogger(registration),
     })
+    const instance = await startedInTime(registration, starting)
     if (!instance) return undefined
     if (pending.cancelled || controller.signal.aborted || pendingStarts.get(key) !== pending) {
       await stopInstanceSafely(registration, instance, "trigger.stop")
@@ -213,6 +217,28 @@ async function runPendingStart(
     return `Plugin trigger ${registration.kind} did not start: ${reason}`
   } finally {
     if (pendingStarts.get(key) === pending) pendingStarts.delete(key)
+  }
+}
+
+/** The started source. One that comes after the limit is stopped, as nobody waits for it. */
+async function startedInTime(
+  registration: TriggerRegistration,
+  starting: Promise<TriggerInstanceHandle | undefined>
+): Promise<TriggerInstanceHandle | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      void starting.then(
+        (instance) => instance && stopInstanceSafely(registration, instance, "trigger.stop"),
+        () => undefined
+      )
+      reject(new Error(`it took longer than ${PLUGIN_TRIGGER_START_TIMEOUT_MS / 1000} s`))
+    }, PLUGIN_TRIGGER_START_TIMEOUT_MS)
+  })
+  try {
+    return await Promise.race([starting, late])
+  } finally {
+    clearTimeout(timer)
   }
 }
 
@@ -335,10 +361,14 @@ async function reconcilePublishedWorkflows(epoch: number): Promise<void> {
   await lifecycleDisposal
   for (const workflow of workflows) {
     if (!isLifecycleCurrent(epoch)) return
-    const deployed = await resolveWorkflowDeployment(workflow.id)
-    if (!isLifecycleCurrent(epoch)) return
-    if (deployed) await syncPluginTriggerInstancesForEpoch(deployed.workflow, epoch)
-    else await unsyncPluginTriggerInstances(workflow)
+    try {
+      const deployed = await resolveWorkflowDeployment(workflow.id)
+      if (!isLifecycleCurrent(epoch)) return
+      if (deployed) await syncPluginTriggerInstancesForEpoch(deployed.workflow, epoch)
+      else await unsyncPluginTriggerInstances(workflow)
+    } catch (error) {
+      console.warn(`Plugin trigger reconciliation failed for workflow ${workflow.id}:`, error)
+    }
   }
 }
 

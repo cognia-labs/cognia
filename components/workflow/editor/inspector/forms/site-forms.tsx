@@ -17,6 +17,7 @@ import { useTranslations } from "next-intl"
 
 import { Field, FieldGroup, patchParam, readString } from "./shared"
 import { ExpressionField } from "./shared/expression-field"
+import { readStringList, useListText } from "./shared/list-field"
 
 type Params = Record<string, unknown>
 type ChangeFn = (next: Params) => void
@@ -47,25 +48,17 @@ function HostsField({
   label,
   hint,
 }: ConfigProps & { name: string; label: string; hint: string }) {
+  const stored = params[name]
+  const { text, setText } = useListText(
+    typeof stored === "string" && stored ? [stored] : readStringList(params, name),
+    (hosts) => onChange(patchParam(params, name, hosts)),
+    /[\n,]/
+  )
   return (
     <Field label={label} name={name} hint={hint}>
       <ExpressionField
-        value={(() => {
-          const value = params[name]
-          return Array.isArray(value) ? value.join(", ") : readString(params, name)
-        })()}
-        onChange={(value) =>
-          onChange(
-            patchParam(
-              params,
-              name,
-              value
-                .split(/[\n,]/)
-                .map((entry) => entry.trim())
-                .filter(Boolean)
-            )
-          )
-        }
+        value={text}
+        onChange={setText}
         // i18n-exempt: a hostname, not prose
         placeholder="registry.npmjs.org"
       />

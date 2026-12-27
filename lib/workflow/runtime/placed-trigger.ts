@@ -171,15 +171,24 @@ function defaultListRemoteHosts(): Promise<WorkflowRemoteHostRef[]> {
   return listWorkflowExecutionHosts(TRIGGER_HANDOFF_OPERATIONS)
 }
 
+/**
+ * How long one Host may take to report its load. The trigger waits for every
+ * probe before it is admitted anywhere, so a Host that is silent is passed over
+ * long before the transport's own 30 s limit.
+ */
+const PLACEMENT_PROBE_TIMEOUT_MS = 5_000
+
 export async function probeWorkflowExecutionHost(
   hostRef: string,
-  input: { deploymentId: string; expectedVersionDigest: string }
+  input: { deploymentId: string; expectedVersionDigest: string },
+  timeoutMs = PLACEMENT_PROBE_TIMEOUT_MS
 ): Promise<WorkflowPlacementProbeReply> {
   const target = await openRemoteHostTarget(hostRef)
   try {
     const reply = await target.transport.call<WorkflowPlacementProbeReply>(
       "workflow_placement_probe",
-      input
+      input,
+      { signal: AbortSignal.timeout(timeoutMs) }
     )
     if (
       !reply ||

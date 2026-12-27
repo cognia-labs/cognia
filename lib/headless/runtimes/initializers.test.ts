@@ -51,15 +51,6 @@ jest.mock("@/lib/background-tasks/redispatch", () => ({
   startBackgroundTaskRecovery: () => mockStartBackgroundRecovery(),
 }))
 
-jest.mock("@/lib/workflow/runtime/reconcile-trigger-registrations", () => ({
-  ...jest.requireActual("@/lib/workflow/runtime/reconcile-trigger-registrations"),
-  reconcileWorkflowTriggerRegistrations: jest.fn(
-    jest.requireActual("@/lib/workflow/runtime/reconcile-trigger-registrations")
-      .reconcileWorkflowTriggerRegistrations
-  ),
-}))
-import { reconcileWorkflowTriggerRegistrations } from "@/lib/workflow/runtime/reconcile-trigger-registrations"
-
 const EXPECTED = [
   "scheduler",
   "workflow-runtime",
@@ -120,7 +111,6 @@ describe("initializer batch headless smoke", () => {
     let stopped = false
     let leasedRunId: string | undefined
     try {
-      expect(reconcileWorkflowTriggerRegistrations).toHaveBeenCalled()
       expect(result.status()).toContainEqual(
         expect.objectContaining({
           name: "external-agent",

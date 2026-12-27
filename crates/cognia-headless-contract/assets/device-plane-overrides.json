@@ -1030,6 +1030,9 @@
                   }
                 ]
               },
+              "cancelAffectedWork": {
+                "type": "boolean"
+              },
               "adminLease": {
                 "type": "string",
                 "minLength": 1
@@ -1334,6 +1337,9 @@
                   "string",
                   "null"
                 ]
+              },
+              "cancelAffectedWork": {
+                "type": "boolean"
               },
               "adminLease": {
                 "type": "string"

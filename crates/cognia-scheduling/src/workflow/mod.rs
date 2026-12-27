@@ -57,6 +57,12 @@ impl TriggerEmitter for AppHandleEmitter {
             log::warn!("integration:delivery-available emit failed: {err}");
         }
     }
+
+    fn emit_file_watch_status(&self, status: types::FileWatchStatus) {
+        if let Err(err) = tauri::Emitter::emit(&self.handle, "workflow:file-watch-status", status) {
+            log::warn!("workflow:file-watch-status emit failed: {err}");
+        }
+    }
 }
 
 #[cfg(test)]

@@ -71,7 +71,7 @@ describe("deterministicTriggerIdempotencyKey", () => {
   it("refuses to deduplicate an inherently single-host trigger", () => {
     // Two manual clicks are two runs. Collapsing them would swallow one the
     // user explicitly asked for.
-    for (const kind of ["trigger.manual", "trigger.chat.message", "trigger.file.watch"]) {
+    for (const kind of ["trigger.manual", "trigger.chat.message"]) {
       expect(
         deterministicTriggerIdempotencyKey({
           workflowId: "wf_1",
@@ -89,6 +89,7 @@ describe("deterministicTriggerIdempotencyKey", () => {
       "trigger.connector.inbound",
       "trigger.connector.system",
       "trigger.integration.event",
+      "trigger.file.watch",
       "trigger.acme.desk.newTicket",
     ]
     for (const triggerKind of kinds) {
@@ -174,5 +175,47 @@ describe("scheduledOccurrenceIdempotencyKey", () => {
       fallbackExecutionId: "exec_2",
     })
     expect(first).not.toBe(second)
+  })
+
+  it("scopes a fixed key to the slot, so a recurring task runs once per slot", () => {
+    const keyOf = (scheduledFor: number | undefined, fallbackExecutionId: string) =>
+      scheduledOccurrenceIdempotencyKey({
+        taskId: "task_1",
+        key: "nightly",
+        scheduledFor,
+        fallbackExecutionId,
+      })
+    const monday = 1_700_000_000_000
+    expect(keyOf(monday, "exec_1")).toBe(`nightly:${monday}`)
+    expect(keyOf(monday, "exec_2")).toBe(keyOf(monday, "exec_1"))
+    expect(keyOf(monday + 86_400_000, "exec_1")).not.toBe(keyOf(monday, "exec_1"))
+    expect(keyOf(undefined, "exec_1")).not.toBe(keyOf(undefined, "exec_2"))
+  })
+
+  it("keeps the fixed key of a one-shot task as it is", () => {
+    expect(
+      scheduledOccurrenceIdempotencyKey({
+        taskId: "task_1",
+        key: "launch",
+        once: true,
+        scheduledFor: 1_700_000_000_000,
+        fallbackExecutionId: "exec_1",
+      })
+    ).toBe("launch")
+  })
+
+  it("gives every retry a key of its own, and the same one after a restart", () => {
+    const keyOf = (attempt: number, once = false) =>
+      scheduledOccurrenceIdempotencyKey({
+        taskId: "task_1",
+        key: "nightly",
+        once,
+        scheduledFor: 1_700_000_000_000,
+        fallbackExecutionId: `exec_${Math.random()}`,
+        attempt,
+      })
+    expect(new Set([0, 1, 2].map((attempt) => keyOf(attempt))).size).toBe(3)
+    expect(keyOf(1)).toBe("nightly:1700000000000:retry-1")
+    expect(keyOf(1, true)).toBe("nightly:retry-1")
   })
 })

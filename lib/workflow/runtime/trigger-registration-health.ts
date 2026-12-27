@@ -8,6 +8,9 @@
  * failed registrations drop out of `active` status, clear projected next-run
  * times, and surface in the Scheduler workbench's attention and detail panes.
  */
+
+import type { FileWatchStatus } from "./tauri-bridge"
+
 export interface TriggerRegistrationOutcome {
   workflowId: string
   triggerId: string
@@ -39,7 +42,12 @@ const reportedMirrorRuns = new Set<string>()
 export const REPORTED_MIRROR_RUNS_CAP = 1024
 let lastMirrorPersistFailure: MirrorPersistFailure | null = null
 let listener: TriggerListenerHealth | null = null
+const fileWatches = new Map<string, FileWatchStatus>()
 let installListenerAgain: (() => Promise<void>) | null = null
+
+function registrationKey(workflowId: string, triggerId: string): string {
+  return JSON.stringify([workflowId, triggerId])
+}
 
 function notify(): void {
   for (const observer of listeners) {
@@ -54,11 +62,34 @@ function notify(): void {
 export function recordTriggerRegistration(
   outcome: Omit<TriggerRegistrationOutcome, "recordedAt">
 ): void {
-  registrations.set(JSON.stringify([outcome.workflowId, outcome.triggerId]), {
-    ...outcome,
-    recordedAt: Date.now(),
-  })
+  const key = registrationKey(outcome.workflowId, outcome.triggerId)
+  registrations.set(key, { ...outcome, recordedAt: Date.now() })
+  // What an earlier watch said is not about this one. An armed watch speaks
+  // for itself, and may have done so before the registration returned.
+  if (outcome.status !== "registered") fileWatches.delete(key)
   notify()
+}
+
+/** What the last attempt to arm this trigger came to; the same object until the next one. */
+export function triggerRegistrationOf(
+  workflowId: string,
+  triggerId: string
+): TriggerRegistrationOutcome | undefined {
+  return registrations.get(registrationKey(workflowId, triggerId))
+}
+
+/** Keep what the native watch last said about itself. */
+export function recordFileWatchStatus(status: FileWatchStatus): void {
+  fileWatches.set(registrationKey(status.workflowId, status.triggerId), status)
+  notify()
+}
+
+/** How an armed file watch is doing; the same object until it says something new. */
+export function fileWatchStatusOf(
+  workflowId: string,
+  triggerId: string
+): FileWatchStatus | undefined {
+  return fileWatches.get(registrationKey(workflowId, triggerId))
 }
 
 /** Record the trigger event subscription: up, failed with `error`, or taken down (`null`). */
@@ -143,6 +174,7 @@ export function subscribeWorkflowTriggerHealth(observer: () => void): () => void
 export function resetWorkflowTriggerHealthForTest(): void {
   reportedMirrorRuns.clear()
   registrations.clear()
+  fileWatches.clear()
   lastMirrorPersistFailure = null
   listener = null
   installListenerAgain = null

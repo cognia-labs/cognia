@@ -17,6 +17,7 @@ import type { WorkflowNodeKind } from "@cognia/plugin-contract/types/workflow/vi
 import type { NodeCatalogEntry } from "@/lib/workflow/nodes/catalog"
 import { nodeSchemaMessages } from "@/lib/workflow/i18n/node-translate"
 import { BrowserFormKeys, BrowserReplayKeys } from "./forms/browser-key-fields"
+import { FileWatchStatusNote } from "./forms/file-watch-status-note"
 import { SchemaForm } from "./forms/schema-form"
 import {
   GitStageConfig,
@@ -415,12 +416,13 @@ const REGISTRY: Partial<Record<WorkflowNodeKind, NodeConfigComponent>> = {
   "annotation.group": GroupAnnotationConfig,
 }
 
-/** What a schema-driven form shows below its fields: `credentialRefs` are not params. */
-const KEY_FIELDS: Partial<
+/** What a schema-driven form shows below its fields and no param holds. */
+const BELOW_FIELDS: Partial<
   Record<WorkflowNodeKind, ComponentType<{ params: Record<string, unknown> }>>
 > = {
   "action.browser.fillForm": BrowserFormKeys,
   "action.browser.replayFlow": BrowserReplayKeys,
+  "trigger.file.watch": FileWatchStatusNote,
 }
 
 export interface NodeConfigFormProps extends NodeConfigProps {
@@ -477,11 +479,11 @@ function SchemaConfig({
     () => nodeSchemaMessages(tRoot, { kind, ...(pluginId ? { pluginId } : {}) }),
     [tRoot, kind, pluginId]
   )
-  const KeyFields = KEY_FIELDS[kind]
+  const Below = BELOW_FIELDS[kind]
   return (
     <>
       <SchemaForm schema={schema} params={params} onChange={onChange} messages={messages} />
-      {KeyFields ? <KeyFields params={params} /> : null}
+      {Below ? <Below params={params} /> : null}
     </>
   )
 }

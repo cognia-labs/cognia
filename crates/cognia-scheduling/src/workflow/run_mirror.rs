@@ -26,10 +26,46 @@ use parking_lot::Mutex;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value as JsonValue;
 
+use super::triggers::file_watch::{FileStamp, FileWatchKey, StoredListing};
 use super::types::{
     InFlightRunRow, PersistRunStateInput, RunStatus, WorkflowWaitEventRow,
     WorkflowWaitpointDecisionInput, WorkflowWaitpointRow,
 };
+
+/// `trigger.file.watch`: what the watched tree looked like when its last change
+/// was accounted for, and the run the watch waits for. Here because the native
+/// daemon needs both without the renderer.
+///
+/// The first statement drops a table keyed by node id alone, in which copies of
+/// a workflow overwrote each other.
+const FILE_WATCH_SCHEMA: &str = r#"
+DROP TABLE IF EXISTS file_watch_cursor;
+CREATE TABLE IF NOT EXISTS file_watch_listing (
+    workflow_id TEXT NOT NULL,
+    trigger_id  TEXT NOT NULL,
+    root        TEXT NOT NULL,
+    root_id     INTEGER,
+    coverage    TEXT NOT NULL,
+    listed_at   INTEGER NOT NULL,
+    PRIMARY KEY (workflow_id, trigger_id)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS file_watch_entry (
+    workflow_id TEXT NOT NULL,
+    trigger_id  TEXT NOT NULL,
+    path        TEXT NOT NULL,
+    modified_ms INTEGER NOT NULL,
+    size        INTEGER NOT NULL,
+    file_id     INTEGER,
+    PRIMARY KEY (workflow_id, trigger_id, path)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS file_watch_run (
+    workflow_id TEXT NOT NULL,
+    trigger_id  TEXT NOT NULL,
+    run_id      TEXT NOT NULL,
+    follow_up   INTEGER NOT NULL,
+    PRIMARY KEY (workflow_id, trigger_id)
+) WITHOUT ROWID;
+"#;
 
 #[derive(Debug, thiserror::Error)]
 pub enum MirrorError {
@@ -96,12 +132,6 @@ impl RunMirror {
                 resolution_json TEXT, notification_sent_at INTEGER,
                 resolution_notification_sent_at INTEGER, updated_at INTEGER NOT NULL
             );
-            CREATE TABLE file_watch_cursor (
-                trigger_id  TEXT PRIMARY KEY,
-                workflow_id TEXT NOT NULL,
-                root        TEXT NOT NULL,
-                last_seen_ms INTEGER NOT NULL
-            );
             CREATE TABLE workflow_wait_event (
                 id TEXT PRIMARY KEY, event_key TEXT NOT NULL, correlation_id TEXT,
                 source TEXT NOT NULL, data_json TEXT, emitted_at INTEGER NOT NULL,
@@ -109,6 +139,7 @@ impl RunMirror {
             );
             "#,
         )?;
+        conn.execute_batch(FILE_WATCH_SCHEMA)?;
         let cell = OnceCell::new();
         let _ = cell.set(Mutex::new(conn));
         Ok(Self {
@@ -162,19 +193,6 @@ impl RunMirror {
                 CREATE INDEX IF NOT EXISTS idx_workflow_waitpoint_event
                     ON workflow_waitpoint(event_key, status, not_before);
 
-                -- `trigger.file.watch` catch-up. A file change leaves no
-                -- schedule to recompute from the way cron does, so the only
-                -- way to know what happened while the process was down is to
-                -- remember when it was last awake. Same DB and same open as
-                -- the run mirror: the daemon owns the arm/re-arm decision and
-                -- must not need the renderer alive to make it.
-                CREATE TABLE IF NOT EXISTS file_watch_cursor (
-                    trigger_id  TEXT PRIMARY KEY,
-                    workflow_id TEXT NOT NULL,
-                    root        TEXT NOT NULL,
-                    last_seen_ms INTEGER NOT NULL
-                );
-
                 CREATE TABLE IF NOT EXISTS workflow_wait_event (
                     id TEXT PRIMARY KEY, event_key TEXT NOT NULL, correlation_id TEXT,
                     source TEXT NOT NULL, data_json TEXT, emitted_at INTEGER NOT NULL,
@@ -186,58 +204,176 @@ impl RunMirror {
                     ON workflow_wait_event(expires_at);
                 "#,
             )?;
+            conn.execute_batch(FILE_WATCH_SCHEMA)?;
             Ok(Mutex::new(conn))
         })
     }
 
-    /// The root and last-awake instant recorded for a file watch, if any.
-    ///
-    /// The root travels with the cursor because a changed root invalidates it:
-    /// comparing one tree's mtimes against another tree's cursor is
-    /// meaningless, and silently doing so would report a whole repository as
-    /// "changed while you were away".
-    pub fn file_watch_cursor(&self, trigger_id: &str) -> Result<Option<(String, i64)>> {
+    pub fn file_watch_listing(&self, key: &FileWatchKey) -> Result<Option<StoredListing>> {
         let conn = self.conn()?.lock();
-        let mut stmt =
-            conn.prepare("SELECT root, last_seen_ms FROM file_watch_cursor WHERE trigger_id = ?1")?;
-        let mut rows = stmt.query([trigger_id])?;
-        match rows.next()? {
-            Some(row) => Ok(Some((row.get(0)?, row.get(1)?))),
-            None => Ok(None),
-        }
+        let Some(mut stored) = conn
+            .query_row(
+                "SELECT root, root_id, coverage, listed_at FROM file_watch_listing
+                 WHERE workflow_id = ?1 AND trigger_id = ?2",
+                params![key.workflow_id, key.trigger_id],
+                |row| {
+                    Ok(StoredListing {
+                        root: row.get(0)?,
+                        root_id: row.get::<_, Option<i64>>(1)?.map(|id| id as u64),
+                        coverage: row.get(2)?,
+                        listed_at: row.get(3)?,
+                        entries: Default::default(),
+                    })
+                },
+            )
+            .optional()?
+        else {
+            return Ok(None);
+        };
+        let mut stmt = conn.prepare(
+            "SELECT path, modified_ms, size, file_id FROM file_watch_entry
+             WHERE workflow_id = ?1 AND trigger_id = ?2",
+        )?;
+        let rows = stmt.query_map(params![key.workflow_id, key.trigger_id], |row| {
+            Ok((
+                PathBuf::from(row.get::<_, String>(0)?),
+                FileStamp {
+                    modified_ms: row.get(1)?,
+                    size: row.get::<_, i64>(2)? as u64,
+                    file_id: row.get::<_, Option<i64>>(3)?.map(|id| id as u64),
+                },
+            ))
+        })?;
+        stored.entries = rows.collect::<rusqlite::Result<_>>()?;
+        Ok(Some(stored))
     }
 
-    pub fn set_file_watch_cursor(
+    /// The listed files below a directory.
+    pub fn file_watch_listed_below(&self, key: &FileWatchKey, dir: &Path) -> Result<Vec<PathBuf>> {
+        let Some(dir) = dir.to_str() else {
+            return Ok(Vec::new());
+        };
+        let conn = self.conn()?.lock();
+        // The names between `dir/` and the character after the separator.
+        let separator = std::path::MAIN_SEPARATOR;
+        let after = char::from(separator as u8 + 1);
+        let mut stmt = conn.prepare(
+            "SELECT path FROM file_watch_entry
+             WHERE workflow_id = ?1 AND trigger_id = ?2 AND path > ?3 AND path < ?4",
+        )?;
+        let rows = stmt.query_map(
+            params![
+                key.workflow_id,
+                key.trigger_id,
+                format!("{dir}{separator}"),
+                format!("{dir}{after}"),
+            ],
+            |row| Ok(PathBuf::from(row.get::<_, String>(0)?)),
+        )?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn replace_file_watch_listing(
         &self,
-        trigger_id: &str,
-        workflow_id: &str,
-        root: &str,
-        last_seen_ms: i64,
+        key: &FileWatchKey,
+        listing: &StoredListing,
+    ) -> Result<()> {
+        let mut conn = self.conn()?.lock();
+        let tx = conn.transaction()?;
+        forget_listing(&tx, key)?;
+        tx.execute(
+            "INSERT INTO file_watch_listing
+                 (workflow_id, trigger_id, root, root_id, coverage, listed_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                key.workflow_id,
+                key.trigger_id,
+                listing.root,
+                listing.root_id.map(|id| id as i64),
+                listing.coverage,
+                listing.listed_at,
+            ],
+        )?;
+        write_entries(
+            &tx,
+            key,
+            listing
+                .entries
+                .iter()
+                .map(|(path, stamp)| (path, Some(stamp))),
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Account for some paths without walking the tree. Does nothing for a
+    /// watch that has no listing.
+    pub fn update_file_watch_listing(
+        &self,
+        key: &FileWatchKey,
+        listed_at: i64,
+        entries: &[(PathBuf, Option<FileStamp>)],
+    ) -> Result<()> {
+        let mut conn = self.conn()?.lock();
+        let tx = conn.transaction()?;
+        let known = tx.execute(
+            "UPDATE file_watch_listing SET listed_at = ?3
+             WHERE workflow_id = ?1 AND trigger_id = ?2",
+            params![key.workflow_id, key.trigger_id, listed_at],
+        )?;
+        if known == 1 {
+            write_entries(
+                &tx,
+                key,
+                entries.iter().map(|(path, stamp)| (path, stamp.as_ref())),
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn forget_file_watch_listing(&self, key: &FileWatchKey) -> Result<()> {
+        let mut conn = self.conn()?.lock();
+        let tx = conn.transaction()?;
+        forget_listing(&tx, key)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The run a watch waits for, and whether only doubtful changes started it.
+    pub fn file_watch_run(&self, key: &FileWatchKey) -> Result<Option<(String, bool)>> {
+        let conn = self.conn()?.lock();
+        Ok(conn
+            .query_row(
+                "SELECT run_id, follow_up FROM file_watch_run
+                 WHERE workflow_id = ?1 AND trigger_id = ?2",
+                params![key.workflow_id, key.trigger_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?)
+    }
+
+    pub fn hold_file_watch_run(
+        &self,
+        key: &FileWatchKey,
+        run_id: &str,
+        follow_up: bool,
     ) -> Result<()> {
         let conn = self.conn()?.lock();
         conn.execute(
-            r#"INSERT INTO file_watch_cursor (trigger_id, workflow_id, root, last_seen_ms)
-               VALUES (?1, ?2, ?3, ?4)
-               ON CONFLICT(trigger_id) DO UPDATE SET
-                 workflow_id = excluded.workflow_id,
-                 root = excluded.root,
-                 last_seen_ms = excluded.last_seen_ms"#,
-            rusqlite::params![trigger_id, workflow_id, root, last_seen_ms],
+            "INSERT OR REPLACE INTO file_watch_run (workflow_id, trigger_id, run_id, follow_up)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![key.workflow_id, key.trigger_id, run_id, follow_up],
         )?;
         Ok(())
     }
 
-    /// Move a cursor to now without touching its root. Called on every ack, so
-    /// a long-running app keeps the catch-up window short.
-    pub fn touch_file_watch_cursor(&self, trigger_id: &str) -> Result<()> {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis() as i64)
-            .unwrap_or(0);
+    pub fn release_file_watch_run(&self, key: &FileWatchKey, run_id: &str) -> Result<()> {
         let conn = self.conn()?.lock();
         conn.execute(
-            "UPDATE file_watch_cursor SET last_seen_ms = ?2 WHERE trigger_id = ?1",
-            rusqlite::params![trigger_id, now],
+            "DELETE FROM file_watch_run
+             WHERE workflow_id = ?1 AND trigger_id = ?2 AND run_id = ?3",
+            params![key.workflow_id, key.trigger_id, run_id],
         )?;
         Ok(())
     }
@@ -566,6 +702,48 @@ impl WaitpointRowRaw {
     }
 }
 
+fn forget_listing(tx: &rusqlite::Transaction<'_>, key: &FileWatchKey) -> Result<()> {
+    for sql in [
+        "DELETE FROM file_watch_entry WHERE workflow_id = ?1 AND trigger_id = ?2",
+        "DELETE FROM file_watch_listing WHERE workflow_id = ?1 AND trigger_id = ?2",
+    ] {
+        tx.execute(sql, params![key.workflow_id, key.trigger_id])?;
+    }
+    Ok(())
+}
+
+fn write_entries<'a>(
+    tx: &rusqlite::Transaction<'_>,
+    key: &FileWatchKey,
+    entries: impl Iterator<Item = (&'a PathBuf, Option<&'a FileStamp>)>,
+) -> Result<()> {
+    let mut put = tx.prepare(
+        "INSERT OR REPLACE INTO file_watch_entry
+             (workflow_id, trigger_id, path, modified_ms, size, file_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+    )?;
+    let mut remove = tx.prepare(
+        "DELETE FROM file_watch_entry
+         WHERE workflow_id = ?1 AND trigger_id = ?2 AND path = ?3",
+    )?;
+    for (path, stamp) in entries {
+        // Names that are not text are left out of a listing when it is taken.
+        let Some(path) = path.to_str() else { continue };
+        match stamp {
+            Some(stamp) => put.execute(params![
+                key.workflow_id,
+                key.trigger_id,
+                path,
+                stamp.modified_ms,
+                stamp.size as i64,
+                stamp.file_id.map(|id| id as i64),
+            ])?,
+            None => remove.execute(params![key.workflow_id, key.trigger_id, path])?,
+        };
+    }
+    Ok(())
+}
+
 fn read_waitpoint_raw(row: &rusqlite::Row<'_>) -> rusqlite::Result<WaitpointRowRaw> {
     Ok(WaitpointRowRaw {
         id: row.get(0)?,
@@ -645,6 +823,139 @@ mod tests {
         // First read opens + schema-inits the file.
         assert_eq!(mirror.list_in_flight().expect("list").len(), 0);
         assert!(path.exists(), "mirror db not created on first use");
+    }
+
+    fn stamp(modified_ms: i64) -> FileStamp {
+        FileStamp {
+            modified_ms,
+            size: 3,
+            file_id: Some(u64::MAX),
+        }
+    }
+
+    fn listing(root: &str, paths: &[&str]) -> StoredListing {
+        StoredListing {
+            root: root.into(),
+            root_id: Some(u64::MAX - 1),
+            coverage: "all".into(),
+            listed_at: 10,
+            entries: paths.iter().map(|path| (path.into(), stamp(1))).collect(),
+        }
+    }
+
+    #[test]
+    fn copies_of_a_workflow_keep_their_own_file_watch_state() {
+        let mirror = RunMirror::open_in_memory().unwrap();
+        // Copying a workflow keeps its node ids.
+        let (one, copy) = (
+            FileWatchKey::new("wf-1", "t"),
+            FileWatchKey::new("wf-2", "t"),
+        );
+        for (key, root) in [(&one, "/one"), (&copy, "/two")] {
+            mirror
+                .replace_file_watch_listing(key, &listing(root, &["a"]))
+                .unwrap();
+            mirror
+                .hold_file_watch_run(key, root, root == "/two")
+                .unwrap();
+        }
+        mirror.forget_file_watch_listing(&one).unwrap();
+        mirror.release_file_watch_run(&one, "/one").unwrap();
+        assert_eq!(mirror.file_watch_listing(&one).unwrap(), None);
+        assert_eq!(mirror.file_watch_run(&one).unwrap(), None);
+        assert_eq!(
+            mirror.file_watch_listing(&copy).unwrap(),
+            Some(listing("/two", &["a"]))
+        );
+        assert_eq!(
+            mirror.file_watch_run(&copy).unwrap(),
+            Some(("/two".into(), true))
+        );
+        // The end of an earlier run releases nothing.
+        mirror.release_file_watch_run(&copy, "/one").unwrap();
+        assert!(mirror.file_watch_run(&copy).unwrap().is_some());
+    }
+
+    #[test]
+    fn a_file_watch_listing_follows_single_changes() {
+        let mirror = RunMirror::open_in_memory().unwrap();
+        let key = FileWatchKey::new("wf", "t");
+        let update = [("gone".into(), None), ("new".into(), Some(stamp(7)))];
+        // Without a listing there is nothing to keep up to date.
+        mirror.update_file_watch_listing(&key, 20, &update).unwrap();
+        assert_eq!(mirror.file_watch_listing(&key).unwrap(), None);
+
+        mirror
+            .replace_file_watch_listing(&key, &listing("/r", &["gone", "kept"]))
+            .unwrap();
+        mirror.update_file_watch_listing(&key, 20, &update).unwrap();
+        let stored = mirror.file_watch_listing(&key).unwrap().unwrap();
+        assert_eq!(stored.listed_at, 20);
+        assert_eq!(
+            stored.entries,
+            [("kept".into(), stamp(1)), ("new".into(), stamp(7))].into()
+        );
+        // A new listing leaves nothing of the old one behind.
+        mirror
+            .replace_file_watch_listing(&key, &listing("/r", &["only"]))
+            .unwrap();
+        let stored = mirror.file_watch_listing(&key).unwrap().unwrap();
+        assert_eq!(stored, listing("/r", &["only"]));
+    }
+
+    #[test]
+    fn the_listed_files_below_a_directory_are_its_own() {
+        let mirror = RunMirror::open_in_memory().unwrap();
+        let key = FileWatchKey::new("wf", "t");
+        let paths: Vec<String> = [
+            ["dir", "a"],
+            ["dir", "\u{10ffff}"],
+            ["dir.d", "a"],
+            ["dir0", "a"],
+            ["other", "dir"],
+        ]
+        .iter()
+        .map(|parts| parts.join(std::path::MAIN_SEPARATOR_STR))
+        .chain(["dir".to_string()])
+        .collect();
+        let names: Vec<&str> = paths.iter().map(String::as_str).collect();
+        mirror
+            .replace_file_watch_listing(&key, &listing("/r", &names))
+            .unwrap();
+        let below = mirror
+            .file_watch_listed_below(&key, Path::new("dir"))
+            .unwrap();
+        assert_eq!(
+            below,
+            paths[..2].iter().map(PathBuf::from).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn a_table_that_named_watches_by_node_alone_is_dropped() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("workflow-runs.sqlite");
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE file_watch_cursor (trigger_id TEXT PRIMARY KEY, workflow_id TEXT);
+                 INSERT INTO file_watch_cursor VALUES ('t', 'wf');",
+            )
+            .unwrap();
+        let mirror = RunMirror::open(path).unwrap();
+        let key = FileWatchKey::new("wf", "t");
+        assert_eq!(mirror.file_watch_listing(&key).unwrap(), None);
+        let left: i64 = mirror
+            .conn()
+            .unwrap()
+            .lock()
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE name = 'file_watch_cursor'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(left, 0);
     }
 
     #[test]
@@ -860,7 +1171,10 @@ mod tests {
             })
             .unwrap();
         assert!(!late);
-        assert_eq!(mirror.get_waitpoint("wait_1").unwrap().unwrap().status, "pending");
+        assert_eq!(
+            mirror.get_waitpoint("wait_1").unwrap().unwrap().status,
+            "pending"
+        );
 
         let expired = mirror
             .decide_waitpoint(&WorkflowWaitpointDecisionInput {
@@ -871,7 +1185,10 @@ mod tests {
             })
             .unwrap();
         assert!(expired);
-        assert_eq!(mirror.get_waitpoint("wait_1").unwrap().unwrap().status, "timed_out");
+        assert_eq!(
+            mirror.get_waitpoint("wait_1").unwrap().unwrap().status,
+            "timed_out"
+        );
     }
 
     #[test]

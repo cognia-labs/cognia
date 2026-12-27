@@ -1615,17 +1615,17 @@ export interface RegisterTriggerInput {
   webhookHmacSecret?: string
   /** HTTP status code returned to the caller. Defaults to 200. */
   webhookResponseStatus?: number
-  /** Optional response body template. */
+  /** Optional response body, sent as written. */
   webhookResponseBody?: string
   /**
-   * True when the workflow contains an `io.webhook.respond` node — the Rust
-   * receiver then holds the inbound request open for a dynamic response
-   * instead of replying with the static body immediately.
+   * True when this trigger leads to an `io.webhook.respond` node: the Rust
+   * receiver then holds the inbound request open for the run's reply instead of
+   * answering as soon as the run is admitted.
    */
   webhookAwaitResponse?: boolean
   /**
-   * How long (ms) to hold an `await_response` request before falling back to
-   * the static response. Absent / 0 = the Rust default (~25s).
+   * How long (ms) a held request waits for the reply before it is a 504 that
+   * names the run. Absent / 0 = the Rust default (25 s).
    */
   webhookResponseTimeoutMs?: number
   /**

@@ -45,9 +45,10 @@ describe("issue forms", () => {
   })
 
   it("writes label names as an array and clears them when the box empties", () => {
-    const onChange = harness(IssueLabelConfig, { issue: "MERC-1" })
+    const stored = { issue: "MERC-1", remove: ["old"] }
+    const onChange = harness(IssueLabelConfig, stored)
     fireEvent.change(screen.getByLabelText("add.label"), { target: { value: "bug, docs ,," } })
-    expect(onChange).toHaveBeenLastCalledWith({ issue: "MERC-1", add: ["bug", "docs"] })
+    expect(onChange).toHaveBeenLastCalledWith({ ...stored, add: ["bug", "docs"] })
     fireEvent.change(screen.getByLabelText("remove.label"), { target: { value: "  " } })
     expect(onChange).toHaveBeenLastCalledWith({ issue: "MERC-1" })
   })

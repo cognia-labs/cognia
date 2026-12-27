@@ -13,11 +13,16 @@
  * `WorkflowRuntimeProvider` mounts; `listenTriggerEvents` subscribes through
  * the brain's transport (`/internal/events`) off-desktop.
  *
+ * The triggers are armed here too, after the subscription: a schedule slot
+ * that is due or a file watch that catches up fires as soon as it is armed, and
+ * what it fires before anybody listens is lost or late.
+ *
  * Kept separate from the `workflow-runtime` initializer entry so a bridge
  * failure (no event plane yet) never blocks the rest of the workflow runtime
  * from booting, and so the roster names the capability explicitly.
  */
 
+import { armWorkflowTriggers } from "../arm-workflow-triggers"
 import { registerHeadlessRuntime } from "../registry"
 
 registerHeadlessRuntime({
@@ -35,8 +40,12 @@ registerHeadlessRuntime({
         "error",
         `workflow trigger bridge failed to install: ${error instanceof Error ? error.message : String(error)}`
       )
+      // What this Host serves without the event plane still has to be armed,
+      // and what is no longer published taken down.
+      await armWorkflowTriggers(ctx)
       throw error
     }
+    await armWorkflowTriggers(ctx)
     return () => {
       dispose?.()
       dispose = null

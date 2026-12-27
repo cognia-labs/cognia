@@ -10669,6 +10669,8 @@ paths:
                                 - adapterId
                               additionalProperties: false
                         - type: "null"
+                    cancelAffectedWork:
+                      type: boolean
                     adminLease:
                       type: string
                       minLength: 1
@@ -10889,6 +10891,8 @@ paths:
                       type:
                         - string
                         - "null"
+                    cancelAffectedWork:
+                      type: boolean
                     adminLease:
                       type: string
                   required:

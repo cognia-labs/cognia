@@ -11,6 +11,7 @@
  */
 
 import { recordTriggerRegistration } from "./trigger-registration-health"
+import { noteWebhookAddress } from "./webhook-address"
 import type { VisualWorkflow, WorkflowNode } from "@cognia/plugin-contract/types/workflow/visual"
 import {
   validateWorkflowCronExpression,
@@ -26,6 +27,7 @@ import {
   getWebhookUrl,
   type TriggerRegistrar,
 } from "./tauri-bridge"
+import { webhookAwaitsReply } from "@/lib/workflow/definition/webhook-reply"
 import { isLocalWorkflowHostRef } from "./local-host-ref"
 
 interface FileWatchParams {
@@ -111,6 +113,12 @@ interface TriggerSyncOptions {
  * Push every trigger node in `workflow` to Rust. Uses the node id as the
  * trigger id so the registry stays stable across saves.
  *
+ * Each trigger converges on its own: what one refuses (an invalid schedule, a
+ * path another workflow holds, a plugin source that does not start) leaves that
+ * trigger unarmed and recorded as failed, and its siblings armed without a
+ * gap. The rejection names every trigger that is not armed as the version asks,
+ * and comes after the last of them has been tried.
+ *
  * The module retains the last successful projection so removed, disabled, or
  * kind-changed nodes are unregistered before the current projection is
  * upserted. Rust restarts with the desktop process, so rebuilding this map on
@@ -128,35 +136,25 @@ async function syncWorkflowTriggersNow(
   options: TriggerSyncOptions
 ): Promise<void> {
   if (options.signal?.aborted) return
+  const failures = await syncNativeTriggers(workflow, options)
+  if (options.signal?.aborted) return
+  try {
+    const unserved = await syncPluginTriggerInstances(workflow)
+    failures.push(...unserved.map((reason) => new Error(reason)))
+  } catch (error) {
+    failures.push(error)
+  }
+  throwFailures(failures)
+}
+
+async function syncNativeTriggers(
+  workflow: VisualWorkflow,
+  options: TriggerSyncOptions
+): Promise<unknown[]> {
   const triggers =
     workflow.isTemplate || workflow.isBuiltIn
       ? []
       : workflow.nodes.filter((node) => !node.data.disabled && SYNCED_TRIGGER_KINDS.has(node.type))
-  const invalid: Array<{ node: WorkflowNode; error: unknown }> = []
-  for (const node of triggers) {
-    try {
-      validateTriggerForSync(node)
-    } catch (error) {
-      invalid.push({ node, error })
-    }
-  }
-  if (invalid.length) {
-    // Do not leave an older valid schedule active after an invalid save.
-    try {
-      await unsyncWorkflowTriggersNow(workflow)
-    } finally {
-      for (const { node, error } of invalid) {
-        recordTriggerRegistration({
-          workflowId: workflow.id,
-          triggerId: node.id,
-          status: "failed",
-          error: error instanceof Error ? error.message : String(error),
-        })
-      }
-    }
-    throw invalid[0].error
-  }
-
   const paused = options.pausedTriggerIds ?? new Set<string>()
   const previous = syncedTriggersByWorkflow.get(workflow.id) ?? new Map()
   syncedTriggersByWorkflow.set(workflow.id, previous)
@@ -171,44 +169,45 @@ async function syncWorkflowTriggersNow(
   const staleIds = [...previous].flatMap(([triggerId, kind]) =>
     desired.get(triggerId) === kind ? [] : [triggerId]
   )
-  await settleTriggerOperations(
+  const failures = await settleTriggerOperations(
     staleIds.map((triggerId) => unregisterWithHealth(workflow.id, triggerId))
   )
-  if (options.signal?.aborted) return
+  if (options.signal?.aborted) return failures
 
-  // A workflow with an `io.webhook.respond` node wants the receiver to hold
-  // the inbound request open for a dynamic reply. Computed once and threaded
-  // into every webhook trigger so the opt-in is implicit (no extra config).
-  const awaitResponse = workflow.nodes.some((n) => n.type === "io.webhook.respond")
-  await settleTriggerOperations(
-    triggers.map(async (node) => {
-      try {
-        const status = desired.has(node.id)
-          ? await syncOneTrigger(workflow.id, node, awaitResponse, !paused.has(node.id))
-          : "skipped"
-        if (status === "registered") previous.set(node.id, node.type)
-        recordTriggerRegistration({ workflowId: workflow.id, triggerId: node.id, status })
-      } catch (error) {
-        // The daemon keeps what an earlier version registered when it refuses
-        // the replacement, and would go on starting this version on that one's
-        // terms. An unarmed trigger that says it failed is the safer state.
-        await unregisterTrigger(workflow.id, node.id).then(
-          () => previous.delete(node.id),
-          () => undefined
-        )
-        recordTriggerRegistration({
-          workflowId: workflow.id,
-          triggerId: node.id,
-          status: "failed",
-          error: error instanceof Error ? error.message : String(error),
+  // One that could not be taken down is still armed on its old terms. It stays
+  // recorded as failed instead of being armed a second time on the new ones.
+  const stuck = new Set(staleIds.filter((triggerId) => previous.has(triggerId)))
+  failures.push(
+    ...(await settleTriggerOperations(
+      triggers
+        .filter((node) => !stuck.has(node.id))
+        .map(async (node) => {
+          try {
+            const status = desired.has(node.id)
+              ? await syncOneTrigger(workflow, node, !paused.has(node.id))
+              : "skipped"
+            if (status === "registered") previous.set(node.id, node.type)
+            recordTriggerRegistration({ workflowId: workflow.id, triggerId: node.id, status })
+          } catch (error) {
+            // The daemon keeps what an earlier version registered when this one is
+            // refused, and would go on starting runs on that one's terms. An
+            // unarmed trigger that says it failed is the safer state.
+            await unregisterTrigger(workflow.id, node.id).then(
+              () => previous.delete(node.id),
+              () => undefined
+            )
+            recordTriggerRegistration({
+              workflowId: workflow.id,
+              triggerId: node.id,
+              status: "failed",
+              error: error instanceof Error ? error.message : String(error),
+            })
+            throw error
+          }
         })
-        throw error
-      }
-    })
+    ))
   )
-  if (options.signal?.aborted) return
-  const unserved = await syncPluginTriggerInstances(workflow)
-  if (unserved.length > 0) throw new Error(unserved.join("; "))
+  return failures
 }
 
 function validateTriggerForSync(node: WorkflowNode): void {
@@ -263,14 +262,23 @@ function watchesTheWrongDisk(workflow: VisualWorkflow): boolean {
   return runOn?.mode === "pinned" && !isLocalWorkflowHostRef(runOn.ref)
 }
 
+async function checkWebhookAddress(workflowId: string, triggerId: string): Promise<void> {
+  try {
+    const url = await getWebhookUrl(workflowId, triggerId)
+    if (url) await noteWebhookAddress(workflowId, url)
+  } catch (error) {
+    console.warn("workflow webhook address: could not be compared with the last one", error)
+  }
+}
+
 async function syncOneTrigger(
-  workflowId: string,
+  workflow: VisualWorkflow,
   node: WorkflowNode,
-  awaitResponse: boolean,
   enabled: boolean
 ): Promise<TriggerRegistrar | "skipped"> {
+  validateTriggerForSync(node)
   const baseInput = {
-    workflowId,
+    workflowId: workflow.id,
     triggerId: node.id,
     kind: node.type,
     enabled,
@@ -288,20 +296,23 @@ async function syncOneTrigger(
     }
     case "trigger.webhook": {
       const webhookParams = params as WebhookParams
-      return registerTrigger({
+      const registrar = await registerTrigger({
         ...baseInput,
         webhookPath: webhookParams.path,
         webhookMethod: webhookParams.method,
         webhookHmacSecret: webhookParams.hmacSecret,
         webhookResponseStatus: webhookParams.responseStatus,
         webhookResponseBody: webhookParams.responseTemplate,
-        webhookAwaitResponse: awaitResponse,
+        webhookAwaitResponse: webhookAwaitsReply(workflow, node.id),
         webhookResponseTimeoutMs:
           typeof webhookParams.responseTimeoutMs === "number"
             ? webhookParams.responseTimeoutMs
             : undefined,
         webhookDeliveryIdHeader: webhookParams.deliveryIdHeader?.trim() || undefined,
       })
+      // Not awaited: the address is known only once the listener is up.
+      if (registrar === "registered") void checkWebhookAddress(workflow.id, node.id)
+      return registrar
     }
     case "trigger.file.watch": {
       // Only reached for a watch this Host should arm (see `armed` above):
@@ -354,17 +365,26 @@ async function unsyncWorkflowTriggersNow(workflow: VisualWorkflow): Promise<void
   for (const triggerId of syncedTriggersByWorkflow.get(workflow.id)?.keys() ?? []) {
     triggerIds.add(triggerId)
   }
-  await settleTriggerOperations(
+  const failures = await settleTriggerOperations(
     [...triggerIds].map((triggerId) => unregisterWithHealth(workflow.id, triggerId))
   )
-  syncedTriggersByWorkflow.delete(workflow.id)
+  // What the native plane refused to let go of stays on record for the next pass.
+  if (failures.length === 0) syncedTriggersByWorkflow.delete(workflow.id)
   await unsyncPluginTriggerInstances(workflow)
+  throwFailures(failures)
 }
 
-async function settleTriggerOperations(operations: Promise<void>[]): Promise<void> {
+/** Wait for every operation; resolves with what the failed ones threw. */
+async function settleTriggerOperations(operations: Promise<void>[]): Promise<unknown[]> {
   const results = await Promise.allSettled(operations)
-  const failed = results.find((result) => result.status === "rejected")
-  if (failed?.status === "rejected") throw failed.reason
+  return results.flatMap((result) => (result.status === "rejected" ? [result.reason] : []))
+}
+
+function throwFailures(failures: readonly unknown[]): void {
+  if (failures.length === 0) return
+  if (failures.length === 1) throw failures[0]
+  const reasons = failures.map((error) => (error instanceof Error ? error.message : String(error)))
+  throw new Error(reasons.join("; "), { cause: failures[0] })
 }
 
 async function unregisterWithHealth(workflowId: string, triggerId: string): Promise<void> {

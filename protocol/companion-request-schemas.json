@@ -1709,6 +1709,9 @@
                   "type": "null"
                 }
               ]
+            },
+            "cancelAffectedWork": {
+              "type": "boolean"
             }
           },
           "required": [
@@ -1989,6 +1992,9 @@
                 "string",
                 "null"
               ]
+            },
+            "cancelAffectedWork": {
+              "type": "boolean"
             },
             "adminLease": {
               "type": "string"
@@ -13682,7 +13688,8 @@
       "type": "object",
       "required": [
         "route_id",
-        "delivery_id"
+        "delivery_id",
+        "claim_token"
       ],
       "properties": {
         "route_id": {
@@ -13694,6 +13701,11 @@
           "type": "string",
           "example": "",
           "description": "Also accepted as `deliveryId`."
+        },
+        "claim_token": {
+          "type": "string",
+          "example": "",
+          "description": "The `claimToken` integration_ingress_poll answered. Also accepted as `claimToken`."
         }
       },
       "additionalProperties": false
@@ -13720,7 +13732,15 @@
     },
     "integration_ingress_deadletters": {
       "type": "object",
+      "required": [
+        "route_id"
+      ],
       "properties": {
+        "route_id": {
+          "type": "string",
+          "example": "",
+          "description": "Also accepted as `routeId`."
+        },
         "pageSize": {
           "type": "integer",
           "minimum": 1,
@@ -13751,7 +13771,17 @@
     },
     "integration_ingress_poll": {
       "type": "object",
+      "required": [
+        "route_ids"
+      ],
       "properties": {
+        "route_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The routes whose deliveries the caller can handle now; the others keep their backlog. Also accepted as `routeIds`."
+        },
         "limit": {
           "type": "integer",
           "format": "int64",
@@ -24408,17 +24438,14 @@
     "workflow_file_watch_ack": {
       "type": "object",
       "required": [
-        "workflowId",
-        "triggerId"
+        "input"
       ],
       "properties": {
-        "workflowId": {
-          "type": "string",
-          "example": ""
-        },
-        "triggerId": {
-          "type": "string",
-          "example": ""
+        "input": {
+          "type": "object",
+          "additionalProperties": true,
+          "example": {},
+          "description": "`FileWatchAckInput`: workflowId, triggerId and `state`. `admitted` and `skipped` carry the occurrenceKey they answer (`admitted` also the local runId), `ended` the runId and optional `writes` ({from, to, paths?})."
         }
       },
       "additionalProperties": false

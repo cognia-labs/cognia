@@ -22,6 +22,7 @@ import {
   FieldRow,
 } from "./shared"
 import { AdapterInstancePicker } from "./shared/entity-picker"
+import { ListField, readStringList } from "./shared/list-field"
 import { PiiGateField, clampNumberInput } from "./form-support"
 import type { ConfigProps } from "./form-support"
 
@@ -318,16 +319,12 @@ export function ConnectorForwardConfig({ params, onChange }: ConfigProps) {
         hint={t("messageIds.hint")}
         name="messageIds"
       >
-        <Input
+        <ListField
           id="cf-messages"
-          value={messageIds.join(", ")}
-          onChange={(e) => {
-            const list = e.target.value
-              .split(",")
-              .map((v) => v.trim())
-              .filter(Boolean)
+          value={messageIds}
+          onChange={(list) =>
             onChange(patchParam(params, "messageIds", list.length > 0 ? list : undefined))
-          }}
+          }
           placeholder={t("messageIds.placeholder")}
         />
       </Field>
@@ -354,17 +351,10 @@ export function ConnectorForwardConfig({ params, onChange }: ConfigProps) {
 export function ConnectorWaitReplyConfig({ params, onChange }: ConfigProps) {
   const t = useTranslations("workflows.forms.connectorWaitReply")
   const conversationKey = readString(params, "conversationKey")
-  const senderIds = Array.isArray(params.senderIds) ? (params.senderIds as string[]).join(", ") : ""
-  const keywords = Array.isArray(params.keywords) ? (params.keywords as string[]).join(", ") : ""
   const requireMention = readBoolean(params, "requireMention", false)
   const timeoutMs = readNumber(params, "timeoutMs", 120000)
-  const patchList = (key: string, raw: string) => {
-    const list = raw
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean)
+  const patchList = (key: string, list: string[]) =>
     onChange(patchParam(params, key, list.length > 0 ? list : undefined))
-  }
   return (
     <FieldGroup>
       <Field
@@ -386,10 +376,10 @@ export function ConnectorWaitReplyConfig({ params, onChange }: ConfigProps) {
         hint={t("senderIds.hint")}
         name="senderIds"
       >
-        <Input
+        <ListField
           id="cw-senders"
-          value={senderIds}
-          onChange={(e) => patchList("senderIds", e.target.value)}
+          value={readStringList(params, "senderIds")}
+          onChange={(list) => patchList("senderIds", list)}
           placeholder={t("senderIds.placeholder")}
         />
       </Field>
@@ -399,10 +389,10 @@ export function ConnectorWaitReplyConfig({ params, onChange }: ConfigProps) {
         hint={t("keywords.hint")}
         name="keywords"
       >
-        <Input
+        <ListField
           id="cw-keywords"
-          value={keywords}
-          onChange={(e) => patchList("keywords", e.target.value)}
+          value={readStringList(params, "keywords")}
+          onChange={(list) => patchList("keywords", list)}
           placeholder={t("keywords.placeholder")}
         />
       </Field>

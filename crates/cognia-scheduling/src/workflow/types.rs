@@ -74,7 +74,7 @@ impl RunStatus {
 
 /// Trigger binding — adapter / session / conversation / character ids the
 /// trigger filters on. Mirrors `WorkflowTriggerBinding` in TS.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TriggerBinding {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -111,16 +111,16 @@ pub struct RegisterTriggerInput {
     /// Status code returned to the caller. Defaults to 200 when absent.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub webhook_response_status: Option<u16>,
-    /// Optional response body template, returned verbatim as the static
-    /// fallback (or when the workflow has no `io.webhook.respond` node).
+    /// Optional response body, returned verbatim when the trigger waits for no
+    /// reply, and when its run ended well without writing one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub webhook_response_body: Option<String>,
-    /// True when the workflow contains an `io.webhook.respond` node — the
-    /// receiver then holds the request open for a dynamic response.
+    /// True when this trigger leads to an `io.webhook.respond` node: the
+    /// receiver then holds the request open for the run's reply.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub webhook_await_response: Option<bool>,
-    /// How long (ms) to hold an `await_response` request before falling back
-    /// to the static response. Absent / 0 = the Rust default.
+    /// How long (ms) an `await_response` request waits for the reply before it
+    /// is a 504. Absent / 0 = the Rust default.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub webhook_response_timeout_ms: Option<u64>,
     /// Request header carrying the sender's delivery id. A retried delivery
@@ -135,11 +135,13 @@ pub struct RegisterTriggerInput {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file_watch_root: Option<String>,
     /// Include globs, relative to the root. Empty watches everything under it.
+    /// `*` and `?` stay inside one name, `**` spans directories.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file_watch_globs: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file_watch_ignore_globs: Option<Vec<String>>,
-    /// Honour the root's `.gitignore`. Defaults to true.
+    /// Honour every `.gitignore` in the tree and, inside a repository, those
+    /// above it. Defaults to true.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file_watch_respect_gitignore: Option<bool>,
     /// created / modified / removed / renamed. Empty means any.
@@ -149,10 +151,11 @@ pub struct RegisterTriggerInput {
     pub file_watch_recursive: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file_watch_debounce_ms: Option<u64>,
-    /// Quiet required after the run acks before the watch re-arms.
+    /// Quiet required after the run ended before its changes are judged.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file_watch_settle_ms: Option<u64>,
-    /// Emit one summary event for changes made while the process was down.
+    /// Keep a listing of the tree, and emit one summary event for what was
+    /// created, modified and removed while the process was down.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file_watch_catch_up_on_start: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -181,6 +184,102 @@ pub struct TriggerEvent {
     pub occurrence_key: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub binding: Option<TriggerBinding>,
+}
+
+/// What the runtime answers about one file-watch occurrence, or about the run
+/// it started. An occurrence without an answer is offered again.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileWatchAckInput {
+    pub workflow_id: String,
+    pub trigger_id: String,
+    #[serde(flatten)]
+    pub answer: FileWatchAnswer,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(
+    tag = "state",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum FileWatchAnswer {
+    /// A run took it. The watch waits for `run_id` to end; without one the run
+    /// is on another Host and writes nothing here.
+    Admitted {
+        occurrence_key: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        run_id: Option<String>,
+    },
+    /// Nothing runs for it, for a reason that trying again would not change.
+    Skipped { occurrence_key: String },
+    /// The run is over. `writes` is absent when its steps are not known.
+    Ended {
+        run_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        writes: Option<Vec<RunWriteWindow>>,
+    },
+}
+
+/// A time (epoch ms) in which a run may have written files itself, with the
+/// absolute paths it wrote when they are known exactly.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunWriteWindow {
+    pub from: i64,
+    pub to: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paths: Option<Vec<String>>,
+}
+
+/// How one file watch is doing, sent with `workflow:file-watch-status`
+/// whenever it changes and, while the watch waits for a run, every minute.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileWatchStatus {
+    pub workflow_id: String,
+    pub trigger_id: String,
+    pub root: String,
+    /// The run this watch waits for before it fires again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+    /// Why changes may be missing. Absent while watching is complete.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<FileWatchProblem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileWatchProblem {
+    pub code: FileWatchProblemCode,
+    /// The system's own words, or the first directory concerned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// Since when (epoch ms).
+    pub since: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FileWatchProblemCode {
+    /// The system watcher stopped or could not start again.
+    WatchFailed,
+    /// The watched directory is gone or cannot be opened.
+    RootMissing,
+    /// The system dropped events; the tree is being compared.
+    EventsLost,
+    /// Too many files to remember, so changes made while the app is closed
+    /// are not reported.
+    TooManyFiles,
+    /// Some directories could not be read during the last comparison.
+    Unreadable,
+    /// Events were dropped and no listing was kept, so files deleted at that
+    /// moment are unknown.
+    DeletionsUnknown,
+    /// No runtime takes this watch's events.
+    NotTaken,
+    /// The stored listing could not be read or written.
+    ListingFailed,
 }
 
 /// Input for `workflow_persist_run_state`. The TS side calls this on every
@@ -288,7 +387,7 @@ pub struct WebhookTriggerPayload {
     /// raw string blob.
     pub body_was_json: bool,
     /// Correlation id for the held-open response channel. Present only when
-    /// the receiver is awaiting a dynamic response (the workflow has an
+    /// the receiver is awaiting a dynamic response (the trigger leads to an
     /// `io.webhook.respond` node); the workflow echoes it back through the
     /// `workflow_webhook_respond` command. Absent for fire-and-forget hooks.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -392,6 +491,66 @@ mod tests {
         assert!(s.contains("\"triggerId\":\"trg_1\""));
         assert!(s.contains("\"originAt\""));
         assert!(s.contains("1700000000000"));
+    }
+
+    #[test]
+    fn file_watch_answers_read_the_shape_the_bridge_sends() {
+        let read = |answer: serde_json::Value| {
+            let mut input = serde_json::json!({ "workflowId": "wf", "triggerId": "t" });
+            input
+                .as_object_mut()
+                .unwrap()
+                .extend(answer.as_object().unwrap().clone());
+            serde_json::from_value::<FileWatchAckInput>(input)
+                .unwrap()
+                .answer
+        };
+        assert!(matches!(
+            read(serde_json::json!({ "state": "admitted", "occurrenceKey": "o1", "runId": "r1" })),
+            FileWatchAnswer::Admitted { run_id: Some(run), .. } if run == "r1"
+        ));
+        assert!(matches!(
+            read(serde_json::json!({ "state": "skipped", "occurrenceKey": "o1" })),
+            FileWatchAnswer::Skipped { .. }
+        ));
+        let FileWatchAnswer::Ended {
+            writes: Some(writes),
+            ..
+        } = read(serde_json::json!({
+            "state": "ended",
+            "runId": "r1",
+            "writes": [{ "from": 1, "to": 2, "paths": ["/a"] }, { "from": 3, "to": 4 }],
+        }))
+        else {
+            panic!("ended with writes");
+        };
+        assert_eq!(writes[0].paths.as_deref(), Some(&["/a".to_string()][..]));
+        assert_eq!((writes[1].from, writes[1].to), (3, 4));
+        assert!(writes[1].paths.is_none());
+    }
+
+    #[test]
+    fn a_file_watch_status_serializes_its_problem_code_in_kebab_case() {
+        let status = FileWatchStatus {
+            workflow_id: "wf".into(),
+            trigger_id: "t".into(),
+            root: "/r".into(),
+            run_id: None,
+            problem: Some(FileWatchProblem {
+                code: FileWatchProblemCode::TooManyFiles,
+                detail: None,
+                since: 7,
+            }),
+        };
+        assert_eq!(
+            serde_json::to_value(&status).unwrap(),
+            serde_json::json!({
+                "workflowId": "wf",
+                "triggerId": "t",
+                "root": "/r",
+                "problem": { "code": "too-many-files", "since": 7 },
+            })
+        );
     }
 
     #[test]

@@ -14,6 +14,7 @@ import { z } from "zod"
 import { computerUseTargetSchema } from "@/lib/automation/sandbox-target"
 import { uiActionSchema } from "@/lib/automation/action-schemas"
 import { HTTP_AUTH_TYPES, isAuthHeaderName } from "@/lib/workflow/credentials/http-auth"
+import { WEBHOOK_REPLY_WAIT_MS } from "@/lib/workflow/definition/webhook-reply"
 import { CONNECTOR_SYSTEM_EVENT_KINDS } from "@cognia/plugin-contract/types/connectors/event"
 import {
   DELEGATE_DELIVERY_CHOICES,
@@ -179,6 +180,7 @@ const WebhookTriggerParams = z.object({
     .optional(),
   responseStatus: numberRange(100, 599).optional(),
   responseTemplate: optionalString,
+  responseTimeoutMs: numberRange(WEBHOOK_REPLY_WAIT_MS.min, WEBHOOK_REPLY_WAIT_MS.max).optional(),
 })
 
 const IntegrationEventTriggerParams = z.object({
@@ -1357,10 +1359,7 @@ const DesktopEventKind = z.enum([
 const DesktopEventTriggerParams = z.object({
   kinds: z.array(DesktopEventKind).optional(),
   scope: DesktopElementRef.optional(),
-  /**
-   * Loop guard: minimum ms between fires per workflow (a workflow's own
-   * desktop actions cause focus events). Default 2000.
-   */
+  /** Minimum ms between two events this trigger node hands on. Default 2000, 0 is none. */
   cooldownMs: numberRange(0).optional(),
 })
 

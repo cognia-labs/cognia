@@ -176,7 +176,8 @@ flowchart TB
 ## 节点分类（153 种）
 
 ```text
-trigger.*    manual · cron · connector/chat/integration/team/goal/desktop/terminal/workflow event
+trigger.*    manual · cron · webhook · file watch · connector/chat/integration/team/goal/desktop/terminal/workflow event
+             issue/plan/scheduled task/capture/memory event
 action.*     character · agent · goal · team · plan · scheduler · skill · twin · memory
              connector · approval · mobile · MCP · plugin · git · desktop · terminal
 ai.*         prompt · classify · extract · embed · browserModel
@@ -282,7 +283,7 @@ stateDiagram-v2
 | `trigger.manual`            | 编辑器 Run 按钮                                       | -                                               |
 | `trigger.cron`              | TS 端 fallback（webview 在线时）                      | `cron_daemon.rs`（最小化到托盘也触发）          |
 | `trigger.connector.inbound` | `ConnectorBus.dispatchInbound` 钩入                   | -                                               |
-| `trigger.chat.message`      | `lib/claude/build-options.ts:resolveSendOptions` 钩入 | -                                               |
+| `trigger.chat.message`      | `lib/db/messages.ts`，保存用户消息时               | -                                               |
 | `trigger.webhook`           | -                                                     | `webhook_router.rs`（仅桌面，HMAC-SHA256 验签） |
 
 ## 关联子系统

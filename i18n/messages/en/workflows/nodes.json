@@ -1957,7 +1957,8 @@
             "label": "Key starts with"
           },
           "cooldownMs": {
-            "label": "Cooldown (ms)"
+            "label": "Cooldown (ms)",
+            "description": "Minimum time between two events this trigger hands to the workflow. Empty is 2000, 0 is no pause."
           }
         }
       }
@@ -1985,14 +1986,15 @@
             "description": "Off by default. The text is your clipboard, and it still passes the redaction gate."
           },
           "cooldownMs": {
-            "label": "Cooldown (ms)"
+            "label": "Cooldown (ms)",
+            "description": "Minimum time between two events this trigger hands to the workflow. Empty is 2000, 0 is no pause."
           }
         }
       }
     },
     "file": {
       "watch": {
-        "description": "Fires when a file changes under a watched directory. Stays muted for the whole run it starts, so a workflow that writes files cannot re-trigger itself.",
+        "description": "Fires once for the files that changed together under a watched directory. It waits while the run it started is going, so a workflow that writes files does not keep starting itself.",
         "label": "On file changed",
         "fields": {
           "root": {
@@ -2001,13 +2003,15 @@
           },
           "globs": {
             "label": "Only these paths",
-            "description": "Globs relative to the root, such as src/**/*.ts. Empty watches everything."
+            "description": "Globs relative to the root, such as src/**/*.ts. * and ? stay inside one name, ** spans directories. Empty watches everything."
           },
           "ignoreGlobs": {
-            "label": "Ignore these paths"
+            "label": "Ignore these paths",
+            "description": "The same kind of patterns. Name what the workflow writes itself here, and its own output never starts it."
           },
           "respectGitignore": {
-            "label": "Honour .gitignore"
+            "label": "Honour .gitignore",
+            "description": "Every .gitignore in the directory counts and, inside a repository, those above it."
           },
           "events": {
             "label": "Only these events",
@@ -2017,17 +2021,20 @@
             "label": "Include subdirectories"
           },
           "debounceMs": {
-            "label": "Debounce (ms)"
+            "label": "Debounce (ms)",
+            "description": "How long nothing may change before it fires. While files keep changing it still fires, after ten times this, but at least 5 seconds and at most 5 minutes."
           },
           "settleMs": {
-            "label": "Quiet needed before re-arming (ms)"
+            "label": "Quiet needed after a run (ms)",
+            "description": "When the run has ended and nothing changed for this long, changes that somebody else made meanwhile start one more run. So do changes that may be the run's own, and the run they start is the last one for such changes."
           },
           "catchUpOnStart": {
             "label": "Report changes made while the app was closed",
-            "description": "One summary event with a count, never a replay. Off by default."
+            "description": "One event at the start, with how many files were created, modified and deleted and up to 100 of their paths. For this the app remembers a list of the watched files, up to 50,000. Turning it on takes the first list and reports nothing. Off by default."
           },
           "maxFiresPerMinute": {
-            "label": "Fires per minute"
+            "label": "Fires per minute",
+            "description": "Changes past this wait and fire together later."
           }
         }
       }
@@ -2060,7 +2067,8 @@
             "label": "Only this workspace"
           },
           "cooldownMs": {
-            "label": "Cooldown (ms)"
+            "label": "Cooldown (ms)",
+            "description": "Minimum time between two events this trigger hands to the workflow. Empty is 2000, 0 is no pause."
           }
         }
       }
@@ -2098,7 +2106,8 @@
             }
           },
           "cooldownMs": {
-            "label": "Cooldown (ms)"
+            "label": "Cooldown (ms)",
+            "description": "Minimum time between two events this trigger hands to the workflow. Empty is 2000, 0 is no pause."
           }
         }
       }

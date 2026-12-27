@@ -9,7 +9,7 @@
  * runs the kind's zod schema on save. Field-level errors land in
  * Phase 9 polish.
  */
-import { useEffect, useState } from "react"
+import { useEffect, useState, useSyncExternalStore } from "react"
 import { useTranslations } from "next-intl"
 import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
@@ -43,6 +43,10 @@ import { StepKeyField } from "./step-key-field"
 import { llmRequestUrl } from "@/lib/ai/llm-request-url"
 import { httpOrigin } from "@/lib/credentials/http-credential"
 import { AI_KEY_SLOT } from "@/lib/workflow/credentials/step-key"
+import {
+  subscribeWorkflowTriggerHealth,
+  triggerRegistrationOf,
+} from "@/lib/workflow/runtime/trigger-registration-health"
 import { getWebhookUrl } from "@/lib/workflow/runtime/webhook-bridge"
 import { listAdapterInstances } from "@/lib/db/adapter-instances"
 import type { TransformersTask } from "@cognia/transformers-runtime/types"
@@ -674,41 +678,66 @@ export const NOTE_COLOR_OPTIONS: Array<{
   { value: "violet", swatch: "bg-violet-200" },
 ]
 
-// Banner that fetches the live webhook URL for the current node and shows
-// it (or a "save first" hint when the trigger hasn't been registered yet).
-export function WebhookUrlBanner() {
+/** A path as the receiver registers it. */
+function mountedWebhookPath(path: string): string {
+  return path.replace(/^\/+|\/+$/g, "").toLowerCase()
+}
+
+/**
+ * The address the published version of this webhook answers at. It belongs to
+ * the registration, not to the draft: asked for again whenever this trigger is
+ * armed or taken down, and it says so when the draft would move it.
+ */
+export function WebhookUrlBanner({ draftPath }: { draftPath: string }) {
   const t = useTranslations("workflows.forms.webhookBanner")
   const ctx = useInspectorExpressionCtx()
-  const [url, setUrl] = useState<string | null>(null)
-  const [pending, setPending] = useState(false)
-  const triggerId = ctx?.currentNodeId
-  const workflowId = ctx?.store.getState().baseWorkflow.id
+  const triggerId = ctx?.currentNodeId ?? ""
+  const workflowId = ctx?.store.getState().baseWorkflow.id ?? ""
+  const registration = useSyncExternalStore(
+    subscribeWorkflowTriggerHealth,
+    () => triggerRegistrationOf(workflowId, triggerId),
+    () => undefined
+  )
+  const [found, setFound] = useState<{ triggerId: string; url: string | null }>()
   useEffect(() => {
-    if (!workflowId || !triggerId) return
-    let cancelled = false
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setPending(true)
-    void getWebhookUrl(workflowId, triggerId)
-      .then((u) => {
-        if (!cancelled) setUrl(u)
-      })
-      .finally(() => {
-        if (!cancelled) setPending(false)
-      })
+    if (!triggerId) return
+    let current = true
+    void getWebhookUrl(workflowId, triggerId).then((url) => {
+      if (current) setFound({ triggerId, url })
+    })
     return () => {
-      cancelled = true
+      current = false
     }
-  }, [triggerId, workflowId])
+  }, [workflowId, triggerId, registration])
+
+  const known = found?.triggerId === triggerId
+  const url = known ? found.url : null
+  const draft = `/webhook/${mountedWebhookPath(draftPath)}`
+  const absent = () => {
+    if (ctx && !known) return t("loading")
+    if (registration?.status === "failed") return t("failed", { error: registration.error ?? "" })
+    if (registration?.status === "paired-host") return t("pairedHost")
+    if (registration?.status === "unhosted") return t("unhosted")
+    return t("publishFirst")
+  }
   return (
-    <div className="rounded-md border border-wf-status-running/40 bg-wf-status-running/5 px-2.5 py-2 text-[11px] space-y-1">
-      <p className="text-wf-status-running">{t("desktopOnly")}</p>
+    <div
+      className="space-y-1 rounded-md border border-wf-status-running/40 bg-wf-status-running/5 px-2.5 py-2 text-[11px]"
+      role="status"
+    >
       {url ? (
-        <p className="font-mono break-all text-foreground">
-          <span className="text-muted-foreground">{t("urlLabel")}</span>
-          {url}
-        </p>
+        <>
+          <p className="font-mono break-all text-foreground">
+            <span className="text-muted-foreground">{t("urlLabel")}</span>
+            {url}
+          </p>
+          <p className="text-muted-foreground">{t("reach")}</p>
+          {new URL(url).pathname !== draft ? (
+            <p className="break-words text-foreground">{t("draftPath", { path: draft })}</p>
+          ) : null}
+        </>
       ) : (
-        <p className="text-muted-foreground">{pending ? t("loading") : t("saveFirst")}</p>
+        <p className="break-words text-muted-foreground">{absent()}</p>
       )}
     </div>
   )

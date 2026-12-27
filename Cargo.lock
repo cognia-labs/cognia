@@ -3463,6 +3463,7 @@ dependencies = [
  "cognia-secrets",
  "cron",
  "dirs 7.0.0",
+ "globset",
  "hmac 0.13.0",
  "ignore",
  "libc",

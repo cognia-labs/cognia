@@ -219,6 +219,12 @@ describe("trigger schemas", () => {
     expect(schema.safeParse({ path: "x", deliveryIdHeader: "X-Id:" }).success).toBe(false)
   })
 
+  it("trigger.webhook bounds the wait for a reply as the receiver does", () => {
+    const accepts = (responseTimeoutMs: number) =>
+      PARAMS_SCHEMAS["trigger.webhook"].safeParse({ path: "x", responseTimeoutMs }).success
+    expect([999, 1_000, 300_000, 300_001].map(accepts)).toEqual([false, true, true, false])
+  })
+
   it("trigger.webhook validates path and status range", () => {
     expect(PARAMS_SCHEMAS["trigger.webhook"].safeParse({ path: "" }).success).toBe(false)
     expect(PARAMS_SCHEMAS["trigger.webhook"].safeParse({ path: "INVALID PATH" }).success).toBe(
