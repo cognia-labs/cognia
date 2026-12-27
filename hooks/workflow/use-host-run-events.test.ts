@@ -130,4 +130,24 @@ describe("useHostRunEvents", () => {
     await new Promise((resolve) => setTimeout(resolve, 30))
     expect(fetchPage).toHaveBeenCalledTimes(2)
   })
+
+  it("reads on after the events it holds when the limit is raised", async () => {
+    const log = [1, 2, 3, 4].map(event)
+    const fetchPage = jest.fn(async (request: { afterSequence: number; limit: number }) => {
+      const rest = log.filter((it) => it.sequence! > request.afterSequence)
+      return page(rest.slice(0, request.limit), "succeeded", rest.length <= request.limit)
+    })
+    const { result, rerender } = renderHook(
+      ({ maxEvents }) =>
+        useHostRunEvents("run_1", true, { fetchPage, pageSize: 2, maxEvents, pollMs: 5 }),
+      { initialProps: { maxEvents: 2 } }
+    )
+    await waitFor(() => expect(result.current.truncated).toBe(true))
+    rerender({ maxEvents: 4 })
+    // The page already shown stays up while the next one is read.
+    expect(result.current.events.map((e) => e.sequence)).toEqual([1, 2])
+    await waitFor(() => expect(result.current.complete).toBe(true))
+    expect(result.current.events.map((e) => e.sequence)).toEqual([1, 2, 3, 4])
+    expect(fetchPage.mock.calls.map(([request]) => request.afterSequence)).toEqual([0, 2])
+  })
 })

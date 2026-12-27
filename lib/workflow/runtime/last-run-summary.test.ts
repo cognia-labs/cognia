@@ -125,6 +125,15 @@ describe("deriveLastRunSummary", () => {
     expect(out["n1"].durationMs).toBe(0)
   })
 
+  it("keeps the last real execution of a step a later run only reused", () => {
+    const out = deriveLastRunSummary([
+      ev(1, "step_started", "n1"),
+      ev(5, "step_completed", "n1", { output: 1 }),
+      { ...ev(9, "step_skipped", "n1", { reason: "Reused", reused: { output: 1 } }), runId: "r2" },
+    ])
+    expect(out["n1"]).toMatchObject({ runId: "r1", status: "succeeded" })
+  })
+
   it("ignores events without a stepId", () => {
     const out = deriveLastRunSummary([ev(0, "step_started"), ev(5, "step_completed")])
     expect(out).toEqual({})

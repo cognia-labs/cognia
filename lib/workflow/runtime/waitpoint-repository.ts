@@ -6,6 +6,7 @@ import {
   createDexieWorkflowWaitpointRepository,
   subscribeWorkflowWaitpointChanges,
 } from "@/lib/db/workflow-waitpoints"
+import { setDeadlineTimer } from "@/lib/utils/long-timer"
 import { isLeaseLostError } from "./run-lease"
 
 const defaultRepository = createDexieWorkflowWaitpointRepository()
@@ -41,11 +42,11 @@ export async function waitForWorkflowWaitpoint(
 
   return new Promise<WorkflowWaitpoint>((resolve, reject) => {
     let settled = false
-    let deadlineHandle: ReturnType<typeof setTimeout> | undefined
+    let cancelDeadline: (() => void) | undefined
 
     const cleanup = () => {
       off()
-      if (deadlineHandle) clearTimeout(deadlineHandle)
+      cancelDeadline?.()
       clearInterval(pollHandle)
       options.signal?.removeEventListener("abort", onAbort)
     }
@@ -121,9 +122,8 @@ export async function waitForWorkflowWaitpoint(
     )
 
     if (initial.expiresAt !== undefined) {
-      const remaining = initial.expiresAt - Date.now()
-      if (remaining <= 0) void expire()
-      else deadlineHandle = setTimeout(() => void expire(), remaining)
+      if (initial.expiresAt <= Date.now()) void expire()
+      else cancelDeadline = setDeadlineTimer(initial.expiresAt, () => void expire())
     }
 
     if (options.signal) {

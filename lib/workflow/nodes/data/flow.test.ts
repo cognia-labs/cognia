@@ -1,6 +1,9 @@
 /** @jest-environment jsdom */
 jest.mock("@/lib/network/proxy-fetch", () => ({ proxyFetch: jest.fn() }))
-jest.mock("@/lib/workflow/runtime/tauri-bridge", () => ({ respondToWebhook: jest.fn() }))
+jest.mock("@/lib/workflow/runtime/tauri-bridge", () => ({
+  ...jest.requireActual("@/lib/workflow/runtime/tauri-bridge"),
+  respondToWebhook: jest.fn(),
+}))
 
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
@@ -205,4 +208,59 @@ it("bounds HTTP reads and excludes the original URL from error messages", async 
     url,
     expect.objectContaining({ blockPrivateHosts: true, maxResponseBytes: expect.any(Number) })
   )
+})
+
+describe("flow.wait for a duration", () => {
+  const DAY = 86_400_000
+  const wait = (durationMs: number, signal = new AbortController().signal) =>
+    getExecutor("flow.wait", 1)!.execute({
+      runId: "run_wait",
+      workflowId: "wf_wait",
+      stepId: "pause",
+      stepKey: "loop#2#pause",
+      upstream: {},
+      params: { durationMs },
+      trigger: { payload: {}, originAt: 1 },
+      signal,
+      log: jest.fn(),
+    } as never)
+  const row = () => getDb().workflowWaitpoints.get("wpe_run_wait_loop#2#pause")
+
+  it("records when it ends, and waits longer than a timer can count", async () => {
+    const stop = new AbortController()
+    const before = Date.now()
+    const waiting = wait(30 * DAY, stop.signal)
+    const settled = jest.fn()
+    waiting.then(settled, settled)
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    expect(settled).not.toHaveBeenCalled()
+    const pending = await row()
+    expect(pending).toMatchObject({ kind: "timer", status: "pending", stepId: "pause" })
+    expect(pending!.expiresAt).toBeGreaterThanOrEqual(before + 30 * DAY)
+    // Stopping the run ends the wait with it.
+    stop.abort(new Error("cancelled"))
+    await expect(waiting).rejects.toThrow(/aborted/)
+    expect((await row())?.status).toBe("cancelled")
+  })
+
+  it("waits only for what is left when the run resumes", async () => {
+    const now = Date.now()
+    await getDb().workflowWaitpoints.put({
+      id: "wpe_run_wait_loop#2#pause",
+      kind: "timer",
+      status: "pending",
+      runId: "run_wait",
+      workflowId: "wf_wait",
+      stepId: "pause",
+      key: "timer",
+      createdAt: now - DAY,
+      notBefore: 1,
+      expiresAt: now + 40,
+      updatedAt: now - DAY,
+    })
+    await expect(wait(DAY)).resolves.toEqual({ output: { waitedMs: DAY } })
+    expect(Date.now() - now).toBeGreaterThanOrEqual(35)
+    expect(Date.now() - now).toBeLessThan(5_000)
+    expect((await row())?.status).toBe("timed_out")
+  })
 })

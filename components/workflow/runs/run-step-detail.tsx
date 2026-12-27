@@ -143,7 +143,7 @@ export function RunStepDetail({
     () =>
       [...(current?.events ?? []), ...stepLevelEvents]
         .filter((e) => e.type === "run_log")
-        .sort((a, b) => a.ts - b.ts),
+        .sort((a, b) => (a.sequence ?? 0) - (b.sequence ?? 0)),
     [current, stepLevelEvents]
   )
 

@@ -32,7 +32,8 @@
  * any step; child steps memoize under `iterationCacheKey(loopId, i, child)`
  * and stamp `loopId`/`iterationIndex` into their event payloads so
  * `IdempotencyCache.hydrate` reconstructs per-iteration progress after a
- * crash.
+ * crash. An item the loop's policy settled as failed is recorded too, and a
+ * resume keeps that outcome instead of running the item again.
  */
 
 import type {
@@ -49,18 +50,25 @@ import { getPluginEventHooks } from "@/lib/plugin/messaging/hooks-system"
 import type { LoopItemError, LoopNodeParams } from "@cognia/plugin-contract/types/workflow/visual"
 import type { WorkflowExecutionBinding } from "@cognia/plugin-contract/types/workflow/deployment"
 import { resolveDeep, resolveExpression } from "./expression"
-import { IdempotencyCache, iterationCacheKey, type StepRouting } from "./idempotency"
+import { failedItemKey, IdempotencyCache, iterationCacheKey, type StepRouting } from "./idempotency"
 import type { RunLogger, StepEventMeta } from "./event-log"
 import type { SecretResolver } from "./secret-resolver"
 import { nanoid } from "nanoid"
-import { runStep, stepExecutionMetaOf } from "./step-executor"
+import {
+  recordCompletion,
+  resultWithoutRunning,
+  runStep,
+  stepExecutionMetaOf,
+  type StepExecution,
+} from "./step-executor"
 import { applyNodeRiskGate } from "./risk-gate"
 import { getGlobalRunGate } from "./run-concurrency-gate"
 import { createEdgeFlow } from "./edge-flow"
 import { createJoinWaits, joinTimeoutMs, JoinTimeoutError } from "./join-wait"
 import { describeStepError, recordStepInputs } from "./step-event-payload"
 import { createGraphScope } from "@/lib/workflow/definition/graph-scope"
-import { buildErrorOutput, isErrorEdge, resolveNodeFailure } from "./node-failure"
+import { handleNodeFailure, isErrorEdge } from "./node-failure"
+import { endsRun } from "./run-stop"
 import { createWorkflowGraphIndex, type WorkflowGraphIndex } from "./topo-sort"
 
 /** Hard ceiling on iterations regardless of params (runaway-while backstop). */
@@ -83,6 +91,8 @@ export interface RunLoopContainerInput {
   trigger: TriggerEvent
   /** Upstream outputs visible to the container (and to its body). */
   upstream: Record<string, unknown>
+  /** What reached the container over its own connections; its first steps receive it. */
+  inputs: Record<string, unknown>
   /**
    * Global `$nodes['id']` scope — every node completed before this container
    * was scheduled. Body steps also see what their own iteration has completed
@@ -121,6 +131,9 @@ export interface LoopContainerExecution {
     /** Present when a non-failing item-error policy collected failures. */
     errors?: LoopItemError[]
   }
+  /** Set when the loop was not run: how the recorded or pinned result left it. */
+  decision?: string | string[]
+  route?: "error" | "halt"
   fromCache: boolean
 }
 
@@ -139,9 +152,8 @@ export async function runLoopContainer(
   const { workflow, node, logger, cache, signal } = input
   const loopId = node.id
 
-  if (cache.has(loopId)) {
-    return { output: cache.get(loopId) as LoopContainerExecution["output"], fromCache: true }
-  }
+  const settled = await resultWithoutRunning({ ...input, cacheKey: loopId })
+  if (settled) return settled as LoopContainerExecution
   if (signal.aborted) throw new Error("Workflow run aborted")
 
   const children = [...createGraphScope(workflow.nodes).bodyOf(loopId)]
@@ -191,6 +203,8 @@ export async function runLoopContainer(
   // Container-level backstop for errors the child's own handling didn't absorb.
   const onItemError = rawParams.onItemError ?? "fail"
   const errorsByIndex = new Map<number, LoopItemError>()
+  /** A failed item stops the loop from the moment it fails, not once that is recorded. */
+  const brokenByItem = () => onItemError === "break" && errorsByIndex.size > 0
 
   // The container's own execution instance; its effective settings are what
   // the inspector shows as this step's inputs.
@@ -219,7 +233,8 @@ export async function runLoopContainer(
     index: number,
     item: unknown,
     total: number | null,
-    batch: BatchMeta = { batchIndex: 0, batchCount: 1 }
+    batch: BatchMeta = { batchIndex: 0, batchCount: 1 },
+    settledFailure?: LoopItemError
   ): Promise<IterationResult> => {
     const loopMeta = {
       index,
@@ -241,7 +256,10 @@ export async function runLoopContainer(
       bodyGraph,
       extraUpstream,
       staticData,
+      itemPolicy: onItemError !== "fail",
+      replayOnly: settledFailure !== undefined,
     })
+    if (settledFailure) throw new Error(settledFailure.error)
 
     if (sub.signal === "continue") {
       return { item: undefined, contributed: false, brokeLoop: false }
@@ -271,6 +289,10 @@ export async function runLoopContainer(
    * `errorsByIndex` and the iteration RESOLVES with flags, so the sequential
    * and parallel schedulers keep their existing count/drain machinery.
    * Only errors that the child's own error handling re-threw reach here.
+   *
+   * The settled failure is recorded durably before the loop moves on. A resume
+   * replays what the item had completed (the steps below may have written to
+   * the accumulator) and keeps the failure.
    */
   const runIterationGuarded = async (
     index: number,
@@ -278,20 +300,27 @@ export async function runLoopContainer(
     total: number | null,
     batch?: { batchIndex: number; batchCount: number }
   ): Promise<IterationResult> => {
+    const itemKey = failedItemKey(loopId, index)
+    const recorded = cache.get(itemKey) as LoopItemError | undefined
     try {
-      return await runIteration(index, item, total, batch)
+      return await runIteration(index, item, total, batch, recorded)
     } catch (err) {
-      if (onItemError === "fail") throw err
-      // Abort is a run-level event, never an item failure — always propagate.
-      if (signal.aborted) throw err
-      // Neither is a step waiting on a human: the run must wait, not skip it.
-      if (err instanceof Error && "needsHuman" in err && err.needsHuman === true) throw err
-      errorsByIndex.set(index, {
+      // An abort and a failure of the run are never the item's: no policy of
+      // the loop may absorb them.
+      if (onItemError === "fail" || signal.aborted || endsRun(err)) throw err
+      const failure = recorded ?? {
         index,
         ...(item !== undefined ? { item } : {}),
         error: err instanceof Error ? err.message : String(err),
         ...(err instanceof Error && err.name !== "Error" ? { errorType: err.name } : {}),
-      })
+      }
+      errorsByIndex.set(index, failure)
+      if (!recorded) {
+        cache.set(itemKey, failure)
+        await recordCompletion(node, () =>
+          logger.loopItemFailed(loopId, failure, cache.keyFor(itemKey))
+        )
+      }
       return {
         item: onItemError === "continue-with-null" ? null : undefined,
         contributed: onItemError === "continue-with-null",
@@ -394,6 +423,7 @@ export async function runLoopContainer(
         while (
           next < end &&
           !broke &&
+          !brokenByItem() &&
           !firstError &&
           !signal.aborted &&
           inflight.size < iterationConcurrency
@@ -433,11 +463,13 @@ export async function runLoopContainer(
   // A nested container runs under its outer iteration's prefix; record the
   // full key so a resume finds this completion instead of re-running the loop.
   const containerKey = cache.keyFor(loopId)
-  await logger.stepCompleted(
-    loopId,
-    output,
-    containerExecution,
-    containerKey !== loopId ? { cacheKey: containerKey } : undefined
+  await recordCompletion(node, () =>
+    logger.stepCompleted(
+      loopId,
+      output,
+      containerExecution,
+      containerKey !== loopId ? { cacheKey: containerKey } : undefined
+    )
   )
   return { output, fromCache: false }
 }
@@ -456,6 +488,10 @@ interface RunSubgraphInput extends RunLoopContainerInput {
   extraUpstream: Record<string, unknown>
   /** Shared accumulator (mutated in place by flow.set children). */
   staticData: Record<string, unknown>
+  /** The loop's author chose what a failed item does; see `handleNodeFailure`. */
+  itemPolicy: boolean
+  /** Replay what the round completed before it failed, and start nothing new. */
+  replayOnly: boolean
 }
 
 interface SubgraphResult {
@@ -501,6 +537,12 @@ async function runSubgraph(input: RunSubgraphInput): Promise<SubgraphResult> {
   const isReady = (id: string): boolean => {
     if (completed.has(id) || skipped.has(id) || inflight.has(id)) return false
     if (firstError || loopSignal) return false
+    if (
+      input.replayOnly &&
+      !input.cache.has(iterationCacheKey(loopId, iterationIndex, id)) &&
+      !bodyGraph.nodeById.get(id)?.data.disabled
+    )
+      return false
     return joinWaits.expired(id) || awaited(id).length === 0
   }
   const startJoinWaits = (): void => {
@@ -542,54 +584,27 @@ async function runSubgraph(input: RunSubgraphInput): Promise<SubgraphResult> {
       edgeFlow.leave([child.id])
       return
     }
-    // Nested container — recurse with a namespaced id so its cache key and
-    // event provenance stay unique per outer iteration.
-    if (child.type === "flow.loop") {
-      const cache = new PrefixedCache(input.cache, `${loopId}#${iterationIndex}#`)
-      reportStart(child, cache.has(child.id))
-      try {
-        const nested = await runLoopContainer({
-          ...input,
-          node: child,
-          upstream: { ...input.upstream, ...outputs, ...input.extraUpstream },
-          nodesOutputs: { ...input.nodesOutputs, ...outputs },
-          cache,
-          approvedApprovalIds: approvedApprovals,
-          hookRun: roundRun,
-        })
-        outputs[child.id] = nested.output
-        completed.add(child.id)
-        reportComplete(child, nested)
-      } catch (err) {
-        reportError(child, err)
-        throw err
-      }
-      return
-    }
-
-    const upstreamMap: Record<string, unknown> = {}
-    for (const e of edgeFlow.incoming(child.id)) {
-      if (edgeFlow.isLive(e) && e.source in outputs) upstreamMap[e.source] = outputs[e.source]
-    }
+    const incoming = edgeFlow.incoming(child.id)
+    const inputs: Record<string, unknown> =
+      incoming.length === 0
+        ? input.inputs
+        : Object.fromEntries(
+            incoming
+              .filter((e) => edgeFlow.isLive(e) && e.source in outputs)
+              .map((e) => [e.source, outputs[e.source]])
+          )
     // Children can also reference the container's own upstream nodes.
-    Object.assign(upstreamMap, { ...input.upstream, ...upstreamMap })
-
+    const upstreamMap = { ...input.upstream, ...inputs }
+    const nested = child.type === "flow.loop"
+    // A nested container's keys carry the outer iteration, so its own key and
+    // event provenance stay unique per round.
+    const nestedCache = nested
+      ? new PrefixedCache(input.cache, `${loopId}#${iterationIndex}#`)
+      : undefined
     const memoKey = iterationCacheKey(loopId, iterationIndex, child.id)
-    /** Persist a handled failure WITH its route so a resume replays it as-is. */
-    const recordHandled = async (output: unknown, err: unknown, routing: StepRouting = {}) => {
-      outputs[child.id] = output
-      completed.add(child.id)
-      edgeFlow.complete(child, routing)
-      input.cache.set(memoKey, output, routing)
-      await input.logger.stepCompleted(
-        child.id,
-        output,
-        { ...stepExecutionMetaOf(err), loopId, iterationIndex },
-        { ...routing, cacheKey: input.cache.keyFor(memoKey) }
-      )
-    }
+    const replayed = input.cache.has(memoKey)
     let release: (() => void) | undefined
-    reportStart(child, input.cache.has(memoKey))
+    reportStart(child, replayed)
     try {
       const missing = awaited(child.id)
       if (joinWaits.expired(child.id) && missing.length > 0) {
@@ -604,7 +619,7 @@ async function runSubgraph(input: RunSubgraphInput): Promise<SubgraphResult> {
       // The orchestrator's pre-step risk gate covers only the nodes it
       // schedules itself, so the body applies it per iteration. A step that
       // already completed (resume) is not asked again.
-      if (!input.cache.has(memoKey)) {
+      if (!replayed) {
         await applyNodeRiskGate({
           workflow: input.workflow,
           node: child,
@@ -616,37 +631,49 @@ async function runSubgraph(input: RunSubgraphInput): Promise<SubgraphResult> {
         })
       }
       if (!WAITING_KINDS.has(child.type)) release = await gate.acquire(input.signal)
-      const result = await runStep({
-        workflow: input.workflow,
-        node: child,
-        trigger: input.trigger,
-        upstream: upstreamMap,
-        nodesOutputs: { ...input.nodesOutputs, ...outputs },
-        runId: input.runId,
-        signal: input.signal,
-        cache: input.cache,
-        retryPolicy: input.retryPolicy,
-        secretResolver: input.secretResolver,
-        logger: input.logger,
-        honorPinData: input.honorPinData,
-        ...(input.traceId ? { traceId: input.traceId } : {}),
-        ...(input.lineage ? { lineage: input.lineage } : {}),
-        ...(input.securityContext ? { securityContext: input.securityContext } : {}),
-        ...(input.projectId ? { projectId: input.projectId } : {}),
-        ...(input.executionBinding ? { executionBinding: input.executionBinding } : {}),
-        extraUpstream: input.extraUpstream,
-        staticData: input.staticData,
-        cacheKey: memoKey,
-        iterationMeta: { loopId, iterationIndex },
-      })
-      outputs[child.id] = result.output
+      const result: StepExecution = nestedCache
+        ? await runLoopContainer({
+            ...input,
+            node: child,
+            upstream: { ...input.upstream, ...outputs, ...input.extraUpstream },
+            inputs,
+            nodesOutputs: { ...input.nodesOutputs, ...outputs },
+            cache: nestedCache,
+            approvedApprovalIds: approvedApprovals,
+            hookRun: roundRun,
+          })
+        : await runStep({
+            workflow: input.workflow,
+            node: child,
+            trigger: input.trigger,
+            upstream: upstreamMap,
+            inputs,
+            nodesOutputs: { ...input.nodesOutputs, ...outputs },
+            runId: input.runId,
+            signal: input.signal,
+            cache: input.cache,
+            retryPolicy: input.retryPolicy,
+            secretResolver: input.secretResolver,
+            logger: input.logger,
+            honorPinData: input.honorPinData,
+            ...(input.traceId ? { traceId: input.traceId } : {}),
+            ...(input.lineage ? { lineage: input.lineage } : {}),
+            ...(input.securityContext ? { securityContext: input.securityContext } : {}),
+            ...(input.projectId ? { projectId: input.projectId } : {}),
+            ...(input.executionBinding ? { executionBinding: input.executionBinding } : {}),
+            extraUpstream: input.extraUpstream,
+            staticData: input.staticData,
+            cacheKey: memoKey,
+            iterationMeta: { loopId, iterationIndex },
+          })
+      if (result.route !== "halt") outputs[child.id] = result.output
       completed.add(child.id)
       reportComplete(child, result)
       if (child.type === "action.approval.request" && isApproved(result.decision)) {
         approvedApprovals.add(child.id)
       }
       // Same routing as the top level: a replayed handled failure routes as it
-      // did when it happened, and leaves no output for the steps below.
+      // did when it happened.
       edgeFlow.complete(child, result)
       if (result.route !== undefined) return
 
@@ -665,37 +692,41 @@ async function runSubgraph(input: RunSubgraphInput): Promise<SubgraphResult> {
         loopSignal = sig
       }
     } catch (err) {
-      // Per-node error handling mirrors the top-level orchestrator catch.
-      // "errorBranch" routes within the body subgraph; "continue" /
-      // "defaultValue" substitute an output and let body downstream run.
-      // A recovery gate owns the next execution: no fallback may turn an
-      // unresolved human decision into an item result.
-      if (err instanceof Error && "needsHuman" in err && err.needsHuman === true) {
+      // A failure of the run waits for a person or stops everything: no
+      // fallback may turn it into an item result.
+      if (endsRun(err)) {
         if (!firstError) firstError = err
         return
       }
       reportError(child, err)
       // The run was stopped, and this step with it: not a failure its error
       // handling may turn into a result.
-      if (input.signal.aborted) {
+      const handled = input.signal.aborted
+        ? null
+        : handleNodeFailure(child, err, {
+            errorPolicy: input.workflow.settings.errorPolicy,
+            hasErrorEdge: edgeFlow.outgoing(child.id).some(isErrorEdge),
+            itemPolicy: input.itemPolicy,
+          })
+      if (!handled) {
         if (!firstError) firstError = err
         return
       }
-      const failure = resolveNodeFailure(child)
-      if (failure.mode === "continue") {
-        await recordHandled(buildErrorOutput(err), err)
-        return
-      }
-      if (failure.mode === "defaultValue") {
-        await recordHandled(failure.defaultValue, err)
-        return
-      }
-      // No error edge inside the body → fall through to fail the iteration.
-      if (failure.mode === "errorBranch" && edgeFlow.outgoing(child.id).some(isErrorEdge)) {
-        await recordHandled(buildErrorOutput(err), err, { route: "error" })
-        return
-      }
-      if (!firstError) firstError = err
+      // Persisted WITH its route, so a resume replays the failure as it was
+      // handled.
+      const { output, routing } = handled
+      if (routing.route !== "halt") outputs[child.id] = output
+      completed.add(child.id)
+      edgeFlow.complete(child, routing)
+      input.cache.set(memoKey, output, routing)
+      await recordCompletion(child, () =>
+        input.logger.stepCompleted(
+          child.id,
+          output,
+          { ...stepExecutionMetaOf(err), loopId, iterationIndex },
+          { ...routing, cacheKey: input.cache.keyFor(memoKey) }
+        )
+      )
     } finally {
       release?.()
     }

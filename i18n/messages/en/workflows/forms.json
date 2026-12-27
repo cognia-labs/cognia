@@ -1678,7 +1678,7 @@
     },
     "intro": "Container loop: drag nodes inside to build the body. Each iteration exposes $item and $loop; the output expression decides what gets collected.",
     "iterationConcurrency": {
-      "hint": "Max iterations in flight (bounded by the global gate of 16).",
+      "hint": "How many items run at the same time. This is separate from the workflow's limit on top-level steps. All loops in the app share 16 slots.",
       "label": "Parallel iterations"
     },
     "maxIterations": {
@@ -3250,6 +3250,7 @@
       "hint": "The orchestrator pauses the run for this long before continuing.",
       "label": "Duration",
       "units": {
+        "day": "days",
         "hour": "hours",
         "min": "minutes",
         "ms": "ms",

@@ -41,13 +41,14 @@ export function unregisterRun(runId: string): void {
 /**
  * Abort an in-flight run by id. Returns `true` when a live run was found and
  * signalled, `false` when no run with that id is currently executing in this
- * runtime (the caller can then fall back to a Dexie soft-cancel).
+ * runtime (the caller can then fall back to a Dexie soft-cancel). The run stays
+ * registered until its driver lets go of it: until then its steps may still be
+ * working, and nobody else may drive it.
  */
 export function requestCancelRun(runId: string, reason?: string): boolean {
   const controller = runControllers.get(runId)
   if (!controller) return false
   controller.abort(new WorkflowRunCancelledError(reason ?? "Workflow run cancelled by request"))
-  runControllers.delete(runId)
   return true
 }
 

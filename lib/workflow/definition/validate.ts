@@ -128,17 +128,18 @@ const settingsSchema = z.object({
   riskGating: z.boolean().optional(),
   errorPolicy: z.enum(["stop", "continue", "branch"]),
   runOn: placementConstraintSchema.default({ mode: "colocate" }),
+  // Long enough for a workflow that waits weeks for a date or an answer.
   timeoutMs: z
     .number()
     .int()
     .min(1)
-    .max(24 * 60 * 60_000),
+    .max(365 * 24 * 60 * 60_000),
   // ADR-0254 §6. Declared so zod keeps it: the orchestrator reads the
   // validated snapshot, and a stripped ceiling would be no ceiling.
   maxCostUsd: z.number().positive().finite().optional(),
   concurrency: z.number().int().min(1).max(100),
   /**
-   * Per ADR-0022 §3.7. Max in-flight nodes WITHIN a single run for the
+   * Per ADR-0022 §3.7. Max in-flight top-level steps of a single run for the
    * orchestrator's ready-set scheduler. Backfilled at validation to the ONE
    * shared default so legacy persisted settings blobs without the field run
    * exactly like new workflows (the orchestrator reads the VALIDATED

@@ -9,6 +9,7 @@ import Dexie from "dexie"
 
 import { resolveScopeProjectId } from "@/lib/db/project-scope"
 import { getDb } from "@/lib/db/schema"
+import { settleRunInvocation } from "@/lib/db/workflow-invocations"
 import {
   archivedWorkspaceRunMessage,
   findArchivedWorkspace,
@@ -44,7 +45,8 @@ import type {
   WorkflowTriggeredFrom,
 } from "@cognia/plugin-contract/types/workflow/visual"
 import { runWorkflow, type RunWorkflowResult } from "./orchestrator"
-import { readStepOutputs } from "./event-log"
+import { readSeedOutputs } from "./seed-history"
+import { assertRunnableAlone } from "./step-scope"
 import { isWorkflowDeploymentControlPlaneEnabled } from "./feature-flags"
 import { startInputsOf } from "./start-inputs"
 import { isWorkflowTriggerPaused, WORKFLOW_TRIGGER_PAUSED_CODE } from "./trigger-pauses"
@@ -56,7 +58,7 @@ import {
   WorkflowRunCapacityError,
   WorkflowRunQueueFullError,
 } from "./run-admission"
-import { isQueuedWorkflowRun } from "./run-queue"
+import { drainWorkflowRunQueue, isQueuedWorkflowRun } from "./run-queue"
 
 /**
  * Wait while the triggering conversation's automation is paused; `false` when
@@ -620,6 +622,7 @@ export async function executeDeployedWorkflow(
     return reuseInvocation(admission.invocation, input.onAdmitted, input.signal)
   }
   if (admission.queued) {
+    void drainWorkflowRunQueue(resolved.workflow.id).catch(() => undefined)
     await input.onAdmitted?.(runId, false)
     return {
       invocationId: admission.invocation.id,
@@ -721,9 +724,14 @@ async function executeLegacyPublishedWorkflow(
     caller: input.caller,
     ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
   }
-  const seedOutputs = input.retry?.seedRunId
-    ? await readStepOutputs(input.retry.seedRunId)
-    : undefined
+  const seedOutputs =
+    input.retry?.seedRunId && input.retry.startStepId
+      ? await readSeedOutputs({
+          workflow: immutableWorkflow,
+          startStepId: input.retry.startStepId,
+          seedRunId: input.retry.seedRunId,
+        })
+      : undefined
   if (input.triggerKind.startsWith("trigger.connector.") && input.triggerBinding?.conversationKey) {
     if (
       !(await waitForTriggerConversation(
@@ -808,12 +816,7 @@ async function driveInvocation(
         db.workflowRuns.get(runId),
       ])
       if (run && TERMINAL_RUN_STATUSES.has(run.status)) {
-        if (inv && inv.status !== "completed") {
-          await db.workflowInvocations.update(input.invocation.id, {
-            status: "completed",
-            updatedAt: Date.now(),
-          })
-        }
+        await settleRunInvocation(run, Date.now())
         return run
       }
       if (inv && inv.status === "admitted") {
@@ -841,7 +844,15 @@ async function driveInvocation(
     }
   }
   try {
-    const seedOutputs = input.seedRunId ? await readStepOutputs(input.seedRunId) : undefined
+    const seedOutputs =
+      input.seedRunId && input.startStepId
+        ? await readSeedOutputs({
+            workflow: input.workflow,
+            startStepId: input.startStepId,
+            seedRunId: input.seedRunId,
+            runId,
+          })
+        : undefined
     const result = await runWorkflow({
       workflow: input.workflow,
       trigger: input.trigger,
@@ -867,13 +878,15 @@ async function driveInvocation(
           db.workflowRuns.get(runId),
         ])
         if (!inv || inv.status === "completed") return
-        const isTerminal =
-          TERMINAL_RUN_STATUSES.has(result.status) ||
-          Boolean(run && TERMINAL_RUN_STATUSES.has(run.status))
-        const nextStatus = isTerminal ? "completed" : "running"
-        if (inv.status !== nextStatus) {
+        const ended = [run, result].find((it) => it && TERMINAL_RUN_STATUSES.has(it.status))
+        if (ended) {
+          await settleRunInvocation(
+            { status: ended.status, executionBinding: input.executionBinding },
+            Date.now()
+          )
+        } else if (inv.status !== "running") {
           await db.workflowInvocations.update(input.invocation.id, {
-            status: nextStatus,
+            status: "running",
             updatedAt: Date.now(),
           })
         }
@@ -895,11 +908,16 @@ async function driveInvocation(
           db.workflowRuns.get(runId),
         ])
         if (!inv || inv.status === "completed") return
-        const nextStatus = run && TERMINAL_RUN_STATUSES.has(run.status) ? "completed" : "rejected"
-        await db.workflowInvocations.update(input.invocation.id, {
-          status: nextStatus,
-          updatedAt: Date.now(),
-        })
+        if (!run) {
+          await db.workflowInvocations.update(input.invocation.id, {
+            status: "rejected",
+            updatedAt: Date.now(),
+          })
+        } else if (TERMINAL_RUN_STATUSES.has(run.status)) {
+          await settleRunInvocation(run, Date.now())
+        }
+        // Otherwise the run could not even record that it broke. Its row is
+        // still there for the next resume scan, and so is this admission.
       })
     )
     throw error
@@ -925,8 +943,17 @@ async function reuseInvocation(
       `Workflow invocation ${invocation.id} references missing version ${invocation.versionId}`
     )
   }
-  await onAdmitted?.(runId, true)
   const existingRun = await getDb().workflowRuns.get(runId)
+  const outcome = existingRun?.status ?? invocation.outcome
+  // The run ended and its history was deleted. Reporting it as pending would
+  // leave the caller waiting for a run nothing drives.
+  if (invocation.status === "completed" && !outcome) {
+    throw new WorkflowAdmissionError(
+      "invocation-history-deleted",
+      `Workflow run ${runId} already ended and its history was deleted`
+    )
+  }
+  await onAdmitted?.(runId, true)
   const active = activeInvocations.get(invocation.id)
   if (active) {
     const cancel = () => {
@@ -971,7 +998,7 @@ async function reuseInvocation(
           output: existingRun.output,
           error: existingRun.error,
         }
-      : { runId, status: "pending" },
+      : { runId, status: outcome ?? "pending" },
   }
 }
 
@@ -1179,11 +1206,18 @@ export async function retryWorkflowRun(
         : {}),
     },
   }
-  if (input.mode === "failed-step" && !common.retry?.startStepId) {
-    throw new WorkflowAdmissionError(
-      "failed-step-missing",
-      `Run ${seed.id} has no failed step to continue from`
-    )
+  if (input.mode === "failed-step") {
+    const startStepId = common.retry?.startStepId
+    if (!startStepId) {
+      throw new WorkflowAdmissionError(
+        "failed-step-missing",
+        `Run ${seed.id} has no failed step to continue from`
+      )
+    }
+    // Refuse before anything is admitted: a run that cannot have the data its
+    // first step needs must not appear in the history as one that failed.
+    assertRunnableAlone(seed.workflowSnapshot, startStepId)
+    await readSeedOutputs({ workflow: seed.workflowSnapshot, startStepId, seedRunId: seed.id })
   }
   if (input.mode === "current-deployment") return executeDeployedWorkflow(common)
   return executeWorkflowVersion({

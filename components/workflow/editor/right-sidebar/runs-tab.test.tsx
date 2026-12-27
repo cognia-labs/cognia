@@ -139,6 +139,7 @@ describe("RunsTab", () => {
         runId: "run_1",
         stepId: "n_step",
         type: "step_stream",
+        sequence: i + 1,
         ts: i,
       })) as never
     )

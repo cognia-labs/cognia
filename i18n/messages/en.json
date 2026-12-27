@@ -75107,7 +75107,7 @@
         "replay": "Replay",
         "replayStarted": "Replay started",
         "replayedBadge": "replayed ×{count}",
-        "resume": "Resume",
+        "resume": "Continue from failed step",
         "resumeStarted": "Resume started",
         "showMore": "Show more ({count})",
         "title": "Failed runs ({count})",
@@ -75155,8 +75155,8 @@
         "stop": "Stop the run"
       },
       "maxConcurrency": {
-        "hint": "Parallel nodes per run.",
-        "label": "Max in-run nodes"
+        "hint": "Per run. A loop counts as one step; the loop has its own limit on parallel iterations.",
+        "label": "Parallel top-level steps"
       },
       "maxCostUsd": {
         "hint": "Stop a run once its model spend reaches this amount. Steps whose cost can't be priced are marked as not covered and don't stop the run.",
@@ -75698,6 +75698,7 @@
       "synthesizerOnly": "This node is emitted by the {lifecycle, select, team {Squad} plan {plan} other {}} synthesizer and needs that run's context. Run it through action.team.run (or action.plan.run) instead of this workflow's Run button.",
       "title": "Problems",
       "unsupportedTypeVersion": "This node was authored for {kind} version {typeVersion}, which is no longer supported. Recreate it as a {kind} node (version {current}).",
+      "waitBeyondRunLimit": "This step waits at least as long as the whole run may take, so the run times out before the wait ends. Raise the run timeout in the workflow settings, or wait for less time.",
       "webhookReplyPinnedRemote": "This node replies to the webhook caller, and only the Host that received the request can do that, but Run on pins this workflow to another Host ({ref}). Set Run on to This Host or Auto, or remove this node."
     },
     "edgeInspector": {
@@ -77775,7 +77776,7 @@
         },
         "intro": "Container loop: drag nodes inside to build the body. Each iteration exposes $item and $loop; the output expression decides what gets collected.",
         "iterationConcurrency": {
-          "hint": "Max iterations in flight (bounded by the global gate of 16).",
+          "hint": "How many items run at the same time. This is separate from the workflow's limit on top-level steps. All loops in the app share 16 slots.",
           "label": "Parallel iterations"
         },
         "maxIterations": {
@@ -79406,6 +79407,7 @@
           "hint": "The orchestrator pauses the run for this long before continuing.",
           "label": "Duration",
           "units": {
+            "day": "days",
             "hour": "hours",
             "min": "minutes",
             "ms": "ms",
@@ -82426,6 +82428,11 @@
         "started": "Running “{name}”…",
         "succeeded": "Workflow “{name}” finished",
         "view": "View run"
+      },
+      "startRefused": {
+        "historyGone": "Can't continue from this step. The results of these steps are gone: {steps}.",
+        "runAll": "Run it all again",
+        "stepInLoop": "This step runs once per item of a loop, so a run can't start at it. Start from the loop instead."
       },
       "status": {
         "cancelled": "Cancelled",

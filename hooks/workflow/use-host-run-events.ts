@@ -15,7 +15,7 @@
  * opens, and a run the Host does not have is reported as `null`.
  */
 
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 
 import { transport } from "@/lib/tauri/transport-instance"
 import type {
@@ -55,7 +55,7 @@ export interface UseHostRunEventsOptions {
   maxEvents?: number
   /**
    * The Host read; injected by tests. Pass a stable function (module level
-   * or memoised): a new one restarts the read from the first event.
+   * or memoised): a new one interrupts the read that is under way.
    */
   fetchPage?: (request: {
     runId: string
@@ -94,14 +94,17 @@ export function useHostRunEvents(
     key: "",
     value: IDLE,
   })
-  const key = enabled ? `${runId}:${maxEvents}` : ""
+  const key = enabled ? runId : ""
+  // What was read of a run stays read when `maxEvents` grows: the next page
+  // continues after it.
+  const held = useRef({ runId, afterSequence: 0, events: [] as WorkflowRunEventRow[] })
 
   useEffect(() => {
     if (!enabled) return
     let cancelled = false
     let timer: ReturnType<typeof setTimeout> | undefined
-    let afterSequence = 0
-    let events: WorkflowRunEventRow[] = []
+    if (held.current.runId !== runId) held.current = { runId, afterSequence: 0, events: [] }
+    let { afterSequence, events } = held.current
 
     const publish = (value: HostRunEventsState) => {
       if (!cancelled) setState({ key, value })
@@ -114,6 +117,7 @@ export function useHostRunEvents(
         const page = await fetchPage({ runId, afterSequence, limit: requestLimit })
         if (cancelled) return
         if (page.run === null) {
+          held.current = { runId, afterSequence: 0, events: [] }
           publish({
             run: null,
             events: [],
@@ -142,6 +146,7 @@ export function useHostRunEvents(
         afterSequence = capped
           ? Math.max(afterSequence, lastKeptSeq ?? afterSequence)
           : Math.max(afterSequence, page.nextSequence)
+        held.current = { runId, afterSequence, events }
         const hitCap = capped || (events.length >= maxEvents && !page.terminal)
         const complete = page.terminal && !hitCap
         publish({

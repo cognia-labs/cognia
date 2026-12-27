@@ -29,48 +29,33 @@ export interface StepStreamState {
 export const EMPTY_STEP_STREAM: StepStreamState = { text: "", isStreaming: false, chunkCount: 0 }
 
 /**
- * Pure reducer over a run's events. Retry-aware: only chunks emitted after
- * the LAST `step_started` count (each retry attempt gets a fresh sink whose
- * `seq` restarts at 0 — the monotonic event `ts` is the authoritative order,
- * `seq` only tie-breaks).
+ * Pure reducer over a run's events, given in the order they were written (their
+ * `sequence`). Retry-aware: every `step_started` begins the text again, because
+ * each attempt gets a fresh sink.
  */
 export function reduceStepStream(
-  events: WorkflowRunEventRow[],
+  events: readonly WorkflowRunEventRow[],
   stepId: string | null
 ): StepStreamState {
   if (!stepId) return EMPTY_STEP_STREAM
-  let lastStartedTs = -1
-  let lastTerminalTs = -1
-  const chunks: Array<{ ts: number; seq: number; delta: string }> = []
-
-  for (const e of events) {
-    if (e.stepId !== stepId) continue
-    if (e.type === "step_started") {
-      if (e.ts > lastStartedTs) lastStartedTs = e.ts
-    } else if (
-      e.type === "step_completed" ||
-      e.type === "step_failed" ||
-      e.type === "step_skipped"
-    ) {
-      if (e.ts > lastTerminalTs) lastTerminalTs = e.ts
-    } else if (e.type === "step_stream") {
-      const payload = e.payload as { delta?: unknown; seq?: unknown } | undefined
-      chunks.push({
-        ts: e.ts,
-        seq: typeof payload?.seq === "number" ? payload.seq : 0,
-        delta: typeof payload?.delta === "string" ? payload.delta : "",
-      })
+  let running = false
+  let deltas: string[] = []
+  for (const { stepId: owner, type, payload } of events) {
+    if (owner !== stepId) continue
+    if (type === "step_started") {
+      running = true
+      deltas = []
+    } else if (type === "step_completed" || type === "step_failed" || type === "step_skipped") {
+      running = false
+    } else if (type === "step_stream") {
+      const delta = (payload as { delta?: unknown } | undefined)?.delta
+      deltas.push(typeof delta === "string" ? delta : "")
     }
   }
-
-  const current = chunks
-    .filter((c) => c.ts > lastStartedTs)
-    .sort((a, b) => a.ts - b.ts || a.seq - b.seq)
-  const running = lastStartedTs > lastTerminalTs
   return {
-    text: current.map((c) => c.delta).join(""),
-    isStreaming: running && current.length > 0,
-    chunkCount: current.length,
+    text: deltas.join(""),
+    isStreaming: running && deltas.length > 0,
+    chunkCount: deltas.length,
   }
 }
 
@@ -92,7 +77,7 @@ export async function getStepStream(
   const events = await db.workflowRunEvents
     .where("[runId+stepId]")
     .equals([run.id, stepId])
-    .toArray()
+    .sortBy("sequence")
   return reduceStepStream(events, stepId)
 }
 

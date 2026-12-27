@@ -28,6 +28,11 @@ import { nanoid } from "nanoid"
 import Dexie from "dexie"
 import { generateTraceId } from "@cognia/logging"
 import { getDb } from "@/lib/db/schema"
+import { settleRunInvocation } from "@/lib/db/workflow-invocations"
+import { announceEndedWaitpoints, cancelRunWaitpoints } from "@/lib/db/workflow-waitpoints"
+import { setDeadlineTimer } from "@/lib/utils/long-timer"
+import { decisionInOutput } from "@/lib/workflow/editor/node-handles"
+import type { WorkflowWaitpoint } from "@cognia/plugin-contract/types/workflow/waitpoint"
 import { resolveScopeProjectId } from "@/lib/db/project-scope"
 import {
   archivedWorkspaceRunMessage,
@@ -52,7 +57,12 @@ import type {
 } from "@cognia/plugin-contract/types/workflow/visual"
 // Importing the built-ins triggers their registration side effect.
 import "@/lib/workflow/nodes/built-ins"
-import { createRunLogger, isFormalProductionWorkflowRun } from "./event-log"
+import {
+  appendEvent,
+  createRunLogger,
+  isFormalProductionWorkflowRun,
+  type AppendEventInput,
+} from "./event-log"
 import { releaseRegisteredRunResources } from "./run-resources"
 import { declareRunBudget, RunBudgetError } from "@/lib/execution/run-ledger"
 import { BUDGET_EXHAUSTED_CODE, type RunBudgetLogData } from "@/lib/workflow/runs/budget-summary"
@@ -62,17 +72,22 @@ import {
   preflightCapabilities,
   remoteCapabilityUnion,
 } from "./capability-preflight"
-import { IdempotencyCache, type StepRouting } from "./idempotency"
+import { IdempotencyCache } from "./idempotency"
 import { createWorkflowGraphIndex, topoSort } from "./topo-sort"
-import { runStep, stepExecutionMetaOf } from "./step-executor"
+import { recordCompletion, runStep, stepExecutionMetaOf, type StepExecution } from "./step-executor"
+import { endsRun, isBudgetStop, needsHuman, StepRecordError } from "./run-stop"
 import { applyNodeRiskGate } from "./risk-gate"
 import { runLoopContainer } from "./loop-container"
 import { withStartInputs } from "./start-inputs"
-import { buildErrorOutput, isErrorEdge, resolveNodeFailure } from "./node-failure"
+import { completionFollowsEdge, handleNodeFailure, isErrorEdge } from "./node-failure"
 import { isJoinCancel, JoinCancelError, losingBranchScope } from "./branch-scope"
 import { createEdgeFlow } from "./edge-flow"
 import { createJoinWaits, joinTimeoutMs, JoinTimeoutError } from "./join-wait"
-import { createGraphScope, stepsOfFullRun } from "@/lib/workflow/definition/graph-scope"
+import {
+  createGraphScope,
+  reachableFrom,
+  stepsOfFullRun,
+} from "@/lib/workflow/definition/graph-scope"
 import { describeStepError } from "./step-event-payload"
 import { storedKeyResolver } from "./stored-key-resolver"
 import { recordMirrorPersistFailure } from "./trigger-registration-health"
@@ -111,9 +126,11 @@ export type {
   RunWorkflowResult,
 } from "@cognia/plugin-contract/lib/workflow/runtime/orchestrator"
 
-/** `error.code` a run the ledger stopped fails with. */
-function runBudgetErrorCode(error: RunBudgetError): string {
-  return error.reason === "budget_exhausted" ? BUDGET_EXHAUSTED_CODE : error.reason
+/** `error.code` a run fails with when `endsRun(stop)` ended it. */
+function runStopCode(stop: unknown): string | undefined {
+  if (stop instanceof StepRecordError) return stop.code
+  if (!isBudgetStop(stop)) return undefined
+  return stop.reason === "budget_exhausted" ? BUDGET_EXHAUSTED_CODE : stop.reason
 }
 
 /** Settles each live run's budget declaration, logging what it spent. */
@@ -174,12 +191,51 @@ async function releaseRunResources(
 /** Error code of a run whose workflow snapshot no longer validates. */
 export const INVALID_WORKFLOW_CODE = "workflow_invalid"
 
+/** Error code of a run asked to start at a step it cannot start from. */
+export const START_STEP_INVALID_CODE = "start_step_invalid"
+
 /** Terminal run statuses — never re-enter execution for these. */
 const TERMINAL_RUN_STATUSES: ReadonlySet<string> = new Set(["succeeded", "failed", "cancelled"])
 
+/** Error code of a run whose executor broke, rather than one of its steps. */
+export const RUN_EXECUTOR_ERROR_CODE = "run_executor_error"
+
+/** Lets the entry point end a run its driver threw out of. */
+interface RunDriver {
+  /** Set once this process drives the run. */
+  abandon?: (error: Error) => Promise<RunWorkflowResult>
+}
+
+/**
+ * Run a workflow to its end, or until it waits.
+ *
+ * A failure of the engine itself (the run's log refused a write, a module did
+ * not load) must not leave a row that says `running` with nobody driving it: it
+ * ends the run as failed and frees what it held. When even that cannot be
+ * recorded the error is thrown, and the row, without a lease, is taken over by
+ * the next resume scan.
+ */
 export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowResult> {
-  const { workflow, trigger } = input
   const runId = input.runId ?? "run_" + nanoid(12)
+  const driver: RunDriver = {}
+  try {
+    return await driveWorkflowRun({ ...input, runId }, driver)
+  } catch (thrown) {
+    const error = thrown instanceof Error ? thrown : new Error(String(thrown))
+    if (driver.abandon) return driver.abandon(error)
+    const detail = { code: RUN_EXECUTOR_ERROR_CODE, message: error.message }
+    const failed = await failUnstartedWorkflowRun(runId, detail).catch(() => undefined)
+    if (!failed) throw thrown
+    void drainWorkflowRunQueue(input.workflow.id).catch(() => undefined)
+    return { runId, status: "failed", error: detail }
+  }
+}
+
+async function driveWorkflowRun(
+  input: RunWorkflowInput & { runId: string },
+  driver: RunDriver
+): Promise<RunWorkflowResult> {
+  const { workflow, trigger, runId } = input
   const persistMirror = async (state: PersistRunStateInput): Promise<void> => {
     try {
       await persistRunState(state)
@@ -467,19 +523,7 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
           delete cancelled.queuedAt
           delete cancelled.lease
           await db.workflowRuns.put(cancelled)
-          const invocationId = cancelled.executionBinding?.invocationId
-          if (invocationId) {
-            const invocation = await db.workflowInvocations.get(invocationId)
-            if (
-              invocation &&
-              (invocation.status === "admitted" || invocation.status === "running")
-            ) {
-              await db.workflowInvocations.update(invocationId, {
-                status: "completed",
-                updatedAt: now,
-              })
-            }
-          }
+          await settleRunInvocation(cancelled, now)
           cancelledAtAdmission = true
           return cancelled
         }
@@ -545,25 +589,18 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
     const detail = { code: error.code, message: error.message }
     const failedAt = Date.now()
     const db = getDb()
-    await db.transaction("rw", db.workflowRuns, db.workflowInvocations, async () => {
+    const tables = [db.workflowRuns, db.workflowInvocations, db.workflowRunEvents]
+    await db.transaction("rw", tables, async () => {
       await db.workflowRuns.put({
         ...runRow,
         status: "failed",
         completedAt: failedAt,
         error: detail,
       })
-      const invocationId = runRow.executionBinding?.invocationId
-      if (invocationId) {
-        const invocation = await db.workflowInvocations.get(invocationId)
-        if (invocation && (invocation.status === "admitted" || invocation.status === "running")) {
-          await db.workflowInvocations.update(invocationId, {
-            status: "completed",
-            updatedAt: failedAt,
-          })
-        }
-      }
+      await appendEvent({ runId, type: "run_failed", level: "error", payload: detail })
+      await settleRunInvocation({ ...runRow, status: "failed" }, failedAt)
     })
-    await logger.runFailed(detail)
+    logger.reportOutcome("failed", detail.code)
     getPluginEventHooks().dispatchWorkflowError(workflow.id, error, hookRun())
     getPluginEventHooks().dispatchWorkflowComplete(
       workflow.id,
@@ -574,6 +611,7 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
     return { runId, status: "failed", error: detail }
   }
   if (queuedAtAdmission) {
+    void drainWorkflowRunQueue(workflow.id).catch(() => undefined)
     input.onPersisted?.(runId)
     return { runId, status: "pending" }
   }
@@ -581,7 +619,7 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
     if (cancelledAtAdmission) {
       // Cancelled before the executor ever ran: emit formal terminal
       // telemetry without writing synthetic step/run events.
-      await logger.runCancelled("Workflow run cancelled before start", { appendEvent: false })
+      logger.reportOutcome("cancelled")
       getPluginEventHooks().dispatchWorkflowComplete(
         workflow.id,
         false,
@@ -607,8 +645,7 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
     const db = getDb()
     const authorityOutcome = await db.transaction(
       "rw",
-      db.workflowRuns,
-      db.workflowInvocations,
+      [db.workflowRuns, db.workflowInvocations, db.workflowRunEvents],
       async () => {
         const current = await db.workflowRuns.get(runId)
         if (!current) return { kind: "missing" as const }
@@ -632,16 +669,9 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
             }
         delete settled.lease
         await db.workflowRuns.put(settled)
-        const invocationId = settled.executionBinding?.invocationId
-        if (invocationId) {
-          const invocation = await db.workflowInvocations.get(invocationId)
-          if (invocation && (invocation.status === "admitted" || invocation.status === "running")) {
-            await db.workflowInvocations.update(invocationId, {
-              status: "completed",
-              updatedAt: failedAt,
-            })
-          }
-        }
+        if (!isCancelled)
+          await appendEvent({ runId, type: "run_failed", level: "error", payload: detail })
+        await settleRunInvocation(settled, failedAt)
         return { kind: isCancelled ? ("cancelled" as const) : ("failed" as const), row: settled }
       }
     )
@@ -659,7 +689,7 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
     }
     runRow = authorityOutcome.row
     if (authorityOutcome.kind === "cancelled") {
-      await logger.runCancelled("Workflow run cancelled before start", { appendEvent: false })
+      logger.reportOutcome("cancelled")
       await persistMirror({ runId, workflowId: workflow.id, status: "cancelled" })
       await ackRunCompleted(runId)
       await releaseRunResources(runId, undefined, workflow.id)
@@ -671,7 +701,7 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
       )
       return { runId, status: "cancelled" }
     }
-    await logger.runFailed(detail)
+    logger.reportOutcome("failed", detail.code)
     await persistMirror({ runId, workflowId: workflow.id, status: "failed" })
     await ackRunCompleted(runId)
     await releaseRunResources(runId, undefined, workflow.id)
@@ -691,7 +721,8 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
   // A second entry for the same run may have got this far first. One of them
   // drives it; the other reports what the first is doing.
   if (!registerRun(runId, ac)) return { runId, status: runRow.status }
-  let timeoutHandle: ReturnType<typeof setTimeout> | undefined
+  /** Cancels the run's time limit. */
+  let timeoutHandle: (() => void) | undefined
   const externalAbort = () => {
     // The caller was replaced, not cancelled: its successor waits for this run.
     if (isLeaseLostError(input.signal?.reason)) return
@@ -707,7 +738,7 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
   const leaseFenceRef: { current?: WorkflowRunLease } = {}
   let leaseLost = false
   const finishLeaseLost = async (): Promise<RunWorkflowResult> => {
-    if (timeoutHandle) clearTimeout(timeoutHandle)
+    timeoutHandle?.()
     if (input.signal) input.signal.removeEventListener("abort", externalAbort)
     await releaseRunResources(runId, leaseFenceRef.current)
     // If the takeover owner already committed a terminal outcome while we were
@@ -719,7 +750,7 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
     return { runId, status: "running" }
   }
   const finishExistingTerminal = async (row: WorkflowRunRow): Promise<RunWorkflowResult> => {
-    if (timeoutHandle) clearTimeout(timeoutHandle)
+    timeoutHandle?.()
     if (input.signal) input.signal.removeEventListener("abort", externalAbort)
     if (cancelledHere && row.status === "cancelled")
       getPluginEventHooks().dispatchWorkflowComplete(
@@ -733,15 +764,30 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
     await releaseRunResources(runId, leaseFenceRef.current, workflow.id)
     return { runId, status: row.status, error: row.error, output: row.output }
   }
+  /**
+   * Commit how the run ended, or that it waits. The row, the event that says so,
+   * the invocation and whatever the run still waited for change together: a run
+   * can never read as ended in one place and as running in another.
+   *
+   * `logged: false` leaves the event out for a run nothing ever started.
+   */
   const commitOutcome = async (
-    candidate: WorkflowRunRow
+    candidate: WorkflowRunRow,
+    options: { logged?: boolean } = {}
   ): Promise<
     | { outcome: "fenced" }
     | { outcome: "already-terminal"; row: WorkflowRunRow }
     | { outcome: "committed"; row: WorkflowRunRow }
   > => {
     const db = getDb()
-    return db.transaction("rw", db.workflowRuns, db.workflowInvocations, async () => {
+    let endedWaits: WorkflowWaitpoint[] = []
+    const tables = [
+      db.workflowRuns,
+      db.workflowInvocations,
+      db.workflowRunEvents,
+      db.workflowWaitpoints,
+    ]
+    const committed = await db.transaction("rw", tables, async () => {
       const current = await db.workflowRuns.get(runId)
       if (!current) {
         leaseLost = true
@@ -792,20 +838,63 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
       }
       await db.workflowRuns.put(outcome)
       if (TERMINAL_RUN_STATUSES.has(outcome.status)) {
-        const invocationId = outcome.executionBinding?.invocationId
-        if (invocationId) {
-          const invocation = await db.workflowInvocations.get(invocationId)
-          if (invocation && (invocation.status === "admitted" || invocation.status === "running")) {
-            await db.workflowInvocations.update(invocationId, {
-              status: "completed",
-              updatedAt: now,
-            })
-          }
-        }
+        if (options.logged !== false) await appendEvent(outcomeEvent(outcome, ac.signal.reason))
+        endedWaits = await cancelRunWaitpoints(runId, now)
+        await settleRunInvocation(outcome, now)
       }
-      if (outcome.status === "cancelled") cancelledHere = true
       return { outcome: "committed" as const, row: outcome }
     })
+    if (committed.outcome === "committed" && TERMINAL_RUN_STATUSES.has(committed.row.status)) {
+      const { status, error } = committed.row
+      if (status === "cancelled") cancelledHere = true
+      logger.reportOutcome(status, error?.code)
+      await announceEndedWaitpoints(endedWaits)
+    }
+    return committed
+  }
+  /** End the run as failed outside of its schedule, and report it like any other failure. */
+  const finishFailed = async (
+    error: NonNullable<WorkflowRunRow["error"]>,
+    cause: Error = new Error(error.message)
+  ): Promise<RunWorkflowResult> => {
+    const committed = await commitOutcome({
+      ...runRow,
+      status: "failed",
+      completedAt: Date.now(),
+      error,
+    })
+    if (committed.outcome === "fenced") return finishLeaseLost()
+    if (committed.outcome === "already-terminal" || committed.row.status !== "failed") {
+      return finishExistingTerminal(committed.row)
+    }
+    timeoutHandle?.()
+    if (input.signal) input.signal.removeEventListener("abort", externalAbort)
+    await persistMirror({ runId, workflowId: workflow.id, status: "failed" })
+    getPluginEventHooks().dispatchWorkflowError(workflow.id, cause, hookRun())
+    getPluginEventHooks().dispatchWorkflowComplete(
+      workflow.id,
+      false,
+      undefined,
+      hookRun("native", "failed")
+    )
+    emitCompletionFanout("failed", { error })
+    await releaseRunResources(runId, leaseFenceRef.current, workflow.id)
+    return { runId, status: "failed", error }
+  }
+  /** Settles once no step of this run is executing any more. */
+  let stepsStopped: () => Promise<unknown> = async () => undefined
+  driver.abandon = async (error) => {
+    ac.abort(error)
+    await stepsStopped()
+    if (leaseLost) return finishLeaseLost()
+    try {
+      return await finishFailed({ message: error.message, code: RUN_EXECUTOR_ERROR_CODE }, error)
+    } catch {
+      // Its end cannot be recorded either. Let go of the run, so that whoever
+      // resumes it finds a row nobody holds.
+      await releaseRunResources(runId, leaseFenceRef.current, workflow.id)
+      throw error
+    }
   }
   const admitted = await getDb().workflowRuns.get(runId)
   if (admitted && TERMINAL_RUN_STATUSES.has(admitted.status)) {
@@ -817,15 +906,11 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
   // settle cleanly to `cancelled` without claiming a lease or emitting a bogus
   // `run_started` event (WT-01).
   if (ac.signal.reason instanceof WorkflowRunCancelledError) {
-    const committed = await commitOutcome({
-      ...runRow,
-      status: "cancelled",
-      completedAt: Date.now(),
-    })
+    const committed = await commitOutcome(
+      { ...runRow, status: "cancelled", completedAt: Date.now() },
+      { logged: false }
+    )
     if (committed.outcome === "fenced") return finishLeaseLost()
-    if (committed.outcome === "committed" && committed.row.status === "cancelled") {
-      await logger.runCancelled(ac.signal.reason.message, { appendEvent: false })
-    }
     return finishExistingTerminal(committed.row)
   }
 
@@ -929,33 +1014,7 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
   if (preflightFailures.length > 0 && !ac.signal.aborted) {
     const message = approvalError ?? formatPreflightFailures(preflightFailures)
     const code = CAPABILITY_MISSING_CODE_PREFIX + preflightFailures[0].missing[0]
-    const nodeId = preflightFailures[0].nodeId
-    const committed = await commitOutcome({
-      ...runRow,
-      status: "failed",
-      completedAt: Date.now(),
-      error: { message, nodeId, code },
-    })
-    if (committed.outcome === "fenced") return finishLeaseLost()
-    if (committed.outcome === "already-terminal") return finishExistingTerminal(committed.row)
-    runRow = committed.row
-    if (runRow.status === "cancelled") {
-      await logger.runCancelled("Workflow run cancelled")
-      return finishExistingTerminal(runRow)
-    }
-    if (runRow.status !== "failed") return finishExistingTerminal(runRow)
-    await logger.runFailed({ message, nodeId, code })
-    await persistMirror({ runId, workflowId: workflow.id, status: "failed" })
-    getPluginEventHooks().dispatchWorkflowError(workflow.id, new Error(message), hookRun())
-    getPluginEventHooks().dispatchWorkflowComplete(
-      workflow.id,
-      false,
-      undefined,
-      hookRun("native", "failed")
-    )
-    emitCompletionFanout("failed", { error: { message, nodeId, code } })
-    await releaseRunResources(runId, leaseFence, workflow.id)
-    return { runId, status: "failed", error: { message, nodeId, code } }
+    return finishFailed({ message, nodeId: preflightFailures[0].nodeId, code })
   }
 
   // 3. Start the cancellation heartbeat and idempotency machinery.
@@ -989,16 +1048,27 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
       ac.abort(new Error(`Workflow run exceeded ${wallClockTimeoutMs}ms wall-clock timeout`))
     }
     const remainingMs = wallClockTimeoutMs - claim.drivenMs
-    if (remainingMs > 0) timeoutHandle = setTimeout(expire, remainingMs)
+    if (remainingMs > 0) timeoutHandle = setDeadlineTimer(Date.now() + remainingMs, expire)
     else expire()
   }
+  const workflowGraph = createWorkflowGraphIndex(validated as VisualWorkflow)
+  // "Run from here": the start step and everything after it. What they returned
+  // last time must not stand in for running them now.
+  const rerunSteps = scope.startStepId
+    ? reachableFrom([scope.startStepId], validated.edges)
+    : undefined
   const cache = await IdempotencyCache.hydrate(runId)
-  // Pre-seed reused upstream outputs (runSingleNode) so seeded nodes cache-hit
-  // instead of re-executing.
-  if (scope.seedOutputs) {
-    for (const [id, value] of Object.entries(scope.seedOutputs)) {
-      if (!cache.has(id)) cache.set(id, value)
-    }
+  // Pre-seed reused outputs so their steps cache-hit instead of re-executing,
+  // and leave the way they did when they ran.
+  const reusedSteps = new Set<string>()
+  for (const [id, output] of Object.entries(scope.seedOutputs ?? {})) {
+    const node = workflowGraph.nodeById.get(id)
+    if (!node || rerunSteps?.has(id)) continue
+    reusedSteps.add(id)
+    if (cache.has(id)) continue
+    const decision = decisionInOutput({ kind: node.type, params: node.data.params }, output)
+    cache.set(id, output, { decision })
+    await logger.stepReused(id, { output, ...(decision !== undefined ? { decision } : {}) })
   }
   const secretResolver = input.secretResolver ?? storedKeyResolver
 
@@ -1008,7 +1078,6 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
   const concurrency =
     input.concurrency ??
     createConcurrencyController(validated.settings.maxConcurrency ?? DEFAULT_MAX_CONCURRENCY)
-  const workflowGraph = createWorkflowGraphIndex(validated as VisualWorkflow)
 
   // Run budget (ADR-0254 §6, as ADR-0243 3B amends it): `maxCostUsd` is
   // declared on the run tree's ledger. Every model call a step makes reserves
@@ -1047,36 +1116,8 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
     order = sortResult.order.filter((id) => topLevelIds.has(id))
     backEdgeIds = new Set(sortResult.backEdges.map((e) => e.id))
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err)
-    const committed = await commitOutcome({
-      ...runRow,
-      status: "failed",
-      completedAt: Date.now(),
-      error: { message },
-    })
-    if (committed.outcome === "fenced") return finishLeaseLost()
-    if (committed.outcome === "already-terminal") return finishExistingTerminal(committed.row)
-    runRow = committed.row
-    if (runRow.status === "cancelled") {
-      await logger.runCancelled("Workflow run cancelled")
-      return finishExistingTerminal(runRow)
-    }
-    if (runRow.status !== "failed") return finishExistingTerminal(runRow)
-    await logger.runFailed({ message })
-    await persistMirror({ runId, workflowId: workflow.id, status: "failed" })
-    // Plugin host hook: cycle / sort failure during run preparation.
-    const sortError = err instanceof Error ? err : new Error(message)
-    getPluginEventHooks().dispatchWorkflowError(workflow.id, sortError, hookRun())
-    getPluginEventHooks().dispatchWorkflowComplete(
-      workflow.id,
-      false,
-      undefined,
-      hookRun("native", "failed")
-    )
-    emitCompletionFanout("failed", { error: { message } })
-    if (timeoutHandle) clearTimeout(timeoutHandle)
-    await releaseRunResources(runId, leaseFence, workflow.id)
-    return { runId, status: "failed", error: { message } }
+    const cause = err instanceof Error ? err : new Error(String(err))
+    return finishFailed({ message: cause.message }, cause)
   }
 
   // 5. Schedule.
@@ -1094,7 +1135,8 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
   ): boolean => {
     if (completed.has(stepId) || skipped.has(stepId)) return false
     skipped.add(stepId)
-    pendingSkipLogs.set(stepId, reason)
+    // The log already says what stood in for a step that reused a result.
+    if (!reusedSteps.has(stepId)) pendingSkipLogs.set(stepId, reason)
     return true
   }
 
@@ -1120,7 +1162,7 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
   // "all" (the loop runtime has its own readiness; documented limitation).
   const joinPolicyOf = (stepId: string): "any" | "race" | null => {
     const n = workflowGraph.nodeById.get(stepId)
-    if (!n || n.type !== "flow.join" || !topLevelIds.has(stepId)) return null
+    if (!n || n.type !== "flow.join" || n.data.disabled || !topLevelIds.has(stepId)) return null
     const policy = (n.data.params as { joinPolicy?: unknown }).joinPolicy
     return policy === "any" || policy === "race" ? policy : null
   }
@@ -1133,76 +1175,20 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
   // The risk gate trusts an upstream approval only when it is in here.
   const approvedApprovals = new Set<string>()
 
-  // A race join that already proceeded before a crash decided its losers back
-  // then. Replaying it must not start them again: skip every losing step that
-  // never completed BEFORE scheduling, instead of letting them run until the
-  // join's cached replay cancels them. The winner is the dependency whose
-  // completion was recorded first.
-  for (const stepId of order) {
-    if (joinPolicyOf(stepId) !== "race" || !cache.has(stepId)) continue
-    const deps = [...(stepDeps.get(stepId) ?? [])]
-    const winner = deps
-      .filter((dep) => cache.completionOrder(dep) !== undefined)
-      .sort((a, b) => cache.completionOrder(a)! - cache.completionOrder(b)!)[0]
-    if (!winner) continue
-    for (const loser of deps) {
-      if (loser === winner) continue
-      const cancelled = [...losingBranchScope(topLevelForwardEdges, stepId, winner, loser)].filter(
-        (id) => !cache.has(id)
-      )
-      for (const id of cancelled) markSkipped(id)
-      edgeFlow.leave(cancelled)
-    }
-  }
-
-  // If "Run from here" was requested, mark every node that is NOT the
-  // start step OR a descendant of it as skipped before stepping. This
-  // bounds the run to the subgraph rooted at startStepId without changing
-  // the executor semantics (skipped steps emit `stepSkipped` events as
-  // usual). We use a BFS over forward edges from the start node.
-  if (scope.startStepId) {
-    if (!workflowGraph.nodeById.has(scope.startStepId)) {
-      const message = `startStepId ${scope.startStepId} not present in workflow`
-      const committed = await commitOutcome({
-        ...runRow,
-        status: "failed",
-        completedAt: Date.now(),
-        error: { message },
+  // "Run from here": skip everything outside the subgraph rooted at the start
+  // step before stepping. Skipped steps emit `stepSkipped` events as usual.
+  if (scope.startStepId && rerunSteps) {
+    if (!topLevelIds.has(scope.startStepId)) {
+      const loopId = graphScope.loopOf(scope.startStepId)
+      return finishFailed({
+        message: loopId
+          ? `Step ${scope.startStepId} runs once per item of loop ${loopId}; start from the loop`
+          : `startStepId ${scope.startStepId} not present in workflow`,
+        code: START_STEP_INVALID_CODE,
       })
-      if (committed.outcome === "fenced") return finishLeaseLost()
-      if (committed.outcome === "already-terminal") return finishExistingTerminal(committed.row)
-      runRow = committed.row
-      if (runRow.status === "cancelled") {
-        await logger.runCancelled("Workflow run cancelled")
-        return finishExistingTerminal(runRow)
-      }
-      if (runRow.status !== "failed") return finishExistingTerminal(runRow)
-      await logger.runFailed({ message })
-      await persistMirror({ runId, workflowId: workflow.id, status: "failed" })
-      getPluginEventHooks().dispatchWorkflowError(workflow.id, new Error(message), hookRun())
-      getPluginEventHooks().dispatchWorkflowComplete(
-        workflow.id,
-        false,
-        undefined,
-        hookRun("native", "failed")
-      )
-      if (timeoutHandle) clearTimeout(timeoutHandle)
-      await releaseRunResources(runId, leaseFence, workflow.id)
-      return { runId, status: "failed", error: { message } }
-    }
-    const reachable = new Set<string>([scope.startStepId])
-    const queue: string[] = [scope.startStepId]
-    while (queue.length > 0) {
-      const cur = queue.shift()!
-      for (const edge of workflowGraph.outgoingEdgesByNode.get(cur) ?? []) {
-        if (!reachable.has(edge.target)) {
-          reachable.add(edge.target)
-          queue.push(edge.target)
-        }
-      }
     }
     for (const stepId of order) {
-      if (!reachable.has(stepId)) markSkipped(stepId)
+      if (!rerunSteps.has(stepId)) markSkipped(stepId)
     }
   }
 
@@ -1242,6 +1228,35 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
     const outside = order.filter((stepId) => !fullRunSteps.has(stepId))
     for (const id of outside) markSkipped(id, "No trigger leads to this step")
     edgeFlow.leave(outside)
+  }
+
+  // A race a resumed run had already decided stays decided: skip what its losing
+  // branches never completed BEFORE scheduling, instead of starting it again.
+  // The winner is the arrived branch whose completion was recorded first.
+  for (const joinId of order) {
+    if (joinPolicyOf(joinId) !== "race" || skipped.has(joinId)) continue
+    const winner = edgeFlow
+      .incoming(joinId)
+      .filter((edge) => {
+        const source = workflowGraph.nodeById.get(edge.source)
+        return (
+          source !== undefined &&
+          !skipped.has(edge.source) &&
+          cache.has(edge.source) &&
+          completionFollowsEdge(source, edge, cache.routing(edge.source) ?? {})
+        )
+      })
+      .map((edge) => edge.source)
+      .sort((a, b) => cache.completionOrder(a)! - cache.completionOrder(b)!)[0]
+    if (!winner) continue
+    for (const loser of stepDeps.get(joinId) ?? []) {
+      if (loser === winner) continue
+      const cancelled = [...losingBranchScope(topLevelForwardEdges, joinId, winner, loser)].filter(
+        (id) => !cache.has(id)
+      )
+      for (const id of cancelled) markSkipped(id)
+      edgeFlow.leave(cancelled)
+    }
   }
 
   // Flush only newly-skipped steps. Sorting the small dirty set by topological
@@ -1293,27 +1308,30 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
   }
 
   /**
-   * Race cancellation: once a race join proceeds, abort the in-flight steps
-   * and pre-skip the pending steps of every losing branch. Cancelled steps
-   * land as `step_skipped` (see the JoinCancel mapping in the catch below)
-   * and never write the idempotency cache, so a later resume re-runs them
-   * only if the join outcome is gone.
+   * The first branch to reach a race join decides it: from that moment abort the
+   * in-flight steps and pre-skip the pending steps of every other branch.
+   * Waiting for the join itself to run would let a free slot start a losing
+   * step first. Cancelled steps land as `step_skipped` (see the JoinCancel
+   * mapping in the catch below) and never write the idempotency cache.
    */
-  const cancelLosingBranches = (joinId: string): void => {
-    const deps = stepDeps.get(joinId)
-    if (!deps) return
-    const winner = arrivedAt(joinId)
-    if (!winner) return
-    for (const loser of deps) {
-      if (loser === winner || completed.has(loser)) continue
-      const cancelled = [...losingBranchScope(topLevelForwardEdges, joinId, winner, loser)].filter(
-        (id) => !completed.has(id)
-      )
-      for (const id of cancelled) {
-        markSkipped(id)
-        stepControllers.get(id)?.abort(new JoinCancelError(joinId))
+  const decidedRaces = new Set<string>()
+  const decideRaces = (winner: string): void => {
+    for (const edge of edgeFlow.outgoing(winner)) {
+      const joinId = edge.target
+      if (joinPolicyOf(joinId) !== "race" || !edgeFlow.isLive(edge)) continue
+      if (skipped.has(joinId) || decidedRaces.has(joinId)) continue
+      decidedRaces.add(joinId)
+      for (const loser of stepDeps.get(joinId) ?? []) {
+        if (loser === winner || completed.has(loser)) continue
+        const cancelled = [
+          ...losingBranchScope(topLevelForwardEdges, joinId, winner, loser),
+        ].filter((id) => !completed.has(id))
+        for (const id of cancelled) {
+          markSkipped(id)
+          stepControllers.get(id)?.abort(new JoinCancelError(joinId))
+        }
+        edgeFlow.leave(cancelled)
       }
-      edgeFlow.leave(cancelled)
     }
   }
 
@@ -1405,18 +1423,14 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
         }
         // Loop containers run their body subgraph through
         // the loop runtime; everything else goes through the plain step path.
-        const result: {
-          output: unknown
-          decision?: string | string[]
-          route?: "error" | "halt"
-          fromCache: boolean
-        } =
+        const result: StepExecution =
           node.type === "flow.loop"
             ? await runLoopContainer({
                 workflow: validated as VisualWorkflow,
                 node,
                 trigger: stepTrigger,
                 upstream: upstreamMap,
+                inputs: upstreamMap,
                 nodesOutputs: nodesScope,
                 runId,
                 signal: stepAc.signal,
@@ -1453,15 +1467,12 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
                 ...(projectId ? { projectId } : {}),
                 ...(executionBinding ? { executionBinding } : {}),
               })
-        stepOutputs.set(stepId, result.output)
+        // A halted step was handled by dropping it: it has no output to pass on.
+        if (result.route !== "halt") stepOutputs.set(stepId, result.output)
         completed.add(stepId)
         // A join-cancel may have raced this step's own completion — keep the
         // completed/skipped sets disjoint so progress counting stays exact.
         skipped.delete(stepId)
-        // A race join cancels the losing branches the moment it proceeds.
-        if (node.type === "flow.join" && joinPolicyOf(stepId) === "race") {
-          cancelLosingBranches(stepId)
-        }
         // An approval node only gates its descendants when THIS run approved
         // it; a rejected, timed-out or never-executed approval gates nothing.
         if (node.type === "action.approval.request" && isApprovedDecision(result.decision)) {
@@ -1471,6 +1482,7 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
         // awaits: the step already counts as completed, so another step
         // settling meanwhile would schedule the branches not taken.
         edgeFlow.complete(node, result)
+        decideRaces(stepId)
         runRow = { ...runRow, lastCompletedStepId: stepId }
         await persistMirror({
           runId,
@@ -1560,23 +1572,14 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
           markSkipped(stepId)
           return
         }
-        // The run tree's ledger refused or stopped the step: no error policy
-        // may turn it into a handled failure, and nothing more may start.
-        // A ledger wait the run's own abort cancelled is not a budget stop.
-        const budgetStop =
-          err instanceof RunBudgetError && err.reason !== "cancelled" ? err : ac.signal.reason
-        if (budgetStop instanceof RunBudgetError) {
-          if (!firstFailure)
-            firstFailure = { stepId, err: budgetStop, code: runBudgetErrorCode(budgetStop) }
-          ac.abort(budgetStop)
-          return
-        }
         const errorObj = err instanceof Error ? err : new Error(String(err))
-        // A recovery gate owns the next execution. Error branches and fallback
-        // values must not turn an unresolved human decision into completion.
-        if ("needsHuman" in errorObj && errorObj.needsHuman === true) {
-          if (!firstFailure) firstFailure = { stepId, err: errorObj }
-          ac.abort(errorObj)
+        // The failure is the run's: the ledger refused more spending, a person
+        // has to decide, or the log would not take a result. No error policy
+        // may turn it into a handled failure, and nothing more may start.
+        const runStop = endsRun(err) ? errorObj : ac.signal.reason
+        if (endsRun(runStop)) {
+          if (!firstFailure) firstFailure = { stepId, err: runStop, code: runStopCode(runStop) }
+          ac.abort(runStop)
           return
         }
         getPluginEventHooks().dispatchWorkflowNodeError(workflow.id, stepId, errorObj, hookRun())
@@ -1586,55 +1589,30 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
           if (wallClockExpired && !firstFailure) firstFailure = { stepId, err: errorObj }
           return
         }
-        const policy = validated.settings.errorPolicy
-        const hasErrorEdge = edgeFlow.outgoing(stepId).some(isErrorEdge)
 
-        // Per-node error handling (data.errorHandling.onError) wins over the
-        // workflow-level policy. mode null → legacy behavior below.
         // Handled failures emit a `step_completed` with the substituted
         // output AFTER the recorded `step_failed`: the data view shows what
-        // downstream actually consumed, the resume path replays it through
-        // the event-log cache hydration, and the run summary derives the
+        // downstream actually consumed, and the run summary derives the
         // "succeeded with handled failure" warning state from the pair.
-        const nodeFailure = resolveNodeFailure(node)
-        // The handled output belongs to the execution instance that failed.
-        const failedExecution = stepExecutionMetaOf(errorObj)
-        // A handled failure changes which edges the run follows, so its route
-        // is written WITH its completion: a resume replays the route instead of
-        // re-executing the failed step or both paths.
-        const settleFailure = async (output: unknown, routing: StepRouting = {}) => {
+        const handled = handleNodeFailure(node, errorObj, {
+          errorPolicy: validated.settings.errorPolicy,
+          hasErrorEdge: edgeFlow.outgoing(stepId).some(isErrorEdge),
+        })
+        if (handled) {
+          const { output, routing } = handled
           if (routing.route !== "halt") stepOutputs.set(stepId, output)
           cache.set(stepId, output, routing)
           completed.add(stepId)
           edgeFlow.complete(node, routing)
-          await logger.stepCompleted(stepId, output, failedExecution, routing)
+          decideRaces(stepId)
+          // The route is written WITH the completion: a resume replays it
+          // instead of re-executing the failed step or both paths. The handled
+          // output belongs to the execution instance that failed.
+          await recordCompletion(node, () =>
+            logger.stepCompleted(stepId, output, stepExecutionMetaOf(errorObj), routing)
+          )
+          return
         }
-        if (nodeFailure.mode === "continue") {
-          // n8n semantics: downstream RUNS with an error-shaped output —
-          // NOT the legacy workflow-level "continue" (which skips downstream).
-          return settleFailure(buildErrorOutput(errorObj))
-        }
-        if (nodeFailure.mode === "defaultValue") {
-          return settleFailure(nodeFailure.defaultValue)
-        }
-        // errorBranch chosen but no error edge drawn → fall through to the
-        // legacy policy so the failure is never silently swallowed.
-        if (nodeFailure.mode === "errorBranch" && hasErrorEdge) {
-          return settleFailure(buildErrorOutput(errorObj), { route: "error" })
-        }
-
-        // errorPolicy: "branch" — when the failed node has dedicated error
-        // edges, treat the failure as handled: expose the error to the error
-        // branch, skip the success path, and keep the run alive. Without
-        // error edges, fall through to "stop" semantics.
-        if (policy === "branch" && hasErrorEdge) {
-          return settleFailure({ failed: true, error: errorObj.message }, { route: "error" })
-        }
-
-        // errorPolicy: "continue" — best-effort. Drop what only this node
-        // feeds but keep everything another branch reaches; the run finalizes
-        // normally (the step_failed event in the log records the failure).
-        if (policy === "continue") return settleFailure(undefined, { route: "halt" })
 
         // errorPolicy: "stop" (default) — abort the whole run so concurrent
         // siblings observing ac.signal cancel early. Subsequent throws after
@@ -1648,12 +1626,13 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
     })()
   }
 
+  stepsStopped = () => Promise.allSettled(inflight.values())
+
   // Main scheduling loop. Continue while there is more work and no failure.
   while (completed.size + skipped.size < topLevelIds.size) {
     if (firstFailure) break
-    // Spent: start nothing more, and let the drain below settle what runs.
-    if (ac.signal.reason instanceof RunBudgetError) break
-    if (ac.signal.aborted && inflight.size === 0) break
+    // Stopped: start nothing more, and let the drain below settle what runs.
+    if (ac.signal.aborted) break
 
     startJoinWaits()
     let scheduledThisTick = 0
@@ -1677,7 +1656,6 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
           concurrency.isHeld?.() === true &&
           concurrency.get() === 0 &&
           !ac.signal.aborted &&
-          !(ac.signal.reason instanceof RunBudgetError) &&
           order.some(isReady)
         ) {
           await new Promise<void>((resolve) => {
@@ -1723,9 +1701,7 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
   joinWaits.dispose()
 
   // Drain any still-pending tasks so we don't leak unresolved promises.
-  if (inflight.size > 0) {
-    await Promise.allSettled(inflight.values())
-  }
+  await stepsStopped()
 
   // Fenced: the run belongs to the executor that took the lease. Writing a
   // terminal status, firing completion fan-out or running catch handlers here
@@ -1734,6 +1710,7 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
   if (leaseLost) {
     return finishLeaseLost()
   }
+  await flushNewSkipLogs()
 
   if (ac.signal.reason instanceof WorkflowRunCancelledError && !wallClockExpired) {
     const committed = await commitOutcome({
@@ -1742,21 +1719,18 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
       completedAt: Date.now(),
     })
     if (committed.outcome === "fenced") return finishLeaseLost()
-    if (committed.outcome === "committed" && committed.row.status === "cancelled") {
-      await logger.runCancelled(ac.signal.reason.message)
-    }
     return finishExistingTerminal(committed.row)
   }
 
   // The ledger refused the run's own declaration, or a step it stopped
   // aborted the run before reporting: the run fails either way.
-  const budgetStop = ac.signal.reason instanceof RunBudgetError ? ac.signal.reason : undefined
-  if (budgetStop && !firstFailure) {
+  const runStop: unknown = endsRun(ac.signal.reason) ? ac.signal.reason : undefined
+  if (runStop && !firstFailure) {
     const pendingStepId = order.find((stepId) => !completed.has(stepId) && !skipped.has(stepId))
     firstFailure = {
       stepId: pendingStepId ?? "unknown",
-      err: budgetStop,
-      code: runBudgetErrorCode(budgetStop),
+      err: runStop,
+      code: runStopCode(runStop),
     }
   }
 
@@ -1767,21 +1741,19 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
   }
 
   if (firstFailure) {
-    if (timeoutHandle) clearTimeout(timeoutHandle)
+    timeoutHandle?.()
     const { stepId, err, code } = firstFailure
-    if (err instanceof Error && "needsHuman" in err && err.needsHuman === true) {
+    if (needsHuman(err)) {
       const error = { message: err.message, nodeId: stepId, code: "needs_human" }
+      // Nothing drives the run once it waits: a cancel from here on settles the
+      // row itself instead of asking this executor to.
+      unregisterRun(runId)
       const committed = await commitOutcome({ ...runRow, status: "waiting", error })
       if (committed.outcome === "fenced") return finishLeaseLost()
-      if (committed.outcome === "already-terminal") return finishExistingTerminal(committed.row)
       runRow = committed.row
-      if (runRow.status === "cancelled") {
-        await logger.runCancelled("Workflow run cancelled")
-        return finishExistingTerminal(runRow)
-      }
       if (runRow.status !== "waiting") return finishExistingTerminal(runRow)
       await logger.log("warn", "Workflow run requires input", error, stepId)
-      await persistRunState({
+      await persistMirror({
         runId,
         workflowId: workflow.id,
         status: "waiting",
@@ -1792,8 +1764,8 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
       return { runId, status: "waiting", error }
     }
     const baseMessage = err instanceof Error ? err.message : String(err)
-    // The wall clock only names the failure when it, not the budget, stopped the run.
-    const timedOut = wallClockExpired && !budgetStop
+    // The wall clock only names the failure when it stopped the run.
+    const timedOut = wallClockExpired && !runStop
     const message = timedOut
       ? `Wall-clock timeout (${wallClockTimeoutMs}ms) exceeded — aborted at ${stepId}`
       : baseMessage
@@ -1808,14 +1780,10 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
       error: { message, nodeId: stepId, code: errorCode },
     })
     if (committed.outcome === "fenced") return finishLeaseLost()
-    if (committed.outcome === "already-terminal") return finishExistingTerminal(committed.row)
     runRow = committed.row
-    if (runRow.status === "cancelled") {
-      await logger.runCancelled("Workflow run cancelled")
+    if (committed.outcome === "already-terminal" || runRow.status !== "failed") {
       return finishExistingTerminal(runRow)
     }
-    if (runRow.status !== "failed") return finishExistingTerminal(runRow)
-    await logger.runFailed({ message, nodeId: stepId, code: errorCode })
     // Small-model "work content" title for this run — fire-and-forget. A failed
     // run still describes real work, so it gets a title too.
     void generateWorkflowRunTitle(runId)
@@ -1871,7 +1839,7 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
     return { runId, status: "failed", error: { message, nodeId: stepId, code: errorCode } }
   }
 
-  if (timeoutHandle) clearTimeout(timeoutHandle)
+  timeoutHandle?.()
 
   // 6. Wrap up. The "output" of a run is the output of its terminal node(s).
   const terminalIds = order.filter(
@@ -1898,12 +1866,7 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
     return finishExistingTerminal(committedSuccess.row)
   }
   runRow = committedSuccess.row
-  if (runRow.status === "cancelled") {
-    await logger.runCancelled("Workflow run cancelled")
-    return finishExistingTerminal(runRow)
-  }
   if (runRow.status !== "succeeded") return finishExistingTerminal(runRow)
-  await logger.runCompleted(finalOutput)
   await persistMirror({ runId, workflowId: workflow.id, status: "succeeded" })
   await ackRunCompleted(runId)
   // Small-model "work content" title for this run — fire-and-forget.
@@ -1919,6 +1882,17 @@ export async function runWorkflow(input: RunWorkflowInput): Promise<RunWorkflowR
 
   await releaseRunResources(runId, leaseFence, workflow.id)
   return { runId, status: "succeeded", output: finalOutput }
+}
+
+/** The event that records a run's end. */
+function outcomeEvent(row: WorkflowRunRow, stopReason: unknown): AppendEventInput {
+  if (row.status === "succeeded")
+    return { runId: row.id, type: "run_completed", payload: row.output }
+  if (row.status === "failed")
+    return { runId: row.id, type: "run_failed", level: "error", payload: row.error }
+  const reason =
+    stopReason instanceof WorkflowRunCancelledError ? stopReason.message : "Workflow run cancelled"
+  return { runId: row.id, type: "run_cancelled", payload: { reason } }
 }
 
 function draftScopeOf(input: RunWorkflowInput): WorkflowRunDraftScope {

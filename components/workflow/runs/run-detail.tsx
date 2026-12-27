@@ -6,7 +6,7 @@
  *   • "Re-run" — replays the whole workflow from scratch.
  *   • "Re-run from step" — re-executes the selected step and its descendant
  *     subgraph, seeding the skipped ancestor cone with THIS run's completed
- *     outputs (via `runFromStep` → orchestrator `startStepId` + `seedOutputs`)
+ *     outputs (`retryWorkflowRun` → orchestrator `startStepId` + `seedOutputs`)
  *     so the start step sees the same inputs it saw originally.
  */
 
@@ -52,6 +52,7 @@ import { formatDurationMs, formatRunStartedAt } from "./format"
 import { aggregateRunUsage, formatCostUsd } from "@/lib/workflow/runs/usage-aggregate"
 import { formatTokens } from "@/types/system/usage"
 import { downloadRunExport, type RunExportMetadata } from "@/lib/workflow/runs/run-export"
+import { startRefusalOf } from "./start-refusal"
 import { workflowRunHref } from "@/lib/workflow/runs/run-href"
 import { classifyRunResultFeedback } from "@/lib/workflow/runs/run-progress-toast"
 import { useAcknowledgeRun } from "@/hooks/use-acknowledge-run"
@@ -164,6 +165,7 @@ function RunDetailInner({
   setBusy: (v: boolean) => void
 }) {
   const t = useTranslations("workflows.runs.detail")
+  const tRefused = useTranslations("workflows.runs.startRefused")
   const tPage = useTranslations("a2ui.interactivePage")
   // The page builder is a2ui's (`interactive-page` port); without it the
   // run detail offers no page.
@@ -244,6 +246,17 @@ function RunDetailInner({
         router.push(workflowRunHref(run.workflowId, execution.runId))
       }
     } catch (err) {
+      const refusal = startRefusalOf(err)
+      if (refusal) {
+        toast.error(tRefused(refusal.key, refusal.params), {
+          id: toastId,
+          action: {
+            label: tRefused("runAll"),
+            onClick: () => void handleRetry("original-version"),
+          },
+        })
+        return
+      }
       toast.error(err instanceof Error ? err.message : tToast("runFailed"), {
         id: toastId,
       })

@@ -12,6 +12,7 @@
 import { runWorkflow, type RunWorkflowResult } from "./orchestrator"
 import { getLatestRunOutputs } from "./latest-run-outputs"
 import type { SecretResolver } from "./secret-resolver"
+import { assertRunnableAlone } from "./step-scope"
 import type {
   TriggerEvent,
   VisualWorkflow,
@@ -64,6 +65,7 @@ export function ancestorsOf(workflow: VisualWorkflow, nodeId: string): Set<strin
 
 export async function runSingleNode(input: RunSingleNodeInput): Promise<RunWorkflowResult> {
   const { workflow, nodeId } = input
+  assertRunnableAlone(workflow, nodeId)
   const ancestors = ancestorsOf(workflow, nodeId)
   const latestOutputs =
     input.latestOutputs ?? (await getLatestRunOutputs(workflow.id, { anyStatus: true }))

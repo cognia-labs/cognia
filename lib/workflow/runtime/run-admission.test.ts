@@ -1,7 +1,11 @@
 import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { createWorkflow } from "@/lib/db/workflows"
-import { assertWorkflowRunCapacity, WorkflowRunCapacityError } from "./run-admission"
+import {
+  assertWorkflowRunCapacity,
+  evaluateWorkflowCapacity,
+  WorkflowRunCapacityError,
+} from "./run-admission"
 import type { RunStatus, WorkflowRunRow } from "@cognia/plugin-contract/types/workflow/visual"
 
 const fixture = createDbTestFixture()
@@ -42,6 +46,22 @@ describe("workflow run admission", () => {
       await expect(assertWorkflowRunCapacity("workflow", 1)).resolves.toBeUndefined()
     }
   )
+
+  it("leaves a free slot to the runs that are already queued", async () => {
+    const db = getDb()
+    await db.workflowRuns.put({ ...(await row("first", "workflow", "pending")), queuedAt: 1 })
+    // One slot, free, and one run ahead: the new one queues behind it.
+    await expect(evaluateWorkflowCapacity("workflow", 1, { mode: "queue" })).resolves.toMatchObject(
+      { outcome: "queue", active: 0, queuePosition: 2 }
+    )
+    await expect(evaluateWorkflowCapacity("workflow", 1)).rejects.toBeInstanceOf(
+      WorkflowRunCapacityError
+    )
+    // Two slots: there is one for each.
+    await expect(evaluateWorkflowCapacity("workflow", 2, { mode: "queue" })).resolves.toMatchObject(
+      { outcome: "admit" }
+    )
+  })
 
   it("queries the [workflowId+status] index instead of scanning full history (R02-07)", async () => {
     const db = getDb()

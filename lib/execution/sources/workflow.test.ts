@@ -13,6 +13,7 @@ const PROJECTION: Record<RunEventType, string | null> = {
   step_completed: "step.completed",
   step_failed: "step.failed",
   step_skipped: "step.skipped",
+  loop_item_failed: null,
   step_retrying: "milestone.created",
   step_commentary: "step.progress",
   "step.long_running.checkpoint": "step.progress",

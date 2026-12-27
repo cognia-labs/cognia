@@ -1018,12 +1018,14 @@ export interface WorkflowSettings {
   /** How many runs of THIS workflow may execute concurrently. */
   concurrency: number
   /**
-   * Per ADR-0022 §3.7. Max in-flight nodes WITHIN a single run for the
-   * ready-set scheduler. Optional; absent values are backfilled to
-   * {@link DEFAULT_MAX_CONCURRENCY} by the zod settings schema, so the
-   * orchestrator, the editor forms, and new-workflow seeds all agree on ONE
-   * default. NOT the same as `concurrency` (that field caps concurrent RUNS
-   * of the same workflow).
+   * Per ADR-0022 §3.7. How many TOP-LEVEL steps of one run may be in flight.
+   * It does not cap what runs inside them: a `flow.loop` takes one of these
+   * slots however many items it works on, and those are capped by the loop's
+   * `iterationConcurrency` and the process-wide gate of 16 shared by every
+   * loop (`run-concurrency-gate.ts`). A run may therefore have more step
+   * executions in flight than this number. Optional; absent values are
+   * backfilled to {@link DEFAULT_MAX_CONCURRENCY} by the zod settings schema.
+   * NOT the same as `concurrency`, which caps concurrent RUNS.
    */
   maxConcurrency?: number
   retryDefaults: WorkflowRetryPolicy
@@ -1399,6 +1401,9 @@ export type RunEventType =
   // Emitted before each retry backoff wait (payload
   // `{ attempt, maxAttempts, delayMs, error }`).
   | "step_retrying"
+  // A loop item failed and the loop's own item policy settled it (payload
+  // `LoopItemError & { cacheKey }`). A resumed run keeps that outcome.
+  | "loop_item_failed"
 
 export type RunEventLogLevel = "debug" | "info" | "warn" | "error"
 
@@ -1487,6 +1492,14 @@ export interface StepExecutionContext<TParams = Record<string, unknown>> {
    * uses this map to evaluate `{{ $node['n_id'].field }}` references.
    */
   upstream: Record<string, unknown>
+  /**
+   * What reached this step over its own connections, keyed by node id. A step
+   * that collects its inputs (a join, an aggregate) reads this: inside a loop,
+   * `upstream` also holds `$item`, `$loop` and everything the loop itself can
+   * see. The first steps of a loop's body receive what the loop received.
+   * Absent when the two are the same.
+   */
+  inputs?: Record<string, unknown>
   /** Trigger payload (echoed from the run for trigger-aware nodes). */
   trigger: TriggerEvent
   /** AbortSignal that fires on workflow timeout / user cancel. */

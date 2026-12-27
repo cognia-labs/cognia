@@ -4,85 +4,12 @@
 import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 import { getDb } from "@/lib/db/schema"
-import { deriveRunStatusFromEvents, startRunStatusBridge } from "./run-status-bridge"
+import { startRunStatusBridge } from "./run-status-bridge"
 import type { NodeRunStatus, EditorState, EditorStore } from "@/lib/workflow/editor/store"
 import type {
   WorkflowRunEventRow,
   WorkflowRunRow,
 } from "@cognia/plugin-contract/types/workflow/visual"
-
-// ---------------------------------------------------------------------------
-// deriveRunStatusFromEvents — pure logic, exhaustive branch coverage.
-// ---------------------------------------------------------------------------
-
-function ev(
-  partial: Partial<WorkflowRunEventRow> & Pick<WorkflowRunEventRow, "type" | "ts">
-): WorkflowRunEventRow {
-  return {
-    id: `ev_${partial.ts}`,
-    runId: "run_1",
-    ...partial,
-  }
-}
-
-describe("deriveRunStatusFromEvents", () => {
-  it("returns an empty map for no step-scoped events", () => {
-    expect(deriveRunStatusFromEvents([ev({ type: "run_started", ts: 1 })])).toEqual({})
-  })
-
-  it("maps step_started → running, step_completed → succeeded", () => {
-    const out = deriveRunStatusFromEvents([
-      ev({ type: "step_started", stepId: "n_a", ts: 1 }),
-      ev({ type: "step_completed", stepId: "n_a", ts: 2 }),
-    ])
-    expect(out).toEqual({ n_a: "succeeded" })
-  })
-
-  it("maps step_failed → failed, step_skipped → skipped", () => {
-    const out = deriveRunStatusFromEvents([
-      ev({ type: "step_failed", stepId: "n_a", ts: 1 }),
-      ev({ type: "step_skipped", stepId: "n_b", ts: 2 }),
-    ])
-    expect(out).toEqual({ n_a: "failed", n_b: "skipped" })
-  })
-
-  it("orders by ts so the latest event wins", () => {
-    const out = deriveRunStatusFromEvents([
-      ev({ type: "step_completed", stepId: "n_a", ts: 5 }),
-      ev({ type: "step_started", stepId: "n_a", ts: 1 }),
-    ])
-    // Even though `step_started` is first in the array, `ts: 5` wins.
-    expect(out).toEqual({ n_a: "succeeded" })
-  })
-
-  it("ignores events with no stepId", () => {
-    const out = deriveRunStatusFromEvents([
-      ev({ type: "step_started", ts: 1 }),
-      ev({ type: "run_log", ts: 2 }),
-    ])
-    expect(out).toEqual({})
-  })
-
-  it("ignores run-level event types", () => {
-    const out = deriveRunStatusFromEvents([
-      ev({ type: "run_started", stepId: "n_a", ts: 1 }),
-      ev({ type: "run_log", stepId: "n_a", ts: 2 }),
-      ev({ type: "run_completed", stepId: "n_a", ts: 3 }),
-    ])
-    // None of these are step state transitions.
-    expect(out).toEqual({})
-  })
-
-  it("does not mutate the input array", () => {
-    const events = [
-      ev({ type: "step_completed", stepId: "x", ts: 5 }),
-      ev({ type: "step_started", stepId: "x", ts: 1 }),
-    ]
-    const before = [...events]
-    deriveRunStatusFromEvents(events)
-    expect(events).toEqual(before)
-  })
-})
 
 // ---------------------------------------------------------------------------
 // startRunStatusBridge — lifecycle + Dexie liveQuery integration.
@@ -188,10 +115,11 @@ describe("startRunStatusBridge", () => {
     // test in this file reaches, and its failure is swallowed by the bridge's
     // `error()` arm. Assert on the emissions it produces so a broken binding
     // (see the interop note in lib/db/outbound-jobs.ts) cannot pass silently.
+    // The clock was set back between the events: `sequence` is the order.
     await getDb().workflowRunEvents.bulkPut([
-      { id: "ev_1", runId: "run_1", ts: 1, type: "step_started", stepId: "n_a" },
-      { id: "ev_2", runId: "run_1", ts: 2, type: "step_completed", stepId: "n_a" },
-      { id: "ev_3", runId: "run_1", ts: 3, type: "step_started", stepId: "n_b" },
+      { id: "ev_1", runId: "run_1", sequence: 1, ts: 30, type: "step_started", stepId: "n_a" },
+      { id: "ev_2", runId: "run_1", sequence: 2, ts: 20, type: "step_completed", stepId: "n_a" },
+      { id: "ev_3", runId: "run_1", sequence: 3, ts: 10, type: "step_started", stepId: "n_b" },
     ] as WorkflowRunEventRow[])
 
     for (let i = 0; i < 40 && state.setRunStatusBatch.mock.calls.length === 0; i++) {
@@ -214,7 +142,8 @@ describe("startRunStatusBridge", () => {
     await getDb().workflowRunEvents.put({
       id: "ev_1",
       runId: "run_1",
-      ts: 1,
+      sequence: 1,
+      ts: 89,
       type: "step_started",
       stepId: "n_a",
     } as WorkflowRunEventRow)
@@ -228,7 +157,8 @@ describe("startRunStatusBridge", () => {
     await getDb().workflowRunEvents.put({
       id: "ev_2",
       runId: "run_1",
-      ts: 2,
+      sequence: 2,
+      ts: 88,
       type: "step_failed",
       stepId: "n_a",
     } as WorkflowRunEventRow)

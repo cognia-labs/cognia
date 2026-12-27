@@ -57,7 +57,7 @@ const messages = {
       },
       timeoutMs: { label: "Run timeout", hint: "ceiling" },
       concurrency: { label: "Concurrent runs", hint: "h" },
-      maxConcurrency: { label: "Max in-run nodes", hint: "h" },
+      maxConcurrency: { label: "Parallel top-level steps", hint: "h" },
       maxCostUsd: { label: "Run budget (USD)", hint: "h", placeholder: "No limit" },
       retry: {
         title: "Retry defaults",
@@ -280,7 +280,7 @@ describe("SettingsTab", () => {
     // DEFAULT_MAX_CONCURRENCY, matching what the zod backfill actually runs,
     // never the old sequential `1`.
     mount()
-    expect(screen.getByLabelText("Max in-run nodes")).toHaveValue(4)
+    expect(screen.getByLabelText("Parallel top-level steps")).toHaveValue(4)
   })
 
   it("editing a retry attempt count writes through setSettings", () => {
@@ -293,7 +293,7 @@ describe("SettingsTab", () => {
     const store = mount()
 
     fireEvent.change(screen.getByLabelText("Concurrent runs"), { target: { value: "invalid" } })
-    fireEvent.change(screen.getByLabelText("Max in-run nodes"), { target: { value: "8" } })
+    fireEvent.change(screen.getByLabelText("Parallel top-level steps"), { target: { value: "8" } })
     fireEvent.change(screen.getByLabelText("Base (ms)"), { target: { value: "250" } })
     fireEvent.change(screen.getByLabelText("Max (ms)"), { target: { value: "2000" } })
     fireEvent.change(screen.getByLabelText("Run timeout"), { target: { value: "2" } })

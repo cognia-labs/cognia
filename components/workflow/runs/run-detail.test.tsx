@@ -6,11 +6,13 @@
  * suites; this exercises the live-query join + header rendering.
  */
 import { setupDbTestFixture } from "@/lib/db/test-fixture"
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
+import { toast } from "sonner"
 import enMessages from "@/i18n/messages/en.json"
 import { getDb } from "@/lib/db/schema"
 import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
+import { SeedHistoryIncompleteError } from "@/lib/workflow/runtime/seed-history"
 import { RunDetail } from "./run-detail"
 
 jest.mock("./run-graph", () => ({ RunGraph: () => <div aria-label="Workflow map" /> }))
@@ -134,12 +136,19 @@ describe("RunDetail", () => {
     hostCall.mockResolvedValue({
       run,
       events: [
-        { id: "e1", runId: "run1", ts: 110, sequence: 1, type: "step_started", stepId: "n1" },
+        {
+          id: "e1",
+          runId: "run1",
+          sequence: 1,
+          ts: 110,
+          type: "step_started",
+          stepId: "n1",
+        },
         {
           id: "e2",
           runId: "run1",
-          ts: 150,
           sequence: 2,
+          ts: 150,
           type: "step_completed",
           stepId: "n1",
           payload: { output: "ok" },
@@ -198,10 +207,11 @@ describe("RunDetail", () => {
       },
     })
     await getDb().workflowRunEvents.bulkPut([
-      { id: "e1", runId: "run1", ts: 101, type: "step_started", stepId: "n1" },
+      { id: "e1", runId: "run1", sequence: 101, ts: 101, type: "step_started", stepId: "n1" },
       {
         id: "e2",
         runId: "run1",
+        sequence: 110,
         ts: 110,
         type: "step_usage",
         stepId: "n1",
@@ -210,6 +220,7 @@ describe("RunDetail", () => {
       {
         id: "e3",
         runId: "run1",
+        sequence: 120,
         ts: 120,
         type: "step_completed",
         stepId: "n1",
@@ -239,6 +250,7 @@ describe("RunDetail", () => {
       {
         id: "e1",
         runId: "run1",
+        sequence: 110,
         ts: 110,
         type: "step_usage",
         stepId: "n1",
@@ -276,6 +288,7 @@ describe("RunDetail", () => {
     await getDb().workflowRunEvents.put({
       id: "e1",
       runId: "run1",
+      sequence: 120,
       ts: 120,
       type: "step_completed",
       stepId: "n1",
@@ -311,6 +324,7 @@ describe("RunDetail", () => {
     await getDb().workflowRunEvents.put({
       id: "e1",
       runId: "run1",
+      sequence: 120,
       ts: 120,
       type: "step_completed",
       stepId: "n1",
@@ -333,6 +347,45 @@ describe("RunDetail", () => {
       })
     )
     await waitFor(() => expect(routerPush).toHaveBeenCalledWith(expect.stringContaining("run2")))
+  })
+
+  it("says why it cannot continue from a step and offers the whole workflow", async () => {
+    await seedFinishedRun()
+    await getDb().workflowRuns.update("run1", {
+      executionBinding: {
+        versionId: "version_1",
+        deploymentId: "deployment_1",
+        deploymentRevision: 1,
+        entrypoint: "http",
+        caller: "client:test",
+      },
+    })
+    await getDb().workflowRunEvents.put({
+      id: "e1",
+      runId: "run1",
+      sequence: 1,
+      ts: 120,
+      type: "step_completed",
+      stepId: "n1",
+      payload: { output: {} },
+    })
+    const shown = jest.spyOn(toast, "error").mockReturnValue(1)
+    retryWorkflowRunMock.mockRejectedValueOnce(new SeedHistoryIncompleteError("run1", ["Fetch"]))
+    wrap()
+    const btn = await screen.findByTestId("run-detail-rerun-from-step")
+    await waitFor(() => expect(btn).not.toBeDisabled())
+    fireEvent.click(btn)
+    await waitFor(() => expect(shown).toHaveBeenCalled())
+    expect(shown.mock.calls[0][0]).toContain("Fetch")
+    expect(retryWorkflowRunMock).toHaveBeenCalledTimes(1)
+    const { action } = shown.mock.calls[0][1] as unknown as { action: { onClick: () => void } }
+    await act(async () => action.onClick())
+    await waitFor(() =>
+      expect(retryWorkflowRunMock).toHaveBeenLastCalledWith(
+        expect.objectContaining({ mode: "original-version" })
+      )
+    )
+    shown.mockRestore()
   })
 
   it("exposes original-version and current-production retries for formal runs", async () => {
@@ -382,10 +435,11 @@ describe("RunDetail", () => {
       workflowSnapshot: snapshot,
     })
     await getDb().workflowRunEvents.bulkPut([
-      { id: "e1", runId: "run1", ts: 101, type: "step_started", stepId: "n1" },
+      { id: "e1", runId: "run1", sequence: 101, ts: 101, type: "step_started", stepId: "n1" },
       {
         id: "e2",
         runId: "run1",
+        sequence: 150,
         ts: 150,
         type: "step_completed",
         stepId: "n1",
@@ -502,8 +556,8 @@ describe("RunDetail", () => {
     const rows = Array.from({ length: 2_001 }, (_, idx) => ({
       id: `evt_${idx}`,
       runId: "run1",
-      ts: 1_000 + idx,
       sequence: idx + 1,
+      ts: 1_000 + idx,
       type: "run_log" as const,
       level: "info" as const,
       payload: { message: `event ${idx}` },

@@ -12,7 +12,7 @@
  * `loadMoreEvents` raises the bound.
  */
 
-import { useState } from "react"
+import { useRef, useState } from "react"
 import { useLiveQuery } from "dexie-react-hooks"
 
 import { getDb } from "@/lib/db/schema"
@@ -55,15 +55,27 @@ export function useRunRecord(runId: string): RunRecord {
     async () => (await getDb().workflowRuns.get(runId)) ?? null,
     [runId]
   )
-  // Dexie's `.limit()` mutates a Collection in place (WTA-06), so the bounded
-  // slice and the total count must use independent queries.
+  // A log only grows, so what was read stays read: a further page, or a write
+  // to a running run, reads on from the last sequence held. A log that got
+  // shorter was cleaned up, and is read again from the start.
+  const held = useRef<{ runId: string; events: WorkflowRunEventRow[] }>({ runId, events: [] })
   const localEvents = useLiveQuery(async () => {
     if (onHost) return { events: [] as WorkflowRunEventRow[], total: 0 }
-    const range = () =>
+    const after = (sequence: number) =>
       getDb()
-        .workflowRunEvents.where("[runId+ts]")
-        .between([runId, 0], [runId, Number.MAX_SAFE_INTEGER])
-    const [events, total] = await Promise.all([range().limit(limit).toArray(), range().count()])
+        .workflowRunEvents.where("[runId+sequence]")
+        .between([runId, sequence], [runId, Number.MAX_SAFE_INTEGER], false, true)
+    const total = await after(0).count()
+    const known =
+      held.current.runId === runId && held.current.events.length <= total ? held.current.events : []
+    const next =
+      known.length < Math.min(limit, total)
+        ? await after(known.at(-1)?.sequence ?? 0)
+            .limit(limit - known.length)
+            .toArray()
+        : []
+    const events = next.length > 0 ? [...known, ...next] : known
+    held.current = { runId, events }
     return { events, total }
   }, [runId, onHost, limit])
   const host = useHostRunEvents(runId, onHost, { maxEvents: limit })

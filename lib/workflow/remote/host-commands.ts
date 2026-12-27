@@ -52,6 +52,7 @@ import type {
 } from "@cognia/plugin-contract/types/workflow/visual"
 
 import { workflowDefinitionDigest } from "./definition"
+import { assertRunnableAlone, StepInLoopError } from "@/lib/workflow/runtime/step-scope"
 import { WorkflowRunRejectedError } from "./run-rejection"
 
 export type WorkflowPreviewMode = "full" | "from-step" | "single-step"
@@ -117,6 +118,16 @@ export async function startWorkflowPreviewRun(
       "step_not_found",
       `Step ${input.stepId} is not in workflow ${workflow.id}`
     )
+  }
+  if (input.stepId) {
+    try {
+      assertRunnableAlone(workflow, input.stepId)
+    } catch (error) {
+      if (error instanceof StepInLoopError) {
+        throw new WorkflowRunRejectedError(error.code, error.message)
+      }
+      throw error
+    }
   }
 
   const runId = deps.newRunId()

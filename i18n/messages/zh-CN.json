@@ -75107,7 +75107,7 @@
         "replay": "重放",
         "replayStarted": "已开始重放",
         "replayedBadge": "已重放 ×{count}",
-        "resume": "续跑",
+        "resume": "从失败步骤继续",
         "resumeStarted": "已开始续跑",
         "showMore": "显示更多（{count}）",
         "title": "失败的运行（{count}）",
@@ -75155,8 +75155,8 @@
         "stop": "停止运行"
       },
       "maxConcurrency": {
-        "hint": "单次运行内并行的节点数。",
-        "label": "运行内最大节点数"
+        "hint": "针对单次运行。一个循环只算一个步骤，循环内的并行迭代数由循环自己设置。",
+        "label": "顶层步骤并行数"
       },
       "maxCostUsd": {
         "hint": "单次运行的模型花费达到此金额即停止。无法计价的步骤标记为「预算未覆盖」，不会因此停止运行。",
@@ -75698,6 +75698,7 @@
       "synthesizerOnly": "该节点由{lifecycle, select, team {小队} plan {计划} other {}}合成器产出，需要那次运行的上下文。请通过 action.team.run（或 action.plan.run）驱动，而不是本工作流的运行按钮。",
       "title": "问题",
       "unsupportedTypeVersion": "该节点基于 {kind} 的版本 {typeVersion} 创建，此版本已不再支持。请重新创建为 {kind} 节点（版本 {current}）。",
+      "waitBeyondRunLimit": "这一步的等待时间不短于整次运行的时限，运行会先超时。请在工作流设置中调高运行超时，或缩短等待。",
       "webhookReplyPinnedRemote": "该节点要回复 webhook 调用方，只有接收请求的 Host 才能做到，但“运行位置”把此工作流固定到了另一台 Host（{ref}）。请将“运行位置”设为“当前 Host”或“自动”，或删除该节点。"
     },
     "edgeInspector": {
@@ -77775,7 +77776,7 @@
         },
         "intro": "容器循环：把节点拖进循环体内即可。每次迭代提供 $item 与 $loop；输出表达式决定收集到 items[] 的内容。",
         "iterationConcurrency": {
-          "hint": "同时执行的迭代上限（受全局 16 的闸门约束）。",
+          "hint": "同时处理的条目数，与工作流的顶层步骤并行上限分开计算。应用内所有循环共用 16 个名额。",
           "label": "并行迭代数"
         },
         "maxIterations": {
@@ -79406,6 +79407,7 @@
           "hint": "编排器会把运行暂停这么长后继续。",
           "label": "时长",
           "units": {
+            "day": "天",
             "hour": "小时",
             "min": "分钟",
             "ms": "毫秒",
@@ -82426,6 +82428,11 @@
         "started": "正在运行「{name}」…",
         "succeeded": "工作流「{name}」已完成",
         "view": "查看运行"
+      },
+      "startRefused": {
+        "historyGone": "无法从这一步继续，以下步骤的结果已不存在：{steps}。",
+        "runAll": "全部重新运行",
+        "stepInLoop": "这一步在循环内按条目执行，不能单独作为起点。请从循环开始。"
       },
       "status": {
         "cancelled": "已取消",

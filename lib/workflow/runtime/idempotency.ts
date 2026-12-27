@@ -7,7 +7,10 @@
  * how to read `workflowRunEvents` and project it onto step completions.
  */
 
-import type { WorkflowRunEventRow } from "@cognia/plugin-contract/types/workflow/visual"
+import type {
+  LoopItemError,
+  WorkflowRunEventRow,
+} from "@cognia/plugin-contract/types/workflow/visual"
 
 import {
   StepMemoCache,
@@ -16,7 +19,7 @@ import {
   type StepRouting,
 } from "@/lib/durable/idempotency"
 
-import { listRunEvents } from "./event-log"
+import { listRunEvents, stepResultOf } from "./event-log"
 
 export { iterationCacheKey }
 export type { DurableStepCompletion, StepRouting }
@@ -30,7 +33,8 @@ function isDecision(value: unknown): value is string | string[] {
 
 /**
  * Project a workflow run's event log onto step completions. Only completions
- * carry an output worth replaying, so everything else is dropped. Each one
+ * and the results a step reused from an earlier run carry an output worth
+ * replaying, so everything else is dropped. Each one
  * brings back the routing the step chose (`decision` / `route`) and the exact
  * memo key it ran under, so a replay takes the same path the original run did.
  */
@@ -39,8 +43,8 @@ export function stepCompletionsFromRunEvents(
 ): DurableStepCompletion[] {
   const completions: DurableStepCompletion[] = []
   for (const event of events) {
-    if (event.type !== "step_completed" || !event.stepId) continue
-    const payload = event.payload as
+    if (!event.stepId || (event.type !== "step_completed" && !stepResultOf(event))) continue
+    const payload = (event.type === "step_completed" ? event.payload : stepResultOf(event)) as
       | ({
           output?: unknown
           loopId?: string
@@ -61,6 +65,19 @@ export function stepCompletionsFromRunEvents(
   return completions
 }
 
+/** Memo key of an item its loop settled as failed: the iteration, with no step. */
+export function failedItemKey(loopId: string, index: number): string {
+  return iterationCacheKey(loopId, index, "")
+}
+
+/** The items a run's loops settled as failed, under {@link failedItemKey}. */
+function settledLoopItems(events: readonly WorkflowRunEventRow[]): DurableStepCompletion[] {
+  return events.flatMap((event) => {
+    const { cacheKey, ...failure } = event.payload as LoopItemError & { cacheKey: string }
+    return event.stepId ? [{ stepId: event.stepId, output: failure, cacheKey }] : []
+  })
+}
+
 /**
  * Inngest-style step memoization cache. Each `(runId, stepId)` pair maps to
  * its successful output, so a crashed-and-resumed run replays nothing. The
@@ -73,7 +90,13 @@ export class IdempotencyCache extends StepMemoCache {
    * boot to find where a crashed run should resume.
    */
   static async hydrate(runId: string): Promise<IdempotencyCache> {
-    const events = await listRunEvents(runId, "step_completed")
-    return new IdempotencyCache().hydrateFrom(stepCompletionsFromRunEvents(events))
+    const [completed, skipped, failedItems] = await Promise.all([
+      listRunEvents(runId, "step_completed"),
+      listRunEvents(runId, "step_skipped"),
+      listRunEvents(runId, "loop_item_failed"),
+    ])
+    return new IdempotencyCache()
+      .hydrateFrom(stepCompletionsFromRunEvents([...skipped, ...completed]))
+      .hydrateFrom(settledLoopItems(failedItems))
   }
 }

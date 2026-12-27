@@ -2,7 +2,7 @@
 
 /**
  * DurationField — a number input paired with a unit selector (ms / sec / min /
- * hour) that reads and writes a raw millisecond value. Used by `flow.wait` so
+ * hour / day) that reads and writes a raw millisecond value. Used by `flow.wait` so
  * authors don't have to hand-convert "5 minutes" into `300000`.
  */
 
@@ -17,11 +17,12 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 
-const UNIT_MS = { ms: 1, sec: 1000, min: 60_000, hour: 3_600_000 } as const
+const UNIT_MS = { ms: 1, sec: 1000, min: 60_000, hour: 3_600_000, day: 86_400_000 } as const
 type Unit = keyof typeof UNIT_MS
 
 /** Choose the largest unit that divides the value exactly, for a tidy display. */
 function pickInitialUnit(ms: number): Unit {
+  if (ms > 0 && ms % UNIT_MS.day === 0) return "day"
   if (ms > 0 && ms % UNIT_MS.hour === 0) return "hour"
   if (ms > 0 && ms % UNIT_MS.min === 0) return "min"
   if (ms > 0 && ms % UNIT_MS.sec === 0) return "sec"
@@ -63,6 +64,7 @@ export function DurationField({ id, value, onChange }: DurationFieldProps) {
           <SelectItem value="sec">{t("sec")}</SelectItem>
           <SelectItem value="min">{t("min")}</SelectItem>
           <SelectItem value="hour">{t("hour")}</SelectItem>
+          <SelectItem value="day">{t("day")}</SelectItem>
         </SelectContent>
       </Select>
     </div>

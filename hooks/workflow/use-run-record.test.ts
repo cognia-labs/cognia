@@ -34,7 +34,15 @@ const IDLE: HostRunEventsState = {
 const run = (patch: Partial<WorkflowRunRow> = {}) =>
   ({ id: "r1", workflowId: "w1", status: "succeeded", startedAt: 1, ...patch }) as WorkflowRunRow
 const event = (index: number, runId = "r1") =>
-  ({ id: `${runId}-${index}`, runId, ts: index, type: "step_stream", stepId: "s" }) as const
+  ({
+    id: `${runId}-${index}`,
+    runId,
+    sequence: index + 1,
+    // The clock runs backwards: the sequence is the order.
+    ts: 100 - index,
+    type: "step_stream",
+    stepId: "s",
+  }) as const
 
 const restoreDb = setupDbTestFixture()
 beforeEach(async () => {
@@ -61,8 +69,12 @@ describe("a run on this device", () => {
     })
     expect(result.current.canLoadMoreEvents).toBe(true)
 
+    const firstPage = result.current.events!
     act(() => result.current.loadMoreEvents())
     await waitFor(() => expect(result.current.events).toHaveLength(5))
+    expect(result.current.events!.map((it) => it.sequence)).toEqual([1, 2, 3, 4, 5])
+    // The first page is the one already held, not a second read of it.
+    expect(result.current.events![0]).toBe(firstPage[0])
     expect(result.current.log?.completeness).toBe("complete")
     expect(result.current.canLoadMoreEvents).toBe(false)
 
@@ -72,6 +84,23 @@ describe("a run on this device", () => {
     rerender({ id: "r2" })
     await waitFor(() => expect(result.current.log?.totalEventCount).toBe(4))
     expect(result.current.events).toHaveLength(RUN_EVENTS_PAGE)
+  })
+
+  it("follows a running log, and starts over when the log got shorter", async () => {
+    await getDb().workflowRuns.put(run({ status: "running" }))
+    await getDb().workflowRunEvents.put(event(0))
+    const { result } = renderHook(() => useRunRecord("r1"))
+    await waitFor(() => expect(result.current.events).toHaveLength(1))
+    await act(() => getDb().workflowRunEvents.put(event(1)))
+    await waitFor(() => expect(result.current.events).toHaveLength(2))
+    await act(() =>
+      getDb()
+        .workflowRunEvents.where("runId")
+        .equals("r1")
+        .delete()
+        .then(() => {})
+    )
+    await waitFor(() => expect(result.current.events).toHaveLength(0))
   })
 
   it("tells a run that is gone from one still being read", async () => {

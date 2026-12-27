@@ -22,7 +22,10 @@ import type {
   TriggerEvent,
   WorkflowRunRow,
 } from "@cognia/plugin-contract/types/workflow/visual"
-import { enqueueRunEvent, isFormalProductionWorkflowRun, workflowRunSamplingKey } from "./event-log"
+import type { WorkflowWaitpoint } from "@cognia/plugin-contract/types/workflow/waitpoint"
+import { settleRunInvocation } from "@/lib/db/workflow-invocations"
+import { announceEndedWaitpoints, cancelRunWaitpoints } from "@/lib/db/workflow-waitpoints"
+import { appendEvent, isFormalProductionWorkflowRun, workflowRunSamplingKey } from "./event-log"
 import { countWorkflowRunCapacity } from "./run-admission"
 import { isRunLive } from "./run-cancel-registry"
 import { getExecutorId } from "./run-lease"
@@ -153,8 +156,15 @@ export async function failUnstartedWorkflowRun(
   options: { onlyPending?: boolean; emitFailureEvent?: boolean } = {}
 ): Promise<WorkflowRunRow | undefined> {
   const db = getDb()
+  let endedWaits: WorkflowWaitpoint[] = []
+  const tables = [
+    db.workflowRuns,
+    db.workflowInvocations,
+    db.workflowRunEvents,
+    db.workflowWaitpoints,
+  ]
   const failed = await Dexie.ignoreTransaction(() =>
-    db.transaction("rw", db.workflowRuns, db.workflowInvocations, async () => {
+    db.transaction("rw", tables, async () => {
       const row = await db.workflowRuns.get(runId)
       if (!row || isRunLive(runId)) return undefined
       if (row.status !== "pending" && (options.onlyPending || row.status !== "running")) {
@@ -169,27 +179,17 @@ export async function failUnstartedWorkflowRun(
       delete next.queuedAt
       delete next.lease
       await db.workflowRuns.put(next)
-      const invocationId = next.executionBinding?.invocationId
-      if (invocationId) {
-        const invocation = await db.workflowInvocations.get(invocationId)
-        if (invocation && (invocation.status === "admitted" || invocation.status === "running")) {
-          await db.workflowInvocations.update(invocationId, {
-            status: "completed",
-            updatedAt: now,
-          })
-        }
+      if (options.emitFailureEvent !== false) {
+        await appendEvent({ runId, type: "run_failed", level: "error", payload: error })
       }
+      endedWaits = await cancelRunWaitpoints(runId, now)
+      await settleRunInvocation(next, now)
       return next
     })
   )
+  await announceEndedWaitpoints(endedWaits)
   if (failed && options.emitFailureEvent !== false) {
-    const eventRow = await enqueueRunEvent({
-      runId,
-      type: "run_failed",
-      level: "error",
-      payload: error,
-    }).catch(() => undefined)
-    if (eventRow && isFormalProductionWorkflowRun(failed)) {
+    if (isFormalProductionWorkflowRun(failed)) {
       const durationMs = Math.max(0, (failed.completedAt ?? Date.now()) - failed.startedAt)
       void trackEvent(
         "workflow.run.failed",

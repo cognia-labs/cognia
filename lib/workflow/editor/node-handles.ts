@@ -127,6 +127,40 @@ export function outputHandlesFor(node: NodeShapeForHandles): OutputHandleSpec[] 
 }
 
 /**
+ * The route a stored output stands for. A pinned output, or one reused from an
+ * earlier run, replaces an execution, so the run must leave the step the way
+ * that execution did. Every kind that routes says in its output which way it
+ * went; `undefined` when this output does not.
+ */
+export function decisionInOutput(node: NodeShapeForHandles, output: unknown): string | undefined {
+  if (!output || typeof output !== "object") return undefined
+  const fields = output as Record<string, unknown>
+  const named = (value: unknown) => (typeof value === "string" && value ? value : undefined)
+  switch (node.kind) {
+    case "action.humanInput.request":
+      return named(fields.actionId)
+    case "ai.classify":
+      return named(fields.label)
+    case "action.stack.validate":
+      return typeof fields.ok === "boolean" ? (fields.ok ? "ok" : "problems") : undefined
+    case "action.stack.restack":
+      return typeof fields.restacked === "boolean"
+        ? fields.restacked
+          ? "restacked"
+          : "conflict"
+        : undefined
+    case "action.editor.saveAll":
+      return Array.isArray(fields.failed)
+        ? fields.failed.length === 0
+          ? "success"
+          : "failure"
+        : undefined
+    default:
+      return named(fields.decision)
+  }
+}
+
+/**
  * The one supported `typeVersion` per built-in kind (1 unless listed). Each
  * built-in kind registers an executor at exactly this version, and
  * `validateWorkflow` refuses a node authored at any other.

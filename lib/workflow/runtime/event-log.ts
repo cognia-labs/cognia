@@ -13,8 +13,10 @@ import { stepCostUsd, unbookedStepUsage, type HostStepUsage } from "@/lib/workfl
 import type { StepErrorDetail } from "./step-event-payload"
 import type { StepRouting } from "@/lib/durable/idempotency"
 import type {
+  LoopItemError,
   RunEventLogLevel,
   RunEventType,
+  RunStatus,
   StepUsage,
   WorkflowRunEventRow,
   WorkflowRunRow,
@@ -28,11 +30,9 @@ export interface AppendEventInput {
   payload?: unknown
 }
 
-// Monotonic ts watermark. `listRunEvents` orders by the [runId+ts] index, and
-// for EQUAL ts IndexedDB falls back to primary-key order — a random nanoid —
-// which scrambles same-millisecond events (steps appeared out of order in the
-// run timeline and resume logic). The renderer is single-threaded, so a
-// module-level watermark guarantees strictly increasing ts across ALL appends.
+// Monotonic ts watermark: two events of one executor never share a timestamp,
+// so what reads by time (a timeline spanning several runs) keeps their order.
+// Within a run `sequence` is the order; see `listRunEvents`.
 let lastTs = 0
 
 function nextTs(): number {
@@ -125,9 +125,7 @@ async function flushRunEvents(): Promise<void> {
 
   // Group by runId and write one bulkPut per run so a rejection from one run's
   // rows only fails that run's awaiting callers — concurrent healthy runs that
-  // happened to coalesce into the same microtask are not aborted. Global `ts`
-  // ordering is unaffected (nextTs is a single monotonic watermark, and
-  // listRunEvents queries by [runId+ts]).
+  // happened to coalesce into the same microtask are not aborted.
   const byRun = new Map<string, PendingRunEvent[]>()
   for (const p of batch) {
     const group = byRun.get(p.row.runId)
@@ -185,10 +183,12 @@ export async function __flushRunEvents(): Promise<void> {
 }
 
 /**
- * The events of a run in time order: all of them for the run timeline, or one
- * type. Name the type wherever only that type matters. A run's log also holds
- * every streamed chunk and resolved input, and reading by type leaves those on
- * disk.
+ * The events of a run in the order they were written: all of them for the run
+ * timeline, or one type. The durable `sequence` is that order. A timestamp is
+ * not: a run resumed after the clock was set back writes smaller ones.
+ *
+ * Name the type wherever only that type matters. A run's log also holds every
+ * streamed chunk and resolved input, and reading by type leaves those on disk.
  */
 export async function listRunEvents(
   runId: string,
@@ -197,21 +197,40 @@ export async function listRunEvents(
   const { workflowRunEvents } = getDb()
   return type === undefined
     ? workflowRunEvents
-        .where("[runId+ts]")
+        .where("[runId+sequence]")
         .between([runId, 0], [runId, Number.MAX_SAFE_INTEGER])
         .toArray()
-    : workflowRunEvents
-        .where("[runId+type+ts]")
-        .between([runId, type, 0], [runId, type, Number.MAX_SAFE_INTEGER])
-        .toArray()
+    : workflowRunEvents.where("[runId+type]").equals([runId, type]).sortBy("sequence")
 }
 
-/** What each completed step of a run returned; the last completion wins. */
+/** The result a step took over from an earlier run instead of running. */
+export interface ReusedStepResult extends StepRouting {
+  output: unknown
+}
+
+/**
+ * The result an event settles its step with: what a completion returned, or
+ * what a skipped step took over from an earlier run. `undefined` for a step
+ * that has none.
+ */
+export function stepResultOf(
+  event: Pick<WorkflowRunEventRow, "type" | "payload">
+): ReusedStepResult | undefined {
+  const payload = event.payload as (ReusedStepResult & { reused?: ReusedStepResult }) | undefined
+  if (event.type === "step_skipped") return payload?.reused
+  return event.type === "step_completed" && payload && "output" in payload ? payload : undefined
+}
+
+/** What each step of a run returned or reused; the last completion wins. */
 export async function readStepOutputs(runId: string): Promise<Record<string, unknown>> {
+  const [completed, skipped] = await Promise.all([
+    listRunEvents(runId, "step_completed"),
+    listRunEvents(runId, "step_skipped"),
+  ])
   const outputs: Record<string, unknown> = {}
-  for (const event of await listRunEvents(runId, "step_completed")) {
-    const payload = event.payload as { output?: unknown } | undefined
-    if (event.stepId && payload && "output" in payload) outputs[event.stepId] = payload.output
+  for (const event of [...skipped, ...completed]) {
+    const result = stepResultOf(event)
+    if (event.stepId && result) outputs[event.stepId] = result.output
   }
   return outputs
 }
@@ -314,8 +333,28 @@ export function createRunLogger(runId: string, options: RunLoggerOptions = {}) {
   const durationMs = () =>
     behaviorStartedAt === undefined ? 0 : Math.max(0, Date.now() - behaviorStartedAt)
   const telemetryOptions = { correlationSamplingKey: workflowRunSamplingKey(runId) }
+  /**
+   * Mirror an end the run's row and log already record into product telemetry.
+   * For a caller that commits both itself.
+   */
+  const reportOutcome = (status: RunStatus, errorCode?: string): void => {
+    if (!emitProductTelemetry) return
+    const detail = { runId, durationMs: durationMs() }
+    if (status === "succeeded") {
+      void trackEvent("workflow.run.completed", detail, telemetryOptions)
+    } else if (status === "failed") {
+      void trackEvent(
+        "workflow.run.failed",
+        { ...detail, ...(errorCode ? { errorCode } : {}) },
+        telemetryOptions
+      )
+    } else if (status === "cancelled") {
+      void trackEvent("workflow.run.cancelled", detail, telemetryOptions)
+    }
+  }
 
   return {
+    reportOutcome,
     configureTelemetry: (config: RunLoggerOptions) => {
       if (config.emitProductTelemetry !== undefined) {
         emitProductTelemetry = config.emitProductTelemetry
@@ -342,13 +381,7 @@ export function createRunLogger(runId: string, options: RunLoggerOptions = {}) {
     },
     runCompleted: async (output?: unknown) => {
       const row = await enqueueRunEvent({ runId, type: "run_completed", payload: output })
-      if (emitProductTelemetry) {
-        void trackEvent(
-          "workflow.run.completed",
-          { runId, durationMs: durationMs() },
-          telemetryOptions
-        )
-      }
+      reportOutcome("succeeded")
       return row
     },
     runFailed: async (error: {
@@ -363,35 +396,7 @@ export function createRunLogger(runId: string, options: RunLoggerOptions = {}) {
         level: "error",
         payload: error,
       })
-      if (emitProductTelemetry) {
-        void trackEvent(
-          "workflow.run.failed",
-          {
-            runId,
-            durationMs: durationMs(),
-            ...(error.code ? { errorCode: error.code } : {}),
-          },
-          telemetryOptions
-        )
-      }
-      return row
-    },
-    runCancelled: async (reason?: string, cancelOptions?: { appendEvent?: boolean }) => {
-      let row: WorkflowRunEventRow | undefined
-      if (cancelOptions?.appendEvent !== false) {
-        row = await enqueueRunEvent({
-          runId,
-          type: "run_cancelled",
-          ...(reason ? { payload: { reason } } : {}),
-        })
-      }
-      if (emitProductTelemetry) {
-        void trackEvent(
-          "workflow.run.cancelled",
-          { runId, durationMs: durationMs() },
-          telemetryOptions
-        )
-      }
+      reportOutcome("failed", error.code)
       return row
     },
     stepStarted: (stepId: string, detail?: StepStartDetail, meta?: StepEventMeta) =>
@@ -416,12 +421,33 @@ export function createRunLogger(runId: string, options: RunLoggerOptions = {}) {
         stepId,
         payload: { ...error, ...meta },
       }),
+    /** A loop item the loop's own policy settled; a resumed run keeps the outcome. */
+    loopItemFailed: (loopId: string, failure: LoopItemError, cacheKey: string) =>
+      enqueueRunEvent({
+        runId,
+        type: "loop_item_failed",
+        level: "warn",
+        stepId: loopId,
+        payload: { ...failure, cacheKey },
+      }),
     stepSkipped: (stepId: string, reason: string) =>
       enqueueRunEvent({
         runId,
         type: "step_skipped",
         stepId,
         payload: { reason },
+      }),
+    /**
+     * A step that did not run because an earlier run's result stands in for it.
+     * The result is recorded with it, so this run's own log answers for it when
+     * it resumes, when it is itself retried, and after the earlier log is gone.
+     */
+    stepReused: (stepId: string, reused: ReusedStepResult) =>
+      enqueueRunEvent({
+        runId,
+        type: "step_skipped",
+        stepId,
+        payload: { reason: "Reused the result of an earlier run", reused },
       }),
     /**
      * One throttled chunk of streaming LLM output. `seq` is the sink's

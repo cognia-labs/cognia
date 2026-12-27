@@ -13,47 +13,19 @@ import { useEffect } from "react"
 import Dexie, { type Subscription } from "dexie"
 import type { EditorStore, NodeRunStatus } from "@/lib/workflow/editor/store"
 import { getDb } from "@/lib/db/index"
-import type { WorkflowRunEventRow } from "@cognia/plugin-contract/types/workflow/visual"
+import type { RunEventType } from "@cognia/plugin-contract/types/workflow/visual"
 
 interface BridgeOptions {
   workflowId: string
   store: EditorStore
 }
 
-/**
- * Convert a sequence of run events for a single run into the latest per-step
- * status. Later events for the same stepId override earlier ones. Run-level
- * events (run_started / run_completed) are ignored — we only care about per-
- * step state.
- */
-export function deriveRunStatusFromEvents(
-  events: WorkflowRunEventRow[]
-): Record<string, NodeRunStatus> {
-  // Iterate in chronological order so later events win.
-  const sorted = [...events].sort((a, b) => a.ts - b.ts)
-  const out: Record<string, NodeRunStatus> = {}
-  for (const ev of sorted) {
-    if (!ev.stepId) continue
-    switch (ev.type) {
-      case "step_started":
-        out[ev.stepId] = "running"
-        break
-      case "step_completed":
-        out[ev.stepId] = "succeeded"
-        break
-      case "step_failed":
-        out[ev.stepId] = "failed"
-        break
-      case "step_skipped":
-        out[ev.stepId] = "skipped"
-        break
-      default:
-        // run_log / run_progress and run-level events don't change a step's
-        // visual state; ignore.
-        break
-    }
-  }
-  return out
+/** What an event says about its step; events that say nothing are absent. */
+const STATUS_AFTER: Partial<Record<RunEventType, NodeRunStatus>> = {
+  step_started: "running",
+  step_completed: "succeeded",
+  step_failed: "failed",
+  step_skipped: "skipped",
 }
 
 /**
@@ -111,46 +83,29 @@ export function startRunStatusBridge(opts: BridgeOptions): () => void {
         return
       }
       if (latestRun.id === lastRunId) return
-      // New run — reset and start tracking it incrementally from a moving ts
-      // cursor instead of re-fetching and re-reducing the entire event log on
-      // every write (which was O(E^2) across a run).
+      // New run: reset, then read on from the last sequence seen instead of
+      // reducing the whole log again on every write. The sequence is the order
+      // events were written in; a clock that was set back is not.
       lastRunId = latestRun.id
       const trackedRunId = latestRun.id
       store.getState().clearRunStatus()
       unsubscribeEvents()
-      let cursorTs = 0
-      const seenEventIds = new Set<string>()
+      let cursor = 0
       const statusByStep: Record<string, NodeRunStatus> = {}
       const eventsObservable = Dexie.liveQuery(async () => {
         return getDb()
-          .workflowRunEvents.where("[runId+ts]")
-          .between([trackedRunId, cursorTs], [trackedRunId, Number.POSITIVE_INFINITY], true, true)
+          .workflowRunEvents.where("[runId+sequence]")
+          .between([trackedRunId, cursor], [trackedRunId, Number.MAX_SAFE_INTEGER], false, true)
           .toArray()
       })
       eventsSubscription = eventsObservable.subscribe({
         next(events) {
           let changed = false
           for (const ev of events) {
-            if (seenEventIds.has(ev.id)) continue
-            seenEventIds.add(ev.id)
-            if (ev.ts > cursorTs) cursorTs = ev.ts
-            if (!ev.stepId) continue
-            let nextStatus: NodeRunStatus | undefined
-            switch (ev.type) {
-              case "step_started":
-                nextStatus = "running"
-                break
-              case "step_completed":
-                nextStatus = "succeeded"
-                break
-              case "step_failed":
-                nextStatus = "failed"
-                break
-              case "step_skipped":
-                nextStatus = "skipped"
-                break
-            }
-            if (nextStatus && statusByStep[ev.stepId] !== nextStatus) {
+            if (ev.sequence === undefined || ev.sequence <= cursor) continue
+            cursor = ev.sequence
+            const nextStatus = STATUS_AFTER[ev.type]
+            if (ev.stepId && nextStatus && statusByStep[ev.stepId] !== nextStatus) {
               statusByStep[ev.stepId] = nextStatus
               changed = true
             }

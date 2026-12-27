@@ -81,6 +81,8 @@ export interface WorkflowInvocation {
   idempotencyKey?: string
   runId?: string
   status: "admitted" | "running" | "completed" | "rejected"
+  /** How the run ended. Set with `completed`, and outlives the run's own history. */
+  outcome?: import("./visual").RunStatus
   dependencyLock?: WorkflowDependencyLock
   retryOfRunId?: string
   retryMode?: WorkflowRetryMode

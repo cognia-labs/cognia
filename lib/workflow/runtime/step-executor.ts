@@ -32,12 +32,17 @@ import { validateNodeParams } from "@/lib/workflow/nodes/validate-params"
 import { nodeCatalogEntry } from "@/lib/workflow/nodes/catalog"
 import { keepItemExpressions, withItemScope } from "@/lib/workflow/nodes/shared/item-expressions"
 import { validateAgainstJsonSchema } from "@/lib/workflow/nodes/ai/schema-validate"
+import { setDeadlineTimer } from "@/lib/utils/long-timer"
+import { decisionInOutput, outputHandlesFor } from "@/lib/workflow/editor/node-handles"
+import { endsRun, StepRecordError } from "./run-stop"
 
 export interface RunStepInput {
   workflow: VisualWorkflow
   node: WorkflowNode
   trigger: TriggerEvent
   upstream: Record<string, unknown>
+  /** What arrived over the step's own connections, where that is not `upstream`. */
+  inputs?: Record<string, unknown>
   runId: string
   signal: AbortSignal
   cache: IdempotencyCache
@@ -104,9 +109,10 @@ export interface StepExecution {
 }
 
 /**
- * How long a timed-out attempt may take to honour its abort before the step
- * counts as having an unknown outcome. Until the executor has actually
- * stopped, starting the next attempt would run the same node twice at once.
+ * How long an attempt that was told to stop (its deadline passed, the run was
+ * cancelled) may take to end before its outcome counts as unknown. Until the
+ * executor has actually ended, the next attempt, or the next run waiting for
+ * this one's slot, could work on the same thing at the same time.
  */
 let stopConfirmGraceMs = 5_000
 
@@ -116,39 +122,42 @@ export function __setStopConfirmGraceMsForTesting(ms: number | null): void {
 }
 
 /**
- * A timed-out attempt that would not stop. Its executor may still complete a
- * side effect, so the step must not be retried automatically: the error is
+ * An attempt that would not stop when told to. Its executor may still complete
+ * a side effect, so the step must not be retried automatically: the error is
  * non-retryable and names the condition for the run history.
  */
 export class StepOutcomeUnknownError extends Error {
   readonly code = "step_outcome_unknown" as const
   readonly retryable = false
 
-  constructor(node: WorkflowNode, cause: unknown, graceMs: number) {
+  constructor(node: WorkflowNode, cause: Error, graceMs: number) {
     super(
-      `Step ${node.id} (${node.type}) did not stop within ${graceMs}ms of its timeout, so its ` +
-        `outcome is unknown and it was not retried: ${cause instanceof Error ? cause.message : String(cause)}`,
+      `Step ${node.id} (${node.type}) did not stop within ${graceMs}ms of being told to, so its ` +
+        `outcome is unknown and it was not retried: ${cause.message}`,
       { cause }
     )
     this.name = "StepOutcomeUnknownError"
   }
 }
 
-function settlesWithin(settled: Promise<void>, ms: number, signal: AbortSignal): Promise<boolean> {
-  return new Promise((resolve) => {
-    let done = false
-    const finish = (value: boolean) => {
-      if (done) return
-      done = true
-      clearTimeout(timer)
-      signal.removeEventListener("abort", onAbort)
-      resolve(value)
+/** Writes of a completion before the run gives up on recording it. */
+const RECORD_ATTEMPTS = 3
+const RECORD_RETRY_MS = 100
+
+/** Repeat only the write: the work behind it is already done. */
+export async function recordCompletion(
+  node: WorkflowNode,
+  write: () => Promise<unknown>
+): Promise<void> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await write()
+      return
+    } catch (error) {
+      if (attempt >= RECORD_ATTEMPTS) throw new StepRecordError(node, error)
+      await new Promise((resolve) => setTimeout(resolve, RECORD_RETRY_MS * attempt))
     }
-    const onAbort = () => finish(false)
-    const timer = setTimeout(() => finish(false), ms)
-    signal.addEventListener("abort", onAbort, { once: true })
-    void settled.then(() => finish(true))
-  })
+  }
 }
 
 export class InvalidNodeParamsError extends Error {
@@ -235,6 +244,73 @@ function newStepExecutionId(): string {
   return `wf-step_${nanoid()}`
 }
 
+/** Pinned data that stands in for a routing step without naming its route. */
+export class PinnedRouteMissingError extends Error {
+  readonly code = "pinned_route_missing" as const
+  readonly retryable = false
+
+  constructor(node: WorkflowNode, routes: readonly string[]) {
+    super(
+      `The pinned data of step ${node.id} (${node.type}) does not say which branch to take ` +
+        `(${routes.join(", ")}). Pin a result of the step again, or unpin it.`
+    )
+    this.name = "PinnedRouteMissingError"
+  }
+}
+
+/** The route the pinned output of a step stands for; throws when it names none. */
+function pinnedRouting(workflow: VisualWorkflow, node: WorkflowNode, output: unknown) {
+  const shape = { kind: node.type, params: node.data.params }
+  const decision = decisionInOutput(shape, output)
+  const routes = outputHandlesFor(shape)?.map((handle) => handle.id)
+  if (
+    routes &&
+    (decision === undefined || !routes.includes(decision)) &&
+    workflow.edges.some((edge) => edge.source === node.id)
+  )
+    throw new PinnedRouteMissingError(node, routes)
+  return decision !== undefined ? { decision } : {}
+}
+
+/**
+ * The result a step (or a loop as a whole) already has: remembered from this
+ * run, or pinned by an editor run. A pinned value stands in for the execution,
+ * so downstream steps and the data view see it and the run timeline records a
+ * normal started/completed pair. `undefined` when the step has to run.
+ */
+export async function resultWithoutRunning(
+  input: Pick<
+    RunStepInput,
+    "workflow" | "node" | "cache" | "logger" | "honorPinData" | "iterationMeta"
+  > & { cacheKey: string }
+): Promise<StepExecution | undefined> {
+  const { workflow, node, cache, cacheKey, logger } = input
+  if (cache.has(cacheKey)) {
+    return { output: cache.get(cacheKey), ...cache.routing(cacheKey), fromCache: true }
+  }
+  const pins = input.honorPinData ? workflow.pinData : undefined
+  if (!pins || !Object.hasOwn(pins, node.id)) return undefined
+  const output = pins[node.id]
+  const meta: StepEventMeta = { ...input.iterationMeta, stepExecutionId: newStepExecutionId() }
+  let routing: ReturnType<typeof pinnedRouting>
+  try {
+    routing = pinnedRouting(workflow, node, output)
+  } catch (err) {
+    await logger.stepFailed(node.id, { ...describeStepError(err), retryable: false }, meta)
+    throw err
+  }
+  await logger.stepStarted(node.id, { pinned: true }, meta)
+  cache.set(cacheKey, output, routing)
+  const stepKey = cache.keyFor(cacheKey)
+  await recordCompletion(node, () =>
+    logger.stepCompleted(node.id, output, meta, {
+      ...routing,
+      ...(stepKey !== node.id ? { cacheKey: stepKey } : {}),
+    })
+  )
+  return { output, ...routing, fromCache: false }
+}
+
 export async function runStep(input: RunStepInput): Promise<StepExecution> {
   const { node, runId, cache, signal, logger } = input
   /**
@@ -251,35 +327,12 @@ export async function runStep(input: RunStepInput): Promise<StepExecution> {
   const retryPolicy = resolveStepRetryPolicy(node, input.retryPolicy)
   const cacheKey = input.cacheKey ?? node.id
 
-  if (cache.has(cacheKey)) {
-    const routing = cache.routing(cacheKey)
-    return {
-      output: cache.get(cacheKey),
-      ...(routing?.decision !== undefined ? { decision: routing.decision } : {}),
-      ...(routing?.route !== undefined ? { route: routing.route } : {}),
-      fromCache: true,
-    }
-  }
+  const settled = await resultWithoutRunning({ ...input, cacheKey })
+  if (settled) return settled
   // The memo key rides on the completion only when it is not the bare node id
   // (loop bodies, nested loops), so hydration can rebuild exactly this key.
   const stepKey = cache.keyFor(cacheKey)
   const replayKey = stepKey !== node.id ? { cacheKey: stepKey } : {}
-
-  // Pin-data short-circuit (editor manual runs only). The pinned value stands
-  // in for the executor's output so downstream nodes + the data view see it,
-  // and the run timeline records a normal started/completed pair.
-  if (
-    input.honorPinData &&
-    input.workflow.pinData &&
-    Object.prototype.hasOwnProperty.call(input.workflow.pinData, node.id)
-  ) {
-    const pinned = input.workflow.pinData[node.id]
-    const meta: StepEventMeta = { ...input.iterationMeta, stepExecutionId: newStepExecutionId() }
-    await logger.stepStarted(node.id, { pinned: true }, meta)
-    cache.set(cacheKey, pinned)
-    await logger.stepCompleted(node.id, pinned, meta, replayKey)
-    return { output: pinned, fromCache: false }
-  }
 
   // Feature modules contribute their node families lazily (ADR-0250 §14
   // `workflowNodes`); they are registered before any lookup.
@@ -369,6 +422,7 @@ export async function runStep(input: RunStepInput): Promise<StepExecution> {
     // resolves to nothing at run time.
     ...(node.data.credentialRefs ? { credentialRefs: node.data.credentialRefs } : {}),
     upstream,
+    ...(input.inputs ? { inputs: input.inputs } : {}),
     trigger: input.trigger,
     signal,
     log: (level, message, payload) => void logger.log(level, message, payload, node.id),
@@ -437,141 +491,116 @@ export async function runStep(input: RunStepInput): Promise<StepExecution> {
     ctx.emitCommentary = (delta) => commentarySink.push(delta)
     ctx.reportUsage = (usage) =>
       void logger.stepUsage(node.id, { ...usage, stepExecutionId }, executionMeta)
-    let executionSettled = false
-    let markSettled!: () => void
-    const attemptSettled = new Promise<void>((resolve) => {
-      markSettled = resolve
-    })
-    try {
-      const result = await runWithTimeout(
-        reg.timeoutMs ?? input.workflow.settings.timeoutMs,
-        signal,
-        async (attemptSignal) => {
-          try {
-            const attemptContext: StepExecutionContext = {
-              ...ctx,
-              signal: attemptSignal,
-              log: (level, message, payload) =>
-                void logger.log(level, message, payload, node.id, executionMeta),
-            }
-            return OPAQUE_WORKFLOW_NODES.has(node.type)
-              ? await executeWorkflowEgress(
-                  attemptContext,
-                  node.type.startsWith("action.terminal.") ||
-                    node.type === "action.system.terminal",
-                  reg.execute
-                )
-              : await reg.execute(attemptContext)
-          } finally {
-            executionSettled = true
-            markSettled()
-          }
+    const outcome = await runAttempt(
+      node,
+      reg.timeoutMs ?? input.workflow.settings.timeoutMs,
+      signal,
+      async (attemptSignal) => {
+        const attemptContext: StepExecutionContext = {
+          ...ctx,
+          signal: attemptSignal,
+          log: (level, message, payload) =>
+            void logger.log(level, message, payload, node.id, executionMeta),
         }
-      )
-      sink.final()
-      commentarySink.final()
-      const exec: StepExecution = {
-        output: result.output,
-        decision: result.decision,
-        fromCache: false,
+        return OPAQUE_WORKFLOW_NODES.has(node.type)
+          ? executeWorkflowEgress(
+              attemptContext,
+              node.type.startsWith("action.terminal.") || node.type === "action.system.terminal",
+              reg.execute
+            )
+          : reg.execute(attemptContext)
       }
-      // Forward any executor-supplied logs into the durable event log
-      // BEFORE the step_completed marker so timeline order is correct.
-      if (result.logs?.length) {
-        for (const l of result.logs) {
-          await logger.log(l.level, l.message, l.payload, node.id, executionMeta)
-        }
-      }
+    )
+    sink.final()
+    commentarySink.final()
+
+    if (outcome.ok) {
+      const result = outcome.value
       if (!result.putOff) cache.set(cacheKey, result.output, { decision: result.decision })
       if (breaker) recordCircuitSuccess(input.workflow.id, node.id)
-      // The decision is written WITH the output: a resume that replays this
-      // step must route exactly as this execution did.
-      await logger.stepCompleted(node.id, result.output, executionMeta, {
-        // Work put off is recorded under a key no later pass looks up.
-        ...(result.putOff ? { cacheKey: `${stepKey}#put-off` } : replayKey),
-        ...(result.decision !== undefined ? { decision: result.decision } : {}),
-      })
-      return exec
-    } catch (caught) {
-      let err = caught
-      sink.final()
-      commentarySink.final()
-      // A timeout rejects as soon as the deadline passes, but an executor that
-      // ignores its abort signal is still running. Retrying now would overlap
-      // two executions of the same node, so a retry waits for this attempt to
-      // actually stop, and gives up retrying when it does not.
-      if (
-        !executionSettled &&
-        !signal.aborted &&
-        attempt < retryPolicy.attempts &&
-        reg.retryable !== false &&
-        isRetryableError(err)
-      ) {
-        executionSettled = await settlesWithin(attemptSettled, stopConfirmGraceMs, signal)
-        if (!executionSettled) err = new StepOutcomeUnknownError(node, err, stopConfirmGraceMs)
-      }
-      if (node.type === "action.team.task.dispatch") {
-        try {
-          const { loadTeamWorkflowNodes } =
-            await import("@/lib/workflow/nodes/teams/team-runtime-port")
-          const team = await loadTeamWorkflowNodes(node.type)
-          if (!team.assertDispatchRetry) throw new Error("stop_unconfirmed")
-          await team.assertDispatchRetry(ctx, executionSettled)
-          if (!executionSettled) throw new Error("stop_unconfirmed")
-        } catch (refusal) {
-          err = Object.assign(new Error("stop_unconfirmed", { cause: refusal }), {
-            name: "NeedsHumanError",
-            retryable: false,
-            needsHuman: true,
-          })
-        }
-      }
-      if (isLeaseLostError(err)) {
-        // Another executor owns this run now; never pollute its event log or
-        // trip the circuit breaker from a fenced-off process.
-        throw err
-      }
-      const message = err instanceof Error ? err.message : String(err)
-      const retryable = reg.retryable !== false && isRetryableError(err)
-      const lastAttempt = attempt >= retryPolicy.attempts
-      // The durable log gets the redacted, bounded detail; the thrown error
-      // keeps its original message for the caller.
-      const detail = describeStepError(err)
-      await logger.stepFailed(node.id, { ...detail, retryable }, executionMeta)
-
-      if (!retryable || lastAttempt) {
-        // Terminal failure for this node — feed the breaker so a repeatedly
-        // failing node eventually trips and fail-fasts on the next run.
-        if (breaker) recordCircuitFailure(input.workflow.id, node.id, breaker)
-        const thrown = err instanceof Error ? err : new Error(message)
-        failedExecutionMeta.set(thrown, executionMeta)
-        throw thrown
-      }
-
-      const delay = computeBackoffMs(retryPolicy, attempt)
-      await logger.stepRetrying(
-        node.id,
-        {
-          attempt,
-          maxAttempts: retryPolicy.attempts,
-          delayMs: delay,
-          error: detail.message,
-        },
-        executionMeta
+      await recordCompletion(node, () =>
+        // Enqueued together, so they land in one transaction: the executor's
+        // own logs first, then the completion they belong to.
+        Promise.all([
+          ...(result.logs ?? []).map((entry) =>
+            logger.log(entry.level, entry.message, entry.payload, node.id, executionMeta)
+          ),
+          // The decision is written WITH the output: a resume that replays this
+          // step must route exactly as this execution did.
+          logger.stepCompleted(node.id, result.output, executionMeta, {
+            // Work put off is recorded under a key no later pass looks up.
+            ...(result.putOff ? { cacheKey: `${stepKey}#put-off` } : replayKey),
+            ...(result.decision !== undefined ? { decision: result.decision } : {}),
+          }),
+        ])
       )
-      await logger.log(
-        "warn",
-        `step ${node.id} failed (attempt ${attempt}/${retryPolicy.attempts}); retrying in ${delay}ms`,
-        { error: detail.message },
-        node.id,
-        executionMeta
-      )
-      await wait(delay, signal)
+      return { output: result.output, decision: result.decision, fromCache: false }
     }
+
+    let err = outcome.error
+    if (isLeaseLostError(err)) {
+      // Another executor owns this run now; never pollute its event log or
+      // trip the circuit breaker from a fenced-off process.
+      throw err
+    }
+    if (node.type === "action.team.task.dispatch") {
+      const stopped = !(err instanceof StepOutcomeUnknownError)
+      try {
+        const { loadTeamWorkflowNodes } =
+          await import("@/lib/workflow/nodes/teams/team-runtime-port")
+        const team = await loadTeamWorkflowNodes(node.type)
+        if (!team.assertDispatchRetry) throw new Error("stop_unconfirmed")
+        await team.assertDispatchRetry(ctx, stopped)
+        if (!stopped) throw new Error("stop_unconfirmed")
+      } catch (refusal) {
+        err = Object.assign(new Error("stop_unconfirmed", { cause: refusal }), {
+          name: "NeedsHumanError",
+          retryable: false,
+          needsHuman: true,
+        })
+      }
+    }
+    const message = err instanceof Error ? err.message : String(err)
+    const retryable = reg.retryable !== false && isRetryableError(err)
+    const lastAttempt = attempt >= retryPolicy.attempts
+    // The durable log gets the redacted, bounded detail; the thrown error
+    // keeps its original message for the caller.
+    const detail = describeStepError(err)
+    await logger.stepFailed(node.id, { ...detail, retryable }, executionMeta)
+
+    if (!retryable || lastAttempt) {
+      // Terminal failure for this node — feed the breaker so a repeatedly
+      // failing node eventually trips and fail-fasts on the next run.
+      if (breaker) recordCircuitFailure(input.workflow.id, node.id, breaker)
+      const thrown = err instanceof Error ? err : new Error(message)
+      failedExecutionMeta.set(thrown, executionMeta)
+      throw thrown
+    }
+
+    const delay = computeBackoffMs(retryPolicy, attempt)
+    await logger.stepRetrying(
+      node.id,
+      {
+        attempt,
+        maxAttempts: retryPolicy.attempts,
+        delayMs: delay,
+        error: detail.message,
+      },
+      executionMeta
+    )
+    await logger.log(
+      "warn",
+      `step ${node.id} failed (attempt ${attempt}/${retryPolicy.attempts}); retrying in ${delay}ms`,
+      { error: detail.message },
+      node.id,
+      executionMeta
+    )
+    await wait(delay, signal)
   }
 }
 
 function isRetryableError(err: unknown): boolean {
+  if (endsRun(err)) return false
   if (err instanceof Error) {
     const tagged = (err as Error & { retryable?: boolean }).retryable
     if (typeof tagged === "boolean") return tagged
@@ -593,67 +622,88 @@ function computeBackoffMs(policy: WorkflowRetryPolicy, attempt: number): number 
   return raw
 }
 
-async function runWithTimeout<T>(
+type AttemptOutcome<T> = { ok: true; value: T } | { ok: false; error: unknown }
+
+/**
+ * Run one attempt to its actual end.
+ *
+ * A deadline or a stopped run only asks the executor to stop. What the attempt
+ * did is decided by how it ends, so this waits a moment for that: an executor
+ * that finished its work after being asked has succeeded, and one that does
+ * not end in time leaves an unknown outcome. A lost lease is not waited for;
+ * the run's next owner is already driving it.
+ */
+async function runAttempt<T>(
+  node: WorkflowNode,
   timeoutMs: number,
   outer: AbortSignal,
-  fn: (signal: AbortSignal) => Promise<T>
-): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const ac = new AbortController()
-    let settled = false
-    let timer: ReturnType<typeof setTimeout> | undefined
+  execute: (signal: AbortSignal) => Promise<T>
+): Promise<AttemptOutcome<T>> {
+  const stopReason = (): Error =>
+    isLeaseLostError(outer.reason)
+      ? outer.reason
+      : Object.assign(new Error("Workflow run aborted"), { name: "AbortError" })
+  if (outer.aborted) return { ok: false, error: stopReason() }
 
-    const cleanup = () => {
-      if (timer) clearTimeout(timer)
-      outer.removeEventListener("abort", onAbort)
-    }
-    const settle = (outcome: { value: T } | { error: unknown }) => {
-      if (settled) return
-      settled = true
-      cleanup()
-      if ("value" in outcome) resolve(outcome.value)
-      else reject(outcome.error instanceof Error ? outcome.error : new Error(String(outcome.error)))
-    }
-    const onAbort = () => {
-      const reason = outer.reason
-      const err = isLeaseLostError(reason)
-        ? reason
-        : Object.assign(new Error("Workflow run aborted"), { name: "AbortError" })
-      ac.abort(err)
-      settle({ error: err })
-    }
+  const ac = new AbortController()
+  const execution: Promise<AttemptOutcome<T>> = Promise.resolve()
+    .then(() => execute(ac.signal))
+    .then(
+      (value) => ({ ok: true as const, value }),
+      (error: unknown) => ({ ok: false as const, error })
+    )
+  let toldToStop!: (reason: Error) => void
+  const interruption = new Promise<Error>((resolve) => (toldToStop = resolve))
+  const interrupt = (reason: Error) => {
+    ac.abort(reason)
+    toldToStop(reason)
+  }
+  const onAbort = () => interrupt(stopReason())
+  outer.addEventListener("abort", onAbort, { once: true })
+  const cancelDeadline =
+    timeoutMs > 0
+      ? setDeadlineTimer(Date.now() + timeoutMs, () =>
+          interrupt(
+            Object.assign(new Error(`Step exceeded timeout (${timeoutMs}ms)`), {
+              name: "TimeoutError",
+            })
+          )
+        )
+      : undefined
 
-    if (outer.aborted) {
-      onAbort()
-      return
+  let graceTimer: ReturnType<typeof setTimeout> | undefined
+  try {
+    const ended = await Promise.race([execution, interruption])
+    if (!(ended instanceof Error)) return ended
+    if (isLeaseLostError(ended)) return { ok: false, error: ended }
+    const graceMs = stopConfirmGraceMs
+    const late = await Promise.race([
+      execution,
+      new Promise<undefined>((resolve) => {
+        graceTimer = setTimeout(() => resolve(undefined), graceMs)
+      }),
+    ])
+    if (late?.ok) return late
+    return {
+      ok: false,
+      error: late ? ended : new StepOutcomeUnknownError(node, ended, graceMs),
     }
-    outer.addEventListener("abort", onAbort, { once: true })
-    if (timeoutMs > 0) {
-      timer = setTimeout(() => {
-        const err = new Error(`Step exceeded timeout (${timeoutMs}ms)`)
-        err.name = "TimeoutError"
-        ac.abort(err)
-        settle({ error: err })
-      }, timeoutMs)
-    }
-    Promise.resolve()
-      .then(() => fn(ac.signal))
-      .then(
-        (value) => settle({ value }),
-        (error) => settle({ error })
-      )
-  })
+  } finally {
+    if (graceTimer) clearTimeout(graceTimer)
+    cancelDeadline?.()
+    outer.removeEventListener("abort", onAbort)
+  }
 }
 
 function wait(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     if (signal.aborted) return reject(new Error("Workflow run aborted"))
-    const t = setTimeout(() => {
+    const cancelTimer = setDeadlineTimer(Date.now() + ms, () => {
       signal.removeEventListener("abort", onAbort)
       resolve()
-    }, ms)
+    })
     const onAbort = () => {
-      clearTimeout(t)
+      cancelTimer()
       reject(new Error("Workflow run aborted"))
     }
     signal.addEventListener("abort", onAbort, { once: true })

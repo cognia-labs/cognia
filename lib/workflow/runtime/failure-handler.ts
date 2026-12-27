@@ -4,7 +4,7 @@
  * When a run fails terminally (retries exhausted / errorPolicy resolves to
  * stop with no handled branch), the orchestrator calls {@link runCatchHandlers}
  * to execute every top-level `flow.catch` node + its downstream as a recovery
- * phase. Each catch node runs as its OWN sub-run (via `runFromStep`), so the
+ * phase. Each catch node runs as its OWN sub-run (`startStepId`), so the
  * recovery path reuses the full step machinery (retry, events, secrets) without
  * re-implementing orchestration. The error envelope is injected through the
  * synthetic trigger's `$catch` payload; the `flow.catch` executor surfaces it
@@ -17,7 +17,7 @@
 import type { VisualWorkflow, WorkflowNode } from "@cognia/plugin-contract/types/workflow/visual"
 import { createGraphScope } from "@/lib/workflow/definition/graph-scope"
 import type { SecretResolver } from "./secret-resolver"
-import { runFromStep } from "./run-from-step"
+import { runWorkflow } from "./orchestrator"
 
 export interface RunFailureError {
   /** Node id that originated the terminal failure. */
@@ -51,10 +51,9 @@ export async function runCatchHandlers(input: {
   const catches = findCatchNodes(input.workflow)
   const runIds: string[] = []
   for (const node of catches) {
-    const result = await runFromStep({
+    const result = await runWorkflow({
       workflow: input.workflow,
       startStepId: node.id,
-      seedOutputs: {},
       trigger: {
         workflowId: input.workflow.id,
         kind: "trigger.manual",

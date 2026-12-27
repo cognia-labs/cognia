@@ -23,13 +23,14 @@ export async function getLatestRunOutputs(
   options?: LatestRunOutputsOptions
 ): Promise<Record<string, unknown>> {
   if (!workflowId) return {}
-  const rows = await getDb()
-    .workflowRuns.where("[workflowId+startedAt]")
-    .between([workflowId, 0], [workflowId, Number.POSITIVE_INFINITY])
-    .reverse()
-    .limit(options?.anyStatus ? 1 : 5)
-    .toArray()
-  const run = options?.anyStatus ? rows[0] : rows.find((r) => r.status === "succeeded")
-  if (!run) return {}
-  return readStepOutputs(run.id)
+  const { workflowRuns } = getDb()
+  const latest = options?.anyStatus
+    ? workflowRuns
+        .where("[workflowId+startedAt]")
+        .between([workflowId, 0], [workflowId, Number.POSITIVE_INFINITY])
+    : workflowRuns
+        .where("[workflowId+status+startedAt]")
+        .between([workflowId, "succeeded", 0], [workflowId, "succeeded", Number.POSITIVE_INFINITY])
+  const runId = (await latest.reverse().limit(1).primaryKeys())[0]
+  return runId ? readStepOutputs(runId) : {}
 }

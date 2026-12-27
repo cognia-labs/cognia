@@ -4,19 +4,25 @@
  * remote-control `workflow.cancel`).
  *
  * Cancellation commits its fence before acknowledging or signalling:
- *  1. A live foreign lease receives `cancelRequestedAt`; its heartbeat or
- *     recovery driver honors the marker without starting more work.
- *  2. A locally owned or unleased row becomes durably cancelled, then a live
- *     local controller is aborted so the orchestrator releases its resources.
- *  3. With no live controller, notify companions of the soft-cancelled row.
+ *  1. A run somebody drives receives `cancelRequestedAt`: this process when it is
+ *     live here, another one that holds a live lease. It stays `running` until
+ *     its driver has stopped its steps and commits `cancelled`, so neither the
+ *     next run in the queue nor a person reading "cancelled" gets ahead of a
+ *     step that is still writing. A local driver is aborted at once; a remote
+ *     one honors the marker at its next heartbeat.
+ *  2. A run nobody drives becomes durably cancelled here, with its waits and its
+ *     invocation, and companions are told.
  * Atomic admission and terminal outcome writes preserve either fence.
  */
 
 import { getDb } from "@/lib/db/schema"
 import { trackEvent } from "@/lib/telemetry/events/track-event"
 import type { WorkflowRunRow } from "@cognia/plugin-contract/types/workflow/visual"
-import { enqueueRunEvent, isFormalProductionWorkflowRun, workflowRunSamplingKey } from "./event-log"
-import { requestCancelRun } from "./run-cancel-registry"
+import { settleRunInvocation } from "@/lib/db/workflow-invocations"
+import { announceEndedWaitpoints, cancelRunWaitpoints } from "@/lib/db/workflow-waitpoints"
+import type { WorkflowWaitpoint } from "@cognia/plugin-contract/types/workflow/waitpoint"
+import { appendEvent, isFormalProductionWorkflowRun, workflowRunSamplingKey } from "./event-log"
+import { isRunLive, requestCancelRun } from "./run-cancel-registry"
 import { getExecutorId } from "./run-lease"
 import { notifyCompanionsOfRunState } from "./companion-run-events"
 import { drainWorkflowRunQueue } from "./run-queue"
@@ -27,7 +33,7 @@ export type CancelRunMode = "aborted" | "lease-signalled" | "soft-cancelled" | "
 
 export interface CancelRunResult {
   cancelled: boolean
-  /** True when the run was aborted live in this process. */
+  /** True when this process drives the run and told it to stop. */
   live: boolean
   mode: CancelRunMode
 }
@@ -35,21 +41,27 @@ export interface CancelRunResult {
 export async function cancelWorkflowRun(runId: string, reason: string): Promise<CancelRunResult> {
   const db = getDb()
   const now = Date.now()
-  // Commit the cancellation fence before acknowledging it. Outcome writes,
-  // startup admission, and invocation quota settlement share this transaction,
-  // so neither can revive a cancelled run or leak App concurrency quota
-  // (WT-01, WTA-13).
-  const selected = await db.transaction("rw", db.workflowRuns, db.workflowInvocations, async () => {
+  let endedWaits: WorkflowWaitpoint[] = []
+  const tables = [
+    db.workflowRuns,
+    db.workflowInvocations,
+    db.workflowRunEvents,
+    db.workflowWaitpoints,
+  ]
+  // Outcome writes, startup admission, and invocation quota settlement share
+  // this transaction, so neither can revive a cancelled run or leak App
+  // concurrency quota (WT-01, WTA-13).
+  const selected = await db.transaction("rw", tables, async () => {
     const row = await db.workflowRuns.get(runId)
     if (!row || TERMINAL_RUN_STATUSES.has(row.status)) return undefined
     const foreignLease = Boolean(
       row.lease && row.lease.expiresAt > now && row.lease.ownerId !== getExecutorId()
     )
-    if (foreignLease) {
+    if (foreignLease || isRunLive(runId)) {
       await db.workflowRuns.update(runId, {
         cancelRequestedAt: row.cancelRequestedAt ?? now,
       })
-      return { row, foreignLease: true as const }
+      return { row, driven: true as const }
     }
     const cancelled: WorkflowRunRow = {
       ...row,
@@ -62,44 +74,31 @@ export async function cancelWorkflowRun(runId: string, reason: string): Promise<
     delete cancelled.lease
     delete cancelled.queuedAt
     await db.workflowRuns.put(cancelled)
-    const invocationId = row.executionBinding?.invocationId
-    if (invocationId) {
-      const invocation = await db.workflowInvocations.get(invocationId)
-      if (invocation && (invocation.status === "admitted" || invocation.status === "running")) {
-        await db.workflowInvocations.update(invocationId, {
-          status: "completed",
-          updatedAt: now,
-        })
-      }
-    }
-    return { row, foreignLease: false as const }
+    // A run no executor ever started intentionally stays event-free.
+    if (row.attempt) await appendEvent({ runId, type: "run_cancelled", payload: { reason } })
+    endedWaits = await cancelRunWaitpoints(runId, now)
+    await settleRunInvocation(cancelled, now)
+    return { row, driven: false as const }
   })
   if (!selected) return { cancelled: false, live: false, mode: "noop" }
-  const live = requestCancelRun(runId, reason)
-  if (!selected.foreignLease) {
-    // Only the writer that atomically transitioned the run to terminal
-    // `cancelled` emits the terminal cancellation event (WT-01). Foreign lease
-    // holders emit it once they actually honor `cancelRequestedAt` and commit.
-    // For a live local run that already started, also append `run_cancelled`
-    // to its durable event log; runs cancelled before any executor started
-    // intentionally stay event-free.
-    if (live) {
-      await enqueueRunEvent({ runId, type: "run_cancelled", payload: { reason } }).catch(
-        () => undefined
-      )
-    }
-    if (isFormalProductionWorkflowRun(selected.row)) {
-      const durationMs = Math.max(0, now - selected.row.startedAt)
-      void trackEvent(
-        "workflow.run.cancelled",
-        { runId, durationMs },
-        { correlationSamplingKey: workflowRunSamplingKey(runId) }
-      )
-    }
-    void drainWorkflowRunQueue(selected.row.workflowId).catch(() => undefined)
+  if (selected.driven) {
+    // Whoever drives the run commits its end, reports it and frees its slot.
+    return requestCancelRun(runId, reason)
+      ? { cancelled: true, live: true, mode: "aborted" }
+      : { cancelled: true, live: false, mode: "lease-signalled" }
   }
-  if (live) return { cancelled: true, live: true, mode: "aborted" }
-  if (selected.foreignLease) return { cancelled: true, live: false, mode: "lease-signalled" }
+  // Only the writer that transitioned the run to terminal `cancelled` emits the
+  // terminal cancellation event (WT-01).
+  if (isFormalProductionWorkflowRun(selected.row)) {
+    const durationMs = Math.max(0, now - selected.row.startedAt)
+    void trackEvent(
+      "workflow.run.cancelled",
+      { runId, durationMs },
+      { correlationSamplingKey: workflowRunSamplingKey(runId) }
+    )
+  }
+  await announceEndedWaitpoints(endedWaits)
+  void drainWorkflowRunQueue(selected.row.workflowId).catch(() => undefined)
   void notifyCompanionsOfRunState({
     runId,
     workflowId: selected.row.workflowId,

@@ -161,7 +161,7 @@ export async function agentTeamRunStatus(
     const run = all.find((r) => isSynthesizedTeamRunPayload(r.triggerPayload, teamId))
     if (!run) return { ok: true }
 
-    const rows = await db.workflowRunEvents.where("runId").equals(run.id).sortBy("ts")
+    const rows = await db.workflowRunEvents.where("runId").equals(run.id).sortBy("sequence")
     const events = rows
       .filter((e) => e.ts > sinceTs)
       .map((e) => {

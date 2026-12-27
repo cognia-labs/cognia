@@ -1,38 +1,24 @@
 /**
- * Per-node failure semantics (Dify/n8n parity) and the edges a settled step
- * follows — pure resolution shared by the top-level orchestrator and the
- * loop-container subgraph.
+ * What a run does with a failed step, and the edges a settled step follows:
+ * one rule for the top level and for the body of a loop, so moving steps into a
+ * loop does not change how their failures are handled.
  *
  * A node's `data.errorHandling.onError` wins over the workflow-level
  * `settings.errorPolicy`; absent (or "fail", or set on a kind that doesn't
- * support error handling) → `mode: null` and the caller keeps the legacy
- * workflow-level behavior unchanged.
+ * support error handling) leaves the failure to the workflow's policy.
  *
- * Semantics note: per-node "continue" RUNS downstream with an error-shaped
- * output (n8n behavior) — the OPPOSITE of the legacy workflow-level
- * "continue", which skips the failed node's downstream. Both are locked by
- * orchestrator tests.
+ * Per-node "continue" RUNS downstream with an error-shaped output (n8n
+ * behavior), the OPPOSITE of the workflow-level "continue", which skips the
+ * failed node's downstream. Both are locked by orchestrator tests.
  */
 
-import type { WorkflowEdge, WorkflowNode } from "@cognia/plugin-contract/types/workflow/visual"
+import type {
+  VisualWorkflow,
+  WorkflowEdge,
+  WorkflowNode,
+} from "@cognia/plugin-contract/types/workflow/visual"
+import type { StepRouting } from "@/lib/durable/idempotency"
 import { outputHandlesFor, supportsErrorHandling } from "@/lib/workflow/editor/node-handles"
-
-export interface NodeFailureResolution {
-  /** null → defer to the legacy workflow-level errorPolicy handling. */
-  mode: "continue" | "errorBranch" | "defaultValue" | null
-  /** Only set for mode "defaultValue". */
-  defaultValue?: unknown
-}
-
-export function resolveNodeFailure(node: WorkflowNode): NodeFailureResolution {
-  const onError = node.data.errorHandling?.onError
-  if (!onError || onError === "fail") return { mode: null }
-  if (!supportsErrorHandling(node.type)) return { mode: null }
-  if (onError === "defaultValue") {
-    return { mode: "defaultValue", defaultValue: node.data.errorHandling?.defaultValue }
-  }
-  return { mode: onError }
-}
 
 /**
  * The error-shaped step output substituted for "continue" / "errorBranch"
@@ -48,6 +34,41 @@ export function buildErrorOutput(err: unknown): {
     error: err instanceof Error ? err.message : String(err),
     errorType: err instanceof Error ? err.name : "Error",
   }
+}
+
+export interface HandledFailure {
+  /** Stands in for the step's output. */
+  output: unknown
+  routing: StepRouting
+}
+
+/**
+ * How the graph handles a failed step, or `null` when the failure goes on to
+ * whatever contains the step (the run, or the item of a loop).
+ *
+ * `itemPolicy` is set inside a loop whose author chose what a failed item does.
+ * That choice is closer to the step than the workflow's "continue", which
+ * would otherwise settle every failure before the loop sees one.
+ */
+export function handleNodeFailure(
+  node: WorkflowNode,
+  err: unknown,
+  scope: {
+    errorPolicy: VisualWorkflow["settings"]["errorPolicy"]
+    hasErrorEdge: boolean
+    itemPolicy?: boolean
+  }
+): HandledFailure | null {
+  const handling = supportsErrorHandling(node.type) ? node.data.errorHandling : undefined
+  if (handling?.onError === "continue") return { output: buildErrorOutput(err), routing: {} }
+  if (handling?.onError === "defaultValue") return { output: handling.defaultValue, routing: {} }
+  // Without an error edge there is no branch to take: never swallow the failure.
+  if (scope.hasErrorEdge && (handling?.onError === "errorBranch" || scope.errorPolicy === "branch"))
+    return { output: buildErrorOutput(err), routing: { route: "error" } }
+  // Best-effort: drop what only this step feeds, keep what other steps reach.
+  if (scope.errorPolicy === "continue" && !scope.itemPolicy)
+    return { output: undefined, routing: { route: "halt" } }
+  return null
 }
 
 /**

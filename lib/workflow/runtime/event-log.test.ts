@@ -143,7 +143,7 @@ describe("event-log ts monotonicity", () => {
     await logger.runStarted({ trigger: { kind: "trigger.manual" } })
     await logger.runCompleted({ ok: true })
     await logger.runFailed({ message: "private failure", code: "timeout" })
-    await logger.runCancelled("user stopped")
+    logger.reportOutcome("cancelled")
 
     const expectedOpts = { correlationSamplingKey: "workflow.run:run_lifecycle" }
     expect(mockTrackEvent.mock.calls).toEqual([

@@ -285,5 +285,10 @@
     "zoomIn": "放大",
     "zoomOut": "缩小",
     "fit": "适应画布"
+  },
+  "startRefused": {
+    "historyGone": "无法从这一步继续，以下步骤的结果已不存在：{steps}。",
+    "runAll": "全部重新运行",
+    "stepInLoop": "这一步在循环内按条目执行，不能单独作为起点。请从循环开始。"
   }
 }

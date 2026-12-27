@@ -24,6 +24,7 @@ export type WorkflowRunRejectionReason =
   | "workflow_not_found"
   | "workflow_invalid"
   | "step_not_found"
+  | "step_in_loop"
   | "run_not_started"
   | "invalid_request"
   | "draft_changed"

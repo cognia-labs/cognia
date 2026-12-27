@@ -110,7 +110,7 @@
       "replay": "重放",
       "replayStarted": "已开始重放",
       "replayedBadge": "已重放 ×{count}",
-      "resume": "续跑",
+      "resume": "从失败步骤继续",
       "resumeStarted": "已开始续跑",
       "showMore": "显示更多（{count}）",
       "title": "失败的运行（{count}）",
@@ -158,8 +158,8 @@
       "stop": "停止运行"
     },
     "maxConcurrency": {
-      "hint": "单次运行内并行的节点数。",
-      "label": "运行内最大节点数"
+      "hint": "针对单次运行。一个循环只算一个步骤，循环内的并行迭代数由循环自己设置。",
+      "label": "顶层步骤并行数"
     },
     "maxCostUsd": {
       "hint": "单次运行的模型花费达到此金额即停止。无法计价的步骤标记为「预算未覆盖」，不会因此停止运行。",

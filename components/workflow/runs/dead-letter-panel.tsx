@@ -8,6 +8,7 @@
  *   • Replay      → Execution Authority against the original immutable version.
  *   • Resume      → Execution Authority from the failed step, reusing the
  *                   prior run's completed outputs and skipping side effects.
+ *                   Only offered when the run failed at a step.
  *   • Dismiss     → `acknowledgeRun` — hide it from the queue.
  *
  * Replays link back via `markReplayed` so the panel can show "replayed ×N".
@@ -25,6 +26,7 @@ import { acknowledgeRun, listDeadLetters, markReplayed } from "@/lib/db/workflow
 import { retryWorkflowRun } from "@/lib/workflow/runtime/execution-authority"
 import type { WorkflowRunRow } from "@cognia/plugin-contract/types/workflow/visual"
 import { formatRunStartedAt } from "./format"
+import { startRefusalOf } from "./start-refusal"
 
 /** Failed runs shown at first, and how many each "show more" adds. */
 const DEAD_LETTERS_PAGE = 10
@@ -35,6 +37,7 @@ export interface DeadLetterPanelProps {
 
 export function DeadLetterPanel({ workflowId }: DeadLetterPanelProps) {
   const t = useTranslations("workflowEditor.runs.deadLetter")
+  const tRefused = useTranslations("workflows.runs.startRefused")
   const [limit, setLimit] = useState(DEAD_LETTERS_PAGE)
   const page = useLiveQuery(() => listDeadLetters(workflowId, limit), [workflowId, limit])
   const [busyId, setBusyId] = useState<string | null>(null)
@@ -59,12 +62,7 @@ export function DeadLetterPanel({ workflowId }: DeadLetterPanelProps) {
     }
   }
 
-  const resume = async (row: WorkflowRunRow) => {
-    const startStepId = row.error?.nodeId ?? row.lastCompletedStepId
-    if (!startStepId) {
-      await replay(row)
-      return
-    }
+  const resume = async (row: WorkflowRunRow, startStepId: string) => {
     setBusyId(row.id)
     try {
       const result = await retryWorkflowRun({
@@ -76,6 +74,13 @@ export function DeadLetterPanel({ workflowId }: DeadLetterPanelProps) {
       await markReplayed(row.id, result.runId)
       toast.success(t("resumeStarted"))
     } catch (err) {
+      const refusal = startRefusalOf(err)
+      if (refusal) {
+        toast.error(tRefused(refusal.key, refusal.params), {
+          action: { label: tRefused("runAll"), onClick: () => void replay(row) },
+        })
+        return
+      }
       toast.error(err instanceof Error ? err.message : String(err))
     } finally {
       setBusyId(null)
@@ -108,18 +113,20 @@ export function DeadLetterPanel({ workflowId }: DeadLetterPanelProps) {
               </p>
             </div>
             <div className="mt-1.5 flex items-center gap-1">
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                className="h-6 px-2 text-[11px]"
-                disabled={busyId === row.id}
-                onClick={() => void resume(row)}
-                data-testid={`dead-letter-resume-${row.id}`}
-              >
-                <RotateCcwIcon className="mr-1 size-3" aria-hidden="true" />
-                {t("resume")}
-              </Button>
+              {row.error?.nodeId ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-6 px-2 text-[11px]"
+                  disabled={busyId === row.id}
+                  onClick={() => void resume(row, row.error!.nodeId!)}
+                  data-testid={`dead-letter-resume-${row.id}`}
+                >
+                  <RotateCcwIcon className="mr-1 size-3" aria-hidden="true" />
+                  {t("resume")}
+                </Button>
+              ) : null}
               <Button
                 type="button"
                 size="sm"

@@ -1,4 +1,10 @@
-export type WorkflowWaitpointKind = "approval" | "risk_gate" | "event_wait" | "human_input"
+export type WorkflowWaitpointKind =
+  | "approval"
+  | "risk_gate"
+  | "event_wait"
+  | "human_input"
+  /** A plain wait: reaching `expiresAt` is what it was waiting for. */
+  | "timer"
 
 export type WorkflowWaitpointStatus =
   "pending" | "resolved" | "rejected" | "timed_out" | "cancelled"
@@ -12,7 +18,7 @@ export interface WorkflowWaitpointResolution {
   resolvedAt: number
 }
 
-/** Durable, single-decision checkpoint shared by approvals, risk gates, and event waits. */
+/** Durable, single-decision checkpoint shared by approvals, risk gates, and waits. */
 export interface WorkflowWaitpoint {
   id: string
   kind: WorkflowWaitpointKind

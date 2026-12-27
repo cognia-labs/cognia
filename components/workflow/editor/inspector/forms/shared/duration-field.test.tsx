@@ -10,7 +10,7 @@ const messages = {
     forms: {
       wait: {
         durationMs: {
-          units: { ms: "ms", sec: "seconds", min: "minutes", hour: "hours" },
+          units: { ms: "ms", sec: "seconds", min: "minutes", hour: "hours", day: "days" },
         },
       },
     },
@@ -35,6 +35,11 @@ describe("DurationField", () => {
   it("displays seconds for a value that divides into seconds but not minutes", () => {
     wrap(<DurationField id="d" value={5000} onChange={jest.fn()} />)
     expect(screen.getByRole("spinbutton")).toHaveValue(5)
+  })
+
+  it("displays days for a wait of whole days", () => {
+    wrap(<DurationField id="d" value={30 * 86_400_000} onChange={jest.fn()} />)
+    expect(screen.getByRole("spinbutton")).toHaveValue(30)
   })
 
   it("falls back to ms for an arbitrary value", () => {

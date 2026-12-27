@@ -6,6 +6,7 @@
  * each loop iteration keep one of these; a resumed run starts the clock again.
  */
 
+import { setDeadlineTimer } from "@/lib/utils/long-timer"
 import type { WorkflowNode } from "@cognia/plugin-contract/types/workflow/visual"
 
 /** The join gave up on branches that had not arrived. */
@@ -38,27 +39,27 @@ export interface JoinWaits {
 }
 
 export function createJoinWaits(): JoinWaits {
-  const timers = new Map<string, ReturnType<typeof setTimeout>>()
+  const cancels = new Map<string, () => void>()
   const over = new Set<string>()
   let wake: () => void = () => {}
   let next = new Promise<void>((resolve) => (wake = resolve))
 
   return {
     start(joinId, timeoutMs) {
-      if (timers.has(joinId)) return
-      timers.set(
+      if (cancels.has(joinId)) return
+      cancels.set(
         joinId,
-        setTimeout(() => {
+        setDeadlineTimer(Date.now() + timeoutMs, () => {
           over.add(joinId)
           wake()
           next = new Promise<void>((resolve) => (wake = resolve))
-        }, timeoutMs)
+        })
       )
     },
     expired: (joinId) => over.has(joinId),
     nextExpiry: () => next,
     dispose() {
-      for (const timer of timers.values()) clearTimeout(timer)
+      for (const cancel of cancels.values()) cancel()
     },
   }
 }

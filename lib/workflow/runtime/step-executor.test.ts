@@ -683,6 +683,48 @@ describe("runtime parameter and timeout integrity", () => {
     expect(peak).toBe(1)
   })
 
+  it("takes the result of an attempt that succeeds right after its deadline", async () => {
+    let effects = 0
+    registerNodeExecutor({
+      kind: "data.code",
+      typeVersion: 96,
+      execute: async (ctx: { signal: AbortSignal }) => {
+        // The write had gone out before the deadline and still lands.
+        await new Promise<void>((resolve) =>
+          ctx.signal.addEventListener("abort", () => setTimeout(resolve, 10), { once: true })
+        )
+        return { output: ++effects }
+      },
+      timeoutMs: 20,
+    })
+    const node: WorkflowNode = {
+      id: "n_landed",
+      type: "data.code",
+      typeVersion: 96,
+      position: { x: 0, y: 0 },
+      data: { label: "landed", params: { code: "return null" } },
+    }
+    const runId = "run_landed"
+    const result = await runStep({
+      workflow: { ...makeWorkflow(), nodes: [node] },
+      node,
+      trigger,
+      upstream: {},
+      runId,
+      signal: new AbortController().signal,
+      cache: await IdempotencyCache.hydrate(runId),
+      retryPolicy: { attempts: 3, backoff: "fixed", baseMs: 0 },
+      secretResolver: NoopSecretResolver,
+      logger: createRunLogger(runId),
+    })
+    expect(result.output).toBe(1)
+    expect(effects).toBe(1)
+    expect((await listRunEvents(runId)).map((event) => event.type)).toEqual([
+      "step_started",
+      "step_completed",
+    ])
+  })
+
   it("enforces a plugin node's registered JSON params schema at runtime", async () => {
     const kind = "demo.action.secure" as WorkflowNode["type"]
     const execute = jest.fn(async () => ({ output: "should not run" }))

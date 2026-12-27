@@ -9,8 +9,11 @@ describe("run-cancel-registry", () => {
     const fired = requestCancelRun("run-1", "stop it")
     expect(fired).toBe(true)
     expect(ac.signal.aborted).toBe(true)
-    // The controller is dropped after firing so a second cancel is a no-op.
-    expect(liveRunCount()).toBe(0)
+    // Its steps may still be stopping: the run stays live until its driver
+    // unregisters it, and nobody else may take it up meanwhile.
+    expect(liveRunCount()).toBe(1)
+    expect(registerRun("run-1", new AbortController())).toBe(false)
+    unregisterRun("run-1")
     expect(requestCancelRun("run-1")).toBe(false)
   })
 

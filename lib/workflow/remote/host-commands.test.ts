@@ -181,6 +181,44 @@ describe("startWorkflowPreviewRun", () => {
     expect(error.message.startsWith(WORKFLOW_RUN_REJECTED_SENTINEL)).toBe(true)
   })
 
+  it.each(["single-step", "from-step"] as const)(
+    "refuses to %s a step that only runs inside a loop",
+    async (mode) => {
+      const base = workflow()
+      const at = { position: { x: 0, y: 0 } }
+      const deps = previewDeps({
+        getWorkflow: async () =>
+          workflow({
+            nodes: [
+              ...base.nodes,
+              {
+                ...at,
+                id: "n_loop",
+                type: "flow.loop",
+                typeVersion: 2,
+                data: { label: "Loop", params: { mode: "times", times: 1 } },
+              },
+              {
+                ...at,
+                id: "n_body",
+                type: "data.template",
+                typeVersion: 1,
+                parentId: "n_loop",
+                data: { label: "Body", params: { template: "x" } },
+              },
+            ],
+          }),
+      })
+      const refused = await rejection(
+        startWorkflowPreviewRun(
+          { workflowId: "wf_preview", mode, stepId: "n_body", triggeredBy },
+          deps
+        )
+      )
+      expect(refused.reason).toBe("step_in_loop")
+    }
+  )
+
   it("refuses an invalid graph and an unknown step before starting anything", async () => {
     const deps = previewDeps({
       getWorkflow: async () =>

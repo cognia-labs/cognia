@@ -1,6 +1,7 @@
 import "../nodes/triggers"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { getDb } from "@/lib/db/schema"
+import { listRunEvents } from "@/lib/workflow/runtime/event-log"
 import { createWorkflow, updateWorkflow } from "@/lib/db/workflows"
 import { publishWorkflow } from "@/lib/workflow/publish/publish-workflow"
 import { cancelWorkflowRun } from "./cancel-run"
@@ -1136,6 +1137,28 @@ describe("ExecutionAuthority", () => {
       startStepId: "set",
       seedRunId: seed.runId,
     })
+    expect((await listRunEvents(retry.runId, "step_completed")).map((it) => it.stepId)).toEqual([
+      "set",
+    ])
+
+    // The retry recorded what it took over, so it can be retried in turn, also
+    // after the first run's log is gone. Once its own is gone too, a start in
+    // the middle has nothing to stand on and is refused before admission.
+    const again = {
+      runId: retry.runId,
+      mode: "failed-step" as const,
+      startStepId: "set",
+      operatedBy: "operator:bob",
+    }
+    await getDb().workflowRunEvents.where("runId").equals(seed.runId).delete()
+    expect((await retryWorkflowRun(again)).result.status).toBe("succeeded")
+    await getDb().workflowRunEvents.where("runId").equals(retry.runId).delete()
+    const runs = await getDb().workflowRuns.count()
+    await expect(retryWorkflowRun(again)).rejects.toMatchObject({
+      code: "seed_history_incomplete",
+      missingSteps: ["Start"],
+    })
+    expect(await getDb().workflowRuns.count()).toBe(runs)
   })
 
   it("refuses a formal retry for a legacy draft run without an immutable binding", async () => {
@@ -1484,7 +1507,7 @@ describe("ExecutionAuthority", () => {
     })
   })
 
-  it("returns a durable pending view when a completed run row was removed", async () => {
+  it("answers with how the run ended once its history was deleted, and never with pending", async () => {
     const workflow = await createWorkflow({ name: "Missing run", nodes: [], edges: [] })
     await publishWorkflow(workflow.id, 10)
     const request = {
@@ -1501,7 +1524,17 @@ describe("ExecutionAuthority", () => {
     await expect(executeDeployedWorkflow(request)).resolves.toMatchObject({
       reused: true,
       runId: first.runId,
-      result: { status: "pending" },
+      result: { status: "succeeded" },
+    })
+    // A ledger row that never recorded an outcome cannot make one up.
+    await getDb()
+      .workflowInvocations.where("id")
+      .equals(first.invocationId)
+      .modify((row) => {
+        delete row.outcome
+      })
+    await expect(executeDeployedWorkflow(request)).rejects.toMatchObject({
+      code: "invocation-history-deleted",
     })
   })
 

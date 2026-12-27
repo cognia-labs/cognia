@@ -51,7 +51,11 @@ beforeEach(async () => {
   jest.mocked(persistNativeWorkflowWaitEvent).mockReset().mockResolvedValue(undefined)
   jest.mocked(pruneNativeWorkflowWaitEvents).mockReset().mockResolvedValue(null)
   jest.mocked(recordActionReviewReceipt).mockReset().mockResolvedValue(undefined)
+  // The rows below live in the first seconds of 1970, so the clock has to as
+  // well: an event is only good for a day.
+  jest.spyOn(Date, "now").mockReturnValue(10_000)
 })
+afterEach(() => jest.restoreAllMocks())
 afterAll(dbFixture.dispose)
 
 function waitpoint(overrides: Partial<WorkflowWaitpoint> = {}): WorkflowWaitpoint {

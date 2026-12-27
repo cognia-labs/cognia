@@ -285,5 +285,10 @@
     "zoomIn": "Zoom in",
     "zoomOut": "Zoom out",
     "fit": "Fit workflow"
+  },
+  "startRefused": {
+    "historyGone": "Can't continue from this step. The results of these steps are gone: {steps}.",
+    "runAll": "Run it all again",
+    "stepInLoop": "This step runs once per item of a loop, so a run can't start at it. Start from the loop instead."
   }
 }

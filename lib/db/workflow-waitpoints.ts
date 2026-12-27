@@ -35,6 +35,7 @@ function statusFor(resolution: WorkflowWaitpointResolution): WorkflowWaitpoint["
 
 function eventMatches(waitpoint: WorkflowWaitpoint, event: WorkflowWaitEvent): boolean {
   return (
+    event.expiresAt > Date.now() &&
     waitpoint.kind === "event_wait" &&
     waitpoint.status === "pending" &&
     waitpoint.key === event.key &&
@@ -175,6 +176,23 @@ async function deliverEarliestEvent(waitpoint: WorkflowWaitpoint): Promise<void>
 // compound key because the second component is numeric.
 const DexieMaxKey = Number.MAX_SAFE_INTEGER
 
+/**
+ * Take over the native store's copy of a wait. One this database has already
+ * settled stays settled: the native store missed that decision (its process
+ * ended first, the call failed), so it is told again instead of reviving a wait
+ * whose run may be over.
+ */
+async function adoptNative(native: WorkflowWaitpoint): Promise<WorkflowWaitpoint> {
+  const { workflowWaitpoints } = getDb()
+  const local = await workflowWaitpoints.get(native.id)
+  if (native.status === "pending" && local?.resolution) {
+    await decideNativeWorkflowWaitpoint(local.id, local.resolution)
+    return local
+  }
+  await workflowWaitpoints.put(native)
+  return native
+}
+
 export async function createWorkflowWaitpoint(
   waitpoint: WorkflowWaitpoint
 ): Promise<WorkflowWaitpoint> {
@@ -189,10 +207,7 @@ export async function createWorkflowWaitpoint(
     await db.workflowWaitpoints.add(waitpoint)
   })
   const native = await createNativeWorkflowWaitpoint(stored)
-  if (native) {
-    stored = native
-    await db.workflowWaitpoints.put(native)
-  }
+  if (native) stored = await adoptNative(native)
   if (stored.kind === "event_wait" && stored.status === "pending") {
     await deliverEarliestEvent(stored)
     stored = (await db.workflowWaitpoints.get(stored.id)) ?? stored
@@ -205,9 +220,9 @@ export async function createWorkflowWaitpoint(
 export async function getWorkflowWaitpoint(id: string): Promise<WorkflowWaitpoint | undefined> {
   const native = await getNativeWorkflowWaitpoint(id)
   if (native) {
-    await getDb().workflowWaitpoints.put(native)
-    if (native.status !== "pending") await recordWorkflowWaitpointReceipt(native)
-    return native
+    const waitpoint = await adoptNative(native)
+    if (waitpoint.status !== "pending") await recordWorkflowWaitpointReceipt(waitpoint)
+    return waitpoint
   }
   return getDb().workflowWaitpoints.get(id)
 }
@@ -219,11 +234,12 @@ export async function listPendingWorkflowWaitpoints(
   const local = kind
     ? await db.workflowWaitpoints.where("[kind+status]").equals([kind, "pending"]).toArray()
     : await db.workflowWaitpoints.where("status").equals("pending").toArray()
-  const native = await listNativePendingWorkflowWaitpoints()
-  if (native) await db.workflowWaitpoints.bulkPut(native)
+  const native = await Promise.all(
+    ((await listNativePendingWorkflowWaitpoints()) ?? []).map(adoptNative)
+  )
   const rows = new Map(local.map((row) => [row.id, row]))
-  for (const row of native ?? []) {
-    if (!kind || row.kind === kind) rows.set(row.id, row)
+  for (const row of native) {
+    if (row.status === "pending" && (!kind || row.kind === kind)) rows.set(row.id, row)
   }
   return [...rows.values()].sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id))
 }
@@ -255,6 +271,8 @@ export async function decideWorkflowWaitpoint(
   resolution: WorkflowWaitpointResolution
 ): Promise<WorkflowWaitpointDecisionResult> {
   const db = getDb()
+  const local = await db.workflowWaitpoints.get(id)
+  if (local && local.status !== "pending") return { ok: false, reason: "already-decided" }
   const nativeCurrent = await getNativeWorkflowWaitpoint(id)
   if (nativeCurrent?.status !== undefined && nativeCurrent.status !== "pending") {
     await db.workflowWaitpoints.put(nativeCurrent)
@@ -316,6 +334,45 @@ export function cancelWorkflowWaitpoint(
     respondedBy,
     resolvedAt,
   })
+}
+
+/**
+ * End every wait of a run that is over, inside the caller's transaction on
+ * `workflowWaitpoints`: nobody may answer an approval, and no event may go to a
+ * wait, of a run that will not go on. Pass the rows to
+ * {@link announceEndedWaitpoints} once that transaction committed.
+ */
+export async function cancelRunWaitpoints(
+  runId: string,
+  resolvedAt: number
+): Promise<WorkflowWaitpoint[]> {
+  const { workflowWaitpoints } = getDb()
+  const pending = await workflowWaitpoints
+    .where("[runId+status]")
+    .equals([runId, "pending"])
+    .toArray()
+  const ended = pending.map((waitpoint): WorkflowWaitpoint => ({
+    ...waitpoint,
+    status: "cancelled",
+    resolution: { outcome: "cancelled", respondedBy: RUN_ENDED, resolvedAt },
+    updatedAt: resolvedAt,
+  }))
+  await workflowWaitpoints.bulkPut(ended)
+  return ended
+}
+
+/** Who ends the waits of a run that is over. */
+const RUN_ENDED = "run-ended"
+
+/** Tell the native store, the review log and this window about ended waits. */
+export async function announceEndedWaitpoints(ended: readonly WorkflowWaitpoint[]): Promise<void> {
+  for (const waitpoint of ended) {
+    // The row here already decides; the native copy is corrected again when it
+    // is next read (see `adoptNative`).
+    await decideNativeWorkflowWaitpoint(waitpoint.id, waitpoint.resolution!).catch(() => undefined)
+    await recordWorkflowWaitpointReceipt(waitpoint)
+    notify(waitpoint)
+  }
 }
 
 export async function emitWorkflowWaitEvent(event: WorkflowWaitEvent): Promise<WorkflowWaitEvent> {

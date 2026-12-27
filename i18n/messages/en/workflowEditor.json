@@ -110,7 +110,7 @@
       "replay": "Replay",
       "replayStarted": "Replay started",
       "replayedBadge": "replayed ×{count}",
-      "resume": "Resume",
+      "resume": "Continue from failed step",
       "resumeStarted": "Resume started",
       "showMore": "Show more ({count})",
       "title": "Failed runs ({count})",
@@ -158,8 +158,8 @@
       "stop": "Stop the run"
     },
     "maxConcurrency": {
-      "hint": "Parallel nodes per run.",
-      "label": "Max in-run nodes"
+      "hint": "Per run. A loop counts as one step; the loop has its own limit on parallel iterations.",
+      "label": "Parallel top-level steps"
     },
     "maxCostUsd": {
       "hint": "Stop a run once its model spend reaches this amount. Steps whose cost can't be priced are marked as not covered and don't stop the run.",

@@ -1,7 +1,7 @@
 /**
  * @jest-environment jsdom
  */
-import { render, screen, fireEvent, waitFor } from "@testing-library/react"
+import { act, render, screen, fireEvent, waitFor } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import enMessages from "@/i18n/messages/en.json"
 import type { WorkflowRunRow } from "@cognia/plugin-contract/types/workflow/visual"
@@ -62,6 +62,7 @@ jest.mock("@/lib/workflow/runtime/execution-authority", () => ({
 }))
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }))
 
+import { SeedHistoryIncompleteError } from "@/lib/workflow/runtime/seed-history"
 import { DeadLetterPanel } from "./dead-letter-panel"
 
 function wrap() {
@@ -134,23 +135,27 @@ describe("DeadLetterPanel", () => {
     await waitFor(() => expect(acknowledgeRun).toHaveBeenCalledWith("run_1"))
   })
 
-  it("resume uses lastCompletedStepId when there's no failed nodeId", async () => {
+  it("offers only a replay when the run did not fail at a step", () => {
+    // The last completed step is no place to continue from: it would run again.
     currentRows = [makeRow({ error: { message: "boom" }, lastCompletedStepId: "n_ok" })]
     wrap()
-    fireEvent.click(screen.getByTestId("dead-letter-resume-run_1"))
-    await waitFor(() => expect(retryWorkflowRun).toHaveBeenCalledTimes(1))
-    expect(retryWorkflowRun).toHaveBeenCalledWith(
-      expect.objectContaining({ mode: "failed-step", startStepId: "n_ok" })
-    )
+    expect(screen.queryByTestId("dead-letter-resume-run_1")).toBeNull()
+    expect(screen.getByTestId("dead-letter-replay-run_1")).toBeEnabled()
   })
 
-  it("resume falls back to a full replay when there's no step to resume from", async () => {
-    currentRows = [makeRow({ error: undefined, lastCompletedStepId: undefined })]
+  it("says which results are gone and offers to run it all again", async () => {
+    const { toast } = jest.requireMock("sonner") as { toast: { error: jest.Mock } }
+    retryWorkflowRun.mockRejectedValueOnce(new SeedHistoryIncompleteError("run_1", ["Fetch"]))
     wrap()
     fireEvent.click(screen.getByTestId("dead-letter-resume-run_1"))
-    await waitFor(() => expect(retryWorkflowRun).toHaveBeenCalledTimes(1))
-    expect(retryWorkflowRun).toHaveBeenCalledWith(
-      expect.objectContaining({ mode: "original-version" })
+    await waitFor(() => expect(toast.error).toHaveBeenCalled())
+    const [message, options] = toast.error.mock.calls[0]
+    expect(message).toContain("Fetch")
+    // Nothing is repeated until the person says so.
+    expect(retryWorkflowRun).toHaveBeenCalledTimes(1)
+    await act(async () => options.action.onClick())
+    expect(retryWorkflowRun).toHaveBeenLastCalledWith(
+      expect.objectContaining({ runId: "run_1", mode: "original-version" })
     )
   })
 

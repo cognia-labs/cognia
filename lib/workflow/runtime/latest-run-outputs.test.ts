@@ -58,6 +58,13 @@ describe("getLatestRunOutputs (runtime)", () => {
     expect(await getLatestRunOutputs("wf_a", { anyStatus: true })).toEqual({ n_a: { v: 2 } })
   })
 
+  it("finds the last success behind any number of failures", async () => {
+    await seedRunWithStep("run_ok", "wf_h", 100, "succeeded", "n_a", 42)
+    for (let i = 1; i <= 12; i++)
+      await seedRunWithStep(`run_f${i}`, "wf_h", 100 + i, "failed", "n_a", "failed")
+    expect(await getLatestRunOutputs("wf_h")).toEqual({ n_a: 42 })
+  })
+
   it("ignores non-step_completed events and payloads without output", async () => {
     await getDb().workflowRuns.put(makeRun("run_x", "wf_b", 50, "succeeded"))
     await getDb().workflowRunEvents.bulkPut([

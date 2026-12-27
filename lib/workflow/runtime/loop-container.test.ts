@@ -88,6 +88,7 @@ async function run(
   loopNode: WorkflowNode,
   opts: {
     upstream?: Record<string, unknown>
+    inputs?: Record<string, unknown>
     signal?: AbortSignal
     cache?: IdempotencyCache
     runId?: string
@@ -105,6 +106,7 @@ async function run(
     node: loopNode,
     trigger,
     upstream: opts.upstream ?? {},
+    inputs: opts.inputs ?? opts.upstream ?? {},
     runId,
     signal: opts.signal ?? new AbortController().signal,
     cache: opts.cache ?? new IdempotencyCache(),
@@ -686,6 +688,7 @@ describe("edge cases", () => {
         node: loopNode,
         trigger: { ...trigger, payload: { nul: null } },
         upstream: {},
+        inputs: {},
         runId: "run_null",
         signal: new AbortController().signal,
         cache: new IdempotencyCache(),

@@ -21,6 +21,7 @@ import {
   MAX_SUBWORKFLOW_DEPTH,
   aggregateArray,
   firstUpstream,
+  stepInputs,
   isTruthy,
   nonRetryable,
   resolveAggregateInput,
@@ -29,6 +30,7 @@ import type { AggregateParams } from "../shared/executor-support"
 import { evalItemExpression } from "../shared/item-expressions"
 import { proxyFetch } from "@/lib/network/proxy-fetch"
 import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
+import type { WorkflowWaitpoint } from "@cognia/plugin-contract/types/workflow/waitpoint"
 
 // ── flow.set ──────────────────────────────────────────────────────────────
 registerNodeExecutor({
@@ -203,13 +205,13 @@ registerNodeExecutor({
 registerNodeExecutor({
   kind: "flow.split",
   typeVersion: 1,
-  execute: async (ctx) => ({ output: { fanOutAt: ctx.runId, upstream: ctx.upstream } }),
+  execute: async (ctx) => ({ output: { fanOutAt: ctx.runId, upstream: stepInputs(ctx) } }),
 })
 
 // ── flow.join ─────────────────────────────────────────────────────────────
-// Collects upstream outputs into a single payload. The orchestrator already
-// gathers upstream values into `ctx.upstream`; this executor just freezes
-// them with the configured `joinPolicy` so downstream nodes can branch on
+// Collects upstream outputs into a single payload. The runtime already gathers
+// what arrived over the join's own connections; this executor just freezes it
+// with the configured `joinPolicy` so downstream nodes can branch on
 // "did all parents succeed?".
 registerNodeExecutor({
   kind: "flow.join",
@@ -221,15 +223,16 @@ registerNodeExecutor({
       aggregate?: AggregateParams
     }
     const joinPolicy = params.joinPolicy ?? "all"
-    const upstreamCount = Object.keys(ctx.upstream).length
+    const gathered = stepInputs(ctx)
+    const upstreamCount = Object.keys(gathered).length
     const base = {
       joinPolicy,
-      gathered: ctx.upstream,
+      gathered,
       upstreamCount,
     }
     if (params.aggregate?.operation) {
       // Reduce the gathered upstream outputs (the set of branch results).
-      const aggregated = await aggregateArray(Object.values(ctx.upstream), params.aggregate, ctx)
+      const aggregated = await aggregateArray(Object.values(gathered), params.aggregate, ctx)
       return { output: { ...base, aggregated } }
     }
     return { output: base }
@@ -237,11 +240,53 @@ registerNodeExecutor({
 })
 
 // ── flow.wait ─────────────────────────────────────────────────────────────
+/**
+ * Wait on a durable row until it is decided or its deadline passes. The row is
+ * created once per step (and loop item): a run that resumes finds the deadline
+ * it had, so it waits for what is left instead of starting over.
+ */
+async function waitDurably(
+  ctx: StepExecutionContext,
+  wait: Pick<WorkflowWaitpoint, "kind" | "key" | "correlationId"> & {
+    timeoutMs?: number
+    pollIntervalMs?: number
+  }
+): Promise<WorkflowWaitpoint> {
+  const [{ createWorkflowWaitpoint }, { waitForWorkflowWaitpoint }, { getWorkflowRun }] =
+    await Promise.all([
+      import("@/lib/db/workflow-waitpoints"),
+      import("@/lib/workflow/runtime/waitpoint-repository"),
+      import("@/lib/db/workflows"),
+    ])
+  const run = await getWorkflowRun(ctx.runId)
+  const createdAt = Date.now()
+  const waitpoint = await createWorkflowWaitpoint({
+    id: `wpe_${ctx.runId}_${ctx.stepKey ?? ctx.stepId}`,
+    kind: wait.kind,
+    status: "pending",
+    runId: ctx.runId,
+    workflowId: ctx.workflowId,
+    stepId: ctx.stepId,
+    key: wait.key,
+    ...(wait.correlationId ? { correlationId: wait.correlationId } : {}),
+    createdAt,
+    notBefore: run?.startedAt ?? ctx.trigger.originAt ?? createdAt,
+    ...(wait.timeoutMs !== undefined ? { expiresAt: createdAt + wait.timeoutMs } : {}),
+    updatedAt: createdAt,
+  })
+  if (waitpoint.status !== "pending") return waitpoint
+  return waitForWorkflowWaitpoint(waitpoint.id, {
+    signal: ctx.signal,
+    cancelOnAbort: true,
+    ...(wait.pollIntervalMs !== undefined ? { pollIntervalMs: wait.pollIntervalMs } : {}),
+  })
+}
+
 registerNodeExecutor({
   kind: "flow.wait",
   typeVersion: 1,
-  // Event waits may legitimately outlast the workflow's step timeout budget;
-  // the run-level wall-clock guard + the node's own `timeoutMs` bound them.
+  // Waits may legitimately outlast the workflow's step timeout budget; the
+  // run's own time limit and the node's `timeoutMs` bound them.
   timeoutMs: 0,
   execute: async (ctx) => {
     const params = ctx.params as {
@@ -251,88 +296,60 @@ registerNodeExecutor({
       correlationId?: string
       timeoutMs?: number
     }
-    const mode = params.mode ?? "duration"
-    if (mode !== "duration") {
-      // Event mode uses the durable waitpoint store. Event sources persist
-      // first and matching consumes once, so emitter/subscriber races and
-      // renderer restarts cannot lose the event.
-      const key =
-        typeof params.eventKey === "string" && params.eventKey.trim()
-          ? params.eventKey.trim()
-          : `${ctx.runId}:${ctx.stepId}`
-      const timeoutMs = Math.max(0, Number(params.timeoutMs ?? 0))
-      const startedAt = Date.now()
-      ctx.log(
-        "info",
-        `flow.wait: waiting for event "${key}"` + (timeoutMs > 0 ? ` (timeout ${timeoutMs}ms)` : "")
-      )
-      const [{ createWorkflowWaitpoint }, { waitForWorkflowWaitpoint }, { getWorkflowRun }] =
-        await Promise.all([
-          import("@/lib/db/workflow-waitpoints"),
-          import("@/lib/workflow/runtime/waitpoint-repository"),
-          import("@/lib/db/workflows"),
-        ])
-      try {
-        const run = await getWorkflowRun(ctx.runId)
-        const createdAt = Date.now()
-        const waitpoint = await createWorkflowWaitpoint({
-          id: `wpe_${ctx.runId}_${ctx.stepKey ?? ctx.stepId}`,
-          kind: "event_wait",
-          status: "pending",
-          runId: ctx.runId,
-          workflowId: ctx.workflowId,
-          stepId: ctx.stepId,
-          key,
-          ...(params.correlationId?.trim() ? { correlationId: params.correlationId.trim() } : {}),
-          createdAt,
-          notBefore: run?.startedAt ?? ctx.trigger.originAt ?? createdAt,
-          ...(timeoutMs > 0 ? { expiresAt: createdAt + timeoutMs } : {}),
-          updatedAt: createdAt,
+    if ((params.mode ?? "duration") === "duration") {
+      const ms = Math.max(0, Number(params.durationMs ?? 0))
+      if (ms > 0) {
+        const ended = await waitDurably(ctx, {
+          kind: "timer",
+          key: `timer:${ctx.runId}:${ctx.stepKey ?? ctx.stepId}`,
+          timeoutMs: ms,
+          // Only its deadline ends it, and that has a timer of its own.
+          pollIntervalMs: 30_000,
         })
-        const terminal =
-          waitpoint.status === "pending"
-            ? await waitForWorkflowWaitpoint(waitpoint.id, {
-                signal: ctx.signal,
-                cancelOnAbort: true,
-              })
-            : waitpoint
-        if (terminal.status === "timed_out") throw new Error("timed out")
-        if (terminal.status === "cancelled") throw new Error("aborted")
-        const resolution = terminal.resolution
-        if (!resolution || resolution.outcome !== "event") {
-          throw new Error(`invalid event resolution for ${terminal.id}`)
-        }
-        return {
-          output: {
-            event: key,
-            source: resolution.respondedBy,
-            data: resolution.data,
-            waitedMs: Date.now() - startedAt,
-          },
-        }
-      } catch (err) {
-        const message = err instanceof Error ? err.message : String(err)
-        const wrapped = new Error(`flow.wait: ${message}`) as Error & { retryable?: boolean }
-        wrapped.retryable = false
-        throw wrapped
+        if (ended.status !== "timed_out") throw new Error("Workflow run aborted")
       }
+      return { output: { waitedMs: ms } }
     }
-    const ms = Math.max(0, Number(params.durationMs ?? 0))
-    if (ms > 0) {
-      await new Promise<void>((resolve, reject) => {
-        if (ctx.signal.aborted) return reject(new Error("Workflow run aborted"))
-        const t = setTimeout(() => {
-          ctx.signal.removeEventListener("abort", onAbort)
-          resolve()
-        }, ms)
-        const onAbort = () => {
-          clearTimeout(t)
-          reject(new Error("Workflow run aborted"))
-        }
-        ctx.signal.addEventListener("abort", onAbort, { once: true })
+
+    // Event mode uses the durable waitpoint store. Event sources persist
+    // first and matching consumes once, so emitter/subscriber races and
+    // renderer restarts cannot lose the event.
+    const key =
+      typeof params.eventKey === "string" && params.eventKey.trim()
+        ? params.eventKey.trim()
+        : `${ctx.runId}:${ctx.stepId}`
+    const timeoutMs = Math.max(0, Number(params.timeoutMs ?? 0))
+    ctx.log(
+      "info",
+      `flow.wait: waiting for event "${key}"` + (timeoutMs > 0 ? ` (timeout ${timeoutMs}ms)` : "")
+    )
+    try {
+      const terminal = await waitDurably(ctx, {
+        kind: "event_wait",
+        key,
+        correlationId: params.correlationId?.trim(),
+        ...(timeoutMs > 0 ? { timeoutMs } : {}),
       })
+      if (terminal.status === "timed_out") throw new Error("timed out")
+      if (terminal.status === "cancelled") throw new Error("aborted")
+      const resolution = terminal.resolution
+      if (!resolution || resolution.outcome !== "event") {
+        throw new Error(`invalid event resolution for ${terminal.id}`)
+      }
+      return {
+        output: {
+          event: key,
+          source: resolution.respondedBy,
+          data: resolution.data,
+          waitedMs: Date.now() - terminal.createdAt,
+        },
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      const wrapped = new Error(`flow.wait: ${message}`) as Error & { retryable?: boolean }
+      wrapped.retryable = false
+      throw wrapped
     }
-    return { output: { waitedMs: ms } }
   },
 })
 

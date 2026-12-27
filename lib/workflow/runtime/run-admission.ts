@@ -83,6 +83,11 @@ export async function countWorkflowRunCapacity(
 /**
  * Evaluate admission capacity inside the caller's `workflowRuns` write
  * transaction, honoring per-workflow overflow policy (`reject` vs `queue`).
+ *
+ * Runs already queued come first: a free slot belongs to them, so a new run is
+ * only admitted when enough slots are free for all of them and itself. A caller
+ * told to queue must drain the queue afterwards, because the slot it was refused
+ * may have been free already.
  */
 export async function evaluateWorkflowCapacity(
   workflowId: string,
@@ -91,7 +96,7 @@ export async function evaluateWorkflowCapacity(
 ): Promise<WorkflowCapacityDecision> {
   const { active, queued } = await countWorkflowRunCapacity(workflowId)
   const cap = Math.max(1, limit)
-  if (active < cap) {
+  if (active + queued < cap) {
     return { outcome: "admit", active, queued }
   }
   if (overflow?.mode !== "queue") {

@@ -55,35 +55,72 @@ beforeEach(async () => {
   __resetRunLeaseForTesting()
   await getDb().workflowRuns.clear()
   await getDb().workflowInvocations.clear()
+  await getDb().workflowRunEvents.clear()
+  await getDb().workflowWaitpoints.clear()
 })
 
 describe("cancelWorkflowRun", () => {
-  it("aborts a formal run live in this process and emits cancelled once with correlation sampling", async () => {
+  it("stops a run this process drives and leaves its end to the driver", async () => {
     await getDb().workflowRuns.put(
       runRow({
+        attempt: 1,
         lease: { ownerId: getExecutorId(), claimedAt: 1, expiresAt: Date.now() + 60_000 },
       })
     )
     const ac = new AbortController()
     registerRun("run_c", ac)
-    const result = await cancelWorkflowRun("run_c", "test")
-    expect(result).toEqual({ cancelled: true, live: true, mode: "aborted" })
-    expect(ac.signal.aborted).toBe(true)
-    expect(await getDb().workflowRuns.get("run_c")).toMatchObject({
-      status: "cancelled",
-      cancelRequestedAt: expect.any(Number),
+    try {
+      const result = await cancelWorkflowRun("run_c", "test")
+      expect(result).toEqual({ cancelled: true, live: true, mode: "aborted" })
+      expect(ac.signal.aborted).toBe(true)
+      // A step may still be writing. Until its driver says so the run is not
+      // over, and neither its slot nor its lease is anyone else's.
+      const row = await getDb().workflowRuns.get("run_c")
+      expect(row).toMatchObject({ status: "running", cancelRequestedAt: expect.any(Number) })
+      expect(row?.lease).toBeDefined()
+      expect(await getDb().workflowRunEvents.where("runId").equals("run_c").count()).toBe(0)
+      expect(mockTrackEvent).not.toHaveBeenCalled()
+    } finally {
+      unregisterRun("run_c")
+    }
+  })
+
+  it("ends an undriven run, its waits and its invocation together", async () => {
+    await getDb().workflowInvocations.put({
+      id: "inv_c",
+      accountId: "acc_1",
+      versionId: "ver_c",
+      deploymentId: "dep_c",
+      deploymentRevision: 1,
+      entrypoint: "http",
+      caller: "app:app_c:release:rel_1",
+      runId: "run_c",
+      status: "running",
+      createdAt: 1,
+      updatedAt: 1,
     })
-    expect((await getDb().workflowRuns.get("run_c"))?.lease).toBeUndefined()
-    expect(
-      (await getDb().workflowRunEvents.where("runId").equals("run_c").toArray()).map((e) => e.type)
-    ).toEqual(["run_cancelled"])
-    expect(mockTrackEvent).toHaveBeenCalledTimes(1)
-    expect(mockTrackEvent).toHaveBeenCalledWith(
-      "workflow.run.cancelled",
-      expect.objectContaining({ runId: "run_c", durationMs: expect.any(Number) }),
-      { correlationSamplingKey: "workflow.run:run_c" }
-    )
-    unregisterRun("run_c")
+    await getDb().workflowWaitpoints.put({
+      id: "wait_c",
+      kind: "approval",
+      status: "pending",
+      runId: "run_c",
+      workflowId: "wf_c",
+      stepId: "ask",
+      key: "wait_c",
+      createdAt: 1,
+      notBefore: 1,
+      updatedAt: 1,
+    })
+    await getDb().workflowRuns.put(runRow({ status: "waiting", attempt: 1 }))
+    expect((await cancelWorkflowRun("run_c", "test")).mode).toBe("soft-cancelled")
+    expect(await getDb().workflowRuns.get("run_c")).toMatchObject({ status: "cancelled" })
+    expect(await getDb().workflowInvocations.get("inv_c")).toMatchObject({
+      status: "completed",
+      outcome: "cancelled",
+    })
+    expect((await getDb().workflowWaitpoints.get("wait_c"))?.status).toBe("cancelled")
+    const events = await getDb().workflowRunEvents.where("runId").equals("run_c").toArray()
+    expect(events.map((event) => event.type)).toEqual(["run_cancelled"])
   })
 
   it("does not emit product cancelled telemetry for a draft run (WT-02, WT-08)", async () => {

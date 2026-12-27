@@ -702,7 +702,10 @@ export function ExposeTestGlobals(): null {
                 completedAt?: number
                 error?: unknown
               }
-              const events = await db.workflowRunEvents.where("runId").equals(row.id).sortBy("ts")
+              const events = await db.workflowRunEvents
+                .where("runId")
+                .equals(row.id)
+                .sortBy("sequence")
               return {
                 id: row.id,
                 status: row.status,

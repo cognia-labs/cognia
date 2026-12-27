@@ -927,8 +927,13 @@ export function isTruthy(value: unknown): boolean {
   return Boolean(value)
 }
 
+/** What the step's own connections brought it, without the scope around it. */
+export function stepInputs(ctx: StepExecutionContext): Record<string, unknown> {
+  return ctx.inputs ?? ctx.upstream
+}
+
 export function firstUpstream(ctx: StepExecutionContext): unknown {
-  const values = Object.values(ctx.upstream)
+  const values = Object.values(stepInputs(ctx))
   return values.length > 0 ? values[0] : undefined
 }
 
@@ -1073,7 +1078,7 @@ export async function aggregateArray(
  * fan-in) are aggregated as the set of their outputs.
  */
 export function resolveAggregateInput(ctx: StepExecutionContext): unknown[] {
-  const values = Object.values(ctx.upstream)
+  const values = Object.values(stepInputs(ctx))
   if (values.length === 0) return []
   if (values.length === 1) {
     const v = values[0]

@@ -1,8 +1,8 @@
 import {
   buildErrorOutput,
   completionFollowsEdge,
+  handleNodeFailure,
   isErrorEdge,
-  resolveNodeFailure,
 } from "./node-failure"
 import type { WorkflowEdge, WorkflowNode } from "@cognia/plugin-contract/types/workflow/visual"
 
@@ -19,33 +19,62 @@ function node(
   }
 }
 
-describe("resolveNodeFailure", () => {
-  it("defers to legacy handling without errorHandling or with onError=fail", () => {
-    expect(resolveNodeFailure(node("io.http"))).toEqual({ mode: null })
-    expect(resolveNodeFailure(node("io.http", { onError: "fail" }))).toEqual({ mode: null })
+describe("handleNodeFailure", () => {
+  const err = new Error("boom")
+  const failed = { failed: true, error: "boom", errorType: "Error" }
+  const scope = (over: Partial<Parameters<typeof handleNodeFailure>[2]> = {}) => ({
+    errorPolicy: "stop" as const,
+    hasErrorEdge: false,
+    ...over,
   })
 
-  it("returns continue / errorBranch modes for supported kinds", () => {
-    expect(resolveNodeFailure(node("io.http", { onError: "continue" }))).toEqual({
-      mode: "continue",
-    })
-    expect(resolveNodeFailure(node("ai.prompt", { onError: "errorBranch" }))).toEqual({
-      mode: "errorBranch",
-    })
+  it("leaves the failure to the run without errorHandling or with onError=fail", () => {
+    expect(handleNodeFailure(node("io.http"), err, scope())).toBeNull()
+    expect(handleNodeFailure(node("io.http", { onError: "fail" }), err, scope())).toBeNull()
   })
 
-  it("carries the defaultValue for defaultValue mode", () => {
+  it("runs downstream with the error or the default value the node asks for", () => {
+    expect(handleNodeFailure(node("io.http", { onError: "continue" }), err, scope())).toEqual({
+      output: failed,
+      routing: {},
+    })
+    const fallback = node("data.code", { onError: "defaultValue", defaultValue: { x: 1 } })
+    expect(handleNodeFailure(fallback, err, scope())).toEqual({ output: { x: 1 }, routing: {} })
+  })
+
+  it("takes the error branch only when there is one", () => {
+    const branching = node("ai.prompt", { onError: "errorBranch" })
+    const taken = { output: failed, routing: { route: "error" } }
+    expect(handleNodeFailure(branching, err, scope({ hasErrorEdge: true }))).toEqual(taken)
     expect(
-      resolveNodeFailure(node("data.code", { onError: "defaultValue", defaultValue: { x: 1 } }))
-    ).toEqual({ mode: "defaultValue", defaultValue: { x: 1 } })
+      handleNodeFailure(
+        node("ai.prompt"),
+        err,
+        scope({ hasErrorEdge: true, errorPolicy: "branch" })
+      )
+    ).toEqual(taken)
+    expect(handleNodeFailure(branching, err, scope())).toBeNull()
+    expect(handleNodeFailure(node("ai.prompt"), err, scope({ errorPolicy: "branch" }))).toBeNull()
   })
 
   it("ignores onError on kinds that don't support error handling", () => {
-    expect(resolveNodeFailure(node("flow.branch", { onError: "continue" }))).toEqual({
-      mode: null,
+    expect(handleNodeFailure(node("flow.branch", { onError: "continue" }), err, scope())).toBeNull()
+  })
+
+  it("halts the step's own branch under the workflow's continue policy", () => {
+    expect(handleNodeFailure(node("io.http"), err, scope({ errorPolicy: "continue" }))).toEqual({
+      output: undefined,
+      routing: { route: "halt" },
     })
-    expect(resolveNodeFailure(node("trigger.manual", { onError: "errorBranch" }))).toEqual({
-      mode: null,
+  })
+
+  it("lets a loop's own item policy decide before the workflow's continue policy", () => {
+    const inLoop = scope({ errorPolicy: "continue", itemPolicy: true })
+    expect(handleNodeFailure(node("io.http"), err, inLoop)).toBeNull()
+    // The step's own choice is closer still.
+    expect(handleNodeFailure(node("io.http", { onError: "continue" }), err, inLoop)).toEqual({
+      output: failed,
+      routing: {},
     })
   })
 })
