@@ -21,7 +21,8 @@
  * id is still unknown, the sheet falls back to a cross-kind lookup. It reuses
  * the favorites aggregation of `useDiscoverQuery`, which reads every kind and
  * keeps the keys it is given: handing it `${kind}:${id}` for every kind returns
- * exactly the items carrying that id. While nothing needs resolving the hook
+ * exactly the items carrying that id. `?kind=` narrows both steps to the kind the
+ * person picked, because kinds share ids. While nothing needs resolving the hook
  * runs on the For You view, which it does not materialize, so it installs no
  * Dexie subscription.
  */
@@ -70,9 +71,10 @@ const DISCOVER_ITEM_KINDS: Readonly<Record<DiscoverItem["kind"], true>> = {
   subagent: true,
 }
 
-/** `${kind}:${id}` for every kind: the key set that selects `id` in any kind. */
-export function discoverItemKeysForId(id: string): ReadonlySet<string> {
-  return new Set(Object.keys(DISCOVER_ITEM_KINDS).map((kind) => favoriteKey(kind, id)))
+/** `${kind}:${id}` for `kind`, or for every kind: the key set that selects `id`. */
+export function discoverItemKeysForId(id: string, kind?: string | null): ReadonlySet<string> {
+  const kinds = kind ? [kind] : Object.keys(DISCOVER_ITEM_KINDS)
+  return new Set(kinds.map((candidate) => favoriteKey(candidate, id)))
 }
 
 const NO_KEYS: ReadonlySet<string> = new Set()
@@ -90,13 +92,16 @@ export type DiscoverItemResolution =
 export function useDiscoverItemResolution(
   itemId: string | null,
   items: readonly DiscoverItem[],
-  listLoading: boolean
+  listLoading: boolean,
+  itemKind: string | null = null
 ): DiscoverItemResolution {
-  const visible = itemId ? (items.find((item) => item.id === itemId) ?? null) : null
+  const isMeant = (item: DiscoverItem) =>
+    item.id === itemId && (itemKind === null || item.kind === itemKind)
+  const visible = itemId ? (items.find(isMeant) ?? null) : null
   const needsFallback = itemId !== null && visible === null && !listLoading
   const keys = useMemo(
-    () => (needsFallback && itemId ? discoverItemKeysForId(itemId) : NO_KEYS),
-    [needsFallback, itemId]
+    () => (needsFallback && itemId ? discoverItemKeysForId(itemId, itemKind) : NO_KEYS),
+    [needsFallback, itemId, itemKind]
   )
   const fallbackView: DiscoverView = needsFallback ? FAVORITES_CATEGORY : FORYOU_CATEGORY
   const fallback = useDiscoverQuery(fallbackView, "", { favoriteKeys: keys })
@@ -104,7 +109,7 @@ export function useDiscoverItemResolution(
   if (itemId === null) return { status: "closed" }
   if (visible) return { status: "found", item: visible }
   if (listLoading) return { status: "loading" }
-  const resolved = fallback.items.find((item) => item.id === itemId)
+  const resolved = fallback.items.find(isMeant)
   if (resolved) return { status: "found", item: resolved }
   if (fallback.loading) return { status: "loading" }
   return { status: "missing" }
@@ -113,6 +118,8 @@ export function useDiscoverItemResolution(
 export interface DiscoverItemSheetProps {
   /** The `?item=` id, or null when no detail is open. */
   itemId: string | null
+  /** The `?kind=` that says which kind's `itemId` is meant, when the link names one. */
+  itemKind?: string | null
   /** The list the user picked from (a category, favorites, or For You). */
   items: readonly DiscoverItem[]
   /** True while `items` is still on its first read. */
@@ -127,13 +134,14 @@ export interface DiscoverItemSheetProps {
 
 export function DiscoverItemSheet({
   itemId,
+  itemKind = null,
   items,
   loading,
   category,
   onClose,
   side = "right",
 }: DiscoverItemSheetProps) {
-  const resolution = useDiscoverItemResolution(itemId, items, loading)
+  const resolution = useDiscoverItemResolution(itemId, items, loading, itemKind)
 
   return (
     <Sheet open={itemId !== null} onOpenChange={(open) => (open ? undefined : onClose())}>

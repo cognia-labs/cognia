@@ -5,29 +5,32 @@
  *
  * Presentational: the body owns `useDiscoverHome(query)` and passes the result
  * down so the same `home.items` list also feeds the inspector. Reuses
- * `DiscoverItemCard` for the horizontal strips and `DiscoverGrid` for the flat
- * global-search results — no bespoke card/grid.
+ * `DiscoverItemCard` for the horizontal strips. While the search box is not
+ * empty the global search (`DiscoverSearchResults`) takes the strips' place.
  */
 
 import { useTranslations } from "next-intl"
 import { ChevronRightIcon } from "lucide-react"
 
-import { DiscoverGrid } from "@/components/discover/discover-grid"
 import { DiscoverItemCard } from "@/components/discover/discover-item-card"
+import { DiscoverReadFailures } from "@/components/discover/discover-read-failures"
+import { DiscoverSearchResults } from "@/components/discover/discover-search-results"
 import { EmptyState } from "@/components/mobile/empty-state"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { useDiscoverFavorites } from "@/hooks/discover/use-discover-favorites"
 import type { DiscoverHomeResult, DiscoverHomeSection } from "@/hooks/discover/use-discover-home"
 import type { DiscoverItem } from "@/hooks/discover/use-discover-query"
-import { FORYOU_CATEGORY, type DiscoverView } from "@/lib/discover/categories"
+import type { DiscoverView } from "@/lib/discover/categories"
 import { cn } from "@/lib/utils"
 
 export interface DiscoverHomeProps {
   home: DiscoverHomeResult
   query: string
   selectedItemId: string | null
-  onSelectItem: (id: string) => void
+  /** Tells apart kinds that share an id; null when the link names no kind. */
+  selectedItemKind?: string | null
+  onSelectItem: (id: string, kind: DiscoverItem["kind"]) => void
   /** Jump to a full category (from a "View all" affordance). */
   onSelectCategory: (id: DiscoverView) => void
   className?: string
@@ -37,27 +40,25 @@ export function DiscoverHome({
   home,
   query,
   selectedItemId,
+  selectedItemKind = null,
   onSelectItem,
   onSelectCategory,
   className,
 }: DiscoverHomeProps) {
   const t = useTranslations("discover")
+  const isSelected = (item: DiscoverItem) =>
+    item.id === selectedItemId && (selectedItemKind === null || item.kind === selectedItemKind)
 
-  // Global search: flatten every category's matches into one grid. Reuses the
-  // shared grid (incl. its @container reflow + empty state).
-  if (home.searching) {
+  if (home.search) {
     return (
-      <div className={cn("h-full", className)} data-testid="discover-home-search">
-        <DiscoverGrid
-          category={FORYOU_CATEGORY}
-          items={home.searchResults}
-          loading={home.loading}
-          query={query}
-          view="grid"
-          selectedItemId={selectedItemId}
-          onSelectItem={onSelectItem}
-        />
-      </div>
+      <DiscoverSearchResults
+        search={home.search}
+        failures={home.failures}
+        query={query}
+        isSelected={isSelected}
+        onSelectItem={onSelectItem}
+        className={className}
+      />
     )
   }
 
@@ -82,7 +83,11 @@ export function DiscoverHome({
     )
   }
 
-  const hasContent = home.featured.length > 0 || home.recent.length > 0 || home.sections.length > 0
+  const hasContent =
+    home.featured.length > 0 ||
+    home.recent.length > 0 ||
+    home.sections.length > 0 ||
+    home.failures.length > 0
 
   if (!hasContent) {
     return (
@@ -100,11 +105,13 @@ export function DiscoverHome({
       className={cn("flex flex-col gap-6 overflow-y-auto p-4", className)}
       data-testid="discover-home"
     >
+      <DiscoverReadFailures categories={home.failures} />
+
       {home.featured.length > 0 ? (
         <HomeStrip
           title={t("home.featured")}
           items={home.featured}
-          selectedItemId={selectedItemId}
+          isSelected={isSelected}
           onSelectItem={onSelectItem}
           testid="discover-home-featured"
         />
@@ -114,7 +121,7 @@ export function DiscoverHome({
         <HomeStrip
           title={t("home.recent")}
           items={home.recent}
-          selectedItemId={selectedItemId}
+          isSelected={isSelected}
           onSelectItem={onSelectItem}
           testid="discover-home-recent"
         />
@@ -124,7 +131,7 @@ export function DiscoverHome({
         <HomeSectionRow
           key={section.category}
           section={section}
-          selectedItemId={selectedItemId}
+          isSelected={isSelected}
           onSelectItem={onSelectItem}
           onSelectCategory={onSelectCategory}
         />
@@ -135,13 +142,13 @@ export function DiscoverHome({
 
 function HomeSectionRow({
   section,
-  selectedItemId,
+  isSelected,
   onSelectItem,
   onSelectCategory,
 }: {
   section: DiscoverHomeSection
-  selectedItemId: string | null
-  onSelectItem: (id: string) => void
+  isSelected: (item: DiscoverItem) => boolean
+  onSelectItem: DiscoverHomeProps["onSelectItem"]
   onSelectCategory: (id: DiscoverView) => void
 }) {
   const t = useTranslations("discover")
@@ -149,7 +156,7 @@ function HomeSectionRow({
     <HomeStrip
       title={t(`categories.${section.category}`)}
       items={section.items}
-      selectedItemId={selectedItemId}
+      isSelected={isSelected}
       onSelectItem={onSelectItem}
       testid={`discover-home-section-${section.category}`}
       action={
@@ -172,15 +179,15 @@ function HomeSectionRow({
 function HomeStrip({
   title,
   items,
-  selectedItemId,
+  isSelected,
   onSelectItem,
   testid,
   action,
 }: {
   title: string
   items: DiscoverItem[]
-  selectedItemId: string | null
-  onSelectItem: (id: string) => void
+  isSelected: (item: DiscoverItem) => boolean
+  onSelectItem: DiscoverHomeProps["onSelectItem"]
   testid: string
   action?: React.ReactNode
 }) {
@@ -203,8 +210,8 @@ function HomeStrip({
             <DiscoverItemCard
               item={item}
               view="grid"
-              selected={item.id === selectedItemId}
-              onSelect={() => onSelectItem(item.id)}
+              selected={isSelected(item)}
+              onSelect={() => onSelectItem(item.id, item.kind)}
               favorited={isFavorite(item.kind, item.id)}
               onToggleFavorite={() => void toggleFavorite(item.kind, item.id)}
             />

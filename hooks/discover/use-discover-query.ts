@@ -3,9 +3,9 @@
 /**
  * Unified Dexie subscription for the discover page.
  *
- * Each implemented category gets exactly one `useLiveQuery` subscription;
- * inactive categories pass a no-op resolver so the hook order stays stable
- * (React hook rules) without paying a real database subscription cost.
+ * Each implemented category gets exactly one `useLiveRows` subscription;
+ * inactive categories read nothing, so the hook order stays stable (React hook
+ * rules) without paying a real database subscription cost.
  * Synchronous categories (workflow templates / connectors / OCR providers —
  * driven by in-memory registries, not Dexie) skip the subscription entirely
  * and resolve in a single `useMemo`.
@@ -18,7 +18,7 @@
 
 import { useDocsProvidersRevision } from "@/hooks/chat/use-docs-providers"
 import { useMemo, useSyncExternalStore } from "react"
-import { useLiveQuery } from "dexie-react-hooks"
+import { useTranslations } from "next-intl"
 
 import type { Character, McpServer, Skill, Team } from "@cognia/agent-config-types"
 import { FAVORITES_CATEGORY, type DiscoverView } from "@/lib/discover/categories"
@@ -53,7 +53,8 @@ import {
   listRegisteredIntegrationEntries,
   subscribeIntegrationRegistry,
 } from "@/lib/integrations/registry"
-import { usePort } from "@/hooks/modules/use-port"
+import { useLiveRows } from "@/hooks/data/use-live-rows"
+import { usePortState } from "@/hooks/modules/use-port"
 import { listCopilotTemplates } from "@/lib/workflow/copilot-templates"
 import type { McpPreset } from "@/lib/mcp/presets"
 import { listMcpPresetCatalog } from "@/lib/mcp/preset-catalog"
@@ -162,6 +163,12 @@ export interface DiscoverQueryResult {
   loading: boolean
 }
 
+/** One category's answer for a view that keeps going when another one fails. */
+export interface DiscoverCategoryRead extends DiscoverQueryResult {
+  /** What stopped the category from being read, or `null`. `items` is then empty. */
+  error: unknown
+}
+
 const EMPTY: readonly never[] = []
 
 function matchesQuery(text: string | undefined | null, trimmed: string): boolean {
@@ -260,17 +267,39 @@ function buildIntegrations(): DiscoverIntegration[] {
   }))
 }
 
+function manifestDescription(row: PluginRow): string | undefined {
+  const description = (row.manifest as { description?: unknown } | undefined)?.description
+  return typeof description === "string" ? description : undefined
+}
+
 /** The dispatchable subagents (host built-ins + plugin overlay + user templates). */
 function buildSubagents(): Array<{ id: string; def: PluginSubagentDef }> {
   // `hidden` subagents stay dispatchable but out of the Discover browser.
   return resolveDispatchableSubagents().filter(({ def }) => !def.hidden)
 }
 
+/**
+ * One category, or the favorites. A category that cannot be read throws, so the
+ * route's error boundary says so instead of the page showing an empty list.
+ */
 export function useDiscoverQuery(
   category: DiscoverView,
   query: string,
   opts: DiscoverQueryOptions = {}
 ): DiscoverQueryResult {
+  const read = useDiscoverCategoryRead(category, query, opts)
+  if (read.error !== null) throw read.error
+  return read
+}
+
+/** `useDiscoverQuery` that hands back the failure. The result is memoized. */
+export function useDiscoverCategoryRead(
+  category: DiscoverView,
+  query: string,
+  opts: DiscoverQueryOptions = {}
+): DiscoverCategoryRead {
+  const t = useTranslations("discover")
+  const tDocs = useTranslations("docsProviders")
   const trimmed = query.trim().toLowerCase()
   const sort: DiscoverSort = opts.sort ?? "name"
   const filter: DiscoverFilter = opts.filter ?? "all"
@@ -315,86 +344,63 @@ export function useDiscoverQuery(
   )
 
   // Every call site is unconditional so React hook order stays the same on
-  // every render. Inactive categories resolve to the shared empty array —
-  // useLiveQuery sees no Dexie reads and so installs no subscription.
-  const charactersRaw = useLiveQuery<readonly Character[]>(
-    () =>
-      category === "characters" || isFavoritesView
-        ? listCharacters()
-        : Promise.resolve<readonly Character[]>(EMPTY),
-    [category]
+  // every render. An inactive category reads nothing from Dexie, so it installs
+  // no table subscription.
+  const charactersRead = useLiveRows<Character>(
+    category === "characters" || isFavoritesView,
+    listCharacters
   )
-  const teamsRaw = useLiveQuery<readonly Team[]>(
-    () =>
-      category === "teams" || isFavoritesView
-        ? listTeams()
-        : Promise.resolve<readonly Team[]>(EMPTY),
-    [category]
-  )
-  const skillsRaw = useLiveQuery<readonly Skill[]>(
-    () =>
-      category === "skills" || isFavoritesView
-        ? listSkills()
-        : Promise.resolve<readonly Skill[]>(EMPTY),
-    [category]
-  )
-  const pluginsRaw = useLiveQuery<readonly PluginRow[]>(
-    () =>
-      category === "plugins" || isFavoritesView
-        ? listPlugins()
-        : Promise.resolve<readonly PluginRow[]>(EMPTY),
-    [category]
-  )
-  const mcpServersRaw = useLiveQuery<readonly McpServer[]>(
-    () =>
-      category === "mcpTools" || isFavoritesView
-        ? listMcpServers()
-        : Promise.resolve<readonly McpServer[]>(EMPTY),
-    [category]
+  const teamsRead = useLiveRows<Team>(category === "teams" || isFavoritesView, listTeams)
+  const skillsRead = useLiveRows<Skill>(category === "skills" || isFavoritesView, listSkills)
+  const pluginsRead = useLiveRows<PluginRow>(category === "plugins" || isFavoritesView, listPlugins)
+  const mcpServersRead = useLiveRows<McpServer>(
+    category === "mcpTools" || isFavoritesView,
+    listMcpServers
   )
   // External services are the one connection plane whose browse row needs a
   // Dexie read: the catalog says what EXISTS, the connection rows say what the
   // user has actually set up, and a card that cannot tell those apart is the
   // defect this category is here to avoid.
-  const serviceConnectionsRaw = useLiveQuery<readonly ServiceConnection[]>(
-    () =>
-      category === "externalServices" || isFavoritesView
-        ? listServiceConnections()
-        : Promise.resolve<readonly ServiceConnection[]>(EMPTY),
-    [category]
+  const serviceConnectionsRead = useLiveRows<ServiceConnection>(
+    category === "externalServices" || isFavoritesView,
+    listServiceConnections
   )
+  // `importedAt` / `createdAt` are not Dexie indexes (see lib/db/schema.ts);
+  // `sortBy()` sorts in memory, and the reverse puts the newest first.
+  const twinSourcesRead = useLiveRows<TwinSource>(
+    category === "twinIngest" || isFavoritesView,
+    async () => (await getDb().twinSources.toCollection().sortBy("importedAt")).reverse()
+  )
+  const twinDraftsRead = useLiveRows<TwinDraft>(
+    category === "twinDrafts" || isFavoritesView,
+    async () => (await getDb().twinDrafts.toCollection().sortBy("createdAt")).reverse()
+  )
+  const readError =
+    [
+      charactersRead,
+      teamsRead,
+      skillsRead,
+      pluginsRead,
+      mcpServersRead,
+      serviceConnectionsRead,
+      twinSourcesRead,
+      twinDraftsRead,
+    ].find((read) => read !== undefined && read.error !== null)?.error ?? null
 
-  const twinSourcesRaw = useLiveQuery<readonly TwinSource[]>(
-    () =>
-      category === "twinIngest" || isFavoritesView
-        ? // `importedAt` is not a Dexie index (see lib/db/schema.ts); sortBy()
-          // does an in-memory sort, matching the pattern used for twinDrafts.
-          getDb()
-            .twinSources.toCollection()
-            .sortBy("importedAt")
-            .then((arr) => arr.reverse() as TwinSource[])
-        : Promise.resolve<readonly TwinSource[]>(EMPTY),
-    [category]
-  )
-  const twinDraftsRaw = useLiveQuery<readonly TwinDraft[]>(
-    () =>
-      category === "twinDrafts" || isFavoritesView
-        ? // `createdAt` is not a Dexie index on twinDrafts (see lib/db/schema.ts),
-          // so use sortBy() — in-memory sort that does not require an index — and
-          // reverse the resulting array for newest-first.
-          getDb()
-            .twinDrafts.toCollection()
-            .sortBy("createdAt")
-            .then((arr) => arr.reverse() as TwinDraft[])
-        : Promise.resolve<readonly TwinDraft[]>(EMPTY),
-    [category]
-  )
+  const charactersRaw = charactersRead?.rows
+  const teamsRaw = teamsRead?.rows
+  const skillsRaw = skillsRead?.rows
+  const pluginsRaw = pluginsRead?.rows
+  const mcpServersRaw = mcpServersRead?.rows
+  const serviceConnectionsRaw = serviceConnectionsRead?.rows
+  const twinSourcesRaw = twinSourcesRead?.rows
+  const twinDraftsRaw = twinDraftsRead?.rows
 
   // The OCR providers come from the `ocr` port (ADR-0250 §14): `undefined`
   // while it loads, `null` where no module provides OCR.
-  const ocrPort = usePort("ocr")
+  const { port: ocrPort, error: ocrError } = usePortState("ocr")
 
-  const items = useMemo<DiscoverItem[]>(() => {
+  const built = useMemo<{ items: DiscoverItem[]; error: unknown }>(() => {
     // Not dead code: `listSlashCommands()` below reads a mutable registry, so
     // this version counter must participate in the memo to force
     // re-derivation when the registry bumps.
@@ -437,7 +443,14 @@ export function useDiscoverQuery(
           return arr.map<DiscoverItem>((data) => ({ kind: "skill", id: data.id, data }))
         }
         case "plugins": {
-          let arr = [...(pluginsRaw ?? EMPTY)].filter((p) => matchesQuery(p.name || p.id, trimmed))
+          // The same fields the plugin marketplace searches, so an installed
+          // plugin is found by whatever finds its catalog entry.
+          let arr = [...(pluginsRaw ?? EMPTY)].filter(
+            (p) =>
+              matchesQuery(p.name, trimmed) ||
+              matchesQuery(p.id, trimmed) ||
+              matchesQuery(manifestDescription(p), trimmed)
+          )
           // `installed` is a no-op (every PluginRow is installed by definition); we
           // accept it so the same chip can target plugins + connectors uniformly.
           if (filter === "enabled") arr = arr.filter((p) => p.enabled === true)
@@ -465,8 +478,14 @@ export function useDiscoverQuery(
         }
         case "connectors": {
           // Synchronous registry — no Dexie subscription needed.
+          // The card shows a translated name and description, so those are
+          // what a person types.
           let arr = listConnectorMetadata().filter(
-            (m) => matchesQuery(m.type, trimmed) || matchesQuery(m.status, trimmed)
+            (m) =>
+              matchesQuery(m.type, trimmed) ||
+              matchesQuery(m.status, trimmed) ||
+              matchesQuery(t(`connectorLabels.${m.type}`), trimmed) ||
+              matchesQuery(t(`connectorDescriptions.${m.type}`), trimmed)
           )
           if (filter === "installed") arr = arr.filter((m) => m.status === "stable")
           if (filter === "builtin") arr = arr.filter((m) => m.status !== "planned")
@@ -481,7 +500,10 @@ export function useDiscoverQuery(
           const arr = listDocsProviders().filter(
             (provider) =>
               matchesQuery(provider.id, trimmed) ||
-              matchesQuery(provider.label ?? "", trimmed) ||
+              matchesQuery(
+                provider.label ?? tDocs(`name.${provider.id}` as "name.lark"),
+                trimmed
+              ) ||
               matchesQuery(provider.mentionPrefix, trimmed) ||
               provider.kinds.some((kind) => matchesQuery(kind, trimmed))
           )
@@ -720,13 +742,22 @@ export function useDiscoverQuery(
       }
     }
 
-    const built = build()
-    // The `favorites` filter narrows ANY category to starred items. (On the
-    // favorites pseudo-category it is a redundant no-op.)
-    if (filter === "favorites") {
-      return built.filter((i) => favoriteKeys.has(favoriteKey(i.kind, i.id)))
+    try {
+      const items = build()
+      // The `favorites` filter narrows ANY category to starred items. (On the
+      // favorites pseudo-category it is a redundant no-op.)
+      return {
+        items:
+          filter === "favorites"
+            ? items.filter((i) => favoriteKeys.has(favoriteKey(i.kind, i.id)))
+            : items,
+        error: null,
+      }
+    } catch (error) {
+      // The synchronous registries hold what plugins registered; one malformed
+      // entry must not take the other categories down with it.
+      return { items: [], error }
     }
-    return built
   }, [
     category,
     charactersRaw,
@@ -748,11 +779,12 @@ export function useDiscoverQuery(
     favoriteKeys,
     catalogTeamTemplates,
     ocrPort,
+    t,
+    tDocs,
   ])
 
-  // `useLiveQuery` returns `undefined` until its first read resolves. Treat
-  // the relevant raw query's undefined as "loading"; other categories have
-  // synchronous Promise.resolve resolvers so they never report loading.
+  // `useLiveRows` returns `undefined` until the current read resolves; the
+  // relevant one being undefined is "loading".
   const loading = ((): boolean => {
     switch (category) {
       case "characters":
@@ -797,5 +829,16 @@ export function useDiscoverQuery(
     }
   })()
 
-  return { items, loading }
+  // Favorites keep waiting on a port that failed, as they always have: the other
+  // kinds are listed meanwhile.
+  const portError = category === "ocrProviders" ? ocrError : null
+  const error = readError ?? portError ?? built.error
+  return useMemo(
+    () => ({
+      items: error === null ? built.items : [],
+      loading: error === null && loading,
+      error,
+    }),
+    [built, loading, error]
+  )
 }

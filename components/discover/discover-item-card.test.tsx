@@ -2,6 +2,7 @@
  * @jest-environment jsdom
  */
 
+import { cloneElement } from "react"
 import { render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
@@ -605,5 +606,47 @@ describe("DiscoverItemCard — connection planes", () => {
     render(<DiscoverItemCard item={item} selected={false} onSelect={jest.fn()} />)
     expect(screen.getByText("GitHub")).toBeInTheDocument()
     expect(screen.getByText("developer")).toBeInTheDocument()
+  })
+
+  it.each([
+    ["grid", "line-clamp-3"],
+    ["list", "line-clamp-2"],
+  ] as const)("wraps the description in the %s view up to its line limit", (view, clamp) => {
+    const item = {
+      kind: "slashCommand",
+      id: "issue",
+      data: { id: "issue", name: "issue", description: "A long description.", source: "builtin" },
+    } as unknown as DiscoverItem
+    render(<DiscoverItemCard item={item} selected={false} onSelect={jest.fn()} view={view} />)
+    expect(screen.getByText("A long description.")).toHaveClass(clamp)
+    // The card is a `Button`, whose `whitespace-nowrap` would keep it on one line.
+    const card = screen.getByTestId("discover-item-slashCommand-issue")
+    expect(card).toHaveClass("whitespace-normal")
+    expect(card).not.toHaveClass("whitespace-nowrap")
+  })
+
+  it("keeps a badge longer than the card inside it", () => {
+    const shortcut = "<list [status] [text] | new <title> [| body] [#KEY] [!priority] [@me]>"
+    const item = {
+      kind: "slashCommand",
+      id: "issue",
+      data: { id: "issue", name: "issue", description: "", source: "builtin", shortcut },
+    } as unknown as DiscoverItem
+    render(<DiscoverItemCard item={item} selected={false} onSelect={jest.fn()} view="grid" />)
+    const text = screen.getByText(shortcut)
+    // `Badge` neither shrinks nor wraps: without a bound it pushed the whole
+    // list sideways on a phone.
+    expect(text.closest('[data-slot="badge"]')).toHaveClass("max-w-full")
+    expect(text).toHaveClass("truncate")
+  })
+
+  it("marks an installed item only where the caller asks for it", () => {
+    const card = (
+      <DiscoverItemCard item={mkPlugin("p1", "PDF")} selected={false} onSelect={jest.fn()} />
+    )
+    const { rerender } = render(card)
+    expect(screen.queryByTestId("installed-marker")).not.toBeInTheDocument()
+    rerender(cloneElement(card, { installed: true }))
+    expect(screen.getByTestId("installed-marker")).toBeInTheDocument()
   })
 })

@@ -32,6 +32,7 @@ import {
 import { Avatar, AvatarFallback } from "@/components/ui/avatar"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import { InstalledMarker } from "@/components/plugins/_shared/installed-marker"
 import { useHostProfile } from "@/hooks/use-host-profile"
 import { docsProviderReach } from "@/lib/docs-providers/reach"
 import type { DiscoverItem } from "@/hooks/discover/use-discover-query"
@@ -299,8 +300,21 @@ export interface DiscoverItemCardProps {
   favorited?: boolean
   /** Toggle handler — when provided, a star overlay is rendered. */
   onToggleFavorite?: () => void
+  /** Mark the item as installed, where it is listed beside things that are not. */
+  installed?: boolean
   className?: string
 }
+
+/**
+ * The face every Discover card shares. `whitespace-normal` undoes the `nowrap`
+ * of `Button`, which cut a description to one line, whatever its line limit.
+ */
+export const DISCOVER_CARD_CLASS =
+  "h-auto w-full rounded-md border border-transparent bg-card shadow-(--card-shadow) text-left font-normal whitespace-normal " +
+  "transition-colors hover:bg-muted/50 active:bg-muted/60"
+
+/** How its content stacks in the grid view. */
+export const DISCOVER_GRID_CARD_CLASS = "h-full flex-col items-start justify-start gap-2 p-3"
 
 function Avatars({ meta, size }: { meta: ItemMeta; size: "sm" | "md" | "lg" }) {
   const dim = size === "lg" ? "size-12" : size === "sm" ? "size-8" : "size-10"
@@ -340,8 +354,9 @@ function CardBadges({ meta, builtInLabel }: { meta: ItemMeta; builtInLabel: stri
         </Badge>
       ) : null}
       {meta.badge ? (
-        <Badge variant="secondary" className="text-[10px]">
-          {meta.badge}
+        // A slash command's argument hint can be wider than the card.
+        <Badge variant="secondary" className="max-w-full text-[10px]">
+          <span className="min-w-0 truncate">{meta.badge}</span>
         </Badge>
       ) : null}
     </>
@@ -355,6 +370,7 @@ export function DiscoverItemCard({
   view = "list",
   favorited,
   onToggleFavorite,
+  installed = false,
   className,
 }: DiscoverItemCardProps) {
   const t = useTranslations("discover")
@@ -371,12 +387,11 @@ export function DiscoverItemCard({
         data-testid={`discover-item-${item.kind}-${item.id}`}
         aria-pressed={selected}
         className={cn(
-          "h-auto w-full rounded-md border border-transparent bg-card shadow-(--card-shadow) text-left font-normal",
-          "transition-colors hover:bg-muted/50 active:bg-muted/60",
+          DISCOVER_CARD_CLASS,
           selected && "border-primary ring-1 ring-primary/40 hover:bg-muted/30",
           onToggleFavorite && !isGrid && "pr-9",
           isGrid
-            ? "h-full flex-col items-start justify-start gap-2 p-3"
+            ? DISCOVER_GRID_CARD_CLASS
             : isCompact
               ? "items-center justify-start gap-2 p-2"
               : "items-start justify-start gap-3 p-3"
@@ -406,11 +421,12 @@ export function DiscoverItemCard({
               {meta.name}
             </span>
             <CardBadges meta={meta} builtInLabel={t("builtInBadge")} />
+            {installed ? <InstalledMarker className="text-[10px]" /> : null}
           </div>
           {meta.description && !isCompact ? (
             <span
               className={cn(
-                "text-xs text-muted-foreground",
+                "text-xs break-words text-muted-foreground",
                 isGrid ? "line-clamp-3" : "line-clamp-2"
               )}
             >

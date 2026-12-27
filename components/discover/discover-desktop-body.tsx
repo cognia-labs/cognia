@@ -43,6 +43,7 @@ export function DiscoverDesktopBody() {
     category,
     categoryExplicit,
     item,
+    itemKind,
     sort,
     filter,
     setCategory,
@@ -146,6 +147,7 @@ export function DiscoverDesktopBody() {
             category={category}
             itemId={null}
             items={inspectorItems}
+            count={isHome ? home.search?.total : undefined}
             onClose={clearItem}
           />
         ),
@@ -154,6 +156,7 @@ export function DiscoverDesktopBody() {
     >
       <DiscoverItemSheet
         itemId={item}
+        itemKind={itemKind}
         items={inspectorItems}
         loading={inspectorLoading}
         category={category}
@@ -164,7 +167,8 @@ export function DiscoverDesktopBody() {
           home={home}
           query={query}
           selectedItemId={item}
-          onSelectItem={(id) => setItem(id)}
+          selectedItemKind={itemKind}
+          onSelectItem={(id, kind) => setItem(id, kind)}
           onSelectCategory={(id) => setCategory(id)}
         />
       ) : (
@@ -175,7 +179,8 @@ export function DiscoverDesktopBody() {
           query={query}
           view={view(category)}
           selectedItemId={item}
-          onSelectItem={(id) => setItem(id)}
+          selectedItemKind={itemKind}
+          onSelectItem={(id, kind) => setItem(id, kind)}
         />
       )}
     </FeaturePageShell>

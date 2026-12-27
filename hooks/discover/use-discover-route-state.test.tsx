@@ -160,6 +160,38 @@ describe("useDiscoverRouteState", () => {
     expect(replaceMock).toHaveBeenCalledTimes(1)
   })
 
+  it("tells apart two kinds that share an id", () => {
+    const { result, rerender } = renderHook(() => useDiscoverRouteState())
+    act(() => result.current.setItem("lark", "connector"))
+    expect(pushMock).toHaveBeenCalledWith("/discover?item=lark&kind=connector")
+    rerender()
+    expect(result.current).toMatchObject({ item: "lark", itemKind: "connector" })
+
+    // Same id, other kind: another item, so the detail switches to it.
+    act(() => result.current.setItem("lark", "docsProvider"))
+    expect(replaceMock).toHaveBeenLastCalledWith("/discover?item=lark&kind=docsProvider")
+    rerender()
+    act(() => result.current.setItem("lark", "docsProvider"))
+    expect(replaceMock).toHaveBeenCalledTimes(1)
+
+    act(() => result.current.setCategory("skills"))
+    expect(replaceMock).toHaveBeenLastCalledWith("/discover?category=skills")
+  })
+
+  it("reads no kind from a link that carries the id alone, or a kind alone", () => {
+    startAt("?item=lark")
+    expect(renderHook(() => useDiscoverRouteState()).result.current.itemKind).toBeNull()
+    startAt("?kind=connector")
+    expect(renderHook(() => useDiscoverRouteState()).result.current.itemKind).toBeNull()
+  })
+
+  it("closing a cold deep link drops the kind with the item", () => {
+    startAt("?item=lark&kind=connector")
+    const { result } = renderHook(() => useDiscoverRouteState())
+    act(() => result.current.clearItem())
+    expect(replaceMock).toHaveBeenCalledWith("/discover")
+  })
+
   it("closing an item it opened pops the pushed entry (Back and close agree)", () => {
     startAt("?category=teams")
     const { result, rerender } = renderHook(() => useDiscoverRouteState())

@@ -18,11 +18,25 @@ jest.mock("next-intl", () => ({
   useLocale: () => "en",
 }))
 
-// Stub the grid (used only for the searching branch) + the item card so the
-// test focuses on the home layout and doesn't need the settings store.
-jest.mock("@/components/discover/discover-grid", () => ({
-  DiscoverGrid: ({ items }: { items: DiscoverItem[] }) => (
-    <div data-testid="stub-grid">{items.length} results</div>
+// The global search has its own suite; the item card needs the settings store.
+jest.mock("@/components/discover/discover-search-results", () => ({
+  DiscoverSearchResults: ({
+    query,
+    isSelected,
+    failures,
+  }: {
+    query: string
+    isSelected: (item: DiscoverItem) => boolean
+    failures: unknown[]
+  }) => (
+    <div data-testid="stub-search-results">
+      {JSON.stringify({
+        query,
+        failures: failures.length,
+        character: isSelected({ kind: "character", id: "x" } as never),
+        connector: isSelected({ kind: "connector", id: "x" } as never),
+      })}
+    </div>
   ),
 }))
 jest.mock("@/components/discover/discover-item-card", () => ({
@@ -44,8 +58,8 @@ const baseHome = (over: Partial<DiscoverHomeResult> = {}): DiscoverHomeResult =>
   recent: [],
   sections: [],
   items: [],
-  searchResults: [],
-  searching: false,
+  failures: [],
+  search: null,
   loading: false,
   ...over,
 })
@@ -53,18 +67,39 @@ const baseHome = (over: Partial<DiscoverHomeResult> = {}): DiscoverHomeResult =>
 describe("<DiscoverHome />", () => {
   const noop = jest.fn()
 
-  it("renders the search grid when searching", () => {
+  it("hands the page to the global search, loading or not", () => {
+    const search = { categories: [], sources: [] } as never
     render(
       <DiscoverHome
-        home={baseHome({ searching: true, searchResults: [character("c1")] })}
+        home={baseHome({ search, loading: true, failures: [{ category: "teams", reason: "x" }] })}
         query="c"
+        selectedItemId="x"
+        selectedItemKind="connector"
+        onSelectItem={noop}
+        onSelectCategory={noop}
+      />
+    )
+    expect(JSON.parse(screen.getByTestId("stub-search-results").textContent ?? "")).toEqual({
+      query: "c",
+      failures: 1,
+      character: false,
+      connector: true,
+    })
+    expect(screen.queryByTestId("discover-home-loading")).not.toBeInTheDocument()
+  })
+
+  it("names a category that failed instead of claiming there is nothing", () => {
+    render(
+      <DiscoverHome
+        home={baseHome({ failures: [{ category: "skills", reason: "table is corrupt" }] })}
+        query=""
         selectedItemId={null}
         onSelectItem={noop}
         onSelectCategory={noop}
       />
     )
-    expect(screen.getByTestId("discover-home-search")).toBeInTheDocument()
-    expect(screen.getByTestId("stub-grid")).toHaveTextContent("1 results")
+    expect(screen.getByTestId("discover-read-failures")).toHaveTextContent("table is corrupt")
+    expect(screen.queryByTestId("discover-home-empty")).not.toBeInTheDocument()
   })
 
   it("renders skeletons while loading", () => {
@@ -162,6 +197,6 @@ describe("<DiscoverHome />", () => {
       />
     )
     await user.click(screen.getByTestId("stub-card-character-f1"))
-    expect(onSelectItem).toHaveBeenCalledWith("f1")
+    expect(onSelectItem).toHaveBeenCalledWith("f1", "character")
   })
 })

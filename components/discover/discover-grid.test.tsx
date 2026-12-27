@@ -160,7 +160,7 @@ describe("<DiscoverGrid />", () => {
     expect(screen.getByTestId("discover-item-character-c2")).toHaveAttribute("aria-pressed", "true")
   })
 
-  it("calls onSelectItem with the clicked card's id", async () => {
+  it("calls onSelectItem with the clicked card's id and kind", async () => {
     const onSelectItem = jest.fn()
     const user = userEvent.setup()
     render(
@@ -174,7 +174,52 @@ describe("<DiscoverGrid />", () => {
       />
     )
     await user.click(screen.getByTestId("discover-item-character-c2"))
-    expect(onSelectItem).toHaveBeenCalledWith("c2")
+    expect(onSelectItem).toHaveBeenCalledWith("c2", "character")
+  })
+
+  // "lark" is both a connector and a document source, and Favorites lists both.
+  describe("with one id in two kinds", () => {
+    const twoLarks = [
+      { kind: "connector", id: "lark", data: { type: "lark", status: "stable" } },
+      {
+        kind: "docsProvider",
+        id: "lark",
+        data: { id: "lark", label: "Lark Docs", mentionPrefix: "lark:", kinds: [], hosts: [] },
+      },
+    ] as unknown as DiscoverItem[]
+    const renderWith = (selectedItemKind: string | null, onSelectItem = jest.fn()) =>
+      render(
+        <DiscoverGrid
+          category="favorites"
+          items={twoLarks}
+          loading={false}
+          query=""
+          selectedItemId="lark"
+          selectedItemKind={selectedItemKind}
+          onSelectItem={onSelectItem}
+        />
+      )
+    const pressed = () =>
+      ["connector", "docsProvider"].map((kind) =>
+        screen.getByTestId(`discover-item-${kind}-lark`).getAttribute("aria-pressed")
+      )
+
+    it("marks only the selected kind", () => {
+      renderWith("docsProvider")
+      expect(pressed()).toEqual(["false", "true"])
+    })
+
+    it("names the kind that was clicked", async () => {
+      const onSelectItem = jest.fn()
+      renderWith(null, onSelectItem)
+      await userEvent.click(screen.getByTestId("discover-item-docsProvider-lark"))
+      expect(onSelectItem).toHaveBeenCalledWith("lark", "docsProvider")
+    })
+
+    it("goes by the id alone for a link that names no kind", () => {
+      renderWith(null)
+      expect(pressed()).toEqual(["true", "true"])
+    })
   })
 
   it("renders every card in list mode below the virtualization threshold", () => {

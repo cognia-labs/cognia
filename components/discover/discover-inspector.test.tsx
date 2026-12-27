@@ -809,6 +809,22 @@ describe("<DiscoverInspector />", () => {
     )
   })
 
+  it("wraps a slash command's argument hint, so all of it can be read on a phone", () => {
+    const shortcut = "<list [status] [text] | new <title> [| body] [#KEY] [!priority] [@me]>"
+    render(
+      <DiscoverInspector
+        category="slashCommands"
+        itemId={slashItem.id}
+        items={[{ ...slashItem, data: { ...slashItem.data, shortcut } } as DiscoverItem]}
+        onClose={jest.fn()}
+      />
+    )
+    expect(screen.getByText(shortcut).closest('[data-slot="badge"]')).toHaveClass(
+      "max-w-full",
+      "whitespace-normal"
+    )
+  })
+
   it("renders an MCP preset with an add-server deep link carrying the preset id", () => {
     render(
       <DiscoverInspector

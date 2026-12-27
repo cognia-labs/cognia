@@ -34,7 +34,9 @@ export interface DiscoverGridProps {
   loading: boolean
   query: string
   selectedItemId: string | null
-  onSelectItem: (id: string) => void
+  /** Its kind: ids repeat across kinds, and some views mix them. Null marks by id alone. */
+  selectedItemKind?: string | null
+  onSelectItem: (id: string, kind: DiscoverItem["kind"]) => void
   /** Layout variant — defaults to the registry default ("grid"). */
   view?: DiscoverViewMode
   className?: string
@@ -82,6 +84,7 @@ export function DiscoverGrid({
   loading,
   query,
   selectedItemId,
+  selectedItemKind = null,
   onSelectItem,
   view = DEFAULT_DISCOVER_VIEW,
   className,
@@ -109,8 +112,10 @@ export function DiscoverGrid({
     <DiscoverItemCard
       item={item}
       view={view}
-      selected={item.id === selectedItemId}
-      onSelect={() => onSelectItem(item.id)}
+      selected={
+        item.id === selectedItemId && (selectedItemKind === null || item.kind === selectedItemKind)
+      }
+      onSelect={() => onSelectItem(item.id, item.kind)}
       favorited={isFavorite(item.kind, item.id)}
       onToggleFavorite={() => void toggleFavorite(item.kind, item.id)}
     />

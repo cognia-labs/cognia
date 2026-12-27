@@ -84,13 +84,43 @@ const characterFixture: Character = {
   isBuiltIn: false,
 } as unknown as Character
 
+const larkDocs = {
+  id: "lark",
+  label: "Lark Docs",
+  mentionPrefix: "lark:",
+  kinds: [],
+  detectUrl: () => null,
+  hosts: ["tauri"],
+}
+const queryItems: Record<string, unknown[]> = {
+  characters: [{ kind: "character", id: "c1", data: characterFixture }],
+  connectors: [{ kind: "connector", id: "lark", data: { type: "lark", status: "stable" } }],
+  docsProviders: [{ kind: "docsProvider", id: "lark", data: larkDocs }],
+  favorites: [
+    { kind: "connector", id: "lark", data: { type: "lark", status: "stable" } },
+    { kind: "docsProvider", id: "lark", data: larkDocs },
+  ],
+}
+const mockReads = new Map<string, unknown>()
+function mockRead(category: string) {
+  if (!mockReads.has(category))
+    mockReads.set(category, { items: queryItems[category] ?? [], loading: false, error: null })
+  return mockReads.get(category)
+}
 jest.mock("@/hooks/discover/use-discover-query", () => ({
-  useDiscoverQuery: (category: string) => ({
-    items:
-      category === "characters" ? [{ kind: "character", id: "c1", data: characterFixture }] : [],
-    loading: false,
-  }),
+  useDiscoverQuery: (category: string) => mockRead(category),
+  useDiscoverCategoryRead: (category: string) => mockRead(category),
 }))
+jest.mock("@/hooks/discover/use-held-plugin-catalogs", () => {
+  const none = {
+    catalogs: [],
+    installedIds: new Set(),
+    loading: false,
+    error: null,
+    readMissing: jest.fn(),
+  }
+  return { useHeldPluginCatalogs: () => none }
+})
 
 // Inspector + dependencies invoke a few extra modules — stub the heavy ones
 // so the test stays focused on layout wiring.
@@ -109,6 +139,7 @@ jest.mock("@/lib/db/schema", () => ({
     plugins: { update: jest.fn() },
     mcpServers: { update: jest.fn() },
   }),
+  onActiveDatabaseChange: () => () => {},
 }))
 jest.mock("sonner", () => ({ toast: { error: jest.fn(), success: jest.fn() } }))
 // The character detail's "Start chat" path creates sessions; not under test here.
@@ -295,4 +326,37 @@ describe("<DiscoverDesktopBody />", () => {
     expect(screen.getByTestId("discover-item-sheet-missing")).toBeInTheDocument()
     expect(screen.getByRole("dialog", { name: "inspector.missingTitle" })).toBeInTheDocument()
   })
+
+  it("searches every category from the landing and opens the kind that was picked", async () => {
+    const user = userEvent.setup()
+    const { rerender } = render(<DiscoverDesktopBody />)
+    fireEvent.change(screen.getByRole("searchbox", { name: "searchAria" }), {
+      target: { value: "lark" },
+    })
+    expect(screen.getByTestId("discover-search-group-connectors")).toBeInTheDocument()
+    // The rail counts the results, as the page does.
+    expect(screen.getByText('inspector.itemCount:{"count":3}')).toBeInTheDocument()
+
+    await act(async () => {
+      await user.click(screen.getByTestId("discover-item-docsProvider-lark"))
+    })
+    rerender(<DiscoverDesktopBody />)
+    expect(currentSearch).toBe("?item=lark&kind=docsProvider")
+    expect(screen.getByTestId("discover-inspector-docsProvider-lark")).toBeInTheDocument()
+  })
+
+  it.each(["connector", "docsProvider"])(
+    "opens the %s that was picked in Favorites when another kind shares its id",
+    async (kind) => {
+      const user = userEvent.setup()
+      startAt("?category=favorites")
+      const { rerender } = render(<DiscoverDesktopBody />)
+      await act(async () => {
+        await user.click(screen.getByTestId(`discover-item-${kind}-lark`))
+      })
+      rerender(<DiscoverDesktopBody />)
+      expect(currentSearch).toBe(`?category=favorites&item=lark&kind=${kind}`)
+      expect(screen.getByTestId(`discover-inspector-${kind}-lark`)).toBeInTheDocument()
+    }
+  )
 })

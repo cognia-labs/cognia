@@ -97,6 +97,10 @@ describe("discoverItemKeysForId", () => {
     expect(keys.has("subagent:x")).toBe(true)
     expect(keys.size).toBe(18)
   })
+
+  it("builds the one key when the kind is known", () => {
+    expect([...discoverItemKeysForId("x", "connector")]).toEqual(["connector:x"])
+  })
 })
 
 describe("<DiscoverItemSheet />", () => {
@@ -131,6 +135,21 @@ describe("<DiscoverItemSheet />", () => {
     expect(screen.getByTestId("inspector-connector-lark")).toBeInTheDocument()
     const fallbackCall = queryCalls.find((call) => call.view === "favorites")
     expect(fallbackCall?.keys).toEqual(expect.arrayContaining(["connector:lark", "character:lark"]))
+  })
+
+  it("opens the kind that was picked when another kind shares the id", () => {
+    const larkDocs = { kind: "docsProvider", id: "lark", data: { id: "lark" } } as never
+    const { rerender, props } = renderSheet({
+      itemId: "lark",
+      itemKind: "docsProvider",
+      items: [lark, larkDocs],
+    })
+    expect(screen.getByTestId("inspector-docsProvider-lark")).toBeInTheDocument()
+
+    // And it is looked up as that kind when the view does not list it.
+    catalog = [lark, larkDocs]
+    rerender(<DiscoverItemSheet {...props} items={[lark]} />)
+    expect(screen.getByTestId("inspector-docsProvider-lark")).toBeInTheDocument()
   })
 
   it("shows the fallback's loading state while it reads", () => {

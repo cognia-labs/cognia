@@ -98,6 +98,8 @@ export interface DiscoverInspectorProps {
   category: DiscoverView
   itemId: string | null
   items: readonly DiscoverItem[]
+  /** How many things the page lists, when `items` is not all of them. */
+  count?: number
   onClose: () => void
   className?: string
   /**
@@ -112,6 +114,7 @@ export function DiscoverInspector({
   category,
   itemId,
   items,
+  count = items.length,
   onClose,
   className,
   presentation = "panel",
@@ -128,9 +131,7 @@ export function DiscoverInspector({
       >
         <header className="flex flex-col gap-1 px-4 pt-4 pb-2">
           <h2 className="text-sm font-semibold">{t(`categories.${category}`)}</h2>
-          <p className="text-xs text-muted-foreground">
-            {t("inspector.itemCount", { count: items.length })}
-          </p>
+          <p className="text-xs text-muted-foreground">{t("inspector.itemCount", { count })}</p>
         </header>
         <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center text-xs text-muted-foreground">
           <span>{t("inspector.empty")}</span>
@@ -1063,7 +1064,14 @@ function SlashCommandInspector({ command }: { command: SlashCommandDefinition })
       <div className="flex flex-wrap gap-2">
         <Badge variant="outline">{command.source ?? "chat"}</Badge>
         {command.category ? <Badge variant="secondary">{command.category}</Badge> : null}
-        {command.shortcut ? <Badge variant="outline">{command.shortcut}</Badge> : null}
+        {command.shortcut ? (
+          <Badge
+            variant="outline"
+            className="h-auto max-w-full rounded-md! text-left break-words whitespace-normal"
+          >
+            <span className="min-w-0">{command.shortcut}</span>
+          </Badge>
+        ) : null}
       </div>
       <Surface asChild layer="raised">
         <p className="rounded-md border border-border px-3 py-2 font-mono text-xs">

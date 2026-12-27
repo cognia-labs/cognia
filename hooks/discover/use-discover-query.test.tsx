@@ -3,6 +3,7 @@
  */
 
 import { registerDocsProvider } from "@/lib/docs-providers/registry"
+import { Component, type ReactNode } from "react"
 import { act, renderHook } from "@testing-library/react"
 
 import type { Character, Skill, Team } from "@cognia/agent-config-types"
@@ -83,9 +84,32 @@ jest.mock("@/lib/integrations/registry", () => ({
 const ocrProvidersMock = jest.fn((): unknown[] => [])
 const providingOcrPort = { providers: () => ocrProvidersMock() }
 let mockOcrPort: typeof providingOcrPort | null | undefined = providingOcrPort
+let mockOcrError: unknown = null
 jest.mock("@/hooks/modules/use-port", () => ({
-  usePort: (id: string) => (id === "ocr" ? mockOcrPort : null),
+  usePortState: (id: string) =>
+    id === "ocr" ? { port: mockOcrPort, error: mockOcrError } : { port: null, error: null },
 }))
+// The names the cards show, because the search matches those too. One stable
+// translator per namespace, as next-intl gives.
+jest.mock("next-intl", () => {
+  const messages: Record<string, unknown> = {
+    discover: jest.requireActual("@/i18n/messages/zh-CN/discover.json"),
+    docsProviders: jest.requireActual("@/i18n/messages/zh-CN/docsProviders.json"),
+  }
+  const translators = new Map<string, (key: string) => string>()
+  return {
+    useTranslations: (namespace: string) => {
+      const known = translators.get(namespace)
+      if (known) return known
+      const translate = (key: string) =>
+        key
+          .split(".")
+          .reduce<unknown>((node, part) => (node as never)?.[part], messages[namespace]) as string
+      translators.set(namespace, translate)
+      return translate
+    },
+  }
+})
 jest.mock("@/lib/workflow/copilot-templates", () => ({
   listCopilotTemplates: jest.fn(() => []),
 }))
@@ -188,7 +212,7 @@ jest.mock("dexie-react-hooks", () => {
   }
 })
 
-import { useDiscoverQuery } from "./use-discover-query"
+import { useDiscoverCategoryRead, useDiscoverQuery } from "./use-discover-query"
 import {
   __resetMcpServerPresetsForTesting,
   registerMcpServerPreset,
@@ -266,6 +290,7 @@ const flush = async () => {
 
 beforeEach(() => {
   mockOcrPort = providingOcrPort
+  mockOcrError = null
   ocrProvidersMock.mockReset().mockReturnValue([])
   listCharactersMock.mockReset()
   listTeamsMock.mockReset()
@@ -416,6 +441,36 @@ describe("useDiscoverQuery", () => {
     expect(result.current.items.map((i) => i.id)).toEqual(["telegram", "discord"])
     expect(result.current.items[0]).toEqual(expect.objectContaining({ kind: "connector" }))
     expect(result.current.loading).toBe(false)
+  })
+
+  it("finds a connector by the name and description its card shows", () => {
+    const { listConnectorMetadata } = jest.requireMock("@/lib/connectors/adapter-metadata") as {
+      listConnectorMetadata: jest.Mock
+    }
+    listConnectorMetadata.mockReturnValue([
+      { type: "lark", status: "stable" },
+      { type: "telegram", status: "stable" },
+    ])
+    try {
+      const ids = (query: string) =>
+        renderHook(() => useDiscoverQuery("connectors", query)).result.current.items.map(
+          (i) => i.id
+        )
+      expect(ids("飞书")).toEqual(["lark"])
+      expect(ids("telegram")).toEqual(["telegram"])
+    } finally {
+      listConnectorMetadata.mockReturnValue([])
+    }
+  })
+
+  it("finds an installed plugin by id and by what its manifest says it does", async () => {
+    const pdf = { ...mkPlugin("acme.pdf", "Reader"), manifest: { description: "Opens PDF files" } }
+    listPluginsMock.mockResolvedValue([pdf as never, mkPlugin("acme.notes", "Notes")])
+    const byId = renderHook(() => useDiscoverQuery("plugins", "acme.pdf"))
+    const byPurpose = renderHook(() => useDiscoverQuery("plugins", "opens pdf"))
+    await flush()
+    expect(byId.result.current.items.map((i) => i.id)).toEqual(["acme.pdf"])
+    expect(byPurpose.result.current.items.map((i) => i.id)).toEqual(["acme.pdf"])
   })
 
   it("ocrProvider category reads the providers off the ocr port", async () => {
@@ -899,6 +954,12 @@ describe("useDiscoverQuery — connection planes", () => {
       })
     })
 
+    it("searches by the name a built-in's card shows, which is not on the provider", () => {
+      listDocsProvidersMock.mockReturnValue([larkProvider, googleProvider])
+      const { result } = renderHook(() => useDiscoverQuery("docsProviders", "飞书"))
+      expect(result.current.items.map((i) => i.id)).toEqual(["lark"])
+    })
+
     it("searches by mention prefix and by document kind", () => {
       listDocsProvidersMock.mockReturnValue([larkProvider, googleProvider])
       expect(
@@ -1124,4 +1185,64 @@ it("refreshes mounted Discover results for plugin provider registration and disp
     dispose()
   })
   expect(result.current.items).toEqual([])
+})
+
+describe("useDiscoverCategoryRead", () => {
+  it("answers a failed database read with its error, not an empty category", async () => {
+    const failure = new Error("characters table is corrupt")
+    listCharactersMock.mockRejectedValue(failure)
+    const { result } = renderHook(() => useDiscoverCategoryRead("characters", ""))
+    expect(result.current).toEqual({ items: [], loading: true, error: null })
+    await flush()
+    expect(result.current).toEqual({ items: [], loading: false, error: failure })
+  })
+
+  it("answers a registry that throws with its error", () => {
+    const failure = new Error("malformed integration")
+    listIntegrationEntriesMock.mockImplementation(() => {
+      throw failure
+    })
+    const { result } = renderHook(() => useDiscoverCategoryRead("integrations", ""))
+    expect(result.current).toEqual({ items: [], loading: false, error: failure })
+  })
+
+  it("says why the OCR module did not load instead of loading forever", () => {
+    mockOcrPort = undefined
+    mockOcrError = new Error("chunk 12 failed")
+    const { result } = renderHook(() => useDiscoverCategoryRead("ocrProviders", ""))
+    expect(result.current).toEqual({ items: [], loading: false, error: mockOcrError })
+  })
+
+  it("keeps one result while nothing changed", async () => {
+    listCharactersMock.mockResolvedValue([mkChar("c1", "Alpha")])
+    const { result, rerender } = renderHook(() => useDiscoverCategoryRead("characters", "al"))
+    await flush()
+    const first = result.current
+    expect(first.items.map((i) => i.id)).toEqual(["c1"])
+    rerender()
+    expect(result.current).toBe(first)
+  })
+})
+
+it("useDiscoverQuery leaves a failed read to the route's error boundary", async () => {
+  const consoleError = jest.spyOn(console, "error").mockImplementation(() => {})
+  const failure = new Error("teams table is corrupt")
+  listTeamsMock.mockRejectedValue(failure)
+  const caught: unknown[] = []
+  class Boundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+    state = { failed: false }
+    static getDerivedStateFromError() {
+      return { failed: true }
+    }
+    componentDidCatch(error: unknown) {
+      caught.push(error)
+    }
+    render() {
+      return this.state.failed ? null : this.props.children
+    }
+  }
+  renderHook(() => useDiscoverQuery("teams", ""), { wrapper: Boundary })
+  await flush()
+  expect(caught).toEqual([failure])
+  consoleError.mockRestore()
 })

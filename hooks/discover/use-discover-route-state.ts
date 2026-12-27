@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * URL-driven state for the discover page (`?category=&item=&sort=&filter=`).
+ * URL-driven state for the discover page (`?category=&item=&kind=&sort=&filter=`).
  *
  * Centralises read + write of the search params so the desktop sidebar,
  * mobile chip strip, grid, and inspector all stay in sync via the URL
@@ -48,6 +48,12 @@ export interface DiscoverRouteState {
   /** Whether `?category=` was present and valid in the URL (vs. falling back to the default). */
   categoryExplicit: boolean
   item: string | null
+  /**
+   * The open item's kind. An id is unique within a kind only ("lark" is both a
+   * connector and a document source), so a view that mixes kinds names it. Null
+   * on links that carry the id alone.
+   */
+  itemKind: string | null
   sort: DiscoverSort
   filter: DiscoverFilter
   /** Switches the active category (or the favorites pseudo-category). Always clears the selected item to avoid stale cross-category references. */
@@ -59,7 +65,7 @@ export interface DiscoverRouteState {
    * the entry this hook pushed, or replaces it when the item arrived by a cold
    * deep link.
    */
-  setItem: (id: string | null) => void
+  setItem: (id: string | null, kind?: string) => void
   /** Convenience wrapper around setItem(null). */
   clearItem: () => void
   setSort: (value: DiscoverSort) => void
@@ -88,6 +94,8 @@ export function useDiscoverRouteState(): DiscoverRouteState {
     const raw = searchParams?.get("item")
     return raw && raw.length > 0 ? raw : null
   }, [searchParams])
+
+  const itemKind = item === null ? null : searchParams?.get("kind") || null
 
   const sort = useMemo<DiscoverSort>(() => {
     const raw = searchParams?.get("sort") ?? null
@@ -138,23 +146,29 @@ export function useDiscoverRouteState(): DiscoverRouteState {
         // clear the stale item id so the inspector does not try to look up
         // a character id in (say) the skills list.
         params.delete("item")
+        params.delete("kind")
       })
     },
     [replace]
   )
 
   const setItem = useCallback(
-    (id: string | null): void => {
+    (id: string | null, kind?: string): void => {
       if (id && id.length > 0) {
+        const open = (params: URLSearchParams) => {
+          params.set("item", id)
+          if (kind) params.set("kind", kind)
+          else params.delete("kind")
+        }
         if (item === null) {
           // Opening a detail is a history step: Back closes it again and
           // Forward re-opens it.
           pushedItemEntryRef.current = true
-          navigate("push", (params) => params.set("item", id))
-        } else if (item !== id) {
+          navigate("push", open)
+        } else if (item !== id || itemKind !== (kind ?? null)) {
           // Switching the open detail keeps ONE entry for "detail open", so a
           // single Back still returns to the catalog.
-          navigate("replace", (params) => params.set("item", id))
+          navigate("replace", open)
         }
         return
       }
@@ -164,9 +178,12 @@ export function useDiscoverRouteState(): DiscoverRouteState {
         router.back()
         return
       }
-      replace((params) => params.delete("item"))
+      replace((params) => {
+        params.delete("item")
+        params.delete("kind")
+      })
     },
-    [item, navigate, replace, router]
+    [item, itemKind, navigate, replace, router]
   )
 
   const clearItem = useCallback((): void => setItem(null), [setItem])
@@ -196,6 +213,7 @@ export function useDiscoverRouteState(): DiscoverRouteState {
     category,
     categoryExplicit,
     item,
+    itemKind,
     sort,
     filter,
     setCategory,
