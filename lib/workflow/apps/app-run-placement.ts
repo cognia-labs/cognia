@@ -37,7 +37,7 @@ import {
   type WorkflowExecutionHost,
 } from "@/lib/workflow/runtime/placed-trigger"
 import { localWorkflowHostRef } from "@/lib/workflow/runtime/local-host-ref"
-import { PlacementWaitingError } from "@/lib/placement/types"
+import { countUnfinishedWorkflowRuns } from "@/lib/workflow/runtime/run-admission"
 import {
   WORKFLOW_APP_RUN_CANCEL_KIND,
   WORKFLOW_APP_RUN_HANDOFF_KIND,
@@ -119,12 +119,7 @@ function newRunId(): string {
 const defaultDeps: WorkflowAppRunPlacementDeps = {
   resolveHost: (input) =>
     resolveWorkflowExecutionHost(input, {
-      getLocalActiveUnits: (workflowId) =>
-        getDb()
-          .workflowRuns.where("workflowId")
-          .equals(workflowId)
-          .filter((run) => ["pending", "running", "waiting", "paused"].includes(run.status))
-          .count(),
+      getLocalActiveUnits: countUnfinishedWorkflowRuns,
       listRemoteHosts: () => listWorkflowExecutionHosts(WORKFLOW_APP_RUN_HANDOFF_OPERATIONS),
       probeRemote: probeWorkflowExecutionHost,
       localHostRef: localWorkflowHostRef,
@@ -203,21 +198,13 @@ export async function admitWorkflowAppRunPlacement(
   if (!version || version.workflowId !== release.workflowId) return undefined
   const constraint = version.definition.settings.runOn ?? { mode: "colocate" as const }
   if (constraint.mode === "colocate") return undefined
-  let host: WorkflowExecutionHost
-  try {
-    host = await deps.resolveHost({
-      workflowId: release.workflowId,
-      deploymentId: release.deploymentId,
-      expectedVersionDigest: version.digest,
-      constraint,
-      maxUnits: version.definition.settings.concurrency,
-    })
-  } catch (error) {
-    // `auto` found no Host with room: the local admission refuses with the
-    // App's usual concurrency answer instead of a placement-internal error.
-    if (error instanceof PlacementWaitingError) return undefined
-    throw error
-  }
+  const host = await deps.resolveHost({
+    workflowId: release.workflowId,
+    deploymentId: release.deploymentId,
+    expectedVersionDigest: version.digest,
+    constraint,
+    maxUnits: version.definition.settings.concurrency,
+  })
   if (host.kind === "local") return undefined
 
   const lockedDependency: WorkflowDependencyBinding = {

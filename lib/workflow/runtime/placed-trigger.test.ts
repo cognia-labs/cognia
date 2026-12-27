@@ -14,6 +14,7 @@ jest.mock("@/lib/remote-host/target-transport", () => ({
 jest.mock("./execution-authority", () => ({
   assertTriggerNotPaused: jest.fn(),
   executeDeployedWorkflow: jest.fn(),
+  invocationId: jest.fn(() => "wfi_occurrence"),
 }))
 
 import { enqueueHostDispatch } from "@/lib/db/host-dispatch-queue"
@@ -71,6 +72,24 @@ function queueRow(targetRef: string): HostDispatchJobRow {
   }
 }
 
+/** What the production adapters read: load by status, and no earlier admission. */
+function fakeDb(runsPerStatus = 0) {
+  return {
+    transaction: (_mode: string, ...rest: unknown[]) => (rest.at(-1) as () => unknown)(),
+    workflowInvocations: { get: jest.fn().mockResolvedValue(undefined) },
+    hostDispatchQueue: {
+      where: jest.fn(() => ({
+        equals: jest.fn(() => ({ first: jest.fn().mockResolvedValue(undefined) })),
+      })),
+    },
+    workflowRuns: {
+      where: jest.fn(() => ({
+        equals: jest.fn(() => ({ count: jest.fn().mockResolvedValue(runsPerStatus) })),
+      })),
+    },
+  } as unknown as ReturnType<typeof getDb>
+}
+
 function deps(
   deployment: ResolvedWorkflowDeployment,
   overrides: Partial<PlacedTriggerDeps> = {}
@@ -82,7 +101,12 @@ function deps(
     listRemoteHosts: jest.fn().mockReturnValue([]),
     probeRemote: jest.fn(),
     assertNotPaused: jest.fn().mockResolvedValue(undefined),
-    enqueueHandoff: jest.fn(),
+    findAdmission: jest.fn().mockResolvedValue(undefined),
+    claimHandoff: jest.fn(async (_occurrence, { targetRef }) => ({
+      kind: "handoff" as const,
+      row: queueRow(targetRef),
+      created: true as const,
+    })),
     accountId: () => "account-1",
     localHostRef: () => "local",
     now: () => 500,
@@ -111,7 +135,7 @@ describe("dispatchPlacedWorkflowTrigger", () => {
       triggerId: "t",
       triggeredBy: { source: "trigger" },
     })
-    expect(d.enqueueHandoff).not.toHaveBeenCalled()
+    expect(d.claimHandoff).not.toHaveBeenCalled()
   })
 
   it("runs a draft or missing deployment locally with the full trigger context", async () => {
@@ -154,7 +178,7 @@ describe("dispatchPlacedWorkflowTrigger", () => {
       expect.objectContaining({ workflowId: "workflow-1", triggerKind: "trigger.cron" })
     )
     expect(d.listRemoteHosts).not.toHaveBeenCalled()
-    expect(d.enqueueHandoff).not.toHaveBeenCalled()
+    expect(d.claimHandoff).not.toHaveBeenCalled()
   })
 
   it("defaults an older published definition without runOn to colocated execution", async () => {
@@ -179,7 +203,6 @@ describe("dispatchPlacedWorkflowTrigger", () => {
         activeUnits: 1,
         maxUnits: 8,
       }),
-      enqueueHandoff: jest.fn().mockResolvedValue(queueRow("cloud-a")),
     })
 
     await expect(
@@ -187,7 +210,8 @@ describe("dispatchPlacedWorkflowTrigger", () => {
     ).resolves.toEqual({ kind: "remote", dispatchId: "dispatch-1", targetRef: "cloud-a" })
 
     expect(d.probeRemote).not.toHaveBeenCalled()
-    expect(d.enqueueHandoff).toHaveBeenCalledWith(
+    expect(d.claimHandoff).toHaveBeenCalledWith(
+      { invocationId: "wfi_occurrence", handoffKey: "trigger-key" },
       expect.objectContaining({
         domain: "schedule-handoff",
         targetRef: "cloud-a",
@@ -221,9 +245,7 @@ describe("dispatchPlacedWorkflowTrigger", () => {
   })
 
   it("admits a webhook awaiting a dynamic reply on the receiving Host even when pinned elsewhere (WF-09)", async () => {
-    const d = deps(resolved({ mode: "pinned", ref: "cloud-a" }), {
-      enqueueHandoff: jest.fn().mockResolvedValue(queueRow("cloud-a")),
-    })
+    const d = deps(resolved({ mode: "pinned", ref: "cloud-a" }), {})
     const held: TriggerEvent = {
       workflowId: "workflow-1",
       kind: "trigger.webhook",
@@ -235,7 +257,7 @@ describe("dispatchPlacedWorkflowTrigger", () => {
       kind: "local",
       runId: "run-local",
     })
-    expect(d.enqueueHandoff).not.toHaveBeenCalled()
+    expect(d.claimHandoff).not.toHaveBeenCalled()
 
     // Without a held reply the same webhook follows its pin as before.
     await expect(
@@ -256,7 +278,7 @@ describe("dispatchPlacedWorkflowTrigger", () => {
     ).resolves.toEqual({ kind: "local", runId: "run-local" })
     expect(d.executeLocal).toHaveBeenCalledTimes(1)
     expect(d.listRemoteHosts).not.toHaveBeenCalled()
-    expect(d.enqueueHandoff).not.toHaveBeenCalled()
+    expect(d.claimHandoff).not.toHaveBeenCalled()
   })
 
   it("auto-selects the least-loaded exact-version Host", async () => {
@@ -269,7 +291,6 @@ describe("dispatchPlacedWorkflowTrigger", () => {
         activeUnits: ref === "cloud-a" ? 1 : 2,
         maxUnits: 8,
       })),
-      enqueueHandoff: jest.fn(async (input: { targetRef: string }) => queueRow(input.targetRef)),
     })
 
     await expect(
@@ -286,27 +307,43 @@ describe("dispatchPlacedWorkflowTrigger", () => {
         activeUnits: 0,
         maxUnits: 8,
       }),
-      enqueueHandoff: jest.fn().mockResolvedValue(queueRow("cloud-a")),
     })
 
     await expect(
       dispatchPlacedWorkflowTrigger({ event, idempotencyKey: "trigger-key" }, d)
     ).resolves.toMatchObject({ kind: "remote", targetRef: "cloud-a" })
     expect(d.probeRemote).not.toHaveBeenCalled()
-    expect(d.enqueueHandoff).toHaveBeenCalledTimes(1)
+    expect(d.claimHandoff).toHaveBeenCalledTimes(1)
   })
 
   it("persists a pinned occurrence before an unreachable Host can drop it", async () => {
     const d = deps(resolved({ mode: "pinned", ref: "cloud-a" }), {
       listRemoteHosts: jest.fn().mockResolvedValue([{ ref: "cloud-a" }]),
       probeRemote: jest.fn().mockRejectedValue(new Error("offline")),
-      enqueueHandoff: jest.fn().mockResolvedValue(queueRow("cloud-a")),
     })
 
     await expect(
       dispatchPlacedWorkflowTrigger({ event, idempotencyKey: "trigger-key" }, d)
     ).resolves.toMatchObject({ kind: "remote", targetRef: "cloud-a" })
     expect(d.probeRemote).not.toHaveBeenCalled()
+  })
+
+  it("keeps the work here when every Host is full, so the overflow policy answers (WF39)", async () => {
+    const d = deps(resolved({ mode: "auto" }), {
+      getLocalActiveUnits: jest.fn().mockResolvedValue(4),
+      listRemoteHosts: jest.fn().mockReturnValue([{ ref: "cloud-a" }]),
+      probeRemote: jest.fn().mockResolvedValue({
+        compatible: true,
+        deploymentDigest: "wfv1:abc",
+        activeUnits: 8,
+        maxUnits: 8,
+      }),
+    })
+
+    await expect(
+      dispatchPlacedWorkflowTrigger({ event, idempotencyKey: "trigger-key" }, d)
+    ).resolves.toEqual({ kind: "local", runId: "run-local" })
+    expect(d.claimHandoff).not.toHaveBeenCalled()
   })
 
   it("falls back to local execution when auto placement selects the local Host", async () => {
@@ -324,7 +361,7 @@ describe("dispatchPlacedWorkflowTrigger", () => {
     await expect(
       dispatchPlacedWorkflowTrigger({ event, idempotencyKey: "trigger-key" }, d)
     ).resolves.toEqual({ kind: "local", runId: "run-local" })
-    expect(d.enqueueHandoff).not.toHaveBeenCalled()
+    expect(d.claimHandoff).not.toHaveBeenCalled()
   })
 
   it("excludes a remote Host that omits the exact deployment digest", async () => {
@@ -353,12 +390,12 @@ describe("dispatchPlacedWorkflowTrigger", () => {
         activeUnits: 0,
         maxUnits: 8,
       }),
-      enqueueHandoff: jest.fn(async (input: { targetRef: string }) => queueRow(input.targetRef)),
     })
 
     await dispatchPlacedWorkflowTrigger({ event }, d)
 
-    expect(d.enqueueHandoff).toHaveBeenCalledWith(
+    expect(d.claimHandoff).toHaveBeenCalledWith(
+      undefined,
       expect.objectContaining({
         idempotencyKey: expect.stringMatching(/^workflow-handoff:/),
       })
@@ -410,15 +447,7 @@ describe("dispatchPlacedWorkflowTrigger", () => {
         mode: "auto",
       })
     )
-    jest.mocked(getDb).mockReturnValue({
-      workflowRuns: {
-        where: jest.fn(() => ({
-          equals: jest.fn(() => ({
-            filter: jest.fn(() => ({ count: jest.fn().mockResolvedValue(3) })),
-          })),
-        })),
-      },
-    } as unknown as ReturnType<typeof getDb>)
+    jest.mocked(getDb).mockReturnValue(fakeDb(1))
     useRemoteHostStore.setState({
       activeHostId: null,
       hosts: [
@@ -503,15 +532,7 @@ describe("dispatchPlacedWorkflowTrigger", () => {
 
   it("fails a production probe closed when a Host returns malformed capacity", async () => {
     jest.mocked(resolveWorkflowDeployment).mockResolvedValue(resolved({ mode: "auto" }))
-    jest.mocked(getDb).mockReturnValue({
-      workflowRuns: {
-        where: jest.fn(() => ({
-          equals: jest.fn(() => ({
-            filter: jest.fn(() => ({ count: jest.fn().mockResolvedValue(0) })),
-          })),
-        })),
-      },
-    } as unknown as ReturnType<typeof getDb>)
+    jest.mocked(getDb).mockReturnValue(fakeDb())
     useRemoteHostStore.setState({
       hosts: [
         {

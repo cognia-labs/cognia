@@ -9,7 +9,7 @@ import type {
   WorkflowInvocation,
   WorkflowVersion,
 } from "@cognia/plugin-contract/types/workflow/deployment"
-import { PlacementWaitingError, type PlacementConstraint } from "@/lib/placement/types"
+import type { PlacementConstraint } from "@/lib/placement/types"
 import { DEFAULT_WORKFLOW_SETTINGS } from "@cognia/plugin-contract/types/workflow/visual"
 import { emitWorkflowAppQuotaAlert } from "./alert-service"
 import {
@@ -188,12 +188,6 @@ describe("admitWorkflowAppRunPlacement (WF-13)", () => {
 
     await seed({ mode: "auto" })
     expect(await admit(deps(undefined, "local"))).toBeUndefined()
-    // `auto` with no Host that has room: the local path gives its own refusal.
-    const full = deps()
-    full.resolveHost = jest.fn(async () => {
-      throw new PlacementWaitingError("no_compatible_capacity")
-    })
-    expect(await admit(full)).toBeUndefined()
 
     await seed({ mode: "pinned", ref: "host_b" })
     const held = deps()

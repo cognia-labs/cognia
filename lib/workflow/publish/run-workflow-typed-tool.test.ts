@@ -179,7 +179,7 @@ it("returns the durable queued id and inspects it through waiting and completion
   const workflowId = await seedPublished("Queue", { queue: true })
   const { getDb } = await import("@/lib/db/schema")
   const table = getDb().workflowRuns
-  await table.put({ id: "busy", workflowId, status: "running" } as never)
+  await table.put({ id: "busy", workflowId, status: "running", startedAt: 1 } as never)
   const result = await executeRunWorkflowTyped({ name: workflowId, input: { topic: "one" } })
   expect(result).toMatchObject({ ok: true, status: "pending", runId: expect.any(String) })
   if (!result.ok) throw Error("queue refused")

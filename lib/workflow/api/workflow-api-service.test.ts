@@ -2,6 +2,7 @@ import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { getDb } from "@/lib/db/schema"
 import { createWorkflow } from "@/lib/db/workflows"
 import { publishWorkflow } from "@/lib/workflow/publish/publish-workflow"
+import { waitForRunEnd } from "@/lib/workflow/runtime/await-run"
 import {
   createWorkflowApiRun,
   getWorkflowApiRun,
@@ -23,6 +24,13 @@ async function publishedWorkflow(name = "HTTP workflow") {
   const workflow = await createWorkflow({ name, nodes: [], edges: [] })
   const publication = await publishWorkflow(workflow.id, 10)
   return { workflow, publication }
+}
+
+/** A run nothing drives any more, so what a test writes on its row stays there. */
+async function endedRun(input: Parameters<typeof createWorkflowApiRun>[0]) {
+  const started = await createWorkflowApiRun(input)
+  await waitForRunEnd(started.runId, new AbortController().signal)
+  return started
 }
 
 describe("workflow HTTP API service", () => {
@@ -248,7 +256,7 @@ describe("workflow HTTP API service", () => {
   it("returns an account-scoped status projection without the workflow snapshot", async () => {
     const { publication } = await publishedWorkflow()
     const deployment = (await getDb().workflowDeployments.get(publication.deploymentId))!
-    const started = await createWorkflowApiRun({
+    const started = await endedRun({
       accountId: deployment.accountId,
       deploymentId: deployment.id,
       caller: "oidc:user-1",
@@ -304,7 +312,7 @@ describe("workflow HTTP API service", () => {
   it("fails closed for runs without an owned deployment and projects every optional field", async () => {
     const { publication } = await publishedWorkflow("Run projection")
     const deployment = (await getDb().workflowDeployments.get(publication.deploymentId))!
-    const started = await createWorkflowApiRun({
+    const started = await endedRun({
       accountId: deployment.accountId,
       deploymentId: deployment.id,
       caller: "oidc:user-1",
@@ -423,7 +431,7 @@ describe("workflow HTTP API service", () => {
   it("cancels only an account-owned non-terminal run", async () => {
     const { publication } = await publishedWorkflow()
     const deployment = (await getDb().workflowDeployments.get(publication.deploymentId))!
-    const started = await createWorkflowApiRun({
+    const started = await endedRun({
       accountId: deployment.accountId,
       deploymentId: deployment.id,
       caller: "oidc:user-1",
@@ -494,7 +502,7 @@ describe("workflow HTTP API service", () => {
         input: { via: "bridge" },
       })
     ).resolves.toMatchObject({ ok: true, data: { runId: expect.any(String) } })
-    const started = await createWorkflowApiRun({
+    const started = await endedRun({
       accountId: deployment.accountId,
       deploymentId: deployment.id,
       caller: "oidc:user-1",

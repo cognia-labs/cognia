@@ -286,6 +286,9 @@ export async function unpublishWorkflowLifecycle(
           ...stored,
           interface: undefined,
           published: undefined,
+          // The schedule ends here. Publishing again starts a new one, which
+          // owes nothing for the time nobody asked it to run.
+          triggerCronState: undefined,
           updatedAt: draft.to,
         })
       }
@@ -819,6 +822,7 @@ export async function reconcileWorkflowPublications(): Promise<WorkflowPublicati
           ...workflow,
           interface: undefined,
           published: undefined,
+          triggerCronState: undefined,
           updatedAt: nextRevision(workflow).to,
         }
         await db.workflows.put(invalidated)

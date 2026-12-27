@@ -17,6 +17,10 @@ import {
   settleWorkflowCronReplaysForTest,
   workflowCronScheduleKey,
 } from "./cron-catchup"
+import {
+  publishWorkflowLifecycle,
+  unpublishWorkflowLifecycle,
+} from "@/lib/workflow/publish/publication-lifecycle"
 import { WorkflowAdmissionError } from "./execution-authority"
 import { setWorkflowTriggerPaused } from "./trigger-pauses"
 
@@ -373,6 +377,34 @@ describe("reconcileWorkflowCronTriggers (cold start / downtime)", () => {
     })
     expect(outcomes[0]).toMatchObject({ action: "up-to-date", missedCount: 0 })
     expect(dispatch).not.toHaveBeenCalled()
+  })
+
+  it("owes nothing for the time the workflow was not published (WF29)", async () => {
+    const workflow = makeCronWorkflow("wf_unpublished", {
+      cron: "* * * * *",
+      timezone: "UTC",
+      missedRunPolicy: "bounded-all",
+      maxMissedRuns: 5,
+    })
+    await getDb().workflows.put(workflow)
+    const dispatch = jest.fn().mockResolvedValue(undefined)
+    const reconcileAt = (minute: number) =>
+      reconcileWorkflowCronTriggers(workflow, { now: at(minute), dispatch })
+    await publishWorkflowLifecycle(workflow.id, slotAt(0))
+    await reconcileAt(0)
+
+    // Down for two minutes: those slots are owed.
+    await expect(reconcileAt(2)).resolves.toMatchObject([{ action: "replaying", missedCount: 2 }])
+    await settleWorkflowCronReplaysForTest()
+    expect(minutesOf(dispatch)).toEqual([1, 2])
+
+    await unpublishWorkflowLifecycle(workflow.id)
+    expect(await cronState(workflow.id)).toBeUndefined()
+    await publishWorkflowLifecycle(workflow.id, slotAt(10))
+    await expect(reconcileAt(10)).resolves.toMatchObject([{ action: "initialized" }])
+    await expect(reconcileAt(12)).resolves.toMatchObject([{ action: "replaying", missedCount: 2 }])
+    await settleWorkflowCronReplaysForTest()
+    expect(minutesOf(dispatch)).toEqual([1, 2, 11, 12])
   })
 
   it("keeps slots owed when a catch-up dispatch fails, and replays only those (ADV-03)", async () => {

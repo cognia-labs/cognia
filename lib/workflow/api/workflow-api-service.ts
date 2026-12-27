@@ -3,6 +3,7 @@ import { redactText } from "@cognia/redact"
 import { getDb } from "@/lib/db/schema"
 import { getWorkflowDeploymentById, getWorkflowVersion } from "@/lib/db/workflow-deployments"
 import { cancelWorkflowRun } from "@/lib/workflow/runtime/cancel-run"
+import { countUnfinishedWorkflowRuns } from "@/lib/workflow/runtime/run-admission"
 import {
   executeDeployedWorkflow,
   WorkflowAdmissionError,
@@ -206,11 +207,7 @@ export async function probeWorkflowPlacement(
   if (!version || version.workflowId !== deployment.workflowId) {
     return { compatible: false, reason: "deployment_not_found", activeUnits: 0, maxUnits: 0 }
   }
-  const activeUnits = await getDb()
-    .workflowRuns.where("workflowId")
-    .equals(deployment.workflowId)
-    .filter((run) => ["pending", "running", "waiting", "paused"].includes(run.status))
-    .count()
+  const activeUnits = await countUnfinishedWorkflowRuns(deployment.workflowId)
   return {
     compatible: version.digest === input.expectedVersionDigest,
     ...(version.digest === input.expectedVersionDigest

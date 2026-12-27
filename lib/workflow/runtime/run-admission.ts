@@ -54,6 +54,21 @@ export type WorkflowCapacityDecision =
   | { outcome: "queue"; active: number; queued: number; queuePosition: number }
 
 /**
+ * How busy this Host is with a workflow: every run that has not ended. Queued
+ * runs count, since each of them takes a slot before new work does. A new run
+ * starts at once only while this is below the workflow's concurrency.
+ */
+export async function countUnfinishedWorkflowRuns(workflowId: string): Promise<number> {
+  const table = getDb().workflowRuns
+  const counts = await Promise.all(
+    ACTIVE_WORKFLOW_RUN_STATUSES.map((status) =>
+      table.where("[workflowId+status]").equals([workflowId, status]).count()
+    )
+  )
+  return counts.reduce((sum, count) => sum + count, 0)
+}
+
+/**
  * Count slot-holding active runs and queued pending runs for one workflow via
  * the `[workflowId+status]` compound index (R02-07). Finished history rows are
  * never read.

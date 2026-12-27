@@ -7,7 +7,11 @@ import {
 } from "@/lib/db/workflow-deployments"
 import { supportsHostFeatureOperation } from "@/lib/platform/host-feature-manifest"
 import { openRemoteHostTarget } from "@/lib/remote-host/target-transport"
-import type { PlacementConstraint } from "@/lib/placement/types"
+import {
+  PlacementWaitingError,
+  type PlacementCandidate,
+  type PlacementConstraint,
+} from "@/lib/placement/types"
 import type { HostDispatchJobRow } from "@/types/placement/host-dispatch"
 import type {
   TriggerEvent,
@@ -16,9 +20,11 @@ import type {
 import {
   assertTriggerNotPaused,
   executeDeployedWorkflow,
+  invocationId,
   type ExecuteDeployedWorkflowInput,
 } from "./execution-authority"
 import { isLocalWorkflowHostRef, localWorkflowHostRef } from "./local-host-ref"
+import { countUnfinishedWorkflowRuns } from "./run-admission"
 import { webhookHoldsResponse } from "./webhook-admission"
 import { selectWorkflowHost, type WorkflowHostCandidate } from "./workflow-placement"
 
@@ -44,7 +50,12 @@ export interface PlacedTriggerDeps {
     input: { deploymentId: string; expectedVersionDigest: string }
   ) => Promise<WorkflowPlacementProbeReply>
   assertNotPaused: typeof assertTriggerNotPaused
-  enqueueHandoff: (input: EnqueueHostDispatchInput) => Promise<HostDispatchJobRow>
+  findAdmission: typeof findOccurrenceAdmission
+  /** Queue the handoff, or answer with the admission that is already there. */
+  claimHandoff: (
+    occurrence: TriggerOccurrence | undefined,
+    input: EnqueueHostDispatchInput
+  ) => Promise<OccurrenceAdmission & { created?: true }>
   accountId: () => string
   localHostRef: () => string
   now: () => number
@@ -53,12 +64,65 @@ export interface PlacedTriggerDeps {
 /**
  * What a placed trigger was durably admitted as: a run on this Host (its
  * invocation is reserved), or a durable handoff to another Host (the target
- * mints the run when it accepts the job). A `reused` run belongs to an earlier
+ * mints the run when it accepts the job). A `reused` one belongs to an earlier
  * delivery of the same occurrence.
  */
 export type WorkflowAdmissionReceipt =
   | { kind: "run"; runId: string; reused?: true }
-  | { kind: "handoff"; dispatchId: string; targetRef: string }
+  | { kind: "handoff"; dispatchId: string; targetRef: string; reused?: true }
+
+/** One trigger occurrence, as each of the two places that can hold it names it. */
+export interface TriggerOccurrence {
+  /** Primary key of the invocation that reserves it on this Host. */
+  invocationId: string
+  /** Unique key of the handoff that carries it to another Host. */
+  handoffKey: string
+}
+
+/** Where an occurrence was admitted: on this Host, or handed to another. */
+export type OccurrenceAdmission = { kind: "here" } | { kind: "handoff"; row: HostDispatchJobRow }
+
+/**
+ * Where an earlier delivery of an occurrence went. Load and settings change
+ * between two deliveries, so the first answer has to be looked up, not worked
+ * out again: another Host has its own ledger and would run it a second time.
+ */
+export async function findOccurrenceAdmission(
+  occurrence: TriggerOccurrence
+): Promise<OccurrenceAdmission | undefined> {
+  const db = getDb()
+  if (await db.workflowInvocations.get(occurrence.invocationId)) return { kind: "here" }
+  const row = await db.hostDispatchQueue
+    .where("idempotencyKey")
+    .equals(occurrence.handoffKey)
+    .first()
+  return row && { kind: "handoff", row }
+}
+
+/**
+ * Hand an occurrence over unless a concurrent delivery was admitted first. The
+ * local admission makes the same check in its own transaction
+ * (the `admissionCheck` below), so only one of the two can hold it.
+ */
+async function claimHandoff(
+  occurrence: TriggerOccurrence | undefined,
+  input: EnqueueHostDispatchInput
+): Promise<OccurrenceAdmission & { created?: true }> {
+  const db = getDb()
+  return db.transaction("rw", db.workflowInvocations, db.hostDispatchQueue, async () => {
+    const earlier = occurrence && (await findOccurrenceAdmission(occurrence))
+    if (earlier) return earlier
+    return { kind: "handoff", row: await enqueueHostDispatch(input), created: true }
+  })
+}
+
+/** A concurrent delivery handed the occurrence over before this one was admitted. */
+class OccurrenceHandedOverError extends Error {
+  constructor(readonly row: HostDispatchJobRow) {
+    super(`This occurrence was handed to Host ${row.targetRef}`)
+    this.name = "OccurrenceHandedOverError"
+  }
+}
 
 export interface DispatchPlacedWorkflowTriggerInput {
   event: TriggerEvent
@@ -134,38 +198,15 @@ export async function probeWorkflowExecutionHost(
 const defaultDeps: PlacedTriggerDeps = {
   resolveDeployment: (workflowId) => resolveWorkflowDeployment(workflowId),
   executeLocal: executeDeployedWorkflow,
-  getLocalActiveUnits: (workflowId) =>
-    getDb()
-      .workflowRuns.where("workflowId")
-      .equals(workflowId)
-      .filter((run) => ["pending", "running", "waiting", "paused"].includes(run.status))
-      .count(),
+  getLocalActiveUnits: countUnfinishedWorkflowRuns,
   listRemoteHosts: defaultListRemoteHosts,
   probeRemote: probeWorkflowExecutionHost,
   assertNotPaused: assertTriggerNotPaused,
-  enqueueHandoff: enqueueHostDispatch,
+  findAdmission: findOccurrenceAdmission,
+  claimHandoff,
   accountId: getActiveAccountId,
   localHostRef: localWorkflowHostRef,
   now: Date.now,
-}
-
-function localExecutionInput(
-  input: DispatchPlacedWorkflowTriggerInput
-): ExecuteDeployedWorkflowInput {
-  return {
-    workflowId: input.event.workflowId,
-    entrypoint: "trigger",
-    caller: input.event.kind,
-    triggerKind: input.event.kind,
-    triggerId: input.event.triggerId,
-    triggerBinding: input.event.binding,
-    triggerOriginAt: input.event.originAt,
-    payload: input.event.payload,
-    triggeredBy: input.triggeredBy,
-    idempotencyKey: input.idempotencyKey,
-    onAdmitted: (runId, reused) =>
-      input.onAdmitted?.({ kind: "run", runId, ...(reused ? { reused: true } : {}) }),
-  }
 }
 
 /**
@@ -174,51 +215,85 @@ function localExecutionInput(
  */
 export async function dispatchPlacedWorkflowTrigger(
   input: DispatchPlacedWorkflowTriggerInput,
-  deps: PlacedTriggerDeps = defaultDeps
+  overrides: Partial<PlacedTriggerDeps> = {}
 ): Promise<PlacedWorkflowTriggerResult> {
-  const resolved = await deps.resolveDeployment(input.event.workflowId)
-  if (!resolved) {
-    const execution = await deps.executeLocal(localExecutionInput(input))
-    return { kind: "local", runId: execution.runId }
+  const deps = { ...defaultDeps, ...overrides }
+  const { event, idempotencyKey } = input
+  const resolved = await deps.resolveDeployment(event.workflowId)
+  const occurrence: TriggerOccurrence | undefined =
+    resolved && idempotencyKey
+      ? {
+          invocationId: invocationId({
+            accountId: resolved.deployment.accountId,
+            entrypoint: "trigger",
+            deploymentId: resolved.deployment.id,
+            caller: event.kind,
+            idempotencyKey,
+          }),
+          handoffKey: idempotencyKey,
+        }
+      : undefined
+
+  const handedOver = async (
+    row: HostDispatchJobRow,
+    reused: boolean
+  ): Promise<PlacedWorkflowTriggerResult> => {
+    const { id: dispatchId, targetRef } = row
+    await input.onAdmitted?.({
+      kind: "handoff",
+      dispatchId,
+      targetRef,
+      ...(reused ? { reused: true } : {}),
+    })
+    return { kind: "remote", dispatchId, targetRef }
   }
+
+  const runHere = async (): Promise<PlacedWorkflowTriggerResult> => {
+    try {
+      const { runId } = await deps.executeLocal({
+        workflowId: event.workflowId,
+        entrypoint: "trigger",
+        caller: event.kind,
+        triggerKind: event.kind,
+        triggerId: event.triggerId,
+        triggerBinding: event.binding,
+        triggerOriginAt: event.originAt,
+        payload: event.payload,
+        triggeredBy: input.triggeredBy,
+        idempotencyKey,
+        ...(occurrence
+          ? {
+              admissionCheck: async () => {
+                const admission = await deps.findAdmission(occurrence)
+                if (admission?.kind === "handoff")
+                  throw new OccurrenceHandedOverError(admission.row)
+              },
+            }
+          : {}),
+        onAdmitted: (runId, reused) =>
+          input.onAdmitted?.({ kind: "run", runId, ...(reused ? { reused: true } : {}) }),
+      })
+      return { kind: "local", runId }
+    } catch (error) {
+      if (error instanceof OccurrenceHandedOverError) return handedOver(error.row, true)
+      throw error
+    }
+  }
+
+  if (!resolved) return runHere()
+  const earlier = occurrence && (await deps.findAdmission(occurrence))
+  if (earlier) return earlier.kind === "here" ? runHere() : handedOver(earlier.row, true)
 
   const constraint = resolved.version.definition.settings.runOn ?? { mode: "colocate" as const }
   // A webhook awaiting an `io.webhook.respond` reply is held open on THIS
   // Host's router: only a run admitted here can answer it. Publishing
   // refuses a remote pin for such a workflow; an older version published
   // before that check still runs where its caller is waiting.
-  if (constraint.mode === "colocate" || webhookHoldsResponse(input.event)) {
-    const execution = await deps.executeLocal(localExecutionInput(input))
-    return { kind: "local", runId: execution.runId }
-  }
-
-  const enqueueRemoteHandoff = async (targetRef: string): Promise<PlacedWorkflowTriggerResult> => {
-    // The target reads its own row, not the pause set on this Host.
-    await deps.assertNotPaused({
-      workflowId: input.event.workflowId,
-      triggerId: input.event.triggerId,
-      triggeredBy: input.triggeredBy,
-    })
-    const row = await deps.enqueueHandoff({
-      accountId: deps.accountId(),
-      domain: "schedule-handoff",
-      targetRef,
-      kind: "workflow.trigger",
-      payload: {
-        deploymentId: resolved.deployment.id,
-        expectedVersionDigest: resolved.version.digest,
-        trigger: input.event,
-      },
-      idempotencyKey: input.idempotencyKey ?? `workflow-handoff:${crypto.randomUUID()}`,
-      label: input.event.workflowId,
-    })
-    await input.onAdmitted?.({ kind: "handoff", dispatchId: row.id, targetRef: row.targetRef })
-    return { kind: "remote", dispatchId: row.id, targetRef: row.targetRef }
-  }
+  if (constraint.mode === "colocate" || webhookHoldsResponse(event)) return runHere()
 
   const host = await resolveWorkflowExecutionHost(
     {
-      workflowId: input.event.workflowId,
+      workflowId: event.workflowId,
       deploymentId: resolved.deployment.id,
       expectedVersionDigest: resolved.version.digest,
       constraint,
@@ -226,11 +301,28 @@ export async function dispatchPlacedWorkflowTrigger(
     },
     deps
   )
-  if (host.kind === "local") {
-    const execution = await deps.executeLocal(localExecutionInput(input))
-    return { kind: "local", runId: execution.runId }
-  }
-  return enqueueRemoteHandoff(host.ref)
+  if (host.kind === "local") return runHere()
+
+  // The target reads its own row, not the pause set on this Host.
+  await deps.assertNotPaused({
+    workflowId: event.workflowId,
+    triggerId: event.triggerId,
+    triggeredBy: input.triggeredBy,
+  })
+  const claimed = await deps.claimHandoff(occurrence, {
+    accountId: deps.accountId(),
+    domain: "schedule-handoff",
+    targetRef: host.ref,
+    kind: "workflow.trigger",
+    payload: {
+      deploymentId: resolved.deployment.id,
+      expectedVersionDigest: resolved.version.digest,
+      trigger: event,
+    },
+    idempotencyKey: idempotencyKey ?? `workflow-handoff:${crypto.randomUUID()}`,
+    label: event.workflowId,
+  })
+  return claimed.kind === "here" ? runHere() : handedOver(claimed.row, !claimed.created)
 }
 
 export interface ResolveWorkflowExecutionHostInput {
@@ -250,7 +342,9 @@ export type WorkflowExecutionHost = { kind: "local" } | { kind: "remote"; ref: s
  * elsewhere (published triggers, a Workflow App's async HTTP run): `colocate`
  * and a pin to this Host stay here, a pin elsewhere is honoured without a
  * probe, and `auto` probes the reachable Hosts and lets `selectWorkflowHost`
- * pick by liveness, capacity, load and the exact version digest.
+ * pick by liveness, capacity, load and the exact version digest. When every Host
+ * is full the work stays here, where admission queues or refuses it as the
+ * workflow's overflow policy says.
  */
 export async function resolveWorkflowExecutionHost(
   input: ResolveWorkflowExecutionHostInput,
@@ -313,13 +407,17 @@ export async function resolveWorkflowExecutionHost(
       }
     })
   )
-  const selection = selectWorkflowHost({
-    constraint,
-    candidates: [local, ...remoteCandidates],
-    expectedDeploymentDigest: input.expectedVersionDigest,
-    now,
-  })
-  return selection.candidate.kind === "local"
-    ? { kind: "local" }
-    : { kind: "remote", ref: selection.candidate.ref }
+  let candidate: PlacementCandidate
+  try {
+    ;({ candidate } = selectWorkflowHost({
+      constraint,
+      candidates: [local, ...remoteCandidates],
+      expectedDeploymentDigest: input.expectedVersionDigest,
+      now,
+    }))
+  } catch (error) {
+    if (error instanceof PlacementWaitingError) return { kind: "local" }
+    throw error
+  }
+  return candidate.kind === "local" ? { kind: "local" } : { kind: "remote", ref: candidate.ref }
 }

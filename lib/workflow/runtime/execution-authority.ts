@@ -138,7 +138,10 @@ export interface ExecuteDeployedWorkflowInput {
    * its first delivery started.
    */
   onAdmitted?: (runId: string, reused: boolean) => unknown
-  /** Runs inside the same write transaction as the invocation reservation. */
+  /**
+   * Runs inside the same write transaction as the invocation reservation, which
+   * also covers usage, deployments and the queue of handoffs to other Hosts.
+   */
   admissionCheck?: (context: { localAccountId: string; now: number }) => Promise<void>
   /** Called after the orchestrator has persisted the WorkflowRun row. */
   onPersisted?: (runId: string) => unknown
@@ -544,11 +547,14 @@ export async function executeDeployedWorkflow(
     await Dexie.ignoreTransaction(() =>
       db.transaction(
         "rw",
-        db.workflowInvocations,
-        db.workflowRuns,
-        db.sessionUsage,
-        db.workflowDeployments,
-        db.workflows,
+        [
+          db.workflowInvocations,
+          db.workflowRuns,
+          db.sessionUsage,
+          db.workflowDeployments,
+          db.workflows,
+          db.hostDispatchQueue,
+        ],
         async () => {
           if (input.signal?.aborted) {
             const error = new Error("Workflow admission aborted")

@@ -3,6 +3,7 @@ import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { createWorkflow } from "@/lib/db/workflows"
 import {
   assertWorkflowRunCapacity,
+  countUnfinishedWorkflowRuns,
   evaluateWorkflowCapacity,
   WorkflowRunCapacityError,
 } from "./run-admission"
@@ -61,6 +62,19 @@ describe("workflow run admission", () => {
     await expect(evaluateWorkflowCapacity("workflow", 2, { mode: "queue" })).resolves.toMatchObject(
       { outcome: "admit" }
     )
+  })
+
+  it("reports as load what admission counts: held slots and queued runs (WF68)", async () => {
+    const db = getDb()
+    await db.workflowRuns.bulkPut([
+      await row("live", "workflow", "running"),
+      { ...(await row("next", "workflow", "pending")), queuedAt: 1 },
+      await row("done", "workflow", "succeeded"),
+      await row("foreign", "other", "running"),
+    ])
+    await expect(countUnfinishedWorkflowRuns("workflow")).resolves.toBe(2)
+    await expect(assertWorkflowRunCapacity("workflow", 2)).rejects.toThrow()
+    await expect(assertWorkflowRunCapacity("workflow", 3)).resolves.toBeUndefined()
   })
 
   it("queries the [workflowId+status] index instead of scanning full history (R02-07)", async () => {
