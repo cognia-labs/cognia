@@ -708,29 +708,49 @@ export function replaceWorkflowWithPublication(
   )
 }
 
-/** Commit deletion of the workflow and generated Skill together with their tombstones. */
+/**
+ * Commit deletion of the workflow and its generated Skill together with their
+ * tombstones, and close every door it could still be started through: the
+ * deployment of each environment, and its Apps, which keep their records but
+ * offer no release any more. The versions stay, because a release of another
+ * workflow's App may have locked one as a sub-workflow.
+ */
 export async function deleteWorkflowWithPublication(workflowId: string): Promise<void> {
   const localAccountId = getActiveAccountId()
   const db = getDb()
   await db.transaction(
     "rw",
-    db.workflows,
-    db.skills,
-    db.workflowDeployments,
-    db.syncTombstones,
+    [db.workflows, db.skills, db.workflowDeployments, db.workflowApps, db.syncTombstones],
     async () => {
-      const deployment = await db.workflowDeployments
-        .where("[accountId+workflowId+environment]")
-        .equals([localAccountId, workflowId, "production"])
-        .first()
-      if (deployment) {
-        await db.workflowDeployments.put({
-          ...deployment,
-          status: "disabled",
-          revision: deployment.revision + 1,
-          updatedAt: Date.now(),
-        })
-      }
+      const at = Date.now()
+      const [deployments, apps] = await Promise.all([
+        db.workflowDeployments.where("workflowId").equals(workflowId).toArray(),
+        db.workflowApps
+          .where("[accountId+workflowId]")
+          .equals([localAccountId, workflowId])
+          .toArray(),
+      ])
+      await Promise.all([
+        db.workflowDeployments.bulkPut(
+          deployments
+            .filter((row) => row.accountId === localAccountId && row.status === "active")
+            .map((row) => ({
+              ...row,
+              status: "disabled" as const,
+              revision: row.revision + 1,
+              updatedAt: at,
+            }))
+        ),
+        db.workflowApps.bulkPut(
+          apps
+            .filter((app) => app.currentReleaseId)
+            .map(({ currentReleaseId: _offline, ...app }) => ({
+              ...app,
+              publicationRevision: app.publicationRevision + 1,
+              updatedAt: at,
+            }))
+        ),
+      ])
       const skill = await findWorkflowSkill(workflowId)
       if (skill) await deleteGeneratedSkill(skill.id)
       await recordTombstones("workflows", [workflowId])

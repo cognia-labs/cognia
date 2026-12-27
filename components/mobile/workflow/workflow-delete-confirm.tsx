@@ -1,29 +1,18 @@
 "use client"
 
-import { useState } from "react"
 import { useTranslations } from "next-intl"
-import { Trash2Icon } from "lucide-react"
 import { toast } from "sonner"
 
+import { WorkflowDeleteAlert } from "@/components/workflow/library/workflow-delete-alert"
 import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog"
-import {
-  DECISION_DIALOG_CONTENT_CLASS,
-  DecisionDialogFooter,
-  DecisionDialogHeader,
-} from "@/components/shared/decision-dialog-shell"
-import { cn } from "@/lib/utils"
-import { deleteAuthoredWorkflows } from "@/lib/workflow/remote/host-writes"
+  deleteAuthoredWorkflows,
+  retryWorkflowDeletions,
+  type WorkflowDeletionOutcome,
+} from "@/lib/workflow/remote/host-writes"
 import type { WorkflowRow } from "@cognia/plugin-contract/types/workflow/visual"
 
 export interface WorkflowDeleteConfirmProps {
-  workflow: WorkflowRow | null
+  workflow: WorkflowRow
   open: boolean
   onOpenChange: (open: boolean) => void
 }
@@ -40,59 +29,24 @@ export function WorkflowDeleteConfirm({
   onOpenChange,
 }: WorkflowDeleteConfirmProps) {
   const t = useTranslations("mobile.workflowList.deleteConfirm")
-  const [busy, setBusy] = useState(false)
-
-  async function handleConfirm() {
-    if (!workflow || busy) return
-    setBusy(true)
-    try {
-      await deleteAuthoredWorkflows([workflow], (name) => t("queueLabel", { name }))
+  const report = (outcomes: WorkflowDeletionOutcome[]) => {
+    if (outcomes.every(({ status }) => status === "deleted")) {
       toast.success(t("toast", { name: workflow.name }))
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err))
-    } finally {
-      setBusy(false)
-      onOpenChange(false)
     }
+    return outcomes
   }
 
   return (
-    <AlertDialog
+    <WorkflowDeleteAlert
       open={open}
-      onOpenChange={(next) => {
-        if (!next && busy) return
-        onOpenChange(next)
-      }}
-    >
-      <AlertDialogContent
-        className={cn(DECISION_DIALOG_CONTENT_CLASS, "sm:max-w-md")}
-        data-testid="workflow-delete-confirm"
-      >
-        <DecisionDialogHeader tone="danger" icon={<Trash2Icon />}>
-          <AlertDialogTitle className="text-[15px] leading-snug font-semibold">
-            {workflow ? t("title", { name: workflow.name }) : ""}
-          </AlertDialogTitle>
-          <AlertDialogDescription className="text-[12.5px] leading-relaxed">
-            {t("body")}
-          </AlertDialogDescription>
-        </DecisionDialogHeader>
-        <DecisionDialogFooter>
-          <AlertDialogCancel disabled={busy} data-testid="workflow-delete-cancel">
-            {t("cancel")}
-          </AlertDialogCancel>
-          <AlertDialogAction
-            variant="destructive"
-            disabled={busy}
-            onClick={(event) => {
-              event.preventDefault()
-              void handleConfirm()
-            }}
-            data-testid="workflow-delete-confirm-button"
-          >
-            {t("confirm")}
-          </AlertDialogAction>
-        </DecisionDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
+      workflowIds={[workflow.id]}
+      title={t("title", { name: workflow.name })}
+      description={t("body")}
+      onOpenChange={onOpenChange}
+      onDelete={async () =>
+        report(await deleteAuthoredWorkflows([workflow], (name) => t("queueLabel", { name })))
+      }
+      onRetry={async (unfinished) => report(await retryWorkflowDeletions(unfinished))}
+    />
   )
 }

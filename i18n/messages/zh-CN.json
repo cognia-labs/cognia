@@ -36321,9 +36321,7 @@
         "unpinned": "已取消置顶。"
       },
       "deleteConfirm": {
-        "body": "在本设备移除该工作流，并把删除同步到已配对的桌面端，下次同步后不会再被拉回。",
-        "cancel": "取消",
-        "confirm": "删除",
+        "body": "将永久删除该工作流及其运行历史，已配对的主机上也会删除。生产和预发版本停止使用，相关应用下线，正在进行的运行会被停止。",
         "queueLabel": "删除工作流 {name}",
         "title": "删除 {name}？",
         "toast": "已删除 {name}。"
@@ -79626,12 +79624,9 @@
         "clear": "清除",
         "delete": "删除",
         "deleteConfirm": {
-          "cancel": "取消",
-          "confirm": "删除",
-          "description": "将永久删除所选工作流及其运行历史；内置工作流会被跳过。",
+          "description": "将永久删除所选工作流及其运行历史。生产和预发版本停止使用，相关应用下线，正在进行的运行会被停止。内置工作流会被跳过。",
           "title": "确认删除 {count, plural, other {# 个工作流}}？"
         },
-        "deleteFailed": "删除工作流失败",
         "deleted": "{count, plural, other {已删除 # 个工作流}}",
         "export": "导出",
         "exported": "已导出 {count} 个工作流",
@@ -79651,6 +79646,27 @@
         "name": "名称",
         "namePlaceholder": "未命名工作流",
         "title": "创建工作流"
+      },
+      "deletion": {
+        "cancel": "取消",
+        "confirm": "删除",
+        "failed": {
+          "close": "关闭",
+          "kept": "{name} 未删除：{error}",
+          "none": "没有删除任何内容：{error}",
+          "retry": "重试",
+          "title": "部分工作流需要重试",
+          "uncleared": "{name} 已删除并下线，但未能清理完毕：{error}"
+        },
+        "impact": {
+          "apps": "将下线的应用：{names}",
+          "environments": "已发布到：{names}",
+          "production": "生产",
+          "runs": "{count, plural, other {# 个正在进行的运行会被停止}}",
+          "staging": "预发",
+          "title": "当前仍在使用",
+          "unknown": "无法检查这些工作流是否仍在使用。"
+        }
       },
       "difyImport": {
         "bindings": {

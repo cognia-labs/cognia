@@ -15,9 +15,7 @@
     "unpinned": "Unpinned."
   },
   "deleteConfirm": {
-    "body": "Removes the workflow from this device and mirrors the deletion to the paired desktop so it stays gone after the next sync.",
-    "cancel": "Cancel",
-    "confirm": "Delete",
+    "body": "Deletes the workflow and its run history for good, here and on the Host you are paired with. Its published and staging versions stop, its apps go offline and runs in progress are stopped.",
     "queueLabel": "Delete workflow {name}",
     "title": "Delete {name}?",
     "toast": "Deleted {name}."

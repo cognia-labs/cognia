@@ -315,6 +315,36 @@ describe("ExecutionAuthority", () => {
     ).resolves.toMatchObject({ result: { status: "succeeded" } })
   })
 
+  // A delete that lands between the lookup and the admission used to let one run through.
+  it("admits nothing through a deployment closed after it was looked up", async () => {
+    const workflow = await createWorkflow({ name: "Deleted meanwhile", nodes: [], edges: [] })
+    const { deploymentId } = await publishWorkflow(workflow.id, 10)
+    const db = getDb()
+    const transaction = db.transaction.bind(db) as (...args: unknown[]) => Promise<unknown>
+    const race = jest
+      .spyOn(db, "transaction")
+      .mockImplementationOnce(((...args: unknown[]) =>
+        db.workflowDeployments
+          .update(deploymentId, { status: "disabled" })
+          .then(() => transaction(...args))) as never)
+    try {
+      await expect(
+        executeDeployedWorkflow({
+          workflowId: workflow.id,
+          entrypoint: "trigger",
+          caller: "test",
+          triggerKind: "trigger.manual",
+          payload: {},
+        })
+      ).rejects.toMatchObject({ code: "deployment-not-found" })
+      expect(race).toHaveBeenCalled()
+    } finally {
+      race.mockRestore()
+    }
+    expect(await db.workflowInvocations.count()).toBe(0)
+    expect(await db.workflowRuns.count()).toBe(0)
+  })
+
   it("runs admission policy inside the durability transaction and persists nothing when denied", async () => {
     const workflow = await createWorkflow({ name: "Quota guarded", nodes: [], edges: [] })
     await publishWorkflow(workflow.id, 10)

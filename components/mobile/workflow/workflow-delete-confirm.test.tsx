@@ -8,26 +8,16 @@ import { toast } from "sonner"
 import { WorkflowDeleteConfirm } from "./workflow-delete-confirm"
 import type { WorkflowRow } from "@cognia/plugin-contract/types/workflow/visual"
 
-jest.mock("next-intl", () => ({
-  useTranslations: () => (key: string, vars?: Record<string, unknown>) => {
-    const name = vars?.name ?? ""
-    const map: Record<string, string> = {
-      title: `Delete ${name}?`,
-      body: "Removes the workflow here and on the paired desktop.",
-      cancel: "Cancel",
-      confirm: "Delete",
-      queueLabel: `Delete workflow ${name}`,
-      toast: `Deleted ${name}.`,
-    }
-    return map[key] ?? key
-  },
-}))
-
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }))
 
 const deleteAuthoredWorkflows = jest.fn()
+const retryWorkflowDeletions = jest.fn()
 jest.mock("@/lib/workflow/remote/host-writes", () => ({
   deleteAuthoredWorkflows: (...args: unknown[]) => deleteAuthoredWorkflows(...args),
+  retryWorkflowDeletions: (...args: unknown[]) => retryWorkflowDeletions(...args),
+}))
+jest.mock("@/lib/workflow/publish/deletion-impact", () => ({
+  describeWorkflowDeletion: jest.fn(async () => ({ environments: [], apps: [], runs: 0 })),
 }))
 
 function makeWorkflow(overrides: Partial<WorkflowRow> = {}): WorkflowRow {
@@ -44,8 +34,11 @@ function makeWorkflow(overrides: Partial<WorkflowRow> = {}): WorkflowRow {
   } as unknown as WorkflowRow
 }
 
+const deleted = { id: "wf-1", name: "Daily Digest", status: "deleted" }
+
 beforeEach(() => {
   jest.clearAllMocks()
+  deleteAuthoredWorkflows.mockResolvedValue([deleted])
 })
 
 describe("<WorkflowDeleteConfirm />", () => {
@@ -55,7 +48,7 @@ describe("<WorkflowDeleteConfirm />", () => {
     const user = userEvent.setup()
 
     render(<WorkflowDeleteConfirm workflow={wf} open onOpenChange={onOpenChange} />)
-    await user.click(screen.getByTestId("workflow-delete-confirm-button"))
+    await user.click(screen.getByTestId("workflow-delete-confirm"))
 
     await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
     const [workflows, label] = deleteAuthoredWorkflows.mock.calls[0]
@@ -66,15 +59,28 @@ describe("<WorkflowDeleteConfirm />", () => {
 
   it("says why when the workflow could not be deleted", async () => {
     deleteAuthoredWorkflows.mockRejectedValueOnce(new Error("queue unavailable"))
+    const onOpenChange = jest.fn()
     const user = userEvent.setup()
-    render(<WorkflowDeleteConfirm workflow={makeWorkflow()} open onOpenChange={jest.fn()} />)
-    await user.click(screen.getByTestId("workflow-delete-confirm-button"))
-    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("queue unavailable"))
+    render(<WorkflowDeleteConfirm workflow={makeWorkflow()} open onOpenChange={onOpenChange} />)
+    await user.click(screen.getByTestId("workflow-delete-confirm"))
+    expect(await screen.findByRole("alert")).toHaveTextContent("queue unavailable")
+    expect(onOpenChange).not.toHaveBeenCalled()
     expect(toast.success).not.toHaveBeenCalled()
   })
 
-  it("renders the confirm dialog shell even when workflow is null", () => {
-    render(<WorkflowDeleteConfirm workflow={null} open onOpenChange={jest.fn()} />)
-    expect(screen.getByTestId("workflow-delete-confirm")).toBeInTheDocument()
+  it("reports success once the clean-up it retried is done", async () => {
+    const left = { ...deleted, status: "uncleared", error: "daemon unavailable" }
+    deleteAuthoredWorkflows.mockResolvedValueOnce([left])
+    retryWorkflowDeletions.mockResolvedValueOnce([deleted])
+    const user = userEvent.setup()
+    render(<WorkflowDeleteConfirm workflow={makeWorkflow()} open onOpenChange={jest.fn()} />)
+    await user.click(screen.getByTestId("workflow-delete-confirm"))
+    expect(await screen.findByTestId("workflow-delete-unfinished")).toHaveTextContent(
+      "daemon unavailable"
+    )
+    expect(toast.success).not.toHaveBeenCalled()
+    await user.click(screen.getByTestId("workflow-delete-confirm"))
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Deleted Daily Digest."))
+    expect(retryWorkflowDeletions).toHaveBeenCalledWith([left])
   })
 })

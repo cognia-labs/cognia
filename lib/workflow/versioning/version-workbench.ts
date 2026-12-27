@@ -1,8 +1,10 @@
 import { getActiveAccountId } from "@/lib/accounts/active-account-id"
 import { getDb } from "@/lib/db/schema"
 import { getWorkflow } from "@/lib/db/workflows"
+import { deleteUnusedHttpCredentials } from "@/lib/workflow/credentials/unused-credentials"
 import { workflowContentOf } from "@/lib/workflow/definition/content"
 import { updateWorkflowWithPublication } from "@/lib/workflow/publish/publication-lifecycle"
+import { loggers } from "@cognia/logging"
 import type {
   WorkflowDependencyLock,
   WorkflowVersion,
@@ -183,9 +185,13 @@ export async function exportWorkflowVersion(
   }
 }
 
+/**
+ * Delete a version nothing refers to, with the keys only it still named. A key
+ * the secret store does not let go of does not bring the version back.
+ */
 export async function deleteWorkflowVersion(workflowId: string, versionId: string): Promise<void> {
   const db = getDb()
-  await db.transaction(
+  const { definition } = await db.transaction(
     "rw",
     [
       db.workflowVersions,
@@ -201,6 +207,14 @@ export async function deleteWorkflowVersion(workflowId: string, versionId: strin
       const latest = await getWorkflowVersionDetails(workflowId, versionId)
       if (!latest.deletable) throw new WorkflowVersionInUseError(latest.deleteBlockers)
       await db.workflowVersions.delete(versionId)
+      return latest.version
     }
   )
+  try {
+    await deleteUnusedHttpCredentials([definition])
+  } catch (error) {
+    loggers.store.warn("workflow version delete: a key of a step could not be removed", {
+      error: String(error),
+    })
+  }
 }

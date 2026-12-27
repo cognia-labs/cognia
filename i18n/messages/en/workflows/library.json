@@ -6,12 +6,9 @@
     "clear": "Clear",
     "delete": "Delete",
     "deleteConfirm": {
-      "cancel": "Cancel",
-      "confirm": "Delete",
-      "description": "Permanently deletes the selected workflows and their run history. Built-in workflows are skipped.",
+      "description": "Deletes the selected workflows and their run history for good. Their published and staging versions stop, their apps go offline and runs in progress are stopped. Built-in workflows are skipped.",
       "title": "Delete {count, plural, one {# workflow} other {# workflows}}?"
     },
-    "deleteFailed": "Failed to delete workflows",
     "deleted": "{count, plural, one {# workflow deleted} other {# workflows deleted}}",
     "export": "Export",
     "exported": "Exported {count} workflow(s)",
@@ -249,5 +246,26 @@
     "grid": "Grid view",
     "list": "List view",
     "toggleAria": "Switch layout"
+  },
+  "deletion": {
+    "impact": {
+      "apps": "Apps that go offline: {names}",
+      "environments": "Published to: {names}",
+      "production": "Production",
+      "runs": "{count, plural, one {# run in progress is stopped} other {# runs in progress are stopped}}",
+      "staging": "Staging",
+      "title": "In use now",
+      "unknown": "Could not check what still uses these workflows."
+    },
+    "failed": {
+      "close": "Close",
+      "kept": "{name} was not deleted: {error}",
+      "none": "Nothing was deleted: {error}",
+      "retry": "Try again",
+      "title": "Some workflows need another try",
+      "uncleared": "{name} is deleted and offline, but could not be fully cleaned up: {error}"
+    },
+    "cancel": "Cancel",
+    "confirm": "Delete"
   }
 }

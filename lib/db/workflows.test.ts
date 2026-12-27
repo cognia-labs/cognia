@@ -9,8 +9,10 @@ import {
   deleteWorkflowRun,
   deleteWorkflowRuns,
   deleteAllRunsForWorkflow,
+  finishWorkflowDeletion,
   listChildWorkflowRuns,
   queryWorkflowRunListPage,
+  WorkflowCleanupError,
   WorkflowSaveConflictError,
   acknowledgeRun,
   getLastRunStatuses,
@@ -38,6 +40,7 @@ import { ROOT_FOLDER_ID } from "@/types/workflow/folder"
 import {
   DEFAULT_WORKFLOW_SETTINGS,
   type VisualWorkflow,
+  type WorkflowRunRow,
 } from "@cognia/plugin-contract/types/workflow/visual"
 import { publishWorkflow } from "@/lib/workflow/publish/publish-workflow"
 
@@ -46,10 +49,12 @@ jest.mock("@/lib/workflow/runtime/webhook-bridge", () => ({
   unsyncWorkflowTriggers: jest.fn(async () => undefined),
 }))
 
-const deleteUnusedHttpCredentialsMock = jest.fn(async (_deleted: { id: string }) => undefined)
+const deleteUnusedHttpCredentialsMock = jest.fn(
+  async (_removed: readonly { id: string }[]) => undefined
+)
 jest.mock("@/lib/workflow/credentials/unused-credentials", () => ({
-  deleteUnusedHttpCredentials: (deleted: { id: string }) =>
-    deleteUnusedHttpCredentialsMock(deleted),
+  deleteUnusedHttpCredentials: (removed: readonly { id: string }[]) =>
+    deleteUnusedHttpCredentialsMock(removed),
 }))
 
 const triggerProjectionMocks = jest.requireMock("@/lib/workflow/runtime/webhook-bridge") as {
@@ -501,8 +506,33 @@ describe("deleteWorkflow", () => {
   it("hands the deleted row to the cleanup of its HTTP keys", async () => {
     const wf = await createWorkflow({ name: "A" })
     await deleteWorkflow(wf.id)
-    expect(deleteUnusedHttpCredentialsMock).toHaveBeenCalledWith(
-      expect.objectContaining({ id: wf.id, name: "A" })
+    expect(deleteUnusedHttpCredentialsMock).toHaveBeenCalledWith([
+      expect.objectContaining({ id: wf.id, name: "A" }),
+    ])
+  })
+
+  it("does the whole clean-up, says what failed, and can do it again", async () => {
+    const wf = await createWorkflow({ name: "A", nodes: [manualNode("n_manual")] })
+    await getDb().workflowRuns.bulkAdd([
+      { id: "run_done", workflowId: wf.id, status: "succeeded", startedAt: 1 },
+      { id: "run_waiting", workflowId: wf.id, status: "waiting", startedAt: 2 },
+    ] as WorkflowRunRow[])
+    unsyncWorkflowTriggersMock.mockRejectedValueOnce(new Error("daemon unavailable"))
+    deleteUnusedHttpCredentialsMock.mockRejectedValueOnce(new Error("keyring locked"))
+
+    const failure = await deleteWorkflow(wf.id).catch((error: unknown) => error)
+
+    expect(failure).toBeInstanceOf(WorkflowCleanupError)
+    expect(failure).toMatchObject({
+      message: "daemon unavailable; keyring locked",
+      workflow: { id: wf.id },
+    })
+    // The steps in between ran: the waiting run was stopped, and both went.
+    expect(await getDb().workflowRuns.count()).toBe(0)
+    unsyncWorkflowTriggersMock.mockClear()
+    await finishWorkflowDeletion((failure as WorkflowCleanupError).workflow)
+    expect(unsyncWorkflowTriggersMock).toHaveBeenCalledWith(
+      expect.objectContaining({ id: wf.id, nodes: wf.nodes })
     )
   })
 

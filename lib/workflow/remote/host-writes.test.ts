@@ -9,6 +9,11 @@ import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visu
 
 let writeAuthority: "local" | "host" = "host"
 jest.mock("./write-authority", () => ({ workflowWriteAuthority: () => writeAuthority }))
+const mockUnsync = jest.fn<Promise<void>, [{ id: string }]>()
+jest.mock("@/lib/workflow/runtime/webhook-bridge", () => ({
+  syncWorkflowTriggers: jest.fn(async () => undefined),
+  unsyncWorkflowTriggers: (workflow: { id: string }) => mockUnsync(workflow),
+}))
 
 import {
   awaitWorkflowHostWritesSettled,
@@ -20,6 +25,7 @@ import {
   duplicateAuthoredWorkflow,
   organizeAuthoredWorkflows,
   renameAuthoredFolder,
+  retryWorkflowDeletions,
   saveAuthoredWorkflowAsTemplate,
   pendingWorkflowHostWriteIds,
   queueWorkflowCreateOnHost,
@@ -40,6 +46,7 @@ beforeEach(async () => {
   await getDb().workflowFolders.clear()
   setActiveRuntimeTargetContext(scope.accountId, scope.targetId)
   writeAuthority = "host"
+  mockUnsync.mockReset().mockResolvedValue(undefined)
 })
 afterEach(() => clearActiveRuntimeTargetContext())
 afterAll(dbFixture.dispose)
@@ -337,6 +344,38 @@ describe("the library's changes to a workflow", () => {
     await deleteAuthoredWorkflows([row])
     expect(await getDb().workflows.get(row.id)).toBeUndefined()
     expect(await getDb().mobileOutboundQueue.count()).toBe(0)
+  })
+
+  it("answer for each workflow of a delete, and retry only what is left of it", async () => {
+    writeAuthority = "local"
+    const [gone, kept, uncleared] = await createAuthoredWorkflows([
+      { draft: { name: "Gone" } },
+      { draft: { name: "Kept" } },
+      { draft: { name: "Uncleared" } },
+    ])
+    await getDb().workflows.update(kept.id, { isBuiltIn: true })
+    mockUnsync.mockImplementation(async ({ id }) => {
+      if (id === uncleared.id) throw new Error("daemon unavailable")
+    })
+    const outcomes = await deleteAuthoredWorkflows([gone, kept, uncleared])
+    expect(outcomes).toMatchObject([
+      { id: gone.id, name: "Gone", status: "deleted" },
+      { id: kept.id, name: "Kept", status: "kept", error: expect.stringMatching(/Built-in/) },
+      { id: uncleared.id, name: "Uncleared", status: "uncleared", error: "daemon unavailable" },
+    ])
+    expect(await getDb().workflows.toCollection().primaryKeys()).toEqual([kept.id])
+
+    await getDb().workflows.update(kept.id, { isBuiltIn: false })
+    mockUnsync.mockReset().mockResolvedValue(undefined)
+    const unfinished = outcomes.filter(({ status }) => status !== "deleted")
+    expect(await retryWorkflowDeletions(unfinished)).toEqual([
+      { id: kept.id, name: "Kept", status: "deleted" },
+      { id: uncleared.id, name: "Uncleared", status: "deleted" },
+    ])
+    expect(mockUnsync.mock.calls.map(([{ id }]) => id).sort()).toEqual(
+      [kept.id, uncleared.id].sort()
+    )
+    expect(await getDb().workflows.count()).toBe(0)
   })
 
   // Each of these used to change the mirror alone, and the next pull undid it.

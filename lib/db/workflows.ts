@@ -277,6 +277,29 @@ export async function listWorkflowRuns(query: WorkflowRunQuery = {}): Promise<Wo
   return db.workflowRuns.orderBy("startedAt").reverse().offset(offset).limit(limit).toArray()
 }
 
+/**
+ * The workflow is deleted and nothing can start it any more, but something it
+ * left behind could not be cleared away. {@link finishWorkflowDeletion} does
+ * that part again.
+ */
+export class WorkflowCleanupError extends Error {
+  constructor(
+    readonly workflow: WorkflowRow,
+    readonly failures: readonly unknown[]
+  ) {
+    super(
+      failures.map((error) => (error instanceof Error ? error.message : String(error))).join("; "),
+      { cause: failures[0] }
+    )
+    this.name = "WorkflowCleanupError"
+  }
+}
+
+/**
+ * Delete a workflow, take it offline in every environment and stop what it has
+ * running. Throws {@link WorkflowCleanupError} when the row is gone but its
+ * clean-up is not complete; any other error means nothing was deleted.
+ */
 export async function deleteWorkflow(id: string): Promise<void> {
   const existing = await getDb().workflows.get(id)
   if (existing?.isBuiltIn) {
@@ -285,47 +308,45 @@ export async function deleteWorkflow(id: string): Promise<void> {
   const { deleteWorkflowWithPublication } =
     await import("@/lib/workflow/publish/publication-lifecycle")
   await deleteWorkflowWithPublication(id)
-  // The delete is committed: an unregister failure must not skip the
-  // cleanup below. It is recorded per trigger in the
-  // registration health and re-thrown once the delete has finished.
-  let unsyncError: unknown
-  if (existing) {
-    try {
+  if (existing) await finishWorkflowDeletion(existing)
+}
+
+/**
+ * Clear away what a deleted workflow leaves behind. Every step is tried, and
+ * every step may be repeated: one that failed must not keep the others from
+ * running, and running them again finds nothing left to do.
+ */
+export async function finishWorkflowDeletion(workflow: WorkflowRow): Promise<void> {
+  const steps: Array<() => Promise<unknown>> = [
+    async () => {
       const { unsyncWorkflowTriggers } = await import("@/lib/workflow/runtime/webhook-bridge")
-      await unsyncWorkflowTriggers(existing)
+      await unsyncWorkflowTriggers(workflow)
+    },
+    async () => {
+      const { stopWorkflowRuns } = await import("@/lib/workflow/runtime/stop-workflow-runs")
+      await stopWorkflowRuns(workflow.id, "The workflow was deleted")
+    },
+    async () => {
+      const { deleteSubscriptionsForWorkflow } = await import("./workflow-fanout-subscriptions")
+      await deleteSubscriptionsForWorkflow(workflow.id)
+    },
+    // A run that is still stopping keeps its row until it has ended.
+    () => deleteAllRunsForWorkflow(workflow.id),
+    async () => {
+      const { deleteUnusedHttpCredentials } =
+        await import("@/lib/workflow/credentials/unused-credentials")
+      await deleteUnusedHttpCredentials([workflow])
+    },
+  ]
+  const failures: unknown[] = []
+  for (const step of steps) {
+    try {
+      await step()
     } catch (error) {
-      unsyncError = error
+      failures.push(error)
     }
   }
-  // Cascade-drop orphan fan-out subscriptions so they don't accumulate
-  // in Dexie pointing at a workflow that no longer exists. Best-effort —
-  // a failure here must not block the workflow delete. Lazy import keeps
-  // `lib/db/workflows.ts` free of a module-init dependency on the
-  // fan-out CRUD.
-  try {
-    const { deleteSubscriptionsForWorkflow } = await import("./workflow-fanout-subscriptions")
-    await deleteSubscriptionsForWorkflow(id)
-  } catch {
-    // Swallow — orphan rows are harmless at runtime (the
-    // progress-runner only queries by live workflows that have IM-
-    // triggered runs).
-  }
-  // Cascade-drop the run history + per-step event log so deleting a workflow
-  // doesn't leave its `workflowRuns` / `workflowRunEvents` rows orphaned
-  // forever (they were previously never cleaned up). Best-effort — a failure
-  // here must not block the workflow delete.
-  try {
-    await deleteAllRunsForWorkflow(id)
-  } catch {
-    // Swallow — orphan run/event rows are inert (every reader scopes by a
-    // live workflow id), so a cleanup failure is non-fatal.
-  }
-  if (existing) {
-    const { deleteUnusedHttpCredentials } =
-      await import("@/lib/workflow/credentials/unused-credentials")
-    await deleteUnusedHttpCredentials(existing)
-  }
-  if (unsyncError !== undefined) throw unsyncError
+  if (failures.length > 0) throw new WorkflowCleanupError(workflow, failures)
 }
 
 /**

@@ -561,12 +561,15 @@ export async function executeDeployedWorkflow(
             admissionCheckError = error
             throw error
           }
-          if (input.lockedDependency && input.entrypoint !== "subworkflow") {
-            const deployment = await db.workflowDeployments.get(input.lockedDependency.deploymentId)
+          // Unpublishing or deleting the workflow closes this pointer. One that
+          // closed after it was resolved must not let a last run through. Only a
+          // step of a run already admitted may still use a version it locked.
+          if (!(input.lockedDependency && input.entrypoint === "subworkflow")) {
+            const deployment = await db.workflowDeployments.get(resolved.deployment.id)
             if (deployment?.status !== "active" || deployment.accountId !== localAccountId) {
               const error = new WorkflowAdmissionError(
                 "deployment-not-found",
-                "The approved workflow deployment is no longer active"
+                `The deployment ${resolved.deployment.id} is no longer active`
               )
               admissionCheckError = error
               throw error

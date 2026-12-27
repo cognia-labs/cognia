@@ -128,6 +128,7 @@ import {
   listWorkflowRuns,
   organizeWorkflows,
   updateWorkflow,
+  WorkflowCleanupError,
   type WorkflowDraft,
   type WorkflowPatch,
 } from "@/lib/db/workflows"
@@ -3304,7 +3305,14 @@ async function workflowUpdate(payload: Record<string, unknown>): Promise<{ workf
 async function workflowDelete(payload: Record<string, unknown>): Promise<null> {
   const id = payload.id as string | undefined
   if (!id) throw new Error("workflow_delete.id is required")
-  await deleteWorkflow(id)
+  try {
+    await deleteWorkflow(id)
+  } catch (error) {
+    // The workflow is gone and offline, which is what the client asked for. A
+    // refusal would tell it the delete failed and have it send the same again.
+    if (!(error instanceof WorkflowCleanupError)) throw error
+    console.warn(`workflow_delete: ${id} left something behind:`, error)
+  }
   return null
 }
 

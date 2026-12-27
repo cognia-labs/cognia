@@ -21,6 +21,12 @@ beforeAll(dbFixture.initialize)
 beforeEach(dbFixture.restore)
 afterAll(dbFixture.dispose)
 
+const mockDeleteUnusedKeys = jest.fn<Promise<void>, [readonly { name: string }[]]>()
+jest.mock("@/lib/workflow/credentials/unused-credentials", () => ({
+  deleteUnusedHttpCredentials: (removed: readonly { name: string }[]) =>
+    mockDeleteUnusedKeys(removed),
+}))
+
 describe("workflow version workbench", () => {
   it("restores an immutable definition to the draft without moving production", async () => {
     const workflow = await createWorkflow({ name: "First", nodes: [], edges: [] })
@@ -110,6 +116,19 @@ describe("workflow version workbench", () => {
     const file = JSON.stringify(bundle)
     expect(parseWorkflowsImport(file)).toMatchObject([{ name: "Exported", nodes: [], edges: [] }])
     expect(parseWorkflowImport(file)).toMatchObject({ name: "Exported" })
+  })
+
+  it("lets go of the keys only the deleted version named", async () => {
+    const workflow = await createWorkflow({ name: "First", nodes: [], edges: [] })
+    const first = await publishWorkflow(workflow.id, 10)
+    await updateWorkflow(workflow.id, { name: "Second" })
+    await publishWorkflow(workflow.id, 20)
+    mockDeleteUnusedKeys.mockReset().mockRejectedValueOnce(new Error("keyring locked"))
+
+    await deleteWorkflowVersion(workflow.id, first.versionId)
+
+    expect(await getDb().workflowVersions.get(first.versionId)).toBeUndefined()
+    expect(mockDeleteUnusedKeys).toHaveBeenCalledWith([expect.objectContaining({ name: "First" })])
   })
 
   it("reports references and refuses to delete versions used by app releases", async () => {

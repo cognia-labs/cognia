@@ -36,6 +36,8 @@ import {
   WorkflowSaveConflictError,
 } from "./publication-lifecycle"
 import { WorkflowReadOnlyError } from "@/lib/workflow/definition/read-only"
+import { getActiveAccountId } from "@/lib/accounts/active-account-id"
+import type { WorkflowApp } from "@/types/workflow/app"
 import type { VisualWorkflow } from "@cognia/plugin-contract/types/workflow/visual"
 
 const dbFixture = createDbTestFixture()
@@ -182,6 +184,47 @@ describe("workflow publication lifecycle", () => {
       table: "skills",
       id: published.skillId,
       deletedAt: expect.any(Number),
+    })
+  })
+
+  // Staging used to stay active and went on admitting runs of a deleted workflow.
+  it("closes every environment and takes the Apps of a deleted workflow offline", async () => {
+    const [workflow, other] = await Promise.all([
+      createWorkflow({ name: "Gone", nodes: nodesWithInputSchema({}), edges: [] }),
+      createWorkflow({ name: "Kept", nodes: nodesWithInputSchema({}), edges: [] }),
+    ])
+    for (const { id } of [workflow, other]) {
+      await publishWorkflow(id, 100)
+      await publishWorkflowToStaging(id, 110)
+    }
+    const app = (id: string, workflowId: string) =>
+      ({
+        id,
+        accountId: getActiveAccountId(),
+        workflowId,
+        slug: id,
+        currentReleaseId: `release_${id}`,
+        publicationRevision: 3,
+        updatedAt: 1,
+      }) as unknown as WorkflowApp
+    await getDb().workflowApps.bulkPut([app("app_gone", workflow.id), app("app_kept", other.id)])
+
+    await deleteWorkflowWithPublication(workflow.id)
+
+    const statuses = async (workflowId: string) =>
+      Object.fromEntries(
+        (await getDb().workflowDeployments.where({ workflowId }).toArray()).map((row) => [
+          row.environment,
+          row.status,
+        ])
+      )
+    expect(await statuses(workflow.id)).toEqual({ production: "disabled", staging: "disabled" })
+    expect(await statuses(other.id)).toEqual({ production: "active", staging: "active" })
+    const offline = await getDb().workflowApps.get("app_gone")
+    expect(offline).toMatchObject({ slug: "app_gone", publicationRevision: 4 })
+    expect(offline).not.toHaveProperty("currentReleaseId")
+    expect(await getDb().workflowApps.get("app_kept")).toMatchObject({
+      currentReleaseId: "release_app_kept",
     })
   })
 

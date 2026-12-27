@@ -30,10 +30,12 @@ import {
 import {
   buildWorkflowRow,
   deleteWorkflow,
+  finishWorkflowDeletion,
   getWorkflow,
   organizeWorkflows,
   projectPersistedWorkflowTriggers,
   updateWorkflow,
+  WorkflowCleanupError,
   WorkflowSaveConflictError,
   type WorkflowDraft,
   type WorkflowPatch,
@@ -223,21 +225,39 @@ export async function organizeAuthoredWorkflows(
   })
 }
 
-/** Delete workflows; all of them, or none. */
+/** What became of one workflow of a delete. `error` is what the user can be told. */
+export type WorkflowDeletionOutcome = { id: string; name: string } & (
+  | { status: "deleted" }
+  | { status: "kept"; error: string }
+  /** Gone and offline, but something it left behind could not be cleared away. */
+  | { status: "uncleared"; error: string; workflow: WorkflowRow }
+)
+
+/**
+ * Delete workflows, one outcome for each. Here each is a delete of its own, and
+ * one that fails keeps none of the others. On a paired client they leave the
+ * mirror and join the queue to the Host together, or this rejects and none did.
+ */
 export async function deleteAuthoredWorkflows(
   workflows: readonly Pick<WorkflowRow, "id" | "name">[],
   label: (name: string) => string = (name) => name
-): Promise<void> {
+): Promise<WorkflowDeletionOutcome[]> {
   if (workflowWriteAuthority() === "local") {
-    await Promise.all(workflows.map(({ id }) => deleteWorkflow(id)))
-    return
+    return Promise.all(workflows.map((row) => settleDeletion(row, () => deleteWorkflow(row.id))))
   }
   const { deleteWorkflowWithPublication } =
     await import("@/lib/workflow/publish/publication-lifecycle")
   const db = getDb()
   await db.transaction(
     "rw",
-    [db.workflows, db.skills, db.workflowDeployments, db.syncTombstones, db.mobileOutboundQueue],
+    [
+      db.workflows,
+      db.skills,
+      db.workflowDeployments,
+      db.workflowApps,
+      db.syncTombstones,
+      db.mobileOutboundQueue,
+    ],
     async () => {
       for (const { id, name } of workflows) {
         await deleteWorkflowWithPublication(id)
@@ -251,6 +271,38 @@ export async function deleteAuthoredWorkflows(
       }
     }
   )
+  return workflows.map(({ id, name }) => ({ id, name, status: "deleted" }))
+}
+
+/** Try again only what a delete left undone. */
+export function retryWorkflowDeletions(
+  outcomes: readonly WorkflowDeletionOutcome[]
+): Promise<WorkflowDeletionOutcome[]> {
+  return Promise.all(
+    outcomes.map(async (outcome) => {
+      if (outcome.status === "deleted") return outcome
+      return settleDeletion(outcome, () =>
+        outcome.status === "kept"
+          ? deleteWorkflow(outcome.id)
+          : finishWorkflowDeletion(outcome.workflow)
+      )
+    })
+  )
+}
+
+async function settleDeletion(
+  { id, name }: Pick<WorkflowRow, "id" | "name">,
+  run: () => Promise<void>
+): Promise<WorkflowDeletionOutcome> {
+  try {
+    await run()
+    return { id, name, status: "deleted" }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    return error instanceof WorkflowCleanupError
+      ? { id, name, status: "uncleared", error: message, workflow: error.workflow }
+      : { id, name, status: "kept", error: message }
+  }
 }
 
 /** Create a library folder. */

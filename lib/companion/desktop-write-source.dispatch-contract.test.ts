@@ -30,6 +30,7 @@ jest.mock("@/lib/db/workflows", () => ({
     ids.filter((id) => id === "wf1").map((id) => ({ row: { id, ...placement }, placement }))
   ),
   deleteWorkflow: jest.fn(async () => undefined),
+  WorkflowCleanupError: class extends Error {},
   listWorkflowRuns: jest.fn(async () => [{ id: "run1", workflowId: "wf1" }]),
 }))
 jest.mock("@/lib/db/workflow-folders", () => ({
@@ -392,6 +393,20 @@ describe("dispatchCommand: workflow CRUD", () => {
     expect(workflows.deleteWorkflow).toHaveBeenCalledWith("wf1")
   })
 
+  // Refused, the client would report a failed delete and send it again.
+  it("workflow_delete succeeds once the workflow is gone, whatever it left behind", async () => {
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => undefined)
+    try {
+      workflows.deleteWorkflow.mockRejectedValueOnce(new workflows.WorkflowCleanupError("daemon"))
+      await expect(dispatchCommand("workflow_delete", { id: "wf1" })).resolves.toBeNull()
+      expect(warn).toHaveBeenCalledTimes(1)
+      workflows.deleteWorkflow.mockRejectedValueOnce(new Error("disk full"))
+      await expect(dispatchCommand("workflow_delete", { id: "wf1" })).rejects.toThrow("disk full")
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
   it("workflow_credential_set seals the key with its site and answers nothing", async () => {
     const id = "wfcred_0123456789abcdefghijk"
     const origin = "https://api.example.com"
@@ -446,10 +461,10 @@ describe("dispatchCommand: workflow CRUD", () => {
       expect(res).toEqual({ cancelled: true, live: true, mode: "aborted" })
       expect(controller.signal.aborted).toBe(true)
       expect(controller.signal.reason).toMatchObject({ message: "cancelled via Companion API" })
+      // Its driver commits `cancelled` once the steps in flight have stopped.
       expect(await getDb().workflowRuns.get("run1")).toMatchObject({
-        status: "cancelled",
+        status: "running",
         cancelRequestedAt: expect.any(Number),
-        completedAt: expect.any(Number),
       })
     } finally {
       unregisterRun("run1")
