@@ -1588,5 +1588,83 @@ describe("SchedulerDatabase", () => {
       expect(await schedulerDb.hasDispatchedExecution("exec-pre-dispatch")).toBe(true)
       expect(await schedulerDb.listTasksWithPendingStarts()).toEqual([])
     })
+
+    describe("executions that follow a run", () => {
+      const startedAt = new Date("2026-12-11T00:00:00.000Z")
+
+      async function followRun(): Promise<{ task: ScheduledTask; execution: TaskExecution }> {
+        const task = createMockTask()
+        await schedulerDb.createTask(task)
+        const execution = createMockExecution(task.id, {
+          id: "exec-follow",
+          status: "running",
+          startedAt,
+        })
+        await schedulerDb.createExecution(execution)
+        await schedulerDb.addPendingStart(task.id, {
+          kind: "follow",
+          executionId: execution.id,
+          runId: "run-1",
+          triggerSource: "schedule",
+          startedAt,
+          attempt: 0,
+        })
+        return { task, execution }
+      }
+
+      it("leaves the row and its receipt running for the scheduler that starts next", async () => {
+        const { task } = await followRun()
+
+        expect(await schedulerDb.interruptStaleExecutions()).toBe(0)
+
+        expect((await schedulerDb.getExecution("exec-follow"))?.status).toBe("running")
+        // Where history rows do not outlive the process, the receipt answers.
+        await getDb().scheduledTaskRuns.clear()
+        expect(await schedulerDb.interruptStaleExecutions()).toBe(0)
+        const [receipt] = await schedulerDb.getTaskExecutions(task.id)
+        expect(receipt).toMatchObject({ id: "exec-follow", status: "running" })
+      })
+
+      it("answers for the execution from its entry when no row and no receipt is left", async () => {
+        const { task } = await followRun()
+        await getDb().scheduledTaskRuns.clear()
+        await getDb().scheduledTasks.update(task.id, { recentRunReceipts: undefined })
+
+        await expect(
+          schedulerDb.getExecution("exec-follow", { includePendingStarts: true })
+        ).resolves.toMatchObject({ status: "running", startedAt, retryAttempt: 0 })
+      })
+
+      it("records its end once, and the retry that takes over with it", async () => {
+        const { task, execution } = await followRun()
+        const ended: TaskExecution = {
+          ...execution,
+          status: "failed",
+          terminalReason: "retry-scheduled",
+          completedAt: new Date("2026-12-11T00:05:00.000Z"),
+        }
+        const retry = {
+          kind: "retry" as const,
+          executionId: "exec-retry",
+          failedExecutionId: execution.id,
+          attempt: 1,
+          availableAt: new Date("2026-12-11T00:06:00.000Z"),
+        }
+
+        await expect(schedulerDb.settleFollowedExecution(ended, retry)).resolves.toBe(true)
+        expect((await schedulerDb.getExecution(execution.id))?.status).toBe("failed")
+        expect((await schedulerDb.listTasksWithPendingStarts())[0].pending).toEqual([retry])
+
+        // Another tab that followed the same run comes second.
+        await expect(
+          schedulerDb.settleFollowedExecution({ ...ended, status: "completed" })
+        ).resolves.toBe(false)
+        expect((await schedulerDb.getExecution(execution.id))?.status).toBe("failed")
+        expect((await schedulerDb.listTasksWithPendingStarts())[0].pending).toEqual([retry])
+
+        await getDb().scheduledTasks.delete(task.id)
+        await expect(schedulerDb.settleFollowedExecution(ended)).resolves.toBe(false)
+      })
+    })
   })
 })

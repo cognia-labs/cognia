@@ -101,9 +101,12 @@ jest.mock("@/components/scheduler/payload-editors", () => ({
   payloadToExternalAgentDraft: () => ({}),
   chatLikeDraftToPayload: () => ({}),
   externalAgentDraftToPayload: () => ({}),
+  WorkflowPayloadEditor: () => <div data-testid="workflow-payload-editor" />,
+  payloadToWorkflowDraft: () => ({}),
+  workflowDraftToPayload: () => ({ workflowId: "wf1" }),
   isChatLikeTaskType: (t: string) => ["chat", "agent", "skill"].includes(t),
   isStructuredEditableTaskType: (t: string) =>
-    ["chat", "agent", "skill", "external-agent"].includes(t),
+    ["chat", "agent", "skill", "external-agent", "workflow"].includes(t),
   DraftValidationError: class extends Error {},
 }))
 
@@ -472,6 +475,41 @@ describe("TaskForm", () => {
       expect.objectContaining({
         config: expect.objectContaining({ timeout: 0, maxRetries: 0, retryDelay: 0 }),
       })
+    )
+  })
+
+  it.each([
+    ["a workflow is not run twice unless somebody says so", "workflow", undefined, 0, true],
+    ["a workflow keeps the retries it was given", "workflow", 2, 2, true],
+    ["other tasks keep the shared default", "chat", undefined, 3, false],
+  ])("retries: %s", async (_name, type, chosen, expected, hinted) => {
+    const onSubmit = jest.fn(
+      async (_input: import("@/types/scheduler").CreateScheduledTaskInput) => undefined
+    )
+    render(
+      <TaskForm
+        onSubmit={onSubmit}
+        onCancel={jest.fn()}
+        initialValues={
+          {
+            name: "Nightly",
+            type,
+            trigger: { type: "cron", cronExpression: "0 9 * * *", timezone: "UTC" },
+            payload: type === "workflow" ? { workflowId: "wf1" } : { message: "hi" },
+            ...(chosen === undefined ? {} : { config: { maxRetries: chosen } }),
+          } as never
+        }
+      />
+    )
+    const field = screen.getByLabelText("maxRetries")
+    expect(field).toHaveValue(expected)
+    expect(screen.queryByText("payload.workflow.retryHint") !== null).toBe(hinted)
+    if (hinted) expect(field).toHaveAccessibleDescription("payload.workflow.retryHint")
+
+    fireEvent.click(screen.getByTestId("scheduler-task-submit"))
+    await screen.findByTestId("scheduler-task-form")
+    expect(onSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({ config: expect.objectContaining({ maxRetries: expected }) })
     )
   })
 

@@ -20,6 +20,7 @@ import {
   registerHumanInputRequest,
 } from "@/lib/db/workflow-human-input"
 import { waitForWorkflowWaitpoint } from "@/lib/workflow/runtime/waitpoint-repository"
+import { nonRetryable } from "../shared/executor-support"
 import {
   notifyHumanInputRequested,
   notifyHumanInputResolved,
@@ -119,7 +120,7 @@ export async function runHumanInputRequest(
   if (waitpoint.status === "cancelled") {
     await markHumanInputRequestTerminal(id, "cancelled", waitpoint.updatedAt)
     void notifyHumanInputResolved(request, "cancelled")
-    throw new Error("workflow waitpoint: cancelled")
+    throw nonRetryable("workflow waitpoint: cancelled")
   }
   const data = waitpoint.resolution?.data as { actionId?: unknown } | undefined
   const actionId = typeof data?.actionId === "string" ? data.actionId : ""

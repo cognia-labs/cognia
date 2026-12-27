@@ -135,6 +135,7 @@ describe("runHumanInputRequest", () => {
     const request = await waitForRequest()
     controller.abort()
     await expect(running).rejects.toThrow("cancelled")
+    await expect(running).rejects.toMatchObject({ retryable: false })
     await expect(getHumanInputRequest(request.id)).resolves.toMatchObject({ status: "cancelled" })
   })
 

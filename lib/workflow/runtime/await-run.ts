@@ -20,9 +20,13 @@ export function isRunSettled(run: Pick<WorkflowRunRow, "status">): boolean {
  * Resolves with the run's recorded end. When the caller stops waiting because
  * it was stopped itself, the run it waited for is cancelled with it; a caller
  * that lost its lease only lets go, because its successor waits for the same
- * run.
+ * run. `letGo` names the other reasons that end the wait and not the run.
  */
-export function waitForRunEnd(runId: string, signal: AbortSignal): Promise<RunWorkflowResult> {
+export function waitForRunEnd(
+  runId: string,
+  signal: AbortSignal,
+  letGo: (reason: unknown) => boolean = isLeaseLostError
+): Promise<RunWorkflowResult> {
   return new Promise((resolve, reject) => {
     const subscription = liveQuery(() => getDb().workflowRuns.get(runId)).subscribe({
       next: (run) => {
@@ -42,7 +46,7 @@ export function waitForRunEnd(runId: string, signal: AbortSignal): Promise<RunWo
     const onAbort = () => {
       finish()
       reject(signal.reason)
-      if (!isLeaseLostError(signal.reason)) void cancelWorkflowRun(runId, "Caller cancelled")
+      if (!letGo(signal.reason)) void cancelWorkflowRun(runId, "Caller cancelled")
     }
     const finish = () => {
       subscription.unsubscribe()

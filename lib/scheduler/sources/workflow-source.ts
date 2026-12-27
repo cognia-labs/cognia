@@ -287,13 +287,20 @@ export function createWorkflowSource(
   const run =
     deps.run ??
     (async ({ workflowId, triggerId }) => {
-      const { executeDeployedWorkflow } = await import("@/lib/workflow/runtime/execution-authority")
-      return executeDeployedWorkflow({
-        workflowId,
-        entrypoint: "desktop",
-        caller: "scheduler:run-now",
-        triggerKind: "trigger.manual",
-        payload: { triggerId },
+      const { dispatchPlacedWorkflowTrigger } =
+        await import("@/lib/workflow/runtime/placed-trigger")
+      const firedAt = now()
+      // In at the schedule's own trigger, as a fired slot goes in, but on no
+      // slot: it names none, takes none, and every click is a run.
+      return dispatchPlacedWorkflowTrigger({
+        event: {
+          workflowId,
+          kind: "trigger.cron",
+          triggerId,
+          payload: { triggerId, firedAt },
+          originAt: firedAt,
+        },
+        triggeredBy: { source: "ui" },
       })
     })
   // `Dexie.liveQuery`, not a named `liveQuery` import: dexie's CJS build makes

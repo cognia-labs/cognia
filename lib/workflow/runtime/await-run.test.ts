@@ -94,4 +94,17 @@ describe("waitForRunEnd", () => {
     await failure
     expect(cancelled).not.toHaveBeenCalled()
   })
+
+  it.each([
+    ["going-home", false],
+    ["stopped", true],
+  ])("asks a caller that names its reasons whether %s ends the run too", async (reason, ends) => {
+    await putRun()
+    const caller = new AbortController()
+    const waiting = waitForRunEnd("child", caller.signal, (why) => why === "going-home")
+    const failure = expect(waiting).rejects.toBe(reason)
+    caller.abort(reason)
+    await failure
+    expect(cancelled.mock.calls).toHaveLength(ends ? 1 : 0)
+  })
 })

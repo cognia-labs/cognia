@@ -185,8 +185,11 @@ jest.mock("./hitl/tool-approval", () => ({
 
 // ── helpers ──────────────────────────────────────────────────────────────────
 
-function makeTask(payload?: Record<string, unknown>) {
-  return { id: "t1", payload }
+function makeTask(
+  payload?: Record<string, unknown>,
+  trigger: Record<string, unknown> = { type: "once" }
+) {
+  return { id: "t1", trigger, payload }
 }
 
 function makeExecution(input?: Record<string, unknown>) {
@@ -507,11 +510,24 @@ describe("connection:outbound:send executor", () => {
       makeExecution(payload)
     )
     expect(result.success).toBe(true)
-    const jobs = await getDb()
-      .outboundQueue.filter((j) => j.conversationKey === conversationKey)
-      .toArray()
+    const sent = () =>
+      getDb()
+        .outboundQueue.filter((j) => j.conversationKey === conversationKey)
+        .toArray()
+    const jobs = await sent()
     expect(jobs).toHaveLength(1)
     expect(jobs[0].request.conversationRef.platform).toBe("discord")
+    expect(jobs[0].idempotencyKey).toBe("idem_001")
+
+    // On a recurring task the same fixed key covers one occurrence, retries included.
+    const recurring = makeTask(undefined, { type: "cron", cronExpression: "0 9 * * *" })
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      await callExecutor("connection:outbound:send", recurring, makeExecution(payload))
+    }
+    expect((await sent()).map((job) => job.idempotencyKey).sort()).toEqual([
+      "idem_001",
+      "idem_001:e1",
+    ])
   })
 
   // The host aborts in-flight executions on shutdown / cancel-previous. Sending

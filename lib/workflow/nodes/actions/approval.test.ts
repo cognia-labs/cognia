@@ -132,7 +132,10 @@ describe("runApprovalRequest", () => {
     const promise = runApprovalRequest(
       makeCtx({ title: "Ship it?", timeoutMs: 1_000, onTimeout: "fail" })
     )
-    await expect(promise).rejects.toThrow(/no response within/)
+    await expect(promise).rejects.toMatchObject({
+      message: expect.stringMatching(/no response within/),
+      retryable: false,
+    })
   }, 10_000)
 
   it("rethrows on abort (run cancellation)", async () => {

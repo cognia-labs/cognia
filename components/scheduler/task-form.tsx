@@ -36,6 +36,7 @@ import {
   CRON_PRESETS,
   DEFAULT_EXECUTION_CONFIG,
 } from "@/types/scheduler"
+import { defaultMaxRetries } from "@/lib/scheduler/retry-policy"
 import { normalizeExcludedDates, resolveMissedRunPolicy } from "@/lib/scheduler/runtime-policy"
 import { RunEstimateHint } from "@/components/usage/run-estimate-hint"
 import {
@@ -360,7 +361,8 @@ interface TaskFormState {
   notificationImConversationKey: string
   notificationWebhookUrl: string
   taskTimeout: number
-  maxRetries: number
+  /** Undefined until chosen: the default depends on the task type. */
+  maxRetries: number | undefined
   retryDelay: number
   maxRetryDelay: number
   missedRunPolicy: TaskMissedRunPolicy
@@ -553,7 +555,7 @@ function createInitialState(
     // `??`, not `||`: zero is a real setting for all three (no timeout, never
     // retry, retry at once), and opening a task must not quietly replace it.
     taskTimeout: initialValues?.config?.timeout ?? DEFAULT_EXECUTION_CONFIG.timeout,
-    maxRetries: initialValues?.config?.maxRetries ?? DEFAULT_EXECUTION_CONFIG.maxRetries,
+    maxRetries: initialValues?.config?.maxRetries,
     retryDelay: initialValues?.config?.retryDelay ?? DEFAULT_EXECUTION_CONFIG.retryDelay,
     maxRetryDelay:
       initialValues?.config?.maxRetryDelay ?? DEFAULT_EXECUTION_CONFIG.maxRetryDelay ?? 60_000,
@@ -892,7 +894,7 @@ export function TaskForm({
       notificationImConversationKey: input.notification?.imTarget?.conversationKey ?? "",
       notificationWebhookUrl: input.notification?.webhookUrl ?? "",
       taskTimeout: input.config?.timeout ?? DEFAULT_EXECUTION_CONFIG.timeout,
-      maxRetries: input.config?.maxRetries ?? DEFAULT_EXECUTION_CONFIG.maxRetries,
+      maxRetries: input.config?.maxRetries,
       retryDelay: input.config?.retryDelay ?? DEFAULT_EXECUTION_CONFIG.retryDelay,
       maxRetryDelay:
         input.config?.maxRetryDelay ?? DEFAULT_EXECUTION_CONFIG.maxRetryDelay ?? 60_000,
@@ -1080,7 +1082,7 @@ export function TaskForm({
       payload,
       config: {
         timeout: f.taskTimeout,
-        maxRetries: f.maxRetries,
+        maxRetries: f.maxRetries ?? defaultMaxRetries(f.taskType),
         retryDelay: f.retryDelay,
         maxRetryDelay: f.maxRetryDelay > 0 ? f.maxRetryDelay : undefined,
         missedRunPolicy: f.missedRunPolicy,
@@ -2077,17 +2079,29 @@ export function TaskForm({
               />
             </div>
             <div className="space-y-2">
-              <Label className="text-xs font-medium text-muted-foreground">
+              <Label
+                htmlFor="task-max-retries"
+                className="text-xs font-medium text-muted-foreground"
+              >
                 {t("maxRetries") || "Max Retries"}
               </Label>
               <Input
+                id="task-max-retries"
                 type="number"
                 min={0}
                 max={10}
-                value={f.maxRetries}
+                aria-describedby={
+                  f.taskType === "workflow" ? "task-workflow-retry-hint" : undefined
+                }
+                value={f.maxRetries ?? defaultMaxRetries(f.taskType)}
                 onChange={(e) => updateForm({ maxRetries: parseInt(e.target.value) || 0 })}
                 className="h-9 text-sm transition-all focus:ring-2 focus:ring-primary/20"
               />
+              {f.taskType === "workflow" ? (
+                <p id="task-workflow-retry-hint" className="text-xs text-muted-foreground">
+                  {t("payload.workflow.retryHint")}
+                </p>
+              ) : null}
             </div>
             <div className="space-y-2">
               <Label className="text-xs font-medium text-muted-foreground">

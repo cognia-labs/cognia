@@ -62,6 +62,9 @@ const INTERACTIVE_SOURCES: ReadonlyArray<WorkflowTriggeredFrom["source"]> = [
 ]
 
 export class RiskGateRejected extends Error {
+  /** Asking again would only repeat the answer. */
+  readonly retryable = false
+
   constructor(
     readonly nodeId: string,
     readonly reason: string

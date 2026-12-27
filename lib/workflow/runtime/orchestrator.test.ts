@@ -84,6 +84,7 @@ import { listRunEvents } from "./event-log"
 import type {
   TriggerEvent,
   VisualWorkflow,
+  WorkflowNode,
   WorkflowNodeKind,
 } from "@cognia/plugin-contract/types/workflow/visual"
 import type { WorkflowExecutionBinding } from "@cognia/plugin-contract/types/workflow/deployment"
@@ -349,6 +350,44 @@ describe("runWorkflow — end-to-end happy paths", () => {
         error: { nodeId: "b", message: "Needs manual device approval" },
       })
       expect(prepare).toHaveBeenCalledWith(result.runId, true)
+    } finally {
+      probe.mockRestore()
+    }
+  })
+
+  it.each([
+    ["a schedule someone ran by hand", { source: "ui" }, true],
+    ["a schedule that fired", { source: "trigger" }, false],
+    ["a run that names nobody", undefined, false],
+  ] as const)("asks for browser approval at this device for %s", async (_label, origin, asks) => {
+    const preflight =
+      jest.requireMock<typeof import("./capability-preflight")>("./capability-preflight")
+    const registry = jest.requireMock<
+      typeof import("@/lib/workflow/nodes/browser/session-registry")
+    >("@/lib/workflow/nodes/browser/session-registry")
+    const probe = jest.spyOn(preflight, "remoteCapabilityUnion").mockResolvedValue(["browser"])
+    const prepare = jest.mocked(registry.prepareRunBrowserApproval)
+    prepare.mockRejectedValueOnce(new Error("stop here"))
+    try {
+      const node = (id: string, type: WorkflowNode["type"], params = {}): WorkflowNode => ({
+        id,
+        type,
+        typeVersion: 1,
+        position: { x: 0, y: 0 },
+        data: { label: id, params },
+      })
+      const result = await runWorkflow({
+        workflow: buildWorkflow(
+          [
+            node("a", "trigger.cron", { cron: "0 9 * * *" }),
+            node("b", "action.browser.open", { url: "https://example.com" }),
+          ],
+          [{ id: "e", source: "a", target: "b" }]
+        ),
+        trigger: { ...trigger, kind: "trigger.cron", triggerId: "a" },
+        ...(origin ? { triggeredBy: origin } : {}),
+      })
+      expect(prepare).toHaveBeenLastCalledWith(result.runId, asks)
     } finally {
       probe.mockRestore()
     }
@@ -1917,6 +1956,34 @@ describe("runWorkflow — errorPolicy", () => {
     })
     expect(r.status).toBe("failed")
     expect(r.error?.nodeId).toBe("n_fail")
+  })
+
+  it.each([
+    ["an ordinary error", { execute: async () => Promise.reject(new Error("boom")) }, undefined],
+    [
+      "an error marked as final",
+      {
+        execute: async () =>
+          Promise.reject(Object.assign(new Error("the outcome is unknown"), { retryable: false })),
+      },
+      false,
+    ],
+    [
+      "a step whose work must not be repeated",
+      { execute: async () => Promise.reject(new Error("boom")), retryable: false },
+      false,
+    ],
+  ])("records whether the work may be repeated after %s", async (_name, executor, retryable) => {
+    registerNodeExecutor({ kind: "test.fail" as never, typeVersion: 1, ...executor })
+
+    const r = await runWorkflow({
+      workflow: buildFailWorkflow("stop", { withErrorEdge: false }),
+      trigger,
+    })
+
+    expect(r).toMatchObject({ status: "failed", error: { nodeId: "n_fail" } })
+    expect(r.error?.retryable).toBe(retryable)
+    expect((await getDb().workflowRuns.get(r.runId))?.error?.retryable).toBe(retryable)
   })
 
   it("dispatches per-node start / complete / error hooks", async () => {

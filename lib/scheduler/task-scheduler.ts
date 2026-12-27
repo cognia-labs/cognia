@@ -3,7 +3,8 @@
  * Core service for managing scheduled tasks execution
  */
 
-import { startExecutionClock } from "./execution-clock"
+import { holdExecutionClock, startExecutionClock } from "./execution-clock"
+import { SCHEDULER_STOPPED_REASON, provideFollowedRunHost } from "./followed-run"
 import { isDeliveryUncertainError } from "./delivery-errors"
 import { nanoid } from "nanoid"
 import { computeBackoffDelay } from "@cognia/primitives"
@@ -182,12 +183,16 @@ function unrefTimer(handle: ReturnType<typeof setInterval> | null): void {
 import { normalizeConversationalTaskPayload } from "./conversational-task-authoring"
 import { assertScheduleTargetRunsUnattended } from "./ssh-workspace-schedule"
 import { resolveCatchupDefaults } from "./catchup-policy"
+import { defaultMaxRetries } from "./retry-policy"
 import { latestElapsedSlot, scheduledOccurrenceExecutionId } from "./occurrence"
 import {
   buildPendingQueuedStart,
   decideRecoveredQueuedStart,
   decideRecoveredSlot,
+  durablePayloadOverride,
+  durableRetry,
   withdrawnStartReason,
+  type PendingFollowedRun,
   type PendingQueuedStart,
   type PendingRetry,
   type PendingSlotClaim,
@@ -597,6 +602,12 @@ interface ExecuteTaskContext {
    * with the stored payload and silently dropping it.
    */
   payloadOverride?: Record<string, unknown>
+  /**
+   * Goes on with an execution an earlier process left waiting for a run
+   * (`followed-run.ts`) instead of starting one: it was let in then, so nothing
+   * here may refuse, buffer or announce it again.
+   */
+  followed?: { runId: string; execution: TaskExecution; finalAttempt?: boolean }
   /** Called once with the execution as soon as the scheduler has decided what this start is. */
   onAccepted?: (execution: TaskExecution) => void
   /**
@@ -605,6 +616,14 @@ interface ExecuteTaskContext {
    * it looks the slot up cannot move the run into the next account.
    */
   home?: SchedulerDatabase
+}
+
+/** `task` as the start that merged `override` over its payload runs it. */
+function withPayloadOverride(
+  task: ScheduledTask,
+  override: Record<string, unknown> | undefined
+): ScheduledTask {
+  return override ? { ...task, payload: { ...task.payload, ...override } } : task
 }
 
 type TaskDrainReason = "task-deleted" | "owned-elsewhere"
@@ -690,14 +709,9 @@ class TaskSchedulerImpl {
     string,
     {
       fireAtMs: number
-      retryAttempt: number
-      scheduledFor: Date
-      originExecutionId?: string
-      deferNextRunUpdate?: boolean
-      scheduledSlotClaimed?: boolean
+      retry: PendingRetry
       lifecycleVersion: number
       taskLifecycleVersion: number
-      executionId: string
       timer?: ReturnType<typeof setTimeout>
       consume: () => boolean
     }
@@ -778,6 +792,7 @@ class TaskSchedulerImpl {
   }
 
   private untrackRunning(execution: TaskExecution): void {
+    this.parkedExecutions.delete(execution.id)
     const perTask = this.runningByTask.get(execution.taskId)
     if (!perTask) return
     perTask.delete(execution.id)
@@ -806,6 +821,32 @@ class TaskSchedulerImpl {
     for (const perTask of this.runningByTask.values()) total += perTask.size
     for (const perTask of this.drainingByTask.values()) total += perTask.size
     return total
+  }
+
+  /**
+   * Executions whose followed run stands still (`FollowedRunHost.park`). They
+   * keep their task busy and hold no slot of the host's ceiling: a run waiting
+   * for a person may wait for days.
+   */
+  private parkedExecutions = new Set<string>()
+
+  /** What the host's execution ceiling is measured against. */
+  private occupiedSlots(): number {
+    return this.totalRunning() - this.parkedExecutions.size
+  }
+
+  private parkExecution(executionId: string, signal: AbortSignal): () => void {
+    if (signal.aborted) return () => undefined
+    const releaseClock = holdExecutionClock(signal)
+    this.parkedExecutions.add(executionId)
+    // One slot came free, as at the end of an execution.
+    this.drainQueuedStart()
+    // The run may come back while every slot is taken. It is going by then, so
+    // the ceiling is over by one until something ends.
+    return () => {
+      this.parkedExecutions.delete(executionId)
+      releaseClock()
+    }
   }
 
   /** Number of scheduled executions currently running or draining on this host. */
@@ -1351,11 +1392,27 @@ class TaskSchedulerImpl {
    * (`pending-starts.ts`): a slot claimed with its cursor, a retry scheduled
    * by a failed attempt. A row that actually dispatched to its executor means
    * the start began, so it is never repeated here; only work that never reached
-   * its executor is. Returns `true` when every entry was handled without error.
+   * its executor is. An execution that handed its outcome to a run goes on
+   * waiting for that run. Returns `true` when every entry was handled without
+   * error.
    */
   private async recoverPendingStarts(version: number): Promise<boolean> {
     const rows = await schedulerDb.listTasksWithPendingStarts()
     let allSucceeded = true
+    // These began before the restart, so they come back before anything their
+    // tasks' overlap policies would hold against them.
+    for (const { task, pending } of rows) {
+      for (const start of pending) {
+        if (start.kind !== "follow") continue
+        if (version !== this.lifecycleVersion) return false
+        try {
+          await this.recoverFollowedRun(task, start, version)
+        } catch (error) {
+          allSucceeded = false
+          log.error(`Could not go on following run ${start.runId}:`, error)
+        }
+      }
+    }
     for (const { task, pending } of rows) {
       const queuedStarts: PendingQueuedStart[] = []
       for (const start of pending) {
@@ -1363,7 +1420,7 @@ class TaskSchedulerImpl {
         try {
           if (start.kind === "retry") await this.recoverPendingRetry(task, start, version)
           else if (start.kind === "slot") await this.recoverClaimedSlot(task, start, version)
-          else queuedStarts.push(start)
+          else if (start.kind === "queued") queuedStarts.push(start)
         } catch (error) {
           allSucceeded = false
           log.error(`Could not recover the pending start ${start.executionId}:`, error)
@@ -1521,6 +1578,54 @@ class TaskSchedulerImpl {
     )
   }
 
+  /**
+   * Wait again for the run an execution handed its outcome to. Which state its
+   * task is in now does not matter: the run was let in before the restart, and
+   * its end is still this execution's end.
+   */
+  private async recoverFollowedRun(
+    task: ScheduledTask,
+    start: PendingFollowedRun,
+    version: number
+  ): Promise<void> {
+    const { executionId } = start
+    const current = this.executionControllers.get(executionId)
+    if (current && !current.signal.aborted) return
+    // Another tab or host holds the authority; the entry waits for it.
+    if (!this.isTimingAuthorityFor(task)) return
+    // This process stopped following it a moment ago and is still letting go.
+    if (current && !(await this.awaitReleased([executionId], CANCEL_PREVIOUS_EXIT_TIMEOUT_MS))) {
+      throw new Error(`Execution ${executionId} has not let go of run ${start.runId}`)
+    }
+    const home = schedulerDb.pinned()
+    const execution = await home.getExecution(executionId, { includePendingStarts: true })
+    if (version !== this.lifecycleVersion || !home.isActive()) return
+    if (!execution || (execution.status !== "running" && execution.status !== "pending")) {
+      await home.removePendingStarts(task.id, (entry) => entry.executionId === executionId)
+      return
+    }
+    log.info(`Following run ${start.runId} of ${task.name} again after a restart`)
+    void this.executeTask(withPayloadOverride(task, start.payloadOverride), start.attempt, {
+      triggerSource: start.triggerSource,
+      ...(start.scheduledFor ? { scheduledFor: start.scheduledFor } : {}),
+      ...(start.originExecutionId ? { originExecutionId: start.originExecutionId } : {}),
+      ...(start.scheduledSlotClaimed ? { scheduledSlotClaimed: true } : {}),
+      ...(start.deferNextRunUpdate ? { deferNextRunUpdate: true } : {}),
+      ...(start.payloadOverride ? { payloadOverride: start.payloadOverride } : {}),
+      executionId,
+      followed: {
+        runId: start.runId,
+        execution,
+        ...(start.finalAttempt ? { finalAttempt: true } : {}),
+      },
+      home,
+    }).catch((error) => {
+      if (!isSchedulerDatabaseMovedError(error)) {
+        log.error(`Error while following run ${start.runId} of ${task.name}:`, error)
+      }
+    })
+  }
+
   /** Arm a scheduled retry again, at its time or at once if that has passed. */
   private async recoverPendingRetry(
     task: ScheduledTask,
@@ -1558,19 +1663,7 @@ class TaskSchedulerImpl {
     }
     log.info(`Re-arming retry ${retry.attempt} of ${task.name} after a restart`)
     this.retryChains.add(task.id)
-    await this.scheduleRetry(
-      task,
-      retry.attempt,
-      retry.scheduledFor ?? retry.availableAt,
-      retry.availableAt,
-      retry.deferNextRunUpdate,
-      retry.scheduledSlotClaimed,
-      Math.max(0, retry.availableAt.getTime() - Date.now()),
-      version,
-      this.getTaskLifecycleVersion(task.id),
-      retry.executionId,
-      retry.originExecutionId ?? retry.failedExecutionId
-    )
+    await this.scheduleRetry(task, retry, version, this.getTaskLifecycleVersion(task.id))
   }
 
   /**
@@ -2418,6 +2511,7 @@ class TaskSchedulerImpl {
     // said otherwise. Only reached here: existing rows keep their stored config.
     const baseConfig: TaskExecutionConfig = {
       ...DEFAULT_EXECUTION_CONFIG,
+      maxRetries: defaultMaxRetries(input.type),
       ...resolveCatchupDefaults(input.type),
     }
     const config: TaskExecutionConfig = {
@@ -4235,7 +4329,8 @@ class TaskSchedulerImpl {
     const executionLifecycleVersion = this.lifecycleVersion
     const taskLifecycleVersion = this.getTaskLifecycleVersion(task.id)
     const executionId = context.executionId ?? nanoid()
-    const startTime = new Date()
+    const { followed } = context
+    const startTime = followed?.execution.startedAt ?? new Date()
     const triggerSource = context.triggerSource ?? (retryAttempt > 0 ? "retry" : "schedule")
     // Everything this run records goes to the account database it started in,
     // or nowhere: a switch or a lock while it runs must not land its outcome,
@@ -4270,7 +4365,7 @@ class TaskSchedulerImpl {
     // retry armed before the move, a workflow node, a chained follow-up. The
     // fire paths are already gated; this is the backstop, and it leaves a row
     // so the refusal is visible rather than silent.
-    if (isOwnedElsewhere(task.owner)) {
+    if (!followed && isOwnedElsewhere(task.owner)) {
       log.warn(`Not running ${task.name} here: it runs on ${task.owner.hostLabel}`)
       return this.createSkippedExecution(
         task,
@@ -4288,7 +4383,7 @@ class TaskSchedulerImpl {
     // A task moved here pauses while its device is out of contact (ADR-0275).
     // Read again: a start armed earlier holds the lease as it was then. A
     // person asking for this run on this host is contact enough.
-    if (triggerSource !== "run-now") {
+    if (!followed && triggerSource !== "run-now") {
       const { contactLease } = (await db.getTask(task.id)) ?? task
       if (contactLeaseLapsed(contactLease, Date.now())) {
         log.warn(`Not running ${task.name}: its device has been out of contact too long`)
@@ -4309,7 +4404,8 @@ class TaskSchedulerImpl {
     // An archived workspace starts no new run, whichever path asked.
     // Skipped, not failed: a failure counts toward auto-pause, and restoring
     // the workspace must be all it takes to run again.
-    const archivedWorkspace = taskNamesWorkspace(task) ? await archivedWorkspaceOfTask(task) : null
+    const archivedWorkspace =
+      !followed && taskNamesWorkspace(task) ? await archivedWorkspaceOfTask(task) : null
     if (archivedWorkspace) {
       log.warn(`Not running ${task.name}: its workspace ${archivedWorkspace.id} is archived`)
       return this.createSkippedExecution(
@@ -4338,6 +4434,7 @@ class TaskSchedulerImpl {
     const maxLiveAgeMs =
       Math.max(task.config.timeout || DEFAULT_EXECUTION_CONFIG.timeout, 10_000) + 60_000
     const remoteLiveIds =
+      !followed &&
       overlapPolicy !== "allow" &&
       !this.isTaskRunning(task.id) &&
       typeof db.listLiveTaskExecutionIds === "function"
@@ -4346,6 +4443,7 @@ class TaskSchedulerImpl {
           )
         : []
     if (
+      !followed &&
       overlapPolicy !== "allow" &&
       (this.isTaskRunning(task.id) || remoteLiveIds.length > 0 || retryBlocked)
     ) {
@@ -4497,14 +4595,14 @@ class TaskSchedulerImpl {
     // An idle host cannot be over its own ceiling, because `resolveConcurrencyLimit`
     // never answers less than 1. Checking that first keeps the settings read off
     // the overwhelmingly common path, where this fire is the only thing running.
-    const runningCount = this.totalRunning()
+    const runningCount = this.occupiedSlots()
     const concurrencyCap = this.currentConcurrencyCap()
     const admission = decideConcurrencyAdmission({
       runningCount,
       limit: concurrencyCap,
       overlapPolicy,
     })
-    if (!admission.admit) {
+    if (!followed && !admission.admit) {
       if (admission.disposition === "buffer") {
         // The task asked to queue, so the fire waits for a slot rather than
         // being lost. `drainQueuedStart` is capacity-aware, and a completing
@@ -4538,7 +4636,7 @@ class TaskSchedulerImpl {
     }
 
     const hooks = getPluginEventHooks()
-    const hasPreRunGate = hooks.hasAnyHook("onScheduledTaskBeforeRun")
+    const hasPreRunGate = !followed && hooks.hasAnyHook("onScheduledTaskBeforeRun")
     // Reserve the host/task slot while a bounded plugin pre-run gate is pending.
     const originExecutionId =
       context.originExecutionId ?? (retryAttempt === 0 ? executionId : undefined)
@@ -4555,13 +4653,35 @@ class TaskSchedulerImpl {
       triggerSource,
       startedAt: startTime,
       logs: [this.createLog("info", `Starting task execution (attempt ${retryAttempt + 1})`)],
+      ...(followed
+        ? {
+            input: followed.execution.input ?? task.payload,
+            ...(followed.execution.phases ? { phases: followed.execution.phases } : {}),
+            logs: [
+              ...followed.execution.logs,
+              this.createLog(
+                "info",
+                `Waiting for run ${followed.runId} again after the scheduler restarted`
+              ),
+            ],
+          }
+        : {}),
     }
     if (context.armedAtMs !== undefined) {
       recordPhase(execution, "fire-delay", context.armedAtMs, startTime.getTime())
     }
 
     let shouldRetry = false
-    let nextRetryAt: Date | undefined
+    // The run whose end is this execution's end, once there is one.
+    let followedRunId = followed?.runId
+    // Nothing more is recorded here: the next start-up waits for the followed
+    // run again, or another tab recorded its end first.
+    let leftToOthers = false
+    const leftForNextStart = () =>
+      followedRunId !== undefined && controller.signal.reason === SCHEDULER_STOPPED_REASON
+    // An edit or a pause calls off a start. A run that is already going is past that.
+    const calledOff = () =>
+      !followed && taskLifecycleVersion !== this.getTaskLifecycleVersion(task.id)
 
     const controller = new AbortController()
     this.executionControllers.set(executionId, controller)
@@ -4579,7 +4699,9 @@ class TaskSchedulerImpl {
     const supportsPreDispatch = typeof db.markExecutionDispatched === "function"
     let createExecutionError: unknown
     try {
-      if (overlapPolicy !== "allow" && typeof db.createExclusiveExecution === "function") {
+      if (followed) {
+        await db.updateExecution(execution)
+      } else if (overlapPolicy !== "allow" && typeof db.createExclusiveExecution === "function") {
         await db.createExclusiveExecution(execution, {
           maxLiveAgeMs,
           ...(supportsPreDispatch ? { preDispatch: true } : {}),
@@ -4674,15 +4796,74 @@ class TaskSchedulerImpl {
         createExecutionError = error
       }
     }
+    /** Turn a failed attempt into a scheduled retry, when the task has one left. */
+    const prepareRetry = (): PendingRetry | undefined => {
+      if (
+        retryAttempt >= task.config.maxRetries ||
+        followed?.finalAttempt ||
+        taskLifecycleVersion !== this.getTaskLifecycleVersion(task.id)
+      ) {
+        return undefined
+      }
+      const delay = this.calculateRetryDelay(task.config, retryAttempt)
+      const availableAt = new Date(Date.now() + delay)
+      shouldRetry = true
+      execution.retryScheduledAt = availableAt
+      execution.terminalReason = "retry-scheduled"
+      execution.logs.push(
+        this.createLog(
+          "info",
+          `Scheduling retry ${retryAttempt + 1}/${task.config.maxRetries} in ${Math.round(delay / 1000)}s`
+        )
+      )
+      this.retryChains.add(task.id)
+      return {
+        kind: "retry",
+        executionId: nanoid(),
+        failedExecutionId: executionId,
+        originExecutionId: originExecutionId ?? executionId,
+        ...(context.scheduledFor ? { scheduledFor: context.scheduledFor } : {}),
+        attempt: retryAttempt + 1,
+        availableAt,
+        ...(context.scheduledSlotClaimed ? { scheduledSlotClaimed: true } : {}),
+        ...(context.deferNextRunUpdate ? { deferNextRunUpdate: true } : {}),
+        ...(context.payloadOverride ? { payloadOverride: context.payloadOverride } : {}),
+      }
+    }
+    /**
+     * Record the retry, or for a followed run its end and the retry in one
+     * write, before anything is counted or announced, then arm the retry. False
+     * when this scheduler has nothing more to record about the execution.
+     */
+    const recordOutcome = async (retry: PendingRetry | undefined): Promise<boolean> => {
+      const kept = retry ? durableRetry(retry) : undefined
+      if (followedRunId) {
+        await this.settleQuietly(execution, "record the end of the run it followed", async () => {
+          leftToOthers = !(await db.settleFollowedExecution(execution, kept))
+        })
+      } else if (kept) {
+        await this.persistPendingRetry(execution, kept, db)
+      }
+      // Armed only for the account that recorded it.
+      if (leftToOthers || !atHome()) return false
+      if (retry) {
+        await this.scheduleRetry(task, retry, executionLifecycleVersion, taskLifecycleVersion)
+      }
+      return true
+    }
     try {
       if (createExecutionError !== undefined) throw createExecutionError
       const allowed =
         !hasPreRunGate || (await hooks.dispatchScheduledTaskBeforeRun(task.id, executionId))
+      if (leftForNextStart()) {
+        leftToOthers = true
+        return execution
+      }
       const stale =
         !atHome() ||
         controller.signal.aborted ||
         executionLifecycleVersion !== this.lifecycleVersion ||
-        taskLifecycleVersion !== this.getTaskLifecycleVersion(task.id)
+        calledOff()
       if (!allowed || stale) {
         execution.status = stale ? "cancelled" : "skipped"
         execution.terminalReason = !atHome()
@@ -4711,15 +4892,17 @@ class TaskSchedulerImpl {
       context.onAccepted?.(execution)
 
       // Notify start
-      if (task.notification.onStart && atHome()) {
+      if (!followed && task.notification.onStart && atHome()) {
         await notifyTaskEvent(task, execution, "start")
       }
 
       // Dispatch plugin hook for task start
-      try {
-        getPluginLifecycleHooks().dispatchOnScheduledTaskStart(task.id, executionId)
-      } catch {
-        /* plugin system may not be initialized */
+      if (!followed) {
+        try {
+          getPluginLifecycleHooks().dispatchOnScheduledTaskStart(task.id, executionId)
+        } catch {
+          /* plugin system may not be initialized */
+        }
       }
 
       log.info(`Executing task: ${task.name} (execution: ${executionId})`)
@@ -4782,7 +4965,7 @@ class TaskSchedulerImpl {
       // crash anywhere above (plugin gate, start notification, executor chunk
       // load, or boot-registration wait) leaves the claimed slot recoverable
       // instead of permanently cancelled without ever running (#12).
-      if (!refusedByHost && supportsPreDispatch) {
+      if (!refusedByHost && supportsPreDispatch && !followed) {
         if (
           !atHome() ||
           controller.signal.aborted ||
@@ -4799,16 +4982,47 @@ class TaskSchedulerImpl {
         await db.markExecutionDispatched(execution)
       }
 
+      provideFollowedRunHost(controller.signal, {
+        ...(followed ? { runId: followed.runId } : {}),
+        follow: async (runId) => {
+          // Set first: a stop that lands during the write finds the record too.
+          followedRunId = runId
+          const override = context.payloadOverride
+            ? durablePayloadOverride(context.payloadOverride)
+            : undefined
+          try {
+            await db.addPendingStart(task.id, {
+              kind: "follow",
+              executionId,
+              runId,
+              triggerSource,
+              startedAt: startTime,
+              attempt: retryAttempt,
+              ...(originExecutionId ? { originExecutionId } : {}),
+              ...(context.scheduledFor ? { scheduledFor: context.scheduledFor } : {}),
+              ...(context.scheduledSlotClaimed ? { scheduledSlotClaimed: true } : {}),
+              ...(context.deferNextRunUpdate ? { deferNextRunUpdate: true } : {}),
+              ...(override ? { payloadOverride: override } : {}),
+              ...(override === null ? { finalAttempt: true } : {}),
+            })
+          } catch (error) {
+            followedRunId = undefined
+            log.warn(`Task ${task.name}: could not record the run ${runId} it waits for:`, {
+              error: String(error),
+            })
+            return false
+          }
+          return true
+        },
+        park: () => this.parkExecution(executionId, controller.signal),
+      })
+
       // Execute with timeout (controller is shared with cancel-previous aborts)
       const result: TaskExecutorResult =
         refusedByHost ??
         (await this.executeWithTimeout(
           (signal) => {
-            if (
-              !atHome() ||
-              executionLifecycleVersion !== this.lifecycleVersion ||
-              taskLifecycleVersion !== this.getTaskLifecycleVersion(task.id)
-            ) {
+            if (!atHome() || executionLifecycleVersion !== this.lifecycleVersion || calledOff()) {
               throw SchedulerError.executionCancelled(
                 task.id,
                 !atHome() || executionLifecycleVersion !== this.lifecycleVersion
@@ -4844,7 +5058,11 @@ class TaskSchedulerImpl {
       holdSwitch()
 
       // Update execution
-      execution.status = result.success ? "completed" : "failed"
+      execution.status = result.success
+        ? "completed"
+        : result.terminalReason === "user-cancelled"
+          ? "cancelled"
+          : "failed"
       execution.output = result.output
       if (result.delivery) execution.delivery = result.delivery
       execution.error = result.success
@@ -4872,13 +5090,17 @@ class TaskSchedulerImpl {
 
       if (!atHome()) return execution
 
-      const retriesLeft = retryAttempt < task.config.maxRetries
-      const retryable = isRetryableTerminalReason(result.terminalReason)
-      if (!result.success && retriesLeft && !retryable) {
+      const retryable =
+        execution.status === "failed" &&
+        result.retryable !== false &&
+        isRetryableTerminalReason(result.terminalReason)
+      if (execution.status === "failed" && retryAttempt < task.config.maxRetries && !retryable) {
         execution.logs.push(
           this.createLog(
             "info",
-            `Not retrying: a "${execution.terminalReason}" run would end the same way again`
+            result.retryable === false
+              ? "Not retrying: this work must not be done a second time"
+              : `Not retrying: a "${execution.terminalReason}" run would end the same way again`
           )
         )
       }
@@ -4887,58 +5109,7 @@ class TaskSchedulerImpl {
       // `updateTaskStats` counts a failure toward `consecutiveFailures` (and
       // auto-pause) only when it does not see `retry-scheduled`, so a retried
       // attempt must carry that reason by the time the stats are written.
-      if (
-        !result.success &&
-        retryable &&
-        retriesLeft &&
-        taskLifecycleVersion === this.getTaskLifecycleVersion(task.id)
-      ) {
-        const delay = this.calculateRetryDelay(task.config, retryAttempt)
-        shouldRetry = true
-        nextRetryAt = new Date(Date.now() + delay)
-        execution.retryScheduledAt = nextRetryAt
-        execution.terminalReason = "retry-scheduled"
-        execution.logs.push(
-          this.createLog(
-            "info",
-            `Scheduling retry ${retryAttempt + 1}/${task.config.maxRetries} in ${Math.round(delay / 1000)}s`
-          )
-        )
-        this.retryChains.add(task.id)
-        const retryExecutionId = nanoid()
-        const retryOriginId = originExecutionId ?? executionId
-        const retryScheduledSlot = context.scheduledFor ?? nextRetryAt
-        await this.persistPendingRetry(
-          execution,
-          {
-            kind: "retry",
-            executionId: retryExecutionId,
-            failedExecutionId: executionId,
-            originExecutionId: retryOriginId,
-            ...(context.scheduledFor ? { scheduledFor: context.scheduledFor } : {}),
-            attempt: retryAttempt + 1,
-            availableAt: nextRetryAt,
-            ...(context.scheduledSlotClaimed ? { scheduledSlotClaimed: true } : {}),
-            ...(context.deferNextRunUpdate ? { deferNextRunUpdate: true } : {}),
-          },
-          db
-        )
-        // Armed only for the account that recorded it.
-        if (!atHome()) return execution
-        await this.scheduleRetry(
-          task,
-          retryAttempt + 1,
-          retryScheduledSlot,
-          nextRetryAt,
-          context.deferNextRunUpdate,
-          context.scheduledSlotClaimed,
-          delay,
-          executionLifecycleVersion,
-          taskLifecycleVersion,
-          retryExecutionId,
-          retryOriginId
-        )
-      }
+      if (!(await recordOutcome(retryable ? prepareRetry() : undefined))) return execution
 
       // The executor has answered. Everything from here records that answer,
       // and a failure to record it must never reach the `catch` below: that
@@ -5031,7 +5202,7 @@ class TaskSchedulerImpl {
             }
           })
         }
-      } else if (!result.success && task.notification.onError) {
+      } else if (execution.status === "failed" && !shouldRetry && task.notification.onError) {
         await this.settleQuietly(execution, "send the failure notification", async () => {
           await notifyTaskEvent(task, execution, needsApproval ? "needs-approval" : "error")
           if (execution.delivery && atHome()) {
@@ -5095,6 +5266,10 @@ class TaskSchedulerImpl {
         })
       }
     } catch (error) {
+      if (leftForNextStart()) {
+        leftToOthers = true
+        return execution
+      }
       const errorMessage = error instanceof Error ? error.message : String(error)
       const isCancelled = error instanceof SchedulerError && error.code === "EXECUTION_CANCELLED"
 
@@ -5111,6 +5286,14 @@ class TaskSchedulerImpl {
       log.error(`Task ${task.name} failed with error:`, error)
       if (!atHome()) return execution
 
+      // Handle retry with exponential backoff + jitter.
+      // Timeouts, overlap-cancellations, and non-retryable terminal reasons
+      // (such as uncertain downstream delivery) are terminal — never retried.
+      const isTimeout = error instanceof SchedulerError && error.code === "EXECUTION_TIMEOUT"
+      const retryable =
+        !isTimeout && !isCancelled && isRetryableTerminalReason(execution.terminalReason)
+      if (!(await recordOutcome(retryable ? prepareRetry() : undefined))) return execution
+
       // Dispatch plugin hook for error
       try {
         getPluginLifecycleHooks().dispatchOnScheduledTaskError(
@@ -5122,8 +5305,8 @@ class TaskSchedulerImpl {
         /* plugin system may not be initialized */
       }
 
-      // Notify error. A failure to send it must not cost the run its retry.
-      if (task.notification.onError) {
+      // Notify error, once per chain of attempts.
+      if (task.notification.onError && !shouldRetry) {
         await this.settleQuietly(execution, "send the failure notification", async () => {
           await notifyTaskEvent(task, execution, "error")
           if (execution.delivery && atHome()) {
@@ -5132,64 +5315,6 @@ class TaskSchedulerImpl {
         })
       }
       if (!atHome()) return execution
-
-      // Handle retry with exponential backoff + jitter.
-      // Timeouts, overlap-cancellations, and non-retryable terminal reasons
-      // (such as uncertain downstream delivery) are terminal — never retried.
-      const isTimeout = error instanceof SchedulerError && error.code === "EXECUTION_TIMEOUT"
-      if (
-        !isTimeout &&
-        !isCancelled &&
-        isRetryableTerminalReason(execution.terminalReason) &&
-        retryAttempt < task.config.maxRetries &&
-        taskLifecycleVersion === this.getTaskLifecycleVersion(task.id)
-      ) {
-        const delay = this.calculateRetryDelay(task.config, retryAttempt)
-        shouldRetry = true
-        nextRetryAt = new Date(Date.now() + delay)
-        execution.retryScheduledAt = nextRetryAt
-        execution.terminalReason = "retry-scheduled"
-        execution.logs.push(
-          this.createLog(
-            "info",
-            `Scheduling retry ${retryAttempt + 1}/${task.config.maxRetries} in ${Math.round(delay / 1000)}s`
-          )
-        )
-        this.retryChains.add(task.id)
-        const retryExecutionId = nanoid()
-        const retryOriginId = originExecutionId ?? executionId
-        const retryScheduledSlot = context.scheduledFor ?? nextRetryAt
-        await this.persistPendingRetry(
-          execution,
-          {
-            kind: "retry",
-            executionId: retryExecutionId,
-            failedExecutionId: executionId,
-            originExecutionId: retryOriginId,
-            ...(context.scheduledFor ? { scheduledFor: context.scheduledFor } : {}),
-            attempt: retryAttempt + 1,
-            availableAt: nextRetryAt,
-            ...(context.scheduledSlotClaimed ? { scheduledSlotClaimed: true } : {}),
-            ...(context.deferNextRunUpdate ? { deferNextRunUpdate: true } : {}),
-          },
-          db
-        )
-        // Armed only for the account that recorded it.
-        if (!atHome()) return execution
-        await this.scheduleRetry(
-          task,
-          retryAttempt + 1,
-          retryScheduledSlot,
-          nextRetryAt,
-          context.deferNextRunUpdate,
-          context.scheduledSlotClaimed,
-          delay,
-          executionLifecycleVersion,
-          taskLifecycleVersion,
-          retryExecutionId,
-          retryOriginId
-        )
-      }
 
       await this.settleQuietly(execution, "update the task's statistics", () =>
         this.updateTaskStats(task, execution, context.scheduledSlotClaimed === true, db)
@@ -5227,8 +5352,11 @@ class TaskSchedulerImpl {
               this.drainQueuedStart(task.id)
             }
           })
-        if (!atHome()) {
+        if (leftToOthers || !atHome()) {
           this.retryChains.delete(task.id)
+          if (executionLifecycleVersion === this.lifecycleVersion && atHome()) {
+            this.drainQueuedStart(task.id)
+          }
           return execution
         }
         try {
@@ -5457,20 +5585,27 @@ class TaskSchedulerImpl {
       .catch((error) => log.warn(`Could not forget the retry ${executionId} of ${taskId}:`, error))
   }
 
+  /** Start one scheduled retry of `task`, with the arguments the failed attempt had. */
+  private runRetry(task: ScheduledTask, retry: PendingRetry, armedAtMs?: number) {
+    return this.executeTask(withPayloadOverride(task, retry.payloadOverride), retry.attempt, {
+      triggerSource: "retry",
+      scheduledFor: retry.scheduledFor ?? retry.availableAt,
+      originExecutionId: retry.originExecutionId ?? retry.failedExecutionId,
+      deferNextRunUpdate: retry.deferNextRunUpdate,
+      scheduledSlotClaimed: retry.scheduledSlotClaimed,
+      ...(armedAtMs !== undefined ? { armedAtMs } : {}),
+      executionId: retry.executionId,
+      ...(retry.payloadOverride ? { payloadOverride: retry.payloadOverride } : {}),
+    })
+  }
+
   private async scheduleRetry(
     task: ScheduledTask,
-    retryAttempt: number,
-    scheduledFor: Date,
-    availableAt: Date,
-    deferNextRunUpdate: boolean | undefined,
-    scheduledSlotClaimed: boolean | undefined,
-    delay: number,
+    retry: PendingRetry,
     lifecycleVersion: number,
-    taskLifecycleVersion: number,
-    /** The id the retry's run takes, as recorded in its pending entry. */
-    executionId: string,
-    originExecutionId?: string
+    taskLifecycleVersion: number
   ): Promise<void> {
+    const { executionId } = retry
     const fireRetry = () => {
       // A stopped scheduler keeps the retry for the next start-up.
       if (lifecycleVersion !== this.lifecycleVersion) {
@@ -5503,14 +5638,7 @@ class TaskSchedulerImpl {
             this.retryChains.delete(task.id)
             return
           }
-          return this.executeTask(latest, retryAttempt, {
-            triggerSource: "retry",
-            scheduledFor,
-            ...(originExecutionId ? { originExecutionId } : {}),
-            deferNextRunUpdate,
-            scheduledSlotClaimed,
-            executionId,
-          })
+          return this.runRetry(latest, retry)
         })
         .catch((err) => {
           this.retryChains.delete(task.id)
@@ -5525,16 +5653,19 @@ class TaskSchedulerImpl {
       return true
     }
 
-    const timer = setTimeout(() => {
-      const timers = this.retryTimers.get(task.id)
-      timers?.delete(timer)
-      if (timers?.size === 0) this.retryTimers.delete(task.id)
-      if (this.armedRetries.get(task.id)?.executionId === executionId) {
-        this.disarmRetry(task.id)
-      }
-      if (!consume()) return
-      fireRetry()
-    }, delay)
+    const timer = setTimeout(
+      () => {
+        const timers = this.retryTimers.get(task.id)
+        timers?.delete(timer)
+        if (timers?.size === 0) this.retryTimers.delete(task.id)
+        if (this.armedRetries.get(task.id)?.retry.executionId === executionId) {
+          this.disarmRetry(task.id)
+        }
+        if (!consume()) return
+        fireRetry()
+      },
+      Math.max(0, retry.availableAt.getTime() - Date.now())
+    )
     unrefTimer(timer as unknown as ReturnType<typeof setInterval>)
 
     const timers = this.retryTimers.get(task.id) ?? new Set()
@@ -5543,20 +5674,8 @@ class TaskSchedulerImpl {
 
     const driver = this.driver
     if (driver && this.driverReady && this.isTimingAuthorityFor(task)) {
-      const fireAtMs = availableAt.getTime()
-      const entry = {
-        fireAtMs,
-        retryAttempt,
-        scheduledFor,
-        ...(originExecutionId ? { originExecutionId } : {}),
-        deferNextRunUpdate,
-        scheduledSlotClaimed,
-        lifecycleVersion,
-        taskLifecycleVersion,
-        executionId,
-        timer,
-        consume,
-      }
+      const fireAtMs = retry.availableAt.getTime()
+      const entry = { fireAtMs, retry, lifecycleVersion, taskLifecycleVersion, timer, consume }
       this.armedRetries.set(task.id, entry)
       try {
         await driver.arm(`retry:${task.id}`, fireAtMs)
@@ -5590,7 +5709,7 @@ class TaskSchedulerImpl {
     }
     if (armed.taskLifecycleVersion !== this.getTaskLifecycleVersion(taskId)) {
       this.retryChains.delete(taskId)
-      this.forgetPendingRetry(taskId, armed.executionId)
+      this.forgetPendingRetry(taskId, armed.retry.executionId)
       return
     }
 
@@ -5605,7 +5724,7 @@ class TaskSchedulerImpl {
       armed.taskLifecycleVersion !== this.getTaskLifecycleVersion(taskId)
     ) {
       this.retryChains.delete(taskId)
-      if (latest) this.forgetPendingRetry(taskId, armed.executionId)
+      if (latest) this.forgetPendingRetry(taskId, armed.retry.executionId)
       return
     }
     if (!this.isTimingAuthorityFor(latest)) {
@@ -5614,15 +5733,7 @@ class TaskSchedulerImpl {
     }
 
     try {
-      await this.executeTask(latest, armed.retryAttempt, {
-        triggerSource: "retry",
-        scheduledFor: armed.scheduledFor,
-        ...(armed.originExecutionId ? { originExecutionId: armed.originExecutionId } : {}),
-        deferNextRunUpdate: armed.deferNextRunUpdate,
-        scheduledSlotClaimed: armed.scheduledSlotClaimed,
-        armedAtMs: firedAtMs,
-        executionId: armed.executionId,
-      })
+      await this.runRetry(latest, armed.retry, firedAtMs)
     } catch (err) {
       this.retryChains.delete(taskId)
       log.error(`Retry failed for task ${latest.name}:`, err)
@@ -5889,9 +6000,9 @@ class TaskSchedulerImpl {
    * Pop and run the FIFO head of a task's buffered-start queue. Each drained
    * run drains the next on its own completion (via its `finally`).
    */
-  private drainQueuedStart(taskId: string): void {
-    void this.drainOneBufferedStart(taskId).catch((err) => {
-      log.error(`Error draining a buffered start after task ${taskId} finished:`, err)
+  private drainQueuedStart(finishedTaskId?: string): void {
+    void this.drainOneBufferedStart(finishedTaskId).catch((err) => {
+      log.error("Error draining a buffered start after a slot came free:", err)
     })
   }
 
@@ -5924,7 +6035,7 @@ class TaskSchedulerImpl {
   private async drainOneBufferedStart(finishedTaskId?: string): Promise<void> {
     if (this.queues.size === 0) return
 
-    if (this.totalRunning() >= this.currentConcurrencyCap()) return
+    if (this.occupiedSlots() >= this.currentConcurrencyCap()) return
 
     const candidates =
       finishedTaskId !== undefined
@@ -5995,10 +6106,7 @@ class TaskSchedulerImpl {
       // The row is reloaded so the run sees edits made while it waited, and the
       // start's own override is laid back over it: a buffered run-now keeps its
       // arguments and a buffered event fire keeps its event.
-      const run = next.payloadOverride
-        ? { ...latest, payload: { ...latest.payload, ...next.payloadOverride } }
-        : latest
-      void this.executeTask(run, 0, {
+      void this.executeTask(withPayloadOverride(latest, next.payloadOverride), 0, {
         triggerSource: next.triggerSource,
         scheduledFor: next.scheduledFor,
         deferNextRunUpdate: next.deferNextRunUpdate,
@@ -6849,6 +6957,7 @@ class TaskSchedulerImpl {
           config: {
             ...DEFAULT_EXECUTION_CONFIG,
             ...task.config,
+            maxRetries: task.config?.maxRetries ?? defaultMaxRetries(task.type),
             maxMissedRuns: Math.max(
               0,
               task.config?.maxMissedRuns ?? DEFAULT_EXECUTION_CONFIG.maxMissedRuns ?? 1

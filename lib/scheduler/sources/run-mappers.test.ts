@@ -41,18 +41,20 @@ describe("scheduler run mappers", () => {
     ).toBe("workflow:wf:1")
   })
 
-  it("attributes Scheduler Run now invocations back to their schedule item with manual triggerSource (WTA-08)", () => {
+  it("files a run someone started at a schedule under that schedule, as a manual one", () => {
     const runNowRow = {
       id: "run-now-1",
       workflowId: "wf:1",
-      triggerKind: "trigger.manual",
-      triggerPayload: { triggerId: "trigger-1" },
+      triggerKind: "trigger.cron",
+      triggerId: "trigger-1",
+      triggerPayload: { triggerId: "trigger-1", firedAt: 10 },
+      triggeredBy: { source: "ui" },
       executionBinding: {
         versionId: "ver-1",
         deploymentId: "dep-1",
         deploymentRevision: 1,
-        entrypoint: "desktop",
-        caller: "scheduler:run-now",
+        entrypoint: "trigger",
+        caller: "trigger.cron",
       },
       status: "succeeded",
       startedAt: 10,
@@ -62,6 +64,8 @@ describe("scheduler run mappers", () => {
     const mapped = toUnifiedFromWorkflowRun(runNowRow)
     expect(mapped.itemUnifiedId).toBe("workflow:wf%3A1:trigger-1")
     expect(mapped.triggerSource).toBe("manual")
+    const fired = { ...runNowRow, triggeredBy: { source: "trigger" as const } }
+    expect(toUnifiedFromWorkflowRun(fired).triggerSource).toBe("schedule")
 
     // App-table scheduled workflow tasks (`caller: "scheduler:task:*"`) are
     // owned by app-source and must not be claimed as workflow schedule runs.

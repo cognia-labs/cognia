@@ -75,7 +75,13 @@ import {
 } from "./capability-preflight"
 import { IdempotencyCache } from "./idempotency"
 import { createWorkflowGraphIndex, topoSort } from "./topo-sort"
-import { recordCompletion, runStep, stepExecutionMetaOf, type StepExecution } from "./step-executor"
+import {
+  isRepeatableFailure,
+  recordCompletion,
+  runStep,
+  stepExecutionMetaOf,
+  type StepExecution,
+} from "./step-executor"
 import { endsRun, isBudgetStop, needsHuman, StepRecordError } from "./run-stop"
 import { applyNodeRiskGate } from "./risk-gate"
 import { runLoopContainer } from "./loop-container"
@@ -995,11 +1001,11 @@ async function driveWorkflowRun(
     try {
       await prepareRunBrowserApproval(
         runId,
-        trigger.kind === "trigger.manual" &&
-          !isBackgroundEntrypoint &&
+        // Someone at this device started it, at whichever trigger: a run that
+        // names nobody counts only when it is a manual one.
+        isFreshOrPending &&
           !isBackgroundStart &&
-          isFreshOrPending &&
-          (!effectiveTriggeredBy || isInteractiveRun(effectiveTriggeredBy))
+          (effectiveTriggeredBy !== undefined || trigger.kind === "trigger.manual")
       )
     } catch (error) {
       approvalError = error instanceof Error ? error.message : String(error)
@@ -1772,11 +1778,19 @@ async function driveWorkflowRun(
     // surface the wall-clock expiry through `error.code` so consumers can
     // discriminate without parsing the message string.
     const errorCode = timedOut ? "timeout" : code
+    // The steps cut short by the clock were stopped halfway through their work.
+    const repeatable = !timedOut && isRepeatableFailure(err)
+    const runError = {
+      message,
+      nodeId: stepId,
+      code: errorCode,
+      ...(repeatable ? {} : { retryable: false }),
+    }
     const committed = await commitOutcome({
       ...runRow,
       status: "failed",
       completedAt: Date.now(),
-      error: { message, nodeId: stepId, code: errorCode },
+      error: runError,
     })
     if (committed.outcome === "fenced") return finishLeaseLost()
     runRow = committed.row
@@ -1835,7 +1849,7 @@ async function driveWorkflowRun(
 
     emitCompletionFanout("failed", { error: { message, nodeId: stepId, code: errorCode } })
     await releaseRunResources(runId, leaseFence, workflow.id)
-    return { runId, status: "failed", error: { message, nodeId: stepId, code: errorCode } }
+    return { runId, status: "failed", error: runError }
   }
 
   timeoutHandle?.()

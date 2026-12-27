@@ -44,6 +44,7 @@ import {
   withPendingStart,
   withoutPendingStarts,
   type PendingQueuedStart,
+  type PendingRetry,
   type PendingSlotClaim,
   type PendingStart,
 } from "./pending-starts"
@@ -212,16 +213,15 @@ function materializeReceipt(task: DBScheduledTask, receipt: CompactRunReceipt): 
 function materializePendingStart(task: DBScheduledTask, start: PendingStart): TaskExecution {
   const scheduledFor =
     start.kind === "retry" ? (start.scheduledFor ?? start.availableAt) : start.scheduledFor
+  const isAttempt = start.kind === "retry" || start.kind === "follow"
   return {
     id: start.executionId,
     taskId: task.id,
     taskName: task.name,
     taskType: task.type as ScheduledTaskType,
-    status: "pending",
-    retryAttempt: start.kind === "retry" ? start.attempt : 0,
-    ...(start.kind === "retry" && start.originExecutionId
-      ? { originExecutionId: start.originExecutionId }
-      : {}),
+    status: start.kind === "follow" ? "running" : "pending",
+    retryAttempt: isAttempt ? start.attempt : 0,
+    ...(isAttempt && start.originExecutionId ? { originExecutionId: start.originExecutionId } : {}),
     ...(scheduledFor ? { scheduledFor } : {}),
     triggerSource: start.kind === "retry" ? "retry" : start.triggerSource,
     startedAt:
@@ -229,7 +229,9 @@ function materializePendingStart(task: DBScheduledTask, start: PendingStart): Ta
         ? start.queuedAt
         : start.kind === "retry"
           ? start.availableAt
-          : start.scheduledFor,
+          : start.kind === "follow"
+            ? start.startedAt
+            : start.scheduledFor,
     logs: [],
   }
 }
@@ -1044,6 +1046,29 @@ class SchedulerDatabase {
   }
 
   /**
+   * Record how an execution that follows a run ended, together with the retry
+   * that takes over from it, if any. False when the execution's `follow` entry
+   * is gone: its end was recorded already (another tab followed the same run)
+   * or its task was deleted, and nothing about it may be counted or announced
+   * again.
+   */
+  async settleFollowedExecution(execution: TaskExecution, retry?: PendingRetry): Promise<boolean> {
+    return this.transaction("rw", [this.tasks, this.executions], async () => {
+      const task = await this.tasks.get(execution.taskId)
+      const isEntry = (start: PendingStart) =>
+        start.kind === "follow" && start.executionId === execution.id
+      if (!task || !parsePendingStarts(task.pendingStarts).some(isEntry)) return false
+      const remaining = withoutPendingStarts(task.pendingStarts, isEntry)
+      await this.executions.put(serializeExecution(execution))
+      await this.tasks.update(execution.taskId, {
+        recentRunReceipts: upsertRunReceipt(task.recentRunReceipts, execution),
+        pendingStarts: retry ? withPendingStart(remaining, retry) : remaining,
+      })
+      return true
+    })
+  }
+
+  /**
    * Get executions for a task with efficient pagination
    * @param beforeStartedAt - cursor for pagination: only return executions started before this ISO string
    */
@@ -1274,7 +1299,8 @@ class SchedulerDatabase {
    *
    * Pre-dispatch rows backed by a durable `PendingStart` (`dispatch: "queued"`
    * or `dispatch: "starting"`) are preserved so `recoverPendingStarts` can
-   * resume or settle them cleanly (#12). Any id in `excludeExecutionIds` (live
+   * resume or settle them cleanly (#12). So is an execution that follows a run
+   * outliving it: recovery waits for that run again. Any id in `excludeExecutionIds` (live
    * runs started by this process before a retried boot sweep completes) is also
    * left untouched (#6).
    *
@@ -1289,6 +1315,7 @@ class SchedulerDatabase {
     return this.transaction("rw", [this.tasks, this.executions], async () => {
       const durableQueuedIds = new Set<string>()
       const durablePendingIds = new Set<string>()
+      const followedIds = new Set<string>()
       const tasksWithPending = await this.tasks
         .filter((row) => Boolean(row.pendingStarts))
         .toArray()
@@ -1296,6 +1323,7 @@ class SchedulerDatabase {
         for (const start of parsePendingStarts(row.pendingStarts)) {
           durablePendingIds.add(start.executionId)
           if (start.kind === "queued") durableQueuedIds.add(start.executionId)
+          if (start.kind === "follow") followedIds.add(start.executionId)
         }
       }
 
@@ -1304,7 +1332,7 @@ class SchedulerDatabase {
       const terminalExecutionIds = new Set<string>()
 
       for (const entry of stale) {
-        if (excluded?.has(entry.id)) continue
+        if (excluded?.has(entry.id) || followedIds.has(entry.id)) continue
         if (
           entry.status === "pending" &&
           entry.dispatch === "queued" &&
@@ -1357,6 +1385,7 @@ class SchedulerDatabase {
             (receipt.status === "running" || receipt.status === "pending") &&
             !excluded?.has(receipt.id) &&
             !durableQueuedIds.has(receipt.id) &&
+            !followedIds.has(receipt.id) &&
             !(receipt.preDispatch === true && durablePendingIds.has(receipt.id)) &&
             !terminalExecutionIds.has(receipt.id)
           ) {

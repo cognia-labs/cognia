@@ -10,7 +10,10 @@ import type {
   TaskExecutionDeliverySummary,
   TaskExecutorResult,
 } from "@/types/scheduler"
+import { followedRunHost } from "./followed-run"
+import { notifyTaskEvent } from "./notification-integration"
 import { registerTaskPrewarmer, unregisterTaskPrewarmer } from "./prewarm"
+import { dispatchScheduledTaskSettled } from "./task-completion-linkage"
 import { __resetTopicsForTesting, publishTopic, readTopic } from "@/lib/runtime/topics"
 
 // The real account database over this file's own fake IndexedDB. Mocking
@@ -3130,4 +3133,261 @@ describe("a slot is judged by when its timer may fire, not by its canonical inst
     await fire(task.id)
     expect(executor).toHaveBeenCalledTimes(runs)
   })
+})
+
+describe("an execution that follows a run", () => {
+  type Ending = { runId: string; result: TaskExecutorResult }
+  let admitted: string[]
+  let waitedFor: string[]
+  let payloads: Array<Record<string, unknown> | undefined>
+  let endings: Ending[]
+  let wake: () => void
+
+  /** Admits one run per start and answers when `end` says how that run ended. */
+  function followingExecutor({ parks = false } = {}) {
+    admitted = []
+    waitedFor = []
+    payloads = []
+    endings = []
+    const waiting = new Set<() => void>()
+    wake = () => {
+      for (const check of waiting) check()
+    }
+    registerTaskExecutor("test", async (task, _execution, signal) => {
+      const host = followedRunHost(signal)
+      payloads.push(task.payload)
+      let runId = host.runId
+      if (!runId) {
+        runId = `run-${admitted.length + 1}`
+        admitted.push(runId)
+        await host.follow(runId)
+      }
+      waitedFor.push(runId)
+      const release = parks ? host.park() : () => undefined
+      return new Promise<TaskExecutorResult>((resolve, reject) => {
+        const check = () => {
+          const ending = endings.find((entry) => entry.runId === runId)
+          if (ending) resolve(ending.result)
+        }
+        waiting.add(check)
+        signal.addEventListener("abort", () => reject(new Error(String(signal.reason))), {
+          once: true,
+        })
+        check()
+      }).finally(release)
+    })
+  }
+  function end(runId: string, result: TaskExecutorResult) {
+    endings.push({ runId, result })
+    wake()
+  }
+  const announced = () =>
+    jest.mocked(notifyTaskEvent).mock.calls.map(([, execution, event]) => [execution.id, event])
+
+  async function followedTask(config: Partial<ScheduledTask["config"]> = {}, id = "follows") {
+    const task = liveDraft()
+    task.id = id
+    task.config = { ...task.config, retryDelay: 20, maxRetryDelay: 20, ...config }
+    task.notification = { onStart: true, onComplete: true, onError: true }
+    await schedulerDb.createTask(task)
+    return task
+  }
+
+  beforeEach(() => {
+    jest.mocked(notifyTaskEvent).mockClear()
+    jest.mocked(dispatchScheduledTaskSettled).mockClear()
+  })
+
+  it("is counted and announced once, when the run ends, also after two restarts", async () => {
+    followingExecutor()
+    const task = await followedTask()
+    const first = scheduler.runTaskNow(task.id, { payload: { day: "monday" } })
+    await until(() => waitedFor.length === 1, "the run is admitted")
+
+    await restartScheduler()
+    const { id } = (await first)!
+    await until(() => waitedFor.length === 2, "the run is waited for again")
+    await restartScheduler()
+    await until(() => waitedFor.length === 3, "and again")
+
+    expect(admitted).toEqual(["run-1"])
+    expect(waitedFor).toEqual(["run-1", "run-1", "run-1"])
+    expect(payloads.map((payload) => payload?.day)).toEqual(["monday", "monday", "monday"])
+    expect((await schedulerDb.getExecution(id))?.status).toBe("running")
+    expect((await schedulerDb.getTask(task.id))?.runCount).toBe(0)
+    expect(announced()).toEqual([[id, "start"]])
+
+    end("run-1", { success: true })
+    await until(
+      async () => (await schedulerDb.getExecution(id))?.status === "completed",
+      "the execution ends with its run"
+    )
+    await until(() => announced().length === 2, "its end is announced")
+    await restartScheduler()
+    await settle(30)
+    expect(announced()).toEqual([
+      [id, "start"],
+      [id, "complete"],
+    ])
+    expect(await schedulerDb.getTask(task.id)).toMatchObject({ runCount: 1, successCount: 1 })
+    expect(await rawPendingStarts(task.id)).toBeUndefined()
+    expect(await schedulerDb.getTaskExecutions(task.id)).toHaveLength(1)
+  })
+
+  it("comes back from its entry where the history rows did not outlive the process", async () => {
+    followingExecutor()
+    const task = await followedTask()
+    void scheduler.runTaskNow(task.id)
+    await until(() => waitedFor.length === 1, "the run is admitted")
+    scheduler.stop()
+    await settle(5)
+    await getDb().scheduledTaskRuns.clear()
+    await restartScheduler()
+    await until(() => waitedFor.length === 2, "the run is waited for again")
+    end("run-1", { success: false, error: "no", retryable: false })
+    await until(
+      async () => (await schedulerDb.getTaskExecutions(task.id))[0]?.status === "failed",
+      "the execution fails with its run"
+    )
+    expect(admitted).toEqual(["run-1"])
+  })
+
+  it("keeps a run it follows out of the way of its own task's next start", async () => {
+    followingExecutor()
+    const task = await followedTask({ overlapPolicy: "skip" })
+    void scheduler.runTaskNow(task.id)
+    await until(() => waitedFor.length === 1, "the run is admitted")
+    await restartScheduler()
+    await until(() => waitedFor.length === 2, "the run is waited for again")
+    await expect(scheduler.runTaskNow(task.id)).resolves.toMatchObject({
+      status: "skipped",
+      terminalReason: "overlap-skipped",
+    })
+    end("run-1", { success: true })
+  })
+
+  it("records how the run of a task paused meanwhile ended, and starts nothing for it", async () => {
+    followingExecutor()
+    const task = await followedTask({ maxRetries: 1 })
+    const first = scheduler.runTaskNow(task.id)
+    await until(() => waitedFor.length === 1, "the run is admitted")
+    await scheduler.pauseTask(task.id)
+    await restartScheduler()
+    await until(() => waitedFor.length === 2, "the run is waited for again")
+    end("run-1", { success: true })
+    const { id } = (await first)!
+    await until(
+      async () => (await schedulerDb.getExecution(id))?.status === "completed",
+      "the execution ends with its run"
+    )
+    expect(await schedulerDb.getTask(task.id)).toMatchObject({ status: "paused", runCount: 1 })
+    expect(admitted).toEqual(["run-1"])
+  })
+
+  it("retries a failed run with the same arguments and announces the last failure only", async () => {
+    followingExecutor()
+    const task = await followedTask({ maxRetries: 1 })
+    const first = scheduler.runTaskNow(task.id, { payload: { day: "monday" } })
+    await until(() => waitedFor.length === 1, "the run is admitted")
+    end("run-1", { success: false, error: "flaky" })
+    expect(await first).toMatchObject({ status: "failed", terminalReason: "retry-scheduled" })
+    expect(announced().filter(([, event]) => event === "error")).toEqual([])
+
+    await restartScheduler()
+    await until(() => admitted.length === 2, "the retry admits a run of its own")
+    expect(payloads.map((payload) => payload?.day)).toEqual(["monday", "monday"])
+    end("run-2", { success: false, error: "still broken" })
+    await until(
+      () => announced().some(([, event]) => event === "error"),
+      "the last failure is announced"
+    )
+    await settle(60)
+    expect(admitted).toHaveLength(2)
+    const [last, before] = await schedulerDb.getTaskExecutions(task.id)
+    expect(before.id).toBe((await first)!.id)
+    expect(last).toMatchObject({ status: "failed", error: "still broken", retryAttempt: 1 })
+    expect(announced().filter(([, event]) => event === "error")).toEqual([[last.id, "error"]])
+    expect(jest.mocked(dispatchScheduledTaskSettled)).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ["the run says its work must not be repeated", { retryable: false }, "failed", ["error"]],
+    ["a person cancelled the run", { terminalReason: "user-cancelled" as const }, "cancelled", []],
+  ])("never retries when %s", async (_name, ending, status, events) => {
+    followingExecutor()
+    const task = await followedTask({ maxRetries: 3 })
+    const first = scheduler.runTaskNow(task.id)
+    await until(() => waitedFor.length === 1, "the run is admitted")
+    end("run-1", { success: false, error: "no", ...ending })
+    expect((await first)?.status).toBe(status)
+    await settle(60)
+    expect(admitted).toEqual(["run-1"])
+    expect(announced().map(([, event]) => event)).toEqual(["start", ...events])
+  })
+
+  it("does not retry arguments it could not keep", async () => {
+    followingExecutor()
+    const task = await followedTask({ maxRetries: 1 })
+    void scheduler.runTaskNow(task.id, { payload: { blob: "x".repeat(20_000) } })
+    await until(() => waitedFor.length === 1, "the run is admitted")
+    await restartScheduler()
+    await until(() => waitedFor.length === 2, "the run is waited for again")
+    end("run-1", { success: false, error: "flaky" })
+    await until(() => announced().some(([, event]) => event === "error"), "the failure is final")
+    await settle(60)
+    expect(admitted).toEqual(["run-1"])
+  })
+
+  it("says nothing about an end another tab recorded first", async () => {
+    followingExecutor()
+    const task = await followedTask()
+    const first = scheduler.runTaskNow(task.id)
+    await until(() => waitedFor.length === 1, "the run is admitted")
+    const [execution] = await schedulerDb.getTaskExecutions(task.id)
+    await schedulerDb.settleFollowedExecution({
+      ...execution,
+      status: "completed",
+      completedAt: new Date(),
+    })
+    end("run-1", { success: true })
+    await first
+    expect(announced()).toEqual([[execution.id, "start"]])
+    expect((await schedulerDb.getTask(task.id))?.runCount).toBe(0)
+  })
+
+  it("holds no slot of the host while its run stands still", async () => {
+    mockPolicy.maxConcurrentExecutions = 1
+    await restartScheduler()
+    await settle(5)
+    followingExecutor({ parks: true })
+    const waiting = await followedTask({}, "waits")
+    const other = await followedTask({ overlapPolicy: "skip" }, "other")
+    void scheduler.runTaskNow(waiting.id)
+    await until(() => waitedFor.length === 1, "the run stands still")
+    const second = scheduler.runTaskNow(other.id)
+    await until(() => waitedFor.length === 2, "another task still starts")
+    end("run-2", { success: true })
+    expect((await second)?.status).toBe("completed")
+    end("run-1", { success: true })
+  })
+})
+
+it("announces the failure of an ordinary task after its last attempt only", async () => {
+  jest.mocked(notifyTaskEvent).mockClear()
+  const task = liveDraft()
+  task.config = { ...task.config, maxRetries: 1, retryDelay: 20, maxRetryDelay: 20 }
+  task.notification = { onStart: false, onComplete: false, onError: true }
+  await schedulerDb.createTask(task)
+  registerTaskExecutor("test", async () => {
+    throw new Error("broken")
+  })
+  await scheduler.runTaskNow(task.id)
+  await until(
+    async () => (await schedulerDb.getTaskExecutions(task.id)).length === 2,
+    "the retry ran"
+  )
+  await until(() => jest.mocked(notifyTaskEvent).mock.calls.length > 0, "the failure is announced")
+  await settle(20)
+  expect(notifyTaskEvent).toHaveBeenCalledTimes(1)
+  expect(jest.mocked(notifyTaskEvent).mock.calls[0][1]).toMatchObject({ retryAttempt: 1 })
 })

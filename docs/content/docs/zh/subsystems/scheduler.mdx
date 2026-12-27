@@ -202,7 +202,7 @@ interface TaskExecutorResult {
 
 ### 重试，以及因等待批准而停止的运行
 
-失败的运行会在 `retryAttempt < config.maxRetries` 时按指数退避重试。例外是执行器标记为“重试只会重演”的失败（见 `types/scheduler/index.ts` 中的 `isRetryableTerminalReason`），目前只有 `needs-approval`。
+失败的运行会在 `retryAttempt < config.maxRetries` 时按指数退避重试。例外是执行器标记为“重试只会重演”的失败（见 `types/scheduler/index.ts` 中的 `isRetryableTerminalReason`，例如 `needs-approval`），或执行器返回 `retryable: false`。`error` 通知只在最后一次尝试之后发送一次。
 
 `chat`、`agent`、`skill` 和 `goal` 运行无人值守。需要权限的工具会被 `lib/claude/unattended-permission-responder.ts` 立即拒绝；未受信任工作区中的运行只拿到受限模式（Restricted Mode）的工具。两种情况下，运行都以 `failed` 结束，`terminalReason` 为 `"needs-approval"`，`output` 中带有 `status: "needs_approval"`、被拒绝的工具（`needsApproval`）以及可能的 `workspaceTrust` 限制。调度器随后：
 
@@ -212,6 +212,13 @@ interface TaskExecutorResult {
 - 仍把这次运行计为一次失败，计入 `pauseAfterConsecutiveFailures`，因此一个每次都需要批准的计划会被暂停，而不是无限计费。
 
 工作台以琥珀色的 **需要批准** 显示这类运行，在运行详情里列出被拒绝的工具和未受信任的根目录，并产生 `needs-approval` 关注信号。Bot 的 `agent-turn` 运行遵循同样的规则：`lib/bot/runtime/run.ts` 把 `needs_approval` 结果记为 `failed`，并撤销投递，而不是退避重试。
+
+### 工作流任务随它的运行结束
+
+`workflow` 任务先接纳一次运行，再跟踪它直到结束（`lib/scheduler/followed-run.ts`）。运行在工作流队列中等待，或在等人处理时，仍算进行中：执行记录保持 `running`，时限暂停计时，也不占用主机的执行名额。运行 ID 以 `follow` 条目保存在任务行的 `pendingStarts` 中，因此调度器重启后会继续等待同一次运行，而不是再启动一次。条目、结果和下一次重试在同一个事务中写入，所以结果只计数一次、只通知一次。
+
+- **重试。** 重试是一次新的运行，会把每个步骤再做一遍，因此这一类型的 `maxRetries` 默认为 0（`lib/scheduler/retry-policy.ts`）。只有以 `failed` 结束的运行才会重试；错误标明 `retryable: false` 时不重试，例如审批或风险门被拒绝、参数无效、步骤结果未知。
+- **幂等键。** 键对应一个计划时段的一次尝试，同一时段触发两次只会得到一次运行。任务自设的键同样按时段区分，一次性任务则原样使用。
 
 ## 任务在哪台主机上跑（ADR-0128）
 

@@ -93,5 +93,5 @@ export interface RunWorkflowResult {
   runId: string
   status: RunStatus
   output?: unknown
-  error?: { message: string; nodeId?: string; code?: string }
+  error?: { message: string; nodeId?: string; code?: string; retryable?: boolean }
 }

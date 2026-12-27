@@ -366,8 +366,9 @@ export interface WorkflowTaskPayload extends Record<string, unknown> {
    */
   triggerId?: string
   /**
-   * Idempotency key so a re-fired slot does not start a second run of the
-   * same logical invocation. Defaults to `<taskId>:<executionId>`.
+   * Names the work, so a slot reached twice joins its run instead of starting
+   * a second one. Scoped to the slot for a recurring task and used as it is for
+   * a `once` task. Defaults to the task itself. A retry is a new run.
    */
   idempotencyKey?: string
 }
@@ -387,7 +388,10 @@ export interface ImPushTaskPayload extends Record<string, unknown> {
   text?: string
   /** Pre-built rich segments; takes precedence over `text` when both are set. */
   segments?: import("../connectors/segment").MessageSegment[]
-  /** Idempotency key for the outbound job; defaults to `<taskId>:<executionId>`. */
+  /**
+   * Names the message, so a retry never sends it twice. Scoped to the occurrence
+   * for a recurring task and used as it is for a `once` task. Defaults to the task.
+   */
   idempotencyKey?: string
 }
 
@@ -416,6 +420,8 @@ export interface TaskExecutorResult {
   output?: Record<string, unknown>
   error?: string
   terminalReason?: TaskExecutionTerminalReason
+  /** False when the work must not be done a second time, whatever retries the task has left. */
+  retryable?: boolean
   /** What became of a notice the executor sent itself, kept on the execution. */
   delivery?: TaskExecutionDeliverySummary
 }

@@ -26,6 +26,7 @@ import {
   type PendingApproval,
 } from "@/lib/workflow/runtime/approval-registry"
 import { waitForWorkflowWaitpoint } from "@/lib/workflow/runtime/waitpoint-repository"
+import { nonRetryable } from "../shared/executor-support"
 import {
   notifyApprovalRequested,
   notifyApprovalResolved,
@@ -91,7 +92,7 @@ export async function runApprovalRequest(ctx: StepExecutionContext): Promise<Ste
 
   const timeoutOutcome = (): StepExecutionResult => {
     if (onTimeout === "fail") {
-      throw new Error(`action.approval.request: no response within ${timeoutMs}ms`)
+      throw nonRetryable(`action.approval.request: no response within ${timeoutMs}ms`)
     }
     return {
       output: { approvalId: id, decision: "rejected", respondedBy: "timeout", respondedAt: null },
@@ -130,7 +131,7 @@ export async function runApprovalRequest(ctx: StepExecutionContext): Promise<Ste
     // Tell foreground devices the question is gone before the step settles.
     void notifyApprovalResolved(entry, waitpoint.status)
     if (waitpoint.status === "timed_out") return timeoutOutcome()
-    throw new Error("workflow waitpoint: cancelled")
+    throw nonRetryable("workflow waitpoint: cancelled")
   }
   const resolution = waitpoint.resolution
   if (!resolution || (resolution.outcome !== "approved" && resolution.outcome !== "rejected")) {

@@ -223,7 +223,7 @@ Results are written to `schedulerHistory` (capped at 200 newest per task).
 
 ### Retries, and runs that stop for approval
 
-A failed run is retried while `retryAttempt < config.maxRetries`, with exponential backoff. The exception is a failure the executor marks as one a retry would only replay (`isRetryableTerminalReason` in `types/scheduler/index.ts`). Today that is `needs-approval`.
+A failed run is retried while `retryAttempt < config.maxRetries`, with exponential backoff. The exception is a failure the executor marks as one a retry would only replay (`isRetryableTerminalReason` in `types/scheduler/index.ts`), such as `needs-approval`, or answers with `retryable: false`. The `error` notification is sent once, after the last attempt.
 
 `chat`, `agent`, `skill` and `goal` runs are unattended. A tool that asks for permission is denied at once by `lib/claude/unattended-permission-responder.ts`, and a run in an untrusted workspace gets Restricted Mode's tools only. Either way the run settles `failed` with `terminalReason: "needs-approval"`, and its `output` carries `status: "needs_approval"`, the denials (`needsApproval`) and any `workspaceTrust` restriction. The scheduler then:
 
@@ -233,6 +233,13 @@ A failed run is retried while `retryAttempt < config.maxRetries`, with exponenti
 - still counts the run as one failure toward `pauseAfterConsecutiveFailures`, so a schedule that always needs approval is paused rather than billed indefinitely.
 
 The workbench shows these runs as **Needs approval** in amber, lists the refused tools and untrusted roots in the run sheet, and raises a `needs-approval` attention signal. Bot `agent-turn` runs follow the same rule: `lib/bot/runtime/run.ts` settles a `needs_approval` result `failed` and dismisses the delivery instead of backing it off.
+
+### Workflow tasks end when their run ends
+
+A `workflow` task admits a run and then follows it (`lib/scheduler/followed-run.ts`). A run that waits in its workflow's queue or for a person is still going: the execution stays `running`, its time limit stands still and it holds none of the host's execution slots. The run id is kept on the task row as a `follow` entry in `pendingStarts`, so a restarted scheduler waits for the same run again instead of starting another. The entry, the outcome and the next retry are written in one transaction, which is what makes the outcome count and notify once.
+
+- **Retries.** A retry is a new run and does every step again, so `maxRetries` defaults to 0 for this type (`lib/scheduler/retry-policy.ts`). Only a run that ended `failed` is retried, and not when its error says `retryable: false`: a refused approval or risk gate, invalid parameters, a step whose outcome is unknown.
+- **Idempotency key.** The key names one attempt at one slot, so the same slot fired twice joins one run. A key set on the task is scoped to the slot in the same way. A one-time task uses it unchanged.
 
 ## Which host runs a task (ADR-0128)
 

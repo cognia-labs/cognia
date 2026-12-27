@@ -190,7 +190,7 @@ describe("executeImPushTask", () => {
     expect(deps.enqueue).toHaveBeenCalledWith(
       expect.objectContaining({
         conversationKey: "c2",
-        request: expect.objectContaining({ segments, metadata: { idempotencyKey: "k9" } }),
+        request: expect.objectContaining({ segments, metadata: { idempotencyKey: "k9:exec-im" } }),
       }),
       {
         signal: expect.any(AbortSignal),
@@ -369,6 +369,27 @@ describe("executeImPushTask", () => {
       .mocked(deps.enqueue)
       .mock.calls.map(([input]) => input.request.metadata?.idempotencyKey)
     expect(keys).toEqual(["task-im:occ-slot-1", "task-im:occ-slot-1"])
+  })
+
+  it("scopes a fixed key to the occurrence of a recurring task and keeps it for a one-shot one", async () => {
+    const deps = makeDeps()
+    const executor = createImPushExecutor(deps)
+    const recurring = makeTask({ conversationKey: "c1", text: "daily", idempotencyKey: "digest" })
+    const once = { ...recurring, trigger: { type: "once" as const, runAt: new Date() } }
+    for (const [task, id] of [
+      [recurring, "monday"],
+      [recurring, "tuesday"],
+      [once, "launch"],
+    ] as const) {
+      await executor(
+        task,
+        makeExecution({ id, originExecutionId: id }),
+        new AbortController().signal
+      )
+    }
+    expect(
+      jest.mocked(deps.enqueue).mock.calls.map(([input]) => input.request.metadata?.idempotencyKey)
+    ).toEqual(["digest:monday", "digest:tuesday", "digest"])
   })
 })
 

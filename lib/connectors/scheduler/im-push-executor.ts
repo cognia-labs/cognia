@@ -174,7 +174,12 @@ export function createImPushExecutor(deps: ImPushExecutorDeps = {}) {
     }
 
     const logicalId = execution.originExecutionId ?? execution.id
-    const idempotencyKey = normalized.idempotencyKey ?? `${task.id}:${logicalId}`
+    // A fixed key names the message, not one slot of it: a recurring task sends
+    // once per occurrence, a retry of an occurrence never again.
+    const idempotencyKey =
+      normalized.idempotencyKey && task.trigger.type === "once"
+        ? normalized.idempotencyKey
+        : `${normalized.idempotencyKey ?? task.id}:${logicalId}`
     try {
       const { taskPlanOrigin } = await import("@/lib/policy/action-review/plan-context")
       if (signal.aborted) return { success: false, error: "IM push aborted" }

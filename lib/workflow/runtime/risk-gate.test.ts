@@ -200,6 +200,7 @@ describe("applyNodeRiskGate", () => {
     expect(pending).toHaveLength(1)
     await respondToApproval(pending[0].approvalId, { decision: "rejected", respondedBy: "alice" })
     await expect(gate).rejects.toThrow(RiskGateRejected)
+    await expect(gate).rejects.toMatchObject({ retryable: false })
   })
 
   it("asks once per loop iteration, never reusing an earlier iteration's answer", async () => {

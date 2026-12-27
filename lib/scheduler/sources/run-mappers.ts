@@ -49,39 +49,24 @@ function extractWorkflowScheduledFor(payload: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined
 }
 
-export function extractWorkflowRunNowTriggerId(payload: unknown): string | undefined {
-  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return undefined
-  const value = (payload as Record<string, unknown>).triggerId
-  return typeof value === "string" && value.trim().length > 0 ? value.trim() : undefined
-}
-
 /**
- * Resolve which Scheduler workflow schedule item owns a workflow run, and
- * whether it ran on schedule or via Scheduler "Run now" (WTA-08).
+ * Resolve which Scheduler workflow schedule item owns a workflow run: the one
+ * whose trigger it entered at. Who started it decides whether it ran on
+ * schedule or because someone asked for it.
  */
 export function resolveWorkflowScheduleOwnership(
-  row: Pick<WorkflowRunRow, "triggerKind" | "triggerId" | "triggerPayload" | "executionBinding">
+  row: Pick<WorkflowRunRow, "triggerKind" | "triggerId" | "triggeredBy" | "executionBinding">
 ): { triggerId: string; triggerSource: "schedule" | "manual" } | undefined {
   // App-table scheduled tasks (`type: "workflow"`) already record their own
   // `TaskExecution` under `app-source` (`caller: "scheduler:task:<id>"`).
   // Excluding them here prevents double-counting one execution across both
-  // `app` and `workflow` sources and avoids mistaking user `inputs.triggerId`
-  // for a workflow cron schedule.
+  // `app` and `workflow` sources.
   if (row.executionBinding?.caller?.startsWith("scheduler:task:")) {
     return undefined
   }
-  if (row.triggerKind === "trigger.cron" && row.triggerId) {
-    return { triggerId: row.triggerId, triggerSource: "schedule" }
-  }
-  const payloadTriggerId = extractWorkflowRunNowTriggerId(row.triggerPayload)
-  if (
-    row.triggerKind === "trigger.manual" &&
-    payloadTriggerId &&
-    row.executionBinding?.caller === "scheduler:run-now"
-  ) {
-    return { triggerId: payloadTriggerId, triggerSource: "manual" }
-  }
-  return undefined
+  if (row.triggerKind !== "trigger.cron" || !row.triggerId) return undefined
+  const automatic = (row.triggeredBy?.source ?? "trigger") === "trigger"
+  return { triggerId: row.triggerId, triggerSource: automatic ? "schedule" : "manual" }
 }
 
 export function toUnifiedFromWorkflowRun(row: WorkflowRunRow): UnifiedExecutionRun {

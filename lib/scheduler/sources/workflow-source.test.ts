@@ -280,13 +280,11 @@ describe("createWorkflowSource", () => {
       {
         ...base,
         id: "run-now",
-        triggerKind: "trigger.manual" as const,
-        triggerPayload: { triggerId: "trigger-1" },
-        executionBinding: {
-          ...formalBinding,
-          entrypoint: "desktop" as const,
-          caller: "scheduler:run-now",
-        },
+        triggerKind: "trigger.cron" as const,
+        triggerId: "trigger-1",
+        triggerPayload: { triggerId: "trigger-1", firedAt: now },
+        triggeredBy: { source: "ui" as const },
+        executionBinding: formalBinding,
       },
       {
         ...base,

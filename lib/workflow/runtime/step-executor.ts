@@ -240,6 +240,18 @@ export function stepExecutionMetaOf(err: unknown): StepEventMeta | undefined {
   return err !== null && typeof err === "object" ? failedExecutionMeta.get(err) : undefined
 }
 
+/** Failures of steps whose work must not be repeated after one. */
+const unrepeatableFailures = new WeakSet<object>()
+
+/**
+ * Whether the work that ended with this failure may be done again: the same
+ * answer the step's own retries went by.
+ */
+export function isRepeatableFailure(err: unknown): boolean {
+  if (err !== null && typeof err === "object" && unrepeatableFailures.has(err)) return false
+  return isRetryableError(err)
+}
+
 function newStepExecutionId(): string {
   return `wf-step_${nanoid()}`
 }
@@ -574,6 +586,7 @@ export async function runStep(input: RunStepInput): Promise<StepExecution> {
       if (breaker) recordCircuitFailure(input.workflow.id, node.id, breaker)
       const thrown = err instanceof Error ? err : new Error(message)
       failedExecutionMeta.set(thrown, executionMeta)
+      if (!retryable) unrepeatableFailures.add(thrown)
       throw thrown
     }
 

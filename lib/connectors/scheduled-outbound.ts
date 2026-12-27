@@ -174,7 +174,11 @@ async function handleOutboundSend(
   }
 
   const logicalId = execution.originExecutionId ?? execution.id
-  const resolvedIdempotencyKey = idempotencyKey ?? `${task.id}:${logicalId}`
+  // A fixed key names the message, not one slot of it (as in `im-push-executor`).
+  const resolvedIdempotencyKey =
+    idempotencyKey && task.trigger.type === "once"
+      ? idempotencyKey
+      : `${idempotencyKey ?? task.id}:${logicalId}`
   try {
     const existingRows = await getDb()
       .outboundQueue.where("idempotencyKey")

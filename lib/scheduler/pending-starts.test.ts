@@ -6,11 +6,13 @@ import {
   buildPendingQueuedStart,
   decideRecoveredQueuedStart,
   decideRecoveredSlot,
+  durablePayloadOverride,
   parsePendingStarts,
   serializePendingStarts,
   withPendingStart,
   withdrawnStartReason,
   withoutPendingStarts,
+  type PendingFollowedRun,
   type PendingQueuedStart,
   type PendingRetry,
   type PendingSlotClaim,
@@ -103,6 +105,64 @@ describe("pending starts column", () => {
     const kept = parsePendingStarts(serializePendingStarts(many))
     expect(kept).toHaveLength(MAX_PENDING_STARTS)
     expect(kept[0].executionId).toBe("r-3")
+  })
+})
+
+describe("followed runs and retry overrides in the column", () => {
+  const followed: PendingFollowedRun = {
+    kind: "follow",
+    executionId: "exec-1",
+    runId: "run-1",
+    triggerSource: "retry",
+    startedAt: SLOT,
+    attempt: 1,
+    originExecutionId: "exec-0",
+    scheduledFor: SLOT,
+    scheduledSlotClaimed: true,
+    deferNextRunUpdate: true,
+    payloadOverride: { inputs: { day: "monday" } },
+  }
+
+  it("round-trips a followed run with everything its end needs", () => {
+    expect(parsePendingStarts(serializePendingStarts([followed]))).toEqual([followed])
+    const bare: PendingFollowedRun = {
+      kind: "follow",
+      executionId: "exec-2",
+      runId: "run-2",
+      triggerSource: "run-now",
+      startedAt: SLOT,
+      attempt: 0,
+      finalAttempt: true,
+    }
+    expect(parsePendingStarts(serializePendingStarts([bare]))).toEqual([bare])
+  })
+
+  it.each([
+    ["no run", { runId: "" }],
+    ["an unknown source", { triggerSource: "somewhere" }],
+    ["no start time", { startedAt: "never" }],
+    ["a broken attempt", { attempt: -1 }],
+    ["a broken override", { payloadOverride: ["x"] }],
+  ])("drops a followed run with %s", (_name, patch) => {
+    const [stored] = JSON.parse(serializePendingStarts([followed])!) as object[]
+    expect(parsePendingStarts(JSON.stringify([{ ...stored, ...patch }]))).toEqual([])
+  })
+
+  it("keeps the arguments a retry has to run with again", () => {
+    const again = retry({ payloadOverride: { inputs: { day: "monday" } } })
+    expect(parsePendingStarts(serializePendingStarts([again]))).toEqual([again])
+  })
+
+  it("copies an override it can keep as it is and refuses the others", () => {
+    const override = { inputs: { day: "monday" } }
+    expect(durablePayloadOverride(override)).toEqual(override)
+    expect(durablePayloadOverride(override)).not.toBe(override)
+    expect(
+      durablePayloadOverride({ blob: "x".repeat(MAX_DURABLE_PAYLOAD_OVERRIDE_BYTES) })
+    ).toBeNull()
+    const cyclic: Record<string, unknown> = {}
+    cyclic.self = cyclic
+    expect(durablePayloadOverride(cyclic)).toBeNull()
   })
 })
 

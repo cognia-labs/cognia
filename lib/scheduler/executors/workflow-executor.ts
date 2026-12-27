@@ -19,6 +19,12 @@
  * fail per step. This executor therefore declares no host requirement in
  * `TASK_TYPE_HOST_REQUIREMENTS`.
  *
+ * The execution ends when the run ends. A run that was admitted and waits, in
+ * its workflow's queue or for a person, is still going, also after the
+ * scheduler restarted (`../followed-run.ts`). A retry is a new run that does
+ * the workflow's steps again, so only a run that is known to have failed, and
+ * did not say that its work must not be repeated, gets one.
+ *
  * Note this is distinct from the workflow's OWN cron trigger nodes (Rust
  * cron daemon → `workflow:trigger` → `dispatchTrigger`): those are surfaced
  * on the scheduler page as the unified `workflow` kind. A `workflow` TASK is
@@ -26,17 +32,29 @@
  * scheduler's own trigger / retry / overlap / notification model.
  */
 
+import { liveQuery } from "dexie"
 import type {
   ScheduledTask,
   TaskExecution,
   TaskExecutorResult,
   WorkflowTaskPayload,
 } from "@/types/scheduler"
+import type { RunStatus, WorkflowRunError } from "@cognia/plugin-contract/types/workflow/visual"
+import type { ExecuteDeployedWorkflowResult } from "@/lib/workflow/runtime/execution-authority"
+import { getDb } from "@/lib/db/schema"
+import { SCHEDULER_STOPPED_REASON, followedRunHost, type FollowedRunHost } from "../followed-run"
 import { loggers } from "@cognia/logging"
 
 const log = loggers.scheduler
 
-const TERMINAL_SUCCESS_STATUSES: ReadonlySet<string> = new Set(["succeeded"])
+/** Statuses of a run that does nothing until a slot opens or a person acts. */
+const STANDING_RUN_STATUSES: ReadonlySet<RunStatus> = new Set(["pending", "waiting", "paused"])
+
+/** Refusals that say the workflow is full now, not that it cannot run. */
+const FULL_WORKFLOW_CODES: ReadonlySet<string> = new Set([
+  "workflow-concurrency-limit",
+  "workflow-queue-full",
+])
 
 type NormalizedWorkflowPayload =
   { ok: true; payload: WorkflowTaskPayload } | { ok: false; error: string }
@@ -73,13 +91,50 @@ function normalizePayload(raw: unknown): NormalizedWorkflowPayload {
   }
 }
 
+/** Error codes of a run that ended before its first step: there is nothing to repeat. */
+const UNSTARTED_RUN_CODES: ReadonlySet<string> = new Set([
+  "workflow_dispatch_failed",
+  "workflow_concurrency_limit",
+  "workflow_queue_full",
+])
+
+/** Gives the run's slot and time back to the scheduler while the run stands still. */
+function parkWhileStanding(runId: string, host: FollowedRunHost): () => void {
+  let release: (() => void) | undefined
+  const goOn = () => {
+    release?.()
+    release = undefined
+  }
+  const subscription = liveQuery(() => getDb().workflowRuns.get(runId)).subscribe({
+    next: (run) => {
+      if (run && STANDING_RUN_STATUSES.has(run.status)) release ??= host.park()
+      else goOn()
+    },
+    error: goOn,
+  })
+  return () => {
+    subscription.unsubscribe()
+    goOn()
+  }
+}
+
+/**
+ * Whether the workflow may be done again after this failure. A failure outside
+ * a step is the engine's own: the same definition would fail the same way, or
+ * nobody can say how far the steps got.
+ */
+function isRepeatable(error: WorkflowRunError | undefined): boolean {
+  if (error?.code && UNSTARTED_RUN_CODES.has(error.code)) return true
+  return error?.nodeId !== undefined && error.retryable !== false
+}
+
 export async function executeWorkflowTask(
   task: ScheduledTask,
   execution: TaskExecution,
   signal: AbortSignal
 ): Promise<TaskExecutorResult> {
   const normalized = normalizePayload(task.payload)
-  if (!normalized.ok) return { success: false, error: normalized.error }
+  if (!normalized.ok) return { success: false, error: normalized.error, retryable: false }
   const payload = normalized.payload
 
   if (signal.aborted) {
@@ -88,71 +143,126 @@ export async function executeWorkflowTask(
 
   // Lazy import keeps the workflow runtime graph out of the scheduler
   // executor module graph at load time (and out of test hoisting order).
-  const { executeDeployedWorkflow, WorkflowAdmissionError } =
-    await import("@/lib/workflow/runtime/execution-authority")
-  const { scheduledOccurrenceIdempotencyKey } =
-    await import("@/lib/workflow/runtime/trigger-idempotency")
+  const [
+    { executeDeployedWorkflow, WorkflowAdmissionError },
+    { scheduledOccurrenceIdempotencyKey },
+    { isRunSettled, waitForRunEnd },
+  ] = await Promise.all([
+    import("@/lib/workflow/runtime/execution-authority"),
+    import("@/lib/workflow/runtime/trigger-idempotency"),
+    import("@/lib/workflow/runtime/await-run"),
+  ])
 
-  const startedAt = Date.now()
-  let admittedRunId: string | undefined
+  const startedAt = execution.startedAt.getTime()
+  const host = followedRunHost(signal)
+  let runId = host.runId
+  // Whether the next scheduler finds this run again if this one stops.
+  let followed = runId !== undefined
+  const letsGo = (reason: unknown) => followed && reason === SCHEDULER_STOPPED_REASON
+  const runAbort = new AbortController()
+  let leave!: (reason: unknown) => void
+  const left = new Promise<never>((_resolve, reject) => {
+    leave = reject
+  })
+  left.catch(() => undefined)
+  const onAbort = () => {
+    if (letsGo(signal.reason)) leave(new Error("The scheduler stopped following the run"))
+    else runAbort.abort(signal.reason)
+  }
+  if (signal.aborted) onAbort()
+  else signal.addEventListener("abort", onAbort, { once: true })
+
+  const facts: Record<string, unknown> = { workflowId: payload.workflowId }
+  let stopParking: (() => void) | undefined
   try {
-    const result = await executeDeployedWorkflow({
-      workflowId: payload.workflowId,
-      environment: payload.environment,
-      entrypoint: "schedule",
-      caller: `scheduler:task:${task.id}`,
-      idempotencyKey:
-        payload.idempotencyKey ??
-        scheduledOccurrenceIdempotencyKey({
+    let ended: ExecuteDeployedWorkflowResult["result"] | undefined
+    if (!runId) {
+      const admitting = executeDeployedWorkflow({
+        workflowId: payload.workflowId,
+        environment: payload.environment,
+        entrypoint: "schedule",
+        caller: `scheduler:task:${task.id}`,
+        idempotencyKey: scheduledOccurrenceIdempotencyKey({
           taskId: task.id,
+          key: payload.idempotencyKey,
+          once: task.trigger.type === "once",
           ...(execution.scheduledFor ? { scheduledFor: execution.scheduledFor.getTime() } : {}),
           fallbackExecutionId: execution.id,
+          attempt: execution.retryAttempt,
         }),
-      triggerKind: payload.triggerId ? "trigger.cron" : "trigger.manual",
-      triggerId: payload.triggerId,
-      triggerOriginAt: execution.scheduledFor?.getTime() ?? execution.startedAt.getTime(),
-      payload: payload.inputs ?? {},
-      signal,
-      triggeredBy: { source: "schedule" },
-      onAdmitted: (runId) => {
-        admittedRunId = runId
-      },
-    })
-
-    const status = String(result.result.status)
-    const success = TERMINAL_SUCCESS_STATUSES.has(status)
-    const output: Record<string, unknown> = {
-      runId: result.runId,
-      invocationId: result.invocationId,
-      reused: result.reused,
-      status,
-      versionId: result.version.id,
-      environment: payload.environment ?? "production",
-      durationMs: Date.now() - startedAt,
+        triggerKind: payload.triggerId ? "trigger.cron" : "trigger.manual",
+        triggerId: payload.triggerId,
+        triggerOriginAt: execution.scheduledFor?.getTime() ?? startedAt,
+        payload: payload.inputs ?? {},
+        signal: runAbort.signal,
+        triggeredBy: { source: "schedule" },
+        onAdmitted: async (admittedRunId) => {
+          runId = admittedRunId
+          followed = true
+          followed = await host.follow(admittedRunId)
+          // Stopped during that write, with nobody to take the run over.
+          if (!followed && signal.aborted) runAbort.abort(signal.reason)
+        },
+      })
+      try {
+        const admitted = await Promise.race([admitting, left])
+        Object.assign(facts, {
+          invocationId: admitted.invocationId,
+          reused: admitted.reused,
+          versionId: admitted.version.id,
+          environment: payload.environment ?? "production",
+        })
+        runId = admitted.runId
+        if (isRunSettled({ status: admitted.result.status as RunStatus })) ended = admitted.result
+      } catch (error) {
+        // An admitted run answers for itself, whatever broke around it.
+        if (!runId || signal.aborted) throw error
+        log.warn("Scheduler workflow task lost its admitted run's driver", {
+          taskId: task.id,
+          runId,
+          error: String(error),
+        })
+      }
     }
-    if (result.result.output !== undefined) output.result = result.result.output
-    if (result.result.error) output.error = result.result.error
+    facts.runId = runId
+    if (!ended) {
+      stopParking = parkWhileStanding(runId!, host)
+      ended = await waitForRunEnd(runId!, signal, letsGo)
+    }
 
+    const { status, error } = ended
+    const output: Record<string, unknown> = {
+      ...facts,
+      status,
+      durationMs: Date.now() - startedAt,
+      ...(ended.output !== undefined ? { result: ended.output } : {}),
+      ...(error ? { error } : {}),
+    }
     log.info("Scheduler workflow task settled", {
       taskId: task.id,
       executionId: execution.id,
       workflowId: payload.workflowId,
-      runId: result.runId,
+      runId,
       status,
     })
 
-    if (success) return { success: true, output }
-    if (status === "cancelled" && signal.aborted) {
-      return { success: false, output, error: "Workflow run was cancelled" }
+    if (status === "succeeded") return { success: true, output }
+    if (status === "cancelled") {
+      return {
+        success: false,
+        output,
+        error: "Workflow run was cancelled",
+        terminalReason: "user-cancelled",
+      }
     }
     return {
       success: false,
       output,
-      error: result.result.error?.message ?? `Workflow run ended with status "${status}"`,
+      error: error?.message ?? `Workflow run ended with status "${status}"`,
+      retryable: isRepeatable(error),
     }
   } catch (err) {
-    const output: Record<string, unknown> = { workflowId: payload.workflowId }
-    if (admittedRunId) output.runId = admittedRunId
+    const output: Record<string, unknown> = { ...facts, ...(runId ? { runId } : {}) }
     if (err instanceof WorkflowAdmissionError) {
       log.warn("Scheduler workflow task refused at admission", {
         taskId: task.id,
@@ -160,10 +270,19 @@ export async function executeWorkflowTask(
         code: err.code,
       })
       output.admissionCode = err.code
-      return { success: false, output, error: `${err.code}: ${err.message}` }
+      return {
+        success: false,
+        output,
+        error: `${err.code}: ${err.message}`,
+        retryable: FULL_WORKFLOW_CODES.has(err.code),
+      }
     }
     const message = err instanceof Error ? err.message : String(err)
     log.error("Scheduler workflow task failed", { taskId: task.id, error: message })
-    return { success: false, output, error: message }
+    // How an admitted run ended is not known here, so it must not be repeated.
+    return { success: false, output, error: message, ...(runId ? { retryable: false } : {}) }
+  } finally {
+    stopParking?.()
+    signal.removeEventListener("abort", onAbort)
   }
 }

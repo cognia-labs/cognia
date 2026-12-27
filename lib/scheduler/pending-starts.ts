@@ -1,9 +1,7 @@
 /**
- * Starts a task has been promised but has not begun.
- *
- * Two kinds, both written to the task row's host-only `pendingStarts` column
- * (`DBScheduledTask.pendingStarts`) so they outlive the process that made the
- * promise:
+ * What a task still owes, kept on the task row's host-only `pendingStarts`
+ * column (`DBScheduledTask.pendingStarts`) so it outlives the process that made
+ * the promise. Three kinds of start that have not begun, and one that has:
  *
  * - A **slot claim** is written by `claimTaskSlot` in the same transaction that
  *   advances the cursor and spends the run budget. Before it existed, a process
@@ -13,11 +11,15 @@
  * - A **retry** is written when a failed attempt schedules its next one. The
  *   timer that runs it is in memory; the entry is what lets a restarted
  *   scheduler arm it again instead of forgetting it.
+ * - A **queued start** waits for the task's running execution to end.
+ * - A **followed run** is written when an execution hands its work to a run that
+ *   lives on without it. A restarted scheduler waits for that same run again.
  *
- * An entry is consumed in the transaction that writes the row its start
- * produced (`SchedulerDatabase.createExecution`), whether that start ran or
- * was settled without running. A start that has begun is therefore never
- * replayed by a restart: its row says how far it got.
+ * An entry for a start is consumed in the transaction that writes the row its
+ * start produced (`SchedulerDatabase.createExecution`), whether that start ran
+ * or was settled without running. A start that has begun is therefore never
+ * replayed by a restart: its row says how far it got. A followed run's entry
+ * goes in the transaction that writes how its execution ended.
  */
 import type {
   ScheduledTask,
@@ -71,6 +73,27 @@ export interface PendingRetry {
   availableAt: Date
   scheduledSlotClaimed?: boolean
   deferNextRunUpdate?: boolean
+  /** Bounded JSON-serializable payload override the failed attempt ran with. */
+  payloadOverride?: Record<string, unknown>
+}
+
+/** An execution whose outcome is that of a run it admitted. */
+export interface PendingFollowedRun {
+  kind: "follow"
+  executionId: string
+  /** The admitted run. It is waited for, never admitted again. */
+  runId: string
+  triggerSource: TaskExecutionTriggerSource
+  startedAt: Date
+  attempt: number
+  originExecutionId?: string
+  scheduledFor?: Date
+  scheduledSlotClaimed?: boolean
+  deferNextRunUpdate?: boolean
+  /** Bounded JSON-serializable payload override the execution runs with. */
+  payloadOverride?: Record<string, unknown>
+  /** The override could not be kept, so nothing can repeat this work after a restart. */
+  finalAttempt?: boolean
 }
 
 /** A buffered start (manual, event, backfill, etc.) persisted so it survives a restart. */
@@ -88,7 +111,7 @@ export interface PendingQueuedStart {
   payloadOverride?: Record<string, unknown>
 }
 
-export type PendingStart = PendingSlotClaim | PendingRetry | PendingQueuedStart
+export type PendingStart = PendingSlotClaim | PendingRetry | PendingQueuedStart | PendingFollowedRun
 
 /**
  * Entries kept per task. Every entry is consumed by the start it names, so a
@@ -116,6 +139,22 @@ interface StoredRetry {
   availableAt: string
   scheduledSlotClaimed?: boolean
   deferNextRunUpdate?: boolean
+  payloadOverride?: Record<string, unknown>
+}
+
+interface StoredFollowedRun {
+  kind: "follow"
+  executionId: string
+  runId: string
+  triggerSource: TaskExecutionTriggerSource
+  startedAt: string
+  attempt: number
+  originExecutionId?: string
+  scheduledFor?: string
+  scheduledSlotClaimed?: boolean
+  deferNextRunUpdate?: boolean
+  payloadOverride?: Record<string, unknown>
+  finalAttempt?: boolean
 }
 
 interface StoredQueuedStart {
@@ -134,6 +173,34 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /**
+ * The override as a stored entry can hold it: a JSON copy within
+ * `MAX_DURABLE_PAYLOAD_OVERRIDE_BYTES`, or `null` when it cannot be kept as it is.
+ */
+export function durablePayloadOverride(
+  override: Record<string, unknown>
+): Record<string, unknown> | null {
+  try {
+    const json = JSON.stringify(override)
+    if (typeof json !== "string" || json.length > MAX_DURABLE_PAYLOAD_OVERRIDE_BYTES) return null
+    const reparsed: unknown = JSON.parse(json)
+    return isPlainRecord(reparsed) ? reparsed : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * The retry as its entry can hold it. `undefined` when its override cannot be
+ * kept: after a restart it would run without its arguments, so it is only run
+ * from memory.
+ */
+export function durableRetry(retry: PendingRetry): PendingRetry | undefined {
+  if (!retry.payloadOverride) return retry
+  const payloadOverride = durablePayloadOverride(retry.payloadOverride)
+  return payloadOverride ? { ...retry, payloadOverride } : undefined
+}
+
+/**
  * Build a durable `PendingQueuedStart` when its optional `payloadOverride` is
  * JSON-serializable within `MAX_DURABLE_PAYLOAD_OVERRIDE_BYTES`. Returns `null`
  * if the override cannot be persisted faithfully, so callers fall back to an
@@ -148,20 +215,10 @@ export function buildPendingQueuedStart(input: {
   deferNextRunUpdate?: boolean
   payloadOverride?: Record<string, unknown>
 }): PendingQueuedStart | null {
-  let clonedOverride: Record<string, unknown> | undefined
-  if (input.payloadOverride !== undefined) {
-    try {
-      const json = JSON.stringify(input.payloadOverride)
-      if (typeof json !== "string" || json.length > MAX_DURABLE_PAYLOAD_OVERRIDE_BYTES) {
-        return null
-      }
-      const reparsed: unknown = JSON.parse(json)
-      if (!isPlainRecord(reparsed)) return null
-      clonedOverride = reparsed
-    } catch {
-      return null
-    }
-  }
+  const clonedOverride = input.payloadOverride
+    ? durablePayloadOverride(input.payloadOverride)
+    : undefined
+  if (clonedOverride === null) return null
   const retentionMs =
     typeof input.task.config.queueRetentionMs === "number" &&
     Number.isFinite(input.task.config.queueRetentionMs) &&
@@ -201,6 +258,9 @@ function parseEntry(raw: unknown): PendingStart | null {
     queuedAt?: unknown
     expiresAt?: unknown
     payloadOverride?: unknown
+    runId?: unknown
+    startedAt?: unknown
+    finalAttempt?: unknown
   }
   if (typeof entry.executionId !== "string" || entry.executionId.length === 0) return null
   if (entry.kind === "slot") {
@@ -227,7 +287,8 @@ function parseEntry(raw: unknown): PendingStart | null {
       !Number.isInteger(entry.attempt) ||
       entry.attempt < 1 ||
       !isDate(availableAt) ||
-      (scheduledFor !== undefined && !isDate(scheduledFor))
+      (scheduledFor !== undefined && !isDate(scheduledFor)) ||
+      (entry.payloadOverride !== undefined && !isPlainRecord(entry.payloadOverride))
     ) {
       return null
     }
@@ -243,6 +304,42 @@ function parseEntry(raw: unknown): PendingStart | null {
       availableAt,
       ...(entry.scheduledSlotClaimed ? { scheduledSlotClaimed: true } : {}),
       ...(entry.deferNextRunUpdate ? { deferNextRunUpdate: true } : {}),
+      ...(entry.payloadOverride ? { payloadOverride: entry.payloadOverride } : {}),
+    }
+  }
+  if (entry.kind === "follow") {
+    const startedAt = new Date(String(entry.startedAt))
+    const scheduledFor =
+      typeof entry.scheduledFor === "string" ? new Date(entry.scheduledFor) : undefined
+    if (
+      typeof entry.runId !== "string" ||
+      entry.runId.length === 0 ||
+      typeof entry.triggerSource !== "string" ||
+      !VALID_TRIGGER_SOURCES.has(entry.triggerSource) ||
+      typeof entry.attempt !== "number" ||
+      !Number.isInteger(entry.attempt) ||
+      entry.attempt < 0 ||
+      !isDate(startedAt) ||
+      (scheduledFor !== undefined && !isDate(scheduledFor)) ||
+      (entry.payloadOverride !== undefined && !isPlainRecord(entry.payloadOverride))
+    ) {
+      return null
+    }
+    return {
+      kind: "follow",
+      executionId: entry.executionId,
+      runId: entry.runId,
+      triggerSource: entry.triggerSource as TaskExecutionTriggerSource,
+      startedAt,
+      attempt: entry.attempt,
+      ...(typeof entry.originExecutionId === "string" && entry.originExecutionId.length > 0
+        ? { originExecutionId: entry.originExecutionId }
+        : {}),
+      ...(scheduledFor ? { scheduledFor } : {}),
+      ...(entry.scheduledSlotClaimed ? { scheduledSlotClaimed: true } : {}),
+      ...(entry.deferNextRunUpdate ? { deferNextRunUpdate: true } : {}),
+      ...(entry.payloadOverride ? { payloadOverride: entry.payloadOverride } : {}),
+      ...(entry.finalAttempt ? { finalAttempt: true } : {}),
     }
   }
   if (entry.kind === "queued") {
@@ -294,9 +391,8 @@ export function parsePendingStarts(raw: string | undefined): PendingStart[] {
 /** The column for these entries; `undefined` (no column) when there are none. */
 export function serializePendingStarts(starts: readonly PendingStart[]): string | undefined {
   if (starts.length === 0) return undefined
-  const stored: Array<StoredSlotClaim | StoredRetry | StoredQueuedStart> = starts
-    .slice(-MAX_PENDING_STARTS)
-    .map((start) => {
+  const stored: Array<StoredSlotClaim | StoredRetry | StoredQueuedStart | StoredFollowedRun> =
+    starts.slice(-MAX_PENDING_STARTS).map((start) => {
       if (start.kind === "slot") {
         return {
           kind: "slot",
@@ -318,6 +414,23 @@ export function serializePendingStarts(starts: readonly PendingStart[]): string 
           availableAt: start.availableAt.toISOString(),
           ...(start.scheduledSlotClaimed ? { scheduledSlotClaimed: true } : {}),
           ...(start.deferNextRunUpdate ? { deferNextRunUpdate: true } : {}),
+          ...(start.payloadOverride ? { payloadOverride: start.payloadOverride } : {}),
+        }
+      }
+      if (start.kind === "follow") {
+        return {
+          kind: "follow",
+          executionId: start.executionId,
+          runId: start.runId,
+          triggerSource: start.triggerSource,
+          startedAt: start.startedAt.toISOString(),
+          attempt: start.attempt,
+          ...(start.originExecutionId ? { originExecutionId: start.originExecutionId } : {}),
+          ...(start.scheduledFor ? { scheduledFor: start.scheduledFor.toISOString() } : {}),
+          ...(start.scheduledSlotClaimed ? { scheduledSlotClaimed: true } : {}),
+          ...(start.deferNextRunUpdate ? { deferNextRunUpdate: true } : {}),
+          ...(start.payloadOverride ? { payloadOverride: start.payloadOverride } : {}),
+          ...(start.finalAttempt ? { finalAttempt: true } : {}),
         }
       }
       return {
