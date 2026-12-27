@@ -1,0 +1,5 @@
+---
+"cognia-next": patch
+---
+
+Provider settings no longer lose edits or keys. Two edits in a row both stay, a refresh or test that finishes late no longer overwrites what you changed meanwhile, and a save that is still running when you switch accounts stays in the account it was made for. Importing a provider that points at another address leaves the stored key behind and says so, exports carry every setting, and switching through CC Switch no longer sends your own Anthropic keys to a relay. Removing a provider clears every setting that names it, and switching off the default provider leaves the choice of the next one to you. Merging an import keeps the headers and parameters the file does not mention. The concurrent request limit under Parameters now works, and a chat that waits for its own sub-agent, Squad, workflow or tool no longer blocks it at a limit of one. Number fields keep what you type until you leave them. The routing and gateway pages name providers instead of showing their ids. On a phone you can clear a stored key or address. Two model aliases can no longer share a name.
