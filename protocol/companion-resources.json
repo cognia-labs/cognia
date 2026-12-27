@@ -76,7 +76,8 @@
         },
         "tool_result": {},
         "user_config": {},
-        "vendor_root": {}
+        "vendor_root": {},
+        "native_bridge": {}
       }
     },
     "anthropic": {
@@ -100,7 +101,8 @@
         "init_failure": {},
         "kill_switch": {},
         "policy": {},
-        "settings": {}
+        "settings": {},
+        "session_engine": {}
       }
     },
     "background": {
@@ -209,7 +211,13 @@
             "pending": {}
           }
         },
-        "credential": {}
+        "credential": {},
+        "recording": {
+          "children": {
+            "ref": {}
+          }
+        },
+        "selection": {}
       }
     },
     "canvas": {
@@ -391,7 +399,9 @@
           "children": {
             "file": {},
             "image": {},
-            "ws": {}
+            "ws": {},
+            "auth": {},
+            "callback": {}
           }
         },
         "matrix": {
@@ -400,7 +410,10 @@
               "children": {
                 "missing_session": {},
                 "outgoing_request": {},
-                "tracked_user": {}
+                "tracked_user": {},
+                "backup": {},
+                "cross_signing": {},
+                "verification": {}
               }
             },
             "encrypted_media": {}
@@ -411,7 +424,22 @@
         "outbound": {},
         "runtime_lease": {},
         "server": {},
-        "ws": {}
+        "ws": {},
+        "google_docs": {
+          "children": {
+            "auth": {}
+          }
+        },
+        "webhook": {
+          "children": {
+            "ingress": {}
+          }
+        },
+        "wechat_oa": {
+          "children": {
+            "ingress": {}
+          }
+        }
       }
     },
     "crash": {
@@ -474,7 +502,14 @@
                 "ignore_cursor_event": {},
                 "position": {},
                 "surface": {},
-                "work_area": {}
+                "work_area": {},
+                "over_fullscreen": {}
+              }
+            },
+            "card": {
+              "children": {
+                "pinned": {},
+                "state": {}
               }
             }
           }
@@ -549,7 +584,9 @@
           "children": {
             "background_color": {}
           }
-        }
+        },
+        "update": {},
+        "dictation": {}
       }
     },
     "discovery": {},
@@ -649,7 +686,11 @@
         "workspace": {},
         "workspace_dir": {},
         "workspace_entry": {},
-        "workspace_file": {},
+        "workspace_file": {
+          "children": {
+            "upload": {}
+          }
+        },
         "workspace_root": {},
         "workspace_trash": {}
       }
@@ -951,6 +992,7 @@
           }
         },
         "entry": {},
+        "frontend_trust": {},
         "fs": {},
         "js": {},
         "js_callback": {},
@@ -967,6 +1009,7 @@
         "notification": {},
         "pack_signature": {},
         "permission": {},
+        "persistent_process": {},
         "process": {},
         "public_key": {
           "children": {
@@ -1290,7 +1333,8 @@
               "children": {
                 "subject": {}
               }
-            }
+            },
+            "session_scratch": {}
           }
         }
       }
@@ -1413,7 +1457,11 @@
         "handoff": {},
         "human_input": {},
         "placement": {},
-        "run": {},
+        "run": {
+          "children": {
+            "event": {}
+          }
+        },
         "run_state": {},
         "schedule": {},
         "step": {
@@ -1425,7 +1473,9 @@
         "wait_event": {},
         "waitpoint": {},
         "webhook": {},
-        "webhook_url": {}
+        "webhook_url": {},
+        "app_handoff": {},
+        "handoff_run": {}
       }
     },
     "workspace": {
@@ -1519,6 +1569,41 @@
             "limits": {},
             "upload": {},
             "checkout": {}
+          }
+        }
+      }
+    },
+    "lume": {
+      "children": {
+        "sandbox": {}
+      }
+    },
+    "org": {
+      "children": {
+        "agent_policy": {},
+        "member_usage": {},
+        "member_usage_cap": {},
+        "model_credential": {},
+        "usage_cap": {}
+      }
+    },
+    "person": {
+      "children": {
+        "agent_lease": {},
+        "agent_policy": {},
+        "agent_usage": {},
+        "model_ticket": {}
+      }
+    },
+    "client": {
+      "children": {
+        "siwc": {
+          "children": {
+            "login": {},
+            "connection": {},
+            "model": {},
+            "response": {},
+            "app_server": {}
           }
         }
       }

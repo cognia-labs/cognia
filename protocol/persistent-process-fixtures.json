@@ -1,0 +1,148 @@
+{
+  "$comment": "What a plugin may declare as a persistent process and which requests reach one (ADR-0277). Checked by the manifest validation and the renderer's network check in TypeScript, and by crates/cognia-plugin-runtime in Rust.",
+  "base": {
+    "id": "api",
+    "label": "API server",
+    "scope": "workspace",
+    "program": { "kind": "workspace", "relPaths": ["bin/serve"] },
+    "argv": [{ "literal": "serve" }, { "param": "mode" }, { "port": "http", "prefix": "--port=" }],
+    "parameters": { "type": "object", "properties": { "mode": { "type": "string" } } },
+    "ports": [{ "name": "http", "preferred": 8080 }],
+    "ready": { "kind": "http", "port": "http", "path": "/health" }
+  },
+  "declarations": [
+    { "name": "the base", "change": {}, "valid": true },
+    {
+      "name": "everything set",
+      "change": {
+        "keyParam": "mode",
+        "exposure": "network",
+        "env": { "MODE": "dev", "API_PORT": { "port": "http" } },
+        "passEnv": ["API_TOKEN"],
+        "ready": {
+          "kind": "http",
+          "port": "http",
+          "path": "/health",
+          "status": 204,
+          "bodyIncludes": "ok"
+        },
+        "startTimeoutMs": 300000,
+        "stop": { "signal": "SIGINT", "timeoutMs": 10000 },
+        "stdin": "closed",
+        "preview": { "port": "http", "path": "/app" }
+      },
+      "valid": true
+    },
+    { "name": "an open input", "change": { "stdin": "open" }, "valid": true },
+    { "name": "an unknown input", "change": { "stdin": "pipe" }, "valid": false },
+    {
+      "name": "a file of the plugin for the whole app",
+      "change": { "scope": "app", "program": { "kind": "plugin-dir", "relPath": "bin/tool" } },
+      "valid": true
+    },
+    {
+      "name": "a Python module",
+      "change": { "program": { "kind": "plugin-python", "module": "demo.serve" } },
+      "valid": true
+    },
+    {
+      "name": "no port, ready by its output",
+      "change": {
+        "argv": [],
+        "ports": [],
+        "ready": { "kind": "output", "pattern": "watching \\d+ files" }
+      },
+      "valid": true
+    },
+    { "name": "an id with a space", "change": { "id": "a b" }, "valid": false },
+    { "name": "an unknown scope", "change": { "scope": "session" }, "valid": false },
+    {
+      "name": "a program by path",
+      "change": { "program": { "kind": "path", "path": "/bin/sh" } },
+      "valid": false
+    },
+    { "name": "a workspace file for the app", "change": { "scope": "app" }, "valid": false },
+    {
+      "name": "a system port",
+      "change": { "ports": [{ "name": "http", "fixed": 80 }] },
+      "valid": false
+    },
+    {
+      "name": "preferred and fixed",
+      "change": { "ports": [{ "name": "http", "preferred": 8080, "fixed": 8081 }] },
+      "valid": false
+    },
+    {
+      "name": "one port name twice",
+      "change": { "ports": [{ "name": "http" }, { "name": "http" }] },
+      "valid": false
+    },
+    {
+      "name": "five ports",
+      "change": {
+        "ports": [
+          { "name": "http" },
+          { "name": "b" },
+          { "name": "c" },
+          { "name": "d" },
+          { "name": "e" }
+        ]
+      },
+      "valid": false
+    },
+    {
+      "name": "a check on an undeclared port",
+      "change": { "ready": { "kind": "listen", "port": "other" } },
+      "valid": false
+    },
+    {
+      "name": "a check without a path",
+      "change": { "ready": { "kind": "http", "port": "http", "path": "health" } },
+      "valid": false
+    },
+    {
+      "name": "an empty pattern",
+      "change": { "ready": { "kind": "output", "pattern": "" } },
+      "valid": false
+    },
+    { "name": "its own PORT", "change": { "env": { "PORT": "1" } }, "valid": false },
+    {
+      "name": "a variable for an undeclared port",
+      "change": { "env": { "API_PORT": { "port": "other" } } },
+      "valid": false
+    },
+    {
+      "name": "a variable that is no name",
+      "change": { "passEnv": ["A=B"] },
+      "valid": false
+    },
+    {
+      "name": "an unknown signal",
+      "change": { "stop": { "signal": "SIGKILL" } },
+      "valid": false
+    }
+  ],
+  "access": {
+    "rules": [{ "process": "api", "port": "http", "methods": ["GET"], "paths": ["/status*"] }],
+    "processes": [
+      { "declarationId": "api", "state": "ready", "ports": { "http": 41009, "debug": 41010 } },
+      { "declarationId": "api", "state": "unhealthy", "ports": { "http": 41011 } },
+      { "declarationId": "api", "state": "starting", "ports": { "http": 41012 } },
+      { "declarationId": "other", "state": "ready", "ports": { "http": 41013 } }
+    ],
+    "requests": [
+      { "method": "GET", "url": "http://127.0.0.1:41009/status", "allowed": true },
+      { "method": "GET", "url": "http://127.0.0.1:41009/status/all?x=1", "allowed": true },
+      { "method": "GET", "url": "http://127.0.0.1:41011/status", "allowed": true },
+      { "method": "POST", "url": "http://127.0.0.1:41009/status", "allowed": false },
+      { "method": "GET", "url": "http://127.0.0.1:41009/admin", "allowed": false },
+      { "method": "GET", "url": "http://127.0.0.1:41010/status", "allowed": false },
+      { "method": "GET", "url": "http://127.0.0.1:41012/status", "allowed": false },
+      { "method": "GET", "url": "http://127.0.0.1:41013/status", "allowed": false },
+      { "method": "GET", "url": "http://127.0.0.1:41014/status", "allowed": false },
+      { "method": "GET", "url": "https://127.0.0.1:41009/status", "allowed": false },
+      { "method": "GET", "url": "http://localhost:41009/status", "allowed": false },
+      { "method": "GET", "url": "http://127.0.0.1.example.com:41009/status", "allowed": false }
+    ]
+  }
+}

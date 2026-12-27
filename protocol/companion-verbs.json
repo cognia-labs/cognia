@@ -39,6 +39,7 @@
     "checkout": "Git checkout.",
     "cherry_pick": "Git cherry-pick.",
     "choose": "Pick a value through a native, user-driven dialog.",
+    "claim": "Reserve a queued item for one worker until it is acknowledged or the claim lapses.",
     "cleanup": "Remove derived artifacts.",
     "clear": "Empty a value, buffer, or credential slot.",
     "click": "Click at a point or element.",

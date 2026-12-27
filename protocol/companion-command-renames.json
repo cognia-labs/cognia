@@ -435,7 +435,7 @@
       "to": "browser.scroll"
     },
     "browser_selection_for_ref": {
-      "to": "browser.selection_for_ref"
+      "to": "browser.selection.resolve"
     },
     "browser_session_close": {
       "to": "browser.session.close"
@@ -2373,7 +2373,7 @@
       "to": "document.parse_native"
     },
     "patch_claude_settings": {
-      "to": "agent.settings.patch"
+      "to": "agent.settings.update"
     },
     "perf_close_lease": {
       "to": "perf.lease.close"
@@ -2767,6 +2767,12 @@
     },
     "plugin_tray_item_unregister_by_plugin": {
       "to": "plugin.tray_item.unregister_by_plugin"
+    },
+    "plugin_frontend_trust_get": {
+      "to": "plugin.frontend_trust.get"
+    },
+    "plugin_frontend_trust_set": {
+      "to": "plugin.frontend_trust.set"
     },
     "plugin_uninstall": {
       "to": "plugin.uninstall"
@@ -4358,6 +4364,15 @@
     "workflow_create": {
       "to": "workflow.create"
     },
+    "workflow_credential_delete": {
+      "to": "workflow.credential.delete"
+    },
+    "workflow_credential_set": {
+      "to": "workflow.credential.set"
+    },
+    "workflow_credential_status": {
+      "to": "workflow.credential.status"
+    },
     "workflow_delete": {
       "to": "workflow.delete"
     },
@@ -4404,7 +4419,7 @@
       "to": "workflow.run.reload_in_flight"
     },
     "workflow_run_events_list": {
-      "to": "workflow.run.events.list"
+      "to": "workflow.run.event.read"
     },
     "workflow_run_list": {
       "to": "workflow.run.list"
@@ -4491,13 +4506,13 @@
       "to": "fs.text_file.write_confined"
     },
     "connectors_matrix_crypto_backup": {
-      "to": "connector.matrix.crypto.backup"
+      "to": "connector.matrix.crypto.backup.control"
     },
     "connectors_matrix_crypto_cross_signing": {
-      "to": "connector.matrix.crypto.cross_signing"
+      "to": "connector.matrix.crypto.cross_signing.control"
     },
     "connectors_matrix_crypto_verification": {
-      "to": "connector.matrix.crypto.verification"
+      "to": "connector.matrix.crypto.verification.control"
     },
     "host_installer_close": {
       "to": "host.installer.close"

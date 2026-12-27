@@ -1763,7 +1763,8 @@
           "additionalProperties": false
         }
       },
-      "additionalProperties": false
+      "additionalProperties": false,
+      "x-cognia-wire-omits": ["unreadable"]
     },
     "HostSkippedPlugin": {
       "type": "object",
@@ -1784,7 +1785,8 @@
           "type": "string"
         }
       },
-      "additionalProperties": false
+      "additionalProperties": false,
+      "x-cognia-wire-omits": ["packageDigest"]
     },
     "HostPluginHold": {
       "type": "object",
@@ -1956,6 +1958,13 @@
         },
         "error": {
           "type": "string"
+        },
+        "remotes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Trusted remote folders, as `ssh-remote://` keys. Absent when there are none."
         }
       },
       "additionalProperties": false
@@ -2221,6 +2230,15 @@
         },
         "behind": {
           "type": "integer"
+        },
+        "pulled": {
+          "type": "boolean"
+        },
+        "pushed": {
+          "type": "boolean"
+        },
+        "pushError": {
+          "type": "string"
         }
       },
       "additionalProperties": false
@@ -2228,7 +2246,7 @@
     "AutomationSurface": {
       "type": "string",
       "x-cognia-wire-source": "crates/cognia-automation/src/automation/permission.rs Surface (rename_all = camelCase). `sandbox` rows reach the same ring without going through command_body!.",
-      "enum": ["workflow", "computerUse", "mcp", "plugin", "sandbox"]
+      "enum": ["workflow", "computerUse", "mcp", "plugin", "sandbox", "chatCopilot"]
     },
     "AutomationTier": {
       "type": "string",
@@ -2367,7 +2385,7 @@
     "AutomationPerSurfacePolicies": {
       "type": "object",
       "x-cognia-wire-source": "crates/cognia-automation/src/automation/permission.rs PerSurfacePolicies.",
-      "required": ["workflow", "computerUse", "mcp", "plugin"],
+      "required": ["workflow", "computerUse", "mcp", "plugin", "chatCopilot"],
       "properties": {
         "workflow": {
           "$ref": "#/$defs/AutomationSurfacePolicy"
@@ -2380,6 +2398,9 @@
         },
         "plugin": {
           "$ref": "#/$defs/AutomationPluginSurfacePolicy"
+        },
+        "chatCopilot": {
+          "$ref": "#/$defs/AutomationSurfacePolicy"
         }
       },
       "additionalProperties": false
@@ -4667,10 +4688,24 @@
         "$ref": "#/$defs/GitCommit"
       }
     },
+    "ConflictSideState": {
+      "type": "string",
+      "enum": ["text", "binary", "absent"],
+      "x-cognia-wire-source": "cognia-git::types::ConflictSideState"
+    },
     "GitConflict": {
       "type": "object",
       "x-cognia-wire-source": "cognia-git::types::GitConflict",
-      "required": ["path", "ours", "theirs", "base"],
+      "required": [
+        "path",
+        "ours",
+        "theirs",
+        "base",
+        "oursState",
+        "theirsState",
+        "baseState",
+        "isBinary"
+      ],
       "properties": {
         "path": {
           "type": "string"
@@ -4683,6 +4718,18 @@
         },
         "base": {
           "type": ["string", "null"]
+        },
+        "oursState": {
+          "$ref": "#/$defs/ConflictSideState"
+        },
+        "theirsState": {
+          "$ref": "#/$defs/ConflictSideState"
+        },
+        "baseState": {
+          "$ref": "#/$defs/ConflictSideState"
+        },
+        "isBinary": {
+          "type": "boolean"
         }
       },
       "additionalProperties": false
@@ -4714,7 +4761,7 @@
     "GitDiff": {
       "type": "object",
       "x-cognia-wire-source": "cognia-git::types::GitDiff",
-      "required": ["path", "oldContent", "newContent", "hunks", "isBinary"],
+      "required": ["path", "oldContent", "newContent", "hunks", "isBinary", "contentOmitted"],
       "properties": {
         "path": {
           "type": "string"
@@ -4733,6 +4780,10 @@
         },
         "isBinary": {
           "type": "boolean"
+        },
+        "contentOmitted": {
+          "type": "boolean",
+          "description": "Both full texts were too large and were left out; the hunks are complete."
         }
       },
       "additionalProperties": false,
@@ -4861,7 +4912,7 @@
     "GitRef": {
       "type": "object",
       "x-cognia-wire-source": "cognia-git::types::GitRef",
-      "required": ["name", "kind", "targetHash"],
+      "required": ["name", "kind", "targetHash", "fullName"],
       "properties": {
         "name": {
           "type": "string"
@@ -4870,6 +4921,9 @@
           "$ref": "#/$defs/GitRefKind"
         },
         "targetHash": {
+          "type": "string"
+        },
+        "fullName": {
           "type": "string"
         }
       },
@@ -5072,7 +5126,7 @@
     "GitStashEntry": {
       "type": "object",
       "x-cognia-wire-source": "cognia-git::types::GitStashEntry",
-      "required": ["index", "message", "branch"],
+      "required": ["index", "message", "branch", "oid"],
       "properties": {
         "index": {
           "type": "integer"
@@ -5082,6 +5136,9 @@
         },
         "branch": {
           "type": ["string", "null"]
+        },
+        "oid": {
+          "type": "string"
         }
       },
       "additionalProperties": false
@@ -5142,6 +5199,12 @@
         },
         "isMerging": {
           "type": "boolean"
+        },
+        "upstreamOid": {
+          "type": "string"
+        },
+        "publishRemote": {
+          "type": "string"
         }
       },
       "additionalProperties": false
@@ -6752,11 +6815,8 @@
     "SignalingRoomDescriptor": {
       "type": "object",
       "x-cognia-wire-source": "cognia_signaling_core::proto::RoomDescriptor",
-      "required": ["v", "roomId", "roomNonce", "desktopSigningKey", "mobileSigningKey", "notAfter"],
+      "required": ["roomId", "roomNonce", "desktopSigningKey", "mobileSigningKey", "notAfter"],
       "properties": {
-        "v": {
-          "type": "integer"
-        },
         "roomId": {
           "type": "string"
         },
@@ -6835,6 +6895,11 @@
         },
         "relayUnavailable": {
           "type": "string"
+        },
+        "invitationKind": {
+          "type": "string",
+          "enum": ["owner", "restricted"],
+          "description": "ADR-0245: what the paired device starts with. Absent means owner."
         }
       },
       "additionalProperties": false
@@ -8621,7 +8686,7 @@
     },
     "TerminalHostStatus": {
       "type": "object",
-      "x-cognia-wire-source": "crate::terminal_host_bridge::TerminalHostStatus (serde rename_all = camelCase). `descriptor` is skipped for the remote arms \u2014 provisioning a device descriptor has no remote path.",
+      "x-cognia-wire-source": "cognia_terminal::host_client::TerminalHostStatus (serde rename_all = camelCase). `descriptor` is skipped for the remote arms — provisioning a device descriptor has no remote path.",
       "required": ["running", "endpoint", "settings"],
       "properties": {
         "running": {
@@ -8634,7 +8699,8 @@
           "$ref": "#/$defs/TerminalHostSettings"
         }
       },
-      "additionalProperties": false
+      "additionalProperties": false,
+      "x-cognia-wire-omits": ["descriptor"]
     },
     "TerminalKilledPidList": {
       "type": "array",
@@ -9837,7 +9903,7 @@
     },
     "PiExtensionVerdict": {
       "type": "object",
-      "x-cognia-wire-source": "src-tauri/src/pi_extension.rs PiExtensionVerdict",
+      "x-cognia-wire-source": "crates/cognia-sidecar/src/pi_extension.rs PiExtensionVerdict",
       "description": "Whether the bundled Cognia Pi extension on this Host is the one Cognia shipped. Pi ships no permission prompts of its own, so the extension that applies Cognia's matrix to its native read/edit/write/bash tools is a precondition for a session, not a diagnostic. Every refusing status is reported distinctly because \"never shipped\", \"tampered\" and \"unpinned\" are different sentences to whoever has to fix it.",
       "required": ["status"],
       "properties": {
@@ -15904,7 +15970,7 @@
       },
       "required": ["maxLifetimeSeconds", "observedAt", "expiresAt", "source", "namespace"],
       "additionalProperties": false,
-      "x-cognia-wire-source": "crates/cognia-automation/src/cua_sandbox/managed/contracts.rs"
+      "x-cognia-wire-source": "crates/cognia-automation/src/cua_sandbox/managed/contracts.rs AccountPlanBinding"
     },
     "ManagedDesktopPrice": {
       "type": "object",
@@ -15930,7 +15996,7 @@
       },
       "required": ["currency", "hourlyRateMicros", "observedAt", "expiresAt", "source"],
       "additionalProperties": false,
-      "x-cognia-wire-source": "crates/cognia-automation/src/cua_sandbox/managed/contracts.rs"
+      "x-cognia-wire-source": "crates/cognia-automation/src/cua_sandbox/managed/contracts.rs DesktopPrice"
     },
     "ManagedDesktopConfigSummary": {
       "type": "object",
@@ -16988,7 +17054,14 @@
         "endedAt"
       ],
       "additionalProperties": false,
-      "x-cognia-wire-source": "crates/cognia-automation/src/cua_sandbox/managed/delegation.rs"
+      "x-cognia-wire-source": "crates/cognia-automation/src/cua_sandbox/managed/delegation.rs",
+      "x-cognia-wire-omits": [
+        "ownerPrincipalId",
+        "accountBindingEpoch",
+        "accountBindingInstanceId",
+        "hostId",
+        "createdByPrincipalId"
+      ]
     },
     "ManagedDesktopAcceptanceRun": {
       "type": "object",
@@ -17020,7 +17093,25 @@
         "errorCode": { "type": ["string", "null"] },
         "createdAt": { "type": "integer" },
         "updatedAt": { "type": "integer" },
-        "endedAt": { "type": ["integer", "null"] }
+        "endedAt": {
+          "type": ["integer", "null"]
+        },
+        "criteria": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "description": {
+                "type": "string"
+              },
+              "screenshotRequired": {
+                "type": "boolean"
+              }
+            },
+            "required": ["description", "screenshotRequired"],
+            "additionalProperties": false
+          }
+        }
       },
       "required": [
         "acceptanceId",
@@ -17038,7 +17129,8 @@
         "errorCode",
         "createdAt",
         "updatedAt",
-        "endedAt"
+        "endedAt",
+        "criteria"
       ],
       "additionalProperties": false,
       "x-cognia-wire-source": "crates/cognia-automation/src/cua_sandbox/managed/acceptance.rs"
@@ -17064,7 +17156,7 @@
       },
       "required": ["templateId", "buildId", "imageDigest", "recipeRevision", "protocol"],
       "additionalProperties": false,
-      "x-cognia-wire-source": "crates/cognia-automation/src/cua_sandbox/managed/contracts.rs"
+      "x-cognia-wire-source": "crates/cognia-automation/src/cua_sandbox/managed/contracts.rs TemplateIdentity"
     },
     "PortSubjectKind": {
       "enum": ["registry", "desktop-session", "project-root"],
@@ -17551,6 +17643,17 @@
           "additionalProperties": false
         }
       ]
+    },
+    "PluginFrontendTrust": {
+      "type": "object",
+      "x-cognia-wire-source": "lib/plugin/lifecycle/host-frontend-trust.ts applyHostFrontendTrust: whether the Host runs the plugin's unsandboxed code, after the change when one was asked for.",
+      "required": ["trusted"],
+      "properties": {
+        "trusted": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
     },
     "PluginAgentCatalog": {
       "x-cognia-wire-source": "lib/plugin/agent-catalog/protocol.ts HostAgentCatalogAnswer: the tools and skills of the plugins running on the Host, or that the caller's revision is current.",
@@ -22519,6 +22622,12 @@
     "plugin_stop_js": {
       "$ref": "#/$defs/NullResult"
     },
+    "plugin_frontend_trust_get": {
+      "$ref": "#/$defs/PluginFrontendTrust"
+    },
+    "plugin_frontend_trust_set": {
+      "$ref": "#/$defs/PluginFrontendTrust"
+    },
     "plugin_uninstall": {
       "$ref": "#/$defs/NullResult"
     },
@@ -23902,6 +24011,36 @@
     },
     "workflow_create": {
       "$ref": "#/$defs/LegacyRecord"
+    },
+    "workflow_credential_delete": {
+      "$ref": "#/$defs/NullResult"
+    },
+    "workflow_credential_set": {
+      "$ref": "#/$defs/NullResult"
+    },
+    "workflow_credential_status": {
+      "type": "object",
+      "description": "The keys this Host holds among the ids asked about, and the site of each. Never a key.",
+      "required": ["credentials"],
+      "properties": {
+        "credentials": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "origin"],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "origin": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
     },
     "workflow_delete": {
       "$ref": "#/$defs/LegacyResult"

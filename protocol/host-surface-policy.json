@@ -338,6 +338,8 @@
     "skills_install_mirrored",
     "skills_install_native",
     "spawn_external_agent",
+    "ssh_exec_command",
+    "ssh_exec_job_start",
     "ssh_terminal_set_forward_enabled",
     "ssh_terminal_spawn",
     "ssh_terminal_write",
@@ -458,6 +460,10 @@
       "reason": "Observes or waits for an existing terminal/forward; does not create or write to a process."
     },
     {
+      "arm": "autostart_effective_status",
+      "reason": "Read-only status, capability, metadata or file-system query; no executable workload is launched by this target."
+    },
+    {
       "arm": "background_job_claim_delivery",
       "reason": "Updates settings, flow control, dimensions or an existing process state flag; does not launch or send executable input."
     },
@@ -538,6 +544,18 @@
       "reason": "Updates settings, flow control, dimensions or an existing process state flag; does not launch or send executable input."
     },
     {
+      "arm": "companion_terminal_share_list",
+      "reason": "ADR-0274: reads who one hosted terminal is shared with; no terminal is opened or written to."
+    },
+    {
+      "arm": "companion_terminal_share_revoke",
+      "reason": "ADR-0274: ends one device's share of one hosted terminal; it only takes access away."
+    },
+    {
+      "arm": "companion_terminal_share_set",
+      "reason": "ADR-0274: records one device's expiring share of an already hosted terminal; it opens no terminal and sends no input."
+    },
+    {
       "arm": "connectors_runtime_lease_acquire",
       "reason": "Updates the connector runtime ownership lease only; it does not instantiate the runtime (connectors/runtime-lease.ts)."
     },
@@ -552,6 +570,18 @@
     {
       "arm": "connectors_start_server",
       "reason": "Starts an observation/listener/controller task, not a user process, agent, PTY, workflow or plugin code."
+    },
+    {
+      "arm": "connectors_webhook_inbound_ack",
+      "reason": "Durable webhook inbox bookkeeping (connectors/webhook_ingress.rs): releases one admitted delivery; the hook substring in webhook does not denote code execution."
+    },
+    {
+      "arm": "connectors_webhook_inbound_claim",
+      "reason": "Durable webhook inbox bookkeeping (connectors/webhook_ingress.rs): moves one pending delivery to the connector runtime's admitted queue; the hook substring in webhook does not denote code execution."
+    },
+    {
+      "arm": "connectors_webhook_inbound_list",
+      "reason": "Durable webhook inbox bookkeeping (connectors/webhook_ingress.rs): lists pending and admitted deliveries; the hook substring in webhook does not denote code execution."
     },
     {
       "arm": "desktop_pick_session_start",
@@ -654,6 +684,14 @@
       "reason": "Stops, removes or cancels existing work/artifacts; does not start execution (cleanup remains available)."
     },
     {
+      "arm": "gateway_prepare_local_task",
+      "reason": "Mints a loopback-only local task ticket and starts an isolated transient loopback listener; never spawns user processes or mutates manual gateway config."
+    },
+    {
+      "arm": "gateway_release_local_task",
+      "reason": "Releases one generation-bound local task lease and stops the transient loopback listener when unused."
+    },
+    {
       "arm": "gateway_start",
       "reason": "Starts an observation/listener/controller task, not a user process, agent, PTY, workflow or plugin code."
     },
@@ -684,6 +722,10 @@
     {
       "arm": "list_managed_processes",
       "reason": "Read-only status, capability, metadata or file-system query; no executable workload is launched by this target."
+    },
+    {
+      "arm": "managed_hook_events",
+      "reason": "Reads which hook events a managed settings group covers for an agent; hooks run through the separately gated run_agent_hook."
     },
     {
       "arm": "mcp_server_status",
@@ -794,6 +836,10 @@
       "reason": "ADR-0260 \u00a78: paired clients read what this Host's start holds (this start's decision, the next one's, held plugins and a headless Host's Brain), trimmed; it changes nothing and runs no plugin, process or agent."
     },
     {
+      "arm": "region_picker_start",
+      "reason": "Opens the desktop's own overlay so a person can pick a screen region; not a user process, agent, PTY, workflow or plugin program."
+    },
+    {
       "arm": "scheduled_task_cancel_run",
       "reason": "Stops, removes or cancels existing work/artifacts; does not start execution (cleanup remains available)."
     },
@@ -844,6 +890,22 @@
     {
       "arm": "skills_uninstall_native",
       "reason": "Stops, removes or cancels existing work/artifacts; does not start execution (cleanup remains available)."
+    },
+    {
+      "arm": "ssh_exec_cancel",
+      "reason": "Stops, removes or cancels existing work/artifacts; does not start execution (cleanup remains available)."
+    },
+    {
+      "arm": "ssh_exec_job_list",
+      "reason": "Observes or waits for an existing remote job; does not start one or send it input."
+    },
+    {
+      "arm": "ssh_exec_job_read",
+      "reason": "Observes or waits for an existing remote job; does not start one or send it input."
+    },
+    {
+      "arm": "ssh_exec_job_wait",
+      "reason": "Observes or waits for an existing remote job; does not start one or send it input."
     },
     {
       "arm": "ssh_terminal_forward_status",

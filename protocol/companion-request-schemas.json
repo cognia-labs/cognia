@@ -18815,6 +18815,9 @@
         "generation": {
           "type": "string"
         },
+        "invocationId": {
+          "type": "string"
+        },
         "execution": {
           "type": "object",
           "required": [
@@ -24328,6 +24331,64 @@
         "draft": {
           "type": "object",
           "additionalProperties": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "workflow_credential_delete": {
+      "type": "object",
+      "required": [
+        "id"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^wfcred_[A-Za-z0-9_-]{16,64}$"
+        }
+      },
+      "additionalProperties": false
+    },
+    "workflow_credential_set": {
+      "type": "object",
+      "required": [
+        "id",
+        "value",
+        "origin"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^wfcred_[A-Za-z0-9_-]{16,64}$",
+          "description": "The reference the workflow's HTTP steps hold."
+        },
+        "value": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 65536,
+          "description": "The key, or `username:password` for basic authentication."
+        },
+        "origin": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048,
+          "description": "The only scheme, host and port the key is sent to."
+        }
+      },
+      "additionalProperties": false
+    },
+    "workflow_credential_status": {
+      "type": "object",
+      "required": [
+        "ids"
+      ],
+      "properties": {
+        "ids": {
+          "type": "array",
+          "maxItems": 256,
+          "items": {
+            "type": "string",
+            "pattern": "^wfcred_[A-Za-z0-9_-]{16,64}$"
+          }
         }
       },
       "additionalProperties": false
