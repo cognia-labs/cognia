@@ -268,13 +268,17 @@ replaces the parts of Phases 9 to 12 that disagree with it.
   after visible output, a tool call, an abort, a refusal or an error no other
   provider can cure. Each candidate gets its own key, headers, address and engine.
 - **A plan is never swapped for a bill unasked** (2026-12-27). Auto and the tiers
-  Cognia fills stay on the way of paying they started on. When their first choice is
-  a plan that is held up, metered candidates are left out (`keeps-plan`) and the turn
-  fails with `autoKeepsPlan`. An alias the person wrote may cross
-  (`RoutingPlan.mayChangePayer`), and the turn that starts to bill says so
+  Cognia fills stay on the way of paying they started on. Their first choice is what
+  the conversation is pinned to, or else what the strategy picks with every provider
+  up. When that is a plan that is held up, metered candidates are left out
+  (`keeps-plan`) and the turn fails with `autoKeepsPlan`. An alias the person wrote may
+  cross (`RoutingPlan.mayChangePayer`), and the turn says so once the key is asked
   (`billingStarted`). "Held up" means what routing knows before it asks: a refused
-  credential, an open breaker or a spent quota. The rule holds before the first
-  request and between attempts, in the app and in the Gateway.
+  credential, an open breaker, a spent quota or the latency limit of an alias entry. A
+  rate or budget limit only prefers another candidate and stops none that is alone, so
+  a plan over one is still asked when nothing but keys is left. A cost cap counts a
+  call on a plan as free. The rule holds before the first request and between attempts,
+  in the app, in the Gateway and for background calls.
 - **A refused credential is remembered** (2026-12-27). A 401, or an error that calls
   the key invalid, marks what the request signed in with: a saved key on its row
   (`refusedAt`), a sign-in, relay or sealed key in memory. Aliases and Auto pass over

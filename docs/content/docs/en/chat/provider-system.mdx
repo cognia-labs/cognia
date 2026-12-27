@@ -255,7 +255,7 @@ The data policy (allowed and excluded providers, local only) binds every model C
 
 When a call fails, the next candidate is tried only if the error can be cured by another provider, nothing was shown yet and no tool ran. Each candidate is sent with its own key, address, headers and engine.
 
-- **Who pays.** Auto and the tier aliases Cognia fills never move from a subscription to a metered key. While the subscription they would use cannot answer, the turn fails and says so. An alias of your own may list a key as the backup, and Cognia tells you when a turn starts to be billed per use.
+- **Who pays.** Auto and the tier aliases Cognia fills never move from a subscription to a metered key. While the subscription they would use cannot answer, the turn fails and says so. A request or budget limit that you set only prefers another provider, so a subscription over its limit is still used when nothing but a key is left. An alias of your own may list a key as the backup, and Cognia tells you when a turn starts to be billed per use.
 - **A refused key.** When a provider refuses a key or sign-in, Cognia remembers it until you replace the key, sign in again or a connection test passes. Aliases and Auto skip it and say which one needs you. A model you name yourself is still asked. The provider's page in Settings marks the refused key.
 
 The reply records the pair that answered, what was passed over and why. See [ADR-0043](../adr/0043-llm-provider-execution).

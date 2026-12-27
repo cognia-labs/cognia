@@ -509,13 +509,21 @@ The step is now one run of its Squad (`lib/squads/squad/plan-teammate-step.ts`):
 
 - It puts one task on the Squad's board, assigned to the member the step names, and
   starts the Squad for that task alone (`taskScope`) through the one launch of
-  ADR-0169. The board and Agent Runs show it, and stopping the plan stops it.
-- The task records the plan's run and step. A plan taken up again after a restart
-  waits for the run it had started, or takes the finished result, instead of doing the
-  work twice.
-- A Squad runs one thing at a time, so steps of one plan for the same Squad take
-  turns. A busy Squad is a failure that a later try can get past. A missing Squad or
-  member is not.
-- A refused launch leaves no task behind.
+  ADR-0169. The board and Agent Runs show it, and stopping the plan stops it. The
+  objective the Squad was given stays as it is.
+- The task records the plan and the step. A plan taken up again after a restart waits
+  for the run it had started, or takes the finished result, instead of doing the work
+  twice. After a pause the same task gets a new run.
+- A step that starts before the Squads have loaded waits for them. A missing Squad, a
+  member of another one and the lead, who takes no task, are refused for good.
+- A Squad runs one thing at a time. A step waits until the Squad's open run ends,
+  unless that run is itself waiting for the plan, which is refused.
+- A refused launch leaves no task behind. A task that was stopped or failed is
+  `cancelled` on the board, so the Squad's next run does not pick it up. Only the plan
+  tries it again.
+- When a person starts a parked run over, the step goes on with the new run.
+  `runSquadToEnd` does the same for workflow steps and scheduled Squads.
+- The board keeps what the member wrote. The plan gets what its own readers may read
+  of it (ADR-0243).
 
 This supersedes "reuses `dispatchTeammate`" in §1, §2 and P3.

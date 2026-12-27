@@ -117,9 +117,15 @@ out), `workflowEditorPerformanceTier` (chosen for one device's GPU), and
 default that named an alias arrived on a phone that had never heard of it. It is
 server-authoritative now. A paired client uses the Host's aliases, skips the models
 it has no key for and says why, and writes nothing into the list: no edit, no tier
-refresh, no cleanup when a provider is switched off there, no section reset and no
-profile import (`aliasesFollowHost`, `lib/ai/routing/alias-authority.ts`). A phone in
-standalone mode keeps its own list in its own database.
+refresh, no cleanup when a provider is switched off there, no section reset, no
+profile import and no restored backup (`aliasesFollowHost`,
+`lib/ai/routing/alias-authority.ts`). A phone in standalone mode keeps its own list in
+its own database.
+
+The default model pair stays shared, but only a deliberate choice of a default moves
+it: a key typed on a paired phone and an edit of a provider's row there run nothing on
+the Host. The first settings pull of each run starts from zero, because the watermark of
+the one settings row does not say which fields either side knew when it was read.
 
 ### D4 — Mirroring hangs off the persistence funnel, not off pages
 
