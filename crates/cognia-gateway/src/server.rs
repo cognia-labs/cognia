@@ -66,11 +66,12 @@ use super::count_tokens::estimate_input_tokens;
 use super::execute::{
     candidates_from_entries, count_tokens_url, embeddings_url, expand_for_ticket,
     is_executable_provider, record_key_success, resolve_candidates, rewrite_model,
-    strip_request_fields, systemone_url, Candidate, KeyRotationMap, SseDeframer,
+    strip_request_fields, systemone_url, within_billing, Candidate, KeyRotationMap, SseDeframer,
 };
 use super::keyed_rate_limit::KeyedRateLimiter;
+use super::request_profile::RequestProfile;
 use super::session_key::derive_session_id;
-use super::snapshot::{AliasSnapshot, RoutingSnapshot};
+use super::snapshot::RoutingSnapshot;
 use super::translate::errors::{error_body, InboundFormat};
 use super::translate::responses as responses_translate;
 use super::translate::stream::{
@@ -719,6 +720,20 @@ pub async fn spawn_server(
     .await
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct ServerSpawnOptions {
+    /// Persist API key quota/last-used counters on the 60s flush cadence.
+    /// Isolated local task listeners pass `false` because they carry an empty
+    /// API key ring and must never overwrite the user's persisted manual keys.
+    pub persist_keys: bool,
+}
+
+impl Default for ServerSpawnOptions {
+    fn default() -> Self {
+        Self { persist_keys: true }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn spawn_server_with_account(
     account: Arc<RwLock<crate::GatewayAccountContext>>,
@@ -736,6 +751,46 @@ pub async fn spawn_server_with_account(
     tickets: Arc<RouteTicketRegistry>,
     leases: Arc<CredentialLeaseMap>,
     runs: crate::runs::RunsState,
+) -> Result<ServerHandle, GatewayError> {
+    spawn_server_with_options(
+        account,
+        account_changes,
+        host,
+        config,
+        keys,
+        snapshot,
+        decisions,
+        key_rotation,
+        route_planner,
+        key_cooldown,
+        concurrency,
+        on_request,
+        tickets,
+        leases,
+        runs,
+        ServerSpawnOptions::default(),
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn spawn_server_with_options(
+    account: Arc<RwLock<crate::GatewayAccountContext>>,
+    account_changes: Arc<tokio::sync::watch::Sender<u64>>,
+    host: Arc<dyn GatewayHost>,
+    config: Arc<RwLock<GatewayConfig>>,
+    keys: Arc<RwLock<Vec<GatewayApiKey>>>,
+    snapshot: Arc<RwLock<Option<RoutingSnapshot>>>,
+    decisions: Arc<DecisionRegistry>,
+    key_rotation: Arc<KeyRotationMap>,
+    route_planner: Arc<crate::route_planner::RoutePlannerState>,
+    key_cooldown: Arc<KeyCooldownMap>,
+    concurrency: Arc<ConcurrencyLimiter>,
+    on_request: Arc<dyn RequestObserver>,
+    tickets: Arc<RouteTicketRegistry>,
+    leases: Arc<CredentialLeaseMap>,
+    runs: crate::runs::RunsState,
+    options: ServerSpawnOptions,
 ) -> Result<ServerHandle, GatewayError> {
     // Snapshot the bind-time config (these apply only on start). The handle
     // keeps this copy so a later edit is reported as pending a restart.
@@ -819,7 +874,9 @@ pub async fn spawn_server_with_account(
         loop {
             tokio::select! {
                 _ = interval.tick() => {
-                    let _ = api_keys::save_keys(&flush_keys.read());
+                    if options.persist_keys {
+                        let _ = api_keys::save_keys(&flush_keys.read());
+                    }
                     // Ticket budget counters ride the same cadence: never a
                     // disk write per request.
                     flush_tickets.sweep_expired(chrono::Utc::now().timestamp_millis());
@@ -1037,6 +1094,8 @@ async fn run_upstream_probe(state: &AppState, model: &str) -> UpstreamProbeOutco
     let candidates = expand_gateway_pools(
         state,
         &cfg,
+        &snapshot,
+        model,
         route_candidates(state, &snapshot, &cfg, model, &Value::Null, "gateway-probe").await,
         now_ms,
         None,
@@ -1050,7 +1109,9 @@ async fn run_upstream_probe(state: &AppState, model: &str) -> UpstreamProbeOutco
         // A probe is a real (billable) upstream call, so it counts toward the
         // in-flight tally that now drives least-busy routing — otherwise a
         // self-check would be invisible to the very decisions it runs beside.
-        let _in_flight = state.in_flight.enter(source_provider_id(candidate));
+        let _in_flight = state
+            .in_flight
+            .enter(source_provider_id(candidate), &candidate.model_id);
         let (ok, status, error) = probe_candidate(state, &cfg, candidate).await;
         results.push(UpstreamProbeResult {
             provider_id: source_provider_id(candidate).to_string(),
@@ -2225,21 +2286,11 @@ fn listable_models(
     hide_raw_provider_models: bool,
     visible: &dyn Fn(&str) -> bool,
 ) -> Vec<Value> {
-    // An alias is executable if ANY of its entries points at an enabled provider
-    // the gateway can drive (executable protocol and a base URL). Deliberately not `resolve_candidates`:
-    // that clones every matching `ProviderSnapshot` — credentials included —
-    // onto the heap just to answer a yes/no, once per alias per request.
-    let alias_is_executable = |alias: &AliasSnapshot| -> bool {
-        alias.entries.iter().any(|entry| {
-            snapshot
-                .provider(&entry.provider_id)
-                .is_some_and(is_executable_provider)
-        })
-    };
-
     let mut data: Vec<Value> = Vec::new();
     for alias in &snapshot.aliases {
-        if visible(&alias.alias) && alias_is_executable(alias) {
+        // Not `resolve_candidates`: that clones every matching provider,
+        // credentials included, to answer a yes or no.
+        if visible(&alias.alias) && crate::route_planner::alias_is_servable(snapshot, alias) {
             data.push(json!({
                 "id": alias.alias,
                 "object": "model",
@@ -2249,7 +2300,10 @@ fn listable_models(
     }
     if !hide_raw_provider_models {
         for provider in &snapshot.providers {
-            if !provider.enabled || !is_executable_provider(provider) {
+            if !provider.enabled
+                || !is_executable_provider(provider)
+                || !snapshot.may_choose(&provider.id, None, false)
+            {
                 continue;
             }
             for model in &provider.models {
@@ -2608,7 +2662,7 @@ async fn anthropic_count_tokens_inner(
         Err(err) => {
             let message = format!("connect error: {err}");
             emit_outcome_with_meta(
-                state.host.as_ref(),
+                &state,
                 &candidate,
                 false,
                 started,
@@ -2845,7 +2899,7 @@ async fn openai_embeddings_inner(
     });
     let candidates = match &ticket {
         Some(ticket) => expand_for_ticket(
-            base,
+            within_billing(ticket.may_change_payer, base),
             ticket.credential_affinity,
             &state.leases,
             lease_scope.as_deref().expect("ticket scope"),
@@ -2856,6 +2910,8 @@ async fn openai_embeddings_inner(
         None => expand_gateway_pools(
             &state,
             &cfg,
+            &snapshot,
+            &model,
             base,
             now_ms,
             Some(&format!(
@@ -2877,7 +2933,14 @@ async fn openai_embeddings_inner(
             format,
             status,
             "invalid_request_error",
-            &format!("embeddings model \"{model}\" matches no enabled OpenAI-compatible provider"),
+            &no_candidate_message(
+                &snapshot,
+                &model,
+                &body,
+                format!(
+                    "embeddings model \"{model}\" matches no enabled OpenAI-compatible provider"
+                ),
+            ),
             Some(&model),
         );
         return with_retry_after(
@@ -2887,7 +2950,7 @@ async fn openai_embeddings_inner(
     }
 
     let mut failures: Vec<String> = Vec::new();
-    let attempt_limit = route_attempt_limit(&cfg, &snapshot, candidates.len());
+    let candidates = attempts_of(&cfg, &snapshot, candidates);
     let mut retry_wait_remaining_ms = cfg.max_retry_wait_ms;
     // ADR-0188: embeddings are proxied model calls like any other, so with
     // `gatewayPassthroughLedger` on each upstream attempt is reserved before it
@@ -2902,7 +2965,7 @@ async fn openai_embeddings_inner(
         crate::passthrough_ledger::LedgerHeader::Bypassed("surface_off".to_string());
     let mut ledger_run_id: Option<String> = None;
     let mut attempts_made: usize = 0;
-    for (attempt_index, candidate) in candidates.iter().take(attempt_limit).enumerate() {
+    for (attempt_index, candidate) in candidates.iter().enumerate() {
         let started = Instant::now();
 
         // W1.2: per-upstream-key cap for THIS attempt; released when the loop
@@ -2926,7 +2989,9 @@ async fn openai_embeddings_inner(
             }
         };
         // Counted whether or not a cap is set — this is the least-busy signal.
-        let _in_flight = state.in_flight.enter(source_provider_id(candidate));
+        let _in_flight = state
+            .in_flight
+            .enter(source_provider_id(candidate), &candidate.model_id);
 
         let mut upstream_body = rewrite_model(&body, &candidate.model_id);
         upstream_body =
@@ -2981,7 +3046,7 @@ async fn openai_embeddings_inner(
 
         // Reserved here and nowhere earlier: every bail above this line sent
         // nothing, so there is nothing to settle for them.
-        let has_more_candidates = attempt_index + 1 < attempt_limit;
+        let has_more_candidates = attempt_index + 1 < candidates.len();
         let reservation = crate::passthrough_ledger::reserve(
             ledger_bridge.clone(),
             ledger_enabled,
@@ -3044,7 +3109,7 @@ async fn openai_embeddings_inner(
                 // stores as chat. `session_id` is None: embeddings must never
                 // pin a chat session's affinity (same rule as /v1/responses).
                 emit_outcome_with_meta(
-                    state.host.as_ref(),
+                    &state,
                     candidate,
                     false,
                     started,
@@ -3062,7 +3127,7 @@ async fn openai_embeddings_inner(
                     attempt_index,
                     None,
                     &mut retry_wait_remaining_ms,
-                    attempt_index + 1 < attempt_limit,
+                    attempt_index + 1 < candidates.len(),
                 )
                 .await;
                 failures.push(format!("{}: {message}", candidate.provider.id));
@@ -3115,7 +3180,7 @@ async fn openai_embeddings_inner(
             // Forward the cooldown window so the renderer breaker gets the same
             // dynamic backoff the chat path already feeds it.
             emit_outcome_with_meta(
-                state.host.as_ref(),
+                &state,
                 candidate,
                 false,
                 started,
@@ -3134,7 +3199,7 @@ async fn openai_embeddings_inner(
                     attempt_index,
                     retry_after_ms,
                     &mut retry_wait_remaining_ms,
-                    attempt_index + 1 < attempt_limit,
+                    attempt_index + 1 < candidates.len(),
                 )
                 .await;
                 failures.push(format!("{}: {message}", candidate.provider.id));
@@ -3176,7 +3241,7 @@ async fn openai_embeddings_inner(
                     true,
                 );
                 emit_outcome_with_meta(
-                    state.host.as_ref(),
+                    &state,
                     candidate,
                     false,
                     started,
@@ -3243,7 +3308,7 @@ async fn openai_embeddings_inner(
             true,
         );
         emit_outcome_with_meta(
-            state.host.as_ref(),
+            &state,
             candidate,
             true,
             started,
@@ -3489,7 +3554,7 @@ async fn systemone_decisions_inner(
     });
     let candidates = match &ticket {
         Some(ticket) => expand_for_ticket(
-            base,
+            within_billing(ticket.may_change_payer, base),
             ticket.credential_affinity,
             &state.leases,
             lease_scope.as_deref().expect("ticket scope"),
@@ -3500,6 +3565,8 @@ async fn systemone_decisions_inner(
         None => expand_gateway_pools(
             &state,
             &cfg,
+            &snapshot,
+            &model,
             base,
             now_ms,
             Some(&format!(
@@ -3521,7 +3588,12 @@ async fn systemone_decisions_inner(
             format,
             status,
             "invalid_request_error",
-            &format!("SystemOne model \"{model}\" matches no enabled SystemOne or OpenAI-compatible provider"),
+            &no_candidate_message(
+                &snapshot,
+                &model,
+                &body,
+                format!("SystemOne model \"{model}\" matches no enabled SystemOne or OpenAI-compatible provider"),
+            ),
             Some(&model),
         );
         return (
@@ -3534,7 +3606,7 @@ async fn systemone_decisions_inner(
     }
 
     let mut failures: Vec<String> = Vec::new();
-    let attempt_limit = route_attempt_limit(&cfg, &snapshot, candidates.len());
+    let candidates = attempts_of(&cfg, &snapshot, candidates);
     let mut retry_wait_remaining_ms = cfg.max_retry_wait_ms;
     let ledger_enabled =
         state.runs.passthrough_ledger_enabled() && !privacy::is_internal(&state, &ctx);
@@ -3545,7 +3617,7 @@ async fn systemone_decisions_inner(
     let mut ledger_run_id: Option<String> = None;
     let mut attempts_made: usize = 0;
 
-    for (attempt_index, candidate) in candidates.iter().take(attempt_limit).enumerate() {
+    for (attempt_index, candidate) in candidates.iter().enumerate() {
         let started = Instant::now();
         let _up_slot = match state
             .concurrency
@@ -3565,7 +3637,9 @@ async fn systemone_decisions_inner(
                 continue;
             }
         };
-        let _in_flight = state.in_flight.enter(source_provider_id(candidate));
+        let _in_flight = state
+            .in_flight
+            .enter(source_provider_id(candidate), &candidate.model_id);
 
         let mut upstream_body = rewrite_model(&body, &candidate.model_id);
         upstream_body =
@@ -3621,7 +3695,7 @@ async fn systemone_decisions_inner(
         }
         req = forward_semantic_headers(req, candidate, &ctx.inbound_headers, false);
 
-        let has_more_candidates = attempt_index + 1 < attempt_limit;
+        let has_more_candidates = attempt_index + 1 < candidates.len();
         let reservation = crate::passthrough_ledger::reserve(
             ledger_bridge.clone(),
             ledger_enabled,
@@ -3683,7 +3757,7 @@ async fn systemone_decisions_inner(
                     !has_more_candidates,
                 );
                 emit_outcome_with_meta(
-                    state.host.as_ref(),
+                    &state,
                     candidate,
                     false,
                     started,
@@ -3701,7 +3775,7 @@ async fn systemone_decisions_inner(
                     attempt_index,
                     None,
                     &mut retry_wait_remaining_ms,
-                    attempt_index + 1 < attempt_limit,
+                    attempt_index + 1 < candidates.len(),
                 )
                 .await;
                 failures.push(format!("{}: {message}", candidate.provider.id));
@@ -3745,7 +3819,7 @@ async fn systemone_decisions_inner(
                 !(will_retry && has_more_candidates),
             );
             emit_outcome_with_meta(
-                state.host.as_ref(),
+                &state,
                 candidate,
                 false,
                 started,
@@ -3764,7 +3838,7 @@ async fn systemone_decisions_inner(
                     attempt_index,
                     retry_after_ms,
                     &mut retry_wait_remaining_ms,
-                    attempt_index + 1 < attempt_limit,
+                    attempt_index + 1 < candidates.len(),
                 )
                 .await;
                 failures.push(format!("{}: {message}", candidate.provider.id));
@@ -3803,7 +3877,7 @@ async fn systemone_decisions_inner(
                     true,
                 );
                 emit_outcome_with_meta(
-                    state.host.as_ref(),
+                    &state,
                     candidate,
                     false,
                     started,
@@ -3867,7 +3941,7 @@ async fn systemone_decisions_inner(
                 true,
             );
             emit_outcome_with_meta(
-                state.host.as_ref(),
+                &state,
                 candidate,
                 false,
                 started,
@@ -3947,7 +4021,7 @@ async fn systemone_decisions_inner(
             true,
         );
         emit_outcome_with_meta(
-            state.host.as_ref(),
+            &state,
             candidate,
             true,
             started,
@@ -4958,13 +5032,20 @@ fn source_provider_id(candidate: &Candidate) -> &str {
         .unwrap_or(&candidate.provider.id)
 }
 
+/// What a request for `model` may try, by who pays and which keys are ready.
 fn expand_gateway_pools(
     state: &AppState,
     cfg: &GatewayConfig,
-    mut candidates: Vec<Candidate>,
+    snapshot: &RoutingSnapshot,
+    model: &str,
+    candidates: Vec<Candidate>,
     now_ms: i64,
     affinity_scope: Option<&str>,
 ) -> Vec<Candidate> {
+    let mut candidates = within_billing(
+        crate::route_planner::may_change_payer(snapshot, model),
+        candidates,
+    );
     candidates.retain_mut(|candidate| {
         let source = candidate
             .provider
@@ -5062,13 +5143,47 @@ fn with_retry_after(mut response: Response, retry_after_ms: Option<i64>) -> Resp
     response
 }
 
-fn route_attempt_limit(cfg: &GatewayConfig, snapshot: &RoutingSnapshot, available: usize) -> usize {
-    let configured = cfg.attempt_budget(available);
-    snapshot
+/// The candidates to walk: the first deployment and the fallbacks the routing
+/// settings allow after it, within this gateway's own attempt cap. A further
+/// key of the same deployment is not a fallback.
+fn attempts_of(
+    cfg: &GatewayConfig,
+    snapshot: &RoutingSnapshot,
+    mut candidates: Vec<Candidate>,
+) -> Vec<Candidate> {
+    let allowed = snapshot
         .routing_policy
         .as_ref()
-        .map(|policy| configured.min(policy.max_fallback_attempts.max(1) as usize))
-        .unwrap_or(configured)
+        .map_or(candidates.len(), |policy| {
+            let limit = policy.max_fallback_attempts as usize + 1;
+            let mut deployments = std::collections::HashSet::new();
+            candidates
+                .iter()
+                .take_while(|candidate| {
+                    deployments.insert((&candidate.provider.id, &candidate.model_id));
+                    deployments.len() <= limit
+                })
+                .count()
+        });
+    candidates.truncate(cfg.attempt_budget(allowed));
+    candidates
+}
+
+/// What to answer when nothing can serve `model`. `fallback` covers every other
+/// reason.
+fn no_candidate_message(
+    snapshot: &RoutingSnapshot,
+    model: &str,
+    body: &Value,
+    fallback: String,
+) -> String {
+    if crate::route_planner::blocked_by_data_policy(snapshot, model, body) {
+        format!(
+            "the data policy of this gateway allows no provider that serves \"{model}\". Name provider:model to choose one yourself"
+        )
+    } else {
+        fallback
+    }
 }
 
 async fn wait_before_retry(
@@ -5104,21 +5219,18 @@ async fn route_candidates(
     body: &Value,
     session_id: &str,
 ) -> Vec<Candidate> {
-    if cfg.gateway_local_routing_v2 && snapshot.routing_policy.is_some() {
-        return crate::route_planner::plan_candidates(
-            snapshot,
-            model,
-            body,
-            &state.route_planner,
-            &state.in_flight.snapshot(),
-        );
-    }
     if !cfg.gateway_local_routing_v2 {
         if let Some(candidates) = live_decision(state, snapshot, model, body, session_id).await {
             return candidates;
         }
     }
-    resolve_candidates(snapshot, model)
+    crate::route_planner::plan_candidates(
+        snapshot,
+        model,
+        body,
+        &state.route_planner,
+        &state.in_flight,
+    )
 }
 
 /// Ask the renderer for a live routing decision (full engine).
@@ -5129,42 +5241,23 @@ async fn live_decision(
     body: &Value,
     session_id: &str,
 ) -> Option<Vec<Candidate>> {
+    if !state.host.supports_live_decisions() {
+        return None;
+    }
     let request_id = format!("gwd_{}", uuid::Uuid::new_v4().simple());
     let (tx, rx) = oneshot::channel::<Vec<super::snapshot::SnapshotEntry>>();
     state.decisions.lock().insert(request_id.clone(), tx);
 
-    let prompt_text = body["messages"]
-        .as_array()
-        .and_then(|m| m.iter().rev().find(|msg| msg["role"] == "user"))
-        .and_then(|msg| match &msg["content"] {
-            Value::String(s) => Some(s.clone()),
-            Value::Array(parts) => Some(
-                parts
-                    .iter()
-                    .filter_map(|p| p["text"].as_str())
-                    .collect::<Vec<_>>()
-                    .join(" "),
-            ),
-            _ => None,
-        });
-
-    if !state.host.supports_live_decisions() {
-        return None;
-    }
-    let emitted = state.host.emit(
-        DECIDE_EVENT,
-        json!({
-            "requestId": request_id,
-            "model": model,
-            "promptText": prompt_text,
-            "sessionId": session_id,
-            // W1.2b: gateway-generated load, per provider. This runs BEFORE the
-            // candidate walk, so the snapshot is exactly "what other requests
-            // are in flight" — the signal the renderer's least-busy strategy
-            // otherwise reads as a constant zero for gateway traffic.
-            "inFlight": state.in_flight.snapshot(),
-        }),
-    );
+    let mut request = RequestProfile::from_body(body).routing_request();
+    request["requestId"] = json!(request_id);
+    request["model"] = json!(model);
+    request["sessionId"] = json!(session_id);
+    // W1.2b: gateway-generated load, per provider. This runs BEFORE the
+    // candidate walk, so the snapshot is exactly "what other requests
+    // are in flight" — the signal the renderer's least-busy strategy
+    // otherwise reads as a constant zero for gateway traffic.
+    request["inFlight"] = json!(state.in_flight.snapshot());
+    let emitted = state.host.emit(DECIDE_EVENT, request);
     if !emitted {
         state.decisions.lock().remove(&request_id);
         return None;
@@ -5312,7 +5405,7 @@ impl Drop for AttemptSendCancelGuard {
             true,
         );
         emit_outcome_with_meta(
-            self.state.host.as_ref(),
+            &self.state,
             &self.candidate,
             true,
             self.started,
@@ -5550,71 +5643,37 @@ async fn handle_chat_once_inner(
         }
     };
 
-    let candidates = if let Some(t) = &ticket {
+    let base = match &ticket {
         // Frozen walk: ONLY the ticket's candidates, joined against the live
         // snapshot by deployment id. A global alias update cannot change this
         // set; a candidate whose deployment vanished is skipped, and zero
         // servable candidates is a 503 (gateway-generated — legitimate here).
-        let base = ticket_base_candidates(&snapshot, t, resolved.as_deref(), Some(&model));
-        if base.is_empty() {
-            return logged_error(
-                &state,
-                &ctx,
-                format,
-                StatusCode::SERVICE_UNAVAILABLE,
-                "overloaded_error",
-                "no ticket candidate is servable by the current snapshot",
-                Some(&model),
-            );
+        Some(ticket) => {
+            ticket_base_candidates(&snapshot, ticket, resolved.as_deref(), Some(&model))
         }
-        let lease_scope = super::execute::ticket_lease_scope(
-            t,
+        None => route_candidates(&state, &snapshot, &cfg, &model, &body, &session_id).await,
+    };
+    if ticket.is_some() && base.is_empty() {
+        return logged_error(
+            &state,
+            &ctx,
+            format,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "overloaded_error",
+            "no ticket candidate is servable by the current snapshot",
+            Some(&model),
+        );
+    }
+    let lease_scope = ticket.as_ref().map(|ticket| {
+        super::execute::ticket_lease_scope(
+            ticket,
             base[0]
                 .provider
                 .deployment_id
                 .as_deref()
                 .unwrap_or(&base[0].provider.id),
-        );
-        expand_for_ticket(
-            base,
-            t.credential_affinity,
-            &state.leases,
-            &lease_scope,
-            &state.key_rotation,
-            &state.key_cooldown,
-            now_ms,
         )
-    } else {
-        expand_gateway_pools(
-            &state,
-            &cfg,
-            route_candidates(&state, &snapshot, &cfg, &model, &body, &session_id).await,
-            now_ms,
-            Some(&session_id),
-        )
-    };
-    if candidates.is_empty() {
-        let status = if crate::route_planner::model_is_known(&snapshot, &model) {
-            StatusCode::SERVICE_UNAVAILABLE
-        } else {
-            StatusCode::NOT_FOUND
-        };
-        let response = logged_error(
-            &state,
-            &ctx,
-            format,
-            status,
-            "invalid_request_error",
-            &format!(
-                "model \"{model}\" matches no alias, provider:model, or enabled provider model"
-            ),
-            Some(&model),
-        );
-        return with_retry_after(
-            response,
-            route_retry_after_ms(&snapshot, &state.key_cooldown, &model, now_ms),
-        );
-    }
+    });
 
     let serves_natively = |c: &Candidate| {
         c.provider.protocol == format.protocol_name()
@@ -5623,11 +5682,11 @@ async fn handle_chat_once_inner(
     // Why the candidates that need translation were left out: the first
     // entries of the error when every candidate that was tried fails.
     let mut failures: Vec<String> = Vec::new();
-    let (candidates, ir) = if candidates.iter().all(serves_natively) {
-        (candidates, None)
+    let (base, ir) = if base.iter().all(serves_natively) {
+        (base, None)
     } else {
         match request_to_ir(format, &body) {
-            Ok(ir) => (candidates, Some(ir)),
+            Ok(ir) => (base, Some(ir)),
             // Review F14: a request the IR cannot carry is refused only when
             // no candidate takes it as it is. It used to be refused outright
             // whenever any candidate needed translation, so adding a
@@ -5635,7 +5694,7 @@ async fn handle_chat_once_inner(
             // primary that served them.
             Err(err) => {
                 let (native, translated): (Vec<_>, Vec<_>) =
-                    candidates.into_iter().partition(serves_natively);
+                    base.into_iter().partition(serves_natively);
                 if native.is_empty() {
                     return logged_error(
                         &state,
@@ -5661,6 +5720,54 @@ async fn handle_chat_once_inner(
         }
     };
 
+    let candidates = match &ticket {
+        Some(ticket) => expand_for_ticket(
+            within_billing(ticket.may_change_payer, base),
+            ticket.credential_affinity,
+            &state.leases,
+            lease_scope.as_deref().expect("ticket scope"),
+            &state.key_rotation,
+            &state.key_cooldown,
+            now_ms,
+        ),
+        None => expand_gateway_pools(
+            &state,
+            &cfg,
+            &snapshot,
+            &model,
+            base,
+            now_ms,
+            Some(&session_id),
+        ),
+    };
+    if candidates.is_empty() {
+        let status = if crate::route_planner::model_is_known(&snapshot, &model) {
+            StatusCode::SERVICE_UNAVAILABLE
+        } else {
+            StatusCode::NOT_FOUND
+        };
+        let response = logged_error(
+            &state,
+            &ctx,
+            format,
+            status,
+            "invalid_request_error",
+            &no_candidate_message(
+                &snapshot,
+                &model,
+                &body,
+                format!(
+                    "model \"{model}\" matches no alias, provider:model, or enabled provider model"
+                ),
+            ),
+            Some(&model),
+        );
+        return with_retry_after(
+            response,
+            route_retry_after_ms(&snapshot, &state.key_cooldown, &model, now_ms),
+        );
+    }
+
     // ADR-0090: cross-protocol translation may drop/merge fields — surface
     // every recorded loss as a trace event (never in response bodies).
     if let Some(ir) = &ir {
@@ -5672,7 +5779,7 @@ async fn handle_chat_once_inner(
         }
     }
 
-    let attempt_limit = route_attempt_limit(&cfg, &snapshot, candidates.len());
+    let candidates = attempts_of(&cfg, &snapshot, candidates);
     let mut retry_wait_remaining_ms = cfg.max_retry_wait_ms;
     // ADR-0188: with `gatewayPassthroughLedger` on, every upstream attempt is
     // reserved before it is sent and settled from the usage this handler already
@@ -5689,7 +5796,7 @@ async fn handle_chat_once_inner(
         crate::passthrough_ledger::LedgerHeader::Bypassed("surface_off".to_string());
     let mut ledger_run_id: Option<String> = None;
     let mut attempts_made: usize = 0;
-    for (attempt_index, candidate) in candidates.iter().take(attempt_limit).enumerate() {
+    for (attempt_index, candidate) in candidates.iter().enumerate() {
         let started = Instant::now();
 
         // W1.2: per-upstream-key in-flight cap for THIS attempt. On failover the
@@ -5720,7 +5827,9 @@ async fn handle_chat_once_inner(
         };
         // Counted whether or not a cap is set. Tracks `up_slot`'s lifetime
         // exactly — including the move into the streaming task below.
-        let in_flight = state.in_flight.enter(source_provider_id(candidate));
+        let in_flight = state
+            .in_flight
+            .enter(source_provider_id(candidate), &candidate.model_id);
 
         let passthrough = candidate.provider.protocol == format.protocol_name()
             || (format == InboundFormat::Gemini && candidate.provider.protocol == "gemini");
@@ -5908,7 +6017,7 @@ async fn handle_chat_once_inner(
 
         // Reserved here and nowhere earlier: every bail above this line sent
         // nothing, so there is nothing to settle for them.
-        let has_more_candidates = attempt_index + 1 < attempt_limit;
+        let has_more_candidates = attempt_index + 1 < candidates.len();
         let reservation = crate::passthrough_ledger::reserve(
             ledger_bridge.clone(),
             ledger_enabled,
@@ -6066,7 +6175,7 @@ async fn handle_chat_once_inner(
                     !has_more_candidates,
                 );
                 emit_outcome_with_meta(
-                    state.host.as_ref(),
+                    &state,
                     candidate,
                     false,
                     started,
@@ -6087,7 +6196,7 @@ async fn handle_chat_once_inner(
                     attempt_index,
                     None,
                     &mut retry_wait_remaining_ms,
-                    attempt_index + 1 < attempt_limit,
+                    attempt_index + 1 < candidates.len(),
                 )
                 .await;
                 failures.push(format!("{}: {message}", candidate.provider.id));
@@ -6136,7 +6245,7 @@ async fn handle_chat_once_inner(
                 !(will_retry && has_more_candidates),
             );
             emit_outcome_with_meta(
-                state.host.as_ref(),
+                &state,
                 candidate,
                 false,
                 started,
@@ -6164,7 +6273,7 @@ async fn handle_chat_once_inner(
                     attempt_index,
                     retry_after_ms,
                     &mut retry_wait_remaining_ms,
-                    attempt_index + 1 < attempt_limit,
+                    attempt_index + 1 < candidates.len(),
                 )
                 .await;
                 failures.push(format!("{}: {message}", candidate.provider.id));
@@ -6433,7 +6542,7 @@ async fn buffered_response(
                 true,
             );
             emit_outcome_with_meta(
-                state.host.as_ref(),
+                &state,
                 candidate,
                 false,
                 started,
@@ -6482,7 +6591,7 @@ async fn buffered_response(
             true,
         );
         emit_outcome_with_meta(
-            state.host.as_ref(),
+            &state,
             candidate,
             true,
             started,
@@ -6533,7 +6642,7 @@ async fn buffered_response(
                 true,
             );
             emit_outcome_with_meta(
-                state.host.as_ref(),
+                &state,
                 candidate,
                 true,
                 started,
@@ -6574,7 +6683,7 @@ async fn buffered_response(
                 true,
             );
             emit_outcome_with_meta(
-                state.host.as_ref(),
+                &state,
                 candidate,
                 false,
                 started,
@@ -6793,7 +6902,7 @@ async fn stream_response(
                 true,
             );
             emit_outcome_with_meta(
-                task_state.host.as_ref(),
+                &task_state,
                 &candidate,
                 !is_error,
                 started,
@@ -6945,7 +7054,7 @@ async fn stream_response(
             true,
         );
         emit_outcome_with_meta(
-            task_state.host.as_ref(),
+            &task_state,
             &candidate,
             !is_error,
             started,
@@ -7043,7 +7152,7 @@ fn safe_upstream_response_headers(upstream: &reqwest::header::HeaderMap) -> Vec<
 
 #[allow(clippy::too_many_arguments)]
 fn emit_outcome_with_meta(
-    host: &dyn GatewayHost,
+    state: &AppState,
     candidate: &Candidate,
     ok: bool,
     started: Instant,
@@ -7056,6 +7165,14 @@ fn emit_outcome_with_meta(
     attempt_index: Option<usize>,
     cancelled: bool,
 ) {
+    let (input_tokens, output_tokens) = usage.unwrap_or_default();
+    state.route_planner.record_use(
+        source_provider_id(candidate),
+        input_tokens
+            .unwrap_or(0)
+            .saturating_add(output_tokens.unwrap_or(0)),
+        chrono::Utc::now().timestamp_millis(),
+    );
     let mut payload = with_outcome_identity(
         outcome_payload(
             candidate,
@@ -7078,7 +7195,7 @@ fn emit_outcome_with_meta(
     if cancelled {
         payload["cancelled"] = json!(true);
     }
-    let _ = host.emit(REQUEST_OUTCOME_EVENT, payload);
+    let _ = state.host.emit(REQUEST_OUTCOME_EVENT, payload);
 }
 
 /// Stamp an outcome with the request it answers and whether its usage is the
@@ -8448,6 +8565,113 @@ mod tests {
     }
 
     #[test]
+    fn the_data_policy_hides_what_it_forbids_and_the_answer_says_so() {
+        let mut snapshot = models_snapshot();
+        snapshot.routing_policy = Some(
+            serde_json::from_value(serde_json::json!({
+                "schemaVersion": 2,
+                "policyRevision": "p1",
+                "auto": { "modelId": "auto", "strategy": "reliability" },
+                "maxFallbackAttempts": 3,
+                "dataPolicy": { "locality": "any", "excludedProviderIds": ["groq"] }
+            }))
+            .unwrap(),
+        );
+        let ids = listed_ids(&listable_models(&snapshot, false, &|_| true));
+        assert!(!ids.contains(&"fast".to_string()));
+        assert!(!ids.contains(&"llama-3.3-70b".to_string()));
+
+        let answer = |model: &str| {
+            no_candidate_message(&snapshot, model, &Value::Null, "nothing serves it".into())
+        };
+        assert!(answer("fast").contains("data policy"));
+        assert!(answer("llama-3.3-70b").contains("provider:model"));
+        assert_eq!(answer("ghost"), "nothing serves it");
+    }
+
+    #[test]
+    fn the_fallback_setting_counts_deployments_not_keys() {
+        let mut snapshot: RoutingSnapshot = serde_json::from_value(serde_json::json!({
+            "providers": [
+                { "id": "a", "protocol": "openai", "baseUrl": "https://a/v1", "enabled": true },
+                { "id": "b", "protocol": "openai", "baseUrl": "https://b/v1", "enabled": true },
+                { "id": "c", "protocol": "openai", "baseUrl": "https://c/v1", "enabled": true }
+            ],
+            "routingPolicy": {
+                "schemaVersion": 2,
+                "policyRevision": "p1",
+                "auto": { "modelId": "auto", "strategy": "reliability" },
+                "maxFallbackAttempts": 1
+            },
+            "generatedAtMs": 1
+        }))
+        .unwrap();
+        let of = |id: &str| resolve_candidates(&snapshot, &format!("{id}:m")).remove(0);
+        // Two keys of `a`, then one of each other provider.
+        let candidates = [of("a"), of("a"), of("b"), of("c")];
+        let mut cfg = GatewayConfig::default();
+        let attempts = |cfg: &GatewayConfig, snapshot: &RoutingSnapshot| {
+            attempts_of(cfg, snapshot, candidates.to_vec()).len()
+        };
+        assert_eq!(attempts(&cfg, &snapshot), 3);
+        cfg.max_retries = 2;
+        assert_eq!(attempts(&cfg, &snapshot), 2);
+        cfg.max_retries = 0;
+        let policy = snapshot.routing_policy.as_mut().unwrap();
+        policy.max_fallback_attempts = 0;
+        assert_eq!(attempts(&cfg, &snapshot), 2);
+        snapshot.routing_policy = None;
+        assert_eq!(attempts(&cfg, &snapshot), 4);
+    }
+
+    #[test]
+    fn a_request_on_a_subscription_never_moves_to_a_metered_key() {
+        let snapshot: RoutingSnapshot = serde_json::from_value(serde_json::json!({
+            "providers": [
+                { "id": "plan", "protocol": "openai", "baseUrl": "https://plan/v1", "enabled": true,
+                  "billing": "subscription" },
+                { "id": "other-plan", "protocol": "openai", "baseUrl": "https://other/v1",
+                  "enabled": true, "billing": "subscription" },
+                { "id": "metered", "protocol": "openai", "baseUrl": "https://metered/v1",
+                  "enabled": true, "billing": "metered" },
+                { "id": "unknown", "protocol": "openai", "baseUrl": "https://unknown/v1",
+                  "enabled": true }
+            ],
+            "routingPolicy": {
+                "schemaVersion": 2,
+                "policyRevision": "p1",
+                "auto": { "modelId": "auto", "strategy": "reliability" },
+                "maxFallbackAttempts": 1
+            },
+            "generatedAtMs": 1
+        }))
+        .unwrap();
+        let tried = |ids: &[&str]| -> Vec<String> {
+            let candidates = ids
+                .iter()
+                .map(|id| resolve_candidates(&snapshot, &format!("{id}:m")).remove(0))
+                .collect();
+            attempts_of(
+                &GatewayConfig::default(),
+                &snapshot,
+                within_billing(false, candidates),
+            )
+            .into_iter()
+                .map(|candidate| candidate.provider.id)
+                .collect()
+        };
+        assert_eq!(tried(&["plan", "metered"]), ["plan"]);
+        assert_eq!(tried(&["plan", "unknown"]), ["plan"]);
+        // What is left out does not count as the one fallback allowed.
+        assert_eq!(
+            tried(&["plan", "metered", "other-plan"]),
+            ["plan", "other-plan"]
+        );
+        assert_eq!(tried(&["metered", "plan"]), ["metered", "plan"]);
+        assert_eq!(tried(&["unknown", "metered"]), ["unknown", "metered"]);
+    }
+
+    #[test]
     fn route_retry_after_reports_all_cooling_pool() {
         let snapshot: RoutingSnapshot = serde_json::from_value(serde_json::json!({
             "aliases": [{ "alias": "fast", "entries": [{ "providerId": "groq", "modelId": "m" }] }],
@@ -8760,7 +8984,7 @@ mod tests {
             "concurrency identity must not contain the original credential"
         );
 
-        let _guard = tracker.enter(&candidate.provider.id);
+        let _guard = tracker.enter(&candidate.provider.id, &candidate.model_id);
         let snapshot = tracker.snapshot();
         assert_eq!(snapshot.get("groq"), Some(&1));
         for key in snapshot.keys() {
@@ -11262,6 +11486,70 @@ mod router_fusion_server_tests {
             "document"
         );
         assert!(fallback_seen.lock().is_empty());
+    }
+
+    /// `gateway`'s first provider is a plan, and its alias a tier Cognia set up.
+    fn plan_leads_a_default_tier(gateway: &Gateway) {
+        let mut snapshot = gateway.state.snapshot.write();
+        let snapshot = snapshot.as_mut().unwrap();
+        snapshot.aliases[0].is_default = true;
+        let plan = &mut snapshot.providers[0];
+        plan.billing = Some("subscription".into());
+        plan.api_keys = vec!["one".into(), "two".into()];
+        plan.rotation_enabled = true;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_resting_plan_hands_over_to_a_key_only_on_the_users_own_alias() {
+        let (plan, plan_seen) = spawn_answering_upstream(200, openai_answer()).await;
+        let (key, key_seen) = spawn_answering_upstream(200, openai_answer()).await;
+        let gateway = fallback_gateway("fast", &[("plan", "openai", plan), ("key", "openai", key)]);
+        plan_leads_a_default_tier(&gateway);
+        let later = chrono::Utc::now().timestamp_millis() + 60_000;
+        for account in ["one", "two"] {
+            cooldown::record_cooldown(&gateway.state.key_cooldown, "plan", account, later, "429");
+        }
+        let ask = || {
+            let body = json!({"model":"fast","messages":[{"role":"user","content":"hi"}]});
+            send(
+                &gateway.app,
+                request("POST", "/v1/chat/completions", Some(SECRET), Some(body)),
+            )
+        };
+        let refused = ask().await;
+        assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(refused.headers().contains_key(RETRY_AFTER));
+        assert!(key_seen.lock().is_empty());
+
+        gateway.state.snapshot.write().as_mut().unwrap().aliases[0].is_default = false;
+        assert_eq!(ask().await.status(), StatusCode::OK);
+        assert_eq!(key_seen.lock().len(), 1);
+        assert!(plan_seen.lock().is_empty());
+    }
+
+    /// A plan that cannot take the request at all is no reason to refuse it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_plan_the_request_cannot_be_translated_for_keeps_no_key_out() {
+        let (plan, plan_seen) = spawn_answering_upstream(200, openai_answer()).await;
+        let (key, key_seen) = spawn_answering_upstream(200, anthropic_answer()).await;
+        let gateway = fallback_gateway(
+            "doc-route",
+            &[("plan", "openai", plan), ("key", "anthropic", key)],
+        );
+        plan_leads_a_default_tier(&gateway);
+        let response = send(
+            &gateway.app,
+            request(
+                "POST",
+                "/v1/messages",
+                Some(SECRET),
+                Some(anthropic_document_request()),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(key_seen.lock().len(), 1);
+        assert!(plan_seen.lock().is_empty());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

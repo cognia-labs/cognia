@@ -41,9 +41,11 @@ pub mod header_policy;
 pub mod host;
 pub mod keyed_rate_limit;
 pub mod lease;
+pub mod local_task;
 pub mod metrics;
 pub mod org_billing_reconcile;
 pub mod passthrough_ledger;
+pub mod request_profile;
 pub mod route_planner;
 pub mod route_ticket;
 pub mod org_usage;
@@ -157,6 +159,8 @@ pub struct GatewayState {
     /// renderer pushes its settings, which is what an untouched install runs
     /// with: `/v1/runs` refuses, every other endpoint is unchanged.
     pub runs: runs::RunsState,
+    /// Isolated loopback-only task gateway for local protocol translation.
+    pub(crate) local_tasks: Arc<local_task::LocalTaskGateway>,
 }
 
 struct GatewayInner {
@@ -213,6 +217,7 @@ impl GatewayState {
             ))),
             leases: Arc::new(lease::CredentialLeaseMap::default()),
             runs: runs::RunsState::detached(),
+            local_tasks: Arc::new(local_task::LocalTaskGateway::new()),
         }
     }
 
@@ -269,6 +274,7 @@ impl GatewayState {
         for ticket in self.tickets.list() {
             self.tickets.revoke(&ticket.ticket_id);
         }
+        self.local_tasks.invalidate_all();
         self.leases.clear();
         self.key_cooldown.lock().clear();
         let mut inner = self.inner.lock();
@@ -278,6 +284,7 @@ impl GatewayState {
         inner.status.snapshot_generated_at_ms = None;
         inner.status.snapshot_provider_count = 0;
         inner.status.snapshot_alias_count = 0;
+        inner.status.snapshot_problems = Vec::new();
         inner.status.routing_policy_revision = None;
         inner.status.routing_strategy = None;
         inner.status.routing_strategy_unavailable = None;
@@ -448,11 +455,7 @@ impl GatewayState {
                     .iter()
                     .filter(|alias| {
                         exposure.model_is_exposed(&alias.alias)
-                            && alias.entries.iter().any(|entry| {
-                                snapshot
-                                    .provider(&entry.provider_id)
-                                    .is_some_and(execute::is_executable_provider)
-                            })
+                            && route_planner::alias_is_servable(snapshot, alias)
                     })
                     .map(|alias| alias.alias.clone())
                     .collect()
@@ -477,6 +480,7 @@ impl GatewayState {
                 .as_ref()
                 .is_some_and(|snapshot| snapshot.routing_policy.is_some());
         *self.config.write() = next;
+        self.local_tasks.follow_config(&self.config.read());
         self.inner.lock().status.local_routing_enabled = local_routing_enabled;
         self.persist_config();
         Ok(())
@@ -626,10 +630,15 @@ impl GatewayState {
     #[cfg(test)]
     pub fn set_snapshot(&self, snapshot: RoutingSnapshot) {
         let mut live = self.snapshot.write();
-        self.commit_snapshot(&mut live, snapshot);
+        self.commit_snapshot(&mut live, snapshot, Vec::new());
     }
 
-    fn commit_snapshot(&self, live: &mut Option<RoutingSnapshot>, snapshot: RoutingSnapshot) {
+    fn commit_snapshot(
+        &self,
+        live: &mut Option<RoutingSnapshot>,
+        snapshot: RoutingSnapshot,
+        problems: Vec<snapshot::SnapshotProblem>,
+    ) {
         cooldown::reconcile(&self.key_cooldown, live.as_ref(), &snapshot);
         let provider_count = snapshot.providers.iter().filter(|p| p.enabled).count() as u32;
         let alias_count = snapshot.aliases.len() as u32;
@@ -656,6 +665,7 @@ impl GatewayState {
         inner.status.snapshot_generated_at_ms = Some(generated_at);
         inner.status.snapshot_provider_count = provider_count;
         inner.status.snapshot_alias_count = alias_count;
+        inner.status.snapshot_problems = problems;
         inner.status.local_routing_enabled =
             policy_revision.is_some() && self.config.read().gateway_local_routing_v2;
         inner.status.routing_policy_revision = policy_revision;
@@ -666,8 +676,10 @@ impl GatewayState {
     /// Authority-checked snapshot ingest (ADR-0090, R3).
     ///
     /// CAS semantics over `(profile_version, authority)`:
-    /// - an invalid snapshot (header policy / missing authority) is rejected
-    ///   WHOLE — the previous snapshot keeps serving (fail closed);
+    /// - a snapshot its publisher got wrong (missing authority, unknown schema)
+    ///   is rejected WHOLE — the previous snapshot keeps serving (fail closed);
+    /// - a provider, alias or limit that cannot be served is left out and
+    ///   reported in the status, and everything else goes into service;
     /// - a versioned push older than the current version is rejected;
     /// - an equal-version push from a DIFFERENT authority is rejected — there
     ///   is no last-writer-wins between the renderer and the profile store;
@@ -682,7 +694,7 @@ impl GatewayState {
 
     pub fn try_set_account_snapshot(
         &self,
-        snapshot: RoutingSnapshot,
+        mut snapshot: RoutingSnapshot,
         owner_account_id: Option<&str>,
         generation: Option<u64>,
     ) -> Result<SnapshotAccepted, SnapshotRejected> {
@@ -694,9 +706,10 @@ impl GatewayState {
         {
             return Err(SnapshotRejected::AccountContextChanged);
         }
-        if let Err(reason) = snapshot.validate() {
+        if let Err(reason) = snapshot.check_envelope() {
             return Err(SnapshotRejected::Invalid(reason));
         }
+        let problems = snapshot.leave_out_invalid();
         let mut live = self.snapshot.write();
         let current = {
             live.as_ref()
@@ -721,7 +734,7 @@ impl GatewayState {
         let accepted = SnapshotAccepted {
             profile_version: snapshot.profile_version,
         };
-        self.commit_snapshot(&mut live, snapshot);
+        self.commit_snapshot(&mut live, snapshot, problems);
         Ok(accepted)
     }
 
@@ -862,6 +875,23 @@ impl GatewayState {
             return false;
         }
         self.tickets.revoke(ticket_id)
+    }
+
+    /// Mint an isolated local task ticket and acquire the transient loopback
+    /// listener without requiring or mutating manual Gateway keys/config.
+    pub async fn prepare_local_task(
+        &self,
+        host: Arc<dyn GatewayHost>,
+        request: local_task::PrepareLocalTaskRequest,
+        now_ms: i64,
+    ) -> Result<local_task::PreparedLocalTask, GatewayError> {
+        self.local_tasks.prepare(self, host, request, now_ms).await
+    }
+
+    /// Release one generation-bound local task lease and shut down the
+    /// transient loopback listener once no active leases remain.
+    pub fn release_local_task(&self, request: local_task::ReleaseLocalTaskRequest) -> bool {
+        self.local_tasks.release(request)
     }
 
     /// Read the live routing snapshot without cloning it. `None` until the
@@ -1672,26 +1702,54 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_cas_rejects_invalid_transports_whole() {
+    fn one_invalid_provider_does_not_keep_the_old_snapshot_in_service() {
         let state = GatewayState::new();
         state.set_snapshot(legacy_snapshot(1));
-        let bad: RoutingSnapshot = serde_json::from_value(serde_json::json!({
+        let next: RoutingSnapshot = serde_json::from_value(serde_json::json!({
             "aliases": [],
-            "providers": [{
-                "id": "p", "protocol": "anthropic", "baseUrl": "u", "enabled": true,
-                "transport": {
-                    "authScheme": "bearer",
-                    "staticHeaders": [["x-cognia-run", "1"]],
-                }
-            }],
+            "providers": [
+                {
+                    "id": "p", "protocol": "anthropic", "baseUrl": "u", "enabled": true,
+                    "transport": {
+                        "authScheme": "bearer",
+                        "staticHeaders": [["x-cognia-run", "1"]],
+                    }
+                },
+                { "id": "q", "protocol": "openai", "baseUrl": "u", "enabled": true }
+            ],
             "generatedAtMs": 2,
         }))
         .unwrap();
+        assert!(state.try_set_snapshot(next.clone()).is_ok());
+        let live = state.snapshot.read().clone().unwrap();
+        assert_eq!(live.generated_at_ms, 2);
+        assert_eq!(live.providers.len(), 1);
+        assert_eq!(live.providers[0].id, "q");
+        let status = serde_json::to_value(state.status()).unwrap();
+        assert_eq!(
+            status["snapshotProblems"],
+            serde_json::json!([
+                { "code": "provider-header", "subject": "p", "detail": "x-cognia-run" }
+            ])
+        );
+
+        // The next snapshot without the mistake clears the report.
+        let mut repaired = next;
+        repaired.providers.remove(0);
+        assert!(state.try_set_snapshot(repaired).is_ok());
+        assert!(state.status().snapshot_problems.is_empty());
+    }
+
+    #[test]
+    fn a_snapshot_with_a_broken_envelope_keeps_the_old_one_in_service() {
+        let state = GatewayState::new();
+        state.set_snapshot(legacy_snapshot(1));
+        let mut unowned = versioned_snapshot(2, "renderer", 2);
+        unowned.authority = None;
         assert!(matches!(
-            state.try_set_snapshot(bad),
+            state.try_set_snapshot(unowned),
             Err(SnapshotRejected::Invalid(_))
         ));
-        // Previous snapshot keeps serving.
         assert_eq!(state.snapshot.read().as_ref().unwrap().generated_at_ms, 1);
     }
 }

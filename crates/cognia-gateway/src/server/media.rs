@@ -452,7 +452,15 @@ async fn create(
     .filter(|candidate| matches!(candidate.provider.protocol.as_str(), "openai" | "responses"))
     .collect();
     let now = chrono::Utc::now().timestamp_millis();
-    let candidates = expand_gateway_pools(&state, &cfg, base, now, ctx.session_id.as_deref());
+    let candidates = expand_gateway_pools(
+        &state,
+        &cfg,
+        &snapshot,
+        &selector,
+        base,
+        now,
+        ctx.session_id.as_deref(),
+    );
     if candidates.is_empty() {
         return error(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -491,17 +499,17 @@ async fn dispatch_create(
     mut video_slot: Option<OwnedSemaphorePermit>,
 ) -> Response {
     let mut failures = Vec::new();
-    let attempts = route_attempt_limit(
+    let candidates = attempts_of(
         cfg,
         &state
             .snapshot
             .read()
             .clone()
             .unwrap_or_else(crate::task_lease::empty_snapshot),
-        candidates.len(),
+        candidates,
     );
     let mut remaining_wait = cfg.max_retry_wait_ms;
-    for (index, candidate) in candidates.iter().take(attempts).enumerate() {
+    for (index, candidate) in candidates.iter().enumerate() {
         let started = Instant::now();
         let _upstream_slot = match state
             .concurrency
@@ -518,7 +526,9 @@ async fn dispatch_create(
                 continue;
             }
         };
-        let _flight = state.in_flight.enter(&candidate.provider.id);
+        let _flight = state
+            .in_flight
+            .enter(&candidate.provider.id, &candidate.model_id);
         let url = match media_url(&candidate.provider.base_url, operation, None) {
             Ok(url) => url,
             Err(message) => return error(StatusCode::BAD_REQUEST, &message),
@@ -549,7 +559,7 @@ async fn dispatch_create(
             Err(_) => {
                 let message = "media upstream connection failed; request delivery is unknown";
                 emit_outcome_with_meta(
-                    state.host.as_ref(),
+                    state,
                     candidate,
                     false,
                     started,
@@ -595,7 +605,7 @@ async fn dispatch_create(
             Ok(bytes) => bytes,
             Err(message) => {
                 emit_outcome_with_meta(
-                    state.host.as_ref(),
+                    state,
                     candidate,
                     false,
                     started,
@@ -636,7 +646,7 @@ async fn dispatch_create(
                 chrono::Utc::now().timestamp_millis(),
             );
             emit_outcome_with_meta(
-                state.host.as_ref(),
+                state,
                 candidate,
                 false,
                 started,
@@ -651,7 +661,7 @@ async fn dispatch_create(
             );
             // Only a definite refusal is safe to move to another media account.
             let safe_to_retry = matches!(status.as_u16(), 404 | 405 | 429);
-            if safe_to_retry && index + 1 < attempts {
+            if safe_to_retry && index + 1 < candidates.len() {
                 wait_before_retry(cfg, index, cooldown, &mut remaining_wait, true).await;
                 failures.push(format!(
                     "{}: HTTP {}",
@@ -793,7 +803,7 @@ async fn dispatch_create(
             (bytes, (None, None))
         };
         emit_outcome_with_meta(
-            state.host.as_ref(),
+            state,
             candidate,
             true,
             started,
@@ -923,7 +933,7 @@ fn failed_response(
     message: &str,
 ) -> Response {
     emit_outcome_with_meta(
-        state.host.as_ref(),
+        state,
         candidate,
         false,
         started,
@@ -1149,7 +1159,9 @@ async fn video_followup(
             )
         }
     };
-    let flight = state.in_flight.enter(&candidate.provider.id);
+    let flight = state
+        .in_flight
+        .enter(&candidate.provider.id, &candidate.model_id);
     let started = Instant::now();
     let req = authorize(
         state.http.client_for(&url).get(&url),
@@ -1465,7 +1477,7 @@ fn video_followup_terminal_with_outcome(
     // Client-initiated abort during download is not an upstream provider fault.
     let upstream_ok = outcome != StreamTerminalOutcome::Error;
     emit_outcome_with_meta(
-        state.host.as_ref(),
+        state,
         candidate,
         upstream_ok,
         started,

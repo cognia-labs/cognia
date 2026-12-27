@@ -304,7 +304,7 @@ async fn count_inner(state: AppState, ctx: ReqCtx, body: Value) -> Response {
         route_candidates(&state, &snapshot, &cfg, &model, &body, &session).await
     };
     if ctx.ticket.is_none() {
-        candidates=expand_gateway_pools(&state,&cfg,candidates,chrono::Utc::now().timestamp_millis(),None);
+        candidates=expand_gateway_pools(&state,&cfg,&snapshot,&model,candidates,chrono::Utc::now().timestamp_millis(),None);
     }
     if candidates.is_empty() {
         return log_error(

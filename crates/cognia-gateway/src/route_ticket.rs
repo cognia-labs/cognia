@@ -141,6 +141,10 @@ pub struct RouteTicket {
     /// 401/403 never switches accounts unless explicitly allowed (R4).
     #[serde(default)]
     pub allow_auth_failover: bool,
+    /// The candidates come from an alias the user wrote, so the walk may move
+    /// from a plan to a metered key.
+    #[serde(default)]
+    pub may_change_payer: bool,
     pub route_policy: String,
     pub issued_at_ms: i64,
     pub expires_at_ms: i64,
@@ -865,6 +869,10 @@ impl RouteTicketRegistry {
             strict_selectors: request.strict_selectors,
             credential_affinity: request.credential_affinity,
             allow_auth_failover: request.allow_auth_failover,
+            may_change_payer: request
+                .model
+                .as_deref()
+                .is_some_and(|model| crate::route_planner::may_change_payer(snapshot, model)),
             route_policy: request.route_policy,
             issued_at_ms: now_ms,
             expires_at_ms: now_ms + ttl,
@@ -1351,6 +1359,14 @@ impl RouteTicketRegistry {
                 && record.ticket.expires_at_ms > now_ms
                 && record.secret.is_some()
                 && record.task_authority.as_ref().is_none_or(|check| check())
+        })
+    }
+
+    /// True once at least one authenticated gateway request has reserved this ticket.
+    pub fn has_authenticated_use(&self, ticket_id: &str) -> bool {
+        self.inner.lock().records.iter().any(|record| {
+            record.ticket.ticket_id == ticket_id
+                && (record.tokens.requests > 0 || record.tokens.open_requests > 0)
         })
     }
 
@@ -2079,6 +2095,27 @@ mod tests {
             reg.validate("sk-cognia-rt-nope", 2_000),
             Err(TicketReject::Unknown)
         );
+    }
+
+    #[test]
+    fn only_a_ticket_for_the_users_own_alias_may_move_to_a_metered_key() {
+        let mut snapshot = snapshot();
+        let entries = serde_json::json!([{ "providerId": "backup", "modelId": "model-alpha" }]);
+        snapshot.aliases = serde_json::from_value(serde_json::json!([
+            { "alias": "mine", "entries": entries },
+            { "alias": "fast", "isDefault": true, "entries": entries }
+        ]))
+        .unwrap();
+        let may_change_payer = |model: Option<&str>| {
+            let mut request = mint_request();
+            request.model = model.map(str::to_string);
+            let minted = registry().mint(request, Some(&snapshot), 1).unwrap();
+            minted.ticket.may_change_payer
+        };
+        assert!(may_change_payer(Some("Mine")));
+        assert!(!may_change_payer(Some("fast")));
+        assert!(!may_change_payer(Some("model-alpha")));
+        assert!(!may_change_payer(None));
     }
 
     #[test]

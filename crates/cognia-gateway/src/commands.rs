@@ -64,6 +64,31 @@ pub async fn gateway_stop(state: State<'_, GatewayState>) -> Result<(), String> 
     state.stop().map_err(Into::into)
 }
 
+/// Mint an isolated local task route ticket and acquire the transient loopback
+/// task listener without touching manual Gateway API keys or configuration.
+#[tauri::command]
+pub async fn gateway_prepare_local_task(
+    state: State<'_, GatewayState>,
+    app: AppHandle,
+    request: super::local_task::PrepareLocalTaskRequest,
+) -> Result<super::local_task::PreparedLocalTask, String> {
+    let host: std::sync::Arc<dyn crate::host::GatewayHost> =
+        std::sync::Arc::new(crate::host::TauriGatewayHost(app));
+    state
+        .prepare_local_task(host, request, chrono::Utc::now().timestamp_millis())
+        .await
+        .map_err(Into::into)
+}
+
+/// Release one generation-bound local task lease.
+#[tauri::command]
+pub async fn gateway_release_local_task(
+    state: State<'_, GatewayState>,
+    request: super::local_task::ReleaseLocalTaskRequest,
+) -> Result<bool, String> {
+    Ok(state.release_local_task(request))
+}
+
 // ---- API key management -----------------------------------------------------
 
 /// List keys with secrets redacted (the settings UI shows a fingerprint only).

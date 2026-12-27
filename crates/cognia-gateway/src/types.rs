@@ -548,6 +548,8 @@ pub struct GatewayStatus {
     pub snapshot_generated_at_ms: Option<i64>,
     pub snapshot_provider_count: u32,
     pub snapshot_alias_count: u32,
+    /// Settings of the current snapshot that are not in service, and why.
+    pub snapshot_problems: Vec<crate::snapshot::SnapshotProblem>,
     pub routing_policy_revision: Option<String>,
     pub routing_strategy: Option<String>,
     pub routing_strategy_unavailable: Option<String>,

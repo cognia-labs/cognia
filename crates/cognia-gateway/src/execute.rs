@@ -473,45 +473,81 @@ pub fn is_executable_provider(provider: &ProviderSnapshot) -> bool {
     is_executable_protocol(&provider.protocol) && !provider.base_url.trim().is_empty()
 }
 
-/// Resolve the inbound `model` field into an ordered candidate list:
-///   1. an alias from the snapshot → its pre-ordered entries,
-///   2. `provider:model` literal,
-///   3. a model id owned by exactly one enabled provider.
+/// Every deployment the inbound `model` field may be served by, before the
+/// request itself is looked at:
+///   1. an alias or `auto`: the entries it can lead to,
+///   2. `provider:model`: that pair,
+///   3. a bare model id: each enabled provider that lists it.
 ///
-/// Disabled providers, non-executable protocols and providers without a base
-/// URL are skipped.
+/// The data policy leaves out providers in 1 and 3, where Cognia picks the
+/// provider. Disabled providers, non-executable protocols and providers without
+/// a base URL are skipped. [`crate::route_planner::plan_candidates`] orders the
+/// ones that fit a request.
 pub fn resolve_candidates(snapshot: &RoutingSnapshot, model: &str) -> Vec<Candidate> {
-    let mut out = Vec::new();
+    let Some(entries) = crate::route_planner::route_entries(snapshot, model) else {
+        return named_candidates(snapshot, model, false);
+    };
+    let mut listed = std::collections::HashSet::new();
+    entries
+        .into_iter()
+        .filter(|entry| {
+            entry.is_available()
+                && snapshot.may_choose(&entry.provider_id, entry.locality.as_deref(), false)
+                && listed.insert((&entry.provider_id, &entry.model_id))
+        })
+        .filter_map(|entry| {
+            let provider = snapshot
+                .provider(&entry.provider_id)
+                .filter(|provider| is_executable_provider(provider))?;
+            Some(Candidate::new(provider, &entry.model_id))
+        })
+        .collect()
+}
 
-    if let Some(alias) = snapshot.find_alias(model) {
-        for entry in &alias.entries {
-            if let Some(provider) = snapshot.provider(&entry.provider_id) {
-                if is_executable_provider(provider) {
-                    out.push(Candidate::new(provider, &entry.model_id));
-                }
-            }
-        }
-        return out;
+/// A model that is neither an alias nor `auto`. `local_only` is the caller's
+/// own wish for this request. Neither it nor the data policy stands against
+/// `provider:model`, which is the caller's own choice of both.
+pub fn named_candidates(
+    snapshot: &RoutingSnapshot,
+    model: &str,
+    local_only: bool,
+) -> Vec<Candidate> {
+    if let Some((provider, model_id)) = snapshot.split_provider(model) {
+        return (provider.enabled && is_executable_provider(provider))
+            .then(|| Candidate::new(provider, model_id))
+            .into_iter()
+            .collect();
     }
+    snapshot
+        .providers
+        .iter()
+        .filter(|provider| {
+            provider.enabled
+                && is_executable_provider(provider)
+                && provider.models.iter().any(|id| id == model)
+                && snapshot.may_choose(&provider.id, None, local_only)
+        })
+        .map(|provider| Candidate::new(provider, model))
+        .collect()
+}
 
-    if let Some((provider_id, model_id)) = model.split_once(':') {
-        if let Some(provider) = snapshot.provider(provider_id) {
-            if is_executable_provider(provider) && !model_id.is_empty() {
-                out.push(Candidate::new(provider, model_id));
-                return out;
-            }
-        }
+/// The candidates one request may try in turn, without those that would change
+/// who pays: what started on a subscription moves to a metered key only on an
+/// alias the user wrote ([`crate::route_planner::may_change_payer`]). Ask before
+/// a pool is expanded, since that leaves out a plan whose accounts all rest. The
+/// app's twin is `withinBilling` in `lib/ai/routing/attempt-policy.ts`.
+pub fn within_billing(may_change_payer: bool, mut candidates: Vec<Candidate>) -> Vec<Candidate> {
+    if may_change_payer {
+        return candidates;
     }
-
-    for provider in &snapshot.providers {
-        if provider.enabled
-            && is_executable_provider(provider)
-            && provider.models.iter().any(|m| m == model)
-        {
-            out.push(Candidate::new(provider, model));
-        }
-    }
-    out
+    let mut on_subscription = false;
+    candidates.retain(|candidate| {
+        let subscription = candidate.provider.on_plan();
+        let stays = subscription || !on_subscription;
+        on_subscription |= subscription;
+        stays
+    });
+    candidates
 }
 
 /// Map an explicit, pre-ordered entry list (from the renderer's live routing
@@ -1164,6 +1200,36 @@ mod tests {
         assert_eq!(candidates.len(), 1);
         assert_eq!(candidates[0].provider.id, "anthropic");
         assert!(resolve_candidates(&snapshot(), "unknown-model").is_empty());
+    }
+
+    #[test]
+    fn auto_resolves_to_every_deployment_it_can_lead_to_once() {
+        let mut snapshot = snapshot();
+        snapshot.routing_policy = Some(
+            serde_json::from_value(serde_json::json!({
+                "schemaVersion": 2,
+                "policyRevision": "p1",
+                "auto": {
+                    "modelId": "auto", "strategy": "reliability", "candidateAliases": ["fast"],
+                    "catalog": { "entries": [
+                        { "providerId": "groq", "modelId": "llama-3.3-70b" },
+                        { "providerId": "groq", "modelId": "other" }
+                    ]}
+                },
+                "maxFallbackAttempts": 3
+            }))
+            .unwrap(),
+        );
+        let named = |model: &str| -> Vec<String> {
+            resolve_candidates(&snapshot, model)
+                .into_iter()
+                .map(|c| format!("{}:{}", c.provider.id, c.model_id))
+                .collect()
+        };
+        assert_eq!(
+            named("auto"),
+            ["groq:llama-3.3-70b", "anthropic:claude-haiku", "groq:other"]
+        );
     }
 
     #[test]

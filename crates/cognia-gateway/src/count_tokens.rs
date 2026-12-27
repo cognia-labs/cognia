@@ -7,17 +7,15 @@
 //! **fallback** used only when no Anthropic candidate exists or the upstream
 //! explicitly reports the endpoint as missing (404 / 405 / 501).
 //!
-//! Counting rule: the renderer's shared fallback (`lib/ai/tokens/
-//! fallback-estimator.ts`) is a real `cl100k_base` tokenizer. The workspace
-//! has no tiktoken crate and this is an *estimate* surface (the number only
-//! feeds a context-window gauge, never billing), so the Rust twin is the
-//! documented heuristic the renderer used before it adopted the tokenizer:
-//! `ceil(latin_chars / 4) + cjk_chars`, where every CJK code point counts as
-//! one token. It is deliberately a single rule applied to every text leaf so
-//! there is exactly one place to change if a tokenizer crate is ever adopted.
+//! Counting rule: [`estimate_text_tokens`] is the Rust twin of the app's
+//! `estimateCJKTokenCount` (`packages/rag/src/cjk-tokenizer.ts`), which sizes
+//! every routing decision made in the app. `protocol/gateway-routing-fixtures.json`
+//! holds the two to the same numbers. It is an *estimate*: the number feeds a
+//! context gauge, a reservation and a routing choice, never a bill.
 //!
-//! Non-text blocks (`image`, `document`) are charged a flat allowance because
-//! the request body carries no dimensions.
+//! Media (`image`, `document`, …) is charged a flat allowance: the request body
+//! carries no dimensions, and the length of its base64 says nothing about the
+//! tokens it costs.
 
 use serde_json::Value;
 
@@ -28,31 +26,57 @@ const NON_TEXT_BLOCK_TOKENS: u64 = 1_500;
 /// Per-message framing (role + separators) the tokenizer would see.
 const PER_MESSAGE_OVERHEAD: u64 = 4;
 
-/// Whether a code point belongs to a CJK / Hangul / fullwidth range. These
-/// scripts tokenize at roughly one token per character in `cl100k_base`.
+/// The CJK code points of `CJK_RANGES` in `packages/rag/src/cjk-tokenizer.ts`.
 fn is_cjk(ch: char) -> bool {
     matches!(
         ch as u32,
-        0x2E80..=0x9FFF      // CJK radicals, punctuation, kana, unified ideographs
-        | 0xAC00..=0xD7AF    // Hangul syllables
-        | 0xF900..=0xFAFF    // CJK compatibility ideographs
-        | 0xFF00..=0xFFEF    // fullwidth forms
-        | 0x20000..=0x2FA1F  // CJK extension B..F + compatibility supplement
+        0x1100..=0x11FF      // Hangul Jamo
+        | 0x3040..=0x30FF    // Hiragana, Katakana
+        | 0x3130..=0x318F    // Hangul Compatibility Jamo
+        | 0x3400..=0x4DBF    // Unified Ideographs Extension A
+        | 0x4E00..=0x9FFF    // Unified Ideographs
+        | 0xAC00..=0xD7AF    // Hangul Syllables
+        | 0xFF00..=0xFFEF    // Fullwidth forms
+        | 0x20000..=0x2A6DF  // Unified Ideographs Extension B
     )
 }
 
-/// Estimate the tokens one text leaf contributes.
+/// Estimate the tokens one text leaf contributes: 1.5 per CJK character and a
+/// quarter per other visible one.
 pub fn estimate_text_tokens(text: &str) -> u64 {
     let mut cjk = 0u64;
     let mut other = 0u64;
     for ch in text.chars() {
         if is_cjk(ch) {
             cjk += 1;
-        } else if !ch.is_whitespace() || ch == ' ' {
+        } else if ch as u32 > 0x20 {
             other += 1;
         }
     }
-    cjk + other.div_ceil(4)
+    (cjk * 6 + other).div_ceil(4)
+}
+
+/// Whether a content part carries media rather than text.
+fn is_media_block(block: &Value) -> bool {
+    ["inlineData", "inline_data", "fileData", "file_data"]
+        .iter()
+        .any(|field| block.get(*field).is_some())
+        || matches!(
+            block.get("type").and_then(Value::as_str),
+            Some(
+                "image"
+                    | "image_url"
+                    | "input_image"
+                    | "document"
+                    | "file"
+                    | "input_file"
+                    | "audio"
+                    | "input_audio"
+                    | "video"
+                    | "video_url"
+                    | "input_video"
+            )
+        )
 }
 
 /// Walk a `content` value: a bare string or an array of content blocks.
@@ -67,7 +91,13 @@ fn content_tokens(content: &Value) -> u64 {
 
 fn block_tokens(block: &Value) -> u64 {
     if let Some(text) = block.get("text").and_then(Value::as_str) { return estimate_text_tokens(text); }
-    if ["inlineData", "inline_data", "fileData", "file_data"].iter().any(|field| block.get(*field).is_some()) { return NON_TEXT_BLOCK_TOKENS; }
+    if is_media_block(block) {
+        return NON_TEXT_BLOCK_TOKENS;
+    }
+    // A Responses `input` item that is a whole message.
+    if let (Some(_), Some(content)) = (block.get("role"), block.get("content")) {
+        return PER_MESSAGE_OVERHEAD + content_tokens(content);
+    }
     match block.get("type").and_then(Value::as_str) {
         Some("text" | "input_text" | "output_text") => block
             .get("text")
@@ -87,7 +117,6 @@ fn block_tokens(block: &Value) -> u64 {
             name + input
         }
         Some("tool_result") => block.get("content").map(content_tokens).unwrap_or(0),
-        Some("image") | Some("document") => NON_TEXT_BLOCK_TOKENS,
         // Unknown block: charge its serialized shape so nothing is silently free.
         _ => estimate_text_tokens(&block.to_string()),
     }
@@ -108,8 +137,8 @@ pub fn estimate_input_tokens(body: &Value) -> u64 {
         for content in contents { total += PER_MESSAGE_OVERHEAD + content_tokens(&content["parts"]); }
     }
 
-    if let Some(input) = obj.get("input") {
-        total += content_tokens(input);
+    for field in ["input", "prompt"] {
+        total += obj.get(field).map_or(0, content_tokens);
     }
     if let Some(instructions) = obj.get("instructions") {
         total += content_tokens(instructions);
@@ -258,15 +287,42 @@ mod tests {
     }
 
     #[test]
+    fn every_media_part_costs_the_flat_allowance_whatever_its_base64_length() {
+        let data = "A".repeat(600_000);
+        for part in [
+            json!({ "type": "image_url", "image_url": { "url": format!("data:image/png;base64,{data}") } }),
+            json!({ "type": "input_image", "image_url": format!("data:image/png;base64,{data}") }),
+            json!({ "type": "input_audio", "input_audio": { "data": data, "format": "wav" } }),
+            json!({ "type": "input_file", "file_data": data }),
+            json!({ "type": "file", "file": { "file_data": data } }),
+        ] {
+            let body = json!({ "messages": [{ "role": "user", "content": [part.clone()] }] });
+            assert_eq!(
+                estimate_input_tokens(&body),
+                NON_TEXT_BLOCK_TOKENS + PER_MESSAGE_OVERHEAD,
+                "{}",
+                part["type"]
+            );
+            let responses = json!({ "input": [{ "role": "user", "content": [part.clone()] }] });
+            assert_eq!(
+                estimate_input_tokens(&responses),
+                NON_TEXT_BLOCK_TOKENS + PER_MESSAGE_OVERHEAD,
+                "{}",
+                part["type"]
+            );
+        }
+    }
+
+    #[test]
     fn cjk_is_weighted_per_character() {
-        // Same character count. CJK must cost roughly 4x the Latin estimate.
+        // Same character count. CJK costs 6x the Latin estimate.
         let latin = estimate_text_tokens("abcdefgh");
         let cjk = estimate_text_tokens("你好世界再见朋友");
         assert_eq!(latin, 2);
-        assert_eq!(cjk, 8);
+        assert_eq!(cjk, 12);
         // Hangul and fullwidth punctuation are in the CJK set too.
-        assert_eq!(estimate_text_tokens("안녕"), 2);
-        assert_eq!(estimate_text_tokens("，"), 1);
+        assert_eq!(estimate_text_tokens("안녕"), 3);
+        assert_eq!(estimate_text_tokens("，"), 2);
     }
 
     /// The renderer's fallback estimator is a real `cl100k_base` tokenizer

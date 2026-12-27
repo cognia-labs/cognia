@@ -78,53 +78,76 @@ pub struct ConcurrencyLimiter {
 /// (the default) without ever building a gate, so it knows nothing about the
 /// requests it isn't limiting. Its gate keys also embed the upstream secret
 /// (`up:{provider}:{apiKey}`) and so can never be serialized. This tracker keys
-/// on the provider id alone, so [`snapshot`](InFlightTracker::snapshot) is safe
-/// to hand to the renderer — it feeds the routing engine's `least-busy` signal
-/// for gateway-originated traffic, which otherwise reads a constant zero.
+/// on the provider and model ids alone, so
+/// [`snapshot`](InFlightTracker::snapshot) is safe to hand to the renderer — it
+/// feeds the routing engine's `least-busy` signal for gateway-originated
+/// traffic, which otherwise reads a constant zero.
 #[derive(Default)]
 pub struct InFlightTracker {
-    counts: Arc<Mutex<HashMap<String, u32>>>,
+    counts: Arc<Mutex<InFlightCounts>>,
+}
+
+#[derive(Default)]
+struct InFlightCounts {
+    providers: HashMap<String, u32>,
+    /// By provider and model, so the models of one provider do not tie.
+    deployments: HashMap<(String, String), u32>,
 }
 
 /// Decrements its provider's tally on drop. Must live exactly as long as the
 /// matching [`Slot`] — for a streaming response that means being moved into the
 /// SSE pump task, not dropped at the handler's return.
 pub struct InFlightGuard {
-    counts: Arc<Mutex<HashMap<String, u32>>>,
-    provider_id: String,
+    counts: Arc<Mutex<InFlightCounts>>,
+    deployment: (String, String),
 }
 
 impl InFlightTracker {
-    /// Count one in-flight upstream attempt against `provider_id`.
-    pub fn enter(&self, provider_id: &str) -> InFlightGuard {
-        *self
-            .counts
-            .lock()
-            .entry(provider_id.to_string())
-            .or_insert(0) += 1;
+    /// Count one in-flight upstream attempt against a provider's model.
+    pub fn enter(&self, provider_id: &str, model_id: &str) -> InFlightGuard {
+        let deployment = (provider_id.to_string(), model_id.to_string());
+        let mut counts = self.counts.lock();
+        *counts.providers.entry(deployment.0.clone()).or_insert(0) += 1;
+        *counts.deployments.entry(deployment.clone()).or_insert(0) += 1;
+        drop(counts);
         InFlightGuard {
             counts: Arc::clone(&self.counts),
-            provider_id: provider_id.to_string(),
+            deployment,
         }
     }
 
     /// Current in-flight count per provider; idle providers are absent.
     pub fn snapshot(&self) -> HashMap<String, u32> {
-        self.counts.lock().clone()
+        self.counts.lock().providers.clone()
+    }
+
+    /// What runs on this model, then on its whole provider.
+    pub fn load(&self, provider_id: &str, model_id: &str) -> (u32, u32) {
+        let counts = self.counts.lock();
+        let deployment = (provider_id.to_string(), model_id.to_string());
+        (
+            counts.deployments.get(&deployment).copied().unwrap_or(0),
+            counts.providers.get(provider_id).copied().unwrap_or(0),
+        )
+    }
+}
+
+fn leave<K: std::hash::Hash + Eq>(counts: &mut HashMap<K, u32>, key: &K) {
+    match counts.get_mut(key) {
+        Some(n) if *n > 1 => *n -= 1,
+        // Last holder — drop the entry so an idle provider stays absent
+        // rather than lingering as a zero.
+        _ => {
+            counts.remove(key);
+        }
     }
 }
 
 impl Drop for InFlightGuard {
     fn drop(&mut self) {
         let mut counts = self.counts.lock();
-        match counts.get_mut(&self.provider_id) {
-            Some(n) if *n > 1 => *n -= 1,
-            // Last holder — drop the entry so an idle provider stays absent
-            // rather than lingering as a zero.
-            _ => {
-                counts.remove(&self.provider_id);
-            }
-        }
+        leave(&mut counts.providers, &self.deployment.0);
+        leave(&mut counts.deployments, &self.deployment);
     }
 }
 
@@ -281,21 +304,24 @@ mod tests {
     #[test]
     fn tracker_counts_per_provider_and_releases_on_drop() {
         let tracker = InFlightTracker::default();
-        let a1 = tracker.enter("openai");
-        let _a2 = tracker.enter("openai");
-        let _b = tracker.enter("anthropic");
+        let a1 = tracker.enter("openai", "gpt-a");
+        let _a2 = tracker.enter("openai", "gpt-b");
+        let _b = tracker.enter("anthropic", "claude");
         let snap = tracker.snapshot();
         assert_eq!(snap.get("openai"), Some(&2));
         assert_eq!(snap.get("anthropic"), Some(&1));
+        assert_eq!(tracker.load("openai", "gpt-a"), (1, 2));
+        assert_eq!(tracker.load("openai", "gpt-c"), (0, 2));
 
         drop(a1);
         assert_eq!(tracker.snapshot().get("openai"), Some(&1));
+        assert_eq!(tracker.load("openai", "gpt-a"), (0, 1));
     }
 
     #[test]
     fn tracker_drops_the_entry_when_a_provider_goes_idle() {
         let tracker = InFlightTracker::default();
-        let guard = tracker.enter("openai");
+        let guard = tracker.enter("openai", "gpt");
         drop(guard);
         // Idle providers are absent rather than present-as-zero, so the
         // serialized snapshot stays small and `?? 0` on the renderer is honest.
@@ -320,7 +346,7 @@ mod tests {
 
         // …whereas the tracker counts regardless of cap.
         let tracker = InFlightTracker::default();
-        let _guard = tracker.enter("openai");
+        let _guard = tracker.enter("openai", "gpt");
         assert_eq!(tracker.snapshot().get("openai"), Some(&1));
     }
 

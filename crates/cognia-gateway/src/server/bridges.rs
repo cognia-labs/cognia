@@ -526,6 +526,8 @@ async fn invoke(
         expand_gateway_pools(
             state,
             &cfg,
+            &snapshot,
+            alias,
             route_candidates(
                 state,
                 &snapshot,
