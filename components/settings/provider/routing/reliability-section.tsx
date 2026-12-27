@@ -10,7 +10,7 @@ import { useTranslations } from "next-intl"
 
 import { useSettingsStore } from "@/stores/settings"
 import { Badge } from "@/components/ui/badge"
-import { Input } from "@/components/ui/input"
+import { ClampedNumberInput } from "@/components/settings/common/clamped-number-input"
 import { Label } from "@/components/ui/label"
 import { Switch } from "@/components/ui/switch"
 import {
@@ -32,54 +32,62 @@ import {
 import { DEFAULT_ROUTING_CONFIG } from "@cognia/provider-types/model-mapping"
 import type { RoutingCircuitBreakerSettings } from "@cognia/provider-types/model-mapping"
 
+const BREAKER_OFF: RoutingCircuitBreakerSettings = { enabled: false }
+
 export function ReliabilitySection() {
   const t = useTranslations("providers.routingView.reliability")
   const routingConfig = useSettingsStore((s) => s.settings?.routingConfig) ?? DEFAULT_ROUTING_CONFIG
   const setRoutingConfig = useSettingsStore((s) => s.setRoutingConfig)
 
-  const cb: RoutingCircuitBreakerSettings = routingConfig.circuitBreaker ?? { enabled: false }
+  const cb = routingConfig.circuitBreaker ?? BREAKER_OFF
   const rateMode = cb.failureRateThreshold !== undefined
 
-  const patchBreaker = (patch: Partial<RoutingCircuitBreakerSettings>) =>
-    void setRoutingConfig({ circuitBreaker: { ...cb, ...patch } })
+  const editBreaker = (
+    edit: (current: RoutingCircuitBreakerSettings) => RoutingCircuitBreakerSettings
+  ) =>
+    void setRoutingConfig(({ circuitBreaker = BREAKER_OFF }) => ({
+      circuitBreaker: edit(circuitBreaker),
+    }))
 
-  const setMode = (mode: string) => {
-    if (mode === "failure-rate") {
-      patchBreaker({
-        failureRateThreshold: cb.failureRateThreshold ?? 0.5,
-        minRequestVolume: cb.minRequestVolume ?? DEFAULT_MIN_REQUEST_VOLUME,
-      })
-    } else {
-      // Rebuild WITHOUT the rate fields — their absence selects absolute mode.
-      const next = { ...cb }
+  const patchBreaker = (patch: Partial<RoutingCircuitBreakerSettings>) =>
+    editBreaker((current) => ({ ...current, ...patch }))
+
+  const setMode = (mode: string) =>
+    editBreaker((current) => {
+      if (mode === "failure-rate") {
+        return {
+          ...current,
+          failureRateThreshold: current.failureRateThreshold ?? 0.5,
+          minRequestVolume: current.minRequestVolume ?? DEFAULT_MIN_REQUEST_VOLUME,
+        }
+      }
+      // The absence of the rate fields is what selects absolute mode.
+      const next = { ...current }
       delete next.failureRateThreshold
       delete next.minRequestVolume
-      void setRoutingConfig({ circuitBreaker: next })
-    }
-  }
+      return next
+    })
 
   const numberInput = (
     id: string,
     label: string,
     value: number,
     onValid: (n: number) => void,
-    opts: { min?: number; max?: number; step?: number } = {}
+    opts: { min: number; max?: number; step?: number }
   ) => (
     <div className="space-y-1.5">
       <Label className="text-xs" htmlFor={id}>
         {label}
       </Label>
-      <Input
+      <ClampedNumberInput
         id={id}
-        type="number"
+        integer
         min={opts.min}
-        max={opts.max}
+        max={opts.max ?? Number.MAX_SAFE_INTEGER}
         step={opts.step}
         value={value}
-        onChange={(e) => {
-          const n = Number(e.target.value)
-          if (Number.isFinite(n) && n >= (opts.min ?? 0)) onValid(n)
-        }}
+        commitWhileTyping={false}
+        onCommit={onValid}
         className="h-8 text-xs"
       />
     </div>
@@ -155,7 +163,7 @@ export function ReliabilitySection() {
                   "breaker-rate-pct",
                   t("failureRatePct"),
                   Math.round((cb.failureRateThreshold ?? 0.5) * 100),
-                  (n) => patchBreaker({ failureRateThreshold: Math.min(n, 100) / 100 }),
+                  (n) => patchBreaker({ failureRateThreshold: n / 100 }),
                   { min: 1, max: 100 }
                 )}
                 {numberInput(

@@ -1,488 +1,493 @@
 /**
  * @jest-environment jsdom
  */
-import React from "react"
-import { render, screen, fireEvent, within } from "@testing-library/react"
-import { ProviderModelsTab, nextSort, sortModels } from "./provider-models-tab"
-import type { ModelConfig } from "./provider-models-tab"
+import { useState } from "react"
+import { act, fireEvent, render, screen, within } from "@testing-library/react"
+import { NextIntlClientProvider } from "next-intl"
+import { offeredModelIds } from "@cognia/provider-routing/provider-model-catalog"
+import type { UserProviderSettings } from "@cognia/provider-types/provider"
 
-// ── i18n mock ─────────────────────────────────────────────────────────────────
+import providers from "@/i18n/messages/en/providers.json"
 
-jest.mock("next-intl", () => ({
-  useTranslations: (ns?: string) => (key: string, params?: Record<string, unknown>) => {
-    const full = ns === "providers.modelsTab.capability" ? `modelsTab.capability.${key}` : key
-    if (full === "modelsTab.countSummary")
-      return `Showing ${params?.shown} of ${params?.total} · ${params?.enabled} enabled`
-    if (full === "modelsTab.compareSelected") return `${params?.count} of ${params?.max} selected`
-    if (full === "modelsTab.compareCheckbox") return `Compare ${params?.name}`
-    if (full === "modelsTab.compareLimit") return `Up to ${params?.max}`
-    if (full === "modelsTab.sortColumn") return `Sort by ${params?.label}`
-    const map: Record<string, string> = {
-      "modelsTab.openWeights": "open weights",
-      "modelsTab.searchPlaceholder": "Search models...",
-      "modelsTab.refreshModels": "Refresh Model List",
-      "modelsTab.selectAll": "Select All",
-      "modelsTab.deselectAll": "Deselect All",
-      "modelsTab.contextWindow": "Context",
-      "modelsTab.columnModel": "Model",
-      "modelsTab.columnMaxOutput": "Max out",
-      "modelsTab.columnPrice": "Price / 1M",
-      "modelsTab.columnReleased": "Released",
-      "modelsTab.noModels": "No models found",
-      "modelsTab.knowledgeCutoff": "Cutoff",
-      "modelsTab.capabilities": "Capabilities",
-      "modelsTab.enabledOnly": "Enabled only",
-      "modelsTab.clearFilters": "Clear filters",
-      "modelsTab.compareOpen": "Compare",
-      "modelsTab.compareClear": "Clear",
-      "modelsTab.capability.vision": "Vision",
-      "modelsTab.capability.tools": "Tools",
-      "modelsTab.capability.reasoning": "Reasoning",
-      "modelsTab.lifecycle.deprecated": "Deprecated",
-      "modelsTab.lifecycle.beta": "Beta",
-      testConnection: "Test connection",
-    }
-    return map[full] ?? full
-  },
+import { listManagedModels, modelListSource, type ManagedModel } from "./managed-models"
+import { ProviderModelsTab, type ProviderModelsTabProps } from "./provider-models-tab"
+import type { ModelRefreshState } from "./use-provider-model-refresh"
+
+const mockToast = jest.fn()
+jest.mock("sonner", () => ({
+  toast: Object.assign((...args: unknown[]) => mockToast(...args), { success: jest.fn() }),
 }))
 
-// ── UI component mocks ────────────────────────────────────────────────────────
+const strings = providers.modelsTab
+const ROW = 48
+const VIEW = 480
 
-jest.mock("@/components/ui/input", () => ({
-  Input: (props: React.InputHTMLAttributes<HTMLInputElement>) => (
-    <input data-testid="search-input" {...props} />
-  ),
-}))
+// jsdom lays nothing out: every row is one height, and scrolling moves.
+beforeAll(() => {
+  jest.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(VIEW)
+  jest.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(ROW)
+  jest.spyOn(Element.prototype, "scrollHeight", "get").mockReturnValue(1_000_000)
+  Element.prototype.scrollTo = function (this: Element, options?: ScrollToOptions | number) {
+    const before = this.scrollTop
+    this.scrollTop = typeof options === "object" ? (options.top ?? 0) : 0
+    if (this.scrollTop !== before) this.dispatchEvent(new Event("scroll"))
+  }
+})
+afterAll(() => jest.restoreAllMocks())
 
-jest.mock("@/components/ui/button")
+const row = (fields: Partial<UserProviderSettings> = {}): UserProviderSettings => ({
+  providerId: "gw",
+  enabled: true,
+  defaultModel: "",
+  discoveredModels: [
+    { id: "alpha", name: "Alpha", supportsTools: true, supportsVision: true },
+    { id: "beta", name: "Beta", supportsTools: true },
+    { id: "gamma", name: "Gamma" },
+  ],
+  discoveredModelsLastFetched: Date.now() - 5 * 60_000,
+  ...fields,
+})
 
-jest.mock("@/components/ui/badge")
+/** What the settings store holds after the last write. */
+const stored = { row: row() }
+const writes = jest.fn()
 
-jest.mock("@/components/ui/switch")
-
-jest.mock("@/components/ui/checkbox")
-
-// ── Test data ─────────────────────────────────────────────────────────────────
-
-const mockModels: ModelConfig[] = [
-  {
-    id: "gpt-4o",
-    name: "GPT-4o",
-    capabilities: ["tools", "vision"],
-    contextLength: 128000,
-    maxOutputTokens: 16384,
-    supportsTools: true,
-    supportsVision: true,
-    pricing: { promptPer1M: 2.5, completionPer1M: 10 },
-    releaseDate: "2024-05-13",
-  },
-  {
-    id: "gpt-4o-mini",
-    name: "GPT-4o Mini",
-    capabilities: ["tools"],
-    contextLength: 128000,
-    supportsTools: true,
-    supportsVision: false,
-    pricing: { promptPer1M: 0.15, completionPer1M: 0.6 },
-    releaseDate: "2024-07-18",
-  },
-  {
-    id: "o1",
-    name: "O1",
-    capabilities: ["tools", "reasoning"],
-    contextLength: 200000,
-    supportsTools: true,
-    supportsVision: false,
-  },
-]
-
-const defaultProps = {
-  providerId: "openai",
-  models: mockModels,
-  enabledModels: ["gpt-4o"],
-  onEnabledModelsChange: jest.fn(),
-  onRefreshModels: jest.fn(),
-  isRefreshing: false,
+/** Keeps the row like the settings store does, so the page is seen after each write. */
+function Host({
+  initial,
+  ...props
+}: { initial: UserProviderSettings } & Partial<ProviderModelsTabProps>) {
+  const [settings, setSettings] = useState(initial)
+  return (
+    <ProviderModelsTab
+      providerId="gw"
+      providerName="Gateway"
+      models={listManagedModels("gw", settings)}
+      settings={settings}
+      source={modelListSource("gw", settings)}
+      onSettingsChange={(patch) => {
+        const fields = patch(stored.row)
+        writes(fields)
+        if (!fields) return
+        stored.row = { ...stored.row, ...fields }
+        setSettings(stored.row)
+      }}
+      refresh={{ status: "idle" }}
+      onRefresh={jest.fn()}
+      {...props}
+    />
+  )
+}
+function show(fields?: Partial<UserProviderSettings>, props?: Partial<ProviderModelsTabProps>) {
+  stored.row = row(fields)
+  return render(
+    <NextIntlClientProvider locale="en" messages={{ providers }}>
+      <Host initial={stored.row} {...props} />
+    </NextIntlClientProvider>
+  )
 }
 
-const switchFor = (id: string) =>
-  screen.getAllByTestId("switch").find((s) => s.getAttribute("aria-label") === id)!
+const offered = () => offeredModelIds("gw", stored.row)
+const mode = () =>
+  screen.getAllByRole("radio").find((option) => option.getAttribute("aria-checked") === "true")
+    ?.textContent
+const pickMode = (name: string) => fireEvent.click(screen.getByRole("radio", { name }))
+const switchOf = (id: string) => screen.getByTestId(`model-switch-${id}`)
+const rowIds = () =>
+  screen.queryAllByTestId(/^model-row-/).map((entry) => entry.getAttribute("data-model-id"))
+const publicModel = (id: string): ManagedModel => ({
+  id,
+  name: id,
+  origin: "public",
+  usable: true,
+  metadata: {},
+})
 
-describe("ProviderModelsTab", () => {
-  beforeEach(() => {
-    jest.clearAllMocks()
-  })
+beforeEach(() => {
+  writes.mockClear()
+  mockToast.mockClear()
+})
 
-  // ── Table shape ───────────────────────────────────────────────────────────
-
-  it("renders one table row per model", () => {
-    render(<ProviderModelsTab {...defaultProps} />)
-    expect(screen.getByTestId("models-table")).toBeInTheDocument()
-    expect(screen.getByTestId("model-row-gpt-4o")).toBeInTheDocument()
-    expect(screen.getByTestId("model-row-gpt-4o-mini")).toBeInTheDocument()
-    expect(screen.getByTestId("model-row-o1")).toBeInTheDocument()
-    expect(screen.getByText("GPT-4o")).toBeInTheDocument()
-  })
-
-  it("renders capability glyphs per row in a fixed order with accessible names", () => {
-    render(<ProviderModelsTab {...defaultProps} />)
-    const row = screen.getByTestId("model-row-gpt-4o")
-    const glyphs = within(row).getAllByRole("listitem")
-    expect(glyphs.map((g) => g.getAttribute("data-capability"))).toEqual(["tools", "vision"])
-    expect(glyphs[0]).toHaveAttribute("aria-label", "Tools")
-  })
-
-  it("shows the latest diagnostic state on the matching model row", () => {
-    render(
-      <ProviderModelsTab
-        {...defaultProps}
-        diagnosticStatusByModel={{ "gpt-4o": "passed", o1: "failed" }}
-      />
+describe("which models are on", () => {
+  it("says which of the three states is in force and moves between them", () => {
+    show({ defaultModel: "beta" })
+    expect(mode()).toBe("All")
+    expect(screen.getByTestId("models-selection-state")).toHaveTextContent(
+      strings.selectionHint.all
     )
-    expect(screen.getByTestId("model-diagnostic-gpt-4o")).toHaveAttribute(
-      "data-diagnostic-status",
-      "passed"
+
+    pickMode("None")
+    expect(mode()).toBe("None")
+    expect(offered()).toEqual([])
+    expect(screen.getByTestId("models-selection-state")).toHaveTextContent(
+      strings.selectionHint.none
     )
-    expect(screen.getByTestId("model-diagnostic-o1")).toHaveAttribute(
-      "data-diagnostic-status",
-      "failed"
+    for (const id of ["alpha", "beta", "gamma"]) expect(switchOf(id)).not.toBeChecked()
+
+    pickMode("Chosen")
+    expect(offered()).toEqual(["beta"])
+    fireEvent.click(switchOf("alpha"))
+    expect(screen.getByTestId("models-selection-state")).toHaveTextContent("2 models are on.")
+
+    pickMode("All")
+    expect(offered()).toEqual(["beta", "alpha", "gamma"])
+    expect(stored.row.enabledModels).toBeUndefined()
+  })
+
+  it("moves from all to a chosen list when one model is switched off", () => {
+    show()
+    fireEvent.click(switchOf("alpha"))
+    expect(mode()).toBe("Chosen")
+    expect(offered()).toEqual(["beta", "gamma"])
+    expect(switchOf("alpha")).not.toBeChecked()
+  })
+
+  it("reaches none by switching the last model off, and comes back", () => {
+    show({ enabledModels: ["beta"] })
+    fireEvent.click(switchOf("beta"))
+    expect(mode()).toBe("None")
+    expect(offered()).toEqual([])
+    fireEvent.click(switchOf("gamma"))
+    expect(mode()).toBe("Chosen")
+    expect(offered()).toEqual(["gamma"])
+  })
+
+  it("keeps the default model on and says why", () => {
+    show({ defaultModel: "alpha" })
+    expect(switchOf("alpha")).toHaveAttribute("title", strings.defaultLocked)
+    expect(within(screen.getByTestId("model-row-alpha")).getByText("Default")).toBeInTheDocument()
+    fireEvent.click(switchOf("alpha"))
+    expect(writes).not.toHaveBeenCalled()
+    expect(switchOf("alpha")).toBeChecked()
+  })
+
+  it("switches only the models a filter shows", () => {
+    show()
+    expect(screen.queryByText(strings.switchShownOff)).toBeNull()
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "ALPHA" } })
+    expect(rowIds()).toEqual(["alpha"])
+    fireEvent.click(screen.getByText(strings.switchShownOff))
+    expect(offered()).toEqual(["beta", "gamma"])
+    fireEvent.click(screen.getByText(strings.switchShownOn))
+    expect(offered()).toEqual(["beta", "gamma", "alpha"])
+  })
+})
+
+describe("a chosen list that All clears", () => {
+  const undo = () => act(() => mockToast.mock.calls[0][1].action.onClick())
+
+  it("comes back with Undo", () => {
+    show({ enabledModels: ["beta"] })
+    pickMode("All")
+    expect(stored.row.enabledModels).toBeUndefined()
+    expect(mockToast.mock.calls[0][0]).toBe(
+      "Gateway: every model is on. Your chosen list (1) was cleared."
+    )
+    undo()
+    expect(offered()).toEqual(["beta"])
+    expect(mode()).toBe("Chosen")
+  })
+
+  it("comes back as it was kept while everything was off", () => {
+    show({ enabledModels: ["beta"], allModelsDisabled: true })
+    pickMode("All")
+    undo()
+    expect(offered()).toEqual([])
+    expect(stored.row.enabledModels).toEqual(["beta"])
+  })
+
+  it("does not replace what was chosen since", () => {
+    show({ enabledModels: ["beta"] })
+    pickMode("All")
+    fireEvent.click(switchOf("alpha"))
+    undo()
+    expect(offered()).toEqual(["beta", "gamma"])
+  })
+
+  it("is not mentioned when there was none", () => {
+    show()
+    pickMode("None")
+    pickMode("All")
+    expect(mockToast).not.toHaveBeenCalled()
+  })
+})
+
+describe("a model the provider does not list", () => {
+  const add = (id: string) => {
+    if (!screen.queryByTestId("models-add-id")) fireEvent.click(screen.getByTestId("models-add"))
+    fireEvent.change(screen.getByLabelText(strings.addModelLabel), { target: { value: id } })
+    fireEvent.click(screen.getByTestId("models-add-submit"))
+  }
+
+  it("can be added by its id, is offered at once and can be taken out again", () => {
+    show()
+    add(" my-deployment ")
+    expect(offered().toSorted()).toEqual(["alpha", "beta", "gamma", "my-deployment"])
+    expect(mode()).toBe("All")
+    expect(screen.getByTestId("model-row-my-deployment")).toHaveTextContent(strings.addedByHand)
+    expect(screen.getByTestId("models-add-id")).toHaveValue("")
+
+    fireEvent.click(screen.getByRole("button", { name: "Remove my-deployment" }))
+    expect(offered()).toEqual(["alpha", "beta", "gamma"])
+    expect(stored.row.customModels).toBeUndefined()
+  })
+
+  it.each([
+    ["my deployment", strings.addModelSpaces],
+    ["alpha", strings.addModelTaken],
+  ])("is refused with the reason: %s", (id, reason) => {
+    show()
+    add(id)
+    expect(screen.getByTestId("models-add-id")).toHaveAccessibleDescription(reason)
+    expect(writes).not.toHaveBeenCalled()
+  })
+
+  it("can be one that only the public catalog names", () => {
+    show({}, { models: [publicModel("public-1")] })
+    add("public-1")
+    expect(stored.row.customModels).toEqual(["public-1"])
+  })
+
+  it("offers no removal for what the provider lists itself, nor for the default model", () => {
+    show({ customModels: ["mine"], defaultModel: "mine" })
+    expect(screen.getByTestId("model-row-mine")).toBeInTheDocument()
+    expect(screen.queryAllByTestId(/^model-remove-/)).toHaveLength(0)
+  })
+
+  it("is typed in a custom provider's own form instead", () => {
+    const onEditModels = jest.fn()
+    show({}, { onEditModels })
+    expect(screen.queryByTestId("models-add")).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: strings.editModels }))
+    expect(onEditModels).toHaveBeenCalled()
+  })
+})
+
+describe("Auto", () => {
+  const autoOf = (id: string) => screen.getByTestId(`model-auto-${id}`)
+
+  it("keeps a model from Auto while it stays on for the user", () => {
+    show()
+    expect(autoOf("alpha")).toBeChecked()
+    fireEvent.click(autoOf("alpha"))
+    expect(stored.row.autoExcludedModels).toEqual(["alpha"])
+    expect(autoOf("alpha")).not.toBeChecked()
+    expect(switchOf("alpha")).toBeChecked()
+    fireEvent.click(screen.getByRole("checkbox", { name: "Let Auto pick Alpha" }))
+    expect(stored.row.autoExcludedModels).toBeUndefined()
+  })
+
+  it("offers no choice for a model that is off", () => {
+    show({ enabledModels: ["beta"] })
+    expect(autoOf("alpha")).toBeDisabled()
+    expect(autoOf("alpha")).not.toBeChecked()
+  })
+
+  it("says when routing keeps it from the whole provider", () => {
+    show({}, { autoBlocked: true })
+    expect(screen.getByTestId("models-auto-blocked")).toHaveTextContent(strings.autoBlocked)
+    expect(autoOf("alpha")).toBeDisabled()
+  })
+})
+
+describe("where the list comes from", () => {
+  const source = () => screen.getByTestId("models-source")
+
+  it("tells the account's own list from the public catalog", () => {
+    const checkedAt = Date.parse("2026-12-24T10:00:00Z")
+    show({ discoveredModelsLastFetched: checkedAt })
+    expect(source()).toHaveTextContent(
+      "Listed by Gateway for your account. Checked 2026-12-24T10:00:00.000Z."
+    )
+    show({ discoveredModels: undefined })
+    expect(screen.getAllByTestId("models-source")[1]).toHaveTextContent(
+      "From the public catalog. Gateway has not been asked what your account can use."
     )
   })
 
-  it("formats context, max output and price as compact numerals", () => {
-    render(<ProviderModelsTab {...defaultProps} />)
-    const row = screen.getByTestId("model-row-gpt-4o")
-    expect(within(row).getByText("128K")).toBeInTheDocument()
-    expect(within(row).getByText("16K")).toBeInTheDocument()
-    expect(screen.getByTestId("model-price-gpt-4o")).toHaveTextContent("$2.50 / $10.00")
-    expect(screen.getByTestId("model-price-o1")).toHaveTextContent("—")
+  it("sets models only the public catalog has apart", () => {
+    const models = [...listManagedModels("gw", row()), publicModel("public-1")]
+    show({}, { models })
+    expect(rowIds()).not.toContain("public-1")
+    fireEvent.click(screen.getByText("1 more in the public catalog"))
+    expect(screen.getByTestId("model-row-public-1")).toHaveTextContent(strings.publicOnly)
+    expect(switchOf("public-1")).not.toBeChecked()
+    fireEvent.click(switchOf("public-1"))
+    expect(offered()).toEqual(["alpha", "beta", "gamma", "public-1"])
   })
 
-  it("formats large context window size correctly (1M+)", () => {
-    render(
-      <ProviderModelsTab
-        {...defaultProps}
-        models={[{ id: "big", name: "Big", contextLength: 1_500_000 }]}
-      />
+  it("shows the public catalog when there is no other list", () => {
+    show({ discoveredModels: undefined }, { models: [publicModel("public-1")] })
+    expect(rowIds()).toEqual(["public-1"])
+  })
+
+  it("marks a model that is on but no longer listed", () => {
+    show({ enabledModels: ["beta", "gone"], defaultModel: "old-default" })
+    expect(screen.getByTestId("model-row-gone")).toHaveTextContent(strings.unlisted)
+    expect(screen.getByTestId("model-row-old-default")).toHaveTextContent(strings.unlisted)
+    expect(switchOf("old-default")).toBeChecked()
+  })
+})
+
+describe("refresh", () => {
+  it.each<[ModelRefreshState, string]>([
+    [{ status: "done", result: { kind: "listed", added: 3 } }, "Refreshed. 3 new models."],
+    [{ status: "done", result: { kind: "listed", added: 0 } }, "Refreshed. No new models."],
+    [
+      { status: "done", result: { kind: "not-asked", reason: "no-list", catalogUpdated: true } },
+      "Gateway does not publish a list of models to ask for. Only the public catalog was updated.",
+    ],
+    [
+      {
+        status: "done",
+        result: { kind: "not-asked", reason: "no-sign-in", catalogUpdated: false },
+      },
+      "This device has no key or account for Gateway, so it could not be asked.",
+    ],
+  ])("says what it did: %j", (refresh, text) => {
+    show({}, { refresh })
+    expect(screen.getByTestId("models-refresh-outcome")).toHaveTextContent(text)
+  })
+
+  it("shows the provider's refusal, and waits while it asks", () => {
+    const onRefresh = jest.fn()
+    show({}, { refresh: { status: "failed", message: "401 Unauthorized" }, onRefresh })
+    expect(screen.getByTestId("models-refresh-failed")).toHaveTextContent(
+      "Gateway did not give its list: 401 Unauthorized"
     )
-    expect(screen.getByText("1.5M")).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("models-refresh"))
+    expect(onRefresh).toHaveBeenCalledTimes(1)
+    show({}, { refresh: { status: "running" } })
+    expect(screen.getAllByTestId("models-refresh")[1]).toBeDisabled()
   })
 
-  it("keeps the sticky header out of the scroller's flow", () => {
-    render(<ProviderModelsTab {...defaultProps} />)
-    const thead = screen.getByTestId("models-table").querySelector("thead")
-    expect(thead).toHaveClass("sticky", "top-0")
-  })
-
-  it("keeps the toolbar out of the scroller so only the table moves", () => {
-    render(<ProviderModelsTab {...defaultProps} />)
-    const tab = screen.getByTestId("models-tab")
-    const toolbar = tab.firstElementChild as HTMLElement
-    expect(toolbar).toHaveClass("shrink-0")
-    expect(toolbar).toContainElement(screen.getByTestId("search-input"))
-    expect(toolbar).not.toContainElement(screen.getByTestId("models-table"))
-  })
-
-  // ── Sorting ───────────────────────────────────────────────────────────────
-
-  it("cycles a column header through ascending, descending and default", () => {
-    render(<ProviderModelsTab {...defaultProps} />)
-    const rowsIn = () =>
-      screen
-        .getAllByTestId(/^model-row-/)
-        .map((r) => r.getAttribute("data-testid")!.replace("model-row-", ""))
-    expect(rowsIn()).toEqual(["gpt-4o", "gpt-4o-mini", "o1"])
-    const header = screen.getByTestId("models-sort-context")
-    fireEvent.click(header)
-    expect(rowsIn()).toEqual(["gpt-4o", "gpt-4o-mini", "o1"])
-    expect(header.closest("th")).toHaveAttribute("aria-sort", "ascending")
-    fireEvent.click(header)
-    expect(rowsIn()[0]).toBe("o1")
-    expect(header.closest("th")).toHaveAttribute("aria-sort", "descending")
-    fireEvent.click(header)
-    expect(header.closest("th")).toHaveAttribute("aria-sort", "none")
-    expect(rowsIn()).toEqual(["gpt-4o", "gpt-4o-mini", "o1"])
-  })
-
-  it("sinks models without a value to the bottom in either direction", () => {
-    const desc = sortModels(mockModels, { key: "price", direction: "desc" })
-    expect(desc.map((m) => m.id)).toEqual(["gpt-4o", "gpt-4o-mini", "o1"])
-    const asc = sortModels(mockModels, { key: "price", direction: "asc" })
-    expect(asc.map((m) => m.id)).toEqual(["gpt-4o-mini", "gpt-4o", "o1"])
-  })
-
-  it("nextSort: a different column starts ascending", () => {
-    expect(nextSort({ key: "name", direction: "desc" }, "context")).toEqual({
-      key: "context",
-      direction: "asc",
-    })
-    expect(nextSort({ key: "name", direction: "desc" }, "name")).toBeNull()
-  })
-
-  // ── Search ────────────────────────────────────────────────────────────────
-
-  it("filters models by search query (case-insensitive) and can clear it", () => {
-    render(<ProviderModelsTab {...defaultProps} />)
-    fireEvent.change(screen.getByTestId("search-input"), { target: { value: "MINI" } })
-    expect(screen.getByText("GPT-4o Mini")).toBeInTheDocument()
-    expect(screen.queryByText("O1")).not.toBeInTheDocument()
-    fireEvent.click(screen.getByText("Clear filters"))
-    expect(screen.getByText("O1")).toBeInTheDocument()
-  })
-
-  it("shows the empty message when search matches nothing", () => {
-    render(<ProviderModelsTab {...defaultProps} />)
-    fireEvent.change(screen.getByTestId("search-input"), { target: { value: "zzz" } })
-    expect(screen.getByText("No models found")).toBeInTheDocument()
-    expect(screen.queryByTestId("models-table")).not.toBeInTheDocument()
-  })
-
-  // ── Enable switches ───────────────────────────────────────────────────────
-
-  it("reflects the enabled list on the switches", () => {
-    render(<ProviderModelsTab {...defaultProps} />)
-    expect(switchFor("gpt-4o")).toBeChecked()
-    expect(switchFor("gpt-4o-mini")).not.toBeChecked()
-  })
-
-  it("enabling a model adds it to enabled list", () => {
-    const onEnabledModelsChange = jest.fn()
-    render(<ProviderModelsTab {...defaultProps} onEnabledModelsChange={onEnabledModelsChange} />)
-    fireEvent.click(switchFor("gpt-4o-mini"))
-    expect(onEnabledModelsChange).toHaveBeenCalledWith(
-      expect.arrayContaining(["gpt-4o", "gpt-4o-mini"])
-    )
-  })
-
-  it("disabling a model removes it from enabled list", () => {
-    const onEnabledModelsChange = jest.fn()
-    render(
-      <ProviderModelsTab
-        {...defaultProps}
-        enabledModels={["gpt-4o", "gpt-4o-mini"]}
-        onEnabledModelsChange={onEnabledModelsChange}
-      />
-    )
-    fireEvent.click(switchFor("gpt-4o"))
-    expect(onEnabledModelsChange).toHaveBeenCalledWith(["gpt-4o-mini"])
-  })
-
-  // An empty whitelist means "all enabled", so emptying it by switching the
-  // last model off would turn every OTHER model back on.
-  it("refuses to empty the whitelist when the last enabled model is switched off", () => {
-    const onEnabledModelsChange = jest.fn()
-    render(<ProviderModelsTab {...defaultProps} onEnabledModelsChange={onEnabledModelsChange} />)
-    fireEvent.click(switchFor("gpt-4o"))
-    expect(onEnabledModelsChange).toHaveBeenCalledWith(["gpt-4o"])
-  })
-
-  it("treats an empty whitelist as all enabled and materializes the first disable", () => {
-    const onEnabledModelsChange = jest.fn()
-    render(
-      <ProviderModelsTab
-        {...defaultProps}
-        enabledModels={[]}
-        onEnabledModelsChange={onEnabledModelsChange}
-      />
-    )
-    expect(switchFor("o1")).toBeChecked()
-    fireEvent.click(switchFor("o1"))
-    expect(onEnabledModelsChange).toHaveBeenCalledWith(["gpt-4o", "gpt-4o-mini"])
-  })
-
-  // ── Empty list ────────────────────────────────────────────────────────────
-
-  it("renders the empty state and no batch toolbar for an empty model list", () => {
-    render(<ProviderModelsTab {...defaultProps} models={[]} />)
-    expect(screen.getByText("No models found")).toBeInTheDocument()
-    expect(screen.queryByText("Select All")).not.toBeInTheDocument()
-    expect(screen.queryByTestId("models-table")).not.toBeInTheDocument()
-  })
-
-  // ── Provider actions ──────────────────────────────────────────────────────
-
-  it("offers a connection test that is distinct from the model refresh", () => {
-    const onRefreshModels = jest.fn()
+  it("is not the connection test", () => {
+    const onRefresh = jest.fn()
     const onTestConnection = jest.fn()
-    render(
-      <ProviderModelsTab
-        {...defaultProps}
-        onRefreshModels={onRefreshModels}
-        onTestConnection={onTestConnection}
-      />
-    )
+    show({}, { onRefresh, onTestConnection })
     fireEvent.click(screen.getByTestId("models-tab-test-connection"))
     expect(onTestConnection).toHaveBeenCalledTimes(1)
-    expect(onRefreshModels).not.toHaveBeenCalled()
-    fireEvent.click(screen.getByText("Refresh Model List"))
-    expect(onRefreshModels).toHaveBeenCalledTimes(1)
+    expect(onRefresh).not.toHaveBeenCalled()
   })
+})
 
-  it("hides the connection test when no handler is supplied", () => {
-    render(<ProviderModelsTab {...defaultProps} />)
-    expect(screen.queryByTestId("models-tab-test-connection")).not.toBeInTheDocument()
-  })
-
-  it("disables refresh button while refreshing", () => {
-    render(<ProviderModelsTab {...defaultProps} isRefreshing />)
-    expect(screen.getByText("Refresh Model List").closest("button")).toBeDisabled()
-  })
-
-  // ── Batch actions ─────────────────────────────────────────────────────────
-
-  it("Select All preserves the canonical empty list when all models are enabled", () => {
-    const onEnabledModelsChange = jest.fn()
-    render(
-      <ProviderModelsTab
-        {...defaultProps}
-        enabledModels={[]}
-        onEnabledModelsChange={onEnabledModelsChange}
-      />
-    )
-    fireEvent.click(screen.getByText("Select All"))
-    expect(onEnabledModelsChange).toHaveBeenCalledWith([])
-  })
-
-  it("Deselect All keeps one explicit model because empty means all enabled", () => {
-    const onEnabledModelsChange = jest.fn()
-    render(
-      <ProviderModelsTab
-        {...defaultProps}
-        enabledModels={[]}
-        onEnabledModelsChange={onEnabledModelsChange}
-      />
-    )
-    fireEvent.click(screen.getByText("Deselect All"))
-    expect(onEnabledModelsChange).toHaveBeenCalledWith(["gpt-4o"])
-  })
-
-  it("Select All with search only enables filtered models", () => {
-    const onEnabledModelsChange = jest.fn()
-    render(<ProviderModelsTab {...defaultProps} onEnabledModelsChange={onEnabledModelsChange} />)
-    fireEvent.change(screen.getByTestId("search-input"), { target: { value: "mini" } })
-    fireEvent.click(screen.getByText("Select All"))
-    expect(onEnabledModelsChange).toHaveBeenCalledWith(["gpt-4o", "gpt-4o-mini"])
-  })
-
-  // ── Badges & metadata ─────────────────────────────────────────────────────
-
-  it("renders a lifecycle badge for non-stable models only", () => {
-    render(
-      <ProviderModelsTab
-        {...defaultProps}
-        models={[
-          { id: "old", name: "Old", status: "deprecated" },
-          { id: "beta", name: "Bee", status: "beta" },
-          { id: "ok", name: "Ok", status: "stable" },
-        ]}
-      />
-    )
-    expect(screen.getByText("Deprecated")).toBeInTheDocument()
-    expect(screen.getByText("Beta")).toBeInTheDocument()
-    expect(within(screen.getByTestId("model-row-ok")).queryByTestId("badge")).toBeNull()
-  })
-
-  it("renders open weights, variants and the knowledge cutoff", () => {
-    render(
-      <ProviderModelsTab
-        {...defaultProps}
-        models={[
-          {
-            id: "x",
-            name: "X",
-            openWeights: true,
-            variants: ["low", "high"],
-            knowledge: "2025-01",
-            releaseDate: "2025-02-01",
-          },
-        ]}
-      />
-    )
-    expect(screen.getByText("open weights")).toBeInTheDocument()
-    expect(screen.getByTestId("model-variants-x")).toHaveTextContent("low / high")
-    expect(screen.getByText("Cutoff 2025-01")).toBeInTheDocument()
-    expect(screen.getByText("2025-02-01")).toBeInTheDocument()
-  })
-
-  it("reserves glyph space while models.dev metadata is loading", () => {
-    render(
-      <ProviderModelsTab {...defaultProps} models={[{ id: "x", name: "X" }]} metadataLoading />
-    )
-    expect(screen.getByTestId("model-caps-placeholder")).toBeInTheDocument()
-  })
-
-  // ── Capability filter ─────────────────────────────────────────────────────
-
-  it("renders a labelled filter chip per distinct capability, AND-combined", () => {
-    render(<ProviderModelsTab {...defaultProps} />)
-    expect(screen.getByTestId("models-cap-filter-tools")).toHaveTextContent("Tools")
+describe("filters", () => {
+  it("requires every chosen capability and only offers the ones present", () => {
+    show()
+    expect(screen.queryByTestId("models-cap-filter-reasoning")).toBeNull()
+    fireEvent.click(screen.getByTestId("models-cap-filter-tools"))
+    expect(rowIds()).toEqual(["alpha", "beta"])
     fireEvent.click(screen.getByTestId("models-cap-filter-vision"))
-    expect(screen.getByText("GPT-4o")).toBeInTheDocument()
-    expect(screen.queryByText("O1")).not.toBeInTheDocument()
-    fireEvent.click(screen.getByTestId("models-cap-filter-reasoning"))
-    expect(screen.getByText("No models found")).toBeInTheDocument()
+    expect(rowIds()).toEqual(["alpha"])
+    fireEvent.click(screen.getByText(strings.clearFilters))
+    expect(rowIds()).toHaveLength(3)
   })
 
-  // ── Compare column ────────────────────────────────────────────────────────
+  it("shows the models that are on, while a list is chosen", () => {
+    show({ enabledModels: ["beta"] })
+    fireEvent.click(screen.getByText(strings.enabledOnly))
+    expect(rowIds()).toEqual(["beta"])
+    pickMode("All")
+    expect(screen.queryByText(strings.enabledOnly)).toBeNull()
+  })
 
-  describe("compare column", () => {
-    const compare = () => ({
-      keys: ["openai:gpt-4o", "anthropic:claude"],
-      onToggle: jest.fn(),
-      onOpen: jest.fn(),
-      onClear: jest.fn(),
-    })
+  it("says so when nothing matches", () => {
+    show()
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "zzz" } })
+    expect(screen.getByText(strings.noModels)).toBeInTheDocument()
+  })
+})
 
-    it("is absent when no selection is supplied", () => {
-      render(<ProviderModelsTab {...defaultProps} />)
-      expect(screen.queryByTestId("model-compare-gpt-4o")).not.toBeInTheDocument()
-      expect(screen.queryByTestId("models-compare-bar")).not.toBeInTheDocument()
-    })
+describe("the comparison", () => {
+  const compare = (keys: string[]) => ({
+    keys,
+    onToggle: jest.fn(),
+    onOpen: jest.fn(),
+    onClear: jest.fn(),
+  })
 
-    it("ticks this provider's rows from the cross-provider key set", () => {
-      render(<ProviderModelsTab {...defaultProps} compare={compare()} />)
-      expect(screen.getByTestId("model-compare-gpt-4o")).toBeChecked()
-      expect(screen.getByTestId("model-compare-o1")).not.toBeChecked()
-      expect(screen.getByTestId("model-compare-o1")).toHaveAttribute("aria-label", "Compare O1")
-    })
+  it("has no column without a selection to fill", () => {
+    show()
+    expect(screen.queryByTestId("model-compare-alpha")).toBeNull()
+  })
 
-    it("toggles with the provider-qualified key", () => {
-      const c = compare()
-      render(<ProviderModelsTab {...defaultProps} compare={c} />)
-      fireEvent.click(screen.getByTestId("model-compare-o1"))
-      expect(c.onToggle).toHaveBeenCalledWith("openai:o1")
-    })
+  it("ticks this provider's rows and reports the qualified key", () => {
+    const selection = compare(["gw:alpha", "openai:beta"])
+    show({}, { compare: selection })
+    expect(screen.getByTestId("model-compare-alpha")).toBeChecked()
+    expect(screen.getByTestId("model-compare-beta")).not.toBeChecked()
+    fireEvent.click(screen.getByTestId("model-compare-beta"))
+    expect(selection.onToggle).toHaveBeenCalledWith("gw:beta")
+    fireEvent.click(screen.getByTestId("models-compare-open"))
+    expect(selection.onOpen).toHaveBeenCalled()
+    fireEvent.click(screen.getByTestId("models-compare-clear"))
+    expect(selection.onClear).toHaveBeenCalled()
+  })
 
-    it("shows the pinned bar with the global count and opens the comparison", () => {
-      const c = compare()
-      render(<ProviderModelsTab {...defaultProps} compare={c} />)
-      const bar = screen.getByTestId("models-compare-bar")
-      expect(bar).toHaveTextContent("2 of 4 selected")
-      fireEvent.click(screen.getByTestId("models-compare-open"))
-      expect(c.onOpen).toHaveBeenCalledTimes(1)
-      fireEvent.click(screen.getByTestId("models-compare-clear"))
-      expect(c.onClear).toHaveBeenCalledTimes(1)
-    })
+  it("takes two to four models", () => {
+    const { unmount } = show({}, { compare: compare(["gw:alpha"]) })
+    expect(screen.getByTestId("models-compare-open")).toBeDisabled()
+    unmount()
+    show({}, { compare: compare(["gw:alpha", "a:1", "a:2", "a:3"]) })
+    expect(screen.getByTestId("model-compare-beta")).toBeDisabled()
+    expect(screen.getByTestId("model-compare-alpha")).toBeEnabled()
+  })
+})
 
-    it("needs two models before Compare is enabled, and hides the bar at zero", () => {
-      const { rerender } = render(
-        <ProviderModelsTab {...defaultProps} compare={{ ...compare(), keys: ["openai:gpt-4o"] }} />
-      )
-      expect(screen.getByTestId("models-compare-open")).toBeDisabled()
-      rerender(<ProviderModelsTab {...defaultProps} compare={{ ...compare(), keys: [] }} />)
-      expect(screen.queryByTestId("models-compare-bar")).not.toBeInTheDocument()
-    })
+describe("a provider with thousands of models", () => {
+  const many = (count: number) => ({
+    discoveredModels: Array.from({ length: count }, (_, index) => ({ id: `m-${index}` })),
+  })
 
-    it("disables the unticked boxes once four models are selected", () => {
-      render(
-        <ProviderModelsTab
-          {...defaultProps}
-          compare={{ ...compare(), keys: ["a:1", "b:2", "c:3", "openai:gpt-4o"] }}
-        />
-      )
-      expect(screen.getByTestId("model-compare-gpt-4o")).not.toBeDisabled()
-      expect(screen.getByTestId("model-compare-o1")).toBeDisabled()
-      expect(screen.getByTestId("model-compare-o1")).toHaveAttribute("title", "Up to 4")
-    })
+  it("mounts what is in view, and tells a screen reader how many there are", () => {
+    show(many(5000))
+    expect(rowIds().length).toBeLessThan(40)
+    const table = screen.getByRole("table")
+    expect(table).toHaveAttribute("aria-rowcount", "5001")
+    expect(screen.getByTestId("model-row-m-0")).toHaveAttribute("aria-rowindex", "2")
+    expect(screen.getByText("5000 of 5000")).toBeInTheDocument()
+    // A cell spanning the columns a phone hides would take their width from the name.
+    const gaps = [...table.querySelectorAll<HTMLTableCellElement>("tbody tr[aria-hidden] td")]
+    expect(gaps.map((cell) => cell.colSpan)).toEqual([1])
+  })
+
+  it("switches the right model after scrolling", () => {
+    show(many(2000))
+    act(() => screen.getByTestId("models-scroll").scrollTo({ top: 1000 * ROW }))
+    expect(rowIds()).toContain("m-1000")
+    expect(rowIds()).not.toContain("m-0")
+    fireEvent.click(switchOf("m-1000"))
+    expect(offered()).toHaveLength(1999)
+    expect(offered()).not.toContain("m-1000")
+  })
+
+  it("moves between rows with the arrow keys, Home and End", () => {
+    show(many(2000))
+    act(() => switchOf("m-0").focus())
+    fireEvent.keyDown(switchOf("m-0"), { key: "ArrowDown" })
+    expect(switchOf("m-1")).toHaveFocus()
+    fireEvent.keyDown(switchOf("m-1"), { key: "End" })
+    expect(switchOf("m-1999")).toHaveFocus()
+    fireEvent.keyDown(switchOf("m-1999"), { key: "ArrowDown" })
+    expect(switchOf("m-1999")).toHaveFocus()
+    fireEvent.keyDown(switchOf("m-1999"), { key: "Home" })
+    expect(switchOf("m-0")).toHaveFocus()
+  })
+
+  it("stays on the same control, and on the row's switch where it is disabled", () => {
+    show({ enabledModels: ["alpha", "beta"] })
+    act(() => screen.getByTestId("model-auto-alpha").focus())
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" })
+    expect(screen.getByTestId("model-auto-beta")).toHaveFocus()
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" })
+    expect(switchOf("gamma")).toHaveFocus()
+  })
+
+  it("keeps the focused row while the list scrolls away from it", () => {
+    show(many(2000))
+    act(() => switchOf("m-3").focus())
+    act(() => screen.getByTestId("models-scroll").scrollTo({ top: 1000 * ROW }))
+    expect(rowIds()).toContain("m-1000")
+    expect(switchOf("m-3")).toHaveFocus()
   })
 })

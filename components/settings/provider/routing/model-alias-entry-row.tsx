@@ -7,10 +7,11 @@ import { useTranslations } from "next-intl"
 import { ArrowDown, ArrowUp, SlidersHorizontal, Trash2 } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
+import { nonNegativeOrUndefined } from "@/components/settings/common/optional-number-input"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
-import { ProviderModelCombobox } from "./provider-model-combobox"
+import { ModelField } from "@/components/shared/model-field"
 import type { ModelMappingEntry } from "@cognia/provider-types/model-mapping"
 
 interface ModelAliasEntryRowProps {
@@ -22,12 +23,6 @@ interface ModelAliasEntryRowProps {
   onChange: (entry: ModelMappingEntry) => void
   onMove: (direction: -1 | 1) => void
   onRemove: () => void
-}
-
-function numOrUndefined(raw: string): number | undefined {
-  if (raw.trim() === "") return undefined
-  const n = Number(raw)
-  return Number.isFinite(n) && n >= 0 ? n : undefined
 }
 
 export function ModelAliasEntryRow({
@@ -44,115 +39,125 @@ export function ModelAliasEntryRow({
     entry.conditions?.maxCostPer1M !== undefined || entry.conditions?.maxLatencyMs !== undefined
 
   return (
-    <div className="flex items-center gap-1.5" data-testid={`alias-entry-${index}`}>
+    <div
+      className="flex flex-wrap items-center gap-1.5 sm:flex-nowrap"
+      data-testid={`alias-entry-${index}`}
+    >
       <span className="w-5 shrink-0 text-center text-[10px] tabular-nums text-muted-foreground">
         {index + 1}
       </span>
-      <div className="min-w-0 flex-1">
-        <ProviderModelCombobox
-          providerId={entry.providerId || undefined}
-          modelId={entry.modelId || undefined}
-          onSelect={(providerId, modelId) => onChange({ ...entry, providerId, modelId })}
+      {/* A row of its own on a phone, with the controls on the line below. */}
+      <div className="min-w-0 flex-1 basis-[calc(100%-2rem)] sm:basis-0">
+        <ModelField
+          label={t("entryPickerLabel")}
+          provider={entry.providerId}
+          model={entry.modelId}
+          emptyLabel={t("entryPickerPlaceholder")}
+          required
+          className="h-8 text-xs"
+          onChange={(choice) => choice && onChange({ ...entry, ...choice })}
         />
       </div>
-      {showWeight ? (
-        <Input
-          type="number"
-          min={0}
-          value={entry.weight ?? ""}
-          placeholder="1"
-          aria-label={t("entryWeight")}
-          className="h-8 w-16 text-xs"
-          onChange={(e) => onChange({ ...entry, weight: numOrUndefined(e.target.value) })}
-        />
-      ) : null}
-      <Popover>
-        <PopoverTrigger asChild>
-          <Button
-            variant={hasConditions ? "secondary" : "ghost"}
-            size="icon"
-            className="h-8 w-8 shrink-0"
-            aria-label={t("entryConditions")}
-          >
-            <SlidersHorizontal className="h-3.5 w-3.5" />
-          </Button>
-        </PopoverTrigger>
-        <PopoverContent align="end" className="w-64 space-y-3">
-          <p className="text-xs font-medium">{t("entryConditions")}</p>
-          <div className="space-y-1.5">
-            <Label className="text-xs" htmlFor={`cond-cost-${index}`}>
-              {t("maxCostPer1M")}
-            </Label>
-            <Input
-              id={`cond-cost-${index}`}
-              type="number"
-              min={0}
-              step="0.01"
-              value={entry.conditions?.maxCostPer1M ?? ""}
-              onChange={(e) =>
-                onChange({
-                  ...entry,
-                  conditions: {
-                    ...entry.conditions,
-                    maxCostPer1M: numOrUndefined(e.target.value),
-                  },
-                })
-              }
-              className="h-8 text-xs"
-            />
-          </div>
-          <div className="space-y-1.5">
-            <Label className="text-xs" htmlFor={`cond-latency-${index}`}>
-              {t("maxLatencyMs")}
-            </Label>
-            <Input
-              id={`cond-latency-${index}`}
-              type="number"
-              min={0}
-              value={entry.conditions?.maxLatencyMs ?? ""}
-              onChange={(e) =>
-                onChange({
-                  ...entry,
-                  conditions: {
-                    ...entry.conditions,
-                    maxLatencyMs: numOrUndefined(e.target.value),
-                  },
-                })
-              }
-              className="h-8 text-xs"
-            />
-          </div>
-        </PopoverContent>
-      </Popover>
-      <Button
-        variant="ghost"
-        size="icon"
-        className="h-8 w-8 shrink-0"
-        aria-label={t("moveUp")}
-        disabled={index === 0}
-        onClick={() => onMove(-1)}
-      >
-        <ArrowUp className="h-3.5 w-3.5" />
-      </Button>
-      <Button
-        variant="ghost"
-        size="icon"
-        className="h-8 w-8 shrink-0"
-        aria-label={t("moveDown")}
-        disabled={index === total - 1}
-        onClick={() => onMove(1)}
-      >
-        <ArrowDown className="h-3.5 w-3.5" />
-      </Button>
-      <Button
-        variant="ghost"
-        size="icon"
-        className="h-8 w-8 shrink-0 text-destructive"
-        aria-label={t("removeEntry")}
-        onClick={onRemove}
-      >
-        <Trash2 className="h-3.5 w-3.5" />
-      </Button>
+      <div className="ml-auto flex shrink-0 items-center gap-1.5">
+        {showWeight ? (
+          <Input
+            type="number"
+            min={0}
+            value={entry.weight ?? ""}
+            placeholder="1"
+            aria-label={t("entryWeight")}
+            className="h-8 w-16 text-xs"
+            onChange={(e) => onChange({ ...entry, weight: nonNegativeOrUndefined(e.target.value) })}
+          />
+        ) : null}
+        <Popover>
+          <PopoverTrigger asChild>
+            <Button
+              variant={hasConditions ? "secondary" : "ghost"}
+              size="icon"
+              className="h-8 w-8 shrink-0"
+              aria-label={t("entryConditions")}
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+            </Button>
+          </PopoverTrigger>
+          <PopoverContent align="end" className="w-64 space-y-3">
+            <p className="text-xs font-medium">{t("entryConditions")}</p>
+            <div className="space-y-1.5">
+              <Label className="text-xs" htmlFor={`cond-cost-${index}`}>
+                {t("maxCostPer1M")}
+              </Label>
+              <Input
+                id={`cond-cost-${index}`}
+                type="number"
+                min={0}
+                step="0.01"
+                value={entry.conditions?.maxCostPer1M ?? ""}
+                onChange={(e) =>
+                  onChange({
+                    ...entry,
+                    conditions: {
+                      ...entry.conditions,
+                      maxCostPer1M: nonNegativeOrUndefined(e.target.value),
+                    },
+                  })
+                }
+                className="h-8 text-xs"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label className="text-xs" htmlFor={`cond-latency-${index}`}>
+                {t("maxLatencyMs")}
+              </Label>
+              <Input
+                id={`cond-latency-${index}`}
+                type="number"
+                min={0}
+                value={entry.conditions?.maxLatencyMs ?? ""}
+                onChange={(e) =>
+                  onChange({
+                    ...entry,
+                    conditions: {
+                      ...entry.conditions,
+                      maxLatencyMs: nonNegativeOrUndefined(e.target.value),
+                    },
+                  })
+                }
+                className="h-8 text-xs"
+              />
+            </div>
+          </PopoverContent>
+        </Popover>
+        <Button
+          variant="ghost"
+          size="icon"
+          className="h-8 w-8 shrink-0"
+          aria-label={t("moveUp")}
+          disabled={index === 0}
+          onClick={() => onMove(-1)}
+        >
+          <ArrowUp className="h-3.5 w-3.5" />
+        </Button>
+        <Button
+          variant="ghost"
+          size="icon"
+          className="h-8 w-8 shrink-0"
+          aria-label={t("moveDown")}
+          disabled={index === total - 1}
+          onClick={() => onMove(1)}
+        >
+          <ArrowDown className="h-3.5 w-3.5" />
+        </Button>
+        <Button
+          variant="ghost"
+          size="icon"
+          className="h-8 w-8 shrink-0 text-destructive"
+          aria-label={t("removeEntry")}
+          onClick={onRemove}
+        >
+          <Trash2 className="h-3.5 w-3.5" />
+        </Button>
+      </div>
     </div>
   )
 }

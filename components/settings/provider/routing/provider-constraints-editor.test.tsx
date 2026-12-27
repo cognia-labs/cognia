@@ -4,6 +4,7 @@ import { ProviderConstraintsEditor } from "./provider-constraints-editor"
 import {
   DEFAULT_ROUTING_CONFIG,
   type ProviderConstraint,
+  type RoutingConfig,
 } from "@cognia/provider-types/model-mapping"
 
 const setRoutingConfig = jest.fn().mockResolvedValue(undefined)
@@ -14,15 +15,17 @@ jest.mock("@/stores/settings", () => ({
 }))
 
 function setConstraints(providerConstraints: ProviderConstraint[]) {
+  const routingConfig = { ...DEFAULT_ROUTING_CONFIG, providerConstraints }
   stateRef.current = {
     settings: {
-      routingConfig: { ...DEFAULT_ROUTING_CONFIG, providerConstraints },
+      routingConfig,
       providerSettings: {
         openai: { providerId: "openai", enabled: true, enabledModels: ["gpt-4o-mini"] },
       },
       customProviders: [],
     },
-    setRoutingConfig,
+    setRoutingConfig: (edit: (current: RoutingConfig) => unknown) =>
+      setRoutingConfig(edit(routingConfig)),
   }
 }
 
@@ -50,6 +53,7 @@ describe("ProviderConstraintsEditor", () => {
     setConstraints([{ providerId: "openai", enabled: true }])
     render(<ProviderConstraintsEditor />)
     await user.type(screen.getByLabelText("Daily budget ($)"), "5")
+    await user.tab()
     expect(setRoutingConfig).toHaveBeenCalledWith({
       providerConstraints: [{ providerId: "openai", enabled: true, dailyCostBudget: 5 }],
     })
@@ -60,10 +64,12 @@ describe("ProviderConstraintsEditor", () => {
     setConstraints([{ providerId: "openai", enabled: true }])
     render(<ProviderConstraintsEditor />)
     await user.type(screen.getByLabelText("Max req/min"), "9")
+    await user.tab()
     expect(setRoutingConfig).toHaveBeenCalledWith({
       providerConstraints: [{ providerId: "openai", enabled: true, maxRequestsPerMinute: 9 }],
     })
     await user.type(screen.getByLabelText("Max tokens/min"), "7")
+    await user.tab()
     expect(setRoutingConfig).toHaveBeenCalledWith({
       providerConstraints: [{ providerId: "openai", enabled: true, maxTokensPerMinute: 7 }],
     })
@@ -86,6 +92,7 @@ describe("ProviderConstraintsEditor", () => {
     setConstraints([{ providerId: "openai", enabled: true, dailyCostBudget: 5 }])
     render(<ProviderConstraintsEditor />)
     await user.clear(screen.getByLabelText("Daily budget ($)"))
+    await user.tab()
     expect(setRoutingConfig).toHaveBeenCalledWith({
       providerConstraints: [{ providerId: "openai", enabled: true, dailyCostBudget: undefined }],
     })
@@ -96,7 +103,7 @@ describe("ProviderConstraintsEditor", () => {
     setConstraints([{ providerId: "openai", enabled: true }])
     render(<ProviderConstraintsEditor />)
     await user.click(screen.getByRole("combobox", { name: "Provider" }))
-    await user.click(await screen.findByRole("option", { name: "anthropic" }))
+    await user.click(await screen.findByRole("option", { name: "Anthropic" }))
     expect(setRoutingConfig).toHaveBeenCalledWith({
       providerConstraints: [{ providerId: "anthropic", enabled: true }],
     })

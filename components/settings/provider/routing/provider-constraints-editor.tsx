@@ -9,8 +9,11 @@ import { Plus, Trash2 } from "lucide-react"
 
 import { useSettingsStore } from "@/stores/settings"
 import { Surface } from "@/components/surface/surface"
+import {
+  nonNegativeOrUndefined,
+  OptionalNumberInput,
+} from "@/components/settings/common/optional-number-input"
 import { Button } from "@/components/ui/button"
-import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
 import {
   Select,
@@ -19,17 +22,14 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
-import { collectOptions, groupByProvider } from "@cognia/provider-routing/model-option-source"
+import {
+  listEnabledProviderIds,
+  providerDisplayName,
+} from "@cognia/provider-routing/provider-model-catalog"
 import {
   DEFAULT_ROUTING_CONFIG,
   type ProviderConstraint,
 } from "@cognia/provider-types/model-mapping"
-
-function numOrUndefined(raw: string): number | undefined {
-  if (raw.trim() === "") return undefined
-  const n = Number(raw)
-  return Number.isFinite(n) && n >= 0 ? n : undefined
-}
 
 export function ProviderConstraintsEditor() {
   const t = useTranslations("providers.routingView")
@@ -39,27 +39,31 @@ export function ProviderConstraintsEditor() {
   const setRoutingConfig = useSettingsStore((s) => s.setRoutingConfig)
 
   const providerIds = useMemo(
-    () =>
-      groupByProvider(collectOptions(providerSettings, customProviders)).map((g) => g.providerId),
+    () => listEnabledProviderIds({ providerSettings, customProviders }),
     [providerSettings, customProviders]
   )
 
   const constraints = routingConfig.providerConstraints
 
   const update = (index: number, patch: Partial<ProviderConstraint>) => {
-    const next = constraints.map((c, i) => (i === index ? { ...c, ...patch } : c))
-    void setRoutingConfig({ providerConstraints: next })
+    void setRoutingConfig((current) => ({
+      providerConstraints: current.providerConstraints.map((c, i) =>
+        i === index ? { ...c, ...patch } : c
+      ),
+    }))
   }
 
   const remove = (index: number) => {
-    void setRoutingConfig({ providerConstraints: constraints.filter((_, i) => i !== index) })
+    void setRoutingConfig((current) => ({
+      providerConstraints: current.providerConstraints.filter((_, i) => i !== index),
+    }))
   }
 
   const add = () => {
-    const used = new Set(constraints.map((c) => c.providerId))
-    const firstFree = providerIds.find((id) => !used.has(id)) ?? providerIds[0] ?? "anthropic"
-    void setRoutingConfig({
-      providerConstraints: [...constraints, { providerId: firstFree, enabled: true }],
+    void setRoutingConfig(({ providerConstraints }) => {
+      const used = new Set(providerConstraints.map((c) => c.providerId))
+      const providerId = providerIds.find((id) => !used.has(id)) ?? providerIds[0] ?? "anthropic"
+      return { providerConstraints: [...providerConstraints, { providerId, enabled: true }] }
     })
   }
 
@@ -84,7 +88,7 @@ export function ProviderConstraintsEditor() {
                   <SelectContent>
                     {[...new Set([c.providerId, ...providerIds])].map((id) => (
                       <SelectItem key={id} value={id}>
-                        {id}
+                        {providerDisplayName(id, { providerSettings, customProviders })}
                       </SelectItem>
                     ))}
                   </SelectContent>
@@ -92,39 +96,35 @@ export function ProviderConstraintsEditor() {
               </div>
               <div className="w-24 space-y-1">
                 <p className="text-[10px] text-muted-foreground">{t("dailyCostBudget")}</p>
-                <Input
-                  type="number"
+                <OptionalNumberInput
                   min={0}
                   step="0.5"
-                  value={c.dailyCostBudget ?? ""}
+                  value={c.dailyCostBudget}
+                  parse={nonNegativeOrUndefined}
                   aria-label={t("dailyCostBudget")}
-                  onChange={(e) => update(i, { dailyCostBudget: numOrUndefined(e.target.value) })}
+                  onCommit={(dailyCostBudget) => update(i, { dailyCostBudget })}
                   className="h-8 text-xs"
                 />
               </div>
               <div className="w-24 space-y-1">
                 <p className="text-[10px] text-muted-foreground">{t("maxRpm")}</p>
-                <Input
-                  type="number"
+                <OptionalNumberInput
                   min={0}
-                  value={c.maxRequestsPerMinute ?? ""}
+                  value={c.maxRequestsPerMinute}
+                  parse={nonNegativeOrUndefined}
                   aria-label={t("maxRpm")}
-                  onChange={(e) =>
-                    update(i, { maxRequestsPerMinute: numOrUndefined(e.target.value) })
-                  }
+                  onCommit={(maxRequestsPerMinute) => update(i, { maxRequestsPerMinute })}
                   className="h-8 text-xs"
                 />
               </div>
               <div className="w-28 space-y-1">
                 <p className="text-[10px] text-muted-foreground">{t("maxTpm")}</p>
-                <Input
-                  type="number"
+                <OptionalNumberInput
                   min={0}
-                  value={c.maxTokensPerMinute ?? ""}
+                  value={c.maxTokensPerMinute}
+                  parse={nonNegativeOrUndefined}
                   aria-label={t("maxTpm")}
-                  onChange={(e) =>
-                    update(i, { maxTokensPerMinute: numOrUndefined(e.target.value) })
-                  }
+                  onCommit={(maxTokensPerMinute) => update(i, { maxTokensPerMinute })}
                   className="h-8 text-xs"
                 />
               </div>

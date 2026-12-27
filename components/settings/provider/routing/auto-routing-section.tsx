@@ -5,19 +5,16 @@
 // model to a tier alias (fast/balanced/powerful), which the existing routing
 // engine then resolves. Persisted on AppSettings.autoRouting. Default OFF — a
 // strict no-op until enabled AND matching aliases exist in the mapping list
-// above. See `lib/routing/auto-tier.ts`.
+// above. See `@cognia/provider-routing/difficulty-router`.
 //
-// The judge/provider-policy/category-alias groups below configure the same
-// policy the routing engine reads through `getAutoRoutingPolicy()` (ADR-0043
-// Phase 12). The dormant block lists legacy fields that are still persisted
-// but read by nothing — Rule 7: labeled inert in the UI.
+// The judge/provider-policy/category-alias groups below reach the routing
+// engine through `routingPolicy()` (ADR-0043 Phase 12).
 
-import { useMemo } from "react"
+import { useMemo, useState } from "react"
 import { useTranslations } from "next-intl"
 
 import { useSettingsStore } from "@/stores/settings"
 import { cn } from "@/lib/utils"
-import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -29,8 +26,16 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
-import { ProviderModelCombobox } from "./provider-model-combobox"
-import { collectOptions, groupByProvider } from "@cognia/provider-routing/model-option-source"
+import { ModelField } from "@/components/shared/model-field"
+import { ClampedNumberInput } from "@/components/settings/common/clamped-number-input"
+import {
+  nonNegativeOrUndefined,
+  OptionalNumberInput,
+} from "@/components/settings/common/optional-number-input"
+import {
+  listEnabledProviderIds,
+  providerDisplayName,
+} from "@cognia/provider-routing/provider-model-catalog"
 import { TASK_CATEGORIES, type TaskCategory } from "@cognia/provider-types/auto-router"
 import type { ModelTier } from "@cognia/provider-types/auto-router"
 import type { ProviderName } from "@cognia/provider-types/provider"
@@ -80,24 +85,85 @@ function ProviderChip({
   )
 }
 
-export function AutoRoutingSection() {
+const THRESHOLDS = [
+  { key: "balanced", label: "thresholdBalanced" },
+  { key: "powerful", label: "thresholdPowerful" },
+] as const
+
+/**
+ * The two cut points between the tiers. They are one setting: a pair out of
+ * order leaves a tier no request can reach, so it is never saved.
+ */
+function ThresholdFields({
+  thresholds,
+  disabled,
+  onSave,
+}: {
+  thresholds: AutoRoutingSettings["thresholds"]
+  disabled: boolean
+  onSave: (thresholds: AutoRoutingSettings["thresholds"]) => void
+}) {
   const t = useTranslations("providers.routingView.auto")
-  const tRoot = useTranslations("providers.routingView")
-  const stored = useSettingsStore((s) => s.settings?.autoRouting)
-  const providerSettings = useSettingsStore((s) => s.settings?.providerSettings)
-  const customProviders = useSettingsStore((s) => s.settings?.customProviders)
-  const modelMappings = useSettingsStore((s) => s.settings?.modelMappings)
-  const settings: AutoRoutingSettings = {
+  const [draft, setDraft] = useState<Record<"balanced" | "powerful", string> | null>(null)
+  const shown = draft ?? {
+    balanced: String(thresholds.balanced),
+    powerful: String(thresholds.powerful),
+  }
+  const parse = (values: typeof shown) => {
+    const [balanced, powerful] = THRESHOLDS.map(({ key }) =>
+      values[key].trim() === "" ? NaN : Number(values[key])
+    )
+    return balanced >= 0 && balanced < powerful && powerful <= 1 ? { balanced, powerful } : null
+  }
+  const invalid = parse(shown) === null
+
+  return (
+    <div className="space-y-1.5">
+      <div className="grid grid-cols-2 gap-2">
+        {THRESHOLDS.map(({ key, label }) => (
+          <div key={key} className="space-y-1.5">
+            <Label className="text-xs" htmlFor={`auto-threshold-${key}`}>
+              {t(label)}
+            </Label>
+            <Input
+              id={`auto-threshold-${key}`}
+              type="number"
+              min={0}
+              max={1}
+              step={0.05}
+              value={shown[key]}
+              onChange={(e) => {
+                const next = { ...shown, [key]: e.target.value }
+                setDraft(next)
+                const valid = parse(next)
+                if (valid) onSave(valid)
+              }}
+              onBlur={() => {
+                if (!invalid) setDraft(null)
+              }}
+              aria-invalid={invalid}
+              aria-describedby={invalid ? "auto-threshold-error" : undefined}
+              className="h-8 text-xs"
+              disabled={disabled}
+            />
+          </div>
+        ))}
+      </div>
+      {invalid ? (
+        <p id="auto-threshold-error" role="alert" className="text-[11px] text-destructive">
+          {t("thresholdsInvalid")}
+        </p>
+      ) : null}
+    </div>
+  )
+}
+
+function withDefaults(stored: AutoRoutingSettings | undefined): AutoRoutingSettings {
+  return {
     ...DEFAULT_AUTO_ROUTING,
-    ...(stored ?? {}),
-    dataPolicy: {
-      ...DEFAULT_AUTO_ROUTING.dataPolicy,
-      ...(stored?.dataPolicy ?? {}),
-    },
-    thresholds: {
-      ...DEFAULT_AUTO_ROUTING.thresholds,
-      ...(stored?.thresholds ?? {}),
-    },
+    ...stored,
+    dataPolicy: { ...DEFAULT_AUTO_ROUTING.dataPolicy, ...stored?.dataPolicy },
+    thresholds: { ...DEFAULT_AUTO_ROUTING.thresholds, ...stored?.thresholds },
     judge: {
       enabled: stored?.judge?.enabled ?? DEFAULT_AUTO_ROUTING.judge?.enabled ?? false,
       uncertaintyBand:
@@ -105,72 +171,73 @@ export function AutoRoutingSection() {
       timeoutMs: stored?.judge?.timeoutMs ?? DEFAULT_AUTO_ROUTING.judge?.timeoutMs,
     },
   }
+}
+
+export function AutoRoutingSection() {
+  const t = useTranslations("providers.routingView.auto")
+  const tRoot = useTranslations("providers.routingView")
+  const stored = useSettingsStore((s) => s.settings?.autoRouting)
+  const providerSettings = useSettingsStore((s) => s.settings?.providerSettings)
+  const customProviders = useSettingsStore((s) => s.settings?.customProviders)
+  const modelMappings = useSettingsStore((s) => s.settings?.modelMappings)
+  const settings = withDefaults(stored)
   const save = useSettingsStore((s) => s.save)
 
-  const patch = (partial: Partial<AutoRoutingSettings>) =>
-    void save({ autoRouting: { ...settings, ...partial } })
-
-  const setThreshold = (key: "balanced" | "powerful", raw: string) => {
-    const n = Number(raw)
-    if (Number.isFinite(n) && n >= 0 && n <= 1) {
-      patch({ thresholds: { ...settings.thresholds, [key]: n } })
-    }
-  }
+  const patch = (
+    edit:
+      | Partial<AutoRoutingSettings>
+      | ((current: AutoRoutingSettings) => Partial<AutoRoutingSettings>)
+  ) =>
+    void save(({ autoRouting }) => {
+      const current = withDefaults(autoRouting)
+      return {
+        autoRouting: { ...current, ...(typeof edit === "function" ? edit(current) : edit) },
+      }
+    })
 
   // Same provider universe the alias editor and constraints editor use —
   // a provider the router cannot see must not be selectable here either.
   const providerIds = useMemo(
-    () =>
-      groupByProvider(collectOptions(providerSettings, customProviders)).map((g) => g.providerId),
+    () => listEnabledProviderIds({ providerSettings, customProviders }),
     [providerSettings, customProviders]
   )
+  const nameOf = (id: string) => providerDisplayName(id, { providerSettings, customProviders })
   const enabledAliasNames = useMemo(
-    () => (modelMappings ?? []).filter((m) => m.enabled).map((m) => m.alias),
+    () => (modelMappings ?? []).filter((m) => m.enabled !== false).map((m) => m.alias),
     [modelMappings]
   )
 
   const judgeActive = settings.enabled && settings.judge?.enabled === true
 
-  const setJudgeNumber = (key: "uncertaintyBand" | "timeoutMs", raw: string) => {
-    const n = Number(raw)
-    const inRange =
-      key === "uncertaintyBand"
-        ? Number.isFinite(n) && n >= 0 && n <= 0.5
-        : Number.isInteger(n) && n >= 100 && n <= 5000
-    if (inRange)
-      patch({ judge: { enabled: settings.judge?.enabled ?? false, ...settings.judge, [key]: n } })
-  }
+  const patchJudge = (partial: Partial<NonNullable<AutoRoutingSettings["judge"]>>) =>
+    patch(({ judge }) => ({ judge: { enabled: false, ...judge, ...partial } }))
 
   // Preferred/excluded are mutually exclusive: adding a provider to one list
   // removes it from the other in the same patch.
   const toggleProvider = (key: "preferredProviders" | "excludedProviders", id: string) => {
     const other = key === "preferredProviders" ? "excludedProviders" : "preferredProviders"
-    const list = settings[key]
-    const adding = !list.includes(id as ProviderName)
-    patch({
-      [key]: adding ? [...list, id as ProviderName] : list.filter((p) => p !== id),
-      ...(adding ? { [other]: settings[other].filter((p) => p !== id) } : {}),
+    const adding = !settings[key].includes(id as ProviderName)
+    patch((current) => {
+      const rest = current[key].filter((p) => p !== id)
+      return adding
+        ? {
+            [key]: [...rest, id as ProviderName],
+            [other]: current[other].filter((p) => p !== id),
+          }
+        : { [key]: rest }
     })
   }
 
-  const setMaxCost = (raw: string) => {
-    if (raw.trim() === "") {
-      patch({ maxCostPerRequest: undefined })
-      return
-    }
-    const n = Number(raw)
-    if (Number.isFinite(n) && n >= 0) patch({ maxCostPerRequest: n })
-  }
-
-  const setCategoryAlias = (category: TaskCategory, raw: string) => {
-    const next = { ...(settings.categoryAliases ?? {}) }
-    if (raw === FOLLOW_LADDER_VALUE) {
-      delete next[category]
-    } else {
-      next[category] = raw
-    }
-    patch({ categoryAliases: next })
-  }
+  const setCategoryAlias = (category: TaskCategory, raw: string) =>
+    patch((current) => {
+      const next = { ...current.categoryAliases }
+      if (raw === FOLLOW_LADDER_VALUE) {
+        delete next[category]
+      } else {
+        next[category] = raw
+      }
+      return { categoryAliases: next }
+    })
 
   const setFallbackTier = (raw: string) => {
     // `undefined` is a first-class value here: the default is no tier retry,
@@ -219,65 +286,18 @@ export function AutoRoutingSection() {
           id="auto-routing-local-only"
           checked={settings.dataPolicy.locality === "local-only"}
           onCheckedChange={(checked) =>
-            patch({
-              dataPolicy: {
-                ...settings.dataPolicy,
-                locality: checked === true ? "local-only" : "any",
-              },
-            })
+            patch(({ dataPolicy }) => ({
+              dataPolicy: { ...dataPolicy, locality: checked === true ? "local-only" : "any" },
+            }))
           }
-          disabled={!settings.enabled}
         />
       </div>
 
-      <div className="flex items-center justify-between gap-2">
-        <div className="space-y-0.5">
-          <Label htmlFor="auto-routing-shadow" className="text-xs">
-            {t("shadowMode")}
-          </Label>
-          <p className="text-[11px] text-muted-foreground">{t("shadowModeHint")}</p>
-        </div>
-        <Switch
-          id="auto-routing-shadow"
-          checked={settings.shadowMode}
-          onCheckedChange={(checked) => patch({ shadowMode: checked === true })}
-        />
-      </div>
-
-      <div className="grid grid-cols-2 gap-2">
-        <div className="space-y-1.5">
-          <Label className="text-xs" htmlFor="auto-threshold-balanced">
-            {t("thresholdBalanced")}
-          </Label>
-          <Input
-            id="auto-threshold-balanced"
-            type="number"
-            min={0}
-            max={1}
-            step={0.05}
-            value={settings.thresholds.balanced}
-            onChange={(e) => setThreshold("balanced", e.target.value)}
-            className="h-8 text-xs"
-            disabled={!settings.enabled}
-          />
-        </div>
-        <div className="space-y-1.5">
-          <Label className="text-xs" htmlFor="auto-threshold-powerful">
-            {t("thresholdPowerful")}
-          </Label>
-          <Input
-            id="auto-threshold-powerful"
-            type="number"
-            min={0}
-            max={1}
-            step={0.05}
-            value={settings.thresholds.powerful}
-            onChange={(e) => setThreshold("powerful", e.target.value)}
-            className="h-8 text-xs"
-            disabled={!settings.enabled}
-          />
-        </div>
-      </div>
+      <ThresholdFields
+        thresholds={settings.thresholds}
+        disabled={!settings.enabled}
+        onSave={(thresholds) => patch({ thresholds })}
+      />
 
       <p className="text-[11px] text-muted-foreground">
         {t("hint", { tiers: settings.candidateAliases.join(" → ") })}
@@ -295,9 +315,7 @@ export function AutoRoutingSection() {
           <Switch
             id="auto-judge-enabled"
             checked={settings.judge?.enabled === true}
-            onCheckedChange={(checked) =>
-              patch({ judge: { ...settings.judge, enabled: checked === true } })
-            }
+            onCheckedChange={(checked) => patchJudge({ enabled: checked === true })}
             disabled={!settings.enabled}
           />
         </div>
@@ -307,14 +325,14 @@ export function AutoRoutingSection() {
             <Label className="text-xs" htmlFor="auto-judge-band">
               {t("judgeUncertaintyBand")}
             </Label>
-            <Input
+            <ClampedNumberInput
               id="auto-judge-band"
-              type="number"
               min={0}
               max={0.5}
               step={0.01}
               value={settings.judge?.uncertaintyBand ?? 0.08}
-              onChange={(e) => setJudgeNumber("uncertaintyBand", e.target.value)}
+              commitWhileTyping={false}
+              onCommit={(uncertaintyBand) => patchJudge({ uncertaintyBand })}
               className="h-8 text-xs"
               disabled={!judgeActive}
             />
@@ -323,49 +341,41 @@ export function AutoRoutingSection() {
             <Label className="text-xs" htmlFor="auto-judge-timeout">
               {t("judgeTimeoutMs")}
             </Label>
-            <Input
+            <ClampedNumberInput
               id="auto-judge-timeout"
-              type="number"
+              integer
               min={100}
               max={5000}
               step={50}
               value={settings.judge?.timeoutMs ?? 400}
-              onChange={(e) => setJudgeNumber("timeoutMs", e.target.value)}
+              commitWhileTyping={false}
+              onCommit={(timeoutMs) => patchJudge({ timeoutMs })}
               className="h-8 text-xs"
               disabled={!judgeActive}
             />
           </div>
         </div>
 
-        {/* Same provider/model picker the difficulty section uses; the clear
-            button restores the utility-model default by removing the field. */}
         <fieldset className="space-y-1.5" disabled={!judgeActive}>
           <legend className="text-xs font-medium">{t("routerModel")}</legend>
-          <div className="flex items-center gap-2">
-            <ProviderModelCombobox
-              className="flex-1"
-              providerId={settings.routerModel?.provider || undefined}
-              modelId={settings.routerModel?.model || undefined}
-              onSelect={(providerId, modelId) =>
-                patch({
-                  routerModel: {
-                    provider: providerId as ProviderName,
-                    model: modelId,
-                    priority: 0,
-                  },
-                })
-              }
-            />
-            <Button
-              variant="outline"
-              size="sm"
-              className="h-8 shrink-0 text-xs"
-              disabled={!settings.routerModel}
-              onClick={() => patch({ routerModel: undefined })}
-            >
-              {t("routerModelClear")}
-            </Button>
-          </div>
+          <ModelField
+            label={t("routerModel")}
+            provider={settings.routerModel?.provider}
+            model={settings.routerModel?.model}
+            emptyLabel={t("routerModelClear")}
+            className="h-8 text-xs"
+            onChange={(choice) =>
+              patch({
+                routerModel: choice
+                  ? {
+                      provider: choice.providerId as ProviderName,
+                      model: choice.modelId,
+                      priority: 0,
+                    }
+                  : undefined,
+              })
+            }
+          />
           <p className="text-[11px] text-muted-foreground">{t("routerModelHint")}</p>
         </fieldset>
       </div>
@@ -387,17 +397,15 @@ export function AutoRoutingSection() {
           <Label className="text-xs" htmlFor="auto-cache-ttl">
             {t("cacheTtl")}
           </Label>
-          <Input
+          <ClampedNumberInput
             id="auto-cache-ttl"
-            type="number"
+            integer
             min={10}
             max={86400}
             step={1}
             value={settings.cacheTTL}
-            onChange={(e) => {
-              const n = Number(e.target.value)
-              if (Number.isInteger(n) && n >= 10 && n <= 86400) patch({ cacheTTL: n })
-            }}
+            commitWhileTyping={false}
+            onCommit={(cacheTTL) => patch({ cacheTTL })}
             className="h-8 text-xs"
             disabled={!settings.enabled || !settings.enableCache}
           />
@@ -413,7 +421,7 @@ export function AutoRoutingSection() {
             {providerIds.map((id) => (
               <ProviderChip
                 key={id}
-                label={id}
+                label={nameOf(id)}
                 pressed={settings.preferredProviders.includes(id as ProviderName)}
                 disabled={!settings.enabled}
                 onToggle={() => toggleProvider("preferredProviders", id)}
@@ -429,9 +437,8 @@ export function AutoRoutingSection() {
             {providerIds.map((id) => (
               <ProviderChip
                 key={id}
-                label={id}
+                label={nameOf(id)}
                 pressed={settings.excludedProviders.includes(id as ProviderName)}
-                disabled={!settings.enabled}
                 onToggle={() => toggleProvider("excludedProviders", id)}
                 testId={`auto-excluded-${id}`}
               />
@@ -442,13 +449,13 @@ export function AutoRoutingSection() {
           <Label className="text-xs" htmlFor="auto-max-cost">
             {t("maxCostPerRequest")}
           </Label>
-          <Input
+          <OptionalNumberInput
             id="auto-max-cost"
-            type="number"
             min={0}
             step={1}
-            value={settings.maxCostPerRequest ?? ""}
-            onChange={(e) => setMaxCost(e.target.value)}
+            value={settings.maxCostPerRequest}
+            parse={nonNegativeOrUndefined}
+            onCommit={(maxCostPerRequest) => patch({ maxCostPerRequest })}
             className="h-8 w-32 text-xs"
             disabled={!settings.enabled}
           />
@@ -527,7 +534,7 @@ export function AutoRoutingSection() {
                 <SelectItem value={NONE_VALUE}>{t("fallbackNone")}</SelectItem>
                 {providerIds.map((id) => (
                   <SelectItem key={id} value={id}>
-                    {id}
+                    {nameOf(id)}
                   </SelectItem>
                 ))}
               </SelectContent>
@@ -546,26 +553,6 @@ export function AutoRoutingSection() {
           checked={settings.showRoutingIndicator}
           onCheckedChange={(checked) => patch({ showRoutingIndicator: checked === true })}
         />
-      </div>
-
-      {/* Rule 7: dormant legacy fields stay persisted but read by nothing —
-          labeled inert rather than hidden so the label and the type docs agree. */}
-      <div
-        className="space-y-1.5 rounded-md border border-dashed px-3 py-2.5"
-        data-testid="auto-routing-dormant"
-      >
-        <p className="text-xs font-medium text-muted-foreground">{t("dormantTitle")}</p>
-        {(["routingMode", "allowOverride", "customTierModels"] as const).map((field) => (
-          <div key={field} className="flex items-start justify-between gap-2">
-            <div className="space-y-0.5">
-              <p className="font-mono text-[11px]">{field}</p>
-              <p className="text-[11px] text-muted-foreground">{t(`dormant.${field}`)}</p>
-            </div>
-            <Badge variant="outline" className="mt-0.5 shrink-0 text-[10px]">
-              {t("dormantInactive")}
-            </Badge>
-          </div>
-        ))}
       </div>
     </div>
   )

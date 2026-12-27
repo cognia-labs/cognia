@@ -58,6 +58,7 @@ interface QuickAddProviderDialogProps {
   onAdded?: (providerId: string, name: string) => void
 }
 
+/** Prices stay out: a stored one counts as typed by the user and would hide every later correction. */
 function buildQuickAddModelMetadata(preset: QuickAddPreset): Record<string, CustomModelMetadata> {
   return Object.fromEntries(
     preset.modelEntries.map((model) => [
@@ -67,7 +68,6 @@ function buildQuickAddModelMetadata(preset: QuickAddPreset): Record<string, Cust
         name: model.name,
         contextLength: model.contextLength,
         maxOutputTokens: model.maxOutputTokens,
-        pricing: model.pricing,
         capabilities: {
           vision: model.supportsVision,
           functionCalling: model.supportsTools,
@@ -173,6 +173,7 @@ export function QuickAddProviderDialog({
       selectedPreset.apiProtocol,
       selectedPreset.defaultModel
     )
+    if (!result) return
     const outcome = classifyProviderTestOutcome(
       result,
       providerReadiness ? !providerReadiness.eligibility.enable.allowed : false

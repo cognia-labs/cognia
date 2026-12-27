@@ -29,11 +29,10 @@ const stateRef: { current: Record<string, unknown> } = {
         },
       ],
       routingConfig: { ...DEFAULT_ROUTING_CONFIG, strategy: "quality" },
-      autoRouting: { shadowMode: true },
       providerSettings: {},
       customProviders: [],
     },
-    save,
+    save: (edit: (current: unknown) => unknown) => save(edit(stateRef.current.settings)),
   },
 }
 
@@ -62,9 +61,8 @@ describe("RoutingTestPanel", () => {
     const result = await screen.findByTestId("preview-result")
     expect(result).toBeInTheDocument()
     // quality strategy = first entry (appears in the resolved badge AND the chain).
-    expect(screen.getAllByText("groq:llama").length).toBeGreaterThan(0)
+    expect(screen.getAllByText("llama · Groq").length).toBeGreaterThan(0)
     expect(screen.getByTestId("fallback-chain")).toBeInTheDocument()
-    expect(screen.getByText(/Shadow decision matches/)).toBeInTheDocument()
   })
 
   it("shows no-route for an unknown alias", async () => {
@@ -93,7 +91,7 @@ describe("RoutingTestPanel", () => {
     stateRef.current = {
       settings: {
         ...(prev.settings as Record<string, unknown>),
-        // groq disabled → the circuit filter prunes it; openai survives.
+        // groq is off, so its entry is dropped; openai survives.
         providerSettings: { groq: { providerId: "groq", enabled: false } },
       },
     }
@@ -102,8 +100,8 @@ describe("RoutingTestPanel", () => {
       render(<RoutingTestPanel />)
       await user.type(screen.getByLabelText("Type an alias, e.g. fast"), "fast{Enter}")
       expect(await screen.findByTestId("preview-result")).toBeInTheDocument()
-      expect(screen.getAllByText("openai:gpt-4o-mini").length).toBeGreaterThan(0)
-      expect(screen.getByTestId("preview-notes")).toHaveTextContent("circuit")
+      expect(screen.getAllByText("GPT-4o Mini · OpenAI").length).toBeGreaterThan(0)
+      expect(screen.getByText("1 rejected: Provider unavailable")).toBeInTheDocument()
     } finally {
       stateRef.current = prev
     }

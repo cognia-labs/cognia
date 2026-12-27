@@ -18,6 +18,7 @@ import {
   SettingsListDetail,
   useSettingsListDensity,
 } from "@/components/settings/common/settings-master-detail"
+import { formatContextWindow } from "@/components/shared/model-select-panel"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -31,11 +32,6 @@ import {
   providerCatalogRepository,
 } from "@/lib/db/provider-catalog"
 import { ModelCapabilityIcons, type ModelCapabilityId } from "./model-capability-icons"
-import { formatTokenCount } from "./model-format"
-import {
-  filterCatalogSearchDocuments,
-  type CatalogSearchDocument,
-} from "./model-catalog-search.worker"
 
 const MODALITIES: Array<"all" | CatalogModality> = [
   "all",
@@ -80,42 +76,6 @@ export function catalogCapabilityIds(capabilities: CatalogModelCapabilities | un
     if (capabilities[flag as keyof CatalogModelCapabilities]) ids.push(icon)
   }
   return ids
-}
-
-function useWorkerSearch(documents: CatalogSearchDocument[], query: string): Set<string> {
-  const [ids, setIds] = useState(() => new Set(documents.map((document) => document.id)))
-  const requestId = useRef(0)
-  const workerRef = useRef<Worker | null>(null)
-  const fallbackIds = useMemo(
-    () => new Set(filterCatalogSearchDocuments(documents, query)),
-    [documents, query]
-  )
-
-  useEffect(() => {
-    if (typeof Worker === "undefined") {
-      return
-    }
-    const worker = new Worker(new URL("./model-catalog-search.worker.ts", import.meta.url))
-    workerRef.current = worker
-    worker.postMessage({ type: "init", documents })
-    worker.onmessage = (event: MessageEvent<{ requestId: number; ids: string[] }>) => {
-      if (event.data.requestId === requestId.current) setIds(new Set(event.data.ids))
-    }
-    return () => {
-      workerRef.current = null
-      worker.terminate()
-    }
-  }, [documents])
-
-  useEffect(() => {
-    const current = ++requestId.current
-    if (typeof Worker === "undefined") {
-      return
-    }
-    workerRef.current?.postMessage({ type: "search", requestId: current, query })
-  }, [documents, query])
-
-  return typeof Worker === "undefined" ? fallbackIds : ids
 }
 
 type CatalogResult = ReturnType<typeof providerCatalogRepository.searchModels>[number]
@@ -193,17 +153,18 @@ export function ModelCatalogSection() {
     }
     return replacements
   }, [snapshot])
-  const documents = useMemo<CatalogSearchDocument[]>(
+  // Prepared once per catalog and filter, so a keystroke only compares text.
+  const searchable = useMemo(
     () =>
-      results.map(({ model, offerings }) => ({
-        id: model.id,
-        searchText: [
-          model.id,
-          model.name,
-          model.creator,
-          model.family ?? "",
-          ...(aliasesByModel.get(model.id) ?? []),
-          ...offerings.flatMap((offering) => [
+      results.map((result) => ({
+        result,
+        text: [
+          result.model.id,
+          result.model.name,
+          result.model.creator,
+          result.model.family ?? "",
+          ...(aliasesByModel.get(result.model.id) ?? []),
+          ...result.offerings.flatMap((offering) => [
             offering.id,
             offering.upstreamId,
             offering.providerRef,
@@ -216,11 +177,12 @@ export function ModelCatalogSection() {
       })),
     [aliasesByModel, providers, results]
   )
-  const matchingIds = useWorkerSearch(documents, query)
-  const visible = useMemo(
-    () => results.filter((result) => matchingIds.has(result.model.id)),
-    [matchingIds, results]
-  )
+  const visible = useMemo(() => {
+    const words = query.toLocaleLowerCase().split(/\s+/).filter(Boolean)
+    return searchable
+      .filter(({ text }) => words.every((word) => text.includes(word)))
+      .map(({ result }) => result)
+  }, [query, searchable])
   const selected = visible.find((result) => result.model.id === selectedId)
 
   const toggleCapability = (capability: ModelCapability) => {
@@ -427,6 +389,8 @@ function CatalogList({
               <div
                 key={result.model.id}
                 role="listitem"
+                aria-setsize={visible.length}
+                aria-posinset={virtualRow.index + 1}
                 className="absolute left-0 top-0 w-full border-b last:border-b-0"
                 style={{
                   height: virtualRow.size,
@@ -474,7 +438,7 @@ function CatalogList({
                   />
                   {context !== undefined && (
                     <span className="hidden w-12 shrink-0 text-right font-mono text-xs tabular-nums text-muted-foreground @[620px]/settings-pane:inline">
-                      {formatTokenCount(context)}
+                      {formatContextWindow(context)}
                     </span>
                   )}
                   <span className="flex shrink-0 gap-1">
@@ -576,7 +540,7 @@ function CatalogDetail({
                     {t("contextWindow")}
                   </p>
                   <p className="font-mono tabular-nums">
-                    {formatTokenCount(selected.model.limits.context)}
+                    {formatContextWindow(selected.model.limits.context)}
                   </p>
                 </div>
               )}
@@ -586,7 +550,7 @@ function CatalogDetail({
                     {t("maxOutput")}
                   </p>
                   <p className="font-mono tabular-nums">
-                    {formatTokenCount(selected.model.limits.output)}
+                    {formatContextWindow(selected.model.limits.output)}
                   </p>
                 </div>
               )}

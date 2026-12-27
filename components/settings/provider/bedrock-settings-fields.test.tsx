@@ -31,6 +31,12 @@ jest.mock("@/components/ui/select", () => ({
   SelectValue: () => null,
 }))
 
+function commit(label: string, value: string) {
+  const input = screen.getByLabelText(label)
+  fireEvent.change(input, { target: { value } })
+  fireEvent.blur(input)
+}
+
 describe("BedrockSettingsFields", () => {
   it("shows mode-specific API-key fields and reports missing region", () => {
     render(
@@ -45,7 +51,7 @@ describe("BedrockSettingsFields", () => {
     expect(screen.queryByLabelText("configTab.bedrockAccessKeyId")).not.toBeInTheDocument()
   })
 
-  it("preserves all fields when switching auth mode so credentials are not lost", () => {
+  it("switching the auth mode reports only the mode, so no credential is touched", () => {
     const onChange = jest.fn()
     render(
       <BedrockSettingsFields
@@ -55,11 +61,7 @@ describe("BedrockSettingsFields", () => {
     )
 
     fireEvent.click(screen.getByRole("button", { name: "change-auth-mode" }))
-    expect(onChange).toHaveBeenCalledWith({
-      authMode: "iam",
-      region: "us-east-1",
-      apiKey: "secret",
-    })
+    expect(onChange).toHaveBeenCalledWith({ authMode: "iam" })
   })
 
   it("updates IAM fields without exposing the secret as plain text", () => {
@@ -68,12 +70,8 @@ describe("BedrockSettingsFields", () => {
       <BedrockSettingsFields value={{ authMode: "iam", region: "us-east-1" }} onChange={onChange} />
     )
 
-    fireEvent.change(screen.getByLabelText("configTab.bedrockAccessKeyId"), {
-      target: { value: "AKIAEXAMPLE" },
-    })
-    expect(onChange).toHaveBeenCalledWith(
-      expect.objectContaining({ authMode: "iam", accessKeyId: "AKIAEXAMPLE" })
-    )
+    commit("configTab.bedrockAccessKeyId", "AKIAEXAMPLE")
+    expect(onChange).toHaveBeenLastCalledWith({ accessKeyId: "AKIAEXAMPLE" })
     expect(screen.getByLabelText("configTab.bedrockSecretAccessKey")).toHaveAttribute(
       "type",
       "password"
@@ -90,24 +88,12 @@ describe("BedrockSettingsFields", () => {
     )
 
     expect(screen.getByLabelText("configTab.bedrockProfile")).toBeInTheDocument()
-    fireEvent.change(screen.getByLabelText("configTab.bedrockProfile"), {
-      target: { value: "prod" },
-    })
-    expect(onChange).toHaveBeenCalledWith(
-      expect.objectContaining({ authMode: "default-chain", profile: "prod" })
-    )
-    fireEvent.change(screen.getByLabelText("configTab.bedrockRoleArn"), {
-      target: { value: "arn:aws:iam::123:role/X" },
-    })
-    expect(onChange).toHaveBeenCalledWith(
-      expect.objectContaining({ authMode: "default-chain", roleArn: "arn:aws:iam::123:role/X" })
-    )
-    fireEvent.change(screen.getByLabelText("configTab.bedrockRoleSessionName"), {
-      target: { value: "session" },
-    })
-    expect(onChange).toHaveBeenCalledWith(
-      expect.objectContaining({ authMode: "default-chain", roleSessionName: "session" })
-    )
+    commit("configTab.bedrockProfile", "prod")
+    expect(onChange).toHaveBeenLastCalledWith({ profile: "prod" })
+    commit("configTab.bedrockRoleArn", "arn:aws:iam::123:role/X")
+    expect(onChange).toHaveBeenLastCalledWith({ roleArn: "arn:aws:iam::123:role/X" })
+    commit("configTab.bedrockRoleSessionName", "session")
+    expect(onChange).toHaveBeenLastCalledWith({ roleSessionName: "session" })
   })
 
   it("updates region, base URL and API key fields in api-key mode", () => {
@@ -119,24 +105,12 @@ describe("BedrockSettingsFields", () => {
       />
     )
 
-    fireEvent.change(screen.getByLabelText("configTab.bedrockRegion"), {
-      target: { value: "us-west-2" },
-    })
-    expect(onChange).toHaveBeenCalledWith(
-      expect.objectContaining({ authMode: "api-key", region: "us-west-2" })
-    )
-    fireEvent.change(screen.getByLabelText("configTab.bedrockBaseURL"), {
-      target: { value: "https://bedrock.example.com" },
-    })
-    expect(onChange).toHaveBeenCalledWith(
-      expect.objectContaining({ authMode: "api-key", baseURL: "https://bedrock.example.com" })
-    )
-    fireEvent.change(screen.getByLabelText("configTab.bedrockApiKey"), {
-      target: { value: "new-secret" },
-    })
-    expect(onChange).toHaveBeenCalledWith(
-      expect.objectContaining({ authMode: "api-key", apiKey: "new-secret" })
-    )
+    commit("configTab.bedrockRegion", "us-west-2")
+    expect(onChange).toHaveBeenLastCalledWith({ region: "us-west-2" })
+    commit("configTab.bedrockBaseURL", "https://bedrock.example.com")
+    expect(onChange).toHaveBeenLastCalledWith({ baseURL: "https://bedrock.example.com" })
+    commit("configTab.bedrockApiKey", "new-secret")
+    expect(onChange).toHaveBeenLastCalledWith({ apiKey: "new-secret" })
   })
 
   it("shows the API key required message when the key is missing", () => {
@@ -155,18 +129,10 @@ describe("BedrockSettingsFields", () => {
       <BedrockSettingsFields value={{ authMode: "iam", region: "us-east-1" }} onChange={onChange} />
     )
 
-    fireEvent.change(screen.getByLabelText("configTab.bedrockSecretAccessKey"), {
-      target: { value: "secret" },
-    })
-    expect(onChange).toHaveBeenCalledWith(
-      expect.objectContaining({ authMode: "iam", secretAccessKey: "secret" })
-    )
-    fireEvent.change(screen.getByLabelText("configTab.bedrockSessionToken"), {
-      target: { value: "token" },
-    })
-    expect(onChange).toHaveBeenCalledWith(
-      expect.objectContaining({ authMode: "iam", sessionToken: "token" })
-    )
+    commit("configTab.bedrockSecretAccessKey", "secret")
+    expect(onChange).toHaveBeenLastCalledWith({ secretAccessKey: "secret" })
+    commit("configTab.bedrockSessionToken", "token")
+    expect(onChange).toHaveBeenLastCalledWith({ sessionToken: "token" })
   })
 
   it("handles undefined region and apiKey values", () => {
@@ -177,11 +143,7 @@ describe("BedrockSettingsFields", () => {
         onChange={onChange}
       />
     )
-    fireEvent.change(screen.getByLabelText("configTab.bedrockRegion"), {
-      target: { value: "eu-west-1" },
-    })
-    expect(onChange).toHaveBeenCalledWith(
-      expect.objectContaining({ authMode: "api-key", region: "eu-west-1" })
-    )
+    commit("configTab.bedrockRegion", "eu-west-1")
+    expect(onChange).toHaveBeenLastCalledWith({ region: "eu-west-1" })
   })
 })

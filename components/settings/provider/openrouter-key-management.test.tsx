@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 import React from "react"
-import { render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { OpenRouterKeyManagement } from "./openrouter-key-management"
 
 // Mock next-intl
@@ -116,6 +116,32 @@ describe("OpenRouterKeyManagement", () => {
     expect(screen.getByText("keyManagement.provisioningApiKey")).toBeInTheDocument()
     const inputs = screen.getAllByTestId("input")
     expect(inputs.length).toBeGreaterThan(0)
+  })
+
+  it("saves the provisioning key into the block as it is when the write runs", () => {
+    const { container } = render(<OpenRouterKeyManagement />)
+    const input = container.querySelector("#provisioning-key")!
+    fireEvent.change(input, { target: { value: "fake-provisioning" } })
+    fireEvent.blur(input)
+    const [id, patch] = mockUpdateProviderSettings.mock.calls[0]
+    expect(id).toBe("openrouter")
+    expect(patch({ openRouterSettings: { siteName: "Kept" } })).toEqual({
+      openRouterSettings: { siteName: "Kept", provisioningApiKey: "fake-provisioning" },
+    })
+  })
+
+  it("does not list another account's keys when the provisioning key changed meanwhile", async () => {
+    let answer!: (keys: unknown[]) => void
+    mockListApiKeys.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)))
+    mockListApiKeys.mockResolvedValue([])
+    mockProvisioningKey = "fake-old"
+    const { rerender } = render(<OpenRouterKeyManagement />)
+    await waitFor(() => expect(mockListApiKeys).toHaveBeenCalledWith("fake-old"))
+    mockProvisioningKey = "fake-new"
+    rerender(<OpenRouterKeyManagement />)
+    await waitFor(() => expect(mockListApiKeys).toHaveBeenCalledWith("fake-new"))
+    await act(async () => answer([{ hash: "h", name: "Of the old account", usage: 0 }]))
+    expect(screen.queryByText("Of the old account")).not.toBeInTheDocument()
   })
 
   it("displays help text with link", () => {

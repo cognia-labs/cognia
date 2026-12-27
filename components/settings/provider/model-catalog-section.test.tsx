@@ -89,7 +89,6 @@ describe("ModelCatalogSection", () => {
     searchModels.mockClear()
     mockActiveRevision = "r1"
     mockGetCatalogSnapshot.mockClear()
-    Object.defineProperty(globalThis, "Worker", { value: undefined, configurable: true })
   })
 
   it("renders the virtualized catalog, filters, and routed offering id", async () => {
@@ -129,6 +128,38 @@ describe("ModelCatalogSection", () => {
     fireEvent.click(screen.getByRole("switch"))
 
     expect(searchModels).toHaveBeenLastCalledWith(expect.objectContaining({ tiers: undefined }))
+  })
+
+  describe("search", () => {
+    const search = (value: string) =>
+      fireEvent.change(screen.getByPlaceholderText("searchPlaceholder"), { target: { value } })
+
+    it.each([
+      ["its name", "gpt TEST"],
+      ["words in any order", "test openai"],
+      ["an old name", "legacy:gpt"],
+      ["a provider that offers it", "OpenAI"],
+    ])("finds a model by %s", async (_, query) => {
+      render(<ModelCatalogSection />)
+      await screen.findByText("GPT Test")
+      search(query)
+      expect(screen.getByText("GPT Test")).toBeInTheDocument()
+    })
+
+    it("answers with the keystroke, and again when a filter brings in other models", async () => {
+      render(<ModelCatalogSection />)
+      await screen.findByText("GPT Test")
+      search("claude")
+      expect(screen.queryByText("GPT Test")).not.toBeInTheDocument()
+      expect(screen.getByText("emptyTitle")).toBeInTheDocument()
+
+      const [{ model, offerings }] = searchModels()
+      searchModels.mockReturnValueOnce([
+        { model: { ...model, id: "anthropic:claude", name: "Claude" }, offerings },
+      ])
+      fireEvent.click(screen.getByRole("switch"))
+      expect(screen.getByText("Claude")).toBeInTheDocument()
+    })
   })
 
   it("reads a revision once, and again only when another becomes active", async () => {

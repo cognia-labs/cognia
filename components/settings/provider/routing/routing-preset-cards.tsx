@@ -1,12 +1,14 @@
 "use client"
 
 // One-click preset activation cards (Budget / Performance / Reliability) +
-// the revert affordance once a preset is active.
+// the revert affordance once a preset is active. A preset replaces aliases, so
+// a paired device, whose aliases are its Host's, is offered none.
 
 import { useState } from "react"
 import { useTranslations } from "next-intl"
 import { PiggyBank, Shield, Undo2, Zap } from "lucide-react"
 
+import { useAliasesFollowHost } from "@/hooks/ai/use-aliases-follow-host"
 import { useSettingsStore } from "@/stores/settings"
 import { Surface } from "@/components/surface/surface"
 import { Badge } from "@/components/ui/badge"
@@ -31,6 +33,14 @@ export function RoutingPresetCards() {
 
   const activeId = routingPresets?.activePresetId ?? null
   const canRevert = Boolean(routingPresets?.preActivationSnapshot)
+
+  if (useAliasesFollowHost()) {
+    return (
+      <p role="note" className="rounded bg-muted/50 p-2 text-xs text-muted-foreground">
+        {t("presetsOnHost")}
+      </p>
+    )
+  }
 
   return (
     <div className="space-y-3">

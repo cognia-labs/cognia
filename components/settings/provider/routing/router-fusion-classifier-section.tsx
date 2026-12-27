@@ -11,7 +11,6 @@ import { useState } from "react"
 import { useFormatter, useTranslations } from "next-intl"
 
 import { Surface } from "@/components/surface/surface"
-import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Switch } from "@/components/ui/switch"
@@ -22,9 +21,9 @@ import {
   disableLlmClassifier,
   enableLlmClassifier,
 } from "@/lib/router-fusion/settings/classifier-migration"
-import { useSettingsStore } from "@/stores/settings"
+import { useModelSelectionSettings } from "@/hooks/ai/use-model-settings"
 
-import { ProviderModelCombobox } from "./provider-model-combobox"
+import { ModelField } from "@/components/shared/model-field"
 
 type Persist = (
   patch:
@@ -102,7 +101,7 @@ export function RouterFusionClassifierSection({
 }: RouterFusionClassifierSectionProps) {
   const t = useTranslations("routerFusionClassifier.settings")
   const format = useFormatter()
-  const autoRouting = useSettingsStore((s) => s.settings?.autoRouting)
+  const { autoRouting } = useModelSelectionSettings()
   const classifier = settings.llmClassifier
   const hasModel = Boolean(classifier.routerProviderId && classifier.routerModelId)
   const carried = carriedFromJudge(settings)
@@ -160,36 +159,23 @@ export function RouterFusionClassifierSection({
 
       <fieldset className="space-y-1.5">
         <legend className="text-xs">{t("model")}</legend>
-        <div className="flex items-center gap-2">
-          <div className="min-w-0 flex-1">
-            <ProviderModelCombobox
-              {...(classifier.routerProviderId ? { providerId: classifier.routerProviderId } : {})}
-              {...(classifier.routerModelId ? { modelId: classifier.routerModelId } : {})}
-              onSelect={(providerId, modelId) =>
-                patchClassifier({ routerProviderId: providerId, routerModelId: modelId })
+        <ModelField
+          label={t("model")}
+          provider={classifier.routerProviderId}
+          model={classifier.routerModelId}
+          emptyLabel={t("modelNone")}
+          className="h-8 text-xs"
+          onChange={(choice) =>
+            persist((current) => {
+              const { routerProviderId: _p, routerModelId: _m, ...rest } = current.llmClassifier
+              return {
+                llmClassifier: choice
+                  ? { ...rest, routerProviderId: choice.providerId, routerModelId: choice.modelId }
+                  : rest,
               }
-            />
-          </div>
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            className="h-8 text-xs"
-            disabled={!hasModel}
-            onClick={() =>
-              persist((current) => {
-                const {
-                  routerProviderId: _provider,
-                  routerModelId: _model,
-                  ...rest
-                } = current.llmClassifier
-                return { llmClassifier: rest }
-              })
-            }
-          >
-            {t("modelClear")}
-          </Button>
-        </div>
+            })
+          }
+        />
         <p
           className={
             classifier.enabled && !hasModel

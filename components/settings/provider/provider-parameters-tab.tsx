@@ -16,6 +16,7 @@ import type {
   ProviderParameterSchema,
   UserProviderSettings,
 } from "@cognia/provider-types"
+import type { RowPatch } from "@/lib/settings/provider-mutations"
 
 const SECTION_ICONS = {
   inference: Sliders,
@@ -65,7 +66,7 @@ interface ProviderParametersTabProps {
   providerId: string
   settings: UserProviderSettings
   schema?: ProviderParameterSchema
-  onSettingsChange: (patch: Partial<UserProviderSettings>) => void | Promise<void>
+  onSettingsChange: (patch: RowPatch<UserProviderSettings>) => void | Promise<void>
   modelConfig?: ModelConfig
 }
 
@@ -96,29 +97,14 @@ export function ProviderParametersTab({
   const paramCount = (category: string) =>
     schema.parameters.filter((p) => p.category === category).length
 
-  const handleInferenceChange = (key: string, value: unknown) => {
-    void onSettingsChange({
-      inferenceDefaults: { ...(settings.inferenceDefaults ?? {}), [key]: value },
-    })
-  }
-
-  const handleProviderSpecificChange = (key: string, value: unknown) => {
-    void onSettingsChange({
-      providerSpecificParams: { ...(settings.providerSpecificParams ?? {}), [key]: value },
-    })
-  }
-
-  const handleConnectionChange = (key: string, value: unknown) => {
-    void onSettingsChange({
-      connectionParams: { ...(settings.connectionParams ?? {}), [key]: value },
-    })
-  }
-
-  const handleAdvancedChange = (key: string, value: unknown) => {
-    void onSettingsChange({
-      advancedParams: { ...(settings.advancedParams ?? {}), [key]: value },
-    })
-  }
+  // A slider saves on every step, so `settings` is behind the row while the
+  // earlier steps are still being stored.
+  const setParameterIn =
+    (
+      block: "inferenceDefaults" | "providerSpecificParams" | "connectionParams" | "advancedParams"
+    ) =>
+    (key: string, value: unknown) =>
+      void onSettingsChange((row) => ({ [block]: { ...row?.[block], [key]: value } }))
 
   return (
     <div className="space-y-3 py-2">
@@ -145,7 +131,7 @@ export function ProviderParametersTab({
           <DynamicParameterForm
             parameters={schema.parameters}
             values={inferenceValues}
-            onChange={handleInferenceChange}
+            onChange={setParameterIn("inferenceDefaults")}
             modelConfig={modelConfig}
             filterCategory="inference"
           />
@@ -176,7 +162,7 @@ export function ProviderParametersTab({
               <DynamicParameterForm
                 parameters={schema.parameters}
                 values={providerSpecificValues}
-                onChange={handleProviderSpecificChange}
+                onChange={setParameterIn("providerSpecificParams")}
                 modelConfig={modelConfig}
                 filterCategory="provider-specific"
               />
@@ -206,7 +192,7 @@ export function ProviderParametersTab({
           <DynamicParameterForm
             parameters={schema.parameters}
             values={connectionValues}
-            onChange={handleConnectionChange}
+            onChange={setParameterIn("connectionParams")}
             modelConfig={modelConfig}
             filterCategory="connection"
           />
@@ -237,7 +223,7 @@ export function ProviderParametersTab({
               <DynamicParameterForm
                 parameters={schema.parameters}
                 values={advancedValues}
-                onChange={handleAdvancedChange}
+                onChange={setParameterIn("advancedParams")}
                 modelConfig={modelConfig}
                 filterCategory="advanced"
               />

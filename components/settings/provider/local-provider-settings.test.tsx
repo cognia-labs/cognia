@@ -46,12 +46,23 @@ const mockState = {
   setProviderConfig: jest.fn().mockResolvedValue(undefined),
 }
 
-jest.mock("@/stores/settings", () => ({
-  useSettingsStore: Object.assign(
-    (selector: (state: typeof mockState) => unknown) => selector(mockState),
-    { getState: () => mockState }
-  ),
-}))
+// The store hands a patch function the row as it is; what it returns is written.
+// `mockState.setProviderConfig` sees only the writes.
+jest.mock("@/stores/settings", () => {
+  const readState = () => ({
+    ...mockState,
+    setProviderConfig: async (id: string, patch: unknown) => {
+      const fields = typeof patch === "function" ? patch(mockState.providerSettings[id]) : patch
+      if (fields) await mockState.setProviderConfig(id, fields)
+    },
+  })
+  return {
+    useSettingsStore: Object.assign(
+      (selector: (state: typeof mockState) => unknown) => selector(readState() as never),
+      { getState: readState }
+    ),
+  }
+})
 
 let mockHostProfile = "desktop"
 jest.mock("@/hooks/use-host-profile", () => ({
@@ -255,11 +266,12 @@ describe("LocalProviderSettings", () => {
         "ollama",
         expect.objectContaining({
           verificationStatus: "verified",
-          // Pins the verification to the tested row, so a later endpoint or
-          // key change turns it stale.
-          verificationFingerprint: buildProviderVerificationFingerprint(
-            mockState.providerSettings.ollama
-          ),
+          // Pins the verification to the row this write leaves, default model
+          // included, so a later endpoint or key change turns it stale.
+          verificationFingerprint: buildProviderVerificationFingerprint({
+            ...mockState.providerSettings.ollama,
+            defaultModel: "llama3.2",
+          }),
           healthStatus: "healthy",
           verificationMessage: "Connected v0.6.0 (2 models)",
         })

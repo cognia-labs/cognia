@@ -14,6 +14,7 @@ import { useEffect, useMemo, useState } from "react"
 import { useLiveQuery } from "dexie-react-hooks"
 
 import type { ProviderHealth } from "@/hooks/ai/use-provider-manager"
+import { useRefusedCredentials } from "@/hooks/ai/use-refused-credentials"
 import type { UseProviderSettingsResult } from "@/hooks/settings/use-provider-settings"
 import { getLastUsedByProvider } from "@/lib/db/provider-cost-daily"
 import {
@@ -177,6 +178,7 @@ export function useProviderRows({
   )
 
   const displayLocale = useSubscriptionDisplayLocale()
+  const isRefused = useRefusedCredentials()
 
   const rows = useMemo<ProviderRow[]>(() => {
     const q = search.trim().toLowerCase()
@@ -214,8 +216,8 @@ export function useProviderRows({
           status: deriveStatus(
             providerSettings?.apiKey,
             providerSettings?.baseURL,
-            effectiveTest.ok,
-            effectiveTest.outcome,
+            isRefused(id) ? false : effectiveTest.ok,
+            isRefused(id) ? "failed" : effectiveTest.outcome,
             (id === "bedrock" && !!providerSettings?.bedrock
               ? validateBedrockConnectionSettings(providerSettings.bedrock).valid
               : false) || isLocalEngineConfigured(id, providerSettings),
@@ -247,8 +249,8 @@ export function useProviderRows({
         status: deriveStatus(
           cp.apiKey,
           cp.baseURL,
-          effectiveTest.ok,
-          effectiveTest.outcome,
+          isRefused(id) ? false : effectiveTest.ok,
+          isRefused(id) ? "failed" : effectiveTest.outcome,
           false,
           verificationStatus
         ),
@@ -275,6 +277,7 @@ export function useProviderRows({
     s.readinessCustomProviders,
     s.customTestResults,
     liveProviderHealth,
+    isRefused,
     search,
     categoryFilter,
     providerDiagnosticBadges,

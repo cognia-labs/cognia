@@ -19,7 +19,8 @@ import {
 } from "@/components/ui/dialog"
 import { Label } from "@/components/ui/label"
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
-import { adaptPresetToEnabledProviders } from "@cognia/provider-routing/built-in-presets"
+import { tierRankingInput } from "@cognia/provider-routing/build-preview-engine"
+import { adaptPresetToProviders } from "@cognia/provider-routing/built-in-presets"
 import { FallbackChainView } from "./fallback-chain-view"
 import type { BuiltInPresetId, RoutingPreset } from "@cognia/provider-types/routing-presets"
 
@@ -40,17 +41,9 @@ export function RoutingPresetPreviewDialog({
   const [mode, setMode] = useState<"merge" | "overwrite">("merge")
 
   const adapted = useMemo(() => {
-    if (!preset) return null
-    const enabledIds = new Set<string>()
-    for (const [id, s] of Object.entries(settings?.providerSettings ?? {})) {
-      if (s.enabled !== false) enabledIds.add(id)
-    }
-    if (settings?.providerSettings?.["anthropic"]?.enabled !== false) enabledIds.add("anthropic")
-    for (const cp of settings?.customProviders ?? []) {
-      if (cp.enabled !== false) enabledIds.add(cp.id)
-    }
-    return adaptPresetToEnabledProviders(preset, enabledIds)
-  }, [preset, settings?.providerSettings, settings?.customProviders])
+    if (!preset || !settings) return null
+    return adaptPresetToProviders(preset, tierRankingInput(settings))
+  }, [preset, settings])
 
   const handleApply = async () => {
     if (!preset?.builtInId) return

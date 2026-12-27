@@ -9,14 +9,20 @@ jest.mock("next-intl", () => ({
   useTranslations: () => (key: string) => key,
 }))
 
-const saveMock = jest.fn(async () => undefined)
+const saveMock = jest.fn()
 let settingsState: Record<string, unknown> = {}
 jest.mock("@/stores/settings", () => ({
   useSettingsStore: (selector: (s: Record<string, unknown>) => unknown) =>
-    selector({ settings: settingsState, save: saveMock }),
+    selector({
+      settings: settingsState,
+      save: (edit: unknown) => saveMock(typeof edit === "function" ? edit(settingsState) : edit),
+    }),
 }))
 
+import { mountWindowedRows } from "@/lib/testing/windowed-rows"
 import { AutoRoutingSection } from "./auto-routing-section"
+
+mountWindowedRows()
 
 const ENABLED_AUTO = {
   enabled: true,
@@ -62,12 +68,40 @@ describe("AutoRoutingSection", () => {
     })
     fireEvent.change(screen.getByLabelText("thresholdPowerful"), { target: { value: "0.8" } })
     expect(saveMock).toHaveBeenCalledWith({
-      autoRouting: expect.objectContaining({ thresholds: { balanced: 0.34, powerful: 0.8 } }),
+      autoRouting: expect.objectContaining({ thresholds: { balanced: 0.4, powerful: 0.8 } }),
     })
     // Out-of-range is dropped.
     saveMock.mockClear()
     fireEvent.change(screen.getByLabelText("thresholdPowerful"), { target: { value: "5" } })
     expect(saveMock).not.toHaveBeenCalled()
+  })
+
+  it("refuses a pair out of order, says why, and saves it once it is repaired", () => {
+    settingsState = {
+      autoRouting: { ...ENABLED_AUTO, thresholds: { balanced: 0.34, powerful: 0.67 } },
+    }
+    render(<AutoRoutingSection />)
+    const balanced = screen.getByLabelText("thresholdBalanced")
+    const powerful = screen.getByLabelText("thresholdPowerful")
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument()
+
+    for (const value of ["0.7", "0.67", ""]) {
+      fireEvent.change(balanced, { target: { value } })
+      expect(screen.getByRole("alert")).toHaveTextContent("thresholdsInvalid")
+      expect(balanced).toBeInvalid()
+      expect(balanced).toHaveAccessibleDescription("thresholdsInvalid")
+    }
+    expect(saveMock).not.toHaveBeenCalled()
+
+    // What was typed stays while the other field is corrected.
+    fireEvent.change(balanced, { target: { value: "0.7" } })
+    fireEvent.blur(balanced)
+    fireEvent.change(powerful, { target: { value: "0.9" } })
+    expect(saveMock).toHaveBeenCalledTimes(1)
+    expect(saveMock).toHaveBeenCalledWith({
+      autoRouting: expect.objectContaining({ thresholds: { balanced: 0.7, powerful: 0.9 } }),
+    })
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument()
   })
 
   it("disables the threshold inputs when auto routing is off", () => {
@@ -76,8 +110,8 @@ describe("AutoRoutingSection", () => {
     expect(screen.getByLabelText("thresholdPowerful")).toBeDisabled()
   })
 
-  it("persists the default-selection, local-only, and shadow switches", () => {
-    settingsState = { autoRouting: { ...ENABLED_AUTO, shadowMode: true } }
+  it("persists the default-selection and local-only switches", () => {
+    settingsState = { autoRouting: ENABLED_AUTO }
     render(<AutoRoutingSection />)
     fireEvent.click(screen.getByRole("switch", { name: "defaultSelection" }))
     expect(saveMock).toHaveBeenLastCalledWith({
@@ -89,9 +123,22 @@ describe("AutoRoutingSection", () => {
         dataPolicy: expect.objectContaining({ locality: "local-only" }),
       }),
     })
-    fireEvent.click(screen.getByRole("switch", { name: "shadowMode" }))
-    expect(saveMock).toHaveBeenLastCalledWith({
-      autoRouting: expect.objectContaining({ shadowMode: false }),
+  })
+
+  it("keeps the local-only policy editable while auto routing is off, since it also binds background work", () => {
+    settingsState = {
+      autoRouting: { enabled: false, dataPolicy: { locality: "local-only" } },
+    }
+    render(<AutoRoutingSection />)
+    const toggle = screen.getByRole("switch", { name: "localOnly" })
+    expect(toggle).toBeEnabled()
+    expect(toggle).toHaveAttribute("aria-checked", "true")
+    fireEvent.click(toggle)
+    expect(saveMock).toHaveBeenCalledWith({
+      autoRouting: expect.objectContaining({
+        enabled: false,
+        dataPolicy: expect.objectContaining({ locality: "any" }),
+      }),
     })
   })
 
@@ -114,12 +161,14 @@ describe("AutoRoutingSection", () => {
     }
     render(<AutoRoutingSection />)
     fireEvent.change(screen.getByLabelText("judgeUncertaintyBand"), { target: { value: "0.2" } })
+    fireEvent.blur(screen.getByLabelText("judgeUncertaintyBand"))
     expect(saveMock).toHaveBeenCalledWith({
       autoRouting: expect.objectContaining({
         judge: expect.objectContaining({ uncertaintyBand: 0.2 }),
       }),
     })
     fireEvent.change(screen.getByLabelText("judgeTimeoutMs"), { target: { value: "900" } })
+    fireEvent.blur(screen.getByLabelText("judgeTimeoutMs"))
     expect(saveMock).toHaveBeenCalledWith({
       autoRouting: expect.objectContaining({
         judge: expect.objectContaining({ timeoutMs: 900 }),
@@ -128,6 +177,12 @@ describe("AutoRoutingSection", () => {
     saveMock.mockClear()
     fireEvent.change(screen.getByLabelText("judgeTimeoutMs"), { target: { value: "50" } })
     expect(saveMock).not.toHaveBeenCalled()
+    fireEvent.blur(screen.getByLabelText("judgeTimeoutMs"))
+    expect(saveMock).toHaveBeenCalledWith({
+      autoRouting: expect.objectContaining({
+        judge: expect.objectContaining({ timeoutMs: 100 }),
+      }),
+    })
   })
 
   it("keeps the judge inputs disabled until both auto routing and the judge are on", () => {
@@ -146,7 +201,8 @@ describe("AutoRoutingSection", () => {
       },
     }
     render(<AutoRoutingSection />)
-    fireEvent.click(screen.getByRole("button", { name: "routerModelClear" }))
+    fireEvent.click(screen.getByRole("button", { name: /^routerModel/ }))
+    fireEvent.click(screen.getByRole("option", { name: "routerModelClear" }))
     expect(saveMock).toHaveBeenCalledWith({
       autoRouting: expect.objectContaining({ routerModel: undefined }),
     })
@@ -164,6 +220,7 @@ describe("AutoRoutingSection", () => {
     settingsState = { autoRouting: { ...ENABLED_AUTO, enableCache: true, cacheTTL: 300 } }
     render(<AutoRoutingSection />)
     fireEvent.change(screen.getByLabelText("cacheTtl"), { target: { value: "600" } })
+    fireEvent.blur(screen.getByLabelText("cacheTtl"))
     expect(saveMock).toHaveBeenCalledWith({
       autoRouting: expect.objectContaining({ cacheTTL: 600 }),
     })
@@ -209,6 +266,20 @@ describe("AutoRoutingSection", () => {
     })
   })
 
+  it("keeps exclusions editable while Auto is off, because background work follows them", () => {
+    settingsState = {
+      autoRouting: { ...ENABLED_AUTO, enabled: false },
+      providerSettings: TWO_PROVIDERS,
+      customProviders: [],
+    }
+    render(<AutoRoutingSection />)
+    expect(screen.getByTestId("auto-preferred-openai")).toBeDisabled()
+    fireEvent.click(screen.getByTestId("auto-excluded-openai"))
+    expect(saveMock).toHaveBeenCalledWith({
+      autoRouting: expect.objectContaining({ excludedProviders: ["openai"] }),
+    })
+  })
+
   it("removes a provider from its list when the chip is toggled off", () => {
     settingsState = {
       autoRouting: { ...ENABLED_AUTO, preferredProviders: ["anthropic", "openai"] },
@@ -228,11 +299,13 @@ describe("AutoRoutingSection", () => {
     render(<AutoRoutingSection />)
     const input = screen.getByLabelText("maxCostPerRequest")
     await user.clear(input)
+    await user.tab()
     expect(saveMock).toHaveBeenCalledWith({
       autoRouting: expect.objectContaining({ maxCostPerRequest: undefined }),
     })
     saveMock.mockClear()
     fireEvent.change(input, { target: { value: "250" } })
+    fireEvent.blur(input)
     expect(saveMock).toHaveBeenLastCalledWith({
       autoRouting: expect.objectContaining({ maxCostPerRequest: 250 }),
     })
@@ -285,7 +358,7 @@ describe("AutoRoutingSection", () => {
       autoRouting: expect.objectContaining({ fallbackTier: "powerful" }),
     })
     await user.click(screen.getByRole("combobox", { name: "fallbackProvider" }))
-    await user.click(await screen.findByRole("option", { name: "openai" }))
+    await user.click(await screen.findByRole("option", { name: "OpenAI" }))
     expect(saveMock).toHaveBeenCalledWith({
       autoRouting: expect.objectContaining({ fallbackProvider: "openai" }),
     })
@@ -317,12 +390,32 @@ describe("AutoRoutingSection", () => {
     })
   })
 
-  it("lists the dormant legacy fields as inactive with no controls", () => {
+  it("stores the cache time that was typed after the old one was cleared", async () => {
+    const user = userEvent.setup()
+    settingsState = { autoRouting: { ...ENABLED_AUTO, enableCache: true, cacheTTL: 300 } }
     render(<AutoRoutingSection />)
-    const block = screen.getByTestId("auto-routing-dormant")
-    expect(block).toHaveTextContent("routingMode")
-    expect(block).toHaveTextContent("allowOverride")
-    expect(block).toHaveTextContent("customTierModels")
-    expect(block.querySelectorAll("input, select, button, [role='switch']").length).toBe(0)
+    const input = screen.getByLabelText("cacheTtl")
+    await user.clear(input)
+    await user.type(input, "600")
+    await user.tab()
+    expect(saveMock.mock.calls).toEqual([
+      [{ autoRouting: expect.objectContaining({ cacheTTL: 600 }) }],
+    ])
+  })
+
+  it("keeps what another edit stored since the section was drawn", () => {
+    settingsState = { autoRouting: { ...ENABLED_AUTO, cacheTTL: 300, judge: { enabled: true } } }
+    render(<AutoRoutingSection />)
+    settingsState = {
+      autoRouting: { ...ENABLED_AUTO, cacheTTL: 900, judge: { enabled: true, timeoutMs: 700 } },
+    }
+    fireEvent.change(screen.getByLabelText("judgeUncertaintyBand"), { target: { value: "0.2" } })
+    fireEvent.blur(screen.getByLabelText("judgeUncertaintyBand"))
+    expect(saveMock).toHaveBeenCalledWith({
+      autoRouting: expect.objectContaining({
+        cacheTTL: 900,
+        judge: { enabled: true, uncertaintyBand: 0.2, timeoutMs: 700 },
+      }),
+    })
   })
 })

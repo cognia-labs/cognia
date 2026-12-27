@@ -11,13 +11,16 @@ export interface ProgressSectionProps {
   /** 0–100. */
   percent: number
   completedCount: number
-  targetCount: number
+  /** Samples the whole job takes: every target, as often as the mode repeats it. */
+  sampleCount: number
   /** Targets still queued or in flight — each can be cancelled individually. */
   pendingTargets: ResolvedProviderDiagnosticTarget[]
   onCancelAll: () => void
   onCancelTarget: (targetId: string) => void
-  /** A paired client cannot cancel the desktop's work. */
+  /** There is no job to cancel yet. */
   cancelDisabled?: boolean
+  /** A paired client can cancel the job it started, not a part of it. */
+  cancelTargetDisabled?: boolean
 }
 
 /**
@@ -27,11 +30,12 @@ export interface ProgressSectionProps {
 export function ProgressSection({
   percent,
   completedCount,
-  targetCount,
+  sampleCount,
   pendingTargets,
   onCancelAll,
   onCancelTarget,
   cancelDisabled = false,
+  cancelTargetDisabled = false,
 }: ProgressSectionProps) {
   const t = useTranslations("providers.diagnostics")
 
@@ -60,7 +64,7 @@ export function ProgressSection({
           aria-label={t("progress.aria", { percent: Math.round(percent) })}
         />
         <p className="text-xs text-muted-foreground">
-          {t("progress.count", { completed: completedCount, total: targetCount })}
+          {t("progress.count", { completed: completedCount, total: sampleCount })}
         </p>
         <div className="space-y-1">
           {pendingTargets.map((target) => (
@@ -69,13 +73,14 @@ export function ProgressSection({
               className="flex items-center justify-between gap-2 rounded border px-2 py-1.5 text-xs"
             >
               <span className="truncate">
-                {target.modelId ?? t("composer.probe")} · {target.endpoint}
+                {target.modelId ?? t("composer.probe")}
+                {target.endpoint && ` · ${target.endpoint}`}
               </span>
               <Button
                 variant="ghost"
                 size="sm"
                 className="shrink-0"
-                disabled={cancelDisabled}
+                disabled={cancelDisabled || cancelTargetDisabled}
                 onClick={() => onCancelTarget(target.id)}
               >
                 {t("progress.cancelTarget")}

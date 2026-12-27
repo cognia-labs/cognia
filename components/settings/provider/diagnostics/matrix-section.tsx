@@ -22,11 +22,13 @@ import {
 } from "@/components/ui/table"
 import { formatCostUsd, formatMs, formatNumber } from "@/lib/provider-diagnostics/format"
 import { SettingsBlock } from "@/components/settings/common/settings-block"
-import type {
-  ProviderDiagnosticFilters,
-  ProviderDiagnosticMatrixRow,
-  ProviderDiagnosticScenario,
+import {
+  recommendedMatrixRow,
+  type ProviderDiagnosticFilters,
+  type ProviderDiagnosticMatrixRow,
+  type ProviderDiagnosticScenario,
 } from "@/lib/provider-diagnostics/analysis"
+import { useCredentialText } from "./use-credential-text"
 
 export interface MatrixSectionProps {
   rows: ProviderDiagnosticMatrixRow[]
@@ -39,8 +41,8 @@ export interface MatrixSectionProps {
 }
 
 /**
- * The comparison matrix: one row per diagnostic target, ranked for the chosen
- * scenario, with the winner called out above it.
+ * The comparison matrix: one row per set of comparable samples, ranked for the
+ * chosen scenario, with the winner called out above it when there is one.
  *
  * Renders as a table on a wide pane and as cards below `@3xl` — an eight-column
  * table inside the ~430px detail pane was unreadable, and horizontal scrolling
@@ -55,6 +57,8 @@ export function MatrixSection({
   options,
 }: MatrixSectionProps) {
   const t = useTranslations("providers.diagnostics")
+  const credentialText = useCredentialText()
+  const recommended = recommendedMatrixRow(rows, scenario)
   const patch = (next: Partial<ProviderDiagnosticFilters>) =>
     onFiltersChange({ ...filters, ...next })
 
@@ -129,7 +133,7 @@ export function MatrixSection({
             <SelectItem value="all">{t("filters.allCredentials")}</SelectItem>
             {options.credentials.map((value) => (
               <SelectItem key={value} value={value}>
-                {value}
+                {credentialText(value)}
               </SelectItem>
             ))}
           </SelectContent>
@@ -162,13 +166,13 @@ export function MatrixSection({
         </Select>
       </div>
 
-      {rows.length > 0 && (
+      {recommended && (
         <Alert className="mb-4">
           <Gauge className="h-4 w-4" />
           <AlertTitle>{t("matrix.recommendation")}</AlertTitle>
           <AlertDescription>
             {t(`matrix.reason.${scenario}`, {
-              model: rows[0].sample?.modelId ?? t("composer.probe"),
+              model: recommended.sample?.modelId ?? t("composer.probe"),
             })}
           </AlertDescription>
         </Alert>
@@ -197,8 +201,8 @@ export function MatrixSection({
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {rows.map(({ targetId, sample, summary }) => (
-                  <TableRow key={targetId}>
+                {rows.map(({ key, sample, summary }) => (
+                  <TableRow key={key}>
                     <TableCell className="font-medium">
                       {sample?.modelId ?? t("composer.probe")}
                     </TableCell>
@@ -235,10 +239,10 @@ export function MatrixSection({
           </div>
 
           <div className="grid gap-3 @3xl/diagnostics:hidden">
-            {rows.map(({ targetId, sample, summary }) => (
+            {rows.map(({ key, sample, summary }) => (
               <Surface
                 as="article"
-                key={targetId}
+                key={key}
                 className="rounded-lg border border-transparent bg-muted/50 p-3"
               >
                 <div className="mb-2 flex items-start justify-between gap-2">

@@ -1,63 +1,35 @@
 import type { Meta, StoryObj } from "@storybook/nextjs"
 
-import { ProviderCostTab } from "./provider-cost-tab"
-import { resetStore, seedStore } from "@/lib/storybook/seed-stores"
+import { localDayString } from "@/lib/db/provider-cost-daily"
+import { seedDb } from "@/lib/storybook/seed-db"
+import { resetStore } from "@/lib/storybook/seed-stores"
 import { useSettingsStore } from "@/stores/settings"
-import { makeProviderUsageEntry } from "@/lib/storybook/fixtures/settings-provider"
-import type { ProviderModelUsageEntry } from "@cognia/provider-types/provider"
 
-// Per-provider cost breakdown. Reads the FLAT `providerUsageStats` map keyed by
-// `${providerId}:${modelId}`, aggregates it per day, and prices it from the
-// built-in catalog. Empty stats render the empty state.
-const recent = (daysAgo: number): string => {
-  const d = new Date()
-  d.setDate(d.getDate() - daysAgo)
-  return d.toISOString()
-}
+import { ProviderCostTab } from "./provider-cost-tab"
 
-const POPULATED_USAGE: Record<string, ProviderModelUsageEntry[]> = {
-  "openai:gpt-4.1": [
-    makeProviderUsageEntry({
-      at: recent(0),
-      modelId: "gpt-4.1",
-      promptTokens: 42_000,
-      completionTokens: 12_000,
-    }),
-    makeProviderUsageEntry({
-      at: recent(2),
-      modelId: "gpt-4.1",
-      promptTokens: 18_500,
-      completionTokens: 6_400,
-    }),
-    makeProviderUsageEntry({
-      at: recent(20),
-      modelId: "gpt-4.1",
-      promptTokens: 9_000,
-      completionTokens: 3_200,
-    }),
-  ],
-  "openai:gpt-4.1-mini": [
-    makeProviderUsageEntry({
-      at: recent(1),
-      modelId: "gpt-4.1-mini",
-      promptTokens: 120_000,
-      completionTokens: 30_000,
-    }),
-    makeProviderUsageEntry({
-      at: recent(5),
-      modelId: "gpt-4.1-mini",
-      promptTokens: 88_000,
-      completionTokens: 21_000,
-    }),
-  ],
-}
+const USED = [
+  { modelId: "gpt-4.1", daysAgo: 0, requests: 12, input: 42_000, output: 12_000, cost: 0.18 },
+  { modelId: "gpt-4.1", daysAgo: 2, requests: 5, input: 18_500, output: 6_400, cost: 0.088 },
+  { modelId: "gpt-4.1", daysAgo: 20, requests: 3, input: 9_000, output: 3_200, cost: 0.044 },
+  {
+    modelId: "gpt-4.1-mini",
+    daysAgo: 1,
+    requests: 40,
+    input: 120_000,
+    output: 30_000,
+    cost: 0.096,
+  },
+  // No price is known for it, so the totals are lower bounds.
+  { modelId: "gpt-internal", daysAgo: 5, requests: 2, input: 8_000, output: 2_100, cost: 0 },
+]
 
 const meta = {
   title: "Settings/Provider/ProviderCostTab",
   component: ProviderCostTab,
   parameters: { layout: "padded" },
-  beforeEach: () => {
+  beforeEach: async () => {
     resetStore(useSettingsStore)
+    await seedDb(() => {})
   },
   decorators: [
     (Story) => (
@@ -72,14 +44,28 @@ const meta = {
 export default meta
 type Story = StoryObj<typeof meta>
 
-// No usage recorded for the provider — empty state.
 export const Empty: Story = {}
 
-// Populated usage across two models with recent timestamps — overview cards +
-// per-model cost table priced from the catalog.
 export const Populated: Story = {
-  beforeEach: () => {
+  beforeEach: async () => {
     resetStore(useSettingsStore)
-    seedStore(useSettingsStore, { providerUsageStats: POPULATED_USAGE })
+    await seedDb(async (db) => {
+      await db.providerCostDaily.bulkPut(
+        USED.map(({ modelId, daysAgo, requests, input, output, cost }) => {
+          const day = localDayString(Date.now() - daysAgo * 86_400_000)
+          return {
+            id: `${day}|openai|${modelId}`,
+            day,
+            providerId: "openai",
+            modelId,
+            totalCostUsd: cost,
+            requestCount: requests,
+            inputTokens: input,
+            outputTokens: output,
+            updatedAt: Date.now(),
+          }
+        })
+      )
+    })
   },
 }

@@ -7,7 +7,7 @@
  */
 
 import { copyTextToClipboard } from "@/hooks/ui/use-copy"
-import { useState, useEffect, useCallback, useMemo } from "react"
+import { useState, useEffect, useCallback, useRef } from "react"
 import { useTranslations } from "next-intl"
 import {
   Key,
@@ -60,7 +60,6 @@ import {
 } from "@/components/ui/table"
 import { Badge } from "@/components/ui/badge"
 import { useSettingsStore } from "@/stores"
-import type { OpenRouterProviderSettings } from "@cognia/provider-types"
 import type { OpenRouterApiKey, LimitResetPeriod } from "@cognia/provider-types/openrouter"
 import {
   listApiKeys,
@@ -70,6 +69,7 @@ import {
   formatCredits,
   OpenRouterError,
 } from "@cognia/provider-core/providers/openrouter"
+import { DraftInput } from "./draft-input"
 
 interface OpenRouterKeyManagementProps {
   className?: string
@@ -80,12 +80,7 @@ export function OpenRouterKeyManagement({ className }: OpenRouterKeyManagementPr
   const providerSettings = useSettingsStore((state) => state.providerSettings)
   const updateProviderSettings = useSettingsStore((state) => state.updateProviderSettings)
 
-  const settings = providerSettings.openrouter
-  const openRouterSettings = useMemo(
-    () => settings?.openRouterSettings || {},
-    [settings?.openRouterSettings]
-  )
-  const provisioningKey = openRouterSettings.provisioningApiKey
+  const provisioningKey = providerSettings.openrouter?.openRouterSettings?.provisioningApiKey
 
   const [keys, setKeys] = useState<OpenRouterApiKey[]>([])
   const [isLoading, setIsLoading] = useState(false)
@@ -98,17 +93,11 @@ export function OpenRouterKeyManagement({ className }: OpenRouterKeyManagementPr
   const [createdKey, setCreatedKey] = useState<string | null>(null)
   const [copiedKeyId, setCopiedKeyId] = useState<string | null>(null)
 
-  const updateOpenRouterSettings = useCallback(
-    (updates: Partial<OpenRouterProviderSettings>) => {
-      updateProviderSettings("openrouter", {
-        openRouterSettings: {
-          ...openRouterSettings,
-          ...updates,
-        },
-      })
-    },
-    [openRouterSettings, updateProviderSettings]
-  )
+  // Keys listed for one provisioning key are not the keys of another.
+  const provisioningKeyRef = useRef(provisioningKey)
+  useEffect(() => {
+    provisioningKeyRef.current = provisioningKey
+  }, [provisioningKey])
 
   const fetchKeys = useCallback(async () => {
     if (!provisioningKey) return
@@ -118,8 +107,10 @@ export function OpenRouterKeyManagement({ className }: OpenRouterKeyManagementPr
 
     try {
       const fetchedKeys = await listApiKeys(provisioningKey)
+      if (provisioningKeyRef.current !== provisioningKey) return
       setKeys(fetchedKeys)
     } catch (err) {
+      if (provisioningKeyRef.current !== provisioningKey) return
       if (err instanceof OpenRouterError) {
         setError(err.message)
       } else {
@@ -252,12 +243,17 @@ export function OpenRouterKeyManagement({ className }: OpenRouterKeyManagementPr
             <Label htmlFor="provisioning-key" className="text-xs">
               {t("keyManagement.provisioningApiKey")}
             </Label>
-            <Input
+            <DraftInput
               id="provisioning-key"
+              identity="provisioning-key"
               type="password"
               placeholder="sk-or-v1-..."
               value={provisioningKey || ""}
-              onChange={(e) => updateOpenRouterSettings({ provisioningApiKey: e.target.value })}
+              onCommit={(provisioningApiKey) =>
+                void updateProviderSettings("openrouter", (row) => ({
+                  openRouterSettings: { ...row?.openRouterSettings, provisioningApiKey },
+                }))
+              }
               className="mt-1"
               autoComplete="new-password"
               data-lpignore="true"

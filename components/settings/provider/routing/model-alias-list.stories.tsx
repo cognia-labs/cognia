@@ -60,3 +60,16 @@ export const Populated: Story = {
     makeModelMapping({ alias: "experimental", enabled: false }),
   ]),
 }
+
+// A second alias with a name already served, and one whose provider is gone.
+export const NeverUsed: Story = {
+  beforeEach: seedMappings([
+    makeModelMapping({ alias: "fast" }),
+    makeModelMapping({ alias: "FAST" }),
+    makeModelMapping({
+      alias: "old-relay",
+      distribution: "round-robin",
+      providers: [makeModelMappingEntry({ providerId: "removed-relay", modelId: "gpt-4.1" })],
+    }),
+  ]),
+}

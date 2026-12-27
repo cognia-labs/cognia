@@ -4,6 +4,7 @@ import { Download, History, Trash2 } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { Button } from "@/components/ui/button"
 import { formatMs } from "@/lib/provider-diagnostics/format"
+import { useCredentialText } from "./use-credential-text"
 import { trendDurationMs, type ProviderDiagnosticTrend } from "@/lib/provider-diagnostics/analysis"
 import { SettingsBlock } from "@/components/settings/common/settings-block"
 import type { ProviderDiagnosticSample } from "@cognia/provider-types"
@@ -34,6 +35,7 @@ export function HistorySection({
   clearDisabled = false,
 }: HistorySectionProps) {
   const t = useTranslations("providers.diagnostics")
+  const credentialText = useCredentialText()
 
   return (
     <SettingsBlock
@@ -100,7 +102,7 @@ export function HistorySection({
                   </p>
                   <p className="truncate text-muted-foreground">
                     {new Date(sample.startedAt).toLocaleString()} · {sample.capability} ·{" "}
-                    {sample.credentialFingerprint}
+                    {credentialText(sample.credentialFingerprint)}
                   </p>
                 </div>
                 <span>{formatMs(sample.metrics?.totalDurationMs ?? sample.probe?.durationMs)}</span>

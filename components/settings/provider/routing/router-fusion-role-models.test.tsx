@@ -7,7 +7,9 @@ import type { ModelMapping } from "@cognia/provider-types/model-mapping"
 
 type CardSettings = Parameters<typeof RouterFusionRoleModels>[0]["settings"]
 const mockState: { current: { settings: CardSettings } } = { current: { settings: null } }
-const mockSave = jest.fn(async (_mappings: ModelMapping[]) => undefined)
+const mockSave = jest.fn(
+  async (_edit: (current: readonly ModelMapping[]) => ModelMapping[]) => undefined
+)
 const mockToast = { success: jest.fn(), error: jest.fn() }
 jest.mock("sonner", () => ({
   toast: {
@@ -125,7 +127,7 @@ describe("RouterFusionRoleModels", () => {
   it("lists every role with its model on each lane", () => {
     renderCard()
     expect(screen.getByTestId("router-fusion-role-fast-keys")).toHaveTextContent(
-      "openai · gpt-5-mini"
+      "gpt-5-mini · OpenAI"
     )
     expect(screen.getByTestId("router-fusion-role-fast-claude-code")).toHaveTextContent("haiku")
     expect(screen.getByTestId("router-fusion-role-balanced-codex")).toHaveTextContent(
@@ -188,9 +190,13 @@ describe("RouterFusionRoleModels", () => {
     await user.click(screen.getByTestId("router-fusion-role-models-fill"))
     await waitFor(() => expect(mockSave).toHaveBeenCalledTimes(1))
     // The disabled mapping that held the alias is replaced; fast is untouched.
-    expect(mockSave).toHaveBeenCalledWith([FULL[0], ...added])
-    expect(mockGenerate).toHaveBeenCalledWith(expect.any(Set))
-    expect([...(mockGenerate.mock.calls[0]![0] as Set<string>)]).toContain("anthropic")
+    // An alias added elsewhere since the card was drawn stays.
+    const elsewhere = mapping("mine", ["anthropic", "claude-opus-5"])
+    const stored = [...(mockState.current.settings!.modelMappings ?? []), elsewhere]
+    expect(mockSave.mock.calls[0][0](stored)).toEqual([FULL[0], elsewhere, ...added])
+    expect(mockGenerate).toHaveBeenCalledWith(
+      expect.objectContaining({ providerIds: expect.arrayContaining(["anthropic"]) })
+    )
     await waitFor(() => expect(mockToast.success).toHaveBeenCalledWith("Added 2 aliases."))
   })
 

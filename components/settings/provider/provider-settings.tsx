@@ -9,7 +9,7 @@
  */
 
 import dynamic from "next/dynamic"
-import { useEffect, useMemo, useState, useCallback, useRef } from "react"
+import { useEffect, useMemo, useState, useCallback } from "react"
 import { useRouter, useSearchParams } from "next/navigation"
 import { createPortal } from "react-dom"
 import { Plus, Settings, PlugZap, Route, RotateCcw } from "lucide-react"
@@ -27,19 +27,16 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
-import { getSubscriptionProvider } from "@/lib/subscription/core/provider-registry"
-import { discoverSubscriptionModels } from "@/lib/subscription/core/model-discovery"
-import { discoverMagpieModels } from "@cognia/provider-core/providers/magpie"
 import { useProviderSettings } from "@/hooks/settings/use-provider-settings"
+import { localModelsPatch } from "@/lib/ai/local-engine/discovered-models"
+import { resolveProviderAvailability } from "@/lib/ai/model-options"
 import {
   isProviderDeepLinkWorkspace,
   PROVIDER_SETTINGS_PARAM as PROVIDER_PARAM,
   PROVIDER_WORKSPACE_PARAM,
 } from "@/lib/settings/deep-link"
+import { useProviderAvailabilityContext } from "@/hooks/ai/use-provider-availability"
 import { useProviderManager } from "@/hooks/ai/use-provider-manager"
-import { useModelsDevCatalog } from "@/hooks/settings/use-models-dev-catalog"
-import { useOpenRouterCatalog } from "@/hooks/settings/use-openrouter-catalog"
-import { buildBuiltInProviderModelDiscoverySnapshot } from "@cognia/provider-core/providers/model-discovery"
 import type { ProviderUIPreferences } from "@cognia/provider-types/provider"
 import type { LocalModelInfo } from "@cognia/provider-types/local-provider"
 import { PanelTransition } from "@/components/settings/common/panel-transition"
@@ -112,7 +109,6 @@ interface ProviderSettingsProps {
 
 export function ProviderSettings({ headerActionsTarget }: ProviderSettingsProps = {}) {
   const t = useTranslations("providers")
-  const tSubscription = useTranslations("subscription.managedKey")
   const s = useProviderSettings()
   const setProviderConfig = useSettingsStore((store) => store.setProviderConfig)
   const setProviderUIPreferences = useSettingsStore((store) => store.setProviderUIPreferences)
@@ -271,7 +267,6 @@ export function ProviderSettings({ headerActionsTarget }: ProviderSettingsProps 
     },
     [persistSelectedProviderId]
   )
-  const [testingConnection, setTestingConnection] = useState<Record<string, boolean>>({})
   // Deleting a custom provider drops its saved credentials and cannot be
   // undone, so it gets a confirmation step instead of firing on first click.
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null)
@@ -340,13 +335,6 @@ export function ProviderSettings({ headerActionsTarget }: ProviderSettingsProps 
   const isLocalProvider = selectedBuiltIn?.category === "local"
 
   const selectedSettings = selectedId ? s.providerSettings[selectedId] : undefined
-  const modelRefresh = useRef<AbortController | null>(null)
-  useEffect(
-    () => () => {
-      modelRefresh.current?.abort()
-    },
-    [selectedId, selectedSettings]
-  )
   const isEnabled = isCustom
     ? (selectedCustom?.enabled ?? false)
     : (selectedSettings?.enabled ?? false)
@@ -418,7 +406,15 @@ export function ProviderSettings({ headerActionsTarget }: ProviderSettingsProps 
     return null
   }, [isCustom, s.testResults, selectedId, selectedReadiness, selectedSettings])
   const canEnable = selectedReadiness?.eligibility.enable.allowed ?? false
-  const canSetDefault = isEnabled && (isCustom ? Boolean(selectedCustom?.defaultModel) : true)
+  // A default that cannot run would leave the next chat with nothing to answer
+  // it. An account on this device counts, and one that has not been checked yet
+  // does not block the choice.
+  const availabilityContext = useProviderAvailabilityContext(true)
+  const needsSetup =
+    selectedId !== null &&
+    resolveProviderAvailability(selectedId, availabilityContext).status === "needs_setup"
+  const canSetDefault =
+    isEnabled && !needsSetup && (!isCustom || Boolean(selectedCustom?.defaultModel))
   // Human-readable "why not": the readiness core carries a `nextAction` per
   // blocked step; map it to an i18n string for the switch / button tooltips.
   const enableBlockedReason = useMemo(() => {
@@ -428,7 +424,14 @@ export function ProviderSettings({ headerActionsTarget }: ProviderSettingsProps 
       ? `${t("readiness.enableBlocked")} ${t(nextActionKey(nextAction) as never)}`
       : t("readiness.enableBlocked")
   }, [canEnable, selectedReadiness, t])
-  const setDefaultBlockedReason = canSetDefault ? undefined : t("readiness.setDefaultBlocked")
+  const setupAction = selectedReadiness?.setupChecklist.nextAction
+  const setDefaultBlockedReason = canSetDefault
+    ? undefined
+    : isEnabled && needsSetup
+      ? `${t("readiness.setDefaultNotReady")}${
+          setupAction ? ` ${t(nextActionKey(setupAction) as never)}` : ""
+        }`
+      : t("readiness.setDefaultBlocked")
 
   const selectedName = isCustom ? selectedCustom?.customName : selectedBuiltIn?.name
 
@@ -442,263 +445,30 @@ export function ProviderSettings({ headerActionsTarget }: ProviderSettingsProps 
     cancel: cancelBatch,
   } = useProviderBatchVerify(s)
 
-  // models.dev catalog (reactive) → enrich the built-in provider's model list
-  // with models.dev-authoritative metadata (pricing/context/capabilities) plus
-  // the extra display fields (variants/family/release date/adapter).
-  const {
-    row: modelsDevRow,
-    isLoading: modelsDevLoading,
-    sync: syncModelsDevCatalog,
-  } = useModelsDevCatalog()
-  // OpenRouter's live `/models` catalog (what "Refresh models" syncs for it).
-  // Only the OpenRouter row is subscribed, and only while OpenRouter is
-  // selected — the hook is cheap but the row is large.
-  const { row: openRouterCatalogRow, sync: syncOpenRouterCatalog } = useOpenRouterCatalog({
-    enabled: selectedId === "openrouter",
-  })
-  const enrichedBuiltInModels = useMemo(() => {
-    if (!selectedBuiltIn || !selectedId) return []
-    const devModels = modelsDevRow?.providers[selectedId]?.models ?? []
-    // For OpenRouter the synced live catalog is the authoritative list; the
-    // static + models.dev entries only seed it. Before this the Models tab
-    // ignored the row that "Refresh models" had just written.
-    const liveCatalogModels =
-      selectedId === "openrouter" ? (openRouterCatalogRow?.models ?? []) : []
-    const settingsWithLiveCatalog =
-      liveCatalogModels.length > 0
-        ? {
-            ...(selectedSettings ?? { providerId: selectedId, enabled: false, defaultModel: "" }),
-            discoveredModels: [
-              ...liveCatalogModels,
-              ...(selectedSettings?.discoveredModels ?? []).filter(
-                (m) => !liveCatalogModels.some((live) => live.id === m.id)
-              ),
-            ],
-          }
-        : selectedSettings
-    const snapshot = buildBuiltInProviderModelDiscoverySnapshot({
-      providerId: selectedId,
-      catalogModels: selectedBuiltIn.models,
-      modelsDevModels: devModels,
-      settings: settingsWithLiveCatalog,
-    })
-    const devById = new Map(devModels.map((d) => [d.id, d]))
-    return snapshot.models.map((m) => {
-      const meta = devById.get(m.id)
-      return {
-        id: m.id,
-        name: m.name,
-        contextLength: m.contextLength,
-        maxOutputTokens: m.maxOutputTokens ?? meta?.maxOutputTokens,
-        supportsTools: m.supportsTools,
-        supportsVision: m.supportsVision,
-        pricing:
-          m.pricing?.promptPer1M !== undefined && m.pricing?.completionPer1M !== undefined
-            ? { promptPer1M: m.pricing.promptPer1M, completionPer1M: m.pricing.completionPer1M }
-            : undefined,
-        capabilities: [
-          m.supportsTools ? "tools" : null,
-          m.supportsVision ? "vision" : null,
-          m.supportsStreaming ? "streaming" : null,
-          m.supportsReasoning ? "reasoning" : null,
-          m.supportsAudio || meta?.supportsAudio ? "audio" : null,
-          m.supportsVideo || meta?.supportsVideo ? "video" : null,
-          m.supportsImageGeneration || meta?.supportsImageGeneration ? "image-gen" : null,
-          m.supportsEmbedding || meta?.supportsEmbedding ? "embedding" : null,
-          meta?.supportsStructuredOutput ? "structured" : null,
-          meta?.supportsAttachment ? "attachment" : null,
-          meta?.supportsInterleaved ? "interleaved" : null,
-        ].filter((c): c is string => c !== null),
-        variants: meta?.variants,
-        modeCount: meta?.modes?.length,
-        openWeights: meta?.openWeights,
-        family: meta?.family,
-        releaseDate: meta?.releaseDate,
-        adapter: meta?.adapter,
-        status: meta?.status,
-        knowledge: meta?.knowledge,
-        lastUpdated: meta?.lastUpdated,
-      }
-    })
-  }, [selectedBuiltIn, selectedId, selectedSettings, modelsDevRow, openRouterCatalogRow])
-
-  // Default-model options for the Config tab. Static `PROVIDERS[id].models` is a
-  // hand-curated subset; aggregators that refresh their list at runtime
-  // (OpenRouter's synced live catalog, or any provider's per-account
-  // `discoveredModels`) carry far more. Fold those dynamic sources in — deduped
-  // by id, static first — so the Default Model dropdown actually lists the models
-  // a dynamic provider can serve instead of an empty/stale set.
-  const configModelOptions = useMemo<
-    Array<{ id: string; name: string; source: "catalog" | "discovered" | "user" }>
-  >(() => {
-    if (!selectedBuiltIn || !selectedId) return []
-    const byId = new Map<
-      string,
-      { id: string; name: string; source: "catalog" | "discovered" | "user" }
-    >()
-    for (const m of selectedBuiltIn.models) {
-      byId.set(m.id, { id: m.id, name: m.name, source: "catalog" })
-    }
-    for (const m of selectedSettings?.discoveredModels ?? []) {
-      byId.set(m.id, { id: m.id, name: m.name ?? m.id, source: "discovered" })
-    }
-    if (selectedId === "openrouter") {
-      for (const m of openRouterCatalogRow?.models ?? []) {
-        if (!byId.has(m.id)) {
-          byId.set(m.id, { id: m.id, name: m.name ?? m.id, source: "catalog" })
-        }
-      }
-    }
-    const manual = selectedSettings?.defaultModel
-    if (manual && !byId.has(manual)) {
-      byId.set(manual, { id: manual, name: manual, source: "user" })
-    }
-    return [...byId.values()]
-  }, [
-    selectedBuiltIn,
-    selectedId,
-    selectedSettings?.discoveredModels,
-    selectedSettings?.defaultModel,
-    openRouterCatalogRow,
-  ])
-
   const persistLocalProviderModels = useCallback(
     async (models: LocalModelInfo[]) => {
       if (!selectedId || !isLocalProvider) return
-      const discoveredModels = models.map((model) => ({
-        id: model.id,
-        name: model.id,
-        provider: model.owned_by,
-        contextLength: model.context_length,
-      }))
       // The Models tab polls the engine every 30 s and reports the list each
       // time. Only write when the discovered set actually changed — an
       // unconditional write here was a settings-singleton save (and a
       // companion sync re-emit) every poll while the tab was open.
-      const previous = selectedSettings?.discoveredModels ?? []
-      const unchanged =
-        previous.length === discoveredModels.length &&
-        previous.every(
-          (model, index) =>
-            model.id === discoveredModels[index]?.id &&
-            model.contextLength === discoveredModels[index]?.contextLength
-        )
-      if (unchanged && selectedSettings?.discoveredModelsLastFetched) return
-      const enabledDiscoveredModel = selectedSettings?.enabledModels?.find((id) =>
-        discoveredModels.some((model) => model.id === id)
-      )
-      const nextDefaultModel =
-        discoveredModels.length > 0 &&
-        !discoveredModels.some((model) => model.id === selectedSettings?.defaultModel)
-          ? (enabledDiscoveredModel ?? discoveredModels[0]?.id)
-          : undefined
-
-      await setProviderConfig(selectedId, {
-        discoveredModels,
-        discoveredModelsLastFetched: Date.now(),
-        ...(nextDefaultModel ? { defaultModel: nextDefaultModel } : {}),
+      await setProviderConfig(selectedId, (row) => {
+        const patch = localModelsPatch(row, models)
+        const [previous, next] = [row?.discoveredModels ?? [], patch.discoveredModels ?? []]
+        const unchanged =
+          previous.length === next.length &&
+          previous.every(
+            (model, index) =>
+              model.id === next[index]?.id && model.contextLength === next[index]?.contextLength
+          )
+        return unchanged && row?.discoveredModelsLastFetched ? null : patch
       })
     },
-    [
-      isLocalProvider,
-      selectedId,
-      selectedSettings?.defaultModel,
-      selectedSettings?.enabledModels,
-      selectedSettings?.discoveredModels,
-      selectedSettings?.discoveredModelsLastFetched,
-      setProviderConfig,
-    ]
+    [isLocalProvider, selectedId, setProviderConfig]
   )
 
-  /**
-   * Actually refresh the model list for the selected built-in provider.
-   *
-   * This used to call `s.testProvider(...)`, which only writes
-   * `discoveredModels` on the `bedrock` branch — so for every other provider
-   * the "Refresh models" button ran a connection test and changed no models at
-   * all. Each provider family has a real refresh path already:
-   *   - bedrock     → `testProvider` (its `testAndDiscoverBedrock` branch does
-   *                   discover + persist)
-   *   - openrouter  → the live `/models` catalog
-   *   - subscription plugins → their declared model API with a vault-owned key
-   *   - everything  → the models.dev catalog, which feeds
-   *     else          `enrichedBuiltInModels` via
-   *                   `buildBuiltInProviderModelDiscoverySnapshot`
-   */
-  const handleRefreshModels = useCallback(async () => {
-    if (!selectedId) return
-    setTestingConnection((prev) => ({ ...prev, [selectedId]: true }))
-    const subscription = getSubscriptionProvider(selectedId)
-    const controller = new AbortController()
-    modelRefresh.current?.abort()
-    modelRefresh.current = controller
-    try {
-      if (subscription?.source === "plugin") {
-        const before = useSettingsStore.getState().settings?.providerSettings?.[selectedId]
-        const result = await discoverSubscriptionModels({
-          definition: subscription,
-          signal: controller.signal,
-        })
-        if (
-          controller.signal.aborted ||
-          getSubscriptionProvider(selectedId) !== subscription ||
-          useSettingsStore.getState().settings?.providerSettings?.[selectedId] !== before
-        )
-          return
-        await setProviderConfig(selectedId, {
-          discoveredModels: result.models,
-          discoveredModelsLastFetched: result.fetchedAt,
-        })
-      } else if (selectedId === "bedrock") {
-        await s.testProvider(selectedId)
-      } else if (selectedId === "openrouter") {
-        await syncOpenRouterCatalog(selectedSettings?.apiKey)
-      } else if (selectedId === "magpie") {
-        const before = useSettingsStore.getState().settings?.providerSettings?.magpie
-        const result = await discoverMagpieModels({
-          baseURL: selectedSettings?.baseURL,
-          apiKey: selectedSettings?.apiKey,
-          signal: controller.signal,
-        })
-        if (
-          controller.signal.aborted ||
-          useSettingsStore.getState().settings?.providerSettings?.magpie !== before
-        )
-          return
-        await setProviderConfig("magpie", {
-          discoveredModels: result.models,
-          discoveredModelsLastFetched: Date.now(),
-          defaultModel: result.models.some((m) => m.id === before?.defaultModel)
-            ? before?.defaultModel
-            : result.models[0]?.id,
-        })
-      } else {
-        await syncModelsDevCatalog()
-      }
-    } catch {
-      if (!controller.signal.aborted) toast.error(tSubscription("modelLoadFailed"))
-    } finally {
-      setTestingConnection((prev) => ({ ...prev, [selectedId]: false }))
-    }
-  }, [
-    selectedId,
-    s,
-    selectedSettings,
-    syncOpenRouterCatalog,
-    syncModelsDevCatalog,
-    setProviderConfig,
-    tSubscription,
-  ])
-
-  /** Connection test, split out of the refresh button so each says what it does. */
   const handleTestConnection = useCallback(async () => {
-    if (!selectedId) return
-    setTestingConnection((prev) => ({ ...prev, [selectedId]: true }))
-    try {
-      await s.testProvider(selectedId)
-    } finally {
-      setTestingConnection((prev) => ({ ...prev, [selectedId]: false }))
-    }
+    if (selectedId) await s.testProvider(selectedId)
   }, [selectedId, s])
 
   // Open custom provider editor
@@ -1003,13 +773,8 @@ export function ProviderSettings({ headerActionsTarget }: ProviderSettingsProps 
                     settings={s}
                     liveProviderHealth={liveProviderHealth}
                     setProviderConfig={setProviderConfig}
-                    configModelOptions={configModelOptions}
-                    enrichedBuiltInModels={enrichedBuiltInModels}
-                    modelsDevLoading={modelsDevLoading}
                     diagnosticStatusByModel={modelDiagnosticBadges}
                     configTestResult={configTestResult}
-                    isRefreshingModels={!!testingConnection[selectedId]}
-                    onRefreshModels={handleRefreshModels}
                     onTestConnection={handleTestConnection}
                     onEditCustom={handleEditCustom}
                     onPersistLocalModels={persistLocalProviderModels}

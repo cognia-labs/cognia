@@ -18,18 +18,31 @@ jest.mock("@/components/ui/select", () => ({
   SelectValue: () => null,
 }))
 
+const modelField = jest.fn()
+jest.mock("@/components/settings/provider/provider-model-field", () => ({
+  ProviderModelField: (props: Record<string, unknown>) => {
+    modelField(props)
+    return <button id={props.id as string}>{props.model as string}</button>
+  },
+}))
+
 const props: RunComposerProps = {
+  providerId: "openai",
+  providerName: "OpenAI",
   mode: "quick",
   onModeChange: jest.fn(),
   capability: "probe",
   onCapabilityChange: jest.fn(),
   modelId: "gpt-5",
   onModelIdChange: jest.fn(),
-  modelIds: ["gpt-5", "gpt-5-mini"],
-  credentialId: "primary",
+  models: [
+    { id: "gpt-5", name: "GPT-5", origin: "listed", metadata: {} },
+    { id: "text-embed", name: "Embed", origin: "listed", metadata: {} },
+  ],
+  credentialId: "chat",
   onCredentialIdChange: jest.fn(),
-  credentialPoolSize: 2,
-  endpoint: "https://api.openai.com/v1",
+  credentialIds: ["chat", "saved", "pool:0", "pool:2"],
+  endpoint: null,
   onEndpointChange: jest.fn(),
   endpointCandidates: [
     { id: "c1", providerId: "openai", url: "https://api.openai.com/v1", source: "current" },
@@ -53,37 +66,58 @@ describe("RunComposer", () => {
     expect(screen.queryByText("composer.model")).not.toBeInTheDocument()
   })
 
-  it("shows the model picker for a paid capability", () => {
+  it("asks a paid test which of the provider's models to run, also one no chat can use", () => {
     render(<RunComposer {...props} capability="text-generation" />)
-    expect(screen.getByText("composer.model")).toBeInTheDocument()
-  })
-
-  it("offers one pooled credential entry per configured key, plus the primary", () => {
-    render(<RunComposer {...props} />)
-    expect(screen.getByText("composer.primaryCredential")).toBeInTheDocument()
-    expect(screen.getByText(/composer\.poolCredential.*"index":1/)).toBeInTheDocument()
-    expect(screen.getByText(/composer\.poolCredential.*"index":2/)).toBeInTheDocument()
-  })
-
-  it("explains an empty endpoint list instead of rendering a blank picker", () => {
-    render(<RunComposer {...props} endpoint="" endpointCandidates={[]} />)
-    expect(screen.getByTestId("diagnostics-endpoint-empty")).toHaveTextContent(
-      "composer.endpointEmpty"
+    expect(screen.getByLabelText("composer.model")).toHaveTextContent("gpt-5")
+    expect(modelField).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        providerId: "openai",
+        providerName: "OpenAI",
+        models: props.models,
+        onChange: props.onModelIdChange,
+      })
     )
   })
 
-  it("lists endpoint candidates when there are some", () => {
-    render(<RunComposer {...props} />)
-    expect(screen.getByText("https://api.openai.com/v1")).toBeInTheDocument()
-    expect(screen.queryByTestId("diagnostics-endpoint-empty")).not.toBeInTheDocument()
+  it("says what to do when no model of the wanted kind is known", () => {
+    const publicOnly = [{ id: "p", name: "P", origin: "public" as const, metadata: {} }]
+    const { rerender } = render(<RunComposer {...props} capability="embedding" models={[]} />)
+    expect(screen.getByTestId("diagnostics-no-models")).toHaveTextContent(
+      "composer.noEmbeddingModels"
+    )
+    rerender(<RunComposer {...props} capability="text-generation" models={publicOnly} />)
+    expect(screen.getByTestId("diagnostics-no-models")).toHaveTextContent("composer.noModels")
+    rerender(<RunComposer {...props} capability="text-generation" />)
+    expect(screen.queryByTestId("diagnostics-no-models")).toBeNull()
   })
 
-  it("says the paired desktop picks the endpoint on a paired client", () => {
-    render(<RunComposer {...props} endpoint="" endpointCandidates={[]} endpointResolvedByHost />)
+  it("names every credential it is given, a pool key by its place in the pool", () => {
+    render(<RunComposer {...props} />)
+    expect(screen.getByText("composer.chatCredential")).toBeInTheDocument()
+    expect(screen.getByText("composer.savedCredential")).toBeInTheDocument()
+    expect(screen.getByText(/composer\.poolCredential.*"index":1/)).toBeInTheDocument()
+    expect(screen.getByText(/composer\.poolCredential.*"index":3/)).toBeInTheDocument()
+    expect(screen.queryByText(/composer\.poolCredential.*"index":2/)).not.toBeInTheDocument()
+  })
+
+  it("offers the address the chats use, also when it lists no other", () => {
+    const { rerender } = render(<RunComposer {...props} />)
+    expect(screen.getByText("composer.chatEndpoint")).toBeInTheDocument()
+    expect(screen.getByText("https://api.openai.com/v1")).toBeInTheDocument()
+    rerender(<RunComposer {...props} endpointCandidates={[]} />)
+    expect(screen.getByText("composer.chatEndpoint")).toBeInTheDocument()
+  })
+
+  it("says the paired desktop picks the credential and the endpoint on a paired client", () => {
+    render(<RunComposer {...props} resolvedByHost />)
     expect(screen.getByTestId("diagnostics-endpoint-host")).toHaveTextContent(
       "composer.endpointResolvedByHost"
     )
-    expect(screen.queryByTestId("diagnostics-endpoint-empty")).not.toBeInTheDocument()
+    expect(screen.getByTestId("diagnostics-credential-host")).toHaveTextContent(
+      "composer.credentialResolvedByHost"
+    )
+    expect(screen.queryByText("composer.chatCredential")).not.toBeInTheDocument()
+    expect(screen.queryByText("composer.chatEndpoint")).not.toBeInTheDocument()
   })
 
   it("previews the request count for the selected mode", () => {
@@ -97,15 +131,22 @@ describe("RunComposer", () => {
     render(<RunComposer {...props} />)
     const input = screen.getByLabelText("composer.concurrency")
     fireEvent.change(input, { target: { value: "99" } })
+    fireEvent.blur(input)
     expect(props.onConcurrencyChange).toHaveBeenCalledWith(5)
     fireEvent.change(input, { target: { value: "0" } })
+    fireEvent.blur(input)
     expect(props.onConcurrencyChange).toHaveBeenCalledWith(1)
   })
 
   it("floors the timeout at one second so a run cannot be configured to always fail", () => {
     render(<RunComposer {...props} />)
-    fireEvent.change(screen.getByLabelText("composer.timeout"), { target: { value: "10" } })
+    const input = screen.getByLabelText("composer.timeout")
+    fireEvent.change(input, { target: { value: "10" } })
+    fireEvent.blur(input)
     expect(props.onTimeoutMsChange).toHaveBeenCalledWith(1_000)
+    fireEvent.change(input, { target: { value: "600000" } })
+    fireEvent.blur(input)
+    expect(props.onTimeoutMsChange).toHaveBeenLastCalledWith(120_000)
   })
 
   it("proposes a run rather than starting one", () => {

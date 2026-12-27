@@ -16,10 +16,13 @@ jest.mock("@/stores/settings", () => {
   return { useSettingsStore }
 })
 
+import { mountWindowedRows } from "@/lib/testing/windowed-rows"
 import { RouterFusionClassifierSection } from "./router-fusion-classifier-section"
 
 type Patch =
   Partial<RouterFusionSettings> | ((current: RouterFusionSettings) => Partial<RouterFusionSettings>)
+
+mountWindowedRows()
 
 /** The section's host: applies each patch the way `saveRouterFusionSettings` does. */
 function harness(initial: Record<string, unknown> = {}, extra: Record<string, unknown> = {}) {
@@ -30,6 +33,7 @@ function harness(initial: Record<string, unknown> = {}, extra: Record<string, un
         openai: {
           providerId: "openai",
           enabled: true,
+          apiKey: "k",
           defaultModel: "gpt-5-mini",
           enabledModels: ["gpt-5-mini", "gpt-5"],
         },
@@ -98,9 +102,7 @@ describe("RouterFusionClassifierSection", () => {
     expect(screen.getByTestId("router-fusion-classifier-migrated")).toHaveTextContent(
       "Carried over from the difficulty judge: router model, cache lifetime."
     )
-    expect(screen.getByRole("button", { name: "Provider and model" })).toHaveTextContent(
-      "openai / gpt-5"
-    )
+    expect(screen.getByRole("button", { name: /^Router model/ })).toHaveTextContent("gpt-5")
   })
 
   it("switches off without forgetting its settings", async () => {
@@ -129,8 +131,7 @@ describe("RouterFusionClassifierSection", () => {
     expect(screen.getByTestId("router-fusion-classifier-model-hint")).toHaveTextContent(
       "Pick a router model. Until then every request is labelled by the rules classifier."
     )
-    expect(screen.getByRole("button", { name: "Clear" })).toBeDisabled()
-    await user.click(screen.getByRole("button", { name: "Provider and model" }))
+    await user.click(screen.getByRole("button", { name: /^Router model/ }))
     await user.click(await screen.findByText("gpt-5-mini"))
     await waitFor(() =>
       expect(saved().llmClassifier).toMatchObject({
@@ -142,7 +143,8 @@ describe("RouterFusionClassifierSection", () => {
     expect(screen.getByTestId("router-fusion-classifier-model-hint")).toHaveTextContent(
       "A small, fast model. It only labels the request; it never answers it."
     )
-    await user.click(screen.getByRole("button", { name: "Clear" }))
+    await user.click(screen.getByRole("button", { name: /^Router model/ }))
+    await user.click(screen.getByRole("option", { name: "No router model" }))
     await waitFor(() => expect(saved().llmClassifier.routerModelId).toBeUndefined())
     expect(saved().llmClassifier.routerProviderId).toBeUndefined()
   })

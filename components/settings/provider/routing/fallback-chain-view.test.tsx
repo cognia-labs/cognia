@@ -2,7 +2,7 @@ import { render, screen } from "@testing-library/react"
 import { FallbackChainView } from "./fallback-chain-view"
 
 describe("FallbackChainView", () => {
-  it("renders every entry as provider:model with the first highlighted", () => {
+  it("names every entry's model and provider, the first highlighted", () => {
     render(
       <FallbackChainView
         entries={[
@@ -11,9 +11,9 @@ describe("FallbackChainView", () => {
         ]}
       />
     )
-    expect(screen.getByText("groq:llama")).toBeInTheDocument()
+    expect(screen.getByText("llama · Groq")).toBeInTheDocument()
     // Weighted entries show their weight.
-    expect(screen.getByText("openai:gpt-4o-mini ×2")).toBeInTheDocument()
+    expect(screen.getByText("GPT-4o Mini · OpenAI ×2")).toBeInTheDocument()
   })
 
   it("renders nothing for an empty chain", () => {

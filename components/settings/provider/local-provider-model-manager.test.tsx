@@ -92,16 +92,6 @@ jest.mock("@cognia/provider-core/providers/local-provider-service", () => ({
   })),
 }))
 
-// Mock local-provider types
-jest.mock("@cognia/provider-types/local-provider", () => ({
-  formatLocalModelSize: jest.fn((bytes: number) => {
-    if (bytes >= 1024 * 1024 * 1024) {
-      return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB`
-    }
-    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
-  }),
-}))
-
 describe("LocalProviderModelManager", () => {
   beforeEach(() => {
     jest.clearAllMocks()

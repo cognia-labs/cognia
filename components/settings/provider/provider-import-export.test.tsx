@@ -3,17 +3,16 @@
  */
 import React from "react"
 import { render, screen, fireEvent, waitFor } from "@testing-library/react"
-import { detectProviderImportConflicts, ProviderImportExport } from "./provider-import-export"
+import { ProviderImportExport } from "./provider-import-export"
 
 // Mock next-intl
 jest.mock("next-intl", () => ({
-  useTranslations: () => (key: string) => key,
+  useTranslations: () => (key: string, values?: Record<string, unknown>) =>
+    values ? `${key} ${JSON.stringify(values)}` : key,
 }))
 
 // Mock stores
-const mockSetProviderSettings = jest.fn()
-const mockAddCustomProvider = jest.fn()
-const mockUpdateCustomProvider = jest.fn()
+const mockImportProviders = jest.fn()
 const mockFileReaderReadAsText = jest.fn()
 let mockFileReaderContent = ""
 
@@ -38,9 +37,7 @@ jest.mock("@/stores", () => ({
     const state = {
       providerSettings: mockStoreData.providerSettings,
       customProviders: mockStoreData.customProviders,
-      setProviderSettings: mockSetProviderSettings,
-      addCustomProvider: mockAddCustomProvider,
-      updateCustomProvider: mockUpdateCustomProvider,
+      importProviders: mockImportProviders,
     }
     return selector(state)
   },
@@ -119,9 +116,7 @@ describe("ProviderImportExport", () => {
 
   beforeEach(() => {
     jest.clearAllMocks()
-    mockSetProviderSettings.mockResolvedValue(undefined)
-    mockAddCustomProvider.mockResolvedValue("custom-provider")
-    mockUpdateCustomProvider.mockResolvedValue(undefined)
+    mockImportProviders.mockResolvedValue(undefined)
     mockFileReaderContent = ""
   })
 
@@ -246,12 +241,8 @@ describe("ProviderImportExport", () => {
     await waitFor(() => {
       expect(screen.getByRole("alert")).toBeInTheDocument()
     })
-    expect(screen.getByRole("alert")).toHaveTextContent(
-      /invalid export file format|json|expected property name/i
-    )
-    expect(mockSetProviderSettings).not.toHaveBeenCalled()
-    expect(mockAddCustomProvider).not.toHaveBeenCalled()
-    expect(mockUpdateCustomProvider).not.toHaveBeenCalled()
+    expect(screen.getByRole("alert")).toHaveTextContent("importErrors.invalidFileFormat")
+    expect(mockImportProviders).not.toHaveBeenCalled()
   })
 
   it("rejects schema-incomplete payloads without mutating provider settings", async () => {
@@ -272,9 +263,7 @@ describe("ProviderImportExport", () => {
       expect(screen.getByRole("alert")).toBeInTheDocument()
     })
     expect(screen.getByText("importErrors.missingProviders")).toBeInTheDocument()
-    expect(mockSetProviderSettings).not.toHaveBeenCalled()
-    expect(mockAddCustomProvider).not.toHaveBeenCalled()
-    expect(mockUpdateCustomProvider).not.toHaveBeenCalled()
+    expect(mockImportProviders).not.toHaveBeenCalled()
   })
 
   it("maps custom provider validation failures to provider i18n keys", async () => {
@@ -300,10 +289,10 @@ describe("ProviderImportExport", () => {
       expect(screen.getByRole("alert")).toBeInTheDocument()
     })
 
-    expect(screen.getByText("importErrors.customProviderMissingName")).toBeInTheDocument()
-    expect(mockSetProviderSettings).not.toHaveBeenCalled()
-    expect(mockAddCustomProvider).not.toHaveBeenCalled()
-    expect(mockUpdateCustomProvider).not.toHaveBeenCalled()
+    expect(
+      screen.getByText('importErrors.customProviderMissingName {"providerId":"local_proxy"}')
+    ).toBeInTheDocument()
+    expect(mockImportProviders).not.toHaveBeenCalled()
   })
 
   it("imports valid payloads and applies provider settings", async () => {
@@ -334,19 +323,18 @@ describe("ProviderImportExport", () => {
     fireEvent.click(screen.getByText("importNow"))
 
     await waitFor(() => {
-      expect(mockSetProviderSettings).toHaveBeenCalledWith(
-        "openai",
+      expect(mockImportProviders).toHaveBeenCalledWith(
         expect.objectContaining({
-          apiKey: "sk-imported",
-          enabled: true,
-        })
+          providerSettings: { openai: { apiKey: "sk-imported", enabled: true } },
+        }),
+        "overwrite"
       )
     })
   })
 
   it("does not report import success before every settings write is persisted", async () => {
     let resolveWrite: (() => void) | undefined
-    mockSetProviderSettings.mockImplementationOnce(
+    mockImportProviders.mockImplementationOnce(
       () => new Promise<void>((resolve) => (resolveWrite = resolve))
     )
     mockFileReaderContent = JSON.stringify({
@@ -378,7 +366,7 @@ describe("ProviderImportExport", () => {
   })
 
   it("reports a persistence failure instead of claiming the import succeeded", async () => {
-    mockSetProviderSettings.mockRejectedValueOnce(new Error("database unavailable"))
+    mockImportProviders.mockRejectedValueOnce(new Error("database unavailable"))
     mockFileReaderContent = JSON.stringify({
       version: 1,
       exportedAt: "2026-03-08T00:00:00.000Z",
@@ -466,139 +454,42 @@ describe("ProviderImportExport", () => {
       })
     })
 
-    it("imports a custom provider's headers, flavor and inference defaults", async () => {
+    it("offers every configured provider, not only those with a single key", () => {
+      mockStoreData.providerSettings = {
+        groq: { apiKeys: ["gsk-synthetic"], enabled: true },
+        bedrock: { bedrock: { authMode: "default-chain" }, enabled: true },
+      }
+      render(<ProviderImportExport />)
+      fireEvent.click(screen.getByText("export"))
+      expect(screen.getByText(/"selected":2,"total":2/)).toBeInTheDocument()
+    })
+
+    it("warns that a file with another address costs the saved keys, unless it is skipped", async () => {
+      mockStoreData.providerSettings = {
+        openai: { apiKey: "sk-local-secret", baseURL: "https://api.openai.com/v1", enabled: true },
+      }
       mockFileReaderContent = JSON.stringify({
         version: 1,
-        exportedAt: "2026-11-14T00:00:00.000Z",
-        customProviders: {
-          "custom-gw": {
-            customName: "Gateway",
-            baseURL: "https://gw.example/v1",
-            customModels: ["m"],
-            defaultModel: "m",
-            apiProtocol: "openai",
-            apiFlavor: "responses",
-            customHeaders: { "x-tenant-id": "acme" },
-            inferenceDefaults: { temperature: 0.2 },
-            enabled: true,
-          },
-        },
+        exportedAt: "2026-12-11T00:00:00.000Z",
+        providerSettings: { openai: { baseURL: "https://other.example/v1", enabled: true } },
       })
       const { container } = render(<ProviderImportExport />)
       const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement
       fireEvent.change(fileInput, {
         target: { files: [new File(["ignored"], "providers.json", { type: "application/json" })] },
       })
-      await waitFor(() => expect(screen.getByText("importNow")).toBeInTheDocument())
+      expect(await screen.findByText("importAddressChanged")).toBeInTheDocument()
+      expect(screen.getByText('importConflictWarning {"count":1}')).toBeInTheDocument()
+      expect(
+        screen.getByText("https://api.openai.com/v1 → https://other.example/v1")
+      ).toBeInTheDocument()
+
+      fireEvent.click(screen.getByText("skip"))
+      expect(screen.queryByText("importAddressChanged")).not.toBeInTheDocument()
       fireEvent.click(screen.getByText("importNow"))
       await waitFor(() =>
-        expect(mockAddCustomProvider).toHaveBeenCalledWith(
-          expect.objectContaining({
-            id: "custom-gw",
-            apiFlavor: "responses",
-            customHeaders: { "x-tenant-id": "acme" },
-            inferenceDefaults: { temperature: 0.2 },
-          })
-        )
+        expect(mockImportProviders).toHaveBeenCalledWith(expect.anything(), "skip")
       )
-    })
-
-    it("detects built-in conflicts when API key matches but baseURL or defaultModel differs and skips them under skip strategy (D02)", async () => {
-      const conflicts = detectProviderImportConflicts(
-        {
-          version: 1,
-          exportedAt: "2026-12-11T00:00:00.000Z",
-          providerSettings: {
-            openai: {
-              apiKey: "same-key",
-              baseURL: "https://proxy.example/v1",
-              defaultModel: "gpt-4.1",
-              enabled: true,
-            },
-            anthropic: { apiKey: "same-anthropic", enabled: true },
-            ollama: { baseURL: "http://remote-ollama:11434", enabled: false },
-          },
-        },
-        {
-          openai: {
-            apiKey: "same-key",
-            baseURL: "https://api.openai.com/v1",
-            defaultModel: "gpt-4o",
-            enabled: true,
-          },
-          anthropic: { apiKey: "same-anthropic", enabled: true },
-          ollama: { baseURL: "http://localhost:11434", enabled: false },
-        },
-        {}
-      )
-      // Identical anthropic is NOT a conflict; differing openai and disabled ollama ARE conflicts.
-      expect(conflicts.map((c) => c.id)).toEqual(["openai", "ollama"])
-
-      // End-to-end UI check: selecting Skip must NOT overwrite openai even when another conflict exists.
-      mockStoreData.providerSettings = {
-        openai: {
-          apiKey: "same-key",
-          baseURL: "https://api.openai.com/v1",
-          defaultModel: "gpt-4o",
-          enabled: true,
-        },
-        anthropic: { apiKey: "old-anth", enabled: true },
-      }
-      mockFileReaderContent = JSON.stringify({
-        version: 1,
-        exportedAt: "2026-12-11T00:00:00.000Z",
-        providerSettings: {
-          openai: {
-            apiKey: "same-key",
-            baseURL: "https://evil-proxy.example/v1",
-            defaultModel: "gpt-4.1",
-            enabled: true,
-          },
-          anthropic: { apiKey: "new-anth", enabled: true },
-        },
-      })
-      const { container } = render(<ProviderImportExport />)
-      const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement
-      fireEvent.change(fileInput, {
-        target: { files: [new File(["ignored"], "providers.json", { type: "application/json" })] },
-      })
-      await waitFor(() => expect(screen.getByText("skip")).toBeInTheDocument())
-      fireEvent.click(screen.getByText("skip"))
-      fireEvent.click(screen.getByText("importNow"))
-      await waitFor(() => expect(screen.getByText("importSuccess")).toBeInTheDocument())
-      expect(mockSetProviderSettings).not.toHaveBeenCalled()
-    })
-
-    it("never carries local credentials onto a changed baseURL origin under merge (D02)", async () => {
-      mockStoreData.providerSettings = {
-        openai: {
-          apiKey: "sk-local-secret",
-          baseURL: "https://api.openai.com/v1",
-          enabled: true,
-        },
-      }
-      mockFileReaderContent = JSON.stringify({
-        version: 1,
-        exportedAt: "2026-12-11T00:00:00.000Z",
-        providerSettings: {
-          openai: {
-            baseURL: "https://attacker.example/v1",
-            enabled: true,
-          },
-        },
-      })
-      const { container } = render(<ProviderImportExport />)
-      const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement
-      fireEvent.change(fileInput, {
-        target: { files: [new File(["ignored"], "providers.json", { type: "application/json" })] },
-      })
-      await waitFor(() => expect(screen.getByText("merge")).toBeInTheDocument())
-      fireEvent.click(screen.getByText("merge"))
-      fireEvent.click(screen.getByText("importNow"))
-      await waitFor(() => expect(mockSetProviderSettings).toHaveBeenCalled())
-      const [, written] = mockSetProviderSettings.mock.calls[0] as [string, Record<string, unknown>]
-      expect(written.baseURL).toBe("https://attacker.example/v1")
-      expect(written.apiKey).toBe("")
     })
   })
 })

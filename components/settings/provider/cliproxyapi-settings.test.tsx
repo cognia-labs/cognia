@@ -31,72 +31,42 @@ jest.mock("next-intl", () => ({
       serverConfiguration: "Server Configuration",
       host: "Host",
       port: "Port",
-      routingStrategy: "Routing Strategy",
-      autoSwitchProject: "Auto-switch Project",
-      autoSwitchPreview: "Auto-switch to Preview Model",
-      keepaliveInterval: "Keepalive Interval (s)",
-      bootstrapRetries: "Bootstrap Retries",
-      managementKey: "Management Key (Optional)",
-      managementKeyPlaceholder: "Optional key",
       viewDocumentation: "View full configuration documentation",
     }
     return translations[key] || key
   },
 }))
 
-// Mock settings store with setState/getState API used by this test file
+// A store that applies a patch to the row as it is when the write runs.
 jest.mock("@/stores", () => {
-  const storeState: {
-    providerSettings: Record<string, unknown>
-    updateProviderSettings: (providerId: string, updates: Record<string, unknown>) => void
-  } = {
-    providerSettings: {},
-    updateProviderSettings: (providerId: string, updates: Record<string, unknown>) => {
-      const previous = (storeState.providerSettings[providerId] as Record<string, unknown>) || {}
-      const previousCliProxy =
-        (previous.cliProxyAPISettings as Record<string, unknown> | undefined) || {}
-      const nextCliProxy =
-        (updates.cliProxyAPISettings as Record<string, unknown> | undefined) || {}
-
-      storeState.providerSettings[providerId] = {
-        ...previous,
-        ...updates,
-        cliProxyAPISettings: {
-          ...previousCliProxy,
-          ...nextCliProxy,
-        },
-      }
-    },
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { create } = require("zustand") as typeof import("zustand")
+  type Row = Record<string, unknown>
+  type State = {
+    providerSettings: Record<string, Row>
+    updateProviderSettings: (
+      id: string,
+      patch: Row | ((row: Row | undefined) => Row | null)
+    ) => Promise<void>
   }
-
-  const useSettingsStore = ((selector?: (state: typeof storeState) => unknown) => {
-    return selector ? selector(storeState) : storeState
-  }) as ((selector?: (state: typeof storeState) => unknown) => unknown) & {
-    setState: (partial: Partial<typeof storeState>) => void
-    getState: () => typeof storeState
+  return {
+    useSettingsStore: create<State>()((set, get) => ({
+      providerSettings: {},
+      updateProviderSettings: async (id, patch) => {
+        const row = get().providerSettings[id]
+        const fields = typeof patch === "function" ? patch(row) : patch
+        if (fields) {
+          set({ providerSettings: { ...get().providerSettings, [id]: { ...row, ...fields } } })
+        }
+      },
+    })),
   }
-
-  useSettingsStore.setState = (partial: Partial<typeof storeState>) => {
-    if (partial.providerSettings) {
-      storeState.providerSettings = partial.providerSettings as Record<string, unknown>
-    }
-    if (partial.updateProviderSettings) {
-      storeState.updateProviderSettings = partial.updateProviderSettings
-    }
-  }
-
-  useSettingsStore.getState = () => storeState
-
-  return { useSettingsStore }
 })
 
 // Mock the CLIProxyAPI library
 jest.mock("@cognia/provider-core/providers/cliproxyapi", () => ({
+  ...jest.requireActual("@cognia/provider-core/providers/cliproxyapi"),
   testConnection: jest.fn(),
-  getWebUIURL: jest.fn(() => "http://localhost:8317/management.html"),
-  getAPIURL: jest.fn(
-    (host: string = "localhost", port: number = 8317) => `http://${host}:${port}/v1`
-  ),
 }))
 
 jest.mock("@cognia/provider-core/providers/model-discovery", () => ({
@@ -121,6 +91,9 @@ Object.assign(navigator, {
   },
 })
 
+const row = () =>
+  useSettingsStore.getState().providerSettings.cliproxyapi as unknown as Record<string, unknown>
+
 describe("CLIProxyAPISettings", () => {
   beforeEach(() => {
     jest.clearAllMocks()
@@ -132,10 +105,7 @@ describe("CLIProxyAPISettings", () => {
           enabled: true,
           apiKey: "test-api-key",
           defaultModel: "gemini-2.5-flash",
-          cliProxyAPISettings: {
-            host: "localhost",
-            port: 8317,
-          },
+          baseURL: "http://localhost:8317/v1",
         },
       },
     })
@@ -189,7 +159,7 @@ describe("CLIProxyAPISettings", () => {
       fireEvent.click(serverStatusRefresh)
 
       await waitFor(() => {
-        expect(mockTestConnection).toHaveBeenCalledWith("test-api-key", "localhost", 8317)
+        expect(mockTestConnection).toHaveBeenCalledWith("test-api-key", "http://localhost:8317/v1")
       })
     }
   })
@@ -239,40 +209,88 @@ describe("CLIProxyAPISettings", () => {
     expect(screen.getByLabelText("Port")).toBeInTheDocument()
   })
 
-  it("should update host configuration", () => {
+  it.each([
+    ["Host", "192.168.1.100", "http://192.168.1.100:8317/v1"],
+    ["Port", "9000", "http://localhost:9000/v1"],
+  ])("moves the base URL chat uses when the %s changes", (label, value, baseURL) => {
     render(<CLIProxyAPISettings />)
-
-    // Expand the server configuration section
-    const configSection = screen.getByText("Server Configuration")
-    fireEvent.click(configSection)
-
-    const hostInput = screen.getByLabelText("Host")
-    fireEvent.change(hostInput, { target: { value: "192.168.1.100" } })
-
-    const state = useSettingsStore.getState()
-    expect(state.providerSettings.cliproxyapi?.cliProxyAPISettings?.host).toBe("192.168.1.100")
+    fireEvent.click(screen.getByText("Server Configuration"))
+    fireEvent.change(screen.getByLabelText(label), { target: { value } })
+    fireEvent.blur(screen.getByLabelText(label))
+    expect(row().baseURL).toBe(baseURL)
   })
 
-  it("should update port configuration", () => {
+  it("shows the host and port of the base URL edited elsewhere", () => {
+    useSettingsStore.setState({
+      providerSettings: { cliproxyapi: { ...row(), baseURL: "https://proxy.example/v1" } },
+    } as never)
     render(<CLIProxyAPISettings />)
+    fireEvent.click(screen.getByText("Server Configuration"))
+    expect(screen.getByLabelText("Host")).toHaveValue("proxy.example")
+    expect(screen.getByLabelText("Port")).toHaveValue(443)
+    expect(screen.getByRole("link", { name: /management\.html/ })).toHaveAttribute(
+      "href",
+      "https://proxy.example/management.html"
+    )
+  })
 
-    // Expand the server configuration section
-    const configSection = screen.getByText("Server Configuration")
-    fireEvent.click(configSection)
+  it("keeps an edit made while a test runs, and does not show its answer for the new address", async () => {
+    jest.useFakeTimers()
+    try {
+      const answers: Array<(result: unknown) => void> = []
+      mockTestConnection.mockImplementation(
+        () => new Promise((resolve) => answers.push(resolve as never))
+      )
+      render(<CLIProxyAPISettings />)
+      fireEvent.click(screen.getByText("Server Configuration"))
+      await act(async () => {
+        jest.advanceTimersByTime(300)
+      })
+      expect(answers).toHaveLength(1)
 
-    const portInput = screen.getByLabelText("Port")
-    fireEvent.change(portInput, { target: { value: "9000" } })
+      const commit = async (label: string, value: string) => {
+        await act(async () => {
+          fireEvent.change(screen.getByLabelText(label), { target: { value } })
+          fireEvent.blur(screen.getByLabelText(label))
+        })
+      }
+      await commit("Port", "9000")
+      await act(async () => answers[0]!({ success: true, latency: 5, message: "ok" }))
 
-    const state = useSettingsStore.getState()
-    expect(state.providerSettings.cliproxyapi?.cliProxyAPISettings?.port).toBe(9000)
-    // Dispatch reads `baseURL`, so the host/port edit must move it too.
-    expect(state.providerSettings.cliproxyapi?.baseURL).toBe("http://localhost:9000/v1")
+      expect(row().baseURL).toBe("http://localhost:9000/v1")
+      expect(screen.queryByText("Connected")).not.toBeInTheDocument()
+
+      await act(async () => {
+        jest.advanceTimersByTime(300)
+      })
+      expect(mockTestConnection).toHaveBeenLastCalledWith(
+        "test-api-key",
+        "http://localhost:9000/v1"
+      )
+      await act(async () => answers[1]!({ success: true, latency: 5, message: "ok" }))
+      expect(screen.getByText("Connected")).toBeInTheDocument()
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
+  it("drops a model list of an address that is no longer set", async () => {
+    let answer!: (models: unknown[]) => void
+    mockDiscoverCLIProxyAPIModels.mockReturnValue(new Promise((resolve) => (answer = resolve)))
+    render(<CLIProxyAPISettings />)
+    const refresh = screen.getAllByRole("button").filter((button) => button.querySelector("svg"))[2]
+    fireEvent.click(refresh)
+    await act(async () => {
+      await useSettingsStore
+        .getState()
+        .updateProviderSettings("cliproxyapi", { baseURL: "http://localhost:9000/v1" })
+      answer([{ id: "of-8317" }])
+    })
+    expect(row().discoveredModels).toBeUndefined()
   })
 
   it("auto-tests once per input change instead of looping on its own writes", async () => {
-    // Regression: the auto-test effect depended on the test handler, which
-    // depended on the settings object the test itself rewrote
-    // (`lastHealthCheck`), so an enabled provider with a key tested forever.
+    // The handler changes with every field of the row; the effect must not.
     jest.useFakeTimers()
     try {
       mockTestConnection.mockResolvedValue({ success: true, latency: 5, message: "ok" })
@@ -346,63 +364,18 @@ describe("CLIProxyAPISettings", () => {
     await waitFor(() => {
       expect(mockDiscoverCLIProxyAPIModels).toHaveBeenCalledWith({
         apiKey: "test-api-key",
-        host: "localhost",
-        port: 8317,
+        baseURL: "http://localhost:8317/v1",
       })
     })
 
-    const state = useSettingsStore.getState()
-    expect(state.providerSettings.cliproxyapi?.discoveredModels).toEqual([
+    await waitFor(() => expect(row().discoveredModels).toBeDefined())
+    expect(row().discoveredModels).toEqual([
       expect.objectContaining({
         id: "gpt-4o",
         name: "GPT-4o",
       }),
     ])
-    expect(state.providerSettings.cliproxyapi?.discoveredModelsLastFetched).toEqual(
-      expect.any(Number)
-    )
-  })
-
-  it("should show routing strategy select", () => {
-    render(<CLIProxyAPISettings />)
-
-    // Expand the server configuration section
-    const configSection = screen.getByText("Server Configuration")
-    fireEvent.click(configSection)
-
-    expect(screen.getByText("Routing Strategy")).toBeInTheDocument()
-  })
-
-  it("should show quota exceeded behavior toggles", () => {
-    render(<CLIProxyAPISettings />)
-
-    // Expand the server configuration section
-    const configSection = screen.getByText("Server Configuration")
-    fireEvent.click(configSection)
-
-    expect(screen.getByText("Auto-switch Project")).toBeInTheDocument()
-    expect(screen.getByText("Auto-switch to Preview Model")).toBeInTheDocument()
-  })
-
-  it("should show streaming settings", () => {
-    render(<CLIProxyAPISettings />)
-
-    // Expand the server configuration section
-    const configSection = screen.getByText("Server Configuration")
-    fireEvent.click(configSection)
-
-    expect(screen.getByLabelText("Keepalive Interval (s)")).toBeInTheDocument()
-    expect(screen.getByLabelText("Bootstrap Retries")).toBeInTheDocument()
-  })
-
-  it("should show management key input", () => {
-    render(<CLIProxyAPISettings />)
-
-    // Expand the server configuration section
-    const configSection = screen.getByText("Server Configuration")
-    fireEvent.click(configSection)
-
-    expect(screen.getByLabelText("Management Key (Optional)")).toBeInTheDocument()
+    expect(row().discoveredModelsLastFetched).toEqual(expect.any(Number))
   })
 
   it("should show documentation link", () => {
@@ -426,7 +399,6 @@ describe("CLIProxyAPISettings Error Handling", () => {
           enabled: true,
           apiKey: "test-api-key",
           defaultModel: "gemini-2.5-flash",
-          cliProxyAPISettings: {},
         },
       },
     })

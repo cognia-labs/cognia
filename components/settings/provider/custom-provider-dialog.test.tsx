@@ -3,6 +3,9 @@
  */
 import React from "react"
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import type { AppSettings } from "@cognia/agent-config-types"
+import { offeredModelIds } from "@cognia/provider-routing/provider-model-catalog"
+import { patchCustomProvider } from "@/lib/settings/provider-mutations"
 import { CustomProviderDialog } from "./custom-provider-dialog"
 
 // Mock next-intl
@@ -17,16 +20,17 @@ const mockRemoveCustomProvider = jest.fn()
 const mockDiscoverOpenAICompatibleModels = jest.fn()
 const mockCustomProviders: Record<string, unknown>[] = []
 
+const mockState = () => ({
+  customProviders: mockCustomProviders,
+  addCustomProvider: mockAddCustomProvider,
+  updateCustomProvider: mockUpdateCustomProvider,
+  removeCustomProvider: mockRemoveCustomProvider,
+})
 jest.mock("@/stores/settings", () => ({
-  useSettingsStore: (selector: (state: Record<string, unknown>) => unknown) => {
-    const state = {
-      customProviders: mockCustomProviders,
-      addCustomProvider: mockAddCustomProvider,
-      updateCustomProvider: mockUpdateCustomProvider,
-      removeCustomProvider: mockRemoveCustomProvider,
-    }
-    return selector(state)
-  },
+  useSettingsStore: Object.assign(
+    (selector: (state: ReturnType<typeof mockState>) => unknown) => selector(mockState()),
+    { getState: () => mockState() }
+  ),
 }))
 
 jest.mock("@cognia/provider-core/providers/model-discovery", () => {
@@ -104,6 +108,12 @@ describe("CustomProviderDialog", () => {
   it("renders when open", () => {
     render(<CustomProviderDialog {...defaultProps} />)
     expect(screen.getByTestId("dialog")).toBeInTheDocument()
+  })
+
+  // The dialog is a grid, whose column grows with its content unless told not to.
+  it("keeps its form as narrow as the dialog", () => {
+    render(<CustomProviderDialog {...defaultProps} />)
+    expect(screen.getByTestId("provider-name").closest(".py-4")).toHaveClass("min-w-0")
   })
 
   it("does not render when closed", () => {
@@ -405,9 +415,262 @@ describe("CustomProviderDialog", () => {
           ],
           discoveredModelsLastFetched: expect.any(Number),
           defaultModel: "provider/alpha-1",
-          enabled: true,
         })
       )
+    })
+  })
+
+  describe("a draft whose connection changes", () => {
+    const saved = {
+      id: "relay",
+      providerId: "relay",
+      customName: "Relay",
+      name: "Relay",
+      isCustom: true,
+      baseURL: "https://a.example/v1",
+      apiKey: "fake-key",
+      apiProtocol: "openai",
+      customHeaders: { "X-Tenant": "acme" },
+      customModels: ["manual"],
+      discoveredModels: [{ id: "old-default", name: "Old default" }],
+      discoveredModelsLastFetched: 1,
+      defaultModel: "old-default",
+      enabled: false,
+    }
+
+    async function edit(row: Record<string, unknown> = {}) {
+      mockCustomProviders.push({ ...saved, ...row })
+      const view = render(<CustomProviderDialog {...defaultProps} editingProviderId="relay" />)
+      await waitFor(() => expect(screen.getByTestId("base-url")).toHaveValue(saved.baseURL))
+      return view
+    }
+    const type = (field: string, value: string) =>
+      fireEvent.change(screen.getByTestId(field), { target: { value } })
+    /** The settings after the save the dialog asked for, as the store makes it. */
+    const saveSettings = async (current: Partial<AppSettings> = {}) => {
+      fireEvent.click(screen.getByText("save"))
+      await waitFor(() => expect(mockUpdateCustomProvider).toHaveBeenCalled())
+      const [id, patch] = mockUpdateCustomProvider.mock.calls[0]
+      const settings = {
+        ...current,
+        customProviders: mockCustomProviders,
+      } as unknown as AppSettings
+      return { ...settings, ...patchCustomProvider(settings, id, patch) } as AppSettings
+    }
+    const save = async () => (await saveSettings()).customProviders![0]
+
+    it("lists models with the draft's own headers", async () => {
+      mockDiscoverOpenAICompatibleModels.mockResolvedValue([{ id: "new" }])
+      await edit()
+      fireEvent.click(screen.getByRole("button", { name: "clickRefreshToLoad" }))
+      await waitFor(() =>
+        expect(mockDiscoverOpenAICompatibleModels).toHaveBeenCalledWith({
+          baseURL: saved.baseURL,
+          apiKey: saved.apiKey,
+          customHeaders: saved.customHeaders,
+        })
+      )
+      expect(await screen.findByText("new")).toBeInTheDocument()
+    })
+
+    it.each([
+      ["address", "base-url", "https://b.example/v1"],
+      ["key", "api-key", "fake-other"],
+    ])("ignores models listed before the %s changed", async (_name, field, value) => {
+      let answer!: (models: unknown) => void
+      mockDiscoverOpenAICompatibleModels.mockReturnValue(
+        new Promise((resolve) => (answer = resolve))
+      )
+      await edit()
+      fireEvent.click(screen.getByRole("button", { name: "clickRefreshToLoad" }))
+      type(field, value)
+      await act(async () => answer([{ id: "a-only", name: "Only on A" }]))
+      expect(screen.queryByText("Only on A")).not.toBeInTheDocument()
+      // The next refresh does not wait for the old one.
+      expect(screen.getByRole("button", { name: "clickRefreshToLoad" })).toBeEnabled()
+    })
+
+    it("saves a default the provider still offers", async () => {
+      await edit()
+      type("base-url", "https://b.example/v1")
+      const row = await save()
+      expect(row).toMatchObject({
+        baseURL: "https://b.example/v1",
+        customModels: ["manual"],
+        defaultModel: "manual",
+      })
+      expect(row.discoveredModels).toBeUndefined()
+    })
+
+    it("keeps every field that was not edited here as it is when it is saved", async () => {
+      await edit()
+      type("provider-name", "Renamed")
+      mockCustomProviders.splice(0, 1, {
+        ...saved,
+        enabled: true,
+        apiKey: "fake-rotated",
+        discoveredModels: [{ id: "found-meanwhile" }],
+      })
+      expect(await save()).toEqual({
+        ...saved,
+        customName: "Renamed",
+        name: "Renamed",
+        models: saved.customModels,
+        enabled: true,
+        apiKey: "fake-rotated",
+        discoveredModels: [{ id: "found-meanwhile" }],
+      })
+    })
+
+    it("saves a key together with the address it was typed beside", async () => {
+      await edit()
+      type("api-key", "fake-other")
+      mockCustomProviders.splice(0, 1, { ...saved, baseURL: "https://b.example/v1" })
+      expect(await save()).toMatchObject({ apiKey: "fake-other", baseURL: saved.baseURL })
+    })
+
+    it("does not offer the previous key's models under another key", async () => {
+      await edit()
+      type("api-key", "fake-other")
+      expect(screen.queryByText("Old default")).not.toBeInTheDocument()
+      const row = await save()
+      expect(row.discoveredModels).toBeUndefined()
+      expect(row.discoveredModelsLastFetched).toBeUndefined()
+    })
+
+    it("saves the list it fetched for the key it saves", async () => {
+      mockDiscoverOpenAICompatibleModels.mockResolvedValue([{ id: "new" }])
+      await edit()
+      type("api-key", "fake-other")
+      fireEvent.click(screen.getByRole("button", { name: "clickRefreshToLoad" }))
+      await screen.findByText("new")
+      expect(await save()).toMatchObject({
+        apiKey: "fake-other",
+        discoveredModels: [{ id: "new" }],
+        discoveredModelsLastFetched: expect.any(Number),
+      })
+    })
+
+    it.each([
+      ["the name", () => type("provider-name", "Renamed")],
+      ["the key", () => type("api-key", "fake-other")],
+    ])("changes no default when only %s is edited", async (_name, change) => {
+      // The list that had both defaults went with an earlier key.
+      await edit({ discoveredModels: undefined, defaultModel: "own" })
+      change()
+      for (const appDefault of ["own", "another-one"]) {
+        mockUpdateCustomProvider.mockClear()
+        const next = await saveSettings({ defaultProvider: "relay", defaultModel: appDefault })
+        expect(next.customProviders![0].defaultModel).toBe("own")
+        expect(next.defaultModel).toBe(appDefault)
+      }
+    })
+
+    describe("a removed model", () => {
+      const remove = (index: number) =>
+        fireEvent.click(screen.getAllByRole("button", { name: "removeModel" })[index])
+      const chosen = {
+        customModels: ["m1", "m2", "m3"],
+        discoveredModels: undefined,
+        defaultModel: "m1",
+      }
+
+      it("leaves the chosen models and the ones kept from Auto", async () => {
+        await edit({ ...chosen, enabledModels: ["m1", "m2"], autoExcludedModels: ["m2"] })
+        remove(1)
+        const row = await save()
+        expect(offeredModelIds("relay", row)).toEqual(["m1"])
+        expect(row.autoExcludedModels).toBeUndefined()
+      })
+
+      it("does not switch every model on when it was the last chosen one", async () => {
+        await edit({ ...chosen, enabledModels: ["m2"] })
+        remove(1)
+        expect(offeredModelIds("relay", await save())).toEqual(["m1"])
+      })
+
+      it("hands the default to a model that is switched on", async () => {
+        await edit({ ...chosen, enabledModels: ["m1", "m3"] })
+        remove(0)
+        const row = await save()
+        expect(row.defaultModel).toBe("m3")
+        expect(offeredModelIds("relay", row)).toEqual(["m3"])
+      })
+
+      it("leaves a list the provider was asked for", async () => {
+        await edit()
+        remove(0)
+        expect(await save()).toMatchObject({ discoveredModels: [], defaultModel: "manual" })
+      })
+
+      it("stays chosen when it is added again before saving", async () => {
+        await edit({ ...chosen, enabledModels: ["m1", "m2"] })
+        remove(1)
+        fireEvent.change(screen.getByPlaceholderText("modelPlaceholder"), {
+          target: { value: "m2" },
+        })
+        fireEvent.click(screen.getByRole("button", { name: "addModel" }))
+        expect(offeredModelIds("relay", await save())).toEqual(["m1", "m2"])
+      })
+    })
+
+    describe("an added model", () => {
+      const add = (value: string) => {
+        fireEvent.change(screen.getByPlaceholderText("modelPlaceholder"), { target: { value } })
+        fireEvent.click(screen.getByRole("button", { name: "addModel" }))
+      }
+      const typed = { customModels: ["m1", "m2"], discoveredModels: undefined, defaultModel: "m1" }
+
+      it("is on beside the models that were chosen", async () => {
+        await edit({ ...typed, enabledModels: ["m1"] })
+        add("m3")
+        expect(offeredModelIds("relay", await save())).toEqual(["m1", "m3"])
+      })
+
+      it("leaves every other model on when nothing was chosen", async () => {
+        await edit(typed)
+        add("m3")
+        const row = await save()
+        expect(row.enabledModels).toBeUndefined()
+        expect(offeredModelIds("relay", row)).toEqual(["m1", "m2", "m3"])
+      })
+    })
+
+    it("does not decide whether the provider is on", async () => {
+      await edit()
+      expect((await save()).enabled).toBe(saved.enabled)
+    })
+
+    it("drops a test answer that belongs to the previous key or model", async () => {
+      let answer!: (result: unknown) => void
+      apiTest.testCustomProviderConnectionByProtocol.mockReturnValueOnce(
+        new Promise((resolve) => (answer = resolve))
+      )
+      await edit()
+      fireEvent.click(screen.getByText("test"))
+      type("api-key", "fake-other")
+      await act(async () => answer({ success: true, message: "ok" }))
+      expect(screen.queryByText("configTab.connectionSuccess")).not.toBeInTheDocument()
+
+      fireEvent.click(screen.getByText("test"))
+      expect(await screen.findByText("configTab.connectionSuccess")).toBeInTheDocument()
+      fireEvent.click(screen.getByRole("button", { name: "manual" }))
+      expect(screen.queryByText("configTab.connectionSuccess")).not.toBeInTheDocument()
+    })
+
+    it("keeps what was typed when a stored provider is written meanwhile", async () => {
+      const view = await edit()
+      type("provider-name", "Typed name")
+      type("base-url", "https://typed.example/v1")
+      // A verification, a key rotation or another window: every row is new.
+      mockCustomProviders.splice(0, 1, { ...saved, verificationStatus: "verified" })
+      view.rerender(<CustomProviderDialog {...defaultProps} editingProviderId="relay" />)
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 10))
+      })
+      expect(screen.getByTestId("provider-name")).toHaveValue("Typed name")
+      expect(screen.getByTestId("base-url")).toHaveValue("https://typed.example/v1")
+      expect(screen.getByTestId("api-key")).toHaveValue(saved.apiKey)
     })
   })
 

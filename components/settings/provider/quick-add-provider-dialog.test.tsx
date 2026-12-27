@@ -247,6 +247,11 @@ describe("QuickAddProviderDialog", () => {
           })
         )
       })
+      // Kept, a price would count as the user's own and outlive every correction.
+      const [saved] = mockAddCustomProvider.mock.calls[0]
+      for (const model of Object.values(saved.customModelMetadata)) {
+        expect(model).not.toHaveProperty("pricing")
+      }
     })
 
     it("reports the new provider id and name through onAdded after a successful save", async () => {

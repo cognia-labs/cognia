@@ -5,10 +5,10 @@
  * Supports OpenAI, Anthropic, and Gemini API protocols
  */
 
-import { useState, useEffect, useMemo, useRef } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 
 import { TransportHeadersEditor } from "./transport-headers-editor"
-import { Plus, X, AlertCircle, Eye, EyeOff, Settings2, RefreshCw, Loader2 } from "lucide-react"
+import { Plus, AlertCircle, Eye, EyeOff, RefreshCw, Loader2 } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -21,6 +21,7 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import type { ApiFlavor, ApiProtocol, ProviderModelDiscoveryEntry } from "@cognia/provider-types"
+import { sameSettingsValue } from "@/lib/db/settings-merge"
 import type { CustomModelMetadata, CustomProviderSettings } from "@/stores/settings/settings-store"
 import {
   Dialog,
@@ -37,8 +38,11 @@ import { ProtocolSelectContent } from "./protocol-select-content"
 import {
   buildCustomProviderModelDiscoverySnapshot,
   discoverOpenAICompatibleModels,
+  isChatModelId,
 } from "@cognia/provider-core/providers/model-discovery"
 import { ConnectionStatusCard, toConnectionCardResult } from "./connection-status-card"
+import { CustomProviderModelList } from "./custom-provider-model-list"
+import { modelSelectionMode, removeModelsPatch, switchModelsPatch } from "./model-selection"
 import { useSecretReveal } from "@/hooks/use-secret-reveal"
 import { beginTelemetryAttempt, type TelemetryAttemptHandle } from "@/lib/telemetry/events/attempt"
 import { classifyProviderTestOutcome } from "@/lib/telemetry/settings-metrics"
@@ -65,6 +69,32 @@ function isValidProviderUrl(value: string): boolean {
   }
 }
 
+/** The fields this dialog edits, as a stored row has them. */
+function editableFields(row: Partial<CustomProviderSettings>) {
+  return {
+    customName: row.customName ?? "",
+    baseURL: row.baseURL ?? "",
+    apiKey: row.apiKey ?? "",
+    apiProtocol: row.apiProtocol || ("openai" as const),
+    apiFlavor: row.apiFlavor || ("auto" as const),
+    customHeaders: row.customHeaders,
+    customModels: row.customModels ?? [],
+    customModelMetadata: row.customModelMetadata ?? {},
+    defaultModel: row.defaultModel ?? "",
+  }
+}
+
+type EditableFields = ReturnType<typeof editableFields>
+
+/** Fields that decide which endpoint and account a model list belongs to. */
+const CONNECTION_FIELDS = [
+  "baseURL",
+  "apiKey",
+  "apiProtocol",
+  "apiFlavor",
+  "customHeaders",
+] as const satisfies readonly (keyof EditableFields)[]
+
 interface CustomProviderDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -82,16 +112,6 @@ export function CustomProviderDialog({
   const t = useTranslations("providers")
   const tc = useTranslations("common")
 
-  const customProvidersList = useSettingsStore((state) => state.customProviders)
-  // cognia-next stores customs as an array; Cognia's UI expects a record
-  // keyed by id. Convert here so the index-access syntax below works.
-  const customProviders = useMemo<Record<string, CustomProviderSettings>>(() => {
-    const out: Record<string, CustomProviderSettings> = {}
-    for (const cp of customProvidersList) {
-      out[cp.id] = cp
-    }
-    return out
-  }, [customProvidersList])
   const addCustomProvider = useSettingsStore((state) => state.addCustomProvider)
   const updateCustomProvider = useSettingsStore((state) => state.updateCustomProvider)
   const removeCustomProvider = useSettingsStore((state) => state.removeCustomProvider)
@@ -117,11 +137,12 @@ export function CustomProviderDialog({
   } = useConnectionTest(editingProviderId ?? undefined)
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false)
   const [modelMetadata, setModelMetadata] = useState<Record<string, CustomModelMetadata>>({})
-  const [expandedModelSettings, setExpandedModelSettings] = useState<string | null>(null)
+  /** The row the draft started from. Null while adding a provider. */
+  const [stored, setStored] = useState<CustomProviderSettings | null>(null)
   const [discoveredModels, setDiscoveredModels] = useState<ProviderModelDiscoveryEntry[]>([])
-  const [discoveredModelsLastFetched, setDiscoveredModelsLastFetched] = useState<
-    number | undefined
-  >()
+  /** When this dialog fetched the list above. Undefined: it is the stored one. */
+  const [fetchedAt, setFetchedAt] = useState<number | undefined>()
+  const [removedModels, setRemovedModels] = useState<string[]>([])
   const [discoveringModels, setDiscoveringModels] = useState(false)
   const [discoveryError, setDiscoveryError] = useState<string | null>(null)
   const [isSaving, setIsSaving] = useState(false)
@@ -160,69 +181,97 @@ export function CustomProviderDialog({
   const [customHeaders, setCustomHeaders] = useState<Record<string, string> | undefined>(undefined)
   // ADR-0090 — explicit experimental Agent-SDK-via-Gateway opt-in.
 
+  // The default stays what it is, listed or not, until it is removed here or
+  // belongs to another endpoint.
+  const sameEndpoint =
+    stored !== null &&
+    baseURL.trim() === (stored.baseURL ?? "") &&
+    apiProtocol === (stored.apiProtocol || "openai")
+  const unlistedDefault =
+    sameEndpoint &&
+    !models.includes(defaultModel) &&
+    !discoveredModels.some(({ id }) => id === defaultModel)
+      ? defaultModel
+      : ""
+
   const availableModels = useMemo(
     () =>
       buildCustomProviderModelDiscoverySnapshot({
         providerId: editingProviderId || "custom-provider-draft",
         provider: {
-          customModels: models,
+          customModels: unlistedDefault ? [...models, unlistedDefault] : models,
           customModelMetadata: modelMetadata,
           discoveredModels,
-          discoveredModelsLastFetched,
+          discoveredModelsLastFetched: fetchedAt ?? stored?.discoveredModelsLastFetched,
         },
       }).models,
-    [discoveredModels, discoveredModelsLastFetched, editingProviderId, modelMetadata, models]
+    [
+      discoveredModels,
+      editingProviderId,
+      fetchedAt,
+      modelMetadata,
+      models,
+      stored?.discoveredModelsLastFetched,
+      unlistedDefault,
+    ]
   )
 
-  // Load data when editing
+  // The default this draft would be saved with. For one that is gone, a model
+  // that is still switched on stands in.
+  const standIn =
+    availableModels.find(({ id }) => stored?.enabledModels?.includes(id)) ?? availableModels[0]
+  const effectiveDefaultModel = availableModels.some(({ id }) => id === defaultModel)
+    ? defaultModel
+    : (standIn?.id ?? "")
+
+  // Counts the connections the draft has described. A model list asked of one
+  // of them is not an answer about the next.
+  const connectionRef = useRef(0)
+  /** Another address, protocol, key or header: the listed models go with the old one. */
+  const connectionChanged = useCallback(() => {
+    connectionRef.current += 1
+    resetTestResult()
+    setDiscoveringModels(false)
+    setDiscoveryError(null)
+    setDiscoveredModels([])
+    setFetchedAt(undefined)
+  }, [resetTestResult])
+
+  // Start the draft from the stored row, once per opening. The row can be
+  // written while the dialog is open (a verification, a key rotation), and
+  // loading it again would wipe what the user has typed.
   useEffect(() => {
     if (!open) return
     const timer = setTimeout(() => {
-      if (editingProviderId && customProviders[editingProviderId]) {
-        const provider = customProviders[editingProviderId]
-        setName(provider.customName)
-        setBaseURL(provider.baseURL || "")
-        setApiKey(provider.apiKey || "")
-        setApiProtocol(provider.apiProtocol || "openai")
-        setApiFlavor(provider.apiFlavor || "auto")
-        setModels(provider.customModels || [])
-        setDefaultModel(provider.defaultModel || "")
-        setModelMetadata(provider.customModelMetadata || {})
-        setDiscoveredModels(provider.discoveredModels || [])
-        setDiscoveredModelsLastFetched(provider.discoveredModelsLastFetched)
-        setCustomHeaders(provider.customHeaders)
-      } else {
-        // Reset for new provider
-        setName(prefill?.customName ?? "")
-        setBaseURL(prefill?.baseURL ?? "")
-        setApiKey("")
-        setApiProtocol("openai")
-        setApiFlavor("auto")
-        setModels(prefill?.customModels ?? [])
-        setNewModel("")
-        setDefaultModel("")
-        setModelMetadata({})
-        setExpandedModelSettings(null)
-        setDiscoveredModels([])
-        setDiscoveredModelsLastFetched(undefined)
-        setCustomHeaders(undefined)
-      }
-      resetTestResult()
+      const provider =
+        useSettingsStore.getState().customProviders.find(({ id }) => id === editingProviderId) ??
+        null
+      const fields = editableFields(provider ?? prefill ?? {})
+      setStored(provider)
+      setName(fields.customName)
+      setBaseURL(fields.baseURL)
+      setApiKey(fields.apiKey)
+      setApiProtocol(fields.apiProtocol)
+      setApiFlavor(fields.apiFlavor)
+      setCustomHeaders(fields.customHeaders)
+      setModels(fields.customModels)
+      setModelMetadata(fields.customModelMetadata)
+      setDefaultModel(fields.defaultModel)
+      setNewModel("")
+      setRemovedModels([])
+      connectionChanged()
+      setDiscoveredModels(provider?.discoveredModels ?? [])
       setShowDeleteConfirm(false)
       setShowKey(false)
-      setDiscoveryError(null)
     }, 0)
     return () => clearTimeout(timer)
-  }, [open, editingProviderId, prefill, customProviders, resetTestResult])
+  }, [open, editingProviderId, prefill, connectionChanged])
 
   const handleAddModel = () => {
     const trimmedModel = newModel.trim()
     if (trimmedModel && !models.includes(trimmedModel)) {
-      const updatedModels = [...models, trimmedModel]
-      setModels(updatedModels)
-      if (!defaultModel) {
-        setDefaultModel(trimmedModel)
-      }
+      setModels([...models, trimmedModel])
+      setDefaultModel(effectiveDefaultModel || trimmedModel)
       // Initialize metadata for new model
       setModelMetadata((prev) => ({
         ...prev,
@@ -233,28 +282,15 @@ export function CustomProviderDialog({
   }
 
   const handleRemoveModel = (model: string) => {
-    const updatedModels = models.filter((m) => m !== model)
-    const updatedDiscoveredModels = discoveredModels.filter((candidate) => candidate.id !== model)
     const { [model]: _removedModel, ...remainingMetadata } = modelMetadata
-    const nextAvailableModels = buildCustomProviderModelDiscoverySnapshot({
-      providerId: editingProviderId || "custom-provider-draft",
-      provider: {
-        customModels: updatedModels,
-        customModelMetadata: remainingMetadata,
-        discoveredModels: updatedDiscoveredModels,
-        discoveredModelsLastFetched,
-      },
-    }).models
-
-    setModels(updatedModels)
-    setDiscoveredModels(updatedDiscoveredModels)
-    if (defaultModel === model) {
-      setDefaultModel(nextAvailableModels[0]?.id || "")
+    setModels(models.filter((m) => m !== model))
+    setDiscoveredModels(discoveredModels.filter((candidate) => candidate.id !== model))
+    setRemovedModels([...removedModels, model])
+    if (effectiveDefaultModel === model) {
+      setDefaultModel("")
+      resetTestResult()
     }
     setModelMetadata(remainingMetadata)
-    if (expandedModelSettings === model) {
-      setExpandedModelSettings(null)
-    }
   }
 
   const updateModelMetadata = (modelId: string, updates: Partial<CustomModelMetadata>) => {
@@ -264,17 +300,21 @@ export function CustomProviderDialog({
     }))
   }
 
+  const validBaseURL = isValidProviderUrl(baseURL)
+  const canTest = validBaseURL && !!effectiveDefaultModel
+  const canSave = !!name.trim() && canTest
+
   const handleTestConnection = async () => {
-    const modelId = defaultModel || availableModels[0]?.id
-    if (!isValidProviderUrl(baseURL) || !modelId) return
+    if (!canTest) return
     const startedAt = nowMs()
     const result = await runConnectionTest(
       baseURL.trim(),
       apiKey.trim(),
       apiProtocol,
-      modelId,
+      effectiveDefaultModel,
       customHeaders
     )
+    if (!result) return
     if (!editingProviderId) {
       const attempt = setupAttemptRef.current ?? beginTelemetryAttempt("app")
       setupAttemptRef.current = attempt
@@ -291,6 +331,7 @@ export function CustomProviderDialog({
   const handleDiscoverModels = async () => {
     if (apiProtocol !== "openai" || !baseURL.trim()) return
 
+    const asked = connectionRef.current
     setDiscoveringModels(true)
     setDiscoveryError(null)
 
@@ -298,60 +339,90 @@ export function CustomProviderDialog({
       const remoteModels = await discoverOpenAICompatibleModels({
         baseURL: baseURL.trim(),
         apiKey: apiKey.trim() || undefined,
+        customHeaders,
       })
-      const fetchedAt = Date.now()
-      const nextAvailableModels = buildCustomProviderModelDiscoverySnapshot({
-        providerId: editingProviderId || "custom-provider-draft",
-        provider: {
-          customModels: models,
-          customModelMetadata: modelMetadata,
-          discoveredModels: remoteModels,
-          discoveredModelsLastFetched: fetchedAt,
-        },
-      }).models
-
-      setDiscoveredModels(remoteModels)
-      setDiscoveredModelsLastFetched(fetchedAt)
-      if (!nextAvailableModels.some((model) => model.id === defaultModel)) {
-        setDefaultModel(nextAvailableModels[0]?.id || "")
-      }
+      if (connectionRef.current !== asked) return
+      setDiscoveredModels(remoteModels.filter((model) => isChatModelId(model.id)))
+      setFetchedAt(Date.now())
     } catch (error) {
+      if (connectionRef.current !== asked) return
       setDiscoveryError(error instanceof Error ? error.message : t("modelDiscoveryFailed"))
-    } finally {
-      setDiscoveringModels(false)
     }
+    setDiscoveringModels(false)
+  }
+
+  /**
+   * What the draft changes, over the row as it is when it is saved. A field left
+   * alone is not named: the store settles the app default and the discovered list
+   * from the fields a write names.
+   */
+  const draftEdit = (draft: EditableFields) => {
+    const before = editableFields(stored ?? {})
+    const changes = Object.fromEntries(
+      Object.entries(draft).filter(
+        ([field, value]) => !sameSettingsValue(value, before[field as keyof EditableFields])
+      )
+    ) as Partial<EditableFields>
+    const reconnected = CONNECTION_FIELDS.some((field) => field in changes)
+    if (reconnected) {
+      // A key goes with the address it was typed beside, also when another
+      // window has written one of them since.
+      Object.assign(
+        changes,
+        Object.fromEntries(CONNECTION_FIELDS.map((field) => [field, draft[field]]))
+      )
+    }
+    const gone = removedModels.filter((model) => !availableModels.some(({ id }) => id === model))
+    const added = draft.customModels.filter((model) => !before.customModels.includes(model))
+    const selection = (row: CustomProviderSettings | undefined) => {
+      const current = { ...row, defaultModel: draft.defaultModel }
+      const without = gone.length > 0 ? removeModelsPatch(current, gone) : {}
+      const left = { ...current, ...without }
+      return added.length > 0 && modelSelectionMode(left) !== "all"
+        ? { ...without, ...switchModelsPatch(left, added, true, []) }
+        : without
+    }
+    return (row: CustomProviderSettings | undefined): Partial<CustomProviderSettings> => ({
+      ...changes,
+      ...(fetchedAt !== undefined
+        ? { discoveredModels, discoveredModelsLastFetched: fetchedAt }
+        : gone.length > 0 &&
+          row?.discoveredModels &&
+          !reconnected && {
+            discoveredModels: row.discoveredModels.filter(({ id }) => !gone.includes(id)),
+          }),
+      ...selection(row),
+    })
   }
 
   const handleSave = async () => {
-    if (!name.trim() || !isValidProviderUrl(baseURL) || availableModels.length === 0 || isSaving) {
-      return
-    }
+    if (!canSave || isSaving) return
 
-    const providerData = {
-      providerId: editingProviderId || "",
+    const draft: EditableFields = {
       customName: name.trim(),
       baseURL: baseURL.trim(),
       apiKey: apiKey.trim(),
       apiProtocol,
       // Only the OpenAI family has a Responses/Chat split; force "auto" for the
       // others so a stale override can't ride along after a protocol switch.
-      apiFlavor: apiProtocol === "openai" ? apiFlavor : "auto",
+      apiFlavor: apiProtocol === "openai" ? apiFlavor : ("auto" as const),
       customModels: models,
       customModelMetadata: modelMetadata,
-      discoveredModels,
-      discoveredModelsLastFetched,
       customHeaders,
-      defaultModel: defaultModel || availableModels[0]?.id || "",
-      enabled: editingProviderId ? (customProviders[editingProviderId]?.enabled ?? true) : true,
+      defaultModel: effectiveDefaultModel,
     }
 
     setIsSaving(true)
     setMutationError(null)
     try {
       if (editingProviderId) {
-        await updateCustomProvider(editingProviderId, providerData)
+        await updateCustomProvider(editingProviderId, draftEdit(draft))
       } else {
-        await addCustomProvider(providerData)
+        await addCustomProvider({
+          ...draft,
+          discoveredModels,
+          discoveredModelsLastFetched: fetchedAt,
+        })
         const attempt = setupAttemptRef.current
         setupAttemptRef.current = null
         if (attempt) {
@@ -398,10 +469,6 @@ export function CustomProviderDialog({
   }
 
   const isEditing = !!editingProviderId
-  const selectedTestModel = defaultModel || availableModels[0]?.id
-  const validBaseURL = isValidProviderUrl(baseURL)
-  const canTest = validBaseURL && !!selectedTestModel
-  const canSave = !!name.trim() && canTest
   // The key is optional for an endpoint on this machine / the LAN or one that
   // authenticates through a header; a public endpoint without either is saved
   // but cannot be enabled, so say so before the user wonders why.
@@ -423,7 +490,7 @@ export function CustomProviderDialog({
           <DialogDescription>{t("customProviderDescription")}</DialogDescription>
         </DialogHeader>
 
-        <div className="space-y-4 py-4">
+        <div className="min-w-0 space-y-4 py-4">
           {/* Provider Name */}
           <div className="space-y-2">
             <Label htmlFor="provider-name">{t("providerName")}</Label>
@@ -444,10 +511,7 @@ export function CustomProviderDialog({
                 const nextProtocol = v as ApiProtocol
                 const prevDefault = defaultBaseUrlFor(apiProtocol)
                 setApiProtocol(nextProtocol)
-                resetTestResult()
-                setDiscoveryError(null)
-                setDiscoveredModels([])
-                setDiscoveredModelsLastFetched(undefined)
+                connectionChanged()
                 // Auto-fill base URL when switching protocols if it's empty or matched the previous protocol's default
                 if (!baseURL.trim() || baseURL.trim() === prevDefault) {
                   setBaseURL(defaultBaseUrlFor(nextProtocol))
@@ -466,8 +530,17 @@ export function CustomProviderDialog({
           {apiProtocol === "openai" && (
             <div className="space-y-2">
               <Label htmlFor="api-flavor">{t("apiFlavor")}</Label>
-              <Select value={apiFlavor} onValueChange={(v) => setApiFlavor(v as ApiFlavor)}>
-                <SelectTrigger id="api-flavor">
+              <Select
+                value={apiFlavor}
+                onValueChange={(v) => {
+                  setApiFlavor(v as ApiFlavor)
+                  resetTestResult()
+                }}
+              >
+                <SelectTrigger
+                  id="api-flavor"
+                  className="max-w-full text-left whitespace-normal data-[size=default]:h-auto"
+                >
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -508,12 +581,8 @@ export function CustomProviderDialog({
               id="base-url"
               value={baseURL}
               onChange={(e) => {
-                const nextBaseURL = e.target.value
-                setBaseURL(nextBaseURL)
-                resetTestResult()
-                setDiscoveryError(null)
-                setDiscoveredModels([])
-                setDiscoveredModelsLastFetched(undefined)
+                setBaseURL(e.target.value)
+                connectionChanged()
               }}
               placeholder={
                 apiProtocol === "anthropic"
@@ -532,7 +601,13 @@ export function CustomProviderDialog({
           </div>
 
           {/* Custom transport headers (ADR-0090) */}
-          <TransportHeadersEditor value={customHeaders} onChange={setCustomHeaders} />
+          <TransportHeadersEditor
+            value={customHeaders}
+            onChange={(headers) => {
+              setCustomHeaders(headers)
+              connectionChanged()
+            }}
+          />
 
           {/* API Key */}
           <div className="space-y-2">
@@ -545,7 +620,7 @@ export function CustomProviderDialog({
                   value={apiKey}
                   onChange={(e) => {
                     setApiKey(e.target.value)
-                    resetTestResult()
+                    connectionChanged()
                   }}
                   placeholder={t("apiKeyPlaceholder")}
                   className="pr-10"
@@ -628,148 +703,17 @@ export function CustomProviderDialog({
             )}
 
             {availableModels.length > 0 && (
-              <div className="space-y-2 mt-2">
-                {availableModels.map((model) => (
-                  <div key={model.id} className="border rounded-md p-2">
-                    <div className="flex items-center justify-between">
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant={model.id === defaultModel ? "default" : "secondary"}
-                        className="h-auto min-w-0 justify-start whitespace-normal px-2 py-1 text-left"
-                        aria-pressed={model.id === defaultModel}
-                        onClick={() => setDefaultModel(model.id)}
-                      >
-                        {model.name}
-                        {model.id === defaultModel && (
-                          <span className="ml-1 text-xs">({t("default")})</span>
-                        )}
-                      </Button>
-                      <div className="flex items-center gap-1">
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          className="h-6 w-6"
-                          onClick={() =>
-                            setExpandedModelSettings(
-                              expandedModelSettings === model.id ? null : model.id
-                            )
-                          }
-                          title={t("modelSettings")}
-                          aria-label={t("modelSettingsFor", { model: model.name })}
-                        >
-                          <Settings2 className="h-3 w-3" />
-                        </Button>
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          className="h-6 w-6 hover:text-destructive"
-                          onClick={() => handleRemoveModel(model.id)}
-                          aria-label={t("removeModel", { name: model.name })}
-                        >
-                          <X className="h-3 w-3" />
-                        </Button>
-                      </div>
-                    </div>
-
-                    {/* Expandable Model Settings */}
-                    {expandedModelSettings === model.id && (
-                      <div className="mt-2 pt-2 border-t space-y-2">
-                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                          <div>
-                            <Label className="text-xs">{t("contextLength")}</Label>
-                            <Input
-                              type="number"
-                              className="h-7 text-xs"
-                              placeholder="128000"
-                              value={
-                                modelMetadata[model.id]?.contextLength || model.contextLength || ""
-                              }
-                              onChange={(e) =>
-                                updateModelMetadata(model.id, {
-                                  contextLength: e.target.value
-                                    ? parseInt(e.target.value)
-                                    : undefined,
-                                })
-                              }
-                            />
-                          </div>
-                          <div>
-                            <Label className="text-xs">{t("maxOutputTokens")}</Label>
-                            <Input
-                              type="number"
-                              className="h-7 text-xs"
-                              placeholder="4096"
-                              value={
-                                modelMetadata[model.id]?.maxOutputTokens ||
-                                model.maxOutputTokens ||
-                                ""
-                              }
-                              onChange={(e) =>
-                                updateModelMetadata(model.id, {
-                                  maxOutputTokens: e.target.value
-                                    ? parseInt(e.target.value)
-                                    : undefined,
-                                })
-                              }
-                            />
-                          </div>
-                        </div>
-                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                          <div>
-                            <Label className="text-xs">{t("inputPricing")}</Label>
-                            <Input
-                              type="number"
-                              step="0.01"
-                              className="h-7 text-xs"
-                              placeholder="0.00"
-                              value={
-                                modelMetadata[model.id]?.pricing?.promptPer1M ||
-                                model.pricing?.promptPer1M ||
-                                ""
-                              }
-                              onChange={(e) =>
-                                updateModelMetadata(model.id, {
-                                  pricing: {
-                                    ...modelMetadata[model.id]?.pricing,
-                                    promptPer1M: e.target.value
-                                      ? parseFloat(e.target.value)
-                                      : undefined,
-                                  },
-                                })
-                              }
-                            />
-                          </div>
-                          <div>
-                            <Label className="text-xs">{t("outputPricing")}</Label>
-                            <Input
-                              type="number"
-                              step="0.01"
-                              className="h-7 text-xs"
-                              placeholder="0.00"
-                              value={
-                                modelMetadata[model.id]?.pricing?.completionPer1M ||
-                                model.pricing?.completionPer1M ||
-                                ""
-                              }
-                              onChange={(e) =>
-                                updateModelMetadata(model.id, {
-                                  pricing: {
-                                    ...modelMetadata[model.id]?.pricing,
-                                    completionPer1M: e.target.value
-                                      ? parseFloat(e.target.value)
-                                      : undefined,
-                                  },
-                                })
-                              }
-                            />
-                          </div>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                ))}
-              </div>
+              <CustomProviderModelList
+                models={availableModels}
+                defaultModel={effectiveDefaultModel}
+                metadata={modelMetadata}
+                onSetDefault={(model) => {
+                  setDefaultModel(model)
+                  resetTestResult()
+                }}
+                onRemove={handleRemoveModel}
+                onMetadataChange={updateModelMetadata}
+              />
             )}
             <p className="text-xs text-muted-foreground">{t("modelsHint")}</p>
           </div>

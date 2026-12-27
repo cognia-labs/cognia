@@ -13,7 +13,7 @@
  */
 
 import { Spinner } from "@/components/ui/spinner"
-import { useState } from "react"
+import { useMemo, useState } from "react"
 import { Eye, EyeOff, Key, PlugZap, Settings, Sparkles } from "lucide-react"
 import { useTranslations } from "next-intl"
 
@@ -25,19 +25,16 @@ import {
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select"
 import { useDraftField } from "@/hooks/settings/use-draft-field"
 import { useSecretReveal } from "@/hooks/use-secret-reveal"
 import type { CustomProviderSettings } from "@cognia/provider-types/provider"
 
+import type { ManagedModel } from "./managed-models"
+import { ProviderModelField } from "./provider-model-field"
+
 export function CustomProviderInlineConfig({
   cp,
+  models,
   onApiKeyChange,
   onBaseURLChange,
   onDefaultModelChange,
@@ -50,6 +47,8 @@ export function CustomProviderInlineConfig({
   hasSubscriptionCredential = false,
 }: {
   cp: CustomProviderSettings
+  /** The provider's models as its Models tab lists them. */
+  models: readonly ManagedModel[]
   onApiKeyChange: (key: string) => void
   onBaseURLChange: (url: string) => void
   onDefaultModelChange: (model: string) => void
@@ -70,6 +69,11 @@ export function CustomProviderInlineConfig({
   // keystroke, and no character drops while the async write is in flight.
   const apiKeyField = useDraftField(cp.apiKey ?? "", onApiKeyChange, { identity: cp.id })
   const baseURLField = useDraftField(cp.baseURL ?? "", onBaseURLChange, { identity: cp.id })
+  // The saved default stays in the list whatever it is, so it can be seen and changed.
+  const defaultModels = useMemo(
+    () => models.filter((model) => model.usable || model.id === cp.defaultModel),
+    [models, cp.defaultModel]
+  )
 
   // Same block layout the built-in config tab uses — selecting a custom
   // provider used to swap the whole first tab for a differently-shaped flat
@@ -209,25 +213,22 @@ export function CustomProviderInlineConfig({
         {testStatus}
       </SettingsBlock>
 
-      {cp.customModels && cp.customModels.length > 0 && (
+      {defaultModels.length > 0 && (
         <SettingsBlock
           icon={<Sparkles />}
           title={t("defaultModel")}
           description={t("configTab.defaultModelDescription")}
           testid="custom-provider-default-model"
         >
-          <Select value={cp.defaultModel ?? ""} onValueChange={onDefaultModelChange}>
-            <SelectTrigger className="w-full text-sm" aria-label={t("defaultModel")}>
-              <SelectValue placeholder={t("selectModel")} />
-            </SelectTrigger>
-            <SelectContent>
-              {cp.customModels.map((modelId: string) => (
-                <SelectItem key={modelId} value={modelId}>
-                  {cp.customModelMetadata?.[modelId]?.name ?? modelId}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+          <ProviderModelField
+            providerId={cp.id}
+            providerName={cp.customName}
+            models={defaultModels}
+            model={cp.defaultModel}
+            label={t("defaultModel")}
+            emptyLabel={t("selectModel")}
+            onChange={onDefaultModelChange}
+          />
         </SettingsBlock>
       )}
     </SettingsStack>

@@ -58,13 +58,19 @@ jest.mock("@/lib/subscription/core/provider-i18n", () => ({
   useSubscriptionDisplayLocale: () => "en",
 }))
 
+const mockRefused = new Set<string>()
+jest.mock("@/hooks/ai/use-refused-credentials", () => ({
+  useRefusedCredentials: () => (id: string) => mockRefused.has(id),
+}))
+
 jest.mock("./provider-readiness", () => ({
   getBuiltInProviderReadiness: jest.fn(() => ({ verificationStatus: null })),
   getCustomProviderReadiness: () => ({ verificationStatus: null }),
 }))
 
 jest.mock("./provider-status-utils", () => ({
-  deriveStatus: () => "connected",
+  deriveStatus: (_key: unknown, _url: unknown, ok?: boolean) =>
+    ok === false ? "error" : "connected",
   isLocalEngineConfigured: () => false,
   providerMatchesCategory: (category: string, id: string) =>
     category === "flagship" ? id === "openai" : true,
@@ -100,6 +106,20 @@ function render(over: Partial<Parameters<typeof useProviderRows>[0]> = {}) {
 
 beforeEach(() => {
   liveQueryQueue = []
+})
+
+it("shows a provider whose key was refused as failed, whatever was verified before", () => {
+  mockRefused.add("openai").add("mine")
+  const customProviders = { mine: { customName: "Mine", apiKey: "k" } } as never
+  const { result } = render({
+    settings: makeSettings({ visibleCustomProviderIds: ["mine"], customProviders }),
+  })
+  expect(result.current.rows.map(({ id, status }) => [id, status])).toEqual([
+    ["openai", "error"],
+    ["anthropic", "connected"],
+    ["mine", "error"],
+  ])
+  mockRefused.clear()
 })
 
 describe("diagnosticBadge", () => {

@@ -29,7 +29,7 @@ import {
   useAnthropicDiscovery,
 } from "@/lib/subscription/anthropic/hooks"
 import { discoveredToCredential } from "@/lib/subscription/anthropic/discovery"
-import { setActiveAccount } from "@/lib/subscription/core/transport"
+import { activateProviderAccount } from "@/lib/subscription/core/account-lifecycle"
 import { AnthropicAddAccountDialog } from "@/components/settings/subscription/add-account-dialog/anthropic"
 import type { Account } from "@cognia/plugin-contract/types/subscription/index"
 
@@ -63,7 +63,7 @@ export function AnthropicSubscriptionReuseCard() {
     setAdopting(true)
     setAdoptError(null)
     try {
-      await setActiveAccount("anthropic", account.id)
+      await activateProviderAccount("anthropic", account.id)
       await reload()
     } catch (e) {
       setAdoptError(e instanceof Error ? e.message : String(e))

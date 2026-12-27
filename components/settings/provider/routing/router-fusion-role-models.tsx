@@ -14,13 +14,15 @@ import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import { AlertTriangle } from "lucide-react"
 
+import { useModelLabel } from "@/hooks/ai/use-model-label"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { ROLE_CLASS_ALIASES } from "@cognia/router-fusion/config/builtin-catalog"
+import { findEnabledMapping } from "@cognia/provider-routing/alias-resolver"
 import { generateDefaultMappings } from "@cognia/provider-routing/default-mappings"
 import type { ModelMapping } from "@cognia/provider-types/model-mapping"
 import type { AppSettings } from "@cognia/agent-config-types"
-import { computeEnabledProviderIds } from "@/lib/routing/seed-default-mappings"
+import { tierRankingInput } from "@cognia/provider-routing/build-preview-engine"
 import {
   engineAliasRefs,
   engineOfDeployment,
@@ -78,9 +80,7 @@ export function roleModelRows(
   }
   return ROLE_CLASSES.map((roleClass) => {
     const alias = ROLE_CLASS_ALIASES[roleClass]
-    const mapping = (mappings ?? []).find(
-      (candidate) => candidate.enabled && candidate.alias.toLowerCase() === alias
-    )
+    const mapping = findEnabledMapping(alias, mappings)
     const refs = (mapping?.providers ?? []).map(({ providerId, modelId }) => ({
       providerId,
       modelId,
@@ -111,9 +111,12 @@ export function panelSeatsDistinctMembers(rows: readonly RoleModelRow[]): boolea
 
 export interface RouterFusionRoleModelsProps {
   /** The settings the aliases and the enabled providers are read from (the section's live copy). */
-  settings: Pick<AppSettings, "modelMappings" | "providerSettings" | "customProviders"> | null
-  /** Writes the whole alias list (the section's settings writer). */
-  saveMappings: (mappings: ModelMapping[]) => Promise<void>
+  settings: Pick<
+    AppSettings,
+    "modelMappings" | "providerSettings" | "customProviders" | "defaultProvider"
+  > | null
+  /** Edits the stored alias list (the section's settings writer). */
+  saveMappings: (edit: (current: readonly ModelMapping[]) => ModelMapping[]) => Promise<void>
 }
 
 export function RouterFusionRoleModels({ settings, saveMappings }: RouterFusionRoleModelsProps) {
@@ -122,6 +125,7 @@ export function RouterFusionRoleModels({ settings, saveMappings }: RouterFusionR
   const codexPeer = useExternalAgentStore((state) => codexPeerOf(state.agents))
   const [saving, setSaving] = useState(false)
 
+  const modelLabel = useModelLabel()
   const rows = useMemo(
     () => roleModelRows(settings?.modelMappings, codexPeer),
     [settings?.modelMappings, codexPeer]
@@ -133,18 +137,20 @@ export function RouterFusionRoleModels({ settings, saveMappings }: RouterFusionR
   // What the catalog would add for the missing aliases from the enabled providers.
   const fills = useMemo(() => {
     if (!settings || missing.length === 0) return []
-    const enabled = computeEnabledProviderIds(settings)
-    return generateDefaultMappings(enabled).filter((mapping) => missing.includes(mapping.alias))
+    return generateDefaultMappings(tierRankingInput(settings)).filter((mapping) =>
+      missing.includes(mapping.alias)
+    )
   }, [settings, missing])
 
   const fill = () => {
-    const current = settings?.modelMappings ?? []
-    // A disabled mapping with the alias's name is the person's: replaced, not doubled.
-    const kept = current.filter(
-      (mapping) => !fills.some((added) => added.alias === mapping.alias.toLowerCase())
-    )
     setSaving(true)
-    void saveMappings([...kept, ...fills])
+    // A disabled mapping with the alias's name is the person's: replaced, not doubled.
+    void saveMappings((current) => [
+      ...current.filter(
+        (mapping) => !fills.some((added) => added.alias === mapping.alias.toLowerCase())
+      ),
+      ...fills,
+    ])
       .then(() => toast.success(t("filled", { count: fills.length })))
       .catch((error) => {
         console.error("[router-fusion] role alias fill failed", error)
@@ -184,7 +190,12 @@ export function RouterFusionRoleModels({ settings, saveMappings }: RouterFusionR
                 className="truncate font-mono"
                 data-testid={`router-fusion-role-${row.alias}-keys`}
               >
-                {row.refs[0] ? `${row.refs[0].providerId} · ${row.refs[0].modelId}` : t("notSet")}
+                {(row.refs[0] &&
+                  modelLabel({
+                    providerId: row.refs[0].providerId,
+                    model: row.refs[0].modelId,
+                  })) ??
+                  t("notSet")}
               </dd>
               <dt className="text-muted-foreground">{t("column.claudeCode")}</dt>
               <dd

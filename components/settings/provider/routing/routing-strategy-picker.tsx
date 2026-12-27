@@ -1,12 +1,11 @@
 "use client"
 
-// Global routing strategy picker + the two routing-config numbers worth
-// exposing (request timeout / max fallback attempts).
+// Global routing strategy picker + how many fallbacks a turn may try.
 
 import { useTranslations } from "next-intl"
 
 import { useSettingsStore } from "@/stores/settings"
-import { Input } from "@/components/ui/input"
+import { ClampedNumberInput } from "@/components/settings/common/clamped-number-input"
 import { Label } from "@/components/ui/label"
 import {
   Select,
@@ -63,41 +62,20 @@ export function RoutingStrategyPicker() {
         </p>
       </div>
 
-      <div className="grid grid-cols-2 gap-3">
-        <div className="space-y-1.5">
-          <Label className="text-xs" htmlFor="routing-timeout">
-            {t("timeoutMs")}
-          </Label>
-          <Input
-            id="routing-timeout"
-            type="number"
-            min={1000}
-            step={1000}
-            value={routingConfig.requestTimeoutMs}
-            onChange={(e) => {
-              const n = Number(e.target.value)
-              if (Number.isFinite(n) && n > 0) void setRoutingConfig({ requestTimeoutMs: n })
-            }}
-            className="h-8 text-xs"
-          />
-        </div>
-        <div className="space-y-1.5">
-          <Label className="text-xs" htmlFor="routing-max-fallbacks">
-            {t("maxFallbackAttempts")}
-          </Label>
-          <Input
-            id="routing-max-fallbacks"
-            type="number"
-            min={0}
-            max={10}
-            value={routingConfig.maxFallbackAttempts}
-            onChange={(e) => {
-              const n = Number(e.target.value)
-              if (Number.isFinite(n) && n >= 0) void setRoutingConfig({ maxFallbackAttempts: n })
-            }}
-            className="h-8 text-xs"
-          />
-        </div>
+      <div className="space-y-1.5">
+        <Label className="text-xs" htmlFor="routing-max-fallbacks">
+          {t("maxFallbackAttempts")}
+        </Label>
+        <ClampedNumberInput
+          id="routing-max-fallbacks"
+          integer
+          min={0}
+          max={10}
+          value={routingConfig.maxFallbackAttempts}
+          commitWhileTyping={false}
+          onCommit={(maxFallbackAttempts) => void setRoutingConfig({ maxFallbackAttempts })}
+          className="h-8 text-xs"
+        />
       </div>
     </div>
   )

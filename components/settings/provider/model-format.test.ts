@@ -1,42 +1,38 @@
 import {
   COMPARISON_MAX_MODELS,
   comparisonModelKey,
-  formatTokenCount,
   formatUsdPerMillion,
+  parseComparisonModelKey,
 } from "./model-format"
-
-describe("formatTokenCount", () => {
-  it("formats kilotokens without decimals", () => {
-    expect(formatTokenCount(128_000)).toBe("128K")
-    expect(formatTokenCount(200_000)).toBe("200K")
-    expect(formatTokenCount(8_192)).toBe("8K")
-  })
-
-  it("formats megatokens with one decimal only when needed", () => {
-    expect(formatTokenCount(1_000_000)).toBe("1M")
-    expect(formatTokenCount(1_500_000)).toBe("1.5M")
-    expect(formatTokenCount(2_097_152)).toBe("2.1M")
-  })
-
-  it("keeps sub-1K counts verbatim and dashes the absent case", () => {
-    expect(formatTokenCount(900)).toBe("900")
-    expect(formatTokenCount(0)).toBe("—")
-    expect(formatTokenCount(Number.NaN)).toBe("—")
-  })
-})
 
 describe("formatUsdPerMillion", () => {
   it("prints two decimals and a bare $0 for free tiers", () => {
     expect(formatUsdPerMillion(3)).toBe("$3.00")
     expect(formatUsdPerMillion(0.15)).toBe("$0.15")
+    expect(formatUsdPerMillion(1500)).toBe("$1500.00")
     expect(formatUsdPerMillion(0)).toBe("$0")
     expect(formatUsdPerMillion(Number.NaN)).toBe("—")
+  })
+
+  it("keeps a rate below a cent instead of rounding it away", () => {
+    expect(formatUsdPerMillion(0.075)).toBe("$0.075")
+    expect(formatUsdPerMillion(0.0375)).toBe("$0.0375")
+    expect(formatUsdPerMillion(0.005)).toBe("$0.005")
   })
 })
 
 describe("comparison keys", () => {
   it("qualifies a model id with its provider, keeping any colon in the model id", () => {
     expect(comparisonModelKey("bedrock", "us.anthropic:claude")).toBe("bedrock:us.anthropic:claude")
+  })
+
+  it("splits a key at the provider that exists, whichever half holds a colon", () => {
+    const known = new Set(["ollama", "plugin", "plugin:relay"])
+    const parse = (key: string) => parseComparisonModelKey(key, (id) => known.has(id))
+    expect(parse("ollama:llama3:8b")).toEqual({ providerId: "ollama", modelId: "llama3:8b" })
+    expect(parse("plugin:relay:gpt-5")).toEqual({ providerId: "plugin:relay", modelId: "gpt-5" })
+    // Its provider was removed.
+    expect(parse("custom-1:llama3:8b")).toEqual({ providerId: "custom-1", modelId: "llama3:8b" })
   })
 
   it("pins the shared selection cap", () => {

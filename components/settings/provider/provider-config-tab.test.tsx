@@ -166,6 +166,7 @@ jest.mock("./deployment-certification-panel", () => ({
   DeploymentCertificationPanel: () => <div>deployment certification</div>,
 }))
 jest.mock("./bedrock-settings-fields", () => ({
+  ...jest.requireActual("./bedrock-settings-fields"),
   BedrockSettingsFields: ({
     value,
     onChange,
@@ -328,6 +329,43 @@ describe("ProviderConfigTab", () => {
     expect(onDefaultModelChange).toHaveBeenCalledWith("account-only-model")
   })
 
+  it("lets an outdated default be seen and cleared, also when no list is known", () => {
+    const onDefaultModelChange = jest.fn()
+    const props = {
+      ...defaultProps,
+      onDefaultModelChange,
+      settings: { ...mockSettings, defaultModel: "retired-model" },
+    }
+    const { rerender } = render(<ProviderConfigTab {...props} />)
+    expect(screen.getByTestId("provider-default-model-unlisted")).toBeInTheDocument()
+
+    rerender(<ProviderConfigTab {...props} providerModels={[]} />)
+    // Nothing to compare it with, so nothing is claimed about it.
+    expect(screen.queryByTestId("provider-default-model-unlisted")).toBeNull()
+    const picker = screen.getByRole("combobox", { name: "Default Model" })
+    fireEvent.change(picker, { target: { value: "" } })
+    fireEvent.blur(picker)
+    expect(onDefaultModelChange).toHaveBeenCalledWith("")
+  })
+
+  it("suggests matches out of a list of thousands instead of mounting it", () => {
+    const { container } = render(
+      <ProviderConfigTab
+        {...defaultProps}
+        settings={{ ...mockSettings, defaultModel: "" }}
+        providerModels={Array.from({ length: 3000 }, (_, index) => ({
+          id: `vendor/m-${index}`,
+          name: `Model ${index}`,
+        }))}
+      />
+    )
+    expect(container.querySelectorAll("datalist option")).toHaveLength(50)
+    fireEvent.change(screen.getByRole("combobox", { name: "Default Model" }), {
+      target: { value: "model 2999" },
+    })
+    expect(container.querySelector("datalist option")).toHaveValue("vendor/m-2999")
+  })
+
   it("names the catalog default in an empty default-model field, matching the ticked checklist step", () => {
     const catalogDefault = getAllProviders().openai!.defaultModel
     render(
@@ -479,7 +517,7 @@ describe("ProviderConfigTab", () => {
     expect(screen.queryByText("Invalid API key")).not.toBeInTheDocument()
   })
 
-  // ── Base URL pre-fill + persist (catalog default) ──────────────────────────
+  // ── Base URL pre-fill (catalog default) ────────────────────────────────────
   // `moonshot` carries a catalog default base URL of https://api.moonshot.cn/v1.
   const MOONSHOT_BASE_URL = "https://api.moonshot.cn/v1"
 
@@ -504,30 +542,22 @@ describe("ProviderConfigTab", () => {
     expect(onBaseURLChange).not.toHaveBeenCalled()
   })
 
-  it("persists the provider default base URL once the provider is enabled", () => {
+  it.each([
+    ["a keyed row", { enabled: true, apiKey: "FAKE" }],
+    ["an enabled row", { enabled: true }],
+    ["a key alone", { enabled: false, apiKey: "FAKE" }],
+  ])("stores no address nobody typed for %s", (_name, row) => {
     const onBaseURLChange = jest.fn()
     render(
       <ProviderConfigTab
         {...defaultProps}
         providerId="moonshot"
-        settings={{ providerId: "moonshot", enabled: true, defaultModel: "" }}
+        settings={{ providerId: "moonshot", defaultModel: "", ...row }}
         onBaseURLChange={onBaseURLChange}
       />
     )
-    expect(onBaseURLChange).toHaveBeenCalledWith(MOONSHOT_BASE_URL)
-  })
-
-  it("persists the default base URL when an API key is present but no base URL is stored", () => {
-    const onBaseURLChange = jest.fn()
-    render(
-      <ProviderConfigTab
-        {...defaultProps}
-        providerId="moonshot"
-        settings={{ providerId: "moonshot", enabled: false, apiKey: "sk-x", defaultModel: "" }}
-        onBaseURLChange={onBaseURLChange}
-      />
-    )
-    expect(onBaseURLChange).toHaveBeenCalledWith(MOONSHOT_BASE_URL)
+    expect(baseURLInputValue()).toBe(MOONSHOT_BASE_URL)
+    expect(onBaseURLChange).not.toHaveBeenCalled()
   })
 
   it("never overrides a user-supplied base URL", () => {
@@ -783,6 +813,21 @@ describe("ProviderConfigTab", () => {
       expect(screen.getByTestId("switch")).toBeDisabled()
     })
 
+    it("lets rotation be switched off when fewer than 2 keys are left", () => {
+      const onToggleRotation = jest.fn()
+      render(
+        <ProviderConfigTab
+          {...defaultProps}
+          settings={{ ...mockSettings, apiKeys: ["sk-aaaa1111"], apiKeyRotationEnabled: true }}
+          onToggleRotation={onToggleRotation}
+          onAddApiKey={jest.fn()}
+          onRemoveApiKey={jest.fn()}
+        />
+      )
+      fireEvent.click(screen.getByTestId("switch"))
+      expect(onToggleRotation).toHaveBeenCalledWith(false)
+    })
+
     it("shows the strategy selector only once rotation is enabled", () => {
       const { rerender } = render(
         <ProviderConfigTab
@@ -808,6 +853,19 @@ describe("ProviderConfigTab", () => {
       expect(screen.getByText("Round Robin")).toBeInTheDocument()
     })
 
+    it("marks the pooled key the provider refused, and no other", () => {
+      const refused = { usageCount: 1, errorCount: 1, lastUsed: 1, refusedAt: 1 }
+      render(
+        <ProviderConfigTab
+          {...defaultProps}
+          settings={{ ...rotationSettings, apiKeyUsageStats: { "sk-bbbb2222": refused } }}
+          onAddApiKey={jest.fn()}
+        />
+      )
+      const badge = screen.getByText("refusedCredential.badge")
+      expect(badge.parentElement).toHaveTextContent("2222")
+    })
+
     it("lists pooled keys with a Remove button per key", () => {
       const onRemoveApiKey = jest.fn()
       render(
@@ -821,23 +879,23 @@ describe("ProviderConfigTab", () => {
       const removeButtons = screen.getAllByTitle("Remove")
       expect(removeButtons).toHaveLength(2)
       fireEvent.click(removeButtons[0])
-      expect(onRemoveApiKey).toHaveBeenCalledWith(0)
+      expect(onRemoveApiKey).toHaveBeenCalledWith("sk-aaaa1111")
     })
 
     it("reorders a key via move-down, and disables move-down on the last row", () => {
-      const onReorderApiKeys = jest.fn()
+      const onMoveApiKey = jest.fn()
       render(
         <ProviderConfigTab
           {...defaultProps}
           settings={rotationSettings}
           onAddApiKey={jest.fn()}
           onRemoveApiKey={jest.fn()}
-          onReorderApiKeys={onReorderApiKeys}
+          onMoveApiKey={onMoveApiKey}
         />
       )
       const moveDownButtons = screen.getAllByTitle("Move down")
       fireEvent.click(moveDownButtons[0])
-      expect(onReorderApiKeys).toHaveBeenCalledWith(0, 1)
+      expect(onMoveApiKey).toHaveBeenCalledWith("sk-aaaa1111", 1)
       expect(moveDownButtons[1]).toBeDisabled()
     })
 
@@ -848,7 +906,7 @@ describe("ProviderConfigTab", () => {
           settings={rotationSettings}
           onAddApiKey={jest.fn()}
           onRemoveApiKey={jest.fn()}
-          onReorderApiKeys={jest.fn()}
+          onMoveApiKey={jest.fn()}
         />
       )
       const moveUpButtons = screen.getAllByTitle("Move up")
@@ -913,20 +971,20 @@ it("updates transport protocol and endpoint flavor used with an account", () => 
 
 it("allows changing manual credential rotation and moving a key up", () => {
   const onRotationStrategyChange = jest.fn()
-  const onReorderApiKeys = jest.fn()
+  const onMoveApiKey = jest.fn()
   render(
     <ProviderConfigTab
       {...defaultProps}
       settings={{ ...mockSettings, apiKeys: ["first", "second"], apiKeyRotationEnabled: true }}
       onToggleRotation={jest.fn()}
       onRotationStrategyChange={onRotationStrategyChange}
-      onReorderApiKeys={onReorderApiKeys}
+      onMoveApiKey={onMoveApiKey}
     />
   )
   fireEvent.click(screen.getByTestId("select-item-least-used"))
   expect(onRotationStrategyChange).toHaveBeenCalledWith("least-used")
   fireEvent.click(screen.getAllByTitle("Move up")[1])
-  expect(onReorderApiKeys).toHaveBeenCalledWith(1, 0)
+  expect(onMoveApiKey).toHaveBeenCalledWith("second", -1)
 })
 
 it.each(["opencode", "commandcode"])(

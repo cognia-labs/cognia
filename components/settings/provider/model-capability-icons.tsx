@@ -28,7 +28,7 @@ import { useTranslations } from "next-intl"
 
 import { cn } from "@/lib/utils"
 
-/** Capability ids as emitted by `provider-settings` and models.dev. */
+/** Capability ids, in the order every surface shows them. */
 export const MODEL_CAPABILITY_ORDER = [
   "tools",
   "vision",

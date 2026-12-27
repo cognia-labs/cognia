@@ -31,6 +31,7 @@ import {
   parseOAuthCallback,
   verifyOAuthState,
 } from "@cognia/provider-core/providers/oauth"
+import { isVendorEndpoint, rowAtAddress } from "@cognia/provider-core/providers/endpoint-origin"
 import { useSettingsStore } from "@/stores"
 import { PROVIDERS } from "@cognia/provider-types"
 import { cn } from "@/lib/utils"
@@ -161,7 +162,11 @@ export function OAuthLoginButton({
         try {
           await updateProviderSettings(
             providerId,
-            {
+            // The vendor issued this key, so it is saved with the vendor's address.
+            (row) => ({
+              ...(isVendorEndpoint(providerId, row?.baseURL)
+                ? {}
+                : rowAtAddress(providerId, row, "")),
               apiKey: data.apiKey,
               enabled: true,
               oauthConnected: true,
@@ -169,7 +174,7 @@ export function OAuthLoginButton({
               // Kept so a short-lived credential can be renewed without sending
               // the user back through the whole login.
               oauthRefreshToken: data.refreshToken,
-            },
+            }),
             scope.settings
           )
         } catch (saveError) {

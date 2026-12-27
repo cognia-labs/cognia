@@ -15,7 +15,7 @@ import { SettingsAlert } from "@/components/settings/common/settings-section"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
-import { Input } from "@/components/ui/input"
+import { ClampedNumberInput } from "@/components/settings/common/clamped-number-input"
 import { Label } from "@/components/ui/label"
 import {
   Select,
@@ -25,7 +25,10 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
-import { collectOptions, groupByProvider } from "@cognia/provider-routing/model-option-source"
+import {
+  listEnabledProviderIds,
+  providerDisplayName,
+} from "@cognia/provider-routing/provider-model-catalog"
 import { RULE_ROWS, type RuleRowId } from "@cognia/router-fusion/routing/action-router"
 import {
   normalizeRouterFusionSettings,
@@ -89,16 +92,15 @@ export function RouterFusionSection() {
   useLiveTripsKey()
 
   const providerIds = useMemo(
-    () =>
-      groupByProvider(collectOptions(providerSettings, customProviders)).map(
-        (group) => group.providerId
-      ),
+    () => listEnabledProviderIds({ providerSettings, customProviders }),
     [providerSettings, customProviders]
   )
 
   const aliases = useMemo(
     () =>
-      (modelMappings ?? []).filter((mapping) => mapping.enabled).map((mapping) => mapping.alias),
+      (modelMappings ?? [])
+        .filter((mapping) => mapping.enabled !== false)
+        .map((mapping) => mapping.alias),
     [modelMappings]
   )
 
@@ -124,13 +126,9 @@ export function RouterFusionSection() {
     )
 
   const restore = () => {
-    const restored = restoreLegacyAuto(settings)
     void useSettingsStore
       .getState()
-      .save({
-        routerFusion: restored.routerFusion,
-        ...(restored.autoRouting ? { autoRouting: restored.autoRouting } : {}),
-      })
+      .save((current) => restoreLegacyAuto(normalizeRouterFusionSettings(current.routerFusion)))
       .then(() => toast.success(t("migration.restored")))
       .catch((error) => {
         console.error("[router-fusion] legacy Auto restore failed", error)
@@ -315,17 +313,14 @@ export function RouterFusionSection() {
           <Label className="text-xs" htmlFor="router-fusion-threshold">
             {t("breaker.threshold")}
           </Label>
-          <Input
+          <ClampedNumberInput
             id="router-fusion-threshold"
-            type="number"
+            integer
             min={1}
             max={100}
             value={settings.breakerThreshold}
-            onChange={(event) => {
-              const next = Number(event.target.value)
-              if (Number.isSafeInteger(next) && next >= 1 && next <= 100)
-                persist({ breakerThreshold: next })
-            }}
+            commitWhileTyping={false}
+            onCommit={(breakerThreshold) => persist({ breakerThreshold })}
             className="h-8 w-24 text-xs"
           />
           <p className="text-[11px] text-muted-foreground">{t("breaker.thresholdDesc")}</p>
@@ -369,7 +364,11 @@ export function RouterFusionSection() {
 
       <RouterFusionRoleModels
         settings={{ modelMappings, providerSettings, customProviders }}
-        saveMappings={(mappings) => useSettingsStore.getState().save({ modelMappings: mappings })}
+        saveMappings={(edit) =>
+          useSettingsStore
+            .getState()
+            .save((current) => ({ modelMappings: edit(current.modelMappings ?? []) }))
+        }
       />
 
       <section className="space-y-2" aria-labelledby="router-fusion-data-class">
@@ -426,7 +425,7 @@ export function RouterFusionSection() {
                       }
                     />
                     <Label htmlFor={id} className="text-xs font-normal">
-                      {providerId}
+                      {providerDisplayName(providerId, { providerSettings, customProviders })}
                     </Label>
                   </div>
                 )

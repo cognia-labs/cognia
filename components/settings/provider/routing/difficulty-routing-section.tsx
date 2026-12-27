@@ -10,89 +10,26 @@
 import { useTranslations } from "next-intl"
 
 import { useSettingsStore } from "@/stores/settings"
-import { Input } from "@/components/ui/input"
+import { ClampedNumberInput } from "@/components/settings/common/clamped-number-input"
 import { Label } from "@/components/ui/label"
 import { Switch } from "@/components/ui/switch"
 import {
   DEFAULT_DIFFICULTY_ROUTING,
   type DifficultyRoutingSettings,
 } from "@cognia/plugin-contract/types/routing/tool-route"
-import { ProviderModelCombobox } from "./provider-model-combobox"
-
-function ModelPairField({
-  idPrefix,
-  label,
-  value,
-  disabled,
-  onChange,
-}: {
-  idPrefix: string
-  label: string
-  value?: { providerId: string; modelId: string }
-  disabled: boolean
-  onChange: (next: { providerId: string; modelId: string } | undefined) => void
-}) {
-  const t = useTranslations("providers.routingView.difficulty")
-  const update = (key: "providerId" | "modelId", raw: string) => {
-    const next = { providerId: value?.providerId ?? "", modelId: value?.modelId ?? "", [key]: raw }
-    if (!next.providerId.trim() && !next.modelId.trim()) {
-      onChange(undefined)
-    } else {
-      onChange(next)
-    }
-  }
-  return (
-    <fieldset className="space-y-1.5" disabled={disabled}>
-      <legend className="text-xs font-medium">{label}</legend>
-      {/* Pick from the configured provider/model universe (same source as the
-          alias editor); the raw inputs below stay for models the picker does
-          not list yet (e.g. a freshly pulled local model). */}
-      <ProviderModelCombobox
-        providerId={value?.providerId || undefined}
-        modelId={value?.modelId || undefined}
-        onSelect={(providerId, modelId) => onChange({ providerId, modelId })}
-      />
-      <div className="grid grid-cols-2 gap-2">
-        <div className="space-y-1">
-          <Label className="text-[11px] text-muted-foreground" htmlFor={`${idPrefix}-provider`}>
-            {t("providerId")}
-          </Label>
-          <Input
-            id={`${idPrefix}-provider`}
-            value={value?.providerId ?? ""}
-            onChange={(e) => update("providerId", e.target.value)}
-            className="h-8 text-xs"
-            disabled={disabled}
-            // i18n-exempt: a provider id example, typed verbatim in every language
-            placeholder="openai"
-          />
-        </div>
-        <div className="space-y-1">
-          <Label className="text-[11px] text-muted-foreground" htmlFor={`${idPrefix}-model`}>
-            {t("modelId")}
-          </Label>
-          <Input
-            id={`${idPrefix}-model`}
-            value={value?.modelId ?? ""}
-            onChange={(e) => update("modelId", e.target.value)}
-            className="h-8 text-xs"
-            disabled={disabled}
-            placeholder="gpt-4o-mini"
-          />
-        </div>
-      </div>
-    </fieldset>
-  )
-}
+import { ModelField } from "@/components/shared/model-field"
 
 export function DifficultyRoutingSection() {
   const t = useTranslations("providers.routingView.difficulty")
+  const tRouting = useTranslations("providers.routingView")
   const settings =
     useSettingsStore((s) => s.settings?.difficultyRouting) ?? DEFAULT_DIFFICULTY_ROUTING
   const save = useSettingsStore((s) => s.save)
 
   const patch = (partial: Partial<DifficultyRoutingSettings>) =>
-    void save({ difficultyRouting: { ...settings, ...partial } })
+    void save(({ difficultyRouting = DEFAULT_DIFFICULTY_ROUTING }) => ({
+      difficultyRouting: { ...difficultyRouting, ...partial },
+    }))
 
   return (
     <div className="space-y-4" data-testid="difficulty-routing-section">
@@ -107,36 +44,33 @@ export function DifficultyRoutingSection() {
         />
       </div>
 
-      <ModelPairField
-        idPrefix="difficulty-weak"
-        label={t("weakModel")}
-        value={settings.weakModel}
-        disabled={!settings.enabled}
-        onChange={(weakModel) => patch({ weakModel })}
-      />
-      <ModelPairField
-        idPrefix="difficulty-strong"
-        label={t("strongModel")}
-        value={settings.strongModel}
-        disabled={!settings.enabled}
-        onChange={(strongModel) => patch({ strongModel })}
-      />
+      {(["weakModel", "strongModel"] as const).map((key) => (
+        <fieldset key={key} className="space-y-1.5" disabled={!settings.enabled}>
+          <legend className="text-xs font-medium">{t(key)}</legend>
+          <ModelField
+            label={t(key)}
+            provider={settings[key]?.providerId}
+            model={settings[key]?.modelId}
+            emptyLabel={tRouting("entryPickerNone")}
+            disabled={!settings.enabled}
+            className="h-8 text-xs"
+            onChange={(choice) => patch({ [key]: choice ?? undefined })}
+          />
+        </fieldset>
+      ))}
 
       <div className="space-y-1.5">
         <Label className="text-xs" htmlFor="difficulty-threshold">
           {t("threshold")}
         </Label>
-        <Input
+        <ClampedNumberInput
           id="difficulty-threshold"
-          type="number"
           min={0}
           max={1}
           step={0.05}
           value={settings.threshold}
-          onChange={(e) => {
-            const n = Number(e.target.value)
-            if (Number.isFinite(n) && n >= 0 && n <= 1) patch({ threshold: n })
-          }}
+          commitWhileTyping={false}
+          onCommit={(threshold) => patch({ threshold })}
           className="h-8 text-xs"
           disabled={!settings.enabled}
         />

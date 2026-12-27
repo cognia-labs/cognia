@@ -41,6 +41,8 @@ export interface KeyLoginRowProps {
   providerId: string
   /** The key currently saved for this provider, if any. */
   apiKey?: string
+  /** The address the key was entered for. The check exists only at the vendor's own. */
+  baseURL?: string
   /** Test seam. Defaults to the real probe. */
   validate?: typeof validateProviderApiKey
 }
@@ -49,12 +51,12 @@ export interface KeyLoginRowProps {
  * Renders nothing for a provider with neither a console page nor a probe, so
  * mounting it for every built-in is safe.
  */
-export function KeyLoginRow({ providerId, apiKey, validate }: KeyLoginRowProps) {
+export function KeyLoginRow({ providerId, apiKey, baseURL, validate }: KeyLoginRowProps) {
   const t = useTranslations("providers.keyLogin")
   const [result, setResult] = useState<ApiKeyValidationResult | null>(null)
   const [checking, setChecking] = useState(false)
 
-  const login = resolveKeyLogin(providerId)
+  const login = resolveKeyLogin(providerId, baseURL)
   const runValidate = validate ?? validateProviderApiKey
 
   const onVerify = useCallback(async () => {
@@ -62,11 +64,11 @@ export function KeyLoginRow({ providerId, apiKey, validate }: KeyLoginRowProps) 
     setChecking(true)
     setResult(null)
     try {
-      setResult(await runValidate(providerId, apiKey))
+      setResult(await runValidate(providerId, apiKey, { baseURL }))
     } finally {
       setChecking(false)
     }
-  }, [apiKey, providerId, runValidate])
+  }, [apiKey, baseURL, providerId, runValidate])
 
   if (!login) return null
 
@@ -99,7 +101,7 @@ export function KeyLoginRow({ providerId, apiKey, validate }: KeyLoginRowProps) 
         </Button>
       ) : null}
 
-      {result ? <KeyLoginVerdict result={result} /> : null}
+      {login.validate && result ? <KeyLoginVerdict result={result} /> : null}
     </div>
   )
 }

@@ -2,19 +2,14 @@
 
 /**
  * OpenRouter Settings Component
- * Provides UI for BYOK, API key management, credits display, and provider ordering
+ * Credits, the providers behind OpenRouter that may answer, and app attribution.
  * https://openrouter.ai/docs
  */
 
 import { useState, useEffect, useCallback, useMemo } from "react"
 import { useTranslations } from "next-intl"
-import { nanoid } from "nanoid"
 import {
-  Key,
-  Plus,
-  Trash2,
   RefreshCw,
-  ExternalLink,
   ChevronDown,
   ChevronUp,
   AlertCircle,
@@ -22,45 +17,25 @@ import {
   DollarSign,
   Settings2,
   Shield,
-  List,
-  Zap,
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
-import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import { Badge } from "@/components/ui/badge"
-import { Separator } from "@/components/ui/separator"
 import { useSettingsStore } from "@/stores"
-import type {
-  BYOKKeyEntry,
-  BYOKProvider,
-  OpenRouterProviderSettings,
-  ProviderModelDiscoveryEntry,
-} from "@cognia/provider-types"
+import type { OpenRouterProviderSettings, UserProviderSettings } from "@cognia/provider-types"
+import { isHeaderText } from "@cognia/provider-types/openrouter-request"
+import { getActiveCredential, hasAnyCredential } from "@cognia/provider-core/providers/completeness"
 import {
   getCredits,
   formatCredits,
-  maskApiKey,
   OpenRouterError,
 } from "@cognia/provider-core/providers/openrouter"
-import {
-  BYOK_PROVIDERS,
-  getConfigPlaceholder,
-  getConfigHelp,
-} from "@cognia/provider-core/providers/openrouter-config"
-import { useOpenRouterCatalog } from "@/hooks/settings/use-openrouter-catalog"
+import { useDraftField } from "@/hooks/settings/use-draft-field"
+import { isVendorEndpoint } from "@cognia/provider-core/providers/endpoint-origin"
+import { DraftInput } from "./draft-input"
 
 interface OpenRouterSettingsProps {
   className?: string
@@ -72,50 +47,49 @@ export function OpenRouterSettings({ className }: OpenRouterSettingsProps) {
   const updateProviderSettings = useSettingsStore((state) => state.updateProviderSettings)
 
   const settings = providerSettings.openrouter
-  const apiKey = settings?.apiKey
-  // The OpenRouter model list now lives in the shared, auto-synced catalog
-  // (Dexie v93) rather than per-provider `discoveredModels`, so the GUI and the
-  // CLI render the same real-time `/models` list. See `use-openrouter-catalog`.
-  const {
-    row: catalogRow,
-    isSyncing: isModelsLoading,
-    error: catalogError,
-    sync: syncCatalog,
-  } = useOpenRouterCatalog()
+  // With another address in the settings the key belongs to that one, and
+  // nothing set here is sent there.
+  const atOpenRouter = isVendorEndpoint("openrouter", settings?.baseURL)
+  const canAskCredits = hasAnyCredential(settings) && atOpenRouter
   const openRouterSettings = useMemo(
     () => settings?.openRouterSettings || {},
     [settings?.openRouterSettings]
   )
-  const creditsLastFetched = openRouterSettings.creditsLastFetched
+  const { creditsLastFetched, siteUrl = "", siteName = "" } = openRouterSettings
 
   const [isCreditsLoading, setIsCreditsLoading] = useState(false)
   const [creditsError, setCreditsError] = useState<string | null>(null)
-  const [isByokOpen, setIsByokOpen] = useState(false)
   const [isProviderOrderOpen, setIsProviderOrderOpen] = useState(false)
-  const [isModelsOpen, setIsModelsOpen] = useState(false)
-  const [newByokProvider, setNewByokProvider] = useState<BYOKProvider | "">("")
-  const [newByokConfig, setNewByokConfig] = useState("")
-  const [newByokName, setNewByokName] = useState("")
 
-  const availableModels = useMemo<ProviderModelDiscoveryEntry[]>(
-    () => catalogRow?.models || [],
-    [catalogRow?.models]
-  )
-  const modelsError = catalogError
-
+  /** Change the block as it is when the write runs; null leaves it alone. */
   const updateOpenRouterSettings = useCallback(
-    (updates: Partial<OpenRouterProviderSettings>) => {
-      updateProviderSettings("openrouter", {
-        openRouterSettings: {
-          ...openRouterSettings,
-          ...updates,
-        },
-      })
-    },
-    [openRouterSettings, updateProviderSettings]
+    (
+      change: (
+        current: OpenRouterProviderSettings,
+        row: UserProviderSettings | undefined
+      ) => Partial<OpenRouterProviderSettings> | null
+    ) =>
+      updateProviderSettings("openrouter", (row) => {
+        const fields = change(row?.openRouterSettings ?? {}, row)
+        return fields && { openRouterSettings: { ...row?.openRouterSettings, ...fields } }
+      }),
+    [updateProviderSettings]
   )
+  const updateProviderOrdering = (
+    change: Partial<NonNullable<OpenRouterProviderSettings["providerOrdering"]>>
+  ) =>
+    void updateOpenRouterSettings(({ providerOrdering }) => ({
+      providerOrdering: {
+        enabled: false,
+        allowFallbacks: true,
+        order: [],
+        ...providerOrdering,
+        ...change,
+      },
+    }))
 
   const fetchCredits = useCallback(async () => {
+    const apiKey = getActiveCredential(settings)
     if (!apiKey) return
 
     setIsCreditsLoading(true)
@@ -123,12 +97,17 @@ export function OpenRouterSettings({ className }: OpenRouterSettingsProps) {
 
     try {
       const creditsData = await getCredits(apiKey)
-      updateOpenRouterSettings({
-        credits: creditsData.credits,
-        creditsUsed: creditsData.credits_used,
-        creditsRemaining: creditsData.credits_remaining,
-        creditsLastFetched: Date.now(),
-      })
+      await updateOpenRouterSettings((_current, row) =>
+        // The balance belongs to the key that asked for it.
+        row?.apiKey?.trim() === apiKey || row?.apiKeys?.includes(apiKey)
+          ? {
+              credits: creditsData.credits,
+              creditsUsed: creditsData.credits_used,
+              creditsRemaining: creditsData.credits_remaining,
+              creditsLastFetched: Date.now(),
+            }
+          : null
+      )
     } catch (error) {
       if (error instanceof OpenRouterError) {
         setCreditsError(error.message)
@@ -138,83 +117,37 @@ export function OpenRouterSettings({ className }: OpenRouterSettingsProps) {
     } finally {
       setIsCreditsLoading(false)
     }
-  }, [apiKey, updateOpenRouterSettings, t])
+  }, [settings, updateOpenRouterSettings, t])
 
-  // Fetch credits on mount if API key exists
+  // Fetch credits on mount if there is a key
   useEffect(() => {
-    if (!apiKey || creditsLastFetched) return
+    if (!canAskCredits || creditsLastFetched) return
     const timer = setTimeout(() => {
       fetchCredits()
     }, 0)
     return () => clearTimeout(timer)
-  }, [apiKey, creditsLastFetched, fetchCredits])
+  }, [canAskCredits, creditsLastFetched, fetchCredits])
 
-  // Refresh the shared catalog from the live `/models` endpoint. The configured
-  // key is passed through so an account's extra models surface, but the endpoint
-  // works keyless too (full public catalog). State persists to Dexie, so the CLI
-  // picker reflects the same list.
-  const fetchAvailableModels = useCallback(async () => {
-    await syncCatalog(apiKey)
-  }, [syncCatalog, apiKey])
-
-  const addByokKey = useCallback(() => {
-    if (!newByokProvider || !newByokConfig) return
-
-    const newKey: BYOKKeyEntry = {
-      id: nanoid(),
-      provider: newByokProvider,
-      config: newByokConfig,
-      alwaysUse: false,
-      enabled: true,
-      name: newByokName || undefined,
-    }
-
-    const existingKeys = openRouterSettings.byokKeys || []
-    updateOpenRouterSettings({
-      byokKeys: [...existingKeys, newKey],
-    })
-
-    setNewByokProvider("")
-    setNewByokConfig("")
-    setNewByokName("")
-  }, [
-    newByokProvider,
-    newByokConfig,
-    newByokName,
-    openRouterSettings.byokKeys,
-    updateOpenRouterSettings,
-  ])
-
-  const removeByokKey = useCallback(
-    (id: string) => {
-      const existingKeys = openRouterSettings.byokKeys || []
-      updateOpenRouterSettings({
-        byokKeys: existingKeys.filter((k) => k.id !== id),
-      })
-    },
-    [openRouterSettings.byokKeys, updateOpenRouterSettings]
+  const orderField = useDraftField(
+    openRouterSettings.providerOrdering?.order?.join(", ") ?? "",
+    (text) =>
+      updateProviderOrdering({
+        order: text
+          .split(",")
+          .map((entry) => entry.trim())
+          .filter(Boolean),
+      }),
+    { identity: "openrouter" }
   )
 
-  const updateByokKey = useCallback(
-    (id: string, updates: Partial<BYOKKeyEntry>) => {
-      const existingKeys = openRouterSettings.byokKeys || []
-      updateOpenRouterSettings({
-        byokKeys: existingKeys.map((k) => (k.id === id ? { ...k, ...updates } : k)),
-      })
-    },
-    [openRouterSettings.byokKeys, updateOpenRouterSettings]
-  )
-
-  const selectedProviderConfig = BYOK_PROVIDERS.find((p) => p.id === newByokProvider)
-
-  if (!settings?.enabled) {
+  if (!settings?.enabled || !atOpenRouter) {
     return null
   }
 
   return (
     <div className={className}>
       {/* Credits Display */}
-      {settings.apiKey && (
+      {canAskCredits && (
         <Card className="mb-2.5 gap-0 py-0">
           <CardHeader className="space-y-0 py-2">
             <div className="flex items-center justify-between">
@@ -259,283 +192,16 @@ export function OpenRouterSettings({ className }: OpenRouterSettingsProps) {
                 </div>
               </div>
             ) : (
-              <p className="text-sm text-muted-foreground">{t("clickRefreshToLoad")}</p>
+              <p className="text-sm text-muted-foreground">
+                {t("openrouterSettings.clickRefreshToLoadCredits")}
+              </p>
             )}
           </CardContent>
         </Card>
       )}
 
-      {/* Available Models Section */}
-      <Collapsible open={isModelsOpen} onOpenChange={setIsModelsOpen}>
-        <Card className="mb-2.5 gap-0 py-0">
-          <CollapsibleTrigger asChild>
-            <CardHeader className="cursor-pointer space-y-0.5 hover:bg-muted/50 transition-colors py-2">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <List className="h-4 w-4" />
-                  <CardTitle className="text-sm">
-                    {t("availableModels") || "Available Models"}
-                  </CardTitle>
-                  {availableModels.length > 0 && (
-                    <Badge variant="secondary" className="ml-2">
-                      {availableModels.length}
-                    </Badge>
-                  )}
-                </div>
-                <div className="flex items-center gap-2">
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      fetchAvailableModels()
-                    }}
-                    disabled={isModelsLoading}
-                  >
-                    {isModelsLoading ? (
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                    ) : (
-                      <RefreshCw className="h-4 w-4" />
-                    )}
-                  </Button>
-                  {isModelsOpen ? (
-                    <ChevronUp className="h-4 w-4" />
-                  ) : (
-                    <ChevronDown className="h-4 w-4" />
-                  )}
-                </div>
-              </div>
-              <CardDescription className="text-[11px] leading-tight">
-                {t("modelsAvailableThrough")}
-              </CardDescription>
-            </CardHeader>
-          </CollapsibleTrigger>
-          <CollapsibleContent>
-            <CardContent className="pt-0 pb-2.5">
-              {modelsError ? (
-                <div className="flex items-center gap-2 text-sm text-destructive">
-                  <AlertCircle className="h-4 w-4" />
-                  {modelsError}
-                </div>
-              ) : availableModels.length > 0 ? (
-                <div className="space-y-1.5 max-h-48 overflow-y-auto">
-                  {availableModels.slice(0, 50).map((model) => (
-                    <div
-                      key={model.id}
-                      className="flex items-center justify-between rounded-md border border-transparent bg-muted/60 px-2.5 py-1.5 text-sm"
-                    >
-                      <div className="flex items-center gap-2 flex-1 min-w-0">
-                        <Zap className="h-3 w-3 text-muted-foreground shrink-0" />
-                        <div className="min-w-0">
-                          <span className="font-mono text-xs block truncate">
-                            {model.name || model.id}
-                          </span>
-                          {model.contextLength && (
-                            <span className="text-[10px] text-muted-foreground">
-                              {t("openrouterSettings.contextLength", {
-                                count: Math.round(model.contextLength / 1000),
-                              })}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                      {model.pricing && (
-                        <Badge variant="outline" className="text-[10px] shrink-0">
-                          ${(model.pricing.promptPer1M ?? 0).toFixed(2)}/1M
-                        </Badge>
-                      )}
-                    </div>
-                  ))}
-                  {availableModels.length > 50 && (
-                    <p className="text-xs text-muted-foreground text-center py-2">
-                      {t("openrouterSettings.moreModels", { count: availableModels.length - 50 })}
-                    </p>
-                  )}
-                </div>
-              ) : (
-                <p className="text-sm text-muted-foreground text-center py-4">
-                  {t("clickRefreshToLoad") || "Click refresh to load models"}
-                </p>
-              )}
-            </CardContent>
-          </CollapsibleContent>
-        </Card>
-      </Collapsible>
-
-      {/* BYOK Section */}
-      <Collapsible open={isByokOpen} onOpenChange={setIsByokOpen}>
-        <Card className="gap-0 py-0">
-          <CollapsibleTrigger asChild>
-            <CardHeader className="cursor-pointer space-y-0.5 hover:bg-muted/50 transition-colors py-2">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <Key className="h-4 w-4" />
-                  <CardTitle className="text-sm">{t("openrouterSettings.byok")}</CardTitle>
-                  {(openRouterSettings.byokKeys?.length || 0) > 0 && (
-                    <Badge variant="secondary" className="ml-2">
-                      {openRouterSettings.byokKeys?.length}
-                    </Badge>
-                  )}
-                </div>
-                {isByokOpen ? (
-                  <ChevronUp className="h-4 w-4" />
-                ) : (
-                  <ChevronDown className="h-4 w-4" />
-                )}
-              </div>
-              <CardDescription className="text-[11px] leading-tight">
-                {t("openrouterSettings.byokDescription")}
-              </CardDescription>
-            </CardHeader>
-          </CollapsibleTrigger>
-          <CollapsibleContent>
-            <CardContent className="pt-0 pb-2.5">
-              <div className="space-y-2.5">
-                {/* Existing BYOK Keys */}
-                {openRouterSettings.byokKeys?.map((key) => {
-                  const providerInfo = BYOK_PROVIDERS.find((p) => p.id === key.provider)
-                  return (
-                    <div
-                      key={key.id}
-                      className="flex items-center gap-2.5 rounded-md border border-transparent bg-muted/60 px-2.5 py-2"
-                    >
-                      <div className="flex-1 min-w-0">
-                        <div className="flex items-center gap-2">
-                          <span className="font-medium text-sm">
-                            {key.name || providerInfo?.name || key.provider}
-                          </span>
-                          {key.enabled && (
-                            <Badge variant="outline" className="text-xs">
-                              {t("active")}
-                            </Badge>
-                          )}
-                          {key.alwaysUse && (
-                            <Badge variant="secondary" className="text-xs">
-                              {t("openrouterSettings.alwaysUse")}
-                            </Badge>
-                          )}
-                        </div>
-                        <p className="text-xs text-muted-foreground truncate">
-                          {key.config.length > 20 ? maskApiKey(key.config) : key.config}
-                        </p>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <Tooltip>
-                          <TooltipTrigger asChild>
-                            <Switch
-                              checked={key.alwaysUse}
-                              onCheckedChange={(checked) =>
-                                updateByokKey(key.id, { alwaysUse: checked })
-                              }
-                            />
-                          </TooltipTrigger>
-                          <TooltipContent>
-                            <p>{t("openrouterSettings.alwaysUseHint")}</p>
-                          </TooltipContent>
-                        </Tooltip>
-                        <Switch
-                          checked={key.enabled}
-                          onCheckedChange={(checked) => updateByokKey(key.id, { enabled: checked })}
-                        />
-                        <Button variant="ghost" size="icon" onClick={() => removeByokKey(key.id)}>
-                          <Trash2 className="h-4 w-4 text-destructive" />
-                        </Button>
-                      </div>
-                    </div>
-                  )
-                })}
-
-                <Separator />
-
-                {/* Add New BYOK Key */}
-                <div className="space-y-2.5">
-                  <Label className="text-sm font-medium">
-                    {t("openrouterSettings.addProviderKey")}
-                  </Label>
-                  <Select
-                    value={newByokProvider}
-                    onValueChange={(value) => setNewByokProvider(value as BYOKProvider)}
-                  >
-                    <SelectTrigger>
-                      <SelectValue placeholder={t("openrouterSettings.selectProvider")} />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {BYOK_PROVIDERS.map((provider) => (
-                        <SelectItem key={provider.id} value={provider.id}>
-                          <div className="flex flex-col">
-                            <span>{provider.name}</span>
-                            <span className="text-xs text-muted-foreground">
-                              {provider.description}
-                            </span>
-                          </div>
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-
-                  {newByokProvider && (
-                    <>
-                      <Input
-                        placeholder={t("openrouterSettings.keyName")}
-                        value={newByokName}
-                        onChange={(e) => setNewByokName(e.target.value)}
-                      />
-
-                      {selectedProviderConfig?.configType === "simple" ? (
-                        <Input
-                          type="password"
-                          placeholder={t("apiKey")}
-                          value={newByokConfig}
-                          onChange={(e) => setNewByokConfig(e.target.value)}
-                          autoComplete="new-password"
-                          data-lpignore="true"
-                          data-form-type="other"
-                        />
-                      ) : (
-                        <div className="space-y-2">
-                          <Textarea
-                            placeholder={getConfigPlaceholder(selectedProviderConfig?.configType)}
-                            value={newByokConfig}
-                            onChange={(e) => setNewByokConfig(e.target.value)}
-                            rows={5}
-                            className="font-mono text-xs"
-                          />
-                          <p className="text-xs text-muted-foreground">
-                            {getConfigHelp(selectedProviderConfig?.configType)}
-                          </p>
-                        </div>
-                      )}
-
-                      <Button onClick={addByokKey} disabled={!newByokConfig} className="w-full">
-                        <Plus className="h-4 w-4 mr-2" />
-                        {t("openrouterSettings.addKey")}
-                      </Button>
-                    </>
-                  )}
-                </div>
-
-                <div className="text-xs text-muted-foreground">
-                  <a
-                    href="https://openrouter.ai/docs/guides/overview/auth/byok"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="flex items-center gap-1 text-primary hover:underline"
-                  >
-                    {t("openrouterSettings.learnMoreByok")} <ExternalLink className="h-3 w-3" />
-                  </a>
-                </div>
-              </div>
-            </CardContent>
-          </CollapsibleContent>
-        </Card>
-      </Collapsible>
-
       {/* Provider Ordering Section */}
-      <Collapsible
-        open={isProviderOrderOpen}
-        onOpenChange={setIsProviderOrderOpen}
-        className="mt-2.5"
-      >
+      <Collapsible open={isProviderOrderOpen} onOpenChange={setIsProviderOrderOpen}>
         <Card className="gap-0 py-0">
           <CollapsibleTrigger asChild>
             <CardHeader className="cursor-pointer space-y-0.5 hover:bg-muted/50 transition-colors py-2">
@@ -567,17 +233,7 @@ export function OpenRouterSettings({ className }: OpenRouterSettingsProps) {
                   <Switch
                     id="provider-ordering-enabled"
                     checked={openRouterSettings.providerOrdering?.enabled || false}
-                    onCheckedChange={(checked) =>
-                      updateOpenRouterSettings({
-                        providerOrdering: {
-                          ...openRouterSettings.providerOrdering,
-                          enabled: checked,
-                          allowFallbacks:
-                            openRouterSettings.providerOrdering?.allowFallbacks ?? true,
-                          order: openRouterSettings.providerOrdering?.order || [],
-                        },
-                      })
-                    }
+                    onCheckedChange={(checked) => updateProviderOrdering({ enabled: checked })}
                   />
                 </div>
 
@@ -596,33 +252,21 @@ export function OpenRouterSettings({ className }: OpenRouterSettingsProps) {
                         id="allow-fallbacks"
                         checked={openRouterSettings.providerOrdering?.allowFallbacks ?? true}
                         onCheckedChange={(checked) =>
-                          updateOpenRouterSettings({
-                            providerOrdering: {
-                              ...openRouterSettings.providerOrdering!,
-                              allowFallbacks: checked,
-                            },
-                          })
+                          updateProviderOrdering({ allowFallbacks: checked })
                         }
                       />
                     </div>
 
                     <div className="space-y-2">
-                      <Label className="text-sm">{t("openrouterSettings.providerOrder")}</Label>
+                      <Label htmlFor="provider-order" className="text-sm">
+                        {t("openrouterSettings.providerOrder")}
+                      </Label>
                       <Textarea
+                        id="provider-order"
                         placeholder={t("openrouterSettings.providerOrderPlaceholder")}
-                        value={openRouterSettings.providerOrdering?.order?.join(", ") || ""}
-                        onChange={(e) => {
-                          const order = e.target.value
-                            .split(",")
-                            .map((s) => s.trim())
-                            .filter(Boolean)
-                          updateOpenRouterSettings({
-                            providerOrdering: {
-                              ...openRouterSettings.providerOrdering!,
-                              order,
-                            },
-                          })
-                        }}
+                        value={orderField.value}
+                        onChange={(e) => orderField.onChange(e.target.value)}
+                        onBlur={orderField.onBlur}
                         rows={2}
                       />
                       <p className="text-xs text-muted-foreground">
@@ -654,25 +298,36 @@ export function OpenRouterSettings({ className }: OpenRouterSettingsProps) {
               <Label htmlFor="site-url" className="text-xs">
                 {t("openrouterSettings.siteUrl")}
               </Label>
-              <Input
+              <DraftInput
                 id="site-url"
+                identity="site-url"
                 placeholder="https://your-app.com"
-                value={openRouterSettings.siteUrl || ""}
-                onChange={(e) => updateOpenRouterSettings({ siteUrl: e.target.value })}
+                value={siteUrl}
+                aria-invalid={!isHeaderText(siteUrl)}
+                aria-describedby="site-not-sent"
+                onCommit={(value) => void updateOpenRouterSettings(() => ({ siteUrl: value }))}
               />
             </div>
             <div>
               <Label htmlFor="site-name" className="text-xs">
                 {t("openrouterSettings.siteName")}
               </Label>
-              <Input
+              <DraftInput
                 id="site-name"
+                identity="site-name"
                 placeholder={t("openrouterSettings.siteNamePlaceholder")}
-                value={openRouterSettings.siteName || ""}
-                onChange={(e) => updateOpenRouterSettings({ siteName: e.target.value })}
+                value={siteName}
+                aria-invalid={!isHeaderText(siteName)}
+                aria-describedby="site-not-sent"
+                onCommit={(value) => void updateOpenRouterSettings(() => ({ siteName: value }))}
               />
             </div>
           </div>
+          {!(isHeaderText(siteUrl) && isHeaderText(siteName)) && (
+            <p id="site-not-sent" className="mt-1.5 text-xs text-destructive">
+              {t("openrouterSettings.siteNotSent")}
+            </p>
+          )}
         </CardContent>
       </Card>
     </div>

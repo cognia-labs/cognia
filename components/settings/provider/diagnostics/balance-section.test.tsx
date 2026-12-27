@@ -104,7 +104,16 @@ describe("BalanceSection", () => {
   it("reports threshold edits with the unit the snapshot is denominated in", () => {
     render(<BalanceSection {...props} />)
     fireEvent.change(screen.getByLabelText(/balance\.threshold/), { target: { value: "5" } })
+    fireEvent.blur(screen.getByLabelText(/balance\.threshold/))
     expect(props.onThresholdChange).toHaveBeenCalledWith("src-1", "credits", 5)
+  })
+
+  it("takes the threshold away when its field is emptied", () => {
+    render(<BalanceSection {...props} thresholds={{ "src-1": { unit: "credits", value: 5 } }} />)
+    const input = screen.getByLabelText(/balance\.threshold/)
+    fireEvent.change(input, { target: { value: "" } })
+    fireEvent.blur(input)
+    expect(props.onThresholdChange).toHaveBeenLastCalledWith("src-1", "credits", undefined)
   })
 
   it("clears the script form — including the token — once the save resolves", async () => {

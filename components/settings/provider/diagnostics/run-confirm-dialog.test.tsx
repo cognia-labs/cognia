@@ -8,9 +8,24 @@ jest.mock("next-intl", () => ({
     values ? `${key}:${JSON.stringify(values)}` : key,
 }))
 
+const target = (
+  overrides: Partial<RunConfirmDialogProps["targets"][number]> = {}
+): RunConfirmDialogProps["targets"][number] => ({
+  id: "t1",
+  providerId: "openai",
+  modelId: "gpt-5",
+  credentialFingerprint: "credential:openai:key:0123456789abcdef",
+  endpoint: "https://relay.example/v1",
+  capability: "text-generation",
+  credentials: {},
+  billable: true,
+  ...overrides,
+})
+
 const props: RunConfirmDialogProps = {
   open: true,
   onOpenChange: jest.fn(),
+  targets: [target({ capability: "probe", modelId: undefined, billable: false })],
   requestCount: 4,
   estimatedCostUsd: 0.0025,
   unknownCost: false,
@@ -40,12 +55,47 @@ describe("RunConfirmDialog", () => {
   })
 
   it("formats the estimated cost in dollars", () => {
-    render(<RunConfirmDialog {...props} />)
+    render(<RunConfirmDialog {...props} free={false} />)
     expect(screen.getByText(/\$0\.002500/)).toBeInTheDocument()
   })
 
+  it("names the model, address and key of every target that is about to run", () => {
+    render(
+      <RunConfirmDialog
+        {...props}
+        free={false}
+        targets={[
+          target(),
+          target({
+            id: "t2",
+            modelId: "gpt-5-mini",
+            credentialFingerprint: "credential:openai:none",
+          }),
+        ]}
+      />
+    )
+    expect(screen.getByText("gpt-5")).toBeInTheDocument()
+    expect(screen.getByText("gpt-5-mini")).toBeInTheDocument()
+    expect(screen.getByText('https://relay.example/v1 · key:{"name":"012345"}')).toBeInTheDocument()
+    expect(screen.getByText('https://relay.example/v1 · none:{"name":""}')).toBeInTheDocument()
+  })
+
+  it("says who decides on a paired client, which knows neither address nor key", () => {
+    render(<RunConfirmDialog {...props} targets={[target({ endpoint: "" })]} />)
+    expect(screen.getByText("composer.endpointResolvedByHost")).toBeInTheDocument()
+  })
+
+  it("promises no hidden retry only for a run that makes none", () => {
+    const { rerender } = render(<RunConfirmDialog {...props} />)
+    expect(screen.getByText("confirm.probeRetries")).toBeInTheDocument()
+    expect(screen.queryByText("confirm.noFallback")).not.toBeInTheDocument()
+    rerender(<RunConfirmDialog {...props} free={false} targets={[target()]} />)
+    expect(screen.getByText("confirm.noFallback")).toBeInTheDocument()
+    expect(screen.queryByText("confirm.probeRetries")).not.toBeInTheDocument()
+  })
+
   it("says the cost is unknown rather than implying it is zero", () => {
-    render(<RunConfirmDialog {...props} unknownCost estimatedCostUsd={0} />)
+    render(<RunConfirmDialog {...props} free={false} unknownCost estimatedCostUsd={0} />)
     expect(screen.getByText(/confirm\.unknownCost/)).toBeInTheDocument()
     expect(screen.queryByText(/\$0\.000000/)).not.toBeInTheDocument()
   })

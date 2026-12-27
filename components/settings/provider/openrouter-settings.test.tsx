@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 import React from "react"
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { OpenRouterSettings } from "./openrouter-settings"
 
 // Mock next-intl
@@ -13,16 +13,7 @@ jest.mock("next-intl", () => ({
       "openrouterSettings.total": "Total",
       "openrouterSettings.used": "Used",
       "openrouterSettings.remaining": "Remaining",
-      clickRefreshToLoad: "Click refresh to load credits",
-      availableModels: "Available Models",
-      modelsAvailableThrough: "Models available through this provider",
-      "openrouterSettings.byok": "Bring Your Own Keys (BYOK)",
-      "openrouterSettings.byokDescription": "Configure provider keys",
-      "openrouterSettings.addProviderKey": "Add Provider Key",
-      "openrouterSettings.addKey": "Add Key",
-      "openrouterSettings.learnMoreByok": "Learn more about BYOK",
-      "openrouterSettings.alwaysUse": "Always Use",
-      "openrouterSettings.alwaysUseHint": "Prefer this provider key whenever it is available.",
+      "openrouterSettings.clickRefreshToLoadCredits": "Click refresh to load credits",
       "openrouterSettings.providerOrdering": "Provider Ordering",
       "openrouterSettings.providerOrderingDescription": "Control provider priority",
       "openrouterSettings.enableProviderOrdering": "Enable Provider Ordering",
@@ -34,15 +25,9 @@ jest.mock("next-intl", () => ({
       "openrouterSettings.appAttributionDesc": "Optional leaderboard attribution",
       "openrouterSettings.siteUrl": "Site URL",
       "openrouterSettings.siteName": "Site Name",
-      active: "Active",
     }
     return translations[key] || key
   },
-}))
-
-// Mock nanoid
-jest.mock("nanoid", () => ({
-  nanoid: () => "test-id-123",
 }))
 
 // Mock stores
@@ -50,6 +35,8 @@ const mockUpdateProviderSettings = jest.fn()
 let mockSettings: {
   enabled: boolean
   apiKey: string
+  apiKeys?: string[]
+  baseURL?: string
   openRouterSettings: Record<string, unknown>
 } = {
   enabled: true,
@@ -58,7 +45,6 @@ let mockSettings: {
     credits: 10.0,
     creditsUsed: 2.0,
     creditsRemaining: 8.0,
-    byokKeys: [],
     providerOrdering: { enabled: false, allowFallbacks: true, order: [] },
   },
 }
@@ -81,21 +67,7 @@ const mockGetCredits = jest.fn()
 jest.mock("@cognia/provider-core/providers/openrouter", () => ({
   getCredits: (...args: unknown[]) => mockGetCredits(...args),
   formatCredits: (credits: number) => `$${credits.toFixed(2)}`,
-  maskApiKey: (key: string) => `${key.slice(0, 4)}...${key.slice(-4)}`,
   OpenRouterError: class extends Error {},
-}))
-
-// Mock the OpenRouter catalog hook (the shared Dexie-backed model list).
-const mockSyncCatalog = jest.fn().mockResolvedValue(undefined)
-let mockCatalogRow: { models: Array<Record<string, unknown>>; fetchedAt: number } | undefined
-jest.mock("@/hooks/settings/use-openrouter-catalog", () => ({
-  useOpenRouterCatalog: () => ({
-    row: mockCatalogRow,
-    modelCount: mockCatalogRow?.models.length ?? 0,
-    isSyncing: false,
-    error: null,
-    sync: mockSyncCatalog,
-  }),
 }))
 
 // Mock UI components
@@ -115,27 +87,9 @@ jest.mock("@/components/ui/switch")
 
 jest.mock("@/components/ui/textarea")
 
-jest.mock("@/components/ui/select", () => ({
-  Select: ({ children }: { children: React.ReactNode }) => (
-    <div data-testid="select">{children}</div>
-  ),
-  SelectContent: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
-  SelectItem: ({ children, value }: { children: React.ReactNode; value: string }) => (
-    <div data-value={value}>{children}</div>
-  ),
-  SelectTrigger: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
-  SelectValue: () => <span>Value</span>,
-}))
-
 jest.mock("@/components/ui/collapsible")
 
 jest.mock("@/components/ui/card")
-
-jest.mock("@/components/ui/tooltip")
-
-jest.mock("@/components/ui/badge")
-
-jest.mock("@/components/ui/separator")
 
 describe("OpenRouterSettings", () => {
   beforeEach(() => {
@@ -153,7 +107,6 @@ describe("OpenRouterSettings", () => {
         creditsUsed: 2.0,
         creditsRemaining: 8.0,
         creditsLastFetched: 123,
-        byokKeys: [],
         providerOrdering: { enabled: false, allowFallbacks: true, order: [] },
       },
     }
@@ -183,11 +136,6 @@ describe("OpenRouterSettings", () => {
     expect(buttons.length).toBeGreaterThan(0)
   })
 
-  it("displays BYOK section", () => {
-    render(<OpenRouterSettings />)
-    expect(screen.getByText("Bring Your Own Keys (BYOK)")).toBeInTheDocument()
-  })
-
   it("displays provider ordering section", () => {
     render(<OpenRouterSettings />)
     expect(screen.getByText("Provider Ordering")).toBeInTheDocument()
@@ -208,69 +156,91 @@ describe("OpenRouterSettings", () => {
     expect(screen.getByText("Site Name")).toBeInTheDocument()
   })
 
+  it("says when a site field cannot be sent", () => {
+    render(<OpenRouterSettings />)
+    expect(screen.queryByText("openrouterSettings.siteNotSent")).not.toBeInTheDocument()
+    cleanup()
+    mockSettings = { ...mockSettings, openRouterSettings: { siteName: "我的应用" } }
+    render(<OpenRouterSettings />)
+    expect(screen.getByLabelText("Site Name")).toBeInvalid()
+    expect(screen.getByLabelText("Site URL")).toBeValid()
+    expect(screen.getByText("openrouterSettings.siteNotSent")).toBeInTheDocument()
+  })
+
   it("applies custom className", () => {
     render(<OpenRouterSettings className="custom-class" />)
     const cards = screen.getAllByTestId("card")
     expect(cards.length).toBeGreaterThan(0)
   })
 
-  it("syncs the shared catalog with the configured key when refresh is clicked", async () => {
-    render(<OpenRouterSettings />)
-    fireEvent.click(screen.getAllByTestId("button")[1])
-
-    await waitFor(() => {
-      expect(mockSyncCatalog).toHaveBeenCalledWith("test-api-key")
-    })
-  })
-
-  it("renders the catalog model list from the shared catalog row", () => {
-    mockCatalogRow = {
-      fetchedAt: 1000,
-      models: [{ id: "openai/o3", name: "OpenAI o3", contextLength: 200000 }],
+  describe("writes", () => {
+    /** What the last write leaves of the block when `row` is stored by then. */
+    const writtenTo = (row: Record<string, unknown> | undefined) => {
+      const [id, patch] = mockUpdateProviderSettings.mock.calls.at(-1)!
+      expect(id).toBe("openrouter")
+      return patch(row)
     }
-    render(<OpenRouterSettings />)
-    expect(screen.getByText("OpenAI o3")).toBeInTheDocument()
-    mockCatalogRow = undefined
-  })
-})
 
-describe("OpenRouterSettings BYOK", () => {
-  beforeEach(() => {
-    jest.clearAllMocks()
-    mockGetCredits.mockResolvedValue({
-      credits: 10,
-      credits_used: 2,
-      credits_remaining: 8,
+    it("saves the order as names, next to the other choices of the row", () => {
+      mockSettings = {
+        ...mockSettings,
+        openRouterSettings: {
+          providerOrdering: { enabled: true, allowFallbacks: true, order: ["azure"] },
+        },
+      }
+      render(<OpenRouterSettings />)
+      const input = screen.getByLabelText("Provider Order")
+      expect(input).toHaveValue("azure")
+      fireEvent.change(input, { target: { value: "groq, , azure " } })
+      fireEvent.blur(input)
+      const providerOrdering = { enabled: true, allowFallbacks: false, order: ["azure"] }
+      expect(writtenTo({ openRouterSettings: { providerOrdering } })).toEqual({
+        openRouterSettings: { providerOrdering: { ...providerOrdering, order: ["groq", "azure"] } },
+      })
     })
-    mockSettings = {
-      enabled: true,
-      apiKey: "test-api-key",
-      openRouterSettings: {
-        credits: 10.0,
-        creditsLastFetched: 123,
-        byokKeys: [
-          { id: "key1", provider: "openai", config: "sk-test", enabled: true, alwaysUse: false },
-        ],
-        providerOrdering: { enabled: false, allowFallbacks: true, order: [] },
-      },
-    }
-  })
 
-  it("displays existing BYOK keys", () => {
-    render(<OpenRouterSettings />)
-    const badges = screen.getAllByTestId("badge")
-    expect(badges.length).toBeGreaterThan(0)
-  })
+    it("saves a site field once it is finished, next to edits made meanwhile", () => {
+      render(<OpenRouterSettings />)
+      const input = screen.getByLabelText("Site Name")
+      fireEvent.change(input, { target: { value: "My App" } })
+      expect(mockUpdateProviderSettings).not.toHaveBeenCalled()
+      fireEvent.blur(input)
+      expect(writtenTo({ openRouterSettings: { siteUrl: "https://new.example" } })).toEqual({
+        openRouterSettings: { siteUrl: "https://new.example", siteName: "My App" },
+      })
+    })
 
-  it("shows add provider key section", () => {
-    render(<OpenRouterSettings />)
-    expect(screen.getByText("Add Provider Key")).toBeInTheDocument()
-  })
+    it("asks for credits with a pooled key and stores them only for a row that has it", async () => {
+      mockSettings = {
+        enabled: true,
+        apiKey: "",
+        apiKeys: ["fake-pooled"],
+        openRouterSettings: {},
+      }
+      mockGetCredits.mockResolvedValue({ credits: 5, credits_used: 1, credits_remaining: 4 })
+      render(<OpenRouterSettings />)
+      await waitFor(() => expect(mockUpdateProviderSettings).toHaveBeenCalled())
+      expect(mockGetCredits).toHaveBeenCalledWith("fake-pooled")
+      expect(writtenTo({ apiKeys: ["fake-pooled"] })).toEqual({
+        openRouterSettings: expect.objectContaining({ credits: 5, creditsRemaining: 4 }),
+      })
+      expect(writtenTo({ apiKey: "fake-other" })).toBeNull()
+    })
 
-  it("shows provider select dropdown", () => {
-    render(<OpenRouterSettings />)
-    const selects = screen.getAllByTestId("select")
-    expect(selects.length).toBeGreaterThan(0)
+    it("offers nothing at another address, where none of it is sent", () => {
+      jest.useFakeTimers()
+      mockSettings = {
+        enabled: true,
+        apiKey: "fake-relay-key",
+        baseURL: "https://relay.example/v1",
+        openRouterSettings: {},
+      }
+      const { container } = render(<OpenRouterSettings />)
+      jest.runAllTimers()
+      jest.useRealTimers()
+      expect(mockGetCredits).not.toHaveBeenCalled()
+      expect(container).toBeEmptyDOMElement()
+    })
   })
 })
 

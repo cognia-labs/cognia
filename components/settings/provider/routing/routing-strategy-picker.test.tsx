@@ -62,18 +62,17 @@ describe("RoutingStrategyPicker", () => {
     }
   })
 
-  it("persists timeout and max-fallback edits, rejecting invalid values", () => {
+  it("persists max-fallback edits within the range", () => {
     render(<RoutingStrategyPicker />)
 
-    const timeout = screen.getByLabelText("Request timeout (ms)")
-    // Empty value -> NaN -> must NOT persist.
-    fireEvent.change(timeout, { target: { value: "" } })
-    expect(setRoutingConfig).not.toHaveBeenCalled()
-    fireEvent.change(timeout, { target: { value: "5000" } })
-    expect(setRoutingConfig).toHaveBeenCalledWith({ requestTimeoutMs: 5000 })
-
     const attempts = screen.getByLabelText("Max fallback attempts")
+    fireEvent.change(attempts, { target: { value: "-1" } })
+    expect(setRoutingConfig).not.toHaveBeenCalled()
     fireEvent.change(attempts, { target: { value: "5" } })
+    fireEvent.blur(attempts)
     expect(setRoutingConfig).toHaveBeenCalledWith({ maxFallbackAttempts: 5 })
+    fireEvent.change(attempts, { target: { value: "99" } })
+    fireEvent.blur(attempts)
+    expect(setRoutingConfig).toHaveBeenLastCalledWith({ maxFallbackAttempts: 10 })
   })
 })

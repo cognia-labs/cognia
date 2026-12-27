@@ -97,7 +97,7 @@ export const WithKeyRotation: Story = {
     }),
     onAddApiKey: fn(),
     onRemoveApiKey: fn(),
-    onReorderApiKeys: fn(),
+    onMoveApiKey: fn(),
     onToggleRotation: fn(),
     onRotationStrategyChange: fn(),
   },

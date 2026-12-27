@@ -33,6 +33,7 @@ const props: EndpointsSectionProps = {
     candidate({ id: "c2", url: "https://mirror.example/v1", source: "user" }),
   ],
   comparisons: [],
+  needsOwnKey: new Set(),
   currentEndpoint: "https://api.openai.com/v1",
   customEndpoint: "",
   onCustomEndpointChange: jest.fn(),
@@ -68,6 +69,7 @@ describe("EndpointsSection", () => {
         {...props}
         comparisons={[
           comparison("https://mirror.example/v1", {
+            reachable: true,
             durationMs: 90,
             capabilityVerified: false,
             authenticated: true,
@@ -84,6 +86,7 @@ describe("EndpointsSection", () => {
         {...props}
         comparisons={[
           comparison("https://mirror.example/v1", {
+            reachable: true,
             durationMs: 90,
             capabilityVerified: true,
             authenticated: false,
@@ -100,6 +103,7 @@ describe("EndpointsSection", () => {
         {...props}
         comparisons={[
           comparison("https://mirror.example/v1", {
+            reachable: true,
             durationMs: 90,
             capabilityVerified: true,
             authenticated: true,
@@ -109,6 +113,39 @@ describe("EndpointsSection", () => {
     )
     expect(screen.getByRole("button", { name: "endpoints.apply" })).toBeEnabled()
     expect(screen.getByText(/90 ms/)).toBeInTheDocument()
+  })
+
+  it("does not let the key follow to a server it was not entered for", () => {
+    render(<EndpointsSection {...props} needsOwnKey={new Set(["https://mirror.example/v1"])} />)
+    expect(screen.getByRole("button", { name: "endpoints.apply" })).toBeDisabled()
+    expect(screen.getByText("endpoints.needsOwnKey")).toBeInTheDocument()
+  })
+
+  it("says whether an address answers, and that it was asked without the key", () => {
+    const { rerender } = render(
+      <EndpointsSection
+        {...props}
+        comparisons={[
+          {
+            ...comparison("https://mirror.example/v1", { reachable: true, durationMs: 90 }),
+            withoutKey: true,
+          },
+        ]}
+      />
+    )
+    expect(
+      screen.getByText("endpoints.source.user · endpoints.reachable · 90 ms · endpoints.withoutKey")
+    ).toBeInTheDocument()
+
+    rerender(
+      <EndpointsSection
+        {...props}
+        comparisons={[
+          comparison("https://mirror.example/v1", { reachable: false, durationMs: 15_000 }),
+        ]}
+      />
+    )
+    expect(screen.getByText("endpoints.source.user · endpoints.unreachable")).toBeInTheDocument()
   })
 
   it("badges the recommended endpoint", () => {

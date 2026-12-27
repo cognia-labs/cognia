@@ -19,16 +19,20 @@ import {
 } from "@/components/shared/decision-dialog-shell"
 import { cn } from "@/lib/utils"
 import { formatCostUsd } from "@/lib/provider-diagnostics/format"
+import type { ResolvedProviderDiagnosticTarget } from "@/lib/provider-diagnostics/service"
+import { useCredentialText } from "./use-credential-text"
 
 export interface RunConfirmDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
+  /** Exactly the targets that run on confirm. */
+  targets: ResolvedProviderDiagnosticTarget[]
   /** Total requests the run will issue, mode multiplier already applied. */
   requestCount: number
   estimatedCostUsd: number
   /** At least one target is billable with no published price. */
   unknownCost: boolean
-  /** A probe is free; anything else spends the user's money. */
+  /** None of the targets costs anything. */
   free: boolean
   limits: { maxOutputTokens: number; maxRequestsPerJob: number; maxEstimatedCostUsd: number }
   onConfirm: () => void
@@ -44,6 +48,7 @@ export interface RunConfirmDialogProps {
 export function RunConfirmDialog({
   open,
   onOpenChange,
+  targets,
   requestCount,
   estimatedCostUsd,
   unknownCost,
@@ -52,6 +57,7 @@ export function RunConfirmDialog({
   onConfirm,
 }: RunConfirmDialogProps) {
   const t = useTranslations("providers.diagnostics")
+  const credentialText = useCredentialText()
 
   return (
     <AlertDialog open={open} onOpenChange={onOpenChange}>
@@ -63,12 +69,28 @@ export function RunConfirmDialog({
           <AlertDialogDescription className="text-[12.5px] leading-relaxed">
             {t("confirm.description", {
               requests: requestCount,
-              cost: unknownCost ? t("confirm.unknownCost") : formatCostUsd(estimatedCostUsd),
+              cost: free
+                ? t("confirm.freeCost")
+                : unknownCost
+                  ? t("confirm.unknownCost")
+                  : formatCostUsd(estimatedCostUsd),
             })}
           </AlertDialogDescription>
         </DecisionDialogHeader>
         <DecisionDialogBody>
           <DecisionSurfaceBox>
+            <ul className="max-h-40 space-y-1.5 overflow-y-auto border-b px-3 py-2.5 text-xs">
+              {targets.map((target) => (
+                <li key={target.id} className="min-w-0 break-words">
+                  <span className="font-medium">{target.modelId ?? t("composer.probe")}</span>
+                  <span className="block text-muted-foreground">
+                    {target.endpoint
+                      ? `${target.endpoint} · ${credentialText(target.credentialFingerprint)}`
+                      : t("composer.endpointResolvedByHost")}
+                  </span>
+                </li>
+              ))}
+            </ul>
             <div className="space-y-1 px-3 py-2.5 text-xs">
               <p>
                 {t("confirm.limits", {
@@ -77,7 +99,11 @@ export function RunConfirmDialog({
                   budget: limits.maxEstimatedCostUsd,
                 })}
               </p>
-              <p className="text-muted-foreground">{t("confirm.noFallback")}</p>
+              <p className="text-muted-foreground">
+                {targets.every((target) => target.capability === "probe")
+                  ? t("confirm.probeRetries")
+                  : t("confirm.noFallback")}
+              </p>
             </div>
           </DecisionSurfaceBox>
         </DecisionDialogBody>

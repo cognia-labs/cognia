@@ -7,6 +7,10 @@ import { Surface } from "@/components/surface/surface"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
+import {
+  nonNegativeOrUndefined,
+  OptionalNumberInput,
+} from "@/components/settings/common/optional-number-input"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Switch } from "@/components/ui/switch"
@@ -35,7 +39,7 @@ export interface BalanceSectionProps {
   defaultOrigin: string
   onRefresh: (source: ResolvedProviderBalanceSource) => void
   onMakePrimary: (sourceId: string) => void
-  onThresholdChange: (sourceId: string, unit: string, value: number) => void
+  onThresholdChange: (sourceId: string, unit: string, value: number | undefined) => void
   onRemoveSource: (sourceId: string) => void
   /** Resolves once the draft is persisted; rejects with a message to display. */
   onSaveScript: (draft: BalanceScriptDraft) => Promise<void>
@@ -145,16 +149,14 @@ export function BalanceSection({
                 <Label htmlFor={`balance-threshold-${source.id}`} className="text-xs">
                   {t("balance.threshold", { unit: thresholdUnit })}
                 </Label>
-                <Input
+                <OptionalNumberInput
                   id={`balance-threshold-${source.id}`}
-                  type="number"
                   min={0}
-                  value={threshold?.value ?? ""}
+                  value={threshold?.value}
+                  parse={nonNegativeOrUndefined}
                   placeholder={t("balance.thresholdPlaceholder")}
                   disabled={readOnly}
-                  onChange={(event) =>
-                    onThresholdChange(source.id, thresholdUnit, Number(event.target.value))
-                  }
+                  onCommit={(value) => onThresholdChange(source.id, thresholdUnit, value)}
                 />
               </div>
               <div className="flex gap-1">

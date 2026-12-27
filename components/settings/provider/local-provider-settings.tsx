@@ -3,10 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react"
 import { Download, ExternalLink, Key } from "lucide-react"
 import { useTranslations } from "next-intl"
-import type {
-  ProviderModelDiscoveryEntry,
-  UserProviderSettings,
-} from "@cognia/provider-types/provider"
+import type { UserProviderSettings } from "@cognia/provider-types/provider"
 import type {
   LocalProviderName,
   LocalServerStatus,
@@ -36,6 +33,7 @@ import {
   LocalEngineHostChangedError,
   localEngineTargetKey,
 } from "@/lib/ai/local-engine/client"
+import { localModelsPatch } from "@/lib/ai/local-engine/discovered-models"
 import { useLocalEngineTarget } from "@/hooks/provider/use-local-engine-target"
 import { LocalEngineTargetNotice } from "./local-engine-target-notice"
 import { LocalProviderCard } from "./local-provider-card"
@@ -45,29 +43,6 @@ import { TransportHeadersEditor } from "./transport-headers-editor"
 
 export interface LocalProviderSettingsProps {
   providerId: LocalProviderName
-}
-
-function toDiscoveredModels(models: LocalModelInfo[]): ProviderModelDiscoveryEntry[] {
-  return models.map((model) => ({
-    id: model.id,
-    name: model.id,
-    provider: model.owned_by,
-    contextLength: model.context_length,
-  }))
-}
-
-function resolveNextDefaultModel(
-  current: UserProviderSettings | undefined,
-  models: ProviderModelDiscoveryEntry[]
-): string | undefined {
-  if (models.length === 0) return undefined
-  const currentDefault = current?.defaultModel?.trim()
-  if (currentDefault && models.some((model) => model.id === currentDefault)) {
-    return undefined
-  }
-  return (
-    current?.enabledModels?.find((id) => models.some((model) => model.id === id)) ?? models[0]?.id
-  )
 }
 
 export function LocalProviderSettings({ providerId }: LocalProviderSettingsProps) {
@@ -145,19 +120,6 @@ export function LocalProviderSettings({ providerId }: LocalProviderSettingsProps
   )
   const apiKeyField = useDraftField(settings?.apiKey ?? "", setApiKey, { identity: providerId })
 
-  const persistDiscoveredModels = useCallback(
-    async (models: LocalModelInfo[]) => {
-      const discoveredModels = toDiscoveredModels(models)
-      const nextDefaultModel = resolveNextDefaultModel(settings, discoveredModels)
-      await setProviderConfig(providerId, {
-        discoveredModels,
-        discoveredModelsLastFetched: Date.now(),
-        ...(nextDefaultModel ? { defaultModel: nextDefaultModel } : {}),
-      })
-    },
-    [providerId, setProviderConfig, settings]
-  )
-
   const handleTestConnection = useCallback(async () => {
     // Bind the result to the configuration and runtime target it was made
     // against: a probe that resolves after the endpoint, key, headers or
@@ -167,27 +129,29 @@ export function LocalProviderSettings({ providerId }: LocalProviderSettingsProps
     const testedConfig = buildProviderVerificationFingerprint(testedSettings)
     const testedScope = getRuntimeTargetScopeKey()
     const testedTarget = localEngineTargetKey(getLocalEngineTarget())
-    const isCurrent = () =>
+    const isTested = (row: UserProviderSettings | undefined) =>
       getRuntimeTargetScopeKey() === testedScope &&
       localEngineTargetKey(getLocalEngineTarget()) === testedTarget &&
-      buildProviderVerificationFingerprint(
-        useSettingsStore.getState().providerSettings[providerId]
-      ) === testedConfig
-    const recordFailure = async (message: string) => {
-      if (!isCurrent()) return
-      await setProviderConfig(providerId, {
-        verificationStatus: "unverified",
-        lastVerifiedAt: Date.now(),
-        verificationMessage: message,
-        healthStatus: "error",
-      })
-    }
+      buildProviderVerificationFingerprint(row) === testedConfig
+    const recordFailure = (message: string) =>
+      setProviderConfig(providerId, (row) =>
+        isTested(row)
+          ? {
+              verificationStatus: "unverified",
+              lastVerifiedAt: Date.now(),
+              verificationMessage: message,
+              healthStatus: "error",
+            }
+          : null
+      )
 
     setIsRefreshing(true)
     try {
       const service = createLocalEngineClient(providerId, serviceOptions)
       const nextStatus = await service.getStatus()
-      if (isCurrent()) setStatus(nextStatus)
+      if (isTested(useSettingsStore.getState().providerSettings[providerId])) {
+        setStatus(nextStatus)
+      }
 
       if (nextStatus.connected) {
         let models: LocalModelInfo[]
@@ -206,19 +170,22 @@ export function LocalProviderSettings({ providerId }: LocalProviderSettingsProps
           version: nextStatus.version || t("unknownVersion"),
           count: models.length,
         })
-        if (isCurrent()) {
-          await persistDiscoveredModels(models)
-          // Recompute after the model write: picking a default model changes
-          // the row the fingerprint pins.
-          const verifiedRow = useSettingsStore.getState().providerSettings[providerId]
-          await setProviderConfig(providerId, {
+        await setProviderConfig(providerId, (row) => {
+          if (!isTested(row)) return null
+          const discovered = localModelsPatch(row, models)
+          return {
+            ...discovered,
             verificationStatus: "verified",
-            verificationFingerprint: buildProviderVerificationFingerprint(verifiedRow),
+            // The default model is part of what a verification vouches for.
+            verificationFingerprint: buildProviderVerificationFingerprint({
+              ...row,
+              ...discovered,
+            }),
             lastVerifiedAt: Date.now(),
             verificationMessage: message,
             healthStatus: "healthy",
-          })
-        }
+          }
+        })
         return {
           success: true,
           message,
@@ -243,7 +210,7 @@ export function LocalProviderSettings({ providerId }: LocalProviderSettingsProps
     } finally {
       setIsRefreshing(false)
     }
-  }, [persistDiscoveredModels, providerId, serviceOptions, setProviderConfig, t])
+  }, [providerId, serviceOptions, setProviderConfig, t])
 
   return (
     <>

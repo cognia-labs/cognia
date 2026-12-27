@@ -7,6 +7,7 @@ import { fireEvent, render, screen } from "@testing-library/react"
 import type { UseProviderSettingsResult } from "@/hooks/settings/use-provider-settings"
 
 import { ProviderDetailHost, type ProviderDetailHostProps } from "./provider-detail-host"
+import type { ProviderModelsTabProps } from "./provider-models-tab"
 
 jest.mock("next-intl", () => ({ useTranslations: () => (key: string) => key }))
 
@@ -48,12 +49,14 @@ jest.mock("./provider-config-tab", () => ({
   ProviderConfigTab: ({
     authSlot,
     children,
+    providerModels,
     onCustomHeadersChange,
     onApiFlavorChange,
     onTestConnection,
   }: {
     authSlot?: React.ReactNode
     children?: React.ReactNode
+    providerModels?: Array<{ id: string; source?: string }>
     onCustomHeadersChange?: (headers: Record<string, string>) => void
     onApiFlavorChange?: (flavor: "responses") => void
     onTestConnection?: () => void
@@ -62,13 +65,27 @@ jest.mock("./provider-config-tab", () => ({
       <button onClick={() => onCustomHeadersChange?.({ "X-Tenant": "team" })}>relay headers</button>
       <button onClick={() => onApiFlavorChange?.("responses")}>responses transport</button>
       <button onClick={() => onTestConnection?.()}>verify credentials</button>
+      <output aria-label="default model options">
+        {providerModels?.map((model) => `${model.source}:${model.id}`).join(" ")}
+      </output>
       <div data-testid="config-tab-auth-slot">{authSlot}</div>
       <div data-testid="config-tab-extras-slot">{children}</div>
     </div>
   ),
 }))
+const mockModelsTab = jest.fn()
 jest.mock("./provider-models-tab", () => ({
-  ProviderModelsTab: () => <div data-testid="models-tab" />,
+  ProviderModelsTab: (props: unknown) => {
+    mockModelsTab(props)
+    return <div data-testid="models-tab" />
+  },
+}))
+const mockRefreshModels = jest.fn()
+jest.mock("./use-provider-model-refresh", () => ({
+  useProviderModelRefresh: (providerId: string) => ({
+    state: { status: "idle" },
+    refresh: () => mockRefreshModels(providerId),
+  }),
 }))
 jest.mock("./provider-cost-tab", () => ({ ProviderCostTab: () => <div data-testid="cost-tab" /> }))
 jest.mock("./provider-diagnostics-tab", () => ({
@@ -110,7 +127,15 @@ jest.mock("./provider-setup-checklist", () => ({
 jest.mock("./oauth-login-button", () => ({
   OAuthLoginButton: () => <div data-testid="oauth-login" />,
 }))
-jest.mock("./key-login-row", () => ({ KeyLoginRow: () => <div data-testid="key-login" /> }))
+const mockRefused = new Set<string>()
+jest.mock("@/hooks/ai/use-refused-credentials", () => ({
+  useRefusedCredentials: () => (id: string) => mockRefused.has(id),
+}))
+jest.mock("./key-login-row", () => ({
+  KeyLoginRow: ({ baseURL }: { baseURL?: string }) => (
+    <div data-testid="key-login" data-base-url={baseURL} />
+  ),
+}))
 jest.mock("./local-provider-settings", () => ({
   LocalProviderSettings: () => <div data-testid="local-settings" />,
 }))
@@ -182,13 +207,8 @@ function renderHost(over: Partial<ProviderDetailHostProps> = {}) {
     settings,
     liveProviderHealth: {},
     setProviderConfig: jest.fn(),
-    configModelOptions: [],
-    enrichedBuiltInModels: [],
-    modelsDevLoading: false,
     diagnosticStatusByModel: {},
     configTestResult: null,
-    isRefreshingModels: false,
-    onRefreshModels: jest.fn(),
     onTestConnection: jest.fn(),
     onEditCustom: jest.fn(),
     onPersistLocalModels: jest.fn(),
@@ -198,16 +218,46 @@ function renderHost(over: Partial<ProviderDetailHostProps> = {}) {
   return { ...render(<ProviderDetailHost {...props} />), props }
 }
 
+const modelsTabProps = () => mockModelsTab.mock.lastCall![0] as ProviderModelsTabProps
+
 describe("ProviderDetailHost", () => {
   describe("a built-in provider", () => {
     it("counts discovered models for a gateway without a static model list", () => {
       renderHost({
         selectedId: "magpie",
-        selectedBuiltIn: { ...builtIn!, models: [] },
-        enrichedBuiltInModels: [{ id: "native/coder", name: "Native coder" } as never],
+        selectedSettings: {
+          providerId: "magpie",
+          enabled: true,
+          defaultModel: "",
+          discoveredModels: [{ id: "native/coder" }, { id: "native/writer" }],
+        },
       })
-      expect(screen.getByLabelText("model count")).toHaveTextContent("1")
+      expect(screen.getByLabelText("model count")).toHaveTextContent("2")
     })
+
+    it("writes model edits to its row and refreshes the selected provider", () => {
+      const { props } = renderHost()
+      const patch = () => ({ allModelsDisabled: true })
+      modelsTabProps().onSettingsChange(patch)
+      expect(props.setProviderConfig).toHaveBeenCalledWith("openai", patch)
+      modelsTabProps().onRefresh()
+      expect(mockRefreshModels).toHaveBeenCalledWith("openai")
+    })
+
+    it("offers the models the provider listed as its default, not a stored one it lost", () => {
+      renderHost({
+        selectedSettings: {
+          providerId: "openai",
+          enabled: true,
+          defaultModel: "gone",
+          discoveredModels: [{ id: "a" }, { id: "b" }],
+        },
+      })
+      expect(screen.getByLabelText("default model options")).toHaveTextContent(
+        /^discovered:a discovered:b$/
+      )
+    })
+
     it("mounts the Magpie discovery panel for its gateway row", async () => {
       renderHost({ selectedId: "magpie" })
       expect(
@@ -230,6 +280,22 @@ describe("ProviderDetailHost", () => {
       const authSlot = screen.getByTestId("config-tab-auth-slot")
       expect(authSlot).toContainElement(screen.getByTestId("oauth-login"))
       expect(authSlot).toContainElement(screen.getByTestId("key-login"))
+    })
+
+    it("tells the guided-key row which address the key was entered for", () => {
+      renderHost({
+        selectedSettings: {
+          providerId: "openai",
+          enabled: true,
+          defaultModel: "gpt-5",
+          apiKey: "FAKE",
+          baseURL: "https://relay.test/v1",
+        },
+      })
+      expect(screen.getByTestId("key-login")).toHaveAttribute(
+        "data-base-url",
+        "https://relay.test/v1"
+      )
     })
 
     // These panels are `next/dynamic`, so they arrive a tick after mount and
@@ -269,6 +335,7 @@ describe("ProviderDetailHost", () => {
   describe("a custom provider", () => {
     const custom = {
       id: "my-gateway",
+      isCustom: true,
       customName: "My Gateway",
       apiProtocol: "openai",
       customModels: ["a"],
@@ -280,12 +347,21 @@ describe("ProviderDetailHost", () => {
       expect(screen.queryByTestId("config-tab")).not.toBeInTheDocument()
     })
 
-    // A custom provider's model list is managed in its own editor dialog, so
-    // the models tab explains that rather than rendering an empty grid.
-    it("explains that models are managed elsewhere", () => {
-      renderHost({ isCustom: true, selectedCustom: custom, selectedBuiltIn: undefined })
-      expect(screen.getByText("customProviderModelsManaged")).toBeInTheDocument()
-      expect(screen.queryByTestId("models-tab")).not.toBeInTheDocument()
+    it("gets the same models tab, with the way to the form where ids are typed", () => {
+      const { props } = renderHost({
+        selectedId: "my-gateway",
+        isCustom: true,
+        selectedCustom: custom,
+        selectedBuiltIn: undefined,
+      })
+      const tab = modelsTabProps()
+      expect(tab.models.map((model) => model.id)).toEqual(["a"])
+      expect(tab.source).toEqual({ kind: "typed" })
+      tab.onEditModels!()
+      expect(props.onEditCustom).toHaveBeenCalled()
+      const patch = () => null
+      tab.onSettingsChange(patch)
+      expect(settings.updateCustomProvider).toHaveBeenCalledWith("my-gateway", patch)
     })
 
     it("is the only kind that can be deleted", () => {
@@ -323,6 +399,37 @@ describe("ProviderDetailHost", () => {
     it("has no usage tab today", () => {
       renderHost(local)
       expect(screen.getByTestId("slot-usage")).toHaveTextContent("no-usage-tab")
+    })
+  })
+
+  describe("a provider that refused its key", () => {
+    beforeEach(() => mockRefused.add("openai").add("mine"))
+    afterEach(() => mockRefused.clear())
+
+    it.each([
+      ["built-in", {}],
+      [
+        "custom",
+        {
+          isCustom: true,
+          selectedId: "mine",
+          selectedBuiltIn: undefined,
+          selectedCustom: { id: "mine", customName: "Mine", baseURL: "https://m", apiKey: "k" },
+        } as unknown as Partial<ProviderDetailHostProps>,
+      ],
+    ])("says so for a %s one, over an older verification", (_kind, over) => {
+      renderHost({
+        selectedSettings: {
+          providerId: "openai",
+          enabled: true,
+          apiKey: "k",
+          defaultModel: "m",
+          verificationStatus: "verified",
+        },
+        ...over,
+      })
+      expect(screen.getByRole("alert")).toHaveTextContent("title")
+      expect(screen.getByTestId("panel")).toHaveAttribute("data-connection-status", "error")
     })
   })
 

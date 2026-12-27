@@ -16,7 +16,10 @@ type EndpointComparison = Awaited<ReturnType<typeof compareProviderEndpointsFree
 
 export interface EndpointsSectionProps {
   candidates: ProviderEndpointCandidate[]
+  /** Results of the last free comparison, by candidate address. */
   comparisons: EndpointComparison[]
+  /** Candidates on another server than the one the provider's key was entered for. */
+  needsOwnKey: ReadonlySet<string>
   /** Endpoint currently in effect for the provider. */
   currentEndpoint: string
   customEndpoint: string
@@ -26,7 +29,7 @@ export interface EndpointsSectionProps {
   onCompareFree: () => void
   onComparePaid: () => void
   comparing: boolean
-  /** A paid comparison needs a model selected in the composer. */
+  /** A paid comparison needs a model, and two addresses the key may be sent to. */
   comparePaidDisabled: boolean
   error: string | null
   /** Ask to switch — the parent shows a before/after diff before applying. */
@@ -47,11 +50,14 @@ const MAX_ROLLBACKS = 3
  * "Apply" is disabled for a candidate a comparison has already proven broken —
  * a measured 401 or an unverified capability is exactly the case where a user
  * would otherwise switch the provider's endpoint to something that cannot serve
- * it, and only find out at the next chat turn.
+ * it, and only find out at the next chat turn. It is also disabled for another
+ * server than the one the provider's key belongs to, which would get the key
+ * with the next request.
  */
 export function EndpointsSection({
   candidates,
   comparisons,
+  needsOwnKey,
   currentEndpoint,
   customEndpoint,
   onCustomEndpointChange,
@@ -112,9 +118,10 @@ export function EndpointsSection({
       <div className="space-y-2">
         {candidates.map((candidate) => {
           const comparison = comparisons.find((row) => row.endpoint === candidate.url)
-          const provenBroken = comparison
-            ? !comparison.probe.capabilityVerified || comparison.probe.authenticated === false
-            : false
+          const provenBroken =
+            comparison !== undefined &&
+            !comparison.withoutKey &&
+            (!comparison.probe.capabilityVerified || comparison.probe.authenticated === false)
           return (
             <Surface
               key={candidate.id}
@@ -123,9 +130,19 @@ export function EndpointsSection({
               <div className="min-w-0">
                 <p className="truncate text-xs font-medium">{candidate.url}</p>
                 <p className="text-[10px] text-muted-foreground">
-                  {t(`endpoints.source.${candidate.source}` as never)}
-                  {comparison ? ` · ${formatMs(comparison.probe.durationMs)}` : ""}
+                  {[
+                    t(`endpoints.source.${candidate.source}` as never),
+                    ...(comparison
+                      ? comparison.probe.reachable
+                        ? [t("endpoints.reachable"), formatMs(comparison.probe.durationMs)]
+                        : [t("endpoints.unreachable")]
+                      : []),
+                    ...(comparison?.withoutKey ? [t("endpoints.withoutKey")] : []),
+                  ].join(" · ")}
                 </p>
+                {needsOwnKey.has(candidate.url) && (
+                  <p className="text-[10px] text-muted-foreground">{t("endpoints.needsOwnKey")}</p>
+                )}
               </div>
               <div className="flex shrink-0 items-center gap-1">
                 {comparison?.recommended && <Badge>{t("endpoints.recommended")}</Badge>}
@@ -135,7 +152,7 @@ export function EndpointsSection({
                   <Button
                     size="sm"
                     variant="outline"
-                    disabled={readOnly || provenBroken}
+                    disabled={readOnly || provenBroken || needsOwnKey.has(candidate.url)}
                     onClick={() => onRequestApply(candidate.url)}
                   >
                     {t("endpoints.apply")}

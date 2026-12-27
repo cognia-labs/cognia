@@ -22,29 +22,8 @@ jest.mock("next/navigation", () => ({
   useSearchParams: () => mockSearchParams,
 }))
 
-const mockSubscriptionDefinition = jest.fn()
-const mockDiscoverSubscriptionModels = jest.fn()
-const mockDiscoverMagpieModels = jest.fn()
-jest.mock("@cognia/provider-core/providers/magpie", () => ({
-  discoverMagpieModels: (...args: unknown[]) => mockDiscoverMagpieModels(...args),
-}))
-jest.mock("@/lib/subscription/core/provider-registry", () => ({
-  getSubscriptionProvider: (...args: unknown[]) => mockSubscriptionDefinition(...args),
-}))
-jest.mock("@/lib/subscription/core/model-discovery", () => ({
-  discoverSubscriptionModels: (...args: unknown[]) => mockDiscoverSubscriptionModels(...args),
-}))
-const mockSyncModelsDev = jest.fn(async () => {})
-const mockSyncOpenRouter = jest.fn(async (_apiKey?: string) => {})
-const mockDiscoverySnapshot = jest.fn((..._args: unknown[]) => ({
-  models: [] as Array<Record<string, unknown>>,
-}))
-let mockOpenRouterRow: { models: Array<{ id: string; name: string }> } | undefined = {
-  models: [{ id: "or-1", name: "OR Model" }],
-}
-jest.mock("@cognia/provider-core/providers/model-discovery", () => ({
-  buildBuiltInProviderModelDiscoverySnapshot: (...args: unknown[]) =>
-    mockDiscoverySnapshot(...args),
+jest.mock("./use-provider-model-refresh", () => ({
+  useProviderModelRefresh: () => ({ state: { status: "idle" }, refresh: jest.fn() }),
 }))
 
 const mockSetSelectedProviderId = jest.fn()
@@ -99,7 +78,6 @@ function makeHookState(overrides?: {
     testCustomProvider: jest.fn(),
     updateCustomProvider: jest.fn(),
     removeCustomProvider: jest.fn(),
-    providerUsageStats: {} as Record<string, unknown>,
     parameters: {} as Record<string, unknown>,
     routing: {} as Record<string, unknown>,
     health: {} as Record<string, unknown>,
@@ -150,48 +128,6 @@ jest.mock("@/hooks/settings/use-provider-settings", () => ({
 
 jest.mock("@/hooks/ai/use-provider-manager", () => ({
   useProviderManager: () => ({ providers: {}, isLoading: false, refresh: jest.fn() }),
-}))
-
-jest.mock("@/hooks/settings/use-models-dev-catalog", () => ({
-  useModelsDevCatalog: () => ({
-    sync: mockSyncModelsDev,
-    row: {
-      providers: {
-        openai: {
-          models: [
-            {
-              id: "dev-1",
-              name: "Dev Model",
-              maxOutputTokens: 100,
-              supportsAudio: true,
-              supportsVideo: true,
-              supportsImageGeneration: true,
-              supportsEmbedding: true,
-              supportsStructuredOutput: true,
-              supportsAttachment: true,
-              supportsInterleaved: true,
-              variants: ["a"],
-              modes: ["b"],
-              openWeights: true,
-              family: "f",
-              releaseDate: "2024",
-              adapter: "ad",
-              status: "active",
-              knowledge: "2024",
-              lastUpdated: "2024",
-            },
-          ],
-        },
-      },
-    },
-  }),
-}))
-
-jest.mock("@/hooks/settings/use-openrouter-catalog", () => ({
-  useOpenRouterCatalog: () => ({
-    sync: mockSyncOpenRouter,
-    row: mockOpenRouterRow,
-  }),
 }))
 
 // Exercise the defensive fallback branches (`t("key") || "Fallback"`) that
@@ -276,10 +212,14 @@ jest.mock("@/components/ui/tabs", () => {
 
 const mockSettingsState = {
   loaded: true,
-  setProviderConfig: mockSetProviderConfig,
+  // A patch function gets the row as it is, like in the store. The mock sees
+  // what would be written, and nothing when the function declines.
+  setProviderConfig: (id: string, patch: unknown) => {
+    const fields = typeof patch === "function" ? patch(mockHookState.providerSettings[id]) : patch
+    return fields ? mockSetProviderConfig(id, fields) : undefined
+  },
   setDefaultProvider: mockSetDefaultProvider,
   setProviderUIPreferences: mockSetProviderUIPreferences,
-  providerUsageStats: {},
   settings: { defaultProvider: "openai" } as { defaultProvider?: string },
 }
 jest.mock("@/stores/settings", () => ({
@@ -287,6 +227,21 @@ jest.mock("@/stores/settings", () => ({
     (selector: (state: typeof mockSettingsState) => unknown) => selector(mockSettingsState),
     { getState: () => mockSettingsState }
   ),
+}))
+
+let mockSignIns: {
+  accounts: Record<string, boolean>
+  complete?: boolean
+  anthropicHost: boolean | null
+}
+jest.mock("@/hooks/ai/use-provider-availability", () => ({
+  useProviderCatalogRevision: () => 0,
+  useProviderAvailabilityContext: () => ({
+    providerSettings: mockHookState.providerSettings,
+    customProviders: Object.values(mockHookState.customProviders),
+    hostKeyed: new Set(),
+    signIns: mockSignIns,
+  }),
 }))
 
 // Source uses next/dynamic for these — return synchronous test stand-ins so the
@@ -374,6 +329,7 @@ jest.mock("./provider-detail-panel", () => ({
     isDefault,
     isCustom,
     onSetDefault,
+    setDefaultBlockedReason,
     onToggleEnabled,
     onDelete,
   }: {
@@ -385,6 +341,7 @@ jest.mock("./provider-detail-panel", () => ({
     isDefault?: boolean
     isCustom?: boolean
     onSetDefault?: () => void
+    setDefaultBlockedReason?: string
     onToggleEnabled?: (enabled: boolean) => void
     onDelete?: () => void
   }) => (
@@ -399,6 +356,7 @@ jest.mock("./provider-detail-panel", () => ({
           set-default
         </button>
       )}
+      {setDefaultBlockedReason !== undefined && <span data-testid="mock-set-default-blocked" />}
       {onToggleEnabled && (
         <button data-testid="mock-toggle-enabled" onClick={() => onToggleEnabled(!isDefault)}>
           toggle-enabled
@@ -654,21 +612,15 @@ jest.mock("./provider-config-tab", () => ({
       </button>
       <button
         data-testid="mock-remove-api-key"
-        onClick={() => (props.onRemoveApiKey as (i: number) => void)(0)}
+        onClick={() => (props.onRemoveApiKey as (key: string) => void)("k")}
       >
         remove-key
       </button>
       <button
         data-testid="mock-reorder-api-keys"
-        onClick={() => (props.onReorderApiKeys as (f: number, t: number) => void)(0, 1)}
+        onClick={() => (props.onMoveApiKey as (key: string, offset: number) => void)("k", 1)}
       >
         reorder
-      </button>
-      <button
-        data-testid="mock-reorder-api-keys-empty"
-        onClick={() => (props.onReorderApiKeys as (f: number, t: number) => void)(5, 0)}
-      >
-        reorder-empty
       </button>
       <button
         data-testid="mock-toggle-rotation"
@@ -693,16 +645,12 @@ jest.mock("./provider-models-tab", () => ({
   ProviderModelsTab: (props: Record<string, unknown>) => (
     <div data-testid="mock-provider-models-tab">
       <button
-        data-testid="mock-enabled-models-change"
-        onClick={() => (props.onEnabledModelsChange as (ids: string[]) => void)(["m1"])}
+        data-testid="mock-models-none"
+        onClick={() =>
+          (props.onSettingsChange as (patch: unknown) => void)(() => ({ allModelsDisabled: true }))
+        }
       >
-        enabled-models
-      </button>
-      <button
-        data-testid="mock-models-refresh"
-        onClick={() => (props.onRefreshModels as () => void)()}
-      >
-        refresh
+        none
       </button>
     </div>
   ),
@@ -726,8 +674,7 @@ beforeEach(() => {
   jest.clearAllMocks()
   mockListDensity = "split"
   mockHookState = makeHookState()
-  mockDiscoverySnapshot.mockReturnValue({ models: [] })
-  mockOpenRouterRow = { models: [{ id: "or-1", name: "OR Model" }] }
+  mockSignIns = { accounts: {}, complete: true, anthropicHost: false }
 })
 
 /**
@@ -1351,6 +1298,38 @@ describe("ProviderSettings (cognia-next slim port)", () => {
     expect(mockSetDefaultProvider).toHaveBeenCalledWith("deepseek")
   })
 
+  it("offers a provider as the default only while it can run", () => {
+    const show = (row: Record<string, unknown>, id = "deepseek") => {
+      mockHookState = makeHookState({
+        filteredProviders: [[id, { name: id, defaultModel: "deepseek-chat" }]],
+        selectedProviderId: id,
+      })
+      mockHookState.providerSettings[id] = { providerId: id, enabled: true, ...row }
+      return render(<ProviderSettings />)
+    }
+    let view = show({ apiKey: "" })
+    expect(screen.queryByTestId("mock-set-default")).not.toBeInTheDocument()
+    expect(screen.getByTestId("mock-set-default-blocked")).toBeInTheDocument()
+    view.unmount()
+
+    view = show({ apiKeys: ["fake-pooled"] })
+    expect(screen.getByTestId("mock-set-default")).toBeInTheDocument()
+    view.unmount()
+
+    view = show({ apiKeys: ["fake-pooled"], enabled: false })
+    expect(screen.queryByTestId("mock-set-default")).not.toBeInTheDocument()
+    view.unmount()
+
+    // Signed in without a key, and not asked yet.
+    mockSignIns = { accounts: {}, anthropicHost: true }
+    view = show({}, "anthropic")
+    expect(screen.getByTestId("mock-set-default")).toBeInTheDocument()
+    view.unmount()
+    mockSignIns = { accounts: {}, anthropicHost: null }
+    show({}, "anthropic")
+    expect(screen.getByTestId("mock-set-default")).toBeInTheDocument()
+  })
+
   it("binds the custom-provider inline config to the customProviders row (read/write same source)", () => {
     mockHookState = makeHookState({
       visibleCustomProviderIds: ["my-custom"],
@@ -1510,10 +1489,16 @@ describe("ProviderSettings (cognia-next slim port)", () => {
     expect(mockSetProviderConfig).toHaveBeenCalledWith("openai", { defaultModel: "m" })
     fireEvent.click(screen.getByTestId("mock-add-api-key"))
     expect(mockSetProviderConfig).toHaveBeenCalledWith("openai", { apiKeys: ["k", "k2"] })
-    fireEvent.click(screen.getByTestId("mock-remove-api-key"))
-    expect(mockSetProviderConfig).toHaveBeenCalledWith("openai", { apiKeys: [] })
+    // The second of two quick edits works on the pool the first one left, which
+    // this render has not seen.
+    mockHookState.providerSettings.openai = { apiKeys: ["k", "k2"] }
     fireEvent.click(screen.getByTestId("mock-reorder-api-keys"))
-    expect(mockSetProviderConfig).toHaveBeenCalledWith("openai", { apiKeys: ["k"] })
+    expect(mockSetProviderConfig).toHaveBeenLastCalledWith("openai", { apiKeys: ["k2", "k"] })
+    fireEvent.click(screen.getByTestId("mock-remove-api-key"))
+    expect(mockSetProviderConfig).toHaveBeenLastCalledWith(
+      "openai",
+      expect.objectContaining({ apiKeys: ["k2"] })
+    )
     fireEvent.click(screen.getByTestId("mock-toggle-rotation"))
     expect(mockSetProviderConfig).toHaveBeenCalledWith("openai", { apiKeyRotationEnabled: true })
     fireEvent.click(screen.getByTestId("mock-rotation-strategy"))
@@ -1543,51 +1528,14 @@ describe("ProviderSettings (cognia-next slim port)", () => {
     )
   })
 
-  it("routes Models tab callbacks to the store and the hook", () => {
+  it("writes a Models tab edit to the selected provider", () => {
     mockHookState = makeHookState({
       filteredProviders: [["openai", { name: "OpenAI", defaultModel: "gpt-4o" }]],
       selectedProviderId: "openai",
     })
     render(<ProviderSettings />)
-    fireEvent.click(screen.getByTestId("mock-enabled-models-change"))
-    expect(mockSetProviderConfig).toHaveBeenCalledWith("openai", { enabledModels: ["m1"] })
-    // "Refresh models" must actually re-fetch the catalog. It used to call
-    // `testProvider`, which only writes discoveredModels on the bedrock branch,
-    // so for every other provider the button changed no models at all.
-    fireEvent.click(screen.getByTestId("mock-models-refresh"))
-    expect(mockSyncModelsDev).toHaveBeenCalled()
-    expect(mockHookState.testProvider).not.toHaveBeenCalled()
-  })
-
-  it("refreshes Magpie from its running gateway and preserves the selected model", async () => {
-    mockHookState = makeHookState({
-      filteredProviders: [["magpie", { name: "Magpie", defaultModel: "native/coder" }]],
-      selectedProviderId: "magpie",
-    })
-    mockHookState.providerSettings.magpie = {
-      providerId: "magpie",
-      baseURL: "http://127.0.0.1:18995/v1",
-      apiKey: "magpie-cognia",
-      defaultModel: "native/coder",
-    }
-    mockDiscoverMagpieModels.mockResolvedValue({
-      models: [{ id: "native/coder" }, { id: "group/work" }],
-      version: "test",
-    })
-    render(<ProviderSettings />)
-    fireEvent.click(screen.getByRole("button", { name: "refresh" }))
-    await waitFor(() =>
-      expect(mockSetProviderConfig).toHaveBeenCalledWith(
-        "magpie",
-        expect.objectContaining({
-          discoveredModels: [{ id: "native/coder" }, { id: "group/work" }],
-          defaultModel: "native/coder",
-        })
-      )
-    )
-    expect(mockDiscoverMagpieModels).toHaveBeenCalledWith(
-      expect.objectContaining({ baseURL: "http://127.0.0.1:18995/v1", apiKey: "magpie-cognia" })
-    )
+    fireEvent.click(screen.getByTestId("mock-models-none"))
+    expect(mockSetProviderConfig).toHaveBeenCalledWith("openai", { allModelsDisabled: true })
   })
 
   it("opens the custom-provider dialog from QuickAdd", async () => {
@@ -1815,6 +1763,8 @@ describe("ProviderSettings (cognia-next slim port)", () => {
       visibleCustomProviderIds: ["my-custom"],
       customProviders: {
         "my-custom": {
+          id: "my-custom",
+          isCustom: true,
           customName: "My Custom",
           baseURL: "https://example.com",
           apiKey: "sk-custom-123",
@@ -1826,7 +1776,7 @@ describe("ProviderSettings (cognia-next slim port)", () => {
       selectedProviderId: "my-custom",
     })
     render(<ProviderSettings />)
-    fireEvent.click(screen.getByRole("combobox"))
+    fireEvent.click(within(screen.getByTestId("custom-provider-default-model")).getByRole("button"))
     fireEvent.click(await screen.findByText("x-2"))
     expect(mockHookState.updateCustomProvider).toHaveBeenCalledWith("my-custom", {
       defaultModel: "x-2",
@@ -1838,6 +1788,8 @@ describe("ProviderSettings (cognia-next slim port)", () => {
       visibleCustomProviderIds: ["sparse"],
       customProviders: {
         sparse: {
+          id: "sparse",
+          isCustom: true,
           customName: "Sparse",
           customModels: ["m1"],
           customModelMetadata: { m1: { name: "Model One" } },
@@ -1847,7 +1799,7 @@ describe("ProviderSettings (cognia-next slim port)", () => {
       selectedProviderId: "sparse",
     })
     render(<ProviderSettings />)
-    fireEvent.click(screen.getByRole("combobox"))
+    fireEvent.click(within(screen.getByTestId("custom-provider-default-model")).getByRole("button"))
     expect(await screen.findByText("Model One")).toBeInTheDocument()
   })
 
@@ -1882,7 +1834,7 @@ describe("ProviderSettings (cognia-next slim port)", () => {
     await waitFor(() => expect(mockHookState.testProvider).toHaveBeenCalledWith("openai"))
   })
 
-  it("handles Bedrock default-chain auth and missing API key pools", () => {
+  it("handles Bedrock default-chain auth", () => {
     mockHookState = makeHookState({
       filteredProviders: [["bedrock", { name: "Amazon Bedrock", defaultModel: "nova-lite" }]],
       selectedProviderId: "bedrock",
@@ -1899,50 +1851,6 @@ describe("ProviderSettings (cognia-next slim port)", () => {
         },
         apiKey: undefined,
       })
-    )
-    fireEvent.click(screen.getByTestId("mock-reorder-api-keys-empty"))
-    expect(mockSetProviderConfig).not.toHaveBeenLastCalledWith(
-      "bedrock",
-      expect.objectContaining({ apiKeys: expect.any(Array) })
-    )
-  })
-
-  it("enriches built-in models from the discovery snapshot", () => {
-    mockDiscoverySnapshot.mockReturnValue({
-      models: [
-        {
-          id: "snap-1",
-          name: "Snapshot Model",
-          contextLength: 100,
-          maxOutputTokens: 50,
-          supportsTools: true,
-          supportsVision: true,
-          supportsStreaming: false,
-          supportsReasoning: false,
-          supportsAudio: false,
-        },
-      ],
-    })
-    mockHookState = makeHookState({
-      filteredProviders: [["openai", { name: "OpenAI", defaultModel: "gpt-4o" }]],
-      selectedProviderId: "openai",
-    })
-    render(<ProviderSettings />)
-    expect(mockDiscoverySnapshot).toHaveBeenCalled()
-  })
-
-  it("folds discovered models into the default-model options for non-OpenRouter providers", () => {
-    mockHookState = makeHookState({
-      filteredProviders: [["openai", { name: "OpenAI", defaultModel: "gpt-4o" }]],
-      selectedProviderId: "openai",
-    })
-    mockHookState.providerSettings.openai = {
-      discoveredModels: [{ id: "disc-1", name: "Discovered" }],
-    }
-    render(<ProviderSettings />)
-    expect(screen.getByTestId("provider-detail-panel")).toHaveAttribute(
-      "data-provider-id",
-      "openai"
     )
   })
 
@@ -2026,53 +1934,6 @@ describe("ProviderSettings (cognia-next slim port)", () => {
     render(<ProviderSettings />)
     expect(screen.getByTestId("provider-detail-panel")).toHaveAttribute("data-provider-id", "c1")
   })
-
-  it("enriches built-in models across true and false capability branches", () => {
-    mockDiscoverySnapshot.mockReturnValue({
-      models: [
-        {
-          id: "dev-1",
-          name: "With meta",
-          contextLength: 100,
-          maxOutputTokens: 50,
-          supportsTools: true,
-          supportsVision: true,
-          supportsReasoning: true,
-          supportsAudio: true,
-        },
-        {
-          id: "no-meta",
-          name: "Without meta",
-          contextLength: 100,
-          maxOutputTokens: 50,
-          supportsTools: false,
-          supportsVision: false,
-          supportsStreaming: false,
-          supportsReasoning: false,
-          supportsAudio: false,
-        },
-      ],
-    })
-    mockHookState = makeHookState({
-      filteredProviders: [["openai", { name: "OpenAI", defaultModel: "gpt-4o" }]],
-      selectedProviderId: "openai",
-    })
-    render(<ProviderSettings />)
-    expect(mockDiscoverySnapshot).toHaveBeenCalled()
-  })
-
-  it("handles an OpenRouter selection with no live catalog row", () => {
-    mockOpenRouterRow = undefined
-    mockHookState = makeHookState({
-      filteredProviders: [["openrouter", { name: "OpenRouter", defaultModel: "openrouter/auto" }]],
-      selectedProviderId: "openrouter",
-    })
-    render(<ProviderSettings />)
-    expect(screen.getByTestId("provider-detail-panel")).toHaveAttribute(
-      "data-provider-id",
-      "openrouter"
-    )
-  })
 })
 
 it("selects a newly added relay and clears search so the configured provider remains reachable", async () => {
@@ -2088,51 +1949,4 @@ it("selects a newly added relay and clears search so the configured provider rem
   fireEvent.click(await screen.findByRole("button", { name: "finish quick add" }))
   expect(mockSetSelectedProviderId).toHaveBeenCalledWith("new-relay")
   expect(screen.getByTestId("provider-sidebar-search")).toHaveValue("")
-})
-
-describe("subscription plugin model refresh", () => {
-  afterEach(() => {
-    mockSubscriptionDefinition.mockReset()
-    mockDiscoverSubscriptionModels.mockReset()
-  })
-  it("refreshes from the subscription API and persists model metadata only", async () => {
-    const definition = { id: "plugin:kimi", source: "plugin", modelApi: { list: true } }
-    mockSubscriptionDefinition.mockReturnValue(definition)
-    const models = [{ id: "kimi", name: "Kimi", contextLength: 256000, supportsTools: true }]
-    mockDiscoverSubscriptionModels.mockResolvedValue({ models, fetchedAt: 123 })
-    mockHookState = makeHookState({
-      filteredProviders: [["plugin:kimi", { name: "Kimi", defaultModel: "kimi" }]],
-      selectedProviderId: "plugin:kimi",
-    })
-    render(<ProviderSettings />)
-    fireEvent.click(screen.getByTestId("mock-models-refresh"))
-    await waitFor(() =>
-      expect(mockSetProviderConfig).toHaveBeenCalledWith("plugin:kimi", {
-        discoveredModels: models,
-        discoveredModelsLastFetched: 123,
-      })
-    )
-    expect(mockDiscoverSubscriptionModels).toHaveBeenCalledWith({
-      definition,
-      signal: expect.any(AbortSignal),
-    })
-    expect(mockSyncModelsDev).not.toHaveBeenCalled()
-  })
-
-  it("does not write results after the plugin is unloaded", async () => {
-    const definition = { id: "plugin:kimi", source: "plugin" }
-    mockSubscriptionDefinition.mockReturnValue(definition)
-    mockDiscoverSubscriptionModels.mockImplementation(async () => {
-      mockSubscriptionDefinition.mockReturnValue(undefined)
-      return { models: [{ id: "late" }], fetchedAt: 123 }
-    })
-    mockHookState = makeHookState({
-      filteredProviders: [["plugin:kimi", { name: "Kimi", defaultModel: "kimi" }]],
-      selectedProviderId: "plugin:kimi",
-    })
-    render(<ProviderSettings />)
-    fireEvent.click(screen.getByTestId("mock-models-refresh"))
-    await waitFor(() => expect(mockDiscoverSubscriptionModels).toHaveBeenCalled())
-    expect(mockSetProviderConfig).not.toHaveBeenCalled()
-  })
 })

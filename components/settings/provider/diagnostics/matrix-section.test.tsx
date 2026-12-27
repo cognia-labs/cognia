@@ -22,7 +22,7 @@ jest.mock("@/components/ui/select", () => ({
 
 function row(overrides: Partial<ProviderDiagnosticMatrixRow> = {}): ProviderDiagnosticMatrixRow {
   return {
-    targetId: "t1",
+    key: "t1",
     sample: {
       id: "s1",
       modelId: "gpt-5",
@@ -56,7 +56,11 @@ const props: MatrixSectionProps = {
     range: "7d",
   },
   onFiltersChange: jest.fn(),
-  options: { models: ["gpt-5"], credentials: ["credential:openai:primary"], endpoints: ["e1"] },
+  options: {
+    models: ["gpt-5"],
+    credentials: ["credential:openai:key:0123456789abcdef", "credential:openai:pool:1"],
+    endpoints: ["e1"],
+  },
 }
 
 describe("MatrixSection", () => {
@@ -72,6 +76,30 @@ describe("MatrixSection", () => {
     render(<MatrixSection {...props} scenario="batch" />)
     expect(screen.getByText("matrix.recommendation")).toBeInTheDocument()
     expect(screen.getByText(/matrix\.reason\.batch.*gpt-5/)).toBeInTheDocument()
+  })
+
+  it("recommends nothing when no row was measured for the scenario", () => {
+    render(
+      <MatrixSection
+        {...props}
+        rows={[row({ summary: { ...row().summary, ttftMs: undefined } })]}
+      />
+    )
+    expect(screen.queryByText("matrix.recommendation")).not.toBeInTheDocument()
+  })
+
+  it("names credentials by their code, and older records by their slot", () => {
+    render(<MatrixSection {...props} />)
+    expect(screen.getByText('key:{"name":"012345"}')).toBeInTheDocument()
+    expect(screen.getByText("openai:pool:1")).toBeInTheDocument()
+  })
+
+  it("shows a probe and a text run of one target as two rows", () => {
+    const errors = jest.spyOn(console, "error").mockImplementation(() => undefined)
+    render(<MatrixSection {...props} rows={[row({ key: "t1-text" }), row({ key: "t1-probe" })]} />)
+    expect(screen.getAllByText("gpt-5").filter((node) => node.tagName === "TD")).toHaveLength(2)
+    expect(errors).not.toHaveBeenCalled()
+    errors.mockRestore()
   })
 
   it("falls back to the probe label when the winning row has no model", () => {

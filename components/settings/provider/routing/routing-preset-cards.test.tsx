@@ -1,5 +1,7 @@
 import { render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
+import providers from "@/i18n/messages/en/providers.json"
+import { aliasesFollowHost } from "@/lib/ai/routing/alias-authority"
 import { RoutingPresetCards } from "./routing-preset-cards"
 import { DEFAULT_ROUTING_PRESETS_STATE } from "@cognia/provider-types/routing-presets"
 
@@ -10,6 +12,8 @@ const stateRef: { current: Record<string, unknown> } = { current: {} }
 jest.mock("@/stores/settings", () => ({
   useSettingsStore: (selector: (state: unknown) => unknown) => selector(stateRef.current),
 }))
+
+jest.mock("@/lib/ai/routing/alias-authority", () => ({ aliasesFollowHost: jest.fn(() => false) }))
 
 function setPresetState(over: Partial<typeof DEFAULT_ROUTING_PRESETS_STATE> = {}) {
   stateRef.current = {
@@ -29,6 +33,14 @@ beforeEach(() => {
 })
 
 describe("RoutingPresetCards", () => {
+  it("offers no preset on a paired device, whose aliases are its Host's", () => {
+    jest.mocked(aliasesFollowHost).mockReturnValueOnce(true)
+    setPresetState()
+    render(<RoutingPresetCards />)
+    expect(screen.getByRole("note")).toHaveTextContent(providers.routingView.presetsOnHost)
+    expect(screen.queryByRole("button")).not.toBeInTheDocument()
+  })
+
   it("renders the three built-in preset cards", () => {
     setPresetState()
     render(<RoutingPresetCards />)
@@ -46,9 +58,7 @@ describe("RoutingPresetCards", () => {
         mappings: [],
         routingConfig: {
           strategy: "balanced",
-          allowPerRequestOverride: true,
           providerConstraints: [],
-          requestTimeoutMs: 30000,
           maxFallbackAttempts: 3,
         },
         timestamp: 1,

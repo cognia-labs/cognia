@@ -61,9 +61,21 @@ function seedProviderStory(
             enabled: false,
             defaultModel: "",
             ...(current.providerSettings?.[providerId] ?? {}),
-            ...patch,
+            ...(typeof patch === "function"
+              ? patch(current.providerSettings?.[providerId])
+              : patch),
           } satisfies UserProviderSettings,
         },
+      }))
+    },
+    updateCustomProvider: async (providerId, patch) => {
+      updateSettings((current) => ({
+        ...current,
+        customProviders: (current.customProviders ?? []).map((row: CustomProviderSettings) =>
+          row.id === providerId
+            ? { ...row, ...(typeof patch === "function" ? patch(row) : patch) }
+            : row
+        ),
       }))
     },
     setDefaultProvider: async (providerId) => {

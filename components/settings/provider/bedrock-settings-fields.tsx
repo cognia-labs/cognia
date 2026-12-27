@@ -2,7 +2,6 @@
 
 import { useTranslations } from "next-intl"
 
-import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import {
   Select,
@@ -16,10 +15,18 @@ import {
   type BedrockAuthMode,
   type BedrockConnectionSettings,
 } from "@cognia/provider-types"
+import { DraftInput } from "./draft-input"
+
+/** What Bedrock runs on until something is chosen. */
+export const DEFAULT_BEDROCK_SETTINGS: BedrockConnectionSettings = {
+  authMode: "default-chain",
+  region: "us-east-1",
+}
 
 interface BedrockSettingsFieldsProps {
   value: BedrockConnectionSettings
-  onChange: (value: BedrockConnectionSettings) => void
+  /** The edited fields. The owner merges them into the row as it is then. */
+  onChange: (patch: Partial<BedrockConnectionSettings>) => void
 }
 
 export function BedrockSettingsFields({ value, onChange }: BedrockSettingsFieldsProps) {
@@ -27,21 +34,13 @@ export function BedrockSettingsFields({ value, onChange }: BedrockSettingsFields
   const validation = validateBedrockConnectionSettings(value)
   const issueFields = new Set(validation.issues.map((issue) => issue.field))
 
-  const update = (patch: Partial<BedrockConnectionSettings>) => onChange({ ...value, ...patch })
-  const changeMode = (authMode: BedrockAuthMode) => {
-    // Preserve every field across auth-mode switches so credential values are
-    // not silently deleted from persistent storage when the user previews a
-    // different mode.
-    onChange({ ...value, authMode })
-  }
-
   return (
     <div className="space-y-4">
       <div className="space-y-2">
         <Label htmlFor="bedrock-auth-mode">{t("configTab.bedrockAuthMode")}</Label>
         <Select
           value={value.authMode}
-          onValueChange={(mode) => changeMode(mode as BedrockAuthMode)}
+          onValueChange={(mode) => onChange({ authMode: mode as BedrockAuthMode })}
         >
           <SelectTrigger id="bedrock-auth-mode">
             <SelectValue />
@@ -57,10 +56,11 @@ export function BedrockSettingsFields({ value, onChange }: BedrockSettingsFields
 
       <div className="space-y-2">
         <Label htmlFor="bedrock-region">{t("configTab.bedrockRegion")}</Label>
-        <Input
+        <DraftInput
           id="bedrock-region"
+          identity="bedrock-region"
           value={value.region ?? ""}
-          onChange={(event) => update({ region: event.target.value })}
+          onCommit={(region) => onChange({ region })}
           placeholder={t("configTab.bedrockRegionPlaceholder")}
           aria-invalid={issueFields.has("region")}
         />
@@ -72,12 +72,13 @@ export function BedrockSettingsFields({ value, onChange }: BedrockSettingsFields
       {value.authMode === "api-key" && (
         <div className="space-y-2">
           <Label htmlFor="bedrock-api-key">{t("configTab.bedrockApiKey")}</Label>
-          <Input
+          <DraftInput
             id="bedrock-api-key"
+            identity="bedrock-api-key"
             type="password"
             autoComplete="new-password"
             value={value.apiKey ?? ""}
-            onChange={(event) => update({ apiKey: event.target.value })}
+            onCommit={(apiKey) => onChange({ apiKey })}
             aria-invalid={issueFields.has("apiKey")}
           />
           {issueFields.has("apiKey") && (
@@ -90,10 +91,11 @@ export function BedrockSettingsFields({ value, onChange }: BedrockSettingsFields
         <div className="space-y-4">
           <div className="space-y-2">
             <Label htmlFor="bedrock-access-key-id">{t("configTab.bedrockAccessKeyId")}</Label>
-            <Input
+            <DraftInput
               id="bedrock-access-key-id"
+              identity="bedrock-access-key-id"
               value={value.accessKeyId ?? ""}
-              onChange={(event) => update({ accessKeyId: event.target.value })}
+              onCommit={(accessKeyId) => onChange({ accessKeyId })}
               aria-invalid={issueFields.has("accessKeyId")}
               autoComplete="off"
             />
@@ -102,22 +104,24 @@ export function BedrockSettingsFields({ value, onChange }: BedrockSettingsFields
             <Label htmlFor="bedrock-secret-access-key">
               {t("configTab.bedrockSecretAccessKey")}
             </Label>
-            <Input
+            <DraftInput
               id="bedrock-secret-access-key"
+              identity="bedrock-secret-access-key"
               type="password"
               value={value.secretAccessKey ?? ""}
-              onChange={(event) => update({ secretAccessKey: event.target.value })}
+              onCommit={(secretAccessKey) => onChange({ secretAccessKey })}
               aria-invalid={issueFields.has("secretAccessKey")}
               autoComplete="new-password"
             />
           </div>
           <div className="space-y-2">
             <Label htmlFor="bedrock-session-token">{t("configTab.bedrockSessionToken")}</Label>
-            <Input
+            <DraftInput
               id="bedrock-session-token"
+              identity="bedrock-session-token"
               type="password"
               value={value.sessionToken ?? ""}
-              onChange={(event) => update({ sessionToken: event.target.value })}
+              onCommit={(sessionToken) => onChange({ sessionToken })}
               autoComplete="new-password"
             />
           </div>
@@ -129,28 +133,31 @@ export function BedrockSettingsFields({ value, onChange }: BedrockSettingsFields
           <p className="text-xs text-muted-foreground">{t("configTab.bedrockDefaultChainHint")}</p>
           <div className="space-y-2">
             <Label htmlFor="bedrock-profile">{t("configTab.bedrockProfile")}</Label>
-            <Input
+            <DraftInput
               id="bedrock-profile"
+              identity="bedrock-profile"
               value={value.profile ?? ""}
-              onChange={(event) => update({ profile: event.target.value })}
+              onCommit={(profile) => onChange({ profile })}
             />
           </div>
           <div className="space-y-2">
             <Label htmlFor="bedrock-role-arn">{t("configTab.bedrockRoleArn")}</Label>
-            <Input
+            <DraftInput
               id="bedrock-role-arn"
+              identity="bedrock-role-arn"
               value={value.roleArn ?? ""}
-              onChange={(event) => update({ roleArn: event.target.value })}
+              onCommit={(roleArn) => onChange({ roleArn })}
             />
           </div>
           <div className="space-y-2">
             <Label htmlFor="bedrock-role-session-name">
               {t("configTab.bedrockRoleSessionName")}
             </Label>
-            <Input
+            <DraftInput
               id="bedrock-role-session-name"
+              identity="bedrock-role-session-name"
               value={value.roleSessionName ?? ""}
-              onChange={(event) => update({ roleSessionName: event.target.value })}
+              onCommit={(roleSessionName) => onChange({ roleSessionName })}
             />
           </div>
         </div>
@@ -158,10 +165,11 @@ export function BedrockSettingsFields({ value, onChange }: BedrockSettingsFields
 
       <div className="space-y-2">
         <Label htmlFor="bedrock-base-url">{t("configTab.bedrockBaseURL")}</Label>
-        <Input
+        <DraftInput
           id="bedrock-base-url"
+          identity="bedrock-base-url"
           value={value.baseURL ?? ""}
-          onChange={(event) => update({ baseURL: event.target.value })}
+          onCommit={(baseURL) => onChange({ baseURL })}
           placeholder={t("configTab.bedrockBaseURLPlaceholder")}
         />
       </div>

@@ -26,7 +26,7 @@ const target = (overrides: Partial<ResolvedProviderDiagnosticTarget> = {}) =>
 const defaults = {
   percent: 50,
   completedCount: 1,
-  targetCount: 2,
+  sampleCount: 2,
   pendingTargets: [target()],
   onCancelAll: jest.fn(),
   onCancelTarget: jest.fn(),
@@ -70,7 +70,21 @@ describe("ProgressSection", () => {
     expect(defaults.onCancelTarget).toHaveBeenCalledWith("t1")
   })
 
-  it("disables both cancels for a paired client, which does not own the job", () => {
+  it("lets a paired client cancel the job it started, not one target of it", () => {
+    render(
+      <ProgressSection
+        {...defaults}
+        pendingTargets={[target({ endpoint: "" })]}
+        cancelTargetDisabled
+      />
+    )
+    expect(screen.getByTestId("diagnostics-cancel-all")).toBeEnabled()
+    expect(screen.getByRole("button", { name: "progress.cancelTarget" })).toBeDisabled()
+    // Its target has no address to show.
+    expect(screen.getByText("gpt-5")).toBeInTheDocument()
+  })
+
+  it("offers nothing to cancel before there is a job", () => {
     render(<ProgressSection {...defaults} cancelDisabled />)
     expect(screen.getByTestId("diagnostics-cancel-all")).toBeDisabled()
     expect(screen.getByRole("button", { name: "progress.cancelTarget" })).toBeDisabled()

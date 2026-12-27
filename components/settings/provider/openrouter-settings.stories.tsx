@@ -3,13 +3,10 @@ import type { Meta, StoryObj } from "@storybook/nextjs"
 import { OpenRouterSettings } from "./openrouter-settings"
 import { resetStore, seedStore } from "@/lib/storybook/seed-stores"
 import { useSettingsStore } from "@/stores/settings"
-import {
-  makeUserProviderSettings,
-  makeDiscoveredModel,
-} from "@/lib/storybook/fixtures/settings-provider"
+import { makeUserProviderSettings } from "@/lib/storybook/fixtures/settings-provider"
 import type { UserProviderSettings } from "@cognia/provider-types/provider"
 
-// OpenRouter BYOK / credits / provider-ordering panel. Reads the FLAT
+// OpenRouter credits / provider-ordering / attribution panel. Reads the FLAT
 // `providerSettings.openrouter` row and renders NOTHING unless enabled. Credits
 // are only fetched on mount when an apiKey exists AND `creditsLastFetched` is
 // unset, so seeding `creditsLastFetched` keeps the network out of the story.
@@ -52,19 +49,10 @@ const meta = {
 export default meta
 type Story = StoryObj<typeof meta>
 
-// Enabled with cached credits — credits card + collapsed model/BYOK sections.
+// Enabled with cached credits: credits card + collapsed provider order.
 export const Default: Story = {}
 
-// A populated discovered-models list inside the "Available Models" section.
-export const WithDiscoveredModels: Story = {
-  beforeEach: seed({
-    discoveredModels: [
-      makeDiscoveredModel({ id: "openai/gpt-4.1", name: "OpenAI: GPT-4.1" }),
-      makeDiscoveredModel({
-        id: "anthropic/claude-sonnet-4-6",
-        name: "Anthropic: Claude Sonnet 4.6",
-      }),
-      makeDiscoveredModel({ id: "google/gemini-2.5-pro", name: "Google: Gemini 2.5 Pro" }),
-    ],
-  }),
+// A header cannot carry the name, so the page says it is not sent.
+export const SiteNotSent: Story = {
+  beforeEach: seed({ openRouterSettings: { creditsLastFetched: 1, siteName: "我的应用" } }),
 }

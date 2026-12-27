@@ -1,195 +1,74 @@
 /**
  * @jest-environment jsdom
  */
-import React, { useState } from "react"
-import { render, screen, fireEvent, within } from "@testing-library/react"
-import { ProviderComparisonView, compareRows, comparisonModelKey } from "./provider-comparison-view"
+import { useState } from "react"
+import { fireEvent, render, screen, within } from "@testing-library/react"
+import type { CustomProviderSettings, UserProviderSettings } from "@cognia/provider-types/provider"
 
-// ── i18n mock ─────────────────────────────────────────────────────────────────
+import providers from "@/i18n/messages/en/providers.json"
+import { mountWindowedRows } from "@/lib/testing/windowed-rows"
+import { useSettingsStore } from "@/stores/settings"
+import { useModelPickerPreferencesStore } from "@/stores/shared/model-picker-preferences-store"
 
-jest.mock("next-intl", () => ({
-  useTranslations: () => (key: string, params?: Record<string, unknown>) => {
-    if (key === "comparison.selectedCount") return `${params?.count} / ${params?.max}`
-    if (key === "comparison.removeModel") return `Remove ${params?.name}`
-    if (key === "comparison.bestValue") return `Best value: ${params?.model}`
-    if (key === "comparison.pricePerMillion") return `${params?.price} / 1M`
-    const map: Record<string, string> = {
-      "comparison.title": "Model Comparison",
-      "comparison.back": "Back",
-      "comparison.attribute": "Attribute",
-      "comparison.emptyTitle": "No models selected",
-      "comparison.emptyDescription": "Tick models on a Models tab or add them here",
-      "comparison.addModel": "Add model",
-      "comparison.maxReached": "Max 4 models",
-      "comparison.onlyDifferences": "Only differences",
-      "comparison.clearAll": "Clear all",
-      "comparison.noDifferences": "No differences",
-      "comparison.bestInRow": "Best in row",
-      "comparison.providerDisabled": "disabled",
-      "comparison.section.limits": "Limits",
-      "comparison.section.capabilities": "Capabilities",
-      "comparison.section.pricing": "Pricing",
-      "comparison.section.performance": "Performance",
-      "comparison.contextWindow": "Context Window",
-      "comparison.maxOutput": "Max Output",
-      "comparison.textGeneration": "Text Generation",
-      "comparison.vision": "Vision",
-      "comparison.functionCalling": "Function Calling",
-      "comparison.streaming": "Streaming",
-      "comparison.reasoning": "Reasoning",
-      "comparison.audio": "Audio",
-      "comparison.video": "Video",
-      "comparison.imageGeneration": "Image Generation",
-      "comparison.embedding": "Embedding",
-      "comparison.avgLatency": "Avg Latency",
-      "comparison.inputPrice": "Input Price",
-      "comparison.outputPrice": "Output Price",
-      "comparison.cacheReadPrice": "Cache Read Price",
-      "comparison.cacheWritePrice": "Cache Write Price",
-      "comparison.batchInputPrice": "Batch Input Price",
-      "comparison.batchOutputPrice": "Batch Output Price",
-      "comparison.audioInputPrice": "Audio Input Price",
-      "comparison.audioOutputPrice": "Audio Output Price",
-      "comparison.estCostPer1K": "Est. Cost/1K calls",
-      "comparison.free": "Free",
-      "comparison.noPrice": "N/A",
-      "comparison.notAvailable": "N/A",
-      "comparison.supported": "Supported",
-      "comparison.unsupported": "Unsupported",
-    }
-    return map[key] ?? key
-  },
-}))
+import { comparisonModelKey } from "./model-format"
+import type { ModelMeasurements } from "./model-measurements"
+import { ProviderComparisonView } from "./provider-comparison-view"
 
-// ── Store mock ────────────────────────────────────────────────────────────────
+const strings = providers.comparison
 
-const mockProviderSettings: Record<string, { enabled: boolean }> = {
-  openai: { enabled: true },
-  anthropic: { enabled: true },
-  google: { enabled: false },
-}
+let mockMeasured: ReadonlyMap<string, ModelMeasurements> | undefined
+jest.mock("./use-model-measurements", () => ({ useModelMeasurements: () => mockMeasured }))
 
-const mockUsageStats = {
-  "openai:gpt-4o": [{ avgLatencyMs: 1200 }],
-}
+mountWindowedRows()
 
-jest.mock("@/stores", () => ({
-  useSettingsStore: (
-    selector: (state: {
-      providerSettings: typeof mockProviderSettings
-      providerUsageStats: typeof mockUsageStats
-    }) => unknown
-  ) =>
-    selector({
-      providerSettings: mockProviderSettings,
-      providerUsageStats: mockUsageStats,
-    }),
-}))
+const CHEAP = comparisonModelKey("gw", "cheap")
+const BIG = comparisonModelKey("gw", "big")
+const BARE = comparisonModelKey("gw", "bare")
+const GONE = comparisonModelKey("gw", "gone")
+const LOCAL = comparisonModelKey("my-relay", "llama3:8b")
 
-jest.mock("@/hooks/settings/use-models-dev-catalog", () => ({
-  useModelsDevCatalog: () => ({ row: undefined, isLoading: false, sync: jest.fn() }),
-}))
-
-jest.mock("@/components/providers/ai/provider-icon", () => ({
-  ProviderIcon: ({ providerId }: { providerId: string }) => (
-    <span data-testid={`provider-icon-${providerId}`} />
-  ),
-}))
-
-// ── Catalog mock ──────────────────────────────────────────────────────────────
-
-jest.mock("@cognia/provider-types/built-in-provider-catalog", () => ({
-  getBuiltInProviderCatalogEntry: (id: string) => ({ id, name: id }),
-  getBuiltInProviderCatalog: () => [
+const gateway: UserProviderSettings = {
+  providerId: "gw",
+  enabled: true,
+  defaultModel: "",
+  discoveredModels: [
     {
-      id: "openai",
-      name: "OpenAI",
-      defaultEnabled: true,
-      models: [
-        {
-          id: "gpt-4o",
-          name: "GPT-4o",
-          contextLength: 128000,
-          maxOutputTokens: 4096,
-          supportsTools: true,
-          supportsVision: true,
-          supportsStreaming: true,
-          pricing: {
-            promptPer1M: 2.5,
-            completionPer1M: 10.0,
-            cachedInputPer1M: 0.25,
-            cacheCreationPer1M: 3.13,
-          },
-        },
-        {
-          id: "gpt-4o-mini",
-          name: "GPT-4o Mini",
-          contextLength: 128000,
-          maxOutputTokens: 16384,
-          supportsTools: true,
-          supportsVision: true,
-          supportsStreaming: true,
-          pricing: { promptPer1M: 0.15, completionPer1M: 0.6 },
-        },
-      ],
+      id: "cheap",
+      name: "Cheap",
+      contextLength: 128_000,
+      maxOutputTokens: 4_096,
+      supportsTools: true,
+      supportsVision: false,
+      supportsStreaming: true,
+      pricing: { promptPer1M: 0.1, completionPer1M: 4, cachedInputPer1M: 0.025 },
     },
     {
-      id: "anthropic",
-      name: "Anthropic",
-      defaultEnabled: true,
-      models: [
-        {
-          id: "claude-3-5-sonnet-20241022",
-          name: "Claude 3.5 Sonnet",
-          contextLength: 200000,
-          maxOutputTokens: 8192,
-          supportsTools: true,
-          supportsVision: true,
-          supportsStreaming: true,
-          pricing: { promptPer1M: 3.0, completionPer1M: 15.0 },
-        },
-      ],
+      id: "big",
+      name: "Big",
+      contextLength: 1_000_000,
+      maxOutputTokens: 4_096,
+      supportsTools: true,
+      supportsVision: true,
+      supportsStreaming: true,
+      pricing: { promptPer1M: 1.5, completionPer1M: 1.5 },
     },
-    {
-      id: "google",
-      name: "Google AI",
-      defaultEnabled: true,
-      models: [
-        {
-          id: "gemini-2.0-flash",
-          name: "Gemini 2.0 Flash",
-          contextLength: 1000000,
-          maxOutputTokens: 8192,
-          supportsTools: true,
-          supportsVision: true,
-          supportsStreaming: true,
-          pricing: { promptPer1M: 0.1, completionPer1M: 0.4 },
-        },
-      ],
-    },
+    { id: "bare", name: "Bare" },
   ],
-}))
-
-// ── UI component mocks ────────────────────────────────────────────────────────
-
-jest.mock("@/components/ui/button")
-jest.mock("@/components/ui/popover")
-jest.mock("@/components/ui/checkbox")
-jest.mock("@/components/ui/scroll-area")
-jest.mock("@/components/ui/badge")
-
-// ── Harness ───────────────────────────────────────────────────────────────────
-
-const GPT4O = comparisonModelKey("openai", "gpt-4o")
-const MINI = comparisonModelKey("openai", "gpt-4o-mini")
-const SONNET = comparisonModelKey("anthropic", "claude-3-5-sonnet-20241022")
-const GEMINI = comparisonModelKey("google", "gemini-2.0-flash")
+}
+const relay = {
+  id: "my-relay",
+  isCustom: true,
+  name: "My relay",
+  enabled: true,
+  defaultModel: "llama3:8b",
+  customModels: ["llama3:8b"],
+} as unknown as CustomProviderSettings
 
 const onBack = jest.fn()
 const onChange = jest.fn()
 
-function Harness({ initial = [] as string[] }: { initial?: string[] }) {
-  const [keys, setKeys] = useState<string[]>(initial)
+function Harness({ initial = [] }: { initial?: string[] }) {
+  const [keys, setKeys] = useState<readonly string[]>(initial)
   return (
     <ProviderComparisonView
       onBack={onBack}
@@ -203,158 +82,204 @@ function Harness({ initial = [] as string[] }: { initial?: string[] }) {
 }
 
 const row = (id: string) => screen.getByTestId(`comparison-row-${id}`)
-const pickerBox = (key: string) =>
-  document.getElementById(`compare-model-${key}`) as HTMLInputElement
+const cells = (id: string) => within(row(id)).getAllByRole("cell")
+const texts = (id: string) => cells(id).map((cell) => cell.textContent)
+const leads = (id: string) => cells(id).map((cell) => cell.hasAttribute("data-best"))
+
+const settingsBefore = useSettingsStore.getState()
+
+beforeEach(() => {
+  jest.clearAllMocks()
+  mockMeasured = new Map([CHEAP, BIG, BARE, GONE, LOCAL].map((key) => [key, {}]))
+  const providerSettings = { gw: gateway }
+  const customProviders = [relay]
+  useSettingsStore.setState({
+    providerSettings,
+    customProviders,
+    settings: { ...settingsBefore.settings, providerSettings, customProviders } as never,
+  })
+})
+afterAll(() => useSettingsStore.setState(settingsBefore, true))
 
 describe("ProviderComparisonView", () => {
-  beforeEach(() => {
-    jest.clearAllMocks()
-  })
-
-  it("renders the title, a Back button and the selection count", () => {
+  it("points at both ways in when nothing is selected", () => {
     render(<Harness />)
-    expect(screen.getByText("Model Comparison")).toBeInTheDocument()
-    expect(screen.getByTestId("comparison-count")).toHaveTextContent("0 / 4")
-    fireEvent.click(screen.getByText("Back"))
+    expect(screen.getByText(strings.emptyTitle)).toBeInTheDocument()
+    expect(screen.queryByTestId("comparison-table")).not.toBeInTheDocument()
+    expect(screen.queryByTestId("comparison-clear")).not.toBeInTheDocument()
+    fireEvent.click(screen.getByText(strings.back))
     expect(onBack).toHaveBeenCalledTimes(1)
   })
 
-  it("shows guidance when nothing is selected, and no table", () => {
-    render(<Harness />)
-    expect(screen.getByText("No models selected")).toBeInTheDocument()
-    expect(screen.queryByTestId("comparison-table")).not.toBeInTheDocument()
-    expect(screen.getByTestId("comparison-only-differences")).toBeDisabled()
-  })
-
-  it("lists every catalog provider in the picker, enabled ones first and disabled ones labelled", () => {
-    render(<Harness />)
-    const headings = screen.getAllByText(/OpenAI|Anthropic|Google AI/)
-    expect(headings.map((h) => h.textContent)).toEqual(["OpenAI", "Anthropic", "Google AI"])
-    expect(screen.getByText("disabled")).toBeInTheDocument()
-    expect(pickerBox(GEMINI)).toBeInTheDocument()
-  })
-
-  it("is controlled: picking a model reports the new key list and the table follows", () => {
-    render(<Harness />)
-    fireEvent.click(pickerBox(GPT4O))
-    expect(onChange).toHaveBeenLastCalledWith([GPT4O])
-    expect(screen.getByTestId("comparison-column-openai:gpt-4o")).toHaveTextContent("GPT-4o")
-    expect(screen.getByTestId("comparison-count")).toHaveTextContent("1 / 4")
-    expect(row("context")).toHaveTextContent("128K")
-    expect(row("maxOutput")).toHaveTextContent("4K")
-  })
-
-  it("restores a supplied selection and ignores unknown keys instead of dropping them", () => {
-    render(<Harness initial={[GPT4O, "nope:gone", SONNET]} />)
-    expect(screen.getByTestId("comparison-column-openai:gpt-4o")).toBeInTheDocument()
-    expect(
-      screen.getByTestId("comparison-column-anthropic:claude-3-5-sonnet-20241022")
-    ).toBeInTheDocument()
-    // The count reports the stored keys, so a key that will resolve after a
-    // catalog sync still counts against the cap.
+  it("shows a model that is gone, says so, and lets it be removed", () => {
+    render(<Harness initial={[CHEAP, GONE, "removed-provider:x:1"]} />)
     expect(screen.getByTestId("comparison-count")).toHaveTextContent("3 / 4")
-    expect(onChange).not.toHaveBeenCalled()
-  })
-
-  it("groups the rows into sections", () => {
-    render(<Harness initial={[GPT4O]} />)
-    for (const section of ["limits", "capabilities", "pricing", "performance"]) {
-      expect(screen.getByTestId(`comparison-section-${section}`)).toBeInTheDocument()
-    }
-    expect(screen.getByText("Vision")).toBeInTheDocument()
-    expect(screen.getByText("Function Calling")).toBeInTheDocument()
-    expect(row("inputPrice")).toHaveTextContent("$2.50 / 1M")
-    expect(row("outputPrice")).toHaveTextContent("$10.00 / 1M")
-  })
-
-  it("renders extended pricing rows only for dimensions a model declares, dashing the others", () => {
-    render(<Harness initial={[GPT4O, MINI]} />)
-    expect(row("cacheRead")).toBeInTheDocument()
-    expect(row("cacheWrite")).toBeInTheDocument()
-    expect(screen.queryByTestId("comparison-row-batchInput")).not.toBeInTheDocument()
-    const cells = within(row("cacheRead")).getAllByRole("cell")
-    expect(cells[0]).toHaveTextContent("$0.25 / 1M")
-    expect(cells[1]).toHaveTextContent("—")
-  })
-
-  it("renders capability check/cross indicators", () => {
-    render(<Harness initial={[GPT4O]} />)
-    expect(within(row("vision")).getByTestId("capability-yes")).toBeInTheDocument()
-    expect(within(row("audio")).getByTestId("capability-no")).toBeInTheDocument()
-  })
-
-  it("marks the best value in a numeric row and never on a tie", () => {
-    render(<Harness initial={[GPT4O, SONNET]} />)
-    // Higher context wins.
-    const contextCells = within(row("context")).getAllByRole("cell")
-    expect(contextCells[1]).toHaveAttribute("data-best", "true")
-    expect(contextCells[0]).not.toHaveAttribute("data-best")
-    // Lower input price wins.
-    const priceCells = within(row("inputPrice")).getAllByRole("cell")
-    expect(priceCells[0]).toHaveAttribute("data-best", "true")
-    // Both stream: a tie has no winner, and the row does not differ.
-    const streamCells = within(row("streaming")).getAllByRole("cell")
-    expect(streamCells.some((c) => c.hasAttribute("data-best"))).toBe(false)
-    expect(row("streaming")).not.toHaveAttribute("data-differs")
-    expect(row("context")).toHaveAttribute("data-differs", "true")
-  })
-
-  it("can hide the rows the models agree on", () => {
-    render(<Harness initial={[GPT4O, SONNET]} />)
-    expect(row("streaming")).toBeInTheDocument()
-    fireEvent.click(screen.getByTestId("comparison-only-differences"))
-    expect(screen.queryByTestId("comparison-row-streaming")).not.toBeInTheDocument()
-    expect(row("context")).toBeInTheDocument()
-  })
-
-  it("says so when only-differences leaves nothing", () => {
-    // Two models that agree on everything: the fixture has none, so the
-    // pure row derivation is exercised directly.
-    const ctx = { latencyFor: () => undefined, formatPrice: String, notAvailable: "n/a" }
-    const rows = compareRows(
-      [
-        {
-          id: "x",
-          section: "limits",
-          labelKey: "x",
-          kind: "number",
-          best: "high",
-          value: () => 1,
-          format: String,
-        },
-      ],
-      [{} as never, {} as never],
-      ctx
+    const gone = screen.getByTestId(`comparison-column-${GONE}`)
+    expect(gone).toHaveTextContent("gone")
+    expect(gone).toHaveTextContent(strings.notListed)
+    expect(screen.getByTestId("comparison-column-removed-provider:x:1")).toHaveTextContent("x:1")
+    expect(screen.getByTestId(`comparison-column-${CHEAP}`)).not.toHaveTextContent(
+      strings.notListed
     )
-    expect(rows).toHaveLength(1)
-    expect(rows[0].differs).toBe(false)
-    expect(rows[0].bestIndex).toBeNull()
+
+    fireEvent.click(screen.getByTestId(`comparison-remove-${GONE}`))
+    expect(onChange).toHaveBeenLastCalledWith([CHEAP, "removed-provider:x:1"])
   })
 
-  it("removes a model from its column header and clears the whole selection", () => {
-    render(<Harness initial={[GPT4O, SONNET]} />)
-    fireEvent.click(screen.getByTestId("comparison-remove-openai:gpt-4o"))
-    expect(onChange).toHaveBeenLastCalledWith([SONNET])
+  it("offers to clear a selection that holds nothing but models that are gone", () => {
+    render(<Harness initial={[GONE]} />)
     fireEvent.click(screen.getByTestId("comparison-clear"))
     expect(onChange).toHaveBeenLastCalledWith([])
-    expect(screen.getByText("No models selected")).toBeInTheDocument()
+    expect(screen.getByText(strings.emptyTitle)).toBeInTheDocument()
   })
 
-  it("caps the selection at four and disables the picker past it", () => {
-    render(<Harness initial={[GPT4O, MINI, SONNET, GEMINI]} />)
+  it("compares a model of the user's own provider whose id holds a colon", () => {
+    render(<Harness initial={[LOCAL]} />)
+    const column = screen.getByTestId(`comparison-column-${LOCAL}`)
+    expect(column).toHaveTextContent("llama3:8b")
+    expect(column).toHaveTextContent("My relay")
+  })
+
+  it("tells what a model cannot do from what nobody knows", () => {
+    render(<Harness initial={[CHEAP, BIG, BARE]} />)
+    const [cheap, big, bare] = cells("vision")
+    expect(within(cheap).getByRole("img", { name: strings.unsupported })).toBeInTheDocument()
+    expect(within(big).getByRole("img", { name: strings.supported })).toBeInTheDocument()
+    expect(within(bare).queryByRole("img")).not.toBeInTheDocument()
+    expect(bare).toHaveTextContent(providers.modelsTab.unknown)
+    expect(texts("context")).toEqual(["128K", "1M", "unknown"])
+    // Nobody says anything about video for any of them.
+    expect(screen.queryByTestId("comparison-row-video")).not.toBeInTheDocument()
+  })
+
+  it("marks the one value that leads, and none on a tie or without a second value", () => {
+    render(<Harness initial={[CHEAP, BIG, BARE]} />)
+    expect(leads("context")).toEqual([false, true, false])
+    expect(leads("inputPrice")).toEqual([true, false, false])
+    expect(leads("maxOutput")).toEqual([false, false, false])
+    expect(leads("cacheReadPrice")).toEqual([false, false, false])
+    expect(texts("cacheReadPrice")).toEqual(["$0.025 / 1M", "unknown", "unknown"])
+  })
+
+  it("names as cheapest the model that leads the cost row", () => {
+    render(<Harness initial={[CHEAP, BIG]} />)
+    // By average price Big would be the cheaper one: 1.50 against 2.05.
+    expect(texts("estCostPer1K")).toEqual(["$0.85", "$1.05"])
+    expect(leads("estCostPer1K")).toEqual([true, false])
+    expect(screen.getByTestId("comparison-cheapest")).toHaveTextContent(
+      "Cheapest for 1,000 calls: Cheap"
+    )
+    expect(row("estCostPer1K")).toHaveTextContent("500 tokens in and 200 out per call")
+  })
+
+  it("names no cheapest model when only one has a price", () => {
+    render(<Harness initial={[CHEAP, BARE]} />)
+    expect(screen.queryByTestId("comparison-cheapest")).not.toBeInTheDocument()
+  })
+
+  it("can show only what differs", () => {
+    render(<Harness initial={[CHEAP, BIG]} />)
+    expect(row("tools")).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("comparison-only-differences"))
+    expect(screen.queryByTestId("comparison-row-tools")).not.toBeInTheDocument()
+    expect(row("vision")).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId(`comparison-remove-${BIG}`))
+    // One model differs from nothing: all of its rows are back.
+    expect(row("tools")).toBeInTheDocument()
+  })
+
+  it("says so when the models agree on everything", () => {
+    render(<Harness initial={[BARE, GONE]} />)
+    fireEvent.click(screen.getByTestId("comparison-only-differences"))
+    expect(screen.getByTestId("comparison-no-differences")).toBeInTheDocument()
+  })
+
+  it("adds a model from the shared picker, set up or not, without making it a recent choice", async () => {
+    const recordRecent = jest.spyOn(useModelPickerPreferencesStore.getState(), "recordRecent")
+    render(<Harness initial={[CHEAP]} />)
+    fireEvent.click(screen.getByTestId("comparison-add-model"))
+    fireEvent.click(await screen.findByRole("option", { name: /Big/ }))
+    expect(onChange).toHaveBeenLastCalledWith([CHEAP, BIG])
+    await Promise.resolve()
+    expect(recordRecent).not.toHaveBeenCalled()
+  })
+
+  it("stops at four models and says how to go on", () => {
+    render(<Harness initial={[CHEAP, BIG, BARE, GONE]} />)
     expect(screen.getByTestId("comparison-add-model")).toBeDisabled()
-    expect(screen.getByTestId("comparison-count")).toHaveTextContent("4 / 4")
+    expect(screen.getByText("Up to 4 models. Remove one to add another.")).toBeInTheDocument()
   })
 
-  it("reads latency from the usage stats keyed by provider:model", () => {
-    render(<Harness initial={[GPT4O, SONNET]} />)
-    const cells = within(row("latency")).getAllByRole("cell")
-    expect(cells[0]).toHaveTextContent("1.2s")
-    expect(cells[1]).toHaveTextContent("—")
-  })
+  describe("measured figures", () => {
+    const section = (id: string) => screen.queryByTestId(`comparison-section-${id}`)
 
-  it("recommends the cheapest model by average price", () => {
-    render(<Harness initial={[GPT4O, MINI]} />)
-    expect(screen.getByTestId("comparison-best-value")).toHaveTextContent("Best value: GPT-4o Mini")
+    it("shows what was recorded, and that the other model has no record", () => {
+      mockMeasured = new Map<string, ModelMeasurements>([
+        [
+          CHEAP,
+          {
+            replyTimeMs: { value: 4_200, samples: 12 },
+            replyTokensPerSecond: { value: 35, samples: 11 },
+            recentRequests: { succeeded: 9, total: 10 },
+          },
+        ],
+        [BIG, {}],
+      ])
+      render(<Harness initial={[CHEAP, BIG]} />)
+      expect(texts("replyTime")).toEqual(["4.20s12 replies", strings.notMeasured])
+      expect(texts("replySpeed")).toEqual(["35 tokens/s11 replies", strings.notMeasured])
+      expect(texts("recentRequests")).toEqual(["9 of 10", strings.notMeasured])
+      expect(section("speedTests")).toHaveTextContent(
+        "None of these models was tested in the last 30 days."
+      )
+    })
+
+    it("lets no model lead on chats, where each was asked different things", () => {
+      mockMeasured = new Map<string, ModelMeasurements>([
+        [CHEAP, { replyTimeMs: { value: 1_000, samples: 3 } }],
+        [BIG, { replyTimeMs: { value: 9_000, samples: 3 } }],
+      ])
+      render(<Harness initial={[CHEAP, BIG]} />)
+      expect(leads("replyTime")).toEqual([false, false])
+    })
+
+    it("lets a speed test lead only when both models got the same prompt", () => {
+      const test = (firstTokenMs: number, promptVersion: string): ModelMeasurements => ({
+        speedTest: {
+          firstTokenMs,
+          tokensPerSecond: 40,
+          tokensEstimated: firstTokenMs === 200,
+          runs: { succeeded: 2, total: 3 },
+          promptVersion,
+        },
+      })
+      mockMeasured = new Map([
+        [CHEAP, test(200, "v1")],
+        [BIG, test(900, "v1")],
+      ])
+      const { unmount } = render(<Harness initial={[CHEAP, BIG]} />)
+      expect(leads("firstToken")).toEqual([true, false])
+      expect(texts("testSpeed")).toEqual(["about 40 tokens/s", "40 tokens/s"])
+      expect(texts("testRuns")).toEqual(["2 of 3", "2 of 3"])
+      unmount()
+
+      mockMeasured = new Map([
+        [CHEAP, test(200, "v1")],
+        [BIG, test(900, "v2")],
+      ])
+      render(<Harness initial={[CHEAP, BIG]} />)
+      expect(leads("firstToken")).toEqual([false, false])
+    })
+
+    it("claims nothing about a model whose records are still being read", () => {
+      mockMeasured = undefined
+      const { unmount } = render(<Harness initial={[CHEAP]} />)
+      expect(section("chats")).not.toBeInTheDocument()
+      unmount()
+
+      mockMeasured = new Map([[CHEAP, { replyTimeMs: { value: 1_000, samples: 1 } }]])
+      render(<Harness initial={[CHEAP, BIG]} />)
+      expect(texts("replyTime")).toEqual(["1.00s1 replies", ""])
+    })
   })
 })

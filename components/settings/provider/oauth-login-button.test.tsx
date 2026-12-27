@@ -97,7 +97,7 @@ jest.mock("@/lib/capacitor/browser", () => ({ close: () => mockCloseCapacitorBro
 
 // Mock stores
 const mockUpdateProviderSettings = jest.fn()
-const mockState = {
+const mockState: { providerSettings: Record<string, Record<string, unknown>> } = {
   providerSettings: {
     openrouter: { apiKey: "", oauthConnected: false },
     openrouterConnected: {
@@ -122,7 +122,13 @@ jest.mock("@/stores", () => ({
   useSettingsStore: (selector: (state: Record<string, unknown>) => unknown) => {
     const state = {
       providerSettings: mockState.providerSettings,
-      updateProviderSettings: mockUpdateProviderSettings,
+      // The store works a patch function out from the stored row; so does this.
+      updateProviderSettings: (id: string, patch: unknown, ...scope: unknown[]) =>
+        mockUpdateProviderSettings(
+          id,
+          typeof patch === "function" ? patch(mockState.providerSettings[id]) : patch,
+          ...scope
+        ),
     }
     return selector(state)
   },
@@ -130,6 +136,9 @@ jest.mock("@/stores", () => ({
 
 // Mock providers
 jest.mock("@cognia/provider-types", () => ({
+  getAllProviders: () => ({
+    openrouter: { defaultBaseURL: "https://openrouter.ai/api/v1" },
+  }),
   PROVIDERS: {
     openrouter: {
       id: "openrouter",
@@ -411,6 +420,36 @@ describe("OAuthLoginButton", () => {
       )
       await deliver("cognia://provider/oauth/openrouter?code=mid-save")
       await waitFor(() => expect(screen.getByText("oauthAccountChanged")).toBeInTheDocument())
+    })
+
+    it.each([
+      [
+        "another server",
+        "https://relay.test/v1",
+        { baseURL: "", customHeaders: undefined, apiKeys: undefined },
+      ],
+      ["OpenRouter's own", "https://openrouter.ai/api/v1", {}],
+    ])("saves the vendor's key over a row that was on %s", async (_name, baseURL, reset) => {
+      const before = mockState.providerSettings.openrouter
+      mockState.providerSettings.openrouter = {
+        apiKey: "FAKE-OLD",
+        apiKeys: ["FAKE-OLD"],
+        baseURL,
+        customHeaders: { "X-Relay": "FAKE-TOKEN" },
+      }
+      try {
+        mockGetOAuthState.mockReturnValue(OWNED)
+        mockExchangeCodeForApiKey.mockResolvedValue({ apiKey: "FAKE-ISSUED" })
+        await deliver("cognia://provider/oauth/openrouter?code=reset")
+        await waitFor(() => expect(mockUpdateProviderSettings).toHaveBeenCalled())
+        const patch = mockUpdateProviderSettings.mock.calls[0][1]
+        expect(patch).toMatchObject({ apiKey: "FAKE-ISSUED", oauthConnected: true, ...reset })
+        // Nothing of the row is touched when it already was at the vendor.
+        expect("customHeaders" in patch).toBe("customHeaders" in reset)
+        expect("baseURL" in patch).toBe("baseURL" in reset)
+      } finally {
+        mockState.providerSettings.openrouter = before
+      }
     })
 
     it("keeps the pending state and shows the failure when the credential cannot be saved", async () => {

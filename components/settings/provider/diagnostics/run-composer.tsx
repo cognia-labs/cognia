@@ -4,7 +4,7 @@ import { Play, SlidersHorizontal } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { Surface } from "@/components/surface/surface"
 import { Button } from "@/components/ui/button"
-import { Input } from "@/components/ui/input"
+import { ClampedNumberInput } from "@/components/settings/common/clamped-number-input"
 import { Label } from "@/components/ui/label"
 import {
   Select,
@@ -16,6 +16,9 @@ import {
 import { Switch } from "@/components/ui/switch"
 import { Spinner } from "@/components/ui/spinner"
 import { SettingsBlock } from "@/components/settings/common/settings-block"
+import { ProviderModelField } from "@/components/settings/provider/provider-model-field"
+import type { PickableModel } from "@/components/settings/provider/managed-models"
+import type { ProviderDiagnosticCredentialId } from "@/lib/provider-diagnostics/connection"
 import type {
   ProviderDiagnosticCapability,
   ProviderDiagnosticMode,
@@ -23,25 +26,30 @@ import type {
 } from "@cognia/provider-types"
 
 export interface RunComposerProps {
+  providerId: string
+  providerName: string
   mode: ProviderDiagnosticMode
   onModeChange: (mode: ProviderDiagnosticMode) => void
   capability: ProviderDiagnosticCapability
   onCapabilityChange: (capability: ProviderDiagnosticCapability) => void
   modelId: string
   onModelIdChange: (modelId: string) => void
-  modelIds: string[]
-  credentialId: string
-  onCredentialIdChange: (credentialId: string) => void
-  /** Number of pooled keys beyond the primary credential. */
-  credentialPoolSize: number
-  endpoint: string
-  onEndpointChange: (endpoint: string) => void
+  /** What the capability can be tested with, the switched-off ones too. */
+  models: readonly PickableModel[]
+  credentialId: ProviderDiagnosticCredentialId
+  onCredentialIdChange: (credentialId: ProviderDiagnosticCredentialId) => void
+  /** What the provider can be tested with; `chat` is always one of them. */
+  credentialIds: ProviderDiagnosticCredentialId[]
+  /** `null` is the address the chosen credential belongs to. */
+  endpoint: string | null
+  onEndpointChange: (endpoint: string | null) => void
+  /** Other addresses the credential may be sent to. */
   endpointCandidates: ProviderEndpointCandidate[]
   /**
-   * A paired client does not pick the endpoint: the desktop resolves its own.
-   * The picker is replaced by a line saying so instead of an empty dropdown.
+   * A paired client picks neither: the desktop resolves its own credential and
+   * endpoint. A line saying so replaces the pickers.
    */
-  endpointResolvedByHost?: boolean
+  resolvedByHost?: boolean
   concurrency: number
   onConcurrencyChange: (concurrency: number) => void
   timeoutMs: number
@@ -51,10 +59,12 @@ export interface RunComposerProps {
   onReviewRun: () => void
   /** A job is in flight — the button spins and refuses to queue another. */
   running: boolean
-  /** Missing endpoint or (for non-probe runs) missing model. */
+  /** A run other than a probe has no model yet. */
   runDisabled: boolean
 }
 
+/** Stands for `null` in the endpoint picker, whose values must be text. */
+const CHAT_ENDPOINT = "chat"
 const MIN_CONCURRENCY = 1
 const MAX_CONCURRENCY = 5
 const MIN_TIMEOUT_MS = 1_000
@@ -66,20 +76,22 @@ const MAX_TIMEOUT_MS = 120_000
  * (`onReviewRun`), it never starts one.
  */
 export function RunComposer({
+  providerId,
+  providerName,
   mode,
   onModeChange,
   capability,
   onCapabilityChange,
   modelId,
   onModelIdChange,
-  modelIds,
+  models,
   credentialId,
   onCredentialIdChange,
-  credentialPoolSize,
+  credentialIds,
   endpoint,
   onEndpointChange,
   endpointCandidates,
-  endpointResolvedByHost = false,
+  resolvedByHost = false,
   concurrency,
   onConcurrencyChange,
   timeoutMs,
@@ -137,57 +149,77 @@ export function RunComposer({
         {/* A probe sends no prompt, so it has no model to pick. */}
         {capability !== "probe" && (
           <div className="space-y-1.5">
-            <Label>{t("composer.model")}</Label>
-            <Select value={modelId} onValueChange={onModelIdChange}>
-              <SelectTrigger>
-                <SelectValue placeholder={t("composer.selectModel")} />
-              </SelectTrigger>
-              <SelectContent>
-                {modelIds.map((id) => (
-                  <SelectItem key={id} value={id}>
-                    {id}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+            <Label htmlFor="diagnostics-model">{t("composer.model")}</Label>
+            <ProviderModelField
+              id="diagnostics-model"
+              providerId={providerId}
+              providerName={providerName}
+              models={models}
+              model={modelId}
+              label={t("composer.model")}
+              emptyLabel={t("composer.selectModel")}
+              onChange={onModelIdChange}
+            />
+            {models.every(({ origin }) => origin === "public") ? (
+              <p className="text-xs text-muted-foreground" data-testid="diagnostics-no-models">
+                {t(capability === "embedding" ? "composer.noEmbeddingModels" : "composer.noModels")}
+              </p>
+            ) : null}
           </div>
         )}
 
         <div className="grid gap-3 @md/diagnostics:grid-cols-2">
           <div className="space-y-1.5">
             <Label>{t("composer.credential")}</Label>
-            <Select value={credentialId} onValueChange={onCredentialIdChange}>
-              <SelectTrigger>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="primary">{t("composer.primaryCredential")}</SelectItem>
-                {Array.from({ length: credentialPoolSize }, (_, index) => (
-                  <SelectItem key={index} value={`pool:${index}`}>
-                    {t("composer.poolCredential", { index: index + 1 })}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-          <div className="space-y-1.5">
-            <Label>{t("composer.endpoint")}</Label>
-            {/* An empty Select rendered as a blank, unopenable box with no hint
-                of why. Say where the endpoint comes from instead. */}
-            {endpointResolvedByHost ? (
-              <p className="text-xs text-muted-foreground" data-testid="diagnostics-endpoint-host">
-                {t("composer.endpointResolvedByHost")}
-              </p>
-            ) : endpointCandidates.length === 0 ? (
-              <p className="text-xs text-muted-foreground" data-testid="diagnostics-endpoint-empty">
-                {t("composer.endpointEmpty")}
+            {resolvedByHost ? (
+              <p
+                className="text-xs text-muted-foreground"
+                data-testid="diagnostics-credential-host"
+              >
+                {t("composer.credentialResolvedByHost")}
               </p>
             ) : (
-              <Select value={endpoint} onValueChange={onEndpointChange}>
-                <SelectTrigger>
+              <Select
+                value={credentialId}
+                onValueChange={(value) =>
+                  onCredentialIdChange(value as ProviderDiagnosticCredentialId)
+                }
+              >
+                <SelectTrigger aria-label={t("composer.credential")}>
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
+                  {credentialIds.map((id) => (
+                    <SelectItem key={id} value={id}>
+                      {id === "chat"
+                        ? t("composer.chatCredential")
+                        : id === "saved"
+                          ? t("composer.savedCredential")
+                          : t("composer.poolCredential", {
+                              index: Number(id.slice("pool:".length)) + 1,
+                            })}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            )}
+          </div>
+          <div className="space-y-1.5">
+            <Label>{t("composer.endpoint")}</Label>
+            {resolvedByHost ? (
+              <p className="text-xs text-muted-foreground" data-testid="diagnostics-endpoint-host">
+                {t("composer.endpointResolvedByHost")}
+              </p>
+            ) : (
+              <Select
+                value={endpoint ?? CHAT_ENDPOINT}
+                onValueChange={(value) => onEndpointChange(value === CHAT_ENDPOINT ? null : value)}
+              >
+                <SelectTrigger aria-label={t("composer.endpoint")}>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={CHAT_ENDPOINT}>{t("composer.chatEndpoint")}</SelectItem>
                   {endpointCandidates.map((candidate) => (
                     <SelectItem key={candidate.id} value={candidate.url}>
                       {candidate.label ?? candidate.url}
@@ -202,31 +234,25 @@ export function RunComposer({
         <div className="grid gap-3 @md/diagnostics:grid-cols-2">
           <div className="space-y-1.5">
             <Label htmlFor="diagnostics-concurrency">{t("composer.concurrency")}</Label>
-            <Input
+            <ClampedNumberInput
               id="diagnostics-concurrency"
-              type="number"
+              integer
               min={MIN_CONCURRENCY}
               max={MAX_CONCURRENCY}
               value={concurrency}
-              onChange={(event) =>
-                onConcurrencyChange(
-                  Math.min(MAX_CONCURRENCY, Math.max(MIN_CONCURRENCY, Number(event.target.value)))
-                )
-              }
+              onCommit={onConcurrencyChange}
             />
           </div>
           <div className="space-y-1.5">
             <Label htmlFor="diagnostics-timeout">{t("composer.timeout")}</Label>
-            <Input
+            <ClampedNumberInput
               id="diagnostics-timeout"
-              type="number"
+              integer
               min={MIN_TIMEOUT_MS}
               max={MAX_TIMEOUT_MS}
               step={1_000}
               value={timeoutMs}
-              onChange={(event) =>
-                onTimeoutMsChange(Math.max(MIN_TIMEOUT_MS, Number(event.target.value)))
-              }
+              onCommit={onTimeoutMsChange}
             />
           </div>
         </div>

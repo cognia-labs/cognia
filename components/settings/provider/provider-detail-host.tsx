@@ -16,18 +16,26 @@
  */
 
 import dynamic from "next/dynamic"
+import { useMemo } from "react"
 import { SlidersHorizontal } from "lucide-react"
 import { useTranslations } from "next-intl"
 
 import { SettingsBlock, SettingsStack } from "@/components/settings/common/settings-block"
 import type { ProviderHealth } from "@/hooks/ai/use-provider-manager"
 import type { UseProviderSettingsResult } from "@/hooks/settings/use-provider-settings"
+import type { RowPatch } from "@/lib/settings/provider-mutations"
+import {
+  addPooledKey,
+  movePooledKey,
+  removePooledKey,
+} from "@cognia/provider-core/providers/api-key-rotation"
 import { getSchemaForProvider } from "@cognia/provider-core/providers/provider-parameter-schemas"
 import { validateBedrockConnectionSettings } from "@cognia/provider-types"
 import type { LocalModelInfo, LocalProviderName } from "@cognia/provider-types/local-provider"
 import type { PROVIDERS, CustomProviderSettings } from "@cognia/provider-types/provider"
 import type { UserProviderSettings } from "@cognia/provider-types/provider"
 
+import { DEFAULT_BEDROCK_SETTINGS } from "./bedrock-settings-fields"
 import type { TestResult } from "./connection-status-card"
 import { KeyLoginRow } from "./key-login-row"
 import { OAuthLoginButton } from "./oauth-login-button"
@@ -41,12 +49,18 @@ import { ProviderParametersTab } from "./provider-parameters-tab"
 import type { getBuiltInProviderReadiness, getCustomProviderReadiness } from "./provider-readiness"
 import { ProviderSetupChecklist } from "./provider-setup-checklist"
 import { deriveStatus, isLocalEngineConfigured } from "./provider-status-utils"
+import { useManagedModels } from "./use-managed-models"
+import { useProviderModelRefresh } from "./use-provider-model-refresh"
 import { preferLiveHealth } from "./use-provider-rows"
+import { mayCogniaPickProvider } from "@/lib/ai/routing/data-policy"
 import { getSubscriptionProvider } from "@/lib/subscription/core/provider-registry"
 import {
   resolveSubscriptionProviderName,
   useSubscriptionDisplayLocale,
 } from "@/lib/subscription/core/provider-i18n"
+import { useModelSelectionSettings } from "@/hooks/ai/use-model-settings"
+import { useRefusedCredentials } from "@/hooks/ai/use-refused-credentials"
+import { RefusedCredentialNotice } from "./refused-credential-notice"
 
 const LocalProviderSettings = dynamic(
   () => import("./local-provider-settings").then((m) => m.LocalProviderSettings),
@@ -99,17 +113,11 @@ export interface ProviderDetailHostProps {
 
   settings: UseProviderSettingsResult
   liveProviderHealth: Record<string, ProviderHealth>
-  setProviderConfig: (id: string, patch: Partial<UserProviderSettings>) => Promise<void> | void
+  setProviderConfig: (id: string, patch: RowPatch<UserProviderSettings>) => Promise<void> | void
 
-  /** Default-model options for the connect tab, static catalog plus discovered. */
-  configModelOptions: Array<{ id: string; name: string }>
-  enrichedBuiltInModels: React.ComponentProps<typeof ProviderModelsTab>["models"]
-  modelsDevLoading: boolean
   diagnosticStatusByModel: Record<string, "passed" | "failed" | "stale">
   configTestResult: TestResult | null
-  isRefreshingModels: boolean
 
-  onRefreshModels: () => void | Promise<void>
   onTestConnection: () => void | Promise<void>
   onEditCustom: () => void
   onPersistLocalModels: (models: LocalModelInfo[]) => void | Promise<void>
@@ -138,13 +146,8 @@ export function ProviderDetailHost({
   settings: s,
   liveProviderHealth,
   setProviderConfig,
-  configModelOptions,
-  enrichedBuiltInModels,
-  modelsDevLoading,
   diagnosticStatusByModel,
   configTestResult,
-  isRefreshingModels,
-  onRefreshModels,
   onTestConnection,
   onEditCustom,
   onPersistLocalModels,
@@ -155,6 +158,26 @@ export function ProviderDetailHost({
   const t = useTranslations("providers")
   const displayLocale = useSubscriptionDisplayLocale()
   const selectedSubscription = selectedId ? getSubscriptionProvider(selectedId) : undefined
+  const providerRow = isCustom ? selectedCustom : selectedSettings
+  const { models, source } = useManagedModels(selectedId, providerRow)
+  const modelIds = useMemo(
+    () => models.filter((model) => model.origin !== "public").map((model) => model.id),
+    [models]
+  )
+  const listedModels = useMemo(
+    () =>
+      models
+        .filter((model) => model.origin === "listed")
+        .map(({ id, name }) => ({
+          id,
+          name,
+          source: source.kind === "provider" ? ("discovered" as const) : ("catalog" as const),
+        })),
+    [models, source]
+  )
+  const modelRefresh = useProviderModelRefresh(selectedId)
+  const refused = useRefusedCredentials()(selectedId)
+  const autoBlocked = !mayCogniaPickProvider(selectedId, useModelSelectionSettings())
 
   // Request parameters used to be a tab of their own, holding this one
   // collapsible block. It belongs with the rest of the connection setup, so it
@@ -171,7 +194,7 @@ export function ProviderDetailHost({
         <ProviderParametersTab
           providerId={selectedId}
           settings={
-            (isCustom ? selectedCustom : selectedSettings) ?? {
+            providerRow ?? {
               providerId: selectedId,
               enabled: false,
               defaultModel: selectedBuiltIn?.defaultModel ?? selectedCustom?.defaultModel ?? "",
@@ -209,13 +232,13 @@ export function ProviderDetailHost({
               name: selectedSubscription
                 ? resolveSubscriptionProviderName(selectedSubscription, displayLocale)
                 : selectedBuiltIn.name,
-              modelCount: enrichedBuiltInModels.length,
+              modelCount: modelIds.length,
             }
           : selectedCustom
             ? {
                 id: selectedId,
                 name: selectedCustom.customName,
-                modelCount: selectedCustom.customModels?.length ?? 0,
+                modelCount: modelIds.length,
               }
             : null
       }
@@ -238,8 +261,8 @@ export function ProviderDetailHost({
               return deriveStatus(
                 (s.readinessCustomProviders?.[selectedId] ?? selectedCustom)?.apiKey,
                 (s.readinessCustomProviders?.[selectedId] ?? selectedCustom)?.baseURL,
-                effectiveTest.ok,
-                effectiveTest.outcome
+                refused ? false : effectiveTest.ok,
+                refused ? "failed" : effectiveTest.outcome
               )
             })()
           : (() => {
@@ -252,8 +275,8 @@ export function ProviderDetailHost({
               return deriveStatus(
                 (s.readinessProviderSettings?.[selectedId] ?? selectedSettings)?.apiKey,
                 (s.readinessProviderSettings?.[selectedId] ?? selectedSettings)?.baseURL,
-                effectiveTest.ok,
-                effectiveTest.outcome,
+                refused ? false : effectiveTest.ok,
+                refused ? "failed" : effectiveTest.outcome,
                 // Same configured rule as the rail row: a keyless local
                 // engine with no base URL is configured once it is enabled
                 // or verified, or the header reads "Not configured" beside
@@ -292,6 +315,7 @@ export function ProviderDetailHost({
           </div>
         ) : isCustom && selectedCustom ? (
           <div className="space-y-6">
+            <RefusedCredentialNotice providerId={selectedId} />
             {selectedReadiness && (
               <ProviderSetupChecklist
                 checklist={selectedReadiness.setupChecklist}
@@ -301,6 +325,7 @@ export function ProviderDetailHost({
             )}
             <CustomProviderInlineConfig
               cp={selectedCustom}
+              models={models}
               canTestConnection={selectedReadiness?.eligibility.testConnection.allowed}
               hasSubscriptionCredential={
                 !!s.readinessCustomProviders?.[selectedId]?.apiKey?.startsWith("subscription:")
@@ -320,6 +345,7 @@ export function ProviderDetailHost({
           </div>
         ) : selectedBuiltIn ? (
           <div className="space-y-6">
+            <RefusedCredentialNotice providerId={selectedId} />
             {selectedReadiness && (
               <ProviderSetupChecklist
                 checklist={selectedReadiness.setupChecklist}
@@ -340,7 +366,11 @@ export function ProviderDetailHost({
                       mounting them for every built-in is safe and any provider
                       that grows one picks it up for free. */}
                   <OAuthLoginButton providerId={selectedId} />
-                  <KeyLoginRow providerId={selectedId} apiKey={selectedSettings?.apiKey} />
+                  <KeyLoginRow
+                    providerId={selectedId}
+                    apiKey={selectedSettings?.apiKey}
+                    baseURL={selectedSettings?.baseURL}
+                  />
                 </>
               }
               settings={
@@ -350,16 +380,21 @@ export function ProviderDetailHost({
                   defaultModel: selectedBuiltIn.defaultModel,
                 }
               }
-              providerModels={configModelOptions}
+              providerModels={listedModels}
               providerDashboardUrl={selectedBuiltIn.dashboardUrl}
               providerDocsUrl={selectedBuiltIn.docsUrl}
               onApiKeyChange={(key) => void setProviderConfig(selectedId, { apiKey: key })}
               onBaseURLChange={(url) => void setProviderConfig(selectedId, { baseURL: url })}
-              onBedrockSettingsChange={(bedrock) =>
-                void setProviderConfig(selectedId, {
-                  bedrock,
-                  apiKey: bedrock.authMode === "api-key" ? bedrock.apiKey : undefined,
-                  baseURL: bedrock.baseURL,
+              onBedrockSettingsChange={(patch) =>
+                void setProviderConfig(selectedId, (row) => {
+                  // Every field stays across auth modes, so looking at another
+                  // mode deletes no credential.
+                  const bedrock = { ...DEFAULT_BEDROCK_SETTINGS, ...row?.bedrock, ...patch }
+                  return {
+                    bedrock,
+                    apiKey: bedrock.authMode === "api-key" ? bedrock.apiKey : undefined,
+                    baseURL: bedrock.baseURL,
+                  }
                 })
               }
               onApiProtocolChange={(protocol) =>
@@ -383,23 +418,15 @@ export function ProviderDetailHost({
               }}
               testResult={configTestResult}
               isTesting={!!s.testingProviders[selectedId]}
-              onAddApiKey={(key) => {
-                const pool = selectedSettings?.apiKeys ?? []
-                void setProviderConfig(selectedId, { apiKeys: [...pool, key] })
-              }}
-              onRemoveApiKey={(index) => {
-                const pool = selectedSettings?.apiKeys ?? []
-                void setProviderConfig(selectedId, {
-                  apiKeys: pool.filter((_, i) => i !== index),
-                })
-              }}
-              onReorderApiKeys={(from, to) => {
-                const pool = [...(selectedSettings?.apiKeys ?? [])]
-                const [moved] = pool.splice(from, 1)
-                if (moved === undefined) return
-                pool.splice(to, 0, moved)
-                void setProviderConfig(selectedId, { apiKeys: pool })
-              }}
+              onAddApiKey={(key) =>
+                void setProviderConfig(selectedId, (row) => addPooledKey(row, key))
+              }
+              onRemoveApiKey={(key) =>
+                void setProviderConfig(selectedId, (row) => removePooledKey(row, key))
+              }
+              onMoveApiKey={(key, offset) =>
+                void setProviderConfig(selectedId, (row) => movePooledKey(row, key, offset))
+              }
               onToggleRotation={(enabled) =>
                 void setProviderConfig(selectedId, { apiKeyRotationEnabled: enabled })
               }
@@ -445,29 +472,34 @@ export function ProviderDetailHost({
             }
             onModelsChange={(models) => void onPersistLocalModels(models)}
           />
-        ) : isCustom ? (
-          // The Models slot is fill-height (it owns its own scroller),
-          // so these text fallbacks bring their own padding.
-          <div className="p-4 text-sm text-muted-foreground">
-            {t("customProviderModelsManaged")}
-          </div>
-        ) : selectedBuiltIn ? (
+        ) : providerRow || selectedBuiltIn ? (
           <ProviderModelsTab
             providerId={selectedId}
-            models={enrichedBuiltInModels}
-            enabledModels={selectedSettings?.enabledModels ?? []}
-            onEnabledModelsChange={(ids) =>
-              void setProviderConfig(selectedId, { enabledModels: ids })
+            providerName={selectedName ?? selectedId}
+            models={models}
+            settings={providerRow}
+            onSettingsChange={(patch) =>
+              void (isCustom
+                ? s.updateCustomProvider(selectedId, patch)
+                : setProviderConfig(selectedId, patch))
             }
-            onRefreshModels={onRefreshModels}
-            isRefreshing={isRefreshingModels}
-            onTestConnection={onTestConnection}
-            isTesting={!!s.testingProviders[selectedId]}
-            metadataLoading={modelsDevLoading}
+            source={source}
+            refresh={modelRefresh.state}
+            onRefresh={() => void modelRefresh.refresh()}
+            onTestConnection={
+              isCustom ? () => void s.testCustomProvider(selectedId) : onTestConnection
+            }
+            isTesting={
+              isCustom ? !!s.testingCustomProviders[selectedId] : !!s.testingProviders[selectedId]
+            }
+            onEditModels={isCustom ? onEditCustom : undefined}
+            autoBlocked={autoBlocked}
             diagnosticStatusByModel={diagnosticStatusByModel}
             compare={compare}
           />
         ) : (
+          // The Models slot is fill-height (it owns its own scroller), so this
+          // text brings its own padding.
           <div className="p-4 text-sm text-muted-foreground">{t("noModelsAvailable")}</div>
         )
       }
@@ -476,11 +508,7 @@ export function ProviderDetailHost({
         <ProviderDiagnosticsTab
           providerId={selectedId}
           providerName={selectedName ?? selectedId}
-          modelIds={
-            isCustom
-              ? (selectedCustom?.customModels ?? [])
-              : enrichedBuiltInModels.map((model) => model.id)
-          }
+          models={models}
           defaultModel={selectedSettings?.defaultModel ?? selectedCustom?.defaultModel}
           connectionTest={
             isCustom

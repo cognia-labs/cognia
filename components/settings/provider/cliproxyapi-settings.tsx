@@ -2,11 +2,12 @@
 
 /**
  * CLIProxyAPI Settings Component
- * Provides UI for server configuration, WebUI access, and model management
+ * Server address, model list and a link to the WebUI. Routing, retry, quota and
+ * streaming rules belong to the server and are set in its own WebUI.
  * https://help.router-for.me
  */
 
-import { useState, useEffect, useCallback, useMemo, useRef } from "react"
+import { useState, useEffect, useCallback, useRef } from "react"
 import { useTranslations } from "next-intl"
 import { useCopy } from "@/hooks/ui/use-copy"
 import {
@@ -26,32 +27,33 @@ import {
   List,
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
-import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
-import { Switch } from "@/components/ui/switch"
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { Badge } from "@/components/ui/badge"
-import { Separator } from "@/components/ui/separator"
 import { useSettingsStore } from "@/stores"
-import type {
-  CLIProxyAPIProviderSettings,
-  ProviderModelDiscoveryEntry,
-} from "@cognia/provider-types"
-import { testConnection, getWebUIURL, getAPIURL } from "@cognia/provider-core/providers/cliproxyapi"
+import type { UserProviderSettings } from "@cognia/provider-types"
+import {
+  getServerAddress,
+  getWebUIURL,
+  testConnection,
+  withServerAddress,
+} from "@cognia/provider-core/providers/cliproxyapi"
+import { getActiveCredential, hasAnyCredential } from "@cognia/provider-core/providers/completeness"
 import { discoverCLIProxyAPIModels } from "@cognia/provider-core/providers/model-discovery"
+import { DraftInput } from "./draft-input"
 
 interface CLIProxyAPISettingsProps {
   className?: string
 }
+
+/** What a test or a model list was asked with: another address or key has its own answer. */
+function connectionOf(row: UserProviderSettings | undefined): string {
+  return JSON.stringify([row?.baseURL, row?.apiKey, row?.apiKeys, row?.apiKeyRotationEnabled])
+}
+
+type ConnectionTest = Awaited<ReturnType<typeof testConnection>>
 
 export function CLIProxyAPISettings({ className }: CLIProxyAPISettingsProps) {
   const t = useTranslations("providers")
@@ -59,20 +61,14 @@ export function CLIProxyAPISettings({ className }: CLIProxyAPISettingsProps) {
   const updateProviderSettings = useSettingsStore((state) => state.updateProviderSettings)
 
   const settings = providerSettings.cliproxyapi
-  const apiKey = settings?.apiKey
+  const baseURL = settings?.baseURL
   const enabled = settings?.enabled
-  const discoveredModels = settings?.discoveredModels
-  const cliProxyAPISettings = useMemo(
-    () => settings?.cliProxyAPISettings || {},
-    [settings?.cliProxyAPISettings]
-  )
+  const hasKey = hasAnyCredential(settings)
+  const connection = connectionOf(settings)
 
-  const [isConnectionTesting, setIsConnectionTesting] = useState(false)
-  const [connectionStatus, setConnectionStatus] = useState<
-    "connected" | "disconnected" | "error" | null
-  >(null)
-  const [connectionLatency, setConnectionLatency] = useState<number | null>(null)
-  const [connectionError, setConnectionError] = useState<string | null>(null)
+  const [test, setTest] = useState<{ connection: string; result?: ConnectionTest } | null>(null)
+  const isConnectionTesting = test?.connection === connection && !test.result
+  const testResult = test?.connection === connection ? test.result : undefined
 
   const [isModelsLoading, setIsModelsLoading] = useState(false)
   const [modelsError, setModelsError] = useState<string | null>(null)
@@ -80,129 +76,65 @@ export function CLIProxyAPISettings({ className }: CLIProxyAPISettingsProps) {
   const [isAdvancedOpen, setIsAdvancedOpen] = useState(false)
   const [isModelsOpen, setIsModelsOpen] = useState(false)
 
-  const host = cliProxyAPISettings.host || "localhost"
-  const port = cliProxyAPISettings.port || 8317
+  // The base URL is where requests go, so it alone says which server this is.
+  const address = getServerAddress(baseURL)
+  const webUIURL = getWebUIURL(baseURL)
+  const availableModels = settings?.discoveredModels ?? []
 
-  const availableModels = useMemo<ProviderModelDiscoveryEntry[]>(
-    () => discoveredModels || [],
-    [discoveredModels]
-  )
-
-  const updateCLIProxyAPISettings = useCallback(
-    (updates: Partial<CLIProxyAPIProviderSettings>) => {
-      const next = { ...cliProxyAPISettings, ...updates }
-      updateProviderSettings("cliproxyapi", {
-        cliProxyAPISettings: next,
-        // Host / port are what the user edits, but dispatch reads
-        // `baseURL` — keep the two in lock-step so changing the port here
-        // actually moves the chat traffic (before, it only moved this
-        // panel's own probes).
-        ...("host" in updates || "port" in updates
-          ? { baseURL: getAPIURL(next.host || "localhost", next.port || 8317) }
-          : {}),
-      })
-    },
-    [cliProxyAPISettings, updateProviderSettings]
-  )
+  const updateAddress = (change: Parameters<typeof withServerAddress>[1]) =>
+    updateProviderSettings("cliproxyapi", (row) => ({
+      baseURL: withServerAddress(row?.baseURL, change),
+    }))
 
   const handleTestConnection = useCallback(async () => {
+    const apiKey = getActiveCredential(settings)
     if (!apiKey) return
+    setTest({ connection })
+    const result = await testConnection(apiKey, baseURL)
+    // A test of another connection started meanwhile keeps its place.
+    setTest((current) => (current?.connection === connection ? { connection, result } : current))
+  }, [settings, connection, baseURL])
 
-    setIsConnectionTesting(true)
-    setConnectionError(null)
-
-    try {
-      const result = await testConnection(apiKey, host, port)
-
-      if (result.success) {
-        setConnectionStatus("connected")
-        setConnectionLatency(result.latency || null)
-        updateCLIProxyAPISettings({
-          connectionStatus: "connected",
-          lastHealthCheck: Date.now(),
-        })
-      } else {
-        setConnectionStatus("error")
-        setConnectionError(result.message)
-        updateCLIProxyAPISettings({
-          connectionStatus: "error",
-        })
-      }
-    } catch (error) {
-      setConnectionStatus("error")
-      setConnectionError(error instanceof Error ? error.message : t("connectionFailed"))
-      updateCLIProxyAPISettings({
-        connectionStatus: "error",
-      })
-    } finally {
-      setIsConnectionTesting(false)
-    }
-  }, [apiKey, host, port, updateCLIProxyAPISettings, t])
-
-  const handleFetchModels = useCallback(async () => {
+  const handleFetchModels = async () => {
+    const apiKey = getActiveCredential(settings)
     if (!apiKey) return
 
     setIsModelsLoading(true)
     setModelsError(null)
 
     try {
-      const models = await discoverCLIProxyAPIModels({
-        apiKey,
-        host,
-        port,
-      })
-      const fetchedAt = Date.now()
-      updateProviderSettings("cliproxyapi", {
-        discoveredModels: models,
-        discoveredModelsLastFetched: fetchedAt,
-        cliProxyAPISettings: {
-          ...cliProxyAPISettings,
-          availableModels: models.map((m) => m.id),
-          modelsLastFetched: fetchedAt,
-        },
-      })
+      const models = await discoverCLIProxyAPIModels({ apiKey, baseURL })
+      await updateProviderSettings("cliproxyapi", (row) =>
+        connectionOf(row) === connection
+          ? { discoveredModels: models, discoveredModelsLastFetched: Date.now() }
+          : null
+      )
     } catch (error) {
       setModelsError(error instanceof Error ? error.message : t("fetchModelsFailed"))
     } finally {
       setIsModelsLoading(false)
     }
-  }, [cliProxyAPISettings, host, port, apiKey, updateProviderSettings, t])
-
-  const handleOpenWebUI = useCallback(() => {
-    const url = getWebUIURL(host, port)
-    window.open(url, "_blank", "noopener,noreferrer")
-    updateCLIProxyAPISettings({
-      webUIEnabled: true,
-      webUILastOpened: Date.now(),
-    })
-  }, [host, port, updateCLIProxyAPISettings])
+  }
 
   const { copied: copiedUrl, copy: copyApiUrl } = useCopy({
     resetMs: 2000,
     scope: "settings.provider",
   })
 
-  const handleCopyAPIUrl = useCallback(() => {
-    const url = getAPIURL(host, port)
-    void copyApiUrl(url)
-  }, [copyApiUrl, host, port])
-
-  // Auto-test when the connection INPUTS change (key / host / port / enabled).
-  // The handler is read through a ref: it depends on the settings object,
-  // and the test itself writes `lastHealthCheck` into that object, so listing
-  // it as a dependency re-armed this effect after every write — an infinite
-  // test → write → test loop while the provider was enabled with a key.
+  // Test again when the address or the key changes. The handler is read
+  // through a ref: it also changes with every other field of the row, and
+  // those say nothing about the connection.
   const handleTestConnectionRef = useRef(handleTestConnection)
   useEffect(() => {
     handleTestConnectionRef.current = handleTestConnection
   }, [handleTestConnection])
   useEffect(() => {
-    if (!apiKey || !enabled) return
+    if (!hasKey || !enabled) return
     const timer = setTimeout(() => {
       void handleTestConnectionRef.current()
     }, 300)
     return () => clearTimeout(timer)
-  }, [apiKey, enabled, host, port])
+  }, [connection, hasKey, enabled])
 
   if (!enabled) {
     return null
@@ -217,13 +149,13 @@ export function CLIProxyAPISettings({ className }: CLIProxyAPISettingsProps) {
             <div className="flex items-center gap-2">
               <Server className="h-4 w-4 text-blue-500" />
               <CardTitle className="text-sm">{t("serverStatus")}</CardTitle>
-              {connectionStatus === "connected" && (
+              {testResult?.success && (
                 <Badge variant="success" className="text-xs">
                   <Check className="h-3 w-3 mr-1" />
                   {t("connected")}
                 </Badge>
               )}
-              {connectionStatus === "error" && (
+              {testResult?.success === false && (
                 <Badge variant="destructive" className="text-xs">
                   <AlertCircle className="h-3 w-3 mr-1" />
                   {t("status.error")}
@@ -233,8 +165,8 @@ export function CLIProxyAPISettings({ className }: CLIProxyAPISettingsProps) {
             <Button
               variant="ghost"
               size="sm"
-              onClick={handleTestConnection}
-              disabled={isConnectionTesting || !settings?.apiKey}
+              onClick={() => void handleTestConnection()}
+              disabled={isConnectionTesting || !hasKey}
             >
               {isConnectionTesting ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
@@ -245,18 +177,18 @@ export function CLIProxyAPISettings({ className }: CLIProxyAPISettingsProps) {
           </div>
         </CardHeader>
         <CardContent className="py-2">
-          {connectionError ? (
+          {testResult?.success === false ? (
             <div className="flex items-center gap-2 text-sm text-destructive">
               <AlertCircle className="h-4 w-4" />
-              {connectionError}
+              {testResult.message}
             </div>
-          ) : connectionStatus === "connected" ? (
+          ) : testResult?.success && address ? (
             <div className="grid grid-cols-2 gap-4 text-sm">
               <div>
                 <p className="text-muted-foreground">{t("endpoint")}</p>
                 <div className="flex items-center gap-2">
                   <code className="text-xs bg-muted px-1.5 py-0.5 rounded">
-                    {host}:{port}
+                    {address.host}:{address.port}
                   </code>
                   <Tooltip>
                     <TooltipTrigger asChild>
@@ -264,7 +196,7 @@ export function CLIProxyAPISettings({ className }: CLIProxyAPISettingsProps) {
                         variant="ghost"
                         size="icon"
                         className="h-6 w-6"
-                        onClick={handleCopyAPIUrl}
+                        onClick={() => void copyApiUrl(withServerAddress(baseURL, {}))}
                       >
                         {copiedUrl ? (
                           <Check className="h-3 w-3 text-green-500" />
@@ -277,10 +209,10 @@ export function CLIProxyAPISettings({ className }: CLIProxyAPISettingsProps) {
                   </Tooltip>
                 </div>
               </div>
-              {connectionLatency && (
+              {Boolean(testResult.latency) && (
                 <div>
                   <p className="text-muted-foreground">{t("latency")}</p>
-                  <p className="font-medium text-green-600">{connectionLatency}ms</p>
+                  <p className="font-medium text-green-600">{testResult.latency}ms</p>
                 </div>
               )}
             </div>
@@ -293,7 +225,7 @@ export function CLIProxyAPISettings({ className }: CLIProxyAPISettingsProps) {
       {/* WebUI Access Card */}
       <Card className="mb-4">
         <CardHeader className="py-3">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <LayoutDashboard className="h-4 w-4 text-purple-500" />
               <CardTitle className="text-sm">{t("managementWebUI")}</CardTitle>
@@ -301,8 +233,8 @@ export function CLIProxyAPISettings({ className }: CLIProxyAPISettingsProps) {
             <Button
               variant="outline"
               size="sm"
-              onClick={handleOpenWebUI}
-              disabled={connectionStatus !== "connected"}
+              onClick={() => webUIURL && window.open(webUIURL, "_blank", "noopener,noreferrer")}
+              disabled={!testResult?.success}
             >
               <ExternalLink className="h-4 w-4 mr-2" />
               {t("openWebUI")}
@@ -310,19 +242,21 @@ export function CLIProxyAPISettings({ className }: CLIProxyAPISettingsProps) {
           </div>
           <CardDescription className="text-xs">{t("webUIDescription")}</CardDescription>
         </CardHeader>
-        <CardContent className="py-2">
-          <div className="flex items-center gap-2 text-xs text-muted-foreground">
-            <Globe className="h-3 w-3" />
-            <a
-              href={getWebUIURL(host, port)}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-primary hover:underline"
-            >
-              {getWebUIURL(host, port)}
-            </a>
-          </div>
-        </CardContent>
+        {webUIURL && (
+          <CardContent className="py-2">
+            <div className="flex items-center gap-2 text-xs text-muted-foreground">
+              <Globe className="h-3 w-3" />
+              <a
+                href={webUIURL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-primary hover:underline"
+              >
+                {webUIURL}
+              </a>
+            </div>
+          </CardContent>
+        )}
       </Card>
 
       {/* Available Models Section */}
@@ -346,9 +280,9 @@ export function CLIProxyAPISettings({ className }: CLIProxyAPISettingsProps) {
                     size="sm"
                     onClick={(e) => {
                       e.stopPropagation()
-                      handleFetchModels()
+                      void handleFetchModels()
                     }}
-                    disabled={isModelsLoading || !settings?.apiKey}
+                    disabled={isModelsLoading || !hasKey}
                   >
                     {isModelsLoading ? (
                       <Loader2 className="h-4 w-4 animate-spin" />
@@ -429,188 +363,29 @@ export function CLIProxyAPISettings({ className }: CLIProxyAPISettingsProps) {
                   <Label htmlFor="cliproxy-host" className="text-xs">
                     {t("host")}
                   </Label>
-                  <Input
+                  <DraftInput
                     id="cliproxy-host"
+                    identity="cliproxy-host"
                     placeholder={
                       /* i18n-exempt: the loopback hostname, identical in every language */ "localhost"
                     }
-                    value={cliProxyAPISettings.host || ""}
-                    onChange={(e) =>
-                      updateCLIProxyAPISettings({ host: e.target.value || "localhost" })
-                    }
+                    value={address?.host ?? ""}
+                    onCommit={(host) => void updateAddress({ host: host.trim() || "localhost" })}
                   />
                 </div>
                 <div className="space-y-2">
                   <Label htmlFor="cliproxy-port" className="text-xs">
                     {t("port")}
                   </Label>
-                  <Input
+                  <DraftInput
                     id="cliproxy-port"
+                    identity="cliproxy-port"
                     type="number"
                     placeholder="8317"
-                    value={cliProxyAPISettings.port || ""}
-                    onChange={(e) =>
-                      updateCLIProxyAPISettings({ port: parseInt(e.target.value) || 8317 })
-                    }
+                    value={address ? String(address.port) : ""}
+                    onCommit={(port) => void updateAddress({ port: parseInt(port) || 8317 })}
                   />
                 </div>
-              </div>
-
-              <Separator />
-
-              {/* Routing Strategy */}
-              <div className="space-y-2">
-                <Label htmlFor="routing-strategy" className="text-xs">
-                  {t("routingStrategy")}
-                </Label>
-                <Select
-                  value={cliProxyAPISettings.routingStrategy || "round-robin"}
-                  onValueChange={(value) =>
-                    updateCLIProxyAPISettings({
-                      routingStrategy: value as "round-robin" | "fill-first",
-                    })
-                  }
-                >
-                  <SelectTrigger id="routing-strategy">
-                    <SelectValue placeholder={t("selectStrategy")} />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="round-robin">{t("roundRobin")}</SelectItem>
-                    <SelectItem value="fill-first">{t("fillFirst")}</SelectItem>
-                  </SelectContent>
-                </Select>
-                <p className="text-xs text-muted-foreground">{t("routingHint")}</p>
-              </div>
-
-              <Separator />
-
-              {/* Retry Settings */}
-              <div className="grid grid-cols-2 gap-4">
-                <div className="space-y-2">
-                  <Label htmlFor="request-retry" className="text-xs">
-                    {t("requestRetries")}
-                  </Label>
-                  <Input
-                    id="request-retry"
-                    type="number"
-                    placeholder="3"
-                    value={cliProxyAPISettings.requestRetry || ""}
-                    onChange={(e) =>
-                      updateCLIProxyAPISettings({ requestRetry: parseInt(e.target.value) || 3 })
-                    }
-                  />
-                </div>
-                <div className="space-y-2">
-                  <Label htmlFor="max-retry-interval" className="text-xs">
-                    {t("maxRetryInterval")}
-                  </Label>
-                  <Input
-                    id="max-retry-interval"
-                    type="number"
-                    placeholder="30"
-                    value={cliProxyAPISettings.maxRetryInterval || ""}
-                    onChange={(e) =>
-                      updateCLIProxyAPISettings({
-                        maxRetryInterval: parseInt(e.target.value) || 30,
-                      })
-                    }
-                  />
-                </div>
-              </div>
-
-              <Separator />
-
-              {/* Quota Exceeded Behavior */}
-              <div className="space-y-3">
-                <Label className="text-xs font-medium">{t("quotaExceeded")}</Label>
-                <div className="flex items-center justify-between">
-                  <div>
-                    <Label htmlFor="switch-project" className="text-xs">
-                      {t("autoSwitchProject")}
-                    </Label>
-                    <p className="text-xs text-muted-foreground">{t("routingHint")}</p>
-                  </div>
-                  <Switch
-                    id="switch-project"
-                    checked={cliProxyAPISettings.quotaExceededSwitchProject ?? true}
-                    onCheckedChange={(checked) =>
-                      updateCLIProxyAPISettings({ quotaExceededSwitchProject: checked })
-                    }
-                  />
-                </div>
-                <div className="flex items-center justify-between">
-                  <div>
-                    <Label htmlFor="switch-preview" className="text-xs">
-                      {t("autoSwitchPreview")}
-                    </Label>
-                    <p className="text-xs text-muted-foreground">{t("routingHint")}</p>
-                  </div>
-                  <Switch
-                    id="switch-preview"
-                    checked={cliProxyAPISettings.quotaExceededSwitchPreviewModel ?? true}
-                    onCheckedChange={(checked) =>
-                      updateCLIProxyAPISettings({ quotaExceededSwitchPreviewModel: checked })
-                    }
-                  />
-                </div>
-              </div>
-
-              <Separator />
-
-              {/* Streaming Settings */}
-              <div className="grid grid-cols-2 gap-4">
-                <div className="space-y-2">
-                  <Label htmlFor="keepalive-seconds" className="text-xs">
-                    {t("keepaliveInterval")}
-                  </Label>
-                  <Input
-                    id="keepalive-seconds"
-                    type="number"
-                    placeholder="15"
-                    value={cliProxyAPISettings.streamingKeepaliveSeconds || ""}
-                    onChange={(e) =>
-                      updateCLIProxyAPISettings({
-                        streamingKeepaliveSeconds: parseInt(e.target.value) || 0,
-                      })
-                    }
-                  />
-                </div>
-                <div className="space-y-2">
-                  <Label htmlFor="bootstrap-retries" className="text-xs">
-                    {t("bootstrapRetries")}
-                  </Label>
-                  <Input
-                    id="bootstrap-retries"
-                    type="number"
-                    placeholder="1"
-                    value={cliProxyAPISettings.streamingBootstrapRetries || ""}
-                    onChange={(e) =>
-                      updateCLIProxyAPISettings({
-                        streamingBootstrapRetries: parseInt(e.target.value) || 0,
-                      })
-                    }
-                  />
-                </div>
-              </div>
-
-              <Separator />
-
-              {/* Management Key */}
-              <div className="space-y-2">
-                <Label htmlFor="management-key" className="text-xs">
-                  {t("managementKey")}
-                </Label>
-                <Input
-                  id="management-key"
-                  type="password"
-                  placeholder={t("managementKeyPlaceholder")}
-                  value={cliProxyAPISettings.managementKey || ""}
-                  onChange={(e) => updateCLIProxyAPISettings({ managementKey: e.target.value })}
-                  autoComplete="new-password"
-                  data-lpignore="true"
-                  data-form-type="other"
-                />
-                <p className="text-xs text-muted-foreground">{t("managementKeyHint")}</p>
               </div>
 
               {/* Documentation Link */}

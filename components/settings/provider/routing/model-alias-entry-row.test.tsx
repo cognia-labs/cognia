@@ -1,5 +1,6 @@
 import { fireEvent, render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
+import { mountWindowedRows } from "@/lib/testing/windowed-rows"
 import { ModelAliasEntryRow } from "./model-alias-entry-row"
 import type { ModelMappingEntry } from "@cognia/provider-types/model-mapping"
 
@@ -7,7 +8,12 @@ const stateRef: { current: Record<string, unknown> } = {
   current: {
     settings: {
       providerSettings: {
-        openai: { providerId: "openai", enabled: true, enabledModels: ["gpt-4o-mini"] },
+        openai: {
+          providerId: "openai",
+          enabled: true,
+          apiKey: "k",
+          enabledModels: ["gpt-4o-mini"],
+        },
       },
       customProviders: [],
     },
@@ -17,6 +23,8 @@ const stateRef: { current: Record<string, unknown> } = {
 jest.mock("@/stores/settings", () => ({
   useSettingsStore: (selector: (state: unknown) => unknown) => selector(stateRef.current),
 }))
+
+mountWindowedRows()
 
 const entry: ModelMappingEntry = { providerId: "openai", modelId: "gpt-4o-mini" }
 
@@ -36,6 +44,23 @@ function renderRow(over: Partial<Parameters<typeof ModelAliasEntryRow>[0]> = {})
 }
 
 describe("ModelAliasEntryRow", () => {
+  it("names the provider too, so two entries for one model can be told apart", () => {
+    renderRow()
+    renderRow({ index: 1, entry: { providerId: "azure", modelId: "gpt-4o-mini" } })
+    const names = screen
+      .getAllByRole("button", { name: /^Provider and model/ })
+      .map((button) => button.textContent)
+    expect(names[0]).toMatch(/· OpenAI$/)
+    expect(names[1]).toMatch(/· Azure/)
+  })
+
+  // jsdom has no layout: these classes are what keeps a 360 px dialog from
+  // pushing the controls out of its right side.
+  it("puts the controls on a line of their own on a phone", () => {
+    renderRow()
+    expect(screen.getByTestId("alias-entry-0")).toHaveClass("flex-wrap", "sm:flex-nowrap")
+  })
+
   it("hides the weight input for priority distribution and shows it for weighted", () => {
     renderRow({ showWeight: false })
     expect(screen.queryByLabelText("Weight")).not.toBeInTheDocument()
@@ -80,8 +105,8 @@ describe("ModelAliasEntryRow", () => {
   it("selecting a model through the picker propagates both ids", async () => {
     const user = userEvent.setup()
     const props = renderRow()
-    await user.click(screen.getByRole("button", { name: "Provider and model" }))
-    await user.click(await screen.findByText("gpt-4o-mini"))
+    await user.click(screen.getByRole("button", { name: /^Provider and model/ }))
+    await user.click(await screen.findByRole("option", { name: /gpt-4o-mini/ }))
     expect(props.onChange).toHaveBeenCalledWith(
       expect.objectContaining({ providerId: "openai", modelId: "gpt-4o-mini" })
     )

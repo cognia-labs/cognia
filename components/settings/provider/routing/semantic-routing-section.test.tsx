@@ -8,15 +8,17 @@ jest.mock("next-intl", () => ({
   useTranslations: () => (key: string) => key,
 }))
 
-const saveMock = jest.fn(async () => undefined)
+const saveMock = jest.fn()
 let settingsState: Record<string, unknown> = {}
 jest.mock("@/stores/settings", () => ({
   useSettingsStore: (selector: (s: Record<string, unknown>) => unknown) =>
-    selector({ settings: settingsState, save: saveMock }),
+    selector({
+      settings: settingsState,
+      save: (edit: unknown) => saveMock(typeof edit === "function" ? edit(settingsState) : edit),
+    }),
 }))
 
 import { SemanticRoutingSection } from "./semantic-routing-section"
-import { DifficultyRoutingSection } from "./difficulty-routing-section"
 
 beforeEach(() => {
   saveMock.mockClear()
@@ -46,74 +48,22 @@ describe("SemanticRoutingSection", () => {
     }
     render(<SemanticRoutingSection />)
     fireEvent.change(screen.getByLabelText("topK"), { target: { value: "5" } })
+    fireEvent.blur(screen.getByLabelText("topK"))
     expect(saveMock).toHaveBeenCalledWith({
       semanticToolRouting: expect.objectContaining({ topK: 5 }),
     })
     fireEvent.change(screen.getByLabelText("pinnedTools"), {
-      target: { value: "alpha, beta , ,gamma" },
+      target: { value: "alpha, beta , ，gamma" },
     })
+    fireEvent.blur(screen.getByLabelText("pinnedTools"))
     expect(saveMock).toHaveBeenCalledWith({
       semanticToolRouting: expect.objectContaining({ pinnedTools: ["alpha", "beta", "gamma"] }),
     })
-    // Out-of-range threshold is ignored.
+    // A threshold outside the range is stored as the nearest one inside it.
     fireEvent.change(screen.getByLabelText("threshold"), { target: { value: "7" } })
-    expect(saveMock).not.toHaveBeenCalledWith({
-      semanticToolRouting: expect.objectContaining({ threshold: 7 }),
-    })
-  })
-})
-
-describe("DifficultyRoutingSection", () => {
-  it("toggles enabled and persists the model pair", () => {
-    settingsState = { difficultyRouting: { enabled: true, threshold: 0.5 } }
-    render(<DifficultyRoutingSection />)
-    fireEvent.change(
-      screen.getByLabelText("providerId", { selector: "#difficulty-weak-provider" }),
-      {
-        target: { value: "openai" },
-      }
-    )
-    expect(saveMock).toHaveBeenCalledWith({
-      difficultyRouting: expect.objectContaining({
-        weakModel: { providerId: "openai", modelId: "" },
-      }),
-    })
-    fireEvent.change(screen.getByLabelText("modelId", { selector: "#difficulty-strong-model" }), {
-      target: { value: "claude-opus" },
-    })
-    expect(saveMock).toHaveBeenCalledWith({
-      difficultyRouting: expect.objectContaining({
-        strongModel: { providerId: "", modelId: "claude-opus" },
-      }),
-    })
-  })
-
-  it("clearing both halves of a pair stores undefined", () => {
-    settingsState = {
-      difficultyRouting: {
-        enabled: true,
-        threshold: 0.5,
-        weakModel: { providerId: "openai", modelId: "" },
-      },
-    }
-    render(<DifficultyRoutingSection />)
-    fireEvent.change(
-      screen.getByLabelText("providerId", { selector: "#difficulty-weak-provider" }),
-      {
-        target: { value: "" },
-      }
-    )
-    expect(saveMock).toHaveBeenCalledWith({
-      difficultyRouting: expect.objectContaining({ weakModel: undefined }),
-    })
-  })
-
-  it("persists the threshold within range only", () => {
-    settingsState = { difficultyRouting: { enabled: true, threshold: 0.5 } }
-    render(<DifficultyRoutingSection />)
-    fireEvent.change(screen.getByLabelText("threshold"), { target: { value: "0.8" } })
-    expect(saveMock).toHaveBeenCalledWith({
-      difficultyRouting: expect.objectContaining({ threshold: 0.8 }),
+    fireEvent.blur(screen.getByLabelText("threshold"))
+    expect(saveMock).toHaveBeenLastCalledWith({
+      semanticToolRouting: expect.objectContaining({ threshold: 1 }),
     })
   })
 })

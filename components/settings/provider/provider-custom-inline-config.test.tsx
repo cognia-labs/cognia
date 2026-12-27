@@ -7,9 +7,17 @@ import userEvent from "@testing-library/user-event"
 
 import type { CustomProviderSettings } from "@cognia/provider-types/provider"
 
+import { mountWindowedRows } from "@/lib/testing/windowed-rows"
+
+import { listManagedModels } from "./managed-models"
 import { CustomProviderInlineConfig } from "./provider-custom-inline-config"
 
 jest.mock("next-intl", () => ({ useTranslations: () => (key: string) => key }))
+jest.mock("@/lib/runtime/standalone-mode", () => ({
+  ...jest.requireActual("@/lib/runtime/standalone-mode"),
+  isStandaloneChatMode: () => true,
+}))
+mountWindowedRows()
 
 // The real gate takes the reveal callback and runs it only when biometrics
 // allow (or are not required). `allowReveal` stands in for that decision.
@@ -35,6 +43,7 @@ function makeProvider(over: Partial<CustomProviderSettings> = {}): CustomProvide
 
 const noop = () => {}
 const baseProps = {
+  models: [],
   onApiKeyChange: noop,
   onBaseURLChange: noop,
   onDefaultModelChange: noop,
@@ -184,24 +193,50 @@ describe("CustomProviderInlineConfig", () => {
     expect(revealSecret).toHaveBeenCalledTimes(1)
   })
 
-  it("offers a default-model picker once the provider lists models", () => {
-    render(
-      <CustomProviderInlineConfig
-        cp={makeProvider({
-          customModels: ["gpt-4.1", "o3"],
-          customModelMetadata: { "gpt-4.1": { name: "GPT-4.1" } },
-        } as unknown as Partial<CustomProviderSettings>)}
-        {...baseProps}
-      />
-    )
-    expect(screen.getByRole("combobox", { name: "defaultModel" })).toBeInTheDocument()
-  })
+  describe("the default model", () => {
+    const show = (over: Partial<CustomProviderSettings>) => {
+      const cp = makeProvider({ isCustom: true, ...over } as Partial<CustomProviderSettings>)
+      const onDefaultModelChange = jest.fn()
+      render(
+        <CustomProviderInlineConfig
+          cp={cp}
+          {...baseProps}
+          models={listManagedModels(cp.id, cp)}
+          onDefaultModelChange={onDefaultModelChange}
+        />
+      )
+      return onDefaultModelChange
+    }
+    const field = () => screen.queryByRole("button", { name: /^defaultModel/ })
+    const options = async () => {
+      await userEvent.click(field()!)
+      return screen.getAllByRole("option").map((row) => row.textContent)
+    }
 
-  // A custom provider with no discovered models has nothing to choose from, so
-  // the block is absent rather than an empty dropdown.
-  it("hides the default-model block when the provider lists no models", () => {
-    render(<CustomProviderInlineConfig cp={makeProvider({ customModels: [] })} {...baseProps} />)
-    expect(screen.queryByRole("combobox", { name: "defaultModel" })).not.toBeInTheDocument()
+    it("can be any model the Models tab lists, typed or fetched", async () => {
+      const onDefaultModelChange = show({
+        defaultModel: "alpha-1",
+        customModels: ["typed-1"],
+        discoveredModels: [{ id: "alpha-1", name: "Alpha 1" }, { id: "alpha-2" }],
+      })
+      expect(field()).toHaveTextContent("Alpha 1")
+      expect(await options()).toHaveLength(3)
+      await userEvent.click(screen.getByText("alpha-2"))
+      expect(onDefaultModelChange).toHaveBeenCalledWith("alpha-2")
+    })
+
+    it("shows the saved one also when the provider no longer lists it", async () => {
+      show({ defaultModel: "gone", discoveredModels: [{ id: "alpha-1" }] })
+      expect(field()).toHaveTextContent("gone")
+      expect(await options()).toHaveLength(2)
+      expect(screen.getByRole("option", { selected: true })).toHaveTextContent("gone")
+    })
+
+    // Nothing to choose from yet, so the block is absent rather than an empty list.
+    it("is not asked for while the provider lists no models", () => {
+      show({ customModels: [] })
+      expect(field()).toBeNull()
+    })
   })
 })
 

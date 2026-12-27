@@ -11,7 +11,11 @@ const stateRef: { current: { settings: { routingConfig: RoutingConfig } } } = {
 
 jest.mock("@/stores/settings", () => ({
   useSettingsStore: (selector: (state: unknown) => unknown) =>
-    selector({ ...stateRef.current, setRoutingConfig }),
+    selector({
+      ...stateRef.current,
+      setRoutingConfig: (edit: (current: RoutingConfig) => unknown) =>
+        setRoutingConfig(edit(stateRef.current.settings.routingConfig)),
+    }),
 }))
 
 function withConfig(patch: Partial<RoutingConfig>) {
@@ -87,6 +91,7 @@ describe("ReliabilitySection", () => {
     // Single change event with the full value (the mocked store never
     // re-renders, so per-keystroke typing would accumulate digits).
     fireEvent.change(pct, { target: { value: "75" } })
+    fireEvent.blur(pct)
     expect(setRoutingConfig).toHaveBeenLastCalledWith({
       circuitBreaker: expect.objectContaining({ failureRateThreshold: 0.75 }),
     })
@@ -99,14 +104,17 @@ describe("ReliabilitySection", () => {
     const threshold = screen.getByLabelText("Failure threshold")
     expect(threshold).toHaveValue(5) // DEFAULT_CIRCUIT_BREAKER_CONFIG.failureThreshold
     fireEvent.change(threshold, { target: { value: "3" } })
+    fireEvent.blur(threshold)
     expect(setRoutingConfig).toHaveBeenLastCalledWith({
       circuitBreaker: expect.objectContaining({ failureThreshold: 3 }),
     })
     fireEvent.change(screen.getByLabelText("Cooldown (ms)"), { target: { value: "60000" } })
+    fireEvent.blur(screen.getByLabelText("Cooldown (ms)"))
     expect(setRoutingConfig).toHaveBeenLastCalledWith({
       circuitBreaker: expect.objectContaining({ cooldownMs: 60000 }),
     })
     fireEvent.change(screen.getByLabelText("Max cooldown (ms)"), { target: { value: "120000" } })
+    fireEvent.blur(screen.getByLabelText("Max cooldown (ms)"))
     expect(setRoutingConfig).toHaveBeenLastCalledWith({
       circuitBreaker: expect.objectContaining({ maxCooldownMs: 120000 }),
     })

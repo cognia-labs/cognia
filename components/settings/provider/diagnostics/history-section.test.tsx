@@ -16,7 +16,7 @@ function sample(overrides: Partial<ProviderDiagnosticSample> = {}): ProviderDiag
     targetId: "t1",
     providerId: "openai",
     capability: "text-generation",
-    credentialFingerprint: "credential:openai:primary",
+    credentialFingerprint: "credential:openai:key:0123456789abcdef",
     endpoint: "https://api.openai.com/v1",
     startedAt: 1_700_000_000_000,
     status: "completed",
@@ -54,6 +54,7 @@ describe("HistorySection", () => {
     renderOpen()
     expect(screen.getByText("gpt-5 · https://api.openai.com/v1")).toBeInTheDocument()
     expect(screen.getByText("800 ms")).toBeInTheDocument()
+    expect(screen.getByText(/text-generation · key:\{"name":"012345"\}/)).toBeInTheDocument()
   })
 
   it("shows the empty state instead of an empty chart", () => {

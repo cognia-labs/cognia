@@ -43,8 +43,8 @@ jest.mock("@/lib/subscription/anthropic/discovery", () => ({
     d.accessToken.trim() && d.refreshToken.trim() ? { mode: "subscription" } : null,
 }))
 const activateMock = jest.fn()
-jest.mock("@/lib/subscription/core/transport", () => ({
-  setActiveAccount: (...args: unknown[]) => activateMock(...args),
+jest.mock("@/lib/subscription/core/account-lifecycle", () => ({
+  activateProviderAccount: (...args: unknown[]) => activateMock(...args),
 }))
 jest.mock("@/components/settings/subscription/add-account-dialog/anthropic", () => ({
   AnthropicAddAccountDialog: ({

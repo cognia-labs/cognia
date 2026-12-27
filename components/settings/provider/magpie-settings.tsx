@@ -7,23 +7,20 @@ import { SettingsAlert, SettingsCard } from "@/components/settings/common/settin
 import { discoverLocalMagpie } from "@/lib/magpie/client"
 import { MAGPIE_APP_KEY } from "@cognia/provider-core/providers/magpie"
 import type { UserProviderSettings } from "@cognia/provider-types/provider"
+import type { RowPatch } from "@/lib/settings/provider-mutations"
 
 export function MagpieSettings({
   settings,
   onSave,
 }: {
   settings?: UserProviderSettings
-  onSave: (patch: Partial<UserProviderSettings>) => Promise<void> | void
+  onSave: (patch: RowPatch<UserProviderSettings>) => Promise<void> | void
 }) {
   const t = useTranslations("providers.magpie")
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [version, setVersion] = useState<string | null>(null)
   const pending = useRef<AbortController | null>(null)
-  const currentSettings = useRef(settings)
-  useEffect(() => {
-    currentSettings.current = settings
-  }, [settings])
   useEffect(() => () => pending.current?.abort(), [])
 
   const discover = async () => {
@@ -35,20 +32,27 @@ export function MagpieSettings({
     setVersion(null)
     try {
       const result = await discoverLocalMagpie(controller.signal)
-      if (controller.signal.aborted || currentSettings.current !== settings) return
-      const defaultModel = result.models.some((m) => m.id === settings?.defaultModel)
-        ? settings?.defaultModel
-        : result.models[0]?.id
-      await onSave({
-        baseURL: result.baseURL,
-        apiKey: MAGPIE_APP_KEY,
-        enabled: result.models.length > 0,
-        discoveredModels: result.models,
-        discoveredModelsLastFetched: Date.now(),
-        defaultModel,
-        enabledModels: undefined,
+      if (controller.signal.aborted) return
+      const first = result.models[0]?.id
+      let written = false
+      await onSave((row) => {
+        // An address or key typed while this ran is the user's.
+        if (row?.baseURL !== settings?.baseURL || row?.apiKey !== settings?.apiKey) return null
+        written = true
+        return {
+          baseURL: result.baseURL,
+          apiKey: MAGPIE_APP_KEY,
+          discoveredModels: result.models,
+          discoveredModelsLastFetched: Date.now(),
+          ...(first ? { enabled: true } : {}),
+          // The own default is part of the chosen models, so one is set only
+          // for a provider that has neither.
+          ...(first && !row?.defaultModel && !row?.enabledModels?.length
+            ? { defaultModel: first }
+            : {}),
+        }
       })
-      if (!controller.signal.aborted) setVersion(result.version)
+      if (written && !controller.signal.aborted) setVersion(result.version)
     } catch (cause) {
       if (!controller.signal.aborted)
         setError(cause instanceof Error ? cause.message : String(cause))

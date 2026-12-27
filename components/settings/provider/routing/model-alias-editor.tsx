@@ -7,6 +7,7 @@ import { useState } from "react"
 import { useTranslations } from "next-intl"
 import { Plus } from "lucide-react"
 
+import { AliasNameError, aliasNameProblem } from "@/lib/ai/routing/alias-name"
 import { useSettingsStore } from "@/stores/settings"
 import { Button } from "@/components/ui/button"
 import {
@@ -27,6 +28,7 @@ import {
 } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
 import { ModelAliasEntryRow } from "./model-alias-entry-row"
+import { useSkipReason } from "./use-skip-reason"
 import type {
   MappingDistributionStrategy,
   ModelMapping,
@@ -55,7 +57,11 @@ function newDraft(): ModelMapping {
 export function ModelAliasEditor({ open, onOpenChange, mapping }: ModelAliasEditorProps) {
   const t = useTranslations("providers.routingView")
   const upsertModelMapping = useSettingsStore((s) => s.upsertModelMapping)
+  const mappings = useSettingsStore((s) => s.settings?.modelMappings)
+  const skipReason = useSkipReason()
   const [draft, setDraft] = useState<ModelMapping>(() => mapping ?? newDraft())
+  /** Why the last save of this very draft was refused. */
+  const [refused, setRefused] = useState<{ draft: ModelMapping; error: unknown } | null>(null)
 
   // Re-seed the draft whenever the dialog (re)opens, possibly on a different
   // mapping. Adjust-state-during-render pattern (not an effect) so the reset
@@ -70,15 +76,26 @@ export function ModelAliasEditor({ open, onOpenChange, mapping }: ModelAliasEdit
   }
 
   const validEntries = draft.providers.filter((e) => e.providerId && e.modelId)
-  const canSave = draft.alias.trim().length > 0 && validEntries.length > 0
+  const refusal = refused?.draft === draft ? refused.error : null
+  // Another window may take the name between typing and saving, so the save can
+  // still refuse what looked free here.
+  const nameProblem =
+    aliasNameProblem(draft, mappings ?? []) ??
+    (refusal instanceof AliasNameError ? refusal.problem : null)
+  const canSave = draft.alias.trim().length > 0 && validEntries.length > 0 && !nameProblem
+  const skipped = validEntries.flatMap((entry) => skipReason(entry) ?? [])
 
   const handleSave = async () => {
-    await upsertModelMapping({
-      ...draft,
-      alias: draft.alias.trim(),
-      providers: validEntries,
-    })
-    onOpenChange(false)
+    try {
+      await upsertModelMapping({
+        ...draft,
+        alias: draft.alias.trim(),
+        providers: validEntries,
+      })
+      onOpenChange(false)
+    } catch (error) {
+      setRefused({ draft, error })
+    }
   }
 
   const moveEntry = (index: number, direction: -1 | 1) => {
@@ -93,12 +110,13 @@ export function ModelAliasEditor({ open, onOpenChange, mapping }: ModelAliasEdit
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-xl">
+      <DialogContent className="sm:max-w-xl">
         <DialogHeader>
           <DialogTitle>{mapping ? t("editAlias") : t("addAlias")}</DialogTitle>
         </DialogHeader>
 
-        <div className="space-y-4">
+        {/* The dialog is a grid, whose column would grow with a long model name. */}
+        <div className="min-w-0 space-y-4">
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1.5">
               <Label className="text-xs" htmlFor="alias-name">
@@ -109,8 +127,15 @@ export function ModelAliasEditor({ open, onOpenChange, mapping }: ModelAliasEdit
                 value={draft.alias}
                 placeholder={t("aliasNamePlaceholder")}
                 onChange={(e) => setDraft((d) => ({ ...d, alias: e.target.value }))}
+                aria-invalid={nameProblem !== null}
+                aria-describedby={nameProblem ? "alias-name-problem" : undefined}
                 className="h-8 font-mono text-xs"
               />
+              {nameProblem && (
+                <p id="alias-name-problem" role="alert" className="text-xs text-destructive">
+                  {t(nameProblem === "reserved" ? "aliasNameReserved" : "aliasNameTaken")}
+                </p>
+              )}
             </div>
             <div className="space-y-1.5">
               <Label className="text-xs">{t("distribution")}</Label>
@@ -183,7 +208,22 @@ export function ModelAliasEditor({ open, onOpenChange, mapping }: ModelAliasEdit
               <Plus className="mr-1 h-3 w-3" />
               {t("addEntry")}
             </Button>
+            {skipped.length > 0 && (
+              <div role="status" className="space-y-0.5 text-xs text-warning-ink">
+                {skipped.length === validEntries.length && <p>{t("aliasNothingRuns")}</p>}
+                {skipped.map((reason, line) => (
+                  <p key={line} className="break-words">
+                    {reason}
+                  </p>
+                ))}
+              </div>
+            )}
           </div>
+          {refusal !== null && !(refusal instanceof AliasNameError) && (
+            <p role="alert" className="text-xs text-destructive">
+              {t("aliasSaveFailed")}
+            </p>
+          )}
         </div>
 
         <DialogFooter>
@@ -198,5 +238,3 @@ export function ModelAliasEditor({ open, onOpenChange, mapping }: ModelAliasEdit
     </Dialog>
   )
 }
-
-export default ModelAliasEditor

@@ -81,6 +81,28 @@ describe("KeyLoginRow", () => {
     expect(screen.getByTestId("key-login-verify")).toBeDisabled()
   })
 
+  it("hands the check the address the key belongs to", () => {
+    const check = validate({ status: "valid" })
+    render(
+      <KeyLoginRow
+        providerId="moonshot"
+        apiKey="FAKE-1"
+        baseURL="https://api.moonshot.cn/v1"
+        validate={check}
+      />
+    )
+    fireEvent.click(screen.getByTestId("key-login-verify"))
+    expect(check).toHaveBeenCalledWith("moonshot", "FAKE-1", {
+      baseURL: "https://api.moonshot.cn/v1",
+    })
+  })
+
+  it("offers no vendor check for a key entered for another address", () => {
+    render(<KeyLoginRow providerId="openai" apiKey="FAKE-1" baseURL="https://relay.test/v1" />)
+    expect(screen.queryByTestId("key-login-verify")).not.toBeInTheDocument()
+    expect(screen.getByTestId("key-login-open-console")).toBeInTheDocument()
+  })
+
   it("renders nothing for a provider with no console page and no probe", () => {
     // A local runtime has nothing to log in to, so mounting this for every
     // built-in must stay free.

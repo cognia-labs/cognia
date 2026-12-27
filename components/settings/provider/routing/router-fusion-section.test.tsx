@@ -121,10 +121,11 @@ describe("RouterFusionSection", () => {
 
     await user.click(screen.getByRole("button", { name: /Restore legacy Auto/ }))
     await waitFor(() => expect(mockStoreSave).toHaveBeenCalled())
-    const restored = mockStoreSave.mock.calls[0][0] as {
+    const edit = mockStoreSave.mock.calls[0][0] as unknown as (current: unknown) => {
       routerFusion: RouterFusionSettings
       autoRouting: unknown
     }
+    const restored = edit(mockState.current.settings)
     expect(restored.routerFusion.surfaces.chat).toBe(false)
     expect(restored.routerFusion.enabled).toBe(true)
     expect(restored.routerFusion.approvedRuleRows).toEqual([])
@@ -304,7 +305,7 @@ describe("RouterFusionSection", () => {
       customProviders: [],
     })
     const { unmount } = render(<RouterFusionSection />)
-    await user.click(screen.getByLabelText("openai"))
+    await user.click(screen.getByLabelText("OpenAI"))
     await waitFor(() => expect(saved().restrictedGrantProviderIds).toEqual(["openai"]))
     unmount()
 

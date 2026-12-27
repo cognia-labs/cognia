@@ -1,39 +1,7 @@
 import { render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { RoutingPresetPreviewDialog } from "./routing-preset-preview-dialog"
-import {
-  BUDGET_PRESET,
-  setPresetCatalogRepository,
-} from "@cognia/provider-routing/built-in-presets"
-
-import type { CatalogRepository } from "@cognia/provider-core/providers/catalog-repository"
-
-const repository = {
-  searchModels: () => [
-    {
-      model: {
-        id: "creator:model",
-        name: "Model",
-        creator: "creator",
-        modalities: { input: ["text"], output: ["text"] },
-        capabilities: { streaming: true, tools: true, reasoning: true },
-        lifecycle: "active",
-        provenance: {},
-      },
-      offerings: ["groq", "deepseek", "openai"].map((providerRef) => ({
-        id: `${providerRef}:model`,
-        providerRef,
-        deploymentRef: providerRef,
-        modelRef: "creator:model",
-        upstreamId: "model",
-        endpointType: "chat-completions",
-        lifecycle: "active",
-        available: true,
-        source: { kind: "bundled", id: "test" },
-      })),
-    },
-  ],
-} as CatalogRepository
+import { BUDGET_PRESET } from "@cognia/provider-routing/built-in-presets"
 
 const activateRoutingPreset = jest.fn().mockResolvedValue(undefined)
 const stateRef: { current: Record<string, unknown> } = { current: {} }
@@ -51,7 +19,6 @@ function setProviders(providerSettings: Record<string, unknown>) {
 
 beforeEach(() => {
   activateRoutingPreset.mockClear()
-  setPresetCatalogRepository(repository)
 })
 
 describe("RoutingPresetPreviewDialog", () => {
@@ -64,7 +31,7 @@ describe("RoutingPresetPreviewDialog", () => {
     // Adapted chain only contains enabled providers (deepseek here; groq is
     // not enabled so its entries vanish).
     expect(screen.queryByText(/groq:/)).not.toBeInTheDocument()
-    expect(screen.getAllByText(/deepseek:/).length).toBeGreaterThan(0)
+    expect(screen.getAllByText(/· DeepSeek/).length).toBeGreaterThan(0)
 
     await user.click(screen.getByRole("button", { name: "Apply preset" }))
     expect(activateRoutingPreset).toHaveBeenCalledWith("budget", "merge")

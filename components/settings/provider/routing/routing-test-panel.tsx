@@ -15,13 +15,19 @@ import { buildRoutingEngine } from "@cognia/provider-routing/build-preview-engin
 import { FallbackChainView } from "./fallback-chain-view"
 import { RoutingNoCandidatesError } from "@cognia/provider-routing/provider-routing-engine"
 import type { RoutingPlan } from "@cognia/provider-types/auto-router"
-import { DEFAULT_AUTO_ROUTING, type AutoRoutingSettings } from "@cognia/provider-types/auto-router"
-import { analyzeRoutingCalibration, type RoutingCalibrationResult } from "@/lib/routing/calibration"
+import { DEFAULT_AUTO_ROUTING } from "@cognia/provider-types/auto-router"
+import { useModelLabel } from "@/hooks/ai/use-model-label"
+import { routingPolicy } from "@/lib/ai/routing/routing-policy"
+import {
+  analyzeRoutingCalibration,
+  type RoutingCalibrationResult,
+} from "@/lib/ai/routing/calibration"
 
 type PreviewState = RoutingPlan | null | "none" | { noCandidates: string }
 
 export function RoutingTestPanel() {
   const t = useTranslations("providers.routingView")
+  const modelLabel = useModelLabel()
   const settings = useSettingsStore((s) => s.settings)
   const save = useSettingsStore((s) => s.save)
   const [alias, setAlias] = useState("")
@@ -58,12 +64,10 @@ export function RoutingTestPanel() {
 
   const applyCalibration = () => {
     if (!settings || !calibration?.recommendedThresholds) return
-    const autoRouting: AutoRoutingSettings = {
-      ...DEFAULT_AUTO_ROUTING,
-      ...(settings.autoRouting ?? {}),
-      thresholds: calibration.recommendedThresholds,
-    }
-    void save({ autoRouting })
+    const thresholds = calibration.recommendedThresholds
+    void save(({ autoRouting }) => ({
+      autoRouting: { ...DEFAULT_AUTO_ROUTING, ...autoRouting, thresholds },
+    }))
   }
 
   const runPreview = async () => {
@@ -75,11 +79,7 @@ export function RoutingTestPanel() {
           surface: "chat",
           selection: auto ? { kind: "auto" } : { kind: "alias", alias: alias.trim() },
           promptText,
-          candidateAliases: settings.autoRouting?.candidateAliases,
-          thresholds: settings.autoRouting?.thresholds,
-          strategy: settings.routingConfig?.strategy,
-          dataPolicy: settings.autoRouting?.dataPolicy,
-          shadowMode: settings.autoRouting?.shadowMode,
+          ...routingPolicy(settings),
         })
       )
     } catch (err) {
@@ -185,8 +185,11 @@ export function RoutingTestPanel() {
           >
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-xs text-muted-foreground">{t("resolvedTo")}</span>
-              <Badge className="font-mono text-[10px]">
-                {result.selected.providerId}:{result.selected.modelId}
+              <Badge className="text-[10px]">
+                {modelLabel({
+                  providerId: result.selected.providerId,
+                  model: result.selected.modelId,
+                })}
               </Badge>
               <Badge variant="outline" className="text-[10px]">
                 {t(`strategy.${result.strategy}`)}
@@ -224,14 +227,6 @@ export function RoutingTestPanel() {
                 {t("classificationSummary", {
                   category: t(`taskCategory.${result.classification.category}`),
                   complexity: t(`taskComplexity.${result.classification.complexity}`),
-                })}
-              </p>
-            ) : null}
-            {result.shadowComparison ? (
-              <p className="text-[10px] text-muted-foreground">
-                {t(result.shadowComparison.differs ? "shadowDiff" : "shadowMatch", {
-                  provider: result.shadowComparison.selected.providerId,
-                  model: result.shadowComparison.selected.modelId,
                 })}
               </p>
             ) : null}

@@ -26,7 +26,7 @@
  *     rendered only when the projection actually has rows for this provider.
  */
 
-import React, { useState, useCallback, useEffect } from "react"
+import React, { useState, useCallback, useMemo } from "react"
 import { useLiveQuery } from "dexie-react-hooks"
 import {
   Eye,
@@ -50,6 +50,7 @@ import { Input } from "@/components/ui/input"
 import { Button } from "@/components/ui/button"
 import { Switch } from "@/components/ui/switch"
 import { Badge } from "@/components/ui/badge"
+import { isKeyRefused } from "@cognia/provider-core/providers/api-key-rotation"
 import {
   Select,
   SelectContent,
@@ -77,7 +78,7 @@ import type { BedrockConnectionSettings } from "@cognia/provider-types"
 import { getAllProviders } from "@cognia/provider-types/provider"
 import { resolveModelDisplayName } from "@/lib/ai/model-options"
 import { useDraftField } from "@/hooks/settings/use-draft-field"
-import { BedrockSettingsFields } from "./bedrock-settings-fields"
+import { BedrockSettingsFields, DEFAULT_BEDROCK_SETTINGS } from "./bedrock-settings-fields"
 import { BrowserStreamingNotice } from "./browser-streaming-notice"
 import { TransportHeadersEditor } from "./transport-headers-editor"
 import { DeploymentProfileCard } from "./deployment-profile-card"
@@ -85,11 +86,13 @@ import { DeploymentCertificationPanel } from "./deployment-certification-panel"
 import { ConnectionStatusCard, type TestResult } from "./connection-status-card"
 import { ProtocolSelectContent } from "./protocol-select-content"
 import { AnthropicSubscriptionReuseCard } from "./anthropic-subscription-reuse-card"
-import { getActiveCredential } from "@cognia/provider-core/providers/completeness"
 import { getSubscriptionProvider } from "@/lib/subscription/core/provider-registry"
 import { useSubscriptionProviders } from "@/lib/subscription/core/hooks"
 import { SubscriptionProviderLinks } from "./subscription-provider-links"
 import { useSecretReveal } from "@/hooks/use-secret-reveal"
+
+/** Matches offered under the default-model field. Typing narrows them. */
+const DEFAULT_MODEL_SUGGESTIONS = 50
 
 /* ── Types ───────────────────────────────────────────────────────────────── */
 
@@ -101,13 +104,13 @@ export interface ProviderConfigTabProps {
   providerModels?: Array<{
     id: string
     name: string
-    source?: "catalog" | "discovered" | "user"
+    source?: "catalog" | "discovered"
   }>
   providerDashboardUrl?: string
   providerDocsUrl?: string
   onApiKeyChange: (key: string) => void
   onBaseURLChange: (url: string) => void
-  onBedrockSettingsChange?: (settings: BedrockConnectionSettings) => void
+  onBedrockSettingsChange?: (patch: Partial<BedrockConnectionSettings>) => void
   /**
    * Wire protocol override for non-Anthropic built-ins. Omit (or leave
    * unset) for `providerId === "anthropic"` — that slot always dispatches
@@ -129,8 +132,9 @@ export interface ProviderConfigTabProps {
   isTesting?: boolean
   // Key rotation
   onAddApiKey?: (key: string) => void
-  onRemoveApiKey?: (index: number) => void
-  onReorderApiKeys?: (from: number, to: number) => void
+  onRemoveApiKey?: (key: string) => void
+  /** Move a key by `offset` places in the pool. */
+  onMoveApiKey?: (key: string, offset: number) => void
   onToggleRotation?: (enabled: boolean) => void
   onRotationStrategyChange?: (strategy: ApiKeyRotationStrategy) => void
   /**
@@ -150,8 +154,9 @@ export interface ProviderConfigTabProps {
 interface KeyRotationSectionProps {
   settings: UserProviderSettings
   onAddApiKey?: (key: string) => void
-  onRemoveApiKey?: (index: number) => void
-  onReorderApiKeys?: (from: number, to: number) => void
+  onRemoveApiKey?: (key: string) => void
+  /** Move a key by `offset` places in the pool. */
+  onMoveApiKey?: (key: string, offset: number) => void
   onToggleRotation?: (enabled: boolean) => void
   onRotationStrategyChange?: (strategy: ApiKeyRotationStrategy) => void
 }
@@ -160,7 +165,7 @@ function KeyRotationSection({
   settings,
   onAddApiKey,
   onRemoveApiKey,
-  onReorderApiKeys,
+  onMoveApiKey,
   onToggleRotation,
   onRotationStrategyChange,
 }: KeyRotationSectionProps) {
@@ -179,24 +184,6 @@ function KeyRotationSection({
       setAddingKey(false)
     }
   }, [newKey, onAddApiKey])
-
-  const handleMoveUp = useCallback(
-    (index: number) => {
-      if (index > 0 && onReorderApiKeys) {
-        onReorderApiKeys(index, index - 1)
-      }
-    },
-    [onReorderApiKeys]
-  )
-
-  const handleMoveDown = useCallback(
-    (index: number) => {
-      if (index < apiKeys.length - 1 && onReorderApiKeys) {
-        onReorderApiKeys(index, index + 1)
-      }
-    },
-    [apiKeys.length, onReorderApiKeys]
-  )
 
   return (
     <SettingsBlock
@@ -224,7 +211,7 @@ function KeyRotationSection({
           <Switch
             checked={rotationEnabled}
             onCheckedChange={onToggleRotation}
-            disabled={apiKeys.length < 2}
+            disabled={!rotationEnabled && apiKeys.length < 2}
           />
         </SettingsField>
       )}
@@ -267,14 +254,19 @@ function KeyRotationSection({
               {"*".repeat(Math.max(0, key.length - 12))}
               {key.slice(-4)}
             </span>
+            {isKeyRefused(settings, key) && (
+              <Badge variant="destructive" className="h-5 px-1.5 text-[10px] font-normal">
+                {t("refusedCredential.badge")}
+              </Badge>
+            )}
             <div className="flex items-center gap-1">
-              {onReorderApiKeys && (
+              {onMoveApiKey && (
                 <>
                   <Button
                     variant="ghost"
                     size="icon"
                     className="h-5 w-5"
-                    onClick={() => handleMoveUp(index)}
+                    onClick={() => onMoveApiKey(key, -1)}
                     disabled={index === 0}
                     title={t("configTab.moveUp")}
                   >
@@ -284,7 +276,7 @@ function KeyRotationSection({
                     variant="ghost"
                     size="icon"
                     className="h-5 w-5"
-                    onClick={() => handleMoveDown(index)}
+                    onClick={() => onMoveApiKey(key, 1)}
                     disabled={index === apiKeys.length - 1}
                     title={t("configTab.moveDown")}
                   >
@@ -297,7 +289,7 @@ function KeyRotationSection({
                   variant="ghost"
                   size="icon"
                   className="h-5 w-5 text-destructive hover:text-destructive"
-                  onClick={() => onRemoveApiKey(index)}
+                  onClick={() => onRemoveApiKey(key)}
                   title={t("configTab.removeKey")}
                 >
                   <Trash2 className="h-3 w-3" />
@@ -425,7 +417,7 @@ export function ProviderConfigTab({
   isTesting = false,
   onAddApiKey,
   onRemoveApiKey,
-  onReorderApiKeys,
+  onMoveApiKey,
   onToggleRotation,
   onRotationStrategyChange,
   authSlot,
@@ -459,12 +451,23 @@ export function ProviderConfigTab({
     ? t("configTab.defaultModelCatalogPlaceholder", { name: modelName(catalogDefaultModel) })
     : t("configTab.selectModel")
   const typedDefaultModelName = typedDefaultModel ? modelName(typedDefaultModel) : ""
+  const defaultModelUnlisted =
+    typedDefaultModel !== "" &&
+    providerModels.length > 0 &&
+    !providerModels.some((model) => model.id === typedDefaultModel)
+  // The browser builds an element per option, so a gateway's whole list would
+  // slow down every visit to this tab.
+  const defaultModelSuggestions = useMemo(() => {
+    const typed = typedDefaultModel === defaultModel ? "" : typedDefaultModel.toLowerCase()
+    return providerModels
+      .filter((model) => `${model.id}\n${model.name}`.toLowerCase().includes(typed))
+      .slice(0, DEFAULT_MODEL_SUGGESTIONS)
+  }, [providerModels, typedDefaultModel, defaultModel])
   const hasRotationSupport = !!(onToggleRotation || onAddApiKey || onRemoveApiKey)
   const isBedrock = providerId === "bedrock"
 
   // Catalog-default base URL for this provider (empty for OpenAI/Anthropic/…
-  // whose SDKs hard-code the endpoint). Drives both the pre-filled field value
-  // and the persist-on-configure effect below.
+  // whose SDKs hard-code the endpoint).
   const subscriptionProviders = useSubscriptionProviders()
   const subscriptionDefinition =
     subscriptionProviders.find((provider) => provider.id === providerId) ??
@@ -472,11 +475,6 @@ export function ProviderConfigTab({
   const isSubscriptionPlan = subscriptionDefinition?.billingMode === "subscription"
   const defaultBaseURL =
     getBuiltInProviderSettingsBaseURL(providerId) ?? subscriptionDefinition?.baseUrl
-  const isConfiguringProvider = !!settings.enabled || !!settings.apiKey
-  const mayUseSubscriptionCredential =
-    !!subscriptionDefinition &&
-    subscriptionDefinition.authMode !== "anthropic-oauth" &&
-    !getActiveCredential(settings)
 
   // Protocol override: offered for every built-in EXCEPT the literal
   // "anthropic" id, which always dispatches through the native Claude Agent
@@ -501,34 +499,6 @@ export function ProviderConfigTab({
     effectiveProtocol === "openai" &&
     !!onApiFlavorChange
 
-  // Once the user actually starts configuring this provider (enables it or
-  // enters an API key), persist its default base URL so the saved settings
-  // carry the real endpoint — not just a placeholder. Gating on
-  // `isConfiguringProvider` keeps merely-browsed providers "not-configured"
-  // (their status badge stays accurate). No-op when no default exists, and —
-  // this is the difference from before — only when the field has NEVER been
-  // stored (`undefined`): an explicit empty string is the user clearing it,
-  // which used to snap straight back to the catalog default.
-  const baseURLNeverStored = settings.baseURL === undefined
-  useEffect(() => {
-    if (
-      defaultBaseURL &&
-      baseURLNeverStored &&
-      isConfiguringProvider &&
-      !isSubscriptionPlan &&
-      !mayUseSubscriptionCredential
-    ) {
-      onBaseURLChange(defaultBaseURL)
-    }
-  }, [
-    defaultBaseURL,
-    baseURLNeverStored,
-    isConfiguringProvider,
-    onBaseURLChange,
-    mayUseSubscriptionCredential,
-    isSubscriptionPlan,
-  ])
-
   // Draft-buffered credential inputs: keystrokes stay local and commit on the
   // trailing edge (idle / blur / Enter) instead of one settings-singleton
   // write per character. Keyed on the provider id so switching providers never
@@ -536,8 +506,9 @@ export function ProviderConfigTab({
   const apiKeyField = useDraftField(settings.apiKey ?? "", onApiKeyChange, {
     identity: providerId,
   })
-  // Shows the catalog default while nothing is stored (browsing), exactly as
-  // before; an explicit stored "" (user cleared it) stays empty.
+  // Shows the catalog default while nothing is stored, and never stores it: a
+  // request without an address of its own already goes there. A stored "" (the
+  // user cleared it) stays empty.
   const baseURLField = useDraftField(settings.baseURL ?? defaultBaseURL ?? "", onBaseURLChange, {
     identity: providerId,
   })
@@ -633,7 +604,7 @@ export function ProviderConfigTab({
         ) : isBedrock ? (
           onBedrockSettingsChange ? (
             <BedrockSettingsFields
-              value={settings.bedrock ?? { authMode: "default-chain", region: "us-east-1" }}
+              value={settings.bedrock ?? DEFAULT_BEDROCK_SETTINGS}
               onChange={onBedrockSettingsChange}
             />
           ) : null
@@ -745,7 +716,9 @@ export function ProviderConfigTab({
       </SettingsBlock>
 
       {/* ── 2. Default model ───────────────────────────────────────────── */}
-      {providerModels.length > 0 && (
+      {/* A stored default stays editable when no list is known, or an outdated
+          one could never be cleared. */}
+      {(providerModels.length > 0 || defaultModel !== "") && (
         <SettingsBlock
           icon={<Sparkles />}
           title={t("configTab.defaultModelLabel")}
@@ -764,7 +737,7 @@ export function ProviderConfigTab({
             autoComplete="off"
           />
           <datalist id={`${defaultModelInputId}-options`}>
-            {providerModels.map((model) => (
+            {defaultModelSuggestions.map((model) => (
               <option
                 key={model.id}
                 value={model.id}
@@ -777,6 +750,11 @@ export function ProviderConfigTab({
               {typedDefaultModelName}
             </p>
           ) : null}
+          {defaultModelUnlisted && (
+            <p className="text-xs text-destructive" data-testid="provider-default-model-unlisted">
+              {t("configTab.defaultModelUnlisted")}
+            </p>
+          )}
           <p className="text-xs text-muted-foreground">{t("configTab.defaultModelManualHint")}</p>
         </SettingsBlock>
       )}
@@ -896,7 +874,7 @@ export function ProviderConfigTab({
           settings={settings}
           onAddApiKey={onAddApiKey}
           onRemoveApiKey={onRemoveApiKey}
-          onReorderApiKeys={onReorderApiKeys}
+          onMoveApiKey={onMoveApiKey}
           onToggleRotation={onToggleRotation}
           onRotationStrategyChange={onRotationStrategyChange}
         />

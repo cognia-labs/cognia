@@ -4,12 +4,13 @@
 // tools than the activation threshold are exposed, prune the manifest to
 // the top-K semantic matches for the prompt plus pinned tools. Persisted
 // on AppSettings.semanticToolRouting; consumed in resolveSendOptions via
-// lib/ai/routing/semantic-tool-router.ts. Default OFF.
+// packages/provider-routing/src/semantic-tool-router.ts. Default OFF.
 
 import { useTranslations } from "next-intl"
 
 import { useSettingsStore } from "@/stores/settings"
-import { Input } from "@/components/ui/input"
+import { ClampedNumberInput } from "@/components/settings/common/clamped-number-input"
+import { DeferredTextInput } from "@/components/settings/common/deferred-text-input"
 import { Label } from "@/components/ui/label"
 import { Switch } from "@/components/ui/switch"
 import {
@@ -24,14 +25,9 @@ export function SemanticRoutingSection() {
   const save = useSettingsStore((s) => s.save)
 
   const patch = (partial: Partial<SemanticToolRoutingSettings>) =>
-    void save({ semanticToolRouting: { ...settings, ...partial } })
-
-  const patchNumber =
-    (key: "activationToolCount" | "topK", min: number) =>
-    (e: React.ChangeEvent<HTMLInputElement>) => {
-      const n = Number(e.target.value)
-      if (Number.isInteger(n) && n >= min) patch({ [key]: n })
-    }
+    void save(({ semanticToolRouting = DEFAULT_SEMANTIC_TOOL_ROUTING }) => ({
+      semanticToolRouting: { ...semanticToolRouting, ...partial },
+    }))
 
   return (
     <div className="space-y-4" data-testid="semantic-routing-section">
@@ -52,12 +48,14 @@ export function SemanticRoutingSection() {
           <Label className="text-xs" htmlFor="semantic-activation-count">
             {t("activationToolCount")}
           </Label>
-          <Input
+          <ClampedNumberInput
             id="semantic-activation-count"
-            type="number"
+            integer
             min={1}
+            max={Number.MAX_SAFE_INTEGER}
             value={settings.activationToolCount}
-            onChange={patchNumber("activationToolCount", 1)}
+            commitWhileTyping={false}
+            onCommit={(activationToolCount) => patch({ activationToolCount })}
             className="h-8 text-xs"
             disabled={!settings.enabled}
           />
@@ -66,12 +64,14 @@ export function SemanticRoutingSection() {
           <Label className="text-xs" htmlFor="semantic-topk">
             {t("topK")}
           </Label>
-          <Input
+          <ClampedNumberInput
             id="semantic-topk"
-            type="number"
+            integer
             min={1}
+            max={Number.MAX_SAFE_INTEGER}
             value={settings.topK}
-            onChange={patchNumber("topK", 1)}
+            commitWhileTyping={false}
+            onCommit={(topK) => patch({ topK })}
             className="h-8 text-xs"
             disabled={!settings.enabled}
           />
@@ -80,17 +80,14 @@ export function SemanticRoutingSection() {
           <Label className="text-xs" htmlFor="semantic-threshold">
             {t("threshold")}
           </Label>
-          <Input
+          <ClampedNumberInput
             id="semantic-threshold"
-            type="number"
             min={0}
             max={1}
             step={0.05}
             value={settings.threshold}
-            onChange={(e) => {
-              const n = Number(e.target.value)
-              if (Number.isFinite(n) && n >= 0 && n <= 1) patch({ threshold: n })
-            }}
+            commitWhileTyping={false}
+            onCommit={(threshold) => patch({ threshold })}
             className="h-8 text-xs"
             disabled={!settings.enabled}
           />
@@ -101,15 +98,15 @@ export function SemanticRoutingSection() {
         <Label className="text-xs" htmlFor="semantic-pinned">
           {t("pinnedTools")}
         </Label>
-        <Input
+        <DeferredTextInput
           id="semantic-pinned"
           value={settings.pinnedTools.join(", ")}
           placeholder={t("pinnedToolsPlaceholder")}
-          onChange={(e) =>
+          onCommit={(text) =>
             patch({
-              pinnedTools: e.target.value
-                .split(",")
-                .map((s) => s.trim())
+              pinnedTools: text
+                .split(/[,，]/)
+                .map((name) => name.trim())
                 .filter(Boolean),
             })
           }
