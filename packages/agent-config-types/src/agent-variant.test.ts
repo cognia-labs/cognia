@@ -116,3 +116,38 @@ describe("materializeVariantProfile", () => {
     ).toEqual({ systemPrompt: "", model: "opus" })
   })
 })
+
+describe("the models of a variant", () => {
+  const openai = agent({ model: "gpt", providerId: "openai" })
+  const anthropic = agent({ model: "claude", providerId: "anthropic" })
+
+  it("owns its models as one field once a model or a provider differs", () => {
+    const own = ["model"]
+    expect(diffVariantOwnFields(openai, { ...openai, model: "gpt-mini" })).toEqual(own)
+    expect(diffVariantOwnFields(openai, { ...openai, providerId: "relay" })).toEqual(own)
+  })
+
+  it("follows the base while both name the same models, wherever they are stored", () => {
+    const older = agent({ providerId: "openai", modelRouting: { execute: "gpt" } })
+    expect(diffVariantOwnFields(older, openai)).toEqual([])
+  })
+
+  it("keeps its provider when the base moves to another one", () => {
+    const variant = agent({
+      model: "gpt-mini",
+      providerId: "openai",
+      variant: { baseId: "base", ownFields: ["model"] },
+    })
+    expect(applyVariantOverlay(variant, anthropic)).toMatchObject({
+      model: "gpt-mini",
+      providerId: "openai",
+    })
+  })
+
+  it("does not take the base's provider for a model it stored without one", () => {
+    const variant = agent({ model: "gpt", variant: { baseId: "base", ownFields: ["model"] } })
+    const effective = applyVariantOverlay(variant, anthropic)
+    expect(effective.model).toBe("gpt")
+    expect(effective.providerId).toBeUndefined()
+  })
+})

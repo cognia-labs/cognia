@@ -376,7 +376,6 @@ export const SETTINGS_SYNC = {
   planSettings: { category: "desktop-only" },
   providerSettings: { category: "desktop-only" },
   customProviders: { category: "desktop-only" },
-  providerUsageStats: { category: "desktop-only" },
   providerUIPreferences: { category: "desktop-only" },
   providerOnboardingDismissed: { category: "desktop-only" },
   onboardingProgress: {
@@ -385,7 +384,11 @@ export const SETTINGS_SYNC = {
       "Every device legitimately completes onboarding once on its own: a phone's onboarding is substantially the pairing flow, and pairing is per-device. Syncing this would let a desktop completion mark an unpaired phone as onboarded, stranding it in a state that is simultaneously 'done' and unusable.",
   },
   onboardingProfile: { category: "shared" },
-  modelMappings: { category: "desktop-only" },
+  modelMappings: {
+    category: "server-authoritative",
+    rationale:
+      "The Host's aliases are the ones a paired client picks from, and its synced agents name them, so they flow down. A client cannot edit them: it knows neither the Host's providers nor what their tiers were ranked from. An alias names providers and models, never a key.",
+  },
   routingConfig: { category: "desktop-only" },
   semanticToolRouting: { category: "desktop-only" },
   difficultyRouting: { category: "desktop-only" },

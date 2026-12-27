@@ -245,6 +245,19 @@ describe("foldCapabilityGrants", () => {
   })
 })
 
+describe("a grant's model and provider", () => {
+  it("come from one grant, the innermost that names either", () => {
+    const pair = grant({ model: "gpt-5.4", provider: "openai" })
+    const target = (...grants: Parameters<typeof grant>[0][]) => {
+      const { model, provider } = foldCapabilityGrants([pair, ...grants.map(grant)]) ?? {}
+      return { model, provider }
+    }
+    expect(target({ effort: "low" })).toEqual({ model: "gpt-5.4", provider: "openai" })
+    expect(target({ model: "opus" })).toEqual({ model: "opus", provider: undefined })
+    expect(target({ provider: "groq" })).toEqual({ model: undefined, provider: "groq" })
+  })
+})
+
 describe("filterSubagentsByGrant", () => {
   const agents = { "workflow-designer": 1, "acme:reviewer": 2, "template:notes": 3 }
 

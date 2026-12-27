@@ -2127,7 +2127,7 @@ describe("a turn's failure reason and its delivered message", () => {
 })
 
 describe("session.model reset, auto, and marker rejection", () => {
-  it("accepts reset (null, null) and auto (null, auto) while rejecting markers and half-picks", () => {
+  it("accepts a reset, Auto and an alias without a provider while rejecting markers and half-picks", () => {
     const wrap = (intent: unknown) => isHostStateAction(action(intent as never))
     expect(wrap({ kind: "session.model", provider: null, model: null })).toBe(true)
     expect(wrap({ kind: "session.model", provider: null, model: "auto" })).toBe(true)
@@ -2136,6 +2136,10 @@ describe("session.model reset, auto, and marker rejection", () => {
       wrap({ kind: "session.model", provider: "cognia:external-agent:codex", model: "o4-mini" })
     ).toBe(false)
     expect(wrap({ kind: "session.model", provider: "openai", model: null })).toBe(false)
-    expect(wrap({ kind: "session.model", provider: null, model: "gpt-5.4" })).toBe(false)
+    // An alias looks like any other name. The Host refuses one it does not have.
+    expect(wrap({ kind: "session.model", provider: null, model: "work" })).toBe(true)
+    for (const model of ["", "  ", 7, "x".repeat(10_000)]) {
+      expect(wrap({ kind: "session.model", provider: null, model })).toBe(false)
+    }
   })
 })

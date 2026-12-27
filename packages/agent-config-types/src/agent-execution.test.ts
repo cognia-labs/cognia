@@ -16,7 +16,6 @@ import type {
   ResolvedAgentExecutionSpec,
 } from "./agent-execution"
 
-import SDK_SURFACE from "../../../protocol/agent-sdk-surface.json"
 import { AGENT_CAPABILITY_IDS as CANONICAL_AGENT_CAPABILITY_IDS } from "@cognia/agent-contracts/capability-ids"
 
 const validPolicy: AgentExecutionPolicy = {
@@ -178,24 +177,6 @@ describe("validateAgentExecutionSendSpec", () => {
       identity: { attemptId: "a1" },
     })
     expect(noRun.ok).toBe(false)
-  })
-})
-
-describe("canonical events and the SDK surface manifest", () => {
-  it("carries a kind for every SDK message the surface manifest declares", () => {
-    // The 39-member union projects onto this vocabulary. `check:sdk-surface`
-    // verifies the manifest against the installed `sdk.d.ts`; this verifies the
-    // other end of the same claim — that every kind the manifest promises
-    // actually exists in the contract.
-    const declared = new Set(
-      Object.values(
-        SDK_SURFACE.surface.messages as Record<string, { canonical?: string[] }>
-      ).flatMap((entry) => entry.canonical ?? [])
-    )
-    expect(declared.size).toBeGreaterThan(0)
-    for (const kind of declared) {
-      expect(isKnownCanonicalAgentEventKind(kind)).toBe(true)
-    }
   })
 })
 

@@ -27,7 +27,7 @@
  * becomes a validation error at the boundary instead of a code-review hope.
  */
 
-import type { AgentExecutionSurface } from "./agent-execution"
+import type { AgentExecutionSurface, ValidationResult } from "./agent-execution"
 import {
   absolutePathViolation,
   hasOnlyKeys,
@@ -194,7 +194,7 @@ export interface WorkReceiptV1 {
   acceptedAt: number
 }
 
-export type ValidationResult<T> = { ok: true; value: T } | { ok: false; errors: string[] }
+export type { ValidationResult }
 
 /**
  * Runtime membership tables, declared as `Record<Union, true>` rather than

@@ -162,6 +162,11 @@ describe("derived key lists", () => {
     expect(writable.has("turnProvider")).toBe(false)
   })
 
+  it("sends the Host's aliases down and takes none back", () => {
+    expect(CROSS_PLATFORM_SETTING_KEYS).toContain("modelMappings")
+    expect(MOBILE_WRITABLE_SETTING_KEYS).not.toContain("modelMappings")
+  })
+
   it("keeps local OpenAI speech endpoint preferences on the desktop host", () => {
     for (const key of [
       "localOpenaiBaseUrl",
