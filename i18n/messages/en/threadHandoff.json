@@ -9,19 +9,19 @@
     "frozenReadonly": "The source is frozen while the target verifies and accepts the transcript. Zero writable copies are allowed during recovery.",
     "lossDisclosure": "The target checks provider, model, credential, Workspace, protocol, and attachments. If a native engine cannot be restored, it will disclose transcript-seeded continuation before accepting.",
     "noDevices": "No eligible devices or Hosts are configured. Pair a standalone device or add a remote Host first.",
-    "retry": "Retry delivery",
-    "retryQueued": "Handoff delivery queued again.",
+    "retry": "Try again",
+    "retryQueued": "The handoff is on its way again.",
     "started": "The source is frozen and the handoff offer is queued.",
     "starting": "Freezing source…",
     "statusDescription": "Current ownership state: {state}",
     "statusTitle": "Device handoff status",
-    "stranded": "Delivery exhausted its retries. Retry it or complete coordinated recovery from the target; this source will not unfreeze itself.",
+    "stranded": "The other device has not answered. Send it again, or take the conversation back to this device.",
     "title": "Continue on another device",
     "unavailable": {
       "not-mobile": "This paired client is a control surface, not a standalone owner.",
       "paused": "Pairing is paused.",
       "revoked": "Pairing was revoked.",
-      "standalone-required": "Open standalone BYOK mode and reconnect so the device can report thread-handoff-v1."
+      "standalone-required": "Set this phone to run on its own and open Cognia on it. It can take over a conversation once it is connected."
     },
     "remoteAvailable": "Transfer ownership to this Host after preflight",
     "remoteUnavailable": "Host authorization or protocol upgrade required",
@@ -50,7 +50,15 @@
       "no-working-directory": "This conversation has no working folder to hand over.",
       "other": "The code could not be handed over. Nothing moved."
     },
-    "sshWorkspace": "This conversation works on another machine over SSH from this desktop, with this desktop’s saved host and keys, and stops when this desktop disconnects. Another device cannot continue it."
+    "sshWorkspace": "This conversation works on another machine over SSH from this desktop, with this desktop’s saved host and keys, and stops when this desktop disconnects. Another device cannot continue it.",
+    "withdraw": "Take it back",
+    "withdrawAnyway": "Take it back anyway",
+    "withdrawUnconfirmed": "{device} could not be asked whether it already has this conversation. If it does, its copy stays read-only and is removed the next time it connects. The conversation can only be continued here.",
+    "withdrawn": "The conversation can be continued on this device again.",
+    "alreadyMoved": "The other device has already taken over this conversation.",
+    "preflightBlocked": "The other device cannot take this conversation yet. Nothing was frozen.",
+    "completedLate": "The other device answered after the delivery deadline. The handoff is complete.",
+    "otherDevice": "The other device"
   },
   "inbound": {
     "accept": "Continue on this device",
@@ -76,7 +84,9 @@
     "recoveryTitle": "Finish interrupted handoff",
     "resume": "Resume handoff",
     "title": "Continue this conversation here?",
-    "working": "Verifying ownership…"
+    "working": "Verifying ownership…",
+    "withdrawn": "The other device took this conversation back.",
+    "declinedLater": "Declined. The other device will hear about it when it can be reached."
   },
   "bringBack": {
     "title": "This conversation continues on {host}",

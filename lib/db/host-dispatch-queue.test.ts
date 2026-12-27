@@ -17,6 +17,8 @@ import {
   pruneTerminalHostDispatch,
   recordHostDispatchRemoteRun,
   recoverStrandedHostDispatch,
+  requeueHostDispatch,
+  settleHostDispatchByOutcome,
   storeHostDispatchResultChunk,
   HOST_DISPATCH_LEASE_MS,
   HOST_DISPATCH_RESULT_REDELIVERY_MS,
@@ -311,6 +313,42 @@ describe("hostDispatchQueue", () => {
     await expect(completeHostDispatch("missing", NOW)).resolves.toBe(false)
     await expect(cancelHostDispatch("missing", "cancelled", NOW)).resolves.toBeUndefined()
     await expect(terminateHostDispatch("missing", "gone", "missing", NOW)).resolves.toBe(false)
+  })
+
+  it("lets what the work came to outrank how its delivery ended", async () => {
+    const row = await enqueueHostDispatch(input())
+    await terminateHostDispatch(row.id, "deadline expired", "timeout", NOW + 1)
+    // Called off after it had already failed: the failure is what happened.
+    await expect(
+      settleHostDispatchByOutcome(row.id, { kind: "called-off", code: "declined" }, NOW + 2)
+    ).resolves.toEqual({ correctedFailure: false })
+    expect((await getDb().hostDispatchQueue.get(row.id))?.status).toBe("failed")
+    await expect(
+      settleHostDispatchByOutcome(row.id, { kind: "succeeded" }, NOW + 3)
+    ).resolves.toEqual({ correctedFailure: true })
+    expect(await getDb().hostDispatchQueue.get(row.id)).toMatchObject({
+      status: "succeeded",
+      terminalCode: "timeout",
+      lastError: "deadline expired",
+    })
+    await expect(
+      settleHostDispatchByOutcome("missing", { kind: "succeeded" }, NOW)
+    ).resolves.toEqual({ correctedFailure: false })
+  })
+
+  it("requeues only a delivery that was given up and can still arrive in time", async () => {
+    const row = await enqueueHostDispatch(input({ expiresAt: NOW + 1_000 }))
+    await terminateHostDispatch(row.id, "refused", "unsupported", NOW + 1)
+    await expect(requeueHostDispatch(row.id, NOW + 1_000)).resolves.toBe(false)
+    await expect(requeueHostDispatch(row.id, NOW + 2)).resolves.toBe(true)
+    const again = await getDb().hostDispatchQueue.get(row.id)
+    expect(again).toMatchObject({ status: "pending", attempts: 0, nextAttemptAt: NOW + 2 })
+    expect(again?.lastError).toBeUndefined()
+    // Someone is delivering it right now.
+    await claimDueHostDispatch("local_acct_a", NOW + 2)
+    await expect(requeueHostDispatch(row.id, NOW + 3)).resolves.toBe(false)
+    await cancelHostDispatch(row.id, "cancelled", NOW + 4)
+    await expect(requeueHostDispatch(row.id, NOW + 5)).resolves.toBe(false)
   })
 
   it("fences stale lease settlements after reclaim by a newer runner (A07)", async () => {

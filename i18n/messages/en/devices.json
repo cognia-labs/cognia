@@ -550,12 +550,14 @@
       "succeeded": "Succeeded",
       "failed": "Failed",
       "cancelled": "Cancelled",
-      "deadletter": "Dead-lettered"
+      "deadletter": "Dead-lettered",
+      "succeededLate": "Succeeded after its deadline"
     },
     "domain": {
       "mobile-step": "Workflow step on a device",
       "remote-step": "Workflow step on a worker",
-      "schedule-handoff": "Scheduled handoff"
+      "schedule-handoff": "Scheduled handoff",
+      "thread-handoff": "Conversation handoff"
     },
     "placement": "Placement",
     "providesNothing": "This device offers nothing a placement decision can match, so it will never be selected automatically.",

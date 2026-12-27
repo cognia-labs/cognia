@@ -53,6 +53,10 @@ const DOMAIN_LABEL: Record<HostDispatchDomain, string> = {
   "thread-handoff": "Thread handoff",
 }
 
+function failureDedupeKey(kind: HostDispatchTerminalKind, dispatchId: string): string {
+  return `host-dispatch.${kind}:${dispatchId}`
+}
+
 function describe(job: HostDispatchJobRow, failure: HostDispatchFailure): NotificationInput {
   const what = DOMAIN_LABEL[job.domain]
   const title =
@@ -67,7 +71,7 @@ function describe(job: HostDispatchJobRow, failure: HostDispatchFailure): Notifi
     body: `${what}${scope} targeting ${job.targetRef} ended as ${failure.code}: ${failure.error}`,
     // One notice per dispatch row, not one per attempt: the row is the unit of
     // work a human would act on, and a retry storm must not bury the center.
-    dedupeKey: `host-dispatch.${failure.kind}:${job.id}`,
+    dedupeKey: failureDedupeKey(failure.kind, job.id),
     ...(job.runId ? { groupKey: `workflow-run:${job.runId}` } : {}),
     ...(job.label ? { href: `/workflows/runs?id=${encodeURIComponent(job.label)}` } : {}),
     sourceRef: { kind: "host-dispatch", id: job.id },
@@ -82,6 +86,35 @@ function describe(job: HostDispatchJobRow, failure: HostDispatchFailure): Notifi
       ...(job.runId ? { runId: job.runId } : {}),
       ...(job.stepId ? { stepId: job.stepId } : {}),
     },
+  }
+}
+
+/**
+ * Correct the alert of a dispatch that turned out to have worked.
+ *
+ * The deadline passed here first and the target's proof arrived after it. The
+ * alert keeps saying that happened, but no longer that the work failed.
+ */
+export async function recordHostDispatchCorrection(dispatchId: string, at: number): Promise<void> {
+  try {
+    const [{ findByDedupeKey, patchNotification }, { useNotificationStore }] = await Promise.all([
+      import("@/lib/db/notifications"),
+      import("@/stores/notifications/notification-store"),
+    ])
+    for (const kind of ["failed", "deadletter"] satisfies HostDispatchTerminalKind[]) {
+      const alert = await findByDedupeKey(failureDedupeKey(kind, dispatchId), 0)
+      if (!alert) continue
+      const patch = {
+        level: "success" as const,
+        title: `${DOMAIN_LABEL[alert.meta?.domain as HostDispatchDomain] ?? "Dispatch"} completed after its delivery deadline`,
+        body: "The target had taken it in time; its answer arrived later. Nothing is left to do.",
+        updatedAt: at,
+      }
+      await patchNotification(alert.id, patch)
+      useNotificationStore.getState().ingest({ ...alert, ...patch })
+    }
+  } catch {
+    // Best-effort by contract: the work is done whatever the alert says.
   }
 }
 

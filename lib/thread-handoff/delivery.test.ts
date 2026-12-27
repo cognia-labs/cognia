@@ -1,5 +1,11 @@
 import type { HostDispatchJobRow } from "@/types/placement/host-dispatch"
 
+const settleOutcome = jest.fn(async () => ({ correctedFailure: false }))
+jest.mock("@/lib/db/host-dispatch-queue", () => ({
+  ...jest.requireActual("@/lib/db/host-dispatch-queue"),
+  settleHostDispatchByOutcome: (...args: unknown[]) => settleOutcome(...(args as [])),
+}))
+
 import { createThreadHandoffDelivery, registerThreadHandoffDelivery } from "./delivery"
 
 const ticket = {
@@ -32,8 +38,26 @@ function job(overrides: Partial<HostDispatchJobRow> = {}): HostDispatchJobRow {
 describe("thread-handoff delivery", () => {
   it("publishes the addressed offer and waits for the ownership result", async () => {
     const emit = jest.fn(async () => undefined)
-    await expect(createThreadHandoffDelivery({ emit })(job())).resolves.toBe("awaiting-result")
+    const sourceTicket = async () => ({ state: "frozen" as const })
+    await expect(createThreadHandoffDelivery({ emit, sourceTicket })(job())).resolves.toBe(
+      "awaiting-result"
+    )
     expect(emit).toHaveBeenCalledWith("thread-handoff://offer", { ticket, envelope })
+  })
+
+  it.each([
+    ["aborted", { kind: "called-off", code: "handoff_aborted" }],
+    ["committed", { kind: "succeeded" }],
+    [undefined, { kind: "called-off", code: "handoff_aborted" }],
+  ] as const)("does not send an offer whose ticket is %s (H03)", async (state, outcome) => {
+    const emit = jest.fn(async () => undefined)
+    settleOutcome.mockClear()
+    const sourceTicket = async () => (state ? { state } : undefined)
+    await expect(createThreadHandoffDelivery({ emit, sourceTicket })(job())).resolves.toBe(
+      "succeeded"
+    )
+    expect(emit).not.toHaveBeenCalled()
+    expect(settleOutcome).toHaveBeenCalledWith("ticket-1", outcome)
   })
 
   it("rejects a target mismatch without emitting", async () => {
@@ -55,8 +79,14 @@ describe("thread-handoff delivery", () => {
       // ordinary write throws — so it shares the delivery's lifecycle.
       jest.useFakeTimers()
       const sweep = jest.fn(async () => undefined)
-      const dispose = registerThreadHandoffDelivery({ sweep, sweepIntervalMs: 1000 })
+      const settleWithdrawals = jest.fn(async () => undefined)
+      const dispose = registerThreadHandoffDelivery({
+        sweep,
+        settleWithdrawals,
+        sweepIntervalMs: 1000,
+      })
       expect(sweep).toHaveBeenCalledTimes(1)
+      expect(settleWithdrawals).toHaveBeenCalledTimes(1)
 
       jest.advanceTimersByTime(2000)
       expect(sweep).toHaveBeenCalledTimes(3)
@@ -71,7 +101,13 @@ describe("thread-handoff delivery", () => {
       const sweep = jest.fn(async () => {
         throw new Error("no dexie on this host")
       })
-      const dispose = registerThreadHandoffDelivery({ sweep, sweepIntervalMs: 1000 })
+      const dispose = registerThreadHandoffDelivery({
+        sweep,
+        settleWithdrawals: jest.fn(async () => {
+          throw new Error("host is off")
+        }),
+        sweepIntervalMs: 1000,
+      })
       expect(() => jest.advanceTimersByTime(1000)).not.toThrow()
       expect(sweep).toHaveBeenCalledTimes(2)
       dispose()

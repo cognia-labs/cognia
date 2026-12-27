@@ -18434,7 +18434,8 @@
       "domain": {
         "mobile-step": "Workflow step on a device",
         "remote-step": "Workflow step on a worker",
-        "schedule-handoff": "Scheduled handoff"
+        "schedule-handoff": "Scheduled handoff",
+        "thread-handoff": "Conversation handoff"
       },
       "placement": "Placement",
       "placementHint": "Requirements are matched per dimension. A device that offers nothing in the dimension a caller asks for is reported as a capability mismatch rather than omitted.",
@@ -18445,7 +18446,8 @@
         "failed": "Failed",
         "inflight": "In flight",
         "pending": "Pending",
-        "succeeded": "Succeeded"
+        "succeeded": "Succeeded",
+        "succeededLate": "Succeeded after its deadline"
       }
     },
     "addHost": {
@@ -73444,6 +73446,7 @@
       },
       "blockersLabel": "Preflight results",
       "decline": "Keep it on the source device",
+      "declinedLater": "Declined. The other device will hear about it when it can be reached.",
       "degradedHint": "You can continue, but the original native engine handle will not be restored.",
       "description": "“{title}” is ready to move here. The source stays read-only until this device has accepted and committed the handoff.",
       "failed": "The handoff could not advance. It remains read-only and can be recovered safely.",
@@ -73453,9 +73456,11 @@
       "recoveryTitle": "Finish interrupted handoff",
       "resume": "Resume handoff",
       "title": "Continue this conversation here?",
+      "withdrawn": "The other device took this conversation back.",
       "working": "Verifying ownership…"
     },
     "source": {
+      "alreadyMoved": "The other device has already taken over this conversation.",
       "available": "Available for standalone handoff",
       "codeCompleted": "Continued on {host} with the code.",
       "codeCompletedBranch": "Continued on {host} with the code, on branch {branch}.",
@@ -73479,6 +73484,7 @@
         "workspace": "Sending the workspace…"
       },
       "committedReadonly": "Ownership moved successfully. This source copy is permanently read-only.",
+      "completedLate": "The other device answered after the delivery deadline. The handoff is complete.",
       "continue": "Freeze and continue there",
       "description": "Choose a paired standalone device or configured Host. This source freezes before ownership moves.",
       "failed": "The handoff could not be started or resumed.",
@@ -73486,27 +73492,33 @@
       "lossDisclosure": "The target checks provider, model, credential, Workspace, protocol, and attachments. If a native engine cannot be restored, it will disclose transcript-seeded continuation before accepting.",
       "minimalUnsupported": "This destination does not support Minimal mode. Switch this conversation to Standard or choose a compatible host.",
       "noDevices": "No eligible devices or Hosts are configured. Pair a standalone device or add a remote Host first.",
+      "otherDevice": "The other device",
+      "preflightBlocked": "The other device cannot take this conversation yet. Nothing was frozen.",
       "remoteAvailable": "Transfer ownership to this Host after preflight",
       "remoteCompleted": "Ownership transferred to the selected Host.",
       "remoteUnavailable": "Host authorization or protocol upgrade required",
-      "retry": "Retry delivery",
-      "retryQueued": "Handoff delivery queued again.",
+      "retry": "Try again",
+      "retryQueued": "The handoff is on its way again.",
       "sshWorkspace": "This conversation works on another machine over SSH from this desktop, with this desktop’s saved host and keys, and stops when this desktop disconnects. Another device cannot continue it.",
       "started": "The source is frozen and the handoff offer is queued.",
       "starting": "Freezing source…",
       "statusDescription": "Current ownership state: {state}",
       "statusTitle": "Device handoff status",
-      "stranded": "Delivery exhausted its retries. Retry it or complete coordinated recovery from the target; this source will not unfreeze itself.",
+      "stranded": "The other device has not answered. Send it again, or take the conversation back to this device.",
       "title": "Continue on another device",
       "unavailable": {
         "not-mobile": "This paired client is a control surface, not a standalone owner.",
         "paused": "Pairing is paused.",
         "revoked": "Pairing was revoked.",
-        "standalone-required": "Open standalone BYOK mode and reconnect so the device can report thread-handoff-v1."
+        "standalone-required": "Set this phone to run on its own and open Cognia on it. It can take over a conversation once it is connected."
       },
       "withCode": "Bring the code",
       "withCodeDescription": "Hands over the working copy, uncommitted changes included. {host} continues in a fresh checkout of it.",
-      "withCodeUnsupported": "Update {host} to bring the code along."
+      "withCodeUnsupported": "Update {host} to bring the code along.",
+      "withdraw": "Take it back",
+      "withdrawAnyway": "Take it back anyway",
+      "withdrawUnconfirmed": "{device} could not be asked whether it already has this conversation. If it does, its copy stays read-only and is removed the next time it connects. The conversation can only be continued here.",
+      "withdrawn": "The conversation can be continued on this device again."
     }
   },
   "toolCatalog": {

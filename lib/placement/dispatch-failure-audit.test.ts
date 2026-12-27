@@ -3,7 +3,18 @@ jest.mock("@/lib/workflow/runtime/event-log", () => ({
   appendEvent: jest.fn().mockResolvedValue(undefined),
 }))
 
-import { recordHostDispatchFailure } from "./dispatch-failure-audit"
+const mockFindAlert = jest.fn()
+const mockPatchAlert = jest.fn().mockResolvedValue(undefined)
+const mockIngest = jest.fn()
+jest.mock("@/lib/db/notifications", () => ({
+  findByDedupeKey: (...args: unknown[]) => mockFindAlert(...args),
+  patchNotification: (...args: unknown[]) => mockPatchAlert(...args),
+}))
+jest.mock("@/stores/notifications/notification-store", () => ({
+  useNotificationStore: { getState: () => ({ ingest: mockIngest }) },
+}))
+
+import { recordHostDispatchCorrection, recordHostDispatchFailure } from "./dispatch-failure-audit"
 import type { HostDispatchJobRow } from "@/types/placement/host-dispatch"
 
 const notifyRuntime = jest.requireMock("@/lib/notifications/runtime") as {
@@ -155,5 +166,38 @@ describe("recordHostDispatchFailure", () => {
     expect(eventLog.appendEvent).toHaveBeenCalledWith(
       expect.objectContaining({ runId: "run-1", type: "run_log", level: "error" })
     )
+  })
+})
+
+describe("recordHostDispatchCorrection", () => {
+  beforeEach(() => {
+    mockFindAlert.mockReset()
+    mockPatchAlert.mockClear()
+    mockIngest.mockClear()
+  })
+
+  it("rewrites the alert of a dispatch that had worked after all", async () => {
+    const alert = { id: "n1", level: "error", title: "x", meta: { domain: "thread-handoff" } }
+    mockFindAlert.mockImplementation(async (key: string) =>
+      key === "host-dispatch.failed:job-1" ? alert : undefined
+    )
+    await recordHostDispatchCorrection("job-1", NOW)
+    expect(mockPatchAlert).toHaveBeenCalledTimes(1)
+    expect(mockPatchAlert).toHaveBeenCalledWith(
+      "n1",
+      expect.objectContaining({
+        level: "success",
+        title: "Thread handoff completed after its delivery deadline",
+      })
+    )
+    expect(mockIngest).toHaveBeenCalledWith(expect.objectContaining({ id: "n1", level: "success" }))
+  })
+
+  it("does nothing without an alert, and never throws", async () => {
+    mockFindAlert.mockResolvedValue(undefined)
+    await recordHostDispatchCorrection("job-1", NOW)
+    expect(mockPatchAlert).not.toHaveBeenCalled()
+    mockFindAlert.mockRejectedValue(new Error("no database"))
+    await expect(recordHostDispatchCorrection("job-1", NOW)).resolves.toBeUndefined()
   })
 })

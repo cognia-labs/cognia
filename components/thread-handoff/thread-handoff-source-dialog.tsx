@@ -31,10 +31,14 @@ import {
   type ContinueOnHostProgress,
 } from "@/lib/remote-host/code-supply/snapshot-handoff"
 import {
-  recoverThreadHandoffOffer,
+  retryThreadHandoff,
   startThreadHandoff,
   startRemoteThreadHandoff,
+  THREAD_HANDOFF_TARGET_UNCONFIRMED,
+  ThreadHandoffPreflightBlockedError,
+  withdrawThreadHandoff,
 } from "@/lib/thread-handoff/orchestrator"
+import type { ThreadHandoffBlocker } from "@cognia/agent-config-types/thread-handoff"
 import type { PairedDeviceRow } from "@cognia/plugin-contract/types/mobile/paired-device"
 import { SshWorkspaceHostGuidance } from "@/components/terminal/ssh-workspace/ssh-workspace-host-guidance"
 import { sshWorkspaceBindingOf } from "@/lib/terminal/ssh-workspace-binding"
@@ -71,6 +75,10 @@ export function ThreadHandoffSourceDialog({
   // ADR-0224: an always-on Host can take the working copy along.
   const [withCode, setWithCode] = useState(true)
   const [codeProgress, setCodeProgress] = useState<ContinueOnHostProgress | null>(null)
+  // What the chosen target refused, while this conversation is still writable.
+  const [refused, setRefused] = useState<readonly ThreadHandoffBlocker[]>([])
+  // The target could not be asked, so taking the conversation back is a choice.
+  const [withdrawUnconfirmed, setWithdrawUnconfirmed] = useState(false)
   const hosts = useRemoteHostStore((state) => state.hosts)
   const activeHostId = useRemoteHostStore((state) => state.activeHostId)
   const remoteHosts = hosts.filter((host) => host.id !== activeHostId)
@@ -107,6 +115,11 @@ export function ThreadHandoffSourceDialog({
   const bringsCode = offersCode && codeRefusal === null && withCode
 
   const reportFailure = (error: unknown, fallback = t("failed")) => {
+    if (error instanceof ThreadHandoffPreflightBlockedError) {
+      setRefused(error.preflight.blockers)
+      toast.error(t("preflightBlocked"))
+      return
+    }
     toast.error(
       error instanceof Error && error.message === "thread_handoff_ai_sdk_minimal_unsupported"
         ? t("minimalUnsupported")
@@ -150,6 +163,7 @@ export function ThreadHandoffSourceDialog({
 
   const start = async () => {
     if (!selected && !selectedRemote) return
+    setRefused([])
     if (bringsCode) return startWithCode()
     setBusy(true)
     try {
@@ -179,20 +193,7 @@ export function ThreadHandoffSourceDialog({
     if (!session.handoffLock || !snapshot?.ticket) return
     setBusy(true)
     try {
-      if (snapshot.ticket.target.kind !== "mobile") {
-        await startRemoteThreadHandoff(await fullSession(), snapshot.ticket.target)
-      } else if (snapshot.dispatch) {
-        await getDb().hostDispatchQueue.update(snapshot.dispatch.id, {
-          status: "pending",
-          attempts: 0,
-          nextAttemptAt: Date.now(),
-          updatedAt: Date.now(),
-          terminalCode: undefined,
-          lastError: undefined,
-        })
-      } else {
-        await recoverThreadHandoffOffer(await fullSession(), snapshot.ticket)
-      }
+      await retryThreadHandoff(await fullSession(), snapshot.ticket)
       toast.success(t("retryQueued"))
     } catch (error) {
       reportFailure(error)
@@ -200,6 +201,39 @@ export function ThreadHandoffSourceDialog({
       setBusy(false)
     }
   }
+
+  const withdraw = async () => {
+    if (!snapshot?.ticket) return
+    setBusy(true)
+    try {
+      await withdrawThreadHandoff(snapshot.ticket.ticketId, { unconfirmed: withdrawUnconfirmed })
+      setWithdrawUnconfirmed(false)
+      toast.success(t("withdrawn"))
+      onOpenChange(false)
+    } catch (error) {
+      const code = error instanceof Error ? error.message : ""
+      if (code === THREAD_HANDOFF_TARGET_UNCONFIRMED) setWithdrawUnconfirmed(true)
+      else toast.error(code === "thread_handoff_already_moved" ? t("alreadyMoved") : t("failed"))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const blockerList = (blockers: readonly ThreadHandoffBlocker[] | undefined) =>
+    blockers?.length ? (
+      <ul aria-label={tPreflight("blockersLabel")} className="space-y-1 text-sm">
+        {blockers.map((blocker, index) => (
+          <li
+            key={`${blocker.kind}:${index}`}
+            className={
+              blocker.severity === "blocking" ? "text-destructive" : "text-muted-foreground"
+            }
+          >
+            {tPreflight(`blocker.${blocker.kind}`, { ref: blocker.ref })}
+          </li>
+        ))}
+      </ul>
+    ) : null
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -222,20 +256,7 @@ export function ThreadHandoffSourceDialog({
                   : t("frozenReadonly")}
               </p>
             </Surface>
-            {snapshot?.ticket?.preflight?.blockers.length ? (
-              <ul aria-label={tPreflight("blockersLabel")} className="space-y-1">
-                {snapshot.ticket.preflight.blockers.map((blocker, index) => (
-                  <li
-                    key={`${blocker.kind}:${index}`}
-                    className={
-                      blocker.severity === "blocking" ? "text-destructive" : "text-muted-foreground"
-                    }
-                  >
-                    {tPreflight(`blocker.${blocker.kind}`, { ref: blocker.ref })}
-                  </li>
-                ))}
-              </ul>
-            ) : null}
+            {blockerList(snapshot?.ticket?.preflight?.blockers)}
             {session.handoffLock?.state === "frozen" &&
             (!snapshot?.dispatch ||
               snapshot.dispatch.status === "deadletter" ||
@@ -243,6 +264,18 @@ export function ThreadHandoffSourceDialog({
               <p className="flex gap-2 text-destructive">
                 <AlertTriangleIcon className="mt-0.5 size-4" aria-hidden />
                 {t("stranded")}
+              </p>
+            ) : null}
+            {session.handoffLock?.state === "committed" &&
+            snapshot?.dispatch?.status === "succeeded" &&
+            snapshot.dispatch.terminalCode ? (
+              <p className="text-muted-foreground">{t("completedLate")}</p>
+            ) : null}
+            {withdrawUnconfirmed ? (
+              <p role="alert" className="rounded-md border p-3">
+                {t("withdrawUnconfirmed", {
+                  device: snapshot?.ticket?.target.label ?? t("otherDevice"),
+                })}
               </p>
             ) : null}
           </div>
@@ -334,11 +367,21 @@ export function ThreadHandoffSourceDialog({
                 })}
               </p>
             ) : null}
+            {blockerList(refused)}
             <p className="text-xs text-muted-foreground">{t("lossDisclosure")}</p>
           </div>
         )}
 
         <DialogFooter>
+          {locked && session.handoffLock?.state === "frozen" && snapshot?.ticket ? (
+            <Button
+              variant={withdrawUnconfirmed ? "destructive" : "outline"}
+              disabled={busy}
+              onClick={() => void withdraw()}
+            >
+              {t(withdrawUnconfirmed ? "withdrawAnyway" : "withdraw")}
+            </Button>
+          ) : null}
           {locked &&
           (session.handoffLock?.state === "frozen" || snapshot?.ticket?.target.kind !== "mobile") &&
           snapshot?.ticket &&

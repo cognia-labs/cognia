@@ -93,7 +93,7 @@ describe("installCapabilityReporter", () => {
 })
 
 describe("capabilitiesForCompanionReport", () => {
-  it("advertises thread handoff from a standalone phone only", () => {
+  it("advertises thread handoff only from a phone that is listening for one", () => {
     const capabilities = ["webview", "thread-handoff-v1"]
     expect(capabilitiesForCompanionReport(capabilities, "mobile", false)).toEqual(["webview"])
     expect(capabilitiesForCompanionReport(capabilities, "mobile", true)).toEqual(capabilities)

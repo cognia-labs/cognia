@@ -91,7 +91,9 @@ export function DispatchSection({ row }: { row: DeviceRow }) {
                 <div className="flex items-baseline gap-2">
                   <span className="min-w-0 flex-1 truncate font-mono text-[11px]">{job.kind}</span>
                   <span className={cn("shrink-0 text-[11px]", STATUS_TONE[job.status])}>
-                    {t(`activity.status.${job.status}`)}
+                    {job.status === "succeeded" && job.terminalCode
+                      ? t("activity.status.succeededLate")
+                      : t(`activity.status.${job.status}`)}
                   </span>
                   <span className="shrink-0 text-[11px] text-muted-foreground/80">
                     {relative(job.createdAt)}
@@ -106,7 +108,14 @@ export function DispatchSection({ row }: { row: DeviceRow }) {
                   ) : null}
                 </div>
                 {job.lastError ? (
-                  <p className="mt-0.5 break-all text-[11px] text-destructive">{job.lastError}</p>
+                  <p
+                    className={cn(
+                      "mt-0.5 break-all text-[11px]",
+                      job.status === "succeeded" ? "text-muted-foreground" : "text-destructive"
+                    )}
+                  >
+                    {job.lastError}
+                  </p>
                 ) : null}
               </li>
             ))}

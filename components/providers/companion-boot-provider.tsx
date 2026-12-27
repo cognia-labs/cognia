@@ -141,6 +141,7 @@ import {
 // so the boot provider must recognise it as an onboarding surface or it
 // would redirect the user straight back out of the flow.
 import { ONBOARDING_ROUTE } from "@/lib/onboarding/route"
+import { openThreadHandoffReceiver } from "@/lib/thread-handoff/receiver"
 import { runApprovalTapHref } from "@/lib/execution/run-approval-tap"
 
 const ONBOARDING_PREFIXES = ["/onboarding", "/pair", "/oauth"]
@@ -436,6 +437,26 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
         })
       }
 
+      // A phone that runs on its own keeps its pairing for one thing: taking
+      // over a conversation (ADR-0103). It mirrors nothing and stays its own
+      // execution target, so none of the bindings below apply to it.
+      const receiveHandoffs = async () => {
+        const pairing = await hydrateCompanionConfig().catch((error) => {
+          log.warn("companion: pairing unreadable; this phone cannot receive handoffs", {
+            error: error instanceof Error ? error.message : String(error),
+          })
+          return null
+        })
+        if (isStale() || !pairing?.deviceId) return
+        addHostCleanup(
+          openThreadHandoffReceiver({
+            transport,
+            planes: asPlaneHealthSource(transport) ?? UNOBSERVED_PLANES,
+            deviceId: pairing.deviceId,
+          })
+        )
+      }
+
       // Boot timeline (`lib/boot/mobile-boot-stages`): the pairing read starts
       // here; every early return below records how it ended so the splash can
       // show the outcome and dismiss on it rather than on a stopwatch.
@@ -467,6 +488,7 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
         endMobileBootStage("companion", { detail: "standalone" })
         skipMobileBootStagesAfter("companion")
         markMobileBootSettled()
+        await receiveHandoffs()
         return
       }
 
@@ -510,6 +532,7 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
         endMobileBootStage("companion", { detail: "standalone" })
         skipMobileBootStagesAfter("companion")
         markMobileBootSettled()
+        await receiveHandoffs()
         return
       }
 

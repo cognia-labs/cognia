@@ -32,13 +32,14 @@ import type {
 import { computeSequenceDigest } from "@cognia/agent-config-types/canonical-session"
 import type {
   ThreadHandoffHostRef,
+  ThreadHandoffPreflight,
   ThreadHandoffTicket,
 } from "@cognia/agent-config-types/thread-handoff"
 import type { ChatSession } from "@cognia/agent-config-types"
 import type { DeploymentProfile } from "@cognia/provider-types/provider-profile"
 
 import { getActiveAccountId } from "@/lib/accounts/active-account-id"
-import { enqueueHostDispatch } from "@/lib/db/host-dispatch-queue"
+import { enqueueHostDispatch, requeueHostDispatch } from "@/lib/db/host-dispatch-queue"
 import { listMessages } from "@/lib/db/messages"
 import { getPairedDevice } from "@/lib/db/paired-devices"
 import { listDeploymentProfiles } from "@/lib/db/provider-profiles"
@@ -50,11 +51,15 @@ import { buildThreadHandoffAttachments, stageRemoteThreadHandoffAttachments } fr
 import { detectPlatform } from "@/lib/platform/detect"
 
 import {
+  abortThreadHandoff,
   offerThreadHandoff,
   commitThreadHandoff,
   computeStoredMessagesFingerprint,
+  sourceProof,
+  type AcceptedThreadHandoffProof,
   type OfferThreadHandoffGuard,
   type SourceCommitProof,
+  type ThreadHandoffPeerDisposition,
 } from "./service"
 import { ThreadHandoffClient } from "./client"
 import { getDb } from "@/lib/db/schema"
@@ -173,16 +178,24 @@ export interface ThreadHandoffOfferFrame {
 /** Destination host reference for a thread handoff. */
 export type ThreadHandoffTarget = ThreadHandoffHostRef
 
-function targetTicketFromFrozen(
-  frozen: ThreadHandoffTicket,
+/** The target refused what it was asked to take over. Nothing was frozen for it. */
+export class ThreadHandoffPreflightBlockedError extends Error {
+  constructor(readonly preflight: ThreadHandoffPreflight) {
+    super("thread_handoff_preflight_blocked")
+    this.name = "ThreadHandoffPreflightBlockedError"
+  }
+}
+
+function targetTicketOf(
+  source: ThreadHandoffTicket,
   actor: string,
   at: number
 ): ThreadHandoffTicket {
   // Never transmit machine-local sourceWorkingDir across a host boundary; it is
   // anchored solely on the source ticket for local result return (L1).
-  const { sourceWorkingDir: _localOnly, ...portableProject } = frozen.project
+  const { sourceWorkingDir: _localOnly, ...portableProject } = source.project
   return {
-    ...frozen,
+    ...source,
     role: "target",
     state: "preparing",
     project: portableProject,
@@ -202,7 +215,7 @@ async function enqueueThreadHandoffOffer(
     targetRef: frozen.target.hostRef,
     kind: "offer",
     payload: {
-      ticket: targetTicketFromFrozen(frozen, frozen.target.hostRef, now),
+      ticket: targetTicketOf(frozen, frozen.target.hostRef, now),
       envelope,
     },
     idempotencyKey: `thread-handoff:${frozen.ticketId}:offer`,
@@ -659,24 +672,178 @@ export async function recoverThreadHandoffOffer(
   await enqueueThreadHandoffOffer(frozen, frame.envelope, now)
 }
 
-/** Run only from an explicit handoff/retry action: the target obtains its own human consent. */
+/**
+ * Continue a handoff that stopped halfway, from an explicit action.
+ *
+ * An offer past its deadline can no longer be accepted, so sending it again is
+ * useless: it is called off and a new one is made. Before that deadline the
+ * same offer goes out again, and the target recognises it by its ticket.
+ */
+export async function retryThreadHandoff(
+  session: ChatSession,
+  ticket: ThreadHandoffTicket,
+  now = Date.now(),
+  dependencies: Pick<RemoteThreadHandoffDependencies, "openTarget"> = {}
+): Promise<void> {
+  if (ticket.target.kind !== "mobile") {
+    await startRemoteThreadHandoff(session, ticket.target, now, dependencies)
+    return
+  }
+  if (ticket.expiresAt <= now) {
+    await abortThreadHandoff({
+      ticketId: ticket.ticketId,
+      role: "source",
+      at: now,
+      peerDisposition: "unconfirmed",
+    })
+    await startThreadHandoff(await releasedSession(session.id), ticket.target, now)
+    return
+  }
+  if (await requeueHostDispatch(ticket.ticketId, now)) return
+  await recoverThreadHandoffOffer(session, ticket, now)
+}
+
+async function releasedSession(sessionId: string): Promise<ChatSession> {
+  const session = await getDb().sessions.get(sessionId)
+  if (!session) throw new Error("thread_handoff_source_session_not_found")
+  return session
+}
+
+/** Thrown when only the person can decide: the target could not be asked. */
+export const THREAD_HANDOFF_TARGET_UNCONFIRMED = "thread_handoff_target_unconfirmed"
+
+/**
+ * Make the conversation writable here again.
+ *
+ * The target is asked first: a copy it accepted is deleted there, and an offer
+ * it has not accepted is recorded as called off, so a late acceptance finds a
+ * closed ticket. A device that cannot be asked (a phone calls this computer,
+ * never the reverse; a Host may be off) needs the person's `unconfirmed`, and
+ * drops its read-only copy when it next compares notes.
+ */
+export async function withdrawThreadHandoff(
+  ticketId: string,
+  options: {
+    unconfirmed?: boolean
+    now?: number
+    openTarget?: typeof openRemoteHostTarget
+  } = {}
+): Promise<ThreadHandoffTicket> {
+  const source = await getThreadHandoffTicket(ticketId, "source")
+  if (!source) throw new Error("thread_handoff_ticket_not_found")
+  if (source.state === "committed") throw new Error("thread_handoff_already_moved")
+  let disposition: ThreadHandoffPeerDisposition | undefined
+  if (source.target.kind !== "mobile") {
+    try {
+      disposition = await releaseRemoteTarget(source, options.openTarget)
+    } catch (error) {
+      if (error instanceof Error && error.message === "thread_handoff_already_moved") throw error
+    }
+  }
+  if (!disposition && !options.unconfirmed) throw new Error(THREAD_HANDOFF_TARGET_UNCONFIRMED)
+  return abortThreadHandoff({
+    ticketId,
+    role: "source",
+    at: options.now ?? Date.now(),
+    peerDisposition: disposition ?? "unconfirmed",
+  })
+}
+
+/** Ask a remote Host to give up its side of the ticket, and say what it had. */
+async function releaseRemoteTarget(
+  source: ThreadHandoffTicket,
+  openTarget: typeof openRemoteHostTarget = openRemoteHostTarget
+): Promise<Exclude<ThreadHandoffPeerDisposition, "unconfirmed">> {
+  const remote = await openTarget(source.target.hostRef)
+  try {
+    return await releaseTarget(
+      new ThreadHandoffClient({ call: (name, args) => remote.transport.call(name, args) }),
+      source.ticketId
+    )
+  } finally {
+    remote.close()
+  }
+}
+
+async function releaseTarget(
+  client: ThreadHandoffClient,
+  ticketId: string
+): Promise<Exclude<ThreadHandoffPeerDisposition, "unconfirmed">> {
+  const target = await client.status(ticketId, "target")
+  if (!target || target.state === "aborted") return "not-accepted"
+  // Only a source commit makes a target committed, so the source moved on.
+  if (target.state === "committed") throw new Error("thread_handoff_already_moved")
+  const disposition = target.state === "accepted" ? "deleted" : "not-accepted"
+  await client.abort(ticketId, "target", disposition)
+  return disposition
+}
+
+/** How long a Host that was off when an offer was taken back is still asked to clean up. */
+const WITHDRAWAL_SETTLE_WINDOW_MS = 7 * 24 * 60 * 60_000
+
+/**
+ * Finish withdrawals a remote Host could not be asked about at the time. The
+ * source has been writable since; what may be left is a read-only copy there.
+ */
+export async function settleUnconfirmedWithdrawals(
+  now = Date.now(),
+  openTarget?: typeof openRemoteHostTarget
+): Promise<number> {
+  const open = await getDb()
+    .threadHandoffTickets.filter(
+      (ticket) =>
+        ticket.role === "source" &&
+        ticket.state === "aborted" &&
+        ticket.target.kind !== "mobile" &&
+        ticket.updatedAt > now - WITHDRAWAL_SETTLE_WINDOW_MS &&
+        ticket.history.at(-1)?.note === "unconfirmed"
+    )
+    .toArray()
+  let settled = 0
+  for (const ticket of open) {
+    try {
+      const note = await releaseRemoteTarget(ticket, openTarget)
+      await getDb().threadHandoffTickets.put({
+        ...ticket,
+        updatedAt: now,
+        history: [...ticket.history, { state: "aborted", at: now, actor: "sweeper", note }],
+      })
+      settled += 1
+    } catch {
+      // Still away. Asked again on the next sweep, within the window above.
+    }
+  }
+  return settled
+}
+
+export interface RemoteThreadHandoffDependencies {
+  openTarget?: typeof openRemoteHostTarget
+  /** Continue in the checkout the working copy became there (ADR-0224). */
+  codeCheckout?: { checkoutId: string }
+  /** Local source directory anchored on the source ticket only for Git return (L1). */
+  sourceWorkingDir?: string
+  /**
+   * An admin lease the caller already holds that covers
+   * `thread_handoff_accept` and `thread_handoff_commit`, so continuing with
+   * the code asks the host's owner once rather than twice.
+   */
+  adminLease?: string
+}
+
+/**
+ * Run only from an explicit handoff/retry action: the target obtains its own
+ * human consent.
+ *
+ * Everything that can refuse runs while the source is still writable: the
+ * attachments are staged, the target checks what it was offered, and its owner
+ * consents. Only then is the source frozen, on the condition that the
+ * transcript is still the one that was checked.
+ */
 export async function startRemoteThreadHandoff(
   session: ChatSession,
   target: ThreadHandoffTarget,
   now = Date.now(),
-  dependencies: {
-    openTarget?: typeof openRemoteHostTarget
-    /** Continue in the checkout the working copy became there (ADR-0224). */
-    codeCheckout?: { checkoutId: string }
-    /** Local source directory anchored on the source ticket only for Git return (L1). */
-    sourceWorkingDir?: string
-    /**
-     * An admin lease the caller already holds that covers
-     * `thread_handoff_accept` and `thread_handoff_commit`, so continuing with
-     * the code asks the host's owner once rather than twice.
-     */
-    adminLease?: string
-  } = {}
+  dependencies: RemoteThreadHandoffDependencies = {}
 ): Promise<ThreadHandoffTicket> {
   if (session.collaboration)
     throw new Error("thread_handoff_shared_session_requires_executor_transfer")
@@ -685,6 +852,16 @@ export async function startRemoteThreadHandoff(
     const client = new ThreadHandoffClient({
       call: (name, args) => remote.transport.call(name, args),
     })
+    let heldLease = dependencies.adminLease
+    const lease = async (operations: string[]): Promise<string> =>
+      (heldLease ??= (
+        await remote.transport.call<{ token: string }>("host_admin_lease_issue", {
+          operations,
+          ttlSeconds: 600,
+        })
+      ).token)
+
+    let thread = session
     let source = session.handoffLock
       ? await getThreadHandoffTicket(session.handoffLock.ticketId, "source")
       : undefined
@@ -698,58 +875,105 @@ export async function startRemoteThreadHandoff(
     }
     // A committed source never exports another transcript: retry only completes the target unlock.
     if (source?.state === "committed") {
-      const lease = dependencies.adminLease
-        ? { token: dependencies.adminLease }
-        : await remote.transport.call<{ token: string }>("host_admin_lease_issue", {
-            operations: ["thread_handoff_commit"],
-            ttlSeconds: 600,
-          })
       await client.commitTarget(
         source.ticketId,
-        {
-          ticketId: source.ticketId,
-          state: "committed",
-          sourceHostRef: source.source.hostRef,
-          sourceSessionId: source.source.sessionId,
-          sequenceDigest: source.continuation.sequenceDigest,
-        },
-        lease.token
+        sourceProof(source),
+        await lease(["thread_handoff_commit"])
       )
       return source
     }
-    const existingTarget = source ? await client.status(source.ticketId, "target") : null
-    if (existingTarget && !["preparing", "frozen", "accepted"].includes(existingTarget.state)) {
-      throw new Error("thread_handoff_target_not_recoverable")
+
+    const prepare = async (ticketId?: string) => {
+      const frame = await buildThreadHandoffOffer(thread, target, now, {
+        ...(ticketId ? { ticketId } : {}),
+        ...(dependencies.codeCheckout ? { codeCheckout: dependencies.codeCheckout } : {}),
+        ...(dependencies.sourceWorkingDir
+          ? { sourceWorkingDir: dependencies.sourceWorkingDir }
+          : {}),
+      })
+      // A legacy Host rejects the ticket itself before it can return a
+      // preflight result.
+      if (
+        frame.ticket.continuation.engineMode === "minimal" &&
+        !supportsHostFeatureOperation(
+          remote.host.featureManifest,
+          "session.state-sync",
+          HOST_STATE_AI_SDK_MINIMAL_OPERATION
+        )
+      ) {
+        throw new Error("thread_handoff_ai_sdk_minimal_unsupported")
+      }
+      return frame
     }
-    let frame: ThreadHandoffOfferFrame | undefined
-    let targetTicket = existingTarget
-    if (existingTarget?.state !== "accepted") {
-      for (let attempt = 0; ; attempt += 1) {
-        frame = await buildThreadHandoffOffer(session, target, now, {
-          ...(source ? { ticketId: source.ticketId } : {}),
-          ...(dependencies.codeCheckout ? { codeCheckout: dependencies.codeCheckout } : {}),
-          ...(dependencies.sourceWorkingDir
-            ? { sourceWorkingDir: dependencies.sourceWorkingDir }
-            : {}),
-        })
-        // A legacy Host rejects the ticket itself before it can return a
-        // preflight result. Keep the source writable in that case.
-        if (
-          frame.ticket.continuation.engineMode === "minimal" &&
-          !supportsHostFeatureOperation(
-            remote.host.featureManifest,
-            "session.state-sync",
-            HOST_STATE_AI_SDK_MINIMAL_OPERATION
-          )
-        ) {
-          throw new Error("thread_handoff_ai_sdk_minimal_unsupported")
+    // Uploads are content-addressed, so staging again after a lost response sends nothing twice.
+    const stage = async (ticket: ThreadHandoffTicket): Promise<ThreadHandoffTicket> => {
+      const addressed = {
+        ...ticket,
+        target: {
+          ...ticket.target,
+          sessionId: ticket.target.sessionId ?? `handoff-${ticket.ticketId}`,
+        },
+      }
+      return {
+        ...addressed,
+        attachments: await stageRemoteThreadHandoffAttachments(addressed, remote.transport),
+      }
+    }
+
+    let acceptedProof: AcceptedThreadHandoffProof | undefined
+    let offer: { ticket: ThreadHandoffTicket; envelope: CanonicalSession } | undefined
+    if (source) {
+      const existing = await client.status(source.ticketId, "target")
+      if (existing?.state === "committed") {
+        throw new Error("thread_handoff_target_not_recoverable")
+      }
+      if (existing?.state === "accepted") {
+        // It took over and the answer was lost. Finish; never import again.
+        acceptedProof = {
+          ticketId: existing.ticketId,
+          state: "accepted",
+          targetHostRef: existing.target.hostRef,
+          targetSessionId: existing.target.sessionId!,
+          sequenceDigest: existing.continuation.sequenceDigest,
         }
-        if (source && source.continuation.sequenceDigest !== frame.envelope.header.sequenceDigest) {
+      } else if (existing?.state === "aborted" || source.expiresAt <= now) {
+        // This ticket can no longer be accepted there. Close it on both sides
+        // and start over with a new one.
+        const peerDisposition = await releaseTarget(client, source.ticketId)
+        await abortThreadHandoff({
+          ticketId: source.ticketId,
+          role: "source",
+          at: now,
+          peerDisposition,
+        })
+        thread = await releasedSession(session.id)
+        source = undefined
+      } else {
+        const frame = await prepare(source.ticketId)
+        if (source.continuation.sequenceDigest !== frame.envelope.header.sequenceDigest) {
           throw new Error("thread_handoff_source_digest_changed")
         }
-        if (source) break
+        const staged = await stage(source)
+        const preflight = await client.preflight(targetTicketOf(staged, target.hostRef, now))
+        source = await updateFrozenSource(source.ticketId, {
+          target: staged.target,
+          attachments: staged.attachments,
+          preflight,
+        })
+        if (!preflight.ok) throw new ThreadHandoffPreflightBlockedError(preflight)
+        offer = { ticket: source, envelope: frame.envelope }
+      }
+    }
+    if (!source) {
+      for (let attempt = 0; ; attempt += 1) {
+        const frame = await prepare()
+        const staged = await stage(frame.ticket)
+        const preflight = await client.preflight(targetTicketOf(staged, target.hostRef, now))
+        if (!preflight.ok) throw new ThreadHandoffPreflightBlockedError(preflight)
+        await lease(["thread_handoff_accept", "thread_handoff_commit"])
         try {
-          source = await offerThreadHandoff(frame.ticket, now, frame.snapshotGuard)
+          source = await offerThreadHandoff({ ...staged, preflight }, now, frame.snapshotGuard)
+          offer = { ticket: source, envelope: frame.envelope }
           break
         } catch (error) {
           if (
@@ -762,65 +986,48 @@ export async function startRemoteThreadHandoff(
           throw error
         }
       }
-      const targetSessionId = source.target.sessionId ?? `handoff-${source.ticketId}`
-      const attachments = await stageRemoteThreadHandoffAttachments(
-        { ...source, target: { ...source.target, sessionId: targetSessionId } },
-        remote.transport
-      )
-      // Store target refs durably; a lost response retries the same content-addressed upload.
-      source = await getDb().transaction("rw", getDb().threadHandoffTickets, async () => {
-        const current = await getThreadHandoffTicket(source!.ticketId, "source")
-        if (!current || current.state !== "frozen")
-          throw new Error("thread_handoff_offer_not_recoverable")
-        const updated = {
-          ...current,
-          attachments,
-          target: { ...current.target, sessionId: targetSessionId },
-        }
-        await getDb().threadHandoffTickets.put(updated)
-        return updated
-      })
-      targetTicket = targetTicketFromFrozen(source, source.target.hostRef, now)
-      const preflight = await client.preflight(targetTicket)
-      source = await getDb().transaction("rw", getDb().threadHandoffTickets, async () => {
-        const current = await getThreadHandoffTicket(source!.ticketId, "source")
-        if (!current || current.state !== "frozen")
-          throw new Error("thread_handoff_offer_not_recoverable")
-        const updated = { ...current, preflight }
-        await getDb().threadHandoffTickets.put(updated)
-        return updated
-      })
-      if (!preflight.ok) throw new Error("thread_handoff_preflight_blocked")
-      targetTicket = { ...targetTicket, preflight }
     }
-    if (!source || !targetTicket) throw new Error("thread_handoff_ticket_not_found")
-    const lease = dependencies.adminLease
-      ? { token: dependencies.adminLease }
-      : await remote.transport.call<{ token: string }>("host_admin_lease_issue", {
-          operations: ["thread_handoff_accept", "thread_handoff_commit"],
-          ttlSeconds: 600,
-        })
-    const accepted =
-      targetTicket.state === "accepted"
-        ? {
-            ticket: targetTicket,
-            proof: {
-              ticketId: targetTicket.ticketId,
-              state: "accepted" as const,
-              targetHostRef: targetTicket.target.hostRef,
-              targetSessionId: targetTicket.target.sessionId!,
-              sequenceDigest: targetTicket.continuation.sequenceDigest,
-            },
-          }
-        : await client.accept(targetTicket, frame!.envelope, lease.token)
-    const committed = await commitThreadHandoff({
-      ticketId: source.ticketId,
-      role: "source",
-      acceptedProof: accepted.proof,
-    })
-    await client.commitTarget(source.ticketId, committed.proof as SourceCommitProof, lease.token)
+    const token = await lease(["thread_handoff_accept", "thread_handoff_commit"])
+    acceptedProof ??= (
+      await client.accept(
+        targetTicketOf(offer!.ticket, target.hostRef, now),
+        offer!.envelope,
+        token
+      )
+    ).proof
+    let committed: Awaited<ReturnType<typeof commitThreadHandoff>>
+    try {
+      committed = await commitThreadHandoff({
+        ticketId: source.ticketId,
+        role: "source",
+        acceptedProof,
+      })
+    } catch (error) {
+      // Taken back while the target was accepting: its copy is not wanted.
+      const current = await getThreadHandoffTicket(source.ticketId, "source")
+      if (current?.state === "aborted") {
+        await releaseTarget(client, source.ticketId).catch(() => undefined)
+      }
+      throw error
+    }
+    await client.commitTarget(source.ticketId, committed.proof as SourceCommitProof, token)
     return committed.ticket
   } finally {
     remote.close()
   }
+}
+
+async function updateFrozenSource(
+  ticketId: string,
+  patch: Pick<ThreadHandoffTicket, "target" | "attachments" | "preflight">
+): Promise<ThreadHandoffTicket> {
+  const db = getDb()
+  return db.transaction("rw", db.threadHandoffTickets, async () => {
+    const current = await getThreadHandoffTicket(ticketId, "source")
+    if (!current || current.state !== "frozen")
+      throw new Error("thread_handoff_offer_not_recoverable")
+    const updated = { ...current, ...patch }
+    await db.threadHandoffTickets.put(updated)
+    return updated
+  })
 }

@@ -3,7 +3,11 @@ import "fake-indexeddb/auto"
 import { getDb } from "@/lib/db/schema"
 import { buildThreadHandoffOffer } from "./orchestrator"
 import { buildThreadHandoffPreflightEnvironment } from "./host-dispatch"
+import * as audit from "@/lib/placement/dispatch-failure-audit"
 import * as service from "./service"
+jest.mock("@/lib/placement/dispatch-failure-audit", () => ({
+  recordHostDispatchCorrection: jest.fn(async () => undefined),
+}))
 jest.mock("./service", () => {
   const actual = jest.requireActual("./service")
   return {
@@ -218,6 +222,36 @@ describe("host handoff preflight and dispatch", () => {
       peerDisposition: "not-accepted",
       at: 200,
     })
+  })
+})
+
+describe("what a peer may say about a handoff", () => {
+  const deps = { importSession: jest.fn(), now: () => 200 }
+
+  it("corrects the delivery alert when the proof came after the deadline (H04)", async () => {
+    const correct = jest.mocked(audit.recordHostDispatchCorrection)
+    const reply = { ticket: { ticketId: "ticket" }, proof: { state: "committed" } }
+    const commit = jest.mocked(service.commitThreadHandoff)
+    commit.mockResolvedValueOnce(reply as never)
+    const args = { ticketId: "ticket", role: "source", acceptedProof: {} }
+    await dispatchThreadHandoffCommand("thread_handoff_commit", args, deps)
+    expect(correct).not.toHaveBeenCalled()
+    commit.mockResolvedValueOnce({ ...reply, correctedDeliveryFailure: true } as never)
+    // The correction is this Host's own business; the peer's answer has a fixed shape.
+    await expect(
+      dispatchThreadHandoffCommand("thread_handoff_commit", args, deps)
+    ).resolves.toEqual(reply)
+    expect(correct).toHaveBeenCalledWith("ticket", 200)
+  })
+
+  it("does not take a peer's word that the peer could not be asked (H02)", async () => {
+    const abort = jest.mocked(service.abortThreadHandoff).mockResolvedValue({} as never)
+    await dispatchThreadHandoffCommand(
+      "thread_handoff_abort",
+      { ticketId: "ticket", role: "source", peerDisposition: "unconfirmed" },
+      deps
+    )
+    expect(abort).toHaveBeenLastCalledWith(expect.objectContaining({ peerDisposition: undefined }))
   })
 })
 

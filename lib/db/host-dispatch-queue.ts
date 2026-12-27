@@ -226,6 +226,64 @@ export async function completeHostDispatch(
   })
 }
 
+/** What the work itself came to, as its owner knows it. */
+export type HostDispatchBusinessOutcome =
+  { kind: "succeeded" } | { kind: "called-off"; code: string }
+
+/**
+ * Settle a row by the outcome of the work it carried, not by its delivery.
+ *
+ * Delivery and outcome are two verdicts. A deadline can pass here while the
+ * target, which took the work in time, is still on its way to say so: success
+ * then replaces `failed`, and `terminalCode`/`lastError` stay as the record
+ * that delivery had been given up. Work that was called off is never handed
+ * out again. Runs inside the caller's transaction when that holds this table,
+ * so the owner's row and this one cannot disagree.
+ */
+export async function settleHostDispatchByOutcome(
+  id: string,
+  outcome: HostDispatchBusinessOutcome,
+  now = Date.now()
+): Promise<{ correctedFailure: boolean }> {
+  const db = getDb()
+  return db.transaction("rw", db.hostDispatchQueue, async () => {
+    const row = await db.hostDispatchQueue.get(id)
+    if (!row || row.status === "succeeded" || row.status === "cancelled") {
+      return { correctedFailure: false }
+    }
+    const correctedFailure = isTerminalHostDispatchStatus(row.status)
+    if (correctedFailure && outcome.kind === "called-off") return { correctedFailure: false }
+    await db.hostDispatchQueue.update(id, {
+      ...(outcome.kind === "succeeded"
+        ? { status: "succeeded" as const }
+        : { status: "cancelled" as const, terminalCode: outcome.code }),
+      updatedAt: now,
+      leaseOwner: undefined,
+      leaseExpiresAt: undefined,
+    })
+    return { correctedFailure }
+  })
+}
+
+/** Give a row whose delivery was given up a fresh set of attempts. False when it is not one. */
+export async function requeueHostDispatch(id: string, now = Date.now()): Promise<boolean> {
+  const db = getDb()
+  return db.transaction("rw", db.hostDispatchQueue, async () => {
+    const row = await db.hostDispatchQueue.get(id)
+    if (!row || row.status === "inflight" || row.status === "succeeded") return false
+    if (row.status === "cancelled" || row.expiresAt <= now) return false
+    await db.hostDispatchQueue.update(id, {
+      status: "pending",
+      attempts: 0,
+      nextAttemptAt: now,
+      updatedAt: now,
+      terminalCode: undefined,
+      lastError: undefined,
+    })
+    return true
+  })
+}
+
 export async function cancelHostDispatch(
   id: string,
   code = "cancelled",

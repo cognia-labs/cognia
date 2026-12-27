@@ -5,8 +5,8 @@ const mockGetSession = jest.fn()
 jest.mock("@/lib/db/sessions", () => ({ getSession: (id: string) => mockGetSession(id) }))
 const mockStart = jest.fn()
 const mockRemote = jest.fn()
-const mockRecover = jest.fn()
-const mockUpdate = jest.fn()
+const mockRetry = jest.fn()
+const mockWithdraw = jest.fn()
 const mockChange = jest.fn()
 const mockToast = jest.fn()
 let mockSnapshot: Record<string, unknown>
@@ -27,12 +27,19 @@ jest.mock("@/lib/db/thread-handoff-tickets", () => ({
   getThreadHandoffTicket: () => mockSnapshot.ticket,
 }))
 jest.mock("@/lib/db/schema", () => ({
-  getDb: () => ({ hostDispatchQueue: { update: mockUpdate, get: () => mockSnapshot.dispatch } }),
+  getDb: () => ({ hostDispatchQueue: { get: () => mockSnapshot.dispatch } }),
 }))
 jest.mock("@/lib/thread-handoff/orchestrator", () => ({
   startThreadHandoff: (...args: unknown[]) => mockStart(...args),
   startRemoteThreadHandoff: (...args: unknown[]) => mockRemote(...args),
-  recoverThreadHandoffOffer: (...args: unknown[]) => mockRecover(...args),
+  retryThreadHandoff: (...args: unknown[]) => mockRetry(...args),
+  withdrawThreadHandoff: (...args: unknown[]) => mockWithdraw(...args),
+  THREAD_HANDOFF_TARGET_UNCONFIRMED: "thread_handoff_target_unconfirmed",
+  ThreadHandoffPreflightBlockedError: class extends Error {
+    constructor(readonly preflight: unknown) {
+      super("thread_handoff_preflight_blocked")
+    }
+  },
 }))
 jest.mock("@/stores/remote-host/remote-host-store", () => ({
   useRemoteHostStore: (selector: (value: unknown) => unknown) =>
@@ -119,15 +126,14 @@ it("excludes the current Host and blocks revoked targets", () => {
   expect(screen.getByRole("button", { name: /Revoked Host/ })).toBeDisabled()
   expect(screen.getByRole("button", { name: "continue" })).toBeDisabled()
 })
-it("resumes interrupted remote ownership instead of the mobile dispatch queue", async () => {
+it("resumes interrupted remote ownership", async () => {
   const target = { hostRef: "cloud", kind: "cloud" }
   mockSnapshot = { devices: [], ticket: { target, state: "frozen" } }
   const locked = { ...session, handoffLock: { ticketId: "ticket", state: "frozen" } } as ChatSession
   mockGetSession.mockResolvedValue(locked)
   show(locked)
   fireEvent.click(screen.getByRole("button", { name: "retry" }))
-  await waitFor(() => expect(mockRemote).toHaveBeenCalledWith(locked, target))
-  expect(mockUpdate).not.toHaveBeenCalled()
+  await waitFor(() => expect(mockRetry).toHaveBeenCalledWith(locked, mockSnapshot.ticket))
 })
 it.each([
   [{ revokedAt: 1 }, "revoked"],
@@ -162,7 +168,7 @@ it("uses the existing mobile carrier for an eligible paired device", async () =>
     })
   )
 })
-it("requeues a failed mobile dispatch and displays preflight blockers", async () => {
+it("offers a failed mobile dispatch again and displays preflight blockers", async () => {
   mockSnapshot = {
     devices: [],
     ticket: {
@@ -178,19 +184,83 @@ it("requeues a failed mobile dispatch and displays preflight blockers", async ()
   show(locked)
   expect(screen.getByText("blocker.workspace-unavailable")).toBeInTheDocument()
   fireEvent.click(screen.getByRole("button", { name: "retry" }))
-  await waitFor(() =>
-    expect(mockUpdate).toHaveBeenCalledWith(
-      "ticket",
-      expect.objectContaining({ status: "pending", attempts: 0 })
-    )
-  )
+  await waitFor(() => expect(mockRetry).toHaveBeenCalledWith(session, mockSnapshot.ticket))
 })
-it("recovers missing mobile delivery and reports a failed retry", async () => {
-  mockRecover.mockRejectedValueOnce(new Error("offline"))
+it("names what the destination refused, with the conversation still writable (H02)", async () => {
+  const { ThreadHandoffPreflightBlockedError } = jest.requireMock(
+    "@/lib/thread-handoff/orchestrator"
+  )
+  mockRemote.mockRejectedValueOnce(
+    new ThreadHandoffPreflightBlockedError({
+      blockers: [{ kind: "model-unavailable", ref: "gpt", severity: "blocking" }],
+    })
+  )
+  show()
+  fireEvent.click(screen.getByText("My Cloud"))
+  fireEvent.click(screen.getByRole("button", { name: "continue" }))
+  expect(await screen.findByText("blocker.model-unavailable")).toBeInTheDocument()
+  expect(mockToast).toHaveBeenCalledWith("preflightBlocked")
+  expect(screen.getByRole("button", { name: "continue" })).toBeEnabled()
+})
+describe("taking a conversation back (H02)", () => {
+  const frozen = {
+    ...session,
+    handoffLock: { ticketId: "ticket", state: "frozen" },
+  } as ChatSession
+  beforeEach(() => {
+    mockSnapshot = {
+      devices: [],
+      ticket: { ticketId: "ticket", target: { kind: "cloud", label: "Box" }, state: "frozen" },
+    }
+  })
+
+  it("does it in one step when the other device could be asked", async () => {
+    mockWithdraw.mockResolvedValue({})
+    show(frozen)
+    fireEvent.click(screen.getByRole("button", { name: "withdraw" }))
+    await waitFor(() => expect(mockChange).toHaveBeenCalledWith(false))
+    expect(mockWithdraw).toHaveBeenCalledWith("ticket", { unconfirmed: false })
+  })
+
+  it("asks first when it could not, and says what is left there", async () => {
+    mockWithdraw.mockRejectedValueOnce(new Error("thread_handoff_target_unconfirmed"))
+    show(frozen)
+    fireEvent.click(screen.getByRole("button", { name: "withdraw" }))
+    expect(await screen.findByRole("alert")).toHaveTextContent("withdrawUnconfirmed")
+    expect(mockChange).not.toHaveBeenCalled()
+    mockWithdraw.mockResolvedValueOnce({})
+    fireEvent.click(screen.getByRole("button", { name: "withdrawAnyway" }))
+    await waitFor(() =>
+      expect(mockWithdraw).toHaveBeenLastCalledWith("ticket", { unconfirmed: true })
+    )
+  })
+
+  it("says so when the other device already owns it, and offers nothing once it does", async () => {
+    mockWithdraw.mockRejectedValueOnce(new Error("thread_handoff_already_moved"))
+    const { unmount } = show(frozen)
+    fireEvent.click(screen.getByRole("button", { name: "withdraw" }))
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith("alreadyMoved"))
+    unmount()
+    show({ ...session, handoffLock: { ticketId: "ticket", state: "committed" } } as ChatSession)
+    expect(screen.queryByRole("button", { name: "withdraw" })).not.toBeInTheDocument()
+  })
+})
+it("says a handoff that finished after its delivery deadline is complete (H04)", () => {
+  mockSnapshot = {
+    devices: [],
+    ticket: { target: { kind: "mobile" }, state: "committed" },
+    dispatch: { id: "ticket", status: "succeeded", terminalCode: "timeout" },
+  }
+  show({ ...session, handoffLock: { ticketId: "ticket", state: "committed" } } as ChatSession)
+  expect(screen.getByText("completedLate")).toBeInTheDocument()
+  expect(screen.queryByText("stranded")).not.toBeInTheDocument()
+})
+it("reports a failed retry of a missing mobile delivery", async () => {
+  mockRetry.mockRejectedValueOnce(new Error("offline"))
   mockSnapshot = { devices: [], ticket: { target: { kind: "mobile" }, state: "frozen" } }
   show({ ...session, handoffLock: { ticketId: "ticket", state: "frozen" } } as ChatSession)
   fireEvent.click(screen.getByRole("button", { name: "retry" }))
-  await waitFor(() => expect(mockRecover).toHaveBeenCalled())
+  await waitFor(() => expect(mockRetry).toHaveBeenCalled())
   await waitFor(() => expect(mockToast).toHaveBeenCalledWith("failed"))
 })
 it("keeps committed sources read-only and offers remote completion retry", () => {

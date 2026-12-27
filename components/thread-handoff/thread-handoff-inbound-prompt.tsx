@@ -3,7 +3,8 @@
 import { useLiveQuery } from "dexie-react-hooks"
 import { AlertTriangleIcon, ArrowRightLeftIcon } from "lucide-react"
 import { useTranslations } from "next-intl"
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
+import { toast } from "sonner"
 
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog"
@@ -15,19 +16,16 @@ import {
   DecisionDialogHeader,
 } from "@/components/shared/decision-dialog-shell"
 import { getDb } from "@/lib/db/schema"
-import { isCapacitor } from "@/lib/platform/detect"
-import { isStandaloneChatMode } from "@/lib/runtime/standalone-mode"
-import { transport } from "@/lib/tauri"
-import { loadCompanionConfig } from "@/lib/tauri/transport-companion"
-import { ThreadHandoffClient } from "@/lib/thread-handoff/client"
 import {
-  THREAD_HANDOFF_OFFER_CHANNEL,
-  type ThreadHandoffOfferFrame,
-} from "@/lib/thread-handoff/orchestrator"
+  getThreadHandoffReceiver,
+  subscribeThreadHandoffReceiver,
+} from "@/lib/thread-handoff/receiver"
 import {
   completeInboundThreadHandoff,
+  declineInboundThreadHandoff,
   prepareInboundThreadHandoff,
   resumeAcceptedThreadHandoff,
+  ThreadHandoffWithdrawnError,
   type PreparedInboundThreadHandoff,
 } from "@/lib/thread-handoff/standalone-receiver"
 import type { ThreadHandoffTicket } from "@cognia/agent-config-types/thread-handoff"
@@ -126,6 +124,12 @@ export function ThreadHandoffInboundPrompt({
 }
 
 export function ThreadHandoffInboundPromptProvider() {
+  const t = useTranslations("threadHandoff.inbound")
+  const receiver = useSyncExternalStore(
+    subscribeThreadHandoffReceiver,
+    getThreadHandoffReceiver,
+    () => null
+  )
   const [prepared, setPrepared] = useState<PreparedInboundThreadHandoff | null>(null)
   const [busy, setBusy] = useState(false)
   const [failed, setFailed] = useState(false)
@@ -160,17 +164,29 @@ export function ThreadHandoffInboundPromptProvider() {
   const activePrepared = activeRecovery ? null : prepared
 
   useEffect(() => {
-    if (!isCapacitor() || !isStandaloneChatMode()) return
-    return transport.subscribe<ThreadHandoffOfferFrame>(THREAD_HANDOFF_OFFER_CHANNEL, (frame) => {
-      const config = loadCompanionConfig()
-      if (!config?.deviceId) return
-      void prepareInboundThreadHandoff(frame, config.deviceId)
+    if (!receiver) return
+    return receiver.onOffer((frame) => {
+      void prepareInboundThreadHandoff(frame, receiver.deviceId)
         .then((next) => {
-          if (next) setPrepared(next)
+          if (!next) return
+          // The Host repeats an offer until it is answered. The one on screen
+          // keeps its place, with whatever the person has read or tried.
+          setPrepared((shown) => (shown?.ticket.ticketId === next.ticket.ticketId ? shown : next))
         })
-        .catch(() => setFailed(true))
+        // Not on screen, so there is nothing to report on. The Host repeats it.
+        .catch(() => undefined)
     })
-  }, [])
+  }, [receiver])
+
+  /** A handoff the other device took back is over; everything else can be tried again. */
+  const settleFailure = (error: unknown) => {
+    if (error instanceof ThreadHandoffWithdrawnError) {
+      setPrepared(null)
+      toast.info(t("withdrawn"))
+      return
+    }
+    setFailed(true)
+  }
 
   const accept = async () => {
     if (actionInFlightRef.current) return
@@ -195,8 +211,8 @@ export function ThreadHandoffInboundPromptProvider() {
           setPrepared(null)
         }
       }
-    } catch {
-      setFailed(true)
+    } catch (error) {
+      settleFailure(error)
     } finally {
       actionInFlightRef.current = false
       setBusy(false)
@@ -217,12 +233,9 @@ export function ThreadHandoffInboundPromptProvider() {
         setPrepared(null)
         return
       }
-      await new ThreadHandoffClient().abort(
-        activePrepared.ticket.ticketId,
-        "source",
-        "not-accepted"
-      )
+      const outcome = await declineInboundThreadHandoff(activePrepared.ticket)
       setPrepared(null)
+      if (outcome === "recorded") toast.info(t("declinedLater"))
     } catch {
       setFailed(true)
     } finally {

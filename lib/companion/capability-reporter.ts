@@ -15,14 +15,21 @@
 
 import { detectLocalCapabilities } from "@/lib/platform/capabilities"
 import { detectPlatform, type Platform } from "@/lib/platform/detect"
-import { isStandaloneChatMode } from "@/lib/runtime/standalone-mode"
 import { loggers } from "@cognia/logging"
 import { onHostReachable, type PlaneHealthSource } from "./host-link"
 
 const log = loggers.sync
 
-export interface CapabilityReporterDeps {
+export interface CapabilityReportDeps {
   call(name: string, args?: Record<string, unknown>): Promise<unknown>
+  /**
+   * This phone is listening for conversations handed to it. Said by whoever
+   * runs the listening, so the Host never offers a target that is not there.
+   */
+  receivesHandoffs?: boolean
+}
+
+export interface CapabilityReporterDeps extends CapabilityReportDeps {
   /** The Host may be reached over the relay, where the event socket never opens. */
   planes: PlaneHealthSource
 }
@@ -30,32 +37,29 @@ export interface CapabilityReporterDeps {
 export function capabilitiesForCompanionReport(
   capabilities: readonly string[],
   platform: Platform,
-  standalone: boolean
+  receivesHandoffs: boolean
 ): string[] {
-  if (platform !== "mobile" || standalone) return [...capabilities]
+  if (platform !== "mobile" || receivesHandoffs) return [...capabilities]
   return capabilities.filter((capability) => capability !== "thread-handoff-v1")
 }
 
-/**
- * Install the reporter. Reports immediately when the Host answers already, then
- * on every return. Returns a teardown function (boot-provider cleanup shape).
- */
-export function installCapabilityReporter({ call, planes }: CapabilityReporterDeps): () => void {
+/** A report function that sends the manifest once and again only when it changed or failed. */
+export function createCapabilityReport({
+  call,
+  receivesHandoffs = false,
+}: CapabilityReportDeps): () => Promise<void> {
   let lastReported: string | null = null
-  let disposed = false
-
-  const report = async (): Promise<void> => {
-    const platform = detectPlatform()
+  return async () => {
     const capabilities = capabilitiesForCompanionReport(
       detectLocalCapabilities(),
-      platform,
-      platform === "mobile" && isStandaloneChatMode()
+      detectPlatform(),
+      receivesHandoffs
     )
     const payloadKey = capabilities.join(",")
     if (payloadKey === lastReported) return
     try {
       await call("device_capabilities_report", { capabilities })
-      if (!disposed) lastReported = payloadKey
+      lastReported = payloadKey
     } catch (err) {
       // Best-effort. Never throws into the caller.
       log.warn("capability report failed; will retry when the Host next answers", {
@@ -63,10 +67,13 @@ export function installCapabilityReporter({ call, planes }: CapabilityReporterDe
       })
     }
   }
+}
 
-  const unsubscribe = onHostReachable(planes, () => void report())
-  return () => {
-    disposed = true
-    unsubscribe()
-  }
+/**
+ * Install the reporter. Reports immediately when the Host answers already, then
+ * on every return. Returns a teardown function (boot-provider cleanup shape).
+ */
+export function installCapabilityReporter({ planes, ...deps }: CapabilityReporterDeps): () => void {
+  const report = createCapabilityReport(deps)
+  return onHostReachable(planes, () => void report())
 }

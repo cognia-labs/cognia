@@ -10,7 +10,7 @@ import type { ThreadHandoffTicket } from "@cognia/agent-config-types/thread-hand
 import type { CredentialReference } from "@cognia/provider-types/provider-profile"
 
 import { getThreadHandoffTicket } from "@/lib/db/thread-handoff-tickets"
-import { completeHostDispatch } from "@/lib/db/host-dispatch-queue"
+import { recordHostDispatchCorrection } from "@/lib/placement/dispatch-failure-audit"
 import { getAllProjects } from "@/lib/db/projects"
 import { resolveCharacterById } from "@/lib/db/characters"
 import { resolvePortableExternalRuntimeFamily } from "@/lib/chat/import-handoff-session"
@@ -242,8 +242,10 @@ export async function dispatchThreadHandoffCommand(
           acceptedProof: payload.acceptedProof as AcceptedThreadHandoffProof,
           at: now,
         })
-        await completeHostDispatch(payload.ticketId as string, now)
-        return committed
+        if (committed.correctedDeliveryFailure) {
+          await recordHostDispatchCorrection(payload.ticketId as string, now)
+        }
+        return { ticket: committed.ticket, proof: committed.proof }
       }
       return commitThreadHandoff({
         ticketId: payload.ticketId as string,
@@ -256,7 +258,12 @@ export async function dispatchThreadHandoffCommand(
       return abortThreadHandoff({
         ticketId: payload.ticketId as string,
         role: payload.role as "source" | "target",
-        peerDisposition: payload.peerDisposition as "not-accepted" | "deleted" | undefined,
+        // A peer reports what became of its own copy. "Could not be asked" is
+        // this device's own decision and never arrives over the wire.
+        peerDisposition:
+          payload.peerDisposition === "not-accepted" || payload.peerDisposition === "deleted"
+            ? payload.peerDisposition
+            : undefined,
         at: now,
       })
     case "thread_handoff_status":

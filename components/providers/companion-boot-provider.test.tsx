@@ -146,6 +146,12 @@ jest.mock("@/lib/companion/capability-reporter", () => ({
   installCapabilityReporter: (...args: unknown[]) => installCapabilityReporterMock(...args),
 }))
 
+const closeReceiverMock = jest.fn()
+const openReceiverMock = jest.fn((..._args: unknown[]) => closeReceiverMock)
+jest.mock("@/lib/thread-handoff/receiver", () => ({
+  openThreadHandoffReceiver: (...args: unknown[]) => openReceiverMock(...args),
+}))
+
 const hostStateStopMock = jest.fn()
 const hostStateResyncMock = jest.fn().mockResolvedValue(undefined)
 const installHostStateSyncMock = jest.fn().mockResolvedValue({
@@ -415,6 +421,8 @@ beforeEach(() => {
   setActiveRuntimeTargetContextMock.mockClear()
   setRuntimeSnapshotMock.mockClear()
   installCapabilityReporterMock.mockClear()
+  openReceiverMock.mockClear()
+  closeReceiverMock.mockClear()
   delete mockTransport.getConnectionState
   delete mockTransport.onConnectionStateChange
   delete mockTransport.getPlaneHealth
@@ -894,6 +902,61 @@ describe("<CompanionBootProvider /> — unpaired", () => {
     expect(replaceMock).not.toHaveBeenCalled()
     expect(runSyncDownMock).not.toHaveBeenCalled()
     expect(registerPushMock).not.toHaveBeenCalled()
+  })
+
+  describe("a phone that runs on its own and keeps a pairing (H01)", () => {
+    const mountStandalone = () => {
+      setMobile()
+      getSettingsMock.mockResolvedValue({ mobileRuntimeMode: "standalone" })
+      return render(
+        <CompanionBootProvider>
+          <div>child</div>
+        </CompanionBootProvider>
+      )
+    }
+
+    it("receives handoffs without becoming a client of the Host", async () => {
+      hydrateMock.mockResolvedValue(pairedConfig)
+      const view = mountStandalone()
+      await waitFor(() => expect(openReceiverMock).toHaveBeenCalledTimes(1))
+      expect(openReceiverMock).toHaveBeenCalledWith(
+        expect.objectContaining({ transport: mockTransport, deviceId: pairedConfig.deviceId })
+      )
+      expect(runSyncDownMock).not.toHaveBeenCalled()
+      expect(installHostStateSyncMock).not.toHaveBeenCalled()
+      expect(registerPushMock).not.toHaveBeenCalled()
+      expect(updateSnapshotMock).not.toHaveBeenCalledWith(
+        expect.objectContaining({ connectionState: "online" })
+      )
+      view.unmount()
+      await waitFor(() => expect(closeReceiverMock).toHaveBeenCalledTimes(1))
+    })
+
+    it("starts receiving when it is paired while running, and stops when it is not", async () => {
+      hydrateMock.mockResolvedValue(null)
+      mountStandalone()
+      await waitFor(() => expect(hydrateMock).toHaveBeenCalled())
+      expect(openReceiverMock).not.toHaveBeenCalled()
+      hydrateMock.mockResolvedValue(pairedConfig)
+      act(() => {
+        window.dispatchEvent(new Event("cognia:companion-config-changed"))
+      })
+      await waitFor(() => expect(openReceiverMock).toHaveBeenCalledTimes(1))
+      // It becomes a client of the Host: the Host owns its conversations now.
+      getSettingsMock.mockResolvedValue({ mobileRuntimeMode: "paired" })
+      const { restartMobileHostBindings } =
+        await import("@/lib/companion/mobile-host-binding-lifecycle")
+      await act(async () => restartMobileHostBindings())
+      expect(closeReceiverMock).toHaveBeenCalledTimes(1)
+      expect(openReceiverMock).toHaveBeenCalledTimes(1)
+    })
+
+    it("still boots when the pairing cannot be read", async () => {
+      hydrateMock.mockRejectedValue(new Error("vault"))
+      mountStandalone()
+      await waitFor(() => expect(getMobileBootSnapshot().settled).toBe(true))
+      expect(openReceiverMock).not.toHaveBeenCalled()
+    })
   })
 
   it("does not redirect when already on an onboarding route (/onboarding)", async () => {

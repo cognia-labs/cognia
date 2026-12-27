@@ -8,6 +8,8 @@
 import type { CanonicalSession } from "@cognia/agent-config-types/canonical-session"
 import type { ThreadHandoffTicket } from "@cognia/agent-config-types/thread-handoff"
 
+import { settleHostDispatchByOutcome } from "@/lib/db/host-dispatch-queue"
+import { getThreadHandoffTicket } from "@/lib/db/thread-handoff-tickets"
 import {
   HostDispatchDeliveryError,
   registerHostDispatchDelivery,
@@ -20,6 +22,10 @@ import { THREAD_HANDOFF_OFFER_CHANNEL, type ThreadHandoffOfferFrame } from "./or
 /** Injectable dependencies for emitting handoff offers and running the expiry sweep. */
 export interface ThreadHandoffDeliveryDependencies {
   emit?: (event: string, payload: unknown) => Promise<void>
+  /** This Host's own ticket: whether the offer still stands. */
+  sourceTicket?: (ticketId: string) => Promise<Pick<ThreadHandoffTicket, "state"> | undefined>
+  /** Finish withdrawals a remote Host could not be asked about at the time. */
+  settleWithdrawals?: (now: number) => Promise<unknown>
   /** Injected for tests; defaults to the Dexie sweep. */
   sweep?: (now: number) => Promise<unknown>
   /** How often to retire expired tickets. */
@@ -38,6 +44,8 @@ export function createThreadHandoffDelivery(
   dependencies: ThreadHandoffDeliveryDependencies = {}
 ): HostDispatchDelivery {
   const emit = dependencies.emit ?? emitCompanionEvent
+  const sourceTicket =
+    dependencies.sourceTicket ?? ((ticketId) => getThreadHandoffTicket(ticketId, "source"))
   return async (job) => {
     const ticket = job.payload.ticket as ThreadHandoffTicket | undefined
     const envelope = job.payload.envelope as CanonicalSession | undefined
@@ -54,6 +62,18 @@ export function createThreadHandoffDelivery(
         false,
         "thread-handoff offer payload is malformed"
       )
+    }
+    // The payload was written when the offer was made. Only the ticket knows
+    // whether it still stands, and an answered offer must not be sent again.
+    const source = await sourceTicket(job.id)
+    if (source?.state !== "frozen") {
+      await settleHostDispatchByOutcome(
+        job.id,
+        source?.state === "committed"
+          ? { kind: "succeeded" }
+          : { kind: "called-off", code: "handoff_aborted" }
+      )
+      return "succeeded"
     }
     try {
       await emit(THREAD_HANDOFF_OFFER_CHANNEL, {
@@ -93,10 +113,17 @@ export function registerThreadHandoffDelivery(
       const { sweepExpiredThreadHandoffTickets } = await import("@/lib/db/thread-handoff-tickets")
       return sweepExpiredThreadHandoffTickets(now)
     })
+  const settleWithdrawals =
+    dependencies.settleWithdrawals ??
+    (async (now: number) => {
+      const { settleUnconfirmedWithdrawals } = await import("./orchestrator")
+      return settleUnconfirmedWithdrawals(now)
+    })
   const runSweep = () => {
     // Best-effort: a sweep failure (no Dexie on this host, a locked upgrade)
     // must never take the delivery registration down with it.
     void Promise.resolve(sweep(Date.now())).catch(() => {})
+    void Promise.resolve(settleWithdrawals(Date.now())).catch(() => {})
   }
   runSweep()
   const timer = setInterval(

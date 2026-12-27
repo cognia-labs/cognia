@@ -18434,7 +18434,8 @@
       "domain": {
         "mobile-step": "设备上的工作流步骤",
         "remote-step": "Worker 上的工作流步骤",
-        "schedule-handoff": "调度交接"
+        "schedule-handoff": "调度交接",
+        "thread-handoff": "会话接力"
       },
       "placement": "放置",
       "placementHint": "需求按维度匹配。在调用方所要求的维度上什么都不提供的设备，会被报告为能力不匹配，而不是被悄悄略过。",
@@ -18445,7 +18446,8 @@
         "failed": "已失败",
         "inflight": "投递中",
         "pending": "等待中",
-        "succeeded": "已成功"
+        "succeeded": "已成功",
+        "succeededLate": "超过期限后完成"
       }
     },
     "addHost": {
@@ -73444,6 +73446,7 @@
       },
       "blockersLabel": "预检结果",
       "decline": "保留在源设备",
+      "declinedLater": "已拒绝。对方设备恢复连接后会收到通知。",
       "degradedHint": "可以继续，但无法恢复原生引擎句柄。",
       "description": "「{title}」已准备移动到此设备。完成接收和提交前，源设备对话保持只读。",
       "failed": "接力未能继续。对话仍保持只读，可安全恢复。",
@@ -73453,9 +73456,11 @@
       "recoveryTitle": "完成中断的接力",
       "resume": "继续恢复",
       "title": "在此设备继续该对话？",
+      "withdrawn": "对方设备已收回此对话。",
       "working": "正在校验所有权…"
     },
     "source": {
+      "alreadyMoved": "对方设备已经接手此对话。",
       "available": "可用于 standalone 接力",
       "codeCompleted": "已带着代码在 {host} 上继续。",
       "codeCompletedBranch": "已带着代码在 {host} 上继续，分支为 {branch}。",
@@ -73479,6 +73484,7 @@
         "workspace": "正在发送工作区…"
       },
       "committedReadonly": "所有权已成功转移；此源副本永久只读。",
+      "completedLate": "对方设备在投递期限之后才应答，接力已完成。",
       "continue": "冻结并在该设备继续",
       "description": "选择已配对的独立设备或已配置的 Host。所有权转移前会冻结当前副本。",
       "failed": "无法启动或恢复接力。",
@@ -73486,27 +73492,33 @@
       "lossDisclosure": "目标端会检查服务商、模型、凭证、工作区、协议和附件。若无法恢复原生引擎，会在接收前说明将降级为对话记录续接。",
       "minimalUnsupported": "目标设备不支持极简模式。请将当前对话切换到标准模式，或选择支持极简模式的 Host。",
       "noDevices": "暂无可用设备或 Host。请先配对独立设备或添加远程 Host。",
+      "otherDevice": "对方设备",
+      "preflightBlocked": "对方设备目前无法接手此对话。源端没有冻结。",
       "remoteAvailable": "预检通过后将所有权转移到此 Host",
       "remoteCompleted": "所有权已转移至所选 Host。",
       "remoteUnavailable": "需要重新授权 Host 或升级协议",
-      "retry": "重试投递",
-      "retryQueued": "接力投递已重新入队。",
+      "retry": "重试",
+      "retryQueued": "接力请求已重新发出。",
       "sshWorkspace": "此会话由此桌面通过 SSH 在另一台机器上工作，使用此桌面保存的主机和密钥，断开连接即停止。其他设备无法继续它。",
       "started": "源端已冻结，接力请求已入队。",
       "starting": "正在冻结源端…",
       "statusDescription": "当前所有权状态：{state}",
       "statusTitle": "设备接力状态",
-      "stranded": "投递已耗尽重试。请重试，或从目标端完成协调恢复；源端不会自行解冻。",
+      "stranded": "对方设备没有应答。可以重新发起，也可以把对话收回到本机。",
       "title": "在其他设备上继续",
       "unavailable": {
         "not-mobile": "该配对客户端仅是控制面，不能成为 standalone 所有者。",
         "paused": "配对已暂停。",
         "revoked": "配对已撤销。",
-        "standalone-required": "请打开 standalone BYOK 模式并重新连接，以便设备上报 thread-handoff-v1。"
+        "standalone-required": "请把这部手机设为独立运行，并在手机上打开 Cognia。连接后即可接手对话。"
       },
       "withCode": "带上代码",
       "withCodeDescription": "移交当前工作副本，包括未提交的改动。{host} 会在它的全新检出中继续。",
-      "withCodeUnsupported": "请更新 {host} 后再带上代码。"
+      "withCodeUnsupported": "请更新 {host} 后再带上代码。",
+      "withdraw": "收回对话",
+      "withdrawAnyway": "仍然收回",
+      "withdrawUnconfirmed": "无法向{device}确认它是否已收到此对话。如果已收到，它的副本会保持只读，并在下次连接时删除。此后只能在本机继续对话。",
+      "withdrawn": "对话已可在本机继续。"
     }
   },
   "toolCatalog": {

@@ -9,9 +9,13 @@ import { offerThreadHandoff } from "./service"
 import {
   buildThreadHandoffOffer,
   recoverThreadHandoffOffer,
+  retryThreadHandoff,
+  settleUnconfirmedWithdrawals,
   startRemoteThreadHandoff,
   startThreadHandoff,
+  withdrawThreadHandoff,
 } from "./orchestrator"
+import type { ThreadHandoffTicket } from "@cognia/agent-config-types/thread-handoff"
 
 const session: ChatSession = {
   id: "session-1",
@@ -631,37 +635,31 @@ describe("remote Host recovery failures", () => {
     expect(openTarget).not.toHaveBeenCalled()
   })
 
-  it.each(["aborted", "committed", "recoverable"])(
-    "does not import over a target in %s state",
-    async (state) => {
-      const localSession = { id: "source", title: "Thread", createdAt: 1, updatedAt: 1 }
-      await getDb().sessions.put(localSession)
-      const frame = await buildThreadHandoffOffer(
-        localSession,
-        { hostRef: "cloud", kind: "cloud" },
-        Date.now()
-      )
-      const frozen = await offerThreadHandoff(frame.ticket)
-      const call = jest.fn().mockResolvedValue({ ...frozen, role: "target", state })
-      const close = jest.fn()
-      const openTarget = jest.fn(async () => ({
-        host: {},
-        transport: { call, subscribe: () => () => {} },
-        close,
-      })) as never
-      await expect(
-        startRemoteThreadHandoff(
-          (await getDb().sessions.get("source"))!,
-          frozen.target,
-          Date.now(),
-          { openTarget }
-        )
-      ).rejects.toThrow("target_not_recoverable")
-      expect(call.mock.calls.map(([name]) => name)).toEqual(["thread_handoff_status"])
-      expect(close).toHaveBeenCalledTimes(1)
-      expect((await getDb().sessions.get("source"))?.handoffLock?.state).toBe("frozen")
-    }
-  )
+  it.each(["committed"])("does not import over a target in %s state", async (state) => {
+    const localSession = { id: "source", title: "Thread", createdAt: 1, updatedAt: 1 }
+    await getDb().sessions.put(localSession)
+    const frame = await buildThreadHandoffOffer(
+      localSession,
+      { hostRef: "cloud", kind: "cloud" },
+      Date.now()
+    )
+    const frozen = await offerThreadHandoff(frame.ticket)
+    const call = jest.fn().mockResolvedValue({ ...frozen, role: "target", state })
+    const close = jest.fn()
+    const openTarget = jest.fn(async () => ({
+      host: {},
+      transport: { call, subscribe: () => () => {} },
+      close,
+    })) as never
+    await expect(
+      startRemoteThreadHandoff((await getDb().sessions.get("source"))!, frozen.target, Date.now(), {
+        openTarget,
+      })
+    ).rejects.toThrow("target_not_recoverable")
+    expect(call.mock.calls.map(([name]) => name)).toEqual(["thread_handoff_status"])
+    expect(close).toHaveBeenCalledTimes(1)
+    expect((await getDb().sessions.get("source"))?.handoffLock?.state).toBe("frozen")
+  })
 
   it("rejects a changed transcript when retrying before acceptance", async () => {
     const localSession = { id: "source", title: "Thread", createdAt: 1, updatedAt: 1 }
@@ -693,36 +691,46 @@ describe("remote Host recovery failures", () => {
     expect(call).toHaveBeenCalledTimes(1)
   })
 
-  it("does not resurrect an aborted source after a delayed preflight", async () => {
-    const localSession = { id: "source", title: "Thread", createdAt: 1, updatedAt: 1 }
-    await getDb().sessions.put(localSession)
-    const call = jest.fn(async () => {
-      const rows = await getDb().threadHandoffTickets.toArray()
-      await getDb().threadHandoffTickets.put({ ...rows[0], state: "aborted" })
-      return { ok: true, blockers: [], achievableFidelity: "contextual", checkedAt: 1 }
-    })
-    const openTarget = jest.fn(async () => ({
-      host: {},
-      transport: { call, subscribe: () => () => {} },
-      close: jest.fn(),
-    })) as never
-    await expect(
-      startRemoteThreadHandoff(localSession, { hostRef: "cloud", kind: "cloud" }, Date.now(), {
-        openTarget,
-      })
-    ).rejects.toThrow("offer_not_recoverable")
-    expect(call).toHaveBeenCalledTimes(1)
-    expect((await getDb().threadHandoffTickets.toArray())[0].state).toBe("aborted")
-  })
-
-  it("keeps the source frozen and records destination blockers without seeking consent or importing", async () => {
-    const localSession = { id: "source", title: "Thread", createdAt: 1, updatedAt: 1 }
-    await getDb().sessions.put(localSession)
-    const call = jest.fn().mockResolvedValue({
-      ok: false,
-      blockers: [{ kind: "credential-missing", severity: "blocking", ref: "profile" }],
-      achievableFidelity: "contextual",
-      checkedAt: 1,
+  /** A remote Host holding one ticket, answering as `dispatchThreadHandoffCommand` does. */
+  function remoteHost(overrides: Record<string, (args: Record<string, unknown>) => unknown> = {}) {
+    const held: { ticket: ThreadHandoffTicket | null } = { ticket: null }
+    const answers: Record<string, (args: Record<string, unknown>) => unknown> = {
+      thread_handoff_preflight: () => ({
+        ok: true,
+        blockers: [],
+        achievableFidelity: "contextual",
+        checkedAt: 1,
+      }),
+      host_admin_lease_issue: () => ({ token: "lease" }),
+      thread_handoff_status: () => held.ticket,
+      thread_handoff_accept: (args) => {
+        const offered = args.ticket as ThreadHandoffTicket
+        held.ticket = { ...offered, state: "accepted" }
+        return {
+          ticket: held.ticket,
+          proof: {
+            ticketId: offered.ticketId,
+            state: "accepted",
+            targetHostRef: offered.target.hostRef,
+            targetSessionId: offered.target.sessionId,
+            sequenceDigest: offered.continuation.sequenceDigest,
+          },
+        }
+      },
+      thread_handoff_abort: () => {
+        held.ticket = { ...held.ticket!, state: "aborted" }
+        return held.ticket
+      },
+      thread_handoff_commit: () => {
+        held.ticket = { ...held.ticket!, state: "committed" }
+        return { ticket: held.ticket, proof: { state: "committed" } }
+      },
+      ...overrides,
+    }
+    const calls: string[] = []
+    const call = jest.fn(async (name: string, args: Record<string, unknown> = {}) => {
+      calls.push(name)
+      return answers[name]!(args)
     })
     const close = jest.fn()
     const openTarget = jest.fn(async () => ({
@@ -730,19 +738,247 @@ describe("remote Host recovery failures", () => {
       transport: { call, subscribe: () => () => {} },
       close,
     })) as never
+    return { held, call, calls, close, openTarget }
+  }
+  const cloud = { hostRef: "cloud", kind: "cloud" } as const
+  const phone = { hostRef: "phone", kind: "mobile" } as const
+  const thread = { id: "source", title: "Thread", createdAt: 1, updatedAt: 1 }
+  const stored = async () => (await getDb().sessions.get("source"))!
+  const sourceTicket = async (ticketId: string) =>
+    (await getDb().threadHandoffTickets.get([ticketId, "source"]))!
+
+  it("freezes nothing when the destination refuses what it was offered", async () => {
+    await getDb().sessions.put(thread)
+    const preflight = {
+      ok: false,
+      blockers: [{ kind: "credential-missing", severity: "blocking", ref: "profile" }],
+      achievableFidelity: "contextual",
+      checkedAt: 1,
+    }
+    const remote = remoteHost({ thread_handoff_preflight: () => preflight })
     await expect(
-      startRemoteThreadHandoff(localSession, { hostRef: "cloud", kind: "cloud" }, 100, {
-        openTarget,
+      startRemoteThreadHandoff(thread, cloud, 100, { openTarget: remote.openTarget })
+    ).rejects.toMatchObject({ message: "thread_handoff_preflight_blocked", preflight })
+    expect((await stored()).handoffLock).toBeUndefined()
+    expect(await getDb().threadHandoffTickets.count()).toBe(0)
+    expect(remote.calls).toEqual(["thread_handoff_preflight"])
+    expect(remote.close).toHaveBeenCalledTimes(1)
+  })
+
+  it("freezes nothing when the destination's owner does not consent", async () => {
+    await getDb().sessions.put(thread)
+    const remote = remoteHost({
+      host_admin_lease_issue: () => {
+        throw new Error("REMOTE_CONSENT_REQUIRED (code A1B2)")
+      },
+    })
+    await expect(
+      startRemoteThreadHandoff(thread, cloud, 100, { openTarget: remote.openTarget })
+    ).rejects.toThrow("REMOTE_CONSENT_REQUIRED")
+    expect((await stored()).handoffLock).toBeUndefined()
+  })
+
+  it("checks again when the conversation moved on while the destination was asked", async () => {
+    await getDb().sessions.put(thread)
+    let checks = 0
+    const remote = remoteHost({
+      thread_handoff_preflight: () => {
+        checks += 1
+        return { ok: true, blockers: [], achievableFidelity: "contextual", checkedAt: 1 }
+      },
+      host_admin_lease_issue: async () => {
+        await getDb().messages.put({
+          id: "typed-meanwhile",
+          sessionId: "source",
+          role: "user",
+          parts: [{ type: "text", text: "one more thing" }],
+          createdAt: 2,
+        })
+        return { token: "lease" }
+      },
+    })
+    await expect(
+      startRemoteThreadHandoff(thread, cloud, 100, { openTarget: remote.openTarget })
+    ).resolves.toMatchObject({ state: "committed", source: { messageCount: 1 } })
+    expect(checks).toBe(2)
+    // One consent covers both attempts.
+    expect(remote.calls.filter((name) => name === "host_admin_lease_issue")).toHaveLength(1)
+  })
+
+  describe("a handoff that was never taken over (H02)", () => {
+    const interrupted = async (answer: () => unknown) => {
+      await getDb().sessions.put(thread)
+      const remote = remoteHost()
+      const accept = remote.call.getMockImplementation()!
+      remote.call.mockImplementation(async (name, args) =>
+        name === "thread_handoff_accept" ? answer() : accept(name, args)
+      )
+      await startRemoteThreadHandoff(thread, cloud, 100, {
+        openTarget: remote.openTarget,
+      }).catch(() => undefined)
+      remote.call.mockImplementation(accept)
+      const session = await stored()
+      expect(session.handoffLock?.state).toBe("frozen")
+      return { remote, ticketId: session.handoffLock!.ticketId }
+    }
+    const lost = () => {
+      throw new Error("link dropped")
+    }
+
+    it("is taken back when the target never received it", async () => {
+      const { remote, ticketId } = await interrupted(lost)
+      await withdrawThreadHandoff(ticketId, { openTarget: remote.openTarget })
+      expect((await stored()).handoffLock).toBeUndefined()
+      expect((await sourceTicket(ticketId)).history.at(-1)).toMatchObject({
+        state: "aborted",
+        note: "not-accepted",
       })
-    ).rejects.toThrow("thread_handoff_preflight_blocked")
-    const lock = (await getDb().sessions.get("source"))?.handoffLock
-    expect(lock?.state).toBe("frozen")
-    expect(
-      (await getDb().threadHandoffTickets.get([lock!.ticketId, "source"]))?.preflight?.blockers[0]
-        .kind
-    ).toBe("credential-missing")
-    expect(call).toHaveBeenCalledTimes(1)
-    expect(close).toHaveBeenCalledTimes(1)
+      expect(remote.calls).not.toContain("thread_handoff_abort")
+    })
+
+    it("closes the target's side first when it had begun", async () => {
+      const { remote, ticketId } = await interrupted(lost)
+      remote.held.ticket = {
+        ...(await sourceTicket(ticketId)),
+        role: "target",
+        state: "preparing",
+      }
+      await withdrawThreadHandoff(ticketId, { openTarget: remote.openTarget })
+      expect(remote.call).toHaveBeenCalledWith("thread_handoff_abort", {
+        ticketId,
+        role: "target",
+        peerDisposition: "not-accepted",
+      })
+      expect(remote.held.ticket.state).toBe("aborted")
+      expect((await stored()).handoffLock).toBeUndefined()
+    })
+
+    it("has the accepted copy deleted before this one is writable", async () => {
+      const { remote, ticketId } = await interrupted(lost)
+      remote.held.ticket = {
+        ...(await sourceTicket(ticketId)),
+        role: "target",
+        state: "accepted",
+      }
+      const abort = jest.fn(async () => {
+        expect((await stored()).handoffLock?.state).toBe("frozen")
+        return { ...remote.held.ticket!, state: "aborted" }
+      })
+      const answer = remote.call.getMockImplementation()!
+      remote.call.mockImplementation(async (name, args) =>
+        name === "thread_handoff_abort" ? abort() : answer(name, args)
+      )
+      await withdrawThreadHandoff(ticketId, { openTarget: remote.openTarget })
+      expect(abort).toHaveBeenCalledTimes(1)
+      expect((await sourceTicket(ticketId)).history.at(-1)?.note).toBe("deleted")
+      expect((await stored()).handoffLock).toBeUndefined()
+    })
+
+    it("asks the person when the target cannot be reached, and cleans up later", async () => {
+      const { remote, ticketId } = await interrupted(lost)
+      const away = jest.fn().mockRejectedValue(new Error("offline")) as never
+      await expect(withdrawThreadHandoff(ticketId, { openTarget: away })).rejects.toThrow(
+        "thread_handoff_target_unconfirmed"
+      )
+      expect((await stored()).handoffLock?.state).toBe("frozen")
+
+      const now = Date.now()
+      await withdrawThreadHandoff(ticketId, { openTarget: away, unconfirmed: true, now })
+      expect((await stored()).handoffLock).toBeUndefined()
+
+      // It had accepted after all. Its copy cannot be unlocked any more, and it
+      // is removed as soon as the Host answers.
+      remote.held.ticket = {
+        ...(await sourceTicket(ticketId)),
+        role: "target",
+        state: "accepted",
+      }
+      expect(await settleUnconfirmedWithdrawals(now, away)).toBe(0)
+      expect(await settleUnconfirmedWithdrawals(now, remote.openTarget)).toBe(1)
+      expect(remote.held.ticket.state).toBe("aborted")
+      expect(await settleUnconfirmedWithdrawals(now, remote.openTarget)).toBe(0)
+    })
+
+    it("does not take back what the target already owns", async () => {
+      await getDb().sessions.put(thread)
+      const remote = remoteHost()
+      const moved = await startRemoteThreadHandoff(thread, cloud, 100, {
+        openTarget: remote.openTarget,
+      })
+      await expect(
+        withdrawThreadHandoff(moved.ticketId, { openTarget: remote.openTarget, unconfirmed: true })
+      ).rejects.toThrow("thread_handoff_already_moved")
+      expect((await stored()).handoffLock?.state).toBe("committed")
+    })
+
+    it("removes the target's copy when the person took it back while it was accepting", async () => {
+      await getDb().sessions.put(thread)
+      const remote = remoteHost()
+      const answer = remote.call.getMockImplementation()!
+      remote.call.mockImplementation(async (name, args) => {
+        const reply = await answer(name, args)
+        if (name === "thread_handoff_accept") {
+          const { ticketId } = (args as { ticket: ThreadHandoffTicket }).ticket
+          await withdrawThreadHandoff(ticketId, {
+            openTarget: jest.fn().mockRejectedValue(new Error("busy")) as never,
+            unconfirmed: true,
+          })
+        }
+        return reply
+      })
+      await expect(
+        startRemoteThreadHandoff(thread, cloud, 100, { openTarget: remote.openTarget })
+      ).rejects.toThrow("cannot transition thread handoff from aborted")
+      expect(remote.held.ticket?.state).toBe("aborted")
+      expect((await stored()).handoffLock).toBeUndefined()
+    })
+
+    it.each([
+      ["past its deadline", 100 + 31 * 60_000, null],
+      ["closed at the target", 200, "aborted"],
+    ] as const)("is offered again under a new ticket when it is %s", async (_why, now, state) => {
+      const { remote, ticketId } = await interrupted(lost)
+      remote.held.ticket = state
+        ? { ...(await sourceTicket(ticketId)), role: "target", state }
+        : null
+      const moved = await startRemoteThreadHandoff(await stored(), cloud, now, {
+        openTarget: remote.openTarget,
+      })
+      expect(moved).toMatchObject({ state: "committed" })
+      expect(moved.ticketId).not.toBe(ticketId)
+      expect((await sourceTicket(ticketId)).state).toBe("aborted")
+      expect((await stored()).handoffLock).toMatchObject({
+        ticketId: moved.ticketId,
+        state: "committed",
+      })
+    })
+
+    it("offers a phone a new ticket once the old one can no longer be accepted", async () => {
+      await getDb().sessions.put(thread)
+      await getDb().hostDispatchQueue.clear()
+      const first = await startThreadHandoff(thread, phone, 100)
+      await retryThreadHandoff(await stored(), first, 200)
+      // Still acceptable: the same offer, and the phone knows it by its ticket.
+      expect((await stored()).handoffLock?.ticketId).toBe(first.ticketId)
+
+      await retryThreadHandoff(await stored(), first, first.expiresAt)
+      const lock = (await stored()).handoffLock!
+      expect(lock.state).toBe("frozen")
+      expect(lock.ticketId).not.toBe(first.ticketId)
+      expect((await getDb().hostDispatchQueue.get(first.ticketId))?.status).toBe("cancelled")
+      expect((await getDb().hostDispatchQueue.get(lock.ticketId))?.status).toBe("pending")
+    })
+
+    it("gives a phone's conversation back only on the person's word", async () => {
+      await getDb().sessions.put(thread)
+      const { ticketId } = await startThreadHandoff(thread, phone, 100)
+      await expect(withdrawThreadHandoff(ticketId)).rejects.toThrow(
+        "thread_handoff_target_unconfirmed"
+      )
+      await withdrawThreadHandoff(ticketId, { unconfirmed: true })
+      expect((await stored()).handoffLock).toBeUndefined()
+      expect((await getDb().hostDispatchQueue.get(ticketId))?.status).toBe("cancelled")
+    })
   })
 
   it("reconciles an accepted target after a lost accept response without importing twice", async () => {

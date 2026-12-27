@@ -153,3 +153,21 @@ describe("PlacementSection", () => {
     expect(screen.getByText(/never be selected automatically/)).toBeInTheDocument()
   })
 })
+
+it("shows a dispatch that worked after its deadline as done, with what went before", () => {
+  jobs.push({
+    id: "job-late",
+    kind: "offer",
+    domain: "thread-handoff",
+    status: "succeeded",
+    terminalCode: "timeout",
+    lastError: "host dispatch deadline expired",
+    attempts: 0,
+    maxAttempts: 6,
+    createdAt: 1,
+  })
+  render(<DispatchSection row={row()} />)
+  const entry = screen.getByTestId("dispatch-job-job-late")
+  expect(entry).toHaveTextContent("Succeeded after its deadline")
+  expect(screen.getByText("host dispatch deadline expired")).not.toHaveClass("text-destructive")
+})

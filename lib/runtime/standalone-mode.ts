@@ -8,6 +8,7 @@
 // is synchronous (reads the in-memory settings store) so it can run inline in
 // `use-agent-chat.send`.
 
+import { restartMobileHostBindings } from "@/lib/companion/mobile-host-binding-lifecycle"
 import { detectPlatform } from "@/lib/platform/detect"
 import { hasWebCompanionTarget } from "@/lib/platform/web-companion"
 import { useSettingsStore } from "@/stores/settings/settings-store"
@@ -36,6 +37,10 @@ export async function setMobileRuntimeMode(mode: MobileRuntimeMode): Promise<voi
       connectionState: "offline",
     })
   }
+  // What a paired phone listens to and what a phone on its own does are bound
+  // at boot. Without this the choice only took effect on the next launch. The
+  // bindings report their own failures, and the choice does not wait for a Host.
+  void restartMobileHostBindings().catch(() => undefined)
 }
 
 /**

@@ -25,7 +25,9 @@ jest.mock("@/lib/tauri/admin-lease", () => ({
 }))
 import {
   completeInboundThreadHandoff,
+  declineInboundThreadHandoff,
   prepareInboundThreadHandoff,
+  settleInboundThreadHandoffs,
   type PreparedInboundThreadHandoff,
 } from "./standalone-receiver"
 
@@ -73,6 +75,130 @@ describe("standalone thread handoff receiver", () => {
       "thread_handoff_preflight_blocked"
     )
     expect(importSession).not.toHaveBeenCalled()
+  })
+})
+
+describe("the source decides how a handoff ends", () => {
+  const environment = async () => ({
+    capabilities: ["thread-handoff-v1", "thread-handoff-structured-v1"],
+    hostOperations: [],
+    providerRefs: [],
+    models: [],
+    credentialProfileRefs: [],
+    workspaceRefs: [],
+    attachmentRefs: [],
+    protocolVersion: 1,
+    nativeRuntimeAvailable: false,
+  })
+  const incoming = async (ticketId: string) => {
+    const offer = await buildThreadHandoffOffer(
+      { id: "source", title: "Thread", createdAt: 1, updatedAt: 1 },
+      { kind: "mobile", hostRef: "phone-1" },
+      Date.now(),
+      { ticketId, deployments: [], messages: [] }
+    )
+    return { ...offer, ticket: { ...offer.ticket, role: "target" as const } }
+  }
+  const sourceIn = (state: string, offer: ThreadHandoffOfferFrame) => ({
+    ...offer.ticket,
+    role: "source",
+    state,
+  })
+  /** Accepted here, while the source's answer was lost. */
+  const acceptedHere = async (ticketId: string) => {
+    const offer = await incoming(ticketId)
+    const prepared = await prepareInboundThreadHandoff(offer, "phone-1", { environment })
+    const commitSource = jest.fn().mockRejectedValue(new Error("answer lost"))
+    await expect(completeInboundThreadHandoff(prepared!, { commitSource })).rejects.toThrow(
+      "answer lost"
+    )
+    return offer
+  }
+  const here = (ticketId: string) => getDb().threadHandoffTickets.get([ticketId, "target"])
+
+  beforeEach(async () => {
+    mockCall.mockReset().mockResolvedValue(null)
+    await getDb().threadHandoffTickets.clear()
+    await getDb().sessions.clear()
+    await getDb().messages.clear()
+  })
+
+  it("answers a repeated offer with the refusal it already gave (H03)", async () => {
+    const offer = await incoming("declined")
+    const client = { status: jest.fn(), abort: jest.fn() }
+    client.abort.mockRejectedValueOnce(new Error("offline")).mockResolvedValue({})
+    await expect(declineInboundThreadHandoff(offer.ticket, client)).resolves.toBe("recorded")
+    // The source never heard, so it asks again. Nobody is asked here.
+    await expect(
+      prepareInboundThreadHandoff(offer, "phone-1", { environment, source: client })
+    ).resolves.toBeNull()
+    expect(client.abort).toHaveBeenLastCalledWith("declined", "source", "not-accepted")
+    // Told now: comparing notes has nothing left to say.
+    client.abort.mockClear()
+    await settleInboundThreadHandoffs(client)
+    expect(client.abort).not.toHaveBeenCalled()
+  })
+
+  it("tells the source of a refusal when the link returns, not only when asked again (H03)", async () => {
+    const offer = await incoming("declined-later")
+    const client = { status: jest.fn(), abort: jest.fn() }
+    client.abort.mockRejectedValueOnce(new Error("offline")).mockResolvedValue({})
+    await declineInboundThreadHandoff(offer.ticket, client)
+    await settleInboundThreadHandoffs(client)
+    expect(client.abort).toHaveBeenCalledTimes(2)
+    // Past the deadline the source can only start over, so nothing is owed.
+    await getDb().threadHandoffTickets.clear()
+    client.abort.mockReset().mockRejectedValue(new Error("offline"))
+    await declineInboundThreadHandoff(offer.ticket, client)
+    client.abort.mockClear()
+    await settleInboundThreadHandoffs(client, offer.ticket.expiresAt)
+    expect(client.abort).not.toHaveBeenCalled()
+  })
+
+  it("does not import an offer that was taken back while it sat on screen (H02)", async () => {
+    const offer = await incoming("stale")
+    const prepared = await prepareInboundThreadHandoff(offer, "phone-1", { environment })
+    mockCall.mockResolvedValue(sourceIn("aborted", offer))
+    const importSession = jest.fn()
+    await expect(completeInboundThreadHandoff(prepared!, { importSession })).rejects.toThrow(
+      "thread_handoff_withdrawn"
+    )
+    expect(importSession).not.toHaveBeenCalled()
+    expect(await here("stale")).toBeUndefined()
+  })
+
+  it("drops its read-only copy when the source took the conversation back (H02)", async () => {
+    const offer = await acceptedHere("withdrawn")
+    expect((await getDb().sessions.get("handoff-withdrawn"))?.handoffLock?.state).toBe("frozen")
+    mockCall.mockImplementation(async (name) => {
+      if (name === "thread_handoff_commit") throw new Error("cannot transition")
+      return sourceIn("aborted", offer)
+    })
+    const accepted = (await here("withdrawn"))!
+    await expect(resumeAcceptedThreadHandoff(accepted)).rejects.toThrow("thread_handoff_withdrawn")
+    expect(await getDb().sessions.get("handoff-withdrawn")).toBeUndefined()
+    expect((await here("withdrawn"))?.state).toBe("aborted")
+  })
+
+  it("settles accepted copies by the source's state when the link returns", async () => {
+    const gone = await acceptedHere("gone")
+    const done = await acceptedHere("done")
+    const open = await acceptedHere("open")
+    const states: Record<string, unknown> = {
+      gone: sourceIn("aborted", gone),
+      done: sourceIn("committed", done),
+      open: sourceIn("frozen", open),
+    }
+    await settleInboundThreadHandoffs({
+      status: async (ticketId: string) => states[ticketId] as never,
+      abort: jest.fn(),
+    })
+    expect(await getDb().sessions.get("handoff-gone")).toBeUndefined()
+    expect((await here("done"))?.state).toBe("committed")
+    expect((await getDb().sessions.get("handoff-done"))?.handoffLock).toBeUndefined()
+    // Still the person's to finish: the source commits only with their consent.
+    expect((await here("open"))?.state).toBe("accepted")
+    expect((await getDb().sessions.get("handoff-open"))?.handoffLock?.state).toBe("frozen")
   })
 })
 

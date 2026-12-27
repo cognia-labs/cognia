@@ -25,6 +25,7 @@ import {
 import Dexie from "dexie"
 import { computeStableDigest } from "@/lib/ai/agent/execution/fingerprint"
 import { presetSatisfiesDeclared } from "@/lib/ai/agent/external/config/agent-binding"
+import { settleHostDispatchByOutcome } from "@/lib/db/host-dispatch-queue"
 import { getDb } from "@/lib/db/schema"
 import { hasActiveRemovalLease } from "@/lib/workspace/workspace-removal"
 import { isWorkspaceBeingRemoved } from "@/lib/workspace/workspace-removal-fence"
@@ -475,15 +476,30 @@ export type CommitThreadHandoffInput =
       sourceCommitProof: SourceCommitProof
     }
 
-/** Commit a source or target handoff ticket after verifying the peer's phase proof. */
-export async function commitThreadHandoff(
-  input: CommitThreadHandoffInput
-): Promise<{ ticket: ThreadHandoffTicket; proof: SourceCommitProof | { state: "committed" } }> {
+/**
+ * Commit a source or target handoff ticket after verifying the peer's phase proof.
+ *
+ * A source commit settles the offer's delivery row in the same transaction. The
+ * target may accept in time and prove it after the row's own deadline passed.
+ */
+export async function commitThreadHandoff(input: CommitThreadHandoffInput): Promise<{
+  ticket: ThreadHandoffTicket
+  proof: SourceCommitProof | { state: "committed" }
+  /** The delivery had been reported as failed before this commit arrived. */
+  correctedDeliveryFailure?: boolean
+}> {
   const at = input.at ?? Date.now()
   const db = getDb()
-  const result = await db.transaction("rw", db.threadHandoffTickets, db.sessions, async () => {
+  let correctedDeliveryFailure = false
+  const stores = [db.threadHandoffTickets, db.sessions, db.hostDispatchQueue]
+  const result = await db.transaction("rw", stores, async () => {
     const current = await db.threadHandoffTickets.get([input.ticketId, input.role])
     if (!current) throw new Error("thread_handoff_ticket_not_found")
+    if (input.role === "source" && (current.state === "committed" || current.state === "frozen")) {
+      // Rolled back with everything else when the proof below does not hold.
+      const settled = await settleHostDispatchByOutcome(current.ticketId, { kind: "succeeded" }, at)
+      correctedDeliveryFailure = settled.correctedFailure
+    }
     if (current.state === "committed") {
       return {
         ticket: current,
@@ -557,10 +573,11 @@ export async function commitThreadHandoff(
   })
   invalidateSessionHistory(result.ticket.source.sessionId)
   if (result.ticket.target.sessionId) invalidateSessionHistory(result.ticket.target.sessionId)
-  return result
+  return correctedDeliveryFailure ? { ...result, correctedDeliveryFailure } : result
 }
 
-function sourceProof(ticket: ThreadHandoffTicket): SourceCommitProof {
+/** The commit proof a committed source ticket stands for, wherever it was read from. */
+export function sourceProof(ticket: ThreadHandoffTicket): SourceCommitProof {
   return {
     ticketId: ticket.ticketId,
     state: "committed",
@@ -570,24 +587,47 @@ function sourceProof(ticket: ThreadHandoffTicket): SourceCommitProof {
   }
 }
 
+/**
+ * What is known of the target's copy when a source is given back.
+ *
+ * `unconfirmed` is a person's decision (ADR-0103 operator review), never a
+ * timer's and never a peer's: the target could not be asked. It still leaves
+ * one writable copy, because a target unlocks only on a source commit and an
+ * aborted source can no longer commit. What it leaves is a read-only copy that
+ * the target removes when it next learns the source's state.
+ */
+export type ThreadHandoffPeerDisposition = "not-accepted" | "deleted" | "unconfirmed"
+
 /** Input payload for aborting an uncommitted source or target handoff ticket. */
 export interface AbortThreadHandoffInput {
   ticketId: string
   role: ThreadHandoffRole
   at?: number
-  peerDisposition?: "not-accepted" | "deleted"
+  peerDisposition?: ThreadHandoffPeerDisposition
 }
 
-/** Abort an uncommitted handoff ticket, unlocking the source session or deleting the uncommitted target copy. */
+/**
+ * Abort an uncommitted handoff ticket, unlocking the source session or deleting
+ * the uncommitted target copy. An aborted source calls its delivery off in the
+ * same transaction, or the offer that was just refused would be sent again.
+ */
 export async function abortThreadHandoff(
   input: AbortThreadHandoffInput
 ): Promise<ThreadHandoffTicket> {
   const at = input.at ?? Date.now()
   const db = getDb()
   let deletedTargetSessionId: string | undefined
-  const ticket = await db.transaction("rw", threadHandoffDeletionTables(db), async () => {
+  const stores = [...threadHandoffDeletionTables(db), db.hostDispatchQueue]
+  const ticket = await db.transaction("rw", stores, async () => {
     const current = await db.threadHandoffTickets.get([input.ticketId, input.role])
     if (!current) throw new Error("thread_handoff_ticket_not_found")
+    if (input.role === "source" && current.state !== "committed") {
+      await settleHostDispatchByOutcome(
+        current.ticketId,
+        { kind: "called-off", code: "handoff_aborted" },
+        at
+      )
+    }
     if (current.state === "aborted") {
       // Idempotent cleanup: an interrupted import swept or aborted before
       // `accepted` may still have a frozen target copy in `db.sessions` (ADV02).
@@ -633,4 +673,34 @@ export async function abortThreadHandoff(
   })
   if (deletedTargetSessionId) invalidateSessionHistory(deletedTargetSessionId)
   return ticket
+}
+
+/**
+ * Record on the target that an offer was turned down, before the source is told.
+ *
+ * Without the record a repeat of the same offer, already on its way or sent
+ * again because the refusal never arrived, asks the person the same question.
+ * It is also what makes "not accepted" lasting: acceptance refuses an aborted
+ * ticket.
+ */
+export async function declineThreadHandoff(
+  offered: ThreadHandoffTicket,
+  at = Date.now()
+): Promise<ThreadHandoffTicket> {
+  assertTicket(offered)
+  if (offered.role !== "target") throw new Error("thread_handoff_decline requires target role")
+  const db = getDb()
+  const recorded = await db.transaction("rw", db.threadHandoffTickets, async () => {
+    if (await db.threadHandoffTickets.get([offered.ticketId, "target"])) return undefined
+    const declined: ThreadHandoffTicket = {
+      ...offered,
+      state: "aborted",
+      updatedAt: at,
+      history: [...offered.history, { state: "aborted", at, actor: "target", note: "declined" }],
+    }
+    await db.threadHandoffTickets.add(declined)
+    return declined
+  })
+  // An acceptance that was interrupted left a row, and maybe a copy to remove.
+  return recorded ?? abortThreadHandoff({ ticketId: offered.ticketId, role: "target", at })
 }

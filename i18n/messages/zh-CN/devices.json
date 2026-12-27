@@ -550,12 +550,14 @@
       "succeeded": "已成功",
       "failed": "已失败",
       "cancelled": "已取消",
-      "deadletter": "已进死信"
+      "deadletter": "已进死信",
+      "succeededLate": "超过期限后完成"
     },
     "domain": {
       "mobile-step": "设备上的工作流步骤",
       "remote-step": "Worker 上的工作流步骤",
-      "schedule-handoff": "调度交接"
+      "schedule-handoff": "调度交接",
+      "thread-handoff": "会话接力"
     },
     "placement": "放置",
     "providesNothing": "该设备没有可供放置决策匹配的内容，因此永远不会被自动选中。",

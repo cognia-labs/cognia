@@ -9,19 +9,19 @@
     "frozenReadonly": "目标端校验并接收对话记录期间，源端保持冻结。恢复过程中允许暂时零份可写。",
     "lossDisclosure": "目标端会检查服务商、模型、凭证、工作区、协议和附件。若无法恢复原生引擎，会在接收前说明将降级为对话记录续接。",
     "noDevices": "暂无可用设备或 Host。请先配对独立设备或添加远程 Host。",
-    "retry": "重试投递",
-    "retryQueued": "接力投递已重新入队。",
+    "retry": "重试",
+    "retryQueued": "接力请求已重新发出。",
     "started": "源端已冻结，接力请求已入队。",
     "starting": "正在冻结源端…",
     "statusDescription": "当前所有权状态：{state}",
     "statusTitle": "设备接力状态",
-    "stranded": "投递已耗尽重试。请重试，或从目标端完成协调恢复；源端不会自行解冻。",
+    "stranded": "对方设备没有应答。可以重新发起，也可以把对话收回到本机。",
     "title": "在其他设备上继续",
     "unavailable": {
       "not-mobile": "该配对客户端仅是控制面，不能成为 standalone 所有者。",
       "paused": "配对已暂停。",
       "revoked": "配对已撤销。",
-      "standalone-required": "请打开 standalone BYOK 模式并重新连接，以便设备上报 thread-handoff-v1。"
+      "standalone-required": "请把这部手机设为独立运行，并在手机上打开 Cognia。连接后即可接手对话。"
     },
     "remoteAvailable": "预检通过后将所有权转移到此 Host",
     "remoteUnavailable": "需要重新授权 Host 或升级协议",
@@ -50,7 +50,15 @@
       "no-working-directory": "此对话没有可移交的工作文件夹。",
       "other": "无法移交代码。没有任何内容被移交。"
     },
-    "sshWorkspace": "此会话由此桌面通过 SSH 在另一台机器上工作，使用此桌面保存的主机和密钥，断开连接即停止。其他设备无法继续它。"
+    "sshWorkspace": "此会话由此桌面通过 SSH 在另一台机器上工作，使用此桌面保存的主机和密钥，断开连接即停止。其他设备无法继续它。",
+    "withdraw": "收回对话",
+    "withdrawAnyway": "仍然收回",
+    "withdrawUnconfirmed": "无法向{device}确认它是否已收到此对话。如果已收到，它的副本会保持只读，并在下次连接时删除。此后只能在本机继续对话。",
+    "withdrawn": "对话已可在本机继续。",
+    "alreadyMoved": "对方设备已经接手此对话。",
+    "preflightBlocked": "对方设备目前无法接手此对话。源端没有冻结。",
+    "completedLate": "对方设备在投递期限之后才应答，接力已完成。",
+    "otherDevice": "对方设备"
   },
   "inbound": {
     "accept": "在此设备继续",
@@ -76,7 +84,9 @@
     "recoveryTitle": "完成中断的接力",
     "resume": "继续恢复",
     "title": "在此设备继续该对话？",
-    "working": "正在校验所有权…"
+    "working": "正在校验所有权…",
+    "withdrawn": "对方设备已收回此对话。",
+    "declinedLater": "已拒绝。对方设备恢复连接后会收到通知。"
   },
   "bringBack": {
     "title": "此对话已在 {host} 上继续",

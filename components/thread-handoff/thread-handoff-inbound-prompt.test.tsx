@@ -15,42 +15,39 @@ jest.mock("dexie-react-hooks", () => ({ useLiveQuery: () => mockLiveRecoveryTick
 const mockCompleteInbound = jest.fn()
 const mockResumeAccepted = jest.fn()
 const mockPrepareInbound = jest.fn()
-const mockAbort = jest.fn()
+const mockDecline = jest.fn()
+const mockToastInfo = jest.fn()
 let subscribedOfferHandler: ((frame: unknown) => void) | undefined
 
-jest.mock("@/lib/platform/detect", () => ({
-  ...jest.requireActual("@/lib/platform/detect"),
-  isCapacitor: () => true,
-}))
-jest.mock("@/lib/runtime/standalone-mode", () => ({
-  isStandaloneChatMode: () => true,
-}))
-jest.mock("@/lib/tauri/transport-companion", () => ({
-  ...jest.requireActual("@/lib/tauri/transport-companion"),
-  loadCompanionConfig: () => ({ deviceId: "phone-1" }),
-}))
-jest.mock("@/lib/tauri", () => ({
-  transport: {
-    subscribe: (_channel: string, handler: (frame: unknown) => void) => {
-      subscribedOfferHandler = handler
-      return () => {
-        subscribedOfferHandler = undefined
-      }
-    },
+jest.mock("sonner", () => ({ toast: { info: (...args: unknown[]) => mockToastInfo(...args) } }))
+const mockReceiver = {
+  deviceId: "phone-1",
+  onOffer: (handler: (frame: unknown) => void) => {
+    subscribedOfferHandler = handler
+    return () => {
+      subscribedOfferHandler = undefined
+    }
+  },
+}
+let mockCurrentReceiver: typeof mockReceiver | null = mockReceiver
+const mockReceiverListeners = new Set<() => void>()
+jest.mock("@/lib/thread-handoff/receiver", () => ({
+  getThreadHandoffReceiver: () => mockCurrentReceiver,
+  subscribeThreadHandoffReceiver: (listener: () => void) => {
+    mockReceiverListeners.add(listener)
+    return () => mockReceiverListeners.delete(listener)
   },
 }))
-jest.mock("@/lib/thread-handoff/client", () => ({
-  ThreadHandoffClient: jest.fn().mockImplementation(() => ({
-    abort: (...args: unknown[]) => mockAbort(...args),
-  })),
-}))
 jest.mock("@/lib/thread-handoff/standalone-receiver", () => ({
+  ThreadHandoffWithdrawnError: class ThreadHandoffWithdrawnError extends Error {},
   completeInboundThreadHandoff: (...args: unknown[]) => mockCompleteInbound(...args),
+  declineInboundThreadHandoff: (...args: unknown[]) => mockDecline(...args),
   prepareInboundThreadHandoff: (...args: unknown[]) => mockPrepareInbound(...args),
   resumeAcceptedThreadHandoff: (...args: unknown[]) => mockResumeAccepted(...args),
 }))
 
 import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { ThreadHandoffWithdrawnError } from "@/lib/thread-handoff/standalone-receiver"
 import {
   ThreadHandoffInboundPrompt,
   ThreadHandoffInboundPromptProvider,
@@ -153,7 +150,7 @@ test("switches to recovery resume and refuses not-accepted decline once target a
   mockCompleteInbound.mockReset()
   mockResumeAccepted.mockReset()
   mockPrepareInbound.mockReset().mockResolvedValue(prepared)
-  mockAbort.mockReset()
+  mockDecline.mockReset()
 
   const acceptedTicket: import("@cognia/agent-config-types/thread-handoff").ThreadHandoffTicket = {
     ...ticket,
@@ -178,7 +175,7 @@ test("switches to recovery resume and refuses not-accepted decline once target a
 
   // Even before useLiveQuery updates, tapping Decline must NEVER tell source "not-accepted".
   fireEvent.click(screen.getByRole("button", { name: "decline" }))
-  await waitFor(() => expect(mockAbort).not.toHaveBeenCalled())
+  await waitFor(() => expect(mockDecline).not.toHaveBeenCalled())
 
   // Re-receive the prepared offer while target is already accepted in live query -> resumes instead of re-accepting.
   mockLiveRecoveryTickets = [acceptedTicket]
@@ -191,4 +188,63 @@ test("switches to recovery resume and refuses not-accepted decline once target a
   fireEvent.click(screen.getByRole("button", { name: "resume" }))
   await waitFor(() => expect(mockResumeAccepted).toHaveBeenCalledWith(acceptedTicket))
   expect(mockCompleteInbound).toHaveBeenCalledTimes(1)
+})
+
+describe("the offer on screen", () => {
+  beforeEach(async () => {
+    await getDb().delete()
+    __resetDbForTesting()
+    mockLiveRecoveryTickets = []
+    mockCurrentReceiver = mockReceiver
+    subscribedOfferHandler = undefined
+    mockCompleteInbound.mockReset()
+    mockDecline.mockReset()
+    mockToastInfo.mockReset()
+    mockPrepareInbound.mockReset().mockResolvedValue(prepared)
+  })
+  const offered = async () => {
+    render(<ThreadHandoffInboundPromptProvider />)
+    await act(async () => subscribedOfferHandler?.(prepared.frame))
+    return screen.findByRole("button", { name: "decline" })
+  }
+
+  it("starts to listen when the phone becomes a receiver, without a reload (H01)", async () => {
+    mockCurrentReceiver = null
+    render(<ThreadHandoffInboundPromptProvider />)
+    expect(subscribedOfferHandler).toBeUndefined()
+    act(() => {
+      mockCurrentReceiver = mockReceiver
+      for (const listener of [...mockReceiverListeners]) listener()
+    })
+    await act(async () => subscribedOfferHandler?.(prepared.frame))
+    expect(mockPrepareInbound).toHaveBeenCalledWith(prepared.frame, "phone-1")
+    expect(await screen.findByRole("button", { name: "accept" })).toBeEnabled()
+    act(() => {
+      mockCurrentReceiver = null
+      for (const listener of [...mockReceiverListeners]) listener()
+    })
+    expect(subscribedOfferHandler).toBeUndefined()
+  })
+
+  it("closes on a refusal, also one the other device has not heard yet (H03)", async () => {
+    mockDecline.mockResolvedValue("recorded")
+    fireEvent.click(await offered())
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+    expect(mockDecline).toHaveBeenCalledWith(prepared.ticket)
+    expect(mockToastInfo).toHaveBeenCalledWith("declinedLater")
+  })
+
+  it("stays when the refusal could not even be recorded", async () => {
+    mockDecline.mockRejectedValue(new Error("storage"))
+    fireEvent.click(await offered())
+    expect(await screen.findByText("failed")).toBeInTheDocument()
+  })
+
+  it("ends when the other device took the conversation back (H02)", async () => {
+    await offered()
+    mockCompleteInbound.mockRejectedValue(new ThreadHandoffWithdrawnError())
+    fireEvent.click(screen.getByRole("button", { name: "accept" }))
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+    expect(mockToastInfo).toHaveBeenCalledWith("withdrawn")
+  })
 })

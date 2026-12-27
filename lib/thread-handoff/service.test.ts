@@ -5,12 +5,18 @@ import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { computeSequenceDigest } from "@cognia/agent-config-types/canonical-session"
 import type { CanonicalSession } from "@cognia/agent-config-types/canonical-session"
 import type { ThreadHandoffTicket } from "@cognia/agent-config-types/thread-handoff"
+import {
+  claimDueHostDispatch,
+  enqueueHostDispatch,
+  terminateHostDispatch,
+} from "@/lib/db/host-dispatch-queue"
 import { getDb } from "@/lib/db/schema"
 import { fenceWorkspaceForRemoval } from "@/lib/workspace/workspace-removal-fence"
 import {
   acceptThreadHandoff,
   abortThreadHandoff,
   commitThreadHandoff,
+  declineThreadHandoff,
   offerThreadHandoff,
   preflightThreadHandoff,
 } from "./service"
@@ -714,5 +720,106 @@ describe("thread handoff ownership protocol", () => {
         }),
       ])
     )
+  })
+
+  describe("the ticket and its delivery settle together", () => {
+    const accepted = (offered: ThreadHandoffTicket) => ({
+      ticketId: offered.ticketId,
+      state: "accepted" as const,
+      targetHostRef: offered.target.hostRef,
+      targetSessionId: "handoff-session",
+      sequenceDigest: offered.continuation.sequenceDigest,
+    })
+    const offered = async () => {
+      await getDb().sessions.put({
+        id: "session-source",
+        title: "Thread",
+        createdAt: 1,
+        updatedAt: 1,
+      })
+      const frozen = await offerThreadHandoff(ticket(), 200)
+      await enqueueHostDispatch({
+        id: frozen.ticketId,
+        accountId: "account",
+        domain: "thread-handoff",
+        targetRef: "host-target",
+        kind: "offer",
+        payload: {},
+        idempotencyKey: frozen.ticketId,
+        expiresAt: frozen.expiresAt,
+        now: 200,
+      })
+      return frozen
+    }
+    const delivery = () => getDb().hostDispatchQueue.get("ticket-1")
+
+    it("never hands a refused offer out again (H03)", async () => {
+      await offered()
+      await abortThreadHandoff({
+        ticketId: "ticket-1",
+        role: "source",
+        at: 300,
+        peerDisposition: "not-accepted",
+      })
+      expect(await delivery()).toMatchObject({
+        status: "cancelled",
+        terminalCode: "handoff_aborted",
+      })
+      expect(await claimDueHostDispatch("account", 1_000_000)).toEqual([])
+    })
+
+    it.each([
+      ["before the deadline", 300, false],
+      ["after the deadline had failed the delivery", 20_000, true],
+    ] as const)("counts a proof that arrives %s as delivered (H04)", async (_when, at, late) => {
+      const frozen = await offered()
+      if (late) await terminateHostDispatch("ticket-1", "deadline expired", "timeout", 10_001)
+      const committed = await commitThreadHandoff({
+        ticketId: "ticket-1",
+        role: "source",
+        acceptedProof: accepted(frozen),
+        at,
+      })
+      expect(committed.correctedDeliveryFailure ?? false).toBe(late)
+      expect(await delivery()).toMatchObject({
+        status: "succeeded",
+        ...(late ? { terminalCode: "timeout", lastError: "deadline expired" } : {}),
+      })
+      // Said once: a repeated commit corrects nothing any more.
+      const again = await commitThreadHandoff({
+        ticketId: "ticket-1",
+        role: "source",
+        acceptedProof: accepted(frozen),
+        at,
+      })
+      expect(again.correctedDeliveryFailure).toBeUndefined()
+    })
+
+    it("keeps the delivery open when the proof does not hold", async () => {
+      const frozen = await offered()
+      await expect(
+        commitThreadHandoff({
+          ticketId: "ticket-1",
+          role: "source",
+          acceptedProof: { ...accepted(frozen), sequenceDigest: "another" },
+        })
+      ).rejects.toThrow("thread_handoff_accepted_proof_invalid")
+      expect(await delivery()).toMatchObject({ status: "pending" })
+    })
+  })
+
+  it("remembers a refusal on the target, so the same offer cannot be accepted later (H03)", async () => {
+    const incoming = ticket({
+      role: "target",
+      preflight: { ok: true, blockers: [], achievableFidelity: "contextual", checkedAt: 1 },
+    })
+    await expect(declineThreadHandoff(incoming, 300)).resolves.toMatchObject({ state: "aborted" })
+    await expect(declineThreadHandoff(incoming, 400)).resolves.toMatchObject({ updatedAt: 300 })
+    const importSession = jest.fn()
+    await expect(
+      acceptThreadHandoff({ ticket: incoming, envelope }, { now: 500, importSession })
+    ).rejects.toThrow("cannot transition thread handoff from aborted")
+    expect(importSession).not.toHaveBeenCalled()
+    await expect(declineThreadHandoff(ticket(), 300)).rejects.toThrow("requires target role")
   })
 })
