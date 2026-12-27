@@ -1,363 +1,402 @@
 /**
  * @jest-environment jsdom
  */
-import { createRef } from "react"
+import { createRef, useState } from "react"
 import { fireEvent, render, screen, within } from "@testing-library/react"
+import { MoreHorizontalIcon, PuzzleIcon, WandSparklesIcon } from "lucide-react"
 
 jest.mock("motion/react", () => jest.requireActual("../../__mocks__/motion-react.js"))
-
 jest.mock("next-intl", () => ({
-  useTranslations: () => (key: string) => key,
+  useTranslations: () => (key: string, vars?: Record<string, unknown>) =>
+    vars ? `${key}:${Object.values(vars).join(",")}` : key,
   useFormatter: () => ({
-    number: (value: number, opts?: Intl.NumberFormatOptions) =>
-      new Intl.NumberFormat("en-US", opts).format(value),
+    number: (value: number, options?: Intl.NumberFormatOptions) =>
+      new Intl.NumberFormat("en-US", options).format(value),
   }),
 }))
 
-import { SelectionToolbarCapsule, type SelectionToolbarPhase } from "./selection-toolbar-capsule"
-import { resolveVisibleActions } from "./selection-toolbar-actions"
+import {
+  MORE_ACTION_ID,
+  resolveAvailableActions,
+  type SelectionActionDescriptor,
+} from "./selection-toolbar-actions"
+import {
+  SelectionToolbarCapsule,
+  type SelectionToolbarCapsuleProps,
+  type SelectionToolbarMenu,
+} from "./selection-toolbar-capsule"
 import type { SelectionToolbarGeometryHandles } from "./use-selection-toolbar-geometry"
 
-function makeGeometry(placement: "above" | "below" = "above"): SelectionToolbarGeometryHandles {
-  return {
-    shellRef: createRef<HTMLDivElement>(),
-    capsuleRef: createRef<HTMLDivElement>(),
-    panelRef: createRef<HTMLElement>(),
-    ghostRef: createRef<HTMLDivElement>(),
-    placement,
-    measured: true,
-    remeasure: jest.fn(),
-  }
+const translate = {
+  children: [
+    { id: "translate:zh-CN", title: "Chinese", selected: false },
+    { id: "translate:ja", title: "Japanese", selected: true },
+  ],
+}
+const STABLE = resolveAvailableActions({
+  types: [],
+  candidate: {},
+  contextualEnabled: true,
+}).map((action) => (action.hasLocalePicker ? { ...action, ...translate } : action))
+const REWRITE: SelectionActionDescriptor = {
+  id: "cognia:rewrite",
+  icon: WandSparklesIcon,
+  label: "Rewrite",
+  destination: "utilityModel",
+  mode: "run",
+  priority: 50,
+  children: [
+    { id: "cognia:rewrite:improve", title: "Improve" },
+    { id: "cognia:rewrite:concise", title: "Concise" },
+  ],
+}
+const PLUGIN: SelectionActionDescriptor = {
+  id: "acme.tools:summarize",
+  icon: PuzzleIcon,
+  label: "Summarize",
+  destination: "pluginResult",
+  mode: "run",
+  priority: 50,
+  attribution: "Acme Tools",
+}
+const MORE: SelectionActionDescriptor = {
+  id: MORE_ACTION_ID,
+  icon: MoreHorizontalIcon,
+  label: "More",
+  destination: "draft",
+  mode: "local",
+  priority: 0,
+  isMore: true,
 }
 
-function renderCapsule(
-  overrides: Partial<React.ComponentProps<typeof SelectionToolbarCapsule>> = {}
-) {
-  const props: React.ComponentProps<typeof SelectionToolbarCapsule> = {
-    geometry: makeGeometry(),
-    // The stable six — what a selection with no contextual match earns.
-    actions: resolveVisibleActions({ types: [], candidate: {}, contextualEnabled: true }),
-    phase: { kind: "idle" } as SelectionToolbarPhase,
+const geometry = (placement: "above" | "below" = "above"): SelectionToolbarGeometryHandles => ({
+  shellRef: createRef<HTMLDivElement>(),
+  capsuleRef: createRef<HTMLDivElement>(),
+  panelRef: createRef<HTMLElement>(),
+  ghostRef: createRef<HTMLDivElement>(),
+  placement,
+  shown: true,
+  remeasure: jest.fn(),
+})
+
+function Harness({ props }: { props: SelectionToolbarCapsuleProps }) {
+  const [menu, setMenu] = useState<SelectionToolbarMenu | null>(props.menu)
+  return (
+    <SelectionToolbarCapsule
+      {...props}
+      menu={menu}
+      onMenuChange={(next) => {
+        props.onMenuChange(next)
+        setMenu(next)
+      }}
+    />
+  )
+}
+
+function capsule(overrides: Partial<SelectionToolbarCapsuleProps> = {}) {
+  const props: SelectionToolbarCapsuleProps = {
+    geometry: geometry(),
+    source: { origin: "accessibility", text: "selected text", truncated: false },
+    actions: STABLE,
+    describe: (action) => `leads to ${action.destination}`,
+    phase: { kind: "idle" },
+    menu: null,
+    onMenuChange: jest.fn(),
     hovered: null,
     onHoverChange: jest.fn(),
     onAction: jest.fn(),
+    onCancel: jest.fn(),
+    onRetry: jest.fn(),
+    onOpenMemory: jest.fn(),
     onStopSpeech: jest.fn(),
-    chords: {
-      "selection.copy": "alt+shift+1",
-      "selection.speak": "alt+shift+6",
-    },
+    chords: { "selection.copy": "alt+shift+1" },
     isMac: true,
-    targetLocale: "zh-CN",
-    localeOpen: false,
-    onLocaleOpenChange: jest.fn(),
-    onLocaleSelect: jest.fn(),
-    truncated: false,
+    targetLocale: "ja",
     reduceMotion: false,
     ...overrides,
   }
-  return { ...render(<SelectionToolbarCapsule {...props} />), props }
+  const view = render(<Harness props={props} />)
+  return {
+    props,
+    ...view,
+    update: (next: Partial<SelectionToolbarCapsuleProps>) =>
+      view.rerender(<Harness props={{ ...props, ...next }} />),
+  }
 }
+const row = () => screen.getByRole("toolbar", { name: "title" })
+const button = (name: string) => screen.getByRole("button", { name })
+const item = (name: string) => screen.getByRole("menuitem", { name })
+const pending = (state: Partial<{ waiting: boolean; committed: boolean; slow: boolean }> = {}) => ({
+  kind: "pending" as const,
+  action: "remember",
+  waiting: false,
+  committed: false,
+  slow: false,
+  ...state,
+})
 
-/** The live capsule, excluding the off-screen measuring ghost. */
-function capsule() {
-  return screen.getByTestId("selection-toolbar-capsule")
-}
-
-describe("SelectionToolbarCapsule", () => {
-  it("renders all six actions as icon buttons named by their label", () => {
-    renderCapsule()
-    for (const name of ["copy", "explain", "translate", "ask", "remember", "speak"]) {
-      expect(within(capsule()).getByRole("button", { name })).toBeInTheDocument()
-    }
+describe("the row", () => {
+  it("names every action, its chord and where it leads (ST66)", () => {
+    const { props } = capsule()
+    expect(within(row()).getAllByRole("button")).toHaveLength(7)
+    expect(button("copy")).toHaveAttribute("aria-keyshortcuts", "alt+shift+1")
+    expect(button("explain")).toHaveAccessibleDescription("leads to draft")
+    expect(button("explain")).toHaveAttribute("title", "leads to draft")
+    fireEvent.click(button("explain"))
+    expect(props.onAction).toHaveBeenCalledWith("explain")
   })
 
-  it("advertises the bound chord on the button for assistive tech", () => {
-    renderCapsule()
-    expect(within(capsule()).getByRole("button", { name: "copy" })).toHaveAttribute(
-      "aria-keyshortcuts",
-      "alt+shift+1"
-    )
-  })
-
-  it("shows the label and chord only for the hovered action", () => {
-    const { rerender, props } = renderCapsule()
-    // Collapsed: the ghost holds the text, the live capsule does not.
-    expect(within(capsule()).queryByText("⌥⇧1")).not.toBeInTheDocument()
-
-    rerender(<SelectionToolbarCapsule {...props} hovered="copy" />)
-    expect(within(capsule()).getByText("⌥⇧1")).toBeInTheDocument()
-  })
-
-  it("reports pointer enter and leave so the idle countdown can be frozen", () => {
+  it("spells out only the action under the pointer", () => {
     const onHoverChange = jest.fn()
-    renderCapsule({ onHoverChange })
-    const button = within(capsule()).getByRole("button", { name: "remember" })
-    fireEvent.pointerEnter(button.parentElement!)
-    expect(onHoverChange).toHaveBeenCalledWith("remember")
-    fireEvent.pointerLeave(button.parentElement!)
-    expect(onHoverChange).toHaveBeenCalledWith(null)
+    capsule({ hovered: "copy", onHoverChange })
+    expect(button("copy")).toHaveTextContent("copy")
+    expect(button("copy").querySelector("kbd")).toHaveTextContent("1")
+    expect(button("explain")).toHaveTextContent("")
+    fireEvent.pointerEnter(button("explain").parentElement!)
+    fireEvent.pointerLeave(button("explain").parentElement!)
+    expect(onHoverChange.mock.calls).toEqual([["explain"], [null]])
   })
 
-  it("dispatches the clicked action", () => {
-    const onAction = jest.fn()
-    renderCapsule({ onAction })
-    fireEvent.click(within(capsule()).getByRole("button", { name: "speak" }))
-    expect(onAction).toHaveBeenCalledWith("speak")
+  it("is one tab stop the arrows move along (ST42)", () => {
+    capsule({ actions: [...STABLE.slice(0, 3), MORE] })
+    const stops = () =>
+      within(row())
+        .getAllByRole("button")
+        .filter((entry) => entry.tabIndex === 0)
+    expect(stops()).toEqual([button("copy")])
+    button("copy").focus()
+    const press = (key: string) => fireEvent.keyDown(document.activeElement!, { key })
+    press("ArrowRight")
+    expect(button("explain")).toHaveFocus()
+    expect(stops()).toEqual([button("explain")])
+    press("End")
+    expect(button("More")).toHaveFocus()
+    press("ArrowRight")
+    expect(button("copy")).toHaveFocus()
+    press("ArrowLeft")
+    press("ArrowLeft")
+    expect(button("chooseLanguage")).toHaveFocus()
+    press("Home")
+    expect(button("copy")).toHaveFocus()
   })
 
-  it("disables every button while an action is pending, so it cannot be double-fired", () => {
-    renderCapsule({ phase: { kind: "pending", action: "remember" } })
-    for (const name of ["copy", "remember", "speak"]) {
-      expect(within(capsule()).getByRole("button", { name })).toBeDisabled()
-    }
+  it("takes the focus only for a user who summoned it", () => {
+    const { update } = capsule()
+    expect(document.body).toHaveFocus()
+    update({ keyboard: true })
+    expect(button("copy")).toHaveFocus()
   })
 
-  it("swaps the acting icon for a checkmark on success", () => {
-    const { container } = renderCapsule({ phase: { kind: "ok", action: "copy" } })
-    // lucide renders its name onto the svg class list.
-    expect(container.querySelector(".lucide-check")).toBeInTheDocument()
+  it("marks where a plugin's or this selection's own actions begin", () => {
+    const [openLink] = resolveAvailableActions({
+      types: ["url"],
+      candidate: {},
+      contextualEnabled: true,
+    }).slice(-1)
+    capsule({ actions: [STABLE[0], openLink, PLUGIN, MORE] })
+    expect(row().querySelectorAll("span[aria-hidden].w-px")).toHaveLength(3)
   })
 
-  it("renders a bounded host status result", () => {
-    renderCapsule({ phase: { kind: "status", action: "plugin:a", message: "Inspected" } })
-    expect(screen.getByRole("status")).toHaveTextContent("Inspected")
-  })
-
-  it("renders plugin actions in the host-owned More panel and dispatches them", () => {
-    const onAction = jest.fn()
-    const plugin = {
-      id: "plug:a",
-      icon: resolveVisibleActions({ types: [], candidate: {}, contextualEnabled: true })[0].icon,
-      label: "Plugin action",
-      mode: "await" as const,
-      priority: 50,
-      pluginActionId: "plug:a",
-    }
-    renderCapsule({ moreOpen: true, overflowActions: [plugin], onAction })
-    fireEvent.click(screen.getByRole("menuitem", { name: /Plugin action/ }))
-    expect(onAction).toHaveBeenCalledWith("plug:a")
-  })
-
-  it("keeps rewrite modes inside a submenu instead of permanent capsule buttons", () => {
-    const onAction = jest.fn()
-    const rewrite = {
-      id: "cognia:rewrite",
-      icon: resolveVisibleActions({ types: [], candidate: {}, contextualEnabled: true })[0].icon,
-      label: "Rewrite",
-      mode: "await" as const,
-      priority: 50,
-      children: [{ id: "cognia:rewrite:improve", title: "Improve" }],
-    }
-    renderCapsule({ moreOpen: true, overflowActions: [rewrite], onAction })
-    fireEvent.click(screen.getByRole("menuitem", { name: /Rewrite/ }))
-    fireEvent.click(screen.getByRole("menuitem", { name: /Improve/ }))
-    expect(onAction).toHaveBeenCalledWith("cognia:rewrite:improve")
-  })
-
-  it("replaces the action row with an alert when the write was refused", () => {
-    renderCapsule({
-      phase: { kind: "error", action: "remember", reason: "含敏感信息，未存入记忆" },
+  it("shows what it is about to act on when that is in doubt (ST21)", () => {
+    const { update } = capsule()
+    expect(row()).not.toHaveTextContent("origins")
+    update({
+      source: { origin: "ocr", text: "  l0rem\n ipsum ", truncated: false },
     })
-    expect(screen.getByRole("alert")).toHaveTextContent("含敏感信息，未存入记忆")
-    expect(within(capsule()).queryByRole("button", { name: "copy" })).not.toBeInTheDocument()
-  })
-
-  it("morphs into a transport while speaking and can stop it", () => {
-    const onStopSpeech = jest.fn()
-    renderCapsule({ phase: { kind: "speaking", progress: 0.42 }, onStopSpeech })
-    expect(within(capsule()).queryByRole("button", { name: "copy" })).not.toBeInTheDocument()
-    const stop = within(capsule()).getByRole("button", { name: "stopSpeaking" })
-    expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "42")
-    fireEvent.click(stop)
-    expect(onStopSpeech).toHaveBeenCalledTimes(1)
-  })
-
-  it("omits the percentage when the provider reports no duration", () => {
-    renderCapsule({ phase: { kind: "speaking" } })
-    expect(screen.getByRole("progressbar")).not.toHaveAttribute("aria-valuenow")
-  })
-
-  it("marks truncated selections with a theme token rather than a hard-coded colour", () => {
-    renderCapsule({ truncated: true })
-    const badge = within(capsule()).getByText("truncated")
-    expect(badge).toHaveClass("text-warning")
-  })
-
-  it("opens the locale list only on request and marks the current target", () => {
-    const { rerender, props } = renderCapsule()
-    expect(screen.queryByRole("listbox")).not.toBeInTheDocument()
-
-    rerender(<SelectionToolbarCapsule {...props} localeOpen />)
-    const options = within(screen.getByRole("listbox")).getAllByRole("option")
-    expect(options).toHaveLength(7)
-    expect(screen.getByRole("option", { name: /zh-CN/ })).toHaveAttribute("aria-selected", "true")
-  })
-
-  it("selects a locale from the list", () => {
-    const onLocaleSelect = jest.fn()
-    renderCapsule({ localeOpen: true, onLocaleSelect })
-    fireEvent.click(screen.getByRole("option", { name: /languages.ja/ }))
-    expect(onLocaleSelect).toHaveBeenCalledWith("ja")
-  })
-
-  it("toggles the locale list from the chevron next to translate", () => {
-    const onLocaleOpenChange = jest.fn()
-    renderCapsule({ onLocaleOpenChange })
-    fireEvent.click(within(capsule()).getByRole("button", { name: "chooseLanguage" }))
-    expect(onLocaleOpenChange).toHaveBeenCalledWith(true)
-  })
-
-  it("grows the animation out of the selection, flipping origin with the placement", () => {
-    const { rerender, props } = renderCapsule()
-    expect(capsule()).toHaveStyle({ transformOrigin: "bottom center" })
-    expect(capsule()).toHaveAttribute("data-placement", "above")
-
-    rerender(<SelectionToolbarCapsule {...props} geometry={makeGeometry("below")} />)
-    expect(capsule()).toHaveStyle({ transformOrigin: "top center" })
-  })
-
-  it("renders one measuring ghost row per action, so every hover width is covered", () => {
-    const { container } = renderCapsule()
-    const ghost = container.querySelector("[aria-hidden]")
-    expect(ghost?.children).toHaveLength(6)
-  })
-
-  it("falls back to the collapsed row when no chord is bound", () => {
-    renderCapsule({ chords: {}, hovered: "copy" })
-    expect(within(capsule()).getByRole("button", { name: "copy" })).not.toHaveAttribute(
-      "aria-keyshortcuts"
-    )
-    expect(within(capsule()).queryByText("⌥⇧1")).not.toBeInTheDocument()
-  })
-
-  it("writes chords in platform style off macOS", () => {
-    renderCapsule({ isMac: false, hovered: "copy" })
-    expect(within(capsule()).getByText("Alt+Shift+1")).toBeInTheDocument()
-  })
-
-  it("displays the same physical global shortcut as Settings on macOS", () => {
-    renderCapsule({ chords: { "selection.copy": "ctrl+meta+d" }, hovered: "copy" })
-    expect(within(capsule()).getByText("⌃⌘D")).toBeInTheDocument()
+    expect(row()).toHaveTextContent("origins.ocrl0rem ipsum")
+    update({ source: { origin: "clipboard", text: "x".repeat(500), truncated: true } })
+    expect(row()).toHaveTextContent(`origins.clipboard${"x".repeat(80)}truncated`)
   })
 })
 
-/**
- * The language list replaced a Radix DropdownMenu, which gave roving focus,
- * arrow keys and Escape for free. Rust focuses the window while the list is
- * open, so the keyboard genuinely reaches it — these pin the behaviour that
- * would otherwise have been silently dropped.
- */
-describe("SelectionToolbarCapsule language list keyboard access", () => {
-  const options = () => within(screen.getByRole("listbox")).getAllByRole("option")
+describe("the ghost row", () => {
+  const ghosts = (handles: SelectionToolbarGeometryHandles) =>
+    Array.from(handles.ghostRef.current!.querySelectorAll<HTMLElement>("[data-ghost-row]"))
+  const current = (handles: SelectionToolbarGeometryHandles) =>
+    ghosts(handles).filter((entry) => entry.hasAttribute("data-ghost-current"))
 
-  it("lands focus on the current target when it opens", () => {
-    renderCapsule({ localeOpen: true, targetLocale: "ja" })
-    expect(screen.getByRole("option", { name: /languages.ja/ })).toHaveFocus()
+  it("covers every hover state and points at the one the row is going to", () => {
+    const handles = geometry()
+    const { update } = capsule({ geometry: handles })
+    expect(ghosts(handles).map((entry) => entry.dataset.ghostRow)).toEqual([
+      "",
+      ...STABLE.map(({ id }) => id),
+    ])
+    expect(current(handles).map((entry) => entry.dataset.ghostRow)).toEqual([""])
+    update({ hovered: "translate" })
+    expect(current(handles).map((entry) => entry.dataset.ghostRow)).toEqual(["translate"])
+    update({ phase: { kind: "speaking" } })
+    expect(current(handles)).toEqual([])
   })
 
-  it("moves down and up with the arrow keys", () => {
-    renderCapsule({ localeOpen: true, targetLocale: "zh-CN" })
-    const list = screen.getByRole("listbox")
-    expect(options()[0]).toHaveFocus()
-
-    fireEvent.keyDown(list, { key: "ArrowDown" })
-    expect(options()[1]).toHaveFocus()
-    fireEvent.keyDown(list, { key: "ArrowUp" })
-    expect(options()[0]).toHaveFocus()
-  })
-
-  it("wraps around at both ends", () => {
-    renderCapsule({ localeOpen: true, targetLocale: "zh-CN" })
-    const list = screen.getByRole("listbox")
-    fireEvent.keyDown(list, { key: "ArrowUp" })
-    expect(options()[options().length - 1]).toHaveFocus()
-    fireEvent.keyDown(list, { key: "ArrowDown" })
-    expect(options()[0]).toHaveFocus()
-  })
-
-  it("jumps to the ends with Home and End", () => {
-    renderCapsule({ localeOpen: true, targetLocale: "ja" })
-    const list = screen.getByRole("listbox")
-    fireEvent.keyDown(list, { key: "End" })
-    expect(options()[options().length - 1]).toHaveFocus()
-    fireEvent.keyDown(list, { key: "Home" })
-    expect(options()[0]).toHaveFocus()
-  })
-
-  it("closes on Escape without dismissing the whole toolbar", () => {
-    const onLocaleOpenChange = jest.fn()
-    renderCapsule({ localeOpen: true, onLocaleOpenChange })
-    fireEvent.keyDown(screen.getByRole("listbox"), { key: "Escape" })
-    expect(onLocaleOpenChange).toHaveBeenCalledWith(false)
-  })
-
-  it("leaves other keys to the browser", () => {
-    const onLocaleOpenChange = jest.fn()
-    renderCapsule({ localeOpen: true, onLocaleOpenChange })
-    fireEvent.keyDown(screen.getByRole("listbox"), { key: "a" })
-    expect(onLocaleOpenChange).not.toHaveBeenCalled()
-    expect(options()[0]).toHaveFocus()
-  })
-
-  it("exposes one tab stop for the whole list", () => {
-    renderCapsule({ localeOpen: true, targetLocale: "ja" })
-    const tabbable = options().filter((option) => option.getAttribute("tabindex") === "0")
-    expect(tabbable).toHaveLength(1)
-    expect(tabbable[0]).toHaveAccessibleName(expect.stringContaining("languages.ja"))
+  it("holds everything the row does, or the window would clip it", () => {
+    const handles = geometry()
+    capsule({
+      geometry: handles,
+      source: { origin: "ocr", text: "l0rem", truncated: true },
+    })
+    for (const ghost of ghosts(handles)) {
+      expect(ghost).toHaveTextContent("origins.ocr")
+      expect(ghost).toHaveTextContent("truncated")
+    }
   })
 })
 
-/**
- * Every animated prop in this file is a `reduceMotion ? … : …` ternary, so the
- * accessibility path is a second full rendering of the component — not a detail
- * worth trusting to inspection.
- */
-describe("SelectionToolbarCapsule under reduced motion", () => {
-  const reduced = { reduceMotion: true } as const
+describe("menus", () => {
+  const withMore = { actions: [...STABLE.slice(0, 5), MORE], overflowActions: [REWRITE, PLUGIN] }
 
-  it("still renders every action", () => {
-    renderCapsule(reduced)
-    for (const name of ["copy", "explain", "translate", "ask", "remember", "speak"]) {
-      expect(within(capsule()).getByRole("button", { name })).toBeInTheDocument()
+  it("opens from More, says so, and runs what is chosen", () => {
+    const { props } = capsule(withMore)
+    expect(button("More")).toHaveAttribute("aria-expanded", "false")
+    fireEvent.click(button("More"))
+    expect(button("More")).toHaveAttribute("aria-expanded", "true")
+    expect(item("Rewrite")).toHaveFocus()
+    expect(item("Summarize")).toHaveTextContent("Acme Tools")
+    expect(item("Summarize")).toHaveAccessibleDescription("leads to pluginResult")
+    fireEvent.click(item("Summarize"))
+    expect(props.onAction).toHaveBeenCalledWith("acme.tools:summarize")
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument()
+  })
+
+  it("goes a page deeper and returns to the row it came from (ST43)", () => {
+    const { props } = capsule({ ...withMore, overflowActions: [PLUGIN, REWRITE] })
+    fireEvent.click(button("More"))
+    fireEvent.click(item("Rewrite"))
+    expect(screen.getByRole("menu", { name: "Rewrite" })).toBeInTheDocument()
+    expect(item("Improve")).toHaveFocus()
+    fireEvent.click(item("back"))
+    expect(item("Rewrite")).toHaveFocus()
+    fireEvent.click(item("Rewrite"))
+    fireEvent.click(item("Concise"))
+    expect(props.onAction).toHaveBeenCalledWith("cognia:rewrite:concise")
+  })
+
+  it("opens the same choices for an action in the row, in More or named by a chord (ST39)", () => {
+    const direct: SelectionToolbarMenu = { parentId: REWRITE.id, nested: false }
+    for (const place of [
+      { actions: [STABLE[0], REWRITE, MORE], overflowActions: [PLUGIN] },
+      { actions: [STABLE[0], MORE], overflowActions: [PLUGIN, REWRITE] },
+    ]) {
+      const { unmount } = capsule({ ...place, menu: direct })
+      expect(item("Improve")).toHaveFocus()
+      expect(screen.queryByRole("menuitem", { name: "back" })).not.toBeInTheDocument()
+      unmount()
     }
   })
 
-  it("still expands the hovered label", () => {
-    renderCapsule({ ...reduced, hovered: "copy" })
-    expect(within(capsule()).getByText("copy")).toBeInTheDocument()
+  it("chooses a language from the row or from More, starting on the usual one (ST41)", () => {
+    const { props, unmount } = capsule()
+    fireEvent.click(button("chooseLanguage"))
+    expect(button("chooseLanguage")).toHaveAttribute("aria-expanded", "true")
+    expect(screen.getByRole("menuitemradio", { name: "Japanese" })).toBeChecked()
+    expect(screen.getByRole("menuitemradio", { name: "Japanese" })).toHaveFocus()
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Chinese" }))
+    expect(props.onAction).toHaveBeenCalledWith("translate:zh-CN")
+    unmount()
+
+    const more = capsule({ actions: [STABLE[0], MORE], overflowActions: [STABLE[2]] })
+    fireEvent.click(button("More"))
+    fireEvent.click(item("translate"))
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Japanese" }))
+    expect(more.props.onAction).toHaveBeenCalledWith("translate:ja")
   })
 
-  it("still shows the success checkmark", () => {
-    const { container } = renderCapsule({ ...reduced, phase: { kind: "ok", action: "copy" } })
-    expect(container.querySelector(".lucide-check")).toBeInTheDocument()
-  })
-
-  it("still surfaces the error alert", () => {
-    renderCapsule({ ...reduced, phase: { kind: "error", action: "remember", reason: "nope" } })
-    expect(screen.getByRole("alert")).toHaveTextContent("nope")
-  })
-
-  it("still renders the transport, with static bars instead of a loop", () => {
-    renderCapsule({ ...reduced, phase: { kind: "speaking", progress: 0.1 } })
-    expect(within(capsule()).getByRole("button", { name: "stopSpeaking" })).toBeInTheDocument()
-    expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "10")
-  })
-
-  it("still opens the locale list", () => {
-    renderCapsule({ ...reduced, localeOpen: true })
-    expect(within(screen.getByRole("listbox")).getAllByRole("option")).toHaveLength(7)
-  })
-
-  it("still flips the transform origin with the placement", () => {
-    renderCapsule({ ...reduced, geometry: makeGeometry("below") })
-    expect(capsule()).toHaveStyle({ transformOrigin: "top center" })
+  it("gives the focus back to the button it came from", () => {
+    const { rerender, props } = capsule(withMore)
+    fireEvent.click(button("More"))
+    expect(item("Rewrite")).toHaveFocus()
+    fireEvent.click(button("More"))
+    expect(button("More")).toHaveFocus()
+    rerender(<Harness props={props} />)
+    expect(button("More")).toHaveAttribute("tabindex", "0")
   })
 })
 
-it("measures a stationary capsule container rather than its animated surface", () => {
-  const { props } = renderCapsule()
-  const hitTarget = props.geometry.capsuleRef.current!
-  expect(hitTarget).toContainElement(capsule())
-  expect(hitTarget).not.toBe(capsule())
-  expect(hitTarget.style.transform).toBe("")
+describe("while something runs and after it", () => {
+  it("shows it on the button first, and no button can be pressed twice", () => {
+    const { props } = capsule({ phase: pending() })
+    for (const entry of within(row()).getAllByRole("button")) expect(entry).toBeDisabled()
+    fireEvent.click(button("copy"))
+    expect(props.onAction).not.toHaveBeenCalled()
+  })
+
+  it("names what is running and offers to cancel it, wherever it was started (ST44)", () => {
+    const { props, update } = capsule({
+      actions: [STABLE[0], MORE],
+      overflowActions: [REWRITE],
+      phase: { ...pending({ waiting: true }), action: "cognia:rewrite:improve" },
+    })
+    expect(screen.getByRole("status")).toHaveTextContent("pending.running:Rewrite")
+    fireEvent.click(button("pending.cancel"))
+    expect(props.onCancel).toHaveBeenCalledTimes(1)
+
+    update({ phase: { ...pending({ waiting: true }), action: "gone" } })
+    expect(screen.getByRole("status")).toHaveTextContent("pending.unnamed")
+  })
+
+  it("does not offer to cancel what can only be waited for (ST48)", () => {
+    capsule({ phase: pending({ waiting: true, committed: true, slow: true }) })
+    expect(screen.getByRole("status")).toHaveTextContent("pending.slow:remember")
+    expect(screen.queryByRole("button", { name: "pending.cancel" })).not.toBeInTheDocument()
+  })
+
+  it("explains a failure and offers another try only when that can help", () => {
+    const error = { kind: "error" as const, action: "remember", reason: "No answer", retry: true }
+    const { props, update } = capsule({ phase: error })
+    expect(screen.getByRole("alert")).toHaveTextContent("No answer")
+    fireEvent.click(button("retry"))
+    expect(props.onRetry).toHaveBeenCalledTimes(1)
+    update({ phase: { ...error, retry: false } })
+    expect(screen.queryByRole("button", { name: "retry" })).not.toBeInTheDocument()
+  })
+
+  it("leads to what Remember wrote (ST63)", () => {
+    const { props } = capsule({
+      phase: { kind: "status", action: "remember", message: "Saved", memory: true },
+    })
+    expect(screen.getByRole("status")).toHaveTextContent("Saved")
+    fireEvent.click(button("viewMemory"))
+    expect(props.onOpenMemory).toHaveBeenCalledTimes(1)
+  })
+
+  it("turns into a player that can be stopped", () => {
+    const { props, update } = capsule({ phase: { kind: "speaking", progress: 0.42 } })
+    expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "42")
+    expect(screen.getByText("42%")).toBeInTheDocument()
+    fireEvent.click(button("stopSpeaking"))
+    expect(props.onStopSpeech).toHaveBeenCalledTimes(1)
+    update({ phase: { kind: "speaking" } })
+    expect(screen.queryByText(/%/)).not.toBeInTheDocument()
+  })
+
+  it("keeps a keyboard user on the one thing to press", () => {
+    const { update } = capsule({ keyboard: true })
+    update({ keyboard: true, phase: pending({ waiting: true }) })
+    expect(button("pending.cancel")).toHaveFocus()
+    update({ keyboard: true, phase: { kind: "speaking" } })
+    expect(button("stopSpeaking")).toHaveFocus()
+    update({ keyboard: true, phase: { kind: "idle" } })
+    expect(button("copy")).toHaveFocus()
+  })
+})
+
+it("grows out of the selection, and out of the still box that is measured", () => {
+  const handles = geometry("below")
+  const { update } = capsule({ geometry: handles })
+  const pill = screen.getByTestId("selection-toolbar-capsule")
+  expect(pill.style.transformOrigin).toBe("top center")
+  expect(handles.capsuleRef.current).toBe(pill.parentElement)
+  update({ geometry: geometry("above") })
+  expect(screen.getByTestId("selection-toolbar-capsule").style.transformOrigin).toBe(
+    "bottom center"
+  )
+})
+
+it("works the same without motion", () => {
+  const { update } = capsule({ reduceMotion: true, hovered: "copy" })
+  expect(button("copy")).toHaveTextContent("copy")
+  update({ reduceMotion: true, phase: { kind: "ok", action: "copy" } })
+  expect(button("copy").querySelector(".text-success")).toBeInTheDocument()
+  update({ reduceMotion: true, phase: { kind: "speaking" } })
+  expect(button("stopSpeaking")).toBeInTheDocument()
 })

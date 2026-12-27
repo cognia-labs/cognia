@@ -1,6 +1,7 @@
 import {
+  parseAppRules,
+  parseHostnameRules,
   parseSelectionToolbarMode,
-  normalizeHostnameRules,
   normalizeSelectionActionLayout,
 } from "./preferences"
 
@@ -18,30 +19,40 @@ describe("parseSelectionToolbarMode", () => {
   })
 })
 
-describe("normalizeHostnameRules", () => {
-  it("stores only normalized hostname rules", () => {
+describe("parseHostnameRules", () => {
+  it("keeps only the normalized hostname of a rule", () => {
     expect(
-      normalizeHostnameRules([
+      parseHostnameRules([
         "Example.COM",
         "*.Docs.Example.com",
         "https://accounts.example.com/path?token=secret#fragment",
         "example.com",
-        "not a host",
+        "",
         "https://user:pass@example.net/private",
       ])
-    ).toEqual(["example.com", "*.docs.example.com", "accounts.example.com", "example.net"])
+    ).toEqual({
+      rules: ["example.com", "*.docs.example.com", "accounts.example.com", "example.net"],
+      rejected: [],
+    })
   })
 
-  it("rejects ports, non-http schemes, blanks, and malformed wildcard rules", () => {
+  it("reports lines that cannot be enforced instead of dropping them", () => {
     expect(
-      normalizeHostnameRules([
-        "",
-        "https://example.com:8443",
+      parseHostnameRules([
+        "example.com",
+        " https://example.com:8443 ",
         "file:///tmp/private",
         "*.not a host",
       ])
-    ).toEqual([])
+    ).toEqual({
+      rules: ["example.com"],
+      rejected: ["https://example.com:8443", "file:///tmp/private", "*.not a host"],
+    })
   })
+})
+
+it("trims and deduplicates application names", () => {
+  expect(parseAppRules([" 1Password", "Authy", "", "1Password "])).toEqual(["1Password", "Authy"])
 })
 
 describe("normalizeSelectionActionLayout", () => {

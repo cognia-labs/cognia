@@ -439,6 +439,19 @@ export function ArtifactSelectionChips({ bare = false }: ArtifactSelectionChipsP
       case "web":
         return t("selectionChipWebLabel", { title: sel.title })
       case "external":
+        if (sel.generated) {
+          return t("selectionChipExternalGeneratedLabel", {
+            by: sel.generated.by,
+            title: sel.sourceTitle ?? sel.sourceApp,
+          })
+        }
+        if (sel.origin === "clipboard") {
+          return t(
+            sel.truncated
+              ? "selectionChipExternalClipboardTruncatedLabel"
+              : "selectionChipExternalClipboardLabel"
+          )
+        }
         if (sel.truncated) {
           return t("selectionChipExternalTruncatedLabel", {
             app: sel.sourceApp,

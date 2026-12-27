@@ -244,6 +244,31 @@ describe("ArtifactSelectionChips", () => {
     )
   })
 
+  it.each([
+    [{ generated: { by: "Cognia" }, truncated: true }, "selectionChipExternalGeneratedLabel"],
+    [{ origin: "clipboard" as const }, "selectionChipExternalClipboardLabel"],
+    [
+      { origin: "clipboard" as const, truncated: true },
+      "selectionChipExternalClipboardTruncatedLabel",
+    ],
+  ])("tells generated and copied text from a selection (%j)", (extra, label) => {
+    act(() =>
+      useChatStore.getState().addContextSelection({
+        kind: "external",
+        candidateId: "candidate-3",
+        sourceApp: "TextEdit",
+        origin: "accessibility",
+        truncated: false,
+        title: "Draft",
+        snapshot: "text",
+        comment: "",
+        ...extra,
+      })
+    )
+    render(<ArtifactSelectionChips />)
+    expect(screen.getByTestId("artifact-selection-chip")).toHaveTextContent(label)
+  })
+
   it("attributes a plugin selection to the plugin's own source label", () => {
     act(() =>
       useChatStore.getState().addContextSelection({

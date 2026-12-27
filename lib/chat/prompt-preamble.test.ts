@@ -256,6 +256,24 @@ describe("summary", () => {
     expect(excerpt("quote")).not.toHaveProperty("derivation")
   })
 
+  it("keeps the source as the title of text generated from a desktop selection", () => {
+    const external = {
+      kind: "external" as const,
+      candidateId: "c",
+      sourceApp: "TextEdit",
+      sourceTitle: "Draft",
+      origin: "accessibility" as const,
+      truncated: false,
+      title: "Draft",
+      snapshot: "x",
+      comment: "",
+    }
+    expect(
+      summarizeSelectionForPreamble({ ...external, generated: { by: "Cognia" } })
+    ).toMatchObject({ title: "Draft", derivation: "generated" })
+    expect(summarizeSelectionForPreamble(external)).not.toHaveProperty("derivation")
+  })
+
   it("reads members and a derivation back, and drops what it cannot trust", () => {
     expect(
       readPromptPreambleSummary({

@@ -398,6 +398,25 @@ it("dispatches auto-send intents through isolated submit without altering the ex
   expect(deps.pendingAutoSendRef.current).toBeNull()
 })
 
+it("puts a staged intent and its references into the welcome composer", async () => {
+  mockPendingBySession = {
+    "composer:home": {
+      candidateId: "selection-1",
+      prompt: "Explain this",
+      mode: "append",
+      contextSelections: [{ id: "quote" }],
+    },
+  }
+  mockGetDraft.mockResolvedValue({ text: "Half a question" })
+  const deps = fixed({ sessionId: null as never })
+  renderLifecycle(deps)
+  await waitFor(() =>
+    expect(mockConsumeIntent).toHaveBeenCalledWith("composer:home", "selection-1")
+  )
+  expect(deps.textInput.value).toBe("Half a question\n\nExplain this")
+  expect(mockAddSelection).toHaveBeenCalledWith({ id: "quote" }, null)
+})
+
 it("holds a queued auto-send intent while another turn dispatch is in flight (#03)", async () => {
   mockPendingBySession = {
     s1: { candidateId: "tray-req-2", prompt: "Second check", autoSend: true },

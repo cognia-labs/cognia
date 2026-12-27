@@ -1,5 +1,7 @@
 import {
+  DOCUMENT_REWRITE_MAX_TOKENS,
   enhancePrompt,
+  rewriteDocumentText,
   ENHANCE_MODES,
   ENHANCE_STYLE_PROMPTS,
   ENHANCE_SYSTEM_PROMPT,
@@ -153,6 +155,155 @@ describe("enhancePrompt", () => {
     )
     expect(res.kind).toBe("skipped")
     expect(calls).toHaveLength(0)
+  })
+})
+
+describe("rewriteDocumentText", () => {
+  const FENCE = "```"
+  const DOCUMENT = [
+    'Run "pnpm build" in `apps/web`.',
+    "",
+    `${FENCE}ts`,
+    'import x from "./lib/x"',
+    FENCE,
+    "",
+    "Then open /etc/hosts.",
+  ].join("\n")
+
+  const rewrite = (text: string, reply: string, mode: EnhanceMode = "improve") =>
+    rewriteDocumentText(text, mode, { client: stubClient(reply).client, isPiiSafe: safe })
+
+  // The composer's cleanup removed every fence and an outer pair of quotes,
+  // which in a document are content (ST64).
+  it("hands back fences, quotes and paths exactly as the model returned them", async () => {
+    await expect(rewrite(DOCUMENT, DOCUMENT)).resolves.toEqual({ kind: "rewrite", text: DOCUMENT })
+  })
+
+  it("keeps a fence and quotes that were part of the selection", async () => {
+    const fenced = `${FENCE}js\nconst a = 1\n${FENCE}`
+    await expect(rewrite(fenced, fenced)).resolves.toEqual({ kind: "rewrite", text: fenced })
+    await expect(rewrite('"Ship it"', '"Release it"')).resolves.toEqual({
+      kind: "rewrite",
+      text: '"Release it"',
+    })
+  })
+
+  it("takes off a fence or quotes the model wrapped around the whole answer", async () => {
+    await expect(rewrite("plain text", `${FENCE}\nBetter text\n${FENCE}`)).resolves.toEqual({
+      kind: "rewrite",
+      text: "Better text",
+    })
+    await expect(rewrite(DOCUMENT, `${FENCE}markdown\n${DOCUMENT}\n${FENCE}`)).resolves.toEqual({
+      kind: "rewrite",
+      text: DOCUMENT,
+    })
+    await expect(rewrite("plain text", '"Better text"')).resolves.toEqual({
+      kind: "rewrite",
+      text: "Better text",
+    })
+  })
+
+  it("does not mistake two blocks, or two quoted words, for one wrapper", async () => {
+    const blocks = `${FENCE}js\na\n${FENCE}\nand\n${FENCE}js\nb\n${FENCE}`
+    await expect(rewrite("plain text", blocks)).resolves.toEqual({ kind: "rewrite", text: blocks })
+    await expect(rewrite("plain text", '"A" and "B"')).resolves.toEqual({
+      kind: "rewrite",
+      text: '"A" and "B"',
+    })
+  })
+
+  it("puts back the whitespace around the selection", async () => {
+    await expect(rewrite("  old words\n", "new words")).resolves.toEqual({
+      kind: "rewrite",
+      text: "  new words\n",
+    })
+  })
+
+  // 2,048 tokens and 8,000 characters whatever the input (ST65).
+  it("asks for room that grows with the text", async () => {
+    const budgets: number[] = []
+    const client: LlmClient = {
+      complete: async (_prompt, options) => {
+        budgets.push(options!.maxTokens!)
+        return "ok"
+      },
+    }
+    await rewriteDocumentText("short", "improve", { client, isPiiSafe: safe })
+    await rewriteDocumentText("字".repeat(4_000), "improve", { client, isPiiSafe: safe })
+    expect(budgets[0]).toBeLessThan(1_000)
+    expect(budgets[1]).toBeGreaterThanOrEqual(6_000)
+    expect(budgets[1]).toBeLessThanOrEqual(DOCUMENT_REWRITE_MAX_TOKENS)
+  })
+
+  it("returns a long rewrite whole", async () => {
+    const long = "word ".repeat(3_000).trim()
+    await expect(rewrite(long, long)).resolves.toEqual({ kind: "rewrite", text: long })
+  })
+
+  it("refuses a text that cannot fit, without sending it", async () => {
+    const { client, calls } = stubClient("unused")
+    await expect(
+      rewriteDocumentText("字".repeat(DOCUMENT_REWRITE_MAX_TOKENS + 1), "concise", {
+        client,
+        isPiiSafe: safe,
+      })
+    ).resolves.toEqual({ kind: "skipped", reason: "tooLong" })
+    expect(calls).toHaveLength(0)
+  })
+
+  it.each(["improve", "variants"] as const)(
+    "%s: refuses an answer that was cut instead of handing over the part that arrived",
+    async (mode) => {
+      const client: LlmClient = {
+        complete: async (_prompt, options) => {
+          options!.onUsage!({
+            inputTokens: 1,
+            outputTokens: options!.maxTokens!,
+            cacheReadTokens: 0,
+            cacheCreationTokens: 0,
+          })
+          return '["half", "a sent'
+        },
+      }
+      await expect(
+        rewriteDocumentText("some words", mode, { client, isPiiSafe: safe })
+      ).resolves.toEqual({ kind: "skipped", reason: "tooLong" })
+    }
+  )
+
+  it("offers variants without the source among them", async () => {
+    await expect(
+      rewrite("old words", '["old words", "new words", "new words"]', "variants")
+    ).resolves.toEqual({ kind: "variants", variants: ["new words"] })
+  })
+
+  it("skips blank text and text that fails the PII gate without a call", async () => {
+    const { client, calls } = stubClient("unused")
+    await expect(
+      rewriteDocumentText(" \n ", "improve", { client, isPiiSafe: safe })
+    ).resolves.toEqual({ kind: "skipped", reason: "empty" })
+    await expect(
+      rewriteDocumentText("my key", "improve", { client, isPiiSafe: unsafe })
+    ).resolves.toEqual({ kind: "skipped", reason: "pii" })
+    expect(calls).toHaveLength(0)
+  })
+
+  it("says nothing came back, and throws away an answer that arrives after the abort", async () => {
+    await expect(rewrite("words", "  ")).resolves.toEqual({ kind: "skipped", reason: "no-output" })
+    const controller = new AbortController()
+    const client: LlmClient = {
+      complete: async () => {
+        controller.abort()
+        return "late"
+      },
+    }
+    await expect(
+      rewriteDocumentText("words", "improve", {
+        client,
+        isPiiSafe: safe,
+        signal: controller.signal,
+      })
+    ).rejects.toMatchObject({ name: "AbortError" })
   })
 })
 

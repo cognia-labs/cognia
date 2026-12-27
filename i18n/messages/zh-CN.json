@@ -5695,6 +5695,9 @@
       "selectionChipExcerptAcrossLabel": "{derivation, select, summary {总结} explanation {解释} translation {译文} other {摘录}}：{title} · {count} 条消息",
       "selectionChipExcerptLabel": "{derivation, select, summary {总结} explanation {解释} translation {译文} other {摘录}}：{title}",
       "selectionChipExternalAppLabel": "{app}",
+      "selectionChipExternalClipboardLabel": "复制的文本",
+      "selectionChipExternalClipboardTruncatedLabel": "复制的文本 · 已截断",
+      "selectionChipExternalGeneratedLabel": "{by} · 由 {title} 生成",
       "selectionChipExternalLabel": "{app} · {title}",
       "selectionChipExternalTruncatedLabel": "{app} · {title} · 已截断",
       "selectionChipFileLabel": "{path} · 整个文件",
@@ -51754,15 +51757,62 @@
   "selectionToolbar": {
     "ask": "提问",
     "back": "返回",
+    "captureFailed": {
+      "blocked": "此应用或网站已被排除，不使用划词工具栏。",
+      "clipboardEmpty": "剪贴板中没有文本。",
+      "noText": "没有找到选中的文本。",
+      "permission": "Cognia 没有读取其他应用文本的权限。请在设置的划词工具栏中授权。",
+      "secure": "Cognia 不会读取密码框。",
+      "sourceChanged": "读取选区前焦点已经改变，请重试。",
+      "unreadable": "此应用没有提供选中的文本。",
+      "unsupported": "此系统无法向 Cognia 提供选中的文本。"
+    },
     "captureRegion": "框选区域",
-    "chooseLanguage": "选择翻译语言",
+    "chooseLanguage": "将这段文本翻译为",
     "cogniaAttribution": "Cognia",
     "composeEmail": "发邮件",
+    "consent": {
+      "allowOnce": "允许一次",
+      "allowSession": "本次会话允许",
+      "reads": {
+        "accessibility": "它会得到选中的 {chars, number} 个字符，以及 {app} 的名称、窗口标题和网页地址。",
+        "clipboard": "它会得到剪贴板中的 {chars, number} 个字符。",
+        "ocr": "它会得到屏幕识别出的 {chars, number} 个字符（可能有误），以及 {app} 的名称、窗口标题和网页地址。"
+      },
+      "reject": "不允许",
+      "scope": "“允许一次”仅限本次执行。“本次会话允许”对该插件有效，直到 Cognia 重启。",
+      "title": "允许 {plugin} 读取这段文本来执行“{action}”吗？",
+      "truncated": "选区更长，仅包含前 20,000 个字符。"
+    },
     "convertUnit": "换算",
+    "copied": "已复制。",
     "copy": "复制",
+    "destinations": {
+      "browser": "在浏览器中打开",
+      "clipboard": "复制原文",
+      "draft": "在 Cognia 中打开可编辑的草稿，不会直接发送",
+      "mail": "打开邮件应用",
+      "memory": "存入长期记忆，所有对话可用",
+      "pluginBackground": "立即运行插件",
+      "pluginClipboard": "立即运行插件，并复制结果",
+      "pluginResult": "立即运行插件，结果显示在这里",
+      "screenshot": "把截图加入当前对话",
+      "search": "在浏览器中用{engine}搜索",
+      "speech": "按你的语音设置朗读",
+      "utilityModel": "立即用实用模型生成，结果显示在这里"
+    },
+    "draftWaiting": "选中的内容已放入另一个会话的草稿",
+    "engines": {
+      "baidu": "百度",
+      "bing": "必应",
+      "duckduckgo": "DuckDuckGo",
+      "google": "Google"
+    },
     "errors": {
       "captureRegionBusy": "已经有一个框选正在进行",
       "captureRegionPermission": "需要屏幕录制权限，请在 Cognia 中查看",
+      "captureRegionUnavailable": "屏幕框选当前不可用",
+      "destinationUnavailable": "无法打开目标会话，未添加任何内容。",
       "generic": "该操作未能完成",
       "invalidResult": "该动作返回了不可用的结果",
       "memoryDenied": "受记忆策略限制，未保存此选区",
@@ -51770,14 +51820,21 @@
       "memoryTemporary": "当前处于临时记忆模式，未保存此选区",
       "noModel": "请先在设置中配置可用模型后再改写",
       "noOutput": "未生成可用的改写结果",
+      "notForSelection": "此操作不适用于当前选区",
       "permissionDenied": "该划词动作的权限已被拒绝",
       "piiBlocked": "含敏感信息，未存入记忆",
+      "rememberFailed": "无法将选中的内容保存到记忆",
       "rewritePiiBlocked": "含敏感信息，未发送至改写模型",
       "speechDisabled": "朗读功能已在语音设置中关闭",
       "speechFailed": "未能朗读此段选区",
       "speechNoKey": "请先在设置中配置语音服务密钥",
       "speechPiiBlocked": "含敏感信息，未发送至语音服务",
-      "stale": "选区已变化或失效"
+      "stale": "选区已变化或失效",
+      "timeout": "耗时过长，已停止",
+      "tooLong": "这段文本太长，无法一次改写，请少选一些。",
+      "unavailable": "此操作当前不可用",
+      "undelivered": "Cognia 没有响应，未做任何更改。",
+      "windowUnavailable": "无法打开 Cognia 窗口，未添加任何内容。"
     },
     "explain": "解释",
     "languages": {
@@ -51790,7 +51847,19 @@
       "zh-CN": "简体中文"
     },
     "more": "更多",
+    "openDraft": "打开",
     "openLink": "打开链接",
+    "origins": {
+      "clipboard": "剪贴板",
+      "ocr": "识别文本"
+    },
+    "partial": "{message} 仅包含前 20,000 个字符。",
+    "pending": {
+      "cancel": "取消",
+      "running": "{name}…",
+      "slow": "{name}：仍在处理，已无法取消。",
+      "unnamed": "处理中…"
+    },
     "permissionRequest": "允许{title}读取当前桌面选区",
     "prompts": {
       "convertMeasurement": "这段选区是一个度量值。请换算成我常用的单位，并保留原有精度。",
@@ -51802,13 +51871,18 @@
     },
     "remember": "记忆",
     "rememberStatus": {
-      "conflict": "已保存并标记冲突待确认",
-      "unchanged": "记忆中已存在，未新增",
-      "updated": "已合并更新既有记忆"
+      "added": "已保存到长期记忆。",
+      "conflict": "已保存，但与另一条记忆冲突，请查看。",
+      "replaced": "已替换一条不再成立的旧记忆。",
+      "unchanged": "记忆中已有，没有变化。",
+      "updated": "已更新现有记忆。"
     },
     "result": {
       "attribution": "由 {name} 生成",
       "cancel": "取消",
+      "close": "关闭",
+      "copied": "已复制",
+      "copyHeldBack": "耗时较长，因此没有自动复制。需要时请手动复制。",
       "copyResult": "复制结果",
       "openInCognia": "在 Cognia 中打开",
       "original": "原文",
@@ -51821,17 +51895,19 @@
         "stale": "来源选区已变化或过期，请复制或在 Cognia 中打开。"
       },
       "result": "结果",
+      "shortcutsPaused": "请先关闭此结果。该快捷键会使用原文。",
       "source": "来源：{name}",
       "sourceWarning": {
-        "accessibility": "来自可访问文本选区",
         "clipboard": "来自剪贴板，无法替换原文",
         "ocr": "OCR 文本可能包含识别错误"
       },
       "title": "检查结果",
+      "truncated": "选区更长，仅使用了前 20,000 个字符。",
       "undo": "撤销",
       "variant": "版本 {index}",
       "variants": "生成的候选版本"
     },
+    "retry": "重试",
     "rewrite": {
       "modes": {
         "concise": "精简",
@@ -51849,7 +51925,8 @@
     "title": "划词操作",
     "translate": "翻译",
     "truncated": "已截断",
-    "truncatedHint": "选区超过 20,000 个字符，已截断。"
+    "truncatedHint": "选区超过 20,000 个字符，已截断。",
+    "viewMemory": "查看"
   },
   "servers": {
     "actions": {
@@ -60235,33 +60312,51 @@
       "schedulerBackgroundHint": "定时任务（对话、Agent、脚本）仅在 Cognia 运行时执行。开启“登录时启动”并将关闭按钮设为“最小化到托盘”，即可让它们在后台持续触发。",
       "selectionToolbar": {
         "actionManager": {
-          "description": "启用、排序、置顶动作并分配作用域快捷键。只有动作明确声明且你逐项授权后才能直接替换；默认始终先预览。",
+          "description": "启用或停用动作、排序、置顶并设置快捷键。停用的动作也不能用快捷键触发。只有动作明确声明且你逐项授权后才能直接替换；默认始终先预览。",
           "directReplace": "允许{title}直接替换",
           "directReplaceUnavailable": "当前版本不支持{title}的直接替换",
           "directReplaceUnavailableHint": "当前版本未包含直接替换功能，结果仅保留预览。",
           "enabled": "启用{title}",
+          "loadFailed": "无法读取动作设置：{reason}",
           "moveDown": "下移{title}",
           "moveUp": "上移{title}",
           "pinned": "置顶{title}",
+          "pinnedFull": "除「复制」外，工具栏最多放得下 {capacity} 个置顶动作，其余置顶动作在「更多」里。",
           "plugin": "插件",
-          "save": "保存",
-          "saveShortcut": "保存{title}的快捷键",
-          "shortcut": "{title}的快捷键",
-          "shortcutPlaceholder": "alt+shift+r",
+          "reads": {
+            "metadata": "读取应用名、窗口标题和网页地址，不读取选中的文字",
+            "text": "经你允许后读取选中的文字"
+          },
+          "retry": "重试",
+          "saveFailed": "这项更改没有保存",
           "title": "动作管理"
+        },
+        "blockedBy": {
+          "app": "未显示工具栏：匹配了你的应用名单。",
+          "builtin": "未显示工具栏：该应用始终被排除。",
+          "secure": "未显示工具栏：文本来自密码框。",
+          "site": "未显示工具栏：网页匹配了你的网站名单。"
         },
         "contextualActions": "上下文动作",
         "contextualActionsHint": "当内容匹配时显示打开链接、写邮件、搜索和单位换算动作。",
         "description": "在受支持的 macOS 和 Windows 应用中划词后显示紧凑工具栏。",
         "disableFailed": "无法关闭划词工具栏，它仍在捕获选区。",
         "disabledApps": "禁用的应用",
-        "disabledAppsHint": "每行输入一个应用名称。候选文本和窗口标题仅保存在内存中。",
+        "disabledAppsHint": "每行一个应用名称，按完整名称匹配。密码管理器和 Cognia 自身始终排除。选中的文本和窗口标题仅保存在内存中。",
         "disabledAppsPlaceholder": "1Password\nAuthy",
         "disabledSites": "禁用的网站",
-        "disabledSitesHint": "每行一个主机名。用 *.example.com 匹配子域名；路径、查询、凭据和片段不会保存。",
+        "disabledSitesHint": "每行一个主机名。用 *.example.com 匹配子域名；路径、查询、凭据和片段不会保存。只有会提供网页地址的应用才能按网站排除。",
         "disabledSitesPlaceholder": "accounts.example.com\n*.private.example.com",
-        "enableFailed": "无法启用划词工具栏",
+        "enableFailed": "无法启动划词工具栏",
+        "excludeApp": "排除 {app}",
+        "failures": {
+          "capture": "{time}：{reason}",
+          "resize": "{time}：无法调整工具栏大小（{reason}）",
+          "reveal": "{time}：无法显示工具栏（{reason}）"
+        },
         "health": "原生能力状态",
+        "lastSource": "最近一次划词来自 {app}。",
+        "loadFailed": "无法读取划词工具栏设置：{reason}",
         "mode": "激活模式",
         "modeHint": "自动模式会在符合条件的划词后显示；手动模式仅响应“显示工具栏”快捷键，动作快捷键也会按需读取当前选择。",
         "modes": {
@@ -60271,8 +60366,8 @@
         },
         "ocrAvailable": "OCR 回退可用。只有在你主动操作后才会打开或申请屏幕录制权限。",
         "ocrUnavailable": "OCR 回退不可用；可访问文本的划词功能仍可使用。",
+        "offNotSaved": "工具栏已关闭，但这项选择没有保存，重启后可能会再次开启。",
         "openSettings": "打开设置",
-        "permissionHint": "macOS 需要辅助功能和输入监控权限；Cognia 不申请屏幕录制权限。",
         "permissions": {
           "accessibility": "辅助功能",
           "inputMonitoring": "输入监控",
@@ -60286,9 +60381,12 @@
           "unknown": "无法检查"
         },
         "refreshStatus": "刷新",
-        "rememberScopeHint": "当已配置实用模型时，「记忆」可能会将选区与相似旧记忆比对，按你的记忆策略去重或更新既有记录，并在浮窗中提示已新增、已更新或未变更。",
+        "rejectedSites": "以下内容不是网站地址，没有保存：",
+        "rememberScopeHint": "「记忆」会存入长期记忆，所有对话都能用到。配置了实用模型时，它可能会将选区与相似旧记忆比对，按你的记忆策略合并或替换，并提示发生了什么变化。",
+        "retry": "重试",
         "saveDisabledApps": "保存应用列表",
         "saveDisabledSites": "保存网站列表",
+        "saveFailed": "这项更改没有保存",
         "searchEngine": "搜索引擎",
         "searchEngines": {
           "baidu": "百度",
@@ -60299,10 +60397,28 @@
         "shortcutActive": "已激活",
         "shortcutInactive": "未激活",
         "shortcutScope": "划词快捷键作用域",
+        "shortcutsFailed": "有 {count} 个快捷键未能注册，请在下方改用其他组合键。",
+        "siteRulesApply": "它会提供网页地址，网站名单可以生效。",
+        "siteRulesUnavailable": "它不提供网页地址，网站名单对它无效，可以改为排除整个应用。",
+        "startAgain": "重新启动",
+        "states": {
+          "cleanupPending": "已关闭，工具栏窗口仍在回收。",
+          "degraded": "运行中，但部分快捷键不可用",
+          "notRunning": "未在运行",
+          "off": "已关闭",
+          "running": "运行中",
+          "shortcutsOnly": "运行中，但无法自动发现划词，请使用快捷键。",
+          "stillRunning": "已选择关闭，但仍在运行",
+          "unsupported": "划词工具栏需要 macOS 或 Windows，无法在当前系统上运行。"
+        },
+        "statusFailed": "无法检查划词工具栏状态：{reason}",
+        "stopNow": "立即停止",
         "title": "系统划词工具栏",
         "toggle": "切换系统划词工具栏",
+        "toggleHint": "重新开启时会沿用之前的模式。",
         "translateLanguage": "默认翻译语言",
-        "translateLanguageHint": "供工具栏的「翻译」按钮及其 ⌥⇧3 快捷键使用。"
+        "translateLanguageHint": "供工具栏的「翻译」按钮及其快捷键使用。在工具栏里选的语言只对那一次翻译生效。",
+        "unsaved": "尚未保存，当前仍使用已保存的名单。"
       },
       "subtitle": "仅在原生桌面 App 运行时生效的设置。",
       "system": "系统",

@@ -4,6 +4,7 @@ import { create } from "zustand"
 import { mergeComposerIntentPrompt } from "@/lib/chat/merge-composer-intent"
 import { mergeContextRefs } from "@/lib/chat/mentions/merge-refs"
 import type { ContextRef } from "@/lib/chat/mentions/types"
+import type { ContextSelectionRef } from "@cognia/plugin-contract/types/artifact/artifact"
 
 export interface PendingComposerIntent {
   candidateId: string
@@ -13,6 +14,8 @@ export interface PendingComposerIntent {
   images?: Array<{ data: string; mimeType: string }>
   /** Source links travel with returned text, including deferred recovery. */
   citations?: readonly ContextRef[]
+  /** References to stage as chips once the composer takes the intent. */
+  contextSelections?: readonly ContextSelectionRef[]
   /** Reject a delayed runtime edit if the conversation now points elsewhere. */
   externalSession?: { agentId: string; sessionId: string }
   /**
@@ -28,6 +31,7 @@ export interface PendingComposerIntent {
   waitForEmpty?: boolean
 }
 
+/** Keyed by conversation id, or `HOME_COMPOSER_DRAFT_KEY` for the new-chat page. */
 interface ComposerIntentState {
   pendingBySession: Record<string, PendingComposerIntent>
   queuedBySession: Record<string, PendingComposerIntent[]>
@@ -70,6 +74,7 @@ function mergePendingIntents(
         : mergeComposerIntentPrompt(pending.prompt ?? "", intent.prompt ?? ""),
     images: [...(pending.images ?? []), ...(intent.images ?? [])],
     citations: mergeContextRefs(pending.citations ?? [], intent.citations ?? []),
+    contextSelections: [...(pending.contextSelections ?? []), ...(intent.contextSelections ?? [])],
     ...(pending.waitForEmpty || intent.waitForEmpty ? { waitForEmpty: true, autoSend: false } : {}),
   }
 }
@@ -91,7 +96,13 @@ export const useComposerIntentStore = create<ComposerIntentState>((set, get) => 
   stage: (sessionId, intent) =>
     set((state) => {
       const pending = state.pendingBySession[sessionId]
-      if (pending && intent.prompt === null && !intent.images?.length && !intent.citations?.length)
+      if (
+        pending &&
+        intent.prompt === null &&
+        !intent.images?.length &&
+        !intent.citations?.length &&
+        !intent.contextSelections?.length
+      )
         return state
       // Never merge an auto-sending intent with a normal draft intent (or with
       // another auto-send), except when an already-pending failed-handoff

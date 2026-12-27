@@ -1,154 +1,112 @@
-/** @jest-environment jsdom */
+/**
+ * @jest-environment jsdom
+ */
+import { createRef } from "react"
 import { fireEvent, render, screen } from "@testing-library/react"
 
-import { createRef } from "react"
-import { SelectionResultPanel, SelectionResultPanelShell } from "./selection-result-panel"
+import { SelectionResultPanel, type SelectionResultPanelProps } from "./selection-result-panel"
 
 jest.mock("next-intl", () => ({
-  useTranslations: () => (key: string, vars?: Record<string, string>) =>
-    vars?.name ? `${key}:${vars.name}` : key,
+  useTranslations: () => (key: string, vars?: Record<string, unknown>) =>
+    vars ? `${key}:${Object.values(vars).join(",")}` : key,
 }))
 
-const candidate = {
-  id: "candidate-1",
-  text: "Original text",
-  sourceApp: "TextEdit",
-  origin: "accessibility" as const,
-  capturedAt: 1,
-  truncated: false,
-  editable: true,
-  replaceCapability: "paste" as const,
+function panel(overrides: Partial<SelectionResultPanelProps> = {}) {
+  const props: SelectionResultPanelProps = {
+    geometry: {
+      shellRef: createRef<HTMLDivElement>(),
+      capsuleRef: createRef<HTMLDivElement>(),
+      panelRef: createRef<HTMLElement>(),
+      ghostRef: createRef<HTMLDivElement>(),
+      placement: "above",
+      shown: true,
+      remeasure: jest.fn(),
+    },
+    candidate: {
+      text: "Original text",
+      sourceApp: "TextEdit",
+      origin: "accessibility",
+      truncated: false,
+    },
+    variants: ["Better text"],
+    variantIndex: 0,
+    onVariantChange: jest.fn(),
+    attribution: "Cognia",
+    canReplace: false,
+    onCopy: jest.fn(),
+    onOpen: jest.fn(),
+    onReplace: jest.fn(),
+    onCancel: jest.fn(),
+    onUndo: jest.fn(),
+    ...overrides,
+  }
+  render(<SelectionResultPanel {...props} />)
+  return props
 }
+const button = (name: string) => screen.getByRole("button", { name })
 
-it("shows comparison, attribution, source warning, and preview-first actions", () => {
-  const onCopy = jest.fn()
-  const onReplace = jest.fn()
-  const onOpen = jest.fn()
-  const onCancel = jest.fn()
-  render(
-    <SelectionResultPanel
-      candidate={candidate}
-      result={{ kind: "text", text: "Improved text" }}
-      attribution="Example plugin"
-      canReplace
-      onCopy={onCopy}
-      onOpen={onOpen}
-      onReplace={onReplace}
-      onCancel={onCancel}
-      onUndo={jest.fn()}
-    />
-  )
-
-  expect(screen.getByText("Original text")).toBeInTheDocument()
-  expect(screen.getByText("Improved text")).toBeInTheDocument()
-  expect(screen.getByText("attribution:Example plugin")).toBeInTheDocument()
+it("shows both texts, whose they are, and what can be done, Copy first", () => {
+  const props = panel()
+  expect(screen.getByRole("region", { name: "original" })).toHaveTextContent("Original text")
+  expect(screen.getByRole("region", { name: "result" })).toHaveTextContent("Better text")
+  expect(screen.getByText("attribution:Cognia")).toBeInTheDocument()
   expect(screen.getByText("source:TextEdit")).toBeInTheDocument()
-  expect(screen.getByText("sourceWarning.accessibility")).toBeInTheDocument()
-  fireEvent.click(screen.getByRole("button", { name: "copyResult" }))
-  fireEvent.click(screen.getByRole("button", { name: "replace" }))
-  fireEvent.click(screen.getByRole("button", { name: "openInCognia" }))
-  fireEvent.click(screen.getByRole("button", { name: "cancel" }))
-  expect(onCopy).toHaveBeenCalledWith("Improved text")
-  expect(onReplace).toHaveBeenCalledWith("Improved text")
-  expect(onOpen).toHaveBeenCalledWith("Improved text")
-  expect(onCancel).toHaveBeenCalled()
+  expect(button("copyResult")).toHaveFocus()
+  expect(screen.queryByRole("button", { name: "replace" })).not.toBeInTheDocument()
+
+  fireEvent.click(button("copyResult"))
+  fireEvent.click(button("openInCognia"))
+  fireEvent.click(button("close"))
+  for (const handler of [props.onCopy, props.onOpen, props.onCancel]) {
+    expect(handler).toHaveBeenCalledTimes(1)
+  }
 })
 
-it("lets the user choose variants and degrades replacement explicitly", () => {
-  const onCopy = jest.fn()
-  render(
-    <SelectionResultPanel
-      candidate={{ ...candidate, origin: "ocr", editable: false, replaceCapability: "none" }}
-      result={{ kind: "variants", variants: ["First", "Second"] }}
-      attribution="Cognia"
-      canReplace={false}
-      replaceUnavailableReason="replaceUnavailable.ocr"
-      onCopy={onCopy}
-      onOpen={jest.fn()}
-      onReplace={jest.fn()}
-      onCancel={jest.fn()}
-      onUndo={jest.fn()}
-    />
-  )
+it("keeps the texts scrollable by keyboard and the buttons out of the scrolling part (ST35)", () => {
+  panel({ variants: ["word ".repeat(4_000)] })
+  for (const name of ["original", "result"]) {
+    expect(screen.getByRole("region", { name })).toHaveAttribute("tabindex", "0")
+    expect(screen.getByRole("region", { name })).toHaveClass("overflow-auto", "min-h-0")
+  }
+  expect(button("copyResult").closest("footer")).toHaveClass("shrink-0")
+})
 
-  fireEvent.click(screen.getByRole("button", { name: "Second" }))
-  fireEvent.click(screen.getByRole("button", { name: "copyResult" }))
-  expect(onCopy).toHaveBeenCalledWith("Second")
-  expect(screen.queryByRole("button", { name: "replace" })).not.toBeInTheDocument()
+it("switches variants by position", () => {
+  const props = panel({ variants: ["First", "Second"], variantIndex: 1 })
+  expect(screen.getByRole("region", { name: "result" })).toHaveTextContent("Second")
+  expect(button("variant:2")).toHaveAttribute("aria-pressed", "true")
+  fireEvent.click(button("variant:1"))
+  expect(props.onVariantChange).toHaveBeenCalledWith(0)
+})
+
+it("says what is uncertain about the text it started from", () => {
+  panel({
+    candidate: { text: "l0rem", sourceApp: "Preview", origin: "ocr", truncated: true },
+    replaceUnavailable: "ocr",
+  })
+  expect(screen.getByText("sourceWarning.ocr")).toBeInTheDocument()
+  expect(screen.getByText("truncated")).toBeInTheDocument()
   expect(screen.getByText("replaceUnavailable.ocr")).toBeInTheDocument()
 })
 
-it("exposes undo only while a native lease is active", () => {
-  const onUndo = jest.fn()
-  const { rerender } = render(
-    <SelectionResultPanel
-      candidate={candidate}
-      result={{ kind: "text", text: "Improved" }}
-      attribution="Cognia"
-      canReplace={false}
-      onCopy={jest.fn()}
-      onOpen={jest.fn()}
-      onReplace={jest.fn()}
-      onCancel={jest.fn()}
-      onUndo={onUndo}
-    />
-  )
-  expect(screen.queryByRole("button", { name: "undo" })).not.toBeInTheDocument()
-
-  rerender(
-    <SelectionResultPanel
-      candidate={candidate}
-      result={{ kind: "text", text: "Improved" }}
-      attribution="Cognia"
-      canReplace={false}
-      undoAvailable
-      onCopy={jest.fn()}
-      onOpen={jest.fn()}
-      onReplace={jest.fn()}
-      onCancel={jest.fn()}
-      onUndo={onUndo}
-    />
-  )
-  fireEvent.click(screen.getByRole("button", { name: "undo" }))
-  expect(onUndo).toHaveBeenCalled()
+it("offers replacing and undoing only when a build can", () => {
+  const props = panel({ canReplace: true, undoAvailable: true })
+  fireEvent.click(button("replace"))
+  fireEvent.click(button("undo"))
+  expect(props.onReplace).toHaveBeenCalledTimes(1)
+  expect(props.onUndo).toHaveBeenCalledTimes(1)
 })
 
-it("keeps host failures visible without discarding the generated result", () => {
-  render(
-    <SelectionResultPanel
-      candidate={candidate}
-      result={{ kind: "text", text: "Improved" }}
-      attribution="Cognia"
-      canReplace={false}
-      errorMessage="Copy failed"
-      onCopy={jest.fn()}
-      onOpen={jest.fn()}
-      onReplace={jest.fn()}
-      onCancel={jest.fn()}
-      onUndo={jest.fn()}
-    />
-  )
-  expect(screen.getByRole("alert")).toHaveTextContent("Copy failed")
-  expect(screen.getByText("Improved")).toBeInTheDocument()
+it("reports what happened to the result without letting go of it", () => {
+  panel({ notice: { tone: "error", message: "No window" }, copied: true })
+  expect(screen.getByRole("alert")).toHaveTextContent("No window")
+  expect(button("copied")).toBeInTheDocument()
+  expect(screen.getByRole("region", { name: "result" })).toHaveTextContent("Better text")
 })
 
-it("attaches the result to the content-hugging geometry refs", () => {
-  const shellRef = createRef<HTMLDivElement>()
-  const capsuleRef = createRef<HTMLDivElement>()
-  render(
-    <SelectionResultPanelShell
-      geometry={{
-        shellRef,
-        capsuleRef,
-        panelRef: createRef<HTMLElement>(),
-        ghostRef: createRef<HTMLDivElement>(),
-        placement: "above",
-        measured: true,
-        remeasure: jest.fn(),
-      }}
-    >
-      <span>result content</span>
-    </SelectionResultPanelShell>
-  )
-  expect(shellRef.current).toContainElement(capsuleRef.current)
+it("can only be cancelled while it is opening", () => {
+  const props = panel({ opening: true, canReplace: true })
+  for (const name of ["copyResult", "openInCognia", "replace"]) expect(button(name)).toBeDisabled()
+  fireEvent.click(button("cancel"))
+  expect(props.onCancel).toHaveBeenCalledTimes(1)
 })

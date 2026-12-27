@@ -193,6 +193,12 @@ export interface ExternalSelectionRef extends ContextSelectionBase {
    */
   origin: "accessibility" | "clipboard" | "ocr"
   truncated: boolean
+  /**
+   * Set when `snapshot` was written from the selection, by a model or a plugin,
+   * instead of being the selection itself. Every other field still describes
+   * the source, so `truncated` says the source was cut, not the result.
+   */
+  generated?: { by: string }
 }
 
 /**

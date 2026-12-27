@@ -63,7 +63,14 @@ const SENTENCE_PUNCTUATION = /[.!?;:,。！？；：，]/
 /** Share of letters that must belong to one script before it counts. */
 const DOMINANT_SCRIPT_RATIO = 0.6
 
-const EMAIL_RE = /^[^\s@]+@[^\s@.]+(?:\.[^\s@.]+)+$/
+/**
+ * The rule `email_parts` in
+ * `crates/cognia-automation/src/automation/selection/actions.rs` applies before
+ * it opens the mail app. `email-cases.json` beside it holds both to the same
+ * answers, so "Email" is never offered for an address the app then refuses.
+ */
+const EMAIL_RE =
+  /^[\p{Alphabetic}\p{N}!#$%&'*+\-/=?^_`{|}~.]+@[\p{Alphabetic}\p{N}-]+(?:\.[\p{Alphabetic}\p{N}-]+)+$/u
 /**
  * Two shapes, because units and currencies sit on opposite sides of the
  * number: `12.5 km` but `$4,000`. Longer unit names are listed before their
@@ -80,12 +87,20 @@ const MEASUREMENT_RE = new RegExp(
   "i"
 )
 
-const CODE_SIGNALS: readonly RegExp[] = [
-  /[{};]/,
-  /=>|->|::/,
-  /\b(?:function|const|let|var|def|fn|class|import|export|return|public|private)\s/,
-  /\w+\([^)]*\)/,
-  /^\s{2,}\S/m,
+// Each test takes time proportional to the text: it runs on every selection, up
+// to 20,000 characters, and an expression that rescans from every position took
+// seconds on a long run of brackets or blank lines.
+const CODE_SIGNALS: ReadonlyArray<(text: string) => boolean> = [
+  (text) => /[{};]/.test(text),
+  (text) => /=>|->|::/.test(text),
+  (text) =>
+    /\b(?:function|const|let|var|def|fn|class|import|export|return|public|private)\s/.test(text),
+  (text) => {
+    const call = text.search(/\w\(/)
+    return call >= 0 && text.includes(")", call)
+  },
+  // Indentation within a line, so a blank line before a paragraph is not one.
+  (text) => /^[^\S\n]{2,}\S/m.test(text),
 ]
 
 /**
@@ -142,7 +157,7 @@ function detectUrl(text: string): string | undefined {
 }
 
 function detectCode(text: string): boolean {
-  return CODE_SIGNALS.filter((signal) => signal.test(text)).length >= 2
+  return CODE_SIGNALS.filter((signal) => signal(text)).length >= 2
 }
 
 function detectForeignScript(text: string, uiLocale: string): string | undefined {

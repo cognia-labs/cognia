@@ -1,45 +1,44 @@
 "use client"
 
 /**
- * The visible pill. Purely presentational. `SelectionToolbarView` owns the
- * state machine, the IPC and the candidate, and this file owns layout and
- * motion.
+ * The visible pill and its menus. Purely presentational:
+ * `SelectionToolbarView` owns what is on offer and what happens.
  *
- * Icon-first by design: the toolbar appears directly over the user's text, and
- * six labelled buttons covered roughly three times the area six icons do.
- * Hovering expands the one button under the pointer into its label plus its
- * bound chord. The window is pre-sized to the widest of those states (see
- * `useSelectionToolbarGeometry`), so that expansion is pure layout animation,
- * with no window resize, no IPC and no flicker.
+ * Icons first, because the toolbar appears over the user's own text and six
+ * labelled buttons covered three times the area. Hovering expands the one
+ * button under the pointer. The window is sized once for the widest of those
+ * states (see `useSelectionToolbarGeometry`), so that costs no resize.
  *
- * Every floating piece here takes its tint, radius and elevation from
- * `selection-surface.tsx` rather than restating them, so the pill and the two
- * menus stay one object over a moving desktop.
+ * Tint, radius and elevation come from `selection-surface.tsx`, so the pill and
+ * its menus stay one object over a moving desktop.
  */
 
-import { useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { AnimatePresence, motion, useIsPresent } from "motion/react"
 import { useFormatter, useTranslations } from "next-intl"
 import {
   ArrowLeftIcon,
   CheckIcon,
   ChevronDownIcon,
+  ClipboardIcon,
   InfoIcon,
   Loader2Icon,
+  ScanTextIcon,
   TriangleAlertIcon,
 } from "lucide-react"
 
-import { cn } from "@/lib/utils"
 import { Surface } from "@/components/surface/surface"
-import { MOBILE_DURATION, MOBILE_EASE, MOBILE_SPRING } from "@/lib/ui/motion"
-import type { SelectionToolbarPlacement } from "@/lib/tauri/selection-toolbar"
 import { formatKeybinding } from "@/lib/shortcuts/utils"
+import type { ExternalSelectionCandidate } from "@/lib/tauri/selection-toolbar"
+import { MOBILE_DURATION, MOBILE_EASE, MOBILE_SPRING } from "@/lib/ui/motion"
+import { cn } from "@/lib/utils"
 import {
-  TARGET_LOCALES,
+  MORE_ACTION_ID,
   type SelectionActionDescriptor,
   type TargetLocale,
 } from "./selection-toolbar-actions"
 import {
+  moveRovingFocus,
   SELECTION_GLASS,
   SELECTION_GLASS_TINT,
   SelectionDivider,
@@ -47,59 +46,56 @@ import {
   SelectionListPanel,
 } from "./selection-surface"
 import type { SelectionToolbarGeometryHandles } from "./use-selection-toolbar-geometry"
+import type { SelectionToolbarPhase } from "./use-selection-toolbar-requests"
 
 /** Shared id for the hover highlight that slides between buttons. */
 const HIGHLIGHT_LAYOUT_ID = "selection-toolbar-highlight"
 const WAVEFORM_BARS = [0.35, 0.7, 1, 0.55, 0.85, 0.4] as const
+/** Enough recognised or copied text to tell whether it is the right one. */
+const SOURCE_EXCERPT_CHARS = 80
 
-export type SelectionToolbarPhase =
-  | { kind: "idle" }
-  | { kind: "pending"; action: string }
-  | { kind: "ok"; action: string }
-  | { kind: "error"; action: string; reason: string }
-  | { kind: "status"; action: string; message: string }
-  | { kind: "speaking"; progress?: number }
+/** The open menu: everything without a button, or the choices of one action. */
+export interface SelectionToolbarMenu {
+  parentId: string | null
+  /** The choices were opened from the list of everything, so Back returns there. */
+  nested: boolean
+}
 
 export interface SelectionToolbarCapsuleProps {
   geometry: SelectionToolbarGeometryHandles
-  /**
-   * The buttons this selection earned, already ordered and capped by
-   * `resolveVisibleActions`. Passed in rather than read from the table here so
-   * the ghost row and the real row provably measure the same set. The ghost is
-   * what pins the window width, so a divergence would clip a label.
-   */
+  source: Pick<ExternalSelectionCandidate, "origin" | "text" | "truncated">
+  /** The buttons, More included when there is anything in it. */
   actions: readonly SelectionActionDescriptor[]
+  overflowActions?: readonly SelectionActionDescriptor[]
+  /** Where an action leads, in a sentence. */
+  describe: (action: SelectionActionDescriptor) => string
   phase: SelectionToolbarPhase
+  menu: SelectionToolbarMenu | null
+  onMenuChange: (menu: SelectionToolbarMenu | null) => void
   hovered: string | null
   onHoverChange: (id: string | null) => void
   onAction: (id: string) => void
+  onCancel: () => void
+  onRetry: () => void
+  onOpenMemory: () => void
   onStopSpeech: () => void
   chords: Record<string, string>
   isMac: boolean
   targetLocale: TargetLocale
-  localeOpen: boolean
-  onLocaleOpenChange: (open: boolean) => void
-  onLocaleSelect: (locale: TargetLocale) => void
-  truncated: boolean
+  /** The user summoned the toolbar to work it from the keyboard. */
+  keyboard?: boolean
   reduceMotion: boolean
-  overflowActions?: readonly SelectionActionDescriptor[]
-  moreOpen?: boolean
-  onMoreOpenChange?: (open: boolean) => void
-  overflowInitialParentId?: string
 }
 
 /**
- * Which band of the row an action belongs to.
- *
- * The row is not one list, it is up to four: the stable actions the user has
- * built habits on, the contextual ones this particular selection minted, the
- * ones a plugin contributed, and the overflow handle. They are all icons of the
- * same size, so without a mark the row reads as an undifferentiated strip and
- * the promoted contextual action looks like a button that moved.
+ * Which band of the row an action belongs to: the stable ones the user has
+ * habits on, those this selection called for, a plugin's, and the handle that
+ * opens the rest. Same-size icons need a mark between them, or a contextual
+ * action looks like a button that moved.
  */
 function bandOf(action: SelectionActionDescriptor): string {
   if (action.isMore) return "more"
-  if (action.pluginActionId) return "plugin"
+  if (action.attribution) return "plugin"
   return action.requires ? "contextual" : "generic"
 }
 
@@ -108,32 +104,37 @@ function startsBand(actions: readonly SelectionActionDescriptor[], index: number
   return index > 0 && bandOf(actions[index]) !== bandOf(actions[index - 1])
 }
 
+const languageMenuKey = (id: string) => `${id}:languages`
+
 const CAPSULE_CLASS = "pointer-events-auto flex items-center gap-0.5 p-1"
+const BAR_BUTTON_CLASS =
+  "h-7 shrink-0 rounded-pill px-2 text-xs font-medium text-foreground outline-none transition-colors hover:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring/50"
 
 export function SelectionToolbarCapsule({
   geometry,
+  source,
   actions,
+  overflowActions = [],
+  describe,
   phase,
+  menu,
+  onMenuChange,
   hovered,
   onHoverChange,
   onAction,
+  onCancel,
+  onRetry,
+  onOpenMemory,
   onStopSpeech,
   chords,
   isMac,
   targetLocale,
-  localeOpen,
-  onLocaleOpenChange,
-  onLocaleSelect,
-  truncated,
+  keyboard = false,
   reduceMotion,
-  overflowActions = [],
-  moreOpen = false,
-  onMoreOpenChange,
-  overflowInitialParentId,
 }: SelectionToolbarCapsuleProps) {
   const t = useTranslations("selectionToolbar")
   const isPresent = useIsPresent()
-  const { shellRef, capsuleRef, panelRef, ghostRef, placement, remeasure } = geometry
+  const { shellRef, capsuleRef, panelRef, ghostRef, placement } = geometry
 
   const enter = reduceMotion
     ? { opacity: 1, scale: 1, y: 0 }
@@ -142,63 +143,67 @@ export function SelectionToolbarCapsule({
     ? { opacity: 0 }
     : { opacity: 0, scale: 0.96, y: placement === "above" ? 4 : -4 }
 
-  const actionLabel = (action: SelectionActionDescriptor) =>
+  const labelOf = (action: SelectionActionDescriptor) =>
     action.label ?? (action.labelKey ? t(action.labelKey) : action.id)
-  const localePanel = localeOpen ? (
-    <LocalePanel
-      containerRef={panelRef}
-      placement={placement}
-      targetLocale={targetLocale}
-      onSelect={onLocaleSelect}
-      onClose={() => onLocaleOpenChange(false)}
-      onResize={remeasure}
-      reduceMotion={reduceMotion}
-      title={t("chooseLanguage")}
-      label={(locale) => t(`languages.${locale}` as never)}
-    />
-  ) : null
-  const overflowPanel = moreOpen ? (
-    <ActionOverflowPanel
-      containerRef={panelRef}
-      placement={placement}
-      actions={overflowActions}
-      label={actionLabel}
-      chords={chords}
-      isMac={isMac}
-      onAction={(id) => {
-        onMoreOpenChange?.(false)
-        onAction(id)
-      }}
-      onClose={() => onMoreOpenChange?.(false)}
-      onResize={remeasure}
-      title={t("more")}
-      backLabel={t("back")}
-      initialParentId={overflowInitialParentId}
-      reduceMotion={reduceMotion}
-    />
-  ) : null
-  const auxiliaryPanel = localePanel ?? overflowPanel
+  const chordOf = (action: SelectionActionDescriptor) =>
+    action.shortcutId ? chords[action.shortcutId] : action.accelerator
+  const localeLabel = t(`languages.${targetLocale}`)
+  const all = [...actions, ...overflowActions]
+  const progressOf = (id: string, slow: boolean): string => {
+    const action = all.find(
+      (entry) => entry.id === id || entry.children?.some((child) => child.id === id)
+    )
+    if (!action) return t("pending.unnamed")
+    return t(slow ? "pending.slow" : "pending.running", { name: labelOf(action) })
+  }
+
+  const showsRow =
+    phase.kind === "idle" || phase.kind === "ok" || (phase.kind === "pending" && !phase.waiting)
+  const menuPanel =
+    menu && showsRow ? (
+      <ActionMenu
+        containerRef={panelRef}
+        placement={placement}
+        menu={menu}
+        onMenuChange={onMenuChange}
+        actions={overflowActions}
+        parent={all.find((action) => action.id === menu.parentId)}
+        label={labelOf}
+        describe={describe}
+        chordOf={chordOf}
+        isMac={isMac}
+        onAction={(id) => {
+          onMenuChange(null)
+          onAction(id)
+        }}
+        reduceMotion={reduceMotion}
+      />
+    ) : null
 
   return (
     <>
-      <HoverWidthGhost
+      <RowGhost
         ref={isPresent ? ghostRef : undefined}
         actions={actions}
-        chords={chords}
+        // Where the row will come to rest, not where its animation is.
+        current={showsRow ? (hovered ?? "") : null}
+        source={source}
+        label={labelOf}
+        chordOf={chordOf}
         isMac={isMac}
-        localeLabel={t(`languages.${targetLocale}` as never)}
-        label={actionLabel}
+        localeLabel={localeLabel}
       />
 
       <div
         ref={isPresent ? shellRef : undefined}
         className={cn(
-          "flex w-max flex-col items-center gap-1.5",
+          // The window follows this size, so the window must never shape it.
+          "flex w-max shrink-0 flex-col items-center gap-1.5",
           !isPresent && "absolute",
           placement === "above" ? "justify-end" : "justify-start"
         )}
       >
-        {placement === "above" ? auxiliaryPanel : null}
+        {placement === "above" ? menuPanel : null}
         {/* Measure the layout box, not the animated scale/translation. */}
         <div ref={isPresent ? capsuleRef : undefined}>
           <Surface asChild layer="overlay" radius="pill" elevation={3}>
@@ -207,11 +212,9 @@ export function SelectionToolbarCapsule({
               initial={enter}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={exit}
-              // Spring in, tween out. The entrance can afford a spring's
-              // settle because it grows out of the selection anchor and reads as
-              // physical. The exit cannot, because Rust only holds the native
-              // window for EXIT_ANIMATION_MS and a spring's tail would be cropped
-              // mid-flight.
+              // Spring in, tween out. The entrance grows out of the selection
+              // and reads as physical. The exit cannot have a spring's tail:
+              // Rust only holds the window for EXIT_ANIMATION_MS.
               transition={
                 reduceMotion
                   ? { duration: 0 }
@@ -226,12 +229,43 @@ export function SelectionToolbarCapsule({
               data-placement={placement}
             >
               <AnimatePresence mode="popLayout" initial={false}>
-                {phase.kind === "speaking" ? (
+                {showsRow ? (
+                  <ActionRow
+                    key="actions"
+                    actions={actions}
+                    source={source}
+                    label={labelOf}
+                    describe={describe}
+                    chordOf={chordOf}
+                    isMac={isMac}
+                    localeLabel={localeLabel}
+                    phase={phase}
+                    menu={menu}
+                    onMenuChange={onMenuChange}
+                    hovered={hovered}
+                    onHoverChange={onHoverChange}
+                    onAction={onAction}
+                    keyboard={keyboard}
+                    reduceMotion={reduceMotion}
+                  />
+                ) : phase.kind === "speaking" ? (
                   <SpeechBar
                     key="speech"
                     progress={phase.progress}
                     onStop={onStopSpeech}
                     label={t("stopSpeaking")}
+                    keyboard={keyboard}
+                    reduceMotion={reduceMotion}
+                  />
+                ) : phase.kind === "pending" ? (
+                  <MessageBar
+                    key="pending"
+                    tone="pending"
+                    message={progressOf(phase.action, phase.slow)}
+                    action={
+                      phase.committed ? undefined : { label: t("pending.cancel"), run: onCancel }
+                    }
+                    keyboard={keyboard}
                     reduceMotion={reduceMotion}
                   />
                 ) : phase.kind === "error" ? (
@@ -239,182 +273,352 @@ export function SelectionToolbarCapsule({
                     key="error"
                     tone="error"
                     message={phase.reason}
+                    action={phase.retry ? { label: t("retry"), run: onRetry } : undefined}
+                    keyboard={keyboard}
                     reduceMotion={reduceMotion}
                   />
-                ) : phase.kind === "status" ? (
+                ) : (
                   <MessageBar
                     key="status"
                     tone="status"
                     message={phase.message}
+                    action={
+                      phase.memory ? { label: t("viewMemory"), run: onOpenMemory } : undefined
+                    }
+                    keyboard={keyboard}
                     reduceMotion={reduceMotion}
                   />
-                ) : (
-                  <motion.div
-                    key="actions"
-                    layout={!reduceMotion}
-                    role="toolbar"
-                    aria-orientation="horizontal"
-                    aria-label={t("title")}
-                    className="flex items-center gap-0.5"
-                    initial={reduceMotion ? false : { opacity: 0 }}
-                    animate={{ opacity: 1 }}
-                    exit={reduceMotion ? { opacity: 0 } : { opacity: 0, scale: 0.96 }}
-                    transition={{ duration: reduceMotion ? 0 : MOBILE_DURATION.fast }}
-                  >
-                    {actions.map((action, index) => (
-                      <Band key={action.id}>
-                        {startsBand(actions, index) ? <SelectionDivider /> : null}
-                        <ActionButton
-                          index={index}
-                          action={action}
-                          label={actionLabel(action)}
-                          chord={action.shortcutId ? chords[action.shortcutId] : action.accelerator}
-                          isMac={isMac}
-                          expanded={hovered === action.id}
-                          phase={phase}
-                          localeOpen={localeOpen}
-                          localeLabel={t(`languages.${targetLocale}` as never)}
-                          chooseLanguageLabel={t("chooseLanguage")}
-                          onHoverChange={onHoverChange}
-                          onAction={onAction}
-                          onLocaleOpenChange={onLocaleOpenChange}
-                          reduceMotion={reduceMotion}
-                        />
-                      </Band>
-                    ))}
-                    {truncated ? (
-                      <span
-                        className="ml-0.5 rounded-pill bg-warning/15 px-1.5 py-0.5 text-[10px] font-medium text-warning"
-                        title={t("truncatedHint")}
-                      >
-                        {t("truncated")}
-                      </span>
-                    ) : null}
-                  </motion.div>
                 )}
               </AnimatePresence>
             </motion.div>
           </Surface>
         </div>
-        {placement === "below" ? auxiliaryPanel : null}
+        {placement === "below" ? menuPanel : null}
       </div>
     </>
   )
 }
 
 /**
- * A keyed pair of siblings: an optional band divider and the button after it.
- *
- * `motion` reads its children to drive layout animation, and a bare
- * `React.Fragment` is transparent to that, so the divider and the button it
- * precedes stay two independently animated boxes as they must.
+ * What the text is, where that is in doubt. Recognised text can be wrong and
+ * the clipboard can hold something else than the user thinks, so both show
+ * what an action is about to use before one runs.
  */
-function Band({ children }: { children: React.ReactNode }) {
-  return <>{children}</>
+function SourceBadge({ source }: { source: SelectionToolbarCapsuleProps["source"] }) {
+  const t = useTranslations("selectionToolbar")
+  if (source.origin === "accessibility") return null
+  const Icon = source.origin === "ocr" ? ScanTextIcon : ClipboardIcon
+  const excerpt = source.text
+    .slice(0, SOURCE_EXCERPT_CHARS * 2)
+    .replace(/\s+/g, " ")
+    .trim()
+  return (
+    <span
+      className="mr-0.5 flex h-6 max-w-52 shrink-0 items-center gap-1 rounded-pill bg-muted px-2 text-[10px] text-muted-foreground"
+      title={t(`result.sourceWarning.${source.origin}`)}
+    >
+      <Icon className="size-3 shrink-0" />
+      <span className="shrink-0 font-medium">{t(`origins.${source.origin}`)}</span>
+      <span className="truncate">{excerpt.slice(0, SOURCE_EXCERPT_CHARS)}</span>
+    </span>
+  )
+}
+
+function TruncatedBadge({ source }: { source: SelectionToolbarCapsuleProps["source"] }) {
+  const t = useTranslations("selectionToolbar")
+  if (!source.truncated) return null
+  return (
+    <span
+      className="ml-0.5 shrink-0 rounded-pill bg-warning/15 px-1.5 py-0.5 text-[10px] font-medium text-warning"
+      title={t("truncatedHint")}
+    >
+      {t("truncated")}
+    </span>
+  )
+}
+
+interface RowLabels {
+  label: (action: SelectionActionDescriptor) => string
+  chordOf: (action: SelectionActionDescriptor) => string | undefined
+  isMac: boolean
+  localeLabel: string
 }
 
 /**
- * Off-screen mirror of every hover state the capsule can be in, one row per
- * action, that action expanded. The container is `w-max`, so its width is the
- * widest of them, which is exactly the width the window has to be pinned to.
- *
- * Sizing the window once to this bound is what makes hovering free: the label
- * expansion becomes pure layout animation with no resize round-trip, so the
- * capsule never flickers and Rust is never asked to move a visible window
- * sixty times while the pointer sweeps the row.
- *
- * It mirrors the band dividers too. They are 1px plus margins each, and a row
- * measured without them is a row that clips its own last label.
+ * Off-screen copy of every state hovering can put the row in: nothing expanded,
+ * then each action in turn. The container is as wide as the widest, which is
+ * the width the window is given, and the row for `current` is where the visible
+ * one will come to rest. Everything the real row draws has to be here too, or
+ * the window clips it.
  */
-function HoverWidthGhost({
+function RowGhost({
   ref,
   actions,
-  chords,
+  current,
+  source,
+  label,
+  chordOf,
   isMac,
   localeLabel,
-  label,
-}: {
+}: RowLabels & {
   ref?: React.RefObject<HTMLDivElement | null>
   actions: readonly SelectionActionDescriptor[]
-  chords: Record<string, string>
-  isMac: boolean
-  localeLabel: string
-  label: (action: SelectionActionDescriptor) => string
+  /** The expanded action, "" for none, or null while the row is not shown. */
+  current: string | null
+  source: SelectionToolbarCapsuleProps["source"]
 }) {
   return (
     <div
       ref={ref}
       aria-hidden
-      className="pointer-events-none fixed -top-[9999px] left-0 flex w-max flex-col"
+      className="pointer-events-none fixed -top-[9999px] left-0 flex w-max flex-col items-start"
     >
-      {actions.map((expandedAction) => (
-        <div key={expandedAction.id} className="flex w-max items-center gap-0.5 p-1">
-          {actions.map((action, index) => {
-            const chord = action.shortcutId ? chords[action.shortcutId] : action.accelerator
-            const isExpanded = action.id === expandedAction.id
-            return (
-              <Band key={action.id}>
-                {startsBand(actions, index) ? <SelectionDivider /> : null}
-                <span className="flex h-8 items-center gap-1.5 rounded-pill px-2 text-xs font-medium">
+      {["", ...actions.map((action) => action.id)].map((expandedId) => (
+        <div
+          key={expandedId}
+          data-ghost-row={expandedId}
+          data-ghost-current={expandedId === current ? "" : undefined}
+          className="flex w-max items-center gap-0.5 border border-transparent p-1"
+        >
+          <SourceBadge source={source} />
+          {actions.map((action, index) => (
+            <Band key={action.id}>
+              {startsBand(actions, index) ? <SelectionDivider /> : null}
+              <span className="flex items-center">
+                <span
+                  className={cn(
+                    "flex h-8 items-center gap-1.5 px-2 text-xs font-medium",
+                    action.hasLocalePicker && "pr-1"
+                  )}
+                >
                   <action.icon className="size-4" />
-                  {isExpanded ? (
-                    <span className="flex items-center gap-1.5 whitespace-nowrap">
-                      <span>{label(action)}</span>
-                      {action.hasLocalePicker ? <span>· {localeLabel}</span> : null}
-                      {chord ? (
-                        <kbd className="px-1 py-px font-mono text-[10px] leading-none">
-                          {formatKeybinding(chord, isMac, "global")}
-                        </kbd>
-                      ) : null}
-                    </span>
+                  {action.id === expandedId ? (
+                    <ExpandedLabel
+                      action={action}
+                      label={label(action)}
+                      chord={chordOf(action)}
+                      isMac={isMac}
+                      localeLabel={localeLabel}
+                    />
                   ) : null}
-                  {action.hasLocalePicker ? <ChevronDownIcon className="size-3" /> : null}
                 </span>
-              </Band>
-            )
-          })}
+                {action.hasLocalePicker ? <span className="w-5" /> : null}
+              </span>
+            </Band>
+          ))}
+          <TruncatedBadge source={source} />
         </div>
       ))}
     </div>
   )
 }
 
-interface ActionButtonProps {
-  index: number
+function ExpandedLabel({
+  action,
+  label,
+  chord,
+  isMac,
+  localeLabel,
+}: {
   action: SelectionActionDescriptor
   label: string
   chord: string | undefined
   isMac: boolean
-  expanded: boolean
-  phase: SelectionToolbarPhase
-  localeOpen: boolean
   localeLabel: string
-  chooseLanguageLabel: string
-  onHoverChange: (id: string | null) => void
-  onAction: (id: string) => void
-  onLocaleOpenChange: (open: boolean) => void
-  reduceMotion: boolean
+}) {
+  return (
+    <span className="flex items-center gap-1.5 whitespace-nowrap">
+      <span>{label}</span>
+      {action.hasLocalePicker ? (
+        <span className="text-muted-foreground">· {localeLabel}</span>
+      ) : null}
+      {chord ? (
+        <kbd className="rounded-control bg-foreground/10 px-1 py-px font-mono text-[10px] leading-none text-muted-foreground">
+          {formatKeybinding(chord, isMac, "global")}
+        </kbd>
+      ) : null}
+    </span>
+  )
+}
+
+/**
+ * A keyed pair of siblings: an optional band divider and the button after it.
+ *
+ * `motion` reads its children to drive layout animation, and a fragment is
+ * transparent to that, so the two stay independently animated boxes.
+ */
+function Band({ children }: { children: React.ReactNode }) {
+  return <>{children}</>
+}
+
+/**
+ * The row of buttons. One of them can be tabbed to and the arrows move between
+ * them, so a user who summoned the toolbar by keyboard never needs the pointer.
+ */
+function ActionRow({
+  ref,
+  actions,
+  source,
+  describe,
+  phase,
+  menu,
+  onMenuChange,
+  hovered,
+  onHoverChange,
+  onAction,
+  keyboard,
+  reduceMotion,
+  ...labels
+}: RowLabels &
+  Pick<
+    SelectionToolbarCapsuleProps,
+    | "actions"
+    | "source"
+    | "describe"
+    | "phase"
+    | "menu"
+    | "onMenuChange"
+    | "hovered"
+    | "onHoverChange"
+    | "onAction"
+    | "reduceMotion"
+  > & {
+    /** Given by `AnimatePresence`, which takes the row out of the layout as it leaves. */
+    ref?: React.Ref<HTMLDivElement>
+    keyboard: boolean
+  }) {
+  const t = useTranslations("selectionToolbar")
+  const [stop, setStop] = useState<string | null>(null)
+  const rowRef = useRef<HTMLDivElement | null>(null)
+  const keys = actions.flatMap((action) =>
+    action.hasLocalePicker ? [action.id, languageMenuKey(action.id)] : [action.id]
+  )
+  const tabStop = stop && keys.includes(stop) ? stop : keys[0]
+
+  // Take the focus when the keyboard has it to give, and take it back from a
+  // menu that closed, which returns it to the button the menu came from.
+  const hadMenu = useRef(false)
+  const idle = phase.kind === "idle"
+  useEffect(() => {
+    if (idle && !menu && (keyboard || hadMenu.current)) {
+      rowRef.current
+        ?.querySelector<HTMLElement>(`[data-toolbar-item="${CSS.escape(tabStop)}"]`)
+        ?.focus()
+    }
+    hadMenu.current = menu !== null
+  }, [idle, keyboard, menu, tabStop])
+
+  return (
+    <motion.div
+      ref={ref}
+      layout={!reduceMotion}
+      initial={reduceMotion ? false : { opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={reduceMotion ? { opacity: 0 } : { opacity: 0, scale: 0.96 }}
+      transition={{ duration: reduceMotion ? 0 : MOBILE_DURATION.fast }}
+    >
+      <div
+        ref={rowRef}
+        role="toolbar"
+        aria-orientation="horizontal"
+        aria-label={t("title")}
+        className="flex items-center gap-0.5"
+        onKeyDown={(event) =>
+          void moveRovingFocus(
+            event,
+            Array.from(
+              event.currentTarget.querySelectorAll<HTMLElement>(
+                "[data-toolbar-item]:not(:disabled)"
+              )
+            ),
+            "horizontal"
+          )
+        }
+        onFocus={(event) => setStop(event.target.dataset.toolbarItem ?? null)}
+      >
+        <SourceBadge source={source} />
+        {actions.map((action, index) => (
+          <Band key={action.id}>
+            {startsBand(actions, index) ? <SelectionDivider /> : null}
+            <ActionButton
+              index={index}
+              action={action}
+              label={labels.label(action)}
+              description={action.isMore ? undefined : describe(action)}
+              chord={labels.chordOf(action)}
+              isMac={labels.isMac}
+              localeLabel={labels.localeLabel}
+              expanded={hovered === action.id}
+              phase={phase}
+              tabStop={tabStop}
+              menu={menu}
+              onMenuChange={(next, from) => {
+                setStop(from)
+                onMenuChange(next)
+              }}
+              onHoverChange={onHoverChange}
+              onAction={onAction}
+              reduceMotion={reduceMotion}
+            />
+          </Band>
+        ))}
+        <TruncatedBadge source={source} />
+      </div>
+    </motion.div>
+  )
 }
 
 function ActionButton({
   index,
   action,
   label,
+  description,
   chord,
   isMac,
+  localeLabel,
   expanded,
   phase,
-  localeOpen,
-  localeLabel,
-  chooseLanguageLabel,
+  tabStop,
+  menu,
+  onMenuChange,
   onHoverChange,
   onAction,
-  onLocaleOpenChange,
   reduceMotion,
-}: ActionButtonProps) {
-  const busy = phase.kind === "pending" && phase.action === action.id
-  const done = phase.kind === "ok" && phase.action === action.id
+}: {
+  index: number
+  action: SelectionActionDescriptor
+  label: string
+  description: string | undefined
+  chord: string | undefined
+  isMac: boolean
+  localeLabel: string
+  expanded: boolean
+  phase: SelectionToolbarPhase
+  tabStop: string
+  menu: SelectionToolbarMenu | null
+  onMenuChange: (menu: SelectionToolbarMenu | null, from: string) => void
+  onHoverChange: (id: string | null) => void
+  onAction: (id: string) => void
+  reduceMotion: boolean
+}) {
+  const t = useTranslations("selectionToolbar")
+  const pending = phase.kind === "pending"
+  const acts = (id: string) => id === action.id || action.children?.some((child) => child.id === id)
+  const busy = pending && acts(phase.action)
+  const done = phase.kind === "ok" && acts(phase.action)
   const Icon = action.icon
+  const languageKey = languageMenuKey(action.id)
+
+  // This button's own menu, and whether it is the one that is open.
+  const ownMenu: SelectionToolbarMenu | null = action.isMore
+    ? { parentId: null, nested: false }
+    : action.children && !action.hasLocalePicker
+      ? { parentId: action.id, nested: false }
+      : null
+  const ownMenuOpen =
+    menu !== null &&
+    (action.isMore ? menu.parentId === null || menu.nested : menu.parentId === action.id)
+  const languagesOpen = action.hasLocalePicker && ownMenuOpen && !menu.nested
 
   return (
     <motion.div
@@ -438,12 +642,20 @@ function ActionButton({
       <motion.button
         type="button"
         layout={!reduceMotion}
+        data-toolbar-item={action.id}
+        tabIndex={tabStop === action.id ? 0 : -1}
         aria-label={label}
+        aria-description={description}
+        title={description}
         aria-keyshortcuts={chord}
-        aria-haspopup={action.isMore || action.children?.length ? "menu" : undefined}
-        disabled={phase.kind === "pending"}
+        aria-haspopup={ownMenu ? "menu" : undefined}
+        aria-expanded={ownMenu ? ownMenuOpen : undefined}
+        disabled={pending}
         whileTap={reduceMotion ? undefined : { scale: 0.96 }}
-        onClick={() => onAction(action.id)}
+        onClick={() => {
+          if (ownMenu) onMenuChange(ownMenuOpen ? null : ownMenu, action.id)
+          else onAction(action.id)
+        }}
         className={cn(
           "relative z-10 flex h-8 items-center gap-1.5 rounded-pill px-2 text-xs font-medium",
           "outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50",
@@ -477,17 +689,15 @@ function ActionButton({
                   ? { duration: 0 }
                   : { duration: MOBILE_DURATION.fast, ease: MOBILE_EASE }
               }
-              className="flex items-center gap-1.5 overflow-hidden whitespace-nowrap"
+              className="overflow-hidden"
             >
-              <span>{label}</span>
-              {action.hasLocalePicker ? (
-                <span className="text-muted-foreground">· {localeLabel}</span>
-              ) : null}
-              {chord ? (
-                <kbd className="rounded-control bg-foreground/10 px-1 py-px font-mono text-[10px] leading-none text-muted-foreground">
-                  {formatKeybinding(chord, isMac, "global")}
-                </kbd>
-              ) : null}
+              <ExpandedLabel
+                action={action}
+                label={label}
+                chord={chord}
+                isMac={isMac}
+                localeLabel={localeLabel}
+              />
             </motion.span>
           ) : null}
         </AnimatePresence>
@@ -497,15 +707,21 @@ function ActionButton({
         <motion.button
           type="button"
           layout={!reduceMotion}
-          aria-label={chooseLanguageLabel}
-          aria-expanded={localeOpen}
-          disabled={phase.kind === "pending"}
+          data-toolbar-item={languageKey}
+          tabIndex={tabStop === languageKey ? 0 : -1}
+          aria-label={t("chooseLanguage")}
+          title={t("chooseLanguage")}
+          aria-haspopup="menu"
+          aria-expanded={languagesOpen}
+          disabled={pending}
           whileTap={reduceMotion ? undefined : { scale: 0.96 }}
-          onClick={() => onLocaleOpenChange(!localeOpen)}
+          onClick={() =>
+            onMenuChange(languagesOpen ? null : { parentId: action.id, nested: false }, languageKey)
+          }
           className="relative z-10 flex h-8 w-5 items-center justify-center rounded-full outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-60"
         >
           <motion.span
-            animate={{ rotate: localeOpen ? 180 : 0 }}
+            animate={{ rotate: languagesOpen ? 180 : 0 }}
             transition={reduceMotion ? { duration: 0 } : MOBILE_SPRING}
             className="flex"
           >
@@ -527,112 +743,114 @@ function ActionButton({
 }
 
 /**
- * The More menu, one page deep.
+ * Everything without a button, or the choices of one action.
  *
- * A parent with `children` (the built-in rewrite modes, or any plugin action
- * that declares sub-actions) opens as a second page rather than as a nested
- * flyout. A flyout would have to escape the measured shell to have anywhere to
- * go, and ADR-0093 forbids that: the native window is sized from the shell's
- * bounding box, so anything outside it is simply cropped.
+ * Choices are a second page rather than a flyout: the window is sized from the
+ * shell's box (ADR-0093), so anything beside it would be cropped.
  */
-function ActionOverflowPanel({
+function ActionMenu({
   containerRef,
   placement,
+  menu,
+  onMenuChange,
   actions,
+  parent,
   label,
-  chords,
+  describe,
+  chordOf,
   isMac,
   onAction,
-  onClose,
-  onResize,
   reduceMotion,
-  title,
-  backLabel,
-  initialParentId,
 }: {
   containerRef: React.RefObject<HTMLElement | null>
-  placement: SelectionToolbarPlacement
+  placement: SelectionToolbarGeometryHandles["placement"]
+  menu: SelectionToolbarMenu
+  onMenuChange: (menu: SelectionToolbarMenu) => void
   actions: readonly SelectionActionDescriptor[]
+  parent: SelectionActionDescriptor | undefined
   label: (action: SelectionActionDescriptor) => string
-  chords: Record<string, string>
+  describe: (action: SelectionActionDescriptor) => string
+  chordOf: (action: SelectionActionDescriptor) => string | undefined
   isMac: boolean
   onAction: (id: string) => void
-  onClose: () => void
-  onResize: () => void
   reduceMotion: boolean
-  title: string
-  backLabel: string
-  initialParentId?: string
 }) {
-  const [selectedParentId, setSelectedParentId] = useState<string | null | undefined>(undefined)
-  const parentId = selectedParentId === undefined ? initialParentId : selectedParentId
-  const parent = parentId ? (actions.find((action) => action.id === parentId) ?? null) : null
-  const shownActions: SelectionActionDescriptor[] = parent?.children
-    ? parent.children.map((child) => ({
-        id: child.id,
-        icon: parent.icon,
-        label: child.title,
-        mode: parent.mode,
-        priority: parent.priority,
-        pluginActionId: child.id,
-        // No attribution on a child row. The user reached this page through
-        // the parent, whose own row named the owner, so repeating it once per
-        // mode is a column of the same word.
-      }))
-    : [...actions]
+  const t = useTranslations("selectionToolbar")
+  /** The row to land on after coming back from its choices. */
+  const [left, setLeft] = useState<string | null>(null)
+  const panel = { containerRef, placement, reduceMotion }
+
+  if (parent?.children) {
+    const chosen = parent.children.findIndex((child) => child.selected)
+    return (
+      <SelectionListPanel
+        {...panel}
+        label={parent.hasLocalePicker ? t("chooseLanguage") : label(parent)}
+        // Never Back: it is a way out, not what the user came for.
+        focusIndex={Math.max(chosen, 0) + (menu.nested ? 1 : 0)}
+        pageKey={parent.id}
+        className="min-w-44"
+      >
+        {menu.nested ? (
+          <>
+            <SelectionListItem
+              label={t("back")}
+              icon={<ArrowLeftIcon className="size-4" />}
+              onClick={() => {
+                setLeft(parent.id)
+                onMenuChange({ parentId: null, nested: false })
+              }}
+            />
+            <SelectionDivider className="mx-1 my-1 h-px w-auto" />
+          </>
+        ) : null}
+        {parent.children.map((child) => (
+          <SelectionListItem
+            key={child.id}
+            label={child.title}
+            selected={parent.hasLocalePicker ? Boolean(child.selected) : undefined}
+            icon={parent.hasLocalePicker ? undefined : <parent.icon className="size-4" />}
+            onClick={() => onAction(child.id)}
+            trailing={child.selected ? <CheckIcon className="size-3.5 shrink-0" /> : null}
+          />
+        ))}
+      </SelectionListPanel>
+    )
+  }
 
   return (
     <SelectionListPanel
-      containerRef={containerRef}
-      placement={placement}
-      reduceMotion={reduceMotion}
-      role="menu"
-      label={parent ? label(parent) : title}
-      onClose={onClose}
-      // Skip the Back row: it is a way out, never the thing the user came for.
-      focusIndex={parent ? 1 : 0}
-      pageKey={parent?.id ?? "root"}
-      onResize={onResize}
-      className="min-w-52"
+      {...panel}
+      label={t("more")}
+      focusIndex={Math.max(
+        actions.findIndex((action) => action.id === left),
+        0
+      )}
+      pageKey={MORE_ACTION_ID}
+      className="min-w-52 max-w-72"
     >
-      {parent ? (
-        <>
-          <SelectionListItem
-            role="menuitem"
-            label={backLabel}
-            icon={<ArrowLeftIcon className="size-4" />}
-            onClick={() => setSelectedParentId(null)}
-            active
-          />
-          <SelectionDivider className="mx-1 my-1 h-px w-auto" />
-        </>
-      ) : null}
-      {shownActions.map((action, index) => {
-        const chord = action.shortcutId ? chords[action.shortcutId] : action.accelerator
+      {actions.map((action) => {
+        const chord = chordOf(action)
+        const opens = Boolean(action.children?.length)
         return (
           <SelectionListItem
             key={action.id}
-            role="menuitem"
             label={label(action)}
+            description={describe(action)}
             icon={<action.icon className="size-4" />}
-            active={!parent && index === 0}
-            // The plugin's own attribution, not the id's first segment. A row
-            // reading `com.acme.tools` where the plugin is called "Acme Tools"
-            // is the registry leaking into product copy.
+            hasMenu={opens}
             hint={
               chord ? (
                 <kbd className="font-mono">{formatKeybinding(chord, isMac, "global")}</kbd>
               ) : (
-                (action.attribution ?? undefined)
+                action.attribution
               )
             }
             trailing={
-              action.children?.length ? (
-                <ChevronDownIcon className="size-3 -rotate-90 text-muted-foreground" />
-              ) : null
+              opens ? <ChevronDownIcon className="size-3 -rotate-90 text-muted-foreground" /> : null
             }
             onClick={() => {
-              if (action.children?.length) setSelectedParentId(action.id)
+              if (opens) onMenuChange({ parentId: action.id, nested: true })
               else onAction(action.id)
             }}
           />
@@ -642,73 +860,25 @@ function ActionOverflowPanel({
   )
 }
 
-function LocalePanel({
-  containerRef,
-  placement,
-  targetLocale,
-  onSelect,
-  onClose,
-  onResize,
-  reduceMotion,
-  title,
-  label,
-}: {
-  containerRef: React.RefObject<HTMLElement | null>
-  placement: SelectionToolbarPlacement
-  targetLocale: TargetLocale
-  onSelect: (locale: TargetLocale) => void
-  onClose: () => void
-  onResize: () => void
-  reduceMotion: boolean
-  title: string
-  label: (locale: TargetLocale) => string
-}) {
-  const current = TARGET_LOCALES.indexOf(targetLocale)
-  return (
-    <SelectionListPanel
-      containerRef={containerRef}
-      placement={placement}
-      reduceMotion={reduceMotion}
-      role="listbox"
-      label={title}
-      onClose={onClose}
-      // Land on the current target rather than nowhere.
-      focusIndex={current >= 0 ? current : 0}
-      onResize={onResize}
-      className="min-w-40"
-    >
-      {TARGET_LOCALES.map((locale) => (
-        <SelectionListItem
-          key={locale}
-          role="option"
-          label={label(locale)}
-          selected={locale === targetLocale}
-          active={locale === targetLocale}
-          onClick={() => onSelect(locale)}
-          trailing={
-            locale === targetLocale ? <CheckIcon className="size-3.5 shrink-0" /> : undefined
-          }
-        />
-      ))}
-    </SelectionListPanel>
-  )
-}
-
 function SpeechBar({
+  ref,
   progress,
   onStop,
   label,
+  keyboard,
   reduceMotion,
 }: {
+  ref?: React.Ref<HTMLDivElement>
   progress?: number
   onStop: () => void
   label: string
+  keyboard: boolean
   reduceMotion: boolean
 }) {
   const format = useFormatter()
   return (
     <motion.div
-      key="speech"
+      ref={ref}
       layout={!reduceMotion}
       initial={reduceMotion ? false : { opacity: 0, scale: 0.96 }}
       animate={{ opacity: 1, scale: 1 }}
@@ -721,6 +891,7 @@ function SpeechBar({
       <motion.button
         type="button"
         aria-label={label}
+        autoFocus={keyboard}
         whileTap={reduceMotion ? undefined : { scale: 0.96 }}
         onClick={onStop}
         className="flex size-8 items-center justify-center rounded-full transition-colors hover:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none"
@@ -775,42 +946,58 @@ function SpeechBar({
 }
 
 /**
- * The one shape a sentence takes inside the pill.
- *
- * A refused write and a plugin's own status line are the same event as far as
- * the capsule is concerned: the action row is gone and one line of text has
- * taken its place. They differ in tone and in which live region announces
- * them, and in nothing else, so they are one component with two settings
- * rather than two components that were already drifting apart.
+ * The one shape a sentence takes inside the pill: what is running, what went
+ * wrong, or how it went, with the one thing the user can do about it.
  */
 function MessageBar({
+  ref,
   tone,
   message,
+  action,
+  keyboard,
   reduceMotion,
 }: {
-  tone: "error" | "status"
+  ref?: React.Ref<HTMLDivElement>
+  tone: "pending" | "error" | "status"
   message: string
+  action?: { label: string; run: () => void }
+  keyboard: boolean
   reduceMotion: boolean
 }) {
-  const Icon = tone === "error" ? TriangleAlertIcon : InfoIcon
+  const Icon = { pending: Loader2Icon, error: TriangleAlertIcon, status: InfoIcon }[tone]
   return (
     <motion.div
-      key={tone}
+      ref={ref}
       layout={!reduceMotion}
-      role={tone === "error" ? "alert" : "status"}
       initial={reduceMotion ? false : { opacity: 0, scale: 0.96 }}
       animate={{ opacity: 1, scale: 1 }}
       exit={reduceMotion ? { opacity: 0 } : { opacity: 0, scale: 0.96 }}
       transition={
         reduceMotion ? { duration: 0 } : { duration: MOBILE_DURATION.fast, ease: MOBILE_EASE }
       }
-      className={cn(
-        "flex items-center gap-2 px-2 py-1 text-xs",
-        tone === "error" ? "text-warning" : "text-muted-foreground"
-      )}
+      className="flex min-h-8 items-center gap-2 pl-2 pr-1"
     >
-      <Icon className="size-4 shrink-0" />
-      <span className="max-w-80 truncate whitespace-nowrap">{message}</span>
+      <div
+        role={tone === "error" ? "alert" : "status"}
+        className={cn(
+          "flex items-center gap-2 text-xs",
+          tone === "error" ? "text-warning" : "text-muted-foreground"
+        )}
+      >
+        <Icon className={cn("size-4 shrink-0", tone === "pending" && "animate-spin")} />
+        <span className="line-clamp-3 max-w-80">{message}</span>
+      </div>
+      {action ? (
+        <button
+          type="button"
+          // Only when the user is on the keyboard already, never on appearing alone.
+          autoFocus={keyboard}
+          onClick={action.run}
+          className={BAR_BUTTON_CLASS}
+        >
+          {action.label}
+        </button>
+      ) : null}
     </motion.div>
   )
 }

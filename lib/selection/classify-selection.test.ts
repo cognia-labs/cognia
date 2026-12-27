@@ -1,3 +1,4 @@
+import emailCases from "@/crates/cognia-automation/src/automation/selection/email-cases.json"
 import {
   MAX_MATCHED_TYPES,
   classifySelection,
@@ -60,7 +61,35 @@ describe("classifySelection", () => {
     })
   })
 
+  it("offers Email for exactly the addresses the native side can open", () => {
+    expect(emailCases.some((item) => item.accepted)).toBe(true)
+    for (const { input, accepted } of emailCases) {
+      expect({ input, offered: classify(input).types.includes("email") }).toEqual({
+        input,
+        offered: accepted,
+      })
+    }
+  })
+
+  it("stays fast on text built to make an expression rescan", () => {
+    const started = performance.now()
+    for (const text of ["a(".repeat(10_000), " \n".repeat(10_000) + "x", "a".repeat(20_000)]) {
+      classify(text)
+    }
+    expect(performance.now() - started).toBeLessThan(1_000)
+  })
+
   describe("code", () => {
+    it("does not take a blank line before a paragraph for indentation", () => {
+      expect(classify("Bring notes; it starts soon.\n\n\nSecond paragraph.").types).not.toContain(
+        "code"
+      )
+    })
+
+    it("still recognises an indented call", () => {
+      expect(classify("if ready:\n    launch(rocket)").types).toContain("code")
+    })
+
     it("needs at least two signals", () => {
       expect(classify("const x = compute(y);").types).toContain("code")
       expect(classify("function greet() { return 1 }").types).toContain("code")

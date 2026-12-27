@@ -2,16 +2,20 @@
 
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react"
 import { useLocale, useTranslations } from "next-intl"
-import { ArrowDownIcon, ArrowUpIcon } from "lucide-react"
+import { toast } from "sonner"
+import { ArrowDownIcon, ArrowUpIcon, RotateCcwIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
-import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Switch } from "@/components/ui/switch"
 import {
   CAPTURE_REGION_ACTION,
+  pluginActionDestination,
+  REWRITE_ACTION_ID,
   SELECTION_ACTIONS,
+  type SelectionActionDestination,
 } from "@/components/selection-toolbar/selection-toolbar-actions"
+import type { PluginSelectionActionSpec } from "@cognia/plugin-contract/types/plugin/index"
 import { useRegionPickerCapabilities } from "@/hooks/chat/use-region-picker-capabilities"
 import {
   getQuickActionSnapshot,
@@ -21,19 +25,37 @@ import {
   SELECTION_ACTION_LAYOUT_PREF,
   SELECTION_DIRECT_REPLACE_ALLOWLIST_PREF,
 } from "@/lib/tauri/selection-toolbar"
-import { getPref, setPref } from "@/lib/tauri/store"
+import { readPref, writePref } from "@/lib/tauri/store"
+import { isSelectionActionEnabled, SELECTION_PIN_CAPACITY } from "@/lib/selection/action-layout"
 import {
   normalizeSelectionActionLayout,
   type SelectionActionLayout,
 } from "@/lib/selection/preferences"
+import {
+  configuredActionShortcutId,
+  defaultSelectionChord,
+  SELECTION_SHORTCUT_DEFAULTS,
+} from "@/lib/selection/shortcuts"
 import { useShortcutStore } from "@/lib/shortcuts/registry"
-import { lookupPluginMessage } from "@/lib/i18n/plugin-i18n-registry"
+import type { Chord } from "@/lib/shortcuts/types"
+import { formatKeybinding } from "@/lib/shortcuts/utils"
+import { pluginActionTitle } from "@/lib/selection/plugin-catalog"
+import { useGlobalShortcutRecorder } from "./shortcuts/use-global-shortcut-recorder"
 
 interface ManagedSelectionAction {
   id: string
   title: string
+  /** The one shortcut that runs this action, shared with the Shortcuts page. */
+  shortcutId: string
+  destination: SelectionActionDestination
   replaceDeclared: boolean
-  plugin: boolean
+  /** What a plugin's action is given. Unset for Cognia's own. */
+  pluginReads?: PluginSelectionActionSpec["input"]
+}
+
+interface ManagerPreferences {
+  layout: SelectionActionLayout
+  directReplace: string[]
 }
 
 export function moveSelectionActionId(ids: string[], id: string, delta: -1 | 1): string[] {
@@ -79,28 +101,50 @@ export function SelectionActionManager({ replaceAvailable = false }: SelectionAc
     getQuickActionSnapshot,
     getQuickActionSnapshot
   )
-  const [layout, setLayout] = useState<SelectionActionLayout>({
-    ordered: [],
-    hidden: [],
-    pinned: [],
-  })
-  const [directReplace, setDirectReplace] = useState<string[]>([])
-  const [shortcuts, setShortcuts] = useState<Record<string, string>>({})
+  const [preferences, setPreferences] = useState<ManagerPreferences | null>(null)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [attempt, setAttempt] = useState(0)
 
   useEffect(() => {
     let alive = true
-    void Promise.all([
-      getPref<SelectionActionLayout>(SELECTION_ACTION_LAYOUT_PREF),
-      getPref<string[]>(SELECTION_DIRECT_REPLACE_ALLOWLIST_PREF),
-    ]).then(([savedLayout, savedDirectReplace]) => {
-      if (!alive) return
-      setLayout(normalizeSelectionActionLayout(savedLayout))
-      setDirectReplace(Array.isArray(savedDirectReplace) ? savedDirectReplace : [])
-    })
+    Promise.all([
+      readPref(SELECTION_ACTION_LAYOUT_PREF),
+      readPref(SELECTION_DIRECT_REPLACE_ALLOWLIST_PREF),
+    ]).then(
+      ([savedLayout, savedDirectReplace]) => {
+        if (!alive) return
+        setPreferences({
+          layout: normalizeSelectionActionLayout(savedLayout),
+          directReplace: Array.isArray(savedDirectReplace) ? savedDirectReplace : [],
+        })
+        setLoadError(null)
+      },
+      (error) => {
+        if (alive) setLoadError(error instanceof Error ? error.message : String(error))
+      }
+    )
     return () => {
       alive = false
     }
-  }, [])
+  }, [attempt])
+
+  const hydrated = useShortcutStore((state) => state.hydrated)
+  const hydrate = useShortcutStore((state) => state.hydrate)
+  const bindings = useShortcutStore((state) => state.bindings)
+  const unbind = useShortcutStore((state) => state.unbind)
+  useEffect(() => {
+    if (!hydrated) void hydrate()
+  }, [hydrated, hydrate])
+  // The defaults are bound only while the toolbar runs, but stay taken.
+  const chords = useMemo<Record<string, Chord>>(
+    () => ({
+      ...Object.fromEntries(SELECTION_SHORTCUT_DEFAULTS.map(({ id, chord }) => [id, chord])),
+      ...bindings,
+    }),
+    [bindings]
+  )
+  const { recorder, start, cancel, save, bindChord } = useGlobalShortcutRecorder(chords)
+  const ordered = preferences?.layout.ordered
 
   // "Capture region" is listed only where the toolbar can show it.
   const regionPickerSupported = useRegionPickerCapabilities()?.supported === true
@@ -111,35 +155,80 @@ export function SelectionActionManager({ replaceAvailable = false }: SelectionAc
     ].map((action) => ({
       id: action.id,
       title: action.labelKey ? tToolbar(action.labelKey) : action.id,
+      shortcutId: action.shortcutId ?? configuredActionShortcutId(action.id),
+      destination: action.destination,
       replaceDeclared: false,
-      plugin: false,
     }))
     const rewrite: ManagedSelectionAction = {
-      id: "cognia:rewrite",
+      id: REWRITE_ACTION_ID,
       title: tToolbar("rewrite.title"),
+      shortcutId: configuredActionShortcutId(REWRITE_ACTION_ID),
+      destination: "utilityModel",
       replaceDeclared: true,
-      plugin: false,
     }
-    const plugins = pluginEntries
-      .filter((entry) => entry.surfaces.includes("selection") && entry.selection)
-      .map((entry) => ({
-        id: entry.fullId,
-        title: entry.labelKey
-          ? (lookupPluginMessage(locale, `plugin.${entry.pluginId}.${entry.labelKey}`) ??
-            entry.title)
-          : entry.title,
-        replaceDeclared: entry.selection?.output === "replace",
-        plugin: true,
-      }))
-    const byId = new Map([...builtIns, rewrite, ...plugins].map((action) => [action.id, action]))
-    const ordered = layout.ordered.flatMap((id) => (byId.has(id) ? [byId.get(id)!] : []))
-    const orderedIds = new Set(ordered.map((action) => action.id))
-    return [...ordered, ...[...byId.values()].filter((action) => !orderedIds.has(action.id))]
-  }, [layout.ordered, locale, pluginEntries, regionPickerSupported, tToolbar])
+    const plugins = pluginEntries.flatMap(({ selection, ...entry }) =>
+      selection && entry.surfaces.includes("selection")
+        ? {
+            id: entry.fullId,
+            title: pluginActionTitle(entry, locale),
+            shortcutId: configuredActionShortcutId(entry.fullId),
+            destination: pluginActionDestination(selection.output),
+            replaceDeclared: selection.output === "replace",
+            pluginReads: selection.input,
+          }
+        : []
+    )
+    const byId = new Map<string, ManagedSelectionAction>(
+      [...builtIns, rewrite, ...plugins].map((action) => [action.id, action])
+    )
+    // Copy is always the first button, so it is first here too.
+    const order = ["copy", ...(ordered ?? []), ...byId.keys()]
+    return [...new Set(order)].flatMap((id) => byId.get(id) ?? [])
+  }, [ordered, locale, pluginEntries, regionPickerSupported, tToolbar])
+
+  if (!preferences) {
+    return (
+      <div className="space-y-2 border-t pt-3">
+        <Label className="text-xs">{t("title")}</Label>
+        {loadError ? (
+          <div
+            role="alert"
+            className="flex items-center justify-between gap-3 text-xs text-destructive"
+          >
+            <span>{t("loadFailed", { reason: loadError })}</span>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => setAttempt((current) => current + 1)}
+            >
+              {t("retry")}
+            </Button>
+          </div>
+        ) : null}
+      </div>
+    )
+  }
+  const { layout, directReplace } = preferences
+  const pinnedShown = actions.filter(
+    ({ id }) => id !== "copy" && layout.pinned.includes(id) && isSelectionActionEnabled(layout, id)
+  )
+
+  /** Show the change at once; put it back when it could not be saved. */
+  const savePreferences = async (pref: string, value: unknown, next: ManagerPreferences) => {
+    setPreferences(next)
+    try {
+      await writePref(pref, value)
+    } catch (error) {
+      setPreferences((current) => (current === next ? preferences : current))
+      toast.error(t("saveFailed"), {
+        description: error instanceof Error ? error.message : String(error),
+      })
+    }
+  }
 
   const saveLayout = (next: SelectionActionLayout) => {
-    setLayout(next)
-    void setPref(SELECTION_ACTION_LAYOUT_PREF, next)
+    void savePreferences(SELECTION_ACTION_LAYOUT_PREF, next, { ...preferences, layout: next })
   }
 
   const toggleList = (key: "hidden" | "pinned", id: string, include: boolean) => {
@@ -167,25 +256,31 @@ export function SelectionActionManager({ replaceAvailable = false }: SelectionAc
     if (enabled) allowlist.add(id)
     else allowlist.delete(id)
     const next = [...allowlist]
-    setDirectReplace(next)
-    void setPref(SELECTION_DIRECT_REPLACE_ALLOWLIST_PREF, next)
-  }
-
-  const saveShortcut = (action: ManagedSelectionAction) => {
-    const chord = shortcuts[action.id]?.trim()
-    if (!chord) return
-    void useShortcutStore.getState().bind({
-      id: `selection.action:${action.id}`,
-      chord,
-      scope: "app",
+    void savePreferences(SELECTION_DIRECT_REPLACE_ALLOWLIST_PREF, next, {
+      ...preferences,
+      directReplace: next,
     })
   }
+
+  /** Back to the built-in chord, or to none for an action that ships without one. */
+  const resetShortcut = async (shortcutId: string) => {
+    const chord = defaultSelectionChord(shortcutId)
+    if (chord) await bindChord(shortcutId, chord)
+    else await unbind(shortcutId)
+  }
+  const ownerTitle = (shortcutId: string) =>
+    actions.find((action) => action.shortcutId === shortcutId)?.title ?? shortcutId
 
   return (
     <div className="space-y-3 border-t pt-3">
       <div>
         <Label className="text-xs">{t("title")}</Label>
         <p className="text-xs text-muted-foreground">{t("description")}</p>
+        {pinnedShown.length > SELECTION_PIN_CAPACITY ? (
+          <p role="status" className="text-xs text-warning">
+            {t("pinnedFull", { capacity: SELECTION_PIN_CAPACITY })}
+          </p>
+        ) : null}
       </div>
       <div className="space-y-2">
         {actions.map((action, index) => (
@@ -196,15 +291,25 @@ export function SelectionActionManager({ replaceAvailable = false }: SelectionAc
             className="space-y-2 rounded-md border p-2"
           >
             <div className="flex items-center gap-2">
-              <span className="min-w-0 flex-1 truncate text-xs font-medium">{action.title}</span>
-              {action.plugin ? (
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-xs font-medium">{action.title}</p>
+                <p className="text-xs text-muted-foreground">
+                  {tToolbar(`destinations.${action.destination}`)}
+                </p>
+                {action.pluginReads ? (
+                  <p className="text-xs text-muted-foreground">
+                    {t(`reads.${action.pluginReads}`)}
+                  </p>
+                ) : null}
+              </div>
+              {action.pluginReads ? (
                 <span className="text-[10px] text-muted-foreground">{t("plugin")}</span>
               ) : null}
               <Button
                 type="button"
                 size="icon-sm"
                 variant="ghost"
-                disabled={action.id === "copy" || index === 0}
+                disabled={action.id === "copy" || index <= 1}
                 aria-label={t("moveUp", { title: action.title })}
                 onClick={() => move(action.id, -1)}
               >
@@ -234,24 +339,17 @@ export function SelectionActionManager({ replaceAvailable = false }: SelectionAc
               />
             </div>
             <div className="flex items-center gap-2">
-              <Input
-                value={shortcuts[action.id] ?? ""}
-                onChange={(event) =>
-                  setShortcuts((current) => ({ ...current, [action.id]: event.target.value }))
-                }
-                placeholder={t("shortcutPlaceholder")}
-                aria-label={t("shortcut", { title: action.title })}
-                className="h-7 flex-1 text-xs"
+              <ActionShortcut
+                title={action.title}
+                chord={chords[action.shortcutId]}
+                hasDefault={defaultSelectionChord(action.shortcutId) !== undefined}
+                recording={recorder?.id === action.shortcutId ? recorder : null}
+                conflictTitle={recorder?.conflict ? ownerTitle(recorder.conflict) : null}
+                onRecord={() => start(action.shortcutId)}
+                onCancel={cancel}
+                onSave={() => void save()}
+                onReset={() => void resetShortcut(action.shortcutId)}
               />
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={() => saveShortcut(action)}
-                aria-label={t("saveShortcut", { title: action.title })}
-              >
-                {t("save")}
-              </Button>
               {action.replaceDeclared ? (
                 <Switch
                   checked={replaceAvailable && directReplace.includes(action.id)}
@@ -269,6 +367,85 @@ export function SelectionActionManager({ replaceAvailable = false }: SelectionAc
           </div>
         ))}
       </div>
+    </div>
+  )
+}
+
+function ActionShortcut({
+  title,
+  chord,
+  hasDefault,
+  recording,
+  conflictTitle,
+  onRecord,
+  onCancel,
+  onSave,
+  onReset,
+}: {
+  title: string
+  chord: Chord | undefined
+  hasDefault: boolean
+  recording: { chord: Chord | null } | null
+  conflictTitle: string | null
+  onRecord: () => void
+  onCancel: () => void
+  onSave: () => void
+  onReset: () => void
+}) {
+  const t = useTranslations("settings.shortcuts")
+  const shown = recording ? recording.chord : chord
+  return (
+    <div className="flex min-w-0 flex-1 items-center gap-2">
+      <div className="min-w-0 flex-1 text-xs">
+        <span className="font-mono text-muted-foreground">
+          {shown
+            ? formatKeybinding(shown, undefined, "global")
+            : t(recording ? "pressKey" : "notSet")}
+        </span>
+        {recording && conflictTitle ? (
+          <p role="alert" className="text-destructive">
+            {t("conflictWith")} {conflictTitle}
+          </p>
+        ) : null}
+      </div>
+      {recording ? (
+        <>
+          <Button type="button" size="sm" variant="ghost" onClick={onCancel}>
+            {t("cancel")}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            disabled={!recording.chord || conflictTitle !== null}
+            onClick={onSave}
+          >
+            {t("save")}
+          </Button>
+        </>
+      ) : (
+        <>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={onRecord}
+            aria-label={`${t("record")}: ${title}`}
+          >
+            {t("record")}
+          </Button>
+          {hasDefault || chord ? (
+            <Button
+              type="button"
+              size="icon-sm"
+              variant="ghost"
+              onClick={onReset}
+              aria-label={`${t(hasDefault ? "resetItem" : "clear")}: ${title}`}
+            >
+              <RotateCcwIcon className="size-3.5" />
+            </Button>
+          ) : null}
+        </>
+      )}
     </div>
   )
 }

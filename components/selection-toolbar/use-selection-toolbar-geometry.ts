@@ -1,93 +1,70 @@
 "use client"
 
 /**
- * Measures the toolbar's content and drives the native window's size, position
- * and hit-rect.
+ * Sizes, places and shows the toolbar's native window from what is inside it.
  *
- * The window used to be a hard-coded 360x44 box that had nothing to do with
- * what was inside it, which is where three separate defects came from: the
- * capsule's `shadow-xl` was clipped by a 4px margin, the surplus width was a
- * transparent dead zone Rust still counted as "inside the toolbar", and opening
- * the language menu jumped the window to a fixed 280px height *and* re-anchored
- * it for that height, teleporting the capsule ~236px up the screen.
- *
- * Now the renderer is the authority: it measures, Rust follows. Mirrors
- * `island_resize` (`src-tauri/src/fleet/island_window.rs`) and the measurement
- * shape of `components/fleet/island-shell.tsx`, including its grow-now /
- * shrink-later rule so a collapsing height does not outrun its CSS transition.
+ * The page measures and Rust follows. Three things are kept apart, because
+ * only the first is allowed to move the window: the box the window needs (the
+ * widest state hovering can reach, so hovering never resizes it), the rects
+ * that count as "inside the toolbar" when the user clicks (the state being
+ * animated *to*, never a frame on the way), and the animation itself.
  */
 
-import { useCallback, useLayoutEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react"
 import { usePrefersReducedMotion } from "@/hooks/ui/use-media-query"
+import { useStableCallback } from "@/hooks/ui/use-stable-callback"
 
 import {
+  finishSelectionToolbar,
   resizeSelectionToolbar,
+  revealSelectionToolbar,
   SELECTION_SHADOW_PAD,
   type SelectionAnchorRect,
   type SelectionToolbarPlacement,
 } from "@/lib/tauri/selection-toolbar"
 
 /**
- * How long to wait before telling Rust the window got smaller. The capsule's
- * own collapse animation is still playing during this window; resizing first
- * would crop it mid-flight.
+ * How long to wait before making the window smaller. The content's own
+ * collapse is still playing, and resizing first would crop it mid-flight.
  */
 const SHRINK_SETTLE_MS = 220
+/** Native calls fail when a display changes or the window is being rebuilt. */
+const NATIVE_ATTEMPTS = 3
+const NATIVE_RETRY_MS = 150
 
-interface WindowBox {
+/** Marks the ghost row that shows the state the action row is in, or animating to. */
+export const GHOST_CURRENT_ATTRIBUTE = "data-ghost-current"
+
+interface WindowPlan {
+  candidateId: string
   width: number
   height: number
+  hitRects: SelectionAnchorRect[]
 }
 
 export interface SelectionToolbarGeometryHandles {
-  /** Wraps everything the window must contain — capsule plus any open panel. */
+  /** Wraps everything the window must contain: the capsule and any open menu. */
   shellRef: React.RefObject<HTMLDivElement | null>
-  /** The opaque pill. Its live rect is Rust's primary hit target. */
+  /** The opaque pill, or the card shown instead of it. The primary hit target. */
   capsuleRef: React.RefObject<HTMLDivElement | null>
-  /**
-   * The language list, while it is open. It is a *sibling* of the capsule, not
-   * a child, so it needs its own rect: hit-testing the capsule alone made every
-   * click in the list read as a click away, dismissing the candidate before the
-   * click's own handler could use it.
-   */
+  /** The open menu. A sibling of the capsule, so it needs a hit rect of its own. */
   panelRef: React.RefObject<HTMLElement | null>
   /**
-   * An `aria-hidden` copy of the widest state the capsule can reach (every
-   * icon plus the longest label expanded). Pinning the window to this width
-   * once means hovering never resizes the window — the label expansion is pure
-   * layout animation with no IPC round-trip and no flicker.
+   * An invisible copy of the action row in every state hovering can put it in.
+   * Its width is the widest of them, and the row marked with
+   * {@link GHOST_CURRENT_ATTRIBUTE} is where the capsule will come to rest.
    */
   ghostRef: React.RefObject<HTMLDivElement | null>
   placement: SelectionToolbarPlacement
-  /** True once this candidate has acknowledged its final geometry. */
-  measured: boolean
+  /** Whether the window is on screen for this candidate. */
+  shown: boolean
   remeasure: () => void
 }
 
-function readBox(element: HTMLElement | null): DOMRect | null {
-  if (!element) return null
-  const rect = element.getBoundingClientRect()
-  return rect.width > 0 || rect.height > 0 ? rect : null
-}
-
-function sameBox(a: WindowBox | null, b: WindowBox): boolean {
-  return a !== null && a.width === b.width && a.height === b.height
-}
-
-function sameRect(a: SelectionAnchorRect, b: SelectionAnchorRect): boolean {
-  return a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height
-}
-
-function sameRects(a: SelectionAnchorRect[] | null, b: SelectionAnchorRect[]): boolean {
-  return a !== null && a.length === b.length && a.every((rect, i) => sameRect(rect, b[i]))
-}
-
-/** Window-local, integral rect for an element — or null if it is not laid out. */
 function toHitRect(element: HTMLElement | null): SelectionAnchorRect | null {
-  const rect = readBox(element)
-  if (!rect) return null
-  // `getBoundingClientRect` is already window-local: the toolbar window is
-  // frameless, so the viewport origin and the window origin coincide.
+  const rect = element?.getBoundingClientRect()
+  if (!rect || (rect.width === 0 && rect.height === 0)) return null
+  // The window has no frame, so viewport and window coordinates are the same.
   return {
     x: Math.round(rect.left),
     y: Math.round(rect.top),
@@ -96,145 +73,217 @@ function toHitRect(element: HTMLElement | null): SelectionAnchorRect | null {
   }
 }
 
+function samePlan(a: WindowPlan | null, b: WindowPlan): boolean {
+  return (
+    a?.candidateId === b.candidateId &&
+    a.width === b.width &&
+    a.height === b.height &&
+    a.hitRects.length === b.hitRects.length &&
+    a.hitRects.every((rect, index) => {
+      const other = b.hitRects[index]
+      return (
+        rect.x === other.x &&
+        rect.y === other.y &&
+        rect.width === other.width &&
+        rect.height === other.height
+      )
+    })
+  )
+}
+
+const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
+
 /**
- * @param candidateId Identity of the selection being placed; null keeps the window hidden.
- * @param contentKey Signature of everything that can change the layout
- *   (candidate id, state, hovered action, open panel). Re-measures whenever it
- *   changes. Viewport and observed content sizes also invalidate the measurement.
+ * @param candidateId The selection being offered; null keeps the window hidden.
+ * @param onReveal Called once per candidate, right before the window appears.
  */
 export function useSelectionToolbarGeometry(
   candidateId: string | null,
-  contentKey: string
+  onReveal: () => void
 ): SelectionToolbarGeometryHandles {
   const shellRef = useRef<HTMLDivElement | null>(null)
   const capsuleRef = useRef<HTMLDivElement | null>(null)
   const panelRef = useRef<HTMLElement | null>(null)
   const ghostRef = useRef<HTMLDivElement | null>(null)
   const reduceMotion = usePrefersReducedMotion()
-
   const [placement, setPlacement] = useState<SelectionToolbarPlacement>("above")
-  const [measuredLayout, setMeasuredLayout] = useState<{
-    candidateId: string
-    contentKey: string
-    measureNonce: number
-  } | null>(null)
-  const [acknowledgement, setAcknowledgement] = useState(0)
-  const [measureNonce, setMeasureNonce] = useState(0)
+  const [shownFor, setShownFor] = useState<string | null>(null)
+  const [, renderAgain] = useState(0)
 
-  const lastBoxRef = useRef<WindowBox | null>(null)
-  const lastHitRectsRef = useRef<SelectionAnchorRect[] | null>(null)
-  const lastCandidateRef = useRef<string | null>(null)
-  // Native mutations must finish in order, including after an effect is cancelled.
-  const pendingRef = useRef<Promise<void>>(Promise.resolve())
+  const candidate = useRef<string | null>(null)
+  /** What the window should look like. */
+  const wanted = useRef<WindowPlan | null>(null)
+  /** What Rust last confirmed, or null while that is unknown. */
+  const applied = useRef<WindowPlan | null>(null)
+  const applying = useRef(false)
+  const revealing = useRef<string | null>(null)
+  const shrink = useRef<{ plan: WindowPlan; timer: ReturnType<typeof setTimeout> } | null>(null)
 
-  const remeasure = useCallback(() => setMeasureNonce((nonce) => nonce + 1), [])
-
-  useLayoutEffect(() => {
-    if (!candidateId) {
-      lastCandidateRef.current = null
-      return
-    }
-    const shell = readBox(shellRef.current)
-    const capsuleRect = toHitRect(capsuleRef.current)
-    if (!shell || !capsuleRect) return
-
-    const ghostWidth = ghostRef.current?.getBoundingClientRect().width ?? 0
-    const box: WindowBox = {
-      width: Math.ceil(Math.max(ghostWidth, shell.width)) + SELECTION_SHADOW_PAD * 2,
+  const readPlan = useCallback((id: string): WindowPlan | null => {
+    const shell = shellRef.current?.getBoundingClientRect()
+    const capsule = toHitRect(capsuleRef.current)
+    if (!shell || !capsule) return null
+    const ghost = ghostRef.current
+    const resting = toHitRect(ghost?.querySelector(`[${GHOST_CURRENT_ATTRIBUTE}]`) ?? null)
+    // The capsule grows from its centre, so the centre is already final.
+    const pill = resting
+      ? {
+          ...capsule,
+          x: Math.round(capsule.x + (capsule.width - resting.width) / 2),
+          width: resting.width,
+        }
+      : capsule
+    const panel = toHitRect(panelRef.current)
+    return {
+      candidateId: id,
+      width:
+        Math.ceil(Math.max(ghost?.getBoundingClientRect().width ?? 0, shell.width)) +
+        SELECTION_SHADOW_PAD * 2,
       height: Math.ceil(shell.height) + SELECTION_SHADOW_PAD * 2,
+      hitRects: panel ? [pill, panel] : [pill],
     }
-    // The capsule first, then the language list when it is open. Two rects
-    // rather than their bounding box: the shell stacks them with a gap and
-    // centres them, so the box would also claim that gap and the corners beside
-    // whichever of the two is narrower.
-    const panelRect = toHitRect(panelRef.current)
-    const hitRects = panelRect ? [capsuleRect, panelRect] : [capsuleRect]
+  }, [])
 
-    const sameCandidate = lastCandidateRef.current === candidateId
-    const boxUnchanged = sameCandidate && sameBox(lastBoxRef.current, box)
-    if (boxUnchanged && sameRects(lastHitRectsRef.current, hitRects)) {
-      // A successful native resize causes another layout pass. Only its final
-      // local rectangles may unlock reveal, including when placement flipped.
-      let cancelled = false
-      void Promise.resolve().then(() => {
-        if (!cancelled) setMeasuredLayout({ candidateId, contentKey, measureNonce })
-      })
-      return () => {
-        cancelled = true
+  /** Show the window. A selection that cannot be shown must not stay on offer unseen. */
+  const reveal = useStableCallback(async (id: string) => {
+    if (revealing.current === id) return
+    revealing.current = id
+    onReveal()
+    for (let attempt = 1; candidate.current === id; attempt += 1) {
+      try {
+        await revealSelectionToolbar(id)
+        if (candidate.current === id) setShownFor(id)
+        return
+      } catch (error) {
+        console.warn("selection toolbar reveal failed", error)
+        if (attempt === NATIVE_ATTEMPTS) break
+        await pause(NATIVE_RETRY_MS * attempt)
       }
     }
+    if (candidate.current === id) void finishSelectionToolbar(id).catch(() => {})
+  })
 
-    let cancelled = false
-    let shrinkTimer: ReturnType<typeof setTimeout> | undefined
-    const send = () => {
-      pendingRef.current = pendingRef.current.then(async () => {
-        if (cancelled) return
-        try {
-          // A cancelled IPC still mutates the native window. Until it settles,
-          // the last acknowledged box cannot justify skipping a restoration.
-          lastCandidateRef.current = null
-          const geometry = await resizeSelectionToolbar(
-            candidateId,
-            box.width,
-            box.height,
-            hitRects
-          )
-          if (cancelled) return
-          lastCandidateRef.current = candidateId
-          lastBoxRef.current = box
-          lastHitRectsRef.current = hitRects
-          setPlacement(geometry.placement)
-          setAcknowledgement((value) => value + 1)
-        } catch (error) {
-          if (cancelled) return
-          console.warn("selection toolbar resize failed", error)
-          lastCandidateRef.current = null
-          lastBoxRef.current = null
-          lastHitRectsRef.current = null
-          // Keep the placeholder hidden. A later layout/viewport change or an
-          // explicit remeasure retries without claiming a failed placement.
+  /** Bring the native window to the wanted plan, one call at a time, newest plan first. */
+  const apply = useCallback(async () => {
+    if (applying.current) return
+    applying.current = true
+    let failures = 0
+    while (wanted.current && !samePlan(applied.current, wanted.current)) {
+      const plan = wanted.current
+      // Even a call that fails or is overtaken may have moved the window.
+      applied.current = null
+      try {
+        const { placement: placed } = await resizeSelectionToolbar(
+          plan.candidateId,
+          plan.width,
+          plan.height,
+          plan.hitRects
+        )
+        applied.current = plan
+        failures = 0
+        if (wanted.current?.candidateId === plan.candidateId) setPlacement(placed)
+        // The page may have shifted inside the resized window; look again.
+        renderAgain((count) => count + 1)
+      } catch (error) {
+        if (wanted.current !== plan) continue
+        console.warn("selection toolbar resize failed", error)
+        failures += 1
+        if (failures < NATIVE_ATTEMPTS) {
+          await pause(NATIVE_RETRY_MS * failures)
+          continue
         }
-      })
+        wanted.current = null
+        if (revealing.current !== plan.candidateId) {
+          void finishSelectionToolbar(plan.candidateId).catch(() => {})
+        }
+      }
     }
+    applying.current = false
+  }, [])
 
-    const previous = sameCandidate ? lastBoxRef.current : null
-    const shrinking =
-      previous !== null && (box.width < previous.width || box.height < previous.height)
-    if (shrinking && !boxUnchanged && !reduceMotion) {
-      shrinkTimer = setTimeout(send, SHRINK_SETTLE_MS)
-    } else {
-      send()
+  const cancelShrink = useCallback(() => {
+    if (shrink.current) clearTimeout(shrink.current.timer)
+    shrink.current = null
+  }, [])
+
+  const measure = useStableCallback(() => {
+    const id = candidate.current
+    const plan = id && readPlan(id)
+    if (!plan) return
+    if (shrink.current && samePlan(shrink.current.plan, plan)) return
+    cancelShrink()
+    if (samePlan(applied.current, plan)) {
+      wanted.current = plan
+      void reveal(plan.candidateId)
+      return
     }
+    if (applying.current && samePlan(wanted.current, plan)) return
+    const request = () => {
+      wanted.current = plan
+      void apply()
+    }
+    const previous = applied.current ?? wanted.current
+    const shrinks =
+      previous?.candidateId === plan.candidateId &&
+      (plan.width < previous.width || plan.height < previous.height)
+    if (!shrinks || reduceMotion) return request()
+    shrink.current = {
+      plan,
+      timer: setTimeout(() => {
+        shrink.current = null
+        request()
+      }, SHRINK_SETTLE_MS),
+    }
+  })
+
+  const observer = useRef<ResizeObserver | null>(null)
+  const observed = useRef<ReadonlySet<Element>>(new Set())
+
+  useEffect(() => {
+    window.addEventListener("resize", measure)
     return () => {
-      cancelled = true
-      if (shrinkTimer !== undefined) clearTimeout(shrinkTimer)
+      window.removeEventListener("resize", measure)
+      observer.current?.disconnect()
+      observer.current = null
+      observed.current = new Set()
+      candidate.current = null
+      wanted.current = null
+      cancelShrink()
     }
-  }, [candidateId, contentKey, measureNonce, reduceMotion, placement, acknowledgement])
+  }, [cancelShrink, measure])
 
+  // Every render can change the layout or swap an element, and reading it is
+  // cheap. Nothing leaves the page unless the plan is a new one.
   useLayoutEffect(() => {
-    window.addEventListener("resize", remeasure)
-    return () => window.removeEventListener("resize", remeasure)
-  }, [remeasure])
-
-  useLayoutEffect(() => {
-    if (!candidateId || typeof ResizeObserver === "undefined") return
-    const observer = new ResizeObserver(remeasure)
-    for (const element of [
-      shellRef.current,
-      capsuleRef.current,
-      panelRef.current,
-      ghostRef.current,
-    ]) {
-      if (element) observer.observe(element)
+    if (candidate.current !== candidateId) {
+      candidate.current = candidateId
+      wanted.current = null
+      revealing.current = null
+      cancelShrink()
     }
-    return () => observer.disconnect()
-  }, [candidateId, contentKey, remeasure])
+    if (typeof ResizeObserver !== "undefined") {
+      observer.current ??= new ResizeObserver(measure)
+      const elements = new Set(
+        [shellRef, capsuleRef, panelRef, ghostRef].flatMap(({ current }) => current ?? [])
+      )
+      for (const element of observed.current) {
+        if (!elements.has(element as HTMLElement)) observer.current.unobserve(element)
+      }
+      for (const element of elements) {
+        if (!observed.current.has(element)) observer.current.observe(element)
+      }
+      observed.current = elements
+    }
+    measure()
+  })
 
-  const measured =
-    candidateId !== null &&
-    measuredLayout?.candidateId === candidateId &&
-    measuredLayout.contentKey === contentKey &&
-    measuredLayout.measureNonce === measureNonce
-
-  return { shellRef, capsuleRef, panelRef, ghostRef, placement, measured, remeasure }
+  return {
+    shellRef,
+    capsuleRef,
+    panelRef,
+    ghostRef,
+    placement,
+    shown: candidateId !== null && shownFor === candidateId,
+    remeasure: measure,
+  }
 }

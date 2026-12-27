@@ -1,79 +1,124 @@
 import {
+  isSelectionActionEnabled,
   pluginActionIsEligible,
   resolveSelectionActionSlots,
+  SELECTION_PIN_CAPACITY,
   type SelectionHostActionDescriptor,
 } from "./action-layout"
 
 const plugin = (id: string): SelectionHostActionDescriptor => ({
   id,
   title: id,
-  source: "plugin",
-  pluginId: id.split(":")[0],
+  attribution: "Plug",
   input: "metadata",
   output: "status",
 })
 
-it("preserves the current six built-ins when no layout or plugin pin changes it", () => {
-  expect(
-    resolveSelectionActionSlots({
-      builtInIds: ["copy", "explain", "translate", "ask", "remember", "speak"],
-      pluginActions: [plugin("plug:a")],
-      layout: { ordered: [], hidden: [], pinned: [] },
+const EVERYDAY = ["copy", "explain", "translate", "ask", "remember", "speak"].map(
+  (id, priority) => ({ id, priority })
+)
+const plug = (id: string) => ({ id, priority: 50 })
+const contextual = (id: string) => ({ id, priority: 100, contextual: true })
+const NO_LAYOUT = { ordered: [], hidden: [], pinned: [] }
+
+describe("resolveSelectionActionSlots", () => {
+  it("shows everything without a More menu while it fits", () => {
+    expect(resolveSelectionActionSlots({ actions: EVERYDAY, layout: NO_LAYOUT })).toEqual({
+      primaryIds: EVERYDAY.map((action) => action.id),
+      overflowIds: [],
     })
-  ).toEqual({
-    primaryIds: ["copy", "explain", "translate", "ask", "remember", "speak"],
-    overflowIds: ["plug:a"],
+  })
+
+  it("keeps a slot for More as soon as one action does not fit", () => {
+    expect(
+      resolveSelectionActionSlots({ actions: [...EVERYDAY, plug("plug:a")], layout: NO_LAYOUT })
+    ).toEqual({
+      primaryIds: ["copy", "explain", "translate", "ask", "remember"],
+      overflowIds: ["speak", "plug:a"],
+    })
+  })
+
+  it("moves everyday actions to More for contextual ones instead of dropping them", () => {
+    const actions = [...EVERYDAY, contextual("convertUnit"), contextual("searchWeb")]
+    expect(resolveSelectionActionSlots({ actions, layout: NO_LAYOUT })).toEqual({
+      primaryIds: ["copy", "explain", "translate", "convertUnit", "searchWeb"],
+      overflowIds: ["ask", "remember", "speak"],
+    })
+  })
+
+  it("gives the room of disabled contextual actions back to the user's pins", () => {
+    expect(
+      resolveSelectionActionSlots({
+        actions: [...EVERYDAY, contextual("convertUnit"), contextual("searchWeb")],
+        layout: {
+          ordered: [],
+          hidden: ["convertUnit", "searchWeb"],
+          pinned: ["remember", "speak"],
+        },
+      })
+    ).toEqual({ primaryIds: EVERYDAY.map((action) => action.id), overflowIds: [] })
+  })
+
+  it("keeps every pin that fits, whichever was in the row already", () => {
+    const actions = [...EVERYDAY, plug("plug:a"), plug("plug:b")]
+    expect(
+      resolveSelectionActionSlots({
+        actions,
+        layout: { ordered: [], hidden: [], pinned: ["speak", "plug:a"] },
+      })
+    ).toEqual({
+      primaryIds: ["copy", "explain", "translate", "speak", "plug:a"],
+      overflowIds: ["ask", "remember", "plug:b"],
+    })
+  })
+
+  it("prefers pins in the user's order when there are more than fit", () => {
+    const pinned = ["plug:a", "speak", "ask", "remember", "translate"]
+    expect(pinned.length).toBeGreaterThan(SELECTION_PIN_CAPACITY)
+    expect(
+      resolveSelectionActionSlots({
+        actions: [...EVERYDAY, plug("plug:a")],
+        layout: {
+          ordered: ["translate", "ask", "speak", "remember", "plug:a"],
+          hidden: [],
+          pinned,
+        },
+      })
+    ).toEqual({
+      primaryIds: ["copy", "translate", "ask", "speak", "remember"],
+      overflowIds: ["plug:a", "explain"],
+    })
+  })
+
+  it("draws the row in the user's order with Copy first, even if a saved layout says otherwise", () => {
+    expect(
+      resolveSelectionActionSlots({
+        actions: [...EVERYDAY.slice(0, 3), plug("plug:a")],
+        layout: {
+          ordered: ["plug:a", "translate", "copy", "missing-plugin:retained", "explain"],
+          hidden: ["copy"],
+          pinned: [],
+        },
+      })
+    ).toEqual({ primaryIds: ["copy", "plug:a", "translate", "explain"], overflowIds: [] })
+  })
+
+  it("resolves thousands of actions without repeating any", () => {
+    const many = Array.from({ length: 5_000 }, (_, index) => plug(`plug:${index}`))
+    const { primaryIds, overflowIds } = resolveSelectionActionSlots({
+      actions: [...EVERYDAY, ...many, ...many],
+      layout: NO_LAYOUT,
+    })
+    expect(new Set([...primaryIds, ...overflowIds]).size).toBe(5_006)
+    expect(primaryIds.length + overflowIds.length).toBe(5_006)
   })
 })
 
-it("lets pinned plugin actions replace lower-priority slots without evicting copy", () => {
-  expect(
-    resolveSelectionActionSlots({
-      builtInIds: ["copy", "explain", "translate", "ask", "remember", "speak"],
-      pluginActions: [plugin("plug:a"), plugin("plug:b")],
-      layout: {
-        ordered: ["copy", "plug:b", "explain", "plug:a"],
-        hidden: [],
-        pinned: ["plug:a", "plug:b"],
-      },
-    })
-  ).toEqual({
-    primaryIds: ["copy", "plug:b", "explain", "plug:a", "translate", "ask"],
-    overflowIds: ["remember", "speak"],
-  })
-})
-
-it("keeps copy first even when a saved layout hides or demotes it", () => {
-  expect(
-    resolveSelectionActionSlots({
-      builtInIds: ["copy", "explain", "translate"],
-      pluginActions: [plugin("plug:a")],
-      layout: {
-        ordered: ["plug:a", "translate", "explain", "copy"],
-        hidden: ["copy"],
-        pinned: [],
-      },
-    })
-  ).toEqual({
-    primaryIds: ["copy", "plug:a", "translate", "explain"],
-    overflowIds: [],
-  })
-})
-
-it("hides disabled actions while retaining unknown layout ids for later", () => {
-  const layout = {
-    ordered: ["missing-plugin:retained", "plug:a"],
-    hidden: ["explain"],
-    pinned: ["missing-plugin:retained"],
-  }
-  expect(
-    resolveSelectionActionSlots({
-      builtInIds: ["copy", "explain", "translate"],
-      pluginActions: [plugin("plug:a")],
-      layout,
-    })
-  ).toEqual({ primaryIds: ["copy", "plug:a", "translate"], overflowIds: [] })
-  expect(layout.pinned).toContain("missing-plugin:retained")
+it("treats every action but Copy as switchable", () => {
+  const layout = { ordered: [], hidden: ["remember", "copy"], pinned: [] }
+  expect(isSelectionActionEnabled(layout, "remember")).toBe(false)
+  expect(isSelectionActionEnabled(layout, "explain")).toBe(true)
+  expect(isSelectionActionEnabled(layout, "copy")).toBe(true)
 })
 
 it("filters plugin eligibility by origin, classification, and character limit", () => {
@@ -107,17 +152,4 @@ it("filters plugin eligibility by origin, classification, and character limit", 
       chars: 21,
     })
   ).toBe(false)
-})
-
-it("moves a pinned overflow action into the capsule without explicit ordering", () => {
-  expect(
-    resolveSelectionActionSlots({
-      builtInIds: ["copy", "explain", "translate", "ask", "remember", "speak"],
-      pluginActions: [plugin("plug:pinned")],
-      layout: { ordered: [], hidden: [], pinned: ["plug:pinned"] },
-    })
-  ).toEqual({
-    primaryIds: ["copy", "plug:pinned", "explain", "translate", "ask", "remember"],
-    overflowIds: ["speak"],
-  })
 })

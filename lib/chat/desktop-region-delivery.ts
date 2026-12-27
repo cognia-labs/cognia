@@ -6,11 +6,14 @@
  * The image goes through the composer's own attachment gate (`acceptFiles`),
  * into the composer `resolveComposerDestination` picks — the one being typed
  * in, else the one used last in this conversation, else the active
- * conversation's. With no composer mounted it is staged for the active (or a
- * new) conversation, whose composer runs the same gate when it mounts. A
- * control reference becomes a `desktopElement` chip in the same draft.
+ * conversation's. With no composer mounted it is staged for the active
+ * conversation, whose composer runs the same gate when it mounts, or for a new
+ * one when there is none or the active one has no composer to mount. A control
+ * reference becomes a `desktopElement` chip in the same draft.
  *
- * The result is taken from the host exactly once; a result that is already
+ * The result is taken from the host exactly once, so where it goes is settled
+ * before it is taken: a conversation that cannot be made leaves the result on
+ * the host, where the next delivery finds it. A result that is already
  * gone (taken by a racing delivery, expired, revoked by the kill switch or an
  * account switch) is reported as such and nothing is staged.
  *
@@ -23,9 +26,11 @@
 import { loggers } from "@cognia/logging"
 
 import { captureDatabaseScope } from "@/lib/db/schema"
+import { deleteSession, getSession } from "@/lib/db/sessions"
 import { useAccountStore } from "@/stores/account/account-store"
 import { useChatStore } from "@/stores/chat"
 import { useComposerIntentStore } from "@/stores/chat/composer-intent-store"
+import { useUIStore } from "@/stores/ui"
 import {
   asRegionPickError,
   getRegionPickerResult,
@@ -34,7 +39,11 @@ import {
   type RegionPickerResultMeta,
 } from "@/lib/tauri/region-picker"
 
-import { composerDestinationSession, resolveComposerDestination } from "./composer-destinations"
+import {
+  composerDestinationSession,
+  resolveComposerDestination,
+  type ComposerDestination,
+} from "./composer-destinations"
 import { desktopElementSelection } from "./desktop-element-selection"
 import {
   checkFixtureCaptureBytes,
@@ -166,6 +175,40 @@ function readFixtureCard(
     })
 }
 
+/** Where a result goes, known before it is taken from the host. */
+type DeliveryTarget =
+  /** `sessionId` is null for the home composer, which has no conversation yet. */
+  | { composer: ComposerDestination; sessionId: string | null }
+  | { composer: null; sessionId: string; created: boolean }
+
+/** The active conversation when it has, or will mount, a composer to draft in. */
+async function draftableActiveSession(): Promise<string | null> {
+  const { activeSessionId } = useChatStore.getState()
+  if (!activeSessionId) return null
+  const session = await getSession(activeSessionId)
+  // An imported subagent transcript has no composer (ADR-0062), and one being
+  // handed to another host takes no new messages.
+  if (!session || session.kind === "subagent" || session.handoffLock) return null
+  return activeSessionId
+}
+
+async function resolveDeliveryTarget(): Promise<DeliveryTarget> {
+  const composer = resolveComposerDestination()
+  if (composer) return { composer, sessionId: composerDestinationSession(composer) }
+  const sessionId = await draftableActiveSession()
+  if (sessionId) return { composer: null, sessionId, created: false }
+  // Not shown until the image is in it.
+  const { id } = await startNewSession({ activate: false })
+  return { composer: null, sessionId: id, created: true }
+}
+
+/** Drop the conversation made for a result that then never arrived. */
+function releaseTarget(target: DeliveryTarget | null): void {
+  if (target && !target.composer && target.created) {
+    void deleteSession(target.sessionId).catch(() => undefined)
+  }
+}
+
 export async function deliverRegionPickResult(
   resultId: string,
   deps: RegionDeliveryDeps
@@ -189,13 +232,20 @@ export async function deliverRegionPickResult(
 
   let meta: RegionPickerResultMeta
   let bytes: ArrayBuffer
+  let target: DeliveryTarget | null = null
   try {
     if (deps.loadResult) {
       const loaded = await deps.loadResult(resultId)
       meta = loaded.meta
       bytes = loaded.bytes
+      target = await resolveDeliveryTarget()
     } else {
       meta = await getRegionPickerResult(resultId)
+      if (!isCurrentOwner()) {
+        loggers.chat.info("region picker: result delivered", { outcome: "gone" })
+        return { kind: "gone" }
+      }
+      target = await resolveDeliveryTarget()
       if (!isCurrentOwner()) {
         loggers.chat.info("region picker: result delivered", { outcome: "gone" })
         return { kind: "gone" }
@@ -203,6 +253,7 @@ export async function deliverRegionPickResult(
       bytes = await takeRegionPickerResult(resultId)
     }
   } catch (error) {
+    releaseTarget(target)
     if (isGone(error)) {
       loggers.chat.info("region picker: result delivered", { outcome: "gone" })
       return { kind: "gone" }
@@ -214,7 +265,7 @@ export async function deliverRegionPickResult(
     return { kind: "gone" }
   }
   if (deps.onFixtureReport) readFixtureCard(bytes, meta.mime, deps.onFixtureReport)
-  const outcome = await stage(meta, bytes, deps, isCurrentOwner)
+  const outcome = await stage(target, meta, bytes, deps, isCurrentOwner)
   const now = deps.now ?? Date.now
   loggers.chat.info("region picker: result delivered", {
     outcome: outcome.kind,
@@ -225,21 +276,13 @@ export async function deliverRegionPickResult(
   return outcome
 }
 
-async function queueForSession(
-  targetSessionId: string | null,
+function queueForSession(
+  sessionId: string,
   meta: RegionPickerResultMeta,
   bytes: ArrayBuffer,
   reference: ReturnType<typeof desktopElementSelection> | null,
-  deps: RegionDeliveryDeps,
-  isCurrentOwner: () => boolean,
-  options: { forceNewSession?: boolean } = {}
-): Promise<RegionDeliveryOutcome> {
-  if (!isCurrentOwner()) return { kind: "gone" }
-  const sessionId =
-    targetSessionId ??
-    (options.forceNewSession ? null : useChatStore.getState().activeSessionId) ??
-    (await startNewSession(options.forceNewSession ? { activate: false } : undefined)).id
-  if (!isCurrentOwner()) return { kind: "gone" }
+  deps: RegionDeliveryDeps
+): RegionDeliveryOutcome {
   if (reference) useChatStore.getState().addContextSelection(reference, sessionId)
   useComposerIntentStore.getState().stage(sessionId, {
     candidateId: `region-picker:${meta.resultId}`,
@@ -252,6 +295,7 @@ async function queueForSession(
 }
 
 async function stage(
+  target: DeliveryTarget,
   meta: RegionPickerResultMeta,
   bytes: ArrayBuffer,
   deps: RegionDeliveryDeps,
@@ -264,9 +308,13 @@ async function stage(
   })
   const reference = meta.element ? desktopElementSelection(meta.resultId, meta.element) : null
 
-  const destination = resolveComposerDestination()
-  if (destination) {
-    const sessionId = composerDestinationSession(destination)
+  // A composer that mounted while the result was read is the better place: it
+  // stages at once, through its gate.
+  const mounted = resolveComposerDestination()
+  if (mounted || target.composer) {
+    releaseTarget(target)
+    const destination = mounted ?? target.composer!
+    const sessionId = mounted ? composerDestinationSession(mounted) : target.sessionId
     let destinationStale = false
     const accepted = await destination.acceptFiles([file], {
       beforeCommit: async () => isCurrentOwner(),
@@ -285,9 +333,9 @@ async function stage(
       // the image alongside its control reference on the original session (or a
       // dedicated new session when the original was the welcome composer so we
       // never misroute into the newly opened unrelated conversation) (#15).
-      return queueForSession(sessionId, meta, bytes, reference, deps, isCurrentOwner, {
-        forceNewSession: sessionId === null,
-      })
+      const queuedFor = sessionId ?? (await startNewSession({ activate: false })).id
+      if (!isCurrentOwner()) return { kind: "gone" }
+      return queueForSession(queuedFor, meta, bytes, reference, deps)
     }
     // Genuine gate refusal (size/count/type): its toast already said why.
     // Still stage the requested control reference in the same draft.
@@ -295,5 +343,9 @@ async function stage(
     return { kind: "refused", sessionId }
   }
 
-  return queueForSession(null, meta, bytes, reference, deps, isCurrentOwner)
+  if (target.created) {
+    useChatStore.getState().setActiveSession(target.sessionId)
+    useUIStore.getState().requestConversationReveal(target.sessionId)
+  }
+  return queueForSession(target.sessionId, meta, bytes, reference, deps)
 }

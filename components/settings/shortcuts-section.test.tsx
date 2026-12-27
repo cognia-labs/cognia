@@ -29,7 +29,7 @@ describe("ShortcutsSection", () => {
     expect(screen.getByText("Open log panel")).toBeInTheDocument()
     expect(screen.getByText("Automation kill switch")).toBeInTheDocument()
     expect(screen.getByText("Show toolbar for current selection")).toBeInTheDocument()
-    expect(screen.getByText("Capture copied selection")).toBeInTheDocument()
+    expect(screen.getByText("selectionCaptureClipboard")).toBeInTheDocument()
   })
 
   it("offers a row for every selection-toolbar action chord", () => {
@@ -38,12 +38,12 @@ describe("ShortcutsSection", () => {
     // the app could produce the override it defends against.
     render(<ShortcutsSection />)
     for (const label of [
-      "Selection toolbar: copy",
-      "Selection toolbar: explain",
-      "Selection toolbar: translate",
-      "Selection toolbar: ask",
-      "Selection toolbar: add to memory",
-      "Selection toolbar: read aloud",
+      "selectionCopy",
+      "selectionExplain",
+      "selectionTranslate",
+      "selectionAsk",
+      "selectionRemember",
+      "selectionSpeak",
     ]) {
       expect(screen.getByText(label)).toBeInTheDocument()
     }

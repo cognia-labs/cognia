@@ -1,8 +1,7 @@
 "use client"
 
-import { useEffect, useState } from "react"
+import { useEffect } from "react"
 import { useTranslations } from "next-intl"
-import { toast } from "sonner"
 import { KeyboardIcon, RotateCcwIcon } from "lucide-react"
 import { isTauri } from "@/lib/tauri"
 import {
@@ -16,10 +15,12 @@ import { useRegionPickerCapabilities } from "@/hooks/chat/use-region-picker-capa
 import { Button } from "@/components/ui/button"
 import { DICTATION_SHORTCUT_ID } from "@/lib/shortcuts/ipc"
 import { useShortcutStore } from "@/lib/shortcuts/registry"
-import { parseKeyEvent, formatKeybinding } from "@/lib/shortcuts/utils"
+import { formatKeybinding } from "@/lib/shortcuts/utils"
 import type { Chord } from "@/lib/shortcuts/types"
 import { useTrayStore } from "@/lib/tray/store"
 import type { TrayMenuItem } from "@/lib/tray/types"
+import { defaultSelectionChord, SELECTION_SHORTCUT_DEFAULTS } from "@/lib/selection/shortcuts"
+import { useGlobalShortcutRecorder } from "./shortcuts/use-global-shortcut-recorder"
 
 /**
  * Defaults shipped with the bootstrap shortcut registry — see
@@ -32,68 +33,6 @@ const BUILT_IN_DEFAULTS: Array<{ id: string; chord: Chord; label: string }> = [
   { id: "tray.open-logs", chord: "ctrl+shift+l", label: "Open log panel" },
   { id: "tray.automation-kill", chord: "ctrl+alt+k", label: "Automation kill switch" },
 ]
-
-/**
- * The selection-toolbar scope: direct live-selection activation, clipboard
- * compatibility capture, plus the six action chords mirroring
- * `SELECTION_ACTION_SHORTCUTS` in
- * `src-tauri/src/selection_toolbar/mod.rs`.
- *
- * The six actions are bound only while the toolbar is running, and
- * `bind_action_shortcuts` deliberately leaves alone any chord the user has
- * already re-bound (ADR-0093 §8). That defence is only reachable if the user
- * has somewhere to re-bind them — which is here.
- */
-const SELECTION_SHORTCUT_DEFAULTS = [
-  {
-    id: "selection.showToolbar",
-    chord: "alt+shift+space",
-    labelKey: "selectionShowToolbar",
-    fallback: "selectionShowToolbar",
-  },
-  {
-    id: "selection.captureClipboard",
-    chord: "alt+shift+c",
-    labelKey: "selectionCaptureClipboard",
-    fallback: "Capture copied selection",
-  },
-  {
-    id: "selection.copy",
-    chord: "alt+shift+1",
-    labelKey: "selectionCopy",
-    fallback: "Selection toolbar: copy",
-  },
-  {
-    id: "selection.explain",
-    chord: "alt+shift+2",
-    labelKey: "selectionExplain",
-    fallback: "Selection toolbar: explain",
-  },
-  {
-    id: "selection.translate",
-    chord: "alt+shift+3",
-    labelKey: "selectionTranslate",
-    fallback: "Selection toolbar: translate",
-  },
-  {
-    id: "selection.ask",
-    chord: "alt+shift+4",
-    labelKey: "selectionAsk",
-    fallback: "Selection toolbar: ask",
-  },
-  {
-    id: "selection.remember",
-    chord: "alt+shift+5",
-    labelKey: "selectionRemember",
-    fallback: "Selection toolbar: add to memory",
-  },
-  {
-    id: "selection.speak",
-    chord: "alt+shift+6",
-    labelKey: "selectionSpeak",
-    fallback: "Selection toolbar: read aloud",
-  },
-] as const satisfies ReadonlyArray<{ id: string; chord: Chord; labelKey: string; fallback: string }>
 
 /**
  * Ids with no built-in OS-level default (unlike `BUILT_IN_DEFAULTS`, Rust
@@ -119,53 +58,20 @@ const OPTIONAL_SHORTCUT_IDS = [
   CAPTURE_DESKTOP_REGION_COMMAND_ID,
 ] as const
 
-interface RecorderState {
-  id: string
-  chord: Chord | null
-  conflict: string | null
-}
-
 export function ShortcutsSection() {
   const t = useTranslations("settings.shortcuts")
   const regionPicker = useRegionPickerCapabilities()
   const bindings = useShortcutStore((s) => s.bindings)
   const hydrated = useShortcutStore((s) => s.hydrated)
   const hydrate = useShortcutStore((s) => s.hydrate)
-  const bind = useShortcutStore((s) => s.bind)
   const unbind = useShortcutStore((s) => s.unbind)
-  const conflictFor = useShortcutStore((s) => s.conflictFor)
-  const [recorder, setRecorder] = useState<RecorderState | null>(null)
-  const recordingId = recorder?.id
+  const { recorder, start, cancel, save, bindChord } = useGlobalShortcutRecorder()
   const trayItems = useTrayStore((s) => s.items)
 
   useEffect(() => {
     if (hydrated) return
     void hydrate()
   }, [hydrated, hydrate])
-
-  useEffect(() => {
-    if (!recordingId) return
-    // Conflict checks cross IPC. Only the latest key for this recording may win.
-    let sequence = 0
-    const onKey = (e: KeyboardEvent) => {
-      e.preventDefault()
-      e.stopPropagation()
-      if (e.key === "Control" || e.key === "Alt" || e.key === "Shift" || e.key === "Meta") {
-        return
-      }
-      const chord = parseKeyEvent(e, "global")
-      const request = ++sequence
-      setRecorder({ id: recordingId, chord: null, conflict: null })
-      void conflictFor(chord, recordingId).then((conflict) => {
-        if (request === sequence) setRecorder({ id: recordingId, chord, conflict })
-      })
-    }
-    window.addEventListener("keydown", onKey, true)
-    return () => {
-      sequence++
-      window.removeEventListener("keydown", onKey, true)
-    }
-  }, [recordingId, conflictFor])
 
   if (!isTauri()) {
     return (
@@ -177,37 +83,10 @@ export function ShortcutsSection() {
     )
   }
 
-  async function save() {
-    if (!recorder || !recorder.chord) return
-    if (recorder.conflict && recorder.conflict !== recorder.id) {
-      toast.error(t("conflictBlocked", { fallback: "Chord already bound" }), {
-        description: `${recorder.conflict} → ${recorder.chord}`,
-      })
-      return
-    }
-    const result = await bind({ id: recorder.id, chord: recorder.chord, scope: "global" })
-    if (!result.ok) {
-      toast.error(t("bindFailed", { fallback: "Failed to bind shortcut" }), {
-        description: result.error,
-      })
-      return
-    }
-    setRecorder(null)
-  }
-
-  function startRecording(id: string) {
-    setRecorder({ id, chord: null, conflict: null })
-  }
-
   async function resetRow(id: string) {
-    const def =
-      BUILT_IN_DEFAULTS.find((b) => b.id === id) ??
-      SELECTION_SHORTCUT_DEFAULTS.find((b) => b.id === id)
-    if (!def) {
-      await unbind(id)
-      return
-    }
-    await bind({ id, chord: def.chord, scope: "global" })
+    const chord = BUILT_IN_DEFAULTS.find((b) => b.id === id)?.chord ?? defaultSelectionChord(id)
+    if (chord) await bindChord(id, chord)
+    else await unbind(id)
   }
 
   // Surface user-pinned tray items that carry an accelerator as additional
@@ -262,7 +141,7 @@ export function ShortcutsSection() {
     })),
     ...SELECTION_SHORTCUT_DEFAULTS.map((def) => ({
       id: def.id,
-      label: t(def.labelKey, { fallback: def.fallback }),
+      label: t(def.labelKey),
       chord: bindings[def.id] ?? def.chord,
       hasDefault: true,
     })),
@@ -306,16 +185,16 @@ export function ShortcutsSection() {
               <div className="flex items-center gap-2">
                 {isRecording ? (
                   <>
-                    <Button size="sm" variant="secondary" onClick={() => setRecorder(null)}>
+                    <Button size="sm" variant="secondary" onClick={cancel}>
                       {t("cancel", { fallback: "Cancel" })}
                     </Button>
-                    <Button size="sm" onClick={save} disabled={!recorder?.chord}>
+                    <Button size="sm" onClick={() => void save()} disabled={!recorder?.chord}>
                       {t("save", { fallback: "Save" })}
                     </Button>
                   </>
                 ) : (
                   <>
-                    <Button size="sm" variant="outline" onClick={() => startRecording(row.id)}>
+                    <Button size="sm" variant="outline" onClick={() => start(row.id)}>
                       {t("record", { fallback: "Record" })}
                     </Button>
                     {(row.hasDefault || row.chord) && (

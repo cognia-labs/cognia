@@ -26,6 +26,23 @@ it("carries the auto-send flag through stage and consume", () => {
   expect(useComposerIntentStore.getState().consume("session-2", "c")?.autoSend).toBeUndefined()
 })
 
+it("keeps the references of an instruction-free intent behind a pending one", () => {
+  const store = useComposerIntentStore.getState()
+  const first = { kind: "external", candidateId: "a" } as never
+  const second = { kind: "external", candidateId: "b" } as never
+  store.stage("s", {
+    candidateId: "a",
+    prompt: "Explain",
+    mode: "append",
+    contextSelections: [first],
+  })
+  store.stage("s", { candidateId: "b", prompt: null, mode: "append", contextSelections: [second] })
+  expect(store.consume("s", "b")).toMatchObject({
+    prompt: "Explain",
+    contextSelections: [first, second],
+  })
+})
+
 it("does not consume a newer intent with a stale candidate id", () => {
   useComposerIntentStore
     .getState()

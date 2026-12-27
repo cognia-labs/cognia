@@ -10,62 +10,43 @@ jest.mock("@/lib/boot/capabilities", () => ({
   ensureBootCapability: (...args: unknown[]) => ensureBootCapabilityMock(...args),
 }))
 
-const getPrefMock = jest.fn()
-jest.mock("@/lib/tauri/store", () => ({
-  getPref: (...args: unknown[]) => getPrefMock(...args),
-  setPref: jest.fn().mockResolvedValue(undefined),
+const restoreMock = jest.fn()
+jest.mock("@/lib/selection/toolbar-lifecycle", () => ({
+  restoreSelectionToolbar: (...args: unknown[]) => restoreMock(...args),
 }))
 
-const startMock = jest.fn()
-jest.mock("@/lib/tauri/selection-toolbar", () => ({
-  SELECTION_TOOLBAR_MODE_PREF: "selectionToolbar.mode",
-  SELECTION_TOOLBAR_DISABLED_APPS_PREF: "selectionToolbar.disabledApps",
-  SELECTION_TOOLBAR_DISABLED_SITES_PREF: "selectionToolbar.disabledSites",
-  startSelectionToolbar: (...args: unknown[]) => startMock(...args),
+const warnMock = jest.fn()
+jest.mock("@cognia/logging", () => ({
+  loggers: { native: { warn: (...args: unknown[]) => warnMock(...args) } },
 }))
 
 beforeEach(() => {
   jest.clearAllMocks()
-  startMock.mockResolvedValue({ running: true, hasCandidate: false })
+  restoreMock.mockResolvedValue(null)
 })
 
-it("restores an enabled toolbar with its disabled app list", async () => {
-  getPrefMock.mockImplementation(async (key: string) => {
-    if (key === "selectionToolbar.mode") return "automatic"
-    if (key === "selectionToolbar.disabledApps") return ["1Password"]
-    if (key === "selectionToolbar.disabledSites") return ["accounts.example.com"]
-    return null
-  })
+it("restores the toolbar once its own host listeners are ready", () => {
   render(<SelectionToolbarRestoreInitializer />)
-
-  await waitFor(() =>
-    expect(startMock).toHaveBeenCalledWith({
-      mode: "automatic",
-      disabledApps: ["1Password"],
-      disabledSites: ["accounts.example.com"],
-    })
-  )
+  const [ready] = restoreMock.mock.calls[0]
+  expect(ensureBootCapabilityMock).not.toHaveBeenCalled()
+  void ready()
   expect(ensureBootCapabilityMock).toHaveBeenCalledWith("selection-toolbar-host")
 })
 
-it("restores manual mode", async () => {
-  getPrefMock.mockImplementation(async (key: string) => {
-    if (key === "selectionToolbar.mode") return "manual"
-    return []
-  })
-  render(<SelectionToolbarRestoreInitializer />)
-
-  await waitFor(() =>
-    expect(startMock).toHaveBeenCalledWith({ mode: "manual", disabledApps: [], disabledSites: [] })
-  )
+it("cancels a restore that is still waiting when it unmounts", () => {
+  const { unmount } = render(<SelectionToolbarRestoreInitializer />)
+  const [, signal] = restoreMock.mock.calls[0] as [unknown, AbortSignal]
+  expect(signal.aborted).toBe(false)
+  unmount()
+  expect(signal.aborted).toBe(true)
 })
 
-it("does not install the native monitor when the feature is disabled", async () => {
-  getPrefMock.mockImplementation(async (key: string) =>
-    key === "selectionToolbar.mode" ? "off" : null
-  )
+it("records why a restore failed", async () => {
+  restoreMock.mockRejectedValue(new Error("permission revoked"))
   render(<SelectionToolbarRestoreInitializer />)
-
-  await waitFor(() => expect(getPrefMock).toHaveBeenCalledTimes(3))
-  expect(startMock).not.toHaveBeenCalled()
+  await waitFor(() =>
+    expect(warnMock).toHaveBeenCalledWith(expect.any(String), {
+      error: "Error: permission revoked",
+    })
+  )
 })

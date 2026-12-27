@@ -2,138 +2,119 @@
  * @jest-environment jsdom
  */
 import { createRef } from "react"
-import { fireEvent, render, screen, within } from "@testing-library/react"
+import { fireEvent, render, screen } from "@testing-library/react"
 
 jest.mock("motion/react", () => jest.requireActual("../../__mocks__/motion-react.js"))
 
-import { SelectionListItem, SelectionListPanel } from "./selection-surface"
+import {
+  SELECTION_GLASS_TINT,
+  SelectionListItem,
+  SelectionListPanel,
+  type SelectionListPanelProps,
+} from "./selection-surface"
 
-function renderPanel(
-  overrides: Partial<React.ComponentProps<typeof SelectionListPanel>> = {},
-  items = ["one", "two", "three"]
-) {
-  const props: React.ComponentProps<typeof SelectionListPanel> = {
-    containerRef: createRef<HTMLElement>(),
-    placement: "above",
-    reduceMotion: false,
-    role: "menu",
-    label: "More",
-    onClose: jest.fn(),
-    children: items.map((item, index) => (
-      <SelectionListItem
-        key={item}
-        role="menuitem"
-        label={item}
-        active={index === 0}
-        onClick={jest.fn()}
-      />
-    )),
-    ...overrides,
-  }
-  return { ...render(<SelectionListPanel {...props} />), props }
+const ROWS = ["One", "Two", "Three"]
+
+function panel(props: Partial<SelectionListPanelProps> = {}, rows: readonly string[] = ROWS) {
+  return (
+    <SelectionListPanel
+      containerRef={createRef<HTMLElement>()}
+      placement="above"
+      reduceMotion={false}
+      label="More"
+      {...props}
+    >
+      {rows.map((label) => (
+        <SelectionListItem key={label} label={label} onClick={jest.fn()} />
+      ))}
+    </SelectionListPanel>
+  )
 }
 
-const rows = () => within(screen.getByRole("menu")).getAllByRole("menuitem")
+const row = (name: string) => screen.getByRole("menuitem", { name })
+const press = (key: string) => fireEvent.keyDown(document.activeElement!, { key })
 
 describe("SelectionListPanel", () => {
   it("hands Rust its own hit rect, so a click inside is not a click away", () => {
     const containerRef = createRef<HTMLElement>()
-    renderPanel({ containerRef })
-    expect(containerRef.current).toContainElement(screen.getByRole("menu"))
-    expect(containerRef.current).not.toBe(screen.getByRole("menu"))
-    expect(containerRef.current!.style.transform).toBe("")
+    render(panel({ containerRef }))
+    expect(containerRef.current).toContainElement(screen.getByRole("menu", { name: "More" }))
   })
 
-  it("lands focus on the row the caller nominated", () => {
-    renderPanel({ focusIndex: 2 })
-    expect(rows()[2]).toHaveFocus()
+  it("lands on the row the caller names, and on the first when there is none", () => {
+    render(panel({ focusIndex: 1 }))
+    expect(row("Two")).toHaveFocus()
   })
 
-  it("moves with the arrow keys and wraps at both ends", () => {
-    renderPanel()
-    const menu = screen.getByRole("menu")
-    expect(rows()[0]).toHaveFocus()
-
-    fireEvent.keyDown(menu, { key: "ArrowDown" })
-    expect(rows()[1]).toHaveFocus()
-    fireEvent.keyDown(menu, { key: "ArrowUp" })
-    expect(rows()[0]).toHaveFocus()
-    fireEvent.keyDown(menu, { key: "ArrowUp" })
-    expect(rows()[2]).toHaveFocus()
-    fireEvent.keyDown(menu, { key: "ArrowDown" })
-    expect(rows()[0]).toHaveFocus()
+  it("lands again when it turns a page, and not when it only re-renders", () => {
+    const { rerender } = render(panel({ pageKey: "a" }))
+    press("End")
+    rerender(panel({ pageKey: "a", focusIndex: 1 }))
+    expect(row("Three")).toHaveFocus()
+    rerender(panel({ pageKey: "b", focusIndex: 1 }, ["Back", "Improve"]))
+    expect(row("Improve")).toHaveFocus()
   })
 
-  it("jumps to the ends with Home and End", () => {
-    renderPanel()
-    const menu = screen.getByRole("menu")
-    fireEvent.keyDown(menu, { key: "End" })
-    expect(rows()[2]).toHaveFocus()
-    fireEvent.keyDown(menu, { key: "Home" })
-    expect(rows()[0]).toHaveFocus()
+  it.each([
+    ["ArrowDown", "Two"],
+    ["ArrowUp", "Three"],
+    ["End", "Three"],
+    ["Home", "One"],
+  ])("moves with %s and wraps", (key, name) => {
+    render(panel())
+    press(key)
+    expect(row(name)).toHaveFocus()
   })
 
-  it("closes on Escape and leaves every other key to the browser", () => {
-    const onClose = jest.fn()
-    renderPanel({ onClose })
-    const menu = screen.getByRole("menu")
-    fireEvent.keyDown(menu, { key: "a" })
-    expect(onClose).not.toHaveBeenCalled()
-    fireEvent.keyDown(menu, { key: "Escape" })
-    expect(onClose).toHaveBeenCalledTimes(1)
+  it("keeps its one tab stop on the row that has the focus (ST43)", () => {
+    render(panel())
+    press("ArrowDown")
+    const stops = screen.getAllByRole("menuitem").filter((item) => item.tabIndex === 0)
+    expect(stops).toEqual([row("Two")])
   })
 
-  it("exposes exactly one tab stop, so Tab leaves the list", () => {
-    renderPanel()
-    expect(rows().filter((row) => row.getAttribute("tabindex") === "0")).toHaveLength(1)
+  it("leaves every other key to the browser, Escape to the view", () => {
+    render(panel())
+    for (const key of ["Escape", "a", "Tab"]) {
+      expect(press(key)).toBe(true)
+      expect(row("One")).toHaveFocus()
+    }
   })
 
-  /**
-   * The native window is sized from a content signature assembled by the view,
-   * and the view cannot see a submenu open inside this component. Without the
-   * callback the second page is drawn into a window measured for the first and
-   * cropped by `overflow: hidden`.
-   */
-  it("asks for a fresh measurement whenever it turns a page", () => {
-    const onResize = jest.fn()
-    const { rerender, props } = renderPanel({ onResize, pageKey: "root" })
-    expect(onResize).toHaveBeenCalledTimes(1)
-
-    rerender(<SelectionListPanel {...props} onResize={onResize} pageKey="cognia:rewrite" />)
-    expect(onResize).toHaveBeenCalledTimes(2)
-  })
-
-  /**
-   * `[data-surface-layer]` in globals.css is unlayered and Tailwind's
-   * arbitrary-property utilities are not, so the tint cannot be a class here.
-   * It has to reach the element as an inline custom property or the tier paints
-   * the overlay opaque over the user's desktop.
-   */
   it("declares the tier and carries its glass tint inline", () => {
-    renderPanel()
+    render(panel())
     const menu = screen.getByRole("menu")
     expect(menu).toHaveAttribute("data-surface-layer", "overlay")
-    expect(menu.style.getPropertyValue("--surface-bg")).toContain("color-mix")
+    expect(menu.style.getPropertyValue("--surface-bg")).toBe(
+      (SELECTION_GLASS_TINT as Record<string, string>)["--surface-bg"]
+    )
   })
 })
 
 describe("SelectionListItem", () => {
-  it("marks the chosen option for assistive tech", () => {
-    render(<SelectionListItem role="option" label="Japanese" selected active onClick={jest.fn()} />)
-    const option = screen.getByRole("option", { name: "Japanese" })
-    expect(option).toHaveAttribute("aria-selected", "true")
-    expect(option).toHaveAttribute("tabindex", "0")
+  it("is a command unless it is one of several values", () => {
+    render(
+      <>
+        <SelectionListItem label="Search" onClick={jest.fn()} />
+        <SelectionListItem label="English" selected onClick={jest.fn()} />
+        <SelectionListItem label="Japanese" selected={false} onClick={jest.fn()} />
+      </>
+    )
+    expect(row("Search")).not.toHaveAttribute("aria-checked")
+    expect(screen.getByRole("menuitemradio", { name: "English" })).toBeChecked()
+    expect(screen.getByRole("menuitemradio", { name: "Japanese" })).not.toBeChecked()
   })
 
-  it("leaves aria-selected off a command row, where it would be meaningless", () => {
-    render(<SelectionListItem role="menuitem" label="Rewrite" onClick={jest.fn()} />)
-    expect(screen.getByRole("menuitem", { name: "Rewrite" })).not.toHaveAttribute("aria-selected")
+  it("says what it opens and where it leads", () => {
+    render(<SelectionListItem label="Rewrite" description="Runs now" hasMenu onClick={jest.fn()} />)
+    expect(row("Rewrite")).toHaveAttribute("aria-haspopup", "menu")
+    expect(row("Rewrite")).toHaveAccessibleDescription("Runs now")
   })
 
   it("fires once per click", () => {
     const onClick = jest.fn()
-    render(<SelectionListItem role="menuitem" label="Rewrite" onClick={onClick} />)
-    fireEvent.click(screen.getByRole("menuitem", { name: "Rewrite" }))
+    render(<SelectionListItem label="Search" onClick={onClick} />)
+    fireEvent.click(row("Search"))
     expect(onClick).toHaveBeenCalledTimes(1)
   })
 })

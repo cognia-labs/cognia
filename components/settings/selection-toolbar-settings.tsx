@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { useLocale, useTranslations } from "next-intl"
 import { toast } from "sonner"
 import { ScanTextIcon } from "lucide-react"
@@ -17,14 +17,7 @@ import {
 import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
 import {
-  SELECTION_TOOLBAR_DISABLED_APPS_PREF,
-  SELECTION_TOOLBAR_DISABLED_SITES_PREF,
-  SELECTION_TOOLBAR_MODE_PREF,
   getSelectionToolbarStatus,
-  repairSelectionToolbarPermission,
-  startSelectionToolbar,
-  stopSelectionToolbar,
-  type SelectionPermissionProbeState,
   type SelectionToolbarStatus,
 } from "@/lib/tauri/selection-toolbar"
 import {
@@ -42,175 +35,271 @@ import {
   type SearchEngineId,
 } from "@/lib/selection/search-engines"
 import {
-  parseSelectionToolbarMode,
-  normalizeHostnameRules,
+  parseAppRules,
+  parseHostnameRules,
   type SelectionToolbarMode,
 } from "@/lib/selection/preferences"
-import { getPref, setPref } from "@/lib/tauri/store"
+import {
+  readSelectionToolbarPreferences,
+  saveSelectionToolbarExclusions,
+  SelectionToolbarChangeError,
+  setSelectionToolbarMode,
+  type SelectionToolbarPreferences,
+} from "@/lib/selection/toolbar-lifecycle"
+import { readPref, writePref } from "@/lib/tauri/store"
 import { SelectionActionManager } from "./selection-action-manager"
+import { SelectionToolbarHealth } from "./selection-toolbar-health"
 
-function normalizeDisabledApps(value: string): string[] {
-  return Array.from(
-    new Set(
-      value
-        .split("\n")
-        .map((app) => app.trim())
-        .filter(Boolean)
-    )
-  )
+interface LoadedSettings extends SelectionToolbarPreferences {
+  translateLocale: TargetLocale
+  contextualEnabled: boolean
+  searchEngine: SearchEngineId
+}
+
+type Exclusion = "disabledApps" | "disabledSites"
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+async function readSettings(locale: string): Promise<LoadedSettings> {
+  const [toolbar, translateLocale, contextual, searchEngine] = await Promise.all([
+    readSelectionToolbarPreferences(),
+    readPref(SELECTION_TRANSLATE_LOCALE_PREF),
+    readPref(SELECTION_CONTEXTUAL_ACTIONS_PREF),
+    readPref(SELECTION_SEARCH_ENGINE_PREF),
+  ])
+  return {
+    ...toolbar,
+    translateLocale: TARGET_LOCALES.includes(translateLocale as TargetLocale)
+      ? (translateLocale as TargetLocale)
+      : initialTargetLocale(locale),
+    contextualEnabled: contextual !== false,
+    searchEngine: isSearchEngineId(searchEngine) ? searchEngine : defaultSearchEngine(locale),
+  }
 }
 
 export function SelectionToolbarSettings() {
   const t = useTranslations("settings.desktop.selectionToolbar")
-  const tToolbar = useTranslations("selectionToolbar")
   const locale = useLocale()
-  const [enabled, setEnabled] = useState(false)
-  const [mode, setMode] = useState<SelectionToolbarMode>("off")
-  const [disabledAppsText, setDisabledAppsText] = useState("")
-  const [disabledSitesText, setDisabledSitesText] = useState("")
-  const [translateLocale, setTranslateLocale] = useState<TargetLocale>(() =>
-    initialTargetLocale(locale)
-  )
-  const [loaded, setLoaded] = useState(false)
-  const [contextualEnabled, setContextualEnabled] = useState(true)
-  const [searchEngine, setSearchEngine] = useState<SearchEngineId>(() =>
-    defaultSearchEngine(locale)
-  )
+  const [settings, setSettings] = useState<LoadedSettings | null>(null)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [attempt, setAttempt] = useState(0)
   const [status, setStatus] = useState<SelectionToolbarStatus | null>(null)
+  const [statusError, setStatusError] = useState<string | null>(null)
+
+  const refreshStatus = useCallback(
+    () =>
+      getSelectionToolbarStatus().then(
+        (next) => {
+          setStatus(next)
+          setStatusError(null)
+        },
+        (error) => setStatusError(errorText(error))
+      ),
+    []
+  )
 
   useEffect(() => {
     let alive = true
-    void Promise.all([
-      getPref<unknown>(SELECTION_TOOLBAR_MODE_PREF),
-      getPref<string[]>(SELECTION_TOOLBAR_DISABLED_APPS_PREF),
-      getPref<string[]>(SELECTION_TOOLBAR_DISABLED_SITES_PREF),
-      getPref<string>(SELECTION_TRANSLATE_LOCALE_PREF),
-      getPref<boolean>(SELECTION_CONTEXTUAL_ACTIONS_PREF),
-      getPref<string>(SELECTION_SEARCH_ENGINE_PREF),
-      getSelectionToolbarStatus(),
-    ]).then(
-      ([
-        savedMode,
-        disabledApps,
-        disabledSites,
-        savedTranslateLocale,
-        savedContextual,
-        savedSearchEngine,
-        liveStatus,
-      ]) => {
+    readSettings(locale).then(
+      (next) => {
         if (!alive) return
-        const nextMode = parseSelectionToolbarMode(savedMode)
-        setMode(nextMode)
-        setEnabled(nextMode !== "off")
-        setDisabledAppsText(Array.isArray(disabledApps) ? disabledApps.join("\n") : "")
-        setDisabledSitesText(Array.isArray(disabledSites) ? disabledSites.join("\n") : "")
-        if (TARGET_LOCALES.includes(savedTranslateLocale as TargetLocale)) {
-          setTranslateLocale(savedTranslateLocale as TargetLocale)
-        }
-        setContextualEnabled(savedContextual !== false)
-        if (isSearchEngineId(savedSearchEngine)) setSearchEngine(savedSearchEngine)
-        setStatus(liveStatus)
-        setLoaded(true)
+        setSettings(next)
+        setLoadError(null)
+      },
+      (error) => {
+        if (alive) setLoadError(errorText(error))
       }
     )
     return () => {
       alive = false
     }
-  }, [])
+  }, [attempt, locale])
 
-  const chooseTranslateLocale = async (next: TargetLocale) => {
-    setTranslateLocale(next)
-    await setPref(SELECTION_TRANSLATE_LOCALE_PREF, next)
-  }
-
-  const applyMode = async (nextMode: SelectionToolbarMode) => {
-    const disabledApps = normalizeDisabledApps(disabledAppsText)
-    const disabledSites = normalizeHostnameRules(disabledSitesText.split("\n"))
-    try {
-      if (nextMode !== "off") {
-        setStatus(await startSelectionToolbar({ mode: nextMode, disabledApps, disabledSites }))
-      } else {
-        setStatus(await stopSelectionToolbar())
-      }
-      setMode(nextMode)
-      setEnabled(nextMode !== "off")
-      await setPref(SELECTION_TOOLBAR_MODE_PREF, nextMode)
-    } catch (error) {
-      // Which way to fail depends on which call failed.
-      //
-      // A failed START never began capturing, so "off" is the truth and
-      // persisting it is right. A failed STOP is the opposite: the native
-      // monitor and the global chords are still live. Recording "off" there
-      // would tell the user that system-wide text capture is disabled while it
-      // keeps running, and the next launch would not even try to stop it. So
-      // the control stays on, and the user is told the stop did not take.
-      const stopFailed = nextMode === "off"
-      const persistedMode = stopFailed ? mode : "off"
-      setMode(persistedMode)
-      setEnabled(persistedMode !== "off")
-      await setPref(SELECTION_TOOLBAR_MODE_PREF, persistedMode)
-      toast.error(t(stopFailed ? "disableFailed" : "enableFailed"), {
-        description: error instanceof Error ? error.message : String(error),
-      })
-    }
-  }
-
-  const handleToggle = (next: boolean) => applyMode(next ? "automatic" : "off")
-
-  const saveExclusions = async () => {
-    const disabledApps = normalizeDisabledApps(disabledAppsText)
-    const disabledSites = normalizeHostnameRules(disabledSitesText.split("\n"))
-    setDisabledAppsText(disabledApps.join("\n"))
-    setDisabledSitesText(disabledSites.join("\n"))
-    await Promise.all([
-      setPref(SELECTION_TOOLBAR_DISABLED_APPS_PREF, disabledApps),
-      setPref(SELECTION_TOOLBAR_DISABLED_SITES_PREF, disabledSites),
-    ])
-    if (!enabled) return
-    try {
-      setStatus(
-        await startSelectionToolbar({
-          mode: mode === "off" ? "automatic" : mode,
-          disabledApps,
-          disabledSites,
-        })
-      )
-    } catch (error) {
-      toast.error(t("enableFailed"), {
-        description: error instanceof Error ? error.message : String(error),
-      })
-    }
-  }
-
-  const refreshStatus = async () => setStatus(await getSelectionToolbarStatus())
-
-  const chooseContextual = async (next: boolean) => {
-    setContextualEnabled(next)
-    await setPref(SELECTION_CONTEXTUAL_ACTIONS_PREF, next)
-  }
-
-  const chooseSearchEngine = async (next: SearchEngineId) => {
-    setSearchEngine(next)
-    await setPref(SELECTION_SEARCH_ENGINE_PREF, next)
-  }
-
-  const probeLabel = (value: SelectionPermissionProbeState) => t(`probes.${value}` as never)
+  // Permissions are granted in the system settings, so look again on return.
+  useEffect(() => {
+    void refreshStatus()
+    const onFocus = () => void refreshStatus()
+    window.addEventListener("focus", onFocus)
+    return () => window.removeEventListener("focus", onFocus)
+  }, [refreshStatus])
 
   return (
     <section className="space-y-3 rounded-md border p-4">
-      <div className="flex items-start justify-between gap-4">
-        <div className="space-y-1">
-          <Label className="flex items-center gap-2 text-sm">
-            <ScanTextIcon className="size-3.5" />
-            {t("title")}
-          </Label>
-          <p className="text-xs text-muted-foreground">{t("description")}</p>
-          <p className="text-xs text-muted-foreground">{t("rememberScopeHint")}</p>
-        </div>
+      <div className="space-y-1">
+        <Label className="flex items-center gap-2 text-sm">
+          <ScanTextIcon className="size-3.5" />
+          {t("title")}
+        </Label>
+        <p className="text-xs text-muted-foreground">{t("description")}</p>
+        <p className="text-xs text-muted-foreground">{t("rememberScopeHint")}</p>
+      </div>
+      {statusError ? (
+        <LoadFailure
+          message={t("statusFailed", { reason: statusError })}
+          onRetry={() => void refreshStatus()}
+        />
+      ) : null}
+      {loadError ? (
+        <LoadFailure
+          message={t("loadFailed", { reason: loadError })}
+          onRetry={() => setAttempt((current) => current + 1)}
+        />
+      ) : settings ? (
+        <SelectionToolbarForm
+          initial={settings}
+          status={status}
+          onStatus={setStatus}
+          refreshStatus={refreshStatus}
+        />
+      ) : null}
+      <SelectionActionManager replaceAvailable={status?.replaceAvailable ?? false} />
+    </section>
+  )
+}
+
+function LoadFailure({ message, onRetry }: { message: string; onRetry: () => void }) {
+  const t = useTranslations("settings.desktop.selectionToolbar")
+  return (
+    <div role="alert" className="flex items-center justify-between gap-3 text-xs text-destructive">
+      <span>{message}</span>
+      <Button type="button" size="sm" variant="outline" onClick={onRetry}>
+        {t("retry")}
+      </Button>
+    </div>
+  )
+}
+
+function SelectionToolbarForm({
+  initial,
+  status,
+  onStatus,
+  refreshStatus,
+}: {
+  initial: LoadedSettings
+  status: SelectionToolbarStatus | null
+  onStatus: (status: SelectionToolbarStatus) => void
+  refreshStatus: () => Promise<void>
+}) {
+  const t = useTranslations("settings.desktop.selectionToolbar")
+  const tToolbar = useTranslations("selectionToolbar")
+  /** What is saved. The two textareas hold drafts until their own button saves them. */
+  const [saved, setSaved] = useState(initial)
+  const [drafts, setDrafts] = useState<Record<Exclusion, string>>({
+    disabledApps: initial.disabledApps.join("\n"),
+    disabledSites: initial.disabledSites.join("\n"),
+  })
+  const [rejectedSites, setRejectedSites] = useState<string[]>([])
+  const [busy, setBusy] = useState(false)
+  const latestChange = useRef(0)
+  const unsupported = status?.supported === false
+
+  const changeMode = async (mode: SelectionToolbarMode) => {
+    const change = ++latestChange.current
+    const previous = saved
+    setSaved((current) => ({
+      ...current,
+      mode,
+      activeMode: mode === "off" ? current.activeMode : mode,
+    }))
+    setBusy(true)
+    try {
+      const next = await setSelectionToolbarMode(mode)
+      if (next) onStatus(next)
+    } catch (error) {
+      const step = error instanceof SelectionToolbarChangeError ? error.step : "start"
+      // Nothing was started when the choice could not be saved. A choice that
+      // was saved stays: the status below says the app is not following it.
+      if (step === "save" && mode !== "off" && change === latestChange.current) {
+        setSaved((current) => ({
+          ...current,
+          mode: previous.mode,
+          activeMode: previous.activeMode,
+        }))
+      }
+      const failure =
+        step === "save"
+          ? mode === "off"
+            ? "offNotSaved"
+            : "saveFailed"
+          : step === "stop"
+            ? "disableFailed"
+            : "enableFailed"
+      toast.error(t(failure), { description: errorText(error) })
+      await refreshStatus()
+    } finally {
+      if (change === latestChange.current) setBusy(false)
+    }
+  }
+
+  const saveExclusions = async (kind: Exclusion, rules: string[]): Promise<boolean> => {
+    try {
+      const next = await saveSelectionToolbarExclusions({ [kind]: rules })
+      setSaved((current) => ({ ...current, [kind]: rules }))
+      if (next) onStatus(next)
+      return true
+    } catch (error) {
+      const notSaved = error instanceof SelectionToolbarChangeError && error.step === "save"
+      if (!notSaved) setSaved((current) => ({ ...current, [kind]: rules }))
+      toast.error(t(notSaved ? "saveFailed" : "enableFailed"), { description: errorText(error) })
+      await refreshStatus()
+      return !notSaved
+    }
+  }
+
+  const saveApps = async () => {
+    const apps = parseAppRules(drafts.disabledApps.split("\n"))
+    if (await saveExclusions("disabledApps", apps)) {
+      setDrafts((current) => ({ ...current, disabledApps: apps.join("\n") }))
+    }
+  }
+
+  const saveSites = async () => {
+    const { rules, rejected } = parseHostnameRules(drafts.disabledSites.split("\n"))
+    if (await saveExclusions("disabledSites", rules)) {
+      // Lines that cannot be enforced stay in the box so they can be corrected.
+      setDrafts((current) => ({ ...current, disabledSites: [...rules, ...rejected].join("\n") }))
+    }
+    setRejectedSites(rejected)
+  }
+
+  /** Works from the saved list, so an unfinished draft is not saved along with it. */
+  const excludeApp = async (app: string) => {
+    if (!(await saveExclusions("disabledApps", parseAppRules([...saved.disabledApps, app])))) return
+    setDrafts((current) => ({
+      ...current,
+      disabledApps: parseAppRules([...current.disabledApps.split("\n"), app]).join("\n"),
+    }))
+  }
+
+  const saveChoice = async <Key extends "translateLocale" | "contextualEnabled" | "searchEngine">(
+    key: Key,
+    pref: string,
+    value: LoadedSettings[Key]
+  ) => {
+    const previous = saved[key]
+    setSaved((current) => ({ ...current, [key]: value }))
+    try {
+      await writePref(pref, value)
+    } catch (error) {
+      setSaved((current) => (current[key] === value ? { ...current, [key]: previous } : current))
+      toast.error(t("saveFailed"), { description: errorText(error) })
+    }
+  }
+
+  const dirty = (kind: Exclusion) => drafts[kind].trim() !== saved[kind].join("\n")
+
+  return (
+    <>
+      <div className="flex items-center justify-between gap-4">
+        <p className="text-xs text-muted-foreground">
+          {unsupported ? t("states.unsupported") : t("toggleHint")}
+        </p>
         <Switch
-          checked={enabled}
-          disabled={!loaded}
-          onCheckedChange={(next) => void handleToggle(next)}
+          checked={saved.mode !== "off"}
+          disabled={unsupported}
+          onCheckedChange={(next) => void changeMode(next ? saved.activeMode : "off")}
           aria-label={t("toggle")}
         />
       </div>
@@ -219,9 +308,9 @@ export function SelectionToolbarSettings() {
           {t("mode")}
         </Label>
         <Select
-          value={mode}
-          disabled={!loaded}
-          onValueChange={(next) => void applyMode(next as SelectionToolbarMode)}
+          value={saved.mode}
+          disabled={unsupported}
+          onValueChange={(next) => void changeMode(next as SelectionToolbarMode)}
         >
           <SelectTrigger
             id="selection-toolbar-mode"
@@ -239,18 +328,19 @@ export function SelectionToolbarSettings() {
         </Select>
         <p className="text-xs text-muted-foreground">{t("modeHint")}</p>
       </div>
-      {/*
-        The toolbar itself persists this pref, but until now the only way to
-        change it was the floating capsule — which disappears after ten seconds.
-      */}
       <div className="space-y-2 border-t pt-3">
         <Label htmlFor="selection-toolbar-translate-locale" className="text-xs">
           {t("translateLanguage")}
         </Label>
         <Select
-          value={translateLocale}
-          disabled={!loaded}
-          onValueChange={(next) => void chooseTranslateLocale(next as TargetLocale)}
+          value={saved.translateLocale}
+          onValueChange={(next) =>
+            void saveChoice(
+              "translateLocale",
+              SELECTION_TRANSLATE_LOCALE_PREF,
+              next as TargetLocale
+            )
+          }
         >
           <SelectTrigger
             aria-label={t("translateLanguage")}
@@ -263,7 +353,7 @@ export function SelectionToolbarSettings() {
           <SelectContent>
             {TARGET_LOCALES.map((target) => (
               <SelectItem key={target} value={target}>
-                {tToolbar(`languages.${target}` as never)}
+                {tToolbar(`languages.${target}`)}
               </SelectItem>
             ))}
           </SelectContent>
@@ -277,9 +367,10 @@ export function SelectionToolbarSettings() {
             <p className="text-xs text-muted-foreground">{t("contextualActionsHint")}</p>
           </div>
           <Switch
-            checked={contextualEnabled}
-            disabled={!loaded}
-            onCheckedChange={(next) => void chooseContextual(next)}
+            checked={saved.contextualEnabled}
+            onCheckedChange={(next) =>
+              void saveChoice("contextualEnabled", SELECTION_CONTEXTUAL_ACTIONS_PREF, next)
+            }
             aria-label={t("contextualActions")}
           />
         </div>
@@ -288,9 +379,10 @@ export function SelectionToolbarSettings() {
             {t("searchEngine")}
           </Label>
           <Select
-            value={searchEngine}
-            disabled={!loaded}
-            onValueChange={(next) => void chooseSearchEngine(next as SearchEngineId)}
+            value={saved.searchEngine}
+            onValueChange={(next) =>
+              void saveChoice("searchEngine", SELECTION_SEARCH_ENGINE_PREF, next as SearchEngineId)
+            }
           >
             <SelectTrigger
               aria-label={t("searchEngine")}
@@ -303,90 +395,113 @@ export function SelectionToolbarSettings() {
             <SelectContent>
               {SEARCH_ENGINES.map((engine) => (
                 <SelectItem key={engine} value={engine}>
-                  {t(`searchEngines.${engine}` as never)}
+                  {t(`searchEngines.${engine}`)}
                 </SelectItem>
               ))}
             </SelectContent>
           </Select>
         </div>
       </div>
-      <div className="space-y-2 border-t pt-3">
-        <Label htmlFor="selection-toolbar-disabled-apps" className="text-xs">
-          {t("disabledApps")}
-        </Label>
-        <Textarea
-          id="selection-toolbar-disabled-apps"
-          value={disabledAppsText}
-          onChange={(event) => setDisabledAppsText(event.target.value)}
-          placeholder={t("disabledAppsPlaceholder")}
-          className="min-h-20 text-xs"
-        />
-        <div className="flex items-center justify-between gap-3">
-          <p className="text-xs text-muted-foreground">{t("disabledAppsHint")}</p>
-          <Button type="button" size="sm" variant="outline" onClick={() => void saveExclusions()}>
-            {t("saveDisabledApps")}
-          </Button>
-        </div>
-      </div>
-      <div className="space-y-2 border-t pt-3">
-        <Label htmlFor="selection-toolbar-disabled-sites" className="text-xs">
-          {t("disabledSites")}
-        </Label>
-        <Textarea
-          id="selection-toolbar-disabled-sites"
-          value={disabledSitesText}
-          onChange={(event) => setDisabledSitesText(event.target.value)}
-          placeholder={t("disabledSitesPlaceholder")}
-          className="min-h-20 text-xs"
-        />
-        <div className="flex items-center justify-between gap-3">
-          <p className="text-xs text-muted-foreground">{t("disabledSitesHint")}</p>
-          <Button type="button" size="sm" variant="outline" onClick={() => void saveExclusions()}>
-            {t("saveDisabledSites")}
-          </Button>
-        </div>
-      </div>
+      <ExclusionField
+        id="selection-toolbar-disabled-apps"
+        label={t("disabledApps")}
+        placeholder={t("disabledAppsPlaceholder")}
+        hint={t("disabledAppsHint")}
+        saveLabel={t("saveDisabledApps")}
+        value={drafts.disabledApps}
+        unsaved={dirty("disabledApps")}
+        onChange={(value) => setDrafts((current) => ({ ...current, disabledApps: value }))}
+        onSave={() => void saveApps()}
+      />
+      <ExclusionField
+        id="selection-toolbar-disabled-sites"
+        label={t("disabledSites")}
+        placeholder={t("disabledSitesPlaceholder")}
+        hint={t("disabledSitesHint")}
+        saveLabel={t("saveDisabledSites")}
+        value={drafts.disabledSites}
+        unsaved={rejectedSites.length === 0 && dirty("disabledSites")}
+        rejected={rejectedSites}
+        onChange={(value) => {
+          setRejectedSites([])
+          setDrafts((current) => ({ ...current, disabledSites: value }))
+        }}
+        onSave={() => void saveSites()}
+      />
       {status ? (
-        <div className="space-y-2 border-t pt-3">
-          <div className="flex items-center justify-between gap-3">
-            <Label className="text-xs">{t("health")}</Label>
-            <Button type="button" size="sm" variant="ghost" onClick={() => void refreshStatus()}>
-              {t("refreshStatus")}
-            </Button>
-          </div>
-          {(["accessibility", "inputMonitoring", "screenRecording", "uia"] as const).map(
-            (permission) => (
-              <div key={permission} className="flex items-center justify-between gap-3 text-xs">
-                <span>{t(`permissions.${permission}` as never)}</span>
-                <div className="flex items-center gap-2">
-                  <span className="text-muted-foreground">{probeLabel(status[permission])}</span>
-                  {status[permission] === "missing" && permission !== "uia" ? (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      onClick={() => void repairSelectionToolbarPermission(permission)}
-                    >
-                      {t("openSettings")}
-                    </Button>
-                  ) : null}
-                </div>
-              </div>
-            )
-          )}
-          <p className="text-xs text-muted-foreground">
-            {status.ocrAvailable ? t("ocrAvailable") : t("ocrUnavailable")}
-          </p>
-          <div className="flex items-center justify-between gap-3 text-xs">
-            <span>{t("shortcutScope")}</span>
-            <span className="text-muted-foreground">
-              {status.shortcutActivationActive ? t("shortcutActive") : t("shortcutInactive")}
-            </span>
-          </div>
+        <SelectionToolbarHealth
+          mode={saved.mode}
+          status={status}
+          busy={busy}
+          onRefresh={() => void refreshStatus()}
+          onReapply={() => void changeMode(saved.mode)}
+          onExcludeApp={(app) => void excludeApp(app)}
+        />
+      ) : null}
+    </>
+  )
+}
+
+function ExclusionField({
+  id,
+  label,
+  placeholder,
+  hint,
+  saveLabel,
+  value,
+  unsaved,
+  rejected = [],
+  onChange,
+  onSave,
+}: {
+  id: string
+  label: string
+  placeholder: string
+  hint: string
+  saveLabel: string
+  value: string
+  unsaved: boolean
+  rejected?: readonly string[]
+  onChange: (value: string) => void
+  onSave: () => void
+}) {
+  const t = useTranslations("settings.desktop.selectionToolbar")
+  return (
+    <div className="space-y-2 border-t pt-3">
+      <Label htmlFor={id} className="text-xs">
+        {label}
+      </Label>
+      <Textarea
+        id={id}
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        placeholder={placeholder}
+        aria-invalid={rejected.length > 0}
+        aria-describedby={rejected.length > 0 ? `${id}-rejected` : undefined}
+        className="min-h-20 text-xs"
+      />
+      {rejected.length > 0 ? (
+        <div id={`${id}-rejected`} role="alert" className="text-xs text-destructive">
+          <p>{t("rejectedSites")}</p>
+          <ul className="list-disc pl-4">
+            {rejected.map((line) => (
+              <li key={line} className="break-all">
+                {line}
+              </li>
+            ))}
+          </ul>
         </div>
       ) : null}
-      <SelectionActionManager replaceAvailable={status?.replaceAvailable ?? false} />
-    </section>
+      <div className="flex items-center justify-between gap-3">
+        <p className="text-xs text-muted-foreground">
+          {hint}
+          {unsaved ? <span className="block text-foreground">{t("unsaved")}</span> : null}
+        </p>
+        <Button type="button" size="sm" variant="outline" onClick={onSave}>
+          {saveLabel}
+        </Button>
+      </div>
+    </div>
   )
 }
 

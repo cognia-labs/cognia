@@ -132,9 +132,10 @@ export function useComposerDraftLifecycle(input: ComposerDraftLifecycleInput) {
   // Subscribed (not just read at send) so the save effect below re-fires when
   // a chip is staged or removed — the chips are part of the draft now.
   const draftContextSelections = useComposerContextSelections(sessionId)
-  const pendingComposerIntent = useComposerIntentStore((state) =>
-    sessionId ? state.pendingBySession[sessionId] : undefined
-  )
+  // The welcome composer has no conversation yet; its draft has a key of its
+  // own so a first question survives a reload too.
+  const draftKey = sessionId ?? HOME_COMPOSER_DRAFT_KEY
+  const pendingComposerIntent = useComposerIntentStore((state) => state.pendingBySession[draftKey])
   const consumeComposerIntent = useComposerIntentStore((state) => state.consume)
   // See `restoredAttachments` above: only the ones we could not bring back.
   const tDraft = useTranslations("chat.composer.draftRestore")
@@ -146,9 +147,6 @@ export function useComposerDraftLifecycle(input: ComposerDraftLifecycleInput) {
     tDraftRef.current = tDraft
   }, [tDraft])
 
-  // The welcome composer has no conversation yet; its draft has a key of its
-  // own so a first question survives a reload too.
-  const draftKey = sessionId ?? HOME_COMPOSER_DRAFT_KEY
   // The draft we last reset the box for. A ref (not state) so it can't race
   // the async draft load below.
   const clearedForRef = useRef<string | null>(null)
@@ -356,8 +354,8 @@ export function useComposerDraftLifecycle(input: ComposerDraftLifecycleInput) {
   // hydrating, otherwise the async draft read can overwrite the inserted stock
   // instruction. Ask has no stock prompt and only focuses the textarea.
   useEffect(() => {
-    if (!sessionId || !pendingComposerIntent || isComposing) return
-    if (persistDrafts && draftHydratedFor !== sessionId) return
+    if (!pendingComposerIntent || isComposing) return
+    if (persistDrafts && draftHydratedFor !== draftKey) return
     if (
       pendingComposerIntent.waitForEmpty &&
       (textValue || attachments.files.length || turnInFlight || followUpInFlight)
@@ -371,7 +369,7 @@ export function useComposerDraftLifecycle(input: ComposerDraftLifecycleInput) {
       (turnInFlight || followUpInFlight || isolatedPrepInFlightRef.current)
     )
       return
-    const intent = consumeComposerIntent(sessionId, pendingComposerIntent.candidateId)
+    const intent = consumeComposerIntent(draftKey, pendingComposerIntent.candidateId)
     if (!intent) return
     if (
       intent.externalSession &&
@@ -396,7 +394,7 @@ export function useComposerDraftLifecycle(input: ComposerDraftLifecycleInput) {
         })
           .then((files) => {
             if (intentSessionRef.current !== identity) {
-              useComposerIntentStore.getState().stage(sessionId, intent)
+              useComposerIntentStore.getState().stage(draftKey, intent)
               return
             }
             return submit({
@@ -427,6 +425,8 @@ export function useComposerDraftLifecycle(input: ComposerDraftLifecycleInput) {
       textInput.setInput(merged)
     }
     for (const ref of intent.citations ?? []) useChatStore.getState().addCitedRef(ref, sessionId)
+    for (const selection of intent.contextSelections ?? [])
+      useChatStore.getState().addContextSelection(selection, sessionId)
     if (intent.images?.length) {
       const identity = intentIdentity
       void attachmentToFiles({
@@ -440,7 +440,7 @@ export function useComposerDraftLifecycle(input: ComposerDraftLifecycleInput) {
           const isCurrent = () => intentSessionRef.current === identity
           const accepted = await acceptFiles(files, { isCurrent })
           if (!isCurrent() && accepted.length === 0) {
-            useComposerIntentStore.getState().stage(sessionId, {
+            useComposerIntentStore.getState().stage(draftKey, {
               ...intent,
               candidateId: `${intent.candidateId}:attachments`,
               prompt: null,
@@ -466,6 +466,7 @@ export function useComposerDraftLifecycle(input: ComposerDraftLifecycleInput) {
     draftHydratedFor,
     pendingComposerIntent,
     persistDrafts,
+    draftKey,
     sessionId,
     textValue,
     attachments.files.length,

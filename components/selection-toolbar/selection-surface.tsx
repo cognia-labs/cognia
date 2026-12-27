@@ -3,13 +3,10 @@
 /**
  * Shared chrome for every floating piece of the selection toolbar.
  *
- * The capsule, the language list, the More menu and the result sheet are four
- * separate surfaces stacked over an arbitrary desktop, and each one used to
- * hand-roll the same four decisions: tint, blur, border, shadow. They drifted.
- * `bg-popover/95` in two places, `/98` in a third, `shadow-xl` against
- * `shadow-2xl`, `rounded-xl` against `rounded-2xl` against `rounded-full`. Over
- * a moving background that reads as four unrelated widgets rather than as one
- * toolbar.
+ * The capsule, its menus and the two cards are separate surfaces stacked over
+ * an arbitrary desktop. Hand-rolling tint, blur, border and shadow in each let
+ * them drift apart, and over a moving background that reads as unrelated
+ * widgets rather than as one toolbar.
  *
  * So the tint is declared once here, and the geometry goes through
  * `components/surface/surface.tsx`, which owns the tier, radius and elevation
@@ -20,10 +17,11 @@
  * radius and elevation axes working, so a squared pack squares the toolbar too.
  */
 
-import { useCallback, useEffect, useRef } from "react"
+import { useEffect, useId, useRef } from "react"
 import { motion } from "motion/react"
 
 import { Surface } from "@/components/surface/surface"
+import { useStableCallback } from "@/hooks/ui/use-stable-callback"
 import { cn } from "@/lib/utils"
 import { MOBILE_DURATION, MOBILE_EASE } from "@/lib/ui/motion"
 import type { SelectionToolbarPlacement } from "@/lib/tauri/selection-toolbar"
@@ -73,107 +71,77 @@ export interface SelectionListPanelProps {
   containerRef: React.RefObject<HTMLElement | null>
   placement: SelectionToolbarPlacement
   reduceMotion: boolean
-  /** `listbox` picks one value, `menu` fires one command. */
-  role: "listbox" | "menu"
   label: string
-  onClose: () => void
   /** Item to land focus on when the panel opens or turns a page. */
   focusIndex?: number
-  /**
-   * Identity of the page currently shown. Changing it re-runs focus placement
-   * and asks for a fresh measurement, because a submenu is a different height
-   * and nothing outside this component can see that navigation happen.
-   */
+  /** Identity of the page shown. Changing it places the focus again. */
   pageKey?: string
-  /** Stable callback, invoked after every page change. */
-  onResize?: () => void
   className?: string
   children: React.ReactNode
 }
 
 /**
- * A focus-managed floating list.
+ * Move focus along a row or a column of controls, wrapping at both ends.
+ * Returns whether the key was one of these, so the caller can leave the rest.
+ */
+export function moveRovingFocus(
+  event: React.KeyboardEvent,
+  items: readonly HTMLElement[],
+  axis: "horizontal" | "vertical"
+): boolean {
+  const [previous, next] =
+    axis === "horizontal" ? ["ArrowLeft", "ArrowRight"] : ["ArrowUp", "ArrowDown"]
+  const current = items.indexOf(document.activeElement as HTMLElement)
+  const target = {
+    [next]: current + 1,
+    [previous]: current < 0 ? 0 : current - 1,
+    Home: 0,
+    End: items.length - 1,
+  }[event.key]
+  if (target === undefined || items.length === 0) return false
+  event.preventDefault()
+  items[(target + items.length) % items.length].focus()
+  return true
+}
+
+/**
+ * A focus-managed floating menu.
  *
  * ADR-0093 traded Radix's `DropdownMenu` for an inline panel, because a
  * portalled `position: fixed` menu sits outside the measured shell, so the
  * native window would never grow to contain it and `overflow: hidden` would
- * crop it. Radix supplied roving focus, arrow keys, Home/End and Escape for
- * free, and the ADR requires that debt to be paid back explicitly, because Rust
- * focuses the window while a panel is open. The keyboard genuinely reaches
- * these lists.
- *
- * It was paid back once, for the language list, and the More menu shipped later
- * without any of it. Owning the behaviour here is what stops the next panel
- * from arriving mouse-only again.
+ * crop it. What Radix did for free is done here instead: roving focus, arrow
+ * keys, Home/End and one tab stop that follows the focus. Escape belongs to the
+ * view, which knows what it should close.
  */
 export function SelectionListPanel({
   containerRef,
   placement,
   reduceMotion,
-  role,
   label,
-  onClose,
   focusIndex = 0,
   pageKey = "",
-  onResize,
   className,
   children,
 }: SelectionListPanelProps) {
-  const localRef = useRef<HTMLDivElement | null>(null)
-  // Held in a ref so the focus effect below does not take it as a dependency.
-  // It fires a re-measure, and a re-measure re-renders, so an inline callback
-  // in that dependency list would be a loop rather than a resize.
-  const onResizeRef = useRef(onResize)
-  useEffect(() => {
-    onResizeRef.current = onResize
-  }, [onResize])
+  const listRef = useRef<HTMLDivElement | null>(null)
+  const items = () =>
+    Array.from(
+      listRef.current?.querySelectorAll<HTMLElement>("[data-selection-item]:not(:disabled)") ?? []
+    )
 
-  const items = useCallback(
-    () =>
-      Array.from(
-        localRef.current?.querySelectorAll<HTMLElement>("[data-selection-item]") ?? []
-      ).filter((item) => !item.hasAttribute("disabled")),
-    []
-  )
-
-  // Land on the meaningful row rather than nowhere, then re-measure. A submenu
-  // is a different height, and the window is sized from a content signature
-  // that cannot see this component's own navigation.
-  useEffect(() => {
-    const all = items()
-    all[focusIndex >= 0 && focusIndex < all.length ? focusIndex : 0]?.focus()
-    onResizeRef.current?.()
-  }, [items, focusIndex, pageKey])
-
-  const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
-    const all = items()
-    if (all.length === 0) return
-    const current = all.indexOf(document.activeElement as HTMLElement)
-    const focus = (next: number) => {
-      event.preventDefault()
-      all[((next % all.length) + all.length) % all.length]?.focus()
-    }
-    switch (event.key) {
-      case "ArrowDown":
-        focus(current < 0 ? 0 : current + 1)
-        break
-      case "ArrowUp":
-        focus(current < 0 ? 0 : current - 1)
-        break
-      case "Home":
-        focus(0)
-        break
-      case "End":
-        focus(all.length - 1)
-        break
-      case "Escape":
-        event.preventDefault()
-        onClose()
-        break
-      default:
-        break
-    }
+  // Written to the DOM rather than kept in state: which row can be tabbed to
+  // follows the focus, and that changes without this component rendering.
+  const makeTabStop = (stop: HTMLElement) => {
+    for (const item of items()) item.tabIndex = item === stop ? 0 : -1
   }
+
+  // Land on the row the user came for, on opening and on every page after.
+  const land = useStableCallback(() => {
+    const rows = items()
+    ;(rows[focusIndex] ?? rows[0])?.focus()
+  })
+  useEffect(() => land(), [land, pageKey])
 
   return (
     <div
@@ -183,13 +151,12 @@ export function SelectionListPanel({
     >
       <Surface asChild layer="overlay" radius="panel" elevation={3}>
         <motion.div
-          ref={(node) => {
-            localRef.current = node
-          }}
-          role={role}
+          ref={listRef}
+          role="menu"
           aria-label={label}
           aria-orientation="vertical"
-          onKeyDown={onKeyDown}
+          onKeyDown={(event) => void moveRovingFocus(event, items(), "vertical")}
+          onFocus={(event) => makeTabStop(event.target)}
           initial={
             reduceMotion ? false : { opacity: 0, scale: 0.96, y: placement === "above" ? 6 : -6 }
           }
@@ -216,41 +183,43 @@ export function SelectionListPanel({
 }
 
 export interface SelectionListItemProps {
-  role: "option" | "menuitem"
   label: string
   onClick: () => void
-  /**
-   * Roving tabindex. Exactly one row in a panel is a tab stop, so Tab moves
-   * past the list and the arrows move within it.
-   */
-  active?: boolean
-  /** `option` rows only. Drives `aria-selected` and the trailing check. */
+  /** For one of several values: whether it is the current one. */
   selected?: boolean
+  /** Opens a further page instead of running something. */
+  hasMenu?: boolean
   icon?: React.ReactNode
+  /** What choosing this leads to, under the label. */
+  description?: string
   /** Muted end-of-row text: the plugin that contributed the row, or its chord. */
   hint?: React.ReactNode
   /** Replaces the default trailing slot. */
   trailing?: React.ReactNode
 }
 
-/** One row. The only row style the toolbar's panels have. */
+/** One row. The only row style the toolbar's menus have. */
 export function SelectionListItem({
-  role,
   label,
   onClick,
-  active = false,
   selected,
+  hasMenu = false,
   icon,
+  description,
   hint,
   trailing,
 }: SelectionListItemProps) {
+  const descriptionId = useId()
   return (
     <button
       type="button"
-      role={role}
+      role={selected === undefined ? "menuitem" : "menuitemradio"}
       data-selection-item=""
-      aria-selected={role === "option" ? selected : undefined}
-      tabIndex={active ? 0 : -1}
+      aria-label={label}
+      aria-checked={selected}
+      aria-haspopup={hasMenu ? "menu" : undefined}
+      aria-describedby={description ? descriptionId : undefined}
+      tabIndex={-1}
       onClick={onClick}
       className={cn(
         "group flex w-full items-center gap-2 rounded-control px-2 py-1.5 text-left text-xs",
@@ -264,7 +233,17 @@ export function SelectionListItem({
           {icon}
         </span>
       ) : null}
-      <span className="min-w-0 flex-1 truncate">{label}</span>
+      <span className="min-w-0 flex-1">
+        <span className="block truncate">{label}</span>
+        {description ? (
+          <span
+            id={descriptionId}
+            className="block text-[10px] font-normal leading-snug text-muted-foreground"
+          >
+            {description}
+          </span>
+        ) : null}
+      </span>
       {hint ? (
         <span className="max-w-28 shrink-0 truncate text-[10px] text-muted-foreground">{hint}</span>
       ) : null}

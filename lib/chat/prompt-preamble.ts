@@ -244,7 +244,7 @@ export interface PromptPreambleReferenceMember {
 }
 
 /** What the app made of a selection, when the reference is not the selected text itself. */
-export type PromptPreambleDerivation = Exclude<EntityExcerptDerivation, "quote">
+export type PromptPreambleDerivation = Exclude<EntityExcerptDerivation, "quote"> | "generated"
 
 /** One attached reference, as the bubble names it. */
 export interface PromptPreambleReference {
@@ -341,7 +341,9 @@ export function summarizeSelectionForPreamble(
   const entity = selection.kind === "entity" ? (selection as EntitySelectionRef) : null
   const href = entity?.href ?? (selection.kind === "web" ? selection.url : undefined)
   const combined = entity?.members && entity.members.length > 1 ? entity.members : undefined
-  const derivation = entity?.excerpt?.derivation
+  const derivation =
+    entity?.excerpt?.derivation ??
+    (selection.kind === "external" && selection.generated ? "generated" : undefined)
   return {
     kind: selection.kind,
     ...(entity ? { entityKind: entity.entityKind } : {}),
@@ -364,6 +366,7 @@ const DERIVATIONS: ReadonlySet<string> = new Set<PromptPreambleDerivation>([
   "summary",
   "explanation",
   "translation",
+  "generated",
 ])
 
 function readReferenceMembers(raw: unknown): PromptPreambleReferenceMember[] | undefined {

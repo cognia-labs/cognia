@@ -28,9 +28,11 @@ export const SELECTION_ESCAPE_EVENT = "selection://escape"
 export const SELECTION_RESULT_EVENT = "selection://result"
 /** Main window → toolbar: speech playback ticked or ended. */
 export const SELECTION_SPEECH_EVENT = "selection://speech"
-/** Toolbar → main window: stop the speech this candidate started. */
+/** Toolbar → main window: stop the playback this request started. */
 export const SELECTION_SPEECH_STOP_EVENT = "selection://speech-stop"
 export const SELECTION_TOOLBAR_MODE_PREF = "selectionToolbar.mode"
+/** The last mode that was not `off`, so switching the toolbar back on restores it. */
+export const SELECTION_TOOLBAR_ACTIVE_MODE_PREF = "selectionToolbar.activeMode"
 export const SELECTION_TOOLBAR_DISABLED_APPS_PREF = "selectionToolbar.disabledApps"
 export const SELECTION_TOOLBAR_DISABLED_SITES_PREF = "selectionToolbar.disabledSites"
 export const SELECTION_ACTION_LAYOUT_PREF = "selectionToolbar.actionLayout.v1"
@@ -45,7 +47,20 @@ export const SELECTION_CONSENT_EVENT = "selection://consent"
 export const SELECTION_CONSENT_RESPONSE_EVENT = "selection://consent-response"
 export const SELECTION_ACTION_CATALOG_REQUEST_EVENT = "selection://action-catalog-request"
 export const SELECTION_HANDOFF_EVENT = "selection://handoff"
+/** Main window → toolbar: it has taken the request, or can no longer undo it. */
+export const SELECTION_ACCEPTED_EVENT = "selection://accepted"
+/** Native → main window: a shortcut asked for the selection and there was none to read. */
+export const SELECTION_CAPTURE_FAILED_EVENT = "selection://capture-failed"
+/** How long the main window works on a request before it reports a timeout. */
 export const SELECTION_REQUEST_TIMEOUT_MS = 60_000
+/** How long the toolbar waits for the main window to say it has a request. */
+export const SELECTION_DELIVERY_TIMEOUT_MS = 8_000
+/** Extra time for the main window's own timeout report to arrive first. */
+export const SELECTION_REPLY_GRACE_MS = 5_000
+/** How often playback reports in, so the toolbar notices when it stops hearing. */
+export const SELECTION_SPEECH_HEARTBEAT_MS = 5_000
+/** Host action: show what Remember just wrote. */
+export const SELECTION_OPEN_MEMORY_ACTION_ID = "cognia:open-memory"
 
 /**
  * Where the selected text came from, and therefore how much to trust it.
@@ -127,19 +142,8 @@ export type SelectionToolbarAction =
 export interface SelectionLiveStagePayload {
   candidateId: string
   action: SelectionToolbarAction
-  /** Overlay-minted action correlation id; echoed back in result/speech receipts. */
-  requestId?: string
-}
-
-export interface SelectionStagePayload {
-  candidate: ExternalSelectionCandidate
-  action: SelectionToolbarAction
-  /**
-   * Whether handing off should also raise the main window. False for
-   * remember/speak: both finish without the user ever looking at the app, and
-   * yanking it forward would defeat the point.
-   */
-  focusMain: boolean
+  /** Minted by the toolbar for this action; every reply carries it back. */
+  requestId: string
 }
 
 /** Why the toolbar is going away — drives whether the exit is animated. */
@@ -161,19 +165,37 @@ export interface SelectionShortcutPayload {
   candidateId: string
 }
 
-export type SelectionRememberOutcome = "added" | "updated" | "unchanged" | "conflict"
+/** `replaced`: an older memory no longer holds and this one took its place. */
+export type SelectionRememberOutcome = "added" | "updated" | "replaced" | "unchanged" | "conflict"
+
+export interface SelectionAcceptedPayload {
+  candidateId: string
+  requestId: string
+  /** `committed` means it can no longer be cancelled, only waited for. */
+  phase: "received" | "committed"
+}
+
+/** Why an activation the user asked for has nothing to show. */
+export type SelectionCaptureFailure =
+  "permission" | "unsupported" | "blocked" | "secure" | "noText" | "sourceChanged" | "unreadable"
+
+export interface SelectionCaptureFailedPayload {
+  source: "selection" | "clipboard"
+  reason: SelectionCaptureFailure
+}
 
 /** Outcome of a built-in `holds_toolbar` handoff, reported back by the main window. */
 export interface SelectionResultPayload {
   candidateId: string
-  requestId?: string
-  action?: string
+  requestId: string
   ok: boolean
   /** Structured outcome when `ok` is true for `remember`. */
   outcome?: SelectionRememberOutcome
-  /** Whether the memory consolidator ran (vs degraded direct insert). */
-  consolidated?: boolean
-  /** Present when `ok` is false — e.g. `"pii_blocked"`, `"disabled"`, `"policy_denied"`. */
+  /**
+   * Present when `ok` is false: a memory policy code such as `"pii_blocked"`,
+   * `"disabled"` or `"policy_denied"`, a {@link SelectionHandoffFailure},
+   * `"stale"` or `"timeout"`.
+   */
   reason?: string
 }
 
@@ -181,7 +203,7 @@ export type SelectionSpeechErrorCode = "disabled" | "piiBlocked" | "noKey" | "fa
 
 export interface SelectionSpeechPayload {
   candidateId: string
-  requestId?: string
+  requestId: string
   playing: boolean
   /** 0-1, or undefined when the provider reports no duration. */
   progress?: number
@@ -189,9 +211,19 @@ export interface SelectionSpeechPayload {
   errorCode?: SelectionSpeechErrorCode
 }
 
+/**
+ * Every plugin action currently on offer. The toolbar keeps it between
+ * selections and decides itself which ones fit the text, so its buttons are
+ * complete the moment it appears.
+ */
 export interface SelectionActionCatalogPayload {
-  candidateId: string
+  revision: string
   actions: SelectionHostActionDescriptor[]
+}
+
+export interface SelectionActionCatalogRequest {
+  /** The revision the toolbar already holds; the same one is not sent again. */
+  revision: string | null
 }
 
 export interface SelectionActionRequestPayload {
@@ -213,8 +245,14 @@ export interface SelectionActionExecutionPayload extends SelectionActionRequestP
     | "piiBlocked"
     | "noModel"
     | "noOutput"
+    | "tooLong"
+    | "timeout"
+    | "unavailable"
     | "failed"
 }
+
+/** Why text did not reach the chat: the window, or the conversation, was not there. */
+export type SelectionHandoffFailure = "windowUnavailable" | "destinationUnavailable"
 
 export interface SelectionOpenResultPayload {
   candidateId: string
@@ -228,11 +266,45 @@ export interface SelectionConsentPayload {
   actionRequestId: string
   promptId: string
   pluginId: string
-  reason?: string
+  /** The plugin's own name, as the user knows it. */
+  pluginName: string
+  actionTitle: string
+  output: SelectionHostActionDescriptor["output"]
 }
 
+/** One selection shortcut the native registry could not bind or release. */
+export interface SelectionShortcutFailure {
+  id: string
+  chord: string
+  error: string
+}
+
+/** Which app the last selection came from, and whether a rule kept it out. */
+export interface SelectionSourceReport {
+  app: string
+  /** Whether the app exposed a website address, so website rules can apply to it. */
+  siteAvailable: boolean
+  /** Why the selection was not offered: a built-in rule, one of the user's, or a password field. */
+  blockedBy?: "builtin" | "app" | "site" | "secure"
+}
+
+/** The last native step that failed, kept so a toolbar that never appeared has a cause. */
+export type SelectionToolbarFailure =
+  | { stage: "capture"; reason: SelectionCaptureFailure; at: number }
+  | { stage: "resize" | "reveal"; reason: string; at: number }
+
 export interface SelectionToolbarStatus {
+  /** Whether this operating system can run the toolbar at all. */
+  supported: boolean
+  /** Whether capture is live right now, whatever mode was saved. */
   running: boolean
+  /** Whether selections are noticed without a shortcut. `unavailable` leaves only shortcuts. */
+  selectionEvents: "ok" | "unavailable" | "off"
+  /** Capture has stopped but the toolbar window is not reclaimed yet. */
+  cleanupPending: boolean
+  failedShortcuts: SelectionShortcutFailure[]
+  lastSource?: SelectionSourceReport
+  lastFailure?: SelectionToolbarFailure
   hasCandidate: boolean
   mode: "off" | "automatic" | "manual"
   accessibility: SelectionPermissionProbeState
@@ -252,7 +324,11 @@ export interface SelectionToolbarStatus {
 export type SelectionPermissionProbeState = "ok" | "missing" | "notApplicable" | "unknown"
 
 const STOPPED_STATUS: SelectionToolbarStatus = {
+  supported: false,
   running: false,
+  selectionEvents: "off",
+  cleanupPending: false,
+  failedShortcuts: [],
   hasCandidate: false,
   mode: "off",
   accessibility: "unknown",
@@ -265,9 +341,9 @@ const STOPPED_STATUS: SelectionToolbarStatus = {
 }
 
 export interface SelectionToolbarStartOptions {
-  mode?: "automatic" | "manual"
-  disabledApps?: string[]
-  disabledSites?: string[]
+  mode: "automatic" | "manual"
+  disabledApps: string[]
+  disabledSites: string[]
 }
 
 /**
@@ -309,19 +385,10 @@ export const OVERLAY_COMMANDS = {
 } as const
 
 export async function startSelectionToolbar(
-  options: SelectionToolbarStartOptions | string[] = []
+  args: SelectionToolbarStartOptions
 ): Promise<SelectionToolbarStatus> {
   if (!isTauri()) return STOPPED_STATUS
-  const args = Array.isArray(options)
-    ? { mode: "automatic" as const, disabledApps: options, disabledSites: [] }
-    : {
-        mode: options.mode ?? "automatic",
-        disabledApps: options.disabledApps ?? [],
-        disabledSites: options.disabledSites ?? [],
-      }
-  return invoke<SelectionToolbarStatus>("selection_toolbar_start", {
-    args,
-  })
+  return invoke<SelectionToolbarStatus>("selection_toolbar_start", { args })
 }
 
 export async function stopSelectionToolbar(): Promise<SelectionToolbarStatus> {
@@ -379,11 +446,6 @@ export async function repairSelectionToolbarPermission(
 ): Promise<void> {
   if (!isTauri()) return
   await invoke("selection_toolbar_open_permission_settings", { permission })
-}
-
-export async function takePendingSelectionStage(): Promise<SelectionStagePayload | null> {
-  if (!isTauri()) return null
-  return invoke<SelectionStagePayload | null>("selection_toolbar_take_pending_stage")
 }
 
 /** Send a toolbar control through the native caller-bound route. */
@@ -454,14 +516,10 @@ export async function startRegionPickerFromToolbar(): Promise<string> {
 export async function executeSelectionToolbarAction(
   candidateId: string,
   action: SelectionToolbarAction,
-  requestId?: string
+  requestId: string
 ): Promise<void> {
   if (!isTauri()) return
-  await invoke(OVERLAY_COMMANDS.execute, {
-    candidateId,
-    action,
-    ...(requestId ? { requestId } : {}),
-  })
+  await invoke(OVERLAY_COMMANDS.execute, { candidateId, action, requestId })
 }
 
 export async function revealSelectionToolbar(candidateId: string): Promise<void> {

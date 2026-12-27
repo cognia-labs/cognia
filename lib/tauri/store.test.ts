@@ -143,6 +143,17 @@ describe("lib/tauri/store", () => {
       )
     })
 
+    it("readPref and writePref reject instead of hiding a failure", async () => {
+      setTauri(true)
+      const { readPref, writePref } = await import("./store")
+      await expect(readPref("seed")).resolves.toBeNull()
+      const store = lazyStoreInstances[0]
+      store.getMock.mockRejectedValueOnce(new Error("get boom"))
+      await expect(readPref("k")).rejects.toThrow("get boom")
+      store.setMock.mockRejectedValueOnce(new Error("set boom"))
+      await expect(writePref("k", 1)).rejects.toThrow("set boom")
+    })
+
     it("deletePref calls store.delete", async () => {
       setTauri(true)
       const { deletePref } = await import("./store")

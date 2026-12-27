@@ -5695,6 +5695,9 @@
       "selectionChipExcerptAcrossLabel": "{derivation, select, summary {Summary} explanation {Explanation} translation {Translation} other {Quote}}: {title} · {count} messages",
       "selectionChipExcerptLabel": "{derivation, select, summary {Summary} explanation {Explanation} translation {Translation} other {Quote}}: {title}",
       "selectionChipExternalAppLabel": "{app}",
+      "selectionChipExternalClipboardLabel": "Copied text",
+      "selectionChipExternalClipboardTruncatedLabel": "Copied text · truncated",
+      "selectionChipExternalGeneratedLabel": "{by} · generated from {title}",
       "selectionChipExternalLabel": "{app} · {title}",
       "selectionChipExternalTruncatedLabel": "{app} · {title} · truncated",
       "selectionChipFileLabel": "{path} · whole file",
@@ -51754,15 +51757,62 @@
   "selectionToolbar": {
     "ask": "Ask",
     "back": "Back",
+    "captureFailed": {
+      "blocked": "This app or website is excluded from the selection toolbar.",
+      "clipboardEmpty": "The clipboard holds no text.",
+      "noText": "No selected text was found.",
+      "permission": "Cognia is not allowed to read text in other apps. Allow it in Settings, under Text selection toolbar.",
+      "secure": "Cognia does not read password fields.",
+      "sourceChanged": "You moved to something else before the selection could be read. Try again.",
+      "unreadable": "This app did not share its selected text.",
+      "unsupported": "This system cannot share selected text with Cognia."
+    },
     "captureRegion": "Capture region",
-    "chooseLanguage": "Choose translation language",
+    "chooseLanguage": "Translate this selection into",
     "cogniaAttribution": "Cognia",
     "composeEmail": "Email",
+    "consent": {
+      "allowOnce": "Allow once",
+      "allowSession": "Allow this session",
+      "reads": {
+        "accessibility": "It gets the {chars, number} selected characters, and the name, window title and page address of {app}.",
+        "clipboard": "It gets the {chars, number} characters on the clipboard.",
+        "ocr": "It gets {chars, number} characters recognized on screen, which may contain mistakes, and the name, window title and page address of {app}."
+      },
+      "reject": "Don’t allow",
+      "scope": "“Allow once” covers this run only. “Allow this session” covers this plugin until Cognia restarts.",
+      "title": "Let {plugin} read this text to run “{action}”?",
+      "truncated": "The selection was longer. Only its first 20,000 characters are included."
+    },
     "convertUnit": "Convert",
+    "copied": "Copied.",
     "copy": "Copy",
+    "destinations": {
+      "browser": "Opens your browser",
+      "clipboard": "Copies the original text",
+      "draft": "Opens an editable draft in Cognia. Nothing is sent yet.",
+      "mail": "Opens your mail app",
+      "memory": "Saves to long-term memory, for every chat",
+      "pluginBackground": "Runs the plugin now",
+      "pluginClipboard": "Runs the plugin now and copies its result",
+      "pluginResult": "Runs the plugin now and shows the result here",
+      "screenshot": "Adds a screenshot to the current chat",
+      "search": "Searches {engine} in your browser",
+      "speech": "Reads aloud with your speech settings",
+      "utilityModel": "Runs now with your utility model and shows the result here"
+    },
+    "draftWaiting": "The selection is waiting in the draft of the other conversation",
+    "engines": {
+      "baidu": "Baidu",
+      "bing": "Bing",
+      "duckduckgo": "DuckDuckGo",
+      "google": "Google"
+    },
     "errors": {
       "captureRegionBusy": "A screen selection is already open",
       "captureRegionPermission": "Screen Recording permission is needed — see Cognia",
+      "captureRegionUnavailable": "Screen region capture is not available",
+      "destinationUnavailable": "The conversation could not be opened. Nothing was added.",
       "generic": "That action could not be completed",
       "invalidResult": "The action returned an unusable result",
       "memoryDenied": "Memory policy blocked saving this selection",
@@ -51770,14 +51820,21 @@
       "memoryTemporary": "Memory is in temporary mode — nothing was saved",
       "noModel": "Configure a model in Settings before rewriting",
       "noOutput": "No rewrite result was returned",
+      "notForSelection": "This action does not work with this selection",
       "permissionDenied": "Permission was denied for this selection action",
       "piiBlocked": "Contains sensitive data — not saved to memory",
+      "rememberFailed": "The selection could not be saved to memory",
       "rewritePiiBlocked": "Contains sensitive data — not sent for rewrite",
       "speechDisabled": "Read aloud is disabled in Speech settings",
       "speechFailed": "Could not read this selection aloud",
       "speechNoKey": "Configure a speech provider key in Settings",
       "speechPiiBlocked": "Contains sensitive data — not sent for speech",
-      "stale": "The selection changed or expired"
+      "stale": "The selection changed or expired",
+      "timeout": "This took too long and was stopped",
+      "tooLong": "This text is too long to rewrite in one go. Select less of it.",
+      "unavailable": "This action is not available right now",
+      "undelivered": "Cognia did not respond. Nothing was changed.",
+      "windowUnavailable": "Cognia’s window could not be opened. Nothing was added."
     },
     "explain": "Explain",
     "languages": {
@@ -51790,7 +51847,19 @@
       "zh-CN": "Simplified Chinese"
     },
     "more": "More",
+    "openDraft": "Open",
     "openLink": "Open link",
+    "origins": {
+      "clipboard": "Clipboard",
+      "ocr": "Recognized text"
+    },
+    "partial": "{message} Only the first 20,000 characters were used.",
+    "pending": {
+      "cancel": "Cancel",
+      "running": "{name}…",
+      "slow": "{name}: still working. This can no longer be cancelled.",
+      "unnamed": "Working…"
+    },
     "permissionRequest": "Allow {title} to read the current desktop selection",
     "prompts": {
       "convertMeasurement": "This selection is a measurement. Convert it to the units I usually use and preserve its precision.",
@@ -51802,13 +51871,18 @@
     },
     "remember": "Remember",
     "rememberStatus": {
-      "conflict": "Saved with conflict for review",
-      "unchanged": "Already in memory — no change",
-      "updated": "Updated existing memory"
+      "added": "Saved to long-term memory.",
+      "conflict": "Saved, but it conflicts with another memory. Review it.",
+      "replaced": "Replaced an older memory that no longer holds.",
+      "unchanged": "Already in memory. Nothing changed.",
+      "updated": "Updated an existing memory."
     },
     "result": {
       "attribution": "Generated by {name}",
       "cancel": "Cancel",
+      "close": "Close",
+      "copied": "Copied",
+      "copyHeldBack": "This took a while, so it was not copied for you. Copy it when you are ready.",
       "copyResult": "Copy result",
       "openInCognia": "Open in Cognia",
       "original": "Original",
@@ -51821,17 +51895,19 @@
         "stale": "The source selection changed or expired. Copy or open the result in Cognia."
       },
       "result": "Result",
+      "shortcutsPaused": "Close this result first. That shortcut would use the original text.",
       "source": "Source: {name}",
       "sourceWarning": {
-        "accessibility": "From an accessible text selection",
         "clipboard": "From the clipboard — replacement unavailable",
         "ocr": "OCR text may contain recognition errors"
       },
       "title": "Review result",
+      "truncated": "The selection was longer. Only its first 20,000 characters were used.",
       "undo": "Undo",
       "variant": "Variant {index}",
       "variants": "Generated variants"
     },
+    "retry": "Try again",
     "rewrite": {
       "modes": {
         "concise": "Concise",
@@ -51849,7 +51925,8 @@
     "title": "Selection actions",
     "translate": "Translate",
     "truncated": "Truncated",
-    "truncatedHint": "The selection exceeded 20,000 characters and was truncated."
+    "truncatedHint": "The selection exceeded 20,000 characters and was truncated.",
+    "viewMemory": "View"
   },
   "servers": {
     "actions": {
@@ -60235,33 +60312,51 @@
       "schedulerBackgroundHint": "Scheduled tasks (conversation, agent, scripts) only run while Cognia is running. Enable launch-at-login and set the close button to “Minimize to tray” so they keep firing in the background.",
       "selectionToolbar": {
         "actionManager": {
-          "description": "Enable, order, pin, and assign scoped shortcuts. Direct replacement is opt-in per declared action; preview remains the default.",
+          "description": "Turn actions on or off, order and pin them, and set their shortcuts. An action that is off cannot be run by its shortcut either. Direct replacement is opt-in per declared action; preview remains the default.",
           "directReplace": "Allow direct replacement for {title}",
           "directReplaceUnavailable": "Direct replacement for {title} is unavailable in this build",
           "directReplaceUnavailableHint": "This build does not include direct replacement. Results stay in preview.",
           "enabled": "Enable {title}",
+          "loadFailed": "Could not read the action settings: {reason}",
           "moveDown": "Move {title} down",
           "moveUp": "Move {title} up",
           "pinned": "Pin {title}",
+          "pinnedFull": "The toolbar has room for {capacity} pinned actions besides Copy. The rest of your pins are under More.",
           "plugin": "Plugin",
-          "save": "Save",
-          "saveShortcut": "Save shortcut for {title}",
-          "shortcut": "Shortcut for {title}",
-          "shortcutPlaceholder": "alt+shift+r",
+          "reads": {
+            "metadata": "Reads the app name, window title and page address, not the selected text",
+            "text": "Reads the selected text once you allow it"
+          },
+          "retry": "Try again",
+          "saveFailed": "This change was not saved",
           "title": "Action manager"
+        },
+        "blockedBy": {
+          "app": "Not offered: it matches your app list.",
+          "builtin": "Not offered: this app is always excluded.",
+          "secure": "Not offered: the text was in a password field.",
+          "site": "Not offered: the page matches your website list."
         },
         "contextualActions": "Contextual actions",
         "contextualActionsHint": "Offer link, email, search, and unit actions when the selected content matches.",
         "description": "Show a compact toolbar after selecting text in supported macOS and Windows apps.",
         "disableFailed": "Could not turn the selection toolbar off. It is still capturing.",
         "disabledApps": "Disabled applications",
-        "disabledAppsHint": "Enter one application name per line. Candidate text and window titles stay in memory only.",
+        "disabledAppsHint": "One application name per line, matched against the whole name. Password managers and Cognia itself are always excluded. Selected text and window titles stay in memory only.",
         "disabledAppsPlaceholder": "1Password\nAuthy",
         "disabledSites": "Disabled websites",
-        "disabledSitesHint": "One hostname per line. Use *.example.com for subdomains. Paths, queries, credentials, and fragments are discarded.",
+        "disabledSitesHint": "One hostname per line. Use *.example.com for subdomains. Paths, queries, credentials, and fragments are discarded. Website rules only work in apps that report the page address.",
         "disabledSitesPlaceholder": "accounts.example.com\n*.private.example.com",
-        "enableFailed": "Could not enable the selection toolbar",
+        "enableFailed": "Could not start the selection toolbar",
+        "excludeApp": "Exclude {app}",
+        "failures": {
+          "capture": "{time}: {reason}",
+          "resize": "{time}: the toolbar could not be sized ({reason})",
+          "reveal": "{time}: the toolbar could not be shown ({reason})"
+        },
         "health": "Native health",
+        "lastSource": "Last selection: {app}.",
+        "loadFailed": "Could not read the selection toolbar settings: {reason}",
         "mode": "Activation mode",
         "modeHint": "Automatic appears after eligible selections. Manual waits for the Show Toolbar shortcut; action shortcuts also capture on demand.",
         "modes": {
@@ -60271,8 +60366,8 @@
         },
         "ocrAvailable": "OCR fallback is available. Screen Recording is opened or requested only after your action.",
         "ocrUnavailable": "OCR fallback is unavailable; accessible text selection still works.",
+        "offNotSaved": "The toolbar is off, but that choice was not saved. It may come back after a restart.",
         "openSettings": "Open Settings",
-        "permissionHint": "macOS requires Accessibility and Input Monitoring permission. Cognia does not request Screen Recording.",
         "permissions": {
           "accessibility": "Accessibility",
           "inputMonitoring": "Input Monitoring",
@@ -60286,9 +60381,12 @@
           "unknown": "Could not check"
         },
         "refreshStatus": "Refresh",
-        "rememberScopeHint": "When a utility model is configured, Remember may compare your selection with similar memories to deduplicate or update existing records according to your memory policy, and reports whether a memory was added, updated, or unchanged.",
+        "rejectedSites": "These lines are not website addresses and were not saved:",
+        "rememberScopeHint": "Remember saves to long-term memory, which every chat can use. When a utility model is configured, it may compare your selection with similar memories to merge or replace them under your memory policy, and it reports what changed.",
+        "retry": "Try again",
         "saveDisabledApps": "Save app list",
         "saveDisabledSites": "Save website list",
+        "saveFailed": "This change was not saved",
         "searchEngine": "Search engine",
         "searchEngines": {
           "baidu": "Baidu",
@@ -60299,10 +60397,28 @@
         "shortcutActive": "Active",
         "shortcutInactive": "Inactive",
         "shortcutScope": "Selection shortcut scope",
+        "shortcutsFailed": "{count, plural, one {# shortcut could not be registered. Choose another one below.} other {# shortcuts could not be registered. Choose others below.}}",
+        "siteRulesApply": "It reports page addresses, so website rules apply.",
+        "siteRulesUnavailable": "It does not report page addresses, so website rules cannot apply. Exclude the whole app instead.",
+        "startAgain": "Start again",
+        "states": {
+          "cleanupPending": "Off. The toolbar window is still closing.",
+          "degraded": "Running, but some shortcuts are not available",
+          "notRunning": "Not running",
+          "off": "Off",
+          "running": "Running",
+          "shortcutsOnly": "Running, but selections are not detected automatically. Use the shortcuts.",
+          "stillRunning": "Still running after it was turned off",
+          "unsupported": "The selection toolbar needs macOS or Windows. It cannot run on this system."
+        },
+        "statusFailed": "Could not check the selection toolbar: {reason}",
+        "stopNow": "Stop now",
         "title": "System text-selection toolbar",
         "toggle": "Toggle system text-selection toolbar",
+        "toggleHint": "Turning it back on uses the mode you had before.",
         "translateLanguage": "Default translation language",
-        "translateLanguageHint": "Used by the toolbar's Translate button and its ⌥⇧3 shortcut."
+        "translateLanguageHint": "Used by the toolbar's Translate button and its shortcut. A language picked in the toolbar applies to that translation only.",
+        "unsaved": "Not saved yet. The saved list is still in use."
       },
       "subtitle": "Settings that only apply when running as the native desktop app.",
       "system": "System",

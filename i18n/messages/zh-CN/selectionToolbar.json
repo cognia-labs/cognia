@@ -1,7 +1,7 @@
 {
   "ask": "提问",
   "captureRegion": "框选区域",
-  "chooseLanguage": "选择翻译语言",
+  "chooseLanguage": "将这段文本翻译为",
   "composeEmail": "发邮件",
   "convertUnit": "换算",
   "copy": "复制",
@@ -22,12 +22,23 @@
     "speechFailed": "未能朗读此段选区",
     "speechNoKey": "请先在设置中配置语音服务密钥",
     "speechPiiBlocked": "含敏感信息，未发送至语音服务",
-    "stale": "选区已变化或失效"
+    "stale": "选区已变化或失效",
+    "undelivered": "Cognia 没有响应，未做任何更改。",
+    "timeout": "耗时过长，已停止",
+    "tooLong": "这段文本太长，无法一次改写，请少选一些。",
+    "unavailable": "此操作当前不可用",
+    "notForSelection": "此操作不适用于当前选区",
+    "captureRegionUnavailable": "屏幕框选当前不可用",
+    "windowUnavailable": "无法打开 Cognia 窗口，未添加任何内容。",
+    "destinationUnavailable": "无法打开目标会话，未添加任何内容。",
+    "rememberFailed": "无法将选中的内容保存到记忆"
   },
   "rememberStatus": {
-    "conflict": "已保存并标记冲突待确认",
-    "unchanged": "记忆中已存在，未新增",
-    "updated": "已合并更新既有记忆"
+    "conflict": "已保存，但与另一条记忆冲突，请查看。",
+    "unchanged": "记忆中已有，没有变化。",
+    "updated": "已更新现有记忆。",
+    "added": "已保存到长期记忆。",
+    "replaced": "已替换一条不再成立的旧记忆。"
   },
   "explain": "解释",
   "languages": {
@@ -69,7 +80,6 @@
     "attribution": "由 {name} 生成",
     "source": "来源：{name}",
     "sourceWarning": {
-      "accessibility": "来自可访问文本选区",
       "clipboard": "来自剪贴板，无法替换原文",
       "ocr": "OCR 文本可能包含识别错误"
     },
@@ -88,7 +98,12 @@
     "openInCognia": "在 Cognia 中打开",
     "replace": "替换",
     "cancel": "取消",
-    "undo": "撤销"
+    "undo": "撤销",
+    "close": "关闭",
+    "copied": "已复制",
+    "copyHeldBack": "耗时较长，因此没有自动复制。需要时请手动复制。",
+    "shortcutsPaused": "请先关闭此结果。该快捷键会使用原文。",
+    "truncated": "选区更长，仅使用了前 20,000 个字符。"
   },
   "searchWeb": "搜索",
   "speak": "朗读",
@@ -96,5 +111,64 @@
   "translate": "翻译",
   "truncated": "已截断",
   "truncatedHint": "选区超过 20,000 个字符，已截断。",
-  "title": "划词操作"
+  "title": "划词操作",
+  "destinations": {
+    "clipboard": "复制原文",
+    "draft": "在 Cognia 中打开可编辑的草稿，不会直接发送",
+    "memory": "存入长期记忆，所有对话可用",
+    "speech": "按你的语音设置朗读",
+    "browser": "在浏览器中打开",
+    "mail": "打开邮件应用",
+    "screenshot": "把截图加入当前对话",
+    "utilityModel": "立即用实用模型生成，结果显示在这里",
+    "pluginResult": "立即运行插件，结果显示在这里",
+    "pluginClipboard": "立即运行插件，并复制结果",
+    "pluginBackground": "立即运行插件",
+    "search": "在浏览器中用{engine}搜索"
+  },
+  "partial": "{message} 仅包含前 20,000 个字符。",
+  "copied": "已复制。",
+  "retry": "重试",
+  "viewMemory": "查看",
+  "draftWaiting": "选中的内容已放入另一个会话的草稿",
+  "openDraft": "打开",
+  "pending": {
+    "running": "{name}…",
+    "slow": "{name}：仍在处理，已无法取消。",
+    "unnamed": "处理中…",
+    "cancel": "取消"
+  },
+  "origins": {
+    "ocr": "识别文本",
+    "clipboard": "剪贴板"
+  },
+  "engines": {
+    "google": "Google",
+    "bing": "必应",
+    "duckduckgo": "DuckDuckGo",
+    "baidu": "百度"
+  },
+  "captureFailed": {
+    "permission": "Cognia 没有读取其他应用文本的权限。请在设置的划词工具栏中授权。",
+    "unsupported": "此系统无法向 Cognia 提供选中的文本。",
+    "blocked": "此应用或网站已被排除，不使用划词工具栏。",
+    "secure": "Cognia 不会读取密码框。",
+    "noText": "没有找到选中的文本。",
+    "clipboardEmpty": "剪贴板中没有文本。",
+    "sourceChanged": "读取选区前焦点已经改变，请重试。",
+    "unreadable": "此应用没有提供选中的文本。"
+  },
+  "consent": {
+    "title": "允许 {plugin} 读取这段文本来执行“{action}”吗？",
+    "reads": {
+      "accessibility": "它会得到选中的 {chars, number} 个字符，以及 {app} 的名称、窗口标题和网页地址。",
+      "clipboard": "它会得到剪贴板中的 {chars, number} 个字符。",
+      "ocr": "它会得到屏幕识别出的 {chars, number} 个字符（可能有误），以及 {app} 的名称、窗口标题和网页地址。"
+    },
+    "truncated": "选区更长，仅包含前 20,000 个字符。",
+    "scope": "“允许一次”仅限本次执行。“本次会话允许”对该插件有效，直到 Cognia 重启。",
+    "reject": "不允许",
+    "allowOnce": "允许一次",
+    "allowSession": "本次会话允许"
+  }
 }

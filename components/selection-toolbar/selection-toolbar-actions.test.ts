@@ -1,3 +1,4 @@
+import { CAPTURE_DESKTOP_REGION_COMMAND_ID } from "@/lib/chat/desktop-region-delivery"
 import type { SelectionContentType } from "@/lib/selection/classify-selection"
 
 import {
@@ -7,21 +8,22 @@ import {
   findActionByShortcutId,
   initialTargetLocale,
   isActionSuppressed,
-  MAX_VISIBLE_ACTIONS,
-  resolveVisibleActions,
+  pluginActionDestination,
+  resolveAvailableActions,
   SELECTION_ACTIONS,
+  slotPriority,
   TARGET_LOCALES,
   type SelectionActionId,
 } from "./selection-toolbar-actions"
 
 const STABLE_SIX: SelectionActionId[] = ["copy", "explain", "translate", "ask", "remember", "speak"]
 
-function visible(
+function available(
   types: SelectionContentType[],
   candidate: { origin?: string; sourceSubrole?: string } = {},
   contextualEnabled = true
 ) {
-  return resolveVisibleActions({ types, candidate, contextualEnabled }).map((a) => a.id)
+  return resolveAvailableActions({ types, candidate, contextualEnabled }).map((a) => a.id)
 }
 
 describe("SELECTION_ACTIONS", () => {
@@ -79,8 +81,10 @@ describe("SELECTION_ACTIONS", () => {
     expect(SELECTION_ACTIONS.map((action) => action.id)).not.toContain(CAPTURE_REGION_ACTION_ID)
     expect(findAction(CAPTURE_REGION_ACTION_ID)).toBe(CAPTURE_REGION_ACTION)
     expect(CAPTURE_REGION_ACTION).toMatchObject({ mode: "handoff", labelKey: "captureRegion" })
-    expect(CAPTURE_REGION_ACTION.shortcutId).toBeUndefined()
-    expect(visible(["url", "email"])).not.toContain(CAPTURE_REGION_ACTION_ID)
+    // One binding for the app-wide command and the toolbar's button.
+    expect(CAPTURE_REGION_ACTION.shortcutId).toBe(CAPTURE_DESKTOP_REGION_COMMAND_ID)
+    expect(findActionByShortcutId(CAPTURE_REGION_ACTION.shortcutId)).toBeUndefined()
+    expect(available(["url", "email"])).not.toContain(CAPTURE_REGION_ACTION_ID)
   })
 
   it("never resolves a missing shortcut id to a contextual action", () => {
@@ -91,78 +95,54 @@ describe("SELECTION_ACTIONS", () => {
   })
 })
 
-describe("resolveVisibleActions", () => {
-  it("shows exactly the stable six when nothing matches", () => {
-    expect(visible([])).toEqual(STABLE_SIX)
+describe("resolveAvailableActions", () => {
+  it("offers exactly the stable six when nothing matches", () => {
+    expect(available([])).toEqual(STABLE_SIX)
   })
 
-  it("evicts from the tail so the contextual action takes the vacated slot", () => {
-    // Row length is constant and no generic button shifts sideways — that is
-    // what keeps the capsule from jumping when a URL is selected.
-    const result = visible(["url"])
-    expect(result).toEqual(["copy", "explain", "translate", "ask", "remember", "openLink"])
-    expect(result).toHaveLength(MAX_VISIBLE_ACTIONS)
+  it("adds matched contextual actions at the tail without dropping an everyday one", () => {
+    expect(available(["url", "measurement"])).toEqual([...STABLE_SIX, "openLink", "convertUnit"])
   })
 
-  it("evicts two when two contextual actions match", () => {
-    const result = visible(["url", "measurement"])
-    expect(result).toEqual(["copy", "explain", "translate", "ask", "openLink", "convertUnit"])
-    expect(result).toHaveLength(MAX_VISIBLE_ACTIONS)
+  it("leaves contextual actions out when they are switched off", () => {
+    expect(available(["url", "measurement"], {}, false)).toEqual(STABLE_SIX)
   })
 
-  it("never evicts copy and never evicts a matched contextual action", () => {
-    const result = visible(["url", "measurement"])
-    expect(result).toContain("copy")
-    expect(result).toContain("openLink")
-    expect(result).toContain("convertUnit")
-  })
-
-  it("never exceeds the capsule's budget", () => {
-    for (const types of [
-      [],
-      ["url"],
-      ["email"],
-      ["term"],
-      ["measurement"],
-      ["url", "measurement"],
-      ["email", "term"],
-    ] as SelectionContentType[][]) {
-      expect(visible(types).length).toBeLessThanOrEqual(MAX_VISIBLE_ACTIONS)
-    }
-  })
-
-  it("keeps the generic actions in their canonical relative order", () => {
-    const result = visible(["url"]).filter((id) => STABLE_SIX.includes(id as SelectionActionId))
-    expect(result).toEqual(STABLE_SIX.filter((id) => result.includes(id)))
-  })
-
-  it("puts contextual actions at the tail", () => {
-    const result = visible(["url"])
-    expect(result[result.length - 1]).toBe("openLink")
-  })
-
-  it("spares translate from eviction when the text is foreign", () => {
-    // Translating is now the likeliest intent, so it must not be what gets
-    // dropped to make room.
-    const result = visible(["foreignLanguage", "term"])
-    expect(result).toContain("translate")
-    expect(result).toContain("searchWeb")
-  })
-
-  it("returns the fixed six with no eviction when contextual actions are off", () => {
-    expect(visible(["url", "measurement"], {}, false)).toEqual(STABLE_SIX)
-  })
-
-  it("renders nothing at all for a password field", () => {
-    expect(visible(["term"], { sourceSubrole: "AXSecureTextField" })).toEqual([])
+  it("offers nothing at all for a password field", () => {
+    expect(available(["term"], { sourceSubrole: "AXSecureTextField" })).toEqual([])
   })
 
   it("withholds link and email actions from OCR text but keeps search", () => {
     // An OCR'd domain is the string most likely to be misread, and opening it
     // acts on the mistake. Searching for it cannot hurt.
-    expect(visible(["url"], { origin: "ocr" })).toEqual(STABLE_SIX)
-    expect(visible(["email"], { origin: "ocr" })).toEqual(STABLE_SIX)
-    expect(visible(["term"], { origin: "ocr" })).toContain("searchWeb")
+    expect(available(["url"], { origin: "ocr" })).toEqual(STABLE_SIX)
+    expect(available(["email"], { origin: "ocr" })).toEqual(STABLE_SIX)
+    expect(available(["term"], { origin: "ocr" })).toContain("searchWeb")
+  })
+})
+
+describe("slotPriority", () => {
+  const translate = SELECTION_ACTIONS.find((a) => a.id === "translate")!
+  const explain = SELECTION_ACTIONS.find((a) => a.id === "explain")!
+
+  it("puts translating ahead of explaining for foreign text only", () => {
+    expect(slotPriority(translate, ["foreignLanguage"])).toBeLessThan(
+      slotPriority(explain, ["foreignLanguage"])
+    )
+    expect(slotPriority(translate, ["term"])).toBeGreaterThan(slotPriority(explain, ["term"]))
+  })
+})
+
+describe("destinations", () => {
+  it("tells a draft, a model run and a plugin run apart", () => {
+    const byDestination = (destination: string) =>
+      SELECTION_ACTIONS.filter((a) => a.destination === destination).map((a) => a.id)
+    expect(byDestination("draft")).toEqual(["explain", "translate", "ask", "convertUnit"])
+    expect(byDestination("memory")).toEqual(["remember"])
+    expect(pluginActionDestination("copy")).toBe("pluginClipboard")
+    expect(pluginActionDestination("preview")).toBe("pluginResult")
+    expect(pluginActionDestination("replace")).toBe("pluginResult")
+    expect(pluginActionDestination("status")).toBe("pluginBackground")
   })
 })
 
@@ -215,7 +195,7 @@ describe("initialTargetLocale", () => {
 it("keeps every built-in descriptor host-local while allowing runtime ids", () => {
   for (const action of SELECTION_ACTIONS) {
     expect(action.labelKey).toBe(action.id)
-    expect(action.pluginActionId).toBeUndefined()
+    expect(action.attribution).toBeUndefined()
     expect(action.isMore).toBeUndefined()
   }
 })

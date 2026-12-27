@@ -4,9 +4,13 @@
 import { act, renderHook } from "@testing-library/react"
 
 const resizeMock = jest.fn()
+const revealMock = jest.fn()
+const finishMock = jest.fn()
 jest.mock("@/lib/tauri/selection-toolbar", () => ({
   SELECTION_SHADOW_PAD: 20,
   resizeSelectionToolbar: (...args: unknown[]) => resizeMock(...args),
+  revealSelectionToolbar: (...args: unknown[]) => revealMock(...args),
+  finishSelectionToolbar: (...args: unknown[]) => finishMock(...args),
 }))
 
 let reduceMotion = false
@@ -17,523 +21,345 @@ jest.mock("@/hooks/ui/use-media-query", () => ({
 
 import { useSelectionToolbarGeometry } from "./use-selection-toolbar-geometry"
 
-const make = (rect: Partial<DOMRect>) => {
-  const element = document.createElement("div")
-  element.getBoundingClientRect = () => ({ ...rect }) as DOMRect
-  return element
+type Box = { width: number; height: number; left: number; top: number }
+
+function element(box: Box) {
+  const node = document.createElement("div")
+  node.getBoundingClientRect = () => ({ ...box }) as DOMRect
+  return node
 }
 
-/** Attach elements whose `getBoundingClientRect` we control. */
-function mountBoxes(handles: {
-  shellRef: React.RefObject<HTMLDivElement | null>
-  capsuleRef: React.RefObject<HTMLDivElement | null>
-  ghostRef: React.RefObject<HTMLDivElement | null>
-}) {
-  handles.shellRef.current = make({ width: 200, height: 40, left: 0, top: 0 })
-  handles.capsuleRef.current = make({ width: 200, height: 40, left: 20, top: 20 })
-  handles.ghostRef.current = make({ width: 320, height: 40, left: 0, top: 0 })
+const ROW: Box = { width: 200, height: 40, left: 80, top: 20 }
+
+/**
+ * A toolbar whose layout the test controls: a 200px row that hovering can widen
+ * to 320px, centred in its window.
+ */
+async function toolbar(candidateId: string | null = "candidate-1") {
+  const onReveal = jest.fn()
+  const hook = renderHook(
+    ({ id }: { id: string | null }) => useSelectionToolbarGeometry(id, onReveal),
+    { initialProps: { id: null as string | null } }
+  )
+  const handles = () => hook.result.current
+  const layout = {
+    shell: (box: Partial<Box>) => {
+      handles().shellRef.current = element({ ...ROW, ...box })
+    },
+    capsule: (box: Partial<Box>) => {
+      handles().capsuleRef.current = element({ ...ROW, ...box })
+    },
+    panel: (box: Box | null) => {
+      handles().panelRef.current = box && element(box)
+    },
+    /** The state the row is in, or is animating to. */
+    resting: (width: number | null) => {
+      const ghost = element({ width: 320, height: 80, left: 0, top: -9999 })
+      if (width !== null) {
+        const row = element({ width, height: 40, left: 0, top: -9999 })
+        row.setAttribute("data-ghost-current", "")
+        ghost.append(row)
+      }
+      handles().ghostRef.current = ghost
+    },
+  }
+  layout.shell({})
+  layout.capsule({})
+  layout.resting(200)
+  let id = candidateId
+  const update = (next: string | null = id) => {
+    id = next
+    return act(async () => hook.rerender({ id: next }))
+  }
+  await update()
+  return { ...hook, layout, update, onReveal }
 }
 
-/** Open the language list, which mounts as a sibling of the capsule. */
-function attachPanel(
-  handles: { panelRef: React.RefObject<HTMLElement | null> },
-  rect: Partial<DOMRect>
-) {
-  handles.panelRef.current = make(rect)
-}
-
-function setRect(ref: React.RefObject<HTMLDivElement | null>, rect: Partial<DOMRect>) {
-  ref.current!.getBoundingClientRect = () => ({ ...rect }) as DOMRect
-}
+const after = (ms: number) =>
+  act(async () => {
+    await jest.advanceTimersByTimeAsync(ms)
+  })
+const boxes = () => resizeMock.mock.calls.map(([, width, height]) => [width, height])
+const hits = (call = -1) => resizeMock.mock.calls.at(call)![3]
 
 beforeEach(() => {
   jest.clearAllMocks()
   jest.useFakeTimers()
   reduceMotion = false
   resizeMock.mockResolvedValue({ placement: "above" })
+  revealMock.mockResolvedValue(undefined)
+  finishMock.mockResolvedValue(undefined)
+  jest.spyOn(console, "warn").mockImplementation(() => {})
 })
 
 afterEach(() => {
   jest.useRealTimers()
+  jest.restoreAllMocks()
 })
 
-describe("useSelectionToolbarGeometry", () => {
-  it("sizes the window to the widest hover state plus shadow padding", async () => {
-    const { result, rerender } = renderHook(
-      ({ key }) => useSelectionToolbarGeometry("candidate-1", key),
-      {
-        initialProps: { key: "a" },
-      }
-    )
-    mountBoxes(result.current)
-    await act(async () => {
-      rerender({ key: "b" })
-    })
-
-    // Ghost (320) beats the collapsed shell (200), so the window never has to
-    // resize while the pointer sweeps the row.
+describe("what the window is given", () => {
+  it("is the widest state hovering can reach, with room for the shadow", async () => {
+    await toolbar()
     expect(resizeMock).toHaveBeenCalledWith("candidate-1", 320 + 40, 40 + 40, [
-      { x: 20, y: 20, width: 200, height: 40 },
+      { x: 80, y: 20, width: 200, height: 40 },
     ])
   })
 
-  it("reports the capsule rect, not the window box, so the padding is not a dead zone", async () => {
-    const { result, rerender } = renderHook(
-      ({ key }) => useSelectionToolbarGeometry("candidate-1", key),
-      {
-        initialProps: { key: "a" },
-      }
-    )
-    mountBoxes(result.current)
-    await act(async () => {
-      rerender({ key: "b" })
-    })
-    const [, width, height, [capsule]] = resizeMock.mock.calls[0]
-    expect(capsule.width).toBeLessThan(width)
-    expect(capsule.height).toBeLessThan(height)
+  it("is the content itself once that is wider", async () => {
+    const { layout, update } = await toolbar()
+    layout.shell({ width: 500, height: 240 })
+    await update()
+    expect(boxes().at(-1)).toEqual([540, 280])
   })
 
-  it("reports the open language list as a second rect, so clicking it is not a click away", async () => {
-    const { result, rerender } = renderHook(
-      ({ key }) => useSelectionToolbarGeometry("candidate-1", key),
-      {
-        initialProps: { key: "a" },
-      }
-    )
-    mountBoxes(result.current)
-    await act(async () => {
-      rerender({ key: "b" })
-    })
-    expect(resizeMock.mock.calls[0][3]).toHaveLength(1)
+  it("is nothing until there is something to measure", async () => {
+    const { layout, update } = await toolbar(null)
+    layout.capsule({ width: 0, height: 0 })
+    await update("candidate-1")
+    expect(resizeMock).not.toHaveBeenCalled()
+    layout.capsule({})
+    await update()
+    expect(resizeMock).toHaveBeenCalledTimes(1)
+  })
 
-    // The list is a sibling of the capsule with the shell's gap between them,
-    // so its rect has to travel separately — a bounding box would hand Rust
-    // that gap, and the corners beside the narrower of the two, as "inside".
-    attachPanel(result.current, { width: 160, height: 120, left: 40, top: 148 })
-    await act(async () => {
-      rerender({ key: "locale-open" })
-    })
-    expect(resizeMock.mock.calls[1][3]).toEqual([
-      { x: 20, y: 20, width: 200, height: 40 },
+  it("counts an open menu as inside, on its own rect, only while it is open", async () => {
+    const { layout, update } = await toolbar()
+    const menu = { width: 160, height: 120, left: 40, top: 148 }
+    layout.panel(menu)
+    await update()
+    expect(hits()).toEqual([
+      { x: 80, y: 20, width: 200, height: 40 },
       { x: 40, y: 148, width: 160, height: 120 },
     ])
-
-    // Closing it drops the rect again, rather than leaving a stale hit target
-    // over whatever the user clicks next.
-    result.current.panelRef.current = null
-    await act(async () => {
-      rerender({ key: "locale-closed" })
-    })
-    expect(resizeMock.mock.calls[2][3]).toHaveLength(1)
+    layout.panel(null)
+    await update()
+    expect(hits()).toHaveLength(1)
   })
+})
 
-  it("surfaces the placement Rust chose", async () => {
-    resizeMock.mockResolvedValue({ placement: "below" })
-    const { result, rerender } = renderHook(
-      ({ key }) => useSelectionToolbarGeometry("candidate-1", key),
-      {
-        initialProps: { key: "a" },
-      }
-    )
-    mountBoxes(result.current)
-    await act(async () => {
-      rerender({ key: "b" })
-    })
-    expect(result.current.placement).toBe("below")
-    expect(result.current.measured).toBe(true)
-  })
+describe("hovering (ST84)", () => {
+  it("asks for the resting place once, whatever the animation is doing", async () => {
+    const { layout, update, result } = await toolbar()
+    resizeMock.mockClear()
 
-  it("does not re-send an unchanged measurement", async () => {
-    const { result, rerender } = renderHook(
-      ({ key }) => useSelectionToolbarGeometry("candidate-1", key),
-      {
-        initialProps: { key: "a" },
-      }
-    )
-    mountBoxes(result.current)
-    await act(async () => {
-      rerender({ key: "b" })
-    })
-    await act(async () => {
-      rerender({ key: "c" })
-    })
+    layout.resting(300)
+    await update()
+    // Frames of the label opening: the capsule grows, its centre stays put.
+    for (const width of [220, 250, 280, 300]) {
+      layout.capsule({ width, left: 180 - width / 2 })
+      act(() => result.current.remeasure())
+    }
+    await update()
+
     expect(resizeMock).toHaveBeenCalledTimes(1)
+    expect(resizeMock).toHaveBeenCalledWith("candidate-1", 360, 80, [
+      { x: 30, y: 20, width: 300, height: 40 },
+    ])
+    expect(revealMock).toHaveBeenCalledTimes(1)
   })
 
-  it("grows immediately but defers shrinking until the collapse animation ends", async () => {
-    const { result, rerender } = renderHook(
-      ({ key }) => useSelectionToolbarGeometry("candidate-1", key),
-      {
-        initialProps: { key: "a" },
-      }
-    )
-    mountBoxes(result.current)
-    await act(async () => {
-      rerender({ key: "b" })
-    })
-    expect(resizeMock).toHaveBeenCalledTimes(1)
+  it("measures the capsule itself when no row is showing", async () => {
+    const { layout, update } = await toolbar()
+    layout.resting(null)
+    layout.capsule({ width: 260, left: 50 })
+    await update()
+    expect(hits()).toEqual([{ x: 50, y: 20, width: 260, height: 40 }])
+  })
+})
 
-    // Language panel opens: taller. Applied at once so the panel is never clipped.
-    setRect(result.current.shellRef, { width: 200, height: 200, left: 0, top: 0 })
-    await act(async () => {
-      rerender({ key: "open" })
-    })
-    expect(resizeMock).toHaveBeenCalledTimes(2)
-    expect(resizeMock.mock.calls[1][2]).toBe(200 + 40)
+describe("growing and shrinking", () => {
+  it("grows at once and shrinks after the collapse has played", async () => {
+    const { layout, update } = await toolbar()
+    layout.shell({ height: 200 })
+    await update()
+    expect(boxes().at(-1)).toEqual([360, 240])
 
-    // Panel closes: shorter. Held back so the window does not crop the
-    // collapse mid-flight.
-    setRect(result.current.shellRef, { width: 200, height: 40, left: 0, top: 0 })
-    await act(async () => {
-      rerender({ key: "closed" })
-    })
+    layout.shell({ height: 40 })
+    await update()
+    await after(219)
     expect(resizeMock).toHaveBeenCalledTimes(2)
-    await act(async () => {
-      jest.advanceTimersByTime(220)
-    })
-    expect(resizeMock).toHaveBeenCalledTimes(3)
-    expect(resizeMock.mock.calls[2][2]).toBe(40 + 40)
+    await after(1)
+    expect(boxes().at(-1)).toEqual([360, 80])
   })
 
-  it("shrinks without delay under reduced motion, since nothing is animating", async () => {
+  it("forgets a shrink when the content grows back first", async () => {
+    const { layout, update } = await toolbar()
+    layout.shell({ height: 20 })
+    await update()
+    layout.shell({ height: 300 })
+    await update()
+    await after(500)
+    expect(boxes()).toEqual([
+      [360, 80],
+      [360, 340],
+    ])
+  })
+
+  it("does not wait under reduced motion", async () => {
     reduceMotion = true
-    const { result, rerender } = renderHook(
-      ({ key }) => useSelectionToolbarGeometry("candidate-1", key),
-      {
-        initialProps: { key: "a" },
-      }
-    )
-    mountBoxes(result.current)
-    await act(async () => {
-      rerender({ key: "b" })
-    })
-    setRect(result.current.shellRef, { width: 200, height: 20, left: 0, top: 0 })
-    await act(async () => {
-      rerender({ key: "small" })
-    })
-    expect(resizeMock).toHaveBeenCalledTimes(2)
+    const { layout, update } = await toolbar()
+    layout.shell({ height: 20 })
+    await update()
+    expect(boxes().at(-1)).toEqual([360, 60])
   })
 
-  it("sends a hit-rect-only change straight away, because nothing moves on screen", async () => {
-    const { result, rerender } = renderHook(
-      ({ key }) => useSelectionToolbarGeometry("candidate-1", key),
-      {
-        initialProps: { key: "a" },
-      }
-    )
-    mountBoxes(result.current)
-    await act(async () => {
-      rerender({ key: "b" })
-    })
-    // Hovering widens the capsule inside an unchanged window.
-    setRect(result.current.capsuleRef, { width: 260, height: 40, left: 0, top: 20 })
-    await act(async () => {
-      rerender({ key: "hover" })
-    })
-    expect(resizeMock).toHaveBeenCalledTimes(2)
-    expect(resizeMock.mock.calls[1][3][0].width).toBe(260)
-  })
-
-  it("stays quiet until the refs are attached", async () => {
-    const { rerender } = renderHook(({ key }) => useSelectionToolbarGeometry("candidate-1", key), {
-      initialProps: { key: "a" },
-    })
-    await act(async () => {
-      rerender({ key: "b" })
-    })
-    expect(resizeMock).not.toHaveBeenCalled()
-  })
-
-  it("abandons a pending shrink when the content changes again first", async () => {
-    const { result, rerender } = renderHook(
-      ({ key }) => useSelectionToolbarGeometry("candidate-1", key),
-      {
-        initialProps: { key: "a" },
-      }
-    )
-    mountBoxes(result.current)
-    await act(async () => {
-      rerender({ key: "b" })
-    })
-
-    setRect(result.current.shellRef, { width: 200, height: 20, left: 0, top: 0 })
-    await act(async () => {
-      rerender({ key: "shrinking" })
-    })
-    expect(resizeMock).toHaveBeenCalledTimes(1)
-
-    // The panel re-opens before the shrink lands: the stale small size must
-    // never be sent, or the window would crop the panel it just grew for.
-    setRect(result.current.shellRef, { width: 200, height: 300, left: 0, top: 0 })
-    await act(async () => {
-      rerender({ key: "regrown" })
-    })
-    await act(async () => {
-      jest.advanceTimersByTime(500)
-    })
-    expect(resizeMock).toHaveBeenCalledTimes(2)
-    expect(resizeMock.mock.calls[1][2]).toBe(300 + 40)
-  })
-
-  it("keeps a placeholder placement when there is no candidate to anchor to", async () => {
-    resizeMock.mockResolvedValue({ placement: "above" })
-    const { result, rerender } = renderHook(
-      ({ key }) => useSelectionToolbarGeometry("candidate-1", key),
-      {
-        initialProps: { key: "a" },
-      }
-    )
-    mountBoxes(result.current)
-    await act(async () => {
-      rerender({ key: "b" })
-    })
-    expect(result.current.placement).toBe("above")
-  })
-
-  it("uses the shell width when it already exceeds the widest hover state", async () => {
-    const { result, rerender } = renderHook(
-      ({ key }) => useSelectionToolbarGeometry("candidate-1", key),
-      {
-        initialProps: { key: "a" },
-      }
-    )
-    mountBoxes(result.current)
-    // An open language panel can be wider than any hover state.
-    setRect(result.current.shellRef, { width: 500, height: 240, left: 0, top: 0 })
-    await act(async () => {
-      rerender({ key: "wide" })
-    })
-    expect(resizeMock.mock.calls[0][1]).toBe(500 + 40)
-  })
-
-  it("treats a zero-sized element as not yet laid out", async () => {
-    const { result, rerender } = renderHook(
-      ({ key }) => useSelectionToolbarGeometry("candidate-1", key),
-      {
-        initialProps: { key: "a" },
-      }
-    )
-    mountBoxes(result.current)
-    // A capsule mid-mount measures 0x0; sending that would collapse the window.
-    setRect(result.current.capsuleRef, { width: 0, height: 0, left: 0, top: 0 })
-    await act(async () => {
-      rerender({ key: "b" })
-    })
-    expect(resizeMock).not.toHaveBeenCalled()
-  })
-
-  it("falls back to the shell width when the ghost has not rendered", async () => {
-    const { result, rerender } = renderHook(
-      ({ key }) => useSelectionToolbarGeometry("candidate-1", key),
-      {
-        initialProps: { key: "a" },
-      }
-    )
-    mountBoxes(result.current)
-    result.current.ghostRef.current = null
-    await act(async () => {
-      rerender({ key: "b" })
-    })
-    expect(resizeMock.mock.calls[0][1]).toBe(200 + 40)
-  })
-
-  it("cancels a pending shrink on unmount rather than firing into a dead window", async () => {
-    const { result, rerender, unmount } = renderHook(
-      ({ key }) => useSelectionToolbarGeometry("candidate-1", key),
-      { initialProps: { key: "a" } }
-    )
-    mountBoxes(result.current)
-    await act(async () => {
-      rerender({ key: "b" })
-    })
-    setRect(result.current.shellRef, { width: 200, height: 20, left: 0, top: 0 })
-    await act(async () => {
-      rerender({ key: "shrinking" })
-    })
-    expect(resizeMock).toHaveBeenCalledTimes(1)
-
+  it("does nothing more once it is gone", async () => {
+    const { layout, update, unmount } = await toolbar()
+    layout.shell({ height: 20 })
+    await update()
     unmount()
-    await act(async () => {
-      jest.advanceTimersByTime(500)
-    })
+    await after(500)
     expect(resizeMock).toHaveBeenCalledTimes(1)
   })
+})
 
-  it("re-measures on demand when nothing else changed", async () => {
-    const { result, rerender } = renderHook(
-      ({ key }) => useSelectionToolbarGeometry("candidate-1", key),
-      {
-        initialProps: { key: "a" },
-      }
-    )
-    mountBoxes(result.current)
-    await act(async () => {
-      rerender({ key: "b" })
+describe("showing the window", () => {
+  it("waits for the layout the placement leads to, and happens once", async () => {
+    resizeMock.mockResolvedValue({ placement: "below" })
+    let layoutBelow = () => {}
+    resizeMock.mockImplementationOnce(async () => {
+      layoutBelow()
+      return { placement: "below" }
     })
-    setRect(result.current.shellRef, { width: 400, height: 40, left: 0, top: 0 })
-    await act(async () => {
-      result.current.remeasure()
-    })
+    const { layout, update, result, onReveal } = await toolbar(null)
+    // Flipping under the selection moves the capsule inside its own window.
+    layoutBelow = () => layout.capsule({ top: 24 })
+    await update("candidate-1")
+
+    expect(result.current.placement).toBe("below")
     expect(resizeMock).toHaveBeenCalledTimes(2)
+    expect(hits()).toEqual([{ x: 80, y: 24, width: 200, height: 40 }])
+    expect(revealMock.mock.invocationCallOrder[0]).toBeGreaterThan(
+      resizeMock.mock.invocationCallOrder[1]
+    )
+    expect(onReveal).toHaveBeenCalledTimes(1)
+    expect(result.current.shown).toBe(true)
+
+    layout.panel({ width: 160, height: 120, left: 40, top: 148 })
+    await update()
+    expect(revealMock).toHaveBeenCalledTimes(1)
   })
 
-  it("keeps the window hidden when the resize call is rejected", async () => {
-    // A failed placement must not expose the placeholder at the wrong location.
-    const warn = jest.spyOn(console, "warn").mockImplementation(() => {})
-    resizeMock.mockRejectedValueOnce(new Error("Command not found"))
-    const { result, rerender } = renderHook(
-      ({ key }) => useSelectionToolbarGeometry("candidate-1", key),
-      {
-        initialProps: { key: "a" },
-      }
-    )
-    mountBoxes(result.current)
-    await act(async () => {
-      rerender({ key: "b" })
-    })
-    expect(result.current.measured).toBe(false)
-    expect(warn).toHaveBeenCalled()
-    warn.mockRestore()
+  it("is placed again for the next selection, even with the same content", async () => {
+    const { update, result } = await toolbar()
+    let place!: (value: { placement: string }) => void
+    resizeMock.mockReturnValueOnce(new Promise((resolve) => (place = resolve)))
+    await update("candidate-2")
+    expect(resizeMock).toHaveBeenLastCalledWith("candidate-2", 360, 80, expect.anything())
+    expect(result.current.shown).toBe(false)
+    expect(revealMock).toHaveBeenCalledTimes(1)
+    await act(async () => place({ placement: "above" }))
+    expect(revealMock).toHaveBeenLastCalledWith("candidate-2")
+    expect(result.current.shown).toBe(true)
   })
 
-  it("retries the same box after a rejected resize instead of deduping it away", async () => {
-    // The equality guard normally suppresses an unchanged measurement. A
-    // rejected send never landed, so it must not count as sent.
-    const warn = jest.spyOn(console, "warn").mockImplementation(() => {})
-    resizeMock.mockRejectedValueOnce(new Error("Command not found"))
-    const { result, rerender } = renderHook(
-      ({ key }) => useSelectionToolbarGeometry("candidate-1", key),
-      {
-        initialProps: { key: "a" },
-      }
-    )
-    mountBoxes(result.current)
-    await act(async () => {
-      rerender({ key: "b" })
-    })
-    await act(async () => {
-      result.current.remeasure()
-    })
+  it("never shows a selection that was dismissed while it was being placed", async () => {
+    let place!: (value: { placement: string }) => void
+    resizeMock.mockReturnValueOnce(new Promise((resolve) => (place = resolve)))
+    const { update } = await toolbar()
+    await update(null)
+    await act(async () => place({ placement: "above" }))
+    expect(revealMock).not.toHaveBeenCalled()
+  })
+
+  it("puts back what an overtaken call changed", async () => {
+    const { layout, update } = await toolbar()
+    let place!: (value: { placement: string }) => void
+    resizeMock.mockReturnValueOnce(new Promise((resolve) => (place = resolve)))
+    layout.shell({ height: 200 })
+    await update()
+    layout.shell({ height: 40 })
+    await update()
+    await act(async () => place({ placement: "above" }))
+    await after(220)
+    expect(boxes()).toEqual([
+      [360, 80],
+      [360, 240],
+      [360, 80],
+    ])
+  })
+})
+
+describe("a native call that fails (ST55)", () => {
+  it("is tried again, and the toolbar still appears", async () => {
+    resizeMock.mockRejectedValueOnce(new Error("no window"))
+    revealMock.mockRejectedValueOnce(new Error("no panel"))
+    const { result } = await toolbar()
+    expect(result.current.shown).toBe(false)
+    await after(150)
+    await after(150)
     expect(resizeMock).toHaveBeenCalledTimes(2)
-    warn.mockRestore()
+    expect(revealMock).toHaveBeenCalledTimes(2)
+    expect(result.current.shown).toBe(true)
+    expect(finishMock).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ["sizing", resizeMock],
+    ["showing", revealMock],
+  ])("ends the selection when %s keeps failing, instead of leaving it unseen", async (_, mock) => {
+    mock.mockRejectedValue(new Error("no window"))
+    const { result, update } = await toolbar()
+    await after(150)
+    await after(300)
+    expect(mock).toHaveBeenCalledTimes(3)
+    expect(finishMock).toHaveBeenCalledTimes(1)
+    expect(finishMock).toHaveBeenCalledWith("candidate-1")
+    expect(result.current.shown).toBe(false)
+
+    // The next one starts over.
+    mock.mockResolvedValue({ placement: "above" })
+    await update("candidate-2")
+    expect(result.current.shown).toBe(true)
+  })
+
+  it("keeps a toolbar that is already up", async () => {
+    const { layout, update, result } = await toolbar()
+    resizeMock.mockRejectedValue(new Error("no window"))
+    layout.shell({ height: 200 })
+    await update()
+    await after(1_000)
+    expect(finishMock).not.toHaveBeenCalled()
+    expect(result.current.shown).toBe(true)
   })
 })
 
-it("re-anchors identical content for a new candidate and waits for its own acknowledgement", async () => {
-  const { result, rerender } = renderHook(({ id, key }) => useSelectionToolbarGeometry(id, key), {
-    initialProps: { id: "first", key: "idle" },
-  })
-  mountBoxes(result.current)
-  await act(async () => {
-    result.current.remeasure()
-  })
-  expect(result.current.measured).toBe(true)
-  let finish!: (value: { placement: "below" }) => void
-  resizeMock.mockImplementationOnce(
-    () =>
-      new Promise((resolve) => {
-        finish = resolve
-      })
-  )
-  await act(async () => {
-    rerender({ id: "second", key: "idle" })
-  })
-  expect(resizeMock).toHaveBeenCalledTimes(2)
-  expect(resizeMock.mock.calls[1][0]).toBe("second")
-  expect(result.current.measured).toBe(false)
-  await act(async () => {
-    finish({ placement: "below" })
-  })
-  expect(result.current.measured).toBe(true)
-  expect(result.current.placement).toBe("below")
+it("follows the window being resized by the system", async () => {
+  const { layout } = await toolbar()
+  layout.capsule({ left: 100 })
+  await act(async () => void window.dispatchEvent(new Event("resize")))
+  expect(hits()).toEqual([{ x: 100, y: 20, width: 200, height: 40 }])
 })
 
-it("refreshes hit rectangles after native placement changes the layout", async () => {
-  const { result } = renderHook(() => useSelectionToolbarGeometry("first", "idle"))
-  mountBoxes(result.current)
-  resizeMock.mockImplementationOnce(async () => {
-    setRect(result.current.capsuleRef, { width: 200, height: 40, left: 80, top: 20 })
-    return { placement: "below" }
-  })
-  await act(async () => {
-    result.current.remeasure()
-  })
-  expect(resizeMock).toHaveBeenCalledTimes(2)
-  expect(resizeMock.mock.calls[1][3][0]).toEqual({ x: 80, y: 20, width: 200, height: 40 })
-  expect(result.current.measured).toBe(true)
-})
+it("watches the elements that are there now, and lets go of the others", async () => {
+  const watched = new Set<Element>()
+  let changed = () => {}
+  class FakeResizeObserver {
+    constructor(callback: () => void) {
+      changed = callback
+    }
+    observe = (node: Element) => void watched.add(node)
+    unobserve = (node: Element) => void watched.delete(node)
+    disconnect = () => watched.clear()
+  }
+  const original = globalThis.ResizeObserver
+  globalThis.ResizeObserver = FakeResizeObserver as never
+  try {
+    const { layout, update, result, unmount } = await toolbar()
+    const capsule = result.current.capsuleRef.current!
+    expect(watched).toContain(capsule)
+    layout.capsule({ width: 260 })
+    layout.resting(null)
+    await update()
+    expect(watched).not.toContain(capsule)
+    expect(watched.size).toBe(3)
 
-it("does not let a stale reply reveal a newer candidate", async () => {
-  let finish!: (value: { placement: "below" }) => void
-  resizeMock.mockImplementationOnce(
-    () =>
-      new Promise((resolve) => {
-        finish = resolve
-      })
-  )
-  const { result, rerender } = renderHook(({ id }) => useSelectionToolbarGeometry(id, "idle"), {
-    initialProps: { id: "first" },
-  })
-  mountBoxes(result.current)
-  await act(async () => {
-    result.current.remeasure()
-  })
-  await act(async () => {
-    rerender({ id: "second" })
-  })
-  expect(result.current.measured).toBe(false)
-  expect(resizeMock).toHaveBeenCalledTimes(1)
-  resizeMock.mockImplementationOnce(() => new Promise(() => {}))
-  await act(async () => {
-    finish({ placement: "below" })
-  })
-  expect(resizeMock).toHaveBeenCalledTimes(2)
-  expect(result.current.measured).toBe(false)
-  expect(result.current.placement).toBe("above")
-})
-
-it("refreshes local hit rectangles on a native viewport resize", async () => {
-  const { result } = renderHook(() => useSelectionToolbarGeometry("first", "idle"))
-  mountBoxes(result.current)
-  await act(async () => {
-    result.current.remeasure()
-  })
-  setRect(result.current.capsuleRef, { width: 200, height: 40, left: 80, top: 32 })
-  await act(async () => {
-    window.dispatchEvent(new Event("resize"))
-  })
-  expect(resizeMock.mock.calls.at(-1)[3][0].y).toBe(32)
-})
-
-it("restores acknowledged geometry after an obsolete in-flight resize", async () => {
-  const { result, rerender } = renderHook(
-    ({ key }) => useSelectionToolbarGeometry("candidate-1", key),
-    { initialProps: { key: "idle" } }
-  )
-  mountBoxes(result.current)
-  await act(async () => {
-    result.current.remeasure()
-  })
-  let finish!: (value: { placement: "above" }) => void
-  resizeMock.mockImplementationOnce(
-    () =>
-      new Promise((resolve) => {
-        finish = resolve
-      })
-  )
-  setRect(result.current.shellRef, { width: 200, height: 200, left: 0, top: 0 })
-  await act(async () => {
-    rerender({ key: "open" })
-  })
-  setRect(result.current.shellRef, { width: 200, height: 40, left: 0, top: 0 })
-  await act(async () => {
-    rerender({ key: "closed" })
-  })
-  expect(result.current.measured).toBe(false)
-  await act(async () => {
-    finish({ placement: "above" })
-  })
-  expect(resizeMock).toHaveBeenCalledTimes(3)
-  expect(resizeMock.mock.calls[2][2]).toBe(80)
-  expect(result.current.measured).toBe(true)
+    layout.shell({ height: 90 })
+    await act(async () => changed())
+    expect(boxes().at(-1)).toEqual([360, 130])
+    unmount()
+    expect(watched.size).toBe(0)
+  } finally {
+    globalThis.ResizeObserver = original
+  }
 })

@@ -7,318 +7,327 @@ import { SelectionToolbarSettings } from "./selection-toolbar-settings"
 
 jest.mock("next-intl", () => ({
   useLocale: () => "en",
-  useTranslations: () => (key: string) => key,
+  useTranslations: () => (key: string, vars?: Record<string, unknown>) =>
+    vars?.reason ? `${key}: ${String(vars.reason)}` : key,
 }))
 
-const getPrefMock = jest.fn()
-const setPrefMock = jest.fn().mockResolvedValue(undefined)
+let prefs: Record<string, unknown>
+const readPrefMock = jest.fn()
+const writePrefMock = jest.fn()
 jest.mock("@/lib/tauri/store", () => ({
-  getPref: (...args: unknown[]) => getPrefMock(...args),
-  setPref: (...args: unknown[]) => setPrefMock(...args),
+  readPref: (...args: unknown[]) => readPrefMock(...args),
+  writePref: (...args: unknown[]) => writePrefMock(...args),
 }))
 
 const startMock = jest.fn()
 const stopMock = jest.fn()
 const statusMock = jest.fn()
-const repairMock = jest.fn()
 jest.mock("@/lib/tauri/selection-toolbar", () => ({
   SELECTION_TOOLBAR_MODE_PREF: "selectionToolbar.mode",
+  SELECTION_TOOLBAR_ACTIVE_MODE_PREF: "selectionToolbar.activeMode",
   SELECTION_TOOLBAR_DISABLED_APPS_PREF: "selectionToolbar.disabledApps",
   SELECTION_TOOLBAR_DISABLED_SITES_PREF: "selectionToolbar.disabledSites",
   startSelectionToolbar: (...args: unknown[]) => startMock(...args),
   stopSelectionToolbar: () => stopMock(),
   getSelectionToolbarStatus: () => statusMock(),
-  repairSelectionToolbarPermission: (...args: unknown[]) => repairMock(...args),
 }))
+
+// Covered by its own suite; this page only tells it whether replacing exists.
+jest.mock("./selection-action-manager", () => ({ SelectionActionManager: () => null }))
 
 const toastErrorMock = jest.fn()
 jest.mock("sonner", () => ({
   toast: { error: (...args: unknown[]) => toastErrorMock(...args) },
 }))
 
+const STATUS = {
+  supported: true,
+  running: false,
+  selectionEvents: "off",
+  cleanupPending: false,
+  failedShortcuts: [],
+  hasCandidate: false,
+  mode: "off",
+  accessibility: "ok",
+  inputMonitoring: "ok",
+  screenRecording: "ok",
+  uia: "notApplicable",
+  ocrAvailable: true,
+  shortcutActivationActive: false,
+  replaceAvailable: false,
+}
+const RUNNING = { ...STATUS, running: true, mode: "automatic", selectionEvents: "ok" }
+
 beforeEach(() => {
   jest.clearAllMocks()
-  getPrefMock.mockImplementation(async (key: string) => {
-    if (key === "selectionToolbar.mode") return null
-    if (key === "selectionToolbar.disabledApps") return ["1Password"]
-    if (key === "selectionToolbar.disabledSites") return []
-    if (key === "selectionToolbar.translateLocale") return "ja"
-    if (key === "selectionToolbar.contextualActions") return true
-    if (key === "selectionToolbar.searchEngine") return "google"
-    return null
-  })
-  const status = {
-    running: false,
-    hasCandidate: false,
-    mode: "off",
-    accessibility: "ok",
-    inputMonitoring: "ok",
-    screenRecording: "missing",
-    uia: "notApplicable",
-    ocrAvailable: true,
-    shortcutActivationActive: false,
-    replaceAvailable: false,
+  prefs = {
+    "selectionToolbar.disabledApps": ["1Password"],
+    "selectionToolbar.translateLocale": "ja",
   }
-  statusMock.mockResolvedValue(status)
-  startMock.mockResolvedValue({ ...status, running: true, mode: "automatic" })
-  stopMock.mockResolvedValue(status)
-  repairMock.mockResolvedValue(undefined)
+  readPrefMock.mockImplementation(async (key: string) => prefs[key] ?? null)
+  writePrefMock.mockImplementation(async (key: string, value: unknown) => {
+    prefs[key] = value
+  })
+  statusMock.mockResolvedValue(STATUS)
+  startMock.mockResolvedValue(RUNNING)
+  stopMock.mockResolvedValue(STATUS)
 })
 
-it("loads the disabled app list and starts only after explicit opt-in", async () => {
+async function renderLoaded() {
   render(<SelectionToolbarSettings />)
-  expect(await screen.findByDisplayValue("1Password")).toBeInTheDocument()
+  await screen.findByRole("status")
+  return screen.findByRole("switch", { name: "toggle" })
+}
 
-  fireEvent.click(screen.getByRole("switch", { name: "toggle" }))
+async function choose(combobox: string, option: string) {
+  // Radix Select needs a keyboard-driven open in jsdom (no pointer geometry).
+  fireEvent.keyDown(screen.getByRole("combobox", { name: combobox }), { key: "Enter" })
+  fireEvent.click(await screen.findByRole("option", { name: option }))
+}
 
-  await waitFor(() =>
-    expect(startMock).toHaveBeenCalledWith({
-      mode: "automatic",
-      disabledApps: ["1Password"],
-      disabledSites: [],
+describe("mode", () => {
+  it("starts only after explicit opt-in, with the saved lists", async () => {
+    const toggle = await renderLoaded()
+    expect(startMock).not.toHaveBeenCalled()
+    fireEvent.click(toggle)
+    await waitFor(() =>
+      expect(startMock).toHaveBeenCalledWith({
+        mode: "automatic",
+        disabledApps: ["1Password"],
+        disabledSites: [],
+      })
+    )
+    expect(prefs["selectionToolbar.mode"]).toBe("automatic")
+    expect(await screen.findByText("states.running")).toBeInTheDocument()
+  })
+
+  it("comes back in the mode it was switched off from", async () => {
+    prefs["selectionToolbar.mode"] = "manual"
+    statusMock.mockResolvedValue(RUNNING)
+    const toggle = await renderLoaded()
+    fireEvent.click(toggle)
+    await waitFor(() => expect(prefs["selectionToolbar.mode"]).toBe("off"))
+    fireEvent.click(toggle)
+    await waitFor(() =>
+      expect(startMock).toHaveBeenCalledWith(expect.objectContaining({ mode: "manual" }))
+    )
+  })
+
+  it("does not apply an exclusion draft that was never saved", async () => {
+    await renderLoaded()
+    fireEvent.change(screen.getByLabelText("disabledApps"), { target: { value: "Notes" } })
+    expect(screen.getByText("unsaved")).toBeInTheDocument()
+    await choose("mode", "modes.manual")
+    await waitFor(() =>
+      expect(startMock).toHaveBeenCalledWith({
+        mode: "manual",
+        disabledApps: ["1Password"],
+        disabledSites: [],
+      })
+    )
+  })
+
+  it("keeps the choice on and shows the toolbar as stopped when it cannot start", async () => {
+    startMock.mockRejectedValueOnce("accessibility permission denied")
+    const toggle = await renderLoaded()
+    fireEvent.click(toggle)
+    await waitFor(() =>
+      expect(toastErrorMock).toHaveBeenCalledWith("enableFailed", {
+        description: "accessibility permission denied",
+      })
+    )
+    expect(prefs["selectionToolbar.mode"]).toBe("automatic")
+    expect(toggle).toBeChecked()
+    expect(await screen.findByText("states.notRunning")).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole("button", { name: "startAgain" }))
+    expect(await screen.findByText("states.running")).toBeInTheDocument()
+  })
+
+  it("keeps the choice off when stopping fails, and shows it is still running", async () => {
+    prefs["selectionToolbar.mode"] = "automatic"
+    statusMock.mockResolvedValue(RUNNING)
+    stopMock.mockRejectedValueOnce(new Error("stop refused"))
+    const toggle = await renderLoaded()
+    fireEvent.click(toggle)
+    await waitFor(() =>
+      expect(toastErrorMock).toHaveBeenCalledWith("disableFailed", { description: "stop refused" })
+    )
+    expect(prefs["selectionToolbar.mode"]).toBe("off")
+    expect(toggle).not.toBeChecked()
+    expect(await screen.findByText("states.stillRunning")).toBeInTheDocument()
+  })
+
+  it("goes back to the saved mode when a new one cannot be saved", async () => {
+    const toggle = await renderLoaded()
+    writePrefMock.mockRejectedValueOnce(new Error("disk full"))
+    fireEvent.click(toggle)
+    await waitFor(() =>
+      expect(toastErrorMock).toHaveBeenCalledWith("saveFailed", { description: "disk full" })
+    )
+    expect(toggle).not.toBeChecked()
+    expect(startMock).not.toHaveBeenCalled()
+  })
+
+  it("shows a toolbar that stopped on its own as not running", async () => {
+    prefs["selectionToolbar.mode"] = "manual"
+    const toggle = await renderLoaded()
+    expect(toggle).toBeChecked()
+    expect(screen.getByRole("status")).toHaveTextContent("states.notRunning")
+  })
+
+  it("explains an unsupported system instead of offering a switch that fails", async () => {
+    statusMock.mockResolvedValue({ ...STATUS, supported: false })
+    const toggle = await renderLoaded()
+    expect(toggle).toBeDisabled()
+    expect(screen.getAllByText("states.unsupported").length).toBeGreaterThan(0)
+  })
+})
+
+describe("loading", () => {
+  it("shows no editable list until the saved one is known", async () => {
+    let release!: (value: unknown) => void
+    readPrefMock.mockImplementation((key: string) =>
+      key === "selectionToolbar.disabledApps"
+        ? new Promise((resolve) => (release = resolve))
+        : Promise.resolve(null)
+    )
+    render(<SelectionToolbarSettings />)
+    await act(async () => {})
+    expect(screen.queryByLabelText("disabledApps")).toBeNull()
+    await act(async () => release(["1Password"]))
+    expect(screen.getByLabelText("disabledApps")).toHaveValue("1Password")
+  })
+
+  it("reports settings that cannot be read and loads them on retry", async () => {
+    readPrefMock.mockRejectedValueOnce(new Error("store is locked"))
+    render(<SelectionToolbarSettings />)
+    expect(await screen.findByText("loadFailed: store is locked")).toBeInTheDocument()
+    expect(screen.queryByLabelText("disabledApps")).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "retry" }))
+    expect(await screen.findByLabelText("disabledApps")).toHaveValue("1Password")
+  })
+
+  it("keeps the saved settings usable when the live status cannot be read", async () => {
+    statusMock.mockRejectedValueOnce(new Error("bridge is down"))
+    render(<SelectionToolbarSettings />)
+    expect(await screen.findByText("statusFailed: bridge is down")).toBeInTheDocument()
+    expect(await screen.findByRole("switch", { name: "toggle" })).toBeEnabled()
+    fireEvent.click(screen.getByRole("button", { name: "retry" }))
+    expect(await screen.findByRole("status")).toHaveTextContent("states.off")
+    expect(screen.queryByText("statusFailed: bridge is down")).toBeNull()
+  })
+
+  it("checks again when the user comes back from the system settings", async () => {
+    await renderLoaded()
+    statusMock.mockResolvedValue(RUNNING)
+    fireEvent.focus(window)
+    expect(await screen.findByText("states.stillRunning")).toBeInTheDocument()
+  })
+
+  it("ignores saved choices that are no longer offered", async () => {
+    prefs["selectionToolbar.translateLocale"] = "eo"
+    prefs["selectionToolbar.disabledApps"] = null
+    await renderLoaded()
+    expect(screen.getByRole("combobox", { name: "translateLanguage" })).toHaveTextContent(
+      "languages.en"
+    )
+    expect(screen.getByLabelText("disabledApps")).toHaveValue("")
+  })
+})
+
+describe("exclusions", () => {
+  it("saves one list without touching the other or its draft", async () => {
+    prefs["selectionToolbar.disabledSites"] = ["bank.example"]
+    await renderLoaded()
+    fireEvent.change(screen.getByLabelText("disabledSites"), { target: { value: "half-typed" } })
+    fireEvent.change(screen.getByLabelText("disabledApps"), {
+      target: { value: " 1Password\nAuthy\n1Password " },
     })
-  )
-  expect(setPrefMock).toHaveBeenCalledWith("selectionToolbar.mode", "automatic")
+    fireEvent.click(screen.getByRole("button", { name: "saveDisabledApps" }))
+    await waitFor(() =>
+      expect(prefs["selectionToolbar.disabledApps"]).toEqual(["1Password", "Authy"])
+    )
+    expect(prefs["selectionToolbar.disabledSites"]).toEqual(["bank.example"])
+    expect(screen.getByLabelText("disabledSites")).toHaveValue("half-typed")
+  })
+
+  it("applies a saved list to a running toolbar at once", async () => {
+    prefs["selectionToolbar.mode"] = "automatic"
+    await renderLoaded()
+    fireEvent.change(screen.getByLabelText("disabledApps"), { target: { value: "KeePass" } })
+    fireEvent.click(screen.getByRole("button", { name: "saveDisabledApps" }))
+    await waitFor(() =>
+      expect(startMock).toHaveBeenCalledWith({
+        mode: "automatic",
+        disabledApps: ["KeePass"],
+        disabledSites: [],
+      })
+    )
+  })
+
+  it("keeps website lines it cannot use in the box and lists them", async () => {
+    await renderLoaded()
+    const input = screen.getByLabelText("disabledSites")
+    fireEvent.change(input, {
+      target: { value: "Example.com\nhttps://a.example:8443\nhttps://docs.example.com/x?t=1" },
+    })
+    fireEvent.click(screen.getByRole("button", { name: "saveDisabledSites" }))
+    expect(await screen.findByRole("alert")).toHaveTextContent("https://a.example:8443")
+    expect(prefs["selectionToolbar.disabledSites"]).toEqual(["example.com", "docs.example.com"])
+    expect(input).toHaveValue("example.com\ndocs.example.com\nhttps://a.example:8443")
+    expect(input).toHaveAttribute("aria-invalid", "true")
+
+    fireEvent.change(input, { target: { value: "example.com" } })
+    expect(screen.queryByRole("alert")).toBeNull()
+  })
+
+  it("keeps the draft and says so when a list cannot be saved", async () => {
+    await renderLoaded()
+    writePrefMock.mockRejectedValueOnce(new Error("disk full"))
+    fireEvent.change(screen.getByLabelText("disabledApps"), { target: { value: "Notes" } })
+    fireEvent.click(screen.getByRole("button", { name: "saveDisabledApps" }))
+    await waitFor(() =>
+      expect(toastErrorMock).toHaveBeenCalledWith("saveFailed", { description: "disk full" })
+    )
+    expect(screen.getByLabelText("disabledApps")).toHaveValue("Notes")
+    expect(screen.getByText("unsaved")).toBeInTheDocument()
+  })
+
+  it("excludes the app of the last selection without saving the draft", async () => {
+    statusMock.mockResolvedValue({
+      ...STATUS,
+      lastSource: { app: "Preview", siteAvailable: false },
+    })
+    await renderLoaded()
+    fireEvent.change(screen.getByLabelText("disabledApps"), {
+      target: { value: "1Password\nDraft" },
+    })
+    fireEvent.click(screen.getByRole("button", { name: "excludeApp" }))
+    await waitFor(() =>
+      expect(prefs["selectionToolbar.disabledApps"]).toEqual(["1Password", "Preview"])
+    )
+    expect(screen.getByLabelText("disabledApps")).toHaveValue("1Password\nDraft\nPreview")
+  })
 })
 
-it("persists the normalized disabled app list", async () => {
-  render(<SelectionToolbarSettings />)
-  const input = await screen.findByDisplayValue("1Password")
-  fireEvent.change(input, { target: { value: " 1Password\nAuthy\n1Password " } })
-  fireEvent.click(screen.getByRole("button", { name: "saveDisabledApps" }))
-
-  await waitFor(() =>
-    expect(setPrefMock).toHaveBeenCalledWith("selectionToolbar.disabledApps", [
-      "1Password",
-      "Authy",
-    ])
-  )
-})
-
-it("restores the saved translation target, which used to be reachable only from the popup", async () => {
-  render(<SelectionToolbarSettings />)
-  await screen.findByDisplayValue("1Password")
+it("saves the translation language and restores it when saving fails", async () => {
+  await renderLoaded()
   expect(screen.getByRole("combobox", { name: "translateLanguage" })).toHaveTextContent(
     "languages.ja"
   )
-})
+  await choose("translateLanguage", "languages.de")
+  await waitFor(() => expect(prefs["selectionToolbar.translateLocale"]).toBe("de"))
 
-it("persists a new translation target", async () => {
-  render(<SelectionToolbarSettings />)
-  await screen.findByDisplayValue("1Password")
-
-  // Radix Select needs a keyboard-driven open in jsdom (no pointer geometry).
-  const trigger = screen.getByRole("combobox", { name: "translateLanguage" })
-  fireEvent.keyDown(trigger, { key: "Enter" })
-  fireEvent.click(await screen.findByRole("option", { name: "languages.de" }))
-
-  await waitFor(() =>
-    expect(setPrefMock).toHaveBeenCalledWith("selectionToolbar.translateLocale", "de")
-  )
-})
-
-it("stops the toolbar when switched back off", async () => {
-  getPrefMock.mockImplementation(async (key: string) => {
-    if (key === "selectionToolbar.mode") return "automatic"
-    if (key === "selectionToolbar.disabledApps") return ["1Password"]
-    if (key === "selectionToolbar.translateLocale") return "ja"
-    return null
-  })
-  render(<SelectionToolbarSettings />)
-  await screen.findByDisplayValue("1Password")
-
-  fireEvent.click(screen.getByRole("switch", { name: "toggle" }))
-
-  await waitFor(() => expect(stopMock).toHaveBeenCalled())
-  expect(setPrefMock).toHaveBeenCalledWith("selectionToolbar.mode", "off")
-})
-
-it("keeps the toolbar marked on when stopping it fails", async () => {
-  // A failed stop leaves the native monitor and the global chords live.
-  // Persisting "off" would claim capture is disabled while it keeps running,
-  // and the next launch would not even try to stop it.
-  getPrefMock.mockImplementation(async (key: string) => {
-    if (key === "selectionToolbar.mode") return "automatic"
-    if (key === "selectionToolbar.disabledApps") return ["1Password"]
-    return null
-  })
-  stopMock.mockRejectedValueOnce(new Error("stop refused"))
-  render(<SelectionToolbarSettings />)
-  await screen.findByDisplayValue("1Password")
-
-  fireEvent.click(screen.getByRole("switch", { name: "toggle" }))
-
-  await waitFor(() =>
-    expect(toastErrorMock).toHaveBeenCalledWith("disableFailed", {
-      description: "stop refused",
-    })
-  )
-  expect(setPrefMock).toHaveBeenCalledWith("selectionToolbar.mode", "automatic")
-  expect(setPrefMock).not.toHaveBeenCalledWith("selectionToolbar.mode", "off")
-})
-
-it("restarts a running toolbar so a new app block list takes effect at once", async () => {
-  getPrefMock.mockImplementation(async (key: string) => {
-    if (key === "selectionToolbar.mode") return "automatic"
-    if (key === "selectionToolbar.disabledApps") return ["1Password"]
-    return null
-  })
-  render(<SelectionToolbarSettings />)
-  const input = await screen.findByDisplayValue("1Password")
-  fireEvent.change(input, { target: { value: "1Password\nKeePass" } })
-  fireEvent.click(screen.getByRole("button", { name: "saveDisabledApps" }))
-
-  await waitFor(() =>
-    expect(startMock).toHaveBeenCalledWith({
-      mode: "automatic",
-      disabledApps: ["1Password", "KeePass"],
-      disabledSites: [],
-    })
-  )
-})
-
-it("reports a failure to restart without losing the saved list", async () => {
-  getPrefMock.mockImplementation(async (key: string) => {
-    if (key === "selectionToolbar.mode") return "automatic"
-    if (key === "selectionToolbar.disabledApps") return ["1Password"]
-    return null
-  })
-  startMock.mockRejectedValueOnce(new Error("input monitoring revoked"))
-  render(<SelectionToolbarSettings />)
-  await screen.findByDisplayValue("1Password")
-  fireEvent.click(screen.getByRole("button", { name: "saveDisabledApps" }))
-
-  await waitFor(() => expect(toastErrorMock).toHaveBeenCalled())
-  expect(setPrefMock).toHaveBeenCalledWith("selectionToolbar.disabledApps", ["1Password"])
-})
-
-it("stringifies a non-Error rejection from the restart path too", async () => {
-  getPrefMock.mockImplementation(async (key: string) => {
-    if (key === "selectionToolbar.mode") return "automatic"
-    if (key === "selectionToolbar.disabledApps") return ["1Password"]
-    return null
-  })
-  startMock.mockRejectedValueOnce({ code: 500 })
-  render(<SelectionToolbarSettings />)
-  await screen.findByDisplayValue("1Password")
-  fireEvent.click(screen.getByRole("button", { name: "saveDisabledApps" }))
-
-  await waitFor(() =>
-    expect(toastErrorMock).toHaveBeenCalledWith("enableFailed", {
-      description: "[object Object]",
-    })
-  )
-})
-
-it("ignores a stored translation target that is no longer offered", async () => {
-  getPrefMock.mockImplementation(async (key: string) => {
-    if (key === "selectionToolbar.translateLocale") return "eo"
-    if (key === "selectionToolbar.disabledApps") return ["1Password"]
-    return false
-  })
-  render(<SelectionToolbarSettings />)
-  await screen.findByDisplayValue("1Password")
+  writePrefMock.mockRejectedValueOnce(new Error("disk full"))
+  await choose("translateLanguage", "languages.fr")
+  await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith("saveFailed", expect.anything()))
   expect(screen.getByRole("combobox", { name: "translateLanguage" })).toHaveTextContent(
-    "languages.en"
+    "languages.de"
   )
 })
 
-it("survives unmounting before the stored prefs resolve", async () => {
-  const releases: Array<(value: unknown) => void> = []
-  getPrefMock.mockImplementation(
-    () =>
-      new Promise((resolve) => {
-        releases.push(resolve)
-      })
-  )
-  const { unmount } = render(<SelectionToolbarSettings />)
-  await waitFor(() => expect(releases).toHaveLength(8))
-  unmount()
-  await act(async () => {
-    releases.forEach((resolve) => resolve(null))
-  })
-  // No "state update on an unmounted component" warning, no throw.
-})
-
-it("supports manual activation and persists it", async () => {
-  render(<SelectionToolbarSettings />)
-  await screen.findByDisplayValue("1Password")
-
-  const trigger = screen.getByRole("combobox", { name: "mode" })
-  fireEvent.keyDown(trigger, { key: "Enter" })
-  fireEvent.click(await screen.findByRole("option", { name: "modes.manual" }))
-
-  await waitFor(() =>
-    expect(startMock).toHaveBeenCalledWith({
-      mode: "manual",
-      disabledApps: ["1Password"],
-      disabledSites: [],
-    })
-  )
-  expect(setPrefMock).toHaveBeenCalledWith("selectionToolbar.mode", "manual")
-})
-
-it("normalizes hostname exclusions without persisting paths or queries", async () => {
-  render(<SelectionToolbarSettings />)
-  await screen.findByDisplayValue("1Password")
-  fireEvent.change(screen.getByLabelText("disabledSites"), {
-    target: { value: "Example.com\nhttps://docs.example.com/private?token=secret" },
-  })
-  fireEvent.click(screen.getByRole("button", { name: "saveDisabledSites" }))
-
-  await waitFor(() =>
-    expect(setPrefMock).toHaveBeenCalledWith("selectionToolbar.disabledSites", [
-      "example.com",
-      "docs.example.com",
-    ])
-  )
-})
-
-it("renders live permission probes and opens repair only after a click", async () => {
-  render(<SelectionToolbarSettings />)
-  await screen.findByText("permissions.screenRecording")
-  expect(screen.getByText("probes.missing")).toBeInTheDocument()
-  expect(screen.getByText("shortcutInactive")).toBeInTheDocument()
-  expect(repairMock).not.toHaveBeenCalled()
-
-  fireEvent.click(screen.getByRole("button", { name: "openSettings" }))
-  expect(repairMock).toHaveBeenCalledWith("screenRecording")
-})
-
-it("copes with a never-saved app list", async () => {
-  getPrefMock.mockResolvedValue(null)
-  render(<SelectionToolbarSettings />)
-  await waitFor(() => expect(screen.getByRole("switch", { name: "toggle" })).toBeEnabled())
-  expect(screen.getByLabelText("disabledApps")).toHaveValue("")
-})
-
-it("reports a non-Error rejection without printing [object Object]", async () => {
-  startMock.mockRejectedValueOnce("accessibility permission denied")
-  render(<SelectionToolbarSettings />)
-  await screen.findByDisplayValue("1Password")
-
-  fireEvent.click(screen.getByRole("switch", { name: "toggle" }))
-
-  await waitFor(() =>
-    expect(toastErrorMock).toHaveBeenCalledWith("enableFailed", {
-      description: "accessibility permission denied",
-    })
-  )
-})
-
-it("keeps the toggle off and reports a permission failure", async () => {
-  startMock.mockRejectedValueOnce(new Error("accessibility permission denied"))
-  render(<SelectionToolbarSettings />)
-  await screen.findByDisplayValue("1Password")
-
-  fireEvent.click(screen.getByRole("switch", { name: "toggle" }))
-
-  await waitFor(() => expect(toastErrorMock).toHaveBeenCalled())
-  expect(setPrefMock).toHaveBeenCalledWith("selectionToolbar.mode", "off")
-  expect(screen.getByRole("switch", { name: "toggle" })).not.toBeChecked()
-})
-
-it("discloses Remember consolidation behavior in Settings (#06)", async () => {
-  render(<SelectionToolbarSettings />)
-  expect(await screen.findByText("rememberScopeHint")).toBeInTheDocument()
+it("discloses what Remember does with the selection", async () => {
+  await renderLoaded()
+  expect(screen.getByText("rememberScopeHint")).toBeInTheDocument()
 })

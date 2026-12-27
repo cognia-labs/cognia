@@ -18,14 +18,34 @@ jest.mock("./composer-destinations", () => ({
 }))
 
 const startNewSessionMock = jest.fn()
-jest.mock("./start-session", () => ({ startNewSession: () => startNewSessionMock() }))
+jest.mock("./start-session", () => ({
+  startNewSession: (...args: unknown[]) => startNewSessionMock(...args),
+}))
+
+const getSessionMock = jest.fn()
+const deleteSessionMock = jest.fn()
+jest.mock("@/lib/db/sessions", () => ({
+  getSession: (...args: unknown[]) => getSessionMock(...args),
+  deleteSession: (...args: unknown[]) => deleteSessionMock(...args),
+}))
 
 const addContextSelection = jest.fn()
 let activeSessionId: string | null = null
 jest.mock("@/stores/chat", () => ({
   useChatStore: {
-    getState: () => ({ activeSessionId, addContextSelection }),
+    getState: () => ({
+      activeSessionId,
+      addContextSelection,
+      setActiveSession: (id: string) => {
+        activeSessionId = id
+      },
+    }),
   },
+}))
+
+const revealMock = jest.fn()
+jest.mock("@/stores/ui", () => ({
+  useUIStore: { getState: () => ({ requestConversationReveal: revealMock }) },
 }))
 
 const stageIntent = jest.fn()
@@ -92,6 +112,8 @@ beforeEach(() => {
   getResultMock.mockResolvedValue(meta())
   takeResultMock.mockResolvedValue(new Uint8Array([1, 2, 3]).buffer)
   resolveMock.mockReturnValue(undefined)
+  getSessionMock.mockImplementation(async (id: string) => ({ id }))
+  deleteSessionMock.mockResolvedValue(undefined)
 })
 
 describe("regionCaptureFileName", () => {
@@ -168,15 +190,69 @@ describe("deliverRegionPickResult", () => {
   })
 
   it("starts a conversation when there is none", async () => {
-    startNewSessionMock.mockImplementation(async () => {
-      activeSessionId = "fresh"
-      return { id: "fresh" }
-    })
+    startNewSessionMock.mockResolvedValue({ id: "fresh" })
     await expect(deliverRegionPickResult("r1", { navigateToChat })).resolves.toEqual({
       kind: "queued",
       sessionId: "fresh",
     })
     expect(stageIntent).toHaveBeenCalledWith("fresh", expect.anything())
+    expect(activeSessionId).toBe("fresh")
+    expect(revealMock).toHaveBeenCalledWith("fresh")
+    expect(navigateToChat).toHaveBeenCalledTimes(1)
+  })
+
+  // The image went to a conversation with no composer to show it, after the
+  // host had already given up its only copy (ST61).
+  it.each([
+    ["an imported subagent transcript", { kind: "subagent" }],
+    ["a conversation being handed off", { handoffLock: { ticketId: "t", state: "frozen" } }],
+    ["a conversation that no longer exists", undefined],
+  ])("starts a conversation rather than queueing for %s", async (_label, session) => {
+    activeSessionId = "read-only"
+    getSessionMock.mockResolvedValue(session)
+    startNewSessionMock.mockResolvedValue({ id: "fresh" })
+    await expect(deliverRegionPickResult("r1", { navigateToChat })).resolves.toEqual({
+      kind: "queued",
+      sessionId: "fresh",
+    })
+    expect(stageIntent).toHaveBeenCalledTimes(1)
+    expect(stageIntent).toHaveBeenCalledWith("fresh", expect.anything())
+    expect(activeSessionId).toBe("fresh")
+  })
+
+  it("leaves the result on the host when there is nowhere to put it", async () => {
+    startNewSessionMock.mockRejectedValue(new Error("the host refused"))
+    await expect(deliverRegionPickResult("r1", { navigateToChat })).rejects.toThrow(
+      "the host refused"
+    )
+    expect(takeResultMock).not.toHaveBeenCalled()
+  })
+
+  it("drops the conversation it made when the result is gone after all", async () => {
+    startNewSessionMock.mockResolvedValue({ id: "fresh" })
+    takeResultMock.mockRejectedValue({ code: "stale" })
+    await expect(deliverRegionPickResult("r1", { navigateToChat })).resolves.toEqual({
+      kind: "gone",
+    })
+    expect(deleteSessionMock).toHaveBeenCalledWith("fresh")
+    expect(activeSessionId).toBeNull()
+    expect(navigateToChat).not.toHaveBeenCalled()
+  })
+
+  it("uses a composer that mounted while the result was read", async () => {
+    startNewSessionMock.mockResolvedValue({ id: "fresh" })
+    const acceptFiles = jest.fn(async (files: File[]) => files)
+    takeResultMock.mockImplementation(async () => {
+      resolveMock.mockReturnValue({ acceptFiles })
+      sessionOfMock.mockReturnValue("chat-late")
+      return new Uint8Array([1, 2, 3]).buffer
+    })
+    await expect(deliverRegionPickResult("r1", { navigateToChat })).resolves.toEqual({
+      kind: "staged",
+      sessionId: "chat-late",
+    })
+    expect(deleteSessionMock).toHaveBeenCalledWith("fresh")
+    expect(stageIntent).not.toHaveBeenCalled()
   })
 
   it("reports a result that is already gone and stages nothing", async () => {

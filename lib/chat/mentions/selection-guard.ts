@@ -99,7 +99,9 @@ export function isContextSelectionRef(value: unknown): value is ContextSelection
         (value.origin === "accessibility" ||
           value.origin === "clipboard" ||
           value.origin === "ocr") &&
-        typeof value.truncated === "boolean"
+        typeof value.truncated === "boolean" &&
+        (value.generated === undefined ||
+          (isRecord(value.generated) && typeof value.generated.by === "string"))
       )
     case "desktopElement":
       return typeof value.referenceId === "string" && isDesktopElementReference(value.reference)

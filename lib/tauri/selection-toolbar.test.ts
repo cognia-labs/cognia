@@ -16,7 +16,6 @@ import {
   setSelectionToolbarKeepAlive,
   startSelectionToolbar,
   stopSelectionToolbar,
-  takePendingSelectionStage,
   selectionActionResult,
   listenSelectionControl,
   sendSelectionControl,
@@ -45,7 +44,9 @@ beforeEach(() => {
 it("maps selection toolbar lifecycle calls to their native commands", async () => {
   invokeMock.mockResolvedValue({ running: true, hasCandidate: false })
 
-  await expect(startSelectionToolbar(["1Password"])).resolves.toEqual({
+  await expect(
+    startSelectionToolbar({ mode: "automatic", disabledApps: ["1Password"], disabledSites: [] })
+  ).resolves.toEqual({
     running: true,
     hasCandidate: false,
   })
@@ -64,25 +65,25 @@ it("maps candidate and action calls without changing the captured text", async (
 
   await getCurrentSelectionCandidate()
   await captureClipboardSelection()
-  await takePendingSelectionStage()
-  await executeSelectionToolbarAction("candidate-1", {
-    kind: "translate",
-    targetLocale: "zh-CN",
-  })
+  await executeSelectionToolbarAction(
+    "candidate-1",
+    { kind: "translate", targetLocale: "zh-CN" },
+    "request-1"
+  )
   await revealSelectionToolbar("candidate-1")
   await setSelectionToolbarInteractive("candidate-1", true)
 
   expect(invokeMock).toHaveBeenNthCalledWith(1, "selection_toolbar_current_candidate")
   expect(invokeMock).toHaveBeenNthCalledWith(2, "selection_toolbar_capture_clipboard")
-  expect(invokeMock).toHaveBeenNthCalledWith(3, "selection_toolbar_take_pending_stage")
-  expect(invokeMock).toHaveBeenNthCalledWith(4, "selection_toolbar_execute", {
+  expect(invokeMock).toHaveBeenNthCalledWith(3, "selection_toolbar_execute", {
     candidateId: "candidate-1",
     action: { kind: "translate", targetLocale: "zh-CN" },
+    requestId: "request-1",
   })
-  expect(invokeMock).toHaveBeenNthCalledWith(5, "selection_toolbar_reveal", {
+  expect(invokeMock).toHaveBeenNthCalledWith(4, "selection_toolbar_reveal", {
     candidateId: "candidate-1",
   })
-  expect(invokeMock).toHaveBeenNthCalledWith(6, "selection_toolbar_set_interactive", {
+  expect(invokeMock).toHaveBeenNthCalledWith(5, "selection_toolbar_set_interactive", {
     candidateId: "candidate-1",
     interactive: true,
   })
@@ -214,8 +215,12 @@ describe("off Tauri", () => {
   it("returns inert values without invoking anything", async () => {
     const bridge = await import("./selection-toolbar")
 
-    await expect(bridge.startSelectionToolbar()).resolves.toEqual({
+    const stopped = {
+      supported: false,
       running: false,
+      selectionEvents: "off",
+      cleanupPending: false,
+      failedShortcuts: [],
       hasCandidate: false,
       mode: "off",
       accessibility: "unknown",
@@ -225,31 +230,12 @@ describe("off Tauri", () => {
       ocrAvailable: false,
       shortcutActivationActive: false,
       replaceAvailable: false,
-    })
-    await expect(bridge.stopSelectionToolbar()).resolves.toEqual({
-      running: false,
-      hasCandidate: false,
-      mode: "off",
-      accessibility: "unknown",
-      inputMonitoring: "unknown",
-      screenRecording: "unknown",
-      uia: "unknown",
-      ocrAvailable: false,
-      shortcutActivationActive: false,
-      replaceAvailable: false,
-    })
-    await expect(bridge.getSelectionToolbarStatus()).resolves.toEqual({
-      running: false,
-      hasCandidate: false,
-      mode: "off",
-      accessibility: "unknown",
-      inputMonitoring: "unknown",
-      screenRecording: "unknown",
-      uia: "unknown",
-      ocrAvailable: false,
-      shortcutActivationActive: false,
-      replaceAvailable: false,
-    })
+    }
+    await expect(
+      bridge.startSelectionToolbar({ mode: "manual", disabledApps: [], disabledSites: [] })
+    ).resolves.toEqual(stopped)
+    await expect(bridge.stopSelectionToolbar()).resolves.toEqual(stopped)
+    await expect(bridge.getSelectionToolbarStatus()).resolves.toEqual(stopped)
     await expect(bridge.getCurrentSelectionCandidate()).resolves.toBeNull()
     await expect(bridge.captureClipboardSelection()).resolves.toBeNull()
     await expect(bridge.replaceCurrentSelection("c1", "text")).resolves.toEqual({
@@ -258,14 +244,13 @@ describe("off Tauri", () => {
     })
     await expect(bridge.undoSelectionReplacement("c1")).resolves.toBe(false)
     await bridge.copySelectionActionResult("c1", "text")
-    await expect(bridge.takePendingSelectionStage()).resolves.toBeNull()
     await expect(bridge.listShortcutChords()).resolves.toEqual({})
     // A placeholder placement keeps the renderer's layout deterministic.
     await expect(
       bridge.resizeSelectionToolbar("candidate-1", 1, 1, [{ x: 0, y: 0, width: 1, height: 1 }])
     ).resolves.toEqual({ placement: "above" })
 
-    await bridge.executeSelectionToolbarAction("c1", { kind: "copy" })
+    await bridge.executeSelectionToolbarAction("c1", { kind: "copy" }, "r1")
     await bridge.revealSelectionToolbar("candidate-1")
     await bridge.setSelectionToolbarInteractive("candidate-1", true)
     await bridge.setSelectionToolbarKeepAlive("candidate-1", true)

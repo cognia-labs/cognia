@@ -35,14 +35,34 @@ function normalizeHostnameRule(value: string): string | undefined {
   }
 }
 
-/** Normalizes and deduplicates hostname allow/deny rules, preserving optional leading `*.` wildcards. */
-export function normalizeHostnameRules(values: readonly string[]): string[] {
+export interface ParsedHostnameRules {
+  /** Normalized, deduplicated rules, keeping an optional leading `*.`. */
+  rules: string[]
+  /** Lines that are not a hostname, as the user typed them. */
+  rejected: string[]
+}
+
+/**
+ * Split hostname exclusion lines into the rules that can be enforced and the
+ * lines that cannot. A caller must show `rejected`: a site the user believes is
+ * excluded but is not would keep being read.
+ */
+export function parseHostnameRules(values: readonly string[]): ParsedHostnameRules {
   const rules = new Set<string>()
+  const rejected = new Set<string>()
   for (const value of values) {
-    const normalized = normalizeHostnameRule(value)
+    const line = value.trim()
+    if (!line) continue
+    const normalized = normalizeHostnameRule(line)
     if (normalized) rules.add(normalized)
+    else rejected.add(line)
   }
-  return [...rules]
+  return { rules: [...rules], rejected: [...rejected] }
+}
+
+/** One application name per line, trimmed and deduplicated. */
+export function parseAppRules(values: readonly string[]): string[] {
+  return [...new Set(values.map((value) => value.trim()).filter(Boolean))]
 }
 
 function normalizeActionIds(value: unknown): string[] {

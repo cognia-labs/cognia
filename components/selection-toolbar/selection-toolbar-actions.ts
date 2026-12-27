@@ -25,6 +25,7 @@ import {
   type LucideIcon,
 } from "lucide-react"
 
+import type { PluginSelectionOutput } from "@cognia/plugin-contract/types/plugin/index"
 import type { SelectionContentType } from "@/lib/selection/classify-selection"
 
 export const SELECTION_TRANSLATE_LOCALE_PREF = "selectionToolbar.translateLocale"
@@ -75,13 +76,44 @@ export type SelectionActionId =
  *               the mail client). Neither we nor the main window come forward,
  *               and the toolbar leaves at once.
  *
+ * - `run`     — the main window runs it and sends back what it produced: a
+ *               rewrite or a plugin action. Not one of Rust's own actions.
+ *
  * `launch` is why Rust can no longer derive "does the toolbar stay" as
  * `!focuses_main()`: it is the first mode that answers no to both.
  */
-export type SelectionActionMode = "local" | "handoff" | "await" | "launch"
+export type SelectionActionMode = "local" | "handoff" | "await" | "launch" | "run"
+
+/**
+ * Where an action leads, so the user knows before clicking whether something
+ * runs now, which model answers, and what is waiting for them afterwards. Keys
+ * under `selectionToolbar.destinations`.
+ */
+export type SelectionActionDestination =
+  | "clipboard"
+  | "draft"
+  | "memory"
+  | "speech"
+  | "browser"
+  | "mail"
+  | "screenshot"
+  | "utilityModel"
+  | "pluginResult"
+  | "pluginClipboard"
+  | "pluginBackground"
+
+/** What a plugin action's declared output means to the user. */
+export function pluginActionDestination(
+  output: PluginSelectionOutput | undefined
+): SelectionActionDestination {
+  if (output === "copy") return "pluginClipboard"
+  if (output === "preview" || output === "replace") return "pluginResult"
+  return "pluginBackground"
+}
 
 export interface SelectionActionDescriptor {
   id: string
+  destination: SelectionActionDestination
   icon: LucideIcon
   /** Key under the `selectionToolbar` namespace. */
   labelKey?: SelectionActionId | typeof CAPTURE_REGION_ACTION_ID
@@ -104,22 +136,12 @@ export interface SelectionActionDescriptor {
    * generic — always a candidate.
    */
   requires?: SelectionContentType
-  /**
-   * Eviction order among the generic six when contextual actions need room.
-   * Higher goes first; `copy` is `0` and is never evicted.
-   */
+  /** Lower keeps its button longer when the row is full. `copy` always does. */
   priority: number
-  pluginActionId?: string
   isMore?: boolean
-  children?: Array<{ id: string; title: string }>
-  /**
-   * Who contributed this action, in the words the user would recognise: the
-   * plugin's display name, or "Cognia" for the host's own extras.
-   *
-   * Rendered as the muted end of an overflow row. The panel used to derive
-   * that from `pluginActionId.split(":")[0]`, which prints a registry id where
-   * a product name belongs.
-   */
+  /** Opens a menu of these instead of running, except from its own button in the row. */
+  children?: Array<{ id: string; title: string; selected?: boolean }>
+  /** The plugin that contributed this action, by the name the user knows. */
   attribution?: string
   /**
    * Plugin-declared chord, already bound through the plugin shortcut bridge.
@@ -134,6 +156,7 @@ export interface SelectionActionDescriptor {
 export const SELECTION_ACTIONS: readonly SelectionActionDescriptor[] = [
   {
     id: "copy",
+    destination: "clipboard",
     icon: ClipboardIcon,
     labelKey: "copy",
     shortcutId: "selection.copy",
@@ -142,6 +165,7 @@ export const SELECTION_ACTIONS: readonly SelectionActionDescriptor[] = [
   },
   {
     id: "explain",
+    destination: "draft",
     icon: SparklesIcon,
     labelKey: "explain",
     shortcutId: "selection.explain",
@@ -150,6 +174,7 @@ export const SELECTION_ACTIONS: readonly SelectionActionDescriptor[] = [
   },
   {
     id: "translate",
+    destination: "draft",
     icon: LanguagesIcon,
     labelKey: "translate",
     shortcutId: "selection.translate",
@@ -159,6 +184,7 @@ export const SELECTION_ACTIONS: readonly SelectionActionDescriptor[] = [
   },
   {
     id: "ask",
+    destination: "draft",
     icon: MessageCircleQuestionIcon,
     labelKey: "ask",
     shortcutId: "selection.ask",
@@ -167,6 +193,7 @@ export const SELECTION_ACTIONS: readonly SelectionActionDescriptor[] = [
   },
   {
     id: "remember",
+    destination: "memory",
     icon: BrainIcon,
     labelKey: "remember",
     shortcutId: "selection.remember",
@@ -175,6 +202,7 @@ export const SELECTION_ACTIONS: readonly SelectionActionDescriptor[] = [
   },
   {
     id: "speak",
+    destination: "speech",
     icon: Volume2Icon,
     labelKey: "speak",
     shortcutId: "selection.speak",
@@ -184,6 +212,7 @@ export const SELECTION_ACTIONS: readonly SelectionActionDescriptor[] = [
   // Contextual. No chord, hidden unless the classifier says so.
   {
     id: "openLink",
+    destination: "browser",
     icon: ExternalLinkIcon,
     labelKey: "openLink",
     mode: "launch",
@@ -192,6 +221,7 @@ export const SELECTION_ACTIONS: readonly SelectionActionDescriptor[] = [
   },
   {
     id: "composeEmail",
+    destination: "mail",
     icon: MailIcon,
     labelKey: "composeEmail",
     mode: "launch",
@@ -200,6 +230,7 @@ export const SELECTION_ACTIONS: readonly SelectionActionDescriptor[] = [
   },
   {
     id: "searchWeb",
+    destination: "browser",
     icon: SearchIcon,
     labelKey: "searchWeb",
     mode: "launch",
@@ -208,6 +239,7 @@ export const SELECTION_ACTIONS: readonly SelectionActionDescriptor[] = [
   },
   {
     id: "convertUnit",
+    destination: "draft",
     icon: ArrowRightLeftIcon,
     labelKey: "convertUnit",
     mode: "handoff",
@@ -231,11 +263,20 @@ export const CAPTURE_REGION_ACTION_ID = "captureRegion"
  */
 export const CAPTURE_REGION_ACTION: SelectionActionDescriptor = {
   id: CAPTURE_REGION_ACTION_ID,
+  destination: "screenshot",
   icon: SquareDashedMousePointerIcon,
   labelKey: CAPTURE_REGION_ACTION_ID,
+  // The app-wide command that opens the same picker, so one binding covers both.
+  shortcutId: "chat.captureDesktopRegion",
   mode: "handoff",
   priority: 90,
 }
+
+/** The handle at the end of the row that opens everything without a button. */
+export const MORE_ACTION_ID = "__more"
+
+/** Cognia's own rewrite, which runs like a plugin action but ships with the app. */
+export const REWRITE_ACTION_ID = "cognia:rewrite"
 
 /**
  * AX subrole of a password field.
@@ -250,11 +291,6 @@ export const SECURE_TEXT_FIELD_SUBROLE = "AXSecureTextField"
 export function selectionIsSecure(candidate: { sourceSubrole?: string }): boolean {
   return candidate.sourceSubrole === SECURE_TEXT_FIELD_SUBROLE
 }
-
-/** How many buttons the capsule will show at once. */
-export const MAX_VISIBLE_ACTIONS = 6
-/** How many contextual actions may appear together. */
-export const MAX_MATCHED_CONTEXTUAL = 2
 
 /**
  * Actions that make no sense for this particular selection, whatever the
@@ -282,71 +318,39 @@ export function isActionSuppressed(
   return false
 }
 
-const GENERIC_ACTIONS = SELECTION_ACTIONS.filter((action) => action.requires === undefined)
-const CONTEXTUAL_ACTIONS = SELECTION_ACTIONS.filter((action) => action.requires !== undefined)
-
 /**
- * Which buttons this selection gets, in render order.
- *
- * Contextual actions render at the tail, and eviction happens at the tail too.
- * That pairing is what keeps the capsule calm: the generic action that gets
- * dropped is the last one, and the contextual action that arrives takes
- * exactly its slot — so the row length never changes and no generic button
- * ever shifts sideways. Putting new actions at the head would have been more
- * eye-catching and would have moved all six icons every time a URL was
- * selected.
+ * Every built-in this selection can use, in default display order: the everyday
+ * actions, then the ones its content calls for. Which of them get a button and
+ * which go to More is `resolveSelectionActionSlots`' decision.
  */
-export function resolveVisibleActions(input: {
+export function resolveAvailableActions(input: {
   types: readonly SelectionContentType[]
   candidate: { origin?: string; sourceSubrole?: string }
   contextualEnabled: boolean
 }): readonly SelectionActionDescriptor[] {
   const { types, candidate, contextualEnabled } = input
-
-  if (selectionIsSecure(candidate)) return []
-  if (!contextualEnabled) return GENERIC_ACTIONS
-
-  const matched = CONTEXTUAL_ACTIONS.filter(
+  return SELECTION_ACTIONS.filter(
     (action) =>
-      action.requires !== undefined &&
-      types.includes(action.requires) &&
-      !isActionSuppressed(action, candidate)
-  ).slice(0, MAX_MATCHED_CONTEXTUAL)
+      !isActionSuppressed(action, candidate) &&
+      (action.requires === undefined || (contextualEnabled && types.includes(action.requires)))
+  )
+}
 
-  if (matched.length === 0) return GENERIC_ACTIONS
-
-  // Foreign text is the one case where a generic action earns a promotion:
-  // translating is now the likeliest intent, so it should not be what gets
-  // evicted to make room.
-  const promoteTranslate = types.includes("foreignLanguage")
-  const kept = [...GENERIC_ACTIONS]
-  const evictionOrder = [...kept].sort((a, b) => {
-    const aPriority = promoteTranslate && a.id === "translate" ? 1 : a.priority
-    const bPriority = promoteTranslate && b.id === "translate" ? 1 : b.priority
-    return bPriority - aPriority
-  })
-
-  // Keyed by the descriptor's own id type, which is `string` now that plugin
-  // actions share this shape. A narrower set here does not make the loop any
-  // safer, it just fails to compile.
-  const evicted = new Set<string>()
-  for (const action of evictionOrder) {
-    if (kept.length - evicted.size + matched.length <= MAX_VISIBLE_ACTIONS) break
-    if (action.id === "copy") continue
-    evicted.add(action.id)
-  }
-
-  return [...kept.filter((action) => !evicted.has(action.id)), ...matched]
+/** An action's claim to a button. Translating is the likeliest wish for foreign text. */
+export function slotPriority(
+  action: SelectionActionDescriptor,
+  types: readonly SelectionContentType[]
+): number {
+  return action.id === "translate" && types.includes("foreignLanguage") ? 0.5 : action.priority
 }
 
 /**
  * Resolve a fired chord to its action.
  *
  * Deliberately searches the WHOLE table, never the visible list: `⌥⇧6` must
- * still read aloud when `speak` has been evicted to make room for a contextual
- * action. The chords belong to the six stable ids, not to whatever the capsule
- * happens to be showing — that is the entire point of not giving contextual
- * actions chords.
+ * still read aloud when `speak` sits in More. The chords belong to the six
+ * stable ids, not to whatever the capsule happens to be showing — that is the
+ * entire point of not giving contextual actions chords.
  *
  * The `shortcutId` guard matters now that it is optional: without it a lookup
  * for `undefined` would match the first contextual row.

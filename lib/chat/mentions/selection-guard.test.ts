@@ -119,6 +119,16 @@ describe("isContextSelectionRef", () => {
         truncated: false,
       })
     ).toBe(false)
+    const external = {
+      ...base,
+      kind: "external",
+      candidateId: "c1",
+      sourceApp: "Notes",
+      origin: "accessibility",
+      truncated: false,
+    }
+    expect(isContextSelectionRef({ ...external, generated: { by: "Cognia" } })).toBe(true)
+    expect(isContextSelectionRef({ ...external, generated: "Cognia" })).toBe(false)
 
     expect(
       isContextSelectionRef({ ...base, kind: "plugin", pluginId: "p1", sourceLabel: "L" })
