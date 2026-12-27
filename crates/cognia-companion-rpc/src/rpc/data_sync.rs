@@ -83,6 +83,8 @@ pub(super) const COMMANDS: &[&str] = &[
     "character_bind_twin",
     "skill_set_enabled",
     "plugin_set_enabled",
+    "plugin_frontend_trust_get",
+    "plugin_frontend_trust_set",
     "plugin_cogset_activate",
     "plugin_install_origin_record",
     "issue_apply_action",
@@ -212,6 +214,9 @@ pub(super) const COMMANDS: &[&str] = &[
     "workflow_publish",
     "workflow_folder_upsert",
     "workflow_folder_delete",
+    "workflow_credential_set",
+    "workflow_credential_delete",
+    "workflow_credential_status",
     "workflow_run_list",
     "workflow_preview_run",
     "workflow_run_events_list",
@@ -922,6 +927,11 @@ pub(super) async fn dispatch(
         | "character_bind_twin"
         | "skill_set_enabled"
         | "plugin_set_enabled"
+        // Whether this Host trusts a plugin's unsandboxed code (ADR-0258 §4,
+        // `lib/plugin/lifecycle/host-frontend-trust.ts`). The change is
+        // interactive: the admin lease is checked before the arm.
+        | "plugin_frontend_trust_get"
+        | "plugin_frontend_trust_set"
         // Cogsets (ADR-0209): a paired client switches the host's cogset, and
         // records where an install it drove came from, in the host's tables.
         | "plugin_cogset_activate"
@@ -1160,6 +1170,11 @@ pub(super) async fn dispatch(
         | "workflow_publish"
         | "workflow_folder_upsert"
         | "workflow_folder_delete"
+        // The keys workflow steps send. The TS arm seals them in this Host's secret
+        // store; the status names ids and sites, and no arm answers a key.
+        | "workflow_credential_set"
+        | "workflow_credential_delete"
+        | "workflow_credential_status"
         | "workflow_run_list"
         // A paired editor's draft preview of this Host's saved copy (WF-10,
         // WF-15) and a paired run detail's step events, paged by the TS arm

@@ -3231,7 +3231,12 @@ async fn wasm_runtime_arms_use_the_headless_process_registry() {
         json!({ "request": {
             "op": "declare",
             "pluginId": "demo",
-            "endpoints": [{ "id": "service", "kind": "mcp", "label": "Service", "tools": [] }],
+            "endpoints": [{
+                "id": "service",
+                "kind": "mcp",
+                "label": "Service",
+                "tools": [{ "name": "list", "risk": "read" }],
+            }],
             "binaries": [],
         } }),
         &state,
@@ -5329,6 +5334,7 @@ fn wave41_reads_are_read_only_and_writes_are_not() {
         "terminal_complete_paths",
         "plugin_list",
         "workflow_run_list",
+        "workflow_credential_status",
         "twin_source_list",
         "backup_export",
     ] {
@@ -5349,6 +5355,8 @@ fn wave41_reads_are_read_only_and_writes_are_not() {
         "workflow_publish",
         "workflow_folder_upsert",
         "workflow_folder_delete",
+        "workflow_credential_set",
+        "workflow_credential_delete",
         "twin_delete",
         "backup_import",
     ] {
@@ -5374,6 +5382,22 @@ fn path_executable_listing_is_classified_like_path_completion() {
 }
 
 #[test]
+fn reading_a_plugins_trust_is_open_and_changing_it_is_a_write() {
+    for command in ["plugin_frontend_trust_get", "plugin_frontend_trust_set"] {
+        assert!(KNOWN_COMMANDS.contains(&command));
+        let (status, Json(error)) = map_desktop_write_bridge_error(
+            command,
+            "[PLUGIN_NOT_FOUND] Plugin not found: demo".to_string(),
+        );
+        assert_eq!(status, StatusCode::NOT_FOUND, "{command}");
+        assert_eq!(error.code, "plugin_not_found", "{command}");
+    }
+    assert!(READ_ONLY_COMMANDS.contains(&"plugin_frontend_trust_get"));
+    assert!(!is_control_command("plugin_frontend_trust_get"));
+    assert!(!READ_ONLY_COMMANDS.contains(&"plugin_frontend_trust_set"));
+}
+
+#[test]
 fn git_identity_read_is_not_idempotency_cached_as_a_mutation() {
     assert!(KNOWN_COMMANDS.contains(&"git_identity"));
     assert!(READ_ONLY_COMMANDS.contains(&"git_identity"));
@@ -5396,8 +5420,12 @@ fn wave41_destructive_writes_are_control_gated() {
         "terminal_complete_paths",
         "plugin_install",
         "plugin_uninstall",
+        // Lets unsandboxed code run on this Host.
+        "plugin_frontend_trust_set",
         "workflow_delete",
         "workflow_publish",
+        "workflow_credential_set",
+        "workflow_credential_delete",
         "workflow_cancel_run",
         "twin_delete",
         "twin_source_delete",

@@ -16,6 +16,25 @@ pub(super) const COMMANDS: &[&str] = &[
     "terminal_host_sync_profiles",
 ];
 
+fn ensure_terminal_exec_allowed(
+    device_id: &str,
+    host_remote_access_enabled: bool,
+    has_terminal_capability: bool,
+    deployment_mode: cognia_companion::deployment::DeploymentMode,
+) -> Result<(), (StatusCode, Json<RpcError>)> {
+    terminal_rpc_authorization(
+        device_id,
+        host_remote_access_enabled,
+        has_terminal_capability,
+    )?;
+    if deployment_mode == cognia_companion::deployment::DeploymentMode::MultiTenant {
+        return Err(RpcError::forbidden(
+            "host terminal_exec is forbidden on multi-tenant deployments",
+        ));
+    }
+    Ok(())
+}
+
 pub(super) async fn dispatch(
     name: &str,
     args: Value,
@@ -56,6 +75,12 @@ pub(super) async fn dispatch(
             Ok(Value::Null)
         }
         "terminal_exec" => {
+            ensure_terminal_exec_allowed(
+                device_id,
+                cognia_terminal::terminal_host_service::terminal_remote_access_enabled().await,
+                canonical_device_has_capability(device_id, "terminal.open"),
+                cognia_companion::deployment::deployment_mode(),
+            )?;
             let command: String = required(&args, "command")?;
             let exec_args: Vec<String> = optional(&args, "args")?.unwrap_or_default();
             let cwd: Option<String> = optional(&args, "cwd")?;
@@ -78,6 +103,7 @@ pub(super) async fn dispatch(
             .and_then(to_json)
         }
         "terminal_complete_paths" => {
+            ensure_terminal_rpc_authorized(device_id).await?;
             let cwd: String = required(&args, "cwd")?;
             let fragment: String = required(&args, "fragment")?;
             let show_hidden: Option<bool> = optional(&args, "showHidden")?;
@@ -96,6 +122,7 @@ pub(super) async fn dispatch(
             .and_then(to_json)
         }
         "terminal_list_path_executables" => {
+            ensure_terminal_rpc_authorized(device_id).await?;
             // The head-word half of remote terminal autocomplete. The scan
             // walks every `$PATH` directory, so it stays off the async runtime;
             // the 15-second cache inside means a burst of keystrokes costs one
@@ -211,5 +238,30 @@ mod tests {
         assert!(!COMMANDS.is_empty());
         let unique: std::collections::HashSet<_> = COMMANDS.iter().copied().collect();
         assert_eq!(unique.len(), COMMANDS.len());
+    }
+
+    #[test]
+    fn terminal_rpc_authorization_rejects_disabled_switch_missing_capability_and_multitenant() {
+        use cognia_companion::deployment::DeploymentMode;
+
+        assert!(terminal_rpc_authorization("dev-1", false, true).is_err());
+        assert!(terminal_rpc_authorization("dev-1", true, false).is_err());
+        assert!(terminal_rpc_authorization("  ", true, true).is_err());
+        assert!(terminal_rpc_authorization("dev-1", true, true).is_ok());
+
+        assert!(
+            ensure_terminal_exec_allowed("dev-1", false, true, DeploymentMode::SingleUser)
+                .is_err()
+        );
+        assert!(
+            ensure_terminal_exec_allowed("dev-1", true, false, DeploymentMode::SingleUser)
+                .is_err()
+        );
+        assert!(
+            ensure_terminal_exec_allowed("dev-1", true, true, DeploymentMode::MultiTenant).is_err()
+        );
+        assert!(
+            ensure_terminal_exec_allowed("dev-1", true, true, DeploymentMode::SingleUser).is_ok()
+        );
     }
 }

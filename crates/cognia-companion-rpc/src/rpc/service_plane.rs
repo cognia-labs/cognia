@@ -167,6 +167,76 @@ pub(super) const TASK_SHELL_COMMANDS: &[&str] = &[
     "environment_task_shell_cancel",
 ];
 
+/// Resolve and validate `workspace_path` and `cwd` for `environment_task_shell_exec`.
+///
+/// Desktop local IPC (`device_id == LOCAL_DEVICE` on a non-headless host with no
+/// network scope) mirrors `SpawnPolicy::validate_desktop`: the local human owner
+/// may run containers against any existing absolute project directory on their
+/// machine while still preventing symlink `cwd` escapes outside `workspace_root`.
+/// Headless service-plane and remote callers stay strictly confined to
+/// `SpawnPolicy::validate_workspace_path` (`workspaces_dir` / `managed_execution_dir`).
+fn validate_task_shell_workspace_paths(
+    policy: &cognia_external_agent::presets::SpawnPolicy,
+    is_desktop_local: bool,
+    workspace_path: &str,
+    requested_cwd: Option<String>,
+) -> Result<(String, String), (StatusCode, Json<RpcError>)> {
+    let denied = |violation: cognia_external_agent::presets::PolicyViolation| {
+        RpcError::forbidden(format!("task shell denied by policy: {violation}"))
+    };
+    if let Some(decision) = cognia_external_agent::spawn_authority::execution_admission().filter(|_|
+        cognia_companion::deployment::deployment_mode() == cognia_companion::deployment::DeploymentMode::MultiTenant)
+    {
+        let base = std::env::var_os("COGNIA_WORKSPACE_ROOTS_DIR")
+            .ok_or_else(|| tenant_execution_refusal("workspace_root_unconfigured"))?;
+        let root = decision.binding.shared_workspace_root(std::path::Path::new(&base))
+            .map_err(tenant_execution_refusal)?;
+        let requested = std::path::Path::new(workspace_path);
+        let cwd = std::path::Path::new(requested_cwd.as_deref().unwrap_or(workspace_path));
+        if requested != root || !cwd.starts_with(&root) || !cwd.is_dir()
+            || cwd.canonicalize().ok().as_deref() != Some(cwd) {
+            return Err(tenant_execution_refusal("workspace_mount_forbidden"));
+        }
+        return Ok((workspace_path.to_owned(), cwd.to_string_lossy().into_owned()));
+    }
+    let validate_path = |raw: &str| -> Result<String, (StatusCode, Json<RpcError>)> {
+        if is_desktop_local {
+            let p = std::path::Path::new(raw);
+            if !p.is_absolute() {
+                return Err(RpcError::forbidden(format!(
+                    "task shell denied by policy: workspace path {raw:?} is not absolute"
+                )));
+            }
+            let canonical = p.canonicalize().map_err(|e| {
+                RpcError::forbidden(format!(
+                    "task shell denied by policy: path {raw:?} does not resolve: {e}"
+                ))
+            })?;
+            if !canonical.is_dir() {
+                return Err(RpcError::forbidden(format!(
+                    "task shell denied by policy: path {raw:?} is not a directory"
+                )));
+            }
+            Ok(canonical.display().to_string())
+        } else {
+            policy.validate_workspace_path(raw).map_err(denied)
+        }
+    };
+    let workspace_root = validate_path(workspace_path)?;
+    let cwd = requested_cwd.unwrap_or_else(|| workspace_path.to_string());
+    // The command starts under the workspace both as named and once
+    // resolved: a symlink inside it cannot lead the cwd out.
+    let canonical_cwd = validate_path(&cwd)?;
+    if !std::path::Path::new(&cwd).starts_with(workspace_path)
+        || !std::path::Path::new(&canonical_cwd).starts_with(&workspace_root)
+    {
+        return Err(RpcError::forbidden(
+            "task shell denied by policy: the cwd is outside its workspace",
+        ));
+    }
+    Ok((workspace_root, cwd))
+}
+
 /// Dispatch `environment_task_shell_{exec,release,cancel}` against the
 /// installed sandbox pool runtime. Called from both the headless service plane
 /// and Desktop local IPC (never from remote device transports).
@@ -180,6 +250,9 @@ pub(super) async fn dispatch_task_shell(
     match name {
         "environment_task_shell_exec" => {
             let policy = host.remote_spawn_policy().map_err(RpcError::internal)?;
+            let is_desktop_local = host.headless().is_none()
+                && device_id == super::environment::LOCAL_DEVICE
+                && scope.is_none();
             let mut placement: cognia_external_agent::sandbox_routing_backend::SandboxPlacement =
                 required(&args, "placement")?;
             let owner: String = required(&args, "owner")?;
@@ -189,8 +262,10 @@ pub(super) async fn dispatch_task_shell(
             let workspace_path: String = required(&args, "workspaceRoot")?;
             let cwd: Option<String> = optional(&args, "cwd")?;
             let argv: Vec<String> = required(&args, "argv")?;
-            let env: std::collections::BTreeMap<String, String> =
+            let mut env: std::collections::BTreeMap<String, String> =
                 optional(&args, "env")?.unwrap_or_default();
+            let secret_refs: Vec<crate::project_environment::EnvironmentKeyringReference> =
+                optional(&args, "secretRefs")?.unwrap_or_default();
             if let Some(decision) = cognia_external_agent::spawn_authority::execution_admission() {
                 decision
                     .authorize_inputs(
@@ -218,22 +293,31 @@ pub(super) async fn dispatch_task_shell(
             let timeout_ms: u64 = required(&args, "timeoutMs")?;
             let max_memory_mib: Option<u32> = optional(&args, "maxMemoryMib")?;
             let max_cpu_ms: Option<u64> = optional(&args, "maxCpuMs")?;
-            let denied = |violation: cognia_external_agent::presets::PolicyViolation| {
-                RpcError::forbidden(format!("task shell denied by policy: {violation}"))
-            };
-            let workspace_root = policy
-                .validate_workspace_path(&workspace_path)
-                .map_err(denied)?;
-            let cwd = cwd.unwrap_or_else(|| workspace_path.clone());
-            // The command starts under the workspace both as named and once
-            // resolved: a symlink inside it cannot lead the cwd out.
-            if !std::path::Path::new(&cwd).starts_with(&workspace_path)
-                || !std::path::Path::new(&policy.validate_workspace_path(&cwd).map_err(denied)?)
-                    .starts_with(&workspace_root)
-            {
-                return Err(RpcError::forbidden(
-                    "task shell denied by policy: the cwd is outside its workspace",
-                ));
+            let (workspace_root, cwd) = validate_task_shell_workspace_paths(
+                &policy,
+                is_desktop_local,
+                &workspace_path,
+                cwd,
+            )?;
+            if let Some(decision) = cognia_external_agent::spawn_authority::execution_admission() {
+                if !secret_refs.is_empty() && !decision.has("credential.use") {
+                    return Err(tenant_execution_refusal("credential_use_forbidden"));
+                }
+            }
+            // Host-side dereferencing of opaque ProjectEnvironment keyring
+            // references (F14): resolved strictly against the canonical
+            // workspace authorization ledger and placed underneath explicit
+            // `env` (`ProjectEnv < Character < Session`). Plaintext secrets
+            // never leave this Host process or enter renderer state.
+            for reference in secret_refs {
+                if !env.contains_key(&reference.variable) {
+                    let (secret, _rev) = cognia_secrets::project_secrets::resolve_for_workspace(
+                        std::path::Path::new(&workspace_root),
+                        &reference.keyring_ref,
+                    )
+                    .map_err(|err| RpcError::forbidden(err.to_string()))?;
+                    env.insert(reference.variable, secret);
+                }
             }
             let runtime = task_shell_runtime()?;
             let mut fields = serde_json::json!({
@@ -457,11 +541,10 @@ impl cognia_external_agent::exec_backend::AgentEventEmitter for BindingEmitter {
 
 /// P6d bounded watchdog. A completed run never retains a timer beyond one
 /// interval. The partition and generation fences protect replacement runs.
-/// Standing is not asked here: the Host's standing authority re-checks
-/// everyone with a run every 30 seconds and wakes this watchdog the moment
-/// it revokes someone (ADR-0253 §3), and the run then ends as
-/// `revoked_during_run`. The end of the brain that started the run wakes it
-/// too: nobody else reads the run or stops it when it goes idle.
+/// Fresh standing renewal starts at bind time and runs independently of
+/// disk checks. Revocation wakes the watchdog to stop the exact generation,
+/// and so does the end of the brain that started the run: nobody else reads
+/// the run or stops it when it goes idle.
 fn person_start_watchdog(
     root: std::path::PathBuf,
     id: String,
@@ -481,7 +564,7 @@ fn person_start_watchdog(
         exited,
         reason,
         brain,
-        cognia_external_agent::person_workspace::PERSON_WORKSPACE_INTERVAL,
+        cognia_companion::auth_lease::RUN_AUTH_RENEW_INTERVAL,
     );
 }
 
@@ -768,6 +851,11 @@ pub(super) async fn dispatch(
     ) {
         if let Some(decision) = cognia_external_agent::spawn_authority::execution_admission() {
             let agent_id: String = required_aliased(&args, "agent_id", "agentId")?;
+            if person.is_none() {
+                cognia_companion::host_surface_gate::recheck_device_control(
+                    name, device_id, tenant_id, scope, &decision.binding,
+                ).await.map_err(|p| (p.status_code(), Json(RpcError::new(p.code, p.detail))))?;
+            }
             let status = host.exec_backend().status(&agent_id).await;
             if matches!(
                 status,
@@ -1407,6 +1495,12 @@ pub(super) async fn dispatch(
         "environment_task_shell_exec"
         | "environment_task_shell_release"
         | "environment_task_shell_cancel" => {
+            if name == "environment_task_shell_exec" &&
+                cognia_external_agent::spawn_authority::execution_admission().is_some() {
+                let workspace: String = required(&args, "workspaceRoot")?;
+                cognia_companion::host_surface_gate::authorize_execution_mount(state, &workspace)
+                    .await.map_err(|problem| (problem.status_code(), Json(RpcError::new(problem.code, problem.detail))))?;
+            }
             dispatch_task_shell(name, args, host, device_id, scope).await
         }
         "connectors_register" => {
@@ -5470,5 +5564,37 @@ mod tests {
     fn langfuse_commands_require_the_authenticated_account_context() {
         assert!(langfuse_account(None).is_err());
         assert_eq!(langfuse_account(Some("account-1")).unwrap(), "account-1");
+    }
+
+    #[test]
+    fn desktop_local_task_shell_accepts_user_project_dirs_while_remote_stays_confined() {
+        let data_root = tempfile::tempdir().unwrap();
+        let user_project = tempfile::tempdir().unwrap();
+        let sub = user_project.path().join("packages");
+        std::fs::create_dir_all(&sub).unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let policy = cognia_external_agent::presets::SpawnPolicy::from_env(data_root.path());
+        let ws = user_project.path().to_string_lossy().into_owned();
+        let sub_str = sub.to_string_lossy().into_owned();
+        let outside_str = outside.path().to_string_lossy().into_owned();
+
+        // Desktop local IPC accepts normal user project directories and subdirs.
+        let (canon_ws, resolved_cwd) =
+            validate_task_shell_workspace_paths(&policy, true, &ws, Some(sub_str.clone()))
+                .expect("desktop local IPC must accept user project directory");
+        assert_eq!(
+            canon_ws,
+            user_project.path().canonicalize().unwrap().to_string_lossy()
+        );
+        assert_eq!(resolved_cwd, sub_str);
+
+        // Desktop local IPC still refuses cwd outside workspace and relative paths.
+        assert!(
+            validate_task_shell_workspace_paths(&policy, true, &ws, Some(outside_str)).is_err()
+        );
+        assert!(validate_task_shell_workspace_paths(&policy, true, "relative/path", None).is_err());
+
+        // Headless / remote callers stay strictly confined to workspaces_dir.
+        assert!(validate_task_shell_workspace_paths(&policy, false, &ws, None).is_err());
     }
 }

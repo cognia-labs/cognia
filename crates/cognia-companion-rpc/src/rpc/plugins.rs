@@ -879,8 +879,11 @@ pub(super) async fn dispatch(
                 services.python_plugins.as_ref(),
                 services.plugin_runtime.as_ref(),
                 plugin_id,
-                tool_name,
-                tool_args,
+                cognia_plugin_runtime::python::commands::ToolCall {
+                    tool_name,
+                    args: tool_args,
+                    invocation_id: optional_aliased(&args, "invocation_id", "invocationId")?,
+                },
                 generation,
                 optional(&args, "execution")?,
             )

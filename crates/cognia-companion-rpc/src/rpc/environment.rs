@@ -203,7 +203,43 @@ pub(super) async fn dispatch(
 }
 
 /// The audit subject of a call the desktop's own UI made.
-const LOCAL_DEVICE: &str = "local";
+pub(super) const LOCAL_DEVICE: &str = "local";
+
+/// Defense-in-depth authorization for catalog mutations (`environment_catalog_*`).
+/// Local desktop IPC and the loopback service principal are trusted host
+/// operators; paired remote devices require active remote-control authority on
+/// single-tenant hosts and are refused on multi-tenant hosts unless routed
+/// through the authenticated service plane.
+fn require_catalog_write_authority(
+    name: &str,
+    device_id: &str,
+    scope: Option<&str>,
+) -> Result<(), (StatusCode, Json<RpcError>)> {
+    if device_id == LOCAL_DEVICE || cognia_companion::jwt::is_service_scope(scope) {
+        return Ok(());
+    }
+    if !cognia_companion::workspace_access::host_owner() {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(RpcError::new(
+                "catalog_authority_insufficient",
+                format!(
+                    "{name}: catalog mutations on multi-tenant hosts require host operator authority"
+                ),
+            )),
+        ));
+    }
+    if !cognia_companion::workspace_access::device_can_control(device_id) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(RpcError::new(
+                "catalog_authority_insufficient",
+                format!("{name}: remote catalog mutations require remote control permission"),
+            )),
+        ));
+    }
+    Ok(())
+}
 
 /// The desktop's own environment plane (ADR-0221 G7).
 ///
@@ -494,6 +530,7 @@ async fn dispatch_arm(
         }
 
         "environment_catalog_create" | "environment_catalog_update" => {
+            require_catalog_write_authority(name, device_id, scope)?;
             let entry: CatalogEntry = required(&args, "entry")?;
             let updating = name.ends_with("update");
             let written = pool::write_catalog_entry(&services, entry, updating, unix_time_secs())
@@ -515,6 +552,7 @@ async fn dispatch_arm(
         }
 
         "environment_catalog_delete" => {
+            require_catalog_write_authority(name, device_id, scope)?;
             let id: String = required(&args, "id")?;
             let revoked = services
                 .admission
@@ -843,6 +881,16 @@ mod tests {
             assert!(COMMANDS.contains(command), "{command}");
             assert!(super::super::is_service_only_command(command), "{command}");
         }
+    }
+
+    #[test]
+    fn catalog_writes_require_local_service_or_control_authority() {
+        assert!(require_catalog_write_authority("environment_catalog_create", LOCAL_DEVICE, None).is_ok());
+        assert!(require_catalog_write_authority("environment_catalog_delete", "svc", Some("service")).is_ok());
+        let err = require_catalog_write_authority("environment_catalog_update", "unpaired-dev", None)
+            .expect_err("unpaired device must be refused");
+        assert_eq!(err.0, StatusCode::FORBIDDEN);
+        assert_eq!(err.1.0.code, "catalog_authority_insufficient");
     }
 
     #[test]

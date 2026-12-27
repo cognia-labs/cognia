@@ -13,7 +13,7 @@ use super::headless_store::{
     expires_at_ms, insert_if_inflight, load_entry, new_state, owner_storage_lock, remove_attempt,
     save_entry, storage_key, HeadlessAttempt, HeadlessInflightGuard,
 };
-use super::{helper::run_helper_input, ProjectionOut, StatusOut};
+use super::{helper::run_helper_input, McpAuthEntry, ProjectionOut, StatusOut};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct HeadlessAuthResultOut {
@@ -226,6 +226,7 @@ pub struct HeadlessCallbackQuery {
     state: Option<String>,
     error: Option<String>,
     error_description: Option<String>,
+    iss: Option<String>,
 }
 
 pub async fn headless_callback_handler(
@@ -271,7 +272,7 @@ pub async fn headless_callback_handler(
         return callback_page(StatusCode::BAD_REQUEST, "Missing authorization code");
     };
     let outcome = match headless_helper_path() {
-        Ok(helper_path) => finish_attempt(&attempt, code, &helper_path).await,
+        Ok(helper_path) => finish_attempt(&attempt, code, query.iss.as_deref(), &helper_path).await,
         Err(_) => {
             remove_attempt(&attempt.attempt_id);
             Err((
@@ -305,16 +306,37 @@ pub async fn headless_callback_handler(
 pub(super) async fn finish_attempt(
     attempt: &HeadlessAttempt,
     code: String,
+    iss: Option<&str>,
     helper_path: &str,
 ) -> Result<(), (StatusCode, String)> {
-    let outcome = exchange(attempt, code, helper_path).await;
+    let outcome = exchange(attempt, code, iss, helper_path).await;
     remove_attempt(&attempt.attempt_id);
     outcome
+}
+
+/// RFC 9207: a code that another server issued is not exchanged here. A server
+/// that says it always names itself must do so.
+fn issuer_matches(entry: &McpAuthEntry, iss: Option<&str>) -> bool {
+    let metadata = |field: &str| {
+        entry
+            .discovery_state
+            .as_ref()?
+            .get("authorizationServerMetadata")?
+            .get(field)
+    };
+    match (metadata("issuer").and_then(Value::as_str), iss) {
+        (Some(expected), Some(iss)) => expected.trim_end_matches('/') == iss.trim_end_matches('/'),
+        (None, Some(_)) => true,
+        (_, None) => {
+            metadata("authorization_response_iss_parameter_supported") != Some(&Value::Bool(true))
+        }
+    }
 }
 
 async fn exchange(
     attempt: &HeadlessAttempt,
     code: String,
+    iss: Option<&str>,
     helper_path: &str,
 ) -> Result<(), (StatusCode, String)> {
     let storage_failed = |_| {
@@ -333,6 +355,12 @@ async fn exchange(
         .await
         .map_err(storage_failed)?
         .unwrap_or_default();
+    if !issuer_matches(&stored_entry, iss) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "The code came from another server".to_string(),
+        ));
+    }
     let input = serde_json::json!({
         "serverName": attempt.server_name,
         "server": attempt.server,
@@ -414,8 +442,32 @@ pub(super) fn headless_redirect_url() -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::McpAuthEntry;
     use super::*;
+
+    #[test]
+    fn a_missing_issuer_is_refused_only_when_the_server_promised_one() {
+        let entry = |metadata: Value| McpAuthEntry {
+            discovery_state: Some(serde_json::json!({ "authorizationServerMetadata": metadata })),
+            ..Default::default()
+        };
+        const ISSUER: &str = "https://id.example";
+        let promised = entry(serde_json::json!({
+            "issuer": ISSUER, "authorization_response_iss_parameter_supported": true,
+        }));
+        let silent = entry(serde_json::json!({ "issuer": ISSUER }));
+        let declined = entry(serde_json::json!({
+            "issuer": ISSUER, "authorization_response_iss_parameter_supported": false,
+        }));
+
+        assert!(!issuer_matches(&promised, None));
+        for lenient in [&silent, &declined, &McpAuthEntry::default()] {
+            assert!(issuer_matches(lenient, None));
+        }
+        for named in [&promised, &silent, &declined] {
+            assert!(issuer_matches(named, Some("https://id.example/")));
+            assert!(!issuer_matches(named, Some("https://other.example")));
+        }
+    }
 
     #[tokio::test]
     async fn paired_status_and_load_project_the_same_grant() {

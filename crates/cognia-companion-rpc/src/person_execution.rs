@@ -106,12 +106,12 @@ pub(crate) fn person_bind_spawn_lease(
     if cognia_companion::host_surface_gate::person_execution_lease_bind(
         &config.id,
         &binding,
-        Arc::new(move || {
+        Arc::new(move |ttl_ms| {
             keep_registry.person_extend_run(
                 &keep_ticket,
                 &run,
                 chrono::Utc::now().timestamp_millis(),
-                cognia_gateway::task_lease::TASK_LEASE_TTL_MS,
+                ttl_ms,
             )
         }),
         Arc::new(move || {
@@ -123,6 +123,7 @@ pub(crate) fn person_bind_spawn_lease(
         gateway.tickets.revoke(&failed_ticket);
         return Err(refused());
     }
+    cognia_companion::host_surface_gate::supervise_person_execution(config.id.clone(), binding.clone());
     Ok(PersonSpawnLease {
         id: config.id.clone(),
         binding,

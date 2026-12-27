@@ -15,10 +15,9 @@ use super::headless::{
 };
 use super::headless_store::{
     cancel_attempt, cancel_owner, clear_entry, consume_attempt, current_attempt, load_entry,
-    remove_attempt,
 };
 use super::helper::run_helper_input;
-use super::{McpAuthEntry, ProjectionOut, StatusOut};
+use super::{ProjectionOut, StatusOut};
 
 const REFRESH_AHEAD_MS: i64 = 60_000;
 const MAX_CODE_BYTES: usize = 8192;
@@ -131,18 +130,6 @@ fn checked_loopback(raw: &str) -> Result<String, String> {
     Ok(url.into())
 }
 
-/// RFC 9207: a code that another server issued is not exchanged here.
-fn issuer_matches(entry: Option<&McpAuthEntry>, iss: Option<&str>) -> bool {
-    let expected = entry
-        .and_then(|entry| entry.discovery_state.as_ref())
-        .and_then(|state| state.pointer("/authorizationServerMetadata/issuer"))
-        .and_then(Value::as_str);
-    match (expected, iss) {
-        (Some(expected), Some(iss)) => expected.trim_end_matches('/') == iss.trim_end_matches('/'),
-        _ => true,
-    }
-}
-
 /// The public callback route of this Host. A Host that is only reachable from
 /// its own machine has none: the compose files name `https://127.0.0.1` as the
 /// public address unless the operator sets one.
@@ -217,12 +204,7 @@ pub async fn endpoint_sign_in(
             }
             let attempt = consume_attempt(&attempt_id, &device_id, &state)
                 .ok_or_else(|| "this sign-in is not open".to_string())?;
-            let entry = load_entry(attempt.storage_key.clone()).await?;
-            if !issuer_matches(entry.as_ref(), iss.as_deref()) {
-                remove_attempt(&attempt.attempt_id);
-                return Err("the code came from another server".into());
-            }
-            finish_attempt(&attempt, code, &helper()?)
+            finish_attempt(&attempt, code, iss.as_deref(), &helper()?)
                 .await
                 .map_err(|(_, message)| message)?;
             Ok(json!({ "signedIn": true }))

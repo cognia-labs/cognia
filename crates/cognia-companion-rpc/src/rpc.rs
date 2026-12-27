@@ -173,8 +173,11 @@ fn map_desktop_write_bridge_error(command: &str, detail: String) -> (StatusCode,
         );
     }
     // ADR-0260 §8: a toggle the Host could not apply says why, instead of
-    // the write it used to fake.
-    if command == "plugin_set_enabled" {
+    // the write it used to fake. The trust switch is refused the same way.
+    if matches!(
+        command,
+        "plugin_set_enabled" | "plugin_frontend_trust_get" | "plugin_frontend_trust_set"
+    ) {
         if let Some(refusal) = recovery::plugin_toggle_refusal(&detail) {
             return refusal;
         }
@@ -488,6 +491,8 @@ const KNOWN_COMMANDS: &[&str] = &[
     "character_bind_twin",
     "skill_set_enabled",
     "plugin_set_enabled",
+    "plugin_frontend_trust_get",
+    "plugin_frontend_trust_set",
     "plugin_cogset_activate",
     "plugin_install_origin_record",
     // Issue tracker writes from a paired phone (spec 2026-09-06 D8), round-
@@ -1341,6 +1346,9 @@ const KNOWN_COMMANDS: &[&str] = &[
     "workflow_publish",
     "workflow_folder_upsert",
     "workflow_folder_delete",
+    "workflow_credential_set",
+    "workflow_credential_delete",
+    "workflow_credential_status",
     "workflow_run_list",
     // A paired editor's draft preview of the Host's saved copy, and a paired
     // run detail's step events (events never ride companion sync).
@@ -1614,6 +1622,8 @@ pub fn known_commands() -> &'static [&'static str] {
 /// They are cheap to re-run and structurally idempotent.
 #[cfg(test)]
 const READ_ONLY_COMMANDS: &[&str] = &[
+    // Whether this Host trusts a plugin's unsandboxed code (ADR-0258 §4).
+    "plugin_frontend_trust_get",
     "person_agent_policy_get",
     "person_agent_usage_get",
     "org_member_usage_get",
@@ -1920,6 +1930,7 @@ const READ_ONLY_COMMANDS: &[&str] = &[
     // Workflow run listing + pending-approval projection.
     "workflow_run_list",
     "workflow_run_events_list",
+    "workflow_credential_status",
     "workflow_placement_probe",
     "workflow_handoff_run_get",
     "workflow_approval_list",
@@ -2309,6 +2320,8 @@ const CONTROL_COMMANDS: &[&str] = &[
     "codeserver_write_user_settings",
     "codeserver_write_runtime_args",
     "codeserver_stop_all",
+    // Trusting a plugin lets its unsandboxed code run on this Host.
+    "plugin_frontend_trust_set",
     // Plugin install/uninstall/backup-restore — modify the on-disk plugin set.
     "plugin_install",
     "plugin_install_from_github",
@@ -2347,6 +2360,8 @@ const CONTROL_COMMANDS: &[&str] = &[
     "workflow_delete",
     // Arms the workflow's triggers on this Host.
     "workflow_publish",
+    "workflow_credential_set",
+    "workflow_credential_delete",
     "scheduled_task_create",
     "scheduled_task_update",
     "scheduled_task_delete",
