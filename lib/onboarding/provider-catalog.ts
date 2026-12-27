@@ -116,11 +116,3 @@ export function defaultLocalProviderId(
     local.options[0]?.id
   )
 }
-
-/** What the form starts with for a provider — the local default, or blank. */
-export function initialProviderDraft(option: OnboardingProviderOption): {
-  apiKey: string
-  baseURL: string
-} {
-  return { apiKey: "", baseURL: option.defaultBaseUrl ?? "" }
-}

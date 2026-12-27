@@ -55,10 +55,8 @@ export function isSetupUnfinished(progress: OnboardingProgress | undefined): boo
 export interface LiveModelAccessInput {
   /** `useCredentialStatus().keyOk` — `null` while the probe is in flight. */
   credentialsOk: boolean | null
-  /** A settings-resolved provider + credential (`resolveStandaloneProvider`). */
+  /** Some provider can run here (`DerivedDefault.anyReady`). */
   providerConfigured: boolean
-  /** `settings.apiKey`, the legacy Anthropic-only slot. */
-  legacyApiKey?: string
   /** An external agent that brings its own credentials is connected. */
   externalRuntimeReady: boolean
 }
@@ -80,7 +78,6 @@ export function resolveLiveModelAccess(input: LiveModelAccessInput): boolean | n
     scan: EMPTY_SCAN,
     credentialsOk: input.credentialsOk,
     providerConfigured: input.providerConfigured,
-    legacyApiKey: input.legacyApiKey,
     externalRuntimeReady: input.externalRuntimeReady,
   })
   if (found) return true

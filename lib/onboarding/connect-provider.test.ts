@@ -10,15 +10,16 @@ jest.mock("@/lib/subscription/core/account-lifecycle", () => ({
     setProviderDefaultAccount(provider, accountId),
 }))
 
-const getBuiltInProviderReadiness = jest.fn((_provider: unknown) => ({
+const getBuiltInProviderReadiness = jest.fn((..._args: unknown[]) => ({
   readiness: "configured" as string,
 }))
 jest.mock("@/components/settings/provider/provider-readiness", () => ({
-  getBuiltInProviderReadiness: (provider: unknown) => getBuiltInProviderReadiness(provider),
+  getBuiltInProviderReadiness: (...args: unknown[]) => getBuiltInProviderReadiness(...args),
 }))
 
 import { connectSubscriptionAccount, saveBuiltInProviderKey } from "./connect-provider"
 import type { Account } from "@cognia/plugin-contract/types/subscription/index"
+import type { UserProviderSettings } from "@cognia/provider-types/provider"
 
 /** The vault's own shape: the identity lives on the credential, not the row. */
 const ACCOUNT = {
@@ -65,18 +66,26 @@ describe("connectSubscriptionAccount", () => {
 })
 
 describe("saveBuiltInProviderKey", () => {
-  const deps = () => ({
-    setProviderConfig: jest.fn().mockResolvedValue(undefined),
-    setDefaultProvider: jest.fn().mockResolvedValue(undefined),
-    setApiKey: jest.fn().mockResolvedValue(undefined),
-  })
+  const deps = (stored?: Partial<UserProviderSettings>) => {
+    const saved = jest.fn((..._write: unknown[]) => Promise.resolve())
+    return {
+      stored,
+      saved,
+      // The store works the patch out from the stored row; so does this.
+      setProviderConfig: jest.fn(
+        (id: string, patch: (row: UserProviderSettings | undefined) => unknown) =>
+          saved(id, patch(stored as UserProviderSettings | undefined))
+      ),
+      setDefaultProvider: jest.fn().mockResolvedValue(undefined),
+    }
+  }
 
   it("writes the provider config before pushing the default", async () => {
     // `setDefaultProvider` pushes the sidecar env; doing it first pushes a null
     // key and restarts twice.
     const d = deps()
     const order: string[] = []
-    d.setProviderConfig.mockImplementation(async () => void order.push("config"))
+    d.saved.mockImplementation(async () => void order.push("config"))
     d.setDefaultProvider.mockImplementation(async () => void order.push("default"))
 
     await saveBuiltInProviderKey({
@@ -92,37 +101,6 @@ describe("saveBuiltInProviderKey", () => {
     expect(order).toEqual(["config", "default"])
   })
 
-  it("writes the legacy Anthropic slot only for Anthropic", async () => {
-    // It seeds the Rust `ApiKeyState` at boot, so a stale value would be
-    // restored on the next launch — but another provider's key in an
-    // Anthropic-shaped env slot is a silent mix-up, not compatibility.
-    const anthropic = deps()
-    await saveBuiltInProviderKey({
-      draft: {
-        providerId: "anthropic",
-        apiKey: "sk-ant-x",
-        baseURL: "",
-        requiresCredential: true,
-        requiresBaseUrl: false,
-      },
-      ...anthropic,
-    })
-    expect(anthropic.setApiKey).toHaveBeenCalledWith("sk-ant-x")
-
-    const openai = deps()
-    await saveBuiltInProviderKey({
-      draft: {
-        providerId: "openai",
-        apiKey: "sk-x",
-        baseURL: "",
-        requiresCredential: true,
-        requiresBaseUrl: false,
-      },
-      ...openai,
-    })
-    expect(openai.setApiKey).not.toHaveBeenCalled()
-  })
-
   it("trims what it persists", async () => {
     const d = deps()
     await saveBuiltInProviderKey({
@@ -135,7 +113,7 @@ describe("saveBuiltInProviderKey", () => {
       },
       ...d,
     })
-    expect(d.setProviderConfig).toHaveBeenCalledWith("openai", { apiKey: "sk-x", enabled: true })
+    expect(d.saved).toHaveBeenCalledWith("openai", { apiKey: "sk-x", enabled: true })
   })
 
   it("omits the fields the provider does not need", async () => {
@@ -152,7 +130,7 @@ describe("saveBuiltInProviderKey", () => {
       },
       ...d,
     })
-    expect(d.setProviderConfig).toHaveBeenCalledWith("ollama", {
+    expect(d.saved).toHaveBeenCalledWith("ollama", {
       baseURL: "http://localhost:11434",
       enabled: true,
     })
@@ -175,6 +153,117 @@ describe("saveBuiltInProviderKey", () => {
     expect(result).toEqual({ ok: false, reason: "incomplete" })
     expect(d.setProviderConfig).not.toHaveBeenCalled()
     expect(d.setDefaultProvider).not.toHaveBeenCalled()
-    expect(d.setApiKey).not.toHaveBeenCalled()
+  })
+
+  it("refuses an address no request can be sent to", async () => {
+    getBuiltInProviderReadiness.mockImplementation(
+      jest.requireActual<typeof import("@cognia/provider-core/providers/readiness")>(
+        "@cognia/provider-core/providers/readiness"
+      ).getBuiltInProviderReadiness as never
+    )
+    const d = deps()
+    const draft = {
+      providerId: "ollama",
+      apiKey: "",
+      baseURL: "bad url",
+      requiresCredential: false,
+      requiresBaseUrl: true,
+    }
+    await expect(saveBuiltInProviderKey({ draft, ...d })).resolves.toEqual({
+      ok: false,
+      reason: "incomplete",
+    })
+    expect(d.setProviderConfig).not.toHaveBeenCalled()
+    expect(d.setDefaultProvider).not.toHaveBeenCalled()
+    await expect(
+      saveBuiltInProviderKey({ draft: { ...draft, baseURL: "http://localhost:11434" }, ...d })
+    ).resolves.toEqual({ ok: true })
+  })
+
+  it("counts what the stored row holds besides the form's fields", async () => {
+    getBuiltInProviderReadiness.mockImplementation(
+      jest.requireActual<typeof import("@cognia/provider-core/providers/readiness")>(
+        "@cognia/provider-core/providers/readiness"
+      ).getBuiltInProviderReadiness as never
+    )
+    const draft = {
+      providerId: "openai",
+      apiKey: "",
+      baseURL: "",
+      requiresCredential: true,
+      requiresBaseUrl: true,
+    }
+    const stored = { apiKeys: ["fake-a", "fake-b"], apiKeyRotationEnabled: true }
+    await expect(saveBuiltInProviderKey({ draft, ...deps(stored) })).resolves.toEqual({ ok: true })
+    await expect(saveBuiltInProviderKey({ draft, ...deps() })).resolves.toMatchObject({ ok: false })
+  })
+
+  describe("over a row that has an address of its own", () => {
+    const relayRow: Partial<UserProviderSettings> = {
+      apiKey: "FAKE-RELAY",
+      apiKeys: ["FAKE-RELAY", "FAKE-RELAY-2"],
+      apiKeyRotationEnabled: true,
+      baseURL: "https://relay.test/v1",
+      customHeaders: { "X-Relay": "FAKE-TOKEN" },
+      defaultModel: "claude-sonnet-5-5",
+    }
+    const draft = {
+      providerId: "anthropic",
+      apiKey: "FAKE-NEW",
+      baseURL: "",
+      requiresCredential: true,
+      requiresBaseUrl: false,
+    }
+    const rowAfter = async (over: Partial<typeof draft>) => {
+      const d = deps(relayRow)
+      await saveBuiltInProviderKey({ draft: { ...draft, ...over }, ...d })
+      return { ...relayRow, ...(d.saved.mock.calls[0]?.[1] as object) }
+    }
+    const vendorRow = {
+      apiKey: "FAKE-NEW",
+      baseURL: "",
+      defaultModel: "claude-sonnet-5-5",
+      enabled: true,
+    }
+
+    it("returns to the vendor when the form showed no address", async () => {
+      expect(await rowAfter({})).toEqual(vendorRow)
+    })
+
+    it("goes where the form says, leaving behind what the old address held", async () => {
+      expect(await rowAfter({ requiresBaseUrl: true })).toEqual(vendorRow)
+      expect(await rowAfter({ requiresBaseUrl: true, baseURL: " https://b.test/v1 " })).toEqual({
+        ...vendorRow,
+        baseURL: "https://b.test/v1",
+      })
+    })
+
+    it("keeps the headers and the pool while the server stays the same", async () => {
+      expect(await rowAfter({ requiresBaseUrl: true, baseURL: "https://relay.test/v2" })).toEqual({
+        ...relayRow,
+        apiKey: "FAKE-NEW",
+        baseURL: "https://relay.test/v2",
+        enabled: true,
+      })
+    })
+  })
+
+  it("keeps an unfinished draft only when asked, without turning the provider on", async () => {
+    getBuiltInProviderReadiness.mockReturnValue({ readiness: "unconfigured" })
+    const d = deps()
+    const draft = {
+      providerId: "openai",
+      apiKey: "",
+      baseURL: "https://gateway.test/v1",
+      requiresCredential: true,
+      requiresBaseUrl: true,
+    }
+    await expect(
+      saveBuiltInProviderKey({ draft, keepIncomplete: true, ...d })
+    ).resolves.toMatchObject({ ok: false })
+    expect(d.saved.mock.calls).toEqual([
+      ["openai", { apiKey: "", baseURL: "https://gateway.test/v1" }],
+    ])
+    expect(d.setDefaultProvider).not.toHaveBeenCalled()
   })
 })

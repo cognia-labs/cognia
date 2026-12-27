@@ -19,6 +19,7 @@ const connectSubscriptionAccount = jest.fn().mockResolvedValue({
 })
 const saveBuiltInProviderKey = jest.fn().mockResolvedValue({ ok: true })
 jest.mock("@/lib/onboarding/connect-provider", () => ({
+  ...jest.requireActual("@/lib/onboarding/connect-provider"),
   connectSubscriptionAccount: (...a: unknown[]) => connectSubscriptionAccount(...a),
   saveBuiltInProviderKey: (...a: unknown[]) => saveBuiltInProviderKey(...a),
 }))
@@ -47,10 +48,11 @@ jest.mock("./steps/provider-step", () => ({
   ),
 }))
 
+let storedRow: { apiKey?: string; baseURL?: string } | undefined
 jest.mock("@/stores/settings/settings-store", () => ({
   useSettingsStore: (selector: (s: Record<string, unknown>) => unknown) =>
     selector({
-      setApiKey: jest.fn().mockResolvedValue(undefined),
+      settings: { providerSettings: { anthropic: storedRow } },
       setProviderConfig: jest.fn().mockResolvedValue(undefined),
       setDefaultProvider: jest.fn().mockResolvedValue(undefined),
     }),
@@ -61,6 +63,7 @@ import { ExpressSignIn } from "./express-sign-in"
 beforeEach(() => {
   jest.clearAllMocks()
   standalone = true
+  storedRow = undefined
   addedAccount = undefined
   saveBuiltInProviderKey.mockResolvedValue({ ok: true })
 })
@@ -104,6 +107,31 @@ describe("ExpressSignIn", () => {
     })
     await waitFor(() => expect(onConnected).toHaveBeenCalled())
     expect(screen.getByTestId("onboarding-express-connected")).toBeInTheDocument()
+  })
+
+  it("asks for the key alone when it goes to Anthropic", async () => {
+    storedRow = { apiKey: "FAKE-OLD", baseURL: "https://api.anthropic.com" }
+    render(<ExpressSignIn />)
+    expect(screen.queryByTestId("onboarding-express-base-url")).toBeNull()
+  })
+
+  it("shows the address the key would go to when the row has another", async () => {
+    storedRow = { apiKey: "FAKE-OLD", baseURL: "https://relay.test" }
+    render(<ExpressSignIn />)
+    expect(screen.getByLabelText("provider.baseUrlLabel")).toHaveValue("https://relay.test")
+    fireEvent.change(screen.getByTestId("onboarding-express-base-url"), {
+      target: { value: "https://other.test" },
+    })
+    fireEvent.change(screen.getByTestId("onboarding-express-key"), {
+      target: { value: "FAKE-NEW" },
+    })
+    fireEvent.click(screen.getByTestId("onboarding-express-key-save"))
+    await waitFor(() => expect(saveBuiltInProviderKey).toHaveBeenCalled())
+    expect(saveBuiltInProviderKey.mock.calls[0]![0]).toMatchObject({
+      draft: { apiKey: "FAKE-NEW", baseURL: "https://other.test", requiresBaseUrl: true },
+      stored: storedRow,
+    })
+    await screen.findByTestId("onboarding-express-connected")
   })
 
   it("does not claim success when the draft was refused", async () => {

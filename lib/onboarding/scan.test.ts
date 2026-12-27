@@ -41,17 +41,6 @@ describe("hasModelAccess", () => {
     expect(hasModelAccess({ scan: EMPTY_SCAN, ...base, providerConfigured: true })).toBe(true)
   })
 
-  it("is true with the legacy Anthropic key slot, without waiting on the probe", () => {
-    // `settings.apiKey` is pushed into the Rust `ApiKeyState` at boot, so
-    // `hasApiKey()` reports it only *after* that sync — later than the latch
-    // takes its first settled answer.
-    expect(hasModelAccess({ scan: EMPTY_SCAN, ...base, legacyApiKey: "sk-ant-x" })).toBe(true)
-  })
-
-  it("ignores a blank legacy key", () => {
-    expect(hasModelAccess({ scan: EMPTY_SCAN, ...base, legacyApiKey: "   " })).toBe(false)
-  })
-
   it("is true when a scanned runtime is already authenticated", () => {
     // This is the case that lets the flow skip the provider step entirely: the
     // machine can already reach a model without Cognia-side credentials.

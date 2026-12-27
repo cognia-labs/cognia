@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react"
 
 import { hasModelAccess, type ScanResult } from "@/lib/onboarding/scan"
-import { resolveStandaloneProvider } from "@/lib/ai/chat/resolve-standalone-provider"
+import { useDerivedDefault } from "@/hooks/ai/use-provider-availability"
 import { useCredentialStatus } from "@/hooks/chat/use-credential-status"
 import { useSettingsStore } from "@/stores/settings/settings-store"
 
@@ -44,21 +44,18 @@ export interface ModelAccess {
  */
 export function useModelAccess(scan: ScanResult): ModelAccess {
   const { keyOk } = useCredentialStatus()
-  // Settings-resolved AI-SDK providers (OpenAI, Google, a local Ollama, a
-  // custom base URL). Read reactively so a key pasted *by the sign-in step*
-  // still settles the probe on a shell where `keyOk` stays null.
-  const settings = useSettingsStore((s) => s.settings)
+  // Every provider the pickers call ready, read reactively so a key pasted *by
+  // the sign-in step* settles the probe on a shell where `keyOk` stays null.
+  const { anyReady: providerConfigured, unsetDefaultRuns } = useDerivedDefault(true)
   const settingsLoaded = useSettingsStore((s) => s.loaded)
-  const providerConfigured = resolveStandaloneProvider(settings).kind === "resolved"
 
   const live = hasModelAccess({
     scan,
     credentialsOk: keyOk,
     providerConfigured,
-    legacyApiKey: settings?.apiKey,
   })
   // Settled means the probe answered, or something else already proves access.
-  const settled = live || (settingsLoaded && keyOk !== null)
+  const settled = live || (settingsLoaded && keyOk !== null && unsetDefaultRuns !== null)
 
   const [latched, setLatched] = useState<boolean | null>(null)
   useEffect(() => {

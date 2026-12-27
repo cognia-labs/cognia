@@ -2,8 +2,8 @@
 
 import { useExternalRuntimeConnections } from "@/components/settings/provider/use-external-runtime-connections"
 import { useClientLiveQuery } from "@/hooks/data"
+import { useDerivedDefault } from "@/hooks/ai/use-provider-availability"
 import { useCredentialStatus } from "@/hooks/chat/use-credential-status"
-import { resolveStandaloneProvider } from "@/lib/ai/chat/resolve-standalone-provider"
 import { countSessions } from "@/lib/db/sessions"
 import {
   deriveSetupGaps,
@@ -12,22 +12,17 @@ import {
 } from "@/lib/onboarding/setup-status"
 import { useSettingsStore } from "@/stores/settings/settings-store"
 
-/** The built-in agent's own sources: the credential probe, a provider, the legacy key. */
+/** The built-in agent's own sources: the credential probe and a provider that can run here. */
 function useBuiltInSources() {
   const { keyOk } = useCredentialStatus()
-  const settings = useSettingsStore((s) => s.settings)
+  const { anyReady } = useDerivedDefault(true)
   const loaded = useSettingsStore((s) => s.loaded)
-  return {
-    loaded,
-    credentialsOk: keyOk,
-    providerConfigured: resolveStandaloneProvider(settings).kind === "resolved",
-    legacyApiKey: settings?.apiKey,
-  }
+  return { loaded, credentialsOk: keyOk, providerConfigured: anyReady }
 }
 
 /**
- * Whether the *built-in* agent can reach a model — a credential, a provider or
- * the legacy key, but not an external agent that brings its own.
+ * Whether the *built-in* agent can reach a model — a credential or a provider,
+ * but not an external agent that brings its own.
  *
  * The provider page asks this narrower question: an external agent working on
  * its own credentials does not make "add a provider" moot, it only changes what
@@ -44,8 +39,8 @@ export function useBuiltInModelAccess(): boolean | null {
  * (ADR-0193).
  *
  * The same sources the first-run flow folds into `useModelAccess` — the chat
- * path's credential probe, a settings-resolved provider, the legacy key slot —
- * plus a connected external agent standing in for the flow's process scan.
+ * path's credential probe and a provider that can run — plus a connected
+ * external agent standing in for the flow's process scan.
  * Live, not latched: this is read by surfaces that must change the moment the
  * user fixes the gap somewhere else.
  *

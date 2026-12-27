@@ -43,7 +43,6 @@ describe("resolveLiveModelAccess", () => {
   const none = {
     credentialsOk: false,
     providerConfigured: false,
-    legacyApiKey: undefined,
     externalRuntimeReady: false,
   }
 
@@ -54,7 +53,6 @@ describe("resolveLiveModelAccess", () => {
   it.each([
     ["the credential probe", { credentialsOk: true }],
     ["a configured provider", { providerConfigured: true }],
-    ["the legacy key slot", { legacyApiKey: "sk-ant-x" }],
     ["a connected external agent", { externalRuntimeReady: true }],
   ])("is true from %s alone", (_, patch) => {
     expect(resolveLiveModelAccess({ ...none, ...patch })).toBe(true)

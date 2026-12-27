@@ -7,9 +7,9 @@ jest.mock("@/hooks/chat/use-credential-status", () => ({
   useCredentialStatus: () => credentialStatus,
 }))
 
-const standaloneKind = { value: "unresolved" as "resolved" | "unresolved" }
-jest.mock("@/lib/ai/chat/resolve-standalone-provider", () => ({
-  resolveStandaloneProvider: () => ({ kind: standaloneKind.value }),
+const providers = { anyReady: false, unsetDefaultRuns: false as boolean | null }
+jest.mock("@/hooks/ai/use-provider-availability", () => ({
+  useDerivedDefault: () => providers,
 }))
 
 const externalRuntimes = { workingCount: 0 }
@@ -62,7 +62,7 @@ const skipped = (path: OnboardingProgress["path"]): OnboardingProgress => ({
 
 beforeEach(() => {
   credentialStatus.keyOk = false
-  standaloneKind.value = "unresolved"
+  providers.anyReady = false
   externalRuntimes.workingCount = 0
   sessions.count = 0
   settingsStoreState.settings = { id: "singleton" }
@@ -84,7 +84,7 @@ describe("useSetupStatus", () => {
       id: "singleton",
       onboardingProgress: skipped("provider_skipped"),
     }
-    standaloneKind.value = "resolved"
+    providers.anyReady = true
     render(<Probe />)
     expect(read()).toMatchObject({ live: true, gaps: ["first-task"] })
   })
@@ -95,10 +95,10 @@ describe("useSetupStatus", () => {
     expect(read()).toMatchObject({ live: true, builtIn: false, gaps: [] })
   })
 
-  it("reads the legacy key slot too", () => {
-    settingsStoreState.settings = { id: "singleton", apiKey: "sk-ant-x" }
+  it("takes no access from the CC Switch slot alone, which no chat reads by itself", () => {
+    settingsStoreState.settings = { id: "singleton", apiKey: "FAKE-OLD" }
     render(<Probe />)
-    expect(read()).toMatchObject({ live: true, builtIn: true })
+    expect(read()).toMatchObject({ live: false, builtIn: false })
   })
 
   it("cannot say before settings hydrate, and raises no gap on that", () => {

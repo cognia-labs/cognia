@@ -56,17 +56,12 @@ export const EMPTY_SCAN: ScanResult = { runtimes: [], migratable: [], capabiliti
  *    provider in standalone mode. `null` while the probe is in flight, and on
  *    a paired phone, which borrows the desktop's credentials and has nothing
  *    local to answer with.
- *  - `providerConfigured` is a settings-resolved AI-SDK provider (OpenAI,
- *    Google, a local Ollama, a custom base URL…). The Tauri probe cannot see
- *    these: `hasApiKey()` reads an Anthropic-only env slot, so a desktop user
- *    running entirely on OpenAI reads as `keyOk: false`.
+ *  - `providerConfigured` is any provider that can run here (OpenAI, Google, a
+ *    local Ollama, a custom base URL…). The Tauri probe cannot see these:
+ *    `hasApiKey()` reads an Anthropic-only env slot, so a desktop user running
+ *    entirely on OpenAI reads as `keyOk: false`.
  *  - an already-authenticated `claude-code` the scan found, which reaches a
  *    model *without* any Cognia-side credentials at all.
- *  - `legacyApiKey` (`settings.apiKey`), the pre-`providerSettings` Anthropic
- *    slot. Still real — it is pushed into the Rust `ApiKeyState` at boot — and
- *    read directly rather than waited for, because the probe that would
- *    otherwise report it (`hasApiKey()`) only answers *after* that boot-time
- *    sync lands, and the latch takes the first settled verdict.
  *
  * This used to read `settings.defaultProvider` as "has a subscription". That
  * field is the active default AI provider id (`"openai"`, `"anthropic"`, …),
@@ -78,10 +73,8 @@ export function hasModelAccess(input: {
   scan: ScanResult
   /** `useCredentialStatus().keyOk` — `null` until the probe settles. */
   credentialsOk: boolean | null
-  /** A settings-resolved provider+credential (`resolveStandaloneProvider`). */
+  /** Some provider can run here (`DerivedDefault.anyReady`). */
   providerConfigured: boolean
-  /** `settings.apiKey`, the legacy Anthropic-only slot. */
-  legacyApiKey?: string
   /**
    * A connected external agent that signs in to its own provider — the same
    * fact as an authenticated scanned runtime, seen from inside the app rather
@@ -91,7 +84,6 @@ export function hasModelAccess(input: {
 }): boolean {
   if (input.credentialsOk === true) return true
   if (input.providerConfigured) return true
-  if (input.legacyApiKey?.trim()) return true
   if (input.externalRuntimeReady) return true
   return input.scan.runtimes.some((r) => r.authenticated)
 }

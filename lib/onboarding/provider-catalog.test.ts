@@ -1,7 +1,6 @@
 import {
   defaultLocalProviderId,
   groupOnboardingProviders,
-  initialProviderDraft,
   listOnboardingProviders,
   onboardingProviderOption,
 } from "./provider-catalog"
@@ -67,18 +66,6 @@ describe("groupOnboardingProviders", () => {
   it("loses nothing from the flat list", () => {
     const flat = listOnboardingProviders()
     expect(groups.reduce((n, g) => n + g.options.length, 0)).toBe(flat.length)
-  })
-})
-
-describe("initialProviderDraft", () => {
-  it("prefills a local server's base URL so the form is one field shorter", () => {
-    const ollama = onboardingProviderOption("ollama")!
-    expect(initialProviderDraft(ollama)).toEqual({ apiKey: "", baseURL: ollama.defaultBaseUrl })
-  })
-
-  it("starts blank for a cloud provider that supplies its own host", () => {
-    const anthropic = onboardingProviderOption("anthropic")!
-    expect(initialProviderDraft(anthropic).apiKey).toBe("")
   })
 })
 

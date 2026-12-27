@@ -1,6 +1,8 @@
 /** @jest-environment jsdom */
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 
+import type { UserProviderSettings } from "@cognia/provider-types/provider"
+
 jest.mock("next-intl", () => ({ useTranslations: () => (key: string) => key }))
 jest.mock("sonner", () => ({ toast: { error: jest.fn() } }))
 
@@ -19,13 +21,22 @@ jest.mock("@/lib/subscription/core/account-lifecycle", () => ({
   setProviderDefaultAccount: (...a: unknown[]) => setProviderDefaultAccount(...a),
 }))
 
-const setApiKey = jest.fn().mockResolvedValue(undefined)
 const setProviderConfig = jest.fn().mockResolvedValue(undefined)
 const setDefaultProvider = jest.fn().mockResolvedValue(undefined)
+let storedRows: Record<string, Partial<UserProviderSettings>> = {}
 jest.mock("@/stores/settings/settings-store", () => ({
   useSettingsStore: (selector: (s: Record<string, unknown>) => unknown) =>
-    selector({ setApiKey, setProviderConfig, setDefaultProvider }),
+    selector({
+      settings: { providerSettings: storedRows },
+      // The store works a patch function out from the stored row; so does this.
+      setProviderConfig: (id: string, patch: (row: unknown) => unknown) =>
+        setProviderConfig(id, patch(storedRows[id])),
+      setDefaultProvider,
+    }),
 }))
+beforeEach(() => {
+  storedRows = {}
+})
 
 // The production OAuth dialogs are reused verbatim; stub them so this suite
 // exercises the step's own wiring rather than three credential flows. The
@@ -323,10 +334,7 @@ describe("ProviderStep", () => {
     fireEvent.change(screen.getByLabelText("apiKeyLabel"), { target: { value: " sk-ant-x " } })
     fireEvent.click(screen.getByTestId("onboarding-provider-save-key"))
 
-    // `providerSettings.anthropic` is the slot the standalone resolver and the
-    // ai-sdk dispatch path read; the legacy `settings.apiKey` is Anthropic-only
-    // and invisible to both, so writing only it left a browser user with a key
-    // that nothing could use.
+    // `providerSettings.anthropic` is the row every reader takes the key from.
     await waitFor(() =>
       expect(setProviderConfig).toHaveBeenCalledWith("anthropic", {
         apiKey: "sk-ant-x",
@@ -334,7 +342,6 @@ describe("ProviderStep", () => {
       })
     )
     expect(setDefaultProvider).toHaveBeenCalledWith("anthropic")
-    expect(setApiKey).toHaveBeenCalledWith("sk-ant-x")
     expect(onConnected).toHaveBeenCalled()
   })
 
@@ -356,9 +363,6 @@ describe("ProviderStep", () => {
       })
     )
     expect(setDefaultProvider).toHaveBeenCalledWith("openai")
-    // `settings.apiKey` is an Anthropic-only env slot: pushing an OpenAI key
-    // into it would be a silent mix-up.
-    expect(setApiKey).not.toHaveBeenCalled()
   })
 
   it("asks a local server for a base URL instead of a key", async () => {
@@ -410,6 +414,43 @@ describe("ProviderStep", () => {
       target: { value: "openai" },
     })
     expect(screen.getByLabelText("apiKeyLabel")).toHaveValue("")
+  })
+
+  it("shows a stored address that is not the vendor's, and saves what it shows", async () => {
+    storedRows = {
+      anthropic: {
+        apiKey: "FAKE-RELAY",
+        baseURL: "https://relay.test",
+        customHeaders: { "X-Relay": "FAKE-TOKEN" },
+      },
+    }
+    render(<ProviderStep initialWay="key" />)
+    const address = screen.getByTestId("onboarding-provider-base-url")
+    expect(address).toHaveValue("https://relay.test")
+    fireEvent.change(address, { target: { value: "" } })
+    fireEvent.change(screen.getByLabelText("apiKeyLabel"), { target: { value: "FAKE-VENDOR" } })
+    fireEvent.click(screen.getByTestId("onboarding-provider-save-key"))
+    // The vendor's address, without what was entered for the relay.
+    await waitFor(() =>
+      expect(setProviderConfig).toHaveBeenCalledWith("anthropic", {
+        apiKey: "FAKE-VENDOR",
+        baseURL: "",
+        customHeaders: undefined,
+        enabled: true,
+      })
+    )
+  })
+
+  it("does not carry a typed address across a provider switch", () => {
+    storedRows = { anthropic: { baseURL: "https://relay.test" } }
+    render(<ProviderStep initialWay="key" />)
+    fireEvent.change(screen.getByTestId("onboarding-provider-base-url"), {
+      target: { value: "https://typed.test" },
+    })
+    fireEvent.change(screen.getByTestId("onboarding-provider-picker"), {
+      target: { value: "ollama" },
+    })
+    expect(screen.getByTestId("onboarding-provider-base-url")).toHaveValue("http://localhost:11434")
   })
 
   it("submits on Enter, so a pasted key does not need a mouse", async () => {

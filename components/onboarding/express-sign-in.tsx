@@ -14,6 +14,7 @@ import { ProviderStep } from "./steps/provider-step"
 import {
   connectSubscriptionAccount,
   saveBuiltInProviderKey,
+  storedOwnAddress,
 } from "@/lib/onboarding/connect-provider"
 import type { OnboardingConnectWay } from "@/lib/onboarding/route"
 import { isStandaloneChatMode } from "@/lib/runtime/standalone-mode"
@@ -63,13 +64,15 @@ interface ExpressSignInProps {
  */
 export function ExpressSignIn({ onConnected, initialWay }: ExpressSignInProps) {
   const t = useTranslations("onboarding")
-  const setApiKey = useSettingsStore((s) => s.setApiKey)
   const setProviderConfig = useSettingsStore((s) => s.setProviderConfig)
   const setDefaultProvider = useSettingsStore((s) => s.setDefaultProvider)
 
   const [expanded, setExpanded] = useState(() => Boolean(initialWay))
   const [dialogOpen, setDialogOpen] = useState(false)
   const [keyInput, setKeyInput] = useState("")
+  const [typedAddress, setTypedAddress] = useState<string | null>(null)
+  const stored = useSettingsStore((s) => s.settings?.providerSettings?.[DEFAULT_PROVIDER])
+  const ownAddress = storedOwnAddress(DEFAULT_PROVIDER, stored)
   const [busy, setBusy] = useState(false)
   const [connected, setConnected] = useState<string | null>(null)
 
@@ -109,13 +112,13 @@ export function ExpressSignIn({ onConnected, initialWay }: ExpressSignInProps) {
         draft: {
           providerId: DEFAULT_PROVIDER,
           apiKey: keyInput,
-          baseURL: "",
+          baseURL: typedAddress ?? ownAddress ?? "",
           requiresCredential: true,
-          requiresBaseUrl: false,
+          requiresBaseUrl: Boolean(ownAddress),
         },
+        stored,
         setProviderConfig,
         setDefaultProvider,
-        setApiKey,
       })
       if (!result.ok) {
         toast.error(t("toastNeedKey"))
@@ -196,6 +199,20 @@ export function ExpressSignIn({ onConnected, initialWay }: ExpressSignInProps) {
               {t("express.signIn.save")}
             </Button>
           </div>
+          {ownAddress && (
+            <>
+              <Label htmlFor="express-base-url" className="text-xs font-medium">
+                {t("provider.baseUrlLabel")}
+              </Label>
+              <Input
+                id="express-base-url"
+                value={typedAddress ?? ownAddress}
+                onChange={(event) => setTypedAddress(event.target.value)}
+                className="h-9 max-w-[22rem] font-mono text-xs"
+                data-testid="onboarding-express-base-url"
+              />
+            </>
+          )}
         </div>
       ) : (
         <>

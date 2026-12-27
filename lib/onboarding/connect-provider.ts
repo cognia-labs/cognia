@@ -1,5 +1,7 @@
 import { describeConnectedAccount, type ConnectedAccountSummary } from "./connected-account"
 import { getBuiltInProviderReadiness } from "@/components/settings/provider/provider-readiness"
+import { isVendorEndpoint, rowAtAddress } from "@cognia/provider-core/providers/endpoint-origin"
+import type { UserProviderSettings } from "@cognia/provider-types/provider"
 import { setActiveAccount } from "@/lib/subscription/core/transport"
 import { setProviderDefaultAccount } from "@/lib/subscription/core/account-lifecycle"
 import type { Account } from "@cognia/plugin-contract/types/subscription/index"
@@ -48,9 +50,10 @@ export interface BuiltInProviderDraft {
   providerId: string
   /** Empty when the provider needs no credential (a local server). */
   apiKey: string
-  /** Empty when the provider has a fixed endpoint. */
+  /** The address the form shows, or empty for the provider's own. */
   baseURL: string
   requiresCredential: boolean
+  /** The form shows an address. Without one the key is for the provider's own. */
   requiresBaseUrl: boolean
 }
 
@@ -59,14 +62,37 @@ export type SaveKeyResult =
   /** Rejected by the same rules Settings validates against. */
   | { ok: false; reason: "incomplete" }
 
-/** The Anthropic-only legacy slot, still pushed into the Rust `ApiKeyState`. */
-const LEGACY_KEY_PROVIDER = "anthropic"
+/**
+ * The stored address a key form has to show, because a key typed there would
+ * otherwise go to a server the person cannot see. None when the row is served
+ * by the provider itself.
+ */
+export function storedOwnAddress(
+  providerId: string,
+  row: Partial<UserProviderSettings> | undefined
+): string | undefined {
+  return isVendorEndpoint(providerId, row?.baseURL) ? undefined : row?.baseURL?.trim()
+}
+
+/** What a draft writes over a row. */
+function draftPatch(
+  draft: BuiltInProviderDraft,
+  row: Partial<UserProviderSettings> | undefined
+): Partial<UserProviderSettings> {
+  const address = draft.requiresBaseUrl
+    ? draft.baseURL
+    : storedOwnAddress(draft.providerId, row) && ""
+  return {
+    ...(address === undefined ? {} : rowAtAddress(draft.providerId, row, address)),
+    ...(draft.requiresCredential ? { apiKey: draft.apiKey.trim() } : {}),
+  }
+}
 
 /**
  * Persist a built-in provider's credentials.
  *
- * **Order matters.** `providerSettings[id]` is what the standalone resolver and
- * the ai-sdk dispatch path read, so it is written first: `setDefaultProvider`
+ * **Order matters.** `providerSettings[id]` is what every reader of a provider
+ * takes its connection from, so it is written first: `setDefaultProvider`
  * pushes the sidecar env, and doing that before the key lands pushes a null
  * and restarts twice.
  *
@@ -75,32 +101,33 @@ const LEGACY_KEY_PROVIDER = "anthropic"
  * page would call configured. A second opinion about what "enough" means per
  * provider is how the two surfaces end up disagreeing.
  *
- * **The legacy slot is only written for Anthropic.** It is read at boot to
- * seed the Rust `ApiKeyState`, so leaving a stale value there would restore it
- * on the next launch — but pushing another provider's key into an
- * Anthropic-shaped env slot is a silent mix-up, not a compatibility measure.
+ * **A draft that is not enough yet** is written only when `keepIncomplete` asks
+ * for it, without turning the provider on or making it the default.
  */
 export async function saveBuiltInProviderKey(input: {
   draft: BuiltInProviderDraft
-  setProviderConfig: (providerId: string, patch: Record<string, unknown>) => Promise<void>
+  /** The stored row: what it already holds counts too. */
+  stored: Partial<UserProviderSettings> | undefined
+  keepIncomplete?: boolean
+  setProviderConfig: (
+    providerId: string,
+    patch: (row: UserProviderSettings | undefined) => Partial<UserProviderSettings>
+  ) => Promise<void>
   setDefaultProvider: (providerId: string) => Promise<void>
-  setApiKey: (key: string) => Promise<void>
 }): Promise<SaveKeyResult> {
   const { draft } = input
-  const apiKey = draft.apiKey.trim()
-  const baseURL = draft.baseURL.trim()
-  const patch = {
-    ...(draft.requiresCredential ? { apiKey } : {}),
-    ...(draft.requiresBaseUrl ? { baseURL } : {}),
-    enabled: true,
-  }
-
-  if (getBuiltInProviderReadiness(draft.providerId, patch).readiness === "unconfigured") {
+  const row = { ...input.stored, ...draftPatch(draft, input.stored), enabled: true }
+  if (getBuiltInProviderReadiness(draft.providerId, row).readiness === "unconfigured") {
+    if (input.keepIncomplete) {
+      await input.setProviderConfig(draft.providerId, (current) => draftPatch(draft, current))
+    }
     return { ok: false, reason: "incomplete" }
   }
 
-  await input.setProviderConfig(draft.providerId, patch)
+  await input.setProviderConfig(draft.providerId, (current) => ({
+    ...draftPatch(draft, current),
+    enabled: true,
+  }))
   await input.setDefaultProvider(draft.providerId)
-  if (draft.providerId === LEGACY_KEY_PROVIDER) await input.setApiKey(apiKey)
   return { ok: true }
 }

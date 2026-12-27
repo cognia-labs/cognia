@@ -6,9 +6,9 @@ jest.mock("@/hooks/chat/use-credential-status", () => ({
   useCredentialStatus: () => credentialStatus,
 }))
 
-const standaloneKind = { value: "unresolved" as "resolved" | "unresolved" }
-jest.mock("@/lib/ai/chat/resolve-standalone-provider", () => ({
-  resolveStandaloneProvider: () => ({ kind: standaloneKind.value }),
+const providers = { anyReady: false, unsetDefaultRuns: false as boolean | null }
+jest.mock("@/hooks/ai/use-provider-availability", () => ({
+  useDerivedDefault: () => providers,
 }))
 
 const settingsStoreState = {
@@ -38,7 +38,7 @@ function Probe({ scan = EMPTY_SCAN }: { scan?: ScanResult }) {
 beforeEach(() => {
   credentialStatus.keyOk = null
   credentialStatus.plan = null
-  standaloneKind.value = "unresolved"
+  providers.anyReady = false
   settingsStoreState.settings = { id: "singleton" }
   settingsStoreState.loaded = true
 })
@@ -63,7 +63,7 @@ describe("useModelAccess", () => {
 
     act(() => {
       settingsStoreState.loaded = true
-      standaloneKind.value = "resolved"
+      providers.anyReady = true
     })
     rerender(<Probe />)
     expect(screen.getByTestId("v")).toHaveTextContent("true:true")
@@ -78,7 +78,7 @@ describe("useModelAccess", () => {
   it("settles on a settings-resolved provider even while the Tauri probe is null", () => {
     // A desktop user running entirely on OpenAI: `hasApiKey()` reads an
     // Anthropic-only slot and never answers for them.
-    standaloneKind.value = "resolved"
+    providers.anyReady = true
     render(<Probe />)
     expect(screen.getByTestId("v")).toHaveTextContent("true:true")
   })
@@ -112,7 +112,7 @@ describe("useModelAccess", () => {
     credentialStatus.keyOk = false
     const { rerender } = render(<Probe />)
     act(() => {
-      standaloneKind.value = "resolved"
+      providers.anyReady = true
     })
     rerender(<Probe />)
     expect(screen.getByTestId("v")).toHaveTextContent("true:false")

@@ -32,13 +32,9 @@ import { cn } from "@/lib/utils"
 import {
   connectSubscriptionAccount,
   saveBuiltInProviderKey,
+  storedOwnAddress,
 } from "@/lib/onboarding/connect-provider"
-import {
-  defaultLocalProviderId,
-  initialProviderDraft,
-  onboardingProviderOption,
-  type OnboardingProviderOption,
-} from "@/lib/onboarding/provider-catalog"
+import { defaultLocalProviderId, onboardingProviderOption } from "@/lib/onboarding/provider-catalog"
 import { connectWayOpensKeyPanel, type OnboardingConnectWay } from "@/lib/onboarding/route"
 import { isStandaloneChatMode } from "@/lib/runtime/standalone-mode"
 import { loggers } from "@cognia/logging"
@@ -51,17 +47,6 @@ type ProviderChoice = string
 
 /** What the key panel opens on. Also the app's own default provider. */
 const DEFAULT_KEY_PROVIDER = "anthropic"
-
-/** Stand-in for an id the catalog does not know — only reachable if a
- *  provider is removed from the catalog while its id is selected. */
-const FALLBACK_OPTION: OnboardingProviderOption = {
-  id: DEFAULT_KEY_PROVIDER,
-  name: DEFAULT_KEY_PROVIDER,
-  category: "flagship",
-  requiresCredential: true,
-  requiresBaseUrl: false,
-  isLocal: false,
-}
 
 /**
  * Which half of the step is showing. Reported upwards so the shell's action
@@ -142,7 +127,6 @@ export function ProviderStep({
   const t = useTranslations("onboarding")
   const subscriptionProviders = useSubscriptionProviders()
   const displayLocale = useSubscriptionDisplayLocale()
-  const setApiKey = useSettingsStore((s) => s.setApiKey)
   const setProviderConfig = useSettingsStore((s) => s.setProviderConfig)
   const setDefaultProvider = useSettingsStore((s) => s.setDefaultProvider)
   const [dialog, setDialog] = useState<ProviderChoice | null>(null)
@@ -158,16 +142,16 @@ export function ProviderStep({
     () => (initialWay === "local" ? defaultLocalProviderId() : undefined) ?? DEFAULT_KEY_PROVIDER
   )
   const [keyInput, setKeyInput] = useState("")
-  // A local server starts from its well-known address, as `pickProvider` does.
-  const [baseUrlInput, setBaseUrlInput] = useState(() =>
-    initialWay === "local"
-      ? initialProviderDraft(onboardingProviderOption(providerId) ?? FALLBACK_OPTION).baseURL
-      : ""
-  )
+  const [typedAddress, setTypedAddress] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
 
   const option = onboardingProviderOption(providerId)
-  const needsBaseUrl = Boolean(option && (option.requiresBaseUrl || option.isLocal))
+  const stored = useSettingsStore((s) => s.settings?.providerSettings?.[providerId])
+  const ownAddress = storedOwnAddress(providerId, stored)
+  const needsBaseUrl = Boolean(option && (option.requiresBaseUrl || option.isLocal || ownAddress))
+  // Until it is edited, the field shows what is stored; a local server without
+  // a stored address starts from its well-known port.
+  const baseUrlInput = typedAddress ?? ownAddress ?? option?.defaultBaseUrl ?? ""
   // A provider this panel can finish. Some (Amazon Bedrock, say) are complete
   // for the shared rules without a key *or* a base URL because what they
   // actually need — a region, an access key pair — lives in fields only the
@@ -178,12 +162,10 @@ export function ProviderStep({
 
   const pickProvider = (next: string) => {
     setProviderId(next)
-    // Each provider starts from its own draft — a local server prefills its
-    // well-known port, and a key typed for one provider must not ride along to
-    // the next one's endpoint.
-    const draft = initialProviderDraft(onboardingProviderOption(next) ?? FALLBACK_OPTION)
-    setKeyInput(draft.apiKey)
-    setBaseUrlInput(draft.baseURL)
+    // Each provider starts from its own draft: a key or an address typed for one
+    // must not ride along to the next.
+    setKeyInput("")
+    setTypedAddress(null)
   }
 
   // Read at render rather than through a hook: the value only changes with
@@ -233,8 +215,8 @@ export function ProviderStep({
     if (!configurableHere) return
     setSaving(true)
     try {
-      // Persistence order, the readiness check and the legacy-slot rule all
-      // live in `connect-provider`, shared with the recommended screen.
+      // Persistence order and the readiness check live in `connect-provider`,
+      // shared with the recommended screen.
       const result = await saveBuiltInProviderKey({
         draft: {
           providerId,
@@ -243,9 +225,9 @@ export function ProviderStep({
           requiresCredential: Boolean(option?.requiresCredential),
           requiresBaseUrl: needsBaseUrl,
         },
+        stored,
         setProviderConfig,
         setDefaultProvider,
-        setApiKey,
       })
       if (!result.ok) {
         toast.error(option?.requiresCredential ? t("toastNeedKey") : t("provider.toastIncomplete"))
@@ -412,7 +394,7 @@ export function ProviderStep({
               <Input
                 id="onboarding-base-url"
                 value={baseUrlInput}
-                onChange={(e) => setBaseUrlInput(e.target.value)}
+                onChange={(e) => setTypedAddress(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" && !saving) void handleSaveKey()
                 }}
