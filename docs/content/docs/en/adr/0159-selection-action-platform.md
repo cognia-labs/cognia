@@ -84,3 +84,72 @@ capture the live selection on demand, including selections above the automatic
   unsupported.
 - Contract 1.2.0 and SDK 0.3.0 are additive; older plugins retain their original
   palette/composer/tray behavior.
+
+## Amendment (2026-12-28): one request, one owner, one place to look
+
+The parts above decide who may do what. In use, the gaps were between them: an
+answer that arrived for a request that was over, a button that moved while the
+user aimed at it, a toolbar that was on but heard nothing.
+
+### Every action is a request
+
+The overlay gives each action an id and runs one at a time. Everything that comes
+back carries that id, and an answer, a timer or a cancellation only counts for the
+request it names. The main window reports twice before it answers
+(`selection://accepted`): `received` when it has taken the request, and
+`committed` when it can no longer be undone. Until `committed` the user can
+cancel; after it the overlay only says that it is taking long. A request the main
+window never took fails after 8 seconds, one it took after its own 60-second
+limit. Playback is separate: it is answered by the first sound and lasts until it
+ends, the user stops it, or its heartbeat is missed.
+
+A handoff to the chat is finished when the conversation holds the text, not when
+the window is in front. This replaces the `handoff` row of ADR-0093 §6: the
+toolbar stays until the main window says so and shows why when it could not.
+
+### Generated text is a draft, not a quotation
+
+A result opened in Cognia is staged with who generated it, so the prompt does not
+present it as something the user selected. A rewrite is made from the whole
+selection or refused: text that would not fit is never sent back cut. A result
+that is copied automatically is only copied within three seconds of the user's
+last action, because the clipboard may hold something else by then.
+
+### The row is settled before it is shown
+
+Everything available competes for the six slots in one pass: Copy first, then
+pins, then what this selection calls for, then the user's order. Whatever does not
+fit is in More, so nothing available is unreachable. The overlay keeps the plugin
+catalog between selections and asks for a newer revision, and once the row is
+visible it does not change. What turns up later goes to More. Turning an action
+off turns off its button, its submenu and its chord.
+
+Cards are bounded by the screen, never by the window they are resizing. Their
+text scrolls and their buttons stay in view.
+
+### Perception is separate from Computer Use
+
+Reading a selection for the toolbar is admitted as a read-only observation, also
+while Computer Use is off, with its own queue budget. The emergency stop revokes a
+read that is running. Input requests are refused on this path.
+
+A chord reads the selection again before it acts, unless the toolbar has the
+focus or the text came from OCR or the clipboard, where there is nothing to read
+again. An activation the user asked for that finds nothing takes the old
+candidate away and says why (`selection://capture-failed`). Clipboard text never
+claims the application in front as its source.
+
+### Status describes what runs, not what was saved
+
+`selection_toolbar_status` reports whether the monitor is alive, whether selection
+events arrive, which chords the system refused, whether the window is still being
+removed, the last source with the rule that kept it out, and the last failure.
+Asking for it also repairs what an earlier start could not get, such as a
+permission granted since. Settings shows this next to the saved mode. A stop
+succeeds when nothing is observed any more, whatever becomes of the hidden window.
+
+### Not included
+
+The toolbar still translates in the chat, has no action groups, and cannot undo a
+layout change. Replacement in other applications stays unavailable in every
+shipped build (see "Preview is the default"), and the result card says so.

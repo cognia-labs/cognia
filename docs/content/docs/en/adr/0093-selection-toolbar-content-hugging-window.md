@@ -8,7 +8,8 @@ description: "The system-wide text-selection toolbar's native window is sized by
 - **Status:** Accepted
 - **Date:** 2026-07-29
 - **Builds on:** ADR-0020 (computer use / input monitoring), ADR-0058 (desktop pet overlay windows), ADR-0069 (long-term memory), ADR-0075 (voice / TTS)
-- **Lives in:** `src-tauri/src/selection_toolbar.rs`, `components/selection-toolbar/`, `lib/tauri/selection-toolbar.ts`, `lib/tts/speak-selection.ts`, `components/providers/initializers/selection-toolbar-initializer.tsx`
+- **Amended by:** ADR-0159, amendment of 2026-12-28: handoffs wait for the main window, languages are a submenu, and choices are menus rather than list boxes
+- **Lives in:** `src-tauri/src/selection_toolbar/`, `components/selection-toolbar/`, `lib/tauri/selection-toolbar.ts`, `lib/tts/speak-selection.ts`, `components/providers/initializers/selection-toolbar-initializer.tsx`
 
 ## Context
 
@@ -128,8 +129,9 @@ either raised the main window or completed in place; `launch` does neither — i
 third application — and an always-on-top pill left floating beside a browser that is already
 in front reads as exactly the lag §4 exists to avoid.
 
-`SelectionStagePayload` gained `focusMain`, and `bring_window_to_front` is now conditional on it.
-Raising the whole application to read a sentence aloud or stash a note defeats the point of both.
+The main window decides for itself whether to come forward: it does for a prompt that has to be
+read there. Raising the whole application to read a sentence aloud or stash a note defeats the
+point of both.
 
 The `await` mode exists because `storeExternalMemory` *returns* `{ok: false, reason: "pii_blocked"}`
 rather than throwing (`lib/memory/api/store-memory.ts`). Dismissing optimistically would make a

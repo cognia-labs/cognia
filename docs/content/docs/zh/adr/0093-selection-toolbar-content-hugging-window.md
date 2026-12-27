@@ -8,7 +8,8 @@ description: "系统范围的文本选择工具栏的原生窗口由渲染器大
 - **状态：** 已接受
 - **日期：** 2026-07-29
 - **基于：** ADR-0020（电脑使用/输入监控）、ADR-0058（桌面宠物叠加窗口）、ADR-0069（长期记忆）、ADR-0075（语音/声TTS）
-- **居住地：** `src-tauri/src/selection_toolbar.rs`、`components/selection-toolbar/`、`lib/tauri/selection-toolbar.ts`、`lib/tts/speak-selection.ts`、`components/providers/initializers/selection-toolbar-initializer.tsx`
+- **修订：** ADR-0159 的 2026-12-28 修订：交给对话的动作会等主窗口确认，语言改为子菜单，选项使用菜单而不是列表框
+- **居住地：** `src-tauri/src/selection_toolbar/`、`components/selection-toolbar/`、`lib/tauri/selection-toolbar.ts`、`lib/tts/speak-selection.ts`、`components/providers/initializers/selection-toolbar-initializer.tsx`
 
 ## 背景
 
@@ -82,7 +83,7 @@ const TOOLBAR_MENU_HEIGHT: f64 = 280.0;
 
 `launch`（加上上下文动作，ADR-0095）这就是为什么`holds_toolbar()`是显式`match`而非`!focuses_main()`。这种身份只在每个动作要么升起主窗口，要么完成时才成立;`launch`既不这样做——它又出现了第三个应用——而一个始终在顶部的药丸漂浮在已经放在前面的浏览器旁边，正是§4存在的需要避免的延迟。
 
-`SelectionStagePayload`获得了`focusMain`，`bring_window_to_front`现在对此有条件。把整个申请表提高到大声朗读句子或藏便条，就失去了两者的意义。
+主窗口自行决定是否来到前台：只有答案要在那里阅读的提示词才需要。为了朗读一句话或存一条笔记就把整个应用提到前面，会失去这两个动作的意义。
 
 `await`模式存在是因为`storeExternalMemory`*返回*`{ok: false, reason: "pii_blocked"}`而不是投掷（`lib/memory/api/store-memory.ts`）。乐观地拒绝会让被阻塞的人在主窗口还在托盘时写一个静默的no-op。
 
