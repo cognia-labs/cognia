@@ -103,7 +103,11 @@ export interface EvalRunConfigSummary {
   targetKind: TargetKind
   targetId?: string
   targetVersionId?: string
+  /** The model a chat, twin or prompt target ran on, and the provider it was picked under. */
+  targetModel?: string
+  targetProvider?: string
   judgeModel?: string
+  judgeProvider?: string
   collectOnly?: boolean
   scorerIds: string[]
   k: number

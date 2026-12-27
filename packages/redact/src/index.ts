@@ -1229,6 +1229,6 @@ export function hasNoLeakingPiiDeep(
   return isCleanDeep(value, hasNoLeakingPii, seen)
 }
 
-export { createCredentialEchoMask } from "./credential-echo"
+export { createCredentialEchoMask } from "./credential-echo.ts"
 
-export * from "./safe-pattern"
+export * from "./safe-pattern.ts"

@@ -27,6 +27,11 @@
 export { cn } from "./cn"
 export { CopyFeedbackIcon, type CopyFeedbackIconProps } from "./copy-feedback-icon"
 export { PluginImage, bindPluginImageAssetResolver, type PluginImageProps } from "./plugin-image"
+export {
+  bindPersistentProcessView,
+  PersistentProcessView,
+  type PersistentProcessViewProps,
+} from "./persistent-process-view"
 export { parseToolOutput, ToolCard, type ToolCardProps, useParsedToolOutput } from "./tool-card"
 export { useCopy, type UseCopyOptions, type UseCopyResult } from "./use-copy"
 export { useLiveQuery } from "./live-query"

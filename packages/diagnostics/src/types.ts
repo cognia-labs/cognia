@@ -519,6 +519,12 @@ export type DiagnosticCode =
    */
   | "hostStateChannelUnavailable"
   | "routingNoCandidates"
+  /** Auto's first choice is on a plan that cannot answer now, and Auto bills no key by itself. */
+  | "autoKeepsPlan"
+  /** An alias moved from a plan to the metered key it lists. */
+  | "billingStarted"
+  /** A provider refused a key or sign-in. Aliases and Auto pass over it until it changes. */
+  | "credentialRefused"
   // --- Cognia internals ---
   | "settingsLoadFailed"
   | "settingsSaveFailed"

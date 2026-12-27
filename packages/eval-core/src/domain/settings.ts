@@ -16,12 +16,12 @@ import type { GateThresholds } from "./gate"
 
 export interface EvalSettings {
   /**
-   * Model that runs the LLM judge / RAG-generation scorers, as a
-   * provider-qualified model id (same id space as the composer model picker).
-   * Undefined = let the resolver pick (cross-model default). Ignored when
-   * {@link EvalSettings.deterministicOnly} is on.
+   * Model that runs the LLM judge / RAG-generation scorers, and the provider it
+   * runs on. Undefined = let the resolver pick (cross-model default). Ignored
+   * when {@link EvalSettings.deterministicOnly} is on.
    */
   judgeModel?: string
+  judgeProvider?: string
   /**
    * Force the deterministic scorer tier only — never build a judge client even
    * if one is configured. Makes runs fully offline / zero-cost and

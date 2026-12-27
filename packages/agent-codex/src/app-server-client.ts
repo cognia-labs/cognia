@@ -904,14 +904,17 @@ export class CodexAppServerAdapter extends BaseProtocolAdapter {
     const spawnConfig = {
       id: config.id,
       command: config.process!.command,
-      args:
-        config.codexOptions?.stepModelSwitching === undefined
-          ? (config.process!.args ?? [])
-          : [
-              "-c",
-              `features.step_model_switching=${config.codexOptions.stepModelSwitching}`,
-              ...(config.process!.args ?? []),
-            ],
+      args: [
+        // Codex takes another address only from its configuration. Without this
+        // the key for a relay goes to OpenAI.
+        ...(env.OPENAI_BASE_URL
+          ? ["-c", `openai_base_url=${JSON.stringify(env.OPENAI_BASE_URL)}`]
+          : []),
+        ...(config.codexOptions?.stepModelSwitching === undefined
+          ? []
+          : ["-c", `features.step_model_switching=${config.codexOptions.stepModelSwitching}`]),
+        ...(config.process!.args ?? []),
+      ],
       env,
       cwd: config.process!.cwd,
       sandboxPolicy: config.sandboxPolicy,

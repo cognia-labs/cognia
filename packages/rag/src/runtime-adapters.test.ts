@@ -1,6 +1,5 @@
+import * as vector from "@cognia/vector/backend-readiness"
 import {
-  getModelContextLimits,
-  getModelMaxTokens,
   getRAGLogger,
   getStorageBackendReadiness,
   resetRAGRuntimeAdaptersForTesting,
@@ -15,15 +14,11 @@ describe("RAG runtime adapters", () => {
 
   afterEach(() => {
     resetRAGRuntimeAdaptersForTesting()
+    vector.clearStorageBackendReadiness()
   })
 
-  it("uses safe defaults for logger, model limits, and readiness", () => {
+  it("uses safe defaults for logger and readiness", () => {
     expect(() => getRAGLogger().warn("noop")).not.toThrow()
-    expect(getModelMaxTokens("gpt-4o")).toBe(128000)
-    expect(getModelContextLimits("unknown-model")).toEqual({
-      maxTokens: 100000,
-      reserveTokens: 2000,
-    })
     expect(getStorageBackendReadiness("vector-qdrant")).toBeUndefined()
   })
 
@@ -37,6 +32,25 @@ describe("RAG runtime adapters", () => {
 
     expect(logger.warn).toHaveBeenCalledWith("warned", { source: "test" })
     expect(logger.error).toHaveBeenCalledWith("failed", expect.any(Error), undefined)
+  })
+
+  it("applies the same readiness rules without sharing the vector registry", () => {
+    const probe = vector.updateStorageBackendReadiness({
+      id: "constructor",
+      state: "reachable",
+      metadata: { source: "probe" },
+    })
+    expect(getStorageBackendReadiness(probe.id)).toBeUndefined()
+
+    const result = updateStorageBackendReadiness({ id: probe.id, state: "operational" })
+    expect(result.label).toBe(probe.id)
+    expect(probe.label).toBe(probe.id)
+    expect(result.metadata).toBeUndefined()
+    expect(vector.getStorageBackendReadiness(probe.id)).toBe(probe)
+
+    resetRAGRuntimeAdaptersForTesting()
+    expect(getStorageBackendReadiness(probe.id)).toBeUndefined()
+    expect(vector.getStorageBackendReadiness(probe.id)).toBe(probe)
   })
 
   it("stores readiness records locally", () => {

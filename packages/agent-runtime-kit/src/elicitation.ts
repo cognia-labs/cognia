@@ -243,6 +243,17 @@ function matchesStringFormat(value: string, format: string): boolean {
   }
 }
 
+export function elicitationStringLengthError(
+  value: string,
+  { minLength, maxLength }: AcpElicitationPropertySchema
+): "too short" | "too long" | undefined {
+  if (typeof minLength !== "number" && typeof maxLength !== "number") return undefined
+  const codePoints = Array.from(value).length
+  if (typeof minLength === "number" && codePoints < minLength) return "too short"
+  if (typeof maxLength === "number" && codePoints > maxLength) return "too long"
+  return undefined
+}
+
 export function validateAcpElicitationResponse(
   request: AcpElicitationRequest,
   response: AcpElicitationResponse
@@ -268,12 +279,8 @@ export function validateAcpElicitationResponse(
         throw new Error(`Invalid elicitation field: ${name}`)
       }
       if (typeof value === "string") {
-        if (typeof property.minLength === "number" && value.length < property.minLength) {
-          throw new Error(`Elicitation field too short: ${name}`)
-        }
-        if (typeof property.maxLength === "number" && value.length > property.maxLength) {
-          throw new Error(`Elicitation field too long: ${name}`)
-        }
+        const lengthError = elicitationStringLengthError(value, property)
+        if (lengthError) throw new Error(`Elicitation field ${lengthError}: ${name}`)
         if (typeof property.format === "string" && !matchesStringFormat(value, property.format)) {
           throw new Error(`Invalid elicitation format (${property.format}): ${name}`)
         }

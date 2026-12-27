@@ -9,6 +9,12 @@ import {
 
 beforeEach(clearStorageBackendReadiness)
 
+test("unlisted backend ids default to their own label", () => {
+  for (const id of ["custom", "constructor", "toString", "__proto__"]) {
+    expect(updateStorageBackendReadiness({ id, state: "configured" }).label).toBe(id)
+  }
+})
+
 test("preserves readiness metadata and diagnostic merge semantics", () => {
   const diagnostic = createStorageBackendDiagnostic(
     "network",

@@ -95,6 +95,7 @@ export interface AgentModelSlotDescriptor {
   evidence: string
 }
 
+/** Model facts published to external runtimes. Omitted facts are unknown. Pricing stays on the Host. */
 export interface GatewayModelMetadata {
   id: string
   name?: string
@@ -108,6 +109,8 @@ export interface GatewayModelMetadata {
   supportsVideo?: boolean
   supportsStreaming?: boolean
   supportsStructuredOutput?: boolean
+  supportsDecisions?: boolean
+  supportedEndpoints?: string[]
 }
 export interface GatewayArgumentGrammar {
   values: readonly string[]

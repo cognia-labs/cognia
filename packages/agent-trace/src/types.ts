@@ -110,38 +110,67 @@ export interface SpanHandoff {
 }
 
 export interface AgentTraceSpan {
+  /** Primary key — same as `spanId`. */
   id: string
+
+  /** Owning workspace id — Workspace isolation column (Dexie v86); inherits the session's project. */
   projectId?: string
+
+  // W3C identifiers: traceId is 32 lower-case hex characters and spanId is 16.
   traceId: string
   spanId: string
   parentSpanId?: string
+
   startTime: number
   endTime?: number
   durationMs?: number
+
   operationName: SpanOperationName
   providerName: SpanProviderName
+
   requestModel?: string
   responseModel?: string
   agentId?: string
   agentName?: string
   toolName?: string
+
   usage?: SpanUsage
   costUsdEstimate?: number
   finishReasons?: string[]
+
   errorType?: string
   errorMessage?: string
+
+  /**
+   * OTel span kind. Absent on rows written before v172 ⇒ read as `"internal"`,
+   * which is what they were.
+   */
   spanKind?: SpanKind
+
+  /**
+   * Lifecycle state. Absent on pre-v172 rows ⇒ read as `"ok"` (or `"error"`
+   * when `errorType` is set), which is what a persisted row meant then.
+   */
   status?: SpanStatus
+
+  // ADR-0090 execution identity joins the span to the canonical event log.
   runId?: string
   turnId?: string
   attemptId?: string
+
   sessionId: string
   surface: SpanSurface
   pluginId?: string
   handoff?: SpanHandoff
+
   events?: SpanEvent[]
+
+  // Opt-in content. Captured only when
+  // `transports.agentTrace.captureContent === true`, and only after the
+  // payload passes `packages/redact/src/index.ts:hasNoLeakingPii`.
   inputPreview?: string
   outputPreview?: string
+
   metadata?: Record<string, unknown>
 }
 

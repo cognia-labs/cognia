@@ -216,6 +216,44 @@ describe("portable runtime feature intent", () => {
       })
     ).toBe(digest)
   })
+
+  it("changes digest when sandbox, confinement, hooks, LSP, env or provider credentials change (SC02/SC04)", () => {
+    const base = {
+      sandboxRuntimeRef: "ref-1",
+      aiSdkSandboxTier: "os",
+      confinement: { enabled: true, roots: ["/ws"] },
+      additionalDirectories: ["/extra"],
+      hooks: { preToolUse: [] },
+      lsp: { enabled: true },
+      env: { FOO: "1" },
+      providerCredentials: { apiKey: "sk-old", baseURL: "https://api.example.com" },
+    }
+    const baseDigest = runtimeSurfaceDigest(base)
+    expect(baseDigest).toBeDefined()
+    expect(runtimeSurfaceDigest({ ...base, sandboxRuntimeRef: "ref-2" })).not.toBe(baseDigest)
+    expect(runtimeSurfaceDigest({ ...base, remoteExecutionContext: { generation: 2 } })).not.toBe(
+      runtimeSurfaceDigest({ ...base, remoteExecutionContext: { generation: 1 } })
+    )
+    expect(runtimeSurfaceDigest({ ...base, mcpSandboxNetwork: "off" })).not.toBe(
+      runtimeSurfaceDigest({ ...base, mcpSandboxNetwork: "on" })
+    )
+    expect(runtimeSurfaceDigest({ ...base, aiSdkSandboxTier: "container" })).not.toBe(baseDigest)
+    expect(
+      runtimeSurfaceDigest({
+        ...base,
+        confinement: { enabled: true, roots: ["/ws"], readableRoots: ["/ws/src"] },
+      })
+    ).not.toBe(baseDigest)
+    expect(runtimeSurfaceDigest({ ...base, env: { FOO: "2" } })).not.toBe(baseDigest)
+    expect(
+      runtimeSurfaceDigest({
+        ...base,
+        providerCredentials: { apiKey: "sk-rotated", baseURL: "https://api.example.com" },
+      })
+    ).not.toBe(baseDigest)
+    // Digest never embeds raw secrets.
+    expect(baseDigest).not.toContain("sk-old")
+  })
 })
 
 describe("external-agent session capabilities", () => {

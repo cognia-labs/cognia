@@ -193,6 +193,36 @@ export interface RuntimeSurfaceDigestInput {
   mcpServers?: Record<string, unknown>
   agent?: unknown
   agents?: Record<string, unknown>
+  agentKind?: unknown
+  agentRef?: unknown
+  /** Sandbox / confinement / hooks / LSP / env / credentials fields baked into a retained AI SDK loop (SC02, SC04). */
+  sandboxRuntimeRef?: unknown
+  mcpSandboxNetwork?: unknown
+  aiSdkSandboxTier?: unknown
+  builtinProcessSandbox?: unknown
+  confinement?: unknown
+  additionalDirectories?: readonly string[]
+  hooks?: unknown
+  lsp?: unknown
+  permissionProfile?: unknown
+  settingSources?: readonly string[]
+  env?: Record<string, string | undefined>
+  providerCredentials?: {
+    apiKey?: unknown
+    baseURL?: unknown
+    protocol?: unknown
+    apiFlavor?: unknown
+    headers?: Record<string, unknown>
+    bedrockAuthMode?: unknown
+    region?: unknown
+    accessKeyId?: unknown
+    secretAccessKey?: unknown
+    sessionToken?: unknown
+    profile?: unknown
+    roleArn?: unknown
+    roleSessionName?: unknown
+  }
+  remoteExecutionContext?: unknown
   execution?: {
     composition?: {
       toolPresentation?: unknown
@@ -400,6 +430,80 @@ export function runtimeSurfaceDigest(
     if (options.agents && options.agents[options.agent] !== undefined) {
       payload.agentOverlay = canonicalizeValue(options.agents[options.agent])
     }
+  }
+  if (typeof options.agentKind === "string" && options.agentKind.length > 0) {
+    payload.agentKind = options.agentKind
+  }
+  if (typeof options.agentRef === "string" && options.agentRef.length > 0) {
+    payload.agentRef = options.agentRef
+  }
+  // Security, sandbox, confinement, hooks, LSP, env, and credentials surface
+  // fields captured at loop startup (SC02 / SC04). Any change to these must
+  // invalidate the retained loop so stale sandbox refs (`runtime-released`) or
+  // stale credentials (`RUNTIME_SESSION_NOT_RETAINED`) never linger.
+  if (typeof options.sandboxRuntimeRef === "string" && options.sandboxRuntimeRef.length > 0) {
+    payload.sandboxRuntimeRef = options.sandboxRuntimeRef
+  }
+  if (options.mcpSandboxNetwork !== undefined) {
+    payload.mcpSandboxNetwork = options.mcpSandboxNetwork
+  }
+  if (typeof options.aiSdkSandboxTier === "string" && options.aiSdkSandboxTier.length > 0) {
+    payload.aiSdkSandboxTier = options.aiSdkSandboxTier
+  }
+  if (options.builtinProcessSandbox !== undefined && options.builtinProcessSandbox !== null) {
+    payload.builtinProcessSandbox = canonicalizeValue(options.builtinProcessSandbox)
+  }
+  if (options.confinement !== undefined && options.confinement !== null) {
+    payload.confinement = canonicalizeValue(options.confinement)
+  }
+  if (Array.isArray(options.additionalDirectories) && options.additionalDirectories.length > 0) {
+    payload.additionalDirectories = [...new Set(options.additionalDirectories)].sort()
+  }
+  if (options.hooks !== undefined && options.hooks !== null) {
+    payload.hooks = canonicalizeValue(options.hooks)
+  }
+  if (options.lsp !== undefined && options.lsp !== null) {
+    payload.lsp = canonicalizeValue(options.lsp)
+  }
+  if (options.permissionProfile !== undefined && options.permissionProfile !== null) {
+    payload.permissionProfile = canonicalizeValue(options.permissionProfile)
+  }
+  if (Array.isArray(options.settingSources) && options.settingSources.length > 0) {
+    payload.settingSources = [...new Set(options.settingSources)].sort()
+  }
+  if (options.env && typeof options.env === "object" && Object.keys(options.env).length > 0) {
+    const sortedEnv = Object.entries(options.env)
+      .filter(([, value]) => value !== undefined)
+      .sort(([a], [b]) => a.localeCompare(b))
+    if (sortedEnv.length > 0) {
+      payload.envDigest = sha256Hex(JSON.stringify(sortedEnv))
+    }
+  }
+  if (options.providerCredentials && typeof options.providerCredentials === "object") {
+    const creds = options.providerCredentials
+    const headers = creds.headers
+      ? Object.entries(creds.headers).sort(([a], [b]) => a.localeCompare(b))
+      : undefined
+    payload.providerCredentialsDigest = sha256Hex(
+      JSON.stringify({
+        apiKey: creds.apiKey ?? null,
+        baseURL: creds.baseURL ?? null,
+        protocol: creds.protocol ?? null,
+        apiFlavor: creds.apiFlavor ?? null,
+        headers: headers ?? null,
+        bedrockAuthMode: creds.bedrockAuthMode ?? null,
+        region: creds.region ?? null,
+        accessKeyId: creds.accessKeyId ?? null,
+        secretAccessKey: creds.secretAccessKey ?? null,
+        sessionToken: creds.sessionToken ?? null,
+        profile: creds.profile ?? null,
+        roleArn: creds.roleArn ?? null,
+        roleSessionName: creds.roleSessionName ?? null,
+      })
+    )
+  }
+  if (options.remoteExecutionContext !== undefined && options.remoteExecutionContext !== null) {
+    payload.remoteExecutionContext = canonicalizeValue(options.remoteExecutionContext)
   }
 
   if (Object.keys(payload).length === 0) return undefined

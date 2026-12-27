@@ -251,6 +251,29 @@ describe("ACP elicitation validation", () => {
     })
   })
 
+  it("checks string bounds in Unicode code points and keeps the original input", () => {
+    const normalized = normalizeAcpElicitationRequest("rpc-length", {
+      mode: "form",
+      sessionId: "session-1",
+      message: "Enter two characters",
+      requestedSchema: {
+        properties: { text: { type: "string", minLength: 2, maxLength: 2 } },
+      },
+    })
+    if (!normalized.ok) throw new Error(normalized.reason)
+    const accept = (text: string) =>
+      validateAcpElicitationResponse(normalized.request, {
+        requestId: "rpc-length",
+        action: "accept",
+        content: { text },
+      })
+
+    expect(() => accept("😀")).toThrow("Elicitation field too short: text")
+    expect(accept("😀好").content).toEqual({ text: "😀好" })
+    expect(accept("e\u0301").content).toEqual({ text: "e\u0301" })
+    expect(() => accept("😀好!")).toThrow("Elicitation field too long: text")
+  })
+
   it("enforces string length, format, pattern, and numeric bounds", () => {
     const normalized = normalizeAcpElicitationRequest("rpc-constraints", {
       mode: "form",

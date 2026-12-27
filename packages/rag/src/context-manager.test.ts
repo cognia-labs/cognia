@@ -3,11 +3,7 @@
  */
 
 // Jest globals are auto-imported
-import {
-  DynamicContextManager,
-  createContextManager,
-  getModelContextLimits,
-} from "./context-manager"
+import { DynamicContextManager, createContextManager } from "./context-manager"
 import type { RerankResult } from "./reranker"
 
 describe("DynamicContextManager", () => {
@@ -164,29 +160,5 @@ describe("DynamicContextManager", () => {
       const config = manager.getConfig()
       expect(config.maxTokens).toBe(16000)
     })
-  })
-})
-
-describe("getModelContextLimits", () => {
-  it("should return correct limits for GPT-4", () => {
-    const limits = getModelContextLimits("gpt-4")
-    expect(limits.maxTokens).toBe(8192)
-    expect(limits.reserveTokens).toBe(2000)
-  })
-
-  it("should return correct limits for GPT-4 Turbo", () => {
-    const limits = getModelContextLimits("gpt-4-turbo-preview")
-    expect(limits.maxTokens).toBe(128000)
-  })
-
-  it("should return correct limits for Claude", () => {
-    const limits = getModelContextLimits("claude-3-opus-20240229")
-    expect(limits.maxTokens).toBe(200000)
-  })
-
-  it("should return default limits for unknown models", () => {
-    const limits = getModelContextLimits("unknown-model")
-    expect(limits.maxTokens).toBe(100000)
-    expect(limits.reserveTokens).toBe(2000)
   })
 })

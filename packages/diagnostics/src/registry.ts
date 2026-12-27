@@ -363,6 +363,30 @@ export const DIAGNOSTIC_CODES: Readonly<Record<DiagnosticCode, DiagnosticCodeSpe
     icon: "settings",
   },
 
+  autoKeepsPlan: {
+    severity: "error",
+    retryable: true,
+    persistent: false,
+    actions: [{ kind: "retry" }, { kind: "open-settings", section: "ai-connections" }],
+    icon: "key",
+  },
+  billingStarted: {
+    severity: "warning",
+    retryable: false,
+    persistent: false,
+    actions: [{ kind: "open-settings", section: "ai-connections" }, { kind: "dismiss" }],
+    icon: "alert",
+  },
+  credentialRefused: {
+    // The request that met the refusal shows its own error. This one says what
+    // happens until the credential is replaced.
+    severity: "warning",
+    retryable: false,
+    persistent: false,
+    actions: [{ kind: "open-settings", section: "ai-connections" }, { kind: "dismiss" }],
+    icon: "key",
+  },
+
   // -------------------------------------------------------- external agents
   agentNotFound: EXTERNAL_AGENT_CONFIG,
   agentDisabled: EXTERNAL_AGENT_CONFIG,

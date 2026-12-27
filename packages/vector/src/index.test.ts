@@ -1,9 +1,3 @@
-jest.mock("@/lib/platform/detect", () => ({
-  isTauri: jest.fn(() => false),
-  isCapacitor: jest.fn(() => false),
-  isNativeMobile: jest.fn(() => false),
-}))
-
 jest.mock("@tauri-apps/api/core", () => ({
   invoke: jest.fn(),
 }))

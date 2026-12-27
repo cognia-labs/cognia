@@ -316,6 +316,7 @@ export class OmpRpcClientAdapter extends OmpOperationAdapter {
         cwd: prepared.cwd,
         env,
         framing: "raw",
+        ...(config.sandboxPolicy ? { sandboxPolicy: config.sandboxPolicy } : {}),
       })
       const actual = await r.spawning
       if (actual !== processId) {

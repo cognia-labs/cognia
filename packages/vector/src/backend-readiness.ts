@@ -47,66 +47,59 @@ export interface StorageBackendReadinessUpdate {
   diagnostic?: StorageBackendDiagnostic
   metadata?: Record<string, unknown>
 }
-const registry = new Map<StorageBackendId, StorageBackendReadinessRecord>()
 
-const DEFAULT_LABELS: Record<StorageBackendId, string> = {
-  "web-dexie": "Browser (Dexie/IndexedDB)",
-  "vector-native": "Vector (native)",
-  "vector-chroma": "Chroma",
-  "vector-pinecone": "Pinecone",
-  "vector-weaviate": "Weaviate",
-  "vector-qdrant": "Qdrant",
-  "vector-milvus": "Milvus",
-}
+const DEFAULT_LABELS = new Map<StorageBackendId, string>([
+  ["web-dexie", "Browser (Dexie/IndexedDB)"],
+  ["vector-native", "Vector (native)"],
+  ["vector-chroma", "Chroma"],
+  ["vector-pinecone", "Pinecone"],
+  ["vector-weaviate", "Weaviate"],
+  ["vector-qdrant", "Qdrant"],
+  ["vector-milvus", "Milvus"],
+])
 
 function categoryFor(id: StorageBackendId): StorageBackendCategory {
   return id === "web-dexie" ? "browser-persistence" : "vector-provider"
 }
 
-export function updateStorageBackendReadiness(
-  update: StorageBackendReadinessUpdate
-): StorageBackendReadinessRecord {
-  const existing = registry.get(update.id)
-  const record: StorageBackendReadinessRecord = {
-    id: update.id,
-    label: update.label ?? existing?.label ?? DEFAULT_LABELS[update.id] ?? update.id,
-    category: update.category ?? existing?.category ?? categoryFor(update.id),
-    state: update.state,
-    lastCheckedAt: update.lastCheckedAt ?? new Date().toISOString(),
-    diagnostic: update.diagnostic ?? existing?.diagnostic,
-    metadata: update.metadata ?? existing?.metadata,
+export function createStorageBackendReadinessRegistry() {
+  const registry = new Map<StorageBackendId, StorageBackendReadinessRecord>()
+  return {
+    get: (id: StorageBackendId) => registry.get(id),
+    list: () => Array.from(registry.values()),
+    clear: () => registry.clear(),
+    update(update: StorageBackendReadinessUpdate): StorageBackendReadinessRecord {
+      const existing = registry.get(update.id)
+      const record: StorageBackendReadinessRecord = {
+        id: update.id,
+        label: update.label ?? existing?.label ?? DEFAULT_LABELS.get(update.id) ?? update.id,
+        category: update.category ?? existing?.category ?? categoryFor(update.id),
+        state: update.state,
+        lastCheckedAt: update.lastCheckedAt ?? new Date().toISOString(),
+        diagnostic: update.diagnostic ?? existing?.diagnostic,
+        metadata: update.metadata ?? existing?.metadata,
+      }
+      registry.set(update.id, record)
+      return record
+    },
   }
-  registry.set(update.id, record)
-  return record
 }
 
-export function getStorageBackendReadiness(
-  id: StorageBackendId
-): StorageBackendReadinessRecord | undefined {
-  return registry.get(id)
-}
-
-export function listStorageBackendReadiness(): StorageBackendReadinessRecord[] {
-  return Array.from(registry.values())
-}
+export const {
+  get: getStorageBackendReadiness,
+  list: listStorageBackendReadiness,
+  update: updateStorageBackendReadiness,
+  clear: clearStorageBackendReadiness,
+} = createStorageBackendReadinessRegistry()
 
 export function getStorageBackendsByCategory(
   category: StorageBackendCategory
 ): StorageBackendReadinessRecord[] {
-  return Array.from(registry.values()).filter((r) => r.category === category)
+  return listStorageBackendReadiness().filter((r) => r.category === category)
 }
 
-export function clearStorageBackendReadiness(): void {
-  registry.clear()
-}
+export { clearStorageBackendReadiness as resetStorageBackendReadinessRegistryForTest }
 
-/**
- * Test-only registry reset. Mirrors Cognia's `resetStorageBackendReadinessRegistryForTest`
- * so ported test suites can use the shared cleanup hook.
- */
-export function resetStorageBackendReadinessRegistryForTest(): void {
-  registry.clear()
-}
 export interface StorageBackendVerificationOptions {
   checkedAt?: string
   probeOperational?: boolean

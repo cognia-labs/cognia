@@ -81,6 +81,8 @@ export interface EmbeddingConfig {
   model?: string
   apiKey?: string
   baseURL?: string // For Ollama and custom providers
+  /** Extra request headers the endpoint asks for. */
+  headers?: Record<string, string>
   dimensions?: number
   cache?: EmbeddingCache
   /** Maximum number of parallel requests for batch embedding */
@@ -229,7 +231,7 @@ export type CohereInputType = "search_document" | "search_query" | "classificati
  * Get embedding model instance based on provider
  */
 async function getEmbeddingModel(config: EmbeddingConfig) {
-  const { provider, model, apiKey, baseURL } = config
+  const { provider, model, apiKey, baseURL, headers } = config
 
   // Local OpenAI-compatible engines (lmstudio/llamacpp/vllm/localai/jan) embed
   // through the OpenAI client pointed at their /v1 endpoint. Ollama is handled
@@ -239,6 +241,7 @@ async function getEmbeddingModel(config: EmbeddingConfig) {
     const openai = createOpenAI({
       apiKey: apiKey || "local",
       baseURL: resolveLocalEmbeddingBaseURL(provider, baseURL),
+      headers,
     })
     return openai.embedding(model || DEFAULT_LOCAL_EMBEDDING_MODEL)
   }
@@ -246,32 +249,36 @@ async function getEmbeddingModel(config: EmbeddingConfig) {
   switch (provider) {
     case "openai": {
       const { createOpenAI } = await embeddingSdkLoaders.openai()
-      const openai = createOpenAI({ apiKey, baseURL })
+      const openai = createOpenAI({ apiKey, baseURL, headers })
       const modelId = model || defaultEmbeddingModels.openai || "text-embedding-3-small"
       return openai.embedding(modelId)
     }
     case "google": {
       const { createGoogle } = await embeddingSdkLoaders.google()
-      const google = createGoogle({ apiKey, baseURL })
+      const google = createGoogle({ apiKey, baseURL, headers })
       const modelId = model || defaultEmbeddingModels.google || "text-embedding-004"
       return google.embeddingModel(modelId)
     }
     case "cohere": {
       const { createCohere } = await embeddingSdkLoaders.cohere()
-      const cohere = createCohere({ apiKey, baseURL })
+      const cohere = createCohere({ apiKey, baseURL, headers })
       const modelId = model || defaultEmbeddingModels.cohere || "embed-english-v3.0"
       return cohere.embedding(modelId)
     }
     case "mistral": {
       const { createMistral } = await embeddingSdkLoaders.mistral()
-      const mistral = createMistral({ apiKey, baseURL })
+      const mistral = createMistral({ apiKey, baseURL, headers })
       const modelId = model || defaultEmbeddingModels.mistral || "mistral-embed"
       return mistral.embedding(modelId)
     }
     case "voyage": {
       // Voyage exposes an OpenAI-compatible /v1/embeddings endpoint.
       const { createOpenAI } = await embeddingSdkLoaders.openai()
-      const voyage = createOpenAI({ apiKey, baseURL: baseURL || VOYAGE_EMBEDDING_BASE_URL })
+      const voyage = createOpenAI({
+        apiKey,
+        baseURL: baseURL || VOYAGE_EMBEDDING_BASE_URL,
+        headers,
+      })
       const modelId = model || defaultEmbeddingModels.voyage || "voyage-3"
       return voyage.embedding(modelId)
     }
@@ -295,6 +302,7 @@ async function getEmbeddingModel(config: EmbeddingConfig) {
           : {}),
         ...(bedrock?.region || config.region ? { region: bedrock?.region ?? config.region } : {}),
         ...(baseURL ? { baseURL } : bedrock?.baseURL ? { baseURL: bedrock.baseURL } : {}),
+        headers,
       })
       return client.embedding(
         model || defaultEmbeddingModels["amazon-bedrock"] || "amazon.titan-embed-text-v2:0"
@@ -335,6 +343,7 @@ export async function generateEmbedding(
     const modelId = config.model || defaultEmbeddingModels.ollama || "nomic-embed-text"
     embedding = await generateOllamaEmbedding(baseURL, modelId, text, {
       signal: config.abortSignal,
+      headers: config.headers,
       dimensions: config.dimensions,
     })
     checkVectors(config, [embedding], 1)
@@ -428,7 +437,7 @@ export async function generateEmbeddings(
       baseURL,
       modelId,
       textsToEmbed.map((t) => t.text),
-      { signal: config.abortSignal, dimensions: config.dimensions }
+      { signal: config.abortSignal, headers: config.headers, dimensions: config.dimensions }
     )
     checkVectors(config, embeddings, textsToEmbed.length)
 

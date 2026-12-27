@@ -196,6 +196,20 @@ function iterator(
 
 beforeEach(resetHarness)
 
+it("gives Codex the address of a relay with its key, before its other arguments", async () => {
+  buildAgentEnv.mockResolvedValueOnce({
+    OPENAI_API_KEY: "sk-relay",
+    OPENAI_BASE_URL: "https://relay.example/v1",
+  })
+  const adapter = await connectedAdapter()
+  expect(native.spawnExternalAgent).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      args: ["-c", 'openai_base_url="https://relay.example/v1"', "app-server"],
+    })
+  )
+  await adapter.disconnect()
+})
+
 describe("native child identity and scoped model control", () => {
   async function setup(canAcceptDirectInput = true) {
     responders["turn/settings/update"] = () => ({ status: "applied" })

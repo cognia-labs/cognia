@@ -411,5 +411,3 @@ export function createContextManager(
 ): DynamicContextManager {
   return new DynamicContextManager(config)
 }
-
-export { getModelContextLimits, type ModelContextLimits } from "./runtime-adapters"

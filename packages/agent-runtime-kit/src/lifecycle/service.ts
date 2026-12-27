@@ -196,16 +196,25 @@ const RUNTIME_AFFECTING_KEYS = [
   "declaredCapabilities",
 ] as const satisfies readonly (keyof UpdateExternalAgentInput)[]
 
+const NON_RUNTIME_METADATA_KEYS = new Set([
+  "displayName",
+  "notes",
+  "tags",
+  "icon",
+  "description",
+  "lastSeenAt",
+])
+
 export function isRuntimeAffectingUpdate(updates: UpdateExternalAgentInput): boolean {
-  return (
-    RUNTIME_AFFECTING_KEYS.some((key) => Object.prototype.hasOwnProperty.call(updates, key)) ||
-    Boolean(
-      updates.metadata &&
-      (Object.hasOwn(updates.metadata, "piExtensionPolicy") ||
-        // Plugin Pi packages change the spawn argv (`-e`) and env (ADR-0210).
-        Object.hasOwn(updates.metadata, "piPackages"))
-    )
-  )
+  if (RUNTIME_AFFECTING_KEYS.some((key) => Object.prototype.hasOwnProperty.call(updates, key))) {
+    return true
+  }
+  if (updates.metadata && typeof updates.metadata === "object") {
+    for (const key of Object.keys(updates.metadata)) {
+      if (!NON_RUNTIME_METADATA_KEYS.has(key)) return true
+    }
+  }
+  return false
 }
 
 // ============================================================================
@@ -343,7 +352,10 @@ export class ExternalAgentLifecycleService<TRegistry = unknown> {
     const hasSecretChange = hasNewSecrets || clearSlots.length > 0
     const sanitized = scrubInlineCredentials(rawUpdates as ExternalAgentConfig)
 
-    const wasRegistered = Boolean(this.deps.manager.getAgent(id))
+    const existingInstance = this.deps.manager.getAgent(id) as
+      { sessions: Map<string, unknown>; connectionStatus?: string } | undefined
+    const wasRegistered = Boolean(existingInstance)
+    const wasConnected = existingInstance?.connectionStatus === "connected"
     const rebuild = isRuntimeAffectingUpdate(rawUpdates) || hasSecretChange
     const disabling = rawUpdates.enabled === false
     const enabling = rawUpdates.enabled === true && !before.enabled
@@ -390,7 +402,10 @@ export class ExternalAgentLifecycleService<TRegistry = unknown> {
       }
 
       if (after.enabled && (rebuild || enabling || !wasRegistered)) {
-        await this.register(after)
+        // Only reconnect if the agent was previously connected (EXT04): editing
+        // a disconnected agent's configuration must NEVER eagerly launch a bare
+        // unplaced process, and must not silently disable the config on error.
+        await this.register(after, { connect: wasConnected })
         return
       }
 
@@ -568,16 +583,39 @@ export class ExternalAgentLifecycleService<TRegistry = unknown> {
   // --------------------------------------------------------------------
 
   async setCredentials(id: string, secrets: ExternalAgentSecrets): Promise<void> {
+    const existing = this.deps.manager.getAgent(id) as
+      { sessions: Map<string, unknown>; connectionStatus?: string } | undefined
+    const wasRegistered = Boolean(existing)
+    const wasConnected = existing?.connectionStatus === "connected"
     const refs = await persistCredentials(id, secrets, this.deps.keyring)
+    // Kill any live process still holding the previous credentials before
+    // patching refs and re-registering (EXT03).
+    if (wasRegistered) await this.unregister(id)
     this.deps.store.patchLifecycle(id, { credentialRefs: refs })
 
     const config = this.deps.store.getAgent(id)
-    if (config) this.markVerdict(id, await this.assessReadiness(config))
+    if (config?.enabled && wasRegistered) {
+      await this.register(config, { connect: wasConnected })
+    } else if (config) {
+      this.markVerdict(id, await this.assessReadiness(config))
+    }
   }
 
   async clearCredentials(id: string): Promise<void> {
+    const wasRegistered = Boolean(this.deps.manager.getAgent(id))
+    // Always terminate live processes holding revoked credentials and refresh
+    // the readiness verdict immediately (EXT03).
+    if (wasRegistered) await this.unregister(id)
     await clearCredentials(id, this.deps.keyring)
     this.deps.store.patchLifecycle(id, { credentialRefs: {} })
+    const config = this.deps.store.getAgent(id)
+    if (config) {
+      const verdict = await this.assessReadiness(config)
+      this.markVerdict(id, verdict)
+      if (config.enabled && verdict.status === "ready" && wasRegistered) {
+        await this.register(config, { connect: false })
+      }
+    }
   }
 
   /**

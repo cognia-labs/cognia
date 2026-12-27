@@ -385,10 +385,14 @@ describe("embedding", () => {
         provider: "lmstudio" as EmbeddingProviderName,
         apiKey: "",
         baseURL: "http://localhost:1234",
+        headers: { "X-Proxy-Token": "t" },
       })
 
       expect(mockCreateOpenAI).toHaveBeenCalledWith(
-        expect.objectContaining({ baseURL: "http://localhost:1234/v1" })
+        expect.objectContaining({
+          baseURL: "http://localhost:1234/v1",
+          headers: { "X-Proxy-Token": "t" },
+        })
       )
     })
 

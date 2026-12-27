@@ -241,7 +241,8 @@ class InMemoryEvalStore {
     client: LlmClient
     at: number
   }): Promise<{ blockedByPolicy: boolean; quarantinedSensitive: number }> {
-    const config: MemoryConfig = { ...DEFAULT_MEMORY_CONFIG, ...input.config }
+    // Synthetic turns opt in so provenance gates and sensitive-topic quarantine are exercised.
+    const config: MemoryConfig = { ...DEFAULT_MEMORY_CONFIG, learnFromChats: true, ...input.config }
     const turnPolicy = resolveMemoryTurnPolicy({
       config,
       externalContext: input.externalContext,

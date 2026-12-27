@@ -13,11 +13,16 @@ import {
   embeddingProviderRequiresApiKey as catalogRequiresApiKey,
   type RagEmbeddingProvider,
 } from "@cognia/provider-embedding/embedding-catalog"
-import {
-  validateBedrockConnectionSettings,
-  type BedrockConnectionSettings,
-  type ProviderName,
+import type {
+  BedrockConnectionSettings,
+  ProviderName,
+  UserProviderSettings,
 } from "@cognia/provider-types"
+import {
+  getBuiltInProviderDefaultBaseURL,
+  getBuiltInProviderSettingsBaseURL,
+} from "@cognia/provider-types/built-in-provider-catalog"
+import { pooledCredential } from "@cognia/provider-types/provider-secrets"
 import { getVectorRuntimeAdapters } from "./runtime-adapters"
 import type { TransformersErrorCode } from "@cognia/transformers-runtime"
 
@@ -36,6 +41,8 @@ export interface EmbeddingModelConfig {
   dimensions?: number
   /** Base URL for local engines (ollama/lmstudio/…) and proxy overrides. */
   baseURL?: string
+  /** Extra request headers the endpoint asks for. */
+  headers?: Record<string, string>
   bedrock?: BedrockConnectionSettings
 }
 
@@ -67,10 +74,8 @@ export const TRANSFORMERS_RUNTIME_ERROR_CODE: TransformersErrorCode = "runtime_u
 export const TRANSFORMERS_RUNTIME_ERROR_MESSAGE =
   "Transformers.js embeddings require a browser runtime with Web Workers. Use a cloud embedding provider or run this flow in the browser."
 
-// Maps an embedding provider to the chat-provider settings key its API key is
-// shared from. Omitted providers have no shared chat-settings key: local
-// engines need no key, and voyage/transformersjs supply their key (or none)
-// directly through the embedding config.
+// Maps an embedding provider to the chat-provider row it shares its connection
+// with. voyage and transformersjs have none.
 const PROVIDER_MAP: Partial<Record<EmbeddingProvider, ProviderName>> = {
   openai: "openai",
   google: "google",
@@ -83,11 +88,6 @@ const PROVIDER_MAP: Partial<Record<EmbeddingProvider, ProviderName>> = {
   localai: "localai",
   jan: "jan",
   "amazon-bedrock": "bedrock",
-}
-
-interface EmbeddingProviderSettings {
-  apiKey?: string
-  bedrock?: BedrockConnectionSettings
 }
 
 export class EmbeddingProviderRuntimeError extends Error {
@@ -104,50 +104,47 @@ export function embeddingProviderRequiresApiKey(provider: EmbeddingProvider): bo
   return catalogRequiresApiKey(provider)
 }
 
-export function getEmbeddingApiKey(
-  provider: EmbeddingProvider,
-  providerSettings: Record<string, EmbeddingProviderSettings>
-): string | null {
-  if (provider === "transformersjs") return ""
-
-  const mappedProvider = PROVIDER_MAP[provider]
-  if (!mappedProvider) return null
-  const settings = providerSettings[mappedProvider]
-  if (provider === "amazon-bedrock" && settings?.bedrock?.authMode === "api-key") {
-    return settings.bedrock.apiKey || settings.apiKey || null
-  }
-  return settings?.apiKey || null
-}
+type EmbeddingRow = Pick<
+  UserProviderSettings,
+  "apiKey" | "apiKeys" | "currentKeyIndex" | "baseURL" | "customHeaders" | "bedrock"
+>
 
 /**
- * The chat-provider settings key an embedding provider shares its credentials
- * (and, for local engines, its base URL) with. `undefined` for providers that
- * have no shared chat-settings entry (voyage, transformersjs).
+ * The connection an embedding provider shares with its chat-provider row. The
+ * key always comes with the address and headers it belongs to, so a relay's key
+ * never reaches the vendor. An unset address stays unset, and the catalog's
+ * chat address counts as one: the embedding SDKs know their own, which is not
+ * always the same (Cohere).
  */
-export function embeddingProviderSettingsKey(provider: EmbeddingProvider): string | undefined {
-  return PROVIDER_MAP[provider]
+export function embeddingConnection(
+  provider: EmbeddingProvider,
+  rows: Record<string, Partial<EmbeddingRow> | undefined>
+): { apiKey: string } & Pick<EmbeddingModelConfig, "baseURL" | "headers" | "bedrock"> {
+  const rowId = PROVIDER_MAP[provider]
+  const row = rowId ? rows[rowId] : undefined
+  const bedrock = provider === "amazon-bedrock" ? row?.bedrock : undefined
+  return {
+    apiKey:
+      (bedrock?.authMode === "api-key" && bedrock.apiKey) ||
+      row?.apiKey?.trim() ||
+      pooledCredential(row) ||
+      "",
+    baseURL: ownAddress(rowId, row?.baseURL),
+    headers: row?.customHeaders,
+    bedrock,
+  }
 }
 
-export function resolveEmbeddingApiKey(
-  provider: EmbeddingProvider,
-  providerSettings: Record<string, EmbeddingProviderSettings>
-): string {
-  return getEmbeddingApiKey(provider, providerSettings) || ""
-}
-
-export function isEmbeddingProviderConfigured(
-  provider: EmbeddingProvider,
-  providerSettings: Record<string, EmbeddingProviderSettings>
-): boolean {
-  if (provider === "amazon-bedrock") {
-    const settings = providerSettings.bedrock?.bedrock
-    return !!settings && validateBedrockConnectionSettings(settings).valid
-  }
-  if (!embeddingProviderRequiresApiKey(provider)) {
-    return true
-  }
-
-  return Boolean(resolveEmbeddingApiKey(provider, providerSettings))
+/** The address the user gave a row, or nothing when it is the one the catalog ships. */
+function ownAddress(rowId: ProviderName | undefined, stored: string | undefined) {
+  const address = stored?.trim()
+  if (!rowId || !address) return undefined
+  const bare = (url: string | undefined) => url?.replace(/\/+$/, "")
+  const shipped = [
+    getBuiltInProviderDefaultBaseURL(rowId),
+    getBuiltInProviderSettingsBaseURL(rowId),
+  ].map(bare)
+  return shipped.includes(bare(address)) ? undefined : address
 }
 
 export function isTransformersRuntimeAvailable(): boolean {
@@ -191,6 +188,7 @@ async function sdkEmbeddingConfig(config: EmbeddingModelConfig, apiKey: string) 
     apiKey,
     dimensions: config.dimensions,
     baseURL: config.baseURL,
+    headers: config.headers,
     bedrock: config.bedrock,
     abortSignal: config.abortSignal,
     providerOptions:

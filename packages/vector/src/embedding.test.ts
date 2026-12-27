@@ -30,15 +30,12 @@ import {
   assertEmbeddingProviderRuntimeAvailable,
   calculateSimilarity,
   embeddingProviderRequiresApiKey,
-  embeddingProviderSettingsKey,
+  embeddingConnection,
   generateEmbedding,
   generateEmbeddings,
-  getEmbeddingApiKey,
-  isEmbeddingProviderConfigured,
   isTransformersRuntimeAvailable,
   isTransformersRuntimeUnavailableError,
   normalizeTextForEmbedding,
-  resolveEmbeddingApiKey,
   type EmbeddingProvider,
 } from "./embedding"
 
@@ -237,84 +234,63 @@ describe("calculateSimilarity", () => {
   })
 })
 
-describe("getEmbeddingApiKey", () => {
-  it("returns OpenAI key for openai provider", () => {
-    const settings = {
-      openai: { apiKey: "sk-openai-key" },
+describe("embeddingConnection", () => {
+  it("takes key, address and headers from the provider's own row", () => {
+    const rows = {
+      openai: {
+        apiKey: "relay-key",
+        baseURL: "https://relay.example/v1",
+        customHeaders: { "X-Tenant": "a" },
+      },
       google: { apiKey: "google-key" },
     }
-
-    const result = getEmbeddingApiKey("openai", settings)
-
-    expect(result).toBe("sk-openai-key")
+    expect(embeddingConnection("openai", rows)).toEqual({
+      apiKey: "relay-key",
+      baseURL: "https://relay.example/v1",
+      headers: { "X-Tenant": "a" },
+      bedrock: undefined,
+    })
+    // An unset address is left to the embedding SDK.
+    expect(embeddingConnection("google", rows)).toMatchObject({
+      apiKey: "google-key",
+      baseURL: undefined,
+    })
   })
 
-  it("returns Google key for google provider", () => {
-    const settings = {
-      openai: { apiKey: "sk-openai-key" },
-      google: { apiKey: "google-key" },
-    }
-
-    const result = getEmbeddingApiKey("google", settings)
-
-    expect(result).toBe("google-key")
+  it.each([
+    ["cohere", "https://api.cohere.com/compatibility/v1"],
+    ["cohere", "https://api.cohere.com/compatibility/v1/"],
+    ["ollama", "http://localhost:11434/v1"],
+    ["ollama", "http://localhost:11434"],
+  ] as const)("leaves %s's shipped chat address %s to the embedding SDK", (provider, baseURL) => {
+    expect(
+      embeddingConnection(provider, { [provider]: { apiKey: "FAKE", baseURL } }).baseURL
+    ).toBeUndefined()
   })
 
-  it("returns null when provider not configured", () => {
-    const settings = {
-      openai: { apiKey: "sk-openai-key" },
-    }
-
-    const result = getEmbeddingApiKey("google", settings)
-
-    expect(result).toBeNull()
+  it("keeps another path on the vendor's server", () => {
+    const row = { apiKey: "FAKE", baseURL: "https://api.cohere.com/v2" }
+    expect(embeddingConnection("cohere", { cohere: row }).baseURL).toBe("https://api.cohere.com/v2")
   })
 
-  it("returns null when apiKey is empty", () => {
-    const settings = {
-      openai: { apiKey: "" },
-    }
-
-    const result = getEmbeddingApiKey("openai", settings)
-
-    // Empty API key returns null or empty string
-    expect(result === "" || result === null).toBe(true)
+  it("uses the active key of a row that only has a key pool", () => {
+    const row = { apiKeys: ["first", "second"], currentKeyIndex: 1 }
+    expect(embeddingConnection("mistral", { mistral: row }).apiKey).toBe("second")
   })
 
-  it("returns null for empty settings", () => {
-    const result = getEmbeddingApiKey("openai", {})
-
-    expect(result).toBeNull()
+  it("has no key without a row, and never borrows another provider's", () => {
+    const rows = { openai: { apiKey: "sk-openai-key" } }
+    expect(embeddingConnection("google", rows).apiKey).toBe("")
+    expect(embeddingConnection("voyage", rows).apiKey).toBe("")
+    expect(embeddingConnection("transformersjs", rows).apiKey).toBe("")
   })
 
-  it("returns empty string for transformersjs (no API key needed)", () => {
-    const result = getEmbeddingApiKey("transformersjs", {})
-
-    expect(result).toBe("")
-  })
-
-  it("returns empty string for transformersjs even with settings", () => {
-    const settings = {
-      openai: { apiKey: "sk-openai-key" },
-    }
-
-    const result = getEmbeddingApiKey("transformersjs", settings)
-
-    expect(result).toBe("")
-  })
-
-  it("returns null for voyage (no shared chat-provider key)", () => {
-    // Voyage has no chat-provider settings entry; its key is supplied via the
-    // embedding config directly, so the shared-key lookup returns null.
-    const result = getEmbeddingApiKey("voyage", { openai: { apiKey: "sk-openai-key" } })
-
-    expect(result).toBeNull()
-  })
-
-  it("resolves a local provider key from its own chat-provider entry", () => {
-    const result = getEmbeddingApiKey("ollama", { ollama: { apiKey: "ollama-token" } })
-
-    expect(result).toBe("ollama-token")
+  it("reads Bedrock from its nested connection", () => {
+    const bedrock = { authMode: "api-key" as const, region: "us-east-1", apiKey: "bedrock-key" }
+    expect(embeddingConnection("amazon-bedrock", { bedrock: { bedrock } })).toMatchObject({
+      apiKey: "bedrock-key",
+      bedrock,
+    })
   })
 })
 
@@ -327,22 +303,6 @@ describe("embedding provider configuration and runtime guards", () => {
     } else {
       global.Worker = originalWorker
     }
-  })
-
-  it("resolves API keys and configuration status for keyless and keyed providers", () => {
-    expect(resolveEmbeddingApiKey("openai", { openai: { apiKey: "sk" } })).toBe("sk")
-    expect(resolveEmbeddingApiKey("openai", {})).toBe("")
-    expect(isEmbeddingProviderConfigured("ollama", {})).toBe(true)
-    expect(isEmbeddingProviderConfigured("openai", {})).toBe(false)
-    expect(isEmbeddingProviderConfigured("openai", { openai: { apiKey: "sk" } })).toBe(true)
-  })
-
-  it("maps embedding providers to the chat-provider settings key they share", () => {
-    expect(embeddingProviderSettingsKey("openai")).toBe("openai")
-    expect(embeddingProviderSettingsKey("ollama")).toBe("ollama")
-    expect(embeddingProviderSettingsKey("amazon-bedrock")).toBe("bedrock")
-    expect(embeddingProviderSettingsKey("voyage")).toBeUndefined()
-    expect(embeddingProviderSettingsKey("transformersjs")).toBeUndefined()
   })
 
   it("detects Transformers runtime availability and throws typed runtime errors", () => {

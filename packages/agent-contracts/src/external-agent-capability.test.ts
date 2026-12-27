@@ -57,17 +57,22 @@ function profileFrom(
 }
 
 describe("protocol vocabulary", () => {
-  it("registers exactly the seven protocols that have an adapter", () => {
+  it("lists exactly the built-in protocols with registered adapters", () => {
     expect([...BUILTIN_EXECUTABLE_EXTERNAL_AGENT_PROTOCOLS].sort()).toEqual([
       "a2a",
       "acp",
       "aider-cli",
+      "codebuff-sdk",
       "codex-app-server",
       "codex-siwc-app-server",
+      "continue-cli",
+      "crush-http",
       "dsh-sdk",
+      "openclaude-cli",
       "opencode",
       "opencode-v2",
       "pi-rpc",
+      "rovo-http",
     ])
   })
 
