@@ -3,7 +3,9 @@ import {
   _peekTriggerSubscriptions,
   _seedTriggerSubscriptionsForTest,
   disposeTriggerSubscriptions,
+  explainTriggerMatches,
   findMatchingWorkflows,
+  hasTriggerListener,
 } from "./trigger-subscriptions"
 
 function wf(id: string, nodes: WorkflowRow["nodes"]): WorkflowRow {
@@ -374,5 +376,62 @@ describe("trigger-subscriptions", () => {
     expect(findMatchingWorkflows("trigger.chat.message", {}).length).toBeGreaterThan(0)
     disposeTriggerSubscriptions()
     expect(findMatchingWorkflows("trigger.chat.message", {})).toEqual([])
+  })
+
+  it("says of every published node whether it takes the event, or what failed first", () => {
+    _seedTriggerSubscriptionsForTest([
+      wf("wf_any", [trigger("n", "trigger.integration.event", {})]),
+      wf("wf_repo", [
+        trigger("n", "trigger.integration.event", {
+          eventTypes: ["pull_request.opened"],
+          resourceId: "octo/repo",
+        }),
+      ]),
+      wf("wf_type", [trigger("n", "trigger.integration.event", { eventTypes: ["push"] })]),
+      wf("wf_other", [trigger("n", "trigger.chat.message", {})]),
+    ])
+    const explain = (ctx: Parameters<typeof explainTriggerMatches>[1]) =>
+      explainTriggerMatches("trigger.integration.event", ctx).map(({ trigger: node, mismatch }) => [
+        node.workflowId,
+        mismatch,
+      ])
+
+    expect(explain({ eventType: "pull_request.opened", resourceId: "octo/other" })).toEqual([
+      ["wf_any", undefined],
+      ["wf_repo", { code: "different", field: "resourceId" }],
+      ["wf_type", { code: "not-listed", field: "eventTypes" }],
+    ])
+    expect(explain({ eventType: "pull_request.opened" })).toEqual([
+      ["wf_any", undefined],
+      ["wf_repo", { code: "absent", field: "resourceId" }],
+      ["wf_type", { code: "not-listed", field: "eventTypes" }],
+    ])
+  })
+
+  it.each([
+    ["commandContains", { commandContains: "test" }, { command: "ls" }, "not-contained"],
+    ["keywords", { keywords: ["bug"] }, { plainText: "hello" }, "not-contained"],
+    ["keyPrefix", { keyPrefix: "pref" }, { memoryKey: "a" }, "not-contained"],
+    ["minImportance", { minImportance: 7 }, { importance: 3 }, "too-low"],
+    ["minImportance", { minImportance: 7 }, {}, "absent"],
+    ["enrichedOnly", { enrichedOnly: true }, { hasEnrichment: false }, "not-true"],
+  ])("explains a failed %s filter", (field, params, ctx, code) => {
+    _seedTriggerSubscriptionsForTest([wf("wf", [trigger("n", "trigger.memory.written", params)])])
+    expect(explainTriggerMatches("trigger.memory.written", ctx)[0].mismatch).toEqual({
+      code,
+      field,
+    })
+    expect(findMatchingWorkflows("trigger.memory.written", ctx)).toEqual([])
+  })
+
+  it("asks only for the kind of event when a dispatcher has read nothing yet", () => {
+    _seedTriggerSubscriptionsForTest([
+      wf("wf", [
+        trigger("n", "trigger.issue.event", { kinds: ["created"], issueProjectId: "mercury" }),
+      ]),
+    ])
+    expect(hasTriggerListener("trigger.issue.event", "created")).toBe(true)
+    expect(hasTriggerListener("trigger.issue.event", "commented")).toBe(false)
+    expect(hasTriggerListener("trigger.plan.event", "created")).toBe(false)
   })
 })

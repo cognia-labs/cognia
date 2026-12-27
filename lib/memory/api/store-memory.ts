@@ -34,6 +34,7 @@ import { classifySensitiveMemoryTopic } from "@cognia/memory/control-plane/sensi
 import { memoryRowWithinNamespaces, type TrustedMemoryCaller } from "@cognia/memory/types/caller"
 import { captureDatabaseScope, type DatabaseScopeSnapshot } from "@/lib/db/schema"
 import { localUserCaller, resolveMemoryCaller } from "./caller"
+import type { MemoryWriteOrigin } from "@/lib/memory/memory-event-bus"
 import {
   consolidationCorroboratedId,
   consolidationOpMemoryId,
@@ -106,6 +107,8 @@ export interface StoreMemoryCoreInput {
    * acting as the account owner (slash command, /remember).
    */
   caller?: TrustedMemoryCaller
+  /** The workflow run behind this write, for `trigger.memory.written`'s loop guard. */
+  writeOrigin?: MemoryWriteOrigin
   /** Originating database partition/epoch scope, captured at command entry. */
   databaseScope?: DatabaseScopeSnapshot
   /** Composite `${principalId}:${operationId}` stamped on audit rows for crash recovery. */
@@ -327,6 +330,7 @@ async function applyStoreMemory(
       session: null,
       appSettings: settings,
       databaseScope: dbScope,
+      writeOrigin: input.writeOrigin,
       ...(input.withCanonicalCommit
         ? {
             withCanonicalWrite: (write) => runCommit(write),
@@ -618,6 +622,7 @@ async function applyStoreMemory(
     sensitivity: effectiveSensitivity,
     ...(effectiveTrustState ? { trustState: effectiveTrustState } : {}),
     ...(input.scopeRationale ? { scopeRationale: input.scopeRationale } : {}),
+    ...(input.writeOrigin ? { writeOrigin: input.writeOrigin } : {}),
   }
   beforeWrite()
   const row = input.withCanonicalCommit

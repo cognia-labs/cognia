@@ -17,6 +17,7 @@ import type {
   Locator,
 } from "@/lib/automation/types"
 import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
+import { DESKTOP_SUBJECT, whileActingOn } from "@/lib/workflow/runtime/event-cause"
 import { registerNodeExecutor } from "../registry"
 
 function stringParam(params: Record<string, unknown>, key: string): string | undefined {
@@ -122,7 +123,10 @@ registerNodeExecutor({
   retryable: false,
   execute: async (ctx) => {
     const request = objectParam<ActionRequest>(ctx.params, "request")
-    const result = await desktop.performAction(request, callContext(ctx))
+    // What this moves on the desktop comes back as events that name nobody.
+    const result = await whileActingOn(DESKTOP_SUBJECT, ctx.workflowId, () =>
+      desktop.performAction(request, callContext(ctx))
+    )
     return { output: result }
   },
 })

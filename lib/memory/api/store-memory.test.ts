@@ -190,6 +190,19 @@ describe("storeMemoryCore", () => {
     )
   })
 
+  it("hands the workflow run behind a write to whichever path writes the row", async () => {
+    const writeOrigin = { workflowId: "wf1", runId: "run1", chainDepth: 1 }
+    await storeMemoryCore({ text: "a fact", provenance: "system", writeOrigin })
+    expect(mockBuildDeps).toHaveBeenCalledWith(
+      expect.objectContaining({ writeOrigin }),
+      expect.anything()
+    )
+
+    mockBuildDeps.mockResolvedValueOnce(null)
+    await storeMemoryCore({ text: "a fact", provenance: "system", writeOrigin })
+    expect(mockCreateMemory).toHaveBeenCalledWith(expect.objectContaining({ writeOrigin }))
+  })
+
   it("rejects empty text and scopes missing their required identity", async () => {
     await expect(storeMemoryCore({ text: "  ", provenance: "system" })).rejects.toThrow(
       /non-empty 'text'/

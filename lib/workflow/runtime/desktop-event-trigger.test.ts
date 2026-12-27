@@ -2,19 +2,26 @@
  * @jest-environment jsdom
  *
  * Coverage for the trigger.desktop.event fan-out: backend subscription
- * lifecycle, kind matching, the PII gate on element names, both loop guards
- * (cooldown + in-flight), and the Bots' own subscription through
- * `bot-dispatch`.
+ * lifecycle, kind matching, the PII gate on element names, the loop guard and
+ * the cooldown, and the Bots' own subscription through `bot-dispatch`.
  */
 
-let workflowRows: unknown[] = []
+// A Dexie live query stays silent where there is no IndexedDB.
+import "fake-indexeddb/auto"
+
+let workflowRows: { id: string }[] = []
 jest.mock("@/lib/db/schema", () => ({
-  getDb: () => ({ workflows: { toArray: async () => workflowRows } }),
+  getDb: () => ({
+    workflows: {
+      bulkGet: async (ids: string[]) => ids.map((id) => workflowRows.find((row) => row.id === id)),
+    },
+  }),
 }))
 
+const ADMITTED = { kind: "admitted", receipt: { kind: "run", runId: "r1" } }
 const dispatchTriggerMock = jest.fn()
 jest.mock("./trigger-bridge", () => ({
-  dispatchTrigger: (...args: unknown[]) => dispatchTriggerMock(...args),
+  dispatchTrigger: (event: unknown) => dispatchTriggerMock(event),
 }))
 
 const hasNoLeakingPiiMock = jest.fn<boolean, [string]>(() => true)
@@ -41,6 +48,7 @@ import {
 } from "./desktop-event-trigger"
 import { __resetPortsForTesting, __setPortForTesting } from "@/lib/modules/ports"
 import type { BotDispatchPort } from "@/types/modules/ports/bot-dispatch"
+import { _resetEventCausesForTest, DESKTOP_SUBJECT, whileActingOn } from "./event-cause"
 import {
   _seedTriggerSubscriptionsForTest,
   disposeTriggerSubscriptions,
@@ -84,7 +92,13 @@ function makeDeps() {
   }
 }
 
-const flush = () => new Promise((r) => setTimeout(r, 0))
+/** Long enough for Dexie's live query to answer, which takes a timer of its own. */
+const flush = () => new Promise((r) => setTimeout(r, 5))
+
+function publish(...rows: WorkflowRow[]): void {
+  workflowRows = rows
+  _seedTriggerSubscriptionsForTest(rows)
+}
 
 // No Bots unless a test installs them: the runner then subscribes for the
 // workflows alone, as on a deployment without the bot module.
@@ -96,8 +110,9 @@ afterEach(() => {
   __resetPortsForTesting()
   disposeDesktopEventTrigger()
   disposeTriggerSubscriptions()
+  _resetEventCausesForTest()
   workflowRows = []
-  dispatchTriggerMock.mockReset().mockResolvedValue(undefined)
+  dispatchTriggerMock.mockReset().mockResolvedValue(ADMITTED)
   hasNoLeakingPiiMock.mockReset().mockReturnValue(true)
   automationSubscribeMock.mockClear()
   automationUnsubscribeMock.mockClear()
@@ -106,7 +121,7 @@ afterEach(() => {
 
 describe("initDesktopEventTrigger", () => {
   it("subscribes the backend once while a node exists and releases on dispose", async () => {
-    workflowRows = [wf("wf1", {})]
+    publish(wf("wf1", {}))
     const deps = makeDeps()
     initDesktopEventTrigger(deps)
     await flush()
@@ -130,7 +145,7 @@ describe("initDesktopEventTrigger", () => {
   })
 
   it("uses the automation client defaults when no dependencies are injected", async () => {
-    workflowRows = [wf("wf1", { kinds: ["property-changed"] })]
+    publish(wf("wf1", { kinds: ["property-changed"] }))
     initDesktopEventTrigger()
     await flush()
     await flush()
@@ -147,8 +162,7 @@ describe("initDesktopEventTrigger", () => {
 describe("desktop-event fan-out", () => {
   function seedAndInit(params: Record<string, unknown>, deps = makeDeps()) {
     const row = wf("wf1", params)
-    workflowRows = [row]
-    _seedTriggerSubscriptionsForTest([row])
+    publish(row)
     initDesktopEventTrigger(deps)
     return deps
   }
@@ -201,8 +215,7 @@ describe("desktop-event fan-out", () => {
     const original = wf("original", { kinds: ["focus-changed"], scope: "a" })
     const copy = wf("copy", { kinds: ["focus-changed"], scope: "b" })
     copy.nodes[0].id = original.nodes[0].id
-    workflowRows = [original, copy]
-    _seedTriggerSubscriptionsForTest([original, copy])
+    publish(original, copy)
     const deps = makeDeps()
     deps.subscribe.mockResolvedValueOnce(20).mockResolvedValueOnce(21)
     initDesktopEventTrigger(deps)
@@ -225,8 +238,7 @@ describe("desktop-event fan-out", () => {
       scope: "scope-b",
       cooldownMs: 0,
     })
-    workflowRows = [focus, structure]
-    _seedTriggerSubscriptionsForTest([focus, structure])
+    publish(focus, structure)
     const deps = makeDeps()
     let nextSubscriptionId = 10
     deps.subscribe.mockImplementation(async () => nextSubscriptionId++)
@@ -271,7 +283,7 @@ describe("desktop-event fan-out", () => {
     )
   })
 
-  it("applies the per-workflow cooldown loop guard", async () => {
+  it("holds a node back for its cooldown", async () => {
     const deps = seedAndInit({ cooldownMs: 2000 })
     await _injectUiaEventForTest({ kind: "focus-changed", at: 1 })
     await _injectUiaEventForTest({ kind: "focus-changed", at: 2 })
@@ -282,31 +294,25 @@ describe("desktop-event fan-out", () => {
     expect(dispatchTriggerMock).toHaveBeenCalledTimes(2)
   })
 
-  it("skips a workflow while its trigger-started run is still in flight", async () => {
-    const deps = seedAndInit({ cooldownMs: 0 })
-    const pendingRuns: Array<() => void> = []
-    dispatchTriggerMock.mockImplementation(
-      () => new Promise<void>((resolve) => pendingRuns.push(resolve))
-    )
+  it("hands on what a person does while the workflow runs", async () => {
+    seedAndInit({ cooldownMs: 0 })
+    let finish: (value: unknown) => void = () => {}
+    dispatchTriggerMock.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)))
     const first = _injectUiaEventForTest({ kind: "focus-changed", at: 1 })
-    await flush()
-    expect(dispatchTriggerMock).toHaveBeenCalledTimes(1)
-
-    deps.advance(10)
-    const second = _injectUiaEventForTest({ kind: "focus-changed", at: 2 })
-    await flush()
-    // In-flight guard: still exactly one dispatch while the first run hangs.
-    expect(dispatchTriggerMock).toHaveBeenCalledTimes(1)
-
-    pendingRuns.forEach((resolve) => resolve())
-    await Promise.all([first, second])
-
-    deps.advance(10)
-    const third = _injectUiaEventForTest({ kind: "focus-changed", at: 3 })
-    await flush()
+    await _injectUiaEventForTest({ kind: "focus-changed", at: 2 })
     expect(dispatchTriggerMock).toHaveBeenCalledTimes(2)
-    pendingRuns.forEach((resolve) => resolve())
-    await third
+    finish(ADMITTED)
+    await first
+  })
+
+  it("does not start the workflow whose own desktop step moved the focus", async () => {
+    publish(wf("wf1", { cooldownMs: 0 }), wf("wf2", { cooldownMs: 0 }))
+    initDesktopEventTrigger(makeDeps())
+    await whileActingOn(DESKTOP_SUBJECT, "wf1", () =>
+      _injectUiaEventForTest({ kind: "focus-changed", at: 1 })
+    )
+    expect(dispatchTriggerMock).toHaveBeenCalledTimes(1)
+    expect(dispatchTriggerMock.mock.calls[0][0]).toMatchObject({ workflowId: "wf2" })
   })
 })
 
@@ -419,8 +425,7 @@ describe("Bot desktop events", () => {
 
   it("shares a workflow group with the same filter and hands each event to both once", async () => {
     const row = wf("wf1", {})
-    workflowRows = [row]
-    _seedTriggerSubscriptionsForTest([row])
+    publish(row)
     const deps = makeDeps()
     initDesktopEventTrigger(deps)
     await flush()
@@ -439,8 +444,7 @@ describe("Bot desktop events", () => {
 
   it("keeps a workflow's scoped events from the Bots", async () => {
     const row = wf("wf1", { kinds: ["focus-changed"], scope: "scope-a" })
-    workflowRows = [row]
-    _seedTriggerSubscriptionsForTest([row])
+    publish(row)
     const deps = makeDeps()
     let nextSubscriptionId = 10
     deps.subscribe.mockImplementation(async () => nextSubscriptionId++)

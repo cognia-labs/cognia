@@ -7,7 +7,10 @@
  */
 import "fake-indexeddb/auto"
 
-const dispatchTrigger = jest.fn(async (_i: unknown) => undefined)
+const dispatchTrigger = jest.fn(async (_i: unknown) => ({
+  kind: "admitted",
+  receipt: { kind: "run", runId: "r1" },
+}))
 jest.mock("./trigger-bridge", () => ({ dispatchTrigger: (i: unknown) => dispatchTrigger(i) }))
 
 const hasNoLeakingPii = jest.fn((_t: string) => true)
@@ -18,9 +21,28 @@ import { _seedTriggerSubscriptionsForTest } from "./trigger-subscriptions"
 import { disposeCaptureEventTrigger, initCaptureEventTrigger } from "./capture-event-trigger"
 
 function seedWorkflow(params: Record<string, unknown>, id = "wf1") {
-  _seedTriggerSubscriptionsForTest([
-    { id, nodes: [{ id: "t1", type: "trigger.capture.item", data: { params } }] },
-  ] as never)
+  seedWorkflows({ [id]: params })
+}
+
+function seedWorkflows(paramsById: Record<string, Record<string, unknown>>) {
+  _seedTriggerSubscriptionsForTest(
+    Object.entries(paramsById).map(([id, params]) => ({
+      id,
+      nodes: [{ id: "t1", type: "trigger.capture.item", data: { params } }],
+    })) as never
+  )
+}
+
+function payloadsByWorkflow(): Record<string, Record<string, unknown>> {
+  return Object.fromEntries(
+    dispatchTrigger.mock.calls.map(([call]) => {
+      const { workflowId, payload } = call as {
+        workflowId: string
+        payload: Record<string, unknown>
+      }
+      return [workflowId, payload]
+    })
+  )
 }
 
 async function settle() {
@@ -88,12 +110,55 @@ it("withholds the captured text unless the node asks for it", async () => {
   expect(JSON.stringify(dispatchTrigger.mock.calls[0][0])).not.toContain("private clipboard")
 
   dispatchTrigger.mockClear()
-  // A different workflow, because the runner's cooldown is per workflow and
-  // this second capture lands well inside it.
+  // A different workflow, because the second capture lands well inside the
+  // first node's cooldown.
   seedWorkflow({ includeText: true }, "wf2")
   await persistCapture(candidate(), { deps })
   await settle()
   expect(JSON.stringify(dispatchTrigger.mock.calls[0][0])).toContain("private clipboard")
+})
+
+it.each([
+  ["first", { asks: { includeText: true }, plain: { includeText: false }, unset: {} }],
+  ["last", { unset: {}, plain: { includeText: false }, asks: { includeText: true } }],
+])("gives the text only to the node that asked, listed %s", async (_order, workflows) => {
+  seedWorkflows(workflows)
+  initCaptureEventTrigger()
+  await persistCapture(candidate(), {
+    deps: { readUrl: async () => ({ markdown: "# the page itself" }) },
+  })
+  await settle()
+
+  const payloads = payloadsByWorkflow()
+  expect(Object.keys(payloads).sort()).toEqual(["asks", "plain", "unset"])
+  expect(payloads.asks).toMatchObject({
+    text: "my private clipboard contents",
+    markdown: "# the page itself",
+  })
+  for (const id of ["plain", "unset"]) {
+    expect(payloads[id]).not.toHaveProperty("text")
+    expect(payloads[id]).not.toHaveProperty("markdown")
+  }
+})
+
+it.each([
+  ["the source app", { sourceAppContains: "Safari" }],
+  ["the source host", { urlHostContains: "example.com" }],
+  ["enrichment", { enrichedOnly: true }],
+])("fires a node that filters on %s alone", async (_name, params) => {
+  seedWorkflow(params)
+  initCaptureEventTrigger()
+  await persistCapture(candidate(), { deps: { readUrl: async () => ({ markdown: "# page" }) } })
+  await settle()
+  expect(dispatchTrigger).toHaveBeenCalledTimes(1)
+})
+
+it("does not fire a node that filters on another source", async () => {
+  seedWorkflows({ app: { sourceAppContains: "Slack" }, enriched: { enrichedOnly: true } })
+  initCaptureEventTrigger()
+  await persistCapture(candidate(), { deps })
+  await settle()
+  expect(dispatchTrigger).not.toHaveBeenCalled()
 })
 
 it("omits text the redaction gate refuses, rather than blanking it", async () => {

@@ -16,6 +16,10 @@
  * workflow runtime) call `initTriggerSubscriptions()` once on boot;
  * `disposeTriggerSubscriptions()` unwinds the subscription.
  *
+ * An index that is not loaded answers like one nobody subscribed to. A caller
+ * that settles a stored record from "no match" must therefore await
+ * `ensureTriggerSubscriptions()` first and keep the record when it rejects.
+ *
  * The cache is intentionally only used for triggers that ride existing TS
  * hooks. `trigger.cron` and webhook triggers go through the Rust router, so
  * they don't need this lookup table.
@@ -56,12 +60,34 @@ const INDEXED_KINDS: readonly WorkflowNodeKind[] = [
   "trigger.memory.written",
 ]
 
+/**
+ * `idle`: nothing follows the published workflows (before boot, after dispose).
+ * `loading`: the live query has not answered yet.
+ * `failed`: its last read failed, so what the index holds may be out of date.
+ * `ready`: the index is what the live query last read.
+ */
+export type TriggerSubscriptionStatus = "idle" | "loading" | "failed" | "ready"
+
 interface SubscriptionState {
+  status: TriggerSubscriptionStatus
   byKind: Map<WorkflowNodeKind, SubscribedTrigger[]>
   subscription?: Subscription
+  /** One read shared by every caller waiting for an index that is not ready. */
+  reading?: Promise<void>
+  retryTimer?: ReturnType<typeof setTimeout>
+  retryDelayMs: number
 }
 
-const state: SubscriptionState = { byKind: new Map() }
+const FIRST_RETRY_MS = 1_000
+const MAX_RETRY_MS = 30_000
+
+const state: SubscriptionState = {
+  status: "idle",
+  byKind: new Map(),
+  retryDelayMs: FIRST_RETRY_MS,
+}
+
+const changeListeners = new Set<() => void>()
 
 /** One published definition the index is built from. */
 export interface DeployedTriggerDefinition {
@@ -86,6 +112,30 @@ function rebuildIndex(rows: readonly DeployedTriggerDefinition[]): void {
     }
   }
   state.byKind = next
+  for (const listener of changeListeners) {
+    try {
+      listener()
+    } catch (err) {
+      log.warn("trigger-subscriptions: change listener failed", { error: messageOf(err) })
+    }
+  }
+}
+
+function messageOf(err: unknown): string {
+  return err instanceof Error ? err.message : String(err)
+}
+
+/** Hear every rebuild of the index. Returns the disposer. */
+export function onTriggerSubscriptionsChange(listener: () => void): () => void {
+  changeListeners.add(listener)
+  return () => {
+    changeListeners.delete(listener)
+  }
+}
+
+/** Every published trigger node of a kind. */
+export function listSubscribedTriggers(kind: WorkflowNodeKind): readonly SubscribedTrigger[] {
+  return state.byKind.get(kind) ?? []
 }
 
 /**
@@ -129,7 +179,16 @@ export async function readDeployedTriggerDefinitions(): Promise<DeployedTriggerD
 export function initTriggerSubscriptions(): void {
   if (typeof window === "undefined") return
   disposeTriggerSubscriptions()
+  follow()
+}
+
+function follow(): void {
+  state.status = "loading"
   try {
+    // The read reports its own failure as a value: Dexie swallows a
+    // `DatabaseClosedError` instead of calling `error`, and a first read that
+    // failed that way would leave the index loading for good.
+    //
     // `Dexie.liveQuery`, not a named `liveQuery` import. Dexie's CJS build (what
     // Jest resolves) defines `liveQuery` as a NON-ENUMERABLE property of
     // `module.exports` and sets no `__esModule` marker. Importing the `Dexie`
@@ -138,35 +197,83 @@ export function initTriggerSubscriptions(): void {
     // named `liveQuery` binding would silently be `undefined`. The static is the
     // same function (`Dexie.liveQuery === liveQuery` under real ESM) and is
     // correct through either path.
-    const observable = Dexie.liveQuery(() => readDeployedTriggerDefinitions())
+    const observable = Dexie.liveQuery(() =>
+      readDeployedTriggerDefinitions().then(
+        (rows) => ({ rows }),
+        (error: unknown) => ({ error })
+      )
+    )
     state.subscription = observable.subscribe({
-      next: (rows) => {
-        rebuildIndex(rows)
+      next: (read) => {
+        if ("error" in read) {
+          retryLater(read.error)
+          return
+        }
+        state.status = "ready"
+        state.retryDelayMs = FIRST_RETRY_MS
+        rebuildIndex(read.rows)
       },
-      error: (err) => {
-        log.warn?.("trigger-subscriptions: liveQuery error", {
-          error: err instanceof Error ? err.message : String(err),
-        })
-      },
+      error: retryLater,
     })
   } catch (err) {
-    log.warn?.("trigger-subscriptions: subscribe failed", {
-      error: err instanceof Error ? err.message : String(err),
-    })
+    retryLater(err)
   }
+}
+
+function retryLater(err: unknown): void {
+  log.warn("trigger-subscriptions: reading the published workflows failed", {
+    error: messageOf(err),
+    retryInMs: state.retryDelayMs,
+  })
+  closeSubscription()
+  state.status = "failed"
+  state.retryTimer = setTimeout(() => {
+    state.retryTimer = undefined
+    follow()
+  }, state.retryDelayMs)
+  ;(state.retryTimer as { unref?: () => void }).unref?.()
+  state.retryDelayMs = Math.min(state.retryDelayMs * 2, MAX_RETRY_MS)
+}
+
+function closeSubscription(): void {
+  if (state.retryTimer !== undefined) clearTimeout(state.retryTimer)
+  state.retryTimer = undefined
+  try {
+    state.subscription?.unsubscribe()
+  } catch {
+    // best-effort
+  }
+  state.subscription = undefined
 }
 
 /** Close the liveQuery and reset the cache. */
 export function disposeTriggerSubscriptions(): void {
-  if (state.subscription) {
-    try {
-      state.subscription.unsubscribe()
-    } catch {
-      // best-effort
-    }
-    state.subscription = undefined
-  }
+  closeSubscription()
+  state.status = "idle"
   state.byKind = new Map()
+  state.reading = undefined
+  state.retryDelayMs = FIRST_RETRY_MS
+}
+
+/**
+ * Resolve once the index holds what is published, so that an empty match means
+ * "nobody". While the live query has no answer, this reads the deployments
+ * itself instead of waiting for one. Rejects when that read fails: the caller
+ * keeps its record and tries again.
+ */
+export async function ensureTriggerSubscriptions(): Promise<void> {
+  if (state.status === "ready") return
+  const reading: Promise<void> = (state.reading ??= readDeployedTriggerDefinitions()
+    .then((rows) => {
+      if (state.status === "ready") return
+      // The rows may be another account's by now.
+      if (state.reading !== reading) throw new Error("the trigger index was reset while loading")
+      rebuildIndex(rows)
+    })
+    .finally(() => {
+      if (state.reading === reading) state.reading = undefined
+    }))
+  await reading
 }
 
 /**
@@ -195,8 +302,9 @@ export interface TriggerMatchContext {
   sourceWorkflowId?: string
   /**
    * Outcome status — goal.completed sends the terminal goal status (e.g.
-   * "completed"); terminal.command sends "success" / "failure". Optional
-   * equality match against the node's `status` param.
+   * "completed"); terminal.command sends "success" / "failure", or "unknown"
+   * when the shell gave no exit code. Optional equality match against the
+   * node's `status` param.
    */
   status?: string
   /** Project id (terminal.command) — optional equality match. */
@@ -302,9 +410,33 @@ export interface TriggerMatchContext {
 }
 
 /**
+ * Why a trigger node does not take an event.
+ *
+ * `absent`: the event says nothing about what the node filters on.
+ * `different`: it names another value. `not-listed`: none of the listed ones.
+ * `not-contained`: the text lacks what the node looks for. `too-low`: under the
+ * node's minimum. `not-true`: the event lacks a property the node requires.
+ */
+export type TriggerMismatchCode =
+  "absent" | "different" | "not-listed" | "not-contained" | "too-low" | "not-true"
+
+export interface TriggerMismatch {
+  code: TriggerMismatchCode
+  /** The node param whose condition failed first. */
+  field: string
+}
+
+/** One published trigger node and what it does with an event. */
+export interface TriggerMatchExplanation {
+  trigger: SubscribedTrigger
+  /** The first condition that failed; `undefined` when the node takes the event. */
+  mismatch?: TriggerMismatch
+}
+
+/**
  * Return the list of triggers that match `kind + ctx`. Synchronous — reads
  * the in-memory cache. Returns an empty array when nothing matches or the
- * cache hasn't been populated yet.
+ * cache hasn't been populated yet (see `ensureTriggerSubscriptions`).
  */
 export function findMatchingWorkflows(
   kind: WorkflowNodeKind,
@@ -312,161 +444,135 @@ export function findMatchingWorkflows(
 ): SubscribedTrigger[] {
   const list = state.byKind.get(kind) ?? []
   if (list.length === 0) return []
-  return list.filter((entry) => matches(entry, ctx))
+  return list.filter((entry) => firstMismatch(entry.params, ctx) === undefined)
 }
 
-function matches(entry: SubscribedTrigger, ctx: TriggerMatchContext): boolean {
-  const p = entry.params
-  if (typeof p.adapterId === "string" && p.adapterId.length > 0) {
-    if (ctx.adapterId !== p.adapterId) return false
-  }
-  if (typeof p.conversationKey === "string" && p.conversationKey.length > 0) {
-    if (ctx.conversationKey !== p.conversationKey) return false
-  }
-  if (typeof p.characterId === "string" && p.characterId.length > 0) {
-    if (ctx.characterId !== p.characterId) return false
-  }
-  if (typeof p.sessionId === "string" && p.sessionId.length > 0) {
-    if (ctx.sessionId !== p.sessionId) return false
-  }
-  if (typeof p.goalId === "string" && p.goalId.length > 0) {
-    if (ctx.goalId !== p.goalId) return false
-  }
-  // workflow.completed: the node's `workflowId` param scopes to ONE source
-  // workflow; entries are partitioned per kind so this never collides with
-  // other kinds' params.
-  if (typeof p.workflowId === "string" && p.workflowId.length > 0) {
-    if (ctx.sourceWorkflowId !== p.workflowId) return false
-  }
-  if (typeof p.status === "string" && p.status.length > 0) {
-    if (ctx.status !== p.status) return false
-  }
-  if (typeof p.projectId === "string" && p.projectId.length > 0) {
-    if (ctx.projectId !== p.projectId) return false
-  }
-  if (typeof p.teamId === "string" && p.teamId.length > 0) {
-    if (ctx.teamId !== p.teamId) return false
-  }
-  if (Array.isArray(p.kinds) && p.kinds.length > 0) {
-    // Shared `kinds` filter shape — each trigger kind passes its own ctx
-    // field, and entries are already partitioned per trigger kind.
-    const eventKind =
+/** What every published trigger node of `kind` does with an event, and why. */
+export function explainTriggerMatches(
+  kind: WorkflowNodeKind,
+  ctx: TriggerMatchContext = {}
+): TriggerMatchExplanation[] {
+  return listSubscribedTriggers(kind).map((trigger) => {
+    const mismatch = firstMismatch(trigger.params, ctx)
+    return mismatch ? { trigger, mismatch } : { trigger }
+  })
+}
+
+/**
+ * Whether any published trigger listens to this kind of event at all, for a
+ * dispatcher that has to read a record before it can match.
+ *
+ * It takes only the event kind. The other filters would be asked about facts
+ * the record holds and the dispatcher has not read yet, and "not known" would
+ * count as "does not match".
+ */
+export function hasTriggerListener(kind: WorkflowNodeKind, eventKind?: string): boolean {
+  return listSubscribedTriggers(kind).some(
+    ({ params }) => listed("kinds", params.kinds, eventKind) === undefined
+  )
+}
+
+function equal(field: string, wanted: unknown, actual: unknown): TriggerMismatch | undefined {
+  if (typeof wanted !== "string" || wanted.length === 0 || actual === wanted) return undefined
+  return { code: actual === undefined ? "absent" : "different", field }
+}
+
+function listed(field: string, wanted: unknown, actual: unknown): TriggerMismatch | undefined {
+  if (!Array.isArray(wanted) || wanted.length === 0) return undefined
+  if (typeof actual !== "string") return { code: "absent", field }
+  return wanted.includes(actual) ? undefined : { code: "not-listed", field }
+}
+
+function contained(field: string, wanted: unknown, actual: unknown): TriggerMismatch | undefined {
+  if (typeof wanted !== "string" || wanted.length === 0) return undefined
+  if (typeof actual !== "string") return { code: "absent", field }
+  return actual.includes(wanted) ? undefined : { code: "not-contained", field }
+}
+
+function required(field: string, wanted: unknown, actual: unknown): TriggerMismatch | undefined {
+  return wanted === true && actual !== true ? { code: "not-true", field } : undefined
+}
+
+function atLeast(field: string, wanted: unknown, actual: unknown): TriggerMismatch | undefined {
+  if (typeof wanted !== "number") return undefined
+  if (typeof actual !== "number") return { code: "absent", field }
+  return actual < wanted ? { code: "too-low", field } : undefined
+}
+
+function startsWith(field: string, wanted: unknown, actual: unknown): TriggerMismatch | undefined {
+  if (typeof wanted !== "string" || wanted.length === 0) return undefined
+  if (typeof actual !== "string") return { code: "absent", field }
+  return actual.startsWith(wanted) ? undefined : { code: "not-contained", field }
+}
+
+function anyKeyword(field: string, wanted: unknown, actual: unknown): TriggerMismatch | undefined {
+  if (!Array.isArray(wanted) || wanted.length === 0) return undefined
+  if (typeof actual !== "string") return { code: "absent", field }
+  const text = actual.toLowerCase()
+  const hit = wanted.some(
+    (keyword) =>
+      typeof keyword === "string" && keyword.length > 0 && text.includes(keyword.toLowerCase())
+  )
+  return hit ? undefined : { code: "not-contained", field }
+}
+
+/**
+ * The matching rules. Every filter is optional and all of them must hold. The
+ * index is partitioned by trigger kind, so a param name two kinds share
+ * (`status`, `kinds`) is only ever asked about the kind being matched.
+ */
+function firstMismatch(
+  p: Record<string, unknown>,
+  ctx: TriggerMatchContext
+): TriggerMismatch | undefined {
+  return (
+    equal("adapterId", p.adapterId, ctx.adapterId) ??
+    equal("conversationKey", p.conversationKey, ctx.conversationKey) ??
+    equal("characterId", p.characterId, ctx.characterId) ??
+    equal("sessionId", p.sessionId, ctx.sessionId) ??
+    equal("goalId", p.goalId, ctx.goalId) ??
+    equal("workflowId", p.workflowId, ctx.sourceWorkflowId) ??
+    equal("status", p.status, ctx.status) ??
+    equal("projectId", p.projectId, ctx.projectId) ??
+    equal("teamId", p.teamId, ctx.teamId) ??
+    listed(
+      "kinds",
+      p.kinds,
       ctx.desktopEventKind ??
-      ctx.connectorSystemKind ??
-      ctx.issueEventKind ??
-      ctx.planEventKind ??
-      ctx.captureItemKind
-    if (typeof eventKind !== "string" || !p.kinds.includes(eventKind)) {
-      return false
-    }
-  }
-  if (typeof p.issueProjectId === "string" && p.issueProjectId.length > 0) {
-    if (ctx.issueProjectId !== p.issueProjectId) return false
-  }
-  if (typeof p.planId === "string" && p.planId.length > 0) {
-    if (ctx.planId !== p.planId) return false
-  }
-  if (typeof p.source === "string" && p.source.length > 0) {
-    if (ctx.planSource !== p.source) return false
-  }
-  if (typeof p.taskId === "string" && p.taskId.length > 0) {
-    if (ctx.taskId !== p.taskId) return false
-  }
-  if (Array.isArray(p.taskTypes) && p.taskTypes.length > 0) {
-    if (typeof ctx.taskType !== "string" || !p.taskTypes.includes(ctx.taskType)) return false
-  }
-  if (Array.isArray(p.terminalReasons) && p.terminalReasons.length > 0) {
-    if (typeof ctx.terminalReason !== "string" || !p.terminalReasons.includes(ctx.terminalReason)) {
-      return false
-    }
-  }
-  if (typeof p.sourceAppContains === "string" && p.sourceAppContains.length > 0) {
-    if (typeof ctx.sourceApp !== "string" || !ctx.sourceApp.includes(p.sourceAppContains)) {
-      return false
-    }
-  }
-  if (typeof p.urlHostContains === "string" && p.urlHostContains.length > 0) {
-    if (typeof ctx.urlHost !== "string" || !ctx.urlHost.includes(p.urlHostContains)) return false
-  }
-  if (p.enrichedOnly === true && ctx.hasEnrichment !== true) return false
-  if (Array.isArray(p.types) && p.types.length > 0) {
-    if (typeof ctx.memoryType !== "string" || !p.types.includes(ctx.memoryType)) return false
-  }
-  if (Array.isArray(p.scopes) && p.scopes.length > 0) {
-    if (typeof ctx.memoryScope !== "string" || !p.scopes.includes(ctx.memoryScope)) return false
-  }
-  if (Array.isArray(p.provenances) && p.provenances.length > 0) {
-    if (typeof ctx.memoryProvenance !== "string" || !p.provenances.includes(ctx.memoryProvenance)) {
-      return false
-    }
-  }
-  if (typeof p.minImportance === "number") {
-    if (typeof ctx.importance !== "number" || ctx.importance < p.minImportance) return false
-  }
-  if (typeof p.keyPrefix === "string" && p.keyPrefix.length > 0) {
-    if (typeof ctx.memoryKey !== "string" || !ctx.memoryKey.startsWith(p.keyPrefix)) return false
-  }
-  if (typeof p.agentId === "string" && p.agentId.length > 0) {
-    if (ctx.agentId !== p.agentId) return false
-  }
-  if (typeof p.commandContains === "string" && p.commandContains.length > 0) {
-    if (typeof ctx.command !== "string" || !ctx.command.includes(p.commandContains)) return false
-  }
-  // connector.inbound fine-grained filters (all optional).
-  if (Array.isArray(p.senderIds) && p.senderIds.length > 0) {
-    if (typeof ctx.senderId !== "string" || !p.senderIds.includes(ctx.senderId)) return false
-  }
-  if (Array.isArray(p.channelKinds) && p.channelKinds.length > 0) {
-    if (typeof ctx.channelKind !== "string" || !p.channelKinds.includes(ctx.channelKind)) {
-      return false
-    }
-  }
-  if (Array.isArray(p.keywords) && p.keywords.length > 0) {
-    const text = (ctx.plainText ?? "").toLowerCase()
-    const hit = p.keywords.some(
-      (k) => typeof k === "string" && k.length > 0 && text.includes(k.toLowerCase())
-    )
-    if (!hit) return false
-  }
-  if (p.requireMention === true && ctx.selfMentioned !== true) return false
-  if (p.targetSelfOnly === true && ctx.targetDeliveredByUs !== true) return false
-  if (typeof p.pluginId === "string" && p.pluginId.length > 0 && ctx.pluginId !== p.pluginId) {
-    return false
-  }
-  if (
-    typeof p.integrationId === "string" &&
-    p.integrationId.length > 0 &&
-    ctx.integrationId !== p.integrationId
-  ) {
-    return false
-  }
-  // The stored node param keeps its wire name; it filters on the integration account.
-  const integrationAccountFilter = p.accountId
-  if (
-    typeof integrationAccountFilter === "string" &&
-    integrationAccountFilter.length > 0 &&
-    ctx.integrationAccountId !== integrationAccountFilter
-  ) {
-    return false
-  }
-  if (Array.isArray(p.eventTypes) && p.eventTypes.length > 0) {
-    if (typeof ctx.eventType !== "string" || !p.eventTypes.includes(ctx.eventType)) return false
-  }
-  if (
-    typeof p.resourceKind === "string" &&
-    p.resourceKind.length > 0 &&
-    ctx.resourceKind !== p.resourceKind
-  ) {
-    return false
-  }
-  if (
-    typeof p.resourceId === "string" &&
-    p.resourceId.length > 0 &&
-    ctx.resourceId !== p.resourceId
-  ) {
-    return false
-  }
-  return true
+        ctx.connectorSystemKind ??
+        ctx.issueEventKind ??
+        ctx.planEventKind ??
+        ctx.captureItemKind
+    ) ??
+    equal("issueProjectId", p.issueProjectId, ctx.issueProjectId) ??
+    equal("planId", p.planId, ctx.planId) ??
+    equal("source", p.source, ctx.planSource) ??
+    equal("taskId", p.taskId, ctx.taskId) ??
+    listed("taskTypes", p.taskTypes, ctx.taskType) ??
+    listed("terminalReasons", p.terminalReasons, ctx.terminalReason) ??
+    contained("sourceAppContains", p.sourceAppContains, ctx.sourceApp) ??
+    contained("urlHostContains", p.urlHostContains, ctx.urlHost) ??
+    required("enrichedOnly", p.enrichedOnly, ctx.hasEnrichment) ??
+    listed("types", p.types, ctx.memoryType) ??
+    listed("scopes", p.scopes, ctx.memoryScope) ??
+    listed("provenances", p.provenances, ctx.memoryProvenance) ??
+    atLeast("minImportance", p.minImportance, ctx.importance) ??
+    startsWith("keyPrefix", p.keyPrefix, ctx.memoryKey) ??
+    equal("agentId", p.agentId, ctx.agentId) ??
+    contained("commandContains", p.commandContains, ctx.command) ??
+    listed("senderIds", p.senderIds, ctx.senderId) ??
+    listed("channelKinds", p.channelKinds, ctx.channelKind) ??
+    anyKeyword("keywords", p.keywords, ctx.plainText) ??
+    required("requireMention", p.requireMention, ctx.selfMentioned) ??
+    required("targetSelfOnly", p.targetSelfOnly, ctx.targetDeliveredByUs) ??
+    equal("pluginId", p.pluginId, ctx.pluginId) ??
+    equal("integrationId", p.integrationId, ctx.integrationId) ??
+    // The stored param keeps its wire name; it filters on the integration account.
+    equal("accountId", p.accountId, ctx.integrationAccountId) ??
+    listed("eventTypes", p.eventTypes, ctx.eventType) ??
+    equal("resourceKind", p.resourceKind, ctx.resourceKind) ??
+    equal("resourceId", p.resourceId, ctx.resourceId)
+  )
 }
 
 /**
@@ -476,6 +582,7 @@ function matches(entry: SubscribedTrigger, ctx: TriggerMatchContext): boolean {
 export function _seedTriggerSubscriptionsForTest(
   rows: ReadonlyArray<Pick<VisualWorkflow, "id" | "nodes" | "isTemplate" | "isBuiltIn">>
 ): void {
+  state.status = "ready"
   rebuildIndex(rows.map((row) => ({ workflowId: row.id, definition: row })))
 }
 

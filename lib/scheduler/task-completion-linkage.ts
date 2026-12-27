@@ -15,14 +15,14 @@
  *    never hears it.
  *  - `notifyTaskEvent` is opt-in per task.
  *
- * Self-trigger is refused structurally rather than left to a cooldown: a
- * `workflow`-type task names the workflow it runs in its own payload, so a
- * workflow listening for its own scheduled run is decidable from data already
- * in hand and is rejected outright, the way `workflow-completion-fanout` does.
+ * A `workflow`-type task names the workflow it runs in its own payload, and a
+ * workflow that runs a task from a step reports that (`event-cause.ts`). Either
+ * way the workflow is behind the outcome and is not started by it.
  */
 
 import { loggers } from "@cognia/logging"
 import type { ScheduledTask, TaskExecution } from "@/types/scheduler"
+import { taskSubject, workflowsActingOn } from "@/lib/workflow/runtime/event-cause"
 import {
   createFanOutState,
   fanOutTrigger,
@@ -55,9 +55,12 @@ export async function dispatchScheduledTaskSettled(
 ): Promise<void> {
   try {
     const selfWorkflowId = task.type === "workflow" ? workflowIdOfTask(task) : undefined
+    const causedBy = new Set(workflowsActingOn(taskSubject(task.id), Date.now()))
+    if (selfWorkflowId) causedBy.add(selfWorkflowId)
     await fanOutTrigger({
       state: fanOutState(),
       kind: "trigger.scheduler.taskCompleted",
+      eventId: execution.id,
       match: {
         taskId: task.id,
         taskType: task.type,
@@ -81,10 +84,7 @@ export async function dispatchScheduledTaskSettled(
         startedAt: execution.startedAt?.getTime?.() ?? null,
         completedAt: execution.completedAt?.getTime?.() ?? null,
       },
-      // A workflow-type task that runs workflow W, fanning out to W, is an
-      // unconditional loop. Rejected outright rather than narrowed.
-      reject: (workflowId) =>
-        selfWorkflowId === workflowId ? "this task runs that workflow" : null,
+      causedBy,
     })
   } catch (error) {
     log.warn("task-completion-linkage: fan-out failed", {
@@ -93,7 +93,7 @@ export async function dispatchScheduledTaskSettled(
   }
 }
 
-/** Test-only: drop the shared cooldown and in-flight state. */
+/** Test-only: drop the shared cooldown state. */
 export function __resetTaskCompletionLinkageForTesting(): void {
   state = null
 }

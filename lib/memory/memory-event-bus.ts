@@ -45,6 +45,8 @@ export interface MemoryWrittenEvent {
   /** The author's dedupe slug, which is a chosen key and not extracted text. */
   key?: string
   at: number
+  /** The session the memory was captured in. */
+  sourceSessionId?: string
   origin?: MemoryWriteOrigin
 }
 

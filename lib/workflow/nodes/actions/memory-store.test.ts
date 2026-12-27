@@ -156,6 +156,7 @@ describe("runMemoryStore", () => {
       importance: 9,
       provenance: "explicit",
       piiGate: "block",
+      writeOrigin: { workflowId: "wf1", runId: "run1", chainDepth: 0 },
     })
   })
 

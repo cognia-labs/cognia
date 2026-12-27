@@ -8,13 +8,14 @@ import type {
   PlanStatus,
   PlanStepStatus,
 } from "@cognia/plugin-contract/types/agent/plan"
+import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
 import { registerNodeExecutor } from "../registry"
 import { getPlanRuntime } from "@/lib/agent/plan/runtime"
 import { buildPlanRepairClient } from "@/lib/agent/plan/repair-client"
 import { planIdOfPlanWorkflowId } from "@/lib/agent/plan/synthesize-workflow"
 import { listAllPlans, listPlanEvents } from "@/lib/db/plans"
 import { workflowExecutionRunId } from "@/lib/execution/workflow-bridge"
-import { notePlanCreatedByWorkflow } from "@/lib/workflow/runtime/plan-event-trigger"
+import { noteActedOn, planSubject, whileActingOn } from "@/lib/workflow/runtime/event-cause"
 import { getSession } from "@/lib/db/sessions"
 import { buildRendererLlmClient } from "@/lib/ai/renderer-llm-client"
 import { sessionWorkspaceId } from "@/lib/workspace/session-workspace"
@@ -37,6 +38,19 @@ import {
   requirePlanSessionId,
   toWorkflowPlan,
 } from "../shared/executor-support"
+
+/**
+ * Change a plan on behalf of the running workflow. The entries this writes
+ * name no author, so `trigger.plan.event` learns from here which workflow they
+ * must not start again.
+ */
+function changePlan<T>(
+  ctx: Pick<StepExecutionContext, "workflowId">,
+  planId: string,
+  act: () => Promise<T>
+): Promise<T> {
+  return whileActingOn(planSubject(planId), ctx.workflowId, act)
+}
 
 // ── action.plan.* ─────────────────────────────────────────────────────────
 registerNodeExecutor({
@@ -73,10 +87,9 @@ registerNodeExecutor({
       ...(parsePlanConfig(params) ? { config: parsePlanConfig(params) } : {}),
       ...(parsePlanMetadata(params) ? { metadata: parsePlanMetadata(params) } : {}),
     }
+    const startedAt = Date.now()
     const plan = await getPlanRuntime().createPlan(input)
-    // A workflow triggered on plan events must not react to the plan its own
-    // run just created (the `trigger.plan.event` self-rejection).
-    if (ctx.workflowId) notePlanCreatedByWorkflow(ctx.workflowId, plan.id)
+    noteActedOn(planSubject(plan.id), ctx.workflowId, startedAt)
     return { output: { planId: plan.id, plan: toWorkflowPlan(plan) } }
   },
 })
@@ -164,7 +177,9 @@ registerNodeExecutor({
     if (Object.keys(patch).length === 0) {
       throw nonRetryable("action.plan.updateDraft requires at least one patch field")
     }
-    const plan = await getPlanRuntime().updatePlanDraft(planId, patch)
+    const plan = await changePlan(ctx, planId, () =>
+      getPlanRuntime().updatePlanDraft(planId, patch)
+    )
     return { output: { planId, changed: plan !== null, plan: toWorkflowPlan(plan) } }
   },
 })
@@ -174,7 +189,7 @@ registerNodeExecutor({
   typeVersion: 1,
   execute: async (ctx) => {
     const planId = requirePlanId(ctx, "action.plan.approve")
-    const plan = await getPlanRuntime().approvePlan(planId)
+    const plan = await changePlan(ctx, planId, () => getPlanRuntime().approvePlan(planId))
     return { output: { planId, changed: plan !== null, plan: toWorkflowPlan(plan) } }
   },
 })
@@ -188,7 +203,9 @@ registerNodeExecutor({
   execute: async (ctx) => {
     const params = ctx.params as { feedback?: string }
     const planId = requirePlanId(ctx, "action.plan.reject")
-    const plan = await getPlanRuntime().rejectPlan(planId, params.feedback)
+    const plan = await changePlan(ctx, planId, () =>
+      getPlanRuntime().rejectPlan(planId, params.feedback)
+    )
     return {
       output: {
         planId,
@@ -227,18 +244,20 @@ registerNodeExecutor({
     if (!client) {
       throw nonRetryable("action.plan.refine requires a configured planner model")
     }
-    const refined = await getPlanRuntime().refinePlan(
-      {
-        planId,
-        refinementType: normalizePlanRefinementType(params.refinementType),
-        trigger: normalizePlanRefinementTrigger(params.trigger),
-        ...(params.failedStepId?.trim() ? { failedStepId: params.failedStepId.trim() } : {}),
-        ...(params.customInstructions?.trim()
-          ? { customInstructions: params.customInstructions.trim() }
-          : {}),
-      },
-      client,
-      { signal: ctx.signal }
+    const refined = await changePlan(ctx, planId, () =>
+      getPlanRuntime().refinePlan(
+        {
+          planId,
+          refinementType: normalizePlanRefinementType(params.refinementType),
+          trigger: normalizePlanRefinementTrigger(params.trigger),
+          ...(params.failedStepId?.trim() ? { failedStepId: params.failedStepId.trim() } : {}),
+          ...(params.customInstructions?.trim()
+            ? { customInstructions: params.customInstructions.trim() }
+            : {}),
+        },
+        client,
+        { signal: ctx.signal }
+      )
     )
     return {
       output: {
@@ -255,7 +274,7 @@ registerNodeExecutor({
   typeVersion: 1,
   execute: async (ctx) => {
     const planId = requirePlanId(ctx, "action.plan.pause")
-    const plan = await getPlanRuntime().pausePlan(planId)
+    const plan = await changePlan(ctx, planId, () => getPlanRuntime().pausePlan(planId))
     return { output: { planId, changed: plan !== null, plan: toWorkflowPlan(plan) } }
   },
 })
@@ -265,7 +284,7 @@ registerNodeExecutor({
   typeVersion: 1,
   execute: async (ctx) => {
     const planId = requirePlanId(ctx, "action.plan.resume")
-    const plan = await getPlanRuntime().resumePlan(planId)
+    const plan = await changePlan(ctx, planId, () => getPlanRuntime().resumePlan(planId))
     return { output: { planId, changed: plan !== null, plan: toWorkflowPlan(plan) } }
   },
 })
@@ -275,7 +294,7 @@ registerNodeExecutor({
   typeVersion: 1,
   execute: async (ctx) => {
     const planId = requirePlanId(ctx, "action.plan.cancel")
-    const plan = await getPlanRuntime().cancelPlan(planId)
+    const plan = await changePlan(ctx, planId, () => getPlanRuntime().cancelPlan(planId))
     return { output: { planId, changed: plan !== null, plan: toWorkflowPlan(plan) } }
   },
 })
@@ -300,11 +319,13 @@ registerNodeExecutor({
     const runtime = getPlanRuntime()
     const plan = await runtime.getPlan(planId)
     const client = await buildPlanRepairClient(plan, "workflow-plan-repair", ctx.projectId)
-    const result = await runtime.runPlan(planId, {
-      signal: ctx.signal,
-      callerRunId: workflowExecutionRunId(ctx.runId),
-      ...(client ? { client } : {}),
-    })
+    const result = await changePlan(ctx, planId, () =>
+      runtime.runPlan(planId, {
+        signal: ctx.signal,
+        callerRunId: workflowExecutionRunId(ctx.runId),
+        ...(client ? { client } : {}),
+      })
+    )
     if (!result) throw nonRetryable(`action.plan.run: plan ${planId} not found`)
     return { output: { planId, status: result.status, result: result.output } }
   },
@@ -328,7 +349,9 @@ registerNodeExecutor({
     if (!stepId) throw nonRetryable("action.plan.setStepStatus requires 'stepId'")
     const status = normalizePlanStepStatus(params.status)
     const patch = buildPlanStepPatch(params)
-    const plan = await getPlanRuntime().setStepStatus(planId, stepId, status, patch)
+    const plan = await changePlan(ctx, planId, () =>
+      getPlanRuntime().setStepStatus(planId, stepId, status, patch)
+    )
     return {
       output: { planId, stepId, status, changed: plan !== null, plan: toWorkflowPlan(plan) },
     }

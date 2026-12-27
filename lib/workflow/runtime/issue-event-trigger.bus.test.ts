@@ -7,7 +7,9 @@
  * 2026-11-05 §5).
  */
 
-const dispatchTrigger = jest.fn().mockResolvedValue(undefined)
+const dispatchTrigger = jest
+  .fn()
+  .mockResolvedValue({ kind: "admitted", receipt: { kind: "run", runId: "r1" } })
 jest.mock("./trigger-bridge", () => ({
   dispatchTrigger: (args: unknown) => dispatchTrigger(args),
 }))

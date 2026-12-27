@@ -92,12 +92,12 @@ export type MemoryCreateInput = Omit<
   /** Defaults to `false`. */
   pinned?: boolean
   /**
-   * Who asked for this write, for the memory-written trigger's self-rejection.
+   * The workflow run that made this write, so that `trigger.memory.written`
+   * does not start that workflow again. A write with a `sourceSessionId` can
+   * leave it out: an agent step's session leads back to its run.
    *
    * Event-only: `createMemory` reads it for the bus and never persists it, so
-   * this costs no column and no schema version. Without it a workflow that
-   * writes a memory would re-trigger itself through any write that lands after
-   * its own run window closed, which the in-flight guard cannot see.
+   * this costs no column and no schema version.
    */
   writeOrigin?: import("@/lib/memory/memory-event-bus").MemoryWriteOrigin
 }
@@ -136,6 +136,7 @@ export async function createMemory(
           ...(row.agentId ? { agentId: row.agentId } : {}),
           ...(row.key ? { key: row.key } : {}),
           at: now,
+          ...(row.sourceSessionId ? { sourceSessionId: row.sourceSessionId } : {}),
           ...(input.writeOrigin ? { origin: input.writeOrigin } : {}),
         })
       )

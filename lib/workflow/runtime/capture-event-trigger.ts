@@ -15,8 +15,9 @@
  *    which is where tracking identifiers live), ride only through
  *    `gateModelText`, which omits when unsafe and fails closed when the gate
  *    itself cannot load.
- *  - the text and the enriched markdown ride only when the node asks for them,
- *    and still through the same gate. The default is off.
+ *  - the text and the enriched markdown ride only to the nodes that ask for
+ *    them, and still through the same gate. The default is off, and what one
+ *    node asks for never reaches another.
  *
  * A workflow that needs the full content reads it downstream by `captureId`,
  * which re-enters the normal read path rather than smuggling clipboard text
@@ -64,14 +65,10 @@ async function onCapturePersisted(event: CapturePersistedEvent): Promise<void> {
   const s = state
   if (!s || !s.active) return
   try {
-    const { findMatchingWorkflows } = await import("./trigger-subscriptions")
-    // One read per event, and only after at least one workflow subscribed the
-    // kind at all. Reading a captured item is reading the user's clipboard.
-    if (
-      findMatchingWorkflows("trigger.capture.item", { captureItemKind: event.kind }).length === 0
-    ) {
-      return
-    }
+    const { hasTriggerListener } = await import("./trigger-subscriptions")
+    // Reading a captured item is reading the user's clipboard, so not before
+    // somebody listens for this kind of capture.
+    if (!hasTriggerListener("trigger.capture.item", event.kind)) return
 
     const { getCapturedItem } = await import("@/lib/db/captured-items")
     const item = await getCapturedItem(event.captureId)
@@ -81,44 +78,33 @@ async function onCapturePersisted(event: CapturePersistedEvent): Promise<void> {
       gateModelText(item.sourceApp, 120),
       gateModelText(urlHostOf(item.sourceUrl), 253),
     ])
+    const hasEnrichment = item.enrichment !== undefined
 
-    const matches = findMatchingWorkflows("trigger.capture.item", {
-      captureItemKind: item.kind,
-      sourceApp,
-      urlHost,
-      hasEnrichment: item.enrichment !== undefined,
-    })
-    if (matches.length === 0) return
-
-    // `includeText` is per-node and off by default, so the decision to carry
-    // clipboard content is one an author makes deliberately, once, in the open.
-    const wantsText = matches.some((match) => match.params.includeText === true)
-    const [text, markdown] = wantsText
-      ? await Promise.all([
-          gateModelText(item.text, MAX_GATED_TEXT_CHARS),
-          gateModelText(item.enrichment?.markdown, MAX_GATED_TEXT_CHARS),
-        ])
-      : [undefined, undefined]
+    const facts = {
+      captureId: item.id,
+      kind: item.kind,
+      capturedAt: item.capturedAt,
+      hasEnrichment,
+      ...(sourceApp ? { sourceApp } : {}),
+      ...(urlHost ? { urlHost } : {}),
+    }
+    let content: Promise<{ text?: string; markdown?: string }> | undefined
+    const gatedContent = () =>
+      (content ??= Promise.all([
+        gateModelText(item.text, MAX_GATED_TEXT_CHARS),
+        gateModelText(item.enrichment?.markdown, MAX_GATED_TEXT_CHARS),
+      ]).then(([text, markdown]) => ({
+        ...(text ? { text } : {}),
+        ...(markdown ? { markdown } : {}),
+      })))
 
     await fanOutTrigger({
       state: s,
       kind: "trigger.capture.item",
-      match: {
-        captureItemKind: item.kind,
-        sourceApp,
-        urlHost,
-        hasEnrichment: item.enrichment !== undefined,
-      },
-      payload: {
-        captureId: item.id,
-        kind: item.kind,
-        capturedAt: item.capturedAt,
-        hasEnrichment: item.enrichment !== undefined,
-        ...(sourceApp ? { sourceApp } : {}),
-        ...(urlHost ? { urlHost } : {}),
-        ...(text ? { text } : {}),
-        ...(markdown ? { markdown } : {}),
-      },
+      eventId: item.id,
+      match: { captureItemKind: item.kind, sourceApp, urlHost, hasEnrichment },
+      payload: async ({ params }) =>
+        params.includeText === true ? { ...facts, ...(await gatedContent()) } : facts,
     })
   } catch (error) {
     log.warn("capture-event-trigger: dispatch failed", {

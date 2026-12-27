@@ -116,6 +116,25 @@ describe("buildAutoExtractionDeps", () => {
     expect(await buildAutoExtractionDeps(params, cfg())).toBeNull()
   })
 
+  it("publishes a consolidated write with the origin it was asked for", async () => {
+    let captured: ConsolidateDeps | undefined
+    mockConsolidate.mockImplementation(async (_input, deps: ConsolidateDeps) => {
+      captured = deps
+      return { applied: [] }
+    })
+    const writeOrigin = { workflowId: "wf1", runId: "run1" }
+    const deps = await buildAutoExtractionDeps({ ...params, writeOrigin }, cfg())
+    await deps!.consolidate({ candidates: [], scope: "global", provenance: "system" })
+    await captured!.persist({
+      scope: "global",
+      type: "semantic",
+      text: "fact",
+      importance: 6,
+      provenance: "system",
+    })
+    expect(mockCreateMemory).toHaveBeenCalledWith(expect.objectContaining({ writeOrigin }))
+  })
+
   it("wires extract to the extractor with the client", async () => {
     mockExtractMemories.mockResolvedValue([{ type: "semantic", text: "x", importance: 5 }])
     const deps = await buildAutoExtractionDeps(params, cfg())

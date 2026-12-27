@@ -102,6 +102,7 @@ export default defineHostModule({
     "lib/workflow/runtime/companion-run-events.ts",
     "lib/workflow/runtime/concurrency-controller.ts",
     "lib/workflow/runtime/egress-guard.ts",
+    "lib/workflow/runtime/event-cause.ts",
     "lib/workflow/runtime/event-log.ts",
     "lib/workflow/runtime/execution-authority.ts",
     "lib/workflow/runtime/model-preference-controller.ts",

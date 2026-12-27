@@ -15,6 +15,7 @@
 import { assertPersonalSink } from "@/lib/execution/personal-sink"
 import { registerNodeExecutor } from "../registry"
 import { nonRetryable } from "../shared/executor-support"
+import { workflowIssueActorId } from "@/lib/workflow/runtime/event-cause"
 import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
 import {
   applyIssueAction,
@@ -40,7 +41,7 @@ import {
 
 /** The actor stamped on everything a workflow writes. */
 export function workflowIssueActor(ctx: Pick<StepExecutionContext, "workflowId">): IssueActor {
-  return { kind: "agent", id: `workflow:${ctx.workflowId}`, label: "Workflow" }
+  return { kind: "agent", id: workflowIssueActorId(ctx.workflowId), label: "Workflow" }
 }
 
 function requireIssueRef(params: Record<string, unknown>, kind: string): string {

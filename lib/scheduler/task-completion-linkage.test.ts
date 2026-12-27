@@ -3,12 +3,16 @@
  */
 import "fake-indexeddb/auto"
 
-const dispatchTrigger = jest.fn(async (_i: unknown) => undefined)
+const dispatchTrigger = jest.fn(async (_i: unknown) => ({
+  kind: "admitted",
+  receipt: { kind: "run", runId: "r1" },
+}))
 jest.mock("@/lib/workflow/runtime/trigger-bridge", () => ({
   dispatchTrigger: (i: unknown) => dispatchTrigger(i),
 }))
 
 import { _seedTriggerSubscriptionsForTest } from "@/lib/workflow/runtime/trigger-subscriptions"
+import { taskSubject, whileActingOn } from "@/lib/workflow/runtime/event-cause"
 import {
   __resetTaskCompletionLinkageForTesting,
   dispatchScheduledTaskSettled,
@@ -127,4 +131,15 @@ it("never lets one workflow's failure block another", async () => {
   dispatchTrigger.mockRejectedValueOnce(new Error("wfA is broken"))
   await expect(dispatchScheduledTaskSettled(task(), execution())).resolves.toBeUndefined()
   expect(dispatchTrigger).toHaveBeenCalledTimes(2)
+})
+
+it("does not start the workflow whose step ran the task", async () => {
+  seedWorkflow({})
+  await whileActingOn(taskSubject("task_1"), "wf1", () =>
+    dispatchScheduledTaskSettled(task(), execution())
+  )
+  expect(dispatchTrigger).not.toHaveBeenCalled()
+
+  await dispatchScheduledTaskSettled(task({ id: "task_2" }), execution({ taskId: "task_2" }))
+  expect(dispatchTrigger).toHaveBeenCalledTimes(1)
 })

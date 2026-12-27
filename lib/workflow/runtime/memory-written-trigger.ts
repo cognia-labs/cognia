@@ -8,22 +8,16 @@
  * it, and the consolidator's `ADD` op reaches it through the same extraction
  * writer it uses as its `persist` dependency.
  *
- * Self-feed protection has two independent legs, because neither alone is
- * enough:
- *
- *  1. The run-window drop. `dispatchTrigger` awaits the whole run, so every
- *     memory written *during* a run this trigger started is dropped by the
- *     in-flight guard, whichever surface wrote it. This leg does not require
- *     the writer to cooperate or even to be enumerable.
- *  2. Origin self-rejection, for the write a run *queued* that lands after it
- *     ended (the memory job worker draining an extraction job). The origin
- *     rides the event only, so it costs no column.
+ * A memory a workflow's run wrote never starts that workflow again. The write
+ * carries its origin when the `action.memory.store` node made it; a memory an
+ * agent step captured is traced back to the run from its session.
  *
  * The payload never carries `text`. See the bus module for why.
  */
 
 import { loggers } from "@cognia/logging"
 import type { MemoryWrittenEvent } from "@/lib/memory/memory-event-bus"
+import { workflowBehind } from "./event-cause"
 import {
   createFanOutState,
   disposeFanOut,
@@ -39,9 +33,13 @@ async function onMemoryWritten(event: MemoryWrittenEvent): Promise<void> {
   const s = state
   if (!s || !s.active) return
   try {
+    const { hasTriggerListener } = await import("./trigger-subscriptions")
+    if (!hasTriggerListener("trigger.memory.written")) return
+    const origin = event.origin ?? (await workflowBehind({ sessionId: event.sourceSessionId }))
     await fanOutTrigger({
       state: s,
       kind: "trigger.memory.written",
+      eventId: event.memoryId,
       match: {
         memoryType: event.type,
         memoryScope: event.scope,
@@ -64,10 +62,9 @@ async function onMemoryWritten(event: MemoryWrittenEvent): Promise<void> {
         agentId: event.agentId,
         key: event.key,
         at: event.at,
-        chainDepth: event.origin?.chainDepth ?? 0,
       },
-      reject: (workflowId) =>
-        event.origin?.workflowId === workflowId ? "it wrote this memory" : null,
+      ...(origin?.workflowId ? { causedBy: new Set([origin.workflowId]) } : {}),
+      chainDepth: origin?.chainDepth ?? 0,
     })
   } catch (error) {
     log.warn("memory-written-trigger: dispatch failed", {

@@ -10,10 +10,15 @@
  * append, so a plan that finished in a chat turn is indistinguishable from one
  * that finished under the orchestrator, which is the contract the plan runtime
  * states for itself.
+ *
+ * A plan entry names no author. The plan nodes report which plan they are
+ * working on (`event-cause.ts`), and an entry written meanwhile never starts
+ * the workflow that is at it.
  */
 
 import { loggers } from "@cognia/logging"
 import type { PlanEvent } from "@cognia/plugin-contract/types/agent/plan"
+import { planSubject, workflowsActingOn } from "./event-cause"
 import {
   createFanOutState,
   disposeFanOut,
@@ -25,14 +30,12 @@ const log = loggers.scheduler
 
 let state: TriggerFanOutState | null = null
 
-/** Plans this runner's own dispatches created, so it cannot chase itself. */
-const dispatchedPlans = new Map<string, number>()
-const SELF_PLAN_WINDOW_MS = 30_000
-
 async function onPlanEvent(event: PlanEvent): Promise<void> {
   const s = state
   if (!s || !s.active) return
   try {
+    const { hasTriggerListener } = await import("./trigger-subscriptions")
+    if (!hasTriggerListener("trigger.plan.event", event.kind)) return
     const { getPlan } = await import("@/lib/db/plans")
     const plan = await getPlan(event.planId)
 
@@ -58,6 +61,7 @@ async function onPlanEvent(event: PlanEvent): Promise<void> {
     await fanOutTrigger({
       state: s,
       kind: "trigger.plan.event",
+      eventId: event.id,
       match: {
         planEventKind: event.kind,
         planId: event.planId,
@@ -67,26 +71,13 @@ async function onPlanEvent(event: PlanEvent): Promise<void> {
         planSource: plan?.source,
       },
       payload,
-      // A workflow whose own dispatch minted this plan must not react to it.
-      // The cooldown only narrows that window, so this closes it outright.
-      reject: (workflowId) => {
-        const stamped = dispatchedPlans.get(`${workflowId}::${event.planId}`)
-        if (stamped === undefined) return null
-        return s.now() - stamped < SELF_PLAN_WINDOW_MS ? "it created this plan" : null
-      },
+      causedBy: workflowsActingOn(planSubject(event.planId), event.ts),
     })
   } catch (error) {
     log.warn("plan-event-trigger: dispatch failed", {
       error: error instanceof Error ? error.message : String(error),
     })
   }
-}
-
-/** Record that a workflow's run created a plan, for the self-rejection above. */
-export function notePlanCreatedByWorkflow(workflowId: string, planId: string): void {
-  const s = state
-  if (!s) return
-  dispatchedPlans.set(`${workflowId}::${planId}`, s.now())
 }
 
 export function initPlanEventTrigger(deps: { now?: () => number } = {}): void {
@@ -109,7 +100,6 @@ export function initPlanEventTrigger(deps: { now?: () => number } = {}): void {
 export function disposePlanEventTrigger(): void {
   disposeFanOut(state)
   state = null
-  dispatchedPlans.clear()
 }
 
 /** Test-only: drive one event through the runner without the live bus. */

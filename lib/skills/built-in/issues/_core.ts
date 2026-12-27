@@ -84,16 +84,32 @@ export async function resolveWorkspaceId(
 /**
  * Who the trail should say did this.
  *
+ * An agent step of a workflow has no character of its own and writes as that
+ * workflow, like the workflow's issue nodes do; the issue trigger reads the
+ * actor to not start the workflow on its own writes.
+ *
  * Falls back to an id-less agent rather than to a human: a skill call is an
  * agent acting even when the character behind it cannot be resolved, and
  * naming the wrong kind is worse than naming no id.
  */
 export async function resolveIssueActor(
-  ctx: Pick<BuiltInSkillContext, "sessionId" | "characterId">
+  ctx: Pick<BuiltInSkillContext, "sessionId" | "characterId" | "executionRunId">
 ): Promise<IssueActor> {
   const characterId =
     ctx.characterId ?? (await sessionField(ctx.sessionId, (session) => session.characterId))
-  if (!characterId) return { kind: "agent" }
+  if (!characterId) {
+    try {
+      const { workflowBehind, workflowIssueActorId } =
+        await import("@/lib/workflow/runtime/event-cause")
+      const cause = await workflowBehind(ctx)
+      if (cause) {
+        return { kind: "agent", id: workflowIssueActorId(cause.workflowId), label: "Workflow" }
+      }
+    } catch {
+      // No run history on this host: the agent stays unnamed.
+    }
+    return { kind: "agent" }
+  }
   try {
     const { resolveCharacterById } = await import("@/lib/db/characters")
     const character = await resolveCharacterById(characterId)

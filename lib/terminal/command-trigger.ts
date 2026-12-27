@@ -31,6 +31,16 @@ export interface TerminalCommandEndEvent {
   endedAt: number
 }
 
+/**
+ * How a command ended. A shell may report the end without an exit code
+ * (OSC 633 leaves it optional): that is `unknown`, which is neither a success
+ * nor a failure, so a trigger that filters on either does not fire.
+ */
+function commandStatus(exitCode: number | null): "success" | "failure" | "unknown" {
+  if (exitCode === null) return "unknown"
+  return exitCode === 0 ? "success" : "failure"
+}
+
 /** Fan a finished dock command out to subscribed workflows. */
 export async function dispatchTerminalCommandTriggers(
   event: TerminalCommandEndEvent
@@ -54,7 +64,7 @@ export async function dispatchTerminalCommandTriggers(
 
     // Gate 3 — PII red-line on the command text.
     const safeCommand = hasNoLeakingPii(command) ? command : ""
-    const status = event.exitCode === 0 ? "success" : "failure"
+    const status = commandStatus(event.exitCode)
 
     const matches = findMatchingWorkflows("trigger.terminal.command", {
       sessionId: event.sessionId,

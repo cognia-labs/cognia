@@ -27,6 +27,7 @@ import type {
 } from "@cognia/plugin-contract/types/workflow/visual"
 import { loggers } from "@cognia/logging"
 import { loadPort } from "@/lib/modules/ports"
+import { chainDepthOfPayload } from "./event-cause"
 import type { BotEventProvenanceV1 } from "@cognia/plugin-contract/types/bot/event"
 
 const log = loggers.scheduler
@@ -40,10 +41,7 @@ export const MAX_WORKFLOW_CHAIN_DEPTH = 10
  * (the emitter stamped `chainDepth: N` onto that trigger's payload).
  */
 export function chainDepthOf(trigger: TriggerEvent): number {
-  if (trigger.kind !== "trigger.workflow.completed") return 0
-  const payload = trigger.payload as { chainDepth?: unknown } | null | undefined
-  const depth = typeof payload?.chainDepth === "number" ? payload.chainDepth : 0
-  return Number.isFinite(depth) && depth > 0 ? Math.floor(depth) : 0
+  return trigger.kind === "trigger.workflow.completed" ? chainDepthOfPayload(trigger.payload) : 0
 }
 
 /** Payload delivered to the chained workflow as `$trigger.payload`. */

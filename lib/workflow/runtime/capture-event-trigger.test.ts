@@ -6,7 +6,10 @@
  * `persistCapture` through to a dispatched run lives in the sibling
  * `.live.test.ts`.
  */
-const dispatchTrigger = jest.fn(async (_i: unknown) => undefined)
+const dispatchTrigger = jest.fn(async (_i: unknown) => ({
+  kind: "admitted",
+  receipt: { kind: "run", runId: "r1" },
+}))
 jest.mock("./trigger-bridge", () => ({ dispatchTrigger: (i: unknown) => dispatchTrigger(i) }))
 
 const findMatchingWorkflows = jest.fn((_k: string, _c: unknown) => [
@@ -14,6 +17,7 @@ const findMatchingWorkflows = jest.fn((_k: string, _c: unknown) => [
 ])
 jest.mock("./trigger-subscriptions", () => ({
   findMatchingWorkflows: (k: string, c: unknown) => findMatchingWorkflows(k, c),
+  hasTriggerListener: () => findMatchingWorkflows("", {}).length > 0,
 }))
 
 const getCapturedItem = jest.fn(async (_id: string): Promise<unknown> => ({

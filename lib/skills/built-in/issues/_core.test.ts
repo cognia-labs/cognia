@@ -28,6 +28,7 @@ import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { createIssueProject } from "@/lib/db/issue-projects"
 import { createIssue, getIssue } from "@/lib/db/issues"
 import { claimIssueRun } from "@/lib/db/issue-runs"
+import { getDb } from "@/lib/db/schema"
 import {
   applyIssueAction,
   describeOutcome,
@@ -101,6 +102,21 @@ describe("resolveIssueActor", () => {
     // Naming the wrong KIND is worse than naming no id: `human` would put a
     // person's name on something a model did.
     expect(await resolveIssueActor(CTX)).toEqual({ kind: "agent" })
+  })
+
+  it("writes as the workflow when an agent step has no character", async () => {
+    await getDb().workflowRuns.put({ id: "run_1", workflowId: "wf_1", status: "running" } as never)
+    const workflow = { kind: "agent", id: "workflow:wf_1", label: "Workflow" }
+    expect(await resolveIssueActor({ sessionId: "run_1" })).toEqual(workflow)
+
+    // A session the step started, known by its execution run.
+    await getDb().executionRuns.put({
+      id: "exec_child",
+      parentRunId: "execution:workflow:run_1",
+    } as never)
+    expect(await resolveIssueActor({ sessionId: "child", executionRunId: "exec_child" })).toEqual(
+      workflow
+    )
   })
 
   it("keeps the character id when only the character row is missing", async () => {

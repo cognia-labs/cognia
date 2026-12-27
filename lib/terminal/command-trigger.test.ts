@@ -51,6 +51,18 @@ describe("dispatchTerminalCommandTriggers", () => {
     })
   })
 
+  it.each([
+    [0, "success"],
+    [1, "failure"],
+    [-1, "failure"],
+    [null, "unknown"],
+  ])("reports exit code %p as %s, to the filter and in the payload", async (exitCode, status) => {
+    findMatchingWorkflowsMock.mockReturnValue([{ workflowId: "wf-a", nodeId: "n1", params: {} }])
+    await dispatchTerminalCommandTriggers(makeEvent({ exitCode }))
+    expect(findMatchingWorkflowsMock.mock.calls[0][1]).toMatchObject({ status })
+    expect(dispatchTriggerMock.mock.calls[0][0].payload).toMatchObject({ exitCode, status })
+  })
+
   it("dispatches one trigger per match with the redaction-gated payload", async () => {
     findMatchingWorkflowsMock.mockReturnValue([
       { workflowId: "wf-a", nodeId: "n1", params: {} },

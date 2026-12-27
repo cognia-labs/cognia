@@ -6,7 +6,10 @@
  * `appendPlanEvent` through to a dispatched run lives in the sibling
  * `.live.test.ts`, which is what proves the trigger is not dormant.
  */
-const dispatchTrigger = jest.fn(async (_i: unknown) => undefined)
+const dispatchTrigger = jest.fn(async (_i: unknown) => ({
+  kind: "admitted",
+  receipt: { kind: "run", runId: "r1" },
+}))
 jest.mock("./trigger-bridge", () => ({ dispatchTrigger: (i: unknown) => dispatchTrigger(i) }))
 
 const findMatchingWorkflows = jest.fn((_k: string, _c: unknown) => [
@@ -14,6 +17,7 @@ const findMatchingWorkflows = jest.fn((_k: string, _c: unknown) => [
 ])
 jest.mock("./trigger-subscriptions", () => ({
   findMatchingWorkflows: (k: string, c: unknown) => findMatchingWorkflows(k, c),
+  hasTriggerListener: () => findMatchingWorkflows("", {}).length > 0,
 }))
 
 const getPlan = jest.fn(async (_id: string): Promise<unknown> => ({
@@ -30,8 +34,8 @@ import {
   _injectPlanEventForTest,
   disposePlanEventTrigger,
   initPlanEventTrigger,
-  notePlanCreatedByWorkflow,
 } from "./plan-event-trigger"
+import { _resetEventCausesForTest, planSubject, whileActingOn } from "./event-cause"
 import type { PlanEvent } from "@cognia/plugin-contract/types/agent/plan"
 
 const EVENT = {
@@ -45,6 +49,7 @@ const EVENT = {
 beforeEach(() => {
   jest.clearAllMocks()
   findMatchingWorkflows.mockReturnValue([{ workflowId: "wf1", nodeId: "t1", params: {} }])
+  _resetEventCausesForTest()
   initPlanEventTrigger()
 })
 
@@ -74,16 +79,28 @@ it("still fires for a plan row it cannot read", async () => {
   })
 })
 
-it("refuses to react to a plan its own dispatch created", async () => {
-  notePlanCreatedByWorkflow("wf1", "p1")
-  await _injectPlanEventForTest(EVENT)
-  expect(dispatchTrigger).not.toHaveBeenCalled()
+it("does not start the workflow that is changing the plan", async () => {
+  findMatchingWorkflows.mockReturnValue([
+    { workflowId: "wf1", nodeId: "t1", params: {} },
+    { workflowId: "wf2", nodeId: "t1", params: {} },
+  ])
+  await whileActingOn(planSubject("p1"), "wf1", () =>
+    _injectPlanEventForTest({ ...EVENT, ts: Date.now() })
+  )
+  expect(dispatchTrigger).toHaveBeenCalledTimes(1)
+  expect(dispatchTrigger.mock.calls[0][0]).toMatchObject({ workflowId: "wf2" })
 })
 
-it("does not refuse a plan a different workflow created", async () => {
-  notePlanCreatedByWorkflow("wf2", "p1")
-  await _injectPlanEventForTest(EVENT)
+it("starts it for what somebody else does to the plan later", async () => {
+  await whileActingOn(planSubject("p1"), "wf1", async () => undefined)
+  await _injectPlanEventForTest({ ...EVENT, ts: Date.now() + 60_000 })
   expect(dispatchTrigger).toHaveBeenCalledTimes(1)
+})
+
+it("reads no plan when nobody listens", async () => {
+  findMatchingWorkflows.mockReturnValue([])
+  await _injectPlanEventForTest(EVENT)
+  expect(getPlan).not.toHaveBeenCalled()
 })
 
 it("does nothing once disposed", async () => {

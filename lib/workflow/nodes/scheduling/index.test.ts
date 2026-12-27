@@ -7,6 +7,7 @@ jest.mock("@/lib/scheduler/write-authority", () => ({
 
 import { getTaskScheduler } from "@/lib/scheduler/task-scheduler"
 import { getExecutor } from "../registry"
+import { taskSubject, workflowsActingOn } from "@/lib/workflow/runtime/event-cause"
 
 describe("scheduler-nodes registration", () => {
   it.each([
@@ -30,6 +31,25 @@ describe("scheduler-nodes registration", () => {
     ["action.scheduler.upcoming", 1],
   ])("registers %s@%s", (kind, version) => {
     expect(getExecutor(kind as never, version)).toBeDefined()
+  })
+
+  it("action.scheduler.task.runNow names its workflow as the cause while the task runs", async () => {
+    const get = jest
+      .spyOn(getTaskScheduler(), "getTask")
+      .mockResolvedValue({ id: "t1", type: "custom" } as never)
+    let causes: string[] = []
+    const run = jest.spyOn(getTaskScheduler(), "runTaskNow").mockImplementationOnce(async () => {
+      causes = [...workflowsActingOn(taskSubject("t1"), Date.now())]
+      return null
+    })
+    await getExecutor("action.scheduler.task.runNow" as never, 1)!.execute({
+      runId: "r1",
+      workflowId: "wf1",
+      params: { taskId: "t1" },
+    } as never)
+    expect(causes).toEqual(["wf1"])
+    get.mockRestore()
+    run.mockRestore()
   })
 
   it("action.scheduler.task.backfill reports per-status outcome counts alongside total count (F05)", async () => {

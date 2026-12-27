@@ -19,6 +19,7 @@ import type {
 } from "@cognia/plugin-contract/types/workflow/visual"
 import "./desktop"
 import { getExecutor } from "../registry"
+import { DESKTOP_SUBJECT, workflowsActingOn } from "@/lib/workflow/runtime/event-cause"
 
 const mocks = desktop as unknown as Record<string, jest.Mock>
 
@@ -189,7 +190,11 @@ describe("canonical desktop workflow executors", () => {
       beforeRevision: 2,
       afterRevision: 3,
     }
-    mocks.performAction.mockResolvedValueOnce(actionResult)
+    let actors: string[] = []
+    mocks.performAction.mockImplementationOnce(async () => {
+      actors = [...workflowsActingOn(DESKTOP_SUBJECT, Date.now())]
+      return actionResult as never
+    })
 
     const result = await getExecutor("action.desktop.performAction", 1)!.execute(
       makeCtx({ request })
@@ -197,6 +202,8 @@ describe("canonical desktop workflow executors", () => {
 
     expect(mocks.performAction).toHaveBeenCalledWith(request, callContext)
     expect(result.output).toBe(actionResult)
+    // The desktop trigger learns whose doing the resulting events are.
+    expect(actors).toEqual(["w1"])
   })
 })
 

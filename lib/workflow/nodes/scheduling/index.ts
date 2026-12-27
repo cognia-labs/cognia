@@ -3,6 +3,7 @@ import { registerNodeExecutor } from "../registry"
 import { assertTaskWriteAllowed } from "@/lib/scheduler/write-authority"
 import { schedulerDb } from "@/lib/scheduler/scheduler-db"
 import { getTaskScheduler } from "@/lib/scheduler/task-scheduler"
+import { taskSubject, whileActingOn } from "@/lib/workflow/runtime/event-cause"
 import {
   buildSchedulerCreateInput,
   buildSchedulerUpdateInput,
@@ -153,7 +154,11 @@ registerNodeExecutor({
   execute: async (ctx) => {
     const taskId = requireSchedulerTaskId(ctx, "action.scheduler.task.runNow")
     await authorizeMutation(taskId)
-    const execution = await getTaskScheduler().runTaskNow(taskId, { triggerSource: "run-now" })
+    // The task settling is this workflow's doing: `trigger.scheduler.taskCompleted`
+    // must not start it again.
+    const execution = await whileActingOn(taskSubject(taskId), ctx.workflowId, () =>
+      getTaskScheduler().runTaskNow(taskId, { triggerSource: "run-now" })
+    )
     return {
       output: {
         taskId,
@@ -198,7 +203,9 @@ registerNodeExecutor({
     if (!start) throw nonRetryable("action.scheduler.task.backfill requires 'start'")
     if (!end) throw nonRetryable("action.scheduler.task.backfill requires 'end'")
     await authorizeMutation(taskId)
-    const executions = await getTaskScheduler().backfillTask(taskId, { start, end })
+    const executions = await whileActingOn(taskSubject(taskId), ctx.workflowId, () =>
+      getTaskScheduler().backfillTask(taskId, { start, end })
+    )
     const { summarizeBackfillExecutions } = await import("@/lib/scheduler/backfill")
     const summary = summarizeBackfillExecutions(executions)
     const safeExecutions = executions.map(toWorkflowTaskExecution)

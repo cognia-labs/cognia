@@ -8,7 +8,10 @@
  */
 import "fake-indexeddb/auto"
 
-const dispatchTrigger = jest.fn(async (_i: unknown) => undefined)
+const dispatchTrigger = jest.fn(async (_i: unknown) => ({
+  kind: "admitted",
+  receipt: { kind: "run", runId: "r1" },
+}))
 jest.mock("./trigger-bridge", () => ({ dispatchTrigger: (i: unknown) => dispatchTrigger(i) }))
 
 import { appendPlanEvent } from "@/lib/db/plans"

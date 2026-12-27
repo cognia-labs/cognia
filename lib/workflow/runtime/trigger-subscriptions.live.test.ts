@@ -25,8 +25,10 @@ import type { WorkflowNodeKind, WorkflowRow } from "@cognia/plugin-contract/type
 
 import {
   disposeTriggerSubscriptions,
+  ensureTriggerSubscriptions,
   findMatchingWorkflows,
   initTriggerSubscriptions,
+  onTriggerSubscriptionsChange,
 } from "./trigger-subscriptions"
 
 function wf(id: string, type: WorkflowNodeKind, params: Record<string, unknown> = {}): WorkflowRow {
@@ -238,5 +240,87 @@ describe("initTriggerSubscriptions (live Dexie subscription)", () => {
     initTriggerSubscriptions()
     await until(() => matchedIds("trigger.chat.message").length > 0, "the liveQuery emission")
     expect(matchedIds("trigger.chat.message")).toEqual(["wf_other"])
+  })
+})
+
+describe("ensureTriggerSubscriptions (an unloaded index is not an empty one)", () => {
+  /** Make the next `times` reads of the deployments fail. */
+  function failReads(times: number): jest.SpyInstance {
+    const table = getDb().workflowDeployments
+    const spy = jest.spyOn(table, "where")
+    for (let i = 0; i < times; i++) {
+      spy.mockImplementationOnce(() => {
+        throw Object.assign(new Error("disk is busy"), { name: "DatabaseClosedError" })
+      })
+    }
+    return spy
+  }
+
+  afterEach(() => {
+    jest.restoreAllMocks()
+  })
+
+  it("matches an event that arrives before the index was opened", async () => {
+    await publish(wf("wf_early", "trigger.integration.event"))
+    expect(matchedIds("trigger.integration.event")).toEqual([])
+
+    await ensureTriggerSubscriptions()
+    expect(matchedIds("trigger.integration.event")).toEqual(["wf_early"])
+  })
+
+  it("matches an event that arrives before the first answer of the live query", async () => {
+    await publish(wf("wf_early", "trigger.integration.event"))
+    initTriggerSubscriptions()
+    expect(matchedIds("trigger.integration.event")).toEqual([])
+
+    await ensureTriggerSubscriptions()
+    expect(matchedIds("trigger.integration.event")).toEqual(["wf_early"])
+  })
+
+  it("rejects while the published workflows cannot be read, then recovers", async () => {
+    await publish(wf("wf_late", "trigger.integration.event"))
+    failReads(1)
+    await expect(ensureTriggerSubscriptions()).rejects.toThrow("disk is busy")
+
+    await ensureTriggerSubscriptions()
+    expect(matchedIds("trigger.integration.event")).toEqual(["wf_late"])
+  })
+
+  it("opens the live query again after its first read failed", async () => {
+    await publish(wf("wf_a", "trigger.chat.message"))
+    failReads(1)
+    initTriggerSubscriptions()
+    // Nobody asks for the index here: only the retry can fill it.
+    await until(() => matchedIds("trigger.chat.message").length === 1, "the retried read")
+
+    await publish(wf("wf_b", "trigger.chat.message"))
+    await until(() => matchedIds("trigger.chat.message").length === 2, "the live query")
+  })
+
+  it("does not call an index that was reset meanwhile loaded", async () => {
+    await publish(wf("wf_a", "trigger.chat.message"))
+    const waiting = ensureTriggerSubscriptions()
+    disposeTriggerSubscriptions()
+    await expect(waiting).rejects.toThrow("reset")
+    expect(matchedIds("trigger.chat.message")).toEqual([])
+  })
+
+  it("tells listeners about every publish, and nothing about a saved draft", async () => {
+    const heard = jest.fn()
+    const stop = onTriggerSubscriptionsChange(heard)
+    initTriggerSubscriptions()
+    await until(() => heard.mock.calls.length === 1, "the first read")
+
+    await getDb().workflows.put(wf("wf_a", "trigger.chat.message"))
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(heard).toHaveBeenCalledTimes(1)
+
+    await publish(wf("wf_a", "trigger.chat.message"))
+    await until(() => matchedIds("trigger.chat.message").length === 1, "the publish")
+    const calls = heard.mock.calls.length
+    stop()
+    await publish(wf("wf_b", "trigger.chat.message"))
+    await until(() => matchedIds("trigger.chat.message").length === 2, "the second publish")
+    expect(heard).toHaveBeenCalledTimes(calls)
   })
 })

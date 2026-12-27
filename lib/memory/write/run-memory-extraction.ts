@@ -43,6 +43,7 @@ import { hasNoLeakingPii, hasNoLeakingPiiDeep, redactText } from "@cognia/redact
 import { hashContent } from "@/lib/project-knowledge/ingest/ingest-file"
 import { captureDatabaseScope, type DatabaseScopeSnapshot } from "@/lib/db/schema"
 import { withConsolidationTarget } from "./guarded-consolidation-write"
+import type { MemoryWriteOrigin } from "@/lib/memory/memory-event-bus"
 
 /**
  * The per-turn extractor's system prompt (ADR-0236). Account scope only: the
@@ -221,6 +222,8 @@ export interface BuildAutoExtractionDepsParams {
   withCanonicalWrite?: <T>(write: () => Promise<T>) => Promise<T>
   /** Runs inside that same transaction, before any vector I/O or next candidate. */
   recordCanonicalOperation?: (operation: ConsolidationOp) => Promise<void>
+  /** Passed on to `createMemory`, which publishes it with the write. */
+  writeOrigin?: MemoryWriteOrigin
 }
 
 /**
@@ -318,7 +321,10 @@ export async function buildAutoExtractionDeps(
     },
     persist: async (pInput) => {
       const row = await write(async () => {
-        const memory = await memDb.createMemory(pInput)
+        const memory = await memDb.createMemory({
+          ...pInput,
+          ...(params.writeOrigin ? { writeOrigin: params.writeOrigin } : {}),
+        })
         const candidate = { type: pInput.type, text: pInput.text, importance: pInput.importance }
         const targetId = pInput.conflictWithIds?.[0]
         await params.recordCanonicalOperation?.(

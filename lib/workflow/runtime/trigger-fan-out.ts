@@ -1,109 +1,175 @@
 /**
- * The guard loop every renderer-side trigger runner needs.
+ * The dispatch loop shared by the triggers that fire from an event inside this
+ * process: issues, plans, captures, memories, scheduled tasks, the desktop.
  *
- * `desktop-event-trigger`, `pet-event-trigger` and `issue-event-trigger` each
- * carry their own copy of it: look the kind up in the subscription index,
- * skip a workflow already running, skip one inside its cooldown, dispatch,
- * and isolate each match so one bad workflow cannot block its siblings. This
- * is that loop, once, for the runners added alongside it. The three older ones
- * are untouched, because rewriting a working guard is not what this change is
- * for.
+ * Every matching trigger node is a target of its own, with its own payload and
+ * its own cooldown. Two decisions belong here:
  *
- * The in-flight guard is stronger than it looks. `dispatchTrigger` awaits the
- * whole run (`execution-authority.ts` ends with `return await driving`), so
- * the window it holds spans the run rather than a few milliseconds. Every side
- * effect a run produces lands inside its own window, which is what makes a
- * self-feeding trigger structurally impossible rather than merely unlikely.
+ *  - **Did the workflow cause this event itself?** Then it is refused, or a
+ *    workflow that writes what it listens for would run for ever.
+ *  - **Is the node still cooling down?** `cooldownMs` spaces out the events one
+ *    node hands to its workflow; 0 switches it off.
+ *
+ * How many runs a workflow may have at once is not one of them. An independent
+ * event that arrives during a run goes to the run admission like any other,
+ * which starts, queues or refuses it by the workflow's own settings.
+ *
+ * An event that starts nothing leaves a log entry that names the node and the
+ * reason.
  */
 
 import { loggers } from "@cognia/logging"
 import type { WorkflowNodeKind } from "@cognia/plugin-contract/types/workflow/visual"
-import type { TriggerMatchContext } from "./trigger-subscriptions"
+import type { SubscribedTrigger, TriggerMatchContext } from "./trigger-subscriptions"
 
 const log = loggers.scheduler
 
+/** What a node whose `cooldownMs` is unset gets; the inspector shows the same number. */
 export const DEFAULT_TRIGGER_COOLDOWN_MS = 2_000
 
 /** Chain-depth ceiling, shared with `workflow-completion-fanout`. */
 export const MAX_TRIGGER_CHAIN_DEPTH = 10
 
 export interface TriggerFanOutState {
+  /** When each trigger node last handed an event on, by `triggerKey`. */
   lastFired: Map<string, number>
-  inflight: Set<string>
+  /** Events without an id a node refused in a row for one reason, by `triggerKey`. */
+  refusedInARow: Map<string, { reason: string; count: number }>
   now: () => number
   active: boolean
   unsubscribe?: () => void
 }
 
 export function createFanOutState(now: () => number = Date.now): TriggerFanOutState {
-  return { lastFired: new Map(), inflight: new Set(), now, active: true }
+  return { lastFired: new Map(), refusedInARow: new Map(), now, active: true }
 }
+
+/** Identity of one trigger node. A copied workflow keeps its node ids, so the node id alone is not one. */
+export function triggerKey(target: Pick<SubscribedTrigger, "workflowId" | "nodeId">): string {
+  return JSON.stringify([target.workflowId, target.nodeId])
+}
+
+type TriggerPayload = Record<string, unknown>
 
 export interface FanOutInput {
   state: TriggerFanOutState
   kind: WorkflowNodeKind
   match: TriggerMatchContext
-  payload: Record<string, unknown>
   /**
-   * Reject a match before it fires. Returning a string logs it as the reason,
-   * which is how a self-trigger is refused: outright and visibly, rather than
-   * left to a cooldown that only narrows the window.
+   * The event's own id. Each such event that starts nothing gets its log entry.
+   * Without one (the desktop reports hundreds of changes a second) a row of
+   * refusals for one reason is logged when it begins and counted when it ends.
    */
-  reject?: (workflowId: string) => string | null
+  eventId?: string
+  /** What a target receives. A function is asked per target, for data a node has to opt in to. */
+  payload:
+    TriggerPayload | ((target: SubscribedTrigger) => TriggerPayload | Promise<TriggerPayload>)
+  /** The workflows whose runs caused this event. */
+  causedBy?: ReadonlySet<string>
+  /** How many triggered runs led to this event. */
+  chainDepth?: number
+  /** Narrows the matches by something the subscription index does not know. */
+  accepts?: (target: SubscribedTrigger) => boolean
 }
 
+/** Returns how many runs (or handoffs to another Host) the event started. */
 export async function fanOutTrigger(input: FanOutInput): Promise<number> {
-  const { state, kind, match, payload } = input
+  const { state, kind, eventId, payload } = input
   if (!state.active) return 0
 
   const [{ dispatchTrigger }, { findMatchingWorkflows }] = await Promise.all([
     import("./trigger-bridge"),
     import("./trigger-subscriptions"),
   ])
-  const matches = findMatchingWorkflows(kind, match)
+  const matches = findMatchingWorkflows(kind, input.match).filter(input.accepts ?? (() => true))
   if (matches.length === 0) return 0
 
-  const chainDepth = typeof payload.chainDepth === "number" ? payload.chainDepth : 0
-  if (chainDepth >= MAX_TRIGGER_CHAIN_DEPTH) {
-    log.warn(`${kind}: chain depth ${chainDepth} reached the ceiling, not fanning out`)
-    return 0
-  }
-
+  const chainDepth = input.chainDepth ?? 0
   const now = state.now()
-  let fired = 0
-  await Promise.all(
-    matches.map(async (candidate) => {
-      const rejection = input.reject?.(candidate.workflowId)
-      if (rejection) {
-        log.warn(`${kind}: refused ${candidate.workflowId} (${rejection})`)
-        return
-      }
-      if (state.inflight.has(candidate.workflowId)) return
-      const cooldown =
-        typeof candidate.params.cooldownMs === "number"
-          ? candidate.params.cooldownMs
-          : DEFAULT_TRIGGER_COOLDOWN_MS
-      if (now - (state.lastFired.get(candidate.workflowId) ?? 0) < cooldown) return
 
-      state.lastFired.set(candidate.workflowId, now)
-      state.inflight.add(candidate.workflowId)
-      fired += 1
+  const started = await Promise.all(
+    matches.map(async (target): Promise<boolean> => {
+      const { workflowId, nodeId, params } = target
+      const key = triggerKey(target)
+      const skip = (reason: string, data: Record<string, unknown> = {}) => {
+        const entry = { workflowId, triggerId: nodeId, reason, ...data }
+        if (eventId !== undefined) {
+          log.warn(`${kind}: event started nothing`, { ...entry, eventId })
+          return false
+        }
+        const row = state.refusedInARow.get(key)
+        if (row?.reason === reason) {
+          row.count += 1
+          return false
+        }
+        endRow(state, kind, target)
+        state.refusedInARow.set(key, { reason, count: 1 })
+        log.warn(`${kind}: event started nothing`, entry)
+        return false
+      }
+
+      if (input.causedBy?.has(workflowId)) return skip("caused-by-own-run")
+      if (chainDepth >= MAX_TRIGGER_CHAIN_DEPTH) return skip("chain-too-deep", { chainDepth })
+      const cooldownMs =
+        typeof params.cooldownMs === "number" ? params.cooldownMs : DEFAULT_TRIGGER_COOLDOWN_MS
+      const lastFired = state.lastFired.get(key)
+      if (lastFired !== undefined && now - lastFired < cooldownMs) {
+        return skip("cooldown", { cooldownMs })
+      }
+      state.lastFired.set(key, now)
+
+      let admitted = false
       try {
-        await dispatchTrigger({
-          workflowId: candidate.workflowId,
-          kind,
-          triggerId: candidate.nodeId,
-          payload: { ...payload, chainDepth: chainDepth + 1 },
-          originAt: now,
+        const outcome = await dispatchTrigger(
+          {
+            workflowId,
+            kind,
+            triggerId: nodeId,
+            payload: {
+              ...(typeof payload === "function" ? await payload(target) : payload),
+              chainDepth: chainDepth + 1,
+            },
+            originAt: now,
+          },
+          {
+            onAdmitted: () => {
+              admitted = true
+              endRow(state, kind, target)
+            },
+          }
+        )
+        return outcome.kind === "admitted" || skip(outcome.reason)
+      } catch (error) {
+        // Per-target isolation. Once admitted, the run row carries the failure.
+        if (admitted) return true
+        return skip(refusalCode(error), {
+          error: error instanceof Error ? error.message : String(error),
         })
-      } catch {
-        // Per-match isolation: one bad workflow cannot block the others.
-      } finally {
-        state.inflight.delete(candidate.workflowId)
       }
     })
   )
-  return fired
+  return started.filter(Boolean).length
+}
+
+/** Close a row of refusals nobody has counted yet. */
+function endRow(state: TriggerFanOutState, kind: string, target: SubscribedTrigger): void {
+  const key = triggerKey(target)
+  const row = state.refusedInARow.get(key)
+  if (!row) return
+  state.refusedInARow.delete(key)
+  if (row.count > 1) {
+    log.warn(`${kind}: ${row.count} events in a row started nothing`, {
+      workflowId: target.workflowId,
+      triggerId: target.nodeId,
+      ...row,
+    })
+  }
+}
+
+/** `workflow-concurrency-limit`, `workflow-queue-full` and the like, when admission named one. */
+function refusalCode(error: unknown): string {
+  const code = (error as { code?: unknown } | null)?.code
+  return typeof code === "string" ? code : "dispatch-failed"
 }
 
 /** Stop a runner: mark it inactive and drop its bus subscription. */

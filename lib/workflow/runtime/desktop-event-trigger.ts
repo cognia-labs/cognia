@@ -4,10 +4,13 @@
  * subscribed workflows.
  *
  * Lifecycle: `initDesktopEventTrigger()` (mounted by
- * `WorkflowRuntimeProvider`, Tauri-only) opens a Dexie liveQuery over the
- * `workflows` table; active nodes are grouped by their exact `{kinds, scope}`
- * filter and each distinct group owns one backend subscription. Incoming
- * subscription ids route events back to only the trigger nodes in that group.
+ * `WorkflowRuntimeProvider`, Tauri-only) follows the trigger subscription
+ * index, so the backend listens for exactly what the PUBLISHED versions
+ * subscribe to and what a match is looked up in. A saved draft changes
+ * nothing; a publish, an unpublish, a rollback and a paused trigger do. The
+ * nodes are grouped by their exact `{kinds, scope}` filter and each distinct
+ * group owns one backend subscription. Incoming subscription ids route events
+ * back to only the trigger nodes in that group.
  *
  * Bots are the second consumer. Through `bot-dispatch` the runner watches the
  * `desktop.<kind>` types the enabled Bot installations listen for and keeps
@@ -20,10 +23,10 @@
  *  1. **PII red-line** — the focused element's `name` may carry user text
  *     (document titles, form contents); it is forwarded only when
  *     `hasNoLeakingPii` passes, else omitted.
- *  2. **Loop guard** — a workflow's own desktop actions (windowFocus /
- *     launchApp) cause focus events. Per-workflow `cooldownMs` (param,
- *     default 2000) plus an in-flight guard (skip while a run this trigger
- *     started is still executing) keep a workflow from re-triggering itself.
+ *  2. **Loop guard** — a workflow's own desktop step moves the focus it
+ *     listens for. What happens on the desktop while the step acts, and for a
+ *     moment after, never starts that workflow (`event-cause.ts`). Everything
+ *     else is the shared fan-out's: a cooldown per node, then the admission.
  *
  * Best-effort and never throws into the provider — a bridge failure only
  * means desktop-event workflows don't fire (logged once).
@@ -35,11 +38,22 @@ import { getDb } from "@/lib/db/schema"
 import { loadPort } from "@/lib/modules/ports"
 import { elementRef, type EventFilter, type EventKind } from "@/lib/automation/types"
 import { loggers } from "@cognia/logging"
-import type { WorkflowRow } from "@cognia/plugin-contract/types/workflow/visual"
+import { DESKTOP_SUBJECT, workflowsActingOn } from "./event-cause"
+import {
+  createFanOutState,
+  disposeFanOut,
+  fanOutTrigger,
+  triggerKey,
+  type TriggerFanOutState,
+} from "./trigger-fan-out"
+import { pausedTriggerIdsOf } from "./trigger-pauses"
+import {
+  listSubscribedTriggers,
+  onTriggerSubscriptionsChange,
+  type SubscribedTrigger,
+} from "./trigger-subscriptions"
 
 const log = loggers.scheduler
-
-const DEFAULT_COOLDOWN_MS = 2_000
 
 export interface DesktopEventTriggerDeps {
   /** Subscribe the backend watcher; resolves the subscription id. */
@@ -72,22 +86,22 @@ interface BackendSubscription {
 }
 
 interface RunnerState {
-  workflowsSub?: Subscription
+  fanOut: TriggerFanOutState
+  /** Stops following the published triggers. */
+  stopIndexWatch?: () => void
+  /** Follows the pauses of the workflows that have a desktop trigger. */
+  pausesSub?: Subscription
   /** Stops watching the desktop event types the Bots listen for. */
   stopBotWatch?: () => void
   /** The UI automation kinds the Bots listen for. */
   botKinds: EventKind[]
-  /** The last workflow rows seen, so a Bot change can reconcile without a read. */
-  lastRows: WorkflowRow[]
+  /** The published triggers that are not paused, as last read. */
+  triggers: readonly SubscribedTrigger[]
   uiaUnlisten?: (() => void) | null
   backendSubs: Map<string, BackendSubscription>
   subscriptionsById: Map<number, BackendSubscription>
   reconcileChain: Promise<void>
-  /** Per-workflow last-fire timestamps (cooldown gate). */
-  lastFired: Map<string, number>
-  /** Workflows with an in-flight run started by this trigger. */
-  inflight: Set<string>
-  deps: Required<DesktopEventTriggerDeps>
+  deps: Required<Omit<DesktopEventTriggerDeps, "now">>
   active: boolean
 }
 
@@ -126,43 +140,34 @@ export function botEventKinds(types: ReadonlySet<string>): EventKind[] {
   return ALL_EVENT_KINDS.filter((kind) => types.has(`desktop.${kind}`))
 }
 
-function triggerKey(workflowId: string, nodeId: string): string {
-  return JSON.stringify([workflowId, nodeId])
-}
-
 function desiredSubscriptions(
-  rows: WorkflowRow[],
+  triggers: readonly SubscribedTrigger[],
   botKinds: readonly EventKind[]
 ): Map<string, DesiredBackendSubscription> {
   const desired = new Map<string, DesiredBackendSubscription>()
-  for (const workflow of rows) {
-    if (workflow.isTemplate || workflow.isBuiltIn) continue
-    for (const node of workflow.nodes) {
-      if (node.type !== "trigger.desktop.event" || node.data.disabled) continue
-      const rawKinds = Array.isArray(node.data.params.kinds)
-        ? node.data.params.kinds.filter((kind): kind is EventKind =>
-            ALL_EVENT_KINDS.includes(kind as EventKind)
-          )
-        : []
-      const kinds = [...new Set(rawKinds.length > 0 ? rawKinds : DEFAULT_EVENT_KINDS)].sort()
-      const rawScope = node.data.params.scope
-      const scopeValue =
-        typeof rawScope === "string"
-          ? rawScope
-          : Array.isArray(rawScope) && typeof rawScope[0] === "string"
-            ? rawScope[0]
-            : undefined
-      const key = JSON.stringify({ kinds, scope: scopeValue ?? null })
-      const existing = desired.get(key)
-      if (existing) {
-        existing.triggerKeys.add(triggerKey(workflow.id, node.id))
-      } else {
-        desired.set(key, {
-          filter: { kinds, ...(scopeValue ? { scope: elementRef(scopeValue) } : {}) },
-          triggerKeys: new Set([triggerKey(workflow.id, node.id)]),
-          bots: false,
-        })
-      }
+  for (const trigger of triggers) {
+    const { params } = trigger
+    const rawKinds = Array.isArray(params.kinds)
+      ? params.kinds.filter((kind): kind is EventKind => ALL_EVENT_KINDS.includes(kind))
+      : []
+    const kinds = [...new Set(rawKinds.length > 0 ? rawKinds : DEFAULT_EVENT_KINDS)].sort()
+    const rawScope = params.scope
+    const scopeValue =
+      typeof rawScope === "string"
+        ? rawScope
+        : Array.isArray(rawScope) && typeof rawScope[0] === "string"
+          ? rawScope[0]
+          : undefined
+    const key = JSON.stringify({ kinds, scope: scopeValue ?? null })
+    const existing = desired.get(key)
+    if (existing) {
+      existing.triggerKeys.add(triggerKey(trigger))
+    } else {
+      desired.set(key, {
+        filter: { kinds, ...(scopeValue ? { scope: elementRef(scopeValue) } : {}) },
+        triggerKeys: new Set([triggerKey(trigger)]),
+        bots: false,
+      })
     }
   }
   if (botKinds.length > 0) {
@@ -175,9 +180,9 @@ function desiredSubscriptions(
   return desired
 }
 
-async function reconcileNow(s: RunnerState, rows: WorkflowRow[]): Promise<void> {
+async function reconcileNow(s: RunnerState): Promise<void> {
   if (!s.active || state !== s) return
-  const desired = desiredSubscriptions(rows, s.botKinds)
+  const desired = desiredSubscriptions(s.triggers, s.botKinds)
 
   for (const [key, current] of [...s.backendSubs]) {
     if (desired.has(key)) continue
@@ -230,12 +235,9 @@ async function reconcileNow(s: RunnerState, rows: WorkflowRow[]): Promise<void> 
   }
 }
 
-function queueReconcile(rows: WorkflowRow[]): void {
-  const s = state
-  if (!s) return
-  s.lastRows = rows
+function queueReconcile(s: RunnerState): void {
   s.reconcileChain = s.reconcileChain
-    .then(() => reconcileNow(s, rows))
+    .then(() => reconcileNow(s))
     .catch((err) =>
       log.warn?.("desktop-event-trigger: reconcile failed", {
         error: err instanceof Error ? err.message : String(err),
@@ -243,13 +245,52 @@ function queueReconcile(rows: WorkflowRow[]): void {
     )
 }
 
+/**
+ * Take over what is published now. A pause lives on the workflow row, outside
+ * the versions, so the rows of the workflows concerned are followed as well.
+ */
+function followPublished(s: RunnerState): void {
+  s.pausesSub?.unsubscribe()
+  s.pausesSub = undefined
+  const published = listSubscribedTriggers("trigger.desktop.event")
+  const adopt = (triggers: readonly SubscribedTrigger[]) => {
+    s.triggers = triggers
+    queueReconcile(s)
+  }
+  if (published.length === 0) {
+    adopt([])
+    return
+  }
+  const workflowIds = [...new Set(published.map((trigger) => trigger.workflowId))]
+  // `Dexie.liveQuery`, not a named `liveQuery` import. Dexie's CJS build (what
+  // Jest resolves) defines `liveQuery` as a NON-ENUMERABLE property of
+  // `module.exports` and sets no `__esModule` marker. Importing the `Dexie`
+  // default alongside it, as this module now does, routes the module through
+  // SWC's `_interop_require_wildcard`, which copies enumerable keys only, so a
+  // named `liveQuery` binding would silently be `undefined`. The static is the
+  // same function (`Dexie.liveQuery === liveQuery` under real ESM) and is
+  // correct through either path.
+  s.pausesSub = Dexie.liveQuery(() =>
+    getDb()
+      .workflows.bulkGet(workflowIds)
+      .catch((err: unknown) => {
+        log.warn?.("desktop-event-trigger: reading the pauses failed", {
+          error: err instanceof Error ? err.message : String(err),
+        })
+        // Admission refuses an occurrence of a paused trigger as well.
+        return []
+      })
+  ).subscribe((rows) => {
+    const paused = new Map(workflowIds.map((id, i) => [id, pausedTriggerIdsOf(rows[i])]))
+    adopt(published.filter(({ workflowId, nodeId }) => !paused.get(workflowId)?.has(nodeId)))
+  })
+}
+
 async function onUiaEvent(payload: DesktopUiaEvent): Promise<void> {
   const s = state
   if (!s || !s.active) return
   try {
-    const [{ dispatchTrigger }, { findMatchingWorkflows }, { hasNoLeakingPii }] = await Promise.all(
-      [import("./trigger-bridge"), import("./trigger-subscriptions"), import("@cognia/redact")]
-    )
+    const { hasNoLeakingPii } = await import("@cognia/redact")
     const routed =
       payload.subscriptionId === undefined
         ? undefined
@@ -258,7 +299,7 @@ async function onUiaEvent(payload: DesktopUiaEvent): Promise<void> {
 
     // PII red-line: element names carry user text (titles, form contents).
     const safeName = payload.name && hasNoLeakingPii(payload.name) ? payload.name : undefined
-    const now = s.deps.now()
+    const now = s.fanOut.now()
 
     // Bots get the events of the subscription kept for them, once each. A
     // backend that does not tag events with a subscription id gets the Bots'
@@ -276,83 +317,54 @@ async function onUiaEvent(payload: DesktopUiaEvent): Promise<void> {
         })
       })().catch(() => undefined)
 
-    const matches = findMatchingWorkflows("trigger.desktop.event", {
-      desktopEventKind: payload.kind,
-    }).filter((match) => {
-      if (routed) return routed.triggerKeys.has(triggerKey(match.workflowId, match.nodeId))
-      // Untagged events have no subscription id to isolate opt-in listeners.
-      return (
-        payload.kind !== "text-selection-changed" ||
-        (Array.isArray(match.params.kinds) && match.params.kinds.includes(payload.kind))
-      )
+    await fanOutTrigger({
+      state: s.fanOut,
+      kind: "trigger.desktop.event",
+      match: { desktopEventKind: payload.kind },
+      accepts: (target) =>
+        routed
+          ? routed.triggerKeys.has(triggerKey(target))
+          : // Untagged events have no subscription id to isolate opt-in listeners.
+            payload.kind !== "text-selection-changed" ||
+            (Array.isArray(target.params.kinds) && target.params.kinds.includes(payload.kind)),
+      causedBy: workflowsActingOn(DESKTOP_SUBJECT, Date.now()),
+      payload: {
+        kind: payload.kind,
+        ...(safeName ? { name: safeName } : {}),
+        ...(payload.controlType ? { controlType: payload.controlType } : {}),
+        ...(payload.processId !== undefined ? { processId: payload.processId } : {}),
+        ...(payload.property ? { property: payload.property } : {}),
+        ...(payload.structureChangeType
+          ? { structureChangeType: payload.structureChangeType }
+          : {}),
+        ...(payload.runtimeId ? { runtimeId: payload.runtimeId } : {}),
+        at: payload.at,
+      },
     })
-    if (matches.length === 0) return
-
-    await Promise.all(
-      matches.map(async (match) => {
-        // Loop guard 1 — a run this trigger started is still executing.
-        if (s.inflight.has(match.workflowId)) return
-        // Loop guard 2 — per-workflow cooldown.
-        const cooldown =
-          typeof match.params.cooldownMs === "number"
-            ? match.params.cooldownMs
-            : DEFAULT_COOLDOWN_MS
-        const last = s.lastFired.get(match.workflowId) ?? 0
-        if (now - last < cooldown) return
-        s.lastFired.set(match.workflowId, now)
-        s.inflight.add(match.workflowId)
-        try {
-          await dispatchTrigger({
-            workflowId: match.workflowId,
-            kind: "trigger.desktop.event",
-            triggerId: match.nodeId,
-            payload: {
-              kind: payload.kind,
-              ...(safeName ? { name: safeName } : {}),
-              ...(payload.controlType ? { controlType: payload.controlType } : {}),
-              ...(payload.processId !== undefined ? { processId: payload.processId } : {}),
-              ...(payload.property ? { property: payload.property } : {}),
-              ...(payload.structureChangeType
-                ? { structureChangeType: payload.structureChangeType }
-                : {}),
-              ...(payload.runtimeId ? { runtimeId: payload.runtimeId } : {}),
-              at: payload.at,
-            },
-            originAt: now,
-          })
-        } catch {
-          // Per-match isolation — one bad workflow can't block the others.
-        } finally {
-          s.inflight.delete(match.workflowId)
-        }
-      })
-    )
   } catch {
     // Workflow runtime unavailable — best-effort.
   }
 }
 
 /**
- * Open the liveQuery + (lazily) the backend subscription. Idempotent —
- * calling twice disposes the previous runner first.
+ * Follow the published triggers and (lazily) open the backend subscriptions.
+ * Idempotent — calling twice disposes the previous runner first.
  */
 export function initDesktopEventTrigger(deps: DesktopEventTriggerDeps = {}): void {
   if (typeof window === "undefined") return
   disposeDesktopEventTrigger()
   const s: RunnerState = {
+    fanOut: createFanOutState(deps.now ?? Date.now),
     backendSubs: new Map(),
     subscriptionsById: new Map(),
     reconcileChain: Promise.resolve(),
     botKinds: [],
-    lastRows: [],
-    lastFired: new Map(),
-    inflight: new Set(),
+    triggers: [],
     active: true,
     deps: {
       subscribe: deps.subscribe ?? defaultSubscribe,
       unsubscribe: deps.unsubscribe ?? defaultUnsubscribe,
       listen: deps.listen ?? defaultListen,
-      now: deps.now ?? Date.now,
     },
   }
   state = s
@@ -364,7 +376,7 @@ export function initDesktopEventTrigger(deps: DesktopEventTriggerDeps = {}): voi
       s.stopBotWatch = bots.watchDesktopEventTypes((types) => {
         if (!s.active || state !== s) return
         s.botKinds = botEventKinds(types)
-        queueReconcile(s.lastRows)
+        queueReconcile(s)
       })
     })
     .catch((err) =>
@@ -372,38 +384,8 @@ export function initDesktopEventTrigger(deps: DesktopEventTriggerDeps = {}): voi
         error: err instanceof Error ? err.message : String(err),
       })
     )
-  try {
-    // Deterministic initial reconcile (liveQuery's first emission is
-    // scheduler-dependent); reconcile is idempotent, so the liveQuery's own
-    // initial emission is a harmless no-op afterwards.
-    void getDb()
-      .workflows.toArray()
-      .then((rows) => queueReconcile(rows))
-      .catch(() => undefined)
-    // `Dexie.liveQuery`, not a named `liveQuery` import. Dexie's CJS build (what
-    // Jest resolves) defines `liveQuery` as a NON-ENUMERABLE property of
-    // `module.exports` and sets no `__esModule` marker. Importing the `Dexie`
-    // default alongside it, as this module now does, routes the module through
-    // SWC's `_interop_require_wildcard`, which copies enumerable keys only, so a
-    // named `liveQuery` binding would silently be `undefined`. The static is the
-    // same function (`Dexie.liveQuery === liveQuery` under real ESM) and is
-    // correct through either path.
-    const observable = Dexie.liveQuery(() => getDb().workflows.toArray())
-    s.workflowsSub = observable.subscribe({
-      next: (rows) => {
-        queueReconcile(rows)
-      },
-      error: (err) => {
-        log.warn?.("desktop-event-trigger: liveQuery error", {
-          error: err instanceof Error ? err.message : String(err),
-        })
-      },
-    })
-  } catch (err) {
-    log.warn?.("desktop-event-trigger: subscribe failed", {
-      error: err instanceof Error ? err.message : String(err),
-    })
-  }
+  s.stopIndexWatch = onTriggerSubscriptionsChange(() => followPublished(s))
+  followPublished(s)
 }
 
 /** Tear the runner down (unlisten + release the backend subscription). */
@@ -412,11 +394,11 @@ export function disposeDesktopEventTrigger(): void {
   if (!s) return
   s.active = false
   state = null
-  try {
-    s.workflowsSub?.unsubscribe()
-  } catch {
-    // best-effort
-  }
+  disposeFanOut(s.fanOut)
+  s.stopIndexWatch?.()
+  s.stopIndexWatch = undefined
+  s.pausesSub?.unsubscribe()
+  s.pausesSub = undefined
   s.stopBotWatch?.()
   s.stopBotWatch = undefined
   s.uiaUnlisten?.()

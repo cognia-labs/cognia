@@ -7,7 +7,10 @@
  */
 import "fake-indexeddb/auto"
 
-const dispatchTrigger = jest.fn(async (_i: unknown) => undefined)
+const dispatchTrigger = jest.fn(async (_i: unknown) => ({
+  kind: "admitted",
+  receipt: { kind: "run", runId: "r1" },
+}))
 jest.mock("./trigger-bridge", () => ({ dispatchTrigger: (i: unknown) => dispatchTrigger(i) }))
 
 import { createMemory } from "@/lib/db/memories"
@@ -85,8 +88,6 @@ it("filters on provenance, which is how an author says only what I captured", as
 })
 
 it("refuses to fan a workflow's own write back to it", async () => {
-  // The run-window drop covers writes made DURING a run. This covers the one
-  // a run queued that lands after it ended.
   seedWorkflow("wf1", {})
   initMemoryWrittenTrigger()
 
@@ -97,6 +98,33 @@ it("refuses to fan a workflow's own write back to it", async () => {
   await createMemory(memory({ writeOrigin: { workflowId: "other", runId: "run2" } }))
   await settle()
   expect(dispatchTrigger).toHaveBeenCalledTimes(1)
+})
+
+it("traces a memory an agent step captured back to the workflow", async () => {
+  seedWorkflow("wf1", {})
+  initMemoryWrittenTrigger()
+  const { getDb } = await import("@/lib/db/schema")
+  await getDb().workflowRuns.put({
+    id: "run_agent",
+    workflowId: "wf1",
+    status: "running",
+    startedAt: 1,
+    triggerPayload: { chainDepth: 2 },
+  } as never)
+
+  // An agent step's turn runs under the workflow run's id.
+  await createMemory(memory({ sourceSessionId: "run_agent" }))
+  await settle()
+  expect(dispatchTrigger).not.toHaveBeenCalled()
+
+  seedWorkflow("wf2", {})
+  await createMemory(memory({ sourceSessionId: "run_agent" }))
+  await settle()
+  expect(dispatchTrigger).toHaveBeenCalledTimes(1)
+  expect(dispatchTrigger.mock.calls[0][0]).toMatchObject({
+    workflowId: "wf2",
+    payload: expect.objectContaining({ chainDepth: 3 }),
+  })
 })
 
 it("does not persist the write origin, which is event-only", async () => {

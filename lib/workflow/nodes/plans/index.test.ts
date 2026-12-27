@@ -8,6 +8,12 @@ import { buildPlanRepairClient } from "@/lib/agent/plan/repair-client"
 import type { AgentPlan } from "@cognia/plugin-contract/types/agent/plan"
 import { getExecutor } from "../registry"
 import { getDb } from "@/lib/db/schema"
+import { listPlanEvents } from "@/lib/db/plans"
+import {
+  _resetEventCausesForTest,
+  planSubject,
+  workflowsActingOn,
+} from "@/lib/workflow/runtime/event-cause"
 import {
   getPlanRunContext,
   registerPlanRunContext,
@@ -25,16 +31,14 @@ jest.mock("@/lib/ai/renderer-llm-client", () => ({
   buildRendererLlmClient: (args: unknown) => mockBuildRendererLlmClient(args),
 }))
 
-const notePlanCreatedByWorkflow = jest.fn()
-jest.mock("@/lib/workflow/runtime/plan-event-trigger", () => ({
-  notePlanCreatedByWorkflow: (...args: unknown[]) => notePlanCreatedByWorkflow(...args),
-}))
-
-describe("action.plan.create", () => {
+describe("plan entries a workflow writes", () => {
   const restoreDb = setupDbTestFixture()
-  beforeEach(restoreDb)
+  beforeEach(async () => {
+    _resetEventCausesForTest()
+    await restoreDb()
+  })
 
-  it("tells the plan-event trigger which workflow created the plan", async () => {
+  it("are its own, from creating the plan to changing it", async () => {
     const executor = getExecutor("action.plan.create" as never, 1)!
     const result = (await executor.execute({
       runId: "r1",
@@ -46,7 +50,20 @@ describe("action.plan.create", () => {
       },
       signal: undefined,
     } as never)) as { output: { planId: string } }
-    expect(notePlanCreatedByWorkflow).toHaveBeenCalledWith("wf_self", result.output.planId)
+    const planId = result.output.planId
+    const authorsOf = async (kind: string) => {
+      const entry = (await listPlanEvents(planId)).find((event) => event.kind === kind)!
+      return [...workflowsActingOn(planSubject(planId), entry.ts)]
+    }
+    expect(await authorsOf("plan_created")).toEqual(["wf_self"])
+
+    await getExecutor("action.plan.approve" as never, 1)!.execute({
+      runId: "r2",
+      workflowId: "wf_approver",
+      params: { planId },
+      signal: undefined,
+    } as never)
+    expect(await authorsOf("approved")).toContain("wf_approver")
   })
 })
 

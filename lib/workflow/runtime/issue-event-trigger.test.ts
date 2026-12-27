@@ -1,6 +1,7 @@
 /** @jest-environment jsdom */
 
-const dispatchTrigger = jest.fn().mockResolvedValue(undefined)
+const ADMITTED = { kind: "admitted", receipt: { kind: "run", runId: "r1" } }
+const dispatchTrigger = jest.fn()
 jest.mock("./trigger-bridge", () => ({
   dispatchTrigger: (args: unknown) => dispatchTrigger(args),
 }))
@@ -44,7 +45,7 @@ function event(kind: IssueEvent["kind"], over: Partial<IssueEvent> = {}): IssueE
 let clock = 0
 
 beforeEach(() => {
-  dispatchTrigger.mockClear()
+  dispatchTrigger.mockReset().mockResolvedValue(ADMITTED)
   getIssue.mockClear()
   clock = 100_000
   initIssueEventTrigger({ now: () => clock })
@@ -84,6 +85,12 @@ describe("trigger.issue.event runner", () => {
     expect(dispatchTrigger).not.toHaveBeenCalled()
   })
 
+  it("fires a node that filters on the project alone, without another workflow's help", async () => {
+    _seedTriggerSubscriptionsForTest([workflow("mine", { issueProjectId: "p1" })])
+    await _injectIssueEventForTest(event("created"))
+    expect(dispatchTrigger).toHaveBeenCalledTimes(1)
+  })
+
   it("honours the container filter and matches every kind without one", async () => {
     _seedTriggerSubscriptionsForTest([
       workflow("other", { issueProjectId: "p2" }),
@@ -95,15 +102,48 @@ describe("trigger.issue.event runner", () => {
     expect(fired.sort()).toEqual(["any", "mine"])
   })
 
-  it("applies the per-workflow cooldown", async () => {
-    _seedTriggerSubscriptionsForTest([workflow("wf1", { cooldownMs: 5_000 })])
+  it("counts the cooldown per trigger node", async () => {
+    const two = workflow("wf1", { cooldownMs: 5_000 })
+    two.nodes.push({ ...two.nodes[0], id: "wf1-n2", data: { params: { cooldownMs: 0 } } } as never)
+    _seedTriggerSubscriptionsForTest([two])
+    const firedNodes = () =>
+      dispatchTrigger.mock.calls.map((c) => (c[0] as { triggerId: string }).triggerId)
+
     await _injectIssueEventForTest(event("created"))
+    expect(firedNodes()).toEqual(["wf1-n1", "wf1-n2"])
     clock += 1_000
     await _injectIssueEventForTest(event("created", { id: "e2" }))
-    expect(dispatchTrigger).toHaveBeenCalledTimes(1)
+    expect(firedNodes()).toEqual(["wf1-n1", "wf1-n2", "wf1-n2"])
     clock += 5_000
     await _injectIssueEventForTest(event("created", { id: "e3" }))
+    expect(firedNodes()).toHaveLength(5)
+  })
+
+  it("hands an independent event on while the workflow is still running", async () => {
+    _seedTriggerSubscriptionsForTest([workflow("wf1", { cooldownMs: 0 })])
+    let finish: (value: unknown) => void = () => {}
+    dispatchTrigger.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)))
+    const first = _injectIssueEventForTest(event("created"))
+    await _injectIssueEventForTest(event("created", { id: "e2", issueId: "i2" }))
     expect(dispatchTrigger).toHaveBeenCalledTimes(2)
+    finish(ADMITTED)
+    await first
+  })
+
+  it("does not start the workflow that wrote the entry, and starts the others", async () => {
+    _seedTriggerSubscriptionsForTest([workflow("wf1"), workflow("wf2")])
+    await _injectIssueEventForTest(
+      event("commented", {
+        payload: {
+          kind: "commented",
+          commentId: "c",
+          body: "done",
+          by: { kind: "agent", id: "workflow:wf1", label: "Workflow" },
+        },
+      })
+    )
+    expect(dispatchTrigger).toHaveBeenCalledTimes(1)
+    expect(dispatchTrigger.mock.calls[0][0]).toMatchObject({ workflowId: "wf2" })
   })
 
   it("stays silent after dispose", async () => {
