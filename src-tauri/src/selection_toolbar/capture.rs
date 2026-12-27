@@ -397,36 +397,50 @@ pub(super) async fn activate_selection<R: Runtime>(
 }
 
 /// End an activation the user asked for and tell them why it shows nothing.
-///
-/// Whatever was on offer goes too. It is not what the user just pointed at, and
-/// leaving it there would hand the next chord the wrong text. An activation that
-/// a newer one replaced stays silent: the newer one speaks for both.
 fn fail_activation<R: Runtime>(
     app: &AppHandle<R>,
     capture: &Capture,
     source: ActivationSource,
     reason: CaptureFailure,
 ) {
-    if !capture.is_current() {
+    let ended = end_activation(capture, reason, |dismissed| {
+        dismiss_matching_capture(
+            app,
+            &capture.inner,
+            dismissed,
+            Some(capture.generation),
+            None,
+        );
+    });
+    if !ended {
         return;
     }
-    let inner = &capture.inner;
-    dismiss_matching_capture(
-        app,
-        inner,
-        DismissReason::Interrupted,
-        Some(capture.generation),
-        None,
-    );
-    *inner.last_failure.lock() = Some(SelectionFailure::Capture {
-        reason,
-        at: now_ms(),
-    });
     let _ = app.emit_to(
         EventTarget::webview_window("main"),
         SELECTION_CAPTURE_FAILED_EVENT,
         CaptureFailedPayload { source, reason },
     );
+}
+
+/// The part of a failed activation that does not need the window.
+///
+/// Whatever was on offer goes too. It is not what the user just pointed at, and
+/// leaving it there would hand the next chord the wrong text. An activation that
+/// a newer one replaced stays silent: the newer one speaks for both.
+fn end_activation(
+    capture: &Capture,
+    reason: CaptureFailure,
+    dismiss: impl FnOnce(DismissReason),
+) -> bool {
+    if !capture.is_current() {
+        return false;
+    }
+    dismiss(DismissReason::Interrupted);
+    *capture.inner.last_failure.lock() = Some(SelectionFailure::Capture {
+        reason,
+        at: now_ms(),
+    });
+    true
 }
 
 /// Offer the clipboard text as a candidate.
@@ -573,6 +587,48 @@ mod tests {
         assert!(!second.is_current());
         drop(second);
         assert_eq!(in_flight(), (0, 0));
+    }
+
+    // The old text stayed on offer, so the next chord could run on it (ST04).
+    #[test]
+    fn an_activation_that_finds_nothing_takes_the_old_candidate_with_it() {
+        let offered = |text: &str| {
+            let snapshot = build_text_selection(text, "Notes", None, None).unwrap();
+            ExternalSelectionCandidate::from_snapshot(snapshot, SelectionOrigin::Accessibility)
+        };
+        let inner = Arc::new(SelectionToolbarInner::default());
+        *inner.mode.lock() = SelectionToolbarMode::Automatic;
+        let fail = |capture: &Capture, reason| {
+            end_activation(capture, reason, |_| {
+                let mut current = inner.candidate.lock();
+                window::retire_candidate(&inner, &mut current, Some(capture.generation), None);
+            })
+        };
+        let last_reason = || match *inner.last_failure.lock() {
+            Some(SelectionFailure::Capture { reason, .. }) => Some(reason),
+            _ => None,
+        };
+
+        for reason in [
+            CaptureFailure::NoText,
+            CaptureFailure::Unreadable,
+            CaptureFailure::SourceChanged,
+        ] {
+            *inner.candidate.lock() = Some(offered("old text"));
+            *inner.pending_shortcut.lock() = Some("selection.copy".into());
+            assert!(fail(&Capture::begin(&inner, true), reason));
+            assert!(inner.candidate.lock().is_none());
+            assert!(inner.pending_shortcut.lock().is_none());
+            assert_eq!(last_reason(), Some(reason));
+        }
+
+        // A newer activation owns what is on offer now, and speaks for both.
+        let replaced = Capture::begin(&inner, true);
+        let _newer = Capture::begin(&inner, true);
+        *inner.candidate.lock() = Some(offered("new text"));
+        assert!(!fail(&replaced, CaptureFailure::Blocked));
+        assert!(inner.candidate.lock().is_some());
+        assert_eq!(last_reason(), Some(CaptureFailure::SourceChanged));
     }
 
     #[test]

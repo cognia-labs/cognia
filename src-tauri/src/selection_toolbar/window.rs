@@ -379,23 +379,26 @@ pub(super) fn dismiss<R: Runtime>(
     dismiss_matching_capture(app, inner, reason, None, None);
 }
 
-pub(super) fn dismiss_matching_capture<R: Runtime>(
-    app: &AppHandle<R>,
-    inner: &Arc<SelectionToolbarInner>,
-    reason: DismissReason,
+/// Take the candidate on offer away, with everything that belongs to it.
+///
+/// Returns the generation this ended, for the window to go with it, or `None`
+/// when there was nothing to end: the caller's capture or candidate is no longer
+/// the current one, or nothing is offered or on screen.
+pub(super) fn retire_candidate(
+    inner: &SelectionToolbarInner,
+    current: &mut Option<ExternalSelectionCandidate>,
     capture: Option<u64>,
     candidate_id: Option<&str>,
-) {
-    let mut current = inner.candidate.lock();
+) -> Option<u64> {
     if capture.is_some_and(|generation| !capture_is_current(inner, generation))
         || candidate_id
             .is_some_and(|id| !current.as_ref().is_some_and(|candidate| candidate.id == id))
     {
-        return;
+        return None;
     }
     inner.capture_generation.fetch_add(1, Ordering::SeqCst);
     if current.is_none() && !inner.on_screen.load(Ordering::SeqCst) {
-        return;
+        return None;
     }
     let generation = inner.generation.fetch_add(1, Ordering::SeqCst) + 1;
     *current = None;
@@ -407,6 +410,20 @@ pub(super) fn dismiss_matching_capture<R: Runtime>(
     inner.keep_alive.store(false, Ordering::SeqCst);
     inner.interactive.store(false, Ordering::SeqCst);
     inner.interactive_generation.fetch_add(1, Ordering::SeqCst);
+    Some(generation)
+}
+
+pub(super) fn dismiss_matching_capture<R: Runtime>(
+    app: &AppHandle<R>,
+    inner: &Arc<SelectionToolbarInner>,
+    reason: DismissReason,
+    capture: Option<u64>,
+    candidate_id: Option<&str>,
+) {
+    let mut current = inner.candidate.lock();
+    let Some(generation) = retire_candidate(inner, &mut current, capture, candidate_id) else {
+        return;
+    };
 
     let Some(window) = app.get_webview_window(SELECTION_TOOLBAR_LABEL) else {
         inner.on_screen.store(false, Ordering::SeqCst);
