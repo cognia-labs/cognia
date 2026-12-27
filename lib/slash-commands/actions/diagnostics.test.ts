@@ -22,6 +22,7 @@ jest.mock("@/lib/claude/build-options", () => ({
   resolveSendOptions: jest.fn(),
 }))
 jest.mock("@/stores/chat", () => ({
+  ...jest.requireActual("@/stores/chat"),
   useChatStore: { getState: jest.fn() },
 }))
 jest.mock("@/stores/settings", () => ({
@@ -515,6 +516,47 @@ describe("handleContext", () => {
     const block = ctx._pushed[0] as Extract<Pushed, { kind: "context" }>
     expect(block.window?.used).toBe(1_000)
     expect(block.window?.max).toBe(400_000)
+  })
+
+  it("reads the active session's own split-pane slice and skips hidden branch siblings", async () => {
+    mockedGetSession.mockResolvedValue({ id: "s-pane", model: "claude-sonnet-4-6" })
+    mockedSettingsGetState.mockReturnValue({ settings: {} })
+    mockedChatGetState.mockReturnValue({
+      activeSessionId: "s-other",
+      messages: [{ id: "wrong", role: "assistant", metadata: { usage: { inputTokens: 99_999 } } }],
+      sessions: {
+        "s-pane": {
+          messages: [
+            {
+              id: "b0",
+              role: "assistant",
+              metadata: {
+                branchGroupId: "g1",
+                branchIndex: 0,
+                usage: { inputTokens: 50_000, outputTokens: 1_000 },
+              },
+            },
+            {
+              id: "b1",
+              role: "assistant",
+              metadata: {
+                branchGroupId: "g1",
+                branchIndex: 1,
+                usage: { inputTokens: 4_000, outputTokens: 200 },
+              },
+            },
+          ],
+          activeBranchByGroup: { g1: "b1" },
+        },
+      },
+    })
+    const ctx = makeCtx({ activeSessionId: "s-pane" })
+    await handleContext(ctx)
+    const block = ctx._pushed[0] as Extract<Pushed, { kind: "context" }>
+    expect(block.tokens?.input).toBe(4_000)
+    expect(block.tokens?.output).toBe(200)
+    expect(block.window?.used).toBe(4_200)
+    expect(block.window?.max).toBe(1_000_000)
   })
 })
 

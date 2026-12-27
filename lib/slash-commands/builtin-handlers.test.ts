@@ -88,13 +88,30 @@ describe("/help handler", () => {
   })
 })
 
-describe("/model, /agents, /mcp open settings panels", () => {
-  it("model → general, agents → subagents, mcp → mcp", async () => {
+describe("/agents and /mcp open settings panels", () => {
+  it("agents → subagents, mcp → mcp", async () => {
     const c = ctx()
-    await find("model").handler!(c)
     await find("agents").handler!(c)
     await find("mcp").handler!(c)
-    expect(c._opened).toEqual(["general", "subagents", "mcp"])
+    expect(c._opened).toEqual(["subagents", "mcp"])
+  })
+})
+
+describe("/model", () => {
+  it("opens the composer's model picker", async () => {
+    const openModelPicker = jest.fn(() => true)
+    const c = ctx({ openModelPicker })
+    await find("model").handler!(c)
+    expect(openModelPicker).toHaveBeenCalledTimes(1)
+    expect(c._opened).toEqual([])
+  })
+
+  it("opens the provider settings where there is no picker to open", async () => {
+    const without = ctx()
+    await find("model").handler!(without)
+    const closed = ctx({ openModelPicker: () => false })
+    await find("model").handler!(closed)
+    expect([without._opened, closed._opened]).toEqual([["ai-connections"], ["ai-connections"]])
   })
 })
 

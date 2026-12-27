@@ -98,6 +98,11 @@ describe("runSegments", () => {
     expect(res.ranAction).toBe(true)
   })
 
+  it("takes a command that inherits the conversation's model for one without a model", async () => {
+    const deps = makeDeps([cmd({ name: "review", template: "go", model: "inherit" })])
+    expect((await run("/review", deps)).overrides).toBeNull()
+  })
+
   it("builds partial overrides with only allowedTools (model/paths absent)", async () => {
     const c = cmd({ name: "tools", template: "T", allowedTools: ["Read"] })
     const deps = makeDeps([c])

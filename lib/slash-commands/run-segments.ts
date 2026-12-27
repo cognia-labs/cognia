@@ -126,7 +126,8 @@ export async function runSegments(
     if (command.template) {
       const filled = applyTemplate(command.template, seg.args)
       if (filled.trim()) outgoingParts.push(filled)
-      if (command.model) {
+      // `inherit` is how a command file spells "the conversation's model".
+      if (command.model && command.model !== "inherit") {
         model = command.model
         hasOverride = true
       }

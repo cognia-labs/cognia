@@ -12,45 +12,31 @@ import { listEnabledMcpServers } from "@/lib/db/mcp-servers"
 import { resolveSendOptions } from "@/lib/claude/build-options"
 import { getCrashLoggingDiagnostics } from "@/lib/native/crash-reports"
 import { getNativeLoggingReadiness } from "@/lib/native/native-logging"
-import { useChatStore } from "@/stores/chat"
+import { composerReadSlice, selectVisibleMessages, useChatStore } from "@/stores/chat"
+import { useSessionContextStore } from "@/stores/chat/session-context-store"
 import { useSettingsStore } from "@/stores/settings"
 import type { UsageInfo } from "@/lib/chat/sdk-message-adapter"
 import {
   AUTO_COMPACT_FRACTION,
-  computeContextWindowUsage,
-  getLatestUsage,
+  getLatestRunModelId,
+  getLatestWindowUsage,
+  resolveContextWindowUsage,
 } from "@/lib/usage/context-usage"
 import { resolveModelContextLength } from "@/lib/ai/model-options"
+import { sessionModelNow } from "@/lib/chat/session-model-now"
 import { estimateCostFromTotals } from "@/lib/usage/session-analytics"
 import type { UIMessage } from "ai"
 import { isTauri } from "@/lib/tauri"
 
 /**
- * Best-effort resolve of the model id + provider driving the active session:
- * per-session override first, then the app default. Used by `/context` and
- * `/cost` to size the context window (the provider disambiguates custom /
- * discovered model metadata) and to price tokens. Never throws — missing values
- * fall back to `undefined` (→ DEFAULT_CONTEXT_WINDOW, no pricing).
+ * The model and provider `/context` sizes the window by and `/cost` prices
+ * tokens with. Auto and an agent on its own default name no model.
  */
 async function resolveActiveModelInfo(
   activeSessionId: string | null
 ): Promise<{ model: string | undefined; providerId: string | undefined }> {
-  let model: string | undefined
-  let providerId: string | undefined
-  if (activeSessionId) {
-    try {
-      const session = await getSession(activeSessionId)
-      model = session?.model
-      providerId = session?.providerOverride
-    } catch {
-      // ignore — fall through to the app defaults
-    }
-  }
-  const settings = useSettingsStore.getState().settings
-  return {
-    model: model ?? settings?.defaultModel ?? undefined,
-    providerId: providerId ?? settings?.defaultProvider ?? undefined,
-  }
+  const { modelId, providerId } = await sessionModelNow(activeSessionId)
+  return { model: modelId === "auto" ? undefined : modelId, providerId }
 }
 
 /**
@@ -149,7 +135,12 @@ export async function handleCost(ctx: SlashContext): Promise<void> {
     ctx.pushSystemMessage("No active session.")
     return
   }
-  const messages = useChatStore.getState().messages
+  const state = useChatStore.getState()
+  const slice = composerReadSlice(state, sessionId)
+  const messages = selectVisibleMessages(
+    slice.messages as UIMessage[],
+    slice.activeBranchByGroup ?? {}
+  )
   let inputTokens = 0
   let outputTokens = 0
   let cacheCreationTokens = 0
@@ -204,8 +195,19 @@ export async function handleCost(ctx: SlashContext): Promise<void> {
         )
 
   // Context-window occupancy of the latest turn (not the cumulative sum).
-  const latest = getLatestUsage(messages as UIMessage[])
-  const win = computeContextWindowUsage(latest, model, resolveWindowOverride(model, providerId))
+  const stored = useSessionContextStore.getState().snapshots[sessionId]
+  const latest = getLatestWindowUsage(messages) ?? stored?.windowUsage ?? null
+  const effectiveModel = model || getLatestRunModelId(messages) || stored?.modelId
+  const win = resolveContextWindowUsage(
+    stored?.sdkUsage,
+    latest,
+    effectiveModel,
+    resolveWindowOverride(effectiveModel, providerId)
+  )
+  const effectiveAutoCompactFraction =
+    win.compactThresholdTokens > 0 && win.max > 0
+      ? win.compactThresholdTokens / win.max
+      : AUTO_COMPACT_FRACTION
 
   ctx.pushSystemMessage({
     kind: "cost",
@@ -225,7 +227,7 @@ export async function handleCost(ctx: SlashContext): Promise<void> {
       remaining: win.remaining,
       level: win.level,
       compactThresholdTokens: win.compactThresholdTokens,
-      autoCompactFraction: AUTO_COMPACT_FRACTION,
+      autoCompactFraction: effectiveAutoCompactFraction,
     },
   })
 }
@@ -338,7 +340,13 @@ export async function handleDoctor(ctx: SlashContext): Promise<void> {
  * have client-side.
  */
 export async function handleContext(ctx: SlashContext): Promise<void> {
-  const messages = useChatStore.getState().messages
+  const sessionId = ctx.activeSessionId
+  const state = useChatStore.getState()
+  const slice = sessionId ? composerReadSlice(state, sessionId) : null
+  const messages = selectVisibleMessages(
+    (slice ? slice.messages : state.messages) as UIMessage[],
+    slice?.activeBranchByGroup ?? {}
+  )
   let inputTokens = 0
   let outputTokens = 0
   let cacheReadTokens = 0
@@ -368,9 +376,20 @@ export async function handleContext(ctx: SlashContext): Promise<void> {
 
   // Window occupancy is the *latest* turn against the model's context window
   // (matches the composer indicator) — distinct from the cumulative totals above.
-  const latest = getLatestUsage(messages as UIMessage[])
+  const stored = sessionId ? useSessionContextStore.getState().snapshots[sessionId] : undefined
+  const latest = getLatestWindowUsage(messages) ?? stored?.windowUsage ?? null
   const { model, providerId } = await resolveActiveModelInfo(ctx.activeSessionId)
-  const win = computeContextWindowUsage(latest, model, resolveWindowOverride(model, providerId))
+  const effectiveModel = model || getLatestRunModelId(messages) || stored?.modelId
+  const win = resolveContextWindowUsage(
+    stored?.sdkUsage,
+    latest,
+    effectiveModel,
+    resolveWindowOverride(effectiveModel, providerId)
+  )
+  const effectiveAutoCompactFraction =
+    win.compactThresholdTokens > 0 && win.max > 0
+      ? win.compactThresholdTokens / win.max
+      : AUTO_COMPACT_FRACTION
   ctx.pushSystemMessage({
     kind: "context",
     userTurns,
@@ -388,7 +407,7 @@ export async function handleContext(ctx: SlashContext): Promise<void> {
       remaining: win.remaining,
       level: win.level,
       compactThresholdTokens: win.compactThresholdTokens,
-      autoCompactFraction: AUTO_COMPACT_FRACTION,
+      autoCompactFraction: effectiveAutoCompactFraction,
     },
   })
 }

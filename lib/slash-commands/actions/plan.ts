@@ -238,6 +238,7 @@ async function commandDecompose(ctx: SlashContext, objective: string): Promise<P
     session: session ?? null,
     appSettings,
     featureId: "plan-decompose",
+    ownTurn: true,
   })
   if (!client) {
     return {

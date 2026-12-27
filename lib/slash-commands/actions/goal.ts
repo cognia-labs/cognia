@@ -442,18 +442,22 @@ function statusEmoji(status: Goal["status"]): string {
  */
 async function describeGoalEstimate(sessionId: string): Promise<string | null> {
   try {
-    const [{ getSession }, { estimateLaunchNow }, { formatRunEstimate }, et] = await Promise.all([
-      import("@/lib/db/sessions"),
+    const [
+      { sessionModelNow },
+      { estimateKeyOf },
+      { estimateLaunchNow },
+      { formatRunEstimate },
+      et,
+    ] = await Promise.all([
+      import("@/lib/chat/session-model-now"),
+      import("@/lib/chat/session-model-identity"),
       import("@/lib/usage/run-estimate/launch"),
       import("@/lib/usage/run-estimate/format"),
       getRuntimeTranslator("runEstimate"),
     ])
-    const session = await getSession(sessionId)
-    const settings = useSettingsStore.getState().settings
     const estimate = await estimateLaunchNow({
       surface: "goal",
-      model: session?.model ?? settings?.defaultModel ?? null,
-      providerId: session?.providerOverride ?? settings?.defaultProvider ?? null,
+      ...estimateKeyOf(await sessionModelNow(sessionId)),
     })
     if (estimate.confidence === "none") return null
     const formatted = formatRunEstimate(estimate, et)

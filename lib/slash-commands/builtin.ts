@@ -159,7 +159,9 @@ export const BUILTIN_SLASH_COMMANDS: SlashCommand[] = [
     description: "Switch the model for this session.",
     scope: "builtin",
     category: "system",
-    handler: (ctx) => ctx.openSettings("general"),
+    handler: (ctx) => {
+      if (!ctx.openModelPicker?.()) ctx.openSettings("ai-connections")
+    },
   },
   {
     name: "agents",
