@@ -22,6 +22,7 @@ import {
   entitySnapshotBody,
   fingerprintEntityRecords,
   referencedEntityIds,
+  type EntitySnapshotCapture,
 } from "@/lib/chat/mentions/entity-sources"
 import {
   messageRefId,
@@ -74,31 +75,6 @@ export async function loadSessionMessages(
   // A row that belongs to another conversation is not this selection's message,
   // whatever its id says.
   return rows.map((row) => (row && row.sessionId === sessionId ? row : null))
-}
-
-/**
- * The stored text of the messages a selection touches, in order — what an
- * explanation reads as context. Reads the rows rather than the rendered DOM,
- * whose text also carries timestamps and button labels. Null when none of them
- * is stored yet (a reply still streaming), so the caller can fall back.
- */
-export async function loadMessageBodies(
-  sessionId: string,
-  messageIds: readonly string[],
-  options: { includeTools?: boolean } = {}
-): Promise<string | null> {
-  if (messageIds.length === 0) return null
-  const rows = await loadSessionMessages(sessionId, messageIds)
-  if (!rows.some(Boolean)) return null
-  const includeTools = options.includeTools ?? false
-  const bodies = rows.flatMap((row) => {
-    const body = row ? projectMessageBody(row.parts, { includeTools }) : ""
-    return body ? [body] : []
-  })
-  // Stored rows exist: return `""` rather than `null` when prose is empty
-  // (e.g. tool-only turn) so callers do not fall back to raw DOM `textContent`
-  // containing expanded tool dumps or UI chrome (#04).
-  return bodies.join("\n\n")
 }
 
 /** How one message of a combined reference is named in the chip's list. */
@@ -225,25 +201,31 @@ export type MessageExcerptRefresh =
   /** The selected text is still there. The reference carries a fresh fingerprint. */
   { kind: "current"; selection: EntitySelectionRef } | { kind: "changed" } | { kind: "gone" }
 
+/**
+ * One message as the paired host has it. Throws when the host cannot answer and
+ * this device has no copy; a null body means the host says the message is gone.
+ */
+export async function readHostMessage(refId: string): Promise<EntitySnapshotCapture> {
+  const { captureEntitySnapshot, getEntityMentionSource } =
+    await import("@/lib/chat/mentions/entity-sources")
+  const source = getEntityMentionSource("message")
+  if (!source) return { body: null }
+  return captureEntitySnapshot(source, {
+    entityKind: "message",
+    id: refId,
+    title: "",
+    searchText: "",
+  })
+}
+
 /** One message's readable body and its version, from where the history lives. */
 async function readExcerptMember(
   refId: string
 ): Promise<{ body: string | null; fingerprint?: string | null }> {
   const { historyReferencesLiveOnHost } = await import("@/lib/chat/mentions/host-references")
-  if (historyReferencesLiveOnHost()) {
-    // A paired device holds only the recent end of a conversation; the host
-    // answers for the rest (`host-references.ts`), body and version together.
-    const { captureEntitySnapshot, getEntityMentionSource } =
-      await import("@/lib/chat/mentions/entity-sources")
-    const source = getEntityMentionSource("message")
-    if (!source) return { body: null }
-    return captureEntitySnapshot(source, {
-      entityKind: "message",
-      id: refId,
-      title: "",
-      searchText: "",
-    })
-  }
+  // A paired device holds only the recent end of a conversation; the host
+  // answers for the rest (`host-references.ts`), body and version together.
+  if (historyReferencesLiveOnHost()) return readHostMessage(refId)
   const parsed = parseMessageRefId(refId)
   if (!parsed) return { body: null }
   const [row] = await loadSessionMessages(parsed.sessionId, [parsed.messageId])

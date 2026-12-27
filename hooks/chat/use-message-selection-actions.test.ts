@@ -41,7 +41,11 @@ jest.mock("@/lib/tauri/store", () => ({
 }))
 
 const copy = enChat.selection
-const PASSAGE = { text: "the lockfile is stale", messageIds: ["m1"], context: "whole reply" }
+const PASSAGE = {
+  text: "the lockfile is stale",
+  messageIds: ["m1"],
+  position: { rendered: "Note: the lockfile is stale", offset: 6 },
+}
 
 function chip(title: string) {
   return {
@@ -107,7 +111,7 @@ describe("useMessageSelectionActions", () => {
   })
 
   describe("start", () => {
-    it("asks about the passage with the messages around it as context", () => {
+    it("asks about the passage at the place it was chosen", () => {
       const { result } = setup()
       act(() => result.current.start("explain", PASSAGE))
       expect(mockBegin).toHaveBeenCalledWith({
@@ -115,7 +119,7 @@ describe("useMessageSelectionActions", () => {
         quote: PASSAGE.text,
         sessionId: "s1",
         messageIds: ["m1"],
-        context: "whole reply",
+        position: PASSAGE.position,
       })
     })
 
@@ -156,7 +160,6 @@ describe("useMessageSelectionActions", () => {
       quote: PASSAGE.text,
       sessionId: "s1",
       messageIds: ["m1", "m2"],
-      context: "",
       ...over,
     })
 
@@ -179,6 +182,43 @@ describe("useMessageSelectionActions", () => {
         excerpt: { derivation: "translation", quote: PASSAGE.text, language: "ja" },
       })
       expect(mockClose).toHaveBeenCalled()
+    })
+
+    // The pane can move to another conversation while an answer is open (ST73).
+    it("stages into the conversation the answer was made in, not the one showing now", async () => {
+      mockRunState = { status: "done", request: request(), text: "sum", parts: 1 }
+      mockBuildExcerpt.mockResolvedValue(chip("t"))
+      const { result } = renderHook(() => useMessageSelectionActions({ sessionId: "s2" }))
+      await act(async () => {
+        await expect(result.current.referenceResult("sum")).resolves.toBe(true)
+      })
+      expect(mockBuildExcerpt).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "s1" }))
+      expect(staged()).toHaveLength(1)
+      expect(selectComposerContextSelections(useChatStore.getState(), "s2")).toHaveLength(0)
+    })
+
+    it("leaves an answer that replaced the referenced one open", async () => {
+      mockRunState = { status: "done", request: request(), text: "sum", parts: 1 }
+      let build: (value: unknown) => void = () => undefined
+      mockBuildExcerpt.mockReturnValue(new Promise((resolve) => (build = resolve)))
+      const { result, rerender } = setup()
+      let staging: Promise<boolean> | undefined
+      act(() => {
+        staging = result.current.referenceResult("sum")
+      })
+      mockRunState = {
+        status: "running",
+        request: request({ quote: "b" }),
+        text: "",
+        progress: null,
+      }
+      rerender()
+      await act(async () => {
+        build(chip("t"))
+        await staging
+      })
+      expect(staged()).toHaveLength(1)
+      expect(mockClose).not.toHaveBeenCalled()
     })
 
     it("does nothing with no answer showing", async () => {
@@ -207,7 +247,6 @@ describe("useMessageSelectionActions", () => {
       quote: PASSAGE.text,
       sessionId: "s1",
       messageIds: ["m1"],
-      context: PASSAGE.context,
     }
     mockRunState = { status: "failed", request: failed, text: "", message: "timeout" }
     const { result } = setup()

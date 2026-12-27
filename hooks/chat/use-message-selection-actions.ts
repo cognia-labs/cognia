@@ -14,7 +14,7 @@
  * into (one preference, shared with the desktop selection toolbar).
  */
 
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { useLocale, useTranslations } from "next-intl"
 import { toast } from "sonner"
 import { createLogger } from "@cognia/logging"
@@ -32,6 +32,7 @@ import {
 } from "@/hooks/chat/use-selection-action-run"
 import { buildMessageExcerptSelection } from "@/lib/chat/selection/message-excerpt"
 import type { SelectionAction } from "@/lib/chat/selection/run-selection-action"
+import type { SelectionPosition } from "@/lib/chat/selection/selection-context"
 import { getPref, setPref } from "@/lib/tauri/store"
 import type { EntityExcerptDerivation } from "@cognia/plugin-contract/types/artifact/artifact"
 import { useChatStore } from "@/stores/chat/chat-store"
@@ -44,8 +45,8 @@ export interface SelectionPassage {
   text: string
   /** Every message they come from, in transcript order. */
   messageIds: readonly string[]
-  /** Those messages' text, which an explanation reads around the passage. */
-  context: string
+  /** Where in the first of them the words start, which an explanation reads around. */
+  position?: SelectionPosition
 }
 
 const DERIVATIONS: Record<SelectionAction, EntityExcerptDerivation> = {
@@ -115,6 +116,8 @@ export function useMessageSelectionActions({
 
   const stage = useCallback(
     async (input: {
+      /** The conversation the words are from, whichever one is showing by now. */
+      sessionId: string
       messageIds: readonly string[]
       text: string
       quote: string
@@ -122,7 +125,7 @@ export function useMessageSelectionActions({
       language?: string
     }): Promise<boolean> => {
       const selection = await buildMessageExcerptSelection({
-        sessionId,
+        sessionId: input.sessionId,
         messageIds: input.messageIds,
         text: input.text,
         excerpt: {
@@ -135,17 +138,18 @@ export function useMessageSelectionActions({
         toast.error(t("referenceError"))
         return false
       }
-      useChatStore.getState().addContextSelection(selection, sessionId)
+      useChatStore.getState().addContextSelection(selection, input.sessionId)
       toast.success(t("referenced", { title: selection.title }))
       return true
     },
-    [sessionId, t]
+    [t]
   )
 
   const referencePassage = useCallback(
     async (passage: SelectionPassage): Promise<boolean> => {
       try {
         return await stage({
+          sessionId,
           messageIds: passage.messageIds,
           text: passage.text,
           quote: passage.text,
@@ -167,7 +171,7 @@ export function useMessageSelectionActions({
         quote: passage.text,
         sessionId,
         messageIds: passage.messageIds,
-        context: passage.context,
+        ...(passage.position ? { position: passage.position } : {}),
         ...(action === "translate" ? { targetLocale: chosen ?? targetLocale } : {}),
       }
       void begin(request)
@@ -179,6 +183,13 @@ export function useMessageSelectionActions({
     if (run.status !== "idle") void begin(run.request)
   }, [begin, run])
 
+  // An answer can be replaced while a reference to it is being built. The new
+  // one is not the one that was referenced, so it stays open.
+  const showing = useRef(run)
+  useEffect(() => {
+    showing.current = run
+  })
+
   const referenceResult = useCallback(
     async (text: string): Promise<boolean> => {
       if (run.status === "idle" || referencing) return false
@@ -186,23 +197,29 @@ export function useMessageSelectionActions({
       try {
         const { request } = run
         const staged = await stage({
+          sessionId: request.sessionId,
           messageIds: request.messageIds,
           text,
           quote: request.quote,
           derivation: DERIVATIONS[request.action],
           ...(request.targetLocale ? { language: request.targetLocale } : {}),
         })
-        if (staged) close()
+        if (staged && showing.current.status !== "idle" && showing.current.request === request) {
+          close()
+        }
         return staged
       } catch (err) {
-        log.error("selection-result-reference-failed", { sessionId, error: String(err) })
+        log.error("selection-result-reference-failed", {
+          sessionId: run.request.sessionId,
+          error: String(err),
+        })
         toast.error(t("referenceError"))
         return false
       } finally {
         setReferencing(false)
       }
     },
-    [close, referencing, run, sessionId, stage, t]
+    [close, referencing, run, stage, t]
   )
 
   return {

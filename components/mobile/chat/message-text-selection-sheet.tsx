@@ -14,6 +14,8 @@
  * With nothing selected the actions take the whole message, and the bar says
  * so: summarizing or translating one reply is the common case on a small
  * screen, and making someone drag handles to the end first would be busywork.
+ * A selection too short to act on is not "nothing selected": the actions wait
+ * for a longer one instead of taking the whole message in its place.
  *
  * No "Ask in an aside": the aside lives in the desktop workbench dock, which the
  * phone shell does not have.
@@ -65,6 +67,7 @@ import { typedPromptOf } from "@/lib/chat/mentions/prompt-reference"
 import { buildMessageSetReference } from "@/lib/chat/selection/message-set-reference"
 import { isDeliberateSelection, selectionTitleFor } from "@/lib/chat/selection/selection-text"
 import type { SelectionAction } from "@/lib/chat/selection/run-selection-action"
+import { selectionPositionIn, type SelectionPosition } from "@/lib/chat/selection/selection-context"
 import { MOBILE_SPRING } from "@/lib/ui/motion"
 import { cn } from "@/lib/utils"
 import { useChatStore } from "@/stores/chat/chat-store"
@@ -108,9 +111,10 @@ export function MessageTextSelectionSheet({
           <DrawerDescription>{t("description")}</DrawerDescription>
         </DrawerHeader>
         {message && sessionId ? (
-          // Keyed: a different message starts with no selection and no answer.
+          // Keyed: a different message, or the same id in another conversation,
+          // starts with no selection and no answer.
           <SelectionBody
-            key={message.id}
+            key={`${sessionId}:${message.id}`}
             message={message}
             sessionId={sessionId}
             isStreaming={isStreaming}
@@ -142,18 +146,23 @@ function SelectionBody({
   const text = useMemo(() => typedPromptOf(message.parts).text, [message.parts])
   const textRef = useRef<HTMLDivElement>(null)
   const barRef = useRef<HTMLDivElement>(null)
-  const { selected, forget } = useSelectionWithin(textRef, barRef)
+  const { passage: chosen, tooShort, forget } = useSelectionWithin(textRef, barRef)
+  const selected = chosen?.text ?? null
   const actions = useMessageSelectionActions({ sessionId })
   const [runScope, setRunScope] = useState<"selection" | "message">("selection")
   const [busy, setBusy] = useState(false)
 
   const passage: SelectionPassage = useMemo(
-    () => ({ text: selected ?? text, messageIds: [message.id], context: text }),
-    [message.id, selected, text]
+    () => ({
+      text: chosen?.text ?? text,
+      messageIds: [message.id],
+      ...(chosen ? { position: chosen.position } : {}),
+    }),
+    [chosen, message.id, text]
   )
 
   const onReference = useCallback(async () => {
-    if (busy) return
+    if (busy || tooShort) return
     setBusy(true)
     try {
       let staged = false
@@ -184,16 +193,27 @@ function SelectionBody({
     } finally {
       setBusy(false)
     }
-  }, [actions, busy, forget, message.id, onDone, passage, selected, sessionId, tSelection])
+  }, [
+    actions,
+    busy,
+    forget,
+    message.id,
+    onDone,
+    passage,
+    selected,
+    sessionId,
+    tSelection,
+    tooShort,
+  ])
 
   const onRun = useCallback(
     (action: SelectionAction, locale?: TargetLocale) => {
-      if (isStreaming) return
+      if (isStreaming || tooShort) return
       void selectionFeedback()
       setRunScope(selected ? "selection" : "message")
       actions.start(action, passage, locale)
     },
-    [actions, isStreaming, passage, selected]
+    [actions, isStreaming, passage, selected, tooShort]
   )
 
   const onReferenceResult = useCallback(
@@ -267,9 +287,11 @@ function SelectionBody({
                   ? tSelection("waitingForStream")
                   : selected
                     ? t("scopeSelection", { title: selectionTitleFor(selected) })
-                    : t("scopeMessage")}
+                    : tooShort
+                      ? t("scopeTooShort")
+                      : t("scopeMessage")}
               </span>
-              {selected ? (
+              {selected || tooShort ? (
                 <Button
                   type="button"
                   variant="ghost"
@@ -287,21 +309,21 @@ function SelectionBody({
               <FloatingBarAction
                 label={tSelection("reference")}
                 icon={QuoteIcon}
-                disabled={busy || !text}
+                disabled={busy || !text || tooShort}
                 onClick={() => void onReference()}
                 data-testid="message-text-selection-reference"
               />
               <FloatingBarAction
                 label={tSelection("summarize")}
                 icon={ScrollTextIcon}
-                disabled={!text || isStreaming}
+                disabled={!text || isStreaming || tooShort}
                 onClick={() => onRun("summarize")}
                 data-testid="message-text-selection-summarize"
               />
               <FloatingBarAction
                 label={tSelection("explain")}
                 icon={SparklesIcon}
-                disabled={!text || isStreaming}
+                disabled={!text || isStreaming || tooShort}
                 onClick={() => onRun("explain")}
                 data-testid="message-text-selection-explain"
               />
@@ -310,7 +332,7 @@ function SelectionBody({
                   <FloatingBarAction
                     label={tSelection("translate")}
                     icon={LanguagesIcon}
-                    disabled={!text || isStreaming}
+                    disabled={!text || isStreaming || tooShort}
                     data-testid="message-text-selection-translate"
                   />
                 </DropdownMenuTrigger>
@@ -347,8 +369,11 @@ function SelectionBody({
   )
 }
 
-/** How long after a press on the bar a collapsing selection is taken as caused by it. */
-const BAR_PRESS_GRACE_MS = 800
+/** Words chosen in the sheet, and where they start. */
+interface ChosenPassage {
+  text: string
+  position: SelectionPosition | undefined
+}
 
 /**
  * The deliberate selection inside `containerRef`, held across a press on the
@@ -357,19 +382,27 @@ const BAR_PRESS_GRACE_MS = 800
  * Touching a button collapses the system selection on both iOS and Android
  * before the button's click arrives, so reading the selection at click time
  * finds nothing and the action would silently take the whole message. A
- * collapse that follows a press on `barRef` therefore keeps the last passage;
- * any other collapse — a tap in the text, a new drag — lets it go.
+ * collapse that follows a press on `barRef` therefore keeps the last passage,
+ * through the language menu the bar opens elsewhere on the page. What the last
+ * press was on decides, not how long ago it was: a tap in the text or a new
+ * drag lets the passage go however soon it comes, and a slow choice from the
+ * menu does not lose it.
+ *
+ * `tooShort` is a selection that is there but too short to act on.
  */
 export function useSelectionWithin(
   containerRef: React.RefObject<HTMLElement | null>,
   barRef: React.RefObject<HTMLElement | null>
-): { selected: string | null; forget: () => void } {
-  const [selected, setSelected] = useState<string | null>(null)
-  const barPressedAt = useRef(0)
+): { passage: ChosenPassage | null; tooShort: boolean; forget: () => void } {
+  const [passage, setPassage] = useState<ChosenPassage | null>(null)
+  const [tooShort, setTooShort] = useState(false)
+  const barPressed = useRef(false)
 
   useEffect(() => {
     const onPointerDown = (event: PointerEvent) => {
-      if (barRef.current?.contains(event.target as Node)) barPressedAt.current = Date.now()
+      const target = event.target as Node
+      if (barRef.current?.contains(target)) barPressed.current = true
+      else if (containerRef.current?.contains(target)) barPressed.current = false
     }
     const read = () => {
       const container = containerRef.current
@@ -380,12 +413,17 @@ export function useSelectionWithin(
           ? container.contains(range.commonAncestorContainer)
           : false
       if (!inside) {
-        if (Date.now() - barPressedAt.current < BAR_PRESS_GRACE_MS) return
-        setSelected(null)
+        if (barPressed.current) return
+        setPassage(null)
+        setTooShort(false)
         return
       }
       const value = selection!.toString().trim()
-      setSelected(isDeliberateSelection(value) ? value : null)
+      const deliberate = isDeliberateSelection(value)
+      setPassage(
+        deliberate ? { text: value, position: selectionPositionIn(container!, range!) } : null
+      )
+      setTooShort(!deliberate && value.length > 0)
     }
     document.addEventListener("pointerdown", onPointerDown, true)
     document.addEventListener("selectionchange", read)
@@ -396,7 +434,7 @@ export function useSelectionWithin(
   }, [barRef, containerRef])
 
   const forget = useCallback(() => {
-    barPressedAt.current = 0
+    barPressed.current = false
     const selection = document.getSelection()
     const container = containerRef.current
     if (
@@ -406,8 +444,9 @@ export function useSelectionWithin(
     ) {
       selection.removeAllRanges()
     }
-    setSelected(null)
+    setPassage(null)
+    setTooShort(false)
   }, [containerRef])
 
-  return { selected, forget }
+  return { passage, tooShort, forget }
 }

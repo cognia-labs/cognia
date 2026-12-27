@@ -2630,7 +2630,8 @@
     "derived": {
       "summary": "{title} 的摘要",
       "explanation": "{title} 的解释",
-      "translation": "{title} 的翻译"
+      "translation": "{title} 的翻译",
+      "generated": "由 {title} 生成"
     },
     "generic": "附加的上下文",
     "hideText": "收起发给模型的原文",
@@ -2978,6 +2979,8 @@
       "copied": "已复制",
       "copy": "复制",
       "failed": "未能完成：{reason}",
+      "incomplete": "{count, plural, other {第 {parts} 部分（共 {total} 部分）没有返回内容。}}重试时只会补上缺少的部分。",
+      "notCombined": "{total} 个部分都已总结，但合并成一份总结时没有返回内容。重试时只会重新合并。",
       "part": "第 {done} / {total} 部分",
       "reference": "引用到对话",
       "retry": "重试",
@@ -2989,12 +2992,14 @@
         "summarize": "总结",
         "translate": "译为{language}"
       },
+      "truncated": "回答已达到长度上限，可能在句子中间中断。",
       "unavailable": {
         "empty": "选中的内容里没有可读的文字。",
         "noClient": "此处没有可用的模型。请添加服务商密钥，或与桌面端配对。",
         "noOutput": "模型没有返回内容。",
-        "sourceUnavailable": "本次运行无法读取所选消息。",
-        "pii": "选中内容似乎包含个人或机密信息，未发送。"
+        "pii": "选中内容似乎包含个人或机密信息，未发送。",
+        "sourceUnavailable": "所选消息已被删除或在此处无法读取，因此没有发送任何内容。",
+        "sourceUnreachable": "这些消息保存在已配对的主机上，但主机没有响应。请重新连接后再试。"
       },
       "working": "处理中…"
     },

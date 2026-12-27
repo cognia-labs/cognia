@@ -172,7 +172,6 @@ describe("useTranscriptSelection", () => {
       text: "keep the cache warm between deploys",
       messageIds: ["m2"],
     })
-    expect(result.current?.context).toContain("keep the cache warm between deploys")
   })
 
   it("names every message a selection runs across, in order", () => {
@@ -203,19 +202,72 @@ describe("useTranscriptSelection", () => {
 
   it("ignores a selection too short to be deliberate", () => {
     const { host, ref } = transcript()
-    host.textContent = "ok"
+    host.textContent = "a"
     const { result } = renderHook(() => useTranscriptSelection(ref))
     act(() => selectText(host))
     expect(result.current).toBeNull()
   })
 
-  // The three-character floor refused everyday two-character CJK words.
-  it("accepts a two-character CJK word", () => {
+  // The three-character floor refused everyday two-character words.
+  it.each(["AI", "变量"])("accepts the two-character word %s", (word) => {
     const { host, ref } = transcript()
-    host.textContent = "变量"
+    host.textContent = word
     const { result } = renderHook(() => useTranscriptSelection(ref))
     act(() => selectText(host))
-    expect(result.current?.text).toBe("变量")
+    expect(result.current?.text).toBe(word)
+  })
+
+  // A drag reports every pointer move; each read walks the rows (ST89).
+  it("reads once at once and then at most once a frame, ending on the last selection", () => {
+    const frames: FrameRequestCallback[] = []
+    const raf = jest
+      .spyOn(window, "requestAnimationFrame")
+      .mockImplementation((callback) => frames.push(callback))
+    try {
+      const { host, ref, row } = transcript()
+      const { result } = renderHook(() => useTranscriptSelection(ref))
+      const reads = jest.spyOn(host, "querySelectorAll")
+      act(() => {
+        selectText(row("m1"))
+        for (let i = 0; i < 20; i += 1) selectText(row("m2"))
+      })
+      expect(result.current?.messageIds).toEqual(["m1"])
+      act(() => frames.shift()!(0))
+      expect(result.current?.messageIds).toEqual(["m2"])
+      const rowReads = () =>
+        reads.mock.calls.filter(([selector]) => selector === "[data-msg-id]").length
+      expect(rowReads()).toBe(2)
+      // Nothing changed since: the next frame reads nothing and asks for no other.
+      act(() => frames.shift()!(0))
+      expect(rowReads()).toBe(2)
+      expect(frames).toHaveLength(0)
+    } finally {
+      raf.mockRestore()
+    }
+  })
+})
+
+describe("messageRowsInRange", () => {
+  it("keeps the outermost of nested rows, comparing each row once", () => {
+    const host = document.createElement("div")
+    for (let i = 0; i < 200; i += 1) {
+      const row = document.createElement("div")
+      row.dataset.msgId = `m${i}`
+      row.innerHTML = `<div data-msg-id="m${i}"><p>text ${i}</p></div>`
+      host.append(row)
+    }
+    const range = document.createRange()
+    range.selectNodeContents(host)
+    const contains = jest.spyOn(Node.prototype, "contains")
+    try {
+      const rows = messageRowsInRange(host, range)
+      expect(rows).toHaveLength(200)
+      expect(rows.every((row) => row.parentElement === host)).toBe(true)
+      // Quadratic before: every row against every other.
+      expect(contains.mock.calls.length).toBeLessThanOrEqual(400)
+    } finally {
+      contains.mockRestore()
+    }
   })
 })
 
@@ -329,7 +381,10 @@ describe("MessageSelectionToolbar", () => {
       quote: "keep the cache warm between deploys",
       sessionId: "main-1",
       messageIds: ["m2"],
-      context: expect.stringContaining("keep the cache warm"),
+      // Only an explanation reads around the passage.
+      ...(action === "explain"
+        ? { position: { rendered: "keep the cache warm between deploys", offset: 0 } }
+        : {}),
     })
   })
 
@@ -372,6 +427,48 @@ describe("MessageSelectionToolbar", () => {
     mockRunState = { status: "running", request, text: "", progress: null }
     rerender(<MessageSelectionToolbar sessionId="main-1" containerRef={ref} />)
     await screen.findByTestId("message-selection-result")
+    expect(screen.queryByRole("toolbar", { name: copy.toolbarLabel })).toBeNull()
+  })
+
+  // Compared by their words, a second "cache" elsewhere counted as the same
+  // selection and its capsule never showed (ST72).
+  it("comes back for the same words selected somewhere else", async () => {
+    const { row, rerender, ref } = renderToolbar()
+    const pick = (id: string, from: number) => {
+      const range = document.createRange()
+      range.setStart(row(id).firstChild!, from)
+      range.setEnd(row(id).firstChild!, from + 4)
+      const selection = window.getSelection()!
+      selection.removeAllRanges()
+      selection.addRange(range)
+      document.dispatchEvent(new Event("selectionchange"))
+    }
+    const text = (id: string) => row(id).textContent!
+    act(() => pick("m1", text("m1").indexOf("cach")))
+    fireEvent.click(await screen.findByRole("button", { name: copy.explain }))
+    const request = mockRun.mock.calls[0]![0]
+    mockRunState = { status: "done", request, text: "An answer.", parts: 1 }
+    rerender(<MessageSelectionToolbar sessionId="main-1" containerRef={ref} />)
+    await screen.findByTestId("message-selection-result")
+    expect(screen.queryByRole("toolbar", { name: copy.toolbarLabel })).toBeNull()
+
+    act(() => pick("m2", text("m2").indexOf("cach")))
+    expect(await screen.findByRole("toolbar", { name: copy.toolbarLabel })).toBeInTheDocument()
+    expect(screen.getByTestId("message-selection-result")).toBeInTheDocument()
+  })
+
+  // The pane keeps the toolbar mounted when it shows another conversation (ST73).
+  it("ends the answer and the selection with their conversation", async () => {
+    const { row, rerender, ref } = renderToolbar()
+    act(() => selectText(row("m2")))
+    fireEvent.click(await screen.findByRole("button", { name: copy.explain }))
+    const request = mockRun.mock.calls[0]![0]
+    mockRunState = { status: "done", request, text: "An answer.", parts: 1 }
+    rerender(<MessageSelectionToolbar sessionId="main-1" containerRef={ref} />)
+    await screen.findByTestId("message-selection-result")
+
+    rerender(<MessageSelectionToolbar sessionId="main-2" containerRef={ref} />)
+    await waitFor(() => expect(screen.queryByTestId("message-selection-result")).toBeNull())
     expect(screen.queryByRole("toolbar", { name: copy.toolbarLabel })).toBeNull()
   })
 

@@ -162,7 +162,6 @@ export function TranscriptSelectionBar({
       segments: material.segments,
       sessionId,
       messageIds: material.messageIds,
-      context: "",
     })
   }, [messages, sessionId, start])
 

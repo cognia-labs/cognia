@@ -56,6 +56,7 @@ import {
   selectionTitleFor,
 } from "@/lib/chat/selection/selection-text"
 import type { SelectionAction } from "@/lib/chat/selection/run-selection-action"
+import { selectionPositionIn } from "@/lib/chat/selection/selection-context"
 import { getContextResourceKey } from "@cognia/plugin-contract/types/context-workbench"
 import { useArtifactDockLayoutStore } from "@/stores/artifact/artifact-dock-layout-store"
 import { useChatStore } from "@/stores/chat/chat-store"
@@ -78,8 +79,6 @@ export interface SelectionAnchor {
   rect: SelectionRect
   /** Every message the selection touches, in transcript order. */
   messageIds: string[]
-  /** Those messages' rendered text, which an explanation reads for context. */
-  context: string
   /** True while any touched message row is still streaming and not yet settled in storage. */
   streaming: boolean
   /** The live range, so a popover follows the text as the transcript scrolls. */
@@ -104,8 +103,24 @@ export function messageRowsInRange(container: HTMLElement, range: Range): HTMLEl
       ? rows.filter((row) => range.intersectsNode(row))
       : rows.filter((row) => row.contains(range.startContainer) || row.contains(range.endContainer))
   // A row nested inside another row (a live tail inside its wrapper) is the same
-  // message; keep the outermost.
-  return touched.filter((row) => !touched.some((other) => other !== row && other.contains(row)))
+  // message; keep the outermost. In document order a row's descendants follow it
+  // directly, so the last row kept is the only one that can contain the next.
+  const outermost: HTMLElement[] = []
+  for (const row of touched) {
+    if (!outermost.at(-1)?.contains(row)) outermost.push(row)
+  }
+  return outermost
+}
+
+/** Whether two selections cover the same place, not merely the same words. */
+function samePlace(a: SelectionAnchor, b: SelectionAnchor): boolean {
+  if (!a.range || !b.range) return a === b
+  return (
+    a.range.startContainer === b.range.startContainer &&
+    a.range.startOffset === b.range.startOffset &&
+    a.range.endContainer === b.range.endContainer &&
+    a.range.endOffset === b.range.endOffset
+  )
 }
 
 /**
@@ -162,10 +177,29 @@ export function useTranscriptSelection(
         text,
         rect: rectOf(range) ?? { left: 0, top: 0, right: 0, bottom: 0 },
         messageIds: ids,
-        context: rows.map((row) => row.textContent?.trim() ?? "").join("\n\n"),
         streaming,
         range: range.cloneRange(),
       })
+    }
+
+    // A drag reports every pointer move, and a read walks the transcript's rows.
+    // The first report is read at once and the rest at most once a frame.
+    let frame: number | null = null
+    let changed = false
+    const onFrame = () => {
+      frame = null
+      if (!changed) return
+      changed = false
+      frame = requestAnimationFrame(onFrame)
+      read()
+    }
+    const onSelectionChange = () => {
+      if (frame !== null) {
+        changed = true
+        return
+      }
+      frame = requestAnimationFrame(onFrame)
+      read()
     }
 
     // `selectionchange` is the only event that fires for keyboard selection and
@@ -173,9 +207,10 @@ export function useTranscriptSelection(
     // `data-msg-streaming` (lazily rebound if `containerRef.current` attaches
     // later) re-evaluates `anchor.streaming` the moment a live tail finishes (#27).
     syncObserver(containerRef.current)
-    document.addEventListener("selectionchange", read)
+    document.addEventListener("selectionchange", onSelectionChange)
     return () => {
-      document.removeEventListener("selectionchange", read)
+      document.removeEventListener("selectionchange", onSelectionChange)
+      if (frame !== null) cancelAnimationFrame(frame)
       observer?.disconnect()
     }
   }, [containerRef])
@@ -223,7 +258,17 @@ export interface MessageSelectionToolbarProps {
   allowAside?: boolean
 }
 
-export function MessageSelectionToolbar({
+/**
+ * One toolbar per conversation. A pane can show another conversation without
+ * remounting the transcript around it; a selection, an answer and a chip about
+ * to be staged all belong to the conversation they were made in, so they end
+ * with it instead of moving to the next one.
+ */
+export function MessageSelectionToolbar(props: MessageSelectionToolbarProps) {
+  return <SessionSelectionToolbar key={props.sessionId} {...props} />
+}
+
+function SessionSelectionToolbar({
   sessionId,
   containerRef,
   allowAside = true,
@@ -293,16 +338,27 @@ export function MessageSelectionToolbar({
     (action: SelectionAction, chosenLocale?: TargetLocale) => {
       if (!anchor || anchor.messageIds.length === 0 || anchor.streaming) return
       setPanelAnchor(anchor)
-      start(action, anchor, chosenLocale)
+      const row =
+        action === "explain" && anchor.range && containerRef.current
+          ? messageRowsInRange(containerRef.current, anchor.range)[0]
+          : undefined
+      const position = row && anchor.range ? selectionPositionIn(row, anchor.range) : undefined
+      start(
+        action,
+        { text: anchor.text, messageIds: anchor.messageIds, ...(position ? { position } : {}) },
+        chosenLocale
+      )
     },
-    [anchor, start]
+    [anchor, containerRef, start]
   )
 
   const onReferenceResult = useCallback(
     async (text: string) => {
-      if (await referenceResult(text)) setPanelAnchor(null)
+      if (!(await referenceResult(text))) return
+      // Unless another answer opened in the meantime.
+      setPanelAnchor((current) => (current === panelAnchor ? null : current))
     },
-    [referenceResult]
+    [panelAnchor, referenceResult]
   )
 
   const onClosePanel = useCallback(() => {
@@ -311,9 +367,9 @@ export function MessageSelectionToolbar({
   }, [close])
 
   const panelOpen = run.status !== "idle" && panelAnchor !== null
-  // The capsule steps aside while its own answer is showing for the same text;
-  // a new selection brings it back.
-  const capsuleOpen = Boolean(anchor) && !(panelOpen && panelAnchor?.text === anchor?.text)
+  // The capsule steps aside while its own answer is showing for the same place;
+  // a new selection brings it back, the same words elsewhere included.
+  const capsuleOpen = anchor !== null && !(panelOpen && samePlace(panelAnchor, anchor))
   const capsuleVirtual = useMemo(() => (anchor ? virtualAnchorFor(anchor) : null), [anchor])
   const panelVirtual = useMemo(
     () => (panelAnchor ? virtualAnchorFor(panelAnchor) : null),

@@ -5,13 +5,14 @@
  * transcript, shown beside the selection instead of spending a turn on it.
  *
  * Every way a run can end is said, never collapsed into an empty box: a result,
- * a stop (what streamed is kept), a refusal with its reason (no model here, the
- * PII gate, an empty answer) and a provider failure. A result can be copied or
+ * a stop (what streamed is kept), an answer with parts missing (which ones, and
+ * a retry for just those), a refusal with its reason (no model here, the PII
+ * gate, an empty answer) and a provider failure. A result can be copied or
  * referenced into the conversation, which is the point of producing it here.
  */
 
 import { Spinner } from "@/components/ui/spinner"
-import { useTranslations } from "next-intl"
+import { useFormatter, useTranslations } from "next-intl"
 import { CheckIcon, CopyIcon, QuoteIcon, RotateCcwIcon, SquareIcon, XIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
@@ -50,6 +51,7 @@ const UNAVAILABLE_KEYS = {
   pii: "pii",
   "no-output": "noOutput",
   "source-unavailable": "sourceUnavailable",
+  "source-unreachable": "sourceUnreachable",
 } as const
 
 function textOf(run: ActiveRun): string {
@@ -76,9 +78,13 @@ export function MessageSelectionResultPanel({
     action === "translate"
       ? t("title.translate", { language: languageLabel ?? run.request.targetLocale ?? "" })
       : t(`title.${action}`)
-  // Only a finished or stopped run has text worth keeping; a failure's partial
-  // text is shown so nothing vanishes, but it is not offered as a result.
-  const usable = Boolean(text.trim()) && (run.status === "done" || run.status === "stopped")
+  const format = useFormatter()
+  // A failure's partial text is shown so nothing vanishes, but it is not
+  // offered as a result. An incomplete one carries its part numbers, so the
+  // gap is still visible wherever it is pasted.
+  const usable =
+    Boolean(text.trim()) &&
+    (run.status === "done" || run.status === "stopped" || run.status === "incomplete")
 
   return (
     <section
@@ -133,6 +139,22 @@ export function MessageSelectionResultPanel({
       ) : null}
       {run.status === "stopped" ? (
         <p className="text-[11px] text-muted-foreground">{t("stopped")}</p>
+      ) : null}
+      {run.status === "done" && run.truncated ? (
+        <p role="status" className="text-xs text-muted-foreground">
+          {t("truncated")}
+        </p>
+      ) : null}
+      {run.status === "incomplete" ? (
+        <p role="alert" className="text-xs text-muted-foreground">
+          {run.missing.length > 0
+            ? t("incomplete", {
+                count: run.missing.length,
+                parts: format.list(run.missing.map((part) => format.number(part))),
+                total: run.parts,
+              })
+            : t("notCombined", { total: run.parts })}
+        </p>
       ) : null}
       {run.status === "unavailable" ? (
         <p role="alert" className="text-xs text-muted-foreground">

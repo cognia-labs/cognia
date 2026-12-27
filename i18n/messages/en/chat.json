@@ -2630,7 +2630,8 @@
     "derived": {
       "summary": "Summary of {title}",
       "explanation": "Explanation of {title}",
-      "translation": "Translation of {title}"
+      "translation": "Translation of {title}",
+      "generated": "Generated from {title}"
     },
     "generic": "Attached context",
     "hideText": "Hide the text the model received",
@@ -2978,6 +2979,8 @@
       "copied": "Copied",
       "copy": "Copy",
       "failed": "Couldn't finish: {reason}",
+      "incomplete": "{count, plural, one {Part {parts} of {total} came back empty.} other {Parts {parts} of {total} came back empty.}} Trying again asks only for what is missing.",
+      "notCombined": "All {total} parts are summarized, but merging them into one summary returned nothing. Trying again only repeats the merge.",
       "part": "Part {done} of {total}",
       "reference": "Reference in conversation",
       "retry": "Try again",
@@ -2989,12 +2992,14 @@
         "summarize": "Summary",
         "translate": "Translation into {language}"
       },
+      "truncated": "The answer reached its length limit and may stop mid-sentence.",
       "unavailable": {
         "empty": "There's no readable text in the selection.",
         "noClient": "No model can run here. Add a provider key, or pair with a desktop.",
         "noOutput": "The model returned nothing.",
         "pii": "The selection looks like it contains personal or secret information, so nothing was sent.",
-        "sourceUnavailable": "The selected messages are unavailable to this run."
+        "sourceUnavailable": "The selected messages were deleted or can't be read here, so nothing was sent.",
+        "sourceUnreachable": "These messages are on the paired host, which didn't answer. Reconnect and try again."
       },
       "working": "Working…"
     },

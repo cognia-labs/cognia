@@ -1,4 +1,8 @@
+import { estimateTokens } from "@cognia/primitives/token-estimate"
+
+import type { FinishedPart } from "@/lib/ai/generation/summarize-material"
 import type { LlmClient, LlmClientCallOptions } from "@/lib/twin/distill/llm"
+import { __setHostHistoryReferenceClientForTests } from "@/lib/chat/mentions/host-references"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { getDb } from "@/lib/db/schema"
 import {
@@ -12,13 +16,21 @@ import {
 } from "@/lib/prompts/snapshot"
 import { __resetPromptVerdictsForTests } from "@/lib/prompts/resolve"
 import {
+  SELECTION_ACTION_MAX_TOKENS,
   SELECTION_EXPLAIN_PROMPT,
+  SELECTION_TRANSLATE_MAX_TOKENS,
   SELECTION_TRANSLATE_PROMPT,
-  clampSelectionContext,
   promptLanguageName,
+  readSelectionSource,
   runSelectionAction,
   type RunSelectionActionInput,
 } from "./run-selection-action"
+
+let mockHostProfile = "web-standalone"
+jest.mock("@/lib/platform/capabilities", () => ({
+  ...jest.requireActual("@/lib/platform/capabilities"),
+  detectHostProfile: () => mockHostProfile,
+}))
 
 afterEach(() => {
   __setPromptOverrideSnapshotForTests(null)
@@ -79,12 +91,14 @@ describe("canonical selection visibility", () => {
       input({
         client,
         text: "owner selected quote",
-        context: "owner source context",
+        context: "rendered text with a timestamp",
         source: { sessionId: "source", messageIds: ["private"], executionRunId: run.id },
       })
     )
     expect(client.calls[0].prompt).toContain("owner selected quote")
-    expect(client.calls[0].prompt).toContain("owner source context")
+    // What the message says, not what the page drew around it.
+    expect(client.calls[0].prompt).toContain("owner canonical source")
+    expect(client.calls[0].prompt).not.toContain("rendered text with a timestamp")
     await finishToolExecutionRun(run.id)
   })
 
@@ -403,22 +417,316 @@ describe("outcomes that are not results", () => {
   })
 })
 
-describe("clampSelectionContext", () => {
-  it("returns short context whole", () => {
-    expect(clampSelectionContext("  short  ", "short")).toBe("short")
+/** A client that reports the tokens it spent, as every real one does. */
+function meteredClient(
+  reply: (prompt: string) => { text: string; outputTokens: number }
+): LlmClient & { calls: Call[] } {
+  const calls: Call[] = []
+  return {
+    calls,
+    complete: jest.fn(async (prompt: string, options?: LlmClientCallOptions) => {
+      calls.push({ prompt, options })
+      const { text, outputTokens } = reply(prompt)
+      options?.onUsage?.({
+        inputTokens: 1,
+        outputTokens,
+        cacheReadTokens: 0,
+        cacheCreationTokens: 0,
+      })
+      return text
+    }),
+  }
+}
+
+const TWO_PARTS = `${"a".repeat(1_200)}\n\n${"b".repeat(1_200)}`
+const THREE_PARTS = `${TWO_PARTS}\n\n${"c".repeat(1_200)}`
+
+describe("readSelectionSource (ST75)", () => {
+  const fixture = createDbTestFixture()
+  beforeAll(fixture.initialize)
+  beforeEach(fixture.restore)
+  afterAll(fixture.dispose)
+
+  const seed = (id: string, text: string, { sessionId = "s1", role = "assistant" } = {}) =>
+    getDb().messages.put({
+      id,
+      sessionId,
+      role,
+      createdAt: 1,
+      parts: [{ type: "text", text }],
+    } as never)
+  const read = (messageIds: string[]) => readSelectionSource({ sessionId: "s1", messageIds })
+  const gone = { kind: "unavailable", reason: "source-unavailable" }
+
+  it("reads the stored text of each message, in order", async () => {
+    await seed("m1", "the question", { role: "user" })
+    await seed("m2", "the answer")
+    await expect(read(["m2", "m1"])).resolves.toEqual({
+      kind: "ready",
+      bodies: ["the answer", "the question"],
+    })
   })
 
-  it("centres a long context on the selection and marks both cuts", () => {
-    const context = `${"x".repeat(5_000)}TARGET${"y".repeat(5_000)}`
-    const out = clampSelectionContext(context, "TARGET", 100)
-    expect(out).toContain("TARGET")
-    expect(out.startsWith("…")).toBe(true)
-    expect(out.endsWith("…")).toBe(true)
+  it("is unavailable when a message is missing or belongs to another conversation", async () => {
+    await seed("m1", "private", { sessionId: "other" })
+    await seed("m2", "the answer")
+    await expect(read(["m1"])).resolves.toEqual(gone)
+    await expect(read(["m2", "deleted"])).resolves.toEqual(gone)
+    await expect(read([])).resolves.toEqual(gone)
   })
 
-  it("keeps the head when the selection cannot be found", () => {
-    const out = clampSelectionContext("z".repeat(500), "missing", 100)
-    expect(out.length).toBeLessThanOrEqual(102)
+  it("leaves out tool inputs and outputs, and a tool-only turn reads as empty (#04)", async () => {
+    const tool = {
+      type: "tool-Read",
+      toolCallId: "t1",
+      state: "output-available",
+      input: { file_path: "/etc/secrets.env" },
+      output: "TOP_SECRET_TOOL_OUTPUT",
+    }
+    await getDb().messages.bulkAdd([
+      {
+        id: "m-tools",
+        sessionId: "s1",
+        role: "assistant",
+        parts: [{ type: "text", text: "Visible summary." }, tool],
+        createdAt: 3,
+      },
+      { id: "m-tool-only", sessionId: "s1", role: "assistant", parts: [tool], createdAt: 4 },
+    ] as never)
+    await expect(read(["m-tools", "m-tool-only"])).resolves.toEqual({
+      kind: "ready",
+      bodies: ["Visible summary.", ""],
+    })
+  })
+
+  // A paired device keeps the recent end of a conversation; the rest was
+  // refused as if it had been deleted (ST75).
+  describe("on a paired device", () => {
+    const host = { search: jest.fn(), read: jest.fn(), fingerprint: jest.fn() }
+
+    beforeEach(() => {
+      mockHostProfile = "mobile-companion"
+      host.read.mockReset()
+      __setHostHistoryReferenceClientForTests(host)
+    })
+    afterEach(() => {
+      mockHostProfile = "web-standalone"
+      __setHostHistoryReferenceClientForTests(null)
+    })
+
+    it("asks the host for a message this device does not have, and only for that one", async () => {
+      await seed("recent", "a synced reply")
+      host.read.mockImplementation(async (_kind: string, id: string) => ({
+        id,
+        fingerprint: "fp",
+        body: "assistant: an older reply",
+      }))
+      await expect(read(["older", "recent"])).resolves.toEqual({
+        kind: "ready",
+        bodies: ["assistant: an older reply", "a synced reply"],
+      })
+      expect(host.read.mock.calls).toEqual([["message", "s1#older"]])
+    })
+
+    it("says the host did not answer rather than that the message is gone", async () => {
+      host.read.mockRejectedValue(new Error("offline"))
+      await expect(read(["older"])).resolves.toEqual({
+        kind: "unavailable",
+        reason: "source-unreachable",
+      })
+    })
+
+    it("keeps what the host withholds or no longer has unavailable", async () => {
+      host.read.mockResolvedValueOnce({ id: "s1#older", fingerprint: null, body: null })
+      await expect(read(["older"])).resolves.toEqual(gone)
+      host.read.mockResolvedValueOnce({
+        id: "s1#older",
+        fingerprint: "fp",
+        body: "assistant: [Withheld: personal content of Host owner]",
+      })
+      await expect(read(["older"])).resolves.toEqual(gone)
+    })
+
+    it("reads a message that only mentions the placeholder, and one with nothing to say", async () => {
+      const mention = "assistant: it printed [Withheld: personal content of Host owner] again"
+      host.read.mockImplementation(async (_kind: string, id: string) => ({
+        id,
+        fingerprint: "fp",
+        body: id.endsWith("mention") ? mention : null,
+      }))
+      await expect(read(["mention", "empty"])).resolves.toEqual({
+        kind: "ready",
+        bodies: [mention, ""],
+      })
+    })
+  })
+})
+
+describe("a part that comes back empty (ST76)", () => {
+  it.each(["explain", "translate"] as const)(
+    "%s: keeps the finished parts under their numbers and names the missing one",
+    async (action) => {
+      const client = completeClient((prompt) =>
+        prompt.includes("part 2 of 3") ? "" : prompt.includes("part 1 of 3") ? "First." : "Third."
+      )
+      await expect(
+        runSelectionAction(input({ action, client, text: THREE_PARTS, chunkChars: 1_500 }))
+      ).resolves.toEqual({
+        kind: "incomplete",
+        text: "**1/3**\n\nFirst.\n\n**3/3**\n\nThird.",
+        parts: 3,
+        missing: [2],
+      })
+    }
+  )
+
+  it("summarize: does not merge a summary with a part missing", async () => {
+    const client = completeClient((prompt) =>
+      prompt.includes("part 2 of 2") ? "" : prompt.includes("part 1 of 2") ? "First." : "Merged."
+    )
+    await expect(
+      runSelectionAction(input({ action: "summarize", client, text: TWO_PARTS, chunkChars: 1_500 }))
+    ).resolves.toEqual({ kind: "incomplete", text: "**1/2**\n\nFirst.", parts: 2, missing: [2] })
+    expect(client.calls).toHaveLength(2)
+  })
+
+  it.each(["explain", "translate", "summarize"] as const)(
+    "%s: a retry sends only the missing part",
+    async (action) => {
+      const finished: FinishedPart[] = []
+      const base = { action, text: TWO_PARTS, chunkChars: 1_500 } as const
+      await runSelectionAction(
+        input({
+          ...base,
+          client: completeClient((prompt) => (prompt.includes("part 1 of 2") ? "First." : "")),
+          onPart: (part) => finished.push(part),
+        })
+      )
+      const retry = completeClient((prompt) =>
+        prompt.includes("Combine these") ? "Merged." : "Second."
+      )
+      const outcome = await runSelectionAction(input({ ...base, client: retry, finished }))
+      expect(retry.calls[0]!.prompt).toContain("part 2 of 2")
+      expect(retry.calls.some((call) => call.prompt.includes("part 1 of 2"))).toBe(false)
+      expect(outcome).toMatchObject({
+        kind: "result",
+        text: {
+          explain: "**1/2**\n\nFirst.\n\n**2/2**\n\nSecond.",
+          translate: "First.\n\nSecond.",
+          summarize: "Merged.",
+        }[action],
+      })
+    }
+  )
+
+  it("does not reuse a part made from other text", async () => {
+    const client = completeClient(() => "Fresh.")
+    await runSelectionAction(
+      input({
+        client,
+        text: TWO_PARTS,
+        chunkChars: 1_500,
+        finished: [{ index: 0, source: "something else", text: "Stale." }],
+      })
+    )
+    expect(client.calls).toHaveLength(2)
+  })
+})
+
+describe("an answer that arrives after the stop (ST77)", () => {
+  it.each(["explain", "translate", "summarize"] as const)(
+    "%s: is thrown away, not returned as a result",
+    async (action) => {
+      const controller = new AbortController()
+      const client = completeClient(() => {
+        controller.abort()
+        return "A late answer."
+      })
+      await expect(
+        runSelectionAction(input({ action, client, signal: controller.signal }))
+      ).rejects.toMatchObject({ name: "AbortError" })
+    }
+  )
+})
+
+describe("the output budget of a translation (ST78)", () => {
+  it("cuts the passage so each part's translation fits", async () => {
+    const client = completeClient(() => "ok")
+    const text = Array.from({ length: 40 }, (_, i) => `第${i}段。${"译".repeat(300)}`).join("\n\n")
+    await runSelectionAction(input({ action: "translate", client, text }))
+    expect(client.calls.length).toBeGreaterThan(1)
+    for (const { prompt, options } of client.calls) {
+      const passage = prompt.slice(prompt.indexOf("\n\n") + 2)
+      expect(estimateTokens(passage) * 2).toBeLessThanOrEqual(options!.maxTokens!)
+    }
+    // Nothing was dropped on the way.
+    const sent = client.calls.map((call) => call.prompt).join("\n")
+    for (let i = 0; i < 40; i += 1) expect(sent).toContain(`第${i}段。`)
+  })
+
+  it("translates a part again in halves when its translation was cut", async () => {
+    const paragraph = (mark: string) => `${mark} ${"word ".repeat(100)}`.trim()
+    const text = `${paragraph("ALPHA")}\n\n${paragraph("OMEGA")}`
+    const client = meteredClient((prompt) =>
+      prompt.includes("ALPHA") && prompt.includes("OMEGA")
+        ? { text: "cut mid-sen", outputTokens: SELECTION_TRANSLATE_MAX_TOKENS }
+        : { text: prompt.includes("ALPHA") ? "Un." : "Deux.", outputTokens: 5 }
+    )
+    await expect(runSelectionAction(input({ action: "translate", client, text }))).resolves.toEqual(
+      {
+        kind: "result",
+        text: "Un.\n\nDeux.",
+        parts: 1,
+      }
+    )
+  })
+
+  it("says so when an answer was cut and cannot be split", async () => {
+    const client = meteredClient(() => ({
+      text: "It caches the",
+      outputTokens: SELECTION_ACTION_MAX_TOKENS,
+    }))
+    await expect(runSelectionAction(input({ client }))).resolves.toEqual({
+      kind: "result",
+      text: "It caches the",
+      parts: 1,
+      truncated: true,
+    })
+  })
+
+  it("sends a passage that fits as it was selected, indentation included", async () => {
+    const client = completeClient(() => "ok")
+    const code = "def a():\n    x = 1\n\n\n    return x"
+    await runSelectionAction(input({ client, text: code }))
+    expect(client.calls[0]!.prompt).toContain(code)
+  })
+})
+
+describe("the text around the selection (ST79)", () => {
+  const body = `FIRST same words ${"x".repeat(6_000)} SECOND same words`
+
+  it("reads around the occurrence that was selected", async () => {
+    const client = completeClient(() => "ok")
+    await runSelectionAction(
+      input({
+        client,
+        text: "same words",
+        context: body,
+        position: { rendered: body, offset: body.lastIndexOf("same words") },
+      })
+    )
+    const [{ prompt }] = client.calls
+    expect(prompt).toContain("Surrounding message, for reference only")
+    expect(prompt).toContain("SECOND same words")
+    expect(prompt).not.toContain("FIRST")
+  })
+
+  it("does not call text surrounding when it cannot tell where the selection is", async () => {
+    const client = completeClient(() => "ok")
+    await runSelectionAction(input({ client, text: "same words", context: body }))
+    const [{ prompt }] = client.calls
+    expect(prompt).not.toContain("Surrounding message")
+    expect(prompt).toContain("The beginning of the message the passage was taken from")
   })
 })
 

@@ -6,29 +6,20 @@
  */
 
 /**
- * Shortest deliberate selection in a script that spaces its words.
+ * Shortest deliberate selection, in characters, whatever the script.
  *
- * Below this a selection is a mis-drag or a double-click on a stray word.
+ * Two, because the everyday short terms people ask about are two characters
+ * long: AI, UI, id, 变量, 関数, 함수. A single character is a mis-drag. A
+ * surface that acts on something wider when nothing is selected must tell that
+ * apart from a selection this refuses (`isDeliberateSelection` false on
+ * non-empty text), or it would act on text the user did not choose.
  */
-export const MIN_SELECTION_CHARS = 3
-
-/**
- * Shortest deliberate selection in a script that does not.
- *
- * One Han, Kana or Hangul character is a word or most of one, and the everyday
- * two-character words (变量, 関数, 함수) were exactly what the three-character
- * floor refused.
- */
-export const MIN_DENSE_SCRIPT_SELECTION_CHARS = 2
-
-/** Han, Hiragana, Katakana and Hangul syllables. */
-const DENSE_SCRIPT = /[぀-ヿ㐀-䶿一-鿿가-힯豈-﫿]/u
+export const MIN_SELECTION_CHARS = 2
 
 /** Whether trimmed selected text is long enough to be deliberate. */
 export function isDeliberateSelection(text: string): boolean {
-  const trimmed = text.trim()
-  if (trimmed.length >= MIN_SELECTION_CHARS) return true
-  return trimmed.length >= MIN_DENSE_SCRIPT_SELECTION_CHARS && DENSE_SCRIPT.test(trimmed)
+  // Counted in code points: one emoji is two UTF-16 units and still one character.
+  return [...text.trim().slice(0, MIN_SELECTION_CHARS * 2)].length >= MIN_SELECTION_CHARS
 }
 
 /** Longest selection used verbatim as a name before it is elided. */
@@ -43,7 +34,8 @@ export const SELECTION_TITLE_MAX = 48
 export function selectionTitleFor(text: string, max = SELECTION_TITLE_MAX): string {
   const flat = text.replace(/\s+/g, " ").trim()
   if (flat.length <= max) return flat
-  const cut = flat.slice(0, max)
+  // Never half of a surrogate pair, which would show as a replacement mark.
+  const cut = flat.slice(0, max).replace(/[\uD800-\uDBFF]$/, "")
   const lastSpace = cut.lastIndexOf(" ")
   return `${(lastSpace > max / 2 ? cut.slice(0, lastSpace) : cut).trimEnd()}…`
 }

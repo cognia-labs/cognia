@@ -206,7 +206,7 @@ describe("MessageTextSelectionSheet", () => {
       fireEvent.click(screen.getByTestId("message-text-selection-summarize"))
       expect(mockActions.start).toHaveBeenCalledWith(
         "summarize",
-        { text: WORDS, messageIds: ["m1"], context: WORDS },
+        { text: WORDS, messageIds: ["m1"] },
         undefined
       )
       mockActions.run = {
@@ -216,7 +216,6 @@ describe("MessageTextSelectionSheet", () => {
           quote: WORDS,
           sessionId: "s1",
           messageIds: ["m1"],
-          context: WORDS,
         },
         text: "Pin it.",
         parts: 1,
@@ -234,6 +233,7 @@ describe("MessageTextSelectionSheet", () => {
 
   describe("with part of the message selected", () => {
     const PART = "Pin the lockfile"
+    const START = { rendered: WORDS, offset: 0 }
 
     it("names the passage and references it as a quote", async () => {
       const { onOpenChange } = setup()
@@ -244,7 +244,7 @@ describe("MessageTextSelectionSheet", () => {
       expect(mockActions.referencePassage).toHaveBeenCalledWith({
         text: PART,
         messageIds: ["m1"],
-        context: WORDS,
+        position: START,
       })
       expect(mockBuildSet).not.toHaveBeenCalled()
     })
@@ -269,7 +269,7 @@ describe("MessageTextSelectionSheet", () => {
       fireEvent.click(summarize)
       expect(mockActions.start).toHaveBeenCalledWith(
         "summarize",
-        { text: PART, messageIds: ["m1"], context: WORDS },
+        { text: PART, messageIds: ["m1"], position: START },
         undefined
       )
     })
@@ -290,10 +290,82 @@ describe("MessageTextSelectionSheet", () => {
       expect(window.getSelection()!.isCollapsed).toBe(true)
     })
 
-    it("ignores a selection too short to be deliberate", () => {
+    // The grace after a press on the bar was a time, so a tap in the text soon
+    // after one kept a passage the user had just let go of (ST80).
+    it("lets the passage go on a tap in the text right after a press on the bar", () => {
+      setup()
+      selectWords(0, PART.length)
+      fireEvent.pointerDown(screen.getByTestId("message-text-selection-summarize"))
+      fireEvent.pointerDown(textBox())
+      collapseSelection()
+      expect(scope()).toHaveTextContent(enSheet.scopeMessage)
+    })
+
+    it("keeps the passage while a language is chosen slowly from the menu", () => {
+      const now = jest.spyOn(Date, "now")
+      try {
+        const opened = 1_000_000
+        now.mockReturnValue(opened)
+        setup()
+        selectWords(0, PART.length)
+        fireEvent.pointerDown(screen.getByTestId("message-text-selection-translate"))
+        collapseSelection()
+        now.mockReturnValue(opened + 60_000)
+        collapseSelection()
+        fireEvent.click(screen.getByRole("menuitemradio", { name: "Japanese" }))
+        expect(mockActions.start).toHaveBeenCalledWith(
+          "translate",
+          { text: PART, messageIds: ["m1"], position: START },
+          "ja"
+        )
+      } finally {
+        now.mockRestore()
+      }
+    })
+
+    it("says where a passage starts, for one that appears more than once", () => {
+      setup(message("the job, then the job again"))
+      selectWords(14, 21)
+      fireEvent.click(screen.getByTestId("message-text-selection-explain"))
+      expect(mockActions.start).toHaveBeenCalledWith(
+        "explain",
+        {
+          text: "the job",
+          messageIds: ["m1"],
+          position: { rendered: "the job, then the job again", offset: 14 },
+        },
+        undefined
+      )
+    })
+
+    // A selection that is there but too short used to act on the whole message.
+    it("waits for a longer selection instead of taking the whole message (ST81)", () => {
       setup()
       selectWords(0, 1)
+      expect(scope()).toHaveTextContent(enSheet.scopeTooShort)
+      for (const action of ["reference", "summarize", "explain", "translate"]) {
+        const button = screen.getByTestId(`message-text-selection-${action}`)
+        expect(button).toBeDisabled()
+        fireEvent.click(button)
+      }
+      fireEvent.click(screen.getByRole("menuitemradio", { name: "Japanese" }))
+      expect(mockActions.start).not.toHaveBeenCalled()
+      expect(mockBuildSet).not.toHaveBeenCalled()
+
+      fireEvent.click(screen.getByTestId("message-text-selection-clear"))
       expect(scope()).toHaveTextContent(enSheet.scopeMessage)
+      expect(screen.getByTestId("message-text-selection-explain")).toBeEnabled()
+    })
+
+    it("acts on a two-letter word (ST81)", () => {
+      setup(message("AI writes this"))
+      selectWords(0, 2)
+      fireEvent.click(screen.getByTestId("message-text-selection-explain"))
+      expect(mockActions.start).toHaveBeenCalledWith(
+        "explain",
+        expect.objectContaining({ text: "AI" }),
+        undefined
+      )
     })
 
     it("translates the passage into the language picked, remembering it", () => {
@@ -303,7 +375,7 @@ describe("MessageTextSelectionSheet", () => {
       expect(mockActions.chooseLocale).toHaveBeenCalledWith("ja")
       expect(mockActions.start).toHaveBeenCalledWith(
         "translate",
-        { text: PART, messageIds: ["m1"], context: WORDS },
+        { text: PART, messageIds: ["m1"], position: START },
         "ja"
       )
     })
@@ -312,7 +384,7 @@ describe("MessageTextSelectionSheet", () => {
   it("references an answer and closes once it is staged", async () => {
     mockActions.run = {
       status: "done",
-      request: { action: "explain", quote: WORDS, sessionId: "s1", messageIds: ["m1"], context: "" },
+      request: { action: "explain", quote: WORDS, sessionId: "s1", messageIds: ["m1"] },
       text: "The answer.",
       parts: 1,
     }

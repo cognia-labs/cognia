@@ -27,7 +27,6 @@ const request = (over: Partial<SelectionRunRequest> = {}): SelectionRunRequest =
   quote: "Keep the cache warm between deploys.",
   sessionId: "s1",
   messageIds: ["m1"],
-  context: "",
   ...over,
 })
 
@@ -180,6 +179,7 @@ describe("MessageSelectionResultPanel", () => {
   it.each([
     ["no-client", result.unavailable.noClient],
     ["source-unavailable", result.unavailable.sourceUnavailable],
+    ["source-unreachable", result.unavailable.sourceUnreachable],
     ["pii", result.unavailable.pii],
     ["no-output", result.unavailable.noOutput],
     ["empty", result.unavailable.empty],
@@ -188,6 +188,30 @@ describe("MessageSelectionResultPanel", () => {
     expect(screen.getByRole("alert")).toHaveTextContent(message)
     expect(screen.queryByRole("button", { name: result.copy })).toBeNull()
     expect(screen.getByRole("button", { name: result.retry })).toBeInTheDocument()
+  })
+
+  it("says which parts are missing, keeps the finished ones usable, and offers a retry", () => {
+    const { onRetry } = renderPanel({
+      status: "incomplete",
+      request: request(),
+      text: "**1/3** First.",
+      parts: 3,
+      missing: [2, 3],
+    })
+    expect(screen.getByRole("alert")).toHaveTextContent("Parts 2, 3 of 3 came back empty.")
+    expect(screen.getByTestId("message-selection-result-reference")).toBeEnabled()
+    fireEvent.click(screen.getByRole("button", { name: result.retry }))
+    expect(onRetry).toHaveBeenCalled()
+  })
+
+  it("says when only the merge of a summary is missing", () => {
+    renderPanel({ status: "incomplete", request: request(), text: "x", parts: 2, missing: [] })
+    expect(screen.getByRole("alert")).toHaveTextContent(result.notCombined.replace("{total}", "2"))
+  })
+
+  it("says when an answer was cut at its length limit", () => {
+    renderPanel({ status: "done", request: request(), text: "x", parts: 1, truncated: true })
+    expect(screen.getByRole("status")).toHaveTextContent(result.truncated)
   })
 
   it("shows a failure's reason and does not offer its partial text as a result", () => {
@@ -210,7 +234,14 @@ describe("MessageSelectionResultPanel", () => {
   it("has every reason and title in both catalogues", () => {
     for (const catalogue of [enChat, zhChat]) {
       const r = catalogue.selection.result
-      for (const key of ["empty", "noClient", "noOutput", "pii", "sourceUnavailable"] as const) {
+      for (const key of [
+        "empty",
+        "noClient",
+        "noOutput",
+        "pii",
+        "sourceUnavailable",
+        "sourceUnreachable",
+      ] as const) {
         expect(r.unavailable[key]).toEqual(expect.any(String))
       }
       for (const key of ["explain", "summarize", "translate"] as const) {

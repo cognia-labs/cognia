@@ -14,33 +14,51 @@
  * explain and translate run the same way per chunk.
  */
 
+import { estimateTokens } from "@cognia/primitives/token-estimate"
 import { hasNoLeakingPii } from "@cognia/redact"
-import type { LlmClient, LlmClientCallOptions } from "@/lib/twin/distill/llm"
+import type { LlmClient } from "@/lib/twin/distill/llm"
 import { resolvePromptAsync } from "@/lib/prompts/resolve"
 import { definePrompt, type PromptResolutionContext } from "@/lib/prompts/types"
-import { preparePersonalHistory } from "@/lib/execution/personal-visibility"
-import { getDb } from "@/lib/db/schema"
 import {
+  finishedPartText,
   packSegments,
+  runLlmPass,
   summarizeMaterial,
   SUMMARY_CHUNK_CHARS,
+  type FinishedPart,
   type SummaryProgress,
 } from "@/lib/ai/generation/summarize-material"
+import { preparePersonalHistory } from "@/lib/execution/personal-visibility"
+import { messageRefId, projectMessageBody } from "@/lib/chat/mentions/message-reference"
+import { loadSessionMessages, readHostMessage, type StoredMessageRow } from "./message-excerpt"
+import {
+  clampSelectionContext,
+  type SelectionContext,
+  type SelectionPosition,
+} from "./selection-context"
 
 export type SelectionAction = "summarize" | "explain" | "translate"
 
 export const SELECTION_ACTIONS: readonly SelectionAction[] = ["summarize", "explain", "translate"]
 
-/** Output budget for one explanation or one translated chunk. */
+/** Output budget for one explained part. */
 export const SELECTION_ACTION_MAX_TOKENS = 1_600
 
+/** Output budget for one translated part. Within what the smallest models answer with. */
+export const SELECTION_TRANSLATE_MAX_TOKENS = 4_000
+
 /**
- * The part of the conversation around a selection an explanation may read.
+ * How many tokens a translation may need per source token.
  *
- * An explanation of "this" needs the paragraph "this" sits in; it does not need
- * the rest of a long answer, and every character here is re-sent per chunk.
+ * A translation is about as long as its source in words, but not in tokens:
+ * the target script and the model's tokenizer both move it. This is room for
+ * the worst pairs, so a part ends because it is finished, not because it was
+ * cut. A part that is cut anyway is split and translated again.
  */
-export const SELECTION_CONTEXT_MAX_CHARS = 4_000
+const TRANSLATION_TOKEN_GROWTH = 2.5
+
+/** A piece too short to be worth splitting again after its translation was cut. */
+const MIN_SPLIT_CHARS = 400
 
 /** The two prompts below resolve here, once per run. */
 const SELECTION_PROMPT_CONSUMERS = ["lib/chat/selection/run-selection-action.ts"] as const
@@ -138,8 +156,13 @@ export interface RunSelectionActionInput {
    * Without it the text is split on blank lines.
    */
   segments?: readonly string[]
-  /** The message(s) the selection was made in, for explain. Clamped here. */
+  /**
+   * Explain: the text around the selection, for a caller with no `source`.
+   * With one, the messages themselves are read. Clamped here.
+   */
   context?: string
+  /** Explain: where in its first message the selection starts. */
+  position?: SelectionPosition
   /**
    * Explain: the language to answer in. Translate: the language to translate
    * into. Both a human-readable name ("Simplified Chinese") — it goes into the
@@ -162,14 +185,36 @@ export interface RunSelectionActionInput {
    * the selection was made in and its workspace.
    */
   promptContext?: PromptResolutionContext
+  /** Parts an earlier run of the same request finished. They are not sent again. */
+  finished?: readonly FinishedPart[]
+  /** One part of a passage too long for one call is finished. */
+  onPart?: (part: FinishedPart) => void
 }
 
 export type SelectionActionOutcome =
-  | { kind: "result"; text: string; parts: number }
+  | {
+      kind: "result"
+      text: string
+      parts: number
+      /** The model reached its output limit, so the text may stop mid-sentence. */
+      truncated?: true
+    }
+  /**
+   * Some parts came back empty. `text` holds the finished ones, numbered, so
+   * the gap shows wherever the text goes; it is never passed off as a result.
+   */
+  | {
+      kind: "incomplete"
+      text: string
+      parts: number
+      /** The empty parts, counted from one. None when only a summary's final merge failed. */
+      missing: number[]
+    }
   | {
       kind: "unavailable"
       /** Same vocabulary as `SummaryOutcome` so the panel explains both one way. */
-      reason: "empty" | "no-client" | "pii" | "no-output" | "source-unavailable"
+      reason:
+        "empty" | "no-client" | "pii" | "no-output" | "source-unavailable" | "source-unreachable"
     }
 
 function throwIfAborted(signal: AbortSignal | undefined): void {
@@ -178,49 +223,39 @@ function throwIfAborted(signal: AbortSignal | undefined): void {
   }
 }
 
-/** The context around a selection, centred on the selection when it can be found. */
-export function clampSelectionContext(
-  context: string,
-  selected: string,
-  max = SELECTION_CONTEXT_MAX_CHARS
-): string {
-  const trimmed = context.trim()
-  if (trimmed.length <= max) return trimmed
-  const at = trimmed.indexOf(selected.trim())
-  const centre = at >= 0 ? at + selected.trim().length / 2 : trimmed.length / 2
-  const start = Math.max(0, Math.min(trimmed.length - max, Math.round(centre - max / 2)))
-  const slice = trimmed.slice(start, start + max)
-  return `${start > 0 ? "…" : ""}${slice}${start + max < trimmed.length ? "…" : ""}`
+/** Parts under their numbers, for a text that is not one continuous answer. */
+function numberedParts(parts: ReadonlyMap<number, string>, total: number): string {
+  return [...parts]
+    .sort(([a], [b]) => a - b)
+    .map(([index, text]) => `**${index + 1}/${total}**\n\n${text}`)
+    .join("\n\n")
 }
 
-async function runPass(
-  client: LlmClient,
-  prompt: string,
-  options: LlmClientCallOptions,
-  signal: AbortSignal | undefined,
-  onDelta: ((delta: string) => void) | undefined
-): Promise<string> {
-  if (onDelta && client.stream) {
-    let text = ""
-    for await (const delta of client.stream(prompt, options)) {
-      throwIfAborted(signal)
-      text += delta
-      onDelta(delta)
-    }
-    return text
-  }
-  const text = (await client.complete(prompt, options)) ?? ""
-  onDelta?.(text)
-  return text
+/** Cut in about half, between paragraphs where there are any. */
+function halve(chunk: string): string[] {
+  return packSegments(chunk.split(/\n{2,}/), Math.ceil(chunk.length / 2))
 }
 
-async function runChunked(
+/** Split until a part's translation fits the output budget. */
+function fitTranslation(chunk: string): string[] {
+  const expected = estimateTokens(chunk) * TRANSLATION_TOKEN_GROWTH
+  return expected <= SELECTION_TRANSLATE_MAX_TOKENS ? [chunk] : halve(chunk).flatMap(fitTranslation)
+}
+
+/** The parts of a passage, whole when it fits: re-joining paragraphs would lose their spacing. */
+function partsOf(action: SelectionAction, text: string, maxChars: number): string[] {
+  const whole = text.trimEnd().replace(/^\s*\n/, "")
+  const packed = whole.length <= maxChars ? [whole] : packSegments(whole.split(/\n{2,}/), maxChars)
+  return action === "translate" ? packed.flatMap(fitTranslation) : packed
+}
+
+async function runParts(
   input: RunSelectionActionInput,
   client: LlmClient,
   chunks: readonly string[],
-  context: string
+  context: SelectionContext | null
 ): Promise<SelectionActionOutcome> {
-  const { action, language, signal, onProgress, onPartial } = input
+  const { action, language, signal, onProgress, onPartial, onPart, finished } = input
   const system = (
     await resolvePromptAsync(
       action === "explain" ? SELECTION_EXPLAIN_PROMPT : SELECTION_TRANSLATE_PROMPT,
@@ -228,132 +263,274 @@ async function runChunked(
     )
   ).text
   throwIfAborted(signal)
-  const options: LlmClientCallOptions = {
+  const options = {
     system,
     temperature: action === "translate" ? 0.1 : 0.3,
-    maxTokens: SELECTION_ACTION_MAX_TOKENS,
+    maxTokens:
+      action === "translate" ? SELECTION_TRANSLATE_MAX_TOKENS : SELECTION_ACTION_MAX_TOKENS,
     ...(signal ? { abortSignal: signal } : {}),
   }
-  const labelled = action === "explain" && chunks.length > 1
+  const total = chunks.length
   // Parts read the way they were cut: a translation continues as one text; an
   // explanation of a passage too long for one call is numbered by part.
-  const render = (parts: readonly { index: number; text: string }[]) =>
-    parts
-      .map(({ index, text }) => (labelled ? `**${index + 1}/${chunks.length}**\n\n${text}` : text))
-      .join("\n\n")
+  const render = (parts: ReadonlyMap<number, string>) =>
+    action === "explain" && total > 1
+      ? numberedParts(parts, total)
+      : [...parts]
+          .sort(([a], [b]) => a - b)
+          .map(([, text]) => text)
+          .join("\n\n")
 
-  const outputs: { index: number; text: string }[] = []
+  const promptFor = (chunk: string, part: string) =>
+    action === "explain"
+      ? [
+          context?.text
+            ? `${
+                context.surrounds
+                  ? "Surrounding message, for reference only"
+                  : "The beginning of the message the passage was taken from, for reference only (where in it the passage sits is not known)"
+              }:\n\n${context.text}\n\n`
+            : "",
+          `Passage to explain${part}:\n\n${chunk}\n\n`,
+          `Write the explanation in ${language}.`,
+        ].join("")
+      : `Passage to translate into ${language}${part}:\n\n${chunk}`
+
+  let truncated = false
+  /** One part, translated again in halves when its translation was cut. */
+  const answer = async (
+    chunk: string,
+    part: string,
+    show: (text: string) => void
+  ): Promise<string> => {
+    let streamed = ""
+    const pass = await runLlmPass(client, promptFor(chunk, part), options, (delta) => {
+      streamed += delta
+      show(streamed.trimStart())
+    })
+    const text = pass.text.trim()
+    if (!pass.truncated || !text) return text
+    const halves = action === "translate" && chunk.length > MIN_SPLIT_CHARS ? halve(chunk) : []
+    if (halves.length < 2) {
+      truncated = true
+      return text
+    }
+    const texts: string[] = []
+    for (const half of halves) {
+      throwIfAborted(signal)
+      const piece = await answer(half, part, (next) => show([...texts, next].join("\n\n")))
+      // A hole inside a part is a hole: the whole part counts as missing.
+      if (!piece) return ""
+      texts.push(piece)
+    }
+    return texts.join("\n\n")
+  }
+
+  const outputs = new Map<number, string>()
+  for (const [index, chunk] of chunks.entries()) {
+    const kept = finishedPartText(finished, index, chunk)
+    if (kept) outputs.set(index, kept)
+  }
+  if (outputs.size > 0) onPartial?.(render(outputs))
+  const missing: number[] = []
   for (const [index, chunk] of chunks.entries()) {
     throwIfAborted(signal)
-    onProgress?.({ done: index, total: chunks.length, combining: false })
-    const part = chunks.length > 1 ? ` (part ${index + 1} of ${chunks.length})` : ""
-    const prompt =
-      action === "explain"
-        ? [
-            context ? `Surrounding message, for reference only:\n\n${context}\n\n` : "",
-            `Passage to explain${part}:\n\n${chunk}\n\n`,
-            `Write the explanation in ${language}.`,
-          ].join("")
-        : `Passage to translate into ${language}${part}:\n\n${chunk}`
-    let streamed = ""
-    const text = (
-      await runPass(client, prompt, options, signal, (delta) => {
-        streamed += delta
-        onPartial?.(render([...outputs, { index, text: streamed.trimStart() }]))
-      })
-    ).trim()
-    if (text) outputs.push({ index, text })
+    if (outputs.has(index)) continue
+    onProgress?.({ done: index, total, combining: false })
+    const text = await answer(chunk, total > 1 ? ` (part ${index + 1} of ${total})` : "", (shown) =>
+      onPartial?.(render(new Map([...outputs, [index, shown]])))
+    )
+    if (text) {
+      outputs.set(index, text)
+      onPart?.({ index, source: chunk, text })
+    } else {
+      missing.push(index + 1)
+    }
     // Settle the visible text on what the part actually produced (trimmed, or
     // nothing at all for a part that came back empty).
     onPartial?.(render(outputs))
   }
-  onProgress?.({ done: chunks.length, total: chunks.length, combining: false })
-  return outputs.length > 0
-    ? { kind: "result", text: render(outputs), parts: chunks.length }
-    : { kind: "unavailable", reason: "no-output" }
+  onProgress?.({ done: total, total, combining: false })
+  if (outputs.size === 0) return { kind: "unavailable", reason: "no-output" }
+  if (missing.length > 0) {
+    return { kind: "incomplete", text: numberedParts(outputs, total), parts: total, missing }
+  }
+  return {
+    kind: "result",
+    text: render(outputs),
+    parts: total,
+    ...(truncated ? { truncated: true as const } : {}),
+  }
 }
+
+async function runSummary(
+  input: RunSelectionActionInput,
+  isPiiSafe: (text: string) => boolean,
+  chunkChars: number
+): Promise<SelectionActionOutcome> {
+  const { text, segments, client, locale, signal, onProgress, onPartial, onPart, finished } = input
+  if (!segments && text.trim() && !isPiiSafe(text)) {
+    return { kind: "unavailable", reason: "pii" }
+  }
+  const parts = new Map(finished?.map((part) => [part.index, part.text]))
+  const outcome = await summarizeMaterial({
+    segments: segments ?? text.split(/\n{2,}/),
+    purpose: "selection",
+    client,
+    ...(locale ? { locale } : {}),
+    ...(signal ? { signal } : {}),
+    ...(onPartial ? { onPartial } : {}),
+    ...(onProgress
+      ? {
+          onProgress: (progress: SummaryProgress) =>
+            onProgress({
+              done: progress.done,
+              total: progress.total,
+              combining: progress.phase === "combining",
+            }),
+        }
+      : {}),
+    ...(finished ? { finished } : {}),
+    onPart: (part) => {
+      parts.set(part.index, part.text)
+      onPart?.(part)
+    },
+    isPiiSafe,
+    chunkChars,
+  })
+  if (outcome.kind === "summary") {
+    return {
+      kind: "result",
+      text: outcome.text,
+      parts: outcome.chunks,
+      ...(outcome.truncated ? { truncated: true as const } : {}),
+    }
+  }
+  if (outcome.parts) {
+    const { total, missing } = outcome.parts
+    return {
+      kind: "incomplete",
+      text: numberedParts(parts, total),
+      parts: total,
+      missing: missing.map((index) => index + 1),
+    }
+  }
+  return { kind: "unavailable", reason: outcome.reason }
+}
+
+export type SelectionSourceRead =
+  /** Every message is there and may be read. `bodies` is in the order asked. */
+  | { kind: "ready"; bodies: string[] }
+  | {
+      kind: "unavailable"
+      /**
+       * - `source-unavailable`: a message is gone, belongs to another
+       *   conversation, or is withheld from this run.
+       * - `source-unreachable`: a message lives on the paired host, which did
+       *   not answer.
+       */
+      reason: "source-unavailable" | "source-unreachable"
+    }
+
+/**
+ * Read the messages a selection was made in, from where the history lives.
+ *
+ * It answers two things at once: whether a run may use text taken from these
+ * messages at all, and what an explanation reads as context. The rows are read
+ * rather than the rendered DOM, whose text also carries timestamps, button
+ * labels and expanded tool output. A turn with no prose reads as `""`.
+ *
+ * A paired device keeps only the recent end of a conversation, so a message it
+ * does not have is asked of the host, which applies the same visibility rule to
+ * its own copy before it answers.
+ */
+export async function readSelectionSource({
+  sessionId,
+  messageIds,
+  executionRunId,
+}: {
+  sessionId: string
+  messageIds: readonly string[]
+  executionRunId?: string
+}): Promise<SelectionSourceRead> {
+  const unavailable = { kind: "unavailable", reason: "source-unavailable" } as const
+  if (messageIds.length === 0) return unavailable
+  const rows = await loadSessionMessages(sessionId, messageIds)
+
+  const stored = rows.filter((row): row is StoredMessageRow => row !== null)
+  if (stored.length > 0) {
+    const history = await preparePersonalHistory(undefined, stored, { executionRunId })
+    if (history.withheldMessageIds.length > 0) return unavailable
+  }
+  if (stored.length < rows.length) {
+    const { historyReferencesLiveOnHost } = await import("@/lib/chat/mentions/host-references")
+    if (!historyReferencesLiveOnHost()) return unavailable
+  }
+
+  try {
+    const bodies = await Promise.all(
+      rows.map(async (row, index) => {
+        if (row) return projectMessageBody(row.parts, { includeTools: false })
+        const read = await readHostMessage(messageRefId(sessionId, messageIds[index]!))
+        // No body but a version: the message is there and has nothing to read.
+        return read.body ?? (typeof read.fingerprint === "string" ? "" : null)
+      })
+    )
+    return bodies.every((body): body is string => body !== null && !WITHHELD_BODY.test(body))
+      ? { kind: "ready", bodies }
+      : unavailable
+  } catch {
+    return { kind: "unavailable", reason: "source-unreachable" }
+  }
+}
+
+/**
+ * A message the host's visibility rule holds back: the placeholder is all the
+ * message says, after the line that names its role. A message that only quotes
+ * the placeholder has other text around it.
+ */
+const WITHHELD_BODY = /^(?:[^\n[]{0,40})\s*\[Withheld: personal content of [^\]]+\]\s*$/
 
 export async function runSelectionAction(
   input: RunSelectionActionInput
 ): Promise<SelectionActionOutcome> {
-  if (input.source) {
-    const { source } = input
-    const rows = await getDb().messages.bulkGet([...source.messageIds])
-    const canonical = rows.filter(
-      (row): row is NonNullable<typeof row> => !!row && row.sessionId === source.sessionId
-    )
-    if (!canonical.length || canonical.length !== source.messageIds.length) {
-      return { kind: "unavailable", reason: "source-unavailable" }
-    }
-    const history = await preparePersonalHistory(undefined, canonical, {
-      executionRunId: source.executionRunId,
-    })
-    if (history.withheldMessageIds.length) {
-      return { kind: "unavailable", reason: "source-unavailable" }
-    }
-  }
-  const {
-    action,
-    text,
-    segments,
-    client,
-    locale,
-    signal,
-    onProgress,
-    onPartial,
-    isPiiSafe = hasNoLeakingPii,
-    chunkChars = SUMMARY_CHUNK_CHARS,
-  } = input
+  const { action, text, client, signal } = input
+  const isPiiSafe = input.isPiiSafe ?? hasNoLeakingPii
+  const chunkChars = input.chunkChars ?? SUMMARY_CHUNK_CHARS
 
-  if (action === "summarize") {
-    if (!segments && text.trim() && !isPiiSafe(text)) {
-      return { kind: "unavailable", reason: "pii" }
-    }
-    const outcome = await summarizeMaterial({
-      segments: segments ?? text.split(/\n{2,}/),
-      purpose: "selection",
-      client,
-      ...(locale ? { locale } : {}),
-      ...(signal ? { signal } : {}),
-      ...(onPartial ? { onPartial } : {}),
-      ...(onProgress
-        ? {
-            onProgress: (progress: SummaryProgress) =>
-              onProgress({
-                done: progress.done,
-                total: progress.total,
-                combining: progress.phase === "combining",
-              }),
-          }
-        : {}),
-      isPiiSafe,
-      chunkChars,
-    })
-    return outcome.kind === "summary"
-      ? { kind: "result", text: outcome.text, parts: outcome.chunks }
-      : outcome
+  let around = input.context ?? ""
+  let firstBody = around
+  if (input.source) {
+    const source = await readSelectionSource(input.source)
+    if (source.kind === "unavailable") return source
+    around = source.bodies.join("\n\n")
+    firstBody = source.bodies[0]!
+    throwIfAborted(signal)
   }
+
+  if (action === "summarize") return runSummary(input, isPiiSafe, chunkChars)
 
   if (!text.trim()) return { kind: "unavailable", reason: "empty" }
   // Screen the complete unsplit selection and full surrounding context BEFORE
   // chunking or clamping, so secrets straddling a chunk cut, paragraph break,
   // or 4,000-char clamp edge cannot evade detection.
   if (!isPiiSafe(text)) return { kind: "unavailable", reason: "pii" }
-  if (action === "explain" && input.context?.trim() && !isPiiSafe(input.context)) {
+  if (action === "explain" && around.trim() && !isPiiSafe(around)) {
     return { kind: "unavailable", reason: "pii" }
   }
 
   const context =
-    action === "explain" && input.context ? clampSelectionContext(input.context, text) : ""
+    action === "explain" && around.trim()
+      ? clampSelectionContext(around, text, { position: input.position, firstBody })
+      : null
   // The context is re-sent with every chunk, so it comes off the chunk budget.
-  const chunks = packSegments(text.split(/\n{2,}/), Math.max(1_000, chunkChars - context.length))
-  if (chunks.length === 0) return { kind: "unavailable", reason: "empty" }
+  const chunks = partsOf(action, text, Math.max(1_000, chunkChars - (context?.text.length ?? 0)))
   // Every call's final input is checked too before the first call, so a refusal
   // sends nothing rather than the first half.
-  if (!chunks.every((chunk) => isPiiSafe(chunk)) || (context && !isPiiSafe(context))) {
+  if (!chunks.every((chunk) => isPiiSafe(chunk)) || (context && !isPiiSafe(context.text))) {
     return { kind: "unavailable", reason: "pii" }
   }
   if (!client) return { kind: "unavailable", reason: "no-client" }
   throwIfAborted(signal)
-  return runChunked(input, client, chunks, context)
+  return runParts(input, client, chunks, context)
 }

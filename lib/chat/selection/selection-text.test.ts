@@ -6,23 +6,20 @@ import {
 } from "./selection-text"
 
 describe("isDeliberateSelection", () => {
-  it("accepts three characters of spaced script and refuses two", () => {
-    expect(isDeliberateSelection("abc")).toBe(true)
-    expect(isDeliberateSelection("ok")).toBe(false)
-  })
-
-  it("ignores surrounding whitespace when counting", () => {
-    expect(isDeliberateSelection("  ok \n")).toBe(false)
-  })
-
-  // The three-character floor refused the everyday two-character words of
-  // Chinese, Japanese and Korean.
-  it.each([["变量"], ["関数"], ["함수"], ["カナ"]])("accepts the two-character word %s", (word) => {
+  // The everyday short terms people ask about are two characters in every script.
+  it.each([["AI"], ["id"], ["变量"], ["関数"], ["함수"], ["カナ"]])("accepts %s", (word) => {
     expect(isDeliberateSelection(word)).toBe(true)
   })
 
-  it("still refuses a single dense-script character", () => {
+  it("refuses one character, whatever it takes to store it", () => {
+    expect(isDeliberateSelection("a")).toBe(false)
     expect(isDeliberateSelection("变")).toBe(false)
+    expect(isDeliberateSelection("😀")).toBe(false)
+    expect(isDeliberateSelection("  \n ")).toBe(false)
+  })
+
+  it("ignores surrounding whitespace when counting", () => {
+    expect(isDeliberateSelection("  a \n")).toBe(false)
   })
 })
 
@@ -39,6 +36,10 @@ describe("selectionTitleFor", () => {
 
   it("hard-cuts a single unbroken run rather than returning nothing", () => {
     expect(selectionTitleFor("x".repeat(200))).toBe("x".repeat(SELECTION_TITLE_MAX) + "…")
+  })
+
+  it("never cuts a character in half", () => {
+    expect(selectionTitleFor(`${"x".repeat(9)}😀 and more`, 10)).toBe("xxxxxxxxx…")
   })
 
   it("takes a custom limit", () => {

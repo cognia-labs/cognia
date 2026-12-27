@@ -53,11 +53,6 @@ jest.mock("@/lib/db/sessions", () => ({
   getSession: (...args: unknown[]) => mockGetSession(...args),
 }))
 
-const mockLoadBodies = jest.fn()
-jest.mock("@/lib/chat/selection/message-excerpt", () => ({
-  loadMessageBodies: (...args: unknown[]) => mockLoadBodies(...args),
-}))
-
 jest.mock("@/stores/settings", () => ({
   useSettingsStore: { getState: () => ({ settings: { defaultProvider: "anthropic" } }) },
 }))
@@ -67,7 +62,6 @@ const request = (over: Partial<SelectionRunRequest> = {}): SelectionRunRequest =
   quote: "memoize the selector",
   sessionId: "s1",
   messageIds: ["m1"],
-  context: "To stop re-renders, memoize the selector.",
   ...over,
 })
 
@@ -83,7 +77,6 @@ afterEach(() => {
 beforeEach(() => {
   jest.clearAllMocks()
   mockGetSession.mockResolvedValue({ id: "s1", model: "opus" })
-  mockLoadBodies.mockResolvedValue(null)
   mockSourceRows.clear()
   mockSourceRows.set("m1", {
     id: "m1",
@@ -113,9 +106,7 @@ describe("useSelectionActionRun", () => {
       },
     })
     const { result } = renderHook(() => useSelectionActionRun())
-    await act(() =>
-      result.current.run(request({ quote: "private quote", context: "private context" }))
-    )
+    await act(() => result.current.run(request({ quote: "private quote" })))
     expect(llm.complete).not.toHaveBeenCalled()
     expect(result.current.state).toMatchObject({
       status: "unavailable",
@@ -182,23 +173,28 @@ describe("useSelectionActionRun", () => {
 
   // The rendered row also carries timestamps and button labels; the stored body
   // is what the message says.
-  it("explains against the stored messages, falling back to the rendered text", async () => {
+  it("explains against the stored messages, around the place the selection was made", async () => {
     const llm = client(async () => "ok")
     mockBuildClient.mockResolvedValue(llm)
-    mockLoadBodies.mockResolvedValueOnce("the stored message body")
+    const body = `FIRST same words ${"x".repeat(6_000)} SECOND same words`
+    mockSourceRows.set("m1", {
+      id: "m1",
+      sessionId: "s1",
+      role: "assistant",
+      parts: [{ type: "text", text: body }],
+    })
     const { result } = renderHook(() => useSelectionActionRun())
     await act(async () => {
-      await result.current.run(request())
+      await result.current.run(
+        request({
+          quote: "same words",
+          position: { rendered: body, offset: body.lastIndexOf("same words") },
+        })
+      )
     })
-    expect(mockLoadBodies).toHaveBeenCalledWith("s1", ["m1"], { includeTools: false })
-    expect((llm.complete as jest.Mock).mock.calls[0]![0]).toContain("the stored message body")
-
-    await act(async () => {
-      await result.current.run(request())
-    })
-    expect((llm.complete as jest.Mock).mock.calls[1]![0]).toContain(
-      "To stop re-renders, memoize the selector."
-    )
+    const [prompt] = (llm.complete as jest.Mock).mock.calls[0]!
+    expect(prompt).toContain("SECOND same words")
+    expect(prompt).not.toContain("FIRST")
   })
 
   it("translates into the chosen language, not the UI's", async () => {
@@ -258,6 +254,82 @@ describe("useSelectionActionRun", () => {
       await pending
     })
     expect(result.current.state).toMatchObject({ status: "stopped", request: request(), text: "" })
+  })
+
+  // A provider that ignores the abort, or answers just as Stop is pressed, used
+  // to turn the stopped run into a finished one (ST77).
+  it("stays stopped when the answer arrives after Stop", async () => {
+    let answer: ((text: string) => void) | null = null
+    mockBuildClient.mockResolvedValue(
+      client(() => new Promise<string>((resolve) => (answer = resolve)))
+    )
+    const { result } = renderHook(() => useSelectionActionRun())
+    let pending: Promise<void> | undefined
+    act(() => {
+      pending = result.current.run(request())
+    })
+    await waitFor(() => expect(answer).not.toBeNull())
+    act(() => result.current.stop())
+    // At once, not when the provider gets round to it.
+    expect(result.current.state).toMatchObject({ status: "stopped", text: "" })
+    await act(async () => {
+      answer!("too late")
+      await pending
+    })
+    expect(result.current.state).toMatchObject({ status: "stopped", text: "" })
+    expect(finishToolExecutionRun).toHaveBeenCalledWith("selection-owner-run", true)
+  })
+
+  describe("a passage in parts", () => {
+    const long = request({
+      quote: Array.from({ length: 3 }, (_, i) => `P${i} ${"word ".repeat(3_000)}`).join("\n\n"),
+    })
+    const partOf = (prompt: string) => Number(/part (\d+) of/.exec(prompt)![1])
+
+    it("reports the empty part, and retrying the same request asks only for it (ST76)", async () => {
+      let answers = 0
+      const llm = client(async (prompt) => {
+        answers += 1
+        return partOf(prompt) === 2 && answers <= 3 ? "" : `answer ${partOf(prompt)}`
+      })
+      mockBuildClient.mockResolvedValue(llm)
+      const { result } = renderHook(() => useSelectionActionRun())
+      await act(() => result.current.run(long))
+      expect(result.current.state).toMatchObject({ status: "incomplete", missing: [2] })
+      const parts = (result.current.state as { parts: number }).parts
+      const sent = (llm.complete as jest.Mock).mock.calls.length
+      expect(sent).toBe(parts)
+
+      await act(() => result.current.run(long))
+      expect((llm.complete as jest.Mock).mock.calls.slice(sent).map(([p]) => partOf(p))).toEqual([
+        2,
+      ])
+      expect(result.current.state).toMatchObject({ status: "done" })
+      expect((result.current.state as { text: string }).text).toContain("answer 1")
+      expect((result.current.state as { text: string }).text).toContain("answer 2")
+    })
+
+    it("keeps finished parts through a provider error, and starts over for a new request", async () => {
+      let fail = true
+      const llm = client(async (prompt) => {
+        if (partOf(prompt) === 2 && fail) throw new Error("rate limited")
+        return `answer ${partOf(prompt)}`
+      })
+      mockBuildClient.mockResolvedValue(llm)
+      const { result } = renderHook(() => useSelectionActionRun())
+      await act(() => result.current.run(long))
+      expect(result.current.state).toMatchObject({ status: "failed", message: "rate limited" })
+
+      fail = false
+      const calls = (llm.complete as jest.Mock).mock.calls
+      let sent = calls.length
+      await act(() => result.current.run(long))
+      expect(partOf(calls[sent]![0])).toBe(2)
+
+      sent = calls.length
+      await act(() => result.current.run({ ...long }))
+      expect(partOf(calls[sent]![0])).toBe(1)
+    })
   })
 
   // Two quick actions in a row: the first answer must not land under the second

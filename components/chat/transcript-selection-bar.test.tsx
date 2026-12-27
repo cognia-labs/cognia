@@ -277,7 +277,6 @@ describe("TranscriptSelectionBar", () => {
         segments: ["user: Why is CI red?", "assistant: Lint fails."],
         sessionId: "s1",
         messageIds: ["m1", "m2"],
-        context: "",
       })
     })
 
@@ -288,7 +287,6 @@ describe("TranscriptSelectionBar", () => {
         segments: [],
         sessionId: "s1",
         messageIds: ["m1", "m2"],
-        context: "",
       }
       runState = { status: "done", request, text: "The summary.", parts: 1 }
       const summary = {
@@ -388,7 +386,6 @@ describe("TranscriptSelectionBar", () => {
           quote: "q",
           sessionId: "s1",
           messageIds: ["m1"],
-          context: "",
         },
         text: "",
         progress: null,

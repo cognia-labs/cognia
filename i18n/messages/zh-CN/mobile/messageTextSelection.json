@@ -2,6 +2,7 @@
   "description": "选中消息里的一段，或直接对整条消息操作。",
   "scopeMessage": "整条消息",
   "scopeSelection": "已选：“{title}”",
+  "scopeTooShort": "请至少选择两个字符，或使用整条消息",
   "sourceMessage": "来自这条消息",
   "title": "选择文本",
   "translateInto": "翻译成",

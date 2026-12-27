@@ -195,7 +195,13 @@ function renderMessages(
   const rows = messages.map((message, index) => {
     const isStreaming = streaming && index === messages.length - 1 && message.role === "assistant"
     const row = (
-      <div key={message.id} data-msg-id={message.id} className="relative">
+      <div
+        key={message.id}
+        data-msg-id={message.id}
+        // The selection capsule waits for a reply that is still being written.
+        data-msg-streaming={isStreaming ? "true" : undefined}
+        className="relative"
+      >
         <MessageRenderer
           message={message}
           isStreaming={isStreaming}

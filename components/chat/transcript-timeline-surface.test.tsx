@@ -654,6 +654,9 @@ describe("<TranscriptTimelineSurface />", () => {
     )
 
     expect(screen.getByTestId("message-live")).toHaveTextContent("stream")
+    // The selection capsule waits for a row that is still being written (ST74).
+    const liveRow = screen.getByTestId("message-live").closest("[data-msg-id]")
+    expect(liveRow).toHaveAttribute("data-msg-streaming", "true")
     expect(screen.getByTestId("message-live")).toHaveAttribute("data-preset", "inspector")
     expect(virtualizerMeasureMock).toHaveBeenCalled()
   })

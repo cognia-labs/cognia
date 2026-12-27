@@ -5,8 +5,8 @@
  *
  * Owns what the panel needs and nothing it draws: which run is current, the text
  * as it streams, per-part progress, and how the run ended. A new run aborts the
- * one before it and a late result from a superseded run is dropped, so the panel
- * can never show one action's title over another's answer.
+ * one before it and a late result from a superseded or stopped run is dropped, so
+ * the panel can never show one action's title over another's answer.
  *
  * The client is the agent-backed ladder (utility model, then one headless turn)
  * so this works on a subscription install, where the renderer has no key.
@@ -17,7 +17,8 @@ import { useLocale } from "next-intl"
 
 import { buildAgentBackedLlmClient } from "@/lib/ai/generation/agent-backed-client"
 import { getSession } from "@/lib/db/sessions"
-import { loadMessageBodies } from "@/lib/chat/selection/message-excerpt"
+import type { FinishedPart } from "@/lib/ai/generation/summarize-material"
+import type { SelectionPosition } from "@/lib/chat/selection/selection-context"
 import {
   promptLanguageName,
   runSelectionAction,
@@ -48,10 +49,10 @@ export interface SelectionRunRequest {
   /** Every message the selection touches, in transcript order. */
   messageIds: readonly string[]
   /**
-   * The rendered text around the selection, for explain — used only when the
-   * messages are not stored yet. The stored bodies are read in preference.
+   * Explain only: where in its first message the selection starts, so the right
+   * one of several identical passages is explained.
    */
-  context: string
+  position?: SelectionPosition
   /** Translate only: the target language tag. */
   targetLocale?: string
   /**
@@ -71,7 +72,23 @@ export type SelectionRunState =
       text: string
       progress: SelectionActionProgress | null
     }
-  | { status: "done"; request: SelectionRunRequest; text: string; parts: number }
+  | {
+      status: "done"
+      request: SelectionRunRequest
+      text: string
+      parts: number
+      /** The model reached its output limit, so the text may stop mid-sentence. */
+      truncated?: true
+    }
+  /** Some parts came back empty. The finished ones are kept, under their numbers. */
+  | {
+      status: "incomplete"
+      request: SelectionRunRequest
+      text: string
+      parts: number
+      /** Counted from one. None when only a summary's final merge failed. */
+      missing: number[]
+    }
   /** Stopped by the user. What had streamed is kept — it may be all they needed. */
   | { status: "stopped"; request: SelectionRunRequest; text: string }
   | { status: "unavailable"; request: SelectionRunRequest; reason: Unavailable }
@@ -98,6 +115,10 @@ export function useSelectionActionRun() {
   // far more deltas than a panel can usefully repaint.
   const pendingTextRef = useRef<string | null>(null)
   const frameRef = useRef<number | null>(null)
+  /** The current run's text as last received, ahead of what a frame has shown. */
+  const latestTextRef = useRef("")
+  /** What the current request's runs have finished, for a retry to pick up. */
+  const finishedRef = useRef<{ request: SelectionRunRequest; parts: FinishedPart[] } | null>(null)
 
   const cancelFrame = useCallback(() => {
     if (frameRef.current !== null) {
@@ -107,6 +128,10 @@ export function useSelectionActionRun() {
     pendingTextRef.current = null
   }, [])
 
+  /**
+   * Run a request. Passing the very request that is showing retries it: the
+   * parts it already finished are kept, and only the rest is asked for again.
+   */
   const run = useCallback(
     async (request: SelectionRunRequest) => {
       controllerRef.current?.abort()
@@ -116,8 +141,10 @@ export function useSelectionActionRun() {
       const runId = ++runIdRef.current
       const current = () => runIdRef.current === runId
       setState({ status: "running", request, text: "", progress: null })
+      latestTextRef.current = ""
+      if (finishedRef.current?.request !== request) finishedRef.current = { request, parts: [] }
+      const finished = finishedRef.current
 
-      let latest = ""
       let executionRunId: string | undefined
       let failed = true
       try {
@@ -126,14 +153,7 @@ export function useSelectionActionRun() {
           title: SELECTION_ACTION_TURN_LABELS[request.action],
         })
         executionRunId = execution.id
-        const [session, storedContext] = await Promise.all([
-          getSession(request.sessionId).catch(() => undefined),
-          request.action === "explain"
-            ? loadMessageBodies(request.sessionId, request.messageIds, {
-                includeTools: false,
-              }).catch(() => null)
-            : Promise.resolve(null),
-        ])
+        const session = await getSession(request.sessionId).catch(() => undefined)
         const client = await buildAgentBackedLlmClient({
           session: session ?? null,
           appSettings: useSettingsStore.getState().settings,
@@ -145,7 +165,7 @@ export function useSelectionActionRun() {
           action: request.action,
           text: request.quote,
           ...(request.segments ? { segments: request.segments } : {}),
-          context: storedContext ?? request.context,
+          ...(request.position ? { position: request.position } : {}),
           language: promptLanguageName(
             request.action === "translate" ? (request.targetLocale ?? locale) : locale
           ),
@@ -157,13 +177,17 @@ export function useSelectionActionRun() {
             ...(session?.projectId ? { workspaceId: session.projectId } : {}),
           },
           signal: controller.signal,
+          finished: [...finished.parts],
+          onPart: (part) => {
+            finished.parts = [...finished.parts.filter((kept) => kept.index !== part.index), part]
+          },
           onProgress: (progress) => {
             if (!current()) return
             setState((prev) => (prev.status === "running" ? { ...prev, progress } : prev))
           },
           onPartial: (text) => {
             if (!current()) return
-            latest = text
+            latestTextRef.current = text
             pendingTextRef.current = text
             if (frameRef.current !== null) return
             frameRef.current = requestAnimationFrame(() => {
@@ -178,22 +202,36 @@ export function useSelectionActionRun() {
         failed = false
         if (!current()) return
         cancelFrame()
-        setState(
-          outcome.kind === "result"
-            ? { status: "done", request, text: outcome.text, parts: outcome.parts }
-            : { status: "unavailable", request, reason: outcome.reason }
-        )
+        if (outcome.kind === "result") {
+          setState({
+            status: "done",
+            request,
+            text: outcome.text,
+            parts: outcome.parts,
+            ...(outcome.truncated ? { truncated: true as const } : {}),
+          })
+        } else if (outcome.kind === "incomplete") {
+          setState({
+            status: "incomplete",
+            request,
+            text: outcome.text,
+            parts: outcome.parts,
+            missing: outcome.missing,
+          })
+        } else {
+          setState({ status: "unavailable", request, reason: outcome.reason })
+        }
       } catch (error) {
         if (!current()) return
         cancelFrame()
         if (isAbort(error, controller.signal)) {
-          setState({ status: "stopped", request, text: latest })
+          setState({ status: "stopped", request, text: latestTextRef.current })
           return
         }
         setState({
           status: "failed",
           request,
-          text: latest,
+          text: latestTextRef.current,
           message: error instanceof Error ? error.message : String(error),
         })
       } finally {
@@ -207,16 +245,29 @@ export function useSelectionActionRun() {
     [cancelFrame, locale]
   )
 
-  /** Stop the current run, keeping what it produced. */
+  /**
+   * Stop the current run, keeping what it produced. Settled here and not when
+   * the call returns: a client may ignore the abort, or answer just after it,
+   * and "Stop" must not turn into a finished answer.
+   */
   const stop = useCallback(() => {
-    controllerRef.current?.abort()
-  }, [])
+    if (!controllerRef.current) return
+    controllerRef.current.abort()
+    controllerRef.current = null
+    runIdRef.current += 1
+    cancelFrame()
+    const text = latestTextRef.current
+    setState((prev) =>
+      prev.status === "running" ? { status: "stopped", request: prev.request, text } : prev
+    )
+  }, [cancelFrame])
 
   /** Stop and forget the run; the panel closes. */
   const close = useCallback(() => {
     runIdRef.current += 1
     controllerRef.current?.abort()
     controllerRef.current = null
+    finishedRef.current = null
     cancelFrame()
     setState({ status: "idle" })
   }, [cancelFrame])

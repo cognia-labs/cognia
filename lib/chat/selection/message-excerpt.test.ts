@@ -9,7 +9,6 @@ import type { EntitySelectionRef } from "@cognia/plugin-contract/types/artifact/
 import {
   buildMessageExcerptSelection,
   comparableExcerptText,
-  loadMessageBodies,
   messageExcerptHref,
   refreshMessageExcerpt,
 } from "./message-excerpt"
@@ -136,66 +135,6 @@ describe("buildMessageExcerptSelection", () => {
         ...over,
       })
     ).resolves.toBeNull()
-  })
-})
-
-describe("loadMessageBodies", () => {
-  it("reads the stored text of each message, in order", async () => {
-    await seed("m1", "the question", { role: "user", createdAt: 1 })
-    await seed("m2", "the answer", { createdAt: 2 })
-    await expect(loadMessageBodies("s1", ["m2", "m1"])).resolves.toBe("the answer\n\nthe question")
-  })
-
-  it("is null when none of them is stored, so the caller can fall back", async () => {
-    await expect(loadMessageBodies("s1", ["streaming"])).resolves.toBeNull()
-    await expect(loadMessageBodies("s1", [])).resolves.toBeNull()
-  })
-
-  it("does not read a message from another conversation", async () => {
-    await seed("m1", "private", { sessionId: "other" })
-    await expect(loadMessageBodies("s1", ["m1"])).resolves.toBeNull()
-  })
-
-  it("omits collapsed tool inputs and outputs by default, keeping visible prose only (#04)", async () => {
-    await getDb().messages.add({
-      id: "m-tools",
-      sessionId: "s1",
-      role: "assistant",
-      parts: [
-        { type: "text", text: "Visible summary." },
-        {
-          type: "tool-Read",
-          toolCallId: "t1",
-          state: "output-available",
-          input: { file_path: "/etc/secrets.env" },
-          output: "TOP_SECRET_TOOL_OUTPUT",
-        },
-      ],
-      createdAt: 3,
-    })
-    await expect(loadMessageBodies("s1", ["m-tools"])).resolves.toBe("Visible summary.")
-    await expect(loadMessageBodies("s1", ["m-tools"], { includeTools: true })).resolves.toContain(
-      "TOP_SECRET_TOOL_OUTPUT"
-    )
-  })
-
-  it("returns empty string rather than null for a stored tool-only message so Explain skips raw DOM fallback (#04)", async () => {
-    await getDb().messages.add({
-      id: "m-tool-only",
-      sessionId: "s1",
-      role: "assistant",
-      parts: [
-        {
-          type: "tool-Bash",
-          toolCallId: "t2",
-          state: "output-available",
-          input: { command: "env" },
-          output: "SECRET_ENV=1",
-        },
-      ],
-      createdAt: 4,
-    })
-    await expect(loadMessageBodies("s1", ["m-tool-only"])).resolves.toBe("")
   })
 })
 

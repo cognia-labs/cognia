@@ -1,5 +1,11 @@
 import type { LlmClient } from "@/lib/twin/distill/llm"
-import { SELECTION_SUMMARY_PROMPT, packSegments, summarizeMaterial } from "./summarize-material"
+import {
+  SELECTION_SUMMARY_PROMPT,
+  SUMMARY_MAX_TOKENS,
+  packSegments,
+  summarizeMaterial,
+  type FinishedPart,
+} from "./summarize-material"
 import { CONVERSATION_SUMMARY_PROMPT } from "./summarizer"
 import {
   __overridePromptsForTests,
@@ -29,6 +35,26 @@ describe("packSegments", () => {
   it("splits only a segment that is larger than a chunk by itself", () => {
     const big = `${"x".repeat(8)}\n\n${"y".repeat(8)}`
     expect(packSegments([big], 10)).toEqual(["xxxxxxxx", "yyyyyyyy"])
+  })
+
+  it("cuts a line that is too long after a sentence, then between words", () => {
+    expect(packSegments(["One two three. Four five six."], 20)).toEqual([
+      "One two three.",
+      "Four five six.",
+    ])
+    expect(packSegments(["alpha beta gamma delta"], 14)).toEqual(["alpha beta", "gamma delta"])
+  })
+
+  it("never cuts a character in half", () => {
+    const pieces = packSegments([`${"x".repeat(9)}😀${"y".repeat(5)}`], 10)
+    expect(pieces).toEqual(["xxxxxxxxx", "😀yyyyy"])
+  })
+
+  it("keeps the indentation of the line a piece starts with", () => {
+    expect(packSegments(["\n    first = 1", "    second = 2"], 14)).toEqual([
+      "    first = 1",
+      "    second = 2",
+    ])
   })
 
   it("skips blank segments and returns nothing for no material", () => {
@@ -130,6 +156,79 @@ describe("summarizeMaterial", () => {
     expect(
       await summarizeMaterial({ segments: ["a"], purpose: "selection", client: client(["  "]) })
     ).toEqual({ kind: "unavailable", reason: "no-output" })
+  })
+
+  // A summary of the parts that did come back read as a summary of everything.
+  it("does not merge when a part came back empty, and says which", async () => {
+    const llm = client((prompt) => (prompt.includes("part 2 of 3") ? "" : "part"))
+    const parts: number[] = []
+    const out = await summarizeMaterial({
+      segments: ["seg1", "seg2", "seg3"],
+      purpose: "handoff",
+      client: llm,
+      chunkChars: 5,
+      onPart: (part) => parts.push(part.index),
+    })
+    expect(out).toEqual({
+      kind: "unavailable",
+      reason: "no-output",
+      parts: { total: 3, missing: [1] },
+    })
+    expect(llm.complete).toHaveBeenCalledTimes(3)
+    expect(parts).toEqual([0, 2])
+  })
+
+  it("keeps the parts when only the merge came back empty", async () => {
+    const llm = client((prompt) => (prompt.includes("Combine these") ? "" : "part"))
+    const input = { segments: ["seg1", "seg2"], purpose: "selection", chunkChars: 5 } as const
+    const finished: FinishedPart[] = []
+    await expect(
+      summarizeMaterial({ ...input, client: llm, onPart: (part) => finished.push(part) })
+    ).resolves.toEqual({
+      kind: "unavailable",
+      reason: "no-output",
+      parts: { total: 2, missing: [] },
+    })
+    const retry = client(["whole"])
+    await expect(summarizeMaterial({ ...input, client: retry, finished })).resolves.toEqual({
+      kind: "summary",
+      text: "whole",
+      chunks: 2,
+    })
+    expect(retry.complete).toHaveBeenCalledTimes(1)
+  })
+
+  it("marks a summary that stopped at its output limit", async () => {
+    const llm: LlmClient = {
+      complete: async (_prompt, options) => {
+        options?.onUsage?.({
+          inputTokens: 1,
+          outputTokens: SUMMARY_MAX_TOKENS,
+          cacheReadTokens: 0,
+          cacheCreationTokens: 0,
+        })
+        return "cut mid-sen"
+      },
+    }
+    await expect(
+      summarizeMaterial({ segments: ["a"], purpose: "selection", client: llm })
+    ).resolves.toMatchObject({ kind: "summary", truncated: true })
+  })
+
+  it("throws away an answer that arrives after the abort", async () => {
+    const controller = new AbortController()
+    const llm = client(() => {
+      controller.abort()
+      return "late"
+    })
+    await expect(
+      summarizeMaterial({
+        segments: ["a"],
+        purpose: "selection",
+        client: llm,
+        signal: controller.signal,
+      })
+    ).rejects.toMatchObject({ name: "AbortError" })
   })
 
   it("streams the final pass when the client can", async () => {

@@ -165,8 +165,7 @@ const REVIEWED_SITES: Record<string, string> = {
   "lib/chat/room/runner.ts":
     "listMessages:13;preparePersonalDerivedHistory:2;preparePersonalHistory:2",
   "lib/chat/selection/message-excerpt.ts": "stored-message-read:1",
-  "lib/chat/selection/run-selection-action.ts":
-    "complete:1;preparePersonalHistory:1;stored-message-read:1",
+  "lib/chat/selection/run-selection-action.ts": "preparePersonalHistory:1",
   "lib/chat/session-aside-context.ts": "resume:sdkSessionId:1",
   "lib/chat/session-model-identity.ts": "resume:engineSession:1",
   "lib/chat/transcript/revision-events.ts": "resume:engineSession:3",

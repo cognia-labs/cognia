@@ -22,8 +22,9 @@
  * headless turn) is the caller's job, exactly as for titles and turn labels.
  */
 
+import { estimateTokens } from "@cognia/primitives/token-estimate"
 import { hasNoLeakingPii } from "@cognia/redact"
-import type { LlmClient } from "@/lib/twin/distill/llm"
+import type { LlmClient, LlmClientCallOptions } from "@/lib/twin/distill/llm"
 import { CONVERSATION_SUMMARY_PROMPT } from "./summarizer"
 import { resolvePromptAsync } from "@/lib/prompts/resolve"
 import { definePrompt, type PromptResolutionContext } from "@/lib/prompts/types"
@@ -98,6 +99,24 @@ export interface SummaryProgress {
   total: number
 }
 
+/** One finished part of a run cut into parts, kept so a retry need not redo it. */
+export interface FinishedPart {
+  /** Zero-based position among the parts. */
+  index: number
+  /** The material the part was made from. A part is only reused for the same material. */
+  source: string
+  text: string
+}
+
+/** The text already produced for part `index`, when it was made from the same material. */
+export function finishedPartText(
+  finished: readonly FinishedPart[] | undefined,
+  index: number,
+  source: string
+): string | undefined {
+  return finished?.find((part) => part.index === index && part.source === source)?.text
+}
+
 export interface SummarizeMaterialInput {
   /**
    * The material, in order, one entry per natural unit (a message, a paragraph).
@@ -123,33 +142,73 @@ export interface SummarizeMaterialInput {
   chunkChars?: number
   /** Session / workspace the material belongs to, so a scoped prompt override applies. */
   promptContext?: PromptResolutionContext
+  /** Parts an earlier run over the same material finished. They are not sent again. */
+  finished?: readonly FinishedPart[]
+  /** One part of material too long for one call was summarized. */
+  onPart?: (part: FinishedPart) => void
 }
 
 export type SummaryOutcome =
-  | { kind: "summary"; text: string; chunks: number }
+  | {
+      kind: "summary"
+      text: string
+      chunks: number
+      /** The model reached its output limit, so the text may stop mid-sentence. */
+      truncated?: true
+    }
   | {
       kind: "unavailable"
       /**
        * - `empty`: nothing readable to summarize.
        * - `no-client`: no model can run here (no key and no headless transport).
        * - `pii`: the material failed the PII gate; nothing was sent.
-       * - `no-output`: the model answered with nothing.
+       * - `no-output`: the model answered with nothing, for the whole or for
+       *   some of its parts. A summary of the rest would read as a summary of
+       *   everything, so it is never returned as one.
        */
       reason: "empty" | "no-client" | "pii" | "no-output"
+      /**
+       * With `no-output`, when some parts were summarized: how many parts there
+       * are and which came back empty (zero-based). Empty when only the
+       * combining pass failed. The finished ones were reported to `onPart`.
+       */
+      parts?: { total: number; missing: number[] }
     }
 
-/** Split one oversized unit at paragraph, then line, then hard boundaries. */
+/** The last place in `window` a sentence ends, or -1. */
+function lastSentenceEnd(window: string): number {
+  let end = -1
+  for (const match of window.matchAll(/[.!?](?=\s)|[。！？；]/g)) end = match.index + 1
+  return end
+}
+
+/** Where to cut the first `max` characters off `text`: a boundary in the second half, or hard. */
+function cutPoint(text: string, max: number): number {
+  const window = text.slice(0, max)
+  // A boundary in the first half would make tiny chunks.
+  for (const cut of [window.lastIndexOf("\n"), lastSentenceEnd(window), window.lastIndexOf(" ")]) {
+    if (cut > max / 2) return cut
+  }
+  // Never between the two halves of a surrogate pair.
+  return max > 1 && /[\uD800-\uDBFF]$/.test(window) ? max - 1 : max
+}
+
+/** Without the blank lines in front, keeping the first line's indentation: it may be code. */
+function dropLeadingBlankLines(text: string): string {
+  return text.replace(/^\s*\n/, "")
+}
+
+/** Split one oversized unit at line, then sentence, then word, then hard boundaries. */
 function splitOversized(text: string, max: number): string[] {
   if (text.length <= max) return [text]
   const out: string[] = []
   let rest = text
   while (rest.length > max) {
-    const window = rest.slice(0, max)
-    const cut = Math.max(window.lastIndexOf("\n\n"), window.lastIndexOf("\n"))
-    // A boundary in the first half would make tiny chunks; cut hard instead.
-    const at = cut > max / 2 ? cut : max
-    out.push(rest.slice(0, at).trimEnd())
-    rest = rest.slice(at).trimStart()
+    const at = cutPoint(rest, max)
+    const piece = rest.slice(0, at).trimEnd()
+    if (piece) out.push(piece)
+    const tail = rest.slice(at)
+    rest = tail.startsWith("\n") ? dropLeadingBlankLines(tail) : tail.trimStart()
   }
   if (rest) out.push(rest)
   return out
@@ -160,7 +219,7 @@ export function packSegments(segments: readonly string[], max = SUMMARY_CHUNK_CH
   const chunks: string[] = []
   let current = ""
   for (const raw of segments) {
-    const segment = raw.trim()
+    const segment = dropLeadingBlankLines(raw).trimEnd()
     if (!segment) continue
     for (const piece of splitOversized(segment, max)) {
       const joined = current ? `${current}\n\n${piece}` : piece
@@ -182,30 +241,55 @@ function throwIfAborted(signal: AbortSignal | undefined): void {
   }
 }
 
-async function runPass(
+/**
+ * Whether a call stopped at its output limit rather than at the end of what it
+ * had to say.
+ *
+ * The client contract carries no finish reason, but every client reports the
+ * call's own output tokens. More tokens than the limit with a short text means
+ * the provider counts thinking on top of the limit, which is not a cut.
+ */
+function stoppedAtOutputLimit(outputTokens: number, maxTokens: number, text: string): boolean {
+  if (outputTokens < maxTokens) return false
+  return outputTokens === maxTokens || estimateTokens(text) >= maxTokens * 0.9
+}
+
+/**
+ * One model call: the reply, streamed to `onDelta` when both sides can, and
+ * whether it was cut at `options.maxTokens`.
+ *
+ * A client may finish after its signal aborted. That answer belongs to a run
+ * the user already stopped, so it is thrown away here instead of returned.
+ */
+export async function runLlmPass(
   client: LlmClient,
   prompt: string,
-  system: string,
-  signal: AbortSignal | undefined,
-  onPartial: ((text: string) => void) | undefined
-): Promise<string> {
-  const options = {
-    system,
-    temperature: 0.3,
-    maxTokens: SUMMARY_MAX_TOKENS,
-    ...(signal ? { abortSignal: signal } : {}),
+  options: LlmClientCallOptions & { maxTokens: number },
+  onDelta?: (delta: string) => void
+): Promise<{ text: string; truncated: boolean }> {
+  const signal = options.abortSignal
+  let outputTokens = 0
+  const callOptions: LlmClientCallOptions = {
+    ...options,
+    onUsage: (usage) => {
+      outputTokens = usage.outputTokens
+      options.onUsage?.(usage)
+    },
   }
-  if (onPartial && client.stream) {
-    let text = ""
-    for await (const delta of client.stream(prompt, options)) {
+  let text = ""
+  if (onDelta && client.stream) {
+    for await (const delta of client.stream(prompt, callOptions)) {
       throwIfAborted(signal)
       text += delta
-      onPartial(text)
+      onDelta(delta)
     }
-    return text
+    throwIfAborted(signal)
+  } else {
+    text = (await client.complete(prompt, callOptions)) ?? ""
+    throwIfAborted(signal)
+    onDelta?.(text)
   }
-  const text = await client.complete(prompt, options)
-  return text ?? ""
+  return { text, truncated: stoppedAtOutputLimit(outputTokens, options.maxTokens, text) }
 }
 
 export async function summarizeMaterial(input: SummarizeMaterialInput): Promise<SummaryOutcome> {
@@ -220,6 +304,8 @@ export async function summarizeMaterial(input: SummarizeMaterialInput): Promise<
     isPiiSafe = hasNoLeakingPii,
     chunkChars = SUMMARY_CHUNK_CHARS,
     promptContext,
+    finished,
+    onPart,
   } = input
 
   const joined = segments
@@ -240,22 +326,40 @@ export async function summarizeMaterial(input: SummarizeMaterialInput): Promise<
   const system = await systemPromptFor(purpose, promptContext)
   const localeHint = locale ? `UI locale: ${locale}\n\n` : ""
   throwIfAborted(signal)
+  const options = {
+    system,
+    temperature: 0.3,
+    maxTokens: SUMMARY_MAX_TOKENS,
+    ...(signal ? { abortSignal: signal } : {}),
+  }
+  /** The pass whose text is the summary: streamed, and labelled when it was cut. */
+  const finalPass = async (prompt: string): Promise<SummaryOutcome> => {
+    let streamed = ""
+    // A client that cannot stream answers at once, and the outcome carries that.
+    const onDelta =
+      onPartial && client.stream
+        ? (delta: string) => {
+            streamed += delta
+            onPartial(streamed)
+          }
+        : undefined
+    const { text, truncated } = await runLlmPass(client, prompt, options, onDelta)
+    const summary = text.trim()
+    return summary
+      ? {
+          kind: "summary",
+          text: summary,
+          chunks: chunks.length,
+          ...(truncated ? { truncated: true as const } : {}),
+        }
+      : { kind: "unavailable", reason: "no-output" }
+  }
 
   if (chunks.length === 1) {
     onProgress?.({ phase: "summarizing", done: 0, total: 1 })
-    const text = (
-      await runPass(
-        client,
-        `${localeHint}Material to summarize:\n\n${chunks[0]}`,
-        system,
-        signal,
-        onPartial
-      )
-    ).trim()
+    const outcome = await finalPass(`${localeHint}Material to summarize:\n\n${chunks[0]}`)
     onProgress?.({ phase: "summarizing", done: 1, total: 1 })
-    return text
-      ? { kind: "summary", text, chunks: 1 }
-      : { kind: "unavailable", reason: "no-output" }
+    return outcome
   }
 
   // Map, one chunk at a time. Sequential on purpose: a headless turn holds an
@@ -263,21 +367,27 @@ export async function summarizeMaterial(input: SummarizeMaterialInput): Promise<
   // out the conversation the user is actually having.
   const total = chunks.length + 1
   const partials: string[] = []
+  const missing: number[] = []
   for (const [index, chunk] of chunks.entries()) {
     throwIfAborted(signal)
-    onProgress?.({ phase: "summarizing", done: index, total })
-    const text = (
-      await runPass(
+    let text = finishedPartText(finished, index, chunk)
+    if (text === undefined) {
+      onProgress?.({ phase: "summarizing", done: index, total })
+      const pass = await runLlmPass(
         client,
         `${localeHint}Material to summarize (part ${index + 1} of ${chunks.length}):\n\n${chunk}`,
-        system,
-        signal,
-        undefined
+        options
       )
-    ).trim()
+      text = pass.text.trim()
+      if (text) onPart?.({ index, source: chunk, text })
+    }
     if (text) partials.push(`Part ${index + 1}:\n${text}`)
+    else missing.push(index)
   }
   if (partials.length === 0) return { kind: "unavailable", reason: "no-output" }
+  if (missing.length > 0) {
+    return { kind: "unavailable", reason: "no-output", parts: { total: chunks.length, missing } }
+  }
 
   throwIfAborted(signal)
   const combineInput = partials.join("\n\n")
@@ -285,17 +395,9 @@ export async function summarizeMaterial(input: SummarizeMaterialInput): Promise<
   // they are gated again: they are what this call actually sends.
   if (!isPiiSafe(combineInput)) return { kind: "unavailable", reason: "pii" }
   onProgress?.({ phase: "combining", done: chunks.length, total })
-  const combined = (
-    await runPass(
-      client,
-      `${localeHint}${COMBINE_INSTRUCTION}\n\n${combineInput}`,
-      system,
-      signal,
-      onPartial
-    )
-  ).trim()
+  const outcome = await finalPass(`${localeHint}${COMBINE_INSTRUCTION}\n\n${combineInput}`)
   onProgress?.({ phase: "combining", done: total, total })
-  return combined
-    ? { kind: "summary", text: combined, chunks: chunks.length }
-    : { kind: "unavailable", reason: "no-output" }
+  return outcome.kind === "summary"
+    ? outcome
+    : { ...outcome, parts: { total: chunks.length, missing: [] } }
 }
