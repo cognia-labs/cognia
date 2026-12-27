@@ -33,6 +33,7 @@
  */
 
 import Dexie from "dexie"
+import { renderOutputMarker } from "@cognia/github-bot-kit"
 import { loggers } from "@cognia/logging"
 
 import {
@@ -81,11 +82,18 @@ export interface GithubWritebackTarget {
   number: number
 }
 
+export type GithubWritebackErrorCode =
+  | "no-account"
+  | "plugin-unavailable"
+  | "rejected"
+  /** The write was sent and its answer was lost: GitHub may already have it. */
+  | "unknown-outcome"
+
 /** Raised for every refusal the user can act on, with a machine-readable code. */
 export class GithubWritebackError extends Error {
-  readonly code: "no-account" | "plugin-unavailable" | "rejected"
+  readonly code: GithubWritebackErrorCode
 
-  constructor(code: "no-account" | "plugin-unavailable" | "rejected", message: string) {
+  constructor(code: GithubWritebackErrorCode, message: string) {
     super(message)
     this.name = "GithubWritebackError"
     this.code = code
@@ -150,15 +158,43 @@ const WRITEBACK_ACTION_BY_ID: Readonly<Record<string, GithubWritebackAction["kin
   closeIssue: "close",
 }
 
-/** Action id + payload for the underlying integration action. */
+/** Namespace of the invisible marker a board comment carries on GitHub. */
+const WRITEBACK_MARKER_NAMESPACE = "cognia-issue-writeback"
+/** Clock skew allowed between this host and GitHub when searching for an earlier copy. */
+const WRITEBACK_LOOKUP_SKEW_MS = 5 * 60_000
+
+/** One confirmed write: what a comment is found again by if GitHub's answer is lost. */
+export interface WritebackAttempt {
+  id: string
+  /** Epoch ms. */
+  startedAt: number
+}
+
+/**
+ * Action id + payload for the underlying integration action. A comment ends
+ * with an invisible marker unique to this attempt: `commentIssue` searches the
+ * thread for it before posting, so a retry returns the comment GitHub already
+ * has.
+ */
 export function toIntegrationAction(
   target: GithubWritebackTarget,
-  action: GithubWritebackAction
+  action: GithubWritebackAction,
+  attempt: WritebackAttempt
 ): { actionId: string; input: Record<string, unknown> } {
   const base = { repoFullName: target.repoFullName, issueNumber: target.number }
   switch (action.kind) {
-    case "comment":
-      return { actionId: "commentIssue", input: { ...base, body: action.body } }
+    case "comment": {
+      const marker = renderOutputMarker(WRITEBACK_MARKER_NAMESPACE, attempt.id)
+      return {
+        actionId: "commentIssue",
+        input: {
+          ...base,
+          body: `${action.body}\n\n${marker}`,
+          marker,
+          since: new Date(attempt.startedAt - WRITEBACK_LOOKUP_SKEW_MS).toISOString(),
+        },
+      }
+    }
     case "label":
       return { actionId: "labelIssue", input: { ...base, labels: [...action.labels] } }
     case "close":
@@ -189,6 +225,7 @@ export interface RunGithubWritebackDeps {
   approve?: typeof approveIntegrationActionJob
   /** The attempt id in the idempotency key. Tests pass a fixed one. */
   newAttemptId?: () => string
+  now?: () => number
   /** Records a succeeded job on the trail. */
   record?: (job: IntegrationActionJob) => Promise<unknown>
   /** Watches a job that has not finished yet. */
@@ -202,13 +239,22 @@ const REJECTED_JOB_STATUSES: ReadonlySet<IntegrationActionJob["status"]> = new S
   "cancelled",
 ])
 
+function throwIfOutcomeUnknown(job: IntegrationActionJob): void {
+  if (job.remoteOutcome === "unknown")
+    throw new GithubWritebackError(
+      "unknown-outcome",
+      job.error ?? `GitHub's answer to the write was lost (job ${job.status})`
+    )
+}
+
 /**
  * Run one write-back. Resolves with the job once GitHub accepted the write
  * (`succeeded`) or the job is still on its way (`queued`, `running`,
  * `retry_wait`, `awaiting_approval`: the caller says so, and the job is
  * watched until it settles). A job that ended without the write landing
  * throws `rejected` with the runner's error, so a failure never reads as a
- * success.
+ * success; one whose answer was lost throws `unknown-outcome`, so it never
+ * reads as safe to send again.
  */
 export async function runGithubWriteback(
   input: RunGithubWritebackInput,
@@ -236,7 +282,11 @@ export async function runGithubWriteback(
     )
   }
 
-  const { actionId, input: actionInput } = toIntegrationAction(input.target, input.action)
+  const attemptId = newAttemptId()
+  const { actionId, input: actionInput } = toIntegrationAction(input.target, input.action, {
+    id: attemptId,
+    startedAt: (deps.now ?? Date.now)(),
+  })
 
   let job: IntegrationActionJob
   try {
@@ -248,7 +298,7 @@ export async function runGithubWriteback(
         actionId,
         input: actionInput,
         source: "manual",
-        idempotencyKey: issueWritebackKey(input.target, input.action.kind, newAttemptId()),
+        idempotencyKey: issueWritebackKey(input.target, input.action.kind, attemptId),
       },
       input.approval === "user-confirmed"
         ? {
@@ -272,6 +322,7 @@ export async function runGithubWriteback(
     job = await approve(job.id)
   }
   if (REJECTED_JOB_STATUSES.has(job.status)) {
+    throwIfOutcomeUnknown(job)
     throw new GithubWritebackError(
       "rejected",
       job.error ?? `GitHub did not accept the write (job ${job.status})`
@@ -543,6 +594,7 @@ export async function createGithubIssue(
   const output = job.output as
     { number?: unknown; html_url?: unknown; updated_at?: unknown } | undefined
   if (job.status !== "succeeded" || typeof output?.number !== "number") {
+    throwIfOutcomeUnknown(job)
     throw new GithubWritebackError(
       "rejected",
       job.error ?? `GitHub did not create the issue (job ${job.status})`

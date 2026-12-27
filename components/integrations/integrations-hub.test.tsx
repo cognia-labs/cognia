@@ -1,11 +1,11 @@
 import { getHostAuthSession } from "@/lib/plugin/api/auth-api"
-import {
-  checkIntegrationAccountHealth,
-  listIntegrationResources,
-} from "@/lib/integrations/providers"
+import { checkIntegrationAccountHealth } from "@/lib/integrations/providers"
 import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
-import { getNativeSelect, selectOption } from "@/lib/testing/select-option"
+import { selectOption } from "@/lib/testing/select-option"
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import type { IntegrationAccountControlsProps } from "./account-controls"
+import type { EventRecipientsPreviewProps } from "./event-recipients-preview"
+import type { FailedEventDeliveriesProps } from "./failed-event-deliveries"
 import { IntegrationsHub } from "./integrations-hub"
 import { createAuthConnectionsAPI } from "@/lib/plugin/auth/connections-api"
 import { createIntegrationsAPI } from "@/lib/plugin/api/integrations-api"
@@ -18,14 +18,13 @@ let mockHasEntries = true
 let mockAccounts: unknown[] = []
 let mockEntries: unknown[] | undefined
 let mockJobs: unknown[] = []
+let mockFinishedJobs: unknown[] = []
+let mockAudit: unknown[] = []
+let mockShowMore: (() => void) | undefined
 const mockApproveJob = jest.fn()
-const mockCancelJob = jest.fn()
 
-const mockConfigureRepoWebhook = jest.fn()
-const mockRotateAppWebhook = jest.fn()
-const mockCreateSubscription = jest.fn()
-const mockGetAccount = jest.fn()
-const mockUpdateAccount = jest.fn()
+const mockAddSubscription = jest.fn()
+const mockJoinEndpoint = jest.fn()
 const mockCreateAccount = jest.fn()
 
 jest.mock("@/lib/plugin/api/auth-api", () => ({ getHostAuthSession: jest.fn() }))
@@ -34,40 +33,65 @@ jest.mock("@/lib/integrations/ingress-client", () => ({
   ...jest.requireActual("@/lib/integrations/ingress-client"),
   getIntegrationIngressPublicUrl: async (routeId: string) =>
     `http://127.0.0.1:4455/integration/${routeId}`,
-  listIntegrationIngressDeadletters: async () => [],
-  syncIntegrationIngressRoutes: async () => 0,
 }))
-jest.mock("@/lib/integrations/github-repo-webhook", () => ({
-  ...jest.requireActual("@/lib/integrations/github-repo-webhook"),
-  configureGithubRepoWebhook: (...args: unknown[]) => mockConfigureRepoWebhook(...args),
+jest.mock("@/lib/integrations/subscription-setup", () => ({
+  ...jest.requireActual("@/lib/integrations/subscription-setup"),
+  addIntegrationSubscription: (...args: unknown[]) => mockAddSubscription(...args),
 }))
-jest.mock("@/lib/integrations/github-webhook", () => ({
-  rotateGithubWebhookSecret: (...args: unknown[]) => mockRotateAppWebhook(...args),
+jest.mock("@/lib/integrations/github-app-endpoint", () => ({
+  joinGithubAppEndpoint: (...args: unknown[]) => mockJoinEndpoint(...args),
 }))
 jest.mock("@/lib/integrations/providers", () => ({
   checkIntegrationAccountHealth: jest.fn(),
-  listIntegrationResources: jest.fn(async () => ({
-    items: [{ kind: "repository", id: "acme/app", name: "acme/app" }],
-  })),
-}))
-jest.mock("@/lib/credentials/keyring-store", () => ({
-  createKeyringStore: () => ({ save: async () => undefined }),
+  listIntegrationResources: jest.fn(),
 }))
 jest.mock("@/lib/db/integrations", () => ({
   ...jest.requireActual("@/lib/db/integrations"),
-  createIntegrationSubscription: (...args: unknown[]) => mockCreateSubscription(...args),
   createIntegrationAccount: (...args: unknown[]) => mockCreateAccount(...args),
-  getIntegrationAccount: (...args: unknown[]) => mockGetAccount(...args),
-  updateIntegrationAccount: (...args: unknown[]) => mockUpdateAccount(...args),
 }))
 
-jest.mock("dexie-react-hooks", () => ({
-  useLiveQuery: () => [mockAccounts, [], mockJobs, []],
+jest.mock("./use-integrations-data", () => ({
+  useIntegrationsData: () => ({
+    accounts: mockAccounts,
+    subscriptions: [],
+    openJobs: mockJobs,
+    finishedJobs: mockFinishedJobs,
+    showMoreFinishedJobs: mockShowMore,
+    audit: mockAudit,
+    nothingRecorded: mockAccounts.length + mockJobs.length + mockAudit.length === 0,
+  }),
+}))
+let mockFailedProps: FailedEventDeliveriesProps | undefined
+jest.mock("./failed-event-deliveries", () => ({
+  FailedEventDeliveries: (props: FailedEventDeliveriesProps) => {
+    mockFailedProps = props
+    return null
+  },
+}))
+let mockPreviewProps: EventRecipientsPreviewProps | undefined
+jest.mock("./event-recipients-preview", () => ({
+  EventRecipientsPreview: (props: EventRecipientsPreviewProps) => {
+    mockPreviewProps = props
+    return null
+  },
+}))
+let mockControls: IntegrationAccountControlsProps[] = []
+jest.mock("./account-controls", () => ({
+  IntegrationAccountControls: (props: IntegrationAccountControlsProps) => {
+    mockControls.push(props)
+    return null
+  },
+}))
+let mockDeadLettersAccount: { id: string } | undefined
+jest.mock("./ingress-dead-letters", () => ({
+  IngressDeadLetters: ({ account }: { account?: { id: string } }) => {
+    mockDeadLettersAccount = account
+    return null
+  },
 }))
 jest.mock("@/lib/integrations/action-runner", () => ({
   ...jest.requireActual("@/lib/integrations/action-runner"),
   approveIntegrationActionJob: (...args: unknown[]) => mockApproveJob(...args),
-  cancelIntegrationActionJob: (...args: unknown[]) => mockCancelJob(...args),
 }))
 jest.mock("@/lib/platform/detect", () => ({
   ...jest.requireActual("@/lib/platform/detect"),
@@ -135,6 +159,11 @@ beforeEach(() => {
   mockAccounts = []
   mockEntries = undefined
   mockJobs = []
+  mockFinishedJobs = []
+  mockAudit = []
+  mockShowMore = undefined
+  mockControls = []
+  mockDeadLettersAccount = undefined
   jest.clearAllMocks()
 })
 
@@ -166,6 +195,7 @@ it("admits the person's account setup and health check only in the Host submit a
       localAuthorization: LOCAL_PERSON_RUN,
     })
   )
+  expect(mockJoinEndpoint).toHaveBeenCalledWith({ id: "new-account" })
 })
 
 describe("connection service consumers", () => {
@@ -253,32 +283,80 @@ describe("approvals and jobs", () => {
     ...over,
   })
 
-  it("approves and cancels a job as a person (ADR-0239)", () => {
-    mockJobs = [job()]
+  it("lists what each job is about to do, and answers it as a person", async () => {
+    mockEntries = [
+      {
+        ...GITHUB_ENTRY,
+        definition: {
+          ...GITHUB_ENTRY.definition,
+          actions: [
+            {
+              id: "commentPr",
+              label: "commentPr",
+              operationId: "github.commentPr",
+              risk: "write",
+              scopeSelectors: [{ kind: "repository", jsonPointer: "/repoFullName" }],
+            },
+          ],
+        },
+      },
+    ]
+    mockAccounts = [githubAccount()]
+    mockJobs = [job({ input: { repoFullName: "acme/app", prNumber: 7, body: "Looks good" } })]
     render(<IntegrationsHub />)
-    fireEvent.click(screen.getByRole("button", { name: "Approve" }))
-    expect(mockApproveJob).toHaveBeenCalledWith("job-1", { actor: "person" })
-    fireEvent.click(screen.getByRole("button", { name: "Cancel" }))
-    expect(mockCancelJob).toHaveBeenCalledWith("job-1", { actor: "person" })
-    expect(screen.queryByText(/Held by outbound authorization/)).not.toBeInTheDocument()
-  })
-
-  it("says when outbound authorization holds a job", () => {
-    mockJobs = [job({ outbound: { ownerRef: "bot:b1", held: { receiptId: "r1", heldAt: "now" } } })]
-    render(<IntegrationsHub />)
-    expect(screen.getByText(/Held by outbound authorization/)).toBeInTheDocument()
-  })
-
-  it("warns about an unknown remote outcome on a cancelled job", async () => {
-    mockJobs = [job({ status: "cancelled", remoteOutcome: "unknown" })]
-    await act(async () => {
-      render(<IntegrationsHub />)
-    })
-    expect(screen.getByRole("alert")).toHaveTextContent(
-      "Remote outcome unknown. Check the service before trying again."
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "Approve: Comment on pull request, github.com/acme/app#7",
+      })
     )
-    expect(screen.queryByRole("button", { name: "Approve" })).not.toBeInTheDocument()
-    expect(screen.queryByRole("button", { name: "Cancel" })).not.toBeInTheDocument()
+    expect(mockApproveJob).toHaveBeenCalledWith("job-1", { actor: "person" })
+    expect(screen.getByRole("article")).toHaveTextContent("As octocat")
+    expect(screen.getByRole("article")).toHaveTextContent("Looks good")
+  })
+})
+
+describe("IntegrationsHub history", () => {
+  it("offers the next page of finished jobs only when there is one", () => {
+    const { unmount } = render(<IntegrationsHub />)
+    expect(screen.queryByRole("button", { name: "Show more" })).not.toBeInTheDocument()
+    unmount()
+    mockShowMore = jest.fn()
+    render(<IntegrationsHub />)
+    fireEvent.click(screen.getByRole("button", { name: "Show more" }))
+    expect(mockShowMore).toHaveBeenCalledTimes(1)
+  })
+
+  it("names an event nobody took as skipped, not as a success", () => {
+    mockAudit = [
+      { id: "a1", kind: "event.issue.created", outcome: "skipped", createdAt: "2026-10-25" },
+    ]
+    render(<IntegrationsHub />)
+    expect(screen.getByText(/^Skipped ·/)).toBeInTheDocument()
+  })
+
+  it("names a failed event's type and inbox view the way the forms do", () => {
+    mockEntries = [
+      {
+        ...GITHUB_ENTRY,
+        definition: {
+          ...GITHUB_ENTRY.definition,
+          inboxProjections: [{ id: "custom", label: "Custom view", eventTypes: [] }],
+        },
+      },
+    ]
+    render(<IntegrationsHub />)
+    const event = {
+      pluginId: "github-delivery",
+      integrationId: "github",
+      eventType: "issues.closed",
+    } as never
+    expect(mockFailedProps?.eventLabel(event)).toBe("Issue closed")
+    expect(mockFailedProps?.inboxViewLabel(event, "issue-thread")).toBe("Issue thread")
+    expect(mockFailedProps?.inboxViewLabel(event, "custom")).toBe("Custom view")
+    expect(mockFailedProps?.canRetry).toBe(true)
+    expect(mockPreviewProps?.eventLabel(event)).toBe("Issue closed")
+    expect(mockPreviewProps?.inboxViewLabel(event, "issue-thread")).toBe("Issue thread")
+    expect(mockPreviewProps?.accounts).toBe(mockFailedProps?.accounts)
   })
 })
 
@@ -375,101 +453,46 @@ describe("IntegrationsHub webhook delivery", () => {
     })
   })
 
-  it("configures the repository webhook for a PAT account at the public URL", async () => {
+  it("subscribes the chosen account through the form", async () => {
     mockEntries = [GITHUB_ENTRY]
-    const account = githubAccount()
-    mockAccounts = [account]
-    const withBase = {
-      ...account,
-      ingressEndpoint: { ...account.ingressEndpoint, publicBaseUrl: "https://hooks.example.com" },
-    }
-    mockGetAccount.mockResolvedValueOnce(account).mockResolvedValueOnce(withBase)
-    mockCreateSubscription.mockResolvedValue({})
-    mockConfigureRepoWebhook.mockResolvedValue({ status: "created", hookId: 1, events: [] })
+    mockAccounts = [githubAccount()]
+    mockAddSubscription.mockResolvedValue({
+      subscriptionId: "s1",
+      remote: { state: "ready", repository: "acme/app" },
+    })
     render(<IntegrationsHub />)
-
     await selectOption(screen.getByRole("combobox", { name: "Account" }), "acc-gh")
-    fireEvent.click(await screen.findByRole("button", { name: "Discover" }))
-    await waitFor(() =>
-      expect(listIntegrationResources).toHaveBeenCalledWith(
-        "github-delivery",
-        expect.objectContaining({ accountId: "acc-gh" }),
-        { localAuthorization: LOCAL_PERSON_RUN }
-      )
-    )
-    await waitFor(() =>
-      expect(getNativeSelect(screen.getByLabelText("Repository"))).toHaveTextContent("acme/app")
-    )
-    await selectOption(screen.getByLabelText("Repository"), "acme/app")
     fireEvent.click(screen.getByRole("checkbox", { name: "Issue closed" }))
-    fireEvent.change(screen.getByLabelText("Webhook secret (required when ingress is enabled)"), {
-      target: { value: "shh" },
-    })
-    fireEvent.change(screen.getByLabelText("Public webhook URL (tunnel or reverse proxy)"), {
-      target: { value: "hooks.example.com" },
-    })
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Add subscription" }))
     })
-
-    await waitFor(() =>
-      expect(mockConfigureRepoWebhook).toHaveBeenCalledWith({
-        credentialContext: { localAuthorization: LOCAL_PERSON_RUN },
-        account: withBase,
-        repoFullName: "acme/app",
-        webhookUrl: "https://hooks.example.com/integration/route-1",
+    expect(mockAddSubscription).toHaveBeenCalledWith(
+      expect.objectContaining({
+        account: expect.objectContaining({ id: "acc-gh" }),
+        definition: (GITHUB_ENTRY as { definition: unknown }).definition,
         eventTypes: ["issues.closed"],
       })
     )
-    expect(mockUpdateAccount).toHaveBeenCalledWith(
-      "github-delivery",
-      "acc-gh",
-      expect.objectContaining({
-        ingressEndpoint: expect.objectContaining({ publicBaseUrl: "https://hooks.example.com" }),
-      })
+  })
+})
+
+describe("account controls and failed deliveries", () => {
+  it("gives every account its controls, and the failed deliveries the selected account", async () => {
+    mockEntries = [GITHUB_ENTRY]
+    mockAccounts = [githubAccount(), githubAccount({ id: "acc-two", label: "hubot" })]
+    await act(async () => {
+      render(<IntegrationsHub />)
+    })
+    expect(new Set(mockControls.map(({ account }) => account.id))).toEqual(
+      new Set(["acc-gh", "acc-two"])
     )
-    expect(mockRotateAppWebhook).not.toHaveBeenCalled()
-    expect(
-      await screen.findByText(
-        "The webhook for acme/app is configured and will deliver the selected events."
-      )
-    ).toBeInTheDocument()
-  })
+    expect(mockControls.every(({ runsHere }) => runsHere)).toBe(true)
+    expect(mockDeadLettersAccount).toBeUndefined()
 
-  it("refuses a private public-URL before saving anything", async () => {
-    mockEntries = [GITHUB_ENTRY]
-    mockAccounts = [githubAccount()]
-    render(<IntegrationsHub />)
-    await selectOption(screen.getByRole("combobox", { name: "Account" }), "acc-gh")
-    fireEvent.click(screen.getByRole("checkbox", { name: "Issue closed" }))
-    fireEvent.change(screen.getByLabelText("Public webhook URL (tunnel or reverse proxy)"), {
-      target: { value: "http://192.168.1.2:8080" },
-    })
-    await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Add subscription" }))
-    })
-    expect(await screen.findByText(/must be an https address on a public host/)).toBeInTheDocument()
-    expect(mockCreateSubscription).not.toHaveBeenCalled()
-  })
-
-  it("does not push anything to GitHub without a public URL", async () => {
-    mockEntries = [GITHUB_ENTRY]
-    const account = githubAccount({ providerId: "github-app", dedicatedAppConfirmed: true })
-    mockAccounts = [account]
-    mockGetAccount.mockResolvedValue(account)
-    mockCreateSubscription.mockResolvedValue({})
-    render(<IntegrationsHub />)
-    await selectOption(screen.getByRole("combobox", { name: "Account" }), "acc-gh")
-    fireEvent.click(screen.getByRole("checkbox", { name: "Issue closed" }))
-    fireEvent.change(screen.getByLabelText("Webhook secret (required when ingress is enabled)"), {
-      target: { value: "shh" },
-    })
-    await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Add subscription" }))
-    })
-    expect(await screen.findByText(/GitHub was not configured/)).toBeInTheDocument()
-    expect(mockRotateAppWebhook).not.toHaveBeenCalled()
-    expect(mockConfigureRepoWebhook).not.toHaveBeenCalled()
+    await selectOption(screen.getByRole("combobox", { name: "Account" }), "acc-two")
+    expect(mockDeadLettersAccount?.id).toBe("acc-two")
+    await selectOption(screen.getByRole("combobox", { name: "Account" }), "")
+    expect(mockDeadLettersAccount).toBeUndefined()
   })
 })
 
@@ -553,7 +576,8 @@ describe("IntegrationsHub", () => {
       },
     ]
     render(<IntegrationsHub />)
-    expect(screen.getByRole("button", { name: "Add subscription" })).toBeEnabled()
+    expect(screen.getByRole("combobox", { name: "Account" })).toBeEnabled()
+    expect(screen.getByRole("button", { name: "Add subscription" })).toBeDisabled()
     // No account picked yet: the events legend waits for one instead of
     // heading an empty list.
     expect(screen.queryByText("Events")).not.toBeInTheDocument()

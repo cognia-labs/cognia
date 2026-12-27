@@ -1,3 +1,4 @@
+import { reportGithubInstallation } from "./github-installation-store"
 import { getIntegrationAccount, updateIntegrationAccount } from "@/lib/db/integrations"
 import { HOST_BACKGROUND, withPluginExecutionContext } from "@/lib/plugin/core/invocation-identity"
 import type { PersonalCredentialContext } from "@/lib/execution/personal-credential"
@@ -41,7 +42,8 @@ async function providerContext(
         input,
         init,
         credentialContext,
-        verifiedBotAccount
+        verifiedBotAccount,
+        true
       ),
     ...(apiBaseUrl ? { apiBaseUrl } : {}),
   }
@@ -99,6 +101,7 @@ export async function checkIntegrationAccountHealth(
     throw new Error(`Integration "${account.integrationId}" does not provide health checks`)
   }
   let status: IntegrationAccountStatus
+  let answered = true
   try {
     const context = await providerContext(
       pluginId,
@@ -117,6 +120,7 @@ export async function checkIntegrationAccountHealth(
       !["ConnectionUnavailableError", "ConnectionRevisionChanged"].includes(error.name)
     )
       throw error
+    answered = false
     status = {
       health: "degraded",
       code:
@@ -140,5 +144,11 @@ export async function checkIntegrationAccountHealth(
     health: normalized.health,
     status: normalized,
   })
+  // GitHub's own answer; it also settles a suspension whose event never came.
+  if (answered && account.providerId === "github-app") {
+    await reportGithubInstallation(account.id, () => ({
+      installation: normalized.code === "installation_suspended" ? "suspended" : undefined,
+    }))
+  }
   return normalized
 }

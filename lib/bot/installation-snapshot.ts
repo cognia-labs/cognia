@@ -16,7 +16,7 @@ import type {
 import type { ResolvedBotDefinition } from "@/lib/bot/installed-bot"
 import type { BotInstallationRow } from "@/lib/db/bot-types"
 import { defaultsFromConfigSchema } from "@/lib/bot/config/resolve-effective"
-import { getIntegrationIngressEndpoint } from "@/lib/db/integrations"
+import { subscriptionBlock } from "@/lib/integrations/subscription-state"
 import { getDb } from "@/lib/db/schema"
 import { isBotTriggerArmed } from "@/lib/db/bot-installations"
 
@@ -158,13 +158,10 @@ export async function projectBotInstallationSnapshot(
     accounts.length > 0
       ? await db.integrationSubscriptions.where("accountId").anyOf(accounts).toArray()
       : []
-  const endpoints = await Promise.all(
-    boundSubscriptions.map((subscription) =>
-      getIntegrationIngressEndpoint(subscription.pluginId, subscription.accountId)
+  const boundAccounts = new Map(
+    (await db.integrationAccounts.bulkGet(accounts)).flatMap((account) =>
+      account ? [[account.id, account] as const] : []
     )
-  )
-  const enabledEndpointAccounts = new Set(
-    endpoints.filter((endpoint) => endpoint?.enabled).map((endpoint) => endpoint!.accountId)
   )
   const config = {
     ...defaultsFromConfigSchema(definition.configSchema),
@@ -178,9 +175,10 @@ export async function projectBotInstallationSnapshot(
     triggerState: installation.triggerState ?? {},
     monitor: installation.monitor,
     publications: await publicationReferences(installation.id, config.repository),
-    webhookEnabled: boundSubscriptions.some(
-      (subscription) => subscription.enabled && enabledEndpointAccounts.has(subscription.accountId)
-    ),
+    webhookEnabled: boundSubscriptions.some((subscription) => {
+      const account = boundAccounts.get(subscription.accountId)
+      return account?.ingressEndpoint?.enabled && !subscriptionBlock(subscription, account)
+    }),
     definitionId: installation.definitionId,
     pinnedVersion: installation.pinnedVersion,
     status: installation.status,

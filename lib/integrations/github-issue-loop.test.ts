@@ -172,6 +172,7 @@ describe("runGithubIssueLoop", () => {
       baseBranch: "main",
       token: "installation-token",
       backend: "local",
+      hostUrl: "https://github.com",
     })
     expect(deps.executeAgent).toHaveBeenCalledWith(
       expect.stringContaining("Fix the bug"),
@@ -226,6 +227,60 @@ describe("runGithubIssueLoop", () => {
     )
   })
 
+  it("keeps same-named repositories on two servers apart from read to checkpoint", async () => {
+    const clone = jest.fn(
+      async (options: { repoFullName: string; branch: string; hostUrl?: string }) => ({
+        backend: "local" as const,
+        path: `/tmp/${new URL(options.hostUrl!).hostname}`,
+        repoFullName: options.repoFullName,
+        branch: options.branch,
+        hostUrl: options.hostUrl,
+        createdAt: 1,
+      })
+    )
+    const run = async (apiBaseUrl: string | undefined) => {
+      const deps = dependencies({ clone })
+      await runGithubIssueLoop(input, { ...context, apiBaseUrl }, deps)
+      return deps
+    }
+    const dotcom = await run(undefined)
+    const enterprise = await run("https://ghe.acme.io/api/v3")
+
+    for (const [deps, api, web] of [
+      [dotcom, "https://api.github.com/", "https://github.com"],
+      [enterprise, "https://ghe.acme.io/api/v3/", "https://ghe.acme.io"],
+    ] as const) {
+      for (const [url] of jest.mocked(deps.request).mock.calls) {
+        expect(url.startsWith(api)).toBe(true)
+      }
+      expect(deps.commitAndPush).toHaveBeenCalledWith(
+        expect.objectContaining({ workspace: expect.objectContaining({ hostUrl: web }) })
+      )
+      for (const [, patch] of jest.mocked(deps.updateJob).mock.calls) {
+        expect(patch.output).toMatchObject({ hostUrl: web })
+      }
+    }
+  })
+
+  it("does not resume from a checkpoint another server's repository left", async () => {
+    const deps = dependencies({
+      getJob: jest.fn(async () => ({
+        output: {
+          checkpoint: "pull_request_created",
+          branch: "cognia/issue-7",
+          hostUrl: "https://github.com",
+          commitSha: "abc123",
+          pullRequestNumber: 99,
+          pullRequestUrl: "https://github.com/o/r/pull/99",
+        },
+      })),
+    })
+    await expect(
+      runGithubIssueLoop(input, { ...context, apiBaseUrl: "https://ghe.acme.io/api/v3" }, deps)
+    ).resolves.toMatchObject({ pullRequestNumber: 11, commitSha: "deadbeef" })
+    expect(deps.clone).toHaveBeenCalledTimes(1)
+  })
+
   it("persists a failure checkpoint and still cleans up", async () => {
     const deps = dependencies({
       executeAgent: jest.fn(async () => Promise.reject(new Error("agent failed"))),
@@ -246,6 +301,7 @@ describe("runGithubIssueLoop", () => {
         output: {
           checkpoint: "pushed",
           branch: "cognia/issue-7",
+          hostUrl: "https://github.com",
           commitSha: "abc123",
         },
       })),
@@ -281,6 +337,7 @@ describe("runGithubIssueLoop", () => {
         output: {
           checkpoint: "pull_request_failed",
           branch: "cognia/issue-7",
+          hostUrl: "https://github.com",
           commitSha: "abc123",
         },
       })),
@@ -390,6 +447,7 @@ describe("runGithubIssueLoop", () => {
         output: {
           checkpoint: "pull_request_failed",
           branch: "cognia/issue-7",
+          hostUrl: "https://github.com",
           commitSha: "abc123",
         },
       })),

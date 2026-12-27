@@ -14,7 +14,10 @@ import * as botBinding from "./bot-integration-binding"
 import * as actionRunner from "@/lib/integrations/action-runner"
 import * as githubAuth from "@/lib/integrations/github-auth"
 import { setIntegrationAuthenticatedRequestExecutorForTesting } from "@/lib/integrations/action-runner"
-import { setIntegrationAccountOutboundRecipients } from "@/lib/db/integrations"
+import {
+  createIntegrationAccount,
+  setIntegrationAccountOutboundRecipients,
+} from "@/lib/db/integrations"
 import { createIntegrationsAPI, toPluginAccount } from "./integrations-api"
 import { routePythonHostRequest } from "@/lib/plugin/python/host-request-router"
 import type { PluginContext } from "@cognia/plugin-contract/types/plugin/plugin"
@@ -49,6 +52,10 @@ jest.mock("@/lib/integrations/ingress-client", () => ({
 jest.mock("@/lib/integrations/events", () => ({
   __esModule: true,
   ...jest.requireActual("@/lib/integrations/events"),
+}))
+jest.mock("@/lib/integrations/subscription-setup", () => ({
+  __esModule: true,
+  ...jest.requireActual("@/lib/integrations/subscription-setup"),
 }))
 jest.mock("@/lib/integrations/github-auth", () => ({
   __esModule: true,
@@ -299,6 +306,33 @@ describe("ctx.integrations", () => {
     expect(api.listDefinitions().map((definition) => definition.id)).toEqual(["example"])
   })
 
+  it("subscribes a GitHub App's second account at the endpoint the App already reports to", async () => {
+    const key = jest.spyOn(githubAuth, "githubAppKey").mockResolvedValue("github.com/7")
+    const api = createIntegrationsAPI("example-delivery", () => true)
+    const subscribe = async (remoteAccountId: string) => {
+      const { id } = await createIntegrationAccount("example-delivery", {
+        integrationId: "example",
+        providerId: "github-app",
+        authSessionId: remoteAccountId,
+        remoteAccountId,
+        label: remoteAccountId,
+      })
+      return api.createSubscription({
+        integrationId: "example",
+        accountId: id,
+        eventTypes: ["issue.updated"],
+        ingressSecretHandle: `secret-of-${remoteAccountId}`,
+      })
+    }
+    const first = await subscribe("1")
+    const second = await subscribe("2")
+    expect(second).toMatchObject({
+      ingressRouteId: first.ingressRouteId,
+      ingressSecretHandle: "secret-of-1",
+    })
+    key.mockRestore()
+  })
+
   it("never shows or takes the account's unattended repository list (ADR-0239)", async () => {
     const api = createIntegrationsAPI("example-delivery", () => true)
     const account = await api.createAccount({
@@ -335,7 +369,7 @@ describe("ctx.integrations", () => {
     expect((await getDb().integrationAccounts.get(account.id))?.outboundRecipients).toEqual(listed)
   })
 
-  it("strips only the host-only field from an account", () => {
+  it("strips only the host-only fields from an account", () => {
     const row = {
       id: "a",
       pluginId: "p",
@@ -349,7 +383,17 @@ describe("ctx.integrations", () => {
       createdAt: "t",
       updatedAt: "t",
     }
-    expect(toPluginAccount({ ...row, outboundRecipients: [] })).toEqual(row)
+    expect(
+      toPluginAccount({
+        ...row,
+        outboundRecipients: [],
+        installation: "suspended",
+        deliveryCatchUp: { unread: [], settledGuids: [], missed: [] },
+        webhookChange: { secretHandle: "s", webhookUrl: "u", retiredHandles: [] },
+        githubWebhookUrl: "u",
+        repoWebhooks: [],
+      })
+    ).toEqual(row)
   })
 
   it.each(["typescript", "python"])(
@@ -791,6 +835,7 @@ it("delegates account, publication and recovery operations with the calling plug
   const database = await import("@/lib/db/integrations")
   const actions = await import("@/lib/integrations/action-runner")
   const ingress = await import("@/lib/integrations/ingress-client")
+  const setup = await import("@/lib/integrations/subscription-setup")
   const events = await import("@/lib/integrations/events")
   const api = createIntegrationsAPI("owner", () => true)
   try {
@@ -802,14 +847,14 @@ it("delegates account, publication and recovery operations with the calling plug
       .mockResolvedValue({ id: "account" } as never)
     await api.updateAccount("account", { enabled: false })
     expect(update).toHaveBeenCalledWith("owner", "account", { enabled: false })
-    const remove = jest.spyOn(ingress, "deleteIntegrationAccount").mockResolvedValue(undefined)
+    const remove = jest.spyOn(ingress, "deleteIntegrationAccount").mockResolvedValue(true)
     await api.removeAccount("account")
     expect(remove).toHaveBeenCalledWith("owner", "account")
     const unsubscribe = jest
-      .spyOn(ingress, "deleteIntegrationSubscription")
-      .mockResolvedValue(undefined)
+      .spyOn(setup, "removeSubscription")
+      .mockResolvedValue({ failedRepositories: [] })
     await api.removeSubscription("subscription")
-    expect(unsubscribe).toHaveBeenCalledWith("owner", "subscription")
+    expect(unsubscribe).toHaveBeenCalledWith("owner", "subscription", undefined)
     const publish = jest
       .spyOn(events, "publishIntegrationEvent")
       .mockResolvedValue({ inserted: false } as never)

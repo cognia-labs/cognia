@@ -15,7 +15,7 @@
  * named.
  */
 
-import { readJsonPointer } from "@/lib/integrations/events"
+import { readJsonPointer } from "@/lib/integrations/event-targets"
 import {
   findIntegrationActionsByToolName,
   type RegisteredIntegrationAction,

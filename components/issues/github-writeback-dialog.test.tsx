@@ -227,6 +227,26 @@ it("localizes a known refusal instead of showing its raw message", async () => {
   expect(props.onOpenChange).not.toHaveBeenCalledWith(false)
 })
 
+it("does not offer the same write again while its first outcome is unknown", async () => {
+  const user = userEvent.setup()
+  mockRunWriteback.mockRejectedValue(
+    new GithubWritebackError("unknown-outcome", "Unexpected end of JSON input")
+  )
+  renderDialog()
+  await accountResolved()
+
+  await user.type(screen.getByTestId("writeback-body"), "hi")
+  await user.click(screen.getByTestId("writeback-confirm"))
+
+  await waitFor(() =>
+    expect(screen.getByTestId("writeback-error")).toHaveTextContent(
+      "writeback.error.unknown-outcome"
+    )
+  )
+  expect(screen.getByTestId("writeback-confirm")).toBeDisabled()
+  expect(mockRunWriteback).toHaveBeenCalledTimes(1)
+})
+
 it("shows GitHub's own words for anything it cannot classify", async () => {
   const user = userEvent.setup()
   mockRunWriteback.mockRejectedValue(new Error("Validation Failed: label does not exist"))

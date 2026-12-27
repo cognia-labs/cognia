@@ -113,9 +113,9 @@ export async function prepareGithubMirrorSync(
       const matches =
         purged?.kind === "plugin-data"
           ? purged.pluginId === consumerPluginId || purged.pluginId === providerPluginId
-          : purged?.ref === target.connectionRef &&
-            (purged?.kind === "connection" ||
-              (purged?.kind === "consumer" && purged.consumerPluginId === consumerPluginId))
+          : (purged?.kind === "connection" ||
+              (purged?.kind === "consumer" && purged.consumerPluginId === consumerPluginId)) &&
+            purged.ref === target.connectionRef
       if (matches && fence.detail?.generation !== fences.get(fence.id))
         throw new GithubMirrorDataPurged()
     }

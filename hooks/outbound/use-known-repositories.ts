@@ -176,7 +176,7 @@ async function readStoredSources(): Promise<StoredSources> {
 }
 
 /** Each account's web host, for the accounts that name one. */
-async function resolveAccountHosts(
+export async function resolveAccountHosts(
   accounts: StoredSources["accounts"]
 ): Promise<Map<string, string>> {
   const [{ integrationApiBaseUrl }, { githubWebHost }] = await Promise.all([

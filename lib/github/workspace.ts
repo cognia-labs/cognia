@@ -17,6 +17,7 @@
  */
 
 import { transport } from "@/lib/tauri"
+import { GITHUB_DOT_COM, parseGithubHost } from "./host"
 
 // The e2b backend is contributed by `plugins/e2b-sandbox` through
 // `ctx.workspace.registerBackend({ id: "e2b" })` (ADR-0026 §2 §D), which
@@ -26,13 +27,18 @@ import { resolveWorkspaceBackendByKind } from "./workspace-backend-registry"
 import type {
   E2BBackend,
   WorkspaceBackend,
-  WorkspaceHandle,
+  WorkspaceHandle as BackendWorkspaceHandle,
 } from "@cognia/plugin-contract/lib/github/workspace"
-export type {
-  E2BBackend,
-  WorkspaceBackend,
-  WorkspaceHandle,
-} from "@cognia/plugin-contract/lib/github/workspace"
+export type { E2BBackend, WorkspaceBackend } from "@cognia/plugin-contract/lib/github/workspace"
+
+export interface WorkspaceHandle extends BackendWorkspaceHandle {
+  /**
+   * Web root of the GitHub deployment `repoFullName` lives on (ADR-0176);
+   * absent means github.com. The push reads it from here, so a workspace
+   * cannot be pushed to a same-named repository on another server.
+   */
+  hostUrl?: string
+}
 
 const E2B_BACKEND_KIND: WorkspaceBackend = "e2b"
 // An issued workspace handle keeps its provider ownership even after the
@@ -40,6 +46,9 @@ const E2B_BACKEND_KIND: WorkspaceBackend = "e2b"
 // commit/remove for existing handles use this cleanup-only ownership ledger.
 const e2bBackendByWorkspacePath = new Map<string, E2BBackend>()
 
+// The backend contract names a repository without its server.
+const E2B_HOST_UNSUPPORTED_MESSAGE =
+  "The e2b workspace backend only works with repositories on github.com."
 const E2B_NOT_REGISTERED_MESSAGE =
   "e2b workspace backend not registered. Install the e2b-sandbox plugin and enable it."
 
@@ -76,6 +85,8 @@ export async function cloneToWorkspace(opts: CloneOptions): Promise<WorkspaceHan
   if (opts.backend === E2B_BACKEND_KIND) {
     const backend = resolveWorkspaceBackendByKind(E2B_BACKEND_KIND)
     if (!backend) throw new Error(E2B_NOT_REGISTERED_MESSAGE)
+    if (opts.hostUrl && parseGithubHost(opts.hostUrl)?.id !== GITHUB_DOT_COM.id)
+      throw new Error(E2B_HOST_UNSUPPORTED_MESSAGE)
     const handle = await backend.clone({
       repoFullName: opts.repoFullName,
       branch: opts.branch,
@@ -105,6 +116,7 @@ export async function cloneToWorkspace(opts: CloneOptions): Promise<WorkspaceHan
     repoFullName: opts.repoFullName,
     branch: opts.branch,
     baseBranch: opts.baseBranch,
+    ...(opts.hostUrl ? { hostUrl: opts.hostUrl } : {}),
     createdAt: result.createdAt,
   }
 }
@@ -123,8 +135,6 @@ export interface CommitAndPushOptions {
    * is supplied per-invocation instead.
    */
   token?: string
-  /** Enterprise server URL for this repository (ADR-0176). See CloneOptions. */
-  hostUrl?: string
 }
 
 /**
@@ -154,7 +164,7 @@ export async function commitAndPush(opts: CommitAndPushOptions): Promise<string>
       message: opts.message,
       remoteBranch: opts.remoteBranch,
       token: opts.token,
-      ...(opts.hostUrl ? { hostUrl: opts.hostUrl } : {}),
+      ...(opts.workspace.hostUrl ? { hostUrl: opts.workspace.hostUrl } : {}),
     },
   })
 }

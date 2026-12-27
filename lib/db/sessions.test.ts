@@ -27,6 +27,7 @@ import Dexie from "dexie"
 import type { ChatSession } from "@cognia/agent-config-types"
 import {
   createSession,
+  findIntegrationSession,
   getSession,
   getSessionsByIds,
   releaseSessionsFromExternalAgent,
@@ -528,6 +529,35 @@ describe("createSession — without default preset", () => {
     expect(session.integrationBinding).toEqual(integrationBinding)
     expect(session.platformBinding).toBeUndefined()
     await expect(getSession(session.id)).resolves.toMatchObject({ integrationBinding })
+  })
+
+  it("opens one conversation when two events start the same integration thread at once", async () => {
+    const open = () => createSession({ title: "PR #42", integrationThreadKey: "thread-1" })
+    const [first, second] = await Promise.all([open(), open()])
+    expect(second.id).toBe(first.id)
+    expect((await open()).id).toBe(first.id)
+    expect(await getDb().sessions.count()).toBe(1)
+    await expect(findIntegrationSession("thread-1")).resolves.toMatchObject({ id: first.id })
+    await expect(findIntegrationSession("thread-2")).resolves.toBeUndefined()
+  })
+
+  it("keeps later events out of a fork of an integration conversation", async () => {
+    const original = await createSession({
+      title: "PR #42",
+      integrationThreadKey: "thread-1",
+      integrationBinding: {
+        pluginId: "github-delivery",
+        integrationId: "github",
+        accountId: "acct-1",
+        projectionId: "pull-request",
+        threadKey: "42",
+      },
+      engineSession: { engine: "ai-sdk", nativeId: "loop-1" },
+    })
+    const fork = await forkSessionFromParent(original.id)
+    expect(fork.integrationBinding).toEqual(original.integrationBinding)
+    expect(fork.integrationThreadKey).toBeUndefined()
+    await expect(findIntegrationSession("thread-1")).resolves.toMatchObject({ id: original.id })
   })
 
   it("round-trips the durable execution context used by chat and scheduler runs", async () => {

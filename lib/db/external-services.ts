@@ -19,9 +19,10 @@ export async function hasPendingConnectionCleanup(
       .equals("access.cleanup.pending")
       .filter((row) => {
         const target = row.detail?.target as DerivedDataTarget | undefined
-        return target?.kind === "plugin-data"
+        if (!target || target.kind === "integration-account") return false
+        return target.kind === "plugin-data"
           ? target.pluginId === consumerPluginId
-          : target?.ref === ref &&
+          : target.ref === ref &&
               (target.kind === "connection" || target.consumerPluginId === consumerPluginId)
       })
       .count()) > 0

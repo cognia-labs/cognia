@@ -17,7 +17,7 @@ import {
   type WorkspaceHandle,
 } from "@/lib/github/workspace"
 import { getProvider } from "@/lib/plugin/auth/auth-provider-registry"
-import { GITHUB_DOT_COM, isGithubDotCom, parseGithubHost } from "@/lib/github/host"
+import { GITHUB_DOT_COM, parseGithubHost } from "@/lib/github/host"
 import { openPullRequestOnce, type PullRequestTransport } from "@/lib/github/pull-request-create"
 
 interface GithubIssue {
@@ -37,6 +37,8 @@ interface IssueLoopCheckpoint {
     | "pull_request_failed"
     | "pull_request_created"
   branch: string
+  /** Web root of the GitHub the work was done on; a checkpoint is worth nothing on another. */
+  hostUrl: string
   commitSha?: string
   pullRequestNumber?: number
   pullRequestUrl?: string
@@ -192,12 +194,18 @@ export async function runGithubIssueLoop(
   const head = text(input, "head")
   const base = text(input, "base")
   const number = issueNumber(input)
-  const previous = checkpointFrom((await deps.getJob(context.jobId))?.output)
   // ADR-0176: the account's own deployment. `apiBaseUrl` is set by the action
   // runner from the account's credential, so a GitHub Enterprise account reads
   // the issue, clones, pushes and opens the pull request on its own server.
   const host = (context.apiBaseUrl && parseGithubHost(context.apiBaseUrl)) || GITHUB_DOT_COM
   const api = host.apiBaseUrl
+  const hostUrl = host.webBaseUrl
+  const recorded = checkpointFrom((await deps.getJob(context.jobId))?.output)
+  const previous = recorded?.hostUrl === hostUrl ? recorded : undefined
+  const checkpoint = (state: Omit<IssueLoopCheckpoint, "branch" | "hostUrl" | "updatedAt">) =>
+    deps.updateJob(context.jobId, {
+      output: { ...state, branch: head, hostUrl, updatedAt: new Date().toISOString() },
+    })
 
   if (previous?.checkpoint === "pull_request_created") {
     return {
@@ -222,9 +230,7 @@ export async function runGithubIssueLoop(
         }),
         "issue fetch"
       )
-      await deps.updateJob(context.jobId, {
-        output: { checkpoint: "issue_fetched", branch: head, updatedAt: new Date().toISOString() },
-      })
+      await checkpoint({ checkpoint: "issue_fetched" })
 
       const credential = await deps.resolveCredential(
         context.pluginId,
@@ -237,16 +243,9 @@ export async function runGithubIssueLoop(
         baseBranch: base,
         token: credential,
         backend: "local",
-        ...(isGithubDotCom(host) ? {} : { hostUrl: host.webBaseUrl }),
+        hostUrl,
       })
-      await deps.updateJob(context.jobId, {
-        output: {
-          checkpoint: "workspace_created",
-          branch: head,
-          workspacePath: workspace.path,
-          updatedAt: new Date().toISOString(),
-        },
-      })
+      await checkpoint({ checkpoint: "workspace_created", workspacePath: workspace.path })
 
       const runContext = optionalText(input, "body")
       const prompt = githubIssueLoopPrompt({
@@ -275,25 +274,14 @@ export async function runGithubIssueLoop(
           )
         }
       } catch (error) {
-        await deps.updateJob(context.jobId, {
-          output: {
-            checkpoint: "agent_failed",
-            branch: head,
-            workspacePath: workspace.path,
-            updatedAt: new Date().toISOString(),
-            error: error instanceof Error ? error.message : String(error),
-          },
+        await checkpoint({
+          checkpoint: "agent_failed",
+          workspacePath: workspace.path,
+          error: error instanceof Error ? error.message : String(error),
         })
         throw error
       }
-      await deps.updateJob(context.jobId, {
-        output: {
-          checkpoint: "agent_completed",
-          branch: head,
-          workspacePath: workspace.path,
-          updatedAt: new Date().toISOString(),
-        },
-      })
+      await checkpoint({ checkpoint: "agent_completed", workspacePath: workspace.path })
       try {
         // Agent work may outlive a revocation or a steered identity change.
         const pushCredential = await deps.resolveCredential(
@@ -308,25 +296,14 @@ export async function runGithubIssueLoop(
           token: pushCredential,
         })
       } catch (error) {
-        await deps.updateJob(context.jobId, {
-          output: {
-            checkpoint: "push_failed",
-            branch: head,
-            workspacePath: workspace.path,
-            updatedAt: new Date().toISOString(),
-            error: error instanceof Error ? error.message : String(error),
-          },
+        await checkpoint({
+          checkpoint: "push_failed",
+          workspacePath: workspace.path,
+          error: error instanceof Error ? error.message : String(error),
         })
         throw error
       }
-      await deps.updateJob(context.jobId, {
-        output: {
-          checkpoint: "pushed",
-          branch: head,
-          commitSha,
-          updatedAt: new Date().toISOString(),
-        },
-      })
+      await checkpoint({ checkpoint: "pushed", commitSha })
     }
 
     let pullRequest: { number: number; url: string }
@@ -348,26 +325,19 @@ export async function runGithubIssueLoop(
         }
       )
     } catch (error) {
-      await deps.updateJob(context.jobId, {
-        output: {
-          checkpoint: "pull_request_failed",
-          branch: head,
-          commitSha,
-          updatedAt: new Date().toISOString(),
-          error: error instanceof Error ? error.message : String(error),
-        },
+      await checkpoint({
+        checkpoint: "pull_request_failed",
+        commitSha,
+        error: error instanceof Error ? error.message : String(error),
       })
       throw error
     }
-    const completed: IssueLoopCheckpoint = {
+    await checkpoint({
       checkpoint: "pull_request_created",
-      branch: head,
       commitSha,
       pullRequestNumber: pullRequest.number,
       pullRequestUrl: pullRequest.url,
-      updatedAt: new Date().toISOString(),
-    }
-    await deps.updateJob(context.jobId, { output: completed })
+    })
     return {
       pullRequestNumber: pullRequest.number,
       pullRequestUrl: pullRequest.url,

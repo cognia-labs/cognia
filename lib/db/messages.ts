@@ -785,14 +785,16 @@ async function replaceSessionTranscriptNow(
               const omittedIds = [...existingIds].filter((id) => !incomingIds.has(id))
               const omittedRows =
                 omittedIds.length > 0 ? await transactionDb.messages.bulkGet(omittedIds) : []
-              // A pane is not the sole writer of an agent-turn transcript,
-              // just as it is not the sole writer of connector rows. Preserve
-              // omissions even on a cold write or before revision hydration;
-              // removal requires an explicit clear/truncate/delete operation.
+              // A pane is not the sole writer of an agent-turn transcript or of
+              // a conversation an integration appends events to, just as it is
+              // not the sole writer of connector rows. Preserve omissions even
+              // on a cold write or before revision hydration; removal requires
+              // an explicit clear/truncate/delete operation.
               const toDelete = omittedRows.flatMap((row) =>
                 row &&
                 (options?.deleteIds?.includes(row.id) ||
                   (!currentSession?.agentTurnOwner &&
+                    !currentSession?.integrationThreadKey &&
                     !row.metadata?.platformMessage &&
                     !refusedHostMessageOf(row)))
                   ? [row.id]

@@ -320,12 +320,6 @@ export interface IntegrationAccountStatus {
   requiredPermissions?: string[]
   grantedPermissions?: string[]
   rateLimit?: IntegrationRateLimitStatus
-  deliveryRecovery?: {
-    lastCheckedAt: string
-    lastDeliveryId?: string
-    /** Delivery IDs whose remote redelivery request failed and must be retried. */
-    pendingRedeliveryIds?: string[]
-  }
 }
 
 export interface IntegrationIngressEndpoint {
@@ -422,10 +416,8 @@ export interface IntegrationSubscription {
   ingressRouteId?: string
   /** Opaque host keyring handle; never the webhook secret itself. */
   ingressSecretHandle?: string
+  /** The person's switch. The service can still keep the subscription from receiving anything. */
   enabled: boolean
-  /** True when access was removed remotely; preserves the user's configuration for recovery. */
-  disabledByProvider?: boolean
-  disabledReason?: string
   createdAt: string
   updatedAt: string
 }
@@ -531,7 +523,8 @@ export interface IntegrationAuditEntry {
   integrationId: string
   accountId?: string
   kind: string
-  outcome: "allowed" | "denied" | "succeeded" | "failed"
+  /** `skipped`: handled, but every target it matched was paused, gone or declined it. */
+  outcome: "allowed" | "denied" | "succeeded" | "failed" | "skipped"
   detail?: Record<string, unknown>
   createdAt: string
 }

@@ -500,7 +500,17 @@ export async function createSession(
   // A host-derived identity is insert-only: concurrent creators must never
   // overwrite the winner's transcript/runtime fields or publish another create.
   const db = scope?.db ?? getDb()
-  const write = () => (creation ? db.sessions.add(session) : db.sessions.put(session))
+  // Two first events of one integration thread both get here. The key is looked
+  // up in the transaction that writes, so the second takes the first's
+  // conversation instead of opening another.
+  let threadHolder: ChatSession | undefined
+  const write = async () => {
+    if (session.integrationThreadKey) {
+      threadHolder = await findIntegrationSession(session.integrationThreadKey, db)
+      if (threadHolder) return
+    }
+    await (creation ? db.sessions.add(session) : db.sessions.put(session))
+  }
   if (canJoinProjects(db)) {
     await db.transaction("rw", [db.sessions, db.projects], async () => {
       // A removal that moved this workspace's contents and then stopped keeps
@@ -515,6 +525,7 @@ export async function createSession(
     })
   } else await write()
   scope?.assertActive()
+  if (threadHolder) return threadHolder
   publishChatLifecycleEvent(
     { type: "session-created", sessionId: session.id },
     Dexie.currentTransaction
@@ -527,6 +538,14 @@ export async function createSession(
     scope?.assertActive()
   }
   return session
+}
+
+/** The conversation an integration thread is kept in, if it still exists. */
+export function findIntegrationSession(
+  threadKey: string,
+  db: ReturnType<typeof getDb> = getDb()
+): Promise<ChatSession | undefined> {
+  return db.sessions.where("integrationThreadKey").equals(threadKey).first()
 }
 
 /** Whether a session write may read `projects`: no, inside a transaction that does not hold it. */

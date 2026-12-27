@@ -355,3 +355,95 @@ it.each(["missing", "disabled", "mismatched"])(
     })
   }
 )
+
+describe("requests of invocations one plugin has open at the same time", () => {
+  const sendBoth = async (
+    {
+      pluginId,
+      accountId,
+      setGrant,
+      beforeRequest,
+    }: Parameters<Parameters<typeof withBotAccount>[0]>[0],
+    whileOpen: (jobIds: string[]) => Promise<void> = async () => {}
+  ) => {
+    await setGrant(["feishu-vc.sendText"])
+    jest.mocked(isIntegrationRuntimeOwner).mockResolvedValueOnce(false).mockResolvedValueOnce(false)
+    const api = createIntegrationsAPI(pluginId, () => true)
+    const jobIds: string[] = []
+    for (const meetingId of ["first", "second"])
+      jobIds.push(
+        (
+          await api.executeAction({
+            integrationId: "feishu-vc",
+            accountId,
+            actionId: "sendText",
+            input: { meetingId, text: "Hello" },
+          })
+        ).id
+      )
+    // Neither handler sends before both are open.
+    let open = 0
+    let release!: () => void
+    const bothOpen = new Promise<void>((resolve) => (release = resolve))
+    beforeRequest.mockImplementation(async () => {
+      if (++open === 2) {
+        await whileOpen(jobIds)
+        release()
+      }
+      await bothOpen
+    })
+    return Promise.all(jobIds.map((jobId) => runIntegrationActionJob(jobId)))
+  }
+
+  it("sends for both of two concurrent jobs, each as its own execution", async () => {
+    await withBotAccount(async (fixture) => {
+      const jobs = await sendBoth(fixture)
+      expect(jobs.map((job) => [job.status, job.error])).toEqual([
+        ["succeeded", undefined],
+        ["succeeded", undefined],
+      ])
+      expect(fixture.fetchMock).toHaveBeenCalledTimes(2)
+    })
+  })
+
+  it("still withholds both while either one holds a person's private content", async () => {
+    await withBotAccount(async (fixture) => {
+      const jobs = await sendBoth(fixture, async ([first]) => {
+        await getDb().executionRuns.update(`execution:job:integration:${first}`, {
+          personalMarks: [{ person: { kind: "local-person" }, source: "calendar", markedAt: 1 }],
+        })
+      })
+      expect(jobs.map((job) => job.status)).not.toContain("succeeded")
+      expect(fixture.fetchMock).not.toHaveBeenCalled()
+    })
+  })
+
+  it("lets a person's provider read through while a job is running", async () => {
+    await withBotAccount(async ({ pluginId, accountId, fetchMock, setGrant, beforeRequest }) => {
+      await setGrant(["feishu-vc.sendText", "feishu-vc.request.GET"])
+      const read = () =>
+        withPluginExecutionContext(pluginId, { localAuthorization: LOCAL_PERSON_RUN }, () =>
+          authenticatedIntegrationRequest(
+            pluginId,
+            accountId,
+            "https://open.feishu.cn/open-apis/vc/v1/meetings",
+            undefined,
+            { localAuthorization: LOCAL_PERSON_RUN },
+            undefined,
+            true
+          )
+        )
+      beforeRequest.mockImplementation(async () => {
+        await expect(read()).resolves.toMatchObject({ status: 200 })
+      })
+      const job = await createIntegrationsAPI(pluginId, () => true).executeAction({
+        integrationId: "feishu-vc",
+        accountId,
+        actionId: "sendText",
+        input: { meetingId: "meeting", text: "Hello" },
+      })
+      expect([job.status, job.error]).toEqual(["succeeded", undefined])
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+    })
+  })
+})

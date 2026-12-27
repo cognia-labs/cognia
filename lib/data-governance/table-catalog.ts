@@ -2350,7 +2350,14 @@ const RETENTION_OVERRIDES: Partial<Record<CoreTableName, DataRetentionPolicy>> =
     enforcement: "central",
     executorId: "runtimeEvents",
     reason:
-      "The central runtime-events sweep removes settled integration webhook events older than 30 days while keeping pending projections.",
+      "`pruneIntegrationEvents` in `lib/db/integrations.ts`, run by the central runtime-events sweep and by the integration runtime, removes settled events older than 30 days. Events still owed to a consumer stay, and a given-up one stays until 30 days after it was given up on.",
+  },
+  integrationActionJobs: {
+    mode: "ttl",
+    days: 90,
+    enforcement: "domain",
+    reason:
+      "`pruneIntegrationRetention` in `lib/db/integrations.ts` deletes finished jobs 90 days after their last change, once a day; open jobs and writes whose outcome is unknown stay.",
   },
   scheduledTaskRuns: {
     mode: "ttl",

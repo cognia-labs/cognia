@@ -7,6 +7,10 @@
  * user had to find the ingress URL and secret in the hub and paste them into
  * each repository's settings page by hand, with nothing in the app saying so.
  *
+ * A hook asks for what the account's subscriptions on the repository need. The
+ * host keeps note of the hooks it created and the events it put on them, so an
+ * event nobody needs any more goes and one somebody else added stays.
+ *
  * One ingress endpoint, one secret, per account: every repository hook of the
  * account signs with the same secret, so this reads the endpoint's current
  * secret rather than minting a new one. Rotating it here would silently break
@@ -23,12 +27,18 @@ import {
   PersonalCredentialRefusedError,
   type PersonalCredentialContext,
 } from "@/lib/execution/personal-credential"
-import type { IntegrationAccount } from "@cognia/plugin-contract/types/plugin/plugin-integration"
+import type {
+  IntegrationAccount,
+  IntegrationSubscription,
+} from "@cognia/plugin-contract/types/plugin/plugin-integration"
 import { createKeyringStore } from "@/lib/credentials/keyring-store"
-import { updateIntegrationAccount } from "@/lib/db/integrations"
+import type { GithubRepoWebhook, IntegrationAccountRow } from "@/lib/db/integration-types"
+import { getIntegrationAccount, listIntegrationSubscriptions } from "@/lib/db/integrations"
+import { getDb } from "@/lib/db/schema"
 import { proxyFetch } from "@/lib/network/proxy-fetch"
 import { getProvider } from "@/lib/plugin/auth/auth-provider-registry"
 import { integrationApiBaseUrl } from "./action-runner"
+import { neededRepositoryEvents } from "./github-event-needs"
 import { isPubliclyDeliverableUrl } from "./webhook-url"
 
 /** Event families a repository hook can carry; App lifecycle events are not among them. */
@@ -47,8 +57,13 @@ export interface GithubRepoWebhookDeps {
     init?: { method?: string; body?: Record<string, unknown> }
   ): Promise<{ status: number; data: T }>
   loadSecret(handle: string): Promise<string | null>
-  updateAccount: typeof updateIntegrationAccount
-  now(): number
+  listSubscriptions(account: IntegrationAccount): Promise<IntegrationSubscription[]>
+  /** Which of these webhook events something other than a subscription listens to. */
+  stillNeeded(
+    account: IntegrationAccount,
+    repoFullName: string,
+    events: string[]
+  ): Promise<Set<string>>
 }
 
 async function hostRequest<T>(
@@ -93,8 +108,8 @@ function defaultDeps(credentialContext?: PersonalCredentialContext): GithubRepoW
   return {
     request: (account, path, init) => hostRequest(account, path, init, credentialContext),
     loadSecret: (handle) => store.load(handle),
-    updateAccount: updateIntegrationAccount,
-    now: Date.now,
+    listSubscriptions: (account) => listIntegrationSubscriptions(account.pluginId, account.id),
+    stillNeeded: neededRepositoryEvents,
   }
 }
 
@@ -122,30 +137,48 @@ export class GithubRepoWebhookError extends Error {
   }
 }
 
-export interface ConfigureGithubRepoWebhookInput {
+export interface SyncGithubRepoWebhookInput {
   credentialContext?: PersonalCredentialContext
   account: IntegrationAccount
   repoFullName: string
-  /** The PUBLIC delivery URL — never the loopback listener address. */
+  /** The PUBLIC delivery URL, never the loopback listener address. */
   webhookUrl: string
-  /** Subscription event types; merged with whatever the hook already carries. */
-  eventTypes: readonly string[]
 }
 
-export type ConfigureGithubRepoWebhookResult =
+export type SyncGithubRepoWebhookResult =
   | { status: "created" | "updated"; hookId: number; events: string[] }
-  | { status: "skipped"; reason: "no-repository-events" }
+  | { status: "removed"; hookId: number }
+  /** Nothing listens to the repository, and it has no webhook of ours. */
+  | { status: "skipped" }
+
+const sameRepository = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
+
+/** Note the hook this Host keeps on a repository, or that it keeps none. */
+async function recordHook(
+  accountId: string,
+  repository: string,
+  hook: GithubRepoWebhook | undefined
+): Promise<void> {
+  const db = getDb()
+  await db.transaction("rw", db.integrationAccounts, async () => {
+    const account = await db.integrationAccounts.get(accountId)
+    if (!account) return
+    const others = (account.repoWebhooks ?? []).filter((entry) => entry.repository !== repository)
+    await db.integrationAccounts.update(accountId, {
+      repoWebhooks: hook ? [...others, hook] : others,
+    })
+  })
+}
 
 /**
- * Create or update the repository hook that delivers to `webhookUrl`.
- * Idempotent: an existing hook for the same URL is updated in place, and its
- * events are unioned with the new ones so a second subscription on the same
- * repository does not unsubscribe the first.
+ * Bring the repository's hook in line with what listens to it here. Safe to
+ * repeat: it finds the hook by its address, or by the id noted when this Host
+ * created it, so a new public address moves the hook instead of adding one.
  */
-export async function configureGithubRepoWebhook(
-  input: ConfigureGithubRepoWebhookInput,
+export async function syncGithubRepoWebhook(
+  input: SyncGithubRepoWebhookInput,
   provided?: GithubRepoWebhookDeps
-): Promise<ConfigureGithubRepoWebhookResult> {
+): Promise<SyncGithubRepoWebhookResult> {
   const { account, repoFullName, webhookUrl } = input
   if (
     account.pluginId !== "github-delivery" ||
@@ -169,18 +202,30 @@ export async function configureGithubRepoWebhook(
   if (!endpoint) {
     throw new GithubRepoWebhookError("no-endpoint", "The account has no webhook endpoint yet")
   }
-  const wanted = repoHookEvents(input.eventTypes)
-  if (wanted.length === 0) return { status: "skipped", reason: "no-repository-events" }
-
   const deps = provided ?? defaultDeps(input.credentialContext)
   const secret = await deps.loadSecret(endpoint.secretHandle)
   if (!secret) {
     throw new GithubRepoWebhookError("no-secret", "The webhook secret is missing from the keyring")
   }
 
+  const repository = repoFullName.toLowerCase()
+  const stored: IntegrationAccountRow | undefined = await getIntegrationAccount(
+    account.pluginId,
+    account.id
+  )
+  const recorded = stored?.repoWebhooks?.find((entry) => entry.repository === repository)
+  const wanted = repoHookEvents(
+    (await deps.listSubscriptions(account))
+      .filter(
+        ({ resourceId }) => resourceId === undefined || sameRepository(resourceId, repoFullName)
+      )
+      .flatMap((subscription) => subscription.eventTypes)
+  )
+  if (wanted.length === 0 && !recorded) return { status: "skipped" }
+
   const hooksPath = `/repos/${repoFullName}/hooks`
   let existing: RepoHook | undefined
-  for (let page = 1; page <= 10 && !existing; page += 1) {
+  for (let page = 1; page <= 10 && existing?.config?.url !== webhookUrl; page += 1) {
     const listed = await deps.request<RepoHook[]>(account, `${hooksPath}?per_page=100&page=${page}`)
     if (listed.status === 403 || listed.status === 404) {
       throw new GithubRepoWebhookError(
@@ -191,11 +236,35 @@ export async function configureGithubRepoWebhook(
     if (listed.status < 200 || listed.status >= 300 || !Array.isArray(listed.data)) {
       throw new GithubRepoWebhookError("failed", `Listing webhooks failed (${listed.status})`)
     }
-    existing = listed.data.find((hook) => hook.config?.url === webhookUrl)
+    existing =
+      listed.data.find((hook) => hook.config?.url === webhookUrl) ??
+      existing ??
+      listed.data.find((hook) => hook.id === recorded?.hookId)
     if (listed.data.length < 100) break
   }
 
-  const events = [...new Set([...(existing?.events ?? []), ...wanted])].sort()
+  const ours = recorded && recorded.hookId === existing?.id ? recorded : undefined
+  const unwanted = (ours?.events ?? []).filter((event) => !wanted.includes(event))
+  const needed = unwanted.length
+    ? await deps.stillNeeded(account, repoFullName, unwanted)
+    : new Set<string>()
+  const dropped = unwanted.filter((event) => !needed.has(event))
+  const present = existing?.events ?? []
+  const events = [
+    ...new Set([...present.filter((event) => !dropped.includes(event)), ...wanted]),
+  ].sort()
+
+  if (events.length === 0) {
+    if (existing && ours) {
+      const removed = await deps.request(account, `${hooksPath}/${existing.id}`, {
+        method: "DELETE",
+      })
+      if (removed.status !== 404) assertConfigured(removed.status, repoFullName)
+    }
+    await recordHook(account.id, repository, undefined)
+    return existing && ours ? { status: "removed", hookId: existing.id } : { status: "skipped" }
+  }
+
   const config = { url: webhookUrl, content_type: "json", insecure_ssl: "0", secret }
   const response = existing
     ? await deps.request<RepoHook>(account, `${hooksPath}/${existing.id}`, {
@@ -206,31 +275,26 @@ export async function configureGithubRepoWebhook(
         method: "POST",
         body: { name: "web", active: true, events, config },
       })
-  if (response.status === 403 || response.status === 404) {
+  assertConfigured(response.status, repoFullName)
+  const hookId = existing?.id ?? response.data.id
+  if (!existing || ours) {
+    await recordHook(account.id, repository, {
+      repository,
+      hookId,
+      events: events.filter((event) => ours?.events.includes(event) || !present.includes(event)),
+    })
+  }
+  return { status: existing ? "updated" : "created", hookId, events }
+}
+
+function assertConfigured(status: number, repoFullName: string): void {
+  if (status === 403 || status === 404) {
     throw new GithubRepoWebhookError(
       "forbidden",
-      `The token cannot manage webhooks on ${repoFullName} (status ${response.status})`
+      `The token cannot manage webhooks on ${repoFullName} (status ${status})`
     )
   }
-  if (response.status < 200 || response.status >= 300) {
-    throw new GithubRepoWebhookError(
-      "failed",
-      `Configuring the webhook failed (${response.status})`
-    )
-  }
-
-  const checkedAt = new Date(deps.now()).toISOString()
-  await deps.updateAccount(account.pluginId, account.id, {
-    status: {
-      ...(account.status ?? { health: account.health, checkedAt }),
-      code: "webhook_verified",
-      message: undefined,
-      checkedAt,
-    },
-  })
-  return {
-    status: existing ? "updated" : "created",
-    hookId: existing?.id ?? response.data.id,
-    events,
+  if (status < 200 || status >= 300) {
+    throw new GithubRepoWebhookError("failed", `Configuring the webhook failed (${status})`)
   }
 }

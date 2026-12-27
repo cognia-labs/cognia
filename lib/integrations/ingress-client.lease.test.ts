@@ -10,13 +10,18 @@ import { transport } from "@/lib/tauri"
 import { drainIntegrationIngress } from "./ingress-client"
 import { publishIntegrationEvent } from "./events"
 
-jest.mock("@/lib/tauri", () => ({ transport: { call: jest.fn() } }))
+jest.mock("@/lib/tauri", () => ({
+  ...jest.requireActual("@/lib/tauri"),
+  transport: { call: jest.fn(), subscribe: jest.fn(() => jest.fn()) },
+}))
 jest.mock("@/lib/platform/detect", () => ({
   ...jest.requireActual("@/lib/platform/detect"),
   detectPlatform: () => "tauri",
-  isTauri: () => false,
 }))
-jest.mock("./registry", () => ({ getIntegrationEventNormalizer: jest.fn() }))
+jest.mock("./registry", () => ({
+  ...jest.requireActual("./registry"),
+  getIntegrationEventNormalizer: jest.fn(),
+}))
 jest.mock("./events", () => ({
   publishIntegrationEvent: jest.fn(async (_plugin, _event, options: { syncLease: SyncLease }) =>
     options.syncLease.commit([], async () => undefined)
@@ -53,8 +58,15 @@ beforeEach(async () => {
     .mocked(transport.call)
     .mockImplementation(async (command) =>
       command === "integration_ingress_poll"
-        ? [{ routeId: "route", deliveryId: "delivery" }]
-        : undefined
+        ? [
+            {
+              routeId: "route",
+              deliveryId: "delivery",
+              claimToken: "claim",
+              claimExpiresAt: Date.now() + 5 * 60_000,
+            },
+          ]
+        : true
     )
 })
 afterAll(fixture.dispose)
@@ -75,18 +87,35 @@ it("holds one connection lease across normalization, publish and acknowledgement
     await finish.promise
     return { id: "event" } as never
   })
-  const a = drainIntegrationIngress()
+  const drain = drainIntegrationIngress()
   await started.promise
-  expect(await drainIntegrationIngress()).toBe(0)
   expect(await acquireSyncLease("ref", "ingress")).toBeNull()
   finish.resolve()
-  expect(await a).toBe(1)
+  expect(await drain).toBe(1)
   expect(publishIntegrationEvent).toHaveBeenCalledTimes(1)
   expect(transport.call).toHaveBeenCalledWith("integration_ingress_ack", {
     routeId: "route",
     deliveryId: "delivery",
+    claimToken: "claim",
   })
   expect(await getDb().syncLeases.count()).toBe(0)
+})
+
+it("gives a bound connection's deliveries back untried while its lease is held elsewhere", async () => {
+  jest.mocked(getIntegrationEventNormalizer).mockReturnValue(jest.fn())
+  const holder = (await acquireSyncLease("ref", "ingress"))!
+  try {
+    expect(await drainIntegrationIngress()).toBe(0)
+  } finally {
+    await holder.release()
+  }
+  expect(publishIntegrationEvent).not.toHaveBeenCalled()
+  expect(transport.call).toHaveBeenCalledWith("integration_ingress_nack", {
+    routeId: "route",
+    deliveryId: "delivery",
+    claimToken: "claim",
+    release: true,
+  })
 })
 
 it("drops a late normalizer result after disconnect without publishing or acknowledging", async () => {

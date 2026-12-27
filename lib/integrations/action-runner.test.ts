@@ -113,6 +113,12 @@ jest.mock("./github-auth", () => ({
   configuredGithubHosts: jest.fn(async () => []),
 }))
 
+/** The jobs one drain ran, as they are stored now. */
+const drained = async () =>
+  Promise.all(
+    (await drainIntegrationActionJobs()).map(async (id) => (await getIntegrationActionJob(id))!)
+  )
+
 describe("Integration action runner", () => {
   it("startup drain settles orphaned executions before selecting runnable jobs", async () => {
     const account = await setup()
@@ -755,7 +761,7 @@ describe("Integration action runner", () => {
       claimOwner: "old-window",
       claimLeaseExpiresAt: new Date(Date.now() - 1000).toISOString(),
     })
-    const [recovered] = await drainIntegrationActionJobs()
+    const [recovered] = await drained()
     expect(recovered).toMatchObject({ status: "cancelled", remoteOutcome: "unknown", attempts: 0 })
     expect(await getDb().executionRuns.get(`execution:job:integration:${job.id}`)).toMatchObject({
       status: "cancelled",
@@ -778,7 +784,7 @@ describe("Integration action runner", () => {
         claimLeaseExpiresAt: new Date(Date.now() - 1000).toISOString(),
         remoteWriteStartedAt: new Date().toISOString(),
       })
-      const [recovered] = await drainIntegrationActionJobs()
+      const [recovered] = await drained()
       expect(recovered).toMatchObject({ status: "cancelled", remoteOutcome: "unknown" })
       expect(handler).not.toHaveBeenCalled()
     }
@@ -809,7 +815,7 @@ describe("Integration action runner", () => {
         expect(await drainIntegrationActionJobs()).toEqual([])
         expect((await getIntegrationActionJob(job.id))?.claimOwner).toBe("runner-A")
         clock.mockReturnValue(now + 1000)
-        const [recovered] = await drainIntegrationActionJobs()
+        const [recovered] = await drained()
         expect(recovered).toMatchObject(
           actionId === "issue.delete"
             ? { status: "cancelled", remoteOutcome: "unknown", attempts: 1 }
@@ -857,7 +863,7 @@ describe("Integration action runner", () => {
       { owner: "old-window", leaseMs: 1000 },
       Date.now() - 2000
     )
-    const [recovered] = await drainIntegrationActionJobs()
+    const [recovered] = await drained()
     expect(recovered).toMatchObject({ status: "succeeded", attempts: 2, output: { deleted: true } })
   })
 
@@ -876,12 +882,32 @@ describe("Integration action runner", () => {
       await getDb().integrationActionJobs.update(job.id, { idempotencyKey: undefined })
     }
     await drainIntegrationActionJobs()
-    expect(peak).toBeGreaterThan(1)
-    expect(peak).toBeLessThanOrEqual(4)
-    while ((await getDb().integrationActionJobs.where("status").equals("queued").count()) > 0) {
-      await drainIntegrationActionJobs()
-    }
+    expect(peak).toBe(4)
     expect(await getDb().integrationActionJobs.where("status").equals("succeeded").count()).toBe(9)
+  })
+
+  it("runs a second account's job while the first account's backlog still waits", async () => {
+    const release = deferred<void>()
+    const order: string[] = []
+    const account = await setup(async (_input, context) => {
+      order.push(context.accountId)
+      if (context.accountId === account.id) await release.promise
+      return { updated: true }
+    })
+    const other = await createIntegrationAccount("example-delivery", {
+      ...account,
+      remoteAccountId: "other",
+    })
+    for (const accountId of [...Array(12).fill(account.id), other.id]) {
+      const job = await queue(accountId)
+      await getDb().integrationActionJobs.update(job.id, { idempotencyKey: undefined })
+    }
+    const drain = drainIntegrationActionJobs()
+    while (!order.includes(other.id)) await new Promise((resolve) => setTimeout(resolve, 5))
+    expect(order.filter((id) => id === account.id)).toHaveLength(4)
+    release.resolve()
+    expect(await drain).toHaveLength(13)
+    expect(order).toHaveLength(13)
   })
 
   it("review regression: refuses a retained account after its provider owner is replaced", async () => {
@@ -1006,9 +1032,7 @@ describe("Integration action runner", () => {
     expect(await drainIntegrationActionJobs()).toEqual([])
     expect(handler).not.toHaveBeenCalled()
     jest.mocked(isIntegrationRuntimeOwner).mockResolvedValue(true)
-    expect(await drainIntegrationActionJobs()).toEqual([
-      expect.objectContaining({ status: "succeeded" }),
-    ])
+    expect(await drained()).toEqual([expect.objectContaining({ status: "succeeded" })])
     expect(handler).toHaveBeenCalledTimes(1)
   })
 

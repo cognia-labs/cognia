@@ -3283,6 +3283,13 @@ export interface ChatSession {
    */
   integrationBinding?: import("@cognia/plugin-contract/types/integrations/binding").IntegrationBinding
   /**
+   * Digest of `integrationBinding` that later events of the same thread find
+   * this conversation by; at most one conversation holds a value. A fork or a
+   * branch keeps the binding and never this key, so events go on arriving in
+   * the original. Indexed, and therefore readable at rest: never a plain name.
+   */
+  integrationThreadKey?: string
+  /**
    * Per-session tool/MCP filter. Highest precedence — replaces the character
    * ({@link Character.toolFilter}) and global ({@link AppSettings.toolFilter})
    * filter for this conversation only. See {@link ToolFilterConfig}.

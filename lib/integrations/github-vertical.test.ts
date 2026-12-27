@@ -8,6 +8,8 @@ import { registerGithubIntegrationAuthProviders } from "./github-auth"
 import { __resetIntegrationRegistryForTesting, registerIntegrationDefinitions } from "./registry"
 import { publishIntegrationEvent } from "./events"
 import { approveIntegrationActionJob, executeIntegrationAction } from "./action-runner"
+import { LOCAL_PERSON_RUN, startToolExecutionRun } from "@/lib/execution/acting-authority"
+import { PersonalSinkWithheldError } from "@/lib/execution/personal-sink"
 import { loadBuiltinArtifactExports } from "@/lib/plugin/core/builtin-artifact-fixture"
 import type {
   IntegrationEventEnvelope,
@@ -36,7 +38,8 @@ beforeAll(async () => {
 })
 
 jest.mock("@/lib/workflow/runtime/trigger-subscriptions", () => ({
-  findMatchingWorkflows: () => [],
+  ensureTriggerSubscriptions: async () => undefined,
+  explainTriggerMatches: () => [],
 }))
 jest.mock("@/lib/workflow/runtime/trigger-bridge", () => ({
   dispatchTrigger: jest.fn(),
@@ -148,15 +151,28 @@ describe("GitHub Marketplace vertical", () => {
       )
       await expect(publishIntegrationEvent("github-delivery", normalized)).resolves.toMatchObject({
         inserted: true,
-        inboxProjections: 1,
+        inbox: { admitted: 1 },
       })
 
-      const awaiting = await executeIntegrationAction("github-delivery", {
+      const comment = {
         integrationId: "github",
         accountId: account.id,
         actionId: "commentIssue",
         input: { repoFullName: "cognia/app", issueNumber: 7, body: "Working on it" },
         idempotencyKey: "delivery-1:comment",
+      }
+      // Code that runs outside any execution has nobody's authority to write.
+      await expect(executeIntegrationAction("github-delivery", comment)).rejects.toBeInstanceOf(
+        PersonalSinkWithheldError
+      )
+      expect(fetchMock).not.toHaveBeenCalled()
+      expect(await getDb().integrationActionJobs.count()).toBe(0)
+
+      const run = await startToolExecutionRun("chat", { localAuthorization: LOCAL_PERSON_RUN })
+      const awaiting = await executeIntegrationAction("github-delivery", comment, {
+        kind: "tool-call",
+        sessionId: "chat",
+        executionRunId: run.id,
       })
       expect(awaiting.status).toBe("awaiting_approval")
       const completed = await approveIntegrationActionJob(awaiting.id)
@@ -169,6 +185,8 @@ describe("GitHub Marketplace vertical", () => {
         "https://api.github.com/repos/cognia/app/issues/7/comments"
       )
       expect(fetchMock.mock.calls[1]?.[1]?.method).toBe("POST")
+      // One token exchange and one comment.
+      expect(fetchMock).toHaveBeenCalledTimes(2)
       const writeHeaders = new Headers(fetchMock.mock.calls[1]?.[1]?.headers)
       expect(writeHeaders.get("authorization")).toBe("Bearer installation-token")
       expect(JSON.stringify(await getDb().integrationAccounts.get(account.id))).not.toContain(

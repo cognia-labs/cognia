@@ -1,4 +1,8 @@
-import { INTEGRATION_PROJECTION_STEPS } from "./integration-types"
+import {
+  INTEGRATION_PROJECTION_STEPS,
+  integrationDigest,
+  integrationEventIdentity,
+} from "./integration-types"
 import type {
   IntegrationAccountRow,
   IntegrationActionJobRow,
@@ -53,7 +57,8 @@ describe("integration database row aliases", () => {
     ])
     const row = {
       schemaVersion: 1,
-      id: "event-1",
+      id: "identity-1",
+      eventId: "event-1",
       pluginId: "plugin",
       integrationId: "issues",
       accountId: "account-1",
@@ -67,6 +72,29 @@ describe("integration database row aliases", () => {
       projectionAttempts: 0,
     } satisfies IntegrationEventRow
     expect(row.projectionState).toBe("pending")
+  })
+})
+
+describe("integration event identity", () => {
+  const event = { accountId: "account", deliveryId: "delivery", id: "event" }
+
+  it("is stable and bounded however long the provider's ids are", () => {
+    expect(integrationEventIdentity(event)).toBe(integrationEventIdentity({ ...event }))
+    expect(integrationEventIdentity({ ...event, id: "x".repeat(5000) })).toMatch(/^[0-9a-f]{64}$/)
+  })
+
+  it.each([
+    { ...event, accountId: "other" },
+    { ...event, deliveryId: "other" },
+    { ...event, id: "other" },
+    // The parts keep their boundaries: no shifted text makes two events one.
+    { accountId: "accountdelivery", deliveryId: "", id: "event" },
+  ])("tells %j apart", (other) => {
+    expect(integrationEventIdentity(other)).not.toBe(integrationEventIdentity(event))
+  })
+
+  it("tells an absent part from an empty one", () => {
+    expect(integrationDigest(["a", null])).not.toBe(integrationDigest(["a", ""]))
   })
 })
 

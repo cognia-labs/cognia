@@ -76,6 +76,8 @@ serve brain 不使用这个快照存储。`cli/src/serve/persistence/` 把每个
 
 Integration spool 与 workflow mirror 共用数据库路径，Companion AppStore 和 SecurityStore 也可能共用文件。负责人数量和数据库文件数量应分别统计，连接设置可能影响其他负责人。当操作仍共享单连接互斥锁时，WAL 不会使其自动并行。
 
+Integration spool 会自行删除失败投递：超过 30 天的，以及同一路由最新 1,000 条以外的。集成页面会说明这两个数字。在此之前可以重试失败投递，除非保存的内容已经丢失。
+
 外部 Agent 会话、CCSwitch 和浏览器 cookie 导入读取其他应用拥有的数据库，不属于 Cognia 的写入及清理权限范围。
 
 原生向量 Tauri 命令通过 blocking worker 执行初始化、SQLite 操作、锁等待及文件元数据读取。`VectorState` 副本共享同一个 lazy store 和 reset 锁。这避免阻塞 async executor，不会让底层单连接自动并行或改变搜索结果；取消等待不会中断已经开始的工作。

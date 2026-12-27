@@ -196,6 +196,7 @@ const SESSION_FIELDS = {
   platformBinding: "local",
   platformConversationKey: "local",
   integrationBinding: "local",
+  integrationThreadKey: "local",
   // A mirror of this machine's agent transcripts.
   importFrozen: "local",
   importSource: "local",

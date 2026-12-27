@@ -6,9 +6,12 @@ import {
   createIntegrationSubscription,
   getIntegrationAccount,
   listIntegrationSubscriptions,
+  updateIntegrationAccount,
+  updateIntegrationSubscription,
 } from "@/lib/db/integrations"
 import type { IntegrationEventEnvelope } from "@cognia/plugin-contract/types/plugin/plugin-integration"
 import { reconcileGithubLifecycle } from "./github-lifecycle"
+import { subscriptionBlock } from "./subscription-state"
 
 describe("reconcileGithubLifecycle", () => {
   const restoreDb = setupDbTestFixture({ seeded: false })
@@ -51,46 +54,157 @@ describe("reconcileGithubLifecycle", () => {
     }
   }
 
-  it("marks a suspended installation unhealthy and preserves disabled subscriptions", async () => {
-    const account = await fixture()
-    await reconcileGithubLifecycle(event(account.id, "installation.suspend"))
+  const removed = {
+    repository_selection: "selected",
+    repositories_removed: [{ full_name: "Cognia/Private" }],
+  }
+  const added = {
+    repository_selection: "selected",
+    repositories_added: [{ full_name: "cognia/private" }],
+  }
+  const facts = async (accountId: string) => {
+    const account = await getIntegrationAccount("github-delivery", accountId)
+    const [subscription] = await listIntegrationSubscriptions("github-delivery", accountId)
+    return {
+      health: account?.health,
+      enabled: subscription.enabled,
+      block: subscriptionBlock(subscription, account),
+    }
+  }
+  const apply = async (
+    accountId: string,
+    ...events: Array<[type: string, payload?: Record<string, unknown>]>
+  ) => {
+    for (const [type, payload] of events) {
+      await reconcileGithubLifecycle(event(accountId, type, payload))
+    }
+  }
 
-    expect(await getIntegrationAccount("github-delivery", account.id)).toMatchObject({
+  it("stops a suspended installation's subscriptions and starts them again", async () => {
+    const { id } = await fixture()
+    await apply(id, ["installation.suspend"])
+    expect(await facts(id)).toEqual({
       health: "degraded",
+      enabled: true,
+      block: "installationSuspended",
+    })
+    expect(await getIntegrationAccount("github-delivery", id)).toMatchObject({
       status: { code: "installation_suspended", recoveryAction: "reconnect" },
     })
-    expect(await listIntegrationSubscriptions("github-delivery", account.id)).toEqual([
-      expect.objectContaining({ enabled: false, disabledByProvider: true }),
-    ])
+    await apply(id, ["installation.unsuspend"])
+    expect(await facts(id)).toEqual({ health: "healthy", enabled: true, block: undefined })
   })
 
-  it("disables only subscriptions for repositories removed from the installation", async () => {
-    const account = await fixture()
-    await reconcileGithubLifecycle(
-      event(account.id, "installation_repositories.removed", {
-        repositories_removed: [{ full_name: "cognia/private" }],
-      })
-    )
-
-    expect(await listIntegrationSubscriptions("github-delivery", account.id)).toEqual([
-      expect.objectContaining({
-        resourceId: "cognia/private",
-        enabled: false,
-        disabledReason: "repository_removed",
-      }),
-    ])
-  })
-
-  it("re-enables provider-disabled subscriptions after installation recovery", async () => {
-    const account = await fixture()
-    await reconcileGithubLifecycle(event(account.id, "installation.suspend"))
-    await reconcileGithubLifecycle(event(account.id, "installation.unsuspend"))
-
-    expect(await getIntegrationAccount("github-delivery", account.id)).toMatchObject({
-      health: "healthy",
+  it("stops only subscriptions of a removed repository, whatever its spelling", async () => {
+    const { id } = await fixture()
+    await createIntegrationSubscription("github-delivery", {
+      integrationId: "github",
+      accountId: id,
+      resourceKind: "repository",
+      resourceId: "cognia/public",
+      eventTypes: ["issues.opened"],
     })
-    expect(await listIntegrationSubscriptions("github-delivery", account.id)).toEqual([
-      expect.objectContaining({ enabled: true, disabledByProvider: false }),
+    await apply(id, ["installation_repositories.removed", removed])
+    const blocked = (await listIntegrationSubscriptions("github-delivery", id)).map((row) => [
+      row.resourceId,
+      subscriptionBlock(row, undefined),
     ])
+    expect(Object.fromEntries(blocked)).toEqual({
+      "cognia/private": "repositoryRemoved",
+      "cognia/public": undefined,
+    })
+  })
+
+  it("leaves a subscription a person switched off that way when its repository comes back", async () => {
+    const { id } = await fixture()
+    const [subscription] = await listIntegrationSubscriptions("github-delivery", id)
+    await updateIntegrationSubscription("github-delivery", subscription.id, { enabled: false })
+    await apply(
+      id,
+      ["installation_repositories.removed", removed],
+      ["installation_repositories.added", added]
+    )
+    expect(await facts(id)).toMatchObject({ enabled: false, block: "paused" })
+    await updateIntegrationSubscription("github-delivery", subscription.id, { enabled: true })
+    expect(await facts(id)).toMatchObject({ enabled: true, block: undefined })
+  })
+
+  it("does not start a suspended installation's subscription because its repository came back", async () => {
+    const { id } = await fixture()
+    await apply(
+      id,
+      ["installation.suspend"],
+      ["installation_repositories.removed", removed],
+      ["installation_repositories.added", added]
+    )
+    expect(await facts(id)).toMatchObject({ health: "degraded", block: "installationSuspended" })
+  })
+
+  it("does not reach a removed repository because the installation works again", async () => {
+    const { id } = await fixture()
+    await apply(
+      id,
+      ["installation_repositories.removed", removed],
+      ["installation.suspend"],
+      ["installation.suspend"],
+      ["installation.unsuspend"]
+    )
+    expect(await facts(id)).toMatchObject({ health: "healthy", block: "repositoryRemoved" })
+    await apply(id, [
+      "installation_repositories.added",
+      { repository_selection: "all", repositories_added: [] },
+    ])
+    expect(await facts(id)).toMatchObject({ block: undefined })
+  })
+
+  it("never brings a removed installation back", async () => {
+    const { id } = await fixture()
+    await apply(
+      id,
+      ["installation.deleted"],
+      ["installation.suspend"],
+      ["installation.unsuspend"],
+      ["installation.new_permissions_accepted"]
+    )
+    expect(await facts(id)).toMatchObject({ health: "revoked", block: "installationRevoked" })
+  })
+
+  it("accepts permissions without ending a suspension, and says which are still missing", async () => {
+    const { id } = await fixture()
+    await updateIntegrationAccount("github-delivery", id, {
+      health: "degraded",
+      status: {
+        health: "degraded",
+        code: "permissions_missing",
+        checkedAt: "2026-08-09T00:00:00.000Z",
+        requiredPermissions: ["checks:read", "issues:write"],
+        grantedPermissions: [],
+      },
+    })
+    const granted = (permissions: Record<string, string>) => ({ installation: { permissions } })
+    await apply(
+      id,
+      ["installation.suspend"],
+      ["installation.new_permissions_accepted", granted({ issues: "write" })]
+    )
+    expect(await facts(id)).toMatchObject({ block: "installationSuspended" })
+    await apply(id, ["installation.unsuspend"])
+    expect(await getIntegrationAccount("github-delivery", id)).toMatchObject({
+      health: "degraded",
+      status: { code: "permissions_missing", message: "Missing permissions: checks:read" },
+    })
+    await apply(id, [
+      "installation.new_permissions_accepted",
+      granted({ issues: "write", checks: "read" }),
+    ])
+    const account = await getIntegrationAccount("github-delivery", id)
+    expect(account).toMatchObject({ health: "healthy" })
+    expect(account?.status?.code).toBeUndefined()
+  })
+
+  it("keeps the installation when a user only revokes their sign-in through the App", async () => {
+    const { id } = await fixture()
+    await apply(id, ["github_app_authorization.revoked"])
+    expect(await facts(id)).toMatchObject({ health: "unknown", block: undefined })
   })
 })

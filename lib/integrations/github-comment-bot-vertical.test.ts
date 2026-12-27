@@ -27,7 +27,7 @@ import {
 import { createBotsAPI } from "@/lib/plugin/api/bots-api"
 import { createIntegrationsAPI } from "@/lib/plugin/api/integrations-api"
 import { drainBotDeliveries } from "@/lib/bot/runtime/delivery-runner"
-import { __resetLiveBotRunsForTesting } from "@/lib/bot/runtime/run"
+import { __resetLiveBotRunsForTesting } from "@/lib/bot/runtime/live-runs"
 import { registerGithubIntegrationAuthProviders } from "./github-auth"
 import { __resetIntegrationRegistryForTesting, registerIntegrationDefinitions } from "./registry"
 import { publishIntegrationEvent, recoverIntegrationEventProjections } from "./events"
@@ -58,7 +58,8 @@ import type { PluginContext } from "@cognia/plugin-contract/types/plugin/index"
 import type { PluginBotDef } from "@cognia/plugin-contract/types/plugin/plugin-bot"
 
 jest.mock("@/lib/workflow/runtime/trigger-subscriptions", () => ({
-  findMatchingWorkflows: () => [],
+  ensureTriggerSubscriptions: async () => undefined,
+  explainTriggerMatches: () => [],
 }))
 jest.mock("@/lib/workflow/runtime/trigger-bridge", () => ({
   dispatchTrigger: jest.fn(),
@@ -556,7 +557,7 @@ it("A6: an event that arrives before the plugin registered its handler is answer
   h.github.comments.set(11, command)
   await expect(h.receive(command)).resolves.toMatchObject({ inserted: true, botDeliveries: 0 })
   h.registerHandler()
-  await expect(recoverIntegrationEventProjections({ now: Date.now() + HOUR })).resolves.toBe(1)
+  await expect(recoverIntegrationEventProjections({ now: () => Date.now() + HOUR })).resolves.toBe(1)
   await h.settle()
   expect(h.agent).toHaveBeenCalledTimes(1)
   // GitHub redelivers the same webhook: a duplicate, not a second command.

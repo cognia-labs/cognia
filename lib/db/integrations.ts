@@ -23,9 +23,13 @@ import Dexie from "dexie"
 import { getDb } from "./schema"
 import {
   INTEGRATION_PROJECTION_STEPS,
+  integrationEventIdentity,
   type IntegrationAccountRow,
-  type IntegrationEventProjectionV1,
   type IntegrationEventRow,
+  type IntegrationProjectionState,
+  type IntegrationProjectionStep,
+  type IntegrationProjectionSteps,
+  type IntegrationSubscriptionRow,
 } from "./integration-types"
 import {
   listServiceConnections,
@@ -35,6 +39,7 @@ import {
   ConnectionAccessCleanupPending,
 } from "./external-services"
 import { listExternalCapabilities, listExternalServices } from "@/lib/external-services/catalog"
+import type { DerivedDataTarget } from "@/lib/external-services/derived-data-registry"
 import { sha256Hex } from "@/lib/share/hash"
 import { getProvider } from "@/lib/plugin/auth/auth-provider-registry"
 import { jobExecutionTables, settleJobExecutionInsideTransaction } from "./execution-runs"
@@ -170,6 +175,8 @@ export async function createIntegrationAccount(
           )
           .first()
         if (existing) {
+          if (await isIntegrationAccountRemovalPending(existing.id))
+            throw new IntegrationAccountRemovalPending()
           await projectIntegrationAccount(existing)
           return existing
         }
@@ -256,6 +263,8 @@ export async function updateIntegrationAccount(
       (await hasPendingConnectionCleanup(existing.connectionId, pluginId))
     )
       throw new ConnectionAccessCleanupPending()
+    if (patch.enabled === true && (await isIntegrationAccountRemovalPending(integrationAccountId)))
+      throw new IntegrationAccountRemovalPending()
     const updated = {
       ...existing,
       ...withoutRecipientList(patch),
@@ -341,6 +350,30 @@ export async function setIntegrationAccountOutboundRecipients(
   })
 }
 
+/** Whether the Host still owes work on removing this account. */
+export async function isIntegrationAccountRemovalPending(
+  integrationAccountId: string
+): Promise<boolean> {
+  const pending = await getDb()
+    .integrationAudit.where("kind")
+    .equals("access.cleanup.pending")
+    .filter((row) => {
+      const target = row.detail?.target as DerivedDataTarget | undefined
+      return target?.kind === "integration-account" && target.accountId === integrationAccountId
+    })
+    .count()
+  return pending > 0
+}
+
+/** An account on its way out is not to be switched on or handed out again. */
+export class IntegrationAccountRemovalPending extends Error {
+  constructor() {
+    super("The integration account is being removed")
+    this.name = "IntegrationAccountRemovalPending"
+  }
+}
+
+/** Last step of the Host's account removal; call `deleteIntegrationAccount` for all of it. */
 export async function removeIntegrationAccount(
   pluginId: string,
   integrationAccountId: string
@@ -353,6 +386,8 @@ export async function removeIntegrationAccount(
       connection.providerRef.kind === "integration" &&
       connection.providerRef.accountId === integrationAccountId
   )
+  // Before the account row: that row is what a retry finds.
+  await Promise.all(connections.map((connection) => removeServiceConnection(connection.id)))
   await db.transaction(
     "rw",
     [
@@ -360,28 +395,29 @@ export async function removeIntegrationAccount(
       db.integrationSubscriptions,
       db.integrationEvents,
       db.integrationActionJobs,
+      db.integrationAudit,
       ...jobExecutionTables(db),
     ],
     async () => {
       await db.integrationAccounts.delete(integrationAccountId)
       await db.integrationSubscriptions.where("accountId").equals(integrationAccountId).delete()
       await db.integrationEvents.where("accountId").equals(integrationAccountId).delete()
-      // Bound-account cancellations and unknown outcomes are security records;
-      // keep their idempotency evidence after the account is removed.
-      if (!existing.connectionId) {
-        const jobs = await db.integrationActionJobs
-          .where("accountId")
-          .equals(integrationAccountId)
-          .toArray()
-        for (const job of jobs) {
-          await settleIntegrationJobExecution(db, job.id)
-          await settleJobExecutionInsideTransaction(db, `integration:${job.id}`, "cancelled")
-        }
-        await db.integrationActionJobs.where("accountId").equals(integrationAccountId).delete()
+      const jobs = await db.integrationActionJobs
+        .where("accountId")
+        .equals(integrationAccountId)
+        .toArray()
+      for (const { id } of jobs) {
+        const job = await cancelIntegrationActionJobRecord(id, {
+          error: "Integration account removed",
+        })
+        // A write whose outcome nobody knows is the only trace a person has to
+        // check the service with. A bound account's jobs are security records.
+        if (existing.connectionId || job.remoteOutcome === "unknown") continue
+        await settleJobExecutionInsideTransaction(db, `integration:${id}`, "cancelled")
+        await db.integrationActionJobs.delete(id)
       }
     }
   )
-  await Promise.all(connections.map((connection) => removeServiceConnection(connection.id)))
 }
 
 export async function getIntegrationIngressEndpoint(
@@ -414,6 +450,11 @@ export async function ensureIntegrationIngressEndpoint(
   return endpoint
 }
 
+/**
+ * Subscribe an account to events. Asking again for the same events of the same
+ * resource, shown in the same place, resolves with the subscription that is
+ * already there, switched on.
+ */
 export async function createIntegrationSubscription(
   pluginId: string,
   input: IntegrationSubscriptionInput
@@ -441,14 +482,39 @@ export async function createIntegrationSubscription(
     createdAt: now,
     updatedAt: now,
   }
-  await getDb().integrationSubscriptions.add(row)
-  return row
+  const same = (other: IntegrationSubscription) =>
+    other.pluginId === pluginId &&
+    other.resourceKind === row.resourceKind &&
+    other.resourceId?.toLowerCase() === row.resourceId?.toLowerCase() &&
+    other.inboxProjectionId === row.inboxProjectionId &&
+    [...other.eventTypes].sort().join("\n") === row.eventTypes.join("\n")
+  const subscriptions = getDb().integrationSubscriptions
+  return getDb().transaction("rw", subscriptions, async () => {
+    const existing = await subscriptions
+      .where("accountId")
+      .equals(row.accountId)
+      .filter(same)
+      .first()
+    if (!existing) {
+      await subscriptions.add(row)
+      return row
+    }
+    const { ingressRouteId, ingressSecretHandle, enabled } = row
+    const kept = {
+      ...existing,
+      ...(endpoint ? { ingressRouteId, ingressSecretHandle } : {}),
+      enabled,
+      updatedAt: now,
+    }
+    await subscriptions.put(kept)
+    return kept
+  })
 }
 
 export async function listIntegrationSubscriptions(
   pluginId: string,
   integrationAccountId?: string
-): Promise<IntegrationSubscription[]> {
+): Promise<IntegrationSubscriptionRow[]> {
   const rows = integrationAccountId
     ? await getDb()
         .integrationSubscriptions.where("accountId")
@@ -463,12 +529,7 @@ export async function listIntegrationSubscriptions(
 export async function updateIntegrationSubscription(
   pluginId: string,
   subscriptionId: string,
-  patch: Partial<
-    Pick<
-      IntegrationSubscription,
-      "enabled" | "disabledByProvider" | "disabledReason" | "inboxProjectionId" | "eventTypes"
-    >
-  >
+  patch: Partial<Pick<IntegrationSubscription, "enabled" | "inboxProjectionId" | "eventTypes">>
 ): Promise<IntegrationSubscription> {
   const existing = await getDb().integrationSubscriptions.get(subscriptionId)
   if (!existing || existing.pluginId !== pluginId) {
@@ -492,25 +553,63 @@ export const INTEGRATION_PROJECTION_LEASE_MS = 2 * 60 * 1000
 /** Attempts before an event's unfinished projections are deadlettered. */
 export const INTEGRATION_PROJECTION_MAX_ATTEMPTS = 5
 const INTEGRATION_PROJECTION_BASE_BACKOFF_MS = 30_000
+/**
+ * How long an event waits for its integration's plugin to register. A plugin
+ * switched off for a long weekend still gets its events; one that is gone for
+ * good leaves a failed delivery a person can see and retry, not a row that
+ * waits forever.
+ */
+export const INTEGRATION_PLUGIN_WAIT_MS = 7 * 24 * 60 * 60 * 1000
+/** How long a settled event is kept, and a given-up one can still be retried. */
+export const INTEGRATION_EVENT_RETENTION_MS = 30 * 24 * 60 * 60 * 1000
 
-function pendingProjection(): IntegrationEventProjectionV1 {
+function pendingSteps(): IntegrationProjectionSteps {
   return {
-    version: 1,
-    steps: Object.fromEntries(
-      INTEGRATION_PROJECTION_STEPS.map((step) => [step, { status: "pending" }])
-    ) as IntegrationEventProjectionV1["steps"],
+    lifecycle: { status: "pending" },
+    workflow: { status: "pending" },
+    bots: { status: "pending" },
+    issues: { status: "pending" },
+    inbox: { status: "pending" },
+  }
+}
+
+/** Move a row to another state; whoever held it before no longer does. */
+function withProjectionState(
+  row: IntegrationEventRow,
+  projectionState: IntegrationProjectionState,
+  projectionDueAt?: number
+): IntegrationEventRow {
+  const { projectionClaim: _claim, projectionDueAt: _due, ...rest } = row
+  return {
+    ...rest,
+    projectionState,
+    ...(projectionDueAt !== undefined ? { projectionDueAt } : {}),
+  }
+}
+
+/** An event a pass holds: only the bearer of `projectionClaim` may record on it. */
+export type ClaimedIntegrationEvent = IntegrationEventRow & {
+  projectionClaim: string
+  projectionSteps: IntegrationProjectionSteps
+}
+
+function claimedRow(row: IntegrationEventRow, now: number): ClaimedIntegrationEvent {
+  return {
+    ...withProjectionState(row, "pending", now + INTEGRATION_PROJECTION_LEASE_MS),
+    projectionSteps: row.projectionSteps ?? pendingSteps(),
+    projectionClaim: crypto.randomUUID(),
   }
 }
 
 export type InsertIntegrationEventResult =
-  { inserted: true; row: IntegrationEventRow } | { inserted: false; row: IntegrationEventRow }
+  { inserted: true; row: ClaimedIntegrationEvent } | { inserted: false; row: IntegrationEventRow }
 
 /**
- * Store an event once per `[accountId+deliveryId]`.
+ * Store an event once per {@link integrationEventIdentity}: every event of a
+ * delivery is kept, and replaying the delivery adds none.
  *
- * A new row is written already claimed: pending, with its due time one lease
- * ahead, so the caller projects it now and recovery only takes it over if the
- * caller dies before recording the outcome.
+ * A new row is written already claimed, so the caller projects it now and
+ * recovery only takes it over if the caller dies before recording the outcome.
  */
 export async function insertIntegrationEvent(
   event: IntegrationEventEnvelope,
@@ -518,80 +617,125 @@ export async function insertIntegrationEvent(
   options: { requireActiveAccount?: boolean } = {}
 ): Promise<InsertIntegrationEventResult> {
   const db = getDb()
+  const { id: eventId, ...envelope } = event
   return db.transaction("rw", db.integrationEvents, db.integrationAccounts, async () => {
     if (options.requireActiveAccount) {
       const account = await db.integrationAccounts.get(event.accountId)
       if (!account?.enabled || account.pluginId !== event.pluginId)
         throw new Error("Integration account unavailable")
     }
-    const existing = await db.integrationEvents
-      .where("[accountId+deliveryId]")
-      .equals([event.accountId, event.deliveryId])
-      .first()
+    const id = integrationEventIdentity(event)
+    const existing = await db.integrationEvents.get(id)
     if (existing) return { inserted: false as const, row: existing }
-    const row: IntegrationEventRow = {
-      ...event,
-      projection: pendingProjection(),
-      projectionState: "pending",
-      projectionDueAt: now + INTEGRATION_PROJECTION_LEASE_MS,
-      projectionAttempts: 0,
-    }
+    const row = claimedRow({ ...envelope, id, eventId, projectionAttempts: 0 }, now)
     await db.integrationEvents.add(row)
     return { inserted: true as const, row }
   })
 }
 
 /**
- * Take the projection lease on a stored event, or `undefined` when it is
- * finished, deadlettered, legacy, or still leased by another pass. The check
- * and the lease write share one transaction, so two recoverers (or a
- * redelivery racing recovery) never project the same event at once.
+ * Take a stored event for one pass, or `undefined` when it is finished or
+ * still held by another pass. The check and the claim share one transaction,
+ * and each claim carries a fresh token, so a pass that outlived its lease can
+ * no longer record anything.
+ *
+ * `resume` is for a redelivery by the provider: it also takes an event that
+ * waits or was given up on, with a fresh set of attempts.
  */
 export async function claimIntegrationEventProjection(
   eventId: string,
-  now = Date.now()
-): Promise<IntegrationEventRow | undefined> {
+  now = Date.now(),
+  options: { resume?: boolean } = {}
+): Promise<ClaimedIntegrationEvent | undefined> {
   const db = getDb()
   return db.transaction("rw", db.integrationEvents, async () => {
     const row = await db.integrationEvents.get(eventId)
-    if (!row || row.projectionState !== "pending") return undefined
-    if ((row.projectionDueAt ?? 0) > now) return undefined
-    const claimed = { ...row, projectionDueAt: now + INTEGRATION_PROJECTION_LEASE_MS }
+    const state = row?.projectionState
+    if (!row || !state || state === "complete") return undefined
+    if (state === "pending" ? (row.projectionDueAt ?? 0) > now : !options.resume) return undefined
+    const claimed = claimedRow(
+      state === "deadletter" ? { ...row, projectionAttempts: 0 } : row,
+      now
+    )
     await db.integrationEvents.put(claimed)
     return claimed
   })
 }
 
+/** The row as `claim` left it, or `undefined` once another pass or a purge has it. */
+async function heldIntegrationEvent(
+  eventId: string,
+  claim: string
+): Promise<IntegrationEventRow | undefined> {
+  const row = await getDb().integrationEvents.get(eventId)
+  return row?.projectionState === "pending" && row.projectionClaim === claim ? row : undefined
+}
+
 /**
- * Record one projection pass. All steps complete settles the row; otherwise
- * the attempt is charged and the row comes due again on an exponential
- * backoff, until the attempts run out and it is deadlettered.
+ * Write one step's state while its pass is still running: its targets, before
+ * any of them is dispatched. `false` means the claim is lost and nothing may be
+ * dispatched any more.
+ */
+export async function saveIntegrationEventStep<Step extends IntegrationProjectionStep>(
+  eventId: string,
+  claim: string,
+  step: Step,
+  state: IntegrationProjectionSteps[Step]
+): Promise<boolean> {
+  const db = getDb()
+  return db.transaction("rw", db.integrationEvents, async () => {
+    const row = await heldIntegrationEvent(eventId, claim)
+    if (!row) return false
+    await db.integrationEvents.put({
+      ...row,
+      projectionSteps: { ...(row.projectionSteps ?? pendingSteps()), [step]: state },
+    })
+    return true
+  })
+}
+
+/**
+ * Record one projection pass and release its claim. All steps complete settles
+ * the row; otherwise the attempt is charged and the row comes due again on an
+ * exponential backoff, until the attempts run out and it is deadlettered. A
+ * pass that lost its claim records nothing.
+ *
+ * `wait` ends a pass that could not go on although nothing failed; see
+ * `waiting` in {@link IntegrationProjectionState}.
  */
 export async function recordIntegrationEventProjection(
   eventId: string,
-  steps: IntegrationEventProjectionV1["steps"],
-  now = Date.now()
+  claim: string,
+  steps: IntegrationProjectionSteps,
+  now = Date.now(),
+  wait?: "account" | "plugin"
 ): Promise<IntegrationEventRow | undefined> {
   const db = getDb()
   return db.transaction("rw", db.integrationEvents, async () => {
-    const row = await db.integrationEvents.get(eventId)
-    if (!row) return undefined
-    const complete = INTEGRATION_PROJECTION_STEPS.every((step) => steps[step].status === "complete")
-    const attempts = (row.projectionAttempts ?? 0) + (complete ? 0 : 1)
-    const next: IntegrationEventRow = {
-      ...row,
-      projection: { version: 1, steps },
-      projectionAttempts: attempts,
-    }
-    if (complete) {
-      next.projectionState = "complete"
-      delete next.projectionDueAt
-    } else if (attempts >= INTEGRATION_PROJECTION_MAX_ATTEMPTS) {
-      next.projectionState = "deadletter"
-      delete next.projectionDueAt
+    const held = await heldIntegrationEvent(eventId, claim)
+    if (!held) return undefined
+    const row = { ...held, projectionSteps: steps }
+    let next: IntegrationEventRow
+    if (INTEGRATION_PROJECTION_STEPS.every((step) => steps[step].status === "complete")) {
+      next = withProjectionState(row, "complete")
+    } else if (wait) {
+      next = withProjectionState(
+        row,
+        "waiting",
+        wait === "plugin" ? now + INTEGRATION_PLUGIN_WAIT_MS : undefined
+      )
     } else {
-      next.projectionState = "pending"
-      next.projectionDueAt = now + INTEGRATION_PROJECTION_BASE_BACKOFF_MS * 2 ** (attempts - 1)
+      const attempts = (row.projectionAttempts ?? 0) + 1
+      next = {
+        ...(attempts >= INTEGRATION_PROJECTION_MAX_ATTEMPTS
+          ? withProjectionState(row, "deadletter", now + INTEGRATION_EVENT_RETENTION_MS)
+          : withProjectionState(
+              row,
+              "pending",
+              now + INTEGRATION_PROJECTION_BASE_BACKOFF_MS * 2 ** (attempts - 1)
+            )),
+        projectionAttempts: attempts,
+      }
     }
     await db.integrationEvents.put(next)
     return next
@@ -610,10 +754,117 @@ export async function listDueIntegrationEventProjections(
     .toArray()
 }
 
+/**
+ * Bring stored events in line with whether their account can receive now, by
+ * index and without a claim, so recovery only ever reads events it can work on:
+ * what a paused account or an unregistered plugin blocks moves to `waiting`,
+ * and an account that receives again makes everything it held due at once.
+ * Events that waited out their plugin are given up on; returns those.
+ */
+export async function reconcileWaitingIntegrationEvents(
+  isRegistered: (pluginId: string, integrationId: string) => boolean,
+  now = Date.now()
+): Promise<IntegrationEventRow[]> {
+  const db = getDb()
+  const events = db.integrationEvents
+  const waitingWithDeadline = () =>
+    events
+      .where("[projectionState+projectionDueAt]")
+      .between(["waiting", Dexie.minKey], ["waiting", Dexie.maxKey])
+  for (const { id } of await db.integrationAccounts.toArray()) {
+    await db.transaction("rw", db.integrationAccounts, events, async () => {
+      const account = await db.integrationAccounts.get(id)
+      if (!account) return
+      const inState = (state: IntegrationProjectionState) =>
+        events.where("[accountId+projectionState]").equals([id, state])
+      if (account.enabled && isRegistered(account.pluginId, account.integrationId)) {
+        await inState("waiting").modify((row, ref) => {
+          ref.value = withProjectionState(row, "pending", now)
+        })
+        return
+      }
+      const giveUpAt = account.enabled ? now + INTEGRATION_PLUGIN_WAIT_MS : undefined
+      const wait = (row: IntegrationEventRow, ref: { value: IntegrationEventRow }) => {
+        ref.value = withProjectionState(row, "waiting", giveUpAt)
+      }
+      await inState("pending")
+        .filter((row) => (row.projectionDueAt ?? 0) <= now)
+        .modify(wait)
+      // The reason to wait can change while an event waits; only a missing
+      // plugin has a deadline.
+      if (account.enabled) {
+        await inState("waiting")
+          .filter((row) => row.projectionDueAt === undefined)
+          .modify(wait)
+      } else {
+        await waitingWithDeadline()
+          .filter((row) => row.accountId === id)
+          .modify(wait)
+      }
+    })
+  }
+  return db.transaction("rw", events, async () => {
+    const expired = await events
+      .where("[projectionState+projectionDueAt]")
+      .between(["waiting", Dexie.minKey], ["waiting", now], true, true)
+      .toArray()
+    const givenUp = expired.map((row) => ({
+      ...withProjectionState(row, "deadletter", now + INTEGRATION_EVENT_RETENTION_MS),
+      projectionSteps: withPendingStepError(row.projectionSteps ?? pendingSteps()),
+    }))
+    await events.bulkPut(givenUp)
+    return givenUp
+  })
+}
+
+/** Every step still owed says the plugin never came. */
+function withPendingStepError(steps: IntegrationProjectionSteps): IntegrationProjectionSteps {
+  return Object.fromEntries(
+    Object.entries(steps).map(([step, state]) => [
+      step,
+      state.status === "complete" ? state : { ...state, errorCode: "plugin_unavailable" },
+    ])
+  ) as unknown as IntegrationProjectionSteps
+}
+
+/** The latest given-up events, and whether there are more than `limit`. */
+export async function listFailedIntegrationEvents(limit: number): Promise<{
+  rows: IntegrationEventRow[]
+  more: boolean
+}> {
+  const rows = await getDb()
+    .integrationEvents.where("[projectionState+projectionDueAt]")
+    .between(["deadletter", Dexie.minKey], ["deadletter", Dexie.maxKey])
+    .reverse()
+    .limit(limit + 1)
+    .toArray()
+  return { rows: rows.slice(0, limit), more: rows.length > limit }
+}
+
+/**
+ * Make a given-up event due again with a fresh set of attempts. Its settled
+ * targets stay settled. Returns whether there was one to resume.
+ */
+export async function requeueFailedIntegrationEvent(
+  eventId: string,
+  now = Date.now()
+): Promise<boolean> {
+  const db = getDb()
+  return db.transaction("rw", db.integrationEvents, async () => {
+    const row = await db.integrationEvents.get(eventId)
+    if (row?.projectionState !== "deadletter") return false
+    await db.integrationEvents.put({
+      ...withProjectionState(row, "pending", now),
+      projectionAttempts: 0,
+    })
+    return true
+  })
+}
+
 export type NewIntegrationActionJob = Omit<IntegrationActionJob, "id" | "createdAt" | "updatedAt">
 
 export function isIntegrationActionJobTerminal(status: IntegrationActionJob["status"]): boolean {
-  return ["succeeded", "failed", "cancelled", "deadlettered"].includes(status)
+  return FINISHED_JOB_STATUSES.includes(status)
 }
 
 async function settleIntegrationJobExecution(db: ReturnType<typeof getDb>, jobId: string) {
@@ -798,7 +1049,12 @@ export async function cancelIntegrationActionJobsByPlugin(pluginId: string): Pro
 /** One durable winner, including retry due-time and crashed executor recovery. */
 export async function claimIntegrationActionJob(
   jobId: string,
-  options: { owner: string; leaseMs: number },
+  options: {
+    owner: string
+    leaseMs: number
+    /** Whether running the job again finds an earlier write instead of repeating it. */
+    looksUpEarlierWrite?: (job: IntegrationActionJob, now: number) => boolean
+  },
   now = Date.now()
 ): Promise<IntegrationActionJob | undefined> {
   const db = getDb()
@@ -809,12 +1065,16 @@ export async function claimIntegrationActionJob(
       const job = await db.integrationActionJobs.get(jobId)
       if (!job) throw new Error(`Integration action job "${jobId}" was not found`)
       const at = new Date(now).toISOString()
+      const unknownWrite =
+        job.remoteOutcome === "unknown" ||
+        (job.status === "running" && job.remoteWriteStartedAt !== null)
+      const settleable = unknownWrite && options.looksUpEarlierWrite?.(job, now)
       if (job.status === "running") {
         if (job.claimLeaseExpiresAt && job.claimLeaseExpiresAt > at) return undefined
         // New claims explicitly persist an unset marker. Missing evidence on a
         // legacy running row cannot prove that no remote write was dispatched.
         // Enqueue deduplication says nothing about remote replay safety.
-        if (job.remoteWriteStartedAt !== null) {
+        if (unknownWrite && !settleable) {
           await cancelIntegrationActionJobRecord(
             jobId,
             {
@@ -828,6 +1088,11 @@ export async function claimIntegrationActionJob(
       } else if (job.status !== "queued" && job.status !== "retry_wait") return undefined
       if (job.status === "retry_wait" && job.nextAttemptAt && job.nextAttemptAt > at)
         return undefined
+      if (job.status === "retry_wait" && unknownWrite && !settleable) {
+        // The lookup's window closed while the job waited: a person checks it.
+        await updateIntegrationActionJob(jobId, { status: "failed", nextAttemptAt: undefined })
+        return undefined
+      }
       const claimed: IntegrationActionJob = {
         ...job,
         status: "running",
@@ -836,6 +1101,7 @@ export async function claimIntegrationActionJob(
         claimOwner: options.owner,
         claimLeaseExpiresAt: new Date(now + options.leaseMs).toISOString(),
         remoteWriteStartedAt: null,
+        remoteOutcome: unknownWrite ? "unknown" : undefined,
         error: undefined,
         nextAttemptAt: undefined,
         updatedAt: at,
@@ -846,34 +1112,95 @@ export async function claimIntegrationActionJob(
   )
 }
 
-export async function listRunnableIntegrationActionJobs(
-  now = nowIso()
-): Promise<IntegrationActionJob[]> {
-  const queued = await getDb().integrationActionJobs.where("status").equals("queued").toArray()
-  const retries = await getDb()
-    .integrationActionJobs.where("status")
-    .equals("retry_wait")
-    .filter((row) => !row.nextAttemptAt || row.nextAttemptAt <= now)
-    .toArray()
-  const expired = await getDb()
-    .integrationActionJobs.where("status")
+/**
+ * Ids of the jobs to run now: claims whose lease ran out, then retries by due
+ * time, then queued jobs by age. Only the few running rows are read in full.
+ */
+export async function listDueIntegrationActionJobIds(now = nowIso()): Promise<string[]> {
+  const jobs = getDb().integrationActionJobs
+  const expired = await jobs
+    .where("status")
     .equals("running")
     .filter((row) => !row.claimLeaseExpiresAt || row.claimLeaseExpiresAt <= now)
-    .toArray()
-  return [...queued, ...retries, ...expired].sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+    .primaryKeys()
+  const retries = await jobs
+    .where("[status+nextAttemptAt]")
+    .between(["retry_wait", Dexie.minKey], ["retry_wait", now], true, true)
+    .primaryKeys()
+  const queued = await jobs
+    .where("[status+createdAt]")
+    .between(["queued", Dexie.minKey], ["queued", Dexie.maxKey])
+    .primaryKeys()
+  return [...expired, ...retries, ...queued]
 }
 
-export async function listIntegrationActionJobs(): Promise<IntegrationActionJob[]> {
-  return (await getDb().integrationActionJobs.toArray()).sort((a, b) =>
-    b.updatedAt.localeCompare(a.updatedAt)
+export async function listIntegrationActionJobAccounts(
+  jobIds: string[]
+): Promise<{ id: string; accountId: string }[]> {
+  const rows = await getDb().integrationActionJobs.bulkGet(jobIds)
+  return rows.flatMap((row) => (row ? [{ id: row.id, accountId: row.accountId }] : []))
+}
+
+const OPEN_JOB_STATUSES: IntegrationActionJob["status"][] = [
+  "awaiting_approval",
+  "running",
+  "queued",
+  "retry_wait",
+]
+const FINISHED_JOB_STATUSES: IntegrationActionJob["status"][] = [
+  "succeeded",
+  "failed",
+  "deadlettered",
+  "cancelled",
+]
+
+/** Every job that is still to finish, by status, newest first. */
+export async function listOpenIntegrationActionJobs(): Promise<IntegrationActionJob[]> {
+  const rows = await getDb()
+    .integrationActionJobs.where("status")
+    .anyOf(OPEN_JOB_STATUSES)
+    .toArray()
+  return rows.sort(
+    (a, b) =>
+      OPEN_JOB_STATUSES.indexOf(a.status) - OPEN_JOB_STATUSES.indexOf(b.status) ||
+      b.createdAt.localeCompare(a.createdAt)
   )
 }
 
-export async function listIntegrationAudit(pluginId?: string): Promise<IntegrationAuditEntry[]> {
-  const rows = pluginId
-    ? await getDb().integrationAudit.where("pluginId").equals(pluginId).toArray()
-    : await getDb().integrationAudit.toArray()
-  return rows.sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+/** The latest finished jobs, and whether there are more than `limit`. */
+export async function listFinishedIntegrationActionJobs(limit: number): Promise<{
+  rows: IntegrationActionJob[]
+  more: boolean
+}> {
+  const db = getDb()
+  const byStatus = await Promise.all(
+    FINISHED_JOB_STATUSES.map((status) =>
+      db.integrationActionJobs
+        .where("[status+createdAt]")
+        .between([status, Dexie.minKey], [status, Dexie.maxKey])
+        .reverse()
+        .limit(limit + 1)
+        .toArray()
+    )
+  )
+  const rows = byStatus.flat().sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+  return { rows: rows.slice(0, limit), more: rows.length > limit }
+}
+
+/** The latest audit entries, newest first. */
+export async function listIntegrationAudit(limit = 100): Promise<IntegrationAuditEntry[]> {
+  return getDb().integrationAudit.orderBy("createdAt").reverse().limit(limit).toArray()
+}
+
+/** Whether anything was ever recorded here, read without loading a row. */
+export async function hasIntegrationHistory(): Promise<boolean> {
+  const db = getDb()
+  const [jobs, audit, events] = await Promise.all(
+    [db.integrationActionJobs, db.integrationAudit, db.integrationEvents].map((table) =>
+      table.limit(1).primaryKeys()
+    )
+  )
+  return jobs.length + audit.length + events.length > 0
 }
 
 export async function appendIntegrationAudit(
@@ -888,26 +1215,55 @@ export async function appendIntegrationAudit(
   return row
 }
 
+const DAY_MS = 24 * 60 * 60 * 1000
+/**
+ * How long a finished job is kept. Its idempotency key is what stops the same
+ * write from being queued again, so it has to outlive every way its request can
+ * come back: a redelivery, a recovered event and a retried one all end within
+ * the event retention ({@link INTEGRATION_EVENT_RETENTION_MS}) of the last one.
+ */
+const FINISHED_JOB_RETENTION_MS = 90 * DAY_MS
+const AUDIT_RETENTION_MS = 90 * DAY_MS
+
+/**
+ * Remove settled events. Age alone never drops an event a consumer is still
+ * owed, and one that was given up on stays for its whole retry window, counted
+ * from the moment it was given up on, not from its arrival.
+ */
+export async function pruneIntegrationEvents(now = Date.now()): Promise<number> {
+  const events = getDb().integrationEvents
+  const settled = await events
+    .where("receivedAt")
+    .below(new Date(now - INTEGRATION_EVENT_RETENTION_MS).toISOString())
+    .filter((row) => !row.projectionState || row.projectionState === "complete")
+    .delete()
+  const expired = await events
+    .where("[projectionState+projectionDueAt]")
+    .between(["deadletter", Dexie.minKey], ["deadletter", now], true, true)
+    .delete()
+  return settled + expired
+}
+
 export async function pruneIntegrationRetention(now = Date.now()): Promise<{
   events: number
+  jobs: number
   audit: number
 }> {
-  const eventCutoff = new Date(now - 30 * 24 * 60 * 60 * 1000).toISOString()
-  const auditCutoff = new Date(now - 90 * 24 * 60 * 60 * 1000).toISOString()
-  // An event with an unfinished projection is still owed to a consumer; age
-  // alone never drops it before recovery settles or deadletters it.
-  const events = await getDb()
-    .integrationEvents.where("receivedAt")
-    .below(eventCutoff)
-    .filter((row) => row.projectionState !== "pending")
+  const events = await pruneIntegrationEvents(now)
+  // A write whose outcome nobody knows stays for a person to check, and its
+  // key keeps it from being sent again meanwhile.
+  const jobs = await getDb()
+    .integrationActionJobs.where("updatedAt")
+    .below(new Date(now - FINISHED_JOB_RETENTION_MS).toISOString())
+    .filter((row) => isIntegrationActionJobTerminal(row.status) && row.remoteOutcome !== "unknown")
     .delete()
   const audit = await getDb()
     .integrationAudit.where("createdAt")
-    .below(auditCutoff)
+    .below(new Date(now - AUDIT_RETENTION_MS).toISOString())
     // Pending cleanup and uninstall markers are work still owed, not disposable logs.
     .filter(
       (row) => row.kind !== "access.cleanup.pending" && row.kind !== "auth.provider-uninstalling"
     )
     .delete()
-  return { events, audit }
+  return { events, jobs, audit }
 }

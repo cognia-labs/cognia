@@ -271,12 +271,16 @@ it("binds a prepared delta to its session and does not prepare assets inside the
   expect((await listMessages("prepared"))[0].id).toBe("prepared-message")
 })
 
-it.each(["bot", "plugin"] as const)(
-  "keeps unobserved %s turn rows when a stale pane persists its follow-up",
-  async (kind) => {
+it.each([
+  ["bot turn", { agentTurnOwner: { kind: "bot", id: "owner" } }],
+  ["plugin turn", { agentTurnOwner: { kind: "plugin", id: "owner" } }],
+  ["integration event", { integrationThreadKey: "thread" }],
+] as const)(
+  "keeps unobserved %s rows when a stale pane persists its follow-up",
+  async (_writer, owner) => {
     const id = "owned-background"
     await putSession(id)
-    await getDb().sessions.update(id, { agentTurnOwner: { kind, id: "owner" } })
+    await getDb().sessions.update(id, owner)
     await persistMessages(id, [msg("earlier", "user", "Earlier")])
     const stale = await listMessages(id)
     await commitMessageDelta(id, {

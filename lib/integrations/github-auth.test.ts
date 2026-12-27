@@ -8,6 +8,7 @@ import {
   configuredGithubHosts,
   discoverGithubAppInstallations,
   githubAppIdentity,
+  githubAppKey,
   githubHostForSession,
   registerGithubIntegrationAuthProviders,
   type GithubIntegrationSecretStore,
@@ -153,6 +154,31 @@ describe("host-owned GitHub Integration authentication", () => {
           expect.objectContaining({ id: "ghe.example.com" }),
         ])
       )
+    } finally {
+      dispose()
+    }
+  })
+
+  it("tells installations of one App from those of another, on any server", async () => {
+    const dispose = registerGithubIntegrationAuthProviders({
+      store: memoryStore(),
+      listAccountSessionIds: async () => [],
+    })
+    const key = async (configuration: Record<string, unknown>) => {
+      const session = await getSession("github-app", [], {
+        createIfNone: true,
+        forceNewSession: true,
+        configuration: { appId: 7, privateKey: "key", installationId: 1, ...configuration },
+      })
+      return githubAppKey(session!.id)
+    }
+    try {
+      const first = await key({})
+      expect(first).toBeDefined()
+      expect(await key({ installationId: 2 })).toBe(first)
+      expect(await key({ appId: 8 })).not.toBe(first)
+      expect(await key({ hostUrl: "https://ghe.example.com" })).not.toBe(first)
+      expect(await githubAppKey("no-such-session")).toBeUndefined()
     } finally {
       dispose()
     }

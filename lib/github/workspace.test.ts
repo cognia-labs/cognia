@@ -125,6 +125,25 @@ describe("cloneToWorkspace — local backend", () => {
     expect(call).not.toHaveBeenCalled()
   })
 
+  it("refuses to hand an enterprise repository to a backend that knows only github.com", async () => {
+    const backend: E2BBackend = {
+      clone: jest.fn(),
+      commitAndPush: jest.fn(),
+      remove: jest.fn(async () => true),
+    }
+    registerPluginE2B(backend)
+    await expect(
+      cloneToWorkspace({
+        repoFullName: "o/r",
+        branch: "main",
+        token: "tok",
+        backend: "e2b",
+        hostUrl: "https://ghe.example.com",
+      })
+    ).rejects.toThrow(/only works with repositories on github\.com/)
+    expect(backend.clone).not.toHaveBeenCalled()
+  })
+
   it("delegates to the registered E2B backend when one is set", async () => {
     const backend: E2BBackend = {
       clone: jest.fn(async () => ({
@@ -233,12 +252,12 @@ describe("commitAndPush", () => {
     expect(call).not.toHaveBeenCalled()
   })
 
-  it("carries the enterprise host to the clone and the push, and omits it otherwise", async () => {
+  it("pushes a workspace to the server it was cloned from, and omits the host otherwise", async () => {
     // ADR-0176. Without it the Rust side builds https://github.com/<repo>.git
-    // for a repository that lives on the user's own server, and the clone 404s
-    // against a host that has never heard of it.
+    // for a repository that lives on the user's own server: the clone 404s, or
+    // the push lands in a same-named repository on github.com.
     call.mockResolvedValueOnce({ path: "/tmp/ws/o_r/abc", createdAt: 1 })
-    await cloneToWorkspace({
+    const enterprise = await cloneToWorkspace({
       repoFullName: "o/r",
       branch: "main",
       token: "x",
@@ -253,7 +272,7 @@ describe("commitAndPush", () => {
     )
 
     call.mockResolvedValueOnce("sha")
-    await commitAndPush({ workspace: handle, message: "m", hostUrl: "https://ghe.example.com" })
+    await commitAndPush({ workspace: enterprise, message: "m" })
     expect(call).toHaveBeenLastCalledWith(
       "github_workspace_commit_and_push",
       expect.objectContaining({
@@ -264,9 +283,16 @@ describe("commitAndPush", () => {
     // Absent stays absent rather than becoming an explicit github.com, so an
     // account created before this field existed sends the same payload it did.
     call.mockResolvedValueOnce({ path: "/tmp/ws/o_r/def", createdAt: 2 })
-    await cloneToWorkspace({ repoFullName: "o/r", branch: "main", token: "x", backend: "local" })
-    const args = call.mock.calls.at(-1)![1].args as Record<string, unknown>
-    expect("hostUrl" in args).toBe(false)
+    const dotcom = await cloneToWorkspace({
+      repoFullName: "o/r",
+      branch: "main",
+      token: "x",
+      backend: "local",
+    })
+    expect("hostUrl" in (call.mock.calls.at(-1)![1].args as object)).toBe(false)
+    call.mockResolvedValueOnce("sha")
+    await commitAndPush({ workspace: dotcom, message: "m" })
+    expect("hostUrl" in (call.mock.calls.at(-1)![1].args as object)).toBe(false)
   })
 
   it("forwards the push credential to the E2B backend", async () => {

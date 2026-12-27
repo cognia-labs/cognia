@@ -538,7 +538,8 @@
     "pending": "已发出，GitHub 尚未确认；落地后会出现在活动记录中。",
     "error": {
       "no-account": "没有已启用的 GitHub 账号。请在「设置 → 连接」中连接一个。",
-      "plugin-unavailable": "GitHub delivery 插件不可用。请先启用它再试。"
+      "plugin-unavailable": "GitHub delivery 插件不可用。请先启用它再试。",
+      "unknown-outcome": "没有收到 GitHub 的完整答复，这次变更可能已经生效。请先到 GitHub 上查看该 issue，再决定是否重新发送。"
     },
     "linkTitle": "关联 GitHub issue",
     "linkHint": "把这个议题绑定到一个已存在的 GitHub issue —— GitHub loop 必须先有它才能运行。",

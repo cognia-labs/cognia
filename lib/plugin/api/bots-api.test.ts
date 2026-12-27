@@ -9,7 +9,6 @@ const own = jest.fn()
 const dispatch = jest.fn()
 const dispatchEvent = jest.fn()
 const setArmed = jest.fn()
-const endpoint = jest.fn()
 const liveSignal = { current: undefined as AbortSignal | undefined }
 jest.mock("@/lib/bot/runtime/owned-run", () => ({
   requireOwnedBotRun: (...args: unknown[]) => own(...args),
@@ -21,15 +20,12 @@ jest.mock("@/lib/bot/events/dispatch", () => ({
 jest.mock("@/lib/bot/control-writes/local", () => ({
   setBotTriggerArmedLocally: (...args: unknown[]) => setArmed(...args),
 }))
-jest.mock("@/lib/db/integrations", () => ({
-  getIntegrationIngressEndpoint: (...args: unknown[]) => endpoint(...args),
-}))
 const authority = jest.fn()
 jest.mock("@/lib/bot/policy/run-authority", () => ({
   resolveOwnedBotAuthority: (...args: unknown[]) => authority(...args),
 }))
-jest.mock("@/lib/bot/runtime/run", () => ({
-  ...jest.requireActual("@/lib/bot/runtime/run"),
+jest.mock("@/lib/bot/runtime/live-runs", () => ({
+  ...jest.requireActual("@/lib/bot/runtime/live-runs"),
   getLiveBotRunSignal: () => liveSignal.current,
 }))
 import {
@@ -65,6 +61,7 @@ beforeEach(async () => {
   await Promise.all([
     db.botInstallations.clear(),
     db.botRunSteps.clear(),
+    db.integrationAccounts.clear(),
     db.integrationSubscriptions.clear(),
     db.botEventDeliveries.clear(),
     db.executionRuns.clear(),
@@ -74,7 +71,6 @@ beforeEach(async () => {
   await db.botInstallations.put(installation as never)
   own.mockResolvedValue({ installation, resolved })
   dispatch.mockResolvedValue({ id: "delivery" })
-  endpoint.mockResolvedValue(undefined)
   liveSignal.current = new AbortController().signal
   authority.mockResolvedValue({ automatedPublicationAllowed: false })
   pendingParks.clear()
@@ -99,8 +95,11 @@ it("returns defaults and only enabled bound webhook state", async () => {
     accountId: "account",
     enabled: true,
   } as never)
-  endpoint.mockResolvedValue({ accountId: "account", enabled: true })
+  const account = { id: "account", ingressEndpoint: { accountId: "account", enabled: true } }
+  await getDb().integrationAccounts.put(account as never)
   expect((await api.getInstallation("run")).webhookEnabled).toBe(true)
+  await getDb().integrationAccounts.put({ ...account, installation: "suspended" } as never)
+  expect((await api.getInstallation("run")).webhookEnabled).toBe(false)
 })
 it("tells a handler whether policy decisions are automatic and which model lane it runs on", async () => {
   const api = createBotsAPI("p", () => true)

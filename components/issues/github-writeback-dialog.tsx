@@ -80,6 +80,9 @@ export function GithubWritebackDialog({
   } | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  // GitHub may already have the change. Sending again takes a fresh dialog, so
+  // it is never one more click on the same button.
+  const [outcomeUnknown, setOutcomeUnknown] = useState(false)
 
   useEffect(() => {
     if (!open) return
@@ -106,6 +109,7 @@ export function GithubWritebackDialog({
     setLabels("")
     setReason("completed")
     setError(null)
+    setOutcomeUnknown(false)
     setResolvedAccount(null)
     onOpenChange(false)
   }
@@ -120,7 +124,7 @@ export function GithubWritebackDialog({
   const hasAccount = account !== null
   const inputReady =
     kind === "comment" ? body.trim().length > 0 : kind === "label" ? parsedLabels.length > 0 : true
-  const canSubmit = hasAccount && inputReady && !busy
+  const canSubmit = hasAccount && inputReady && !busy && !outcomeUnknown
 
   function buildAction(): GithubWritebackAction {
     if (kind === "comment") return { kind: "comment", body: body.trim() }
@@ -147,6 +151,7 @@ export function GithubWritebackDialog({
       }
       close()
     } catch (cause) {
+      setOutcomeUnknown(cause instanceof GithubWritebackError && cause.code === "unknown-outcome")
       // A known refusal gets a localized explanation with a fix in it; anything
       // else shows GitHub's own words rather than a generic failure.
       setError(

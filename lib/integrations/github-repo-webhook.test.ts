@@ -1,65 +1,129 @@
+/** @jest-environment jsdom */
+
 import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 jest.mock("@/lib/credentials/keyring-store", () => ({ createKeyringStore: jest.fn() }))
-jest.mock("@/lib/db/integrations", () => ({ updateIntegrationAccount: jest.fn() }))
 jest.mock("@/lib/network/proxy-fetch", () => ({ proxyFetch: jest.fn() }))
-jest.mock("@/lib/plugin/auth/auth-provider-registry", () => ({ getProvider: jest.fn() }))
+jest.mock("@/lib/plugin/auth/auth-provider-registry", () => ({
+  ...jest.requireActual("@/lib/plugin/auth/auth-provider-registry"),
+  getProvider: jest.fn(),
+}))
 jest.mock("./action-runner", () => ({ integrationApiBaseUrl: jest.fn() }))
+jest.mock("./github-event-needs", () => ({
+  neededRepositoryEvents: jest.fn(async () => new Set()),
+}))
 
 import { createKeyringStore } from "@/lib/credentials/keyring-store"
 import { getProvider } from "@/lib/plugin/auth/auth-provider-registry"
 import { proxyFetch } from "@/lib/network/proxy-fetch"
 import { integrationApiBaseUrl } from "./action-runner"
-import type { IntegrationAccount } from "@cognia/plugin-contract/types/plugin/plugin-integration"
+import type { IntegrationAccountRow } from "@/lib/db/integration-types"
 import {
-  configureGithubRepoWebhook,
+  createIntegrationAccount,
+  createIntegrationSubscription,
+  getIntegrationAccount,
+  listIntegrationSubscriptions,
+  removeIntegrationSubscription,
+  updateIntegrationAccount,
+} from "@/lib/db/integrations"
+import { setupDbTestFixture } from "@/lib/db/test-fixture"
+import {
   GithubRepoWebhookError,
   repoHookEvents,
+  syncGithubRepoWebhook,
   type GithubRepoWebhookDeps,
 } from "./github-repo-webhook"
 
 const URL = "https://hooks.example.com/integration/route-1"
+const restoreDb = setupDbTestFixture({ seeded: false })
+beforeEach(restoreDb)
 
-function account(over: Partial<IntegrationAccount> = {}): IntegrationAccount {
-  return {
-    id: "acc",
-    pluginId: "github-delivery",
+interface Hook {
+  id: number
+  events: string[]
+  config: { url: string; secret?: string }
+}
+
+/** The webhooks of one repository, as GitHub keeps them. */
+class FakeRepository {
+  hooks: Hook[] = []
+  calls: string[] = []
+  statuses: number[] = []
+  needed = new Set<string>()
+  secret: string | null = "shh"
+
+  deps: GithubRepoWebhookDeps = {
+    request: (async (
+      _account: unknown,
+      path: string,
+      init: { method?: string; body?: Omit<Hook, "id"> } = {}
+    ) => {
+      const method = init.method ?? "GET"
+      this.calls.push(`${method} ${path}`)
+      const status = this.statuses.shift()
+      if (status) return { status, data: {} }
+      const url = new globalThis.URL(path, "https://api.github.com")
+      const id = Number(url.pathname.split("/")[5])
+      if (method === "GET") {
+        const page = Number(url.searchParams.get("page"))
+        return { status: 200, data: this.hooks.slice((page - 1) * 100, page * 100) }
+      }
+      if (method === "POST") {
+        const hook = { id: 1000 + this.hooks.length, ...init.body! }
+        this.hooks.push(hook)
+        return { status: 201, data: hook }
+      }
+      const index = this.hooks.findIndex((hook) => hook.id === id)
+      if (index === -1) return { status: 404, data: {} }
+      if (method === "DELETE") {
+        this.hooks.splice(index, 1)
+        return { status: 204, data: null }
+      }
+      this.hooks[index] = { ...this.hooks[index], ...init.body! }
+      return { status: 200, data: this.hooks[index] }
+    }) as unknown as GithubRepoWebhookDeps["request"],
+    loadSecret: async () => this.secret,
+    listSubscriptions: (account) => listIntegrationSubscriptions(account.pluginId, account.id),
+    stillNeeded: async (_account, _repo, events) =>
+      new Set(events.filter((event) => this.needed.has(event))),
+  }
+}
+
+async function tokenAccount(over: { providerId?: string; endpoint?: false } = {}) {
+  const { id } = await createIntegrationAccount("github-delivery", {
     integrationId: "github",
-    providerId: "github-pat",
+    providerId: over.providerId ?? "github-pat",
     authSessionId: "s",
     remoteAccountId: "octocat",
     label: "octocat",
-    enabled: true,
-    health: "healthy",
-    ingressEndpoint: {
-      id: "ep",
-      accountId: "acc",
-      routeId: "route-1",
-      secretHandle: "handle-1",
-      enabled: true,
-      createdAt: "2026-01-01T00:00:00.000Z",
-      updatedAt: "2026-01-01T00:00:00.000Z",
-    },
-    createdAt: "2026-01-01T00:00:00.000Z",
-    updatedAt: "2026-01-01T00:00:00.000Z",
-    ...over,
+  })
+  if (over.endpoint !== false) {
+    await updateIntegrationAccount("github-delivery", id, {
+      ingressEndpoint: {
+        id: "ep",
+        accountId: id,
+        routeId: "route-1",
+        secretHandle: "handle-1",
+        enabled: true,
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      },
+    })
   }
+  return (await getIntegrationAccount("github-delivery", id)) as IntegrationAccountRow
 }
-
-function deps(
-  responses: Array<{ status: number; data: unknown }>,
-  secret: string | null = "shh"
-): GithubRepoWebhookDeps & { request: jest.Mock; updateAccount: jest.Mock } {
-  const queue = [...responses]
-  return {
-    request: jest.fn(
-      async () => queue.shift() ?? { status: 500, data: null }
-    ) as unknown as jest.Mock & GithubRepoWebhookDeps["request"],
-    loadSecret: jest.fn(async () => secret),
-    updateAccount: jest.fn(async () => undefined) as unknown as jest.Mock &
-      GithubRepoWebhookDeps["updateAccount"],
-    now: () => Date.parse("2026-09-01T00:00:00.000Z"),
-  }
-}
+const subscribe = (
+  account: IntegrationAccountRow,
+  eventTypes: string[],
+  resourceId: string | undefined = "acme/app"
+) =>
+  createIntegrationSubscription("github-delivery", {
+    integrationId: "github",
+    accountId: account.id,
+    resourceId,
+    eventTypes,
+  })
+const sync = (account: IntegrationAccountRow, repository: FakeRepository, webhookUrl = URL) =>
+  syncGithubRepoWebhook({ account, repoFullName: "acme/app", webhookUrl }, repository.deps)
 
 describe("repoHookEvents", () => {
   it("maps event types to hook event names and drops App lifecycle events", () => {
@@ -76,184 +140,186 @@ describe("repoHookEvents", () => {
   })
 })
 
-describe("configureGithubRepoWebhook", () => {
-  const input = { repoFullName: "acme/app", webhookUrl: URL, eventTypes: ["issues.closed"] }
-
-  it("creates the hook with the endpoint's existing secret", async () => {
-    const d = deps([
-      { status: 200, data: [] },
-      { status: 201, data: { id: 42 } },
-    ])
-    await expect(configureGithubRepoWebhook({ ...input, account: account() }, d)).resolves.toEqual({
+describe("syncGithubRepoWebhook", () => {
+  it("creates one hook with the endpoint's secret for all subscriptions of the repository", async () => {
+    const github = new FakeRepository()
+    const account = await tokenAccount()
+    await subscribe(account, ["issues.closed"], "Acme/App")
+    await subscribe(account, ["push.received"], undefined)
+    await subscribe(account, ["release.published"], "acme/other")
+    expect(await sync(account, github)).toEqual({
       status: "created",
-      hookId: 42,
-      events: ["issues"],
+      hookId: 1000,
+      events: ["issues", "push"],
     })
-    expect(d.loadSecret).toHaveBeenCalledWith("handle-1")
-    expect(d.request).toHaveBeenLastCalledWith(expect.anything(), "/repos/acme/app/hooks", {
-      method: "POST",
-      body: {
-        name: "web",
-        active: true,
-        events: ["issues"],
+    expect(github.hooks).toEqual([
+      expect.objectContaining({
+        events: ["issues", "push"],
         config: { url: URL, content_type: "json", insecure_ssl: "0", secret: "shh" },
-      },
-    })
-    expect(d.updateAccount).toHaveBeenCalledWith(
-      "github-delivery",
-      "acc",
-      expect.objectContaining({ status: expect.objectContaining({ code: "webhook_verified" }) })
-    )
+      }),
+    ])
+    expect((await sync(account, github)).status).toBe("updated")
+    expect(github.hooks).toHaveLength(1)
   })
 
-  it("updates an existing hook for the same URL and keeps its other events", async () => {
-    const d = deps([
-      {
-        status: 200,
-        data: [
-          { id: 7, events: ["push"], config: { url: "https://other.example.com/x" } },
-          { id: 9, events: ["pull_request"], config: { url: URL } },
-        ],
-      },
-      { status: 200, data: { id: 9 } },
+  it("drops an event with its last subscription, keeps the other's, and ends with the last one", async () => {
+    const github = new FakeRepository()
+    const account = await tokenAccount()
+    const issues = await subscribe(account, ["issues.closed", "push.received"])
+    const pushes = await subscribe(account, ["push.received"])
+    await sync(account, github)
+
+    await removeIntegrationSubscription("github-delivery", issues.id)
+    await sync(account, github)
+    expect(github.hooks[0].events).toEqual(["push"])
+
+    await removeIntegrationSubscription("github-delivery", pushes.id)
+    expect(await sync(account, github)).toEqual({ status: "removed", hookId: 1000 })
+    expect(github.hooks).toEqual([])
+    expect(await sync(account, github)).toEqual({ status: "skipped" })
+  })
+
+  it("keeps an event a workflow, a Bot or the board still listens to", async () => {
+    const github = new FakeRepository()
+    github.needed.add("issues")
+    const account = await tokenAccount()
+    const { id } = await subscribe(account, ["issues.closed", "push.received"])
+    await sync(account, github)
+    await removeIntegrationSubscription("github-delivery", id)
+    await sync(account, github)
+    expect(github.hooks[0].events).toEqual(["issues"])
+    // Once nothing listens any more it goes, though it was kept before.
+    github.needed.clear()
+    expect((await sync(account, github)).status).toBe("removed")
+  })
+
+  it("never takes away an event somebody else put on the hook", async () => {
+    const github = new FakeRepository()
+    const account = await tokenAccount()
+    const { id } = await subscribe(account, ["issues.closed"])
+    await sync(account, github)
+    github.hooks[0].events.push("star")
+    await removeIntegrationSubscription("github-delivery", id)
+    await sync(account, github)
+    expect(github.hooks[0].events).toEqual(["star"])
+  })
+
+  it("only adds to a hook this Host did not create", async () => {
+    const github = new FakeRepository()
+    github.hooks = [
+      { id: 7, events: ["push"], config: { url: "https://other.example.com/x" } },
+      { id: 9, events: ["pull_request"], config: { url: URL } },
+    ]
+    const account = await tokenAccount()
+    const { id } = await subscribe(account, ["issues.closed"])
+    expect(await sync(account, github)).toEqual({
+      status: "updated",
+      hookId: 9,
+      events: ["issues", "pull_request"],
+    })
+    await removeIntegrationSubscription("github-delivery", id)
+    expect(await sync(account, github)).toEqual({ status: "skipped" })
+    expect(github.hooks.map((hook) => hook.events)).toEqual([["push"], ["issues", "pull_request"]])
+  })
+
+  it("moves its hook to a new public address instead of adding a second one", async () => {
+    const github = new FakeRepository()
+    const account = await tokenAccount()
+    await subscribe(account, ["issues.closed"])
+    await sync(account, github)
+    await sync(account, github, "https://new.example.com/integration/route-1")
+    expect(github.hooks.map((hook) => hook.config.url)).toEqual([
+      "https://new.example.com/integration/route-1",
     ])
-    const result = await configureGithubRepoWebhook({ ...input, account: account() }, d)
-    expect(result).toEqual({ status: "updated", hookId: 9, events: ["issues", "pull_request"] })
-    expect(d.request).toHaveBeenLastCalledWith(
-      expect.anything(),
-      "/repos/acme/app/hooks/9",
-      expect.objectContaining({ method: "PATCH" })
-    )
   })
 
   it("walks every page of hooks before deciding to create", async () => {
-    const full = Array.from({ length: 100 }, (_, i) => ({
-      id: i,
-      config: { url: `https://x/${i}` },
+    const github = new FakeRepository()
+    github.hooks = Array.from({ length: 101 }, (_, id) => ({
+      id,
+      events: [],
+      config: { url: id === 100 ? URL : `https://x/${id}` },
     }))
-    const d = deps([
-      { status: 200, data: full },
-      { status: 200, data: [{ id: 500, events: [], config: { url: URL } }] },
-      { status: 200, data: { id: 500 } },
-    ])
-    expect((await configureGithubRepoWebhook({ ...input, account: account() }, d)).status).toBe(
-      "updated"
-    )
-    expect(d.request).toHaveBeenNthCalledWith(
-      2,
-      expect.anything(),
-      "/repos/acme/app/hooks?per_page=100&page=2"
-    )
+    const account = await tokenAccount()
+    await subscribe(account, ["issues.closed"])
+    expect(await sync(account, github)).toMatchObject({ status: "updated", hookId: 100 })
   })
 
-  it("refuses an App account — its App hook already delivers every repository", async () => {
+  it("asks for nothing when only App lifecycle events are subscribed to", async () => {
+    const github = new FakeRepository()
+    const account = await tokenAccount()
+    await subscribe(account, ["installation.created"])
+    expect(await sync(account, github)).toEqual({ status: "skipped" })
+    expect(github.calls).toEqual([])
+  })
+
+  it("refuses an App account, a loopback address, and an account without endpoint or secret", async () => {
+    const github = new FakeRepository()
+    // Its App hook already delivers every repository.
     await expect(
-      configureGithubRepoWebhook(
-        { ...input, account: account({ providerId: "github-app" }) },
-        deps([])
-      )
+      sync(await tokenAccount({ providerId: "github-app" }), github)
     ).rejects.toMatchObject({ code: "not-pat" })
-  })
-
-  it("refuses the loopback listener URL", async () => {
+    await restoreDb()
     await expect(
-      configureGithubRepoWebhook(
-        { ...input, webhookUrl: "http://127.0.0.1:4455/integration/route-1", account: account() },
-        deps([])
-      )
+      sync(await tokenAccount(), github, "http://127.0.0.1:4455/integration/route-1")
     ).rejects.toMatchObject({ code: "not-public" })
-  })
-
-  it("needs an endpoint and its secret", async () => {
-    await expect(
-      configureGithubRepoWebhook(
-        { ...input, account: account({ ingressEndpoint: undefined }) },
-        deps([])
-      )
-    ).rejects.toMatchObject({ code: "no-endpoint" })
-    await expect(
-      configureGithubRepoWebhook({ ...input, account: account() }, deps([], null))
-    ).rejects.toMatchObject({ code: "no-secret" })
-  })
-
-  it("reports a token without hook permission as forbidden", async () => {
-    await expect(
-      configureGithubRepoWebhook(
-        { ...input, account: account() },
-        deps([{ status: 404, data: {} }])
-      )
-    ).rejects.toBeInstanceOf(GithubRepoWebhookError)
-    await expect(
-      configureGithubRepoWebhook(
-        { ...input, account: account() },
-        deps([
-          { status: 200, data: [] },
-          { status: 403, data: {} },
-        ])
-      )
-    ).rejects.toMatchObject({ code: "forbidden" })
-  })
-
-  it("reports other failures", async () => {
-    await expect(
-      configureGithubRepoWebhook(
-        { ...input, account: account() },
-        deps([
-          { status: 200, data: [] },
-          { status: 422, data: {} },
-        ])
-      )
-    ).rejects.toMatchObject({ code: "failed" })
-  })
-
-  it("skips when only App lifecycle events were selected", async () => {
-    const d = deps([])
-    await expect(
-      configureGithubRepoWebhook(
-        { ...input, eventTypes: ["installation.created"], account: account() },
-        d
-      )
-    ).resolves.toEqual({ status: "skipped", reason: "no-repository-events" })
-    expect(d.request).not.toHaveBeenCalled()
-  })
-})
-
-it("resolves webhook credentials with a qualified connector identity", async () => {
-  const resolveRequestCredential = jest.fn(async () => ({ accessToken: "scoped-token" }))
-  jest.mocked(getProvider).mockReturnValue({ resolveRequestCredential } as never)
-  jest.mocked(integrationApiBaseUrl).mockResolvedValue("https://api.github.com")
-  jest.mocked(createKeyringStore).mockReturnValue({ load: async () => "secret" } as never)
-  jest
-    .mocked(proxyFetch)
-    .mockResolvedValueOnce({
-      status: 200,
-      headers: new Headers({ "content-type": "application/json" }),
-      json: async () => [],
-    } as never)
-    .mockResolvedValueOnce({
-      status: 201,
-      headers: new Headers({ "content-type": "application/json" }),
-      json: async () => ({ id: 42 }),
-    } as never)
-
-  await expect(
-    configureGithubRepoWebhook({
-      account: account(),
-      repoFullName: "acme/app",
-      webhookUrl: URL,
-      eventTypes: ["issues.closed"],
+    await restoreDb()
+    await expect(sync(await tokenAccount({ endpoint: false }), github)).rejects.toMatchObject({
+      code: "no-endpoint",
     })
-  ).rejects.toThrow("Personal credential github-user refused")
-  expect(resolveRequestCredential).not.toHaveBeenCalled()
-  await configureGithubRepoWebhook({
-    credentialContext: { localAuthorization: LOCAL_PERSON_RUN },
-    account: account(),
-    repoFullName: "acme/app",
-    webhookUrl: URL,
-    eventTypes: ["issues.closed"],
+    await restoreDb()
+    github.secret = null
+    await expect(sync(await tokenAccount(), github)).rejects.toMatchObject({ code: "no-secret" })
+    expect(github.calls).toEqual([])
   })
-  expect(resolveRequestCredential).toHaveBeenCalledWith("s", {
-    connectorAccountId: "acc",
-    origin: "https://api.github.com",
+
+  it.each([
+    [[404], "forbidden"],
+    [[0, 403], "forbidden"],
+    [[502], "failed"],
+    [[0, 422], "failed"],
+  ])("reports what GitHub answered %j as %s, and notes no hook", async (statuses, code) => {
+    const github = new FakeRepository()
+    const account = await tokenAccount()
+    await subscribe(account, ["issues.closed"])
+    github.statuses = statuses
+    const failure = await sync(account, github).catch((error: unknown) => error)
+    expect(failure).toBeInstanceOf(GithubRepoWebhookError)
+    expect(failure).toMatchObject({ code })
+    expect(
+      (await getIntegrationAccount("github-delivery", account.id))?.repoWebhooks
+    ).toBeUndefined()
+  })
+
+  it("uses the token only for a person who asked, and of the right account", async () => {
+    const resolveRequestCredential = jest.fn(async () => ({ accessToken: "scoped-token" }))
+    jest.mocked(getProvider).mockReturnValue({ resolveRequestCredential } as never)
+    jest.mocked(integrationApiBaseUrl).mockResolvedValue("https://api.github.com")
+    jest.mocked(createKeyringStore).mockReturnValue({ load: async () => "secret" } as never)
+    const answer = (status: number, data: unknown) => ({
+      status,
+      headers: new Headers({ "content-type": "application/json" }),
+      json: async () => data,
+    })
+    jest
+      .mocked(proxyFetch)
+      .mockResolvedValueOnce(answer(200, []) as never)
+      .mockResolvedValueOnce(answer(201, { id: 42 }) as never)
+    const account = await tokenAccount()
+    await subscribe(account, ["issues.closed"])
+    const input = { account, repoFullName: "acme/app", webhookUrl: URL }
+
+    await expect(syncGithubRepoWebhook(input)).rejects.toThrow(
+      "Personal credential github-user refused"
+    )
+    expect(resolveRequestCredential).not.toHaveBeenCalled()
+    await syncGithubRepoWebhook({
+      ...input,
+      credentialContext: { localAuthorization: LOCAL_PERSON_RUN },
+    })
+    expect(resolveRequestCredential).toHaveBeenCalledWith("s", {
+      connectorAccountId: account.id,
+      origin: "https://api.github.com",
+    })
   })
 })

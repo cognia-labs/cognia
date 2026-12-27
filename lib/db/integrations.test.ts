@@ -2,6 +2,7 @@
 
 import { setupDbTestFixture } from "./test-fixture"
 
+import type { IntegrationActionJob } from "@cognia/plugin-contract/types/plugin/plugin-integration"
 import { getDb } from "./schema"
 import {
   registerExternalServices,
@@ -12,6 +13,7 @@ import {
   bindIntegrationAccountConnection,
   cancelIntegrationActionJobRecord,
   claimIntegrationActionJob,
+  claimIntegrationEventProjection,
   createIntegrationAccount,
   createIntegrationSubscription,
   enqueueIntegrationActionJob,
@@ -19,13 +21,28 @@ import {
   getIntegrationAccount,
   getIntegrationIngressEndpoint,
   getIntegrationActionJob,
+  hasIntegrationHistory,
+  INTEGRATION_EVENT_RETENTION_MS,
+  INTEGRATION_PLUGIN_WAIT_MS,
+  INTEGRATION_PROJECTION_MAX_ATTEMPTS,
   insertIntegrationEvent,
   listAllIntegrationAccounts,
+  listDueIntegrationEventProjections,
+  listFailedIntegrationEvents,
+  listFinishedIntegrationActionJobs,
   listIntegrationAccounts,
+  listIntegrationAudit,
   listIntegrationSubscriptions,
-  listRunnableIntegrationActionJobs,
+  listOpenIntegrationActionJobs,
+  listDueIntegrationActionJobIds,
+  listIntegrationActionJobAccounts,
+  pruneIntegrationEvents,
   pruneIntegrationRetention,
+  reconcileWaitingIntegrationEvents,
+  recordIntegrationEventProjection,
   removeIntegrationAccount,
+  requeueFailedIntegrationEvent,
+  saveIntegrationEventStep,
   setIntegrationAccountOutboundRecipients,
   updateIntegrationAccount,
   updateIntegrationSubscription,
@@ -500,7 +517,56 @@ describe("Integration persistence", () => {
     )
   })
 
-  it("disables a subscription without deleting provider-owned configuration", async () => {
+  it("keeps one subscription when the same one is asked for again, even at once", async () => {
+    const account = await createIntegrationAccount("github-delivery", {
+      integrationId: "github",
+      providerId: "github-app",
+      authSessionId: "opaque-gh",
+      remoteAccountId: "42",
+      label: "Installation 42",
+    })
+    const input = {
+      integrationId: "github",
+      accountId: account.id,
+      resourceKind: "repository",
+      resourceId: "Cognia/One",
+      eventTypes: ["issues.opened", "issue_comment.created"],
+      inboxProjectionId: "threads",
+    }
+    const [first, second] = await Promise.all([
+      createIntegrationSubscription("github-delivery", input),
+      createIntegrationSubscription("github-delivery", {
+        ...input,
+        resourceId: "cognia/one",
+        eventTypes: [...input.eventTypes].reverse(),
+      }),
+    ])
+    expect(second.id).toBe(first.id)
+
+    await updateIntegrationSubscription("github-delivery", first.id, { enabled: false })
+    const again = await createIntegrationSubscription("github-delivery", {
+      ...input,
+      ingressSecretHandle: "hook-secret",
+    })
+    expect(again).toMatchObject({
+      id: first.id,
+      enabled: true,
+      ingressSecretHandle: "hook-secret",
+      ingressRouteId: expect.any(String),
+    })
+    expect(await listIntegrationSubscriptions("github-delivery", account.id)).toHaveLength(1)
+
+    for (const other of [
+      { resourceId: "cognia/two" },
+      { inboxProjectionId: undefined },
+      { eventTypes: ["issues.opened"] },
+    ]) {
+      await createIntegrationSubscription("github-delivery", { ...input, ...other })
+    }
+    expect(await listIntegrationSubscriptions("github-delivery", account.id)).toHaveLength(4)
+  })
+
+  it("pauses a subscription without losing its configuration", async () => {
     const account = await createIntegrationAccount("github-delivery", {
       integrationId: "github",
       providerId: "github-app",
@@ -514,44 +580,9 @@ describe("Integration persistence", () => {
       resourceId: "cognia/private",
       eventTypes: ["issues.opened"],
     })
-
-    const disabled = await updateIntegrationSubscription("github-delivery", subscription.id, {
-      enabled: false,
-      disabledByProvider: true,
-      disabledReason: "repository_removed",
-    })
-
-    expect(disabled).toMatchObject({
-      resourceId: "cognia/private",
-      eventTypes: ["issues.opened"],
-      enabled: false,
-      disabledByProvider: true,
-      disabledReason: "repository_removed",
-    })
-  })
-
-  it("deduplicates normalized deliveries per account", async () => {
-    const event = {
-      schemaVersion: 1 as const,
-      id: "evt-1",
-      pluginId: "github-delivery",
-      integrationId: "github",
-      accountId: "acct-1",
-      deliveryId: "delivery-1",
-      eventType: "issue.updated",
-      occurredAt: "2026-07-28T00:00:00.000Z",
-      receivedAt: "2026-07-28T00:00:01.000Z",
-      payload: { issue: 42 },
-    }
-
-    await expect(insertIntegrationEvent(event)).resolves.toEqual({
-      inserted: true,
-      row: expect.objectContaining(event),
-    })
-    await expect(insertIntegrationEvent({ ...event, id: "evt-2" })).resolves.toEqual({
-      inserted: false,
-      row: expect.objectContaining(event),
-    })
+    expect(
+      await updateIntegrationSubscription("github-delivery", subscription.id, { enabled: false })
+    ).toEqual({ ...subscription, enabled: false, updatedAt: expect.any(String) })
   })
 
   it("stores only explicitly approved HTTPS self-hosted origins", async () => {
@@ -629,6 +660,37 @@ describe("Integration persistence", () => {
 
   const lease = { owner: "window-1", leaseMs: 1000 }
 
+  it("lists the jobs to run now: expired claims, due retries, then queued by age", async () => {
+    const at = (seconds: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, seconds)).toISOString()
+    const rows: Array<[string, Partial<IntegrationActionJob>]> = [
+      ["queued-new", { status: "queued", createdAt: at(9) }],
+      ["queued-old", { status: "queued", createdAt: at(1) }],
+      ["retry-later", { status: "retry_wait", nextAttemptAt: at(31) }],
+      ["retry-second", { status: "retry_wait", nextAttemptAt: at(30) }],
+      ["retry-first", { status: "retry_wait", nextAttemptAt: at(5) }],
+      ["claimed", { status: "running", claimLeaseExpiresAt: at(31) }],
+      ["expired", { status: "running", claimLeaseExpiresAt: at(30) }],
+      ["held", { status: "awaiting_approval" }],
+      ["done", { status: "succeeded" }],
+    ]
+    for (const [id, patch] of rows) {
+      const job = await queuedJob()
+      await getDb().integrationActionJobs.delete(job.id)
+      await getDb().integrationActionJobs.put({ ...job, id, idempotencyKey: id, ...patch })
+    }
+    expect(await listDueIntegrationActionJobIds(at(30))).toEqual([
+      "expired",
+      "retry-first",
+      "retry-second",
+      "queued-old",
+      "queued-new",
+    ])
+    expect(await listIntegrationActionJobAccounts(["done", "gone", "held"])).toEqual([
+      { id: "done", accountId: "account" },
+      { id: "held", accountId: "account" },
+    ])
+  })
+
   it("rejects an expired owner's commit before another runner reclaims", async () => {
     const job = await queuedJob()
     const claim = (await claimIntegrationActionJob(job.id, lease))!
@@ -700,9 +762,7 @@ describe("Integration persistence", () => {
   it("review regression: cancels legacy running rows with no dispatch evidence", async () => {
     const job = await queuedJob()
     await updateIntegrationActionJob(job.id, { status: "running" })
-    expect(await listRunnableIntegrationActionJobs()).toEqual([
-      expect.objectContaining({ id: job.id }),
-    ])
+    expect(await listDueIntegrationActionJobIds()).toEqual([job.id])
     expect(await claimIntegrationActionJob(job.id, lease)).toBeUndefined()
     expect(await getIntegrationActionJob(job.id)).toMatchObject({
       status: "cancelled",
@@ -714,7 +774,7 @@ describe("Integration persistence", () => {
         detail: { jobId: job.id, remoteOutcome: "unknown" },
       }),
     ])
-    expect(await listRunnableIntegrationActionJobs()).toEqual([])
+    expect(await listDueIntegrationActionJobIds()).toEqual([])
   })
 
   it("serializes dispatch markers and cancellation and cannot resurrect a cancelled row", async () => {
@@ -758,5 +818,245 @@ describe("Integration persistence", () => {
     await expect(
       findIntegrationActionJobByIdempotencyKey("acct-gh", "key-2")
     ).resolves.toBeUndefined()
+  })
+
+  describe("stored events", () => {
+    const DAY = 24 * 60 * 60 * 1000
+    const NOW = Date.parse("2026-08-01T00:00:00.000Z")
+    const event = {
+      schemaVersion: 1 as const,
+      id: "evt-1",
+      pluginId: "github-delivery",
+      integrationId: "github",
+      accountId: "acct-1",
+      deliveryId: "delivery-1",
+      eventType: "issue.updated",
+      occurredAt: "2026-07-28T00:00:00.000Z",
+      receivedAt: "2026-07-28T00:00:01.000Z",
+      payload: { issue: 42 },
+    }
+    const COMPLETE = {
+      lifecycle: { status: "complete" as const },
+      workflow: { status: "complete" as const },
+      bots: { status: "complete" as const },
+      issues: { status: "complete" as const },
+      inbox: { status: "complete" as const },
+    }
+    const OWED = { ...COMPLETE, workflow: { status: "pending" as const, errorCode: "busy" } }
+
+    async function insert(over: Partial<typeof event> = {}, now = NOW) {
+      const stored = await insertIntegrationEvent({ ...event, ...over }, now)
+      if (!stored.inserted) throw new Error("expected a new event")
+      return stored.row
+    }
+    const stored = (id: string) => getDb().integrationEvents.get(id)
+
+    /** Fail every attempt the event has; the last one gives up at `now`. */
+    async function giveUp(over: Partial<typeof event> = {}, now = NOW) {
+      let row = await insert(over, now)
+      for (let attempt = 1; ; attempt += 1) {
+        const next = await recordIntegrationEventProjection(row.id, row.projectionClaim, OWED, now)
+        if (attempt === INTEGRATION_PROJECTION_MAX_ATTEMPTS) return next!
+        row = (await claimIntegrationEventProjection(row.id, next!.projectionDueAt))!
+      }
+    }
+
+    it("stores each event of a delivery once", async () => {
+      const row = await insert()
+      expect(row).toMatchObject({ ...event, id: row.id, eventId: "evt-1" })
+      await expect(insertIntegrationEvent(event)).resolves.toMatchObject({
+        inserted: false,
+        row: { id: row.id },
+      })
+      expect((await insert({ id: "evt-2" })).id).not.toBe(row.id)
+      expect((await insert({ accountId: "acct-2" })).id).not.toBe(row.id)
+      expect(await getDb().integrationEvents.count()).toBe(3)
+    })
+
+    it("lets only the holder of the claim record on the event", async () => {
+      const first = await insert()
+      expect(await claimIntegrationEventProjection(first.id, NOW)).toBeUndefined()
+      const second = (await claimIntegrationEventProjection(first.id, NOW + 3 * 60_000))!
+      expect(second.projectionClaim).not.toBe(first.projectionClaim)
+
+      const targets = { status: "pending" as const, targets: [] }
+      const save = (claim: string) => saveIntegrationEventStep(first.id, claim, "workflow", targets)
+      await expect(save(first.projectionClaim)).resolves.toBe(false)
+      await expect(save(second.projectionClaim)).resolves.toBe(true)
+      expect((await stored(first.id))?.projectionSteps?.workflow).toEqual(targets)
+
+      const record = (claim: string, steps: typeof COMPLETE | typeof OWED) =>
+        recordIntegrationEventProjection(first.id, claim, steps, NOW)
+      await expect(record(first.projectionClaim, OWED)).resolves.toBeUndefined()
+      await expect(record(second.projectionClaim, COMPLETE)).resolves.toMatchObject({
+        projectionState: "complete",
+      })
+      // Finished stays finished: even the claim that finished it is spent.
+      await expect(record(second.projectionClaim, OWED)).resolves.toBeUndefined()
+      expect(await claimIntegrationEventProjection(first.id, NOW + DAY)).toBeUndefined()
+      expect(await stored(first.id)).toMatchObject({ projectionState: "complete" })
+    })
+
+    it("resumes a given-up event only on request, with a fresh set of attempts", async () => {
+      const row = await giveUp()
+      expect(row).toMatchObject({
+        projectionState: "deadletter",
+        projectionDueAt: NOW + INTEGRATION_EVENT_RETENTION_MS,
+      })
+      expect(await claimIntegrationEventProjection(row.id, NOW + DAY)).toBeUndefined()
+      await expect(
+        claimIntegrationEventProjection(row.id, NOW + DAY, { resume: true })
+      ).resolves.toMatchObject({ projectionAttempts: 0, projectionSteps: OWED })
+    })
+
+    it("lists given-up events, latest first, and says when there are more", async () => {
+      const early = await giveUp({ id: "early" }, NOW)
+      const late = await giveUp({ id: "late" }, NOW + DAY)
+      await insert({ id: "in-flight" })
+      const ids = async (limit: number) => {
+        const { rows, more } = await listFailedIntegrationEvents(limit)
+        return { ids: rows.map((row) => row.id), more }
+      }
+      await expect(ids(1)).resolves.toEqual({ ids: [late.id], more: true })
+      await expect(ids(2)).resolves.toEqual({ ids: [late.id, early.id], more: false })
+
+      await expect(requeueFailedIntegrationEvent(early.id, NOW + DAY)).resolves.toBe(true)
+      await expect(requeueFailedIntegrationEvent(early.id, NOW + DAY)).resolves.toBe(false)
+      await expect(ids(2)).resolves.toEqual({ ids: [late.id], more: false })
+      expect(await listDueIntegrationEventProjections(NOW + DAY)).toEqual([
+        expect.objectContaining({ eventId: "in-flight" }),
+        expect.objectContaining({ id: early.id, projectionAttempts: 0 }),
+      ])
+    })
+
+    it("moves an event between waiting for its account, its plugin and being due", async () => {
+      const account = await createIntegrationAccount("github-delivery", {
+        integrationId: "github",
+        providerId: "github-app",
+        authSessionId: "opaque",
+        remoteAccountId: "octocat",
+        label: "GitHub",
+      })
+      const { id } = await insert({ accountId: account.id }, 0)
+      const enable = (enabled: boolean) =>
+        updateIntegrationAccount("github-delivery", account.id, { enabled })
+      const reconcile = (registered: boolean, now: number) =>
+        reconcileWaitingIntegrationEvents(() => registered, now)
+
+      await enable(false)
+      await reconcile(true, NOW)
+      expect(await stored(id)).toMatchObject({ projectionState: "waiting" })
+      expect((await stored(id))?.projectionDueAt).toBeUndefined()
+
+      // Enabled, but its plugin is not there yet: now the wait has an end.
+      await enable(true)
+      await reconcile(false, NOW)
+      expect((await stored(id))?.projectionDueAt).toBe(NOW + INTEGRATION_PLUGIN_WAIT_MS)
+      await reconcile(false, NOW + DAY)
+      expect((await stored(id))?.projectionDueAt).toBe(NOW + INTEGRATION_PLUGIN_WAIT_MS)
+
+      await enable(false)
+      await expect(reconcile(false, NOW + 30 * DAY)).resolves.toEqual([])
+      expect((await stored(id))?.projectionDueAt).toBeUndefined()
+
+      await enable(true)
+      await reconcile(true, NOW + 30 * DAY)
+      expect(await stored(id)).toMatchObject({
+        projectionState: "pending",
+        projectionDueAt: NOW + 30 * DAY,
+        projectionAttempts: 0,
+      })
+    })
+
+    it("removes settled events by age and a given-up one only after its retry window", async () => {
+      const settled = await insert({ id: "settled" })
+      await recordIntegrationEventProjection(settled.id, settled.projectionClaim, COMPLETE, NOW)
+      const owed = await insert({ id: "owed" })
+      // It arrived long ago and was given up on only now.
+      const gaveUpAt = NOW + 25 * DAY
+      const failed = await giveUp({ id: "failed" }, gaveUpAt)
+
+      await expect(pruneIntegrationEvents(NOW + 40 * DAY)).resolves.toBe(1)
+      expect(await stored(settled.id)).toBeUndefined()
+      expect(await stored(failed.id)).toBeDefined()
+      await expect(pruneIntegrationEvents(gaveUpAt + 30 * DAY)).resolves.toBe(1)
+      expect(await stored(failed.id)).toBeUndefined()
+      expect(await stored(owed.id)).toBeDefined()
+    })
+  })
+
+  describe("job and audit history", () => {
+    async function addJob(over: Partial<IntegrationActionJob>) {
+      const job: IntegrationActionJob = {
+        ...(await queuedJob()),
+        id: `job-${over.createdAt}-${over.status}`,
+        ...over,
+      }
+      await getDb().integrationActionJobs.clear()
+      return job
+    }
+    async function seedJobs(...jobs: Array<Partial<IntegrationActionJob>>) {
+      const rows = []
+      for (const job of jobs) rows.push(await addJob(job))
+      await getDb().integrationActionJobs.bulkAdd(rows)
+      return rows.map((row) => row.id)
+    }
+    const at = (day: number) => `2026-08-${String(day).padStart(2, "0")}T00:00:00.000Z`
+
+    it("lists every open job and only a page of the finished ones", async () => {
+      const [waiting, done, failed, queued, cancelled] = await seedJobs(
+        { status: "awaiting_approval", createdAt: at(1) },
+        { status: "succeeded", createdAt: at(2) },
+        { status: "failed", createdAt: at(4) },
+        { status: "queued", createdAt: at(5) },
+        { status: "cancelled", createdAt: at(3) }
+      )
+      expect((await listOpenIntegrationActionJobs()).map((job) => job.id)).toEqual([
+        waiting,
+        queued,
+      ])
+      const page = async (limit: number) => {
+        const { rows, more } = await listFinishedIntegrationActionJobs(limit)
+        return { ids: rows.map((job) => job.id), more }
+      }
+      await expect(page(2)).resolves.toEqual({ ids: [failed, cancelled], more: true })
+      await expect(page(3)).resolves.toEqual({ ids: [failed, cancelled, done], more: false })
+    })
+
+    it("lists only the latest audit entries", async () => {
+      const entry = { pluginId: "p", integrationId: "i", kind: "k", outcome: "succeeded" as const }
+      await getDb().integrationAudit.bulkAdd(
+        [1, 3, 2].map((day) => ({ ...entry, id: `audit-${day}`, createdAt: at(day) }))
+      )
+      expect((await listIntegrationAudit(2)).map((row) => row.id)).toEqual(["audit-3", "audit-2"])
+    })
+
+    it("knows whether anything was ever recorded", async () => {
+      await expect(hasIntegrationHistory()).resolves.toBe(false)
+      await queuedJob()
+      await expect(hasIntegrationHistory()).resolves.toBe(true)
+    })
+
+    it("removes finished jobs after 90 days but never one nobody knows the outcome of", async () => {
+      const now = Date.parse(at(1)) + 90 * 24 * 60 * 60 * 1000
+      const [, unknown, open, recent] = await seedJobs(
+        {
+          status: "succeeded",
+          createdAt: "2026-01-01T00:00:00.000Z",
+          updatedAt: "2026-07-31T00:00:00.000Z",
+        },
+        {
+          status: "failed",
+          createdAt: at(1),
+          updatedAt: "2026-01-01T00:00:00.000Z",
+          remoteOutcome: "unknown",
+        },
+        { status: "awaiting_approval", createdAt: at(1), updatedAt: "2026-01-01T00:00:00.000Z" },
+        { status: "succeeded", createdAt: "2026-01-02T00:00:00.000Z", updatedAt: at(2) }
+      )
+      await expect(pruneIntegrationRetention(now)).resolves.toMatchObject({ jobs: 1 })
+      const kept = await getDb().integrationActionJobs.toCollection().primaryKeys()
+      expect(kept.sort()).toEqual([unknown, open, recent].sort())
+    })
   })
 })

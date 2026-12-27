@@ -47,6 +47,17 @@ export async function githubHostForSession(sessionId: string): Promise<GithubHos
   return githubHostLookup(sessionId)
 }
 
+let githubAppKeyLookup: ((sessionId: string) => Promise<string>) | undefined
+
+/**
+ * Which GitHub App a stored App account authenticates as: its numeric id on
+ * its server. Installations of one App share its webhook and its deliveries.
+ * Undefined for any other account, and for one whose credential is gone.
+ */
+export async function githubAppKey(sessionId: string): Promise<string | undefined> {
+  return githubAppKeyLookup?.(sessionId).catch(() => undefined)
+}
+
 /**
  * Every deployment the user has an account on, github.com included.
  *
@@ -620,6 +631,12 @@ export function registerGithubIntegrationAuthProviders(
   }
   githubHostLookup = registeredHostLookup
 
+  const registeredAppKey = async (sessionId: string) => {
+    const metadata = await appMetadata(sessionId)
+    return `${hostOf(metadata).id}/${metadata.appId}`
+  }
+  githubAppKeyLookup = registeredAppKey
+
   const registeredHostsList = async (): Promise<GithubHost[]> => {
     const ids = [
       ...new Set([
@@ -644,6 +661,7 @@ export function registerGithubIntegrationAuthProviders(
     if (githubAppRequest === registeredAppRequest) githubAppRequest = undefined
     if (githubAppIdentityResolver === resolveAppIdentity) githubAppIdentityResolver = undefined
     if (githubHostLookup === registeredHostLookup) githubHostLookup = undefined
+    if (githubAppKeyLookup === registeredAppKey) githubAppKeyLookup = undefined
     if (githubHostsList === registeredHostsList) githubHostsList = undefined
     tokenCache.clear()
     disposeOAuth()

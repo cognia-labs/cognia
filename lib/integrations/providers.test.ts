@@ -1,11 +1,13 @@
 /** @jest-environment jsdom */
 
 import { setupDbTestFixture } from "@/lib/db/test-fixture"
+import { reportGithubInstallation, saveGithubDeliveryCatchUp } from "./github-installation-store"
 import { createIntegrationAccount, getIntegrationAccount } from "@/lib/db/integrations"
 import { __resetIntegrationRegistryForTesting, registerIntegrationDefinitions } from "./registry"
 import { checkIntegrationAccountHealth, listIntegrationResources } from "./providers"
 import { setIntegrationAuthenticatedRequestExecutorForTesting } from "./action-runner"
-import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
+import { LOCAL_PERSON_RUN, startToolExecutionRun } from "@/lib/execution/acting-authority"
+import { PersonalSinkWithheldError } from "@/lib/execution/personal-sink"
 import type { PersonalCredentialContext } from "@/lib/execution/personal-credential"
 import { HOST_BACKGROUND, pluginExecutionContext } from "@/lib/plugin/core/invocation-identity"
 
@@ -17,84 +19,104 @@ describe("Integration resource and health providers", () => {
     __resetIntegrationRegistryForTesting()
   })
 
-  it.each([
-    ["Host person", { localAuthorization: LOCAL_PERSON_RUN }, undefined],
-    ["executing run", { sessionId: "session", executionRunId: "run" }, undefined],
-    ["unproven plugin", undefined, undefined],
-    [
-      "verified Bot binding",
-      undefined,
-      { pluginId: "github-delivery", integrationAccountId: "bound" },
-    ],
-  ] as const)(
+  /** The GitHub integration, whose two providers each make one request in `context`. */
+  async function setup(context: PersonalCredentialContext) {
+    const request = jest.fn().mockResolvedValue({ status: 200, headers: {}, data: {} })
+    setIntegrationAuthenticatedRequestExecutorForTesting(request)
+    const invocation = () => pluginExecutionContext("github-delivery")
+    registerIntegrationDefinitions({
+      pluginId: "github-delivery",
+      definitions: [
+        {
+          id: "github",
+          label: "GitHub",
+          authStrategies: [],
+          resourceKinds: ["repository"],
+          resourceProvider: { handler: "resources", kinds: ["repository"] },
+          healthProvider: { handler: "health" },
+          eventTypes: [],
+          actions: [],
+        },
+      ],
+      handlers: {},
+      resourceProviders: {
+        github: async (_query, ctx) => {
+          expect(invocation()).toEqual(context)
+          await ctx.authenticatedRequest("https://api.github.com/user/repos")
+          return { items: [], syncedAt: "2026-11-01T00:00:00.000Z" }
+        },
+      },
+      accountStatusProviders: {
+        github: async (ctx) => {
+          expect(invocation()).toEqual(context)
+          await ctx.authenticatedRequest("https://api.github.com/user")
+          return { health: "healthy", checkedAt: "2026-11-01T00:00:00.000Z" }
+        },
+      },
+    })
+    const account = await createIntegrationAccount("github-delivery", {
+      integrationId: "github",
+      providerId: "github-pat",
+      authSessionId: "session",
+      remoteAccountId: "owner",
+      label: "GitHub",
+    })
+    return { request, account }
+  }
+
+  it.each(["Host person", "executing run", "verified Bot binding"] as const)(
     "preserves %s admission through discovery and health requests",
-    async (_label, context, binding) => {
-      const request = jest.fn().mockResolvedValue({ status: 200, headers: {}, data: {} })
-      setIntegrationAuthenticatedRequestExecutorForTesting(request)
-      registerIntegrationDefinitions({
-        pluginId: "github-delivery",
-        definitions: [
-          {
-            id: "github",
-            label: "GitHub",
-            authStrategies: [],
-            resourceKinds: ["repository"],
-            resourceProvider: { handler: "resources", kinds: ["repository"] },
-            healthProvider: { handler: "health" },
-            eventTypes: [],
-            actions: [],
-          },
-        ],
-        handlers: {},
-        resourceProviders: {
-          github: async (_query, ctx) => {
-            expect(pluginExecutionContext("github-delivery")).toEqual(context ?? HOST_BACKGROUND)
-            await ctx.authenticatedRequest("https://api.github.com/user/repos")
-            return { items: [], syncedAt: "2026-11-01T00:00:00.000Z" }
-          },
-        },
-        accountStatusProviders: {
-          github: async (ctx) => {
-            expect(pluginExecutionContext("github-delivery")).toEqual(context ?? HOST_BACKGROUND)
-            await ctx.authenticatedRequest("https://api.github.com/user")
-            return { health: "healthy", checkedAt: "2026-11-01T00:00:00.000Z" }
-          },
-        },
-      })
-      const account = await createIntegrationAccount("github-delivery", {
-        integrationId: "github",
-        providerId: "github-pat",
-        authSessionId: "session",
-        remoteAccountId: "owner",
-        label: "GitHub",
-      })
-      const verified = binding && { ...binding, integrationAccountId: account.id }
+    async (origin) => {
+      const run =
+        origin === "Host person"
+          ? undefined
+          : await startToolExecutionRun("chat", { localAuthorization: LOCAL_PERSON_RUN })
+      const context: PersonalCredentialContext = run
+        ? { sessionId: "chat", executionRunId: run.id }
+        : { localAuthorization: LOCAL_PERSON_RUN }
+      const { request, account } = await setup(context)
+      const verified =
+        origin === "verified Bot binding"
+          ? {
+              pluginId: "github-delivery",
+              integrationAccountId: account.id,
+              binding: { pluginId: "bot", ref: { runId: run!.id, slotId: "github" } },
+            }
+          : undefined
       await listIntegrationResources(
         "github-delivery",
         { accountId: account.id, kind: "repository" },
-        context as PersonalCredentialContext | undefined,
+        context,
         verified
       )
-      await checkIntegrationAccountHealth(
-        "github-delivery",
-        account.id,
-        context as PersonalCredentialContext | undefined,
-        verified
-      )
+      await checkIntegrationAccountHealth("github-delivery", account.id, context, verified)
       expect(request).toHaveBeenCalledTimes(2)
-      for (const call of request.mock.calls) {
-        expect(call).toEqual([
-          "github-delivery",
-          account.id,
-          expect.any(String),
-          expect.objectContaining({
-            credentialContext: context ?? HOST_BACKGROUND,
-            verifiedBotAccount: verified,
-          }),
-        ])
+      for (const [pluginId, accountId, , init] of request.mock.calls) {
+        expect([pluginId, accountId]).toEqual(["github-delivery", account.id])
+        // The Host adds its own operation lineage beside the caller's authority.
+        expect(init.credentialContext).toMatchObject(context)
+        expect(init.verifiedBotAccount).toEqual(verified)
       }
     }
   )
+
+  it.each([
+    ["a run the Host does not know", { sessionId: "chat", executionRunId: "unknown" }],
+    ["plugin code outside any invocation", undefined],
+  ] as const)("refuses discovery and health requests from %s", async (_origin, context) => {
+    const { request, account } = await setup(context ?? HOST_BACKGROUND)
+    await expect(
+      listIntegrationResources(
+        "github-delivery",
+        { accountId: account.id, kind: "repository" },
+        context
+      )
+    ).rejects.toBeInstanceOf(PersonalSinkWithheldError)
+    await expect(
+      checkIntegrationAccountHealth("github-delivery", account.id, context)
+    ).rejects.toBeInstanceOf(PersonalSinkWithheldError)
+    expect(request).not.toHaveBeenCalled()
+  })
 
   it("bounds discovery pages and persists normalized health state", async () => {
     const resourceProvider = jest.fn(async () => ({
@@ -144,13 +166,27 @@ describe("Integration resource and health providers", () => {
       expect.any(Object)
     )
 
+    const progress = { unread: [], settledGuids: [], missed: [], newestId: "7" }
+    await saveGithubDeliveryCatchUp([account.id], progress)
+    await reportGithubInstallation(account.id, () => ({ installation: "suspended" }))
     await checkIntegrationAccountHealth("github-delivery", account.id)
-    expect(await getIntegrationAccount("github-delivery", account.id)).toMatchObject({
+    const checked = await getIntegrationAccount("github-delivery", account.id)
+    expect(checked).toMatchObject({
       health: "degraded",
       status: {
         requiredPermissions: ["contents:write", "issues:write"],
         grantedPermissions: ["contents:write"],
       },
+      deliveryCatchUp: progress,
+    })
+    // The installation answered, so it is not suspended whatever was heard before.
+    expect(checked?.installation).toBeUndefined()
+
+    // And reading deliveries in the meantime takes nothing from the check.
+    await saveGithubDeliveryCatchUp([account.id], { ...progress, newestId: "9" })
+    expect(await getIntegrationAccount("github-delivery", account.id)).toEqual({
+      ...checked,
+      deliveryCatchUp: { ...progress, newestId: "9" },
     })
   })
 

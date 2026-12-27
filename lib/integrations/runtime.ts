@@ -2,6 +2,7 @@ import {
   explicitHostPersonalSinkContext,
   unverifiedPersonalSinkContext,
 } from "@/lib/execution/personal-sink"
+import { sweepAccessTeardowns } from "@/lib/external-services/access-teardown"
 import { installExternalSyncRuntime } from "@/lib/external-services/sync/runtime"
 import { syncExternalSyncRenewalSchedule } from "@/lib/external-services/sync/renewal"
 import { createDiagnostic } from "@cognia/diagnostics"
@@ -11,6 +12,7 @@ import { drainIntegrationActionJobs } from "./action-runner"
 import { installIntegrationIngressRuntime } from "./ingress-client"
 import { registerGithubIntegrationAuthProviders } from "./github-auth"
 import { reconcileGithubAppDeliveries } from "./github-delivery-recovery"
+import { finishGithubWebhookChanges } from "./github-webhook"
 import { recoverIntegrationEventProjections } from "./events"
 import { startLarkHostAuth } from "@/lib/auth-providers/feishu/host-auth"
 import { startGoogleHostAuth } from "@/lib/auth-providers/google/host-auth"
@@ -20,16 +22,28 @@ const RETENTION_INTERVAL_MS = 24 * 60 * 60 * 1000
 const GITHUB_RECONCILIATION_INTERVAL_MS = 15 * 60 * 1000
 const PROJECTION_RECOVERY_INTERVAL_MS = 30_000
 
-function reportRecurringFailure(
-  stage:
-    | "action-drain"
-    | "retention-prune"
-    | "github-delivery-reconciliation"
-    | "ingress-install"
-    | "sync-renewal-install"
-    | "projection-recovery",
-  error: unknown
-): void {
+/** How often the Host tries again what it still owes on a removal. */
+const TEARDOWN_INTERVAL_MS = 5 * 60 * 1000
+
+type RuntimeStage =
+  | "action-drain"
+  | "retention-prune"
+  | "github-delivery-reconciliation"
+  | "github-webhook-change"
+  | "access-teardown"
+  | "sync-renewal-install"
+  | "projection-recovery"
+
+/** Stages that only touch Host lifecycle state; the others may carry run output. */
+const HOST_STAGES: ReadonlySet<RuntimeStage> = new Set([
+  "retention-prune",
+  "access-teardown",
+  "sync-renewal-install",
+  "github-delivery-reconciliation",
+  "github-webhook-change",
+])
+
+function reportRuntimeFailure(stage: RuntimeStage, error: unknown): void {
   dispatchDiagnostic(
     createDiagnostic("serverError", {
       source: "connector",
@@ -37,13 +51,7 @@ function reportRecurringFailure(
       meta: { extra: { stage } },
     }),
     { kind: "background" },
-    // Installation/retention operate on Host lifecycle state; action errors may contain run output.
-    [
-      "retention-prune",
-      "ingress-install",
-      "sync-renewal-install",
-      "github-delivery-reconciliation",
-    ].includes(stage)
+    HOST_STAGES.has(stage)
       ? explicitHostPersonalSinkContext("background-service")
       : unverifiedPersonalSinkContext(
           "integration action/projection error has no retained producer"
@@ -51,62 +59,41 @@ function reportRecurringFailure(
   )
 }
 
+/**
+ * Start receiving first, then let everything else run beside it. Each job runs
+ * once now and then on its own timer, and nothing waits for any of them, so a
+ * remote call that never answers holds up neither the others nor new events.
+ */
 export async function startIntegrationRuntime(): Promise<() => void> {
-  const disposeGithubAuth = registerGithubIntegrationAuthProviders()
-  const disposeLarkAuth = startLarkHostAuth()
-  const disposeGoogleAuth = startGoogleHostAuth()
-  await Promise.all([
-    drainIntegrationActionJobs().catch((error) => reportRecurringFailure("action-drain", error)),
-    pruneIntegrationRetention().catch((error) => reportRecurringFailure("retention-prune", error)),
-    reconcileGithubAppDeliveries().catch((error) =>
-      reportRecurringFailure("github-delivery-reconciliation", error)
-    ),
-  ])
-  const disposeIngress = await installIntegrationIngressRuntime().catch((error) => {
-    reportRecurringFailure("ingress-install", error)
-    return () => undefined
-  })
-  const disposeSync = installExternalSyncRuntime()
-  await syncExternalSyncRenewalSchedule().catch((error) =>
-    reportRecurringFailure("sync-renewal-install", error)
+  const disposers: Array<() => void> = [
+    registerGithubIntegrationAuthProviders(),
+    startLarkHostAuth(),
+    startGoogleHostAuth(),
+    installIntegrationIngressRuntime(),
+    installExternalSyncRuntime(),
+  ]
+  const run = (stage: RuntimeStage, task: () => Promise<unknown>) =>
+    task().catch((error) => reportRuntimeFailure(stage, error))
+  const every = (intervalMs: number, stage: RuntimeStage, task: () => Promise<unknown>) => {
+    void run(stage, task)
+    const timer = globalThis.setInterval(() => void run(stage, task), intervalMs)
+    disposers.unshift(() => globalThis.clearInterval(timer))
+  }
+  // An event whose projections a crash or a throwing consumer left unfinished.
+  every(PROJECTION_RECOVERY_INTERVAL_MS, "projection-recovery", recoverIntegrationEventProjections)
+  // Here as well as at start-up: the auth providers a removal needs exist now.
+  every(TEARDOWN_INTERVAL_MS, "access-teardown", sweepAccessTeardowns)
+  every(RETENTION_INTERVAL_MS, "retention-prune", pruneIntegrationRetention)
+  every(ACTION_DRAIN_INTERVAL_MS, "action-drain", drainIntegrationActionJobs)
+  every(
+    GITHUB_RECONCILIATION_INTERVAL_MS,
+    "github-delivery-reconciliation",
+    reconcileGithubAppDeliveries
   )
-  // After ingress is installed, so the plugins that own the events have had
-  // their chance to register; an event whose projections a crash or a throwing
-  // consumer left unfinished is picked up here rather than lost.
-  await recoverIntegrationEventProjections().catch((error) =>
-    reportRecurringFailure("projection-recovery", error)
-  )
-  const drainTimer = globalThis.setInterval(() => {
-    void drainIntegrationActionJobs().catch((error) =>
-      reportRecurringFailure("action-drain", error)
-    )
-  }, ACTION_DRAIN_INTERVAL_MS)
-  const retentionTimer = globalThis.setInterval(() => {
-    void pruneIntegrationRetention().catch((error) =>
-      reportRecurringFailure("retention-prune", error)
-    )
-  }, RETENTION_INTERVAL_MS)
-  const githubReconciliationTimer = globalThis.setInterval(() => {
-    void reconcileGithubAppDeliveries().catch((error) =>
-      reportRecurringFailure("github-delivery-reconciliation", error)
-    )
-  }, GITHUB_RECONCILIATION_INTERVAL_MS)
-
-  const projectionRecoveryTimer = globalThis.setInterval(() => {
-    void recoverIntegrationEventProjections().catch((error) =>
-      reportRecurringFailure("projection-recovery", error)
-    )
-  }, PROJECTION_RECOVERY_INTERVAL_MS)
+  every(GITHUB_RECONCILIATION_INTERVAL_MS, "github-webhook-change", finishGithubWebhookChanges)
+  void run("sync-renewal-install", syncExternalSyncRenewalSchedule)
 
   return () => {
-    globalThis.clearInterval(projectionRecoveryTimer)
-    globalThis.clearInterval(drainTimer)
-    globalThis.clearInterval(retentionTimer)
-    globalThis.clearInterval(githubReconciliationTimer)
-    disposeSync()
-    disposeIngress()
-    disposeGithubAuth()
-    disposeLarkAuth()
-    disposeGoogleAuth()
+    for (const dispose of disposers) dispose()
   }
 }

@@ -37,6 +37,7 @@ import {
   integrationApiBaseUrl,
 } from "@/lib/integrations/action-runner"
 import { publishIntegrationEvent } from "@/lib/integrations/events"
+import { joinGithubAppEndpoint } from "@/lib/integrations/github-app-endpoint"
 import { githubAppIdentity } from "@/lib/integrations/github-auth"
 import { getRegisteredIntegration, listRegisteredIntegrations } from "@/lib/integrations/registry"
 import {
@@ -50,11 +51,19 @@ type IntegrationPermission =
   "integrations:read" | "integrations:events" | "integrations:execute" | "integrations:manage"
 
 /**
- * An account as a plugin sees it: without the host-only recipient list
- * (ADR-0239), which a plugin may neither read nor widen.
+ * An account as a plugin sees it: without what only the host keeps on it, such
+ * as the recipient list (ADR-0239), which a plugin may neither read nor widen.
  */
 export function toPluginAccount(row: IntegrationAccountRow): IntegrationAccount {
-  const { outboundRecipients: _hidden, ...account } = row
+  const {
+    outboundRecipients: _recipients,
+    installation: _installation,
+    deliveryCatchUp: _catchUp,
+    webhookChange: _change,
+    githubWebhookUrl: _webhookUrl,
+    repoWebhooks: _hooks,
+    ...account
+  } = row
   return account
 }
 
@@ -255,12 +264,15 @@ export function createIntegrationsAPI(
       ) {
         throw new Error(`Inbox projection "${input.inboxProjectionId}" is not declared`)
       }
+      const account = await getIntegrationAccount(pluginId, input.accountId)
+      if (account) await joinGithubAppEndpoint(account)
       return createIntegrationSubscription(pluginId, input)
     },
     async removeSubscription(subscriptionId) {
+      const credentialContext = pluginExecutionContext(pluginId)
       requirePermission(hasPermission, "integrations:manage", "ctx.integrations.removeSubscription")
-      const { deleteIntegrationSubscription } = await import("@/lib/integrations/ingress-client")
-      await deleteIntegrationSubscription(pluginId, subscriptionId)
+      const { removeSubscription } = await import("@/lib/integrations/subscription-setup")
+      await removeSubscription(pluginId, subscriptionId, credentialContext)
     },
     async publishEvent(event: IntegrationEventEnvelope) {
       requirePermission(hasPermission, "integrations:events", "ctx.integrations.publishEvent")

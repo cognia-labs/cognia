@@ -7,7 +7,12 @@
  */
 
 import { getDb } from "@/lib/db/schema"
-import { getIntegrationIngressEndpoint } from "@/lib/db/integrations"
+import {
+  isIntegrationAccountRemovalPending,
+  removeIntegrationAccount,
+} from "@/lib/db/integrations"
+import type { IntegrationAccountRow } from "@/lib/db/integration-types"
+import { getProvider, removeSession } from "@/lib/plugin/auth/auth-provider-registry"
 import { withAuthLock } from "@/lib/plugin/auth/connection-credentials"
 import { fenceConnectionSyncLeases } from "./sync-lease"
 import {
@@ -29,7 +34,7 @@ export async function queueAccessTeardown(
   await getDb().integrationAudit.put({
     id: cleanupId(target),
     pluginId:
-      target.kind === "plugin-data"
+      target.kind === "plugin-data" || target.kind === "integration-account"
         ? target.pluginId
         : target.kind === "consumer"
           ? target.consumerPluginId
@@ -73,16 +78,14 @@ async function runQueuedTeardown(target: DerivedDataTarget): Promise<DerivedData
     }
   }
   if (target.kind !== "plugin-data") {
-    await step("sync-leases", () => fenceConnectionSyncLeases(target.ref))
+    // A connection's leases also cover its other accounts, which stay.
+    if (target.kind !== "integration-account")
+      await step("sync-leases", () => fenceConnectionSyncLeases(target.ref))
     await step("integration-background", async () => {
-      // Migrate legacy endpoint fields before deleting subscriptions/cursors.
-      for (const account of await listDerivedDataAccounts(target)) {
-        const endpoint =
-          account.ingressEndpoint ??
-          (await getIntegrationIngressEndpoint(account.pluginId, account.id))
-        await db.integrationAccounts.update(account.id, {
+      for (const { id, ingressEndpoint } of await listDerivedDataAccounts(target)) {
+        await db.integrationAccounts.update(id, {
           enabled: false,
-          ...(endpoint ? { ingressEndpoint: { ...endpoint, enabled: false } } : {}),
+          ...(ingressEndpoint ? { ingressEndpoint: { ...ingressEndpoint, enabled: false } } : {}),
         })
       }
       const accounts = await listDerivedDataAccounts(target)
@@ -98,15 +101,17 @@ async function runQueuedTeardown(target: DerivedDataTarget): Promise<DerivedData
         (await listDerivedDataAccounts(target)).map((account) => account.id)
       )
     })
-    await step("connection-bindings", async () => {
-      await db.connectionBindings
-        .where("connectionRef")
-        .equals(target.ref)
-        .filter(
-          (row) => target.kind === "connection" || row.consumerPluginId === target.consumerPluginId
-        )
-        .delete()
-    })
+    if (target.kind !== "integration-account")
+      await step("connection-bindings", async () => {
+        await db.connectionBindings
+          .where("connectionRef")
+          .equals(target.ref)
+          .filter(
+            (row) =>
+              target.kind === "connection" || row.consumerPluginId === target.consumerPluginId
+          )
+          .delete()
+      })
   }
   const purge = await purgeDerivedData(target)
   report.purged.push(...purge.purged)
@@ -119,9 +124,7 @@ async function runQueuedTeardown(target: DerivedDataTarget): Promise<DerivedData
   }
   if (report.failed.length === 0 && queued?.detail?.removeAccounts === true) {
     await step("integration-accounts", async () => {
-      const { deleteIntegrationAccount } = await import("@/lib/integrations/ingress-client")
-      for (const account of await listDerivedDataAccounts(target))
-        await deleteIntegrationAccount(account.pluginId, account.id)
+      for (const account of await listDerivedDataAccounts(target)) await removeAccount(account)
     })
   }
   if (report.failed.length === 0 && queued) {
@@ -134,7 +137,32 @@ async function runQueuedTeardown(target: DerivedDataTarget): Promise<DerivedData
   return report
 }
 
-/** Startup retries local cleanup only; it never calls a vendor or revokes again. */
+/** The account's own credential goes first: once the row is gone, nothing names it any more. */
+async function removeAccount(account: IntegrationAccountRow): Promise<void> {
+  if (!account.connectionId) {
+    const others = await getDb()
+      .integrationAccounts.filter(
+        (other) =>
+          other.id !== account.id &&
+          other.providerId === account.providerId &&
+          other.authSessionId === account.authSessionId
+      )
+      .toArray()
+    const keeping = await Promise.all(
+      others.map(async (other) => !(await isIntegrationAccountRemovalPending(other.id)))
+    )
+    if (!keeping.includes(true)) {
+      // A Host provider registers a little after start-up, and removing from an
+      // unknown provider is a silent no-op that would leave the token behind.
+      if (account.providerOwnerPluginId === null && !getProvider(account.providerId))
+        throw new Error("Auth provider is not registered yet")
+      await removeSession(account.providerId, account.authSessionId)
+    }
+  }
+  await removeIntegrationAccount(account.pluginId, account.id)
+}
+
+/** Retries local cleanup only; it never calls a vendor or revokes again. */
 export async function sweepAccessTeardowns(): Promise<void> {
   for (const row of await getDb().integrationAudit.where("kind").equals(PENDING).toArray()) {
     try {

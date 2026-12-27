@@ -10,7 +10,6 @@ import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 import { NativeSelect } from "@/components/ui/native-select"
 import { FormEvent, useEffect, useMemo, useState, useSyncExternalStore } from "react"
 import Link from "next/link"
-import { useLiveQuery } from "dexie-react-hooks"
 import { useTranslations } from "next-intl"
 import { ActivityIcon, PlugZapIcon, RefreshCwIcon, ShieldCheckIcon } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
@@ -23,37 +22,15 @@ import { SettingsBlock, SettingsStack } from "@/components/settings/common/setti
 import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
-import {
-  createIntegrationAccount,
-  createIntegrationSubscription,
-  getIntegrationAccount,
-  listIntegrationActionJobs,
-  listIntegrationAudit,
-  updateIntegrationAccount,
-} from "@/lib/db/integrations"
-import { getDb } from "@/lib/db/schema"
-import {
-  approveIntegrationActionJob,
-  cancelIntegrationActionJob,
-} from "@/lib/integrations/action-runner"
-import {
-  checkIntegrationAccountHealth,
-  listIntegrationResources,
-} from "@/lib/integrations/providers"
+import { createIntegrationAccount } from "@/lib/db/integrations"
+import { joinGithubAppEndpoint } from "@/lib/integrations/github-app-endpoint"
+import { checkIntegrationAccountHealth } from "@/lib/integrations/providers"
 import {
   getIntegrationRegistryRevision,
   listRegisteredIntegrationEntries,
   subscribeIntegrationRegistry,
 } from "@/lib/integrations/registry"
-import { createKeyringStore } from "@/lib/credentials/keyring-store"
-import {
-  deleteIntegrationSubscription,
-  deleteIntegrationAccount,
-  getIntegrationIngressPublicUrl,
-  listIntegrationIngressDeadletters,
-  requeueIntegrationIngressDeadletter,
-  syncIntegrationIngressRoutes,
-} from "@/lib/integrations/ingress-client"
+import { getIntegrationIngressPublicUrl } from "@/lib/integrations/ingress-client"
 import { getHostAuthSession as getAuthSession } from "@/lib/plugin/api/auth-api"
 import { createAuthConnectionsAPI } from "@/lib/plugin/auth/connections-api"
 import { createIntegrationsAPI } from "@/lib/plugin/api/integrations-api"
@@ -64,18 +41,18 @@ import {
   type GithubAppInstallationOption,
 } from "@/lib/integrations/github-auth"
 import { detectPlatform } from "@/lib/platform/detect"
-import { rotateGithubWebhookSecret } from "@/lib/integrations/github-webhook"
-import {
-  configureGithubRepoWebhook,
-  GithubRepoWebhookError,
-} from "@/lib/integrations/github-repo-webhook"
-import { normalizePublicBaseUrl, toPublicWebhookUrl } from "@/lib/integrations/webhook-url"
+import { toPublicWebhookUrl } from "@/lib/integrations/webhook-url"
 import { isGithubIntegration } from "@/lib/policy/action-review/github-targets"
+import { IntegrationAccountControls } from "./account-controls"
 import { IntegrationAccountOutboundRecipients } from "./account-outbound-recipients"
-import type {
-  IntegrationIngressDeadLetter,
-  IntegrationResourceRef,
-} from "@cognia/plugin-contract/types/plugin/plugin-integration"
+import { IntegrationActionJobList } from "./action-job-list"
+import { EventRecipientsPreview } from "./event-recipients-preview"
+import { FailedEventDeliveries } from "./failed-event-deliveries"
+import { IngressDeadLetters } from "./ingress-dead-letters"
+import { GithubDeliveryStatus } from "./github-delivery-status"
+import { IntegrationSubscriptionForm } from "./subscription-form"
+import { IntegrationSubscriptionList } from "./subscription-list"
+import { useIntegrationsData } from "./use-integrations-data"
 
 const CONFIG_FIELD_TRANSLATIONS = {
   accountLabel: "accounts.configFields.accountLabel",
@@ -101,8 +78,6 @@ const GITHUB_STATUS_TRANSLATIONS = {
   installation_revoked: "accounts.statusMessages.installationRevoked",
   installation_suspended: "accounts.statusMessages.installationSuspended",
   permissions_missing: "accounts.statusMessages.permissionsMissing",
-  remote_reconciliation_unavailable: "accounts.statusMessages.remoteReconciliationUnavailable",
-  webhook_verified: "accounts.statusMessages.webhookVerified",
 } as const
 const CONNECTION_STATUS_TRANSLATIONS = {
   "consumer-grant-required": "accounts.connectionReasons.grantRequired",
@@ -153,15 +128,6 @@ const GITHUB_EVENT_TRANSLATIONS = {
   "release.published": "subscriptions.eventLabels.releasePublished",
 } as const
 
-const REPO_WEBHOOK_ERROR_TRANSLATIONS: Record<GithubRepoWebhookError["code"], string> = {
-  "not-pat": "subscriptions.repoWebhookErrors.failed",
-  "not-public": "subscriptions.webhookNeedsPublicUrl",
-  "no-endpoint": "subscriptions.repoWebhookErrors.failed",
-  "no-secret": "subscriptions.repoWebhookErrors.noSecret",
-  forbidden: "subscriptions.repoWebhookErrors.forbidden",
-  failed: "subscriptions.repoWebhookErrors.failed",
-}
-
 const GITHUB_PROJECTION_TRANSLATIONS = {
   "issue-comment-thread": "subscriptions.projectionLabels.issueCommentThread",
   "issue-thread": "subscriptions.projectionLabels.issueThread",
@@ -183,16 +149,16 @@ export function IntegrationsHub() {
     void registryRevision
     return listRegisteredIntegrationEntries()
   }, [registryRevision])
-  const snapshot = useLiveQuery(
-    () =>
-      Promise.all([
-        getDb().integrationAccounts.toArray(),
-        getDb().integrationSubscriptions.toArray(),
-        listIntegrationActionJobs(),
-        listIntegrationAudit(),
-      ]),
-    []
-  )
+  const {
+    accounts,
+    subscriptions,
+    openJobs,
+    finishedJobs,
+    showMoreFinishedJobs,
+    audit,
+    nothingRecorded,
+  } = useIntegrationsData()
+  const jobs = [...openJobs, ...finishedJobs]
   const [selectedKey, setSelectedKey] = useState("")
   const [label, setLabel] = useState("")
   const [authStrategyId, setAuthStrategyId] = useState("")
@@ -200,22 +166,10 @@ export function IntegrationsHub() {
   const [dedicatedAppConfirmed, setDedicatedAppConfirmed] = useState(false)
   const [installationOptions, setInstallationOptions] = useState<GithubAppInstallationOption[]>([])
   const [subscriptionAccountId, setSubscriptionAccountId] = useState("")
-  const [resourceSearch, setResourceSearch] = useState("")
-  const [resources, setResources] = useState<IntegrationResourceRef[]>([])
-  const [resourceCursor, setResourceCursor] = useState<string>()
-  const [resourceId, setResourceId] = useState("")
-  const [selectedEvents, setSelectedEvents] = useState<string[]>([])
-  const [inboxEnabled, setInboxEnabled] = useState(false)
-  const [projectionId, setProjectionId] = useState("")
-  const [ingressSecret, setIngressSecret] = useState("")
-  const [publicBaseUrl, setPublicBaseUrl] = useState("")
-  const [notice, setNotice] = useState<string>()
   const [ingressUrls, setIngressUrls] = useState<Record<string, string>>({})
-  const [deadletters, setDeadletters] = useState<IntegrationIngressDeadLetter[]>([])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
 
-  const [accounts = [], subscriptions = [], jobs = [], audit = []] = snapshot ?? []
   const selected = useMemo(
     () => entries.find((entry) => `${entry.pluginId}:${entry.definition.id}` === selectedKey),
     [entries, selectedKey]
@@ -224,12 +178,6 @@ export function IntegrationsHub() {
     (candidate) => candidate.id === authStrategyId
   )
   const subscriptionAccount = accounts.find((candidate) => candidate.id === subscriptionAccountId)
-  const subscriptionEntry = entries.find(
-    (entry) =>
-      entry.pluginId === subscriptionAccount?.pluginId &&
-      entry.definition.id === subscriptionAccount?.integrationId
-  )
-  const resourceKind = subscriptionEntry?.definition.resourceProvider?.kinds[0]
   const platformSupported = ["tauri", "headless"].includes(detectPlatform())
 
   useEffect(() => {
@@ -256,14 +204,6 @@ export function IntegrationsHub() {
       cancelled = true
     }
   }, [accounts])
-
-  useEffect(() => {
-    if (!subscriptionAccount) return
-    void listIntegrationIngressDeadletters(
-      subscriptionAccount.pluginId,
-      subscriptionAccount.id
-    ).then(setDeadletters)
-  }, [subscriptionAccount])
 
   async function addAccount(event: FormEvent) {
     event.preventDefault()
@@ -306,6 +246,7 @@ export function IntegrationsHub() {
         label: label || session.account.label,
         dedicatedAppConfirmed: selectedStrategy.type === "app" ? dedicatedAppConfirmed : undefined,
       })
+      await joinGithubAppEndpoint(account)
       await checkIntegrationAccountHealth(selected.pluginId, account.id, {
         localAuthorization: LOCAL_PERSON_RUN,
       })
@@ -371,31 +312,6 @@ export function IntegrationsHub() {
     }
   }
 
-  async function loadResources(cursor?: string) {
-    if (!subscriptionAccount || !resourceKind) return
-    setBusy(true)
-    setError(undefined)
-    try {
-      const page = await listIntegrationResources(
-        subscriptionAccount.pluginId,
-        {
-          accountId: subscriptionAccount.id,
-          kind: resourceKind,
-          query: resourceSearch || undefined,
-          cursor,
-          limit: 50,
-        },
-        { localAuthorization: LOCAL_PERSON_RUN }
-      )
-      setResources(cursor ? [...resources, ...page.items] : page.items)
-      setResourceCursor(page.nextCursor)
-    } catch {
-      setError(t("errors.resourceDiscovery"))
-    } finally {
-      setBusy(false)
-    }
-  }
-
   async function discoverInstallations() {
     setBusy(true)
     setError(undefined)
@@ -408,105 +324,30 @@ export function IntegrationsHub() {
     }
   }
 
-  async function addSubscription(event: FormEvent) {
-    event.preventDefault()
-    if (!subscriptionAccount || selectedEvents.length === 0) return
-    if (inboxEnabled && !projectionId) {
-      setError(t("errors.projectionRequired"))
-      return
-    }
-    const typedBase = publicBaseUrl.trim()
-    const normalizedBase = typedBase ? normalizePublicBaseUrl(typedBase) : undefined
-    if (typedBase && !normalizedBase) {
-      setError(t("errors.publicUrlInvalid"))
-      return
-    }
-    setBusy(true)
-    setError(undefined)
-    setNotice(undefined)
-    try {
-      let ingressSecretHandle: string | undefined
-      if (subscriptionEntry?.definition.ingress) {
-        if (!ingressSecret) throw new Error("secret")
-        ingressSecretHandle = crypto.randomUUID()
-        await createKeyringStore("integration-ingress").save(ingressSecretHandle, ingressSecret)
-      }
-      await createIntegrationSubscription(subscriptionAccount.pluginId, {
-        integrationId: subscriptionAccount.integrationId,
-        accountId: subscriptionAccount.id,
-        eventTypes: selectedEvents,
-        resourceKind: resourceId ? resourceKind : undefined,
-        resourceId: resourceId || undefined,
-        inboxProjectionId: inboxEnabled ? projectionId : undefined,
-        ingressSecretHandle,
-      })
-      await syncIntegrationIngressRoutes()
-      let refreshedAccount = await getIntegrationAccount(
-        subscriptionAccount.pluginId,
-        subscriptionAccount.id
-      )
-      if (refreshedAccount?.ingressEndpoint && normalizedBase) {
-        await updateIntegrationAccount(refreshedAccount.pluginId, refreshedAccount.id, {
-          ingressEndpoint: {
-            ...refreshedAccount.ingressEndpoint,
-            publicBaseUrl: normalizedBase,
-            updatedAt: new Date().toISOString(),
-          },
-        })
-        refreshedAccount = await getIntegrationAccount(
-          refreshedAccount.pluginId,
-          refreshedAccount.id
-        )
-      }
-      const endpoint = refreshedAccount?.ingressEndpoint
-      if (refreshedAccount && endpoint && refreshedAccount.pluginId === "github-delivery") {
-        // The listener binds to loopback; GitHub needs the public URL that
-        // forwards to it. Nothing is pushed to GitHub without one.
-        const webhookUrl = toPublicWebhookUrl(
-          await getIntegrationIngressPublicUrl(endpoint.routeId),
-          endpoint.publicBaseUrl
-        )
-        if (!webhookUrl) {
-          setNotice(t("subscriptions.webhookNeedsPublicUrl"))
-        } else if (
-          refreshedAccount.providerId === "github-app" &&
-          refreshedAccount.dedicatedAppConfirmed &&
-          ingressSecret
-        ) {
-          await rotateGithubWebhookSecret(refreshedAccount, webhookUrl, ingressSecret)
-        } else if (refreshedAccount.providerId === "github-pat") {
-          if (!resourceId) {
-            setNotice(t("subscriptions.patWebhookNeedsRepository", { url: webhookUrl }))
-          } else {
-            try {
-              const configured = await configureGithubRepoWebhook({
-                credentialContext: { localAuthorization: LOCAL_PERSON_RUN },
-                account: refreshedAccount,
-                repoFullName: resourceId,
-                webhookUrl,
-                eventTypes: selectedEvents,
-              })
-              if (configured.status !== "skipped") {
-                setNotice(t("subscriptions.repoWebhookConfigured", { repository: resourceId }))
-              }
-            } catch (cause) {
-              const code = cause instanceof GithubRepoWebhookError ? cause.code : "failed"
-              setError(t(REPO_WEBHOOK_ERROR_TRANSLATIONS[code], { repository: resourceId }))
-            }
-          }
-        }
-      }
-      setResourceId("")
-      setSelectedEvents([])
-      setInboxEnabled(false)
-      setProjectionId("")
-      setIngressSecret("")
-      setPublicBaseUrl("")
-    } catch {
-      setError(t("errors.subscriptionSetup"))
-    } finally {
-      setBusy(false)
-    }
+  type RegisteredEntry = (typeof entries)[number]
+
+  function eventLabel(entry: RegisteredEntry | undefined, eventType: string): string {
+    const translation =
+      entry?.pluginId === "github-delivery"
+        ? GITHUB_EVENT_TRANSLATIONS[eventType as keyof typeof GITHUB_EVENT_TRANSLATIONS]
+        : undefined
+    if (translation) return t(translation)
+    return entry?.definition.eventTypes.find((type) => type.id === eventType)?.label ?? eventType
+  }
+
+  function inboxViewLabel(entry: RegisteredEntry | undefined, viewId: string): string {
+    const translation =
+      entry?.pluginId === "github-delivery"
+        ? GITHUB_PROJECTION_TRANSLATIONS[viewId as keyof typeof GITHUB_PROJECTION_TRANSLATIONS]
+        : undefined
+    if (translation) return t(translation)
+    return entry?.definition.inboxProjections?.find((view) => view.id === viewId)?.label ?? viewId
+  }
+
+  function entryOf(row: { pluginId: string; integrationId: string }): RegisteredEntry | undefined {
+    return entries.find(
+      (entry) => entry.pluginId === row.pluginId && entry.definition.id === row.integrationId
+    )
   }
 
   const configProperties = (selectedStrategy?.configSchema?.properties ?? {}) as Record<
@@ -524,9 +365,7 @@ export function IntegrationsHub() {
   // plugin to begin" card whose plugins cannot be installed here either. The
   // page says where integrations live instead. Anything already recorded
   // still renders below the notice, so no row becomes unreachable.
-  const nothingRecorded =
-    accounts.length === 0 && subscriptions.length === 0 && jobs.length === 0 && audit.length === 0
-  if (!platformSupported && snapshot !== undefined && nothingRecorded) {
+  if (!platformSupported && nothingRecorded) {
     return (
       <div
         className="flex h-full min-h-0 w-full flex-1 flex-col overflow-hidden"
@@ -578,11 +417,6 @@ export function IntegrationsHub() {
           {error && (
             <Alert variant="destructive">
               <AlertDescription>{error}</AlertDescription>
-            </Alert>
-          )}
-          {notice && (
-            <Alert>
-              <AlertDescription>{notice}</AlertDescription>
             </Alert>
           )}
 
@@ -885,24 +719,6 @@ export function IntegrationsHub() {
                             >
                               <RefreshCwIcon className="size-3" />
                             </Button>
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              onClick={() =>
-                                updateIntegrationAccount(account.pluginId, account.id, {
-                                  enabled: !account.enabled,
-                                })
-                              }
-                            >
-                              {account.enabled ? t("disable") : t("enable")}
-                            </Button>
-                            <Button
-                              size="sm"
-                              variant="destructive"
-                              onClick={() => deleteIntegrationAccount(account.pluginId, account.id)}
-                            >
-                              {t("remove")}
-                            </Button>
                           </div>
                         </div>
                         <div className="grid gap-1 text-xs text-muted-foreground">
@@ -961,9 +777,14 @@ export function IntegrationsHub() {
                             <p>{account.status.message}</p>
                           ) : null}
                         </div>
+                        <GithubDeliveryStatus account={account} />
                         {accountDefinition && isGithubIntegration(accountDefinition) ? (
                           <IntegrationAccountOutboundRecipients account={account} />
                         ) : null}
+                        <IntegrationAccountControls
+                          account={account}
+                          runsHere={platformSupported}
+                        />
                       </div>
                     )
                   })}
@@ -976,240 +797,40 @@ export function IntegrationsHub() {
                 {accounts.length === 0 ? (
                   <p className="text-sm text-muted-foreground">{t("subscriptions.needsAccount")}</p>
                 ) : (
-                  <form className="grid gap-3" onSubmit={addSubscription}>
-                    <fieldset disabled={!platformSupported} className="contents">
-                      <NativeSelect
-                        aria-label={t("subscriptions.account")}
-                        className="h-9 rounded-md border bg-background px-3 text-sm"
-                        value={subscriptionAccountId}
-                        onChange={(event) => {
-                          setSubscriptionAccountId(event.target.value)
-                          setResources([])
-                          setResourceId("")
-                          setSelectedEvents([])
-                        }}
-                      >
-                        <option value="">{t("subscriptions.selectAccount")}</option>
-                        {accounts.map((account) => (
-                          <option key={account.id} value={account.id}>
-                            {account.label}
-                          </option>
-                        ))}
-                      </NativeSelect>
-                      {resourceKind && (
-                        <>
-                          <div className="flex gap-2">
-                            <Input
-                              aria-label={t("subscriptions.searchResources")}
-                              placeholder={t("subscriptions.searchResources")}
-                              value={resourceSearch}
-                              onChange={(event) => setResourceSearch(event.target.value)}
-                            />
-                            <Button type="button" variant="outline" onClick={() => loadResources()}>
-                              {t("subscriptions.discover")}
-                            </Button>
-                          </div>
-                          <NativeSelect
-                            aria-label={t("subscriptions.repository")}
-                            className="h-9 rounded-md border bg-background px-3 text-sm"
-                            value={resourceId}
-                            onChange={(event) => setResourceId(event.target.value)}
-                          >
-                            <option value="">{t("subscriptions.allResources")}</option>
-                            {resources.map((resource) => (
-                              <option key={resource.id} value={resource.id}>
-                                {resource.name}
-                              </option>
-                            ))}
-                          </NativeSelect>
-                          {resourceCursor && (
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              onClick={() => loadResources(resourceCursor)}
-                            >
-                              {t("subscriptions.loadMore")}
-                            </Button>
-                          )}
-                        </>
-                      )}
-                      {subscriptionEntry ? (
-                        <fieldset className="grid gap-2">
-                          <legend className="text-sm font-medium">
-                            {t("subscriptions.events")}
-                          </legend>
-                          {(subscriptionEntry?.definition.eventTypes ?? []).map((eventType) => {
-                            const translation =
-                              subscriptionEntry?.pluginId === "github-delivery"
-                                ? GITHUB_EVENT_TRANSLATIONS[
-                                    eventType.id as keyof typeof GITHUB_EVENT_TRANSLATIONS
-                                  ]
-                                : undefined
-                            return (
-                              <Label
-                                key={eventType.id}
-                                className="flex items-center gap-2 font-normal"
-                              >
-                                <Checkbox
-                                  checked={selectedEvents.includes(eventType.id)}
-                                  onCheckedChange={(checked) =>
-                                    setSelectedEvents((current) =>
-                                      checked === true
-                                        ? [...new Set([...current, eventType.id])]
-                                        : current.filter((id) => id !== eventType.id)
-                                    )
-                                  }
-                                />
-                                <span>{translation ? t(translation) : eventType.label}</span>
-                              </Label>
-                            )
-                          })}
-                        </fieldset>
-                      ) : null}
-                      {(subscriptionEntry?.definition.inboxProjections?.length ?? 0) > 0 && (
-                        <>
-                          <Label className="flex items-center gap-2 font-normal">
-                            <Checkbox
-                              checked={inboxEnabled}
-                              onCheckedChange={(checked) => setInboxEnabled(checked === true)}
-                            />
-                            <span>{t("subscriptions.deliverToInbox")}</span>
-                          </Label>
-                          {inboxEnabled && (
-                            <NativeSelect
-                              aria-label={t("subscriptions.projection")}
-                              className="h-9 rounded-md border bg-background px-3 text-sm"
-                              value={projectionId}
-                              onChange={(event) => setProjectionId(event.target.value)}
-                            >
-                              <option value="">{t("subscriptions.selectProjection")}</option>
-                              {subscriptionEntry?.definition.inboxProjections?.map((projection) => {
-                                const translation =
-                                  subscriptionEntry.pluginId === "github-delivery"
-                                    ? GITHUB_PROJECTION_TRANSLATIONS[
-                                        projection.id as keyof typeof GITHUB_PROJECTION_TRANSLATIONS
-                                      ]
-                                    : undefined
-                                return (
-                                  <option key={projection.id} value={projection.id}>
-                                    {translation ? t(translation) : projection.label}
-                                  </option>
-                                )
-                              })}
-                            </NativeSelect>
-                          )}
-                        </>
-                      )}
-                      {subscriptionEntry?.definition.ingress && (
-                        <>
-                          <Input
-                            type="password"
-                            aria-label={t("subscriptions.ingressSecret")}
-                            placeholder={t("subscriptions.ingressSecret")}
-                            value={ingressSecret}
-                            onChange={(event) => setIngressSecret(event.target.value)}
-                          />
-                          <div className="grid gap-1">
-                            <Input
-                              aria-label={t("subscriptions.publicBaseUrl")}
-                              placeholder={
-                                subscriptionAccount?.ingressEndpoint?.publicBaseUrl ??
-                                t("subscriptions.publicBaseUrlPlaceholder")
-                              }
-                              value={publicBaseUrl}
-                              onChange={(event) => setPublicBaseUrl(event.target.value)}
-                            />
-                            <p className="text-xs text-muted-foreground">
-                              {subscriptionAccount?.providerId === "github-pat"
-                                ? t("subscriptions.publicBaseUrlHintPat")
-                                : t("subscriptions.publicBaseUrlHint")}
-                            </p>
-                          </div>
-                        </>
-                      )}
-                      <Button
-                        type="submit"
-                        className="justify-self-start"
-                        disabled={busy || !platformSupported}
-                      >
-                        {t("subscriptions.add")}
-                      </Button>
-                    </fieldset>
-                  </form>
+                  <IntegrationSubscriptionForm
+                    accounts={accounts}
+                    account={subscriptionAccount}
+                    onAccountChange={setSubscriptionAccountId}
+                    entry={subscriptionAccount && entryOf(subscriptionAccount)}
+                    runsHere={platformSupported}
+                    eventLabel={eventLabel}
+                    inboxViewLabel={inboxViewLabel}
+                  />
                 )}
-                {subscriptions
-                  .filter(
+                <IntegrationSubscriptionList
+                  subscriptions={subscriptions.filter(
                     (subscription) =>
-                      !subscriptionAccountId || subscription.accountId === subscriptionAccountId
-                  )
-                  .map((subscription) => (
-                    <div
-                      key={subscription.id}
-                      className="flex items-center justify-between rounded border p-3"
-                    >
-                      <div className="text-xs">
-                        <p className="font-medium">{subscription.eventTypes.join(", ")}</p>
-                        <p className="text-muted-foreground">
-                          {subscription.resourceId || t("subscriptions.allResources")}
-                        </p>
-                        {subscription.disabledByProvider && (
-                          <p className="text-destructive">
-                            {t("subscriptions.disabledByProvider")}
-                          </p>
-                        )}
-                      </div>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() =>
-                          deleteIntegrationSubscription(subscription.pluginId, subscription.id)
-                        }
-                      >
-                        {t("remove")}
-                      </Button>
-                    </div>
-                  ))}
-                <div className="space-y-2">
-                  <p className="text-sm font-medium">{t("subscriptions.failedDeliveries")}</p>
-                  {deadletters.map((delivery) => (
-                    <div
-                      key={`${delivery.routeId}:${delivery.deliveryId}`}
-                      className="flex items-center justify-between text-xs"
-                    >
-                      <span>
-                        {delivery.deliveryId} · {delivery.attempts}
-                      </span>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={async () => {
-                          if (!subscriptionAccount) return
-                          await requeueIntegrationIngressDeadletter(
-                            subscriptionAccount.pluginId,
-                            subscriptionAccount.id,
-                            delivery.routeId,
-                            delivery.deliveryId
-                          )
-                          setDeadletters(
-                            await listIntegrationIngressDeadletters(
-                              subscriptionAccount.pluginId,
-                              subscriptionAccount.id
-                            )
-                          )
-                        }}
-                      >
-                        {t("subscriptions.requeue")}
-                      </Button>
-                    </div>
-                  ))}
-                  {deadletters.length === 0 && (
-                    <p className="text-xs text-muted-foreground">
-                      {t("subscriptions.noFailedDeliveries")}
-                    </p>
+                      !subscriptionAccount || subscription.accountId === subscriptionAccount.id
                   )}
-                </div>
+                  accounts={accounts}
+                  eventLabel={(row, eventType) => eventLabel(entryOf(row), eventType)}
+                />
+                <IngressDeadLetters account={subscriptionAccount} />
               </div>
             </SettingsBlock>
+
+            <FailedEventDeliveries
+              accounts={accounts}
+              canRetry={platformSupported}
+              eventLabel={(event) => eventLabel(entryOf(event), event.eventType)}
+              inboxViewLabel={(event, viewId) => inboxViewLabel(entryOf(event), viewId)}
+            />
+
+            <EventRecipientsPreview
+              accounts={accounts}
+              eventLabel={(event) => eventLabel(entryOf(event), event.eventType)}
+              inboxViewLabel={(event, viewId) => inboxViewLabel(entryOf(event), viewId)}
+            />
 
             <SettingsBlock
               icon={<ShieldCheckIcon />}
@@ -1217,45 +838,11 @@ export function IntegrationsHub() {
               headingLevel={2}
               contentClassName="space-y-2"
             >
-              {jobs.map((job) => (
-                <div key={job.id} className="flex items-center justify-between rounded border p-3">
-                  <div className="text-xs">
-                    <p className="font-medium">{job.actionId}</p>
-                    <p className="text-muted-foreground">
-                      {t(`status.${job.status}`)} · {t(`risk.${job.risk}`)}
-                    </p>
-                    {job.status === "awaiting_approval" && job.outbound?.held && (
-                      <p className="text-muted-foreground">{t("approvals.heldByOutbound")}</p>
-                    )}
-                    {job.remoteOutcome === "unknown" && (
-                      <p role="alert" className="text-amber-600 dark:text-amber-400">
-                        {t("approvals.remoteOutcomeUnknown")}
-                      </p>
-                    )}
-                  </div>
-                  <div className="flex gap-2">
-                    {job.status === "awaiting_approval" && (
-                      <Button
-                        size="sm"
-                        onClick={() => approveIntegrationActionJob(job.id, { actor: "person" })}
-                      >
-                        {t("approvals.approve")}
-                      </Button>
-                    )}
-                    {!["succeeded", "failed", "deadlettered", "cancelled"].includes(job.status) && (
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() => cancelIntegrationActionJob(job.id, { actor: "person" })}
-                      >
-                        {t("approvals.cancel")}
-                      </Button>
-                    )}
-                  </div>
-                </div>
-              ))}
-              {jobs.length === 0 && (
-                <p className="text-sm text-muted-foreground">{t("approvals.empty")}</p>
+              <IntegrationActionJobList jobs={jobs} accounts={accounts} entries={entries} />
+              {showMoreFinishedJobs && (
+                <Button size="sm" variant="ghost" onClick={showMoreFinishedJobs}>
+                  {t("showMore")}
+                </Button>
               )}
             </SettingsBlock>
 
@@ -1265,14 +852,15 @@ export function IntegrationsHub() {
               headingLevel={2}
               contentClassName="space-y-2"
             >
-              {audit.slice(0, 100).map((entry) => (
+              {audit.map((entry) => (
                 <div
                   key={entry.id}
                   className="grid grid-cols-[1fr_auto] gap-3 border-b py-2 text-xs"
                 >
                   <span>{entry.kind}</span>
                   <span className="text-muted-foreground">
-                    {entry.outcome} · {new Date(entry.createdAt).toLocaleString()}
+                    {t(`audit.outcome.${entry.outcome}`)} ·{" "}
+                    {new Date(entry.createdAt).toLocaleString()}
                   </span>
                 </div>
               ))}

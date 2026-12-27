@@ -81,6 +81,8 @@ Every write transaction of a disk store checks that the process still owns it, b
 
 The integration spool shares the workflow mirror database path. Companion AppStore and SecurityStore can also share a file. Count owners and files separately; changing connection settings can affect another owner. WAL does not make operations parallel when callers still share one connection mutex.
 
+The integration spool drops its own dead letters: after 30 days, and beyond the newest 1,000 of one route. The integrations page states both numbers. Until then a person can try a dead letter again, unless its stored content is gone.
+
 External agent-session, CCSwitch, and browser-cookie imports read databases owned by other applications. They are outside Cognia's write/retention authority.
 
 Native vector Tauri commands dispatch database initialization, SQLite work, mutex waits and filesystem metadata through a blocking worker. Cloned `VectorState` values share the same lazy store and reset lock. This protects the async executor; it does not parallelize the underlying connection or change search results. Already-started work continues if its caller cancels the wait.

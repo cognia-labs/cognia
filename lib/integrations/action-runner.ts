@@ -11,7 +11,11 @@ import {
   runPersonalEgressOperation,
   PersonalEgressDeniedError,
 } from "@/lib/execution/personal-egress"
-import { copyPersonalOperation, personalOperationSources } from "@/lib/execution/personal-operation"
+import {
+  bindPersonalOperationSources,
+  copyPersonalOperation,
+  personalOperationSources,
+} from "@/lib/execution/personal-operation"
 import * as personalSinkHost from "@/lib/execution/personal-sink"
 import {
   createPluginCredentialAccess,
@@ -26,7 +30,11 @@ import {
   startToolExecutionRun,
   finishToolExecutionRun,
 } from "@/lib/execution/acting-authority"
-import { assertPersonalSink, explicitHostPersonalSinkContext } from "@/lib/execution/personal-sink"
+import {
+  assertPersonalSink,
+  explicitHostPersonalSinkContext,
+  type PersonalSinkContext,
+} from "@/lib/execution/personal-sink"
 import {
   isIntegrationActionJobTerminal,
   reconcileIntegrationJobExecutions,
@@ -72,7 +80,8 @@ import {
   findIntegrationActionJobByIdempotencyKey,
   getIntegrationAccount,
   getIntegrationActionJob,
-  listRunnableIntegrationActionJobs,
+  listDueIntegrationActionJobIds,
+  listIntegrationActionJobAccounts,
   updateIntegrationAccount,
   updateIntegrationActionJob,
 } from "@/lib/db/integrations"
@@ -115,6 +124,8 @@ import {
   type IntegrationReceipt,
   type IntegrationWriteDecision,
 } from "@/lib/policy/action-review/plan-integration"
+import { createActionDrain } from "./action-drain"
+import { looksUpEarlierWrite } from "./github-write-lookup"
 import { pushHeldIntegrationJob, withdrawHeldIntegrationJob } from "./outbound-hold"
 import { isIntegrationRuntimeOwner } from "./runtime-owner"
 
@@ -735,6 +746,9 @@ export type VerifiedBotAccount = {
   binding?: { pluginId: string; ref: IntegrationBotBindingRef }
 }
 
+/** What the Host itself saw of one write: that it left, then the status that came back. */
+type RemoteWriteProgress = "dispatched" | { status: number }
+
 type AuthenticatedRequestExecutor = <T>(
   pluginId: string,
   connectorAccountId: string,
@@ -748,6 +762,8 @@ type AuthenticatedRequestExecutor = <T>(
     operation?: RequestOperation
     connectionRef?: AuthConnectionRef
     credentialContext?: PersonalCredentialContext
+    hostBound?: boolean
+    onRemoteWrite?: (progress: RemoteWriteProgress) => void
     verifiedBotAccount?: VerifiedBotAccount
   }
 ) => Promise<{ status: number; headers: Record<string, string>; data: T }>
@@ -764,6 +780,17 @@ const BOT_SERVICE_ROOT = "execution:integration-bot:"
 const runningControllers = new Map<string, AbortController>()
 const runningPerAccount = new Map<string, number>()
 const MAX_ACCOUNT_CONCURRENCY = 4
+const actionDrain = createActionDrain(
+  {
+    dueIds: () => listDueIntegrationActionJobIds(),
+    accountsOf: listIntegrationActionJobAccounts,
+    run: (jobId) => runIntegrationActionJob(jobId),
+    running: (accountId) => runningPerAccount.get(accountId) ?? 0,
+    onError: (jobId, error) =>
+      loggers.plugin.error("Integration action job could not be run", { jobId, error }),
+  },
+  { total: 16, perAccount: MAX_ACCOUNT_CONCURRENCY, page: 100 }
+)
 const claimOwner = crypto.randomUUID()
 let requestOverride: AuthenticatedRequestExecutor | undefined
 let githubIssueLoopExecutor: IntegrationActionHandler = runGithubIssueLoop
@@ -829,6 +856,22 @@ function integrationErrorDetail(error: unknown): Record<string, unknown> {
   }
 }
 
+function trackWrite(writes: (number | undefined)[]): (progress: RemoteWriteProgress) => void {
+  let index = -1
+  return (progress) => {
+    if (progress === "dispatched") index = writes.push(undefined) - 1
+    else writes[index] = progress.status
+  }
+}
+
+/**
+ * The service answered that it did not apply the write. A 408 or a 5xx can
+ * come after it did; a 2xx whose body was lost certainly did.
+ */
+function isRefusal(status: number | undefined): boolean {
+  return status !== undefined && status >= 400 && status < 500 && status !== 408
+}
+
 /** Builtin Issue Loop only: raw git credentials obey the same job admission as HTTP. */
 export async function assertIntegrationJobCredential(
   jobId: string,
@@ -886,13 +929,17 @@ async function defaultAuthenticatedRequest<T>(
     beforeSend?: () => Promise<void>
     operation?: RequestOperation
     credentialContext?: PersonalCredentialContext
+    hostBound?: boolean
+    onRemoteWrite?: (progress: RemoteWriteProgress) => void
     verifiedBotAccount?: VerifiedBotAccount
   } = {}
 ): Promise<{ status: number; headers: Record<string, string>; data: T }> {
-  const credentialContext = restrictPluginCredentialContext(
-    "credentialContext" in init ? init.credentialContext : pluginExecutionContext(pluginId),
-    pluginExecutionContext(pluginId)
-  )
+  const credentialContext = init.hostBound
+    ? init.credentialContext
+    : restrictPluginCredentialContext(
+        "credentialContext" in init ? init.credentialContext : pluginExecutionContext(pluginId),
+        pluginExecutionContext(pluginId)
+      )
   const account = await getIntegrationAccount(pluginId, connectorAccountId)
   if (!account) throw new Error(`Integration account "${connectorAccountId}" is disabled`)
   if (init.connectionRef !== undefined && account.connectionId !== init.connectionRef)
@@ -1067,6 +1114,7 @@ async function defaultAuthenticatedRequest<T>(
     headers.get(requestAuth.type === "bearer" ? "authorization" : requestAuth.name) ?? "",
   ])
   return mask.dispatch(async () => {
+    init.onRemoteWrite?.("dispatched")
     const response = await proxyFetch(url, {
       method: init.method,
       headers,
@@ -1076,6 +1124,7 @@ async function defaultAuthenticatedRequest<T>(
       blockPrivateHosts: !deployment,
       maxResponseBytes: MAX_INTEGRATION_RESPONSE_BYTES,
     })
+    init.onRemoteWrite?.({ status: response.status })
     // Fence before parsing, and after body consumption: either may await the network.
     if (connection)
       await authorizeAccountConnection(
@@ -1137,16 +1186,76 @@ async function defaultAuthenticatedRequest<T>(
   })
 }
 
-function integrationRequestSinkContext(context: PersonalCredentialContext | undefined) {
-  if (context === undefined) return explicitHostPersonalSinkContext("background-service")
-  // A direct UI dispatch carries only the Host's opaque proof. Never let that
-  // proof replace run, session, or other producer provenance (even an empty run id).
-  if (
+/**
+ * A direct UI dispatch carries only the Host's opaque proof. Never let that
+ * proof replace run, session, or other producer provenance (even an empty run id).
+ */
+function isDirectUiDispatch(context: PersonalCredentialContext): boolean {
+  return (
     context.localAuthorization === LOCAL_PERSON_RUN &&
     Object.keys(context).every((key) => key === "localAuthorization") &&
     !personalOperationSources(context)
   )
-    return explicitHostPersonalSinkContext("typed-send")
+}
+
+/**
+ * The context of a request the Host already tied to one invocation: a running
+ * job's own handler context, or a Bot run named by a verified binding.
+ *
+ * Without async-local storage the ambient plugin context turns ambiguous as
+ * soon as the plugin has a second invocation open, which used to withhold both
+ * of two concurrent jobs or Bot runs. Authority here stays `own`; every other
+ * open invocation is kept as a content source, so one that is marked or
+ * unverified still withholds the request.
+ */
+function hostBoundRequestContext(
+  handlerPluginId: string,
+  own: PersonalCredentialContext,
+  captured?: PersonalCredentialContext
+): PersonalCredentialContext {
+  const open = [captured, pluginExecutionContext(handlerPluginId)].filter(
+    (context) => context !== undefined
+  )
+  const sources = open.flatMap(
+    (context) => (personalOperationSources(context) as PersonalCredentialContext[]) ?? [context]
+  )
+  const bound = copyPersonalOperation(
+    sources.find((source) => source.executionRunId === own.executionRunId) ?? own,
+    {
+      ...own,
+      ...(open.some((context) => context.externalEngine) ? { externalEngine: true } : {}),
+      ...(open.some((context) => context.personalEgressBlocked)
+        ? { personalEgressBlocked: true as const }
+        : {}),
+    }
+  )
+  return sources.every(
+    (source) =>
+      source.executionRunId === own.executionRunId &&
+      source.localAuthorization === own.localAuthorization
+  )
+    ? bound
+    : bindPersonalOperationSources(
+        bound,
+        [own, ...sources].map((source) =>
+          isDirectUiDispatch(source) ? explicitHostPersonalSinkContext("typed-send") : source
+        )
+      )
+}
+
+function integrationRequestSinkContext(
+  context: PersonalCredentialContext | undefined,
+  hostBound = false
+): PersonalSinkContext {
+  if (context === undefined) return explicitHostPersonalSinkContext("background-service")
+  const producers = hostBound ? personalOperationSources(context) : undefined
+  if (producers)
+    return {
+      personalSources: producers.map((producer) =>
+        integrationRequestSinkContext(producer as PersonalCredentialContext, true)
+      ),
+    }
+  if (isDirectUiDispatch(context)) return explicitHostPersonalSinkContext("typed-send")
   return personalSinkHost.personalSinkContextForRun(context, "lib/integrations/action-runner.ts")
 }
 
@@ -1163,12 +1272,15 @@ async function authenticatedRequest<T>(
     beforeSend?: () => Promise<void>
     operation?: RequestOperation
     credentialContext?: PersonalCredentialContext
+    /** See {@link hostBoundRequestContext}. */
+    hostBound?: boolean
+    onRemoteWrite?: (progress: RemoteWriteProgress) => void
     verifiedBotAccount?: VerifiedBotAccount
   }
 ): Promise<{ status: number; headers: Record<string, string>; data: T }> {
   if (!READ_METHODS.has((init?.method ?? "GET").toUpperCase())) {
     await assertPersonalSink(
-      integrationRequestSinkContext(init?.credentialContext),
+      integrationRequestSinkContext(init?.credentialContext, init?.hostBound),
       { kind: "unknown", label: "integration HTTP write" },
       { method: init?.method ?? "GET", headers: init?.headers, body: init?.body },
       input
@@ -1198,7 +1310,10 @@ async function authenticatedRequest<T>(
       await init?.beforeSend?.()
       if (init?.signal?.aborted) throw new Error("Action cancelled or timed out")
       await assertPersonalEgress(boundInit.credentialContext ?? {})
-      return requestOverride<T>(pluginId, connectorAccountId, input, boundInit)
+      init?.onRemoteWrite?.("dispatched")
+      const response = await requestOverride<T>(pluginId, connectorAccountId, input, boundInit)
+      init?.onRemoteWrite?.({ status: response.status })
+      return response
     }
     return defaultAuthenticatedRequest<T>(pluginId, connectorAccountId, input, boundInit)
   })
@@ -1223,14 +1338,34 @@ export async function authenticatedIntegrationRequest<T>(
     signal?: AbortSignal
   },
   credentialContext?: PersonalCredentialContext,
-  verifiedBotAccount?: VerifiedBotAccount
+  verifiedBotAccount?: VerifiedBotAccount,
+  /** The Host opened this read through a resource or health provider. */
+  providerRead = false
 ): Promise<{ status: number; headers: Record<string, string>; data: T }> {
   // An explicitly supplied undefined context records an outside-run entry.
   // Preserve it across awaits instead of borrowing a later plugin invocation.
-  const captured = restrictPluginCredentialContext(
-    arguments.length >= 5 ? credentialContext : pluginExecutionContext(pluginId),
-    pluginExecutionContext(pluginId)
-  )
+  // A binding names one Bot run the Host has verified, and a provider read is
+  // opened by the Host itself, so another open invocation of the same plugin
+  // does not make either one's origin ambiguous.
+  const binding = verifiedBotAccount?.binding
+  const handlerPluginId = providerRead ? pluginId : (binding?.pluginId ?? pluginId)
+  const hostBound = binding
+    ? (credentialContext ?? pluginExecutionContext(handlerPluginId)) !== undefined
+    : providerRead &&
+      credentialContext !== undefined &&
+      !personalOperationSources(credentialContext)
+  const captured = hostBound
+    ? hostBoundRequestContext(
+        handlerPluginId,
+        binding && !credentialContext?.executionRunId
+          ? { executionRunId: binding.ref.runId }
+          : credentialContext!,
+        credentialContext
+      )
+    : restrictPluginCredentialContext(
+        arguments.length >= 5 ? credentialContext : pluginExecutionContext(pluginId),
+        pluginExecutionContext(pluginId)
+      )
   // Snapshot public fields before any await. Runtime callers cannot supply
   // the Host-only action operation or change the method after write planning.
   const request = init
@@ -1246,7 +1381,7 @@ export async function authenticatedIntegrationRequest<T>(
   // ADR-0243: every raw integration request (including GET) checks the personal
   // sink before account lookup, credential access, or fetch so tainted runs
   // cannot exfiltrate content via query parameters, headers, or path segments.
-  const sinkContext = integrationRequestSinkContext(captured)
+  const sinkContext = integrationRequestSinkContext(captured, hostBound)
   await assertPersonalSink(
     sinkContext,
     { kind: "unknown", label: "raw integration HTTP request" },
@@ -1277,6 +1412,7 @@ export async function authenticatedIntegrationRequest<T>(
   return authenticatedRequest<T>(pluginId, connectorAccountId, input, {
     ...request,
     credentialContext: captured,
+    ...(hostBound ? { hostBound } : {}),
     verifiedBotAccount,
   })
 }
@@ -1818,6 +1954,7 @@ export async function runIntegrationActionJob(
     const remaining = (runningPerAccount.get(integrationAccountId) ?? 1) - 1
     if (remaining > 0) runningPerAccount.set(integrationAccountId, remaining)
     else runningPerAccount.delete(integrationAccountId)
+    actionDrain.slotFreed()
   }
   const registered = getRegisteredIntegration(candidate.pluginId, candidate.integrationId)
   const action = registered?.definition.actions.find((entry) => entry.id === candidate.actionId)
@@ -1826,6 +1963,7 @@ export async function runIntegrationActionJob(
     claimedJob = await claimIntegrationActionJob(jobId, {
       owner: claimOwner,
       leaseMs: (action?.timeoutMs ?? 30_000) + 5_000,
+      looksUpEarlierWrite,
     })
   } catch (error) {
     releaseSlot()
@@ -1893,6 +2031,9 @@ export async function runIntegrationActionJob(
     action?.timeoutMs ?? 30_000
   )
   const attempts = job.attempts
+  // Every write this attempt sent, by the status that came back; `undefined`
+  // while no readable answer proves what the service did with it.
+  const writes: (number | undefined)[] = []
   try {
     let approvedHeadSha: string | undefined
     if (job.botBinding) {
@@ -2052,7 +2193,9 @@ export async function runIntegrationActionJob(
         if (controller.signal.aborted) throw new Error("Action cancelled or timed out")
         return authenticatedRequest(job.pluginId, job.accountId, input, {
           ...init,
-          credentialContext: pluginExecutionContext(job.pluginId) ?? jobCredentialContext(job.id),
+          credentialContext: hostBoundRequestContext(job.pluginId, jobCredentialContext(job.id)),
+          hostBound: true,
+          ...(READ_METHODS.has(method) ? {} : { onRemoteWrite: trackWrite(writes) }),
           verifiedBotAccount,
           signal: controller.signal,
           beforeSend: async () => {
@@ -2104,6 +2247,7 @@ export async function runIntegrationActionJob(
         output,
         error: undefined,
         nextAttemptAt: undefined,
+        remoteOutcome: undefined,
       },
       {
         ...condition,
@@ -2123,6 +2267,13 @@ export async function runIntegrationActionJob(
       return cancelClaim("Action cancelled or timed out")
     }
     const message = error instanceof Error ? error.message : String(error)
+    const refused = writes.length > 0 && writes.every(isRefusal)
+    // An earlier attempt's unknown write stays unknown until a lookup settles it.
+    const unknown = !refused && (writes.length > 0 || job.remoteOutcome === "unknown")
+    const writeStartedAt = unknown
+      ? ((await getIntegrationActionJob(jobId))?.remoteWriteStartedAt ??
+        candidate.remoteWriteStartedAt)
+      : null
     const retryable =
       !(error instanceof PersonalEgressDeniedError) &&
       !personalSinkHost.isPersonalSinkWithheldError(error) &&
@@ -2132,7 +2283,8 @@ export async function runIntegrationActionJob(
       !(error instanceof ConnectionUnavailableError) &&
       !(error instanceof ConnectionRevisionChanged) &&
       action?.idempotency !== "none" &&
-      attempts < job.maxAttempts
+      attempts < job.maxAttempts &&
+      (!unknown || looksUpEarlierWrite({ ...job, remoteWriteStartedAt: writeStartedAt }))
     const nextAttemptAt = retryable
       ? new Date(Date.now() + retryDelayMs(error, attempts)).toISOString()
       : undefined
@@ -2142,6 +2294,8 @@ export async function runIntegrationActionJob(
         status: retryable ? "retry_wait" : attempts >= job.maxAttempts ? "deadlettered" : "failed",
         error: message,
         nextAttemptAt,
+        remoteWriteStartedAt: writeStartedAt,
+        remoteOutcome: unknown ? "unknown" : undefined,
       },
       {
         ...condition,
@@ -2157,6 +2311,7 @@ export async function runIntegrationActionJob(
             retryable,
             error: message,
             nextRetryAt: nextAttemptAt,
+            ...(unknown ? { remoteOutcome: "unknown" } : {}),
             ...integrationErrorDetail(error),
           },
         },
@@ -2172,11 +2327,11 @@ export async function runIntegrationActionJob(
   }
 }
 
-export async function drainIntegrationActionJobs(): Promise<IntegrationActionJob[]> {
+/** Runs every job that is due and resolves with their ids once they settled. */
+export async function drainIntegrationActionJobs(): Promise<string[]> {
   if (!(await isIntegrationRuntimeOwner())) return []
   await reconcileIntegrationJobExecutions()
-  const jobs = await listRunnableIntegrationActionJobs()
-  return Promise.all(jobs.map((job) => runIntegrationActionJob(job.id)))
+  return actionDrain.drain()
 }
 
 /**

@@ -31,6 +31,7 @@ import { centralRetentionExecutorIds, policyForTable } from "@/lib/data-governan
 import { pruneWorkflowRunHistoryTiered } from "@/lib/workflow/runs/run-retention"
 import { pruneOnlineEvalData } from "@/lib/db/eval-online"
 import { pruneMemoryGovernanceData } from "@/lib/db/memory-governance"
+import { pruneIntegrationEvents } from "@/lib/db/integrations"
 import { pruneRetrievalControlData } from "@/lib/db/retrieval-control"
 import { pruneSettledVideoJobs } from "@/lib/db/media-generation-jobs"
 import { purgeOrphanedSessionSideChats } from "@/lib/db/session-aside-orphans"
@@ -394,12 +395,8 @@ export async function pruneRuntimeEventTables(now: number = Date.now()): Promise
     .below(cutoffFor("a2uiEventHistory", 30))
     .delete()
 
-  // 5. integrationEvents (indexed `receivedAt`; spare rows awaiting projection)
-  removed += await db.integrationEvents
-    .where("receivedAt")
-    .below(cutoffFor("integrationEvents", 30))
-    .filter((row) => row.projectionState !== "pending")
-    .delete()
+  // 5. integrationEvents (what is still owed or can be retried stays)
+  removed += await pruneIntegrationEvents(now)
 
   // 6. scheduledTaskRuns (indexed ISO string `startedAt`; spare active/queued)
   const taskRunCutoffIso = new Date(cutoffFor("scheduledTaskRuns", 60)).toISOString()

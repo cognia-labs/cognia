@@ -233,28 +233,19 @@ describe("pruneRetainedTables", () => {
       { id: "a2-old", surfaceId: "s1", timestamp: now - 40 * MS_PER_DAY } as never,
       { id: "a2-new", surfaceId: "s1", timestamp: now - 5 * MS_PER_DAY } as never,
     ])
+    const integrationEvent = (id: string, day: number, projectionState: string, dueIn?: number) =>
+      ({
+        id,
+        accountId: "a",
+        receivedAt: new Date(now - day * MS_PER_DAY).toISOString(),
+        projectionState,
+        ...(dueIn !== undefined ? { projectionDueAt: now + dueIn * MS_PER_DAY } : {}),
+      }) as never
     await db.integrationEvents.bulkPut([
-      {
-        id: "ie-old",
-        accountId: "a",
-        deliveryId: "d1",
-        receivedAt: now - 40 * MS_PER_DAY,
-        projectionState: "done",
-      } as never,
-      {
-        id: "ie-pending",
-        accountId: "a",
-        deliveryId: "d2",
-        receivedAt: now - 40 * MS_PER_DAY,
-        projectionState: "pending",
-      } as never,
-      {
-        id: "ie-new",
-        accountId: "a",
-        deliveryId: "d3",
-        receivedAt: now - 5 * MS_PER_DAY,
-        projectionState: "done",
-      } as never,
+      integrationEvent("ie-old", 40, "complete"),
+      integrationEvent("ie-pending", 40, "pending", 0),
+      integrationEvent("ie-retryable", 40, "deadletter", 5),
+      integrationEvent("ie-new", 5, "complete"),
     ])
     await db.scheduledTaskRuns.bulkPut([
       {
@@ -287,6 +278,7 @@ describe("pruneRetainedTables", () => {
     expect((await db.integrationEvents.toArray()).map((r) => r.id).sort()).toEqual([
       "ie-new",
       "ie-pending",
+      "ie-retryable",
     ])
     expect((await db.scheduledTaskRuns.toArray()).map((r) => r.id).sort()).toEqual([
       "str-new",

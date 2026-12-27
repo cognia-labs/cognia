@@ -62,6 +62,7 @@ async function seed(pluginId: string) {
   await getDb().integrationEvents.put({
     schemaVersion: 1,
     id: pluginId,
+    eventId: pluginId,
     pluginId,
     integrationId: "items",
     accountId: account.id,

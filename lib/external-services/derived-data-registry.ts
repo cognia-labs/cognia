@@ -9,6 +9,7 @@ import type { AuthConnectionRef } from "@cognia/plugin-contract/types/plugin/plu
 import Dexie from "dexie"
 import { captureDatabaseScope, getDb, type CogniaDB } from "@/lib/db/schema"
 import { withNamedLock } from "@/lib/locks/named-lock"
+import type { IntegrationAccountRow } from "@/lib/db/integration-types"
 import type { ExternalSyncTarget } from "./sync/types"
 import type { GithubMirrorSyncOwnership } from "@/lib/issues/github-sync"
 
@@ -27,6 +28,14 @@ export type DerivedDataTarget =
   | { kind: "connection"; ref: AuthConnectionRef }
   | { kind: "consumer"; ref: AuthConnectionRef; consumerPluginId: string }
   | { kind: "plugin-data"; pluginId: string }
+  /**
+   * One integration account a person or its plugin removes. Its events, queue
+   * and audit go; what belongs to the connection or the plugin stays.
+   */
+  | { kind: "integration-account"; pluginId: string; accountId: string }
+
+/** The targets that also own synchronized copies, which one account does not. */
+type ConnectionDataTarget = Exclude<DerivedDataTarget, { kind: "integration-account" }>
 
 /** Outcome of running all registered derived-data purgers for a target. */
 export interface DerivedDataPurgeReport {
@@ -89,7 +98,14 @@ export async function purgeDerivedData(target: DerivedDataTarget): Promise<Deriv
 export function listDerivedDataAccounts(
   target: DerivedDataTarget,
   database: PurgeDatabase = getDb
-) {
+): Promise<IntegrationAccountRow[]> {
+  if (target.kind === "integration-account") {
+    return database()
+      .integrationAccounts.where("id")
+      .equals(target.accountId)
+      .filter((account) => account.pluginId === target.pluginId)
+      .toArray()
+  }
   return database()
     .integrationAccounts.filter((account) =>
       target.kind === "plugin-data"
@@ -112,19 +128,23 @@ registerDerivedDataPurger({
   id: "integration-ingress",
   async purge(target, database) {
     const { unregisterIngress } = await import("@/lib/integrations/ingress-client")
-    const { getIntegrationIngressEndpoint } = await import("@/lib/db/integrations")
     const { createKeyringStore } = await import("@/lib/credentials/keyring-store")
-    // Retain endpoint metadata until cleanup succeeds, including legacy routes.
-    // Unregister with purge deletes the whole route, not the latest-500 window.
-    for (const account of await listDerivedDataAccounts(target, database)) {
-      const endpoint =
-        account.ingressEndpoint ??
-        (await getIntegrationIngressEndpoint(account.pluginId, account.id))
-      if (endpoint) {
-        database()
-        await unregisterIngress(endpoint, { purge: true })
-        await createKeyringStore("integration-ingress").delete(endpoint.secretHandle)
-      }
+    // The endpoint stays on the account until cleanup succeeds, for a retry.
+    const accounts = await listDerivedDataAccounts(target, database)
+    const leaving = new Set(accounts.map((account) => account.id))
+    for (const { ingressEndpoint: endpoint } of accounts) {
+      if (!endpoint) continue
+      // Accounts can share one endpoint. It goes with the last of them.
+      const shared = await database()
+        .integrationAccounts.filter(
+          (other) =>
+            !leaving.has(other.id) && other.ingressEndpoint?.routeId === endpoint.routeId
+        )
+        .count()
+      if (shared > 0) continue
+      database()
+      await unregisterIngress(endpoint, { purge: true })
+      await createKeyringStore("integration-ingress").delete(endpoint.secretHandle)
     }
   },
 })
@@ -145,7 +165,7 @@ registerDerivedDataPurger({
 })
 
 async function purgeExternalSync(
-  target: DerivedDataTarget,
+  target: ConnectionDataTarget,
   database: PurgeDatabase,
   mirrorOnly = false
 ) {
@@ -252,12 +272,15 @@ async function purgeExternalSync(
 
 registerDerivedDataPurger({
   id: "external-sync",
-  purge: (target, database) => purgeExternalSync(target, database),
+  purge: async (target, database) => {
+    if (target.kind !== "integration-account") await purgeExternalSync(target, database)
+  },
 })
 
 registerDerivedDataPurger({
   id: "github-issue-mirror",
   async purge(target, database) {
+    if (target.kind === "integration-account") return
     await database().integrationAudit.put({
       id: `github-mirror-purge:${JSON.stringify(target)}`,
       pluginId: target.kind === "plugin-data" ? target.pluginId : "__host__",

@@ -24,8 +24,14 @@ const installIntegrationIngressRuntime = jest.fn()
 const disposeGithubAuth = jest.fn()
 const registerGithubIntegrationAuthProviders: jest.Mock = jest.fn(() => disposeGithubAuth)
 const reconcileGithubAppDeliveries = jest.fn()
+const finishGithubWebhookChanges = jest.fn()
 const recoverIntegrationEventProjections = jest.fn()
 
+const sweepAccessTeardowns = jest.fn()
+
+jest.mock("@/lib/external-services/access-teardown", () => ({
+  sweepAccessTeardowns: (...args: unknown[]) => sweepAccessTeardowns(...args),
+}))
 jest.mock("./action-runner", () => ({
   drainIntegrationActionJobs: (...args: unknown[]) => drainIntegrationActionJobs(...args),
 }))
@@ -42,6 +48,9 @@ jest.mock("./github-auth", () => ({
 }))
 jest.mock("./github-delivery-recovery", () => ({
   reconcileGithubAppDeliveries: (...args: unknown[]) => reconcileGithubAppDeliveries(...args),
+}))
+jest.mock("./github-webhook", () => ({
+  finishGithubWebhookChanges: (...args: unknown[]) => finishGithubWebhookChanges(...args),
 }))
 jest.mock("./events", () => ({
   recoverIntegrationEventProjections: (...args: unknown[]) =>
@@ -60,7 +69,9 @@ describe("Integration runtime", () => {
     disposeGithubAuth.mockReset()
     registerGithubIntegrationAuthProviders.mockClear()
     reconcileGithubAppDeliveries.mockReset().mockResolvedValue(undefined)
-    installIntegrationIngressRuntime.mockReset().mockResolvedValue(disposeIngress)
+    finishGithubWebhookChanges.mockReset().mockResolvedValue(undefined)
+    installIntegrationIngressRuntime.mockReset().mockReturnValue(disposeIngress)
+    sweepAccessTeardowns.mockReset().mockResolvedValue(undefined)
     recoverIntegrationEventProjections.mockReset().mockResolvedValue(0)
     jest.mocked(dispatchDiagnostic).mockReset()
   })
@@ -86,6 +97,11 @@ describe("Integration runtime", () => {
 
     jest.advanceTimersByTime(15 * 60_000 - 30_000)
     expect(reconcileGithubAppDeliveries).toHaveBeenCalledTimes(2)
+    // A webhook change a restart interrupted, now and on every round.
+    expect(finishGithubWebhookChanges).toHaveBeenCalledTimes(2)
+
+    // Retries what a removal still owes, now that its auth providers exist.
+    expect(sweepAccessTeardowns).toHaveBeenCalledTimes(1 + 3)
 
     dispose()
     jest.advanceTimersByTime(24 * 60 * 60 * 1000)
@@ -100,7 +116,7 @@ describe("Integration runtime", () => {
   it("recovers unfinished event projections at startup and on every sweep", async () => {
     const dispose = await startIntegrationRuntime()
     expect(recoverIntegrationEventProjections).toHaveBeenCalledTimes(1)
-    // After ingress, so the owning plugins have registered first.
+    // Receiving comes first.
     expect(installIntegrationIngressRuntime.mock.invocationCallOrder[0]).toBeLessThan(
       recoverIntegrationEventProjections.mock.invocationCallOrder[0]
     )
@@ -160,28 +176,42 @@ describe("Integration runtime", () => {
     dispose()
   })
 
-  it("isolates startup failures and still installs recurring recovery", async () => {
-    reconcileGithubAppDeliveries.mockRejectedValueOnce(new Error("GitHub unavailable"))
-    installIntegrationIngressRuntime.mockRejectedValueOnce(new Error("ingress unavailable"))
+  it("waits for no remote call before it receives events and starts its timers", async () => {
+    const never = () => new Promise(() => undefined)
+    reconcileGithubAppDeliveries.mockImplementation(never)
+    drainIntegrationActionJobs.mockImplementationOnce(never)
+    pruneIntegrationRetention.mockImplementation(never)
+    jest.mocked(syncExternalSyncRenewalSchedule).mockImplementationOnce(never as never)
 
     const dispose = await startIntegrationRuntime()
+    expect(installIntegrationIngressRuntime.mock.invocationCallOrder[0]).toBeLessThan(
+      reconcileGithubAppDeliveries.mock.invocationCallOrder[0]
+    )
+    expect(recoverIntegrationEventProjections).toHaveBeenCalledTimes(1)
+    await jest.advanceTimersByTimeAsync(30_000)
+    // A first round that hangs does not hold up the next one.
+    expect(drainIntegrationActionJobs).toHaveBeenCalledTimes(2)
+    expect(recoverIntegrationEventProjections).toHaveBeenCalledTimes(2)
+    dispose()
+  })
 
-    expect(dispatchDiagnostic).toHaveBeenCalledWith(
-      expect.objectContaining({
-        message: "GitHub unavailable",
-        meta: { extra: { stage: "github-delivery-reconciliation" } },
-      }),
-      { kind: "background" },
-      { hostOrigin: "background-service" }
-    )
-    expect(dispatchDiagnostic).toHaveBeenCalledWith(
-      expect.objectContaining({
-        message: "ingress unavailable",
-        meta: { extra: { stage: "ingress-install" } },
-      }),
-      { kind: "background" },
-      { hostOrigin: "background-service" }
-    )
+  it("isolates startup failures and still installs recurring recovery", async () => {
+    reconcileGithubAppDeliveries.mockRejectedValueOnce(new Error("GitHub unavailable"))
+    drainIntegrationActionJobs.mockRejectedValueOnce(new Error("queue unavailable"))
+
+    const dispose = await startIntegrationRuntime()
+    await jest.advanceTimersByTimeAsync(0)
+
+    for (const [message, stage] of [
+      ["GitHub unavailable", "github-delivery-reconciliation"],
+      ["queue unavailable", "action-drain"],
+    ]) {
+      expect(dispatchDiagnostic).toHaveBeenCalledWith(
+        expect.objectContaining({ message, meta: { extra: { stage } } }),
+        { kind: "background" },
+        expect.anything()
+      )
+    }
     await jest.advanceTimersByTimeAsync(15 * 60_000)
     expect(reconcileGithubAppDeliveries).toHaveBeenCalledTimes(2)
     dispose()

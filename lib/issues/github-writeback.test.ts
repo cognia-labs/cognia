@@ -65,17 +65,26 @@ beforeEach(() => {
   )
 })
 
+const attempt = { id: "a1", startedAt: Date.parse("2026-12-27T10:05:00.000Z") }
+const MARKER = "<!-- cognia-issue-writeback:v1:a1 -->"
+
 describe("toIntegrationAction", () => {
-  it("maps a comment onto the plugin's commentIssue contract", () => {
-    expect(toIntegrationAction(target, { kind: "comment", body: "hi" })).toEqual({
+  it("maps a comment onto commentIssue with the marker a retry finds it by", () => {
+    expect(toIntegrationAction(target, { kind: "comment", body: "hi" }, attempt)).toEqual({
       actionId: "commentIssue",
-      input: { repoFullName: "acme/one", issueNumber: 7, body: "hi" },
+      input: {
+        repoFullName: "acme/one",
+        issueNumber: 7,
+        body: `hi\n\n${MARKER}`,
+        marker: MARKER,
+        since: "2026-12-27T10:00:00.000Z",
+      },
     })
   })
 
   it("copies the labels array so a frozen caller value can't leak through", () => {
     const labels = Object.freeze(["bug", "p1"])
-    const mapped = toIntegrationAction(target, { kind: "label", labels })
+    const mapped = toIntegrationAction(target, { kind: "label", labels }, attempt)
     expect(mapped).toEqual({
       actionId: "labelIssue",
       input: { repoFullName: "acme/one", issueNumber: 7, labels: ["bug", "p1"] },
@@ -84,14 +93,14 @@ describe("toIntegrationAction", () => {
   })
 
   it("defaults a close to `completed` rather than leaving GitHub to guess", () => {
-    expect(toIntegrationAction(target, { kind: "close" }).input).toMatchObject({
+    expect(toIntegrationAction(target, { kind: "close" }, attempt).input).toMatchObject({
       reason: "completed",
     })
   })
 
   it("preserves an explicit not_planned close — it is a different outcome", () => {
     expect(
-      toIntegrationAction(target, { kind: "close", reason: "not_planned" }).input
+      toIntegrationAction(target, { kind: "close", reason: "not_planned" }, attempt).input
     ).toMatchObject({ reason: "not_planned" })
   })
 })
@@ -231,7 +240,12 @@ describe("runGithubWriteback", () => {
         action: { kind: "comment", body: "hi" },
         credentialContext: { sessionId: "s", executionRunId: "run" },
       },
-      { resolveAccount: async () => account(), execute, newAttemptId: () => "a1" }
+      {
+        resolveAccount: async () => account(),
+        execute,
+        newAttemptId: () => attempt.id,
+        now: () => attempt.startedAt,
+      }
     )
 
     expect(execute).toHaveBeenCalledWith(
@@ -240,7 +254,13 @@ describe("runGithubWriteback", () => {
         integrationId: GITHUB_INTEGRATION_ID,
         accountId: "acct-1",
         actionId: "commentIssue",
-        input: { repoFullName: "acme/one", issueNumber: 7, body: "hi" },
+        input: {
+          repoFullName: "acme/one",
+          issueNumber: 7,
+          body: `hi\n\n${MARKER}`,
+          marker: MARKER,
+          since: "2026-12-27T10:00:00.000Z",
+        },
         source: "manual",
         idempotencyKey: "issue-writeback:acme/one#7:comment:a1",
       },
@@ -342,6 +362,16 @@ describe("runGithubWriteback", () => {
       expect(track).not.toHaveBeenCalled()
     }
   )
+
+  it("says the outcome is unknown, not refused, when GitHub's answer was lost", async () => {
+    const lost = job({ status: "failed", remoteOutcome: "unknown", error: "socket hang up" })
+    await expect(
+      runGithubWriteback(
+        { target, action: { kind: "close" }, approval: "user-confirmed" },
+        { resolveAccount: async () => account(), execute: async () => lost }
+      )
+    ).rejects.toMatchObject({ code: "unknown-outcome", message: "socket hang up" })
+  })
 
   it("LEAVES the job parked when the caller has not confirmed", async () => {
     const execute = jest.fn().mockResolvedValue(job())
@@ -501,6 +531,13 @@ describe("createGithubIssue", () => {
         execute: jest.fn().mockRejectedValue(new Error("Integration is not registered")),
       })
     ).rejects.toMatchObject({ code: "plugin-unavailable" })
+    // GitHub may have opened it: not a refusal to retry past.
+    await expect(
+      createGithubIssue(input, {
+        resolveAccount: async () => account(),
+        execute: async () => job({ status: "retry_wait", remoteOutcome: "unknown" }),
+      })
+    ).rejects.toMatchObject({ code: "unknown-outcome" })
   })
 })
 
