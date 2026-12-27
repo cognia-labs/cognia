@@ -1779,6 +1779,16 @@ jobs:
         run: node scripts/build/stage-dsh-ops-runtime.mjs
       - name: Run Rust tests (all crates except src-tauri)
         run: cargo test --locked --workspace --exclude cognia-next --no-fail-fast --features "$(node scripts/gates/check-rust-architecture.mjs --print-ci-features)"
+      # Use the same feature set and binaries as the workspace suite. Keep
+      # the 40-second wall-clock regression out of fast local test runs.
+      - name: Verify private task renewal across the first lease deadline
+        run: |
+          set -o pipefail
+          test_name=host_surface_gate::tests::healthy_renewals_outlive_the_initial_deadline_and_outage_revokes_once
+          cargo test --locked --workspace --exclude cognia-next --lib \
+            --features "$(node scripts/gates/check-rust-architecture.mjs --print-ci-features)" \
+            -- --ignored --exact "$test_name" | tee "$RUNNER_TEMP/private-lease.log"
+          grep -F "test $test_name ... ok" "$RUNNER_TEMP/private-lease.log"
       - name: Check the default (Tauri-free) feature set compiles
         run: cargo check --locked --workspace --exclude cognia-next --all-targets
 
@@ -1824,6 +1834,8 @@ jobs:
           -c "CREATE ROLE cognia_rls_app LOGIN PASSWORD 'cognia_rls_app' NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;"
       - name: Run real PostgreSQL RLS matrix
         env:
+          COLLAB_EXECUTION_LIMITS: >-
+            {"org_runquota":{"org":{"cpuMillis":20,"memoryMib":20,"pids":3,"storageMib":20,"inodes":5},"member":{"cpuMillis":20,"memoryMib":20,"pids":3,"storageMib":20,"inodes":5},"maxRuns":1,"maxMemberRuns":1}}
           COLLAB_RLS_ADMIN_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable
           COLLAB_RLS_APP_DATABASE_URL: postgresql://cognia_rls_app:cognia_rls_app@127.0.0.1:5432/postgres?sslmode=disable
         run: cargo test --locked -p cognia-collab-server --test postgres_rls -- --ignored
