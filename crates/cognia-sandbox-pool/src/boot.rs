@@ -30,8 +30,7 @@ use std::sync::{Arc, OnceLock};
 use parking_lot::RwLock;
 
 use crate::capability_proof::{
-    enforce_non_root_sandbox_spec, CapabilityPath, CapabilityProof, CapabilityProofRegistry,
-    EgressPolicy, MultiTenantSandboxSpec, ProbeReceipt, SANDBOX_NON_ROOT_GID, SANDBOX_NON_ROOT_UID,
+    CapabilityPath, CapabilityProof, CapabilityProofRegistry, ProbeReceipt,
 };
 
 static CAPABILITY_PROOFS: OnceLock<RwLock<CapabilityProofRegistry>> = OnceLock::new();
@@ -98,6 +97,31 @@ pub fn require_active_proof_of(path: CapabilityPath, image_digest: &str) -> Resu
     Ok(())
 }
 
+/// Reopen the operator receipt at commit time, including after any wait on
+/// the capacity authority. The baseline may have multiple approved images.
+pub fn verify_execution_proof(path: CapabilityPath,
+    charge: &cognia_external_agent::spawn_authority::ExecutionCharge) -> Result<(), String> {
+    let proof = active_proof(path)?;
+    match_execution_proof(path, &proof, &charge.evidence).map_err(str::to_owned)
+}
+
+fn match_execution_proof(path: CapabilityPath, proof: &CapabilityProof,
+    evidence: &cognia_external_agent::spawn_authority::ExecutionEvidence) -> Result<(), &'static str> {
+    use cognia_external_agent::spawn_authority::ExecutionEvidence;
+    let ExecutionEvidence::Docker { image_digest, bundle_digest } = evidence else {
+        return Err("execution_isolation_unavailable");
+    };
+    if !matches!(path, CapabilityPath::PersonalExecution | CapabilityPath::WorkspaceExecution)
+        || proof.path != path || proof.provider != "docker" || !proof.local_runsc_mount_verified
+        || proof.image_digest != *image_digest || proof.template_digest != *bundle_digest {
+        return Err("capability_proof_context_mismatch");
+    }
+    if std::time::Instant::now() >= proof.expires_at {
+        return Err("capability_proof_expired");
+    }
+    proof.satisfies_minimum_evidence()
+}
+
 pub(crate) fn active_proof(path: CapabilityPath) -> Result<CapabilityProof, String> {
     let (host, generation) = PROOF_CONTEXT.get().ok_or("capability_proof_context_missing")?;
     let policy = PROOF_POLICY.get().ok_or("capability_proof_policy_missing")?;
@@ -158,33 +182,12 @@ pub fn preflight(input: PreflightInput<'_>) -> Result<Preflight, String> {
     // Reuse the catalog validator, including its gVisor/VM minimum; do not
     // create a second definition of a conforming multi-tenant baseline.
     input.baseline.validate().map_err(|error| format!("COGNIA_ENVIRONMENT_BASELINE_FILE: {error}"))?;
-    // ADR-0272 F09: enforce the multi-tenant non-root sandbox floor against the
-    // actual baseline isolation floor, configured bundle image, and catalog entries.
-    if let Some(bundle) = input.baseline.bundle.as_ref() {
-        let img = bundle.current.image();
-        let runtime = input.baseline.isolation_floor.as_str();
-        let entry_root_user = input.baseline.entries.iter().any(|entry| {
-            entry
-                .image_user
-                .as_deref()
-                .map(str::trim)
-                .is_some_and(|user| user == "0" || user.eq_ignore_ascii_case("root") || user.starts_with("0:"))
-        });
-        enforce_non_root_sandbox_spec(&MultiTenantSandboxSpec {
-            runtime: runtime.to_string(),
-            image_ref: format!("{}/{}@{}", img.registry, img.repository, img.digest),
-            uid: if entry_root_user { Some(0) } else { Some(SANDBOX_NON_ROOT_UID) },
-            gid: if entry_root_user { Some(0) } else { Some(SANDBOX_NON_ROOT_GID) },
-            supplementary_groups: Vec::new(),
-            effective_capabilities: Vec::new(),
-            no_new_privileges: true,
-            seccomp_enabled: true,
-            read_only_rootfs: true,
-            privileged: false,
-            egress: EgressPolicy::Off,
-            is_personal_run: true,
-        })
-        .map_err(|code| format!("COGNIA_ENVIRONMENT_BASELINE_FILE failed F09 sandbox floor: {code}"))?;
+    // Catalog checks cannot assert the effective UID, rootfs, or capabilities
+    // of a future workload. Validate those on the actual Docker request.
+    if input.baseline.entries.iter().any(|entry| entry.image_user.as_deref()
+        .and_then(|user| user.trim().split(':').next())
+        .is_some_and(|user| user.eq_ignore_ascii_case("root") || user.parse::<u32>() == Ok(0))) {
+        return Err("COGNIA_ENVIRONMENT_BASELINE_FILE: sandbox_explicit_non_root_uid_gid_required".into());
     }
     let Some(runtime) = input.runtime else { return Ok(Preflight::ProbeRuntime); };
     let tiers = runtime.map_err(|error| format!("COGNIA_ENVIRONMENT_BASELINE_FILE isolationFloor runtime unavailable: {error}; configure a reachable sandbox runtime or COGNIA_EXECUTION=disabled"))?;
@@ -213,7 +216,9 @@ pub async fn install_for_deployment(
     // Driver API is the same capability probe admission uses on first spawn:
     // Docker lists registered OCI runtimes (runsc); remote drivers probe tiers.
     let probe = match &services.providers {
-        Some(providers) => providers.available_placement_tiers().await,
+        Some(providers) => providers.member(LOCAL_PROVIDER_ID)
+            .ok_or("execution_isolation_unavailable: multi-tenant requires a local mount-capable driver")?
+            .status.available_tiers().await,
         None => services.status.available_tiers().await,
     }.map_err(|error| error.to_string());
     preflight(PreflightInput { multi_tenant, execution, baseline: services.admission.baseline(),
@@ -570,6 +575,40 @@ fn docker_driver(
 mod tests {
     use super::*;
     use cognia_external_agent::exec_backend::LocalProcessBackend;
+
+    #[test]
+    fn execution_proof_must_still_match_the_actual_runner_after_queueing() {
+        use cognia_external_agent::spawn_authority::ExecutionEvidence;
+        use std::time::{Duration, Instant};
+        let now = Instant::now();
+        let path = CapabilityPath::WorkspaceExecution;
+        let mut proof = CapabilityProof {
+            path, host_id: "host".into(), deployment_generation: 1, provider: "docker".into(),
+            image_digest: format!("sha256:{}", "a".repeat(64)), policy_digest: "rev-42".into(),
+            kernel_version: "linux".into(), storage_hard_quota_enforced: true,
+            local_runsc_mount_verified: true, network_off_verified: true,
+            provider_freeze_and_receipt_verified: false, per_recipient_stream_revoke_verified: false,
+            template_digest: format!("sha256:{}", "b".repeat(64)),
+            proved_at: now, expires_at: now + Duration::from_secs(60),
+        };
+        let evidence = ExecutionEvidence::Docker {
+            image_digest: proof.image_digest.clone(), bundle_digest: proof.template_digest.clone(),
+        };
+        assert!(match_execution_proof(path, &proof, &evidence).is_ok());
+        assert!(match_execution_proof(path, &proof, &ExecutionEvidence::Kubernetes).is_err());
+        assert!(match_execution_proof(CapabilityPath::PersonalExecution, &proof, &evidence).is_err());
+        let drift = format!("sha256:{}", "c".repeat(64));
+        for changed in [
+            CapabilityProof { image_digest: drift.clone(), ..proof.clone() },
+            CapabilityProof { template_digest: drift, ..proof.clone() },
+            CapabilityProof { provider: "remote".into(), ..proof.clone() },
+            CapabilityProof { local_runsc_mount_verified: false, ..proof.clone() },
+        ] {
+            assert_eq!(match_execution_proof(path, &changed, &evidence), Err("capability_proof_context_mismatch"));
+        }
+        proof.expires_at = now;
+        assert_eq!(match_execution_proof(path, &proof, &evidence), Err("capability_proof_expired"));
+    }
 
     #[test]
     fn deployment_preflight_covers_every_branch_without_runtime_io() {

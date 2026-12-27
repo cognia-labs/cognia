@@ -265,6 +265,7 @@ pub struct DockerSandboxBackend {
     container: Arc<dyn ContainerApi>,
     admission: Arc<dyn SandboxAdmission>,
     config: DockerSandboxConfig,
+    workspace_roots: Option<std::path::PathBuf>,
     runners: RunnerRegistry,
     /// One lock per bundle volume: `install` stages through a pid-derived
     /// name, and every staging container is PID 1, so two concurrent installs
@@ -282,7 +283,10 @@ pub struct DockerSandboxBackend {
     snapshot_forks: Mutex<snapshots::ForkIndex>,
     pending_tool_hosts: Mutex<HashMap<String, services::PendingToolHost>>,
     /// Per-exec cancellation triggers keyed by `operation_id` for task shells (X8).
-    task_shell_cancels: Mutex<HashMap<String, tokio::sync::watch::Sender<bool>>>,
+    /// Each entry carries a unique monotonic token so concurrent/duplicate
+    /// operation IDs never overwrite or prematurely drop another run's trigger.
+    task_shell_cancels: Mutex<HashMap<String, Vec<(u64, tokio::sync::watch::Sender<bool>)>>>,
+    next_task_shell_cancel_token: std::sync::atomic::AtomicU64,
     own: Weak<Self>,
     /// Volumes this process has already filled. The install itself is
     /// idempotent (it records the manifest digest in a marker), so this only
@@ -315,6 +319,17 @@ impl DockerSandboxBackend {
         config: DockerSandboxConfig,
         remote: Option<remote_prep::RemoteParts>,
     ) -> Arc<Self> {
+        let roots = std::env::var_os("COGNIA_WORKSPACE_ROOTS_DIR").map(std::path::PathBuf::from);
+        Self::build_with_roots(api, admission, config, remote, roots)
+    }
+
+    fn build_with_roots(
+        api: Arc<dyn SandboxDockerApi>,
+        admission: Arc<dyn SandboxAdmission>,
+        config: DockerSandboxConfig,
+        remote: Option<remote_prep::RemoteParts>,
+        workspace_roots: Option<std::path::PathBuf>,
+    ) -> Arc<Self> {
         let container: Arc<dyn ContainerApi> = api.clone();
         let prepares = remote
             .as_ref()
@@ -328,6 +343,7 @@ impl DockerSandboxBackend {
             container,
             admission,
             config,
+            workspace_roots,
             stage_locks: Mutex::new(HashMap::new()),
             bundle_locks: Mutex::new(HashMap::new()),
             snapshot_workspace_locks: Mutex::new(HashMap::new()),
@@ -340,6 +356,7 @@ impl DockerSandboxBackend {
             snapshot_forks: Mutex::new(snapshots::ForkIndex::default()),
             pending_tool_hosts: Mutex::new(HashMap::new()),
             task_shell_cancels: Mutex::new(HashMap::new()),
+            next_task_shell_cancel_token: std::sync::atomic::AtomicU64::new(1),
             remote,
             local_ledger: tokio::sync::OnceCell::new(),
             runtime_charges: Mutex::new(HashMap::new()),
@@ -562,7 +579,7 @@ impl DockerSandboxBackend {
         let owner = host_owner(Path::new(cwd));
 
         if let Some(entry) = self.admission.cached_probe(&image_digest, &bundle.digest)
-            .filter(|_| !matches!(mount, RunnerMount::ReadOnly { .. })) {
+            .filter(|_| !self.multi_tenant() && !matches!(mount, RunnerMount::ReadOnly { .. })) {
             if let Some(report) = cached_report(&entry, user, match_owner, owner) {
                 return refuse_probe(&report).map_or(Ok(report), Err);
             }
@@ -587,7 +604,7 @@ impl DockerSandboxBackend {
             cmd.push("--match-workspace-owner".to_string());
         }
 
-        let spec = RunnerSpec {
+        let mut spec = RunnerSpec {
             workspace_env: BTreeMap::new(),
             name: sanitize_container_name(&format!("probe-{}", digest12(&image_digest))),
             image: image.clone(),
@@ -630,6 +647,11 @@ impl DockerSandboxBackend {
             writable_dirs: Vec::new(),
         };
 
+        if self.multi_tenant() {
+            let decision = cognia_external_agent::spawn_authority::execution_admission()
+                .ok_or_else(|| SandboxSpawnError::refused("placement_binding_required", "missing probe authority"))?;
+            apply_organization_limits(&mut spec, &decision.binding, &admitted.admission.size_class)?;
+        }
         let auth = admitted
             .spec
             .image
@@ -668,10 +690,15 @@ impl DockerSandboxBackend {
             })?;
 
         let report = interpret_probe(&completed, &image)?;
+        if self.multi_tenant() && report.user.as_ref().is_none_or(|user|
+            user.uid != CONTAINER_TIER_UID || user.gid != CONTAINER_TIER_UID ||
+            user.groups.iter().any(|group| *group != CONTAINER_TIER_UID)) {
+            return Err(SandboxSpawnError::refused("sandbox_user_mismatch", "probe cannot attest the fixed non-root identity"));
+        }
 
         // A workspace problem belongs to this workspace, not to the image, so
         // it is never what a later spawn reads back.
-        if !matches!(mount, RunnerMount::ReadOnly { .. }) && !report
+        if !self.multi_tenant() && !matches!(mount, RunnerMount::ReadOnly { .. }) && !report
             .problems
             .iter()
             .any(|problem| problem.code == ProbeCode::WorkspaceNotWritable)
@@ -697,9 +724,11 @@ impl DockerSandboxBackend {
     ) -> Result<Completed, RunFailure> {
         let backend = self.own.upgrade().expect("backend owned during operation");
         let (mut result_tx, result_rx) = tokio::sync::oneshot::channel();
+        let admission = cognia_external_agent::spawn_authority::execution_admission();
         tokio::spawn(async move {
             // Never cancel a daemon create whose outcome is not yet known.
-            let running = match backend.start_inner(spec, auth, leases.clone()).await {
+            let running = match cognia_external_agent::spawn_authority::with_execution_admission(
+                admission, backend.start_inner(spec, auth, leases.clone())).await {
                 Ok(running) => running,
                 Err(error) => {
                     let _ = result_tx.send(Err(error));
@@ -737,8 +766,10 @@ impl DockerSandboxBackend {
     ) -> Result<RunningRunner, RunFailure> {
         let backend = self.own.upgrade().expect("backend owned during operation");
         let (result_tx, result_rx) = tokio::sync::oneshot::channel();
+        let admission = cognia_external_agent::spawn_authority::execution_admission();
         tokio::spawn(async move {
-            let running = match backend.start_inner(spec, auth, leases.clone()).await {
+            let running = match cognia_external_agent::spawn_authority::with_execution_admission(
+                admission, backend.start_inner(spec, auth, leases.clone())).await {
                 Ok(running) => running,
                 Err(error) => {
                     let _ = result_tx.send(Err(error));
@@ -1139,6 +1170,31 @@ fn agent_network_ceiling(policy: &ExternalAgentSandboxPolicy) -> NetworkPolicy {
 
 /// The admitted environment's effective egress, including expanded presets,
 /// must be no broader than a tool or process is authorized to use.
+/// Return true when an admitted domain/pattern is contained within one ceiling
+/// pattern (`example.com` or `*.example.com`). An admitted wildcard `*.foo.com`
+/// is only covered by an identical wildcard `*.foo.com` (never a narrower exact
+/// host), while a concrete host `api.foo.com` is covered by `api.foo.com` or
+/// `*.foo.com` (single or multi-label suffix under the wildcard base).
+fn domain_allowed_by_ceiling(admitted: &str, ceiling_pattern: &str) -> bool {
+    let admitted = admitted.trim().to_ascii_lowercase();
+    let pattern = ceiling_pattern.trim().to_ascii_lowercase();
+    if admitted.is_empty() || pattern.is_empty() {
+        return false;
+    }
+    if admitted == pattern {
+        return true;
+    }
+    if let Some(base) = pattern.strip_prefix("*.") {
+        // An admitted wildcard `*.sub.example.com` is a strict subset of
+        // `*.example.com`; a concrete `api.example.com` is also a subset.
+        let candidate = admitted.strip_prefix("*.").unwrap_or(&admitted);
+        return candidate.len() > base.len() + 1
+            && candidate.ends_with(base)
+            && candidate.as_bytes()[candidate.len() - base.len() - 1] == b'.';
+    }
+    false
+}
+
 fn require_network_ceiling(
     requested: &NetworkPolicy,
     tier: EgressTier,
@@ -1162,7 +1218,7 @@ fn require_network_ceiling(
                     && domains.iter().all(|domain| {
                         hosts
                             .iter()
-                            .any(|host| host.trim().eq_ignore_ascii_case(domain.trim()))
+                            .any(|host| domain_allowed_by_ceiling(domain, host))
                     }))
         }
     };
@@ -1283,30 +1339,72 @@ fn person_mount_paths(settings: &cognia_external_agent::container_backend::Runne
     let Some(account) = binding.and_then(|binding| binding.workspace_id.strip_prefix("person:")) else { return Ok(None); };
     let refused = || SandboxSpawnError::refused("workspace_mount_forbidden", "invalid personal workspace mount");
     let policy = cognia_external_agent::presets::SpawnPolicy::new(settings.workspaces_dir.clone(), false);
-    let root = cognia_external_agent::person_workspace::person_workspace_path(&policy, account).map_err(|_| refused())?
-        .canonicalize().map_err(|_| refused())?;
-    let base = settings.workspaces_dir.canonicalize().map_err(|_| refused())?;
-    if root != base.join("persons").join(account) { return Err(refused()); }
+    let root = cognia_external_agent::person_workspace::person_workspace_path(&policy, account).map_err(|_| refused())?;
+    if root.canonicalize().map_err(|_| refused())? != root { return Err(refused()); }
     let cwd = cognia_external_agent::person_workspace::person_workspace_cwd(&root, Some(cwd)).map_err(|_| refused())?;
     let relative = cwd.strip_prefix(&root).map_err(|_| refused())?;
     let container = Path::new(WORKSPACE_TARGET).join(relative).to_string_lossy().into_owned();
     Ok(Some((root, container)))
 }
 
-/// What the UI shows for an agent that got a sandbox.
-/// What a placement says about disk: the size class's root disk and whether
-/// the daemon holds the container to it, and its workspace capacity, which
-/// is reported only: the local driver's workspace is a bind mount or a
-/// shared volume, and no storage driver caps either.
+/// The image probe and the final agent start with identical Linux credentials,
+/// mounts, resource ceilings and network. Even PID 1 cannot escalate.
+fn apply_organization_limits(
+    spec: &mut RunnerSpec, binding: &cognia_external_agent::spawn_authority::PlacementBinding,
+    size: &cognia_environment::catalog::SizeClass,
+) -> Result<(), SandboxSpawnError> {
+    use crate::capability_proof::*;
+    let denied = |code| SandboxSpawnError::refused(code, code);
+    if spec.runtime.as_deref() != Some(GVISOR_RUNTIME) || spec.network_mode != "none"
+        || !spec.writable_dirs.is_empty() || spec.extra_mounts.iter().any(|m| !m.read_only)
+        || spec.pids_limit <= 0 || spec.memory_bytes <= 0 || spec.nano_cpus <= 0 {
+        return Err(denied("execution_isolation_unavailable"));
+    }
+    // Agent IDs and probe image digests can recur while the previous
+    // container is still being reconciled by the daemon.
+    spec.name = format!("{}-{}", spec.name, binding.run_scope_digest());
+    spec.user = Some(format!("{SANDBOX_NON_ROOT_UID}:{SANDBOX_NON_ROOT_GID}"));
+    spec.cap_add.clear();
+    spec.cap_drop = vec!["ALL".into()];
+    spec.read_only_rootfs = true;
+    spec.storage_bytes = None; // No writable overlay. The whole budget goes to bounded tmpfs.
+    let budget = u64::from(size.ephemeral_storage_mib) * 1024 * 1024;
+    spec.tmpfs = ["/tmp", "/run", &binding.scratch_path()].iter()
+        .map(|path| format!("{path}:rw,nosuid,nodev,uid=10001,gid=10001,mode=0700,size={},nr_inodes=16384", budget / 3))
+        .collect();
+    spec.labels.insert("cognia.execution-binding".into(), serde_json::to_string(binding).expect("binding serializes"));
+    spec.labels.insert("cognia.ephemeral-mib".into(), size.ephemeral_storage_mib.to_string());
+    let mut writable_mib = u64::from(size.volume_mib);
+    if binding.workspace_id.starts_with("person:") {
+        let max = cognia_external_agent::person_workspace::person_workspace_max_bytes()
+            .map_err(|_| denied("person_workspace_unavailable"))?;
+        writable_mib = writable_mib.min(max.div_ceil(1024 * 1024));
+    }
+    if matches!(spec.mount, Some(RunnerMount::ReadOnly { .. })) { writable_mib = 0; }
+    spec.labels.insert("cognia.writable-mib".into(), writable_mib.to_string());
+    let identity = spec.user.as_deref().and_then(|user| user.split_once(':'));
+    enforce_non_root_sandbox_spec(&MultiTenantSandboxSpec {
+        runtime: spec.runtime.clone().unwrap_or_default(), image_ref: spec.image.clone(),
+        uid: identity.and_then(|(uid, _)| uid.parse().ok()), gid: identity.and_then(|(_, gid)| gid.parse().ok()),
+        supplementary_groups: vec![], effective_capabilities: spec.cap_add.clone(),
+        no_new_privileges: true, seccomp_enabled: spec.seccomp_json.as_deref() != Some("unconfined"),
+        read_only_rootfs: spec.read_only_rootfs, privileged: false, egress: EgressPolicy::Off,
+        is_personal_run: binding.workspace_id.starts_with("person:"),
+    }).map_err(denied)
+}
+
+/// A single-user workspace is informational. A multi-tenant workspace has
+/// passed the mounted filesystem check, or is read-only with zero write budget.
 fn disk_report(
     size_class: &cognia_environment::catalog::SizeClass,
     enforced_mib: Option<u32>,
+    bounded_workspace: Option<u32>,
 ) -> Value {
     json!({
         "ephemeralStorageMib": size_class.ephemeral_storage_mib,
         "enforced": enforced_mib.is_some(),
-        "workspaceMib": size_class.volume_mib,
-        "workspaceEnforced": false,
+        "workspaceMib": bounded_workspace.unwrap_or(size_class.volume_mib),
+        "workspaceEnforced": bounded_workspace.is_some(),
     })
 }
 
@@ -1453,17 +1551,39 @@ impl DockerSandboxBackend {
                 "a local sandbox mounts this Host's checkout; a remote workspace needs a remote provider",
             ));
         }
+        let read_only = self.multi_tenant() && decision.as_ref().expect("checked admission")
+            .workspace_read_only().map_err(|code| SandboxSpawnError::refused(code, code))?;
         let personal = person_mount_paths(&self.config.host, cwd, placement.binding())?;
         let mount_source = personal.as_ref().map(|(root, _)| root.to_string_lossy().into_owned()).unwrap_or_else(|| cwd.into());
-        let mut mount =
-            self.config.host.resolve_mount(&mount_source).map_err(|error| {
-                SandboxSpawnError::refused("sandbox_workspace_outside_root", error)
-            })?;
-        if self.multi_tenant() {
-            let read_only = decision.as_ref().expect("checked admission").workspace_read_only()
+        let mut mount = if let Some((root, _)) = &personal {
+            let policy = cognia_external_agent::presets::SpawnPolicy::new(self.config.host.workspaces_dir.clone(), false);
+            let base = cognia_external_agent::person_workspace::private_volume_root(&policy)
+                .map_err(|_| SandboxSpawnError::refused("workspace_mount_forbidden", "private root unavailable"))?;
+            let relative = root.strip_prefix(base).ok().and_then(|p| p.to_str()).filter(|s| !s.is_empty())
+                .ok_or_else(|| SandboxSpawnError::refused("workspace_mount_forbidden", "invalid private subpath"))?;
+            RunnerMount::Volume {
+                volume: format!("{}_private_volumes", self.config.deployment_id),
+                subpath: Some(relative.to_string()),
+            }
+        } else if self.multi_tenant() {
+            let binding = &decision.as_ref().expect("checked admission").binding;
+            let roots = self.workspace_roots.as_deref().ok_or_else(||
+                SandboxSpawnError::refused("workspace_mount_forbidden", "workspace roots unavailable"))?;
+            let expected = binding.shared_workspace_root(roots)
                 .map_err(|code| SandboxSpawnError::refused(code, code))?;
-            if read_only { mount = RunnerMount::ReadOnly { mount: Box::new(mount) }; }
-        }
+            if expected.as_os_str() != std::ffi::OsStr::new(&mount_source) {
+                return Err(SandboxSpawnError::refused("workspace_mount_forbidden",
+                    "workspace root does not match the admitted workspace"));
+            }
+            RunnerMount::Volume {
+                volume: format!("{}_workspace_roots", self.config.deployment_id),
+                subpath: Some(binding.workspace_subpath()),
+            }
+        } else {
+            self.config.host.resolve_mount(&mount_source).map_err(|error|
+                SandboxSpawnError::refused("sandbox_workspace_outside_root", error))?
+        };
+        if read_only { mount = RunnerMount::ReadOnly { mount: Box::new(mount) }; }
 
         let tiers = self.available_tiers().await?;
         let admitted = self.admission.admit(placement.spec(), &tiers)?;
@@ -1497,6 +1617,19 @@ impl DockerSandboxBackend {
                     admitted.admission.actual_tier.as_str()
                 ),
             ));
+        }
+        if self.multi_tenant() {
+            if admitted.admission.actual_tier != IsolationTier::Gvisor || admitted.spec.egress.tier != EgressTier::Off
+                || admitted.spec.user.declared.as_ref().is_some_and(|u| u.uid != Some(CONTAINER_TIER_UID) || u.name.is_some())
+                // The volume survives. A retained runner would outlive its
+                // run lease and could no longer be stopped by that run's id.
+                || admitted.spec.lifecycle != SandboxLifecycleKind::Ephemeral
+                || matches!(mount.source_mount(), RunnerMount::Volume { subpath: None, .. })
+                || self.snapshot_fork_image(&mount).is_some() {
+                return Err(SandboxSpawnError::refused("execution_isolation_unavailable", "organization execution requires a per-run container, non-root identity, runsc, Off network, and a scoped workspace"));
+            }
+            self.admission.verify_local_execution(&admitted, Path::new(&mount_source), personal.is_some(),
+                !matches!(mount, RunnerMount::ReadOnly { .. }))?;
         }
         let tier = admitted.spec.egress.tier;
         let domains = if tier == EgressTier::Allowlist {
@@ -1543,7 +1676,8 @@ impl DockerSandboxBackend {
             )),
             ..leases
         };
-        let (user, match_owner) = target_user(&admitted.spec.user, admitted.admission.actual_tier);
+        let (user, match_owner) = if self.multi_tenant() { (UserSpec::Uid(CONTAINER_TIER_UID), false) }
+            else { target_user(&admitted.spec.user, admitted.admission.actual_tier) };
 
         let core_volume = self
             .ensure_staged(&bundle, Stage::Core, leases.clone())
@@ -1645,6 +1779,10 @@ impl DockerSandboxBackend {
         container_id: &str,
         size_class: &cognia_environment::catalog::SizeClass,
     ) -> Option<u32> {
+        if self.multi_tenant() {
+            // A read-only overlay and bounded tmpfs replace StorageOpt.
+            return Some(size_class.ephemeral_storage_mib);
+        }
         if self.api.storage_quota().await != StorageQuota::Enforced {
             return None;
         }
@@ -1713,7 +1851,7 @@ impl DockerSandboxBackend {
         cmd.extend(tail);
 
         let size_class = &admitted.admission.size_class;
-        Ok(RunnerSpec {
+        let mut runner = RunnerSpec {
             workspace_env: BTreeMap::new(),
             name: sanitize_container_name(id),
             image: self
@@ -1796,13 +1934,13 @@ impl DockerSandboxBackend {
             // the helper containers above, which run only our binaries, are
             // the read-only ones.
             read_only_rootfs: false,
-            tmpfs: {
-                let mut paths = vec!["/tmp".to_string()];
-                if let Some(binding) = &prepared.binding { paths.push(format!("{}:rw,mode=1777", binding.scratch_path())); }
-                paths
-            },
+            tmpfs: vec!["/tmp".to_string()],
             writable_dirs: Vec::new(),
-        })
+        };
+        if let Some(binding) = &prepared.binding {
+            apply_organization_limits(&mut runner, binding, size_class)?;
+        }
+        Ok(runner)
     }
 }
 
@@ -1965,6 +2103,7 @@ impl DockerSandboxBackend {
             && gateway.as_ref().is_none_or(|authority| !(authority.authorized)()) {
             return Err(SandboxSpawnError::refused("credential_delivery_refused", "person task lease expired before start"));
         }
+        let bounded_workspace = spec.labels.get("cognia.writable-mib").and_then(|v| v.parse::<u32>().ok());
         let auth = prepared.auth.clone();
         let LocalPrepared {
             admitted,
@@ -2001,7 +2140,7 @@ impl DockerSandboxBackend {
             ));
             let size = &admitted.admission.size_class;
             let disk_mib = self.enforced_disk_mib(&running.container_id, size).await;
-            placement["disk"] = disk_report(size, disk_mib);
+            placement["disk"] = disk_report(size, disk_mib, bounded_workspace);
             sink.sandbox_placement(&id, &placement);
             // The session shares its runtime, and its files, with others.
             let receipt = receipts::RunReceipt::start(
@@ -2097,7 +2236,7 @@ impl DockerSandboxBackend {
         ));
         let size = &admitted.admission.size_class;
         let disk_mib = self.enforced_disk_mib(&running.container_id, size).await;
-        placement["disk"] = disk_report(size, disk_mib);
+        placement["disk"] = disk_report(size, disk_mib, bounded_workspace);
         sink.sandbox_placement(&id, &placement);
         // Only the mounted workspace outlives an ephemeral container.
         let receipt = receipts::RunReceipt::start(
@@ -2730,6 +2869,8 @@ pub(crate) mod tests {
     }
 
     impl SandboxAdmission for FakeAdmission {
+        fn verify_local_execution(&self, _: &AdmittedSandbox, _: &Path, _: bool, _: bool)
+            -> Result<(), SandboxSpawnError> { Ok(()) }
         fn size_classes(&self) -> Vec<SizeClass> {
             self.size_classes.lock().clone()
         }
@@ -3008,6 +3149,7 @@ pub(crate) mod tests {
         pub(super) admission: Arc<FakeAdmission>,
         pub(super) backend: Arc<DockerSandboxBackend>,
         emitter: Arc<RecordingAgentEmitter>,
+        _workspace_roots: Option<tempfile::TempDir>,
     }
 
     impl Harness {
@@ -3015,18 +3157,31 @@ pub(crate) mod tests {
             Self::with_mode(admitted, probe, probe_code, false)
         }
 
-        fn with_mode(admitted: AdmittedSandbox, probe: ProbeReport, probe_code: i64, multi_tenant: bool) -> Self {
+        pub(super) fn with_mode(admitted: AdmittedSandbox, probe: ProbeReport, probe_code: i64, multi_tenant: bool) -> Self {
             let api = FakeContainerApi::new();
+            if multi_tenant { *api.runtimes.lock() = Ok(vec!["runc".into(), "runsc".into()]); }
             script(&api, probe, probe_code);
             let mut admission = FakeAdmission::admitting(admitted);
             Arc::get_mut(&mut admission).unwrap().multi_tenant = multi_tenant;
-            let backend = DockerSandboxBackend::new(api.clone(), admission.clone(), config());
+            let roots = multi_tenant.then(|| tempfile::tempdir().unwrap());
+            let base = roots.as_ref().map(|dir| dir.path().canonicalize().unwrap());
+            if let Some(base) = &base {
+                std::fs::create_dir_all(base.join(p4_decision(true).binding.workspace_subpath())).unwrap();
+            }
+            let backend = DockerSandboxBackend::build_with_roots(api.clone(), admission.clone(), config(), None, base);
             Self {
                 api,
                 admission,
                 backend,
+                _workspace_roots: roots,
                 emitter: RecordingAgentEmitter::new(),
             }
+        }
+
+        fn project_root(&self) -> String {
+            self.backend.workspace_roots.as_ref().map(|base|
+                base.join(p4_decision(true).binding.workspace_subpath()).to_str().unwrap().to_string()
+            ).unwrap_or_else(|| "/srv/workspaces/project".into())
         }
 
         pub(super) async fn spawn(
@@ -3069,8 +3224,9 @@ pub(crate) mod tests {
             if channel == "container" { environment.container_env.insert("OPENCODE_CONFIG_CONTENT".into(), payload.into()); }
             if channel == "remote" { environment.remote_env.insert("OPENCODE_CONFIG_CONTENT".into(), Some(payload.into())); }
             if channel == "file" { environment.lifecycle_commands.on_create = Some(cognia_environment::spec::CommandSpec::Shell { command: "printf '%s' '{\"apiKey\":\"fixture\"}' > /tmp/provider.json".into() }); }
-            let harness = Harness::with_mode(admitted(environment.clone(), IsolationTier::Container), report(vec![command("kiro-cli", None)], vec![]), 0, true);
+            let harness = Harness::with_mode(admitted(environment.clone(), IsolationTier::Gvisor), report(vec![command("kiro-cli", None)], vec![]), 0, true);
             let mut config = spawn_config("structured", "kiro-cli", &[], &environment);
+            config.cwd = Some(harness.project_root());
             config.env.clear(); // Isolate this channel from the helper's ambient API key.
             if channel == "spawn" { config.env.insert("OPENCODE_CONFIG_CONTENT".into(), payload.into()); }
             if channel == "argv" { config.args = vec!["--config".into(), "/workspace/provider.json".into()]; }
@@ -3111,19 +3267,23 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn p4_review_reused_agent_id_gets_distinct_persistent_runtime_and_scratch_per_generation() {
+    async fn p4_review_reused_agent_id_gets_distinct_runtime_and_scratch_per_generation() {
         use cognia_external_agent::spawn_authority::with_execution_admission;
-        let mut environment = spec(EgressTier::Off, None); environment.lifecycle = SandboxLifecycleKind::Persistent;
-        let harness = Harness::with_mode(admitted(environment.clone(), IsolationTier::Container), report(vec![command("kiro-cli", None)], vec![]), 0, true);
+        let environment = spec(EgressTier::Off, None);
+        let harness = Harness::with_mode(admitted(environment.clone(), IsolationTier::Gvisor), report(vec![command("kiro-cli", None)], vec![]), 0, true);
         let mut previous: Option<(String, String)> = None;
         for run in ["generation-1", "generation-2"] {
             let mut decision = p4_decision(true); decision.binding.run_id = run.into();
             let mut config = spawn_config("reused", "kiro-cli", &[], &environment); config.env.clear();
+            config.cwd = Some(harness.project_root());
             config.sandbox.as_mut().unwrap().stamp(decision.clone(), cognia_external_agent::spawn_authority::ExecutionOrigin::Derived).unwrap();
             with_execution_admission(Some(decision.clone()), harness.spawn(config)).await.unwrap();
-            let specs = harness.specs(); let agent = specs.iter().rev().find(|spec| spec.cmd.first().is_some_and(|arg| arg == "serve")).unwrap();
+            let specs = harness.specs();
+            let agent = specs.iter().rev().find(|spec| spec.cmd.first().is_some_and(|arg| arg == "init-agent")).unwrap();
+            assert!(specs.iter().all(|spec| spec.cmd.first().is_none_or(|arg| arg != "serve")));
             let scratch = agent.tmpfs.iter().find(|path| path.starts_with("/scratch/")).unwrap().clone();
-            assert_eq!(scratch, format!("{}:rw,mode=1777", decision.binding.scratch_path()));
+            assert_eq!(scratch, format!("{}:rw,nosuid,nodev,uid=10001,gid=10001,mode=0700,size={},nr_inodes=16384", decision.binding.scratch_path(), 10_240_u64*1024*1024/3));
+            assert_eq!(agent.name, format!("cognia-agent-reused-{}", decision.binding.run_scope_digest()));
             let current = (agent.name.clone(), scratch);
             if let Some(previous) = previous { assert_ne!(current.0, previous.0); assert_ne!(current.1, previous.1); }
             previous = Some(current);
@@ -3153,6 +3313,30 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn organization_workspace_cannot_retain_compute_after_the_run_lease() {
+        use cognia_external_agent::spawn_authority::{with_execution_admission, ExecutionOrigin};
+        let mut environment = spec(EgressTier::Off, None);
+        environment.lifecycle = SandboxLifecycleKind::Persistent;
+        let harness = Harness::with_mode(admitted(environment.clone(), IsolationTier::Gvisor),
+            report(vec![command("kiro-cli", None)], vec![]), 0, true);
+        let mut placement = spawn_config("project", "kiro-cli", &[], &environment).sandbox.unwrap();
+        let decision = p4_decision(true);
+        placement.stamp(decision.clone(), ExecutionOrigin::Derived).unwrap();
+        let root = harness.project_root();
+        let refusal = with_execution_admission(Some(decision),
+            harness.backend.prepare_local(&placement, &root, OperationLeases::default(), &NetworkPolicy::On, None)
+        ).await.err().unwrap();
+        assert_eq!(refusal.code, "execution_isolation_unavailable");
+        let mut config = spawn_config("project", "kiro-cli", &[], &environment);
+        config.cwd = Some(root);
+        config.env.clear();
+        config.sandbox = Some(placement);
+        let error = with_execution_admission(Some(p4_decision(true)), harness.spawn(config)).await.unwrap_err();
+        assert_eq!(error.code, "execution_isolation_unavailable");
+        assert!(harness.specs().is_empty());
+    }
+
+    #[tokio::test]
     async fn p4_local_mounts_and_scratch_follow_host_standing_without_changing_single_user() {
         use cognia_external_agent::spawn_authority::with_execution_admission;
         for multi in [false, true] {
@@ -3161,18 +3345,32 @@ pub(crate) mod tests {
                 let probe = report(vec![command("kiro-cli", None)], if multi && !write {
                     vec![ProbeProblem { code: ProbeCode::WorkspaceNotWritable, message: "read-only workspace".into() }]
                 } else { vec![] });
-                let harness = Harness::with_mode(admitted(environment.clone(), IsolationTier::Container), probe, 0, multi);
+                let tier = if multi { IsolationTier::Gvisor } else { IsolationTier::Container };
+                let harness = Harness::with_mode(admitted(environment.clone(), tier), probe, 0, multi);
                 let mut placement = spawn_config("agent", "kiro-cli", &[], &environment).sandbox.unwrap();
                 let decision = p4_decision(write);
                 if multi { placement.stamp(decision.clone(), cognia_external_agent::spawn_authority::ExecutionOrigin::Derived).unwrap(); }
                 with_execution_admission(multi.then_some(decision.clone()), async {
-                    let prepared = harness.backend.prepare_local(&placement, "/srv/workspaces/project", OperationLeases::default(), &NetworkPolicy::On, None).await.unwrap();
+                    if multi {
+                        let denied = harness.backend.prepare_local(&placement, "/srv/workspaces/project", OperationLeases::default(), &NetworkPolicy::On, None).await.err().unwrap();
+                        assert_eq!(denied.code, "workspace_mount_forbidden");
+                        assert!(harness.specs().is_empty());
+                    }
+                    let prepared = harness.backend.prepare_local(&placement, &harness.project_root(), OperationLeases::default(), &NetworkPolicy::On, None).await.unwrap();
                     let runner = harness.backend.local_runner_spec("agent", &prepared, "bundle".into(), vec![], vec![]).unwrap();
                     assert_eq!(matches!(runner.mount, Some(RunnerMount::ReadOnly { .. })), multi && !write);
                     assert_eq!(runner.tmpfs.iter().any(|path| path.starts_with("/scratch/")), multi);
                     assert_eq!(runner.labels.contains_key("cognia.execution-binding"), multi);
                     if multi {
-                        assert!(runner.tmpfs.contains(&format!("{}:rw,mode=1777", decision.binding.scratch_path())));
+                        assert!(matches!(runner.mount.as_ref().unwrap().source_mount(),
+                            RunnerMount::Volume { volume, subpath: Some(path) }
+                            if volume == "dep1_workspace_roots" && path == &decision.binding.workspace_subpath()));
+                        assert_eq!(runner.user.as_deref(), Some("10001:10001"));
+                        assert!(runner.read_only_rootfs && runner.cap_add.is_empty());
+                        assert_eq!(runner.cap_drop, ["ALL"]);
+                        assert_eq!(runner.network_mode, "none");
+                        assert_eq!(runner.runtime.as_deref(), Some("runsc"));
+                        assert!(runner.tmpfs.contains(&format!("{}:rw,nosuid,nodev,uid=10001,gid=10001,mode=0700,size={},nr_inodes=16384", decision.binding.scratch_path(), 10_240_u64*1024*1024/3)));
                     } else {
                         assert_eq!(runner.tmpfs, vec!["/tmp"]);
                         assert!(placement.binding().is_none());
@@ -5177,6 +5375,33 @@ pub(crate) mod tests {
         assert!(require_network_ceiling(&ceiling, EgressTier::Allowlist, &broader, true).is_err());
         assert!(require_network_ceiling(&ceiling, EgressTier::Off, &[], true).is_ok());
         assert!(require_network_ceiling(&NetworkPolicy::Off, EgressTier::Allowlist, &[], true).is_err());
+
+        // Wildcard ceiling admits concrete subdomains and narrower wildcards,
+        // while exact host ceilings refuse broader wildcards or apex matches.
+        let wildcard = NetworkPolicy::Allowlist {
+            hosts: vec!["*.github.com".into()],
+        };
+        assert!(require_network_ceiling(
+            &wildcard,
+            EgressTier::Allowlist,
+            &["api.github.com".into(), "*.actions.github.com".into()],
+            true
+        )
+        .is_ok());
+        assert!(require_network_ceiling(
+            &wildcard,
+            EgressTier::Allowlist,
+            &["github.com".into()],
+            true
+        )
+        .is_err());
+        assert!(require_network_ceiling(
+            &ceiling,
+            EgressTier::Allowlist,
+            &["*.example.com".into()],
+            true
+        )
+        .is_err());
     }
 
     #[test]

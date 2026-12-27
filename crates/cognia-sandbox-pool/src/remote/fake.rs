@@ -63,6 +63,8 @@ pub(crate) struct FakeRemote {
     pub max_hot_idle: Mutex<Option<u32>>,
     pub active_connections: Mutex<u64>,
     pub pause_gate: Mutex<Option<Arc<tokio::sync::Notify>>>,
+    /// Delay one provider listing after its snapshot has been taken.
+    pub list_gate: Mutex<Option<Arc<tokio::sync::Notify>>>,
     /// What the provider declares it can preserve (E2B: pause and memory).
     pub snapshot: Mutex<crate::runtime::SnapshotCapabilities>,
     pub probe: Mutex<(Vec<u8>, i64)>,
@@ -109,6 +111,7 @@ impl FakeRemote {
             max_hot_idle: Mutex::new(None),
             active_connections: Mutex::new(0),
             pause_gate: Mutex::new(None),
+            list_gate: Mutex::new(None),
             snapshot: Mutex::new(crate::runtime::SnapshotCapabilities {
                 pause_resume: kind == "e2b",
                 memory_resume: kind == "e2b",
@@ -398,7 +401,7 @@ impl ContainerApi for FakeRemote {
         Ok(self.instances.lock().get(id).map(|(labels, _)| labels.clone()))
     }
     async fn list_owned(&self) -> Result<Vec<OwnedContainer>, String> {
-        Ok(self
+        let owned = self
             .instances
             .lock()
             .iter()
@@ -406,7 +409,12 @@ impl ContainerApi for FakeRemote {
                 id: id.clone(),
                 labels: labels.clone(),
             })
-            .collect())
+            .collect();
+        let gate = self.list_gate.lock().take();
+        if let Some(gate) = gate {
+            gate.notified().await;
+        }
+        Ok(owned)
     }
 }
 

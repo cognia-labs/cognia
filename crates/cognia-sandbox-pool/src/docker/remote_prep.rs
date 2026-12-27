@@ -387,21 +387,37 @@ fn validate_source(source: &RemoteWorkspaceSource) -> Result<(), SandboxSpawnErr
 }
 
 /// The identity a remote runtime is reused by. A persistent instance is one
-/// workspace: the same spec, provider, repository and branch, provisioned
-/// with the same effective resources and isolation (`profile`, see
-/// [`runtime_profile`]). An ephemeral one is unique to its spawn.
+/// workspace: the same spec, provider, repository, branch, base_ref, effective
+/// egress policy (expanded domains + enforcement status), and provisioned
+/// resources/isolation (`profile`, see [`runtime_profile`]). An ephemeral one
+/// is unique to its spawn.
 fn remote_runtime_key(
     provider_id: &str,
     spec: &EnvironmentSpec,
     source: &RemoteWorkspaceSource,
     profile: &str,
+    egress_domains: &[String],
+    egress_enforced: bool,
     ephemeral: Option<&str>,
 ) -> String {
+    let mut normalized_domains: Vec<String> = egress_domains
+        .iter()
+        .map(|d| d.trim().to_ascii_lowercase())
+        .filter(|d| !d.is_empty())
+        .collect();
+    normalized_domains.sort();
+    normalized_domains.dedup();
+    let egress_identity = format!(
+        "tier={:?};enforced={egress_enforced};domains={}",
+        spec.egress.tier,
+        normalized_domains.join(",")
+    );
     let identity = format!(
-        "remote\0{provider_id}\0{}\0{}\0{}\0{profile}\0{}",
+        "remote\0{provider_id}\0{}\0{}\0{}\0{}\0{profile}\0{egress_identity}\0{}",
         spec.spec_digest,
         source.remote_url,
         source.branch,
+        source.base_ref,
         ephemeral.unwrap_or("persistent"),
     );
     sha256_hex(identity.as_bytes())
@@ -770,6 +786,8 @@ impl DockerSandboxBackend {
             &admitted.spec,
             &source,
             &profile,
+            &domains,
+            egress_enforced,
             (!persistent).then_some(ephemeral_identity.as_str()),
         );
         if network_ceiling != NetworkPolicy::On {
@@ -2786,13 +2804,8 @@ impl DockerSandboxBackend {
             return Vec::new();
         };
         self.ensure_remote_reaper();
-        let owned = match self.api.list_owned().await {
-            Ok(owned) => owned,
-            Err(error) => {
-                log::warn!("listing {} instances failed: {error}", remote.provisioner.kind());
-                return Vec::new();
-            }
-        };
+        // Desktop admits starts while this provider answers. Take the journal
+        // snapshot first so an older listing cannot retire a newer delivery.
         let history = match remote
             .deliveries
             .get()
@@ -2805,11 +2818,19 @@ impl DockerSandboxBackend {
                 return Vec::new();
             }
         };
+        let owned = match self.api.list_owned().await {
+            Ok(owned) => owned,
+            Err(error) => {
+                log::warn!("listing {} instances failed: {error}", remote.provisioner.kind());
+                return Vec::new();
+            }
+        };
         // A provider list that succeeded is authoritative for instances already
         // deleted by its TTL (or by a previous Host after the last journal write).
         for record in &history {
             if record.provider_id == remote.provider_id
                 && record.cleanup_state != CleanupState::Destroyed
+                && !remote.instances.lock().contains_key(&record.instance_id)
                 && !owned.iter().any(|item| item.id == record.instance_id)
             {
                 self.record_cleanup(&record.instance_id, CleanupState::Destroyed, true);
@@ -2819,6 +2840,9 @@ impl DockerSandboxBackend {
         for item in owned {
             if item.deployment() != Some(self.config.deployment_id.as_str())
                 || item.labels.get(PROVIDER_LABEL) != Some(&remote.provider_id)
+                // The provider can list a new instance before provision()
+                // returns its id for registration in this process.
+                || item.instance() == Some(self.config.instance_id.as_str())
                 || remote.instances.lock().contains_key(&item.id)
             {
                 continue;
@@ -3164,7 +3188,12 @@ mod tests {
 
     impl Remote {
         fn new(fake: Arc<FakeRemote>, environment: EnvironmentSpec, max_concurrent: u32) -> Self {
-            Self::on_host(fake, environment, max_concurrent, driver_config())
+            // A simulated restart must carry a fresh process label, as on a real Host.
+            let config = DockerSandboxConfig {
+                instance_id: default_instance_id(),
+                ..driver_config()
+            };
+            Self::on_host(fake, environment, max_concurrent, config)
         }
 
         /// A Host of its own on `fake`: two Hosts sharing a provider differ
@@ -5523,6 +5552,45 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn startup_sweep_ignores_this_process_during_provisioning() {
+        let remote = Remote::new(FakeRemote::new("fake"), spec(EgressTier::Off, None), 1);
+        let config = &remote.backend.config;
+        let mut labels = ownership_labels("new", &config.instance_id, &config.deployment_id);
+        labels.insert(PROVIDER_LABEL.into(), "cloud".into());
+        remote.fake.instances.lock().insert("new".into(), (labels, true));
+        assert!(remote.backend.reap_orphans().await.unwrap().is_empty());
+        assert!(remote.fake.instances.lock().contains_key("new"));
+        assert_eq!(remote.backend.remote.as_ref().unwrap().snapshot(), (0, 0));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn startup_listing_cannot_mark_a_concurrent_delivery_destroyed() {
+        let environment = spec(EgressTier::Off, None);
+        let remote = Remote::new(FakeRemote::new("fake"), environment.clone(), 1);
+        let data = tempfile::tempdir().unwrap();
+        remote.backend.configure_publish_recovery(data.path());
+        let listing = Arc::new(tokio::sync::Notify::new());
+        *remote.fake.list_gate.lock() = Some(listing.clone());
+        let sweep = remote.backend.reap_orphans();
+        tokio::pin!(sweep);
+        tokio::select! {
+            biased;
+            _ = &mut sweep => panic!("expected the startup sweep to wait for its provider"),
+            _ = std::future::ready(()) => {}
+        }
+        assert!(remote.fake.list_gate.lock().is_none());
+        remote.spawn(remote_config("agent-1", &environment)).await.unwrap();
+        let before = DeliveryStore::new(data.path()).list(None, None).unwrap().remove(0);
+        assert_ne!(before.cleanup_state, CleanupState::Destroyed);
+        listing.notify_one();
+        assert!(sweep.await.unwrap().is_empty());
+        let after = DeliveryStore::new(data.path()).list(None, None).unwrap().remove(0);
+        assert_eq!(after.cleanup_state, before.cleanup_state);
+        assert_eq!(after.publish_state, before.publish_state);
+        remote.backend.kill_all().await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn restart_reconciles_orphan_delivery_and_retries_refused_cleanup() {
         let environment = spec(EgressTier::Off, None);
         let fake = FakeRemote::new("fake");
@@ -7083,16 +7151,50 @@ mod tests {
     #[test]
     fn runtime_keys_separate_workspaces_and_ephemeral_spawns() {
         let environment = spec(EgressTier::Off, None);
-        let base = remote_runtime_key("cloud", &environment, &source(), PROFILE, None);
+        let base = remote_runtime_key("cloud", &environment, &source(), PROFILE, &[], true, None);
         let mut other_branch = source();
         other_branch.branch = "cognia/task-2".into();
-        assert_ne!(base, remote_runtime_key("cloud", &environment, &other_branch, PROFILE, None));
-        assert_ne!(base, remote_runtime_key("k8s", &environment, &source(), PROFILE, None));
-        assert_ne!(base, remote_runtime_key("cloud", &environment, &source(), PROFILE, Some("agent:1")));
+        assert_ne!(base, remote_runtime_key("cloud", &environment, &other_branch, PROFILE, &[], true, None));
+        let mut other_base_ref = source();
+        other_base_ref.base_ref = "release/v2".into();
+        assert_ne!(base, remote_runtime_key("cloud", &environment, &other_base_ref, PROFILE, &[], true, None));
+        assert_ne!(base, remote_runtime_key("k8s", &environment, &source(), PROFILE, &[], true, None));
+        assert_ne!(base, remote_runtime_key("cloud", &environment, &source(), PROFILE, &[], true, Some("agent:1")));
+        // Expanded egress domains and enforcement mode partition retained instances.
+        let allow_env = spec(EgressTier::Allowlist, None);
+        let allow_a = remote_runtime_key(
+            "cloud",
+            &allow_env,
+            &source(),
+            PROFILE,
+            &["api.github.com".into()],
+            true,
+            None,
+        );
+        let allow_b = remote_runtime_key(
+            "cloud",
+            &allow_env,
+            &source(),
+            PROFILE,
+            &["api.github.com".into(), "registry.npmjs.org".into()],
+            true,
+            None,
+        );
+        let allow_unenforced = remote_runtime_key(
+            "cloud",
+            &allow_env,
+            &source(),
+            PROFILE,
+            &["api.github.com".into()],
+            false,
+            None,
+        );
+        assert_ne!(allow_a, allow_b);
+        assert_ne!(allow_a, allow_unenforced);
         // The credential is never part of an identity.
         let mut rotated = source();
         rotated.credential = Some("another".into());
-        assert_eq!(base, remote_runtime_key("cloud", &environment, &rotated, PROFILE, None));
+        assert_eq!(base, remote_runtime_key("cloud", &environment, &rotated, PROFILE, &[], true, None));
     }
 
     const PROFILE: &str = "cpu=2000m;memory=4096Mi;ephemeral=10240Mi;volume=20480Mi;tier=vm;isolation=-";
@@ -7115,6 +7217,8 @@ mod tests {
                 &environment,
                 &source(),
                 &runtime_profile(size, tier, isolation),
+                &[],
+                true,
                 None,
             )
         };

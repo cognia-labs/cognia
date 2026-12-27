@@ -1005,16 +1005,31 @@ pub fn network_policy(
     match policy {
         EgressPolicy::DenyAll => {}
         EgressPolicy::AllButMetadata => {
-            spec["egress"] = json!([{
-                "to": [
-                    { "ipBlock": { "cidr": "0.0.0.0/0", "except": metadata_cidrs(false) } },
-                    { "ipBlock": { "cidr": "::/0", "except": metadata_cidrs(true) } },
-                    // Some CNIs (Cilium among them) do not match cluster
-                    // endpoints by ipBlock; without this peer the instance
-                    // could not even reach cluster DNS.
-                    { "namespaceSelector": {} },
-                ],
-            }]);
+            spec["egress"] = json!([
+                {
+                    "to": [
+                        { "ipBlock": { "cidr": "0.0.0.0/0", "except": metadata_cidrs(false) } },
+                        { "ipBlock": { "cidr": "::/0", "except": metadata_cidrs(true) } },
+                    ],
+                },
+                // Restrict cluster-internal DNS egress strictly to kube-system/kube-dns:53
+                // rather than `{ "namespaceSelector": {} }`, which previously permitted
+                // unrestricted egress to every Pod in every Namespace across the cluster.
+                {
+                    "to": [{
+                        "namespaceSelector": {
+                            "matchLabels": { "kubernetes.io/metadata.name": "kube-system" },
+                        },
+                        "podSelector": {
+                            "matchLabels": { "k8s-app": "kube-dns" },
+                        },
+                    }],
+                    "ports": [
+                        { "protocol": "UDP", "port": 53 },
+                        { "protocol": "TCP", "port": 53 },
+                    ],
+                },
+            ]);
         }
         EgressPolicy::None | EgressPolicy::CiliumAllowlist => {
             return Err(format!("{policy:?} is not a NetworkPolicy"));
@@ -4023,7 +4038,8 @@ mod tests {
         let policy =
             network_policy(NAME, "sbx", "sel", &owner, EgressPolicy::AllButMetadata).unwrap();
         let value = serde_json::to_value(&policy).unwrap();
-        let peers = &value["spec"]["egress"][0]["to"];
+        let egress = &value["spec"]["egress"];
+        let peers = &egress[0]["to"];
         assert_eq!(
             peers[0]["ipBlock"],
             json!({ "cidr": "0.0.0.0/0", "except": metadata_cidrs(false) })
@@ -4032,7 +4048,26 @@ mod tests {
             peers[1]["ipBlock"],
             json!({ "cidr": "::/0", "except": ["fd00:ec2::254/128"] })
         );
-        assert_eq!(peers[2], json!({ "namespaceSelector": {} }));
+        assert_eq!(peers.as_array().unwrap().len(), 2);
+        // Second egress rule permits ONLY kube-system/kube-dns on UDP/TCP 53 —
+        // never an unconstrained `{ "namespaceSelector": {} }` cross-NS allow.
+        assert_eq!(
+            egress[1],
+            json!({
+                "to": [{
+                    "namespaceSelector": {
+                        "matchLabels": { "kubernetes.io/metadata.name": "kube-system" },
+                    },
+                    "podSelector": {
+                        "matchLabels": { "k8s-app": "kube-dns" },
+                    },
+                }],
+                "ports": [
+                    { "protocol": "UDP", "port": 53 },
+                    { "protocol": "TCP", "port": 53 },
+                ],
+            })
+        );
         assert!(
             value["spec"].get("ingress").is_none(),
             "ingress stays denied"

@@ -15,7 +15,7 @@
 //! - **A person goes first (ADR-0248).** Derived starts never use the reserved
 //!   share, and while a person's start waits at the head, no derived start is
 //!   admitted.
-//! - **Fair among derived starts.** They are ordered by their owner's dominant
+//! - **Fair within each priority.** Starts are ordered by their owner's dominant
 //!   share of the budget (the largest fraction of any budgeted dimension the
 //!   owner holds), lowest first, then by arrival. The order is strict: a start
 //!   that does not fit holds back the ones behind it, so a large request is
@@ -450,12 +450,7 @@ impl State {
             };
             band(a.origin)
                 .cmp(&band(b.origin))
-                .then_with(|| match a.origin {
-                    Origin::Person => std::cmp::Ordering::Equal,
-                    Origin::Derived => self
-                        .dominant_share(&a.owner)
-                        .total_cmp(&self.dominant_share(&b.owner)),
-                })
+                .then_with(|| self.dominant_share(&a.owner).total_cmp(&self.dominant_share(&b.owner)))
                 .then(a.seq.cmp(&b.seq))
         });
         waiting
@@ -1240,26 +1235,35 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn derived_starts_are_ordered_by_their_owners_share() {
+        check_owner_fairness(Origin::Derived).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn interactive_starts_are_ordered_by_their_owners_share() {
+        check_owner_fairness(Origin::Person).await;
+    }
+
+    async fn check_owner_fairness(origin: Origin) {
         let ledger = CapacityLedger::new(budget(3000, 8192, 10), Resources::default());
         let heavy = take(
             &ledger,
-            start("h1", size(2000, 1024), Origin::Derived, "heavy"),
+            start("h1", size(2000, 1024), origin, "heavy"),
         )
         .await;
         let blocker = take(
             &ledger,
-            start("x", size(1000, 1024), Origin::Derived, "light"),
+            start("x", size(1000, 1024), origin, "light"),
         )
         .await;
         // The heavy owner asks first, the light one second.
         let heavy_next = spawn_acquire(
             &ledger,
-            start("h2", size(1000, 1024), Origin::Derived, "heavy"),
+            start("h2", size(1000, 1024), origin, "heavy"),
         );
         settle().await;
         let light_next = spawn_acquire(
             &ledger,
-            start("l2", size(1000, 1024), Origin::Derived, "light"),
+            start("l2", size(1000, 1024), origin, "light"),
         );
         settle().await;
 

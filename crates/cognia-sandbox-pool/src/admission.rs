@@ -52,12 +52,47 @@ pub fn spawn_error(refusal: &AdmissionRefusal) -> SandboxSpawnError {
     }
 }
 
+fn verify_volume(root: &std::path::Path, personal: bool, writable: bool, volume_mib: u64)
+    -> Result<(), SandboxSpawnError> {
+    use cognia_external_agent::person_workspace::*;
+    let deny = |message: &str| SandboxSpawnError::refused("execution_isolation_unavailable", message);
+    let (mut bytes, inodes) = if writable {
+        (volume_mib.checked_mul(1024 * 1024).ok_or_else(|| deny("workspace_hard_quota_unverified"))?,
+            PERSON_WORKSPACE_ENTRY_LIMIT as u64)
+    } else {
+        (u64::MAX, u64::MAX)
+    };
+    if personal {
+        bytes = bytes.min(person_workspace_max_bytes().map_err(|reason| deny(&reason))?);
+    }
+    verify_workspace_storage(root, personal, bytes, inodes)
+        .map_err(|_| deny("workspace_hard_quota_unverified"))
+}
+
 /// What a sandbox driver needs from the environment authority.
 pub trait SandboxAdmission: Send + Sync + 'static {
     /// This Host runs every agent in a sandbox: a fault refuses instead of
     /// falling back, because the existing path would run untrusted code in the
     /// server container beside another tenant's data.
     fn multi_tenant(&self) -> bool;
+
+    /// Require a current operator probe for this image/template and hard
+    /// per-filesystem limits at the actual mount. The probe never touches a
+    /// member's data. A read-only project still requires an independent mount.
+    fn verify_local_execution(&self, admitted: &AdmittedSandbox, root: &std::path::Path,
+        personal: bool, writable: bool) -> Result<(), SandboxSpawnError> {
+        use crate::capability_proof::CapabilityPath;
+        let deny = |message: &str| SandboxSpawnError::refused("execution_isolation_unavailable", message);
+        let path = if personal { CapabilityPath::PersonalExecution } else { CapabilityPath::WorkspaceExecution };
+        let proof = crate::boot::active_proof(path).map_err(|reason| deny(&reason))?;
+        let image = admitted.spec.image.registry_image().ok_or_else(|| deny("registry image required"))?;
+        if proof.provider != "docker" || proof.image_digest != image.digest
+            || proof.template_digest != admitted.admission.bundle.image().digest
+            || !proof.local_runsc_mount_verified {
+            return Err(deny("capability_proof_context_mismatch"));
+        }
+        verify_volume(root, personal, writable, u64::from(admitted.admission.size_class.volume_mib))
+    }
 
     /// Admit `spec` for a sandbox on a driver that can attest `available_tiers`.
     fn admit(
@@ -476,6 +511,20 @@ pub fn registry_auth(registry: &str, credential: RegistryCredential) -> Registry
 mod tests {
     use super::*;
     use cognia_environment::baseline::{load_baseline_from, BaselineInputs};
+
+    #[test]
+    fn a_directory_on_a_shared_disk_cannot_be_admitted_as_a_private_or_project_volume() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap().join("workspace");
+        std::fs::create_dir(&root).unwrap();
+        for personal in [true, false] {
+            for writable in [true, false] {
+                let error = verify_volume(&root, personal, writable, 1024).unwrap_err();
+                assert_eq!(error.code, "execution_isolation_unavailable");
+                assert_eq!(error.message, "workspace_hard_quota_unverified");
+            }
+        }
+    }
 
     fn baseline() -> EnvironmentBaseline {
         // The legacy mapping is the one baseline a test can build without a

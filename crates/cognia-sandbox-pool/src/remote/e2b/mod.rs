@@ -387,11 +387,14 @@ fn sandbox_body(
             body["allow_internet_access"] = json!(true);
             body["network"] = json!({
                 "allowOut": request.egress.domains,
-                "denyOut": ["0.0.0.0/0"],
+                "denyOut": ["0.0.0.0/0", "::/0"],
             });
         }
         EgressTier::On => {
             body["allow_internet_access"] = json!(true);
+            body["network"] = json!({
+                "denyOut": cognia_net::egress::METADATA_CIDRS,
+            });
         }
     }
     body
@@ -1880,7 +1883,7 @@ mod tests {
         assert_eq!(create["allow_internet_access"], true);
         assert_eq!(
             create["network"],
-            json!({ "allowOut": ["registry.npmjs.org", "*.github.com"], "denyOut": ["0.0.0.0/0"] })
+            json!({ "allowOut": ["registry.npmjs.org", "*.github.com"], "denyOut": ["0.0.0.0/0", "::/0"] })
         );
         let deadline: u64 = create["metadata"][DEADLINE_KEY]
             .as_str()
@@ -1963,7 +1966,15 @@ mod tests {
                 .unwrap()
                 .json();
             assert_eq!(create["allow_internet_access"], internet, "{tier:?}");
-            assert!(create.get("network").is_none(), "{tier:?}");
+            match tier {
+                EgressTier::Off => assert!(create.get("network").is_none(), "{tier:?}"),
+                EgressTier::On => assert_eq!(
+                    create["network"],
+                    json!({ "denyOut": cognia_net::egress::METADATA_CIDRS }),
+                    "{tier:?}"
+                ),
+                EgressTier::Allowlist => unreachable!(),
+            }
         }
     }
 

@@ -248,6 +248,9 @@ impl DockerSandboxBackend {
         Ok(())
     }
     pub(super) fn checkpoint_capabilities(&self) -> SnapshotCapabilities {
+        // Docker commit has no per-member write-time bound. Keep cleanup
+        // available but never claim, create or consume a tenant snapshot.
+        if self.multi_tenant() { return SnapshotCapabilities::default(); }
         if let Some(remote) = &self.remote {
             // Negotiated: the provider declares, the Host keeps only what it
             // implements for remote runtimes (no filesystem checkpoint/fork).
@@ -284,6 +287,7 @@ impl DockerSandboxBackend {
         project: &str,
         root: &str,
     ) -> Result<crate::runtime::SnapshotRuntimeSource, SandboxSpawnError> {
+        if self.multi_tenant() { return Err(snapshot_unsupported()); }
         if self.remote.is_some() {
             return Err(snapshot_unsupported());
         }
@@ -353,6 +357,7 @@ impl DockerSandboxBackend {
         project_id: &str,
         workspace_root: &str,
     ) -> Result<SnapshotRuntimeLease, SandboxSpawnError> {
+        if self.multi_tenant() { return Err(snapshot_unsupported()); }
         if self.remote.is_some() {
             return Err(snapshot_unsupported());
         }
@@ -608,6 +613,7 @@ impl DockerSandboxBackend {
         lease: &SnapshotRuntimeLease,
         snapshot_id: &str,
     ) -> Result<SnapshotImage, SandboxSpawnError> {
+        if self.multi_tenant() { return Err(snapshot_unsupported()); }
         if !std::ptr::eq(lease.backend.as_ptr(), self) || lease.guard.is_none() {
             return Err(fault("Snapshot freeze lease belongs to a different driver"));
         }
@@ -923,6 +929,7 @@ impl DockerSandboxBackend {
         workspace_root: &str,
         bundle_digest: &str,
     ) -> Result<String, SandboxSpawnError> {
+        if self.multi_tenant() { return Err(snapshot_unsupported()); }
         if self.remote.is_some() {
             return Err(snapshot_unsupported());
         }
@@ -1065,6 +1072,14 @@ mod tests {
             _ => panic!("fixture bind"),
         }
     }
+    #[test]
+    fn organization_runtime_does_not_offer_unbounded_checkpoints() {
+        let harness = Harness::with_mode(admitted(spec(EgressTier::Off, None), IsolationTier::Gvisor),
+            report(Vec::new(), Vec::new()), 0, true);
+        let capabilities = harness.backend.checkpoint_capabilities();
+        assert!(!capabilities.filesystem_checkpoint && !capabilities.fork_from_checkpoint);
+    }
+
     #[tokio::test]
     async fn snapshot_busy_refuses_before_stop_or_commit_and_checks_actual_mount() {
         let (h, env, id) = retained(EgressTier::Off).await;

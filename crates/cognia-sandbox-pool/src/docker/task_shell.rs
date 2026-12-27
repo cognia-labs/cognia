@@ -159,7 +159,7 @@ fn idle(health: &Value) -> bool {
 /// session if the `exec_task_shell_inner` future is dropped mid-flight (X8).
 struct TaskShellCancelGuard {
     backend: Arc<DockerSandboxBackend>,
-    operation_id: Option<String>,
+    operation_id: Option<(String, u64)>,
     active_session: Option<(Arc<SessionApi>, String)>,
 }
 
@@ -175,8 +175,14 @@ impl TaskShellCancelGuard {
 
 impl Drop for TaskShellCancelGuard {
     fn drop(&mut self) {
-        if let Some(op_id) = self.operation_id.take() {
-            self.backend.task_shell_cancels.lock().remove(&op_id);
+        if let Some((op_id, token)) = self.operation_id.take() {
+            let mut cancels = self.backend.task_shell_cancels.lock();
+            if let Some(entries) = cancels.get_mut(&op_id) {
+                entries.retain(|(existing_token, _)| *existing_token != token);
+                if entries.is_empty() {
+                    cancels.remove(&op_id);
+                }
+            }
         }
         if let Some((api, container_id)) = self.active_session.take() {
             if let Ok(handle) = tokio::runtime::Handle::try_current() {
@@ -195,8 +201,13 @@ impl DockerSandboxBackend {
             return false;
         }
         let guard = self.task_shell_cancels.lock();
-        if let Some(tx) = guard.get(trimmed) {
-            let _ = tx.send(true);
+        if let Some(entries) = guard.get(trimmed) {
+            if entries.is_empty() {
+                return false;
+            }
+            for (_, tx) in entries {
+                let _ = tx.send(true);
+            }
             true
         } else {
             false
@@ -262,14 +273,20 @@ impl DockerSandboxBackend {
             .own
             .upgrade()
             .expect("backend retained during task shell");
-        if let Some(ref op_id) = normalized_op_id {
+        let cancel_entry = normalized_op_id.map(|op_id| {
+            let token = self
+                .next_task_shell_cancel_token
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             self.task_shell_cancels
                 .lock()
-                .insert(op_id.clone(), cancel_tx);
-        }
+                .entry(op_id.clone())
+                .or_default()
+                .push((token, cancel_tx));
+            (op_id, token)
+        });
         let mut cancel_guard = TaskShellCancelGuard {
             backend: Arc::clone(&backend_self),
-            operation_id: normalized_op_id,
+            operation_id: cancel_entry,
             active_session: None,
         };
 
@@ -330,7 +347,8 @@ impl DockerSandboxBackend {
         let (acquired_tx, acquired_rx) = tokio::sync::oneshot::channel();
         let owner_partition = super::leases::charge_owner(&placement);
         let origin = placement.origin().into();
-        tokio::spawn(async move {
+        let admission = cognia_external_agent::spawn_authority::execution_admission();
+        tokio::spawn(cognia_external_agent::spawn_authority::with_execution_admission(admission, async move {
             // Cancellation cannot abandon a submitted create or its bridge
             // setup. An acquired runtime owns its egress until release/idle.
             let mut prepared = prepared;
@@ -352,7 +370,7 @@ impl DockerSandboxBackend {
                 .await;
             drop(prepared);
             let _ = acquired_tx.send(result);
-        });
+        }));
         let acquired = acquired_rx
             .await
             .map_err(|_| fault("task shell acquisition worker stopped"))??;
@@ -462,7 +480,9 @@ impl DockerSandboxBackend {
                     }
                     None => break,
                 },
-                changed = cancel_rx.changed(), if grace_until.is_none() => {
+                // Requests without an operation ID drop the sender up front.
+                // A closed watch is always ready and can starve the deadline.
+                changed = cancel_rx.changed(), if grace_until.is_none() && cancel_guard.operation_id.is_some() => {
                     if changed.is_ok() && *cancel_rx.borrow() {
                         cancelled = true;
                         if let Err(error) = session_api.kill(&container_id).await {
@@ -491,6 +511,8 @@ impl DockerSandboxBackend {
         let (stdout, stdout_truncated) = stdout.text();
         let (stderr, stderr_truncated) = stderr.text();
         command.set_ok(!timed_out && !cancelled && exit_code == Some(0));
+        // The session has ended, but its retained container is still charged.
+        // The daemon settles only on confirmed removal (including release).
         Ok(TaskShellResult {
             exit_code,
             stdout,

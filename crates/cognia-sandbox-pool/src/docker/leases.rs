@@ -75,10 +75,9 @@ pub(super) fn spec_request(spec: &RunnerSpec) -> Resources {
     Resources {
         cpu_millis: (spec.nano_cpus.max(0) / 1_000_000) as u64,
         memory_mib: (spec.memory_bytes.max(0) / MIB) as u64,
-        ephemeral_storage_mib: spec
-            .storage_bytes
-            .map_or(0, |bytes| (bytes.max(0) / MIB) as u64),
-        volume_mib: 0,
+        ephemeral_storage_mib: spec.labels.get("cognia.ephemeral-mib").and_then(|value| value.parse().ok())
+            .unwrap_or_else(|| spec.storage_bytes.map_or(0, |bytes| (bytes.max(0) / MIB) as u64)),
+        volume_mib: spec.labels.get("cognia.writable-mib").and_then(|value| value.parse().ok()).unwrap_or(0),
         instances: 1,
     }
 }
@@ -776,6 +775,10 @@ mod tests {
         );
         spec.storage_bytes = None;
         assert_eq!(spec_request(&spec).ephemeral_storage_mib, 0);
+        spec.labels.insert("cognia.ephemeral-mib".into(), "512".into());
+        spec.labels.insert("cognia.writable-mib".into(), "100".into());
+        assert_eq!(spec_request(&spec).ephemeral_storage_mib, 512);
+        assert_eq!(spec_request(&spec).volume_mib, 100);
     }
 
     // Poll the actual acquisition up to the point it queues. No sleeps or

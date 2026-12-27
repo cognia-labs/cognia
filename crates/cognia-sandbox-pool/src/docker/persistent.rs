@@ -342,7 +342,8 @@ impl DockerSandboxBackend {
         let environment = environment.clone();
         let config = config.clone();
         let (sender, receiver) = tokio::sync::oneshot::channel();
-        tokio::spawn(async move {
+        let admission = cognia_external_agent::spawn_authority::execution_admission();
+        tokio::spawn(cognia_external_agent::spawn_authority::with_execution_admission(admission, async move {
             // The owned task retains preparation and identity leases until a
             // cancelled Docker exec has settled and its session is terminated.
             let mut leases = leases;
@@ -372,7 +373,7 @@ impl DockerSandboxBackend {
                     let _ = sender.send(Err(error));
                 }
             }
-        });
+        }));
         let (session, accepted) = receiver
             .await
             .map_err(|_| fault("runtime worker stopped"))??;
@@ -430,6 +431,11 @@ impl DockerSandboxBackend {
                 &mut *wait.prepare,
             )
             .await?;
+        let working_dir = if spec.working_dir.trim().is_empty() {
+            WORKSPACE_TARGET.to_string()
+        } else {
+            spec.working_dir.clone()
+        };
         let acquired = self
             .acquire_runtime(spec, auth, environment, RuntimePurpose::Agent, wait)
             .await?;
@@ -449,9 +455,11 @@ impl DockerSandboxBackend {
                 "--",
             ],
         );
+        request.working_dir = working_dir.clone();
         request.command.extend(invocation);
         let mut runtime =
             runtime_config_with_env(environment, config.env.clone().into_iter().collect())?;
+        runtime.workspace_folder = working_dir;
         runtime.egress = acquired.egress.clone();
         runtime.workspace_env = workspace_env.clone();
         request.workspace_env = workspace_env;
@@ -513,6 +521,10 @@ impl DockerSandboxBackend {
         purpose: RuntimePurpose,
         wait: RuntimeWait<'_>,
     ) -> Result<AcquiredRuntime, SandboxSpawnError> {
+        if self.multi_tenant() {
+            return Err(SandboxSpawnError::refused("execution_runtime_reuse_forbidden",
+                "organization compute must end with the run lease"));
+        }
         let key = runtime_key(&spec, environment, purpose);
         let request = spec_request(&spec);
         let ask = wait.ask(request, &key);
@@ -544,6 +556,9 @@ impl DockerSandboxBackend {
             .position(|arg| arg == "--")
             .ok_or_else(|| fault("missing agent invocation"))?;
         let mut boot = runtime_config_with_env(environment, BTreeMap::new())?;
+        if !spec.working_dir.trim().is_empty() {
+            boot.workspace_folder = spec.working_dir.clone();
+        }
         // Created from a snapshot's image, a new runtime is a restored one.
         let restored = spec.labels.get("cognia.snapshot-fork").map(String::as_str) == Some("1");
         if restored {
@@ -579,7 +594,7 @@ impl DockerSandboxBackend {
             key == egress::POLICY_DIGEST_LABEL
                 || key == egress::POLICY_DOMAINS_LABEL
                 || key == egress::TIER_LABEL
-                || key == "cognia.execution-binding"
+                || matches!(key.as_str(), "cognia.execution-binding" | "cognia.ephemeral-mib" | "cognia.writable-mib")
         });
         spec.labels.extend(ownership_labels(
             &key,
