@@ -17,12 +17,8 @@ jest.mock("@/stores/artifact/artifact-store", () => ({
     selector({ addSuggestion: addSuggestionMock }),
 }))
 
-const settingsRef = {
-  current: { apiKey: "k" } as {
-    apiKey?: string
-    customProviders?: Array<{ id: string; baseURL: string }>
-  } | null,
-}
+const ANTHROPIC_KEY = { providerSettings: { anthropic: { enabled: true, apiKey: "sk-ant" } } }
+const settingsRef = { current: ANTHROPIC_KEY as object | null }
 jest.mock("@/stores/settings", () => ({
   useSettingsStore: <T>(selector: (s: { settings: typeof settingsRef.current }) => T): T =>
     selector({ settings: settingsRef.current }),
@@ -47,15 +43,9 @@ jest.mock("@cognia/provider-core/core/client", () => ({
   getProviderModel: (opts: unknown) => getProviderModelMock(opts),
 }))
 
+const createFeatureProviderModelMock = jest.fn((_connection: unknown) => ({ provider: "feature" }))
 jest.mock("@/lib/ai/provider-consumption", () => ({
-  createFeatureProviderModel: () => ({ provider: "feature" }),
-}))
-
-const resolveStandaloneProviderMock = jest.fn(
-  () => ({ kind: "unresolved" }) as { kind: string; protocol?: string }
-)
-jest.mock("@/lib/ai/chat/resolve-standalone-provider", () => ({
-  resolveStandaloneProvider: () => resolveStandaloneProviderMock(),
+  createFeatureProviderModel: (connection: unknown) => createFeatureProviderModelMock(connection),
 }))
 
 jest.mock("@/lib/runtime/streaming-fetch", () => ({
@@ -92,8 +82,8 @@ beforeEach(() => {
   generateObjectMock.mockReset()
   addSuggestionMock.mockClear()
   getProviderModelMock.mockClear()
-  resolveStandaloneProviderMock.mockReturnValue({ kind: "unresolved" })
-  settingsRef.current = { apiKey: "k" }
+  createFeatureProviderModelMock.mockClear()
+  settingsRef.current = ANTHROPIC_KEY
   aiRef.current = { maxSuggestions: 5, contextLines: 50, suggestionProvider: "default" }
 })
 
@@ -165,13 +155,15 @@ describe("useCanvasSuggestions", () => {
     expect(prompt).not.toContain("line-1\n") // far-away lines are trimmed out
   })
 
-  it("routes to the custom OpenAI-compatible endpoint when configured", async () => {
-    aiRef.current = {
-      maxSuggestions: 5,
-      contextLines: 50,
-      suggestionProvider: "custom",
-      customProviderUrl: "https://gateway.example/v1",
-    }
+  const customEndpoint = {
+    maxSuggestions: 5,
+    contextLines: 50,
+    suggestionProvider: "custom" as const,
+    customProviderUrl: "https://gateway.example/v1",
+  }
+
+  it("calls a custom endpoint without the app's Anthropic key", async () => {
+    aiRef.current = customEndpoint
     generateObjectMock.mockResolvedValueOnce({ object: { suggestions: [] } })
     const { result } = renderHook(() => useCanvasSuggestions())
     await act(async () => {
@@ -180,17 +172,68 @@ describe("useCanvasSuggestions", () => {
     expect(getProviderModelMock).toHaveBeenCalledWith(
       expect.objectContaining({ provider: "openai", baseURL: "https://gateway.example/v1" })
     )
+    expect(getProviderModelMock.mock.calls[0][0]).not.toHaveProperty("apiKey")
   })
 
-  it("uses the resolved app provider when standalone resolution succeeds", async () => {
-    resolveStandaloneProviderMock.mockReturnValue({ kind: "resolved", protocol: "anthropic" })
+  it("calls a custom endpoint with the key, headers and model saved for that address", async () => {
+    aiRef.current = customEndpoint
+    settingsRef.current = {
+      ...ANTHROPIC_KEY,
+      customProviders: [
+        {
+          id: "relay",
+          name: "Relay",
+          baseURL: "https://gateway.example/v1/",
+          apiKey: "sk-relay",
+          customHeaders: { "x-tenant": "acme" },
+          defaultModel: "house-model",
+        },
+      ],
+    } as never
     generateObjectMock.mockResolvedValueOnce({ object: { suggestions: [] } })
     const { result } = renderHook(() => useCanvasSuggestions())
     await act(async () => {
       await result.current.generate({ documentId: "doc", language: "ts", content: "x" })
     })
-    // Resolved path uses createFeatureProviderModel, not the legacy getProviderModel.
+    expect(createFeatureProviderModelMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        providerId: "relay",
+        apiKey: "sk-relay",
+        baseURL: "https://gateway.example/v1/",
+        headers: { "x-tenant": "acme" },
+        model: "house-model",
+      })
+    )
     expect(getProviderModelMock).not.toHaveBeenCalled()
+  })
+
+  it("runs on the app default pair", async () => {
+    settingsRef.current = {
+      defaultProvider: "openai",
+      defaultModel: "gpt-5",
+      providerSettings: { openai: { enabled: true, apiKey: "sk-openai" } },
+    } as never
+    generateObjectMock.mockResolvedValueOnce({ object: { suggestions: [] } })
+    const { result } = renderHook(() => useCanvasSuggestions())
+    await act(async () => {
+      await result.current.generate({ documentId: "doc", language: "ts", content: "x" })
+    })
+    expect(createFeatureProviderModelMock).toHaveBeenCalledWith(
+      expect.objectContaining({ providerId: "openai", model: "gpt-5", apiKey: "sk-openai" })
+    )
+  })
+
+  it("sends nothing when the data policy leaves no provider", async () => {
+    settingsRef.current = {
+      ...ANTHROPIC_KEY,
+      autoRouting: { enabled: false, dataPolicy: { locality: "local-only" } },
+    } as never
+    const { result } = renderHook(() => useCanvasSuggestions())
+    await act(async () => {
+      await result.current.generate({ documentId: "doc", language: "ts", content: "x" })
+    })
+    expect(generateObjectMock).not.toHaveBeenCalled()
+    expect(result.current.error).toContain("data policy")
   })
 
   it("captures errors and returns []", async () => {
@@ -568,10 +611,13 @@ jest.mock("@/lib/router-fusion/gate/load-engine", () => ({
 }))
 
 it.each([
-  { customProviders: [], providerId: "canvas-custom" },
+  { customProviders: [], providerId: "canvas-custom", modelId: "gpt-4o-mini" },
   {
-    customProviders: [{ id: "project-relay", baseURL: "https://gateway.example.test/" }],
+    customProviders: [
+      { id: "project-relay", baseURL: "https://gateway.example.test/", defaultModel: "house" },
+    ],
     providerId: "project-relay",
+    modelId: "house",
   },
   {
     customProviders: [
@@ -579,11 +625,12 @@ it.each([
       { id: "b", baseURL: "https://gateway.example.test" },
     ],
     providerId: "canvas-custom",
+    modelId: "gpt-4o-mini",
   },
 ])(
   "meters a custom Canvas endpoint as $providerId without confusing it with the wire protocol",
-  async ({ customProviders, providerId }) => {
-    settingsRef.current = { apiKey: "k", customProviders }
+  async ({ customProviders, providerId, modelId }) => {
+    settingsRef.current = { ...ANTHROPIC_KEY, customProviders }
     mockReserve.mockClear()
     const succeeded = jest.fn()
     mockReserve.mockResolvedValue({ kind: "granted", handle: { maxOutputTokens: 77, succeeded } })
@@ -605,7 +652,7 @@ it.each([
       expect.objectContaining({
         featureId: "canvas-suggestions",
         providerId,
-        modelId: "gpt-4o-mini",
+        modelId,
         workspaceId: "ws",
       })
     )

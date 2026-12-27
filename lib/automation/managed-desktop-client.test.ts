@@ -66,6 +66,52 @@ beforeEach(() => {
   ;(useRemoteHostStore.subscribe as jest.Mock).mockImplementation(() => jest.fn())
 })
 
+test("member inventory checks each active allocation against the original Host and generation", async () => {
+  const row = {
+    id: "alloc_1",
+    generation: 5,
+    state: "active",
+    deadlineMs: 1_900_000_000_000,
+    billingActive: true,
+    currency: "USD",
+    reservedCents: 56,
+    settledCents: null,
+    cleanupPending: false,
+  }
+  const inventory = { scope: "member", desktops: [row] }
+  const call = jest
+    .fn()
+    .mockResolvedValueOnce(inventory)
+    .mockResolvedValueOnce({ ...row, state: "paused" })
+    .mockResolvedValueOnce(inventory)
+    .mockResolvedValueOnce({ ...row, generation: 6 })
+    .mockResolvedValueOnce({ scope: "member", desktops: [] })
+    .mockResolvedValueOnce({ scope: "member", desktops: [{ ...row, reservedCents: -1 }] })
+  ;(withManagementChannel as jest.Mock).mockImplementation((_host, work) =>
+    work({ transport: { call }, host: { config: { deviceId: "paired", accountId: "owner" } } })
+  )
+  const target = { kind: "remote", hostId: "host" } as const
+  await expect(managedDesktopClient.inventory(target)).resolves.toMatchObject({
+    scope: "member",
+    desktops: [{ ...row, state: "paused" }],
+  })
+  expect(call.mock.calls.slice(0, 2)).toEqual([
+    ["managed_desktop_list", {}],
+    ["managed_desktop_health", { desktopId: "alloc_1", generation: 5 }],
+  ])
+  await expect(managedDesktopClient.inventory(target)).rejects.toThrow(
+    "managed_desktop_member_action_unavailable"
+  )
+  await expect(managedDesktopClient.inventory(target)).resolves.toEqual({
+    scope: "member",
+    desktops: [],
+  })
+  await expect(managedDesktopClient.inventory(target)).rejects.toThrow(
+    "managed_desktop_member_action_unavailable"
+  )
+  expect(issueHostAdminLease).not.toHaveBeenCalled()
+})
+
 test("routes explicitly local without following the active Host", async () => {
   await managedDesktopClient.listConfigs({ kind: "local" })
   expect(localTransport.call).toHaveBeenCalledWith("managed_desktop_local_call", {
@@ -438,6 +484,10 @@ test("creation carries opaque Host authorization, never a confirmed flag", async
 test("maps only stable Host refusals, suppressing provider bodies", () => {
   expect(managedDesktopErrorKey({ code: "managed_desktop_entitlement_limit" })).toBe(
     "entitlementLimit"
+  )
+  expect(managedDesktopErrorKey({ code: "managed_desktop_member_disabled" })).toBe("memberDisabled")
+  expect(managedDesktopErrorKey(new Error("managed_desktop_member_provider_unqualified"))).toBe(
+    "memberProviderUnavailable"
   )
   expect(managedDesktopErrorKey(new Error("token=secret"))).toBe("unknown")
   expect(

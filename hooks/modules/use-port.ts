@@ -5,24 +5,41 @@
 
 "use client"
 
-import { useEffect, useSyncExternalStore } from "react"
+import { useEffect, useState, useSyncExternalStore } from "react"
 import { loggers } from "@cognia/logging"
 import { loadPort, readPort, subscribePorts, type PortId, type PortMap } from "@/lib/modules/ports"
 
-export function usePort<K extends PortId>(id: K): PortMap[K] | null | undefined {
+export interface PortState<K extends PortId> {
+  port: PortMap[K] | null | undefined
+  /** Why the load failed, while the port is still missing; `null` otherwise. */
+  error: unknown
+}
+
+/** `usePort` for a surface that says why a capability is missing. */
+export function usePortState<K extends PortId>(id: K): PortState<K> {
   const port = useSyncExternalStore(
     subscribePorts,
     () => readPort(id),
     () => undefined
   )
+  const [failure, setFailure] = useState<{ id: PortId; error: unknown } | null>(null)
   useEffect(() => {
     if (readPort(id) !== undefined) return
+    let mounted = true
     loadPort(id).catch((error: unknown) => {
       loggers.app.warn("port failed to load", {
         port: id,
         err: error instanceof Error ? error.message : String(error),
       })
+      if (mounted) setFailure({ id, error })
     })
+    return () => {
+      mounted = false
+    }
   }, [id])
-  return port
+  return { port, error: port === undefined && failure?.id === id ? failure.error : null }
+}
+
+export function usePort<K extends PortId>(id: K): PortMap[K] | null | undefined {
+  return usePortState(id).port
 }

@@ -88,15 +88,23 @@ import { ConversationBehaviorEditor } from "@/components/settings/connections/fo
 import { QuietHoursAndMute } from "@/components/settings/connections/forms/quiet-hours-and-mute"
 import { AdapterFormSections } from "@/components/settings/connections/forms/_shared/adapter-form-sections"
 import {
+  decidingModelLevel,
   resolveImEffectiveConfig,
   type ImConfigSource,
   type ImExecutionTarget,
 } from "@/lib/connectors/effective-config"
 import { EntityPicker } from "@/components/settings/connections/forms/_shared/entity-picker"
 import { TeamPicker } from "@/components/settings/connections/forms/_shared/team-picker"
-import { collectOptions } from "@/components/inbox/provider-model-switcher"
+import { ModelField } from "@/components/shared/model-field"
+import {
+  useDerivedDefault,
+  useProviderAvailabilityContext,
+} from "@/hooks/ai/use-provider-availability"
+import { resolveProviderAvailability } from "@/lib/ai/model-options"
+import { useModelSelectionSettings } from "@/hooks/ai/use-model-settings"
+import { resolveAppDefaultModel } from "@/lib/ai/app-default-model"
+import { listEnabledProviderIds } from "@cognia/provider-routing/provider-model-catalog"
 import { MemberVoicesEditor, memberVoicesForTeam } from "./member-voices-editor"
-import type { AppSettings } from "@cognia/agent-config-types"
 
 type SkillAllowMode = "inherit" | "all" | "whitelist"
 
@@ -258,14 +266,8 @@ export function ConversationOverrideForm(props: ConversationOverrideFormProps) {
     [],
     EMPTY_TEAMS
   )
-  const settings = useLiveQuery<AppSettings | undefined>(
-    () =>
-      typeof window === "undefined"
-        ? Promise.resolve(undefined)
-        : getDb().settings.get("singleton"),
-    []
-  )
-  const providerModelOptions = collectOptions(settings)
+  const availability = useProviderAvailabilityContext(true)
+  const enabledProviders = useMemo(() => listEnabledProviderIds(availability), [availability])
 
   const [mode, setMode] = useState<ConnectorMode | "unset">(
     (initialRow?.mode as ConnectorMode | undefined) ?? "unset"
@@ -931,7 +933,6 @@ export function ConversationOverrideForm(props: ConversationOverrideFormProps) {
                       workflowId={workflowId}
                       providerOverride={providerOverride}
                       modelOverride={modelOverride}
-                      availableModelCount={providerModelOptions.length}
                       executableWorkflows={executableWorkflows}
                       skillMode={skillMode}
                       skillIds={skillIds}
@@ -1354,30 +1355,18 @@ export function ConversationOverrideForm(props: ConversationOverrideFormProps) {
                       <Label htmlFor="conv-override-provider-model">
                         {t("fields.providerModelOverride")}
                       </Label>
-                      <EntityPicker
+                      <ModelField
                         id="conv-override-provider-model"
-                        value={
-                          providerOverride || modelOverride
-                            ? `${providerOverride}:${modelOverride}`
-                            : undefined
-                        }
-                        items={providerModelOptions.map((option) => ({
-                          id: `${option.providerId}:${option.modelId}`,
-                          label: option.label,
-                        }))}
+                        testId="conv-override-provider-model"
+                        label={t("fields.providerModelOverride")}
+                        provider={providerOverride}
+                        model={modelOverride}
                         emptyLabel={t("fields.providerModelDefault")}
-                        missingLabel={(id) => t("fields.referenceMissing", { id })}
-                        onChange={(value) => {
-                          if (!value) {
-                            setProviderOverride("")
-                            setModelOverride("")
-                            return
-                          }
-                          const separator = value.indexOf(":")
-                          setProviderOverride(value.slice(0, separator))
-                          setModelOverride(value.slice(separator + 1))
+                        offersRouting
+                        onChange={(choice) => {
+                          setProviderOverride(choice?.providerId ?? "")
+                          setModelOverride(choice?.modelId ?? "")
                         }}
-                        triggerTestId="conv-override-provider-model"
                       />
                     </div>
                   )}
@@ -1601,9 +1590,7 @@ export function ConversationOverrideForm(props: ConversationOverrideFormProps) {
                       <MediaGrantEditor
                         value={mediaGrant}
                         onChange={setMediaGrant}
-                        providers={Array.from(
-                          new Set(providerModelOptions.map((option) => option.providerId))
-                        )}
+                        providers={enabledProviders}
                         // What this conversation actually resolves to, not just what it
                         // overrides — a grant seeded from an empty override would name no
                         // provider, and a grant naming none grants nothing.
@@ -1882,7 +1869,6 @@ function DelegationReadinessStrip({
   workflowId,
   providerOverride,
   modelOverride,
-  availableModelCount,
   executableWorkflows,
   skillMode,
   skillIds,
@@ -1896,7 +1882,6 @@ function DelegationReadinessStrip({
   workflowId: string
   providerOverride: string
   modelOverride: string
-  availableModelCount: number
   executableWorkflows: ReadonlyArray<{ id: string; name: string }> | undefined
   skillMode: SkillAllowMode
   skillIds: readonly string[]
@@ -1915,6 +1900,19 @@ function DelegationReadinessStrip({
     () => Object.values(agentTeamsRecord).map((team) => ({ id: team.id, name: team.name })),
     [agentTeamsRecord]
   )
+
+  const availability = useProviderAvailabilityContext(true)
+  const { provider: appDefaultProvider } = resolveAppDefaultModel(useModelSelectionSettings())
+  const derivedDefault = useDerivedDefault(true)
+  const level = decidingModelLevel([
+    { provider: providerOverride, model: modelOverride },
+    { provider: adapterRow?.defaultProvider, model: adapterRow?.defaultModel },
+  ])
+  const directProvider = level ? level.provider?.trim() : appDefaultProvider
+  const directModelReady = directProvider
+    ? resolveProviderAvailability(directProvider, availability).status !== "needs_setup"
+    : // An alias finds its own provider, so any that runs will do.
+      (level !== undefined && derivedDefault.anyReady) || derivedDefault.unsetDefaultRuns !== false
 
   const adapterStatus = deriveAdapterReadinessStatus({
     adapterRow,
@@ -1941,7 +1939,7 @@ function DelegationReadinessStrip({
         workflowId,
         providerOverride,
         modelOverride,
-        availableModelCount,
+        directModelReady,
         availableTeams,
         executableWorkflows,
         skillMode,
@@ -1963,7 +1961,7 @@ function DelegationReadinessStrip({
     workflowId,
     providerOverride,
     modelOverride,
-    availableModelCount,
+    directModelReady,
     availableTeams,
     executableWorkflows,
     skillMode,

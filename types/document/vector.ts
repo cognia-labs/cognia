@@ -1,26 +1,4 @@
-/**
- * Vector Database Types
- */
-
-export type EmbeddingProvider = "openai" | "google" | "cohere"
-
-export interface EmbeddingModelConfig {
-  provider: EmbeddingProvider
-  model: string
-  dimensions?: number
-}
-
-export interface EmbeddingResult {
-  embedding: number[]
-  model: string
-  provider: EmbeddingProvider
-}
-
-export interface BatchEmbeddingResult {
-  embeddings: number[][]
-  model: string
-  provider: EmbeddingProvider
-}
+import type { EmbeddingModelConfig, EmbeddingProvider } from "@cognia/vector/embedding"
 
 export type VectorDBMode = "embedded" | "server"
 

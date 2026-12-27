@@ -3,9 +3,11 @@
  */
 
 import { setupDbTestFixture } from "@/lib/db/test-fixture"
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { getDb } from "@/lib/db/schema"
+import { mountWindowedRows } from "@/lib/testing/windowed-rows"
+import { useSettingsStore } from "@/stores/settings"
 import { ConversationOverrideForm } from "./conversation-override-form"
 import type { ConversationOverrideRow } from "@/lib/db/connector-types"
 import { defaultTriggerPolicyFor } from "@cognia/plugin-contract/types/connectors/policy"
@@ -40,6 +42,18 @@ function renderForm(ui: React.ReactElement) {
   return result
 }
 
+/** One built-in provider with a key and this one model. */
+const provide = (providerId: string, modelId: string) =>
+  useSettingsStore.setState({
+    settings: {
+      providerSettings: {
+        [providerId]: { providerId, enabled: true, apiKey: "k", enabledModels: [modelId] },
+      },
+    } as never,
+  })
+
+mountWindowedRows()
+
 let restoreWriteRoute: (() => void) | undefined
 
 const restoreDb = setupDbTestFixture({ seeded: false })
@@ -52,6 +66,7 @@ beforeEach(async () => {
 afterEach(() => {
   restoreWriteRoute?.()
   restoreWriteRoute = undefined
+  useSettingsStore.setState({ settings: undefined as never })
 })
 
 describe("ConversationOverrideForm", () => {
@@ -505,12 +520,7 @@ describe("ConversationOverrideForm", () => {
   })
 
   it("selects Provider and Model from the configured catalog for Direct Agent", async () => {
-    await getDb().settings.put({
-      id: "singleton",
-      // `enabledModels` is the whitelist the picker reads; `models` is not a
-      // field of `UserProviderSettings` at all.
-      providerSettings: { anthropic: { enabled: true, enabledModels: ["claude-test"] } },
-    } as never)
+    provide("anthropic", "claude-test")
     const user = userEvent.setup()
     renderForm(
       <ConversationOverrideForm
@@ -522,7 +532,7 @@ describe("ConversationOverrideForm", () => {
     await user.click(screen.getByTestId("conv-override-target"))
     await user.click(screen.getByRole("option", { name: "Direct Agent" }))
     await user.click(screen.getByTestId("conv-override-provider-model"))
-    await user.click(await screen.findByRole("option", { name: "Anthropic · claude-test" }))
+    await user.click(await screen.findByText("claude-test"))
     fireEvent.click(screen.getByTestId("conv-override-save"))
     await waitFor(async () => {
       expect(
@@ -763,10 +773,7 @@ describe("ConversationOverrideForm", () => {
       createdAt: 0,
       updatedAt: 0,
     })
-    await getDb().settings.put({
-      id: "singleton",
-      providerSettings: { new: { enabled: true, enabledModels: ["model"] } },
-    } as never)
+    provide("openai", "gpt-test")
     const existing = await getDb().conversationOverrides.get("co-existing")
     renderForm(
       <ConversationOverrideForm
@@ -777,11 +784,11 @@ describe("ConversationOverrideForm", () => {
       />
     )
     await userEvent.click(screen.getByTestId("conv-override-provider-model"))
-    await userEvent.click(await screen.findByRole("option", { name: "new · model" }))
+    await userEvent.click(await screen.findByText("gpt-test"))
     fireEvent.click(screen.getByTestId("conv-override-save"))
     await waitFor(async () => {
       const refreshed = await getDb().conversationOverrides.get("co-existing")
-      expect(refreshed?.providerOverride).toBe("new")
+      expect(refreshed?.providerOverride).toBe("openai")
     })
     expect(await getDb().conversationOverrides.count()).toBe(1)
   })
@@ -1650,6 +1657,7 @@ describe("ConversationOverrideForm: sections", () => {
       updatedAt: now - 1_000,
       expiresAt: now + 60_000,
     } as never)
+    provide("openai", "gpt-5")
 
     render(
       <ConversationOverrideForm
@@ -1681,6 +1689,14 @@ describe("ConversationOverrideForm: sections", () => {
       const targetEl = screen.getByTestId("delegation-readiness-item-target")
       expect(targetEl).toHaveAttribute("data-status", "ready")
     })
+    // The conversation runs on OpenAI, so without its key nothing can answer.
+    act(() => useSettingsStore.setState({ settings: { providerSettings: {} } as never }))
+    await waitFor(() =>
+      expect(screen.getByTestId("delegation-readiness-item-target")).toHaveAttribute(
+        "data-status",
+        "missing"
+      )
+    )
   })
 
   it("persists per-group auto-speak filters and QQ developer-admin 50-reply opt-in (QQ-02, QQ-08)", async () => {

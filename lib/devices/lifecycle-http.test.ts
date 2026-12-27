@@ -5,6 +5,7 @@ import {
 } from "./lifecycle-http"
 
 jest.mock("@/lib/tauri/companion-auth", () => ({
+  ...jest.requireActual<object>("@/lib/tauri/companion-auth"),
   companionAuthorizationHeaders: async (_c: unknown, method: string, path: string) => ({
     Authorization: "Bearer t",
     DPoP: `${method} ${path}`,

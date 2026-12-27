@@ -277,7 +277,7 @@ jest.mock("@/lib/db/session-state", () => ({
 }))
 
 jest.mock("@/lib/db/characters", () => ({
-  listCharacters: () => Promise.resolve([]),
+  listResolvedCharacters: () => Promise.resolve([]),
 }))
 
 jest.mock("@/lib/db/teams", () => ({

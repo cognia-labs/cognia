@@ -20,7 +20,7 @@
 import { useState } from "react"
 import { useTranslations } from "next-intl"
 
-import { ModelSelect } from "@/components/shared/model-select"
+import { ModelField } from "@/components/shared/model-field"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import { Label } from "@/components/ui/label"
@@ -104,15 +104,18 @@ export function BotRouteSection({ row }: { row: BotConsoleRow }) {
       </RadioGroup>
       {draft.mode === "gateway" ? (
         <div className="flex flex-col gap-1.5 pl-6">
-          <Label className="text-xs">{t("route.model")}</Label>
-          <ModelSelect
+          <Label className="text-xs" htmlFor={`bot-route-${row.id}-model`}>
+            {t("route.model")}
+          </Label>
+          <ModelField
+            id={`bot-route-${row.id}-model`}
+            label={t("route.model")}
             model={draft.modelId}
             provider={draft.providerId}
-            onSelect={({ providerId, modelId }) => setEdited({ ...draft, providerId, modelId })}
-            placeholder={t("route.selectModel")}
+            required
+            onChange={(choice) => choice && setEdited({ ...draft, ...choice })}
+            emptyLabel={t("route.selectModel")}
             disabled={disabled}
-            side="bottom"
-            align="start"
           />
         </div>
       ) : null}

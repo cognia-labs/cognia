@@ -9,7 +9,7 @@
  * of hardcoding the model / suggestion count / context size:
  *  - provider: `suggestionProvider === "custom"` routes through
  *    `customProviderUrl` (OpenAI-compatible); otherwise the user's configured
- *    app provider is used (via `resolveStandaloneProvider`, same as canvas actions).
+ *    app provider is used (`openBackgroundLanguageModel`, same as canvas actions).
  *  - `maxSuggestions` caps the count, `contextLines` trims the prompt to a window
  *    around the caret so large documents don't blow the context / cost.
  *
@@ -27,8 +27,8 @@ import { useArtifactStore } from "@/stores/artifact/artifact-store"
 import { useSettingsStore } from "@/stores/settings"
 import { useCanvasSettingsStore } from "@/stores/canvas/canvas-settings-store"
 import { withLedgeredGeneration } from "@/lib/ai/ledgered-model-call"
-import { resolveStandaloneProvider } from "@/lib/ai/chat/resolve-standalone-provider"
-import { browserDirectHeaders, getStreamingFetch } from "@/lib/runtime/streaming-fetch"
+import { openBackgroundLanguageModel } from "@/lib/ai/background-model"
+import { getStreamingFetch } from "@/lib/runtime/streaming-fetch"
 import { buildScopeBlock } from "@/lib/canvas/ai/context-analyzer"
 import { CANVAS_REVIEW_PROMPT, CANVAS_SUGGESTIONS_PROMPT } from "@/lib/canvas/ai/suggestion-prompts"
 import { resolvePromptAsync } from "@/lib/prompts/resolve"
@@ -207,53 +207,33 @@ export function useCanvasSuggestions() {
   const addSuggestion = useArtifactStore((s) => s.addSuggestion)
 
   const buildModel = useCallback(async () => {
-    // Custom endpoint: an OpenAI-compatible gateway the user pointed the canvas at.
-    if (ai.suggestionProvider === "custom" && ai.customProviderUrl) {
-      const endpoint = ai.customProviderUrl.trim().replace(/\/+$/, "")
-      const matches = settings?.customProviders?.filter(
-        (provider) => provider.baseURL?.trim().replace(/\/+$/, "") === endpoint
-      )
-      const { getProviderModel } = await import("@cognia/provider-core/core/client")
-      const modelId = "gpt-4o-mini"
-      return {
-        // A URL alone cannot choose between tenants of a shared gateway.
-        providerId: matches?.length === 1 ? matches[0].id : "canvas-custom",
-        modelId,
-        model: getProviderModel({
-          provider: "openai",
-          model: modelId,
-          apiKey: settings?.apiKey ?? undefined,
-          fetch: getStreamingFetch(),
-          baseURL: ai.customProviderUrl,
-        }),
-      }
-    }
-    // Default: the user's configured app provider (Anthropic/OpenAI/Google/…),
-    // mirroring `useCanvasActions`. Falls back to the legacy Anthropic key path.
-    const resolution = resolveStandaloneProvider(settings)
-    if (resolution.kind === "resolved") {
-      const { createFeatureProviderModel } = await import("@/lib/ai/provider-consumption")
-      const model = createFeatureProviderModel(resolution, {
-        fetch: getStreamingFetch(),
-        headers: browserDirectHeaders(resolution.protocol),
+    const open = (provider?: string) =>
+      openBackgroundLanguageModel({
+        settings,
+        featureId: "canvas-suggestions",
+        ...(provider ? { override: { provider } } : {}),
       })
-      return {
-        model,
-        providerId: resolution.providerId,
-        modelId: resolution.model ?? model.modelId,
-      }
-    }
+    if (ai.suggestionProvider !== "custom" || !ai.customProviderUrl) return open()
+
+    // An OpenAI-compatible gateway the user pointed the canvas at. Its key is the
+    // one saved with that address, and a URL alone cannot choose between tenants
+    // of a shared gateway, so any other endpoint is called without a key.
+    const endpointOf = (url: string | undefined) => url?.trim().replace(/\/+$/, "")
+    const endpoint = endpointOf(ai.customProviderUrl)
+    const matches = settings?.customProviders?.filter(
+      (provider) => endpointOf(provider.baseURL) === endpoint
+    )
+    if (matches?.length === 1) return open(matches[0].id)
     const { getProviderModel } = await import("@cognia/provider-core/core/client")
-    const providerId = "anthropic"
-    const modelId = "claude-sonnet-4-5"
+    const modelId = "gpt-4o-mini"
     return {
-      providerId,
+      providerId: "canvas-custom",
       modelId,
       model: getProviderModel({
-        provider: providerId,
+        provider: "openai",
         model: modelId,
-        apiKey: settings?.apiKey ?? undefined,
         fetch: getStreamingFetch(),
+        baseURL: endpoint,
       }),
     }
   }, [ai.suggestionProvider, ai.customProviderUrl, settings])

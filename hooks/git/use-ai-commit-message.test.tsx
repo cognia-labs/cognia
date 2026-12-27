@@ -13,6 +13,7 @@ let mockSettings: { gitSettings?: unknown }
 let mockStaged: { path: string; status: string }[]
 let mockPii: boolean
 let mockClient: { complete: jest.Mock; stream?: unknown } | null
+let mockRefusal: "data-policy" | "not-configured" | null
 let mockRuntimeRef: unknown
 let mockAgents: Record<string, { name: string }>
 let mockDraft: string
@@ -35,6 +36,7 @@ jest.mock("@/lib/git/commands", () => ({
 }))
 jest.mock("@/lib/ai/generation/utility-client", () => ({
   buildUtilityLlmClient: (arg: unknown) => mockBuildClient(arg),
+  utilityCallRefusal: () => mockRefusal,
 }))
 let mockWithheld = false
 jest.mock("@cognia/redact", () => ({
@@ -137,6 +139,7 @@ beforeEach(() => {
   mockDraft = ""
   mockPii = true
   mockClient = { complete: mockComplete }
+  mockRefusal = null
   mockComplete.mockResolvedValue("feat: add thing")
   mockGitDiffStagedAll.mockResolvedValue("diff --git a/a.ts b/a.ts\n+x")
 })
@@ -221,6 +224,19 @@ describe("useAiCommitMessage", () => {
     })
     expect(mockRedactText).not.toHaveBeenCalled()
     expect(mockToast.warning).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ["data-policy", "aiDataPolicy"],
+    ["not-configured", "commit.ai.failed"],
+  ] as const)("says why nothing was sent when refused as %s", async (refusal, message) => {
+    mockClient = null
+    mockRefusal = refusal
+    const { result } = renderHook(() => useAiCommitMessage("/repo"))
+    await act(async () => {
+      expect(await result.current.generate()).toBeNull()
+    })
+    expect(mockToast.error).toHaveBeenCalledWith(message)
   })
 
   it("surfaces an error toast when generation throws", async () => {

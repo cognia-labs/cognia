@@ -302,7 +302,10 @@ describe("runProbe", () => {
     const sdk = harness(
       async () => reply({ usage: { inputTokens: 1, outputTokens: 1, totalCostUsd: 0.5 } }),
       {
-        resolved: { execution: { runtimeAdapter: "claude-agent-sdk" } } as Partial<SendOptions>,
+        resolved: {
+          provider: "anthropic",
+          execution: { runtimeAdapter: "claude-agent-sdk" },
+        } as Partial<SendOptions>,
       }
     )
     const out = await runProbe(input({ maxBudgetUsd: 1 }), sdk.deps)
@@ -315,6 +318,19 @@ describe("runProbe", () => {
     expect(out2.evidence.caveats).toEqual([
       expect.stringMatching(/cannot stop a turn at a dollar ceiling/),
     ])
+  })
+
+  it("takes the priced row over Claude Code's figure for another provider's model", async () => {
+    const h = harness(
+      async () => reply({ usage: { inputTokens: 1, outputTokens: 1, totalCostUsd: 0.5 } }),
+      {
+        resolved: {
+          provider: "deepseek",
+          execution: { runtimeAdapter: "claude-agent-sdk" },
+        } as Partial<SendOptions>,
+      }
+    )
+    expect((await runProbe(input(), h.deps)).usage.costUsd).toBe(0.02)
   })
 
   it("records a failed turn as evidence and books the streamed usage", async () => {

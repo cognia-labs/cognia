@@ -5,6 +5,7 @@ import { useAiDiffExplain } from "./use-ai-diff-explain"
 let mockSettings: { gitSettings?: unknown }
 let mockPii: boolean
 let mockClient: { complete: jest.Mock } | null
+let mockRefusal: "data-policy" | "not-configured" | null
 let mockExplanation: string
 
 const mockBuildClient = jest.fn((_arg?: unknown) => mockClient)
@@ -13,6 +14,7 @@ const mockGenerate = jest.fn((_input?: unknown) => Promise.resolve(mockExplanati
 
 jest.mock("@/lib/ai/generation/utility-client", () => ({
   buildUtilityLlmClient: (arg: unknown) => mockBuildClient(arg),
+  utilityCallRefusal: () => mockRefusal,
 }))
 jest.mock("@cognia/redact", () => ({
   hasNoLeakingPii: () => mockPii,
@@ -40,6 +42,7 @@ beforeEach(() => {
   mockSettings = { gitSettings: { explainAI: { enabled: true } } }
   mockPii = true
   mockClient = { complete: jest.fn() }
+  mockRefusal = null
   mockExplanation = "Renames foo to bar."
 })
 
@@ -100,6 +103,19 @@ describe("useAiDiffExplain", () => {
     })
     expect(out).toBeNull()
     expect(mockToast.error).toHaveBeenCalled()
+  })
+
+  it.each([
+    ["data-policy", "aiDataPolicy"],
+    ["not-configured", "explain.failed"],
+  ] as const)("says why nothing was sent when refused as %s", async (refusal, message) => {
+    mockClient = null
+    mockRefusal = refusal
+    const { result } = renderHook(() => useAiDiffExplain("a.ts", "diff"))
+    await act(async () => {
+      expect(await result.current.explain()).toBeNull()
+    })
+    expect(mockToast.error).toHaveBeenCalledWith(message)
   })
 
   it("surfaces an error state when generation throws", async () => {

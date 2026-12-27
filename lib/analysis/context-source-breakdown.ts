@@ -36,6 +36,11 @@ export interface ContextSourceBreakdown {
 type AnyPart = {
   type?: string
   text?: string
+  /** Set on `file` parts (attachments, images, PDFs). */
+  url?: string
+  mediaType?: string
+  filename?: string
+  data?: unknown
   /** Set on `dynamic-tool` parts, whose `type` does not carry the name. */
   toolName?: string
   input?: unknown
@@ -44,7 +49,29 @@ type AnyPart = {
   errorText?: string
 }
 
-/** Rough token estimate from a character count (≈ 4 chars / token). */
+/**
+ * Match CJK / Kana / Hangul / fullwidth characters, which typically tokenize at
+ * ~1.5 chars per token rather than the ~4 chars per token of ASCII/Latin prose.
+ */
+const CJK_RE = /[\u3000-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af\uff01-\uff60]/g
+
+/**
+ * Weighted character equivalent for `text` (in Latin-char units, where 4 units
+ * ≈ 1 token). Pure ASCII returns `text.length` unchanged, while CJK characters
+ * weigh `4 / 1.5` so Chinese/Japanese/Korean transcripts are not undercounted
+ * by 2.5–3×.
+ */
+function weightedChars(text: string): number {
+  if (!text) return 0
+  let cjk = 0
+  CJK_RE.lastIndex = 0
+  while (CJK_RE.exec(text) !== null) cjk += 1
+  if (cjk === 0) return text.length
+  const other = text.length - cjk
+  return other + Math.ceil((cjk * 4) / 1.5)
+}
+
+/** Rough token estimate from weighted Latin-equivalent character units (≈ 4 / token). */
 function estTokens(chars: number): number {
   return Math.ceil(chars / 4)
 }
@@ -95,7 +122,7 @@ function isMediaBlock(value: Record<string, unknown>): boolean {
  */
 function serializedChars(value: unknown): number {
   if (value == null) return 0
-  if (typeof value === "string") return value.length
+  if (typeof value === "string") return weightedChars(value)
   let mediaBlocks = 0
   try {
     const json = JSON.stringify(value, (_key, item: unknown) => {
@@ -105,7 +132,7 @@ function serializedChars(value: unknown): number {
       }
       return item
     })
-    return (json?.length ?? 0) + mediaBlocks * MEDIA_BLOCK_CHARS
+    return (json ? weightedChars(json) : 0) + mediaBlocks * MEDIA_BLOCK_CHARS
   } catch {
     return 0
   }
@@ -139,19 +166,39 @@ function totalsForMessage(message: UIMessage): MessageCharTotals {
 
   for (const part of partsOf(message)) {
     if (part.type === "text" && typeof part.text === "string") {
+      const chars = weightedChars(part.text)
       if (message.role === "user") {
-        userMessages += part.text.length
+        userMessages += chars
         // @-mentioned paths inflate context with file contents the SDK injects;
         // approximate their weight from the mention tokens in the message.
-        for (const m of part.text.match(/@\S+/g) ?? []) mentionedFiles += m.length
+        for (const m of part.text.match(/@\S+/g) ?? []) mentionedFiles += weightedChars(m)
       } else if (message.role === "assistant") {
         // The model's own replies are resent every turn like any other history.
-        assistantMessages += part.text.length
+        assistantMessages += chars
+      }
+      continue
+    }
+    if (part.type === "file") {
+      // Uploaded files / images / PDFs occupy window tokens even without a
+      // text body. Text/code attachments count their text if inline; binary
+      // images & documents count at the standard media-block weight.
+      if (typeof part.text === "string" && part.text.length > 0) {
+        mentionedFiles += weightedChars(part.text)
+      } else if (
+        typeof part.url === "string" &&
+        part.url.startsWith("data:") &&
+        part.mediaType?.startsWith("text/")
+      ) {
+        const comma = part.url.indexOf(",")
+        mentionedFiles +=
+          comma >= 0 ? Math.min(part.url.length - comma - 1, 64_000) : MEDIA_BLOCK_CHARS
+      } else {
+        mentionedFiles += MEDIA_BLOCK_CHARS
       }
       continue
     }
     if (part.type === "reasoning" && typeof part.text === "string") {
-      thinking += part.text.length
+      thinking += weightedChars(part.text)
       continue
     }
     const tool = toolNameOf(part)
@@ -179,15 +226,33 @@ function totalsForMessage(message: UIMessage): MessageCharTotals {
   return entry
 }
 
+function isCompactBoundaryMessage(message: UIMessage): boolean {
+  if (message.role !== "system") return false
+  return partsOf(message).some((p) => p.type === "compact-boundary")
+}
+
 /**
- * Break the transcript into per-source token estimates. `claude-md` /
- * system-prompt is intentionally absent — it isn't visible from the message
- * log (the SDK breakdown covers it on the authoritative path).
+ * Break the active (post-compaction) transcript into per-source token
+ * estimates. `claude-md` / system-prompt is intentionally absent — it isn't
+ * visible from the message log (the SDK breakdown covers it on the
+ * authoritative path).
+ *
+ * Messages before the newest `compact-boundary` were compacted out of the
+ * model's active window and are excluded so the estimate stays aligned with
+ * the live occupancy after `/compact` or auto-compaction.
  *
  * Per-message character totals are cached in a `WeakMap<UIMessage, ...>` so
  * streaming frames avoid re-serializing historical tool inputs and outputs.
  */
 export function buildContextSourceBreakdown(messages: UIMessage[]): ContextSourceBreakdown {
+  let startIdx = 0
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (isCompactBoundaryMessage(messages[i])) {
+      startIdx = i + 1
+      break
+    }
+  }
+
   let userMessages = 0
   let assistantMessages = 0
   let mentionedFiles = 0
@@ -195,8 +260,8 @@ export function buildContextSourceBreakdown(messages: UIMessage[]): ContextSourc
   let thinking = 0
   let taskCoordination = 0
 
-  for (const message of messages) {
-    const totals = totalsForMessage(message)
+  for (let i = startIdx; i < messages.length; i++) {
+    const totals = totalsForMessage(messages[i])
     userMessages += totals.userMessages
     assistantMessages += totals.assistantMessages
     mentionedFiles += totals.mentionedFiles

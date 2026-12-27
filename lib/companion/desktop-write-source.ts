@@ -52,6 +52,7 @@
 
 import { personChatCapability } from "@/lib/headless/person-chat"
 import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
+import type { HttpCredentialStatus } from "@/lib/credentials/http-credential-store"
 import type { PluginInstallOriginRecord } from "@cognia/plugin-contract/types/plugin/plugin-cogset"
 import {
   dispatchRouterFusionBridgeCommand,
@@ -552,6 +553,13 @@ export async function dispatchCommand(
       const { applyHostPackageChange } = await import("@/lib/plugin/lifecycle/host-package-change")
       return applyHostPackageChange(command, payload)
     }
+    // Whether this Host trusts a plugin's unsandboxed code, for a device that
+    // may administer it (ADR-0258 §4). The RPC layer checked its approval.
+    case "plugin_frontend_trust_get":
+    case "plugin_frontend_trust_set": {
+      const { applyHostFrontendTrust } = await import("@/lib/plugin/lifecycle/host-frontend-trust")
+      return applyHostFrontendTrust(command, payload)
+    }
     case "app_settings_update":
       return appSettingsUpdate(payload)
     case "issue_apply_action":
@@ -898,6 +906,14 @@ export async function dispatchCommand(
       return workflowFolderUpsert(payload)
     case "workflow_folder_delete":
       return workflowFolderDelete(payload)
+    // The keys workflow steps send. A paired device can store and remove them and
+    // ask which exist; nothing here answers a key.
+    case "workflow_credential_set":
+      return workflowCredentialSet(payload)
+    case "workflow_credential_delete":
+      return workflowCredentialDelete(payload)
+    case "workflow_credential_status":
+      return workflowCredentialStatus(payload)
     case "workflow_run_list":
       return workflowRunList(payload)
     case "workflow_cancel_run":
@@ -1061,6 +1077,18 @@ async function importThreadHandoffSession(
   if (!receipt || (receipt.outcome !== "applied" && receipt.outcome !== "duplicate")) {
     throw new Error(receipt?.rejection?.code ?? "thread_handoff_session_import_failed")
   }
+}
+
+/**
+ * Stop the Host state service with its process and give up its lease, or a Host
+ * that restarts refuses its devices until the lease lapses. Not part of
+ * uninstalling the source: that also happens while turns of this process run,
+ * and the service started after it would settle them as interrupted.
+ */
+export async function stopHostStateAuthority(): Promise<void> {
+  const authority = hostStateAuthority
+  hostStateAuthority = null
+  await authority?.service.stop()
 }
 
 async function resolveHostStateService(
@@ -2059,10 +2087,10 @@ async function memoryMutateRpc(
 
 async function characterUpsert(payload: Record<string, unknown>): Promise<{ character: unknown }> {
   const id = payload.id as string | undefined
-  const draft = payload.draft as CharacterDraft
-  if (!draft || typeof draft !== "object") {
+  if (!payload.draft || typeof payload.draft !== "object") {
     throw new Error("character_upsert.draft is required")
   }
+  const draft = withClearedFields(payload.draft as CharacterDraft)
   if (id) {
     const updated = await updateCharacter(id, draft)
     return { character: updated }
@@ -3230,10 +3258,6 @@ async function twinIngestSource(payload: Record<string, unknown>): Promise<{ job
   return { jobId: job.id }
 }
 
-// ---------------------------------------------------------------------------
-// Workflow CRUD
-// ---------------------------------------------------------------------------
-
 /** Top-level `null` means "cleared": JSON cannot carry `undefined`, and an
  *  absent key in a patch means "keep the Host's value" (see
  *  `lib/workflow/remote/host-writes.ts`). */
@@ -3242,6 +3266,10 @@ function withClearedFields<T extends object>(value: T): T {
   for (const [key, field] of Object.entries(value)) out[key] = field === null ? undefined : field
   return out as T
 }
+
+// ---------------------------------------------------------------------------
+// Workflow CRUD
+// ---------------------------------------------------------------------------
 
 async function workflowCreate(payload: Record<string, unknown>): Promise<{ workflow: unknown }> {
   const draft = payload.draft as WorkflowDraft | undefined
@@ -3315,6 +3343,35 @@ async function workflowFolderDelete(payload: Record<string, unknown>): Promise<n
   const { deleteFolder } = await import("@/lib/db/workflow-folders")
   await deleteFolder(payload.id)
   return null
+}
+
+async function workflowCredentialSet(payload: Record<string, unknown>): Promise<null> {
+  const { id, value, origin } = payload
+  if (typeof id !== "string" || typeof value !== "string" || typeof origin !== "string") {
+    throw new Error("workflow_credential_set requires id, value and origin")
+  }
+  const { saveHttpCredential } = await import("@/lib/credentials/http-credential-store")
+  await saveHttpCredential(id, { value, origin })
+  return null
+}
+
+async function workflowCredentialDelete(payload: Record<string, unknown>): Promise<null> {
+  if (typeof payload.id !== "string") throw new Error("workflow_credential_delete.id is required")
+  const { deleteHttpCredential } = await import("@/lib/credentials/http-credential-store")
+  await deleteHttpCredential(payload.id)
+  return null
+}
+
+async function workflowCredentialStatus(
+  payload: Record<string, unknown>
+): Promise<{ credentials: HttpCredentialStatus[] }> {
+  const ids = Array.isArray(payload.ids) ? payload.ids : []
+  const { listHttpCredentials } = await import("@/lib/credentials/http-credential-store")
+  return {
+    credentials: await listHttpCredentials(
+      ids.filter((id): id is string => typeof id === "string")
+    ),
+  }
 }
 
 async function workflowRunList(payload: Record<string, unknown>): Promise<{ runs: unknown[] }> {

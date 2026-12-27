@@ -21,6 +21,7 @@ import {
   setRemoteHostKeyedProviders,
 } from "./remote-host-keys"
 import { useRemoteHostStore } from "@/stores/remote-host/remote-host-store"
+import { useRefusedSignInStore } from "@/stores/settings/refused-sign-in-store"
 
 let mockConfig: { targetId?: string } | null = null
 let mockActive: { accountId: string; targetId: string } | null = null
@@ -81,6 +82,22 @@ describe("followRemoteHostKeys", () => {
     setRemoteHostKeyedProviders("host-1", ["deepseek"])
     follower.stop()
     expect(remoteHostKeyedProviders().size).toBe(0)
+  })
+
+  it("gives a refused Host key another try after a read, and leaves other refusals", async () => {
+    const { refuse, forget } = useRefusedSignInStore.getState()
+    refuse("openai", "sign-in")
+    refuse("codex", "sign-in")
+    const follower = followRemoteHostKeys({
+      drivenHostId: () => "host-1",
+      listProviders: async () => ["openai"],
+      access: () => "ask",
+      subscribe: controllable().subscribe,
+    })
+    await follower.ready
+    expect(Object.keys(useRefusedSignInStore.getState().refused)).toEqual(["codex"])
+    follower.stop()
+    forget()
   })
 
   it("keeps what it knew when a read for the same Host fails, and drops another Host's ids", async () => {

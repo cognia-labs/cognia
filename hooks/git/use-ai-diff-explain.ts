@@ -15,7 +15,11 @@
 import { useCallback, useMemo, useState } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
-import { buildUtilityLlmClient } from "@/lib/ai/generation/utility-client"
+import {
+  buildUtilityLlmClient,
+  utilityCallRefusal,
+  type BuildUtilityClientArgs,
+} from "@/lib/ai/generation/utility-client"
 import { gateTextForModel } from "@cognia/redact"
 import { generateDiffExplanation } from "@/lib/git/ai-explain"
 import { useSettingsStore } from "@/stores/settings/settings-store"
@@ -83,14 +87,16 @@ export function useAiDiffExplain(subject: string, diffText: string): UseAiDiffEx
       const gatedSubject = subjectGate.text
       const gatedCustomInstructions = instructionsGate?.ok ? instructionsGate.text : undefined
 
-      const client = buildUtilityLlmClient({
+      const clientArgs: BuildUtilityClientArgs = {
         session: null,
         appSettings: settings,
         override: { providerOverride: config.providerOverride, model: config.model },
         featureId: "git.explainDiff",
-      })
+      }
+      const client = buildUtilityLlmClient(clientArgs)
       if (!client) {
-        toast.error(t("explain.failed"))
+        const barred = utilityCallRefusal(clientArgs) === "data-policy"
+        toast.error(t(barred ? "aiDataPolicy" : "explain.failed"))
         return null
       }
 

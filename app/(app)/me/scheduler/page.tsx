@@ -50,6 +50,7 @@ import { ConsoleSection } from "@/components/surface/console-section"
 import { StatStrip, type StatStripItem } from "@/components/surface/stat-strip"
 import { SubPageShell } from "@/components/mobile/me/sub-page-shell"
 import { RunApprovalsCard } from "@/components/mobile/run-approvals/run-approvals-card"
+import { RUN_APPROVAL_PARAM } from "@/lib/execution/run-approval-tap"
 import { FloatingActionButton } from "@/components/ui/floating-action-button"
 import { BackfillDialog, TaskForm, SchedulerSkeleton } from "@/components/scheduler"
 import { DeleteItemDialog } from "@/components/scheduler/delete-item-dialog"
@@ -618,7 +619,7 @@ function MobileSchedulerBody() {
         {/* What needs you stays above the tabs: a failure must not hide
             behind whichever tab was last open. A run parked on your approval
             needs you most (ADR-0224). */}
-        <RunApprovalsCard />
+        <RunApprovalsCard linkedId={searchParams.get(RUN_APPROVAL_PARAM) || undefined} />
         <AttentionBlock
           signals={signals}
           next={agenda.next}

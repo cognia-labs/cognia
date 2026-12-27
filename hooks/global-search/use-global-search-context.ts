@@ -35,6 +35,7 @@ import type {
   GlobalSearchScope,
   GlobalSearchShellNav,
 } from "@/lib/global-search/types"
+import { anthropicHostConnection } from "@/lib/ai/providers/ccswitch-relay-env"
 import { isPetAvailable } from "@/lib/pet/access/availability"
 import { hostAdvertisesOperation } from "@/lib/runtime/operation-availability"
 import { useActiveHostSupportsFeature } from "@/stores/remote-host/remote-host-store"
@@ -109,7 +110,9 @@ export function useGlobalSearchContext({
   const workspaces = useProjectStore((s) => s.projects)
   const sharedWorkspaces = useSharedWorkspaceResults()
   const activeSessionId = useChatStore((s) => s.activeSessionId)
-  const hasApiKey = useSettingsStore((s) => Boolean(s.settings?.apiKey))
+  const hasApiKey = useSettingsStore((s) =>
+    Boolean(s.settings && anthropicHostConnection(s.settings))
+  )
   // The rail as it resolves right now, for the navigation-customization
   // commands: the same layout hook the rail draws from, so a page the palette
   // calls pinned is the one the rail shows pinned.

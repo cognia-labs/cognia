@@ -291,6 +291,58 @@ export interface ManagedDesktopResource {
   cleanupAttempts: number
   qualification: "unqualified" | "qualified" | "smoke"
 }
+const MEMBER_STAGES = [
+  "quoted",
+  "reserved",
+  "provisioning",
+  "verified",
+  "active",
+  "paused",
+  "destroying",
+  "pending_reconcile",
+  "settled",
+  "quarantined",
+] as const
+
+export interface MemberDesktopSummary {
+  id: string
+  generation: number
+  state: (typeof MEMBER_STAGES)[number]
+  deadlineMs: number
+  billingActive: boolean
+  currency: string
+  reservedCents: number
+  settledCents: number | null
+  cleanupPending: boolean
+}
+
+type DesktopInventory =
+  ManagedDesktopResource[] | { scope: "member"; desktops: MemberDesktopSummary[] }
+
+function memberSummary(value: unknown): MemberDesktopSummary {
+  const row = value as MemberDesktopSummary
+  if (
+    !row ||
+    typeof row.id !== "string" ||
+    !/^alloc_[a-zA-Z0-9_-]{1,120}$/.test(row.id) ||
+    !Number.isSafeInteger(row.generation) ||
+    row.generation < 1 ||
+    !Number.isSafeInteger(row.deadlineMs) ||
+    row.deadlineMs < 1 ||
+    !MEMBER_STAGES.includes(row.state) ||
+    typeof row.billingActive !== "boolean" ||
+    typeof row.cleanupPending !== "boolean" ||
+    typeof row.currency !== "string" ||
+    !/^[A-Z]{3}$/.test(row.currency) ||
+    !Number.isSafeInteger(row.reservedCents) ||
+    row.reservedCents < 0 ||
+    (row.settledCents !== null && (!Number.isSafeInteger(row.settledCents) || row.settledCents < 0))
+  ) {
+    throw new Error("managed_desktop_member_action_unavailable")
+  }
+  return row
+}
+
 export interface ManagedDesktopHealth {
   reachable: boolean
   state: ManagedDesktopResource["state"]
@@ -537,7 +589,53 @@ async function call<T>(
  */
 export const callManagedDesktop = call
 
+/** Resolve the Host mode before reading any provider configuration. An
+ * empty member list still carries a scope. Health must match the exact
+ * allocation and generation listed by the authenticated Host. */
+async function inventory(target: ManagedDesktopTarget): Promise<DesktopInventory> {
+  const identity = managedDesktopIdentityScope(target)
+  try {
+    const result = await call<DesktopInventory>(target, "managed_desktop_list", {})
+    identity.assertActive()
+    if (Array.isArray(result)) {
+      if (result.some((row) => !row || typeof row.providerConfigId !== "string")) {
+        throw new Error("managed_desktop_member_action_unavailable")
+      }
+      return result
+    }
+    if (result?.scope !== "member" || !Array.isArray(result.desktops)) {
+      throw new Error("managed_desktop_member_action_unavailable")
+    }
+    const rows = result.desktops.map(memberSummary)
+    const live = rows.filter((row) => row.state !== "settled")
+    if (live.length > 2 || new Set(rows.map((row) => row.id)).size !== rows.length) {
+      throw new Error("managed_desktop_member_action_unavailable")
+    }
+    const desktops = await Promise.all(
+      rows.map(async (row) => {
+        if (row.state === "settled") return row
+        identity.assertActive()
+        const status = memberSummary(
+          await call(target, "managed_desktop_health", {
+            desktopId: row.id,
+            generation: row.generation,
+          })
+        )
+        if (status.id !== row.id || status.generation !== row.generation) {
+          throw new Error("managed_desktop_member_action_unavailable")
+        }
+        return status
+      })
+    )
+    identity.assertActive()
+    return { scope: "member", desktops }
+  } finally {
+    identity.dispose()
+  }
+}
+
 export const managedDesktopClient = {
+  inventory,
   /** Desktops of the caller's own provider accounts. A Host shared by an
    * organization answers with its members' desktops instead (Devices lists
    * those), which have no provider configuration to show here. */
@@ -967,7 +1065,10 @@ export function managedDesktopErrorKey(error: unknown): string {
   if (error instanceof HostConsentRequiredError || isInvalidAdminLease(error))
     return "humanRequired"
   const codes: Record<string, string> = {
+    managed_desktop_member_disabled: "memberDisabled",
+    managed_desktop_member_identity_required: "memberDisabled",
     managed_desktop_member_action_unavailable: "memberRestricted",
+    managed_desktop_member_provider_unqualified: "memberProviderUnavailable",
     managed_desktop_policy_limit: "policyLimit",
     managed_desktop_entitlement_limit: "entitlementLimit",
     managed_desktop_entitlement_unknown: "entitlementUnknown",

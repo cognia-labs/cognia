@@ -51,7 +51,10 @@ import {
 import { RunEstimateHint } from "@/components/usage/run-estimate-hint"
 import { listGoalTemplates } from "@/lib/db/goal-templates"
 import { useGoalCreate } from "@/hooks/goal/use-goal-create"
+import { useSessionModelLanes } from "@/hooks/chat/use-session-model-lanes"
 import { useSessions } from "@/hooks/chat/use-sessions"
+import { estimateKeyOf, resolveSessionModelIdentity } from "@/lib/chat/session-model-identity"
+import { startingIdentity } from "@/lib/chat/session-model-now"
 import { buildSessionHref } from "@/lib/chat/message-permalink"
 import { useSettingsStore } from "@/stores/settings/settings-store"
 
@@ -90,6 +93,7 @@ export function GoalQuickCreateDialog({
   const { create: createSession } = useSessions({ enabled: false })
   const goalCreate = useGoalCreate()
   const appSettings = useSettingsStore((s) => s.settings)
+  const { modelContext } = useSessionModelLanes()
   const templates = useLiveQuery(() => listGoalTemplates(), [])
 
   const [ownOpen, setOwnOpen] = useState(false)
@@ -219,14 +223,15 @@ export function GoalQuickCreateDialog({
             </div>
           )}
 
-          {/* The new conversation starts on the app default model. */}
+          {/* The new conversation starts on the app's default lane and model. */}
           <RunEstimateHint
             query={
               open
                 ? {
                     surface: "goal",
-                    model: appSettings?.defaultModel ?? null,
-                    providerId: appSettings?.defaultProvider ?? null,
+                    ...estimateKeyOf(
+                      startingIdentity(resolveSessionModelIdentity({}, modelContext), appSettings)
+                    ),
                   }
                 : null
             }

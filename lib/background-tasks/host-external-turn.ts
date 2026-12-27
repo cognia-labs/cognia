@@ -99,7 +99,11 @@ export interface HostExternalTurnDeps {
     revision: string,
     config: import("@cognia/plugin-contract/types/agent/external-agent").ExternalAgentConfig
   ) => Promise<string>
-  placeAgent: (agentId: string, workingDirectory: string | undefined) => Promise<void>
+  placeAgent: (
+    agentId: string,
+    workingDirectory: string | undefined,
+    context?: import("@/lib/sandbox/host-agent-placement").DispatchedAgentContext
+  ) => Promise<void>
   executeExternal: (
     agentId: string,
     prompt: string,
@@ -168,7 +172,7 @@ async function defaultDeps(): Promise<HostExternalTurnDeps> {
     releaseHostConfig: (runId) => releaseExternalAgentRun(runId),
     mountHostConfig: (configId, revision, config) =>
       mountHostConfigAgent(manager, configId, revision, config),
-    placeAgent: (agentId, cwd) => placeDispatchedAgent(agentId, cwd, manager),
+    placeAgent: (agentId, cwd, ctx) => placeDispatchedAgent(agentId, cwd, manager, ctx),
     executeExternal: (agentId, prompt, options) => manager.execute(agentId, prompt, options),
     readSettings: () => getSettings().catch(() => undefined),
     runAutoMode: runAutoModeForTool,
@@ -289,7 +293,15 @@ export async function runHostExternalAutomatedTurn(
       )
     }
 
-    await deps.placeAgent(agentId, workingDirectory)
+    await deps.placeAgent(agentId, workingDirectory, {
+      ...(session.projectId ? { projectId: session.projectId } : {}),
+      ...(session.executionContext?.environmentId
+        ? { environmentId: session.executionContext.environmentId }
+        : {}),
+      ...(session.executionContext?.projectRoot
+        ? { projectPath: session.executionContext.projectRoot }
+        : {}),
+    })
 
     const settings = await deps.readSettings()
     park = deps.createPark({
@@ -367,6 +379,11 @@ export async function runHostExternalAutomatedTurn(
       }
     }
 
+    // AGT13: preserve the session's resolved permission & sandbox ceiling on
+    // background external wakes so unattended turns cannot escape session caps.
+    const { getResolvedPermissionCeiling } =
+      await import("@/lib/ai/agent/execution/delegation/dispatch-context-registry")
+    const sessionCeiling = getResolvedPermissionCeiling(session.id)
     const result = await deps.executeExternal(
       agentId,
       text,
@@ -377,6 +394,7 @@ export async function runHostExternalAutomatedTurn(
           ...(options.permissionMode ? { permissionMode: options.permissionMode } : {}),
           ...(options.model ? { model: options.model } : {}),
           ...(options.effort ? { reasoningEffort: options.effort } : {}),
+          ...(sessionCeiling ? { permissionCeiling: sessionCeiling } : {}),
           onPermissionRequest,
         },
         { sessionId: session.id, executionRunId: receipt.runId }

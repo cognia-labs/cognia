@@ -17,7 +17,11 @@
  * Revoke buttons on `/devices` live off the desktop (ADR-0170).
  */
 
-import { companionAuthorizationHeaders, type AuthFetcher } from "@/lib/tauri/companion-auth"
+import {
+  companionAuthorizationHeaders,
+  sendWithCompanionAuthorization,
+  type AuthFetcher,
+} from "@/lib/tauri/companion-auth"
 import { pinnedFetch } from "@/lib/tauri/pinned-fetch"
 import { loadCompanionConfig, type CompanionConfig } from "@/lib/tauri/transport-companion"
 import { parseProblem } from "@/lib/tauri/companion-problem"
@@ -63,12 +67,18 @@ export async function applyDeviceLifecycleOverHttp(
   if (!config) throw new DeviceLifecycleNoHostError()
   const fetcher = deps.fetcher ?? pinnedFetch
   const { method, path } = lifecycleRoute(action, deviceId)
-  const headers = await companionAuthorizationHeaders(config, method, path, fetcher)
-  const response = await fetcher(`${config.baseUrl}${path}`, {
+  const response = await sendWithCompanionAuthorization(
+    config,
     method,
-    headers: { ...headers, Accept: "application/json" },
-    serverFingerprint: config.serverFingerprint,
-  })
+    path,
+    (headers) =>
+      fetcher(`${config.baseUrl}${path}`, {
+        method,
+        headers: { ...headers, Accept: "application/json" },
+        serverFingerprint: config.serverFingerprint,
+      }),
+    (...request) => companionAuthorizationHeaders(...request, fetcher)
+  )
   if (!response.ok) {
     let detail = ""
     try {

@@ -1,6 +1,6 @@
 "use client"
 
-import { useSyncExternalStore } from "react"
+import { useMemo, useSyncExternalStore } from "react"
 import {
   templateCatalog,
   type TemplateCatalog,
@@ -17,6 +17,10 @@ export function useTemplateCatalog(
     catalog.getServerSnapshot
   )
   const { domain, status, source, trust, platform, text } = query
-  const definitions = catalog.query({ domain, status, source, trust, platform, text })
+  const definitions = useMemo(() => {
+    // `query` reads the catalog's current snapshot, so a new one is a new answer.
+    void snapshot
+    return catalog.query({ domain, status, source, trust, platform, text })
+  }, [catalog, snapshot, domain, status, source, trust, platform, text])
   return { definitions, revision: snapshot.revision }
 }

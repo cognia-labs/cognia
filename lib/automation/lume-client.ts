@@ -35,6 +35,7 @@ export interface LumePolicy {
   groupId: string
   workspaceRoot: string
   network: string
+  networkAllowlist?: string[]
   maxCpuSeconds: number
   maxMemoryMb: number
   readable: string[]
@@ -255,7 +256,12 @@ export function createLumeClient(
     renew: (binding) => call({ kind: "renew", binding }),
     execute: async (binding, request, signal) => {
       const policy = request.policy
-      if (!policy || policy.network !== "on" || policy.maxCpuSeconds !== 0)
+      if (
+        !policy ||
+        policy.network !== "on" ||
+        (policy.networkHosts && policy.networkHosts.length > 0) ||
+        policy.maxCpuSeconds !== 0
+      )
         throw new Error("lume_policy_unsupported")
       const result = await api.run<SandboxExecResult>(
         {

@@ -161,6 +161,23 @@ describe("<SwipeRow />", () => {
     capture.mockRestore()
   })
 
+  it("keeps dragging when a child transfers implicit touch capture to the foreground", () => {
+    render(
+      <SwipeRow rightActions={ACTIONS} actionWidth={72} silent>
+        <button>row</button>
+      </SwipeRow>
+    )
+    const child = screen.getByRole("button", { name: "row" })
+    const fg = screen.getByTestId("swipe-row-foreground")
+    const touch = { pointerType: "touch", pointerId: 7, clientY: 0 }
+    fireEvent.pointerDown(child, { ...touch, clientX: 100 })
+    fireEvent.pointerMove(child, { ...touch, clientX: 82 })
+    fireEvent(child, new PointerEvent("lostpointercapture", { ...touch, bubbles: true }))
+    fireEvent.pointerMove(fg, { ...touch, clientX: 0 })
+    fireEvent.pointerUp(fg, { ...touch, clientX: 0 })
+    expect(screen.getByTestId("swipe-row")).toHaveAttribute("data-open", "right")
+  })
+
   it("ends the drag if capture is lost mid-gesture", () => {
     render(
       <SwipeRow rightActions={ACTIONS} actionWidth={72} silent>

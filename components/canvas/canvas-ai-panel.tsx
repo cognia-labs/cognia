@@ -287,9 +287,11 @@ export function CanvasAiPanel({ documentId }: CanvasAiPanelProps) {
                 <p>
                   {actions.errorKind === "pii-blocked"
                     ? tPanel("errorPiiBlocked")
-                    : actions.errorKind === "cancelled"
-                      ? tPanel("errorCancelled")
-                      : actions.error}
+                    : actions.errorKind === "data-policy"
+                      ? tPanel("errorDataPolicy")
+                      : actions.errorKind === "cancelled"
+                        ? tPanel("errorCancelled")
+                        : actions.error}
                 </p>
                 {actions.retryable && (
                   <Button

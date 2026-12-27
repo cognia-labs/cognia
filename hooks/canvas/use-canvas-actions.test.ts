@@ -21,12 +21,13 @@ jest.mock("@/stores/canvas/canvas-settings-store", () => ({
   ): T => selector({ settings: canvasSettingsRef.current }),
 }))
 
-const getProviderModelMock = jest.fn((..._a: unknown[]) => ({ provider: "anthropic" }))
-jest.mock("@cognia/provider-core/core/client", () => ({
-  getProviderModel: (...a: unknown[]) => getProviderModelMock(...a),
+const createFeatureProviderModelMock = jest.fn((_connection: unknown) => ({ provider: "feature" }))
+jest.mock("@/lib/ai/provider-consumption", () => ({
+  createFeatureProviderModel: (connection: unknown) => createFeatureProviderModelMock(connection),
 }))
 
-const settingsRef = { current: { apiKey: "k" } as { apiKey?: string } | null }
+const ANTHROPIC_KEY = { providerSettings: { anthropic: { enabled: true, apiKey: "k" } } }
+const settingsRef = { current: ANTHROPIC_KEY as object | null }
 jest.mock("@/stores/settings", () => ({
   useSettingsStore: <T>(selector: (s: { settings: typeof settingsRef.current }) => T): T =>
     selector({ settings: settingsRef.current }),
@@ -45,8 +46,8 @@ import { useCanvasActions } from "./use-canvas-actions"
 beforeEach(() => {
   generateTextMock.mockReset()
   streamTextMock.mockReset()
-  getProviderModelMock.mockReset().mockReturnValue({ provider: "anthropic" })
-  settingsRef.current = { apiKey: "k" }
+  createFeatureProviderModelMock.mockClear()
+  settingsRef.current = ANTHROPIC_KEY
   canvasSettingsRef.current = { ai: { streamingResponses: false } }
 })
 
@@ -76,19 +77,37 @@ describe("useCanvasActions", () => {
     expect(result.current.output).toBe("improved")
   })
 
-  it("uses the configured BYOK provider (not the legacy Anthropic path) when a key is set", async () => {
+  it("runs on the app default pair", async () => {
     settingsRef.current = {
-      defaultProvider: "anthropic",
-      providerSettings: { anthropic: { enabled: true, apiKey: "sk-ant" } },
+      defaultProvider: "openai",
+      defaultModel: "gpt-5",
+      providerSettings: { openai: { enabled: true, apiKey: "sk-openai" } },
     } as never
     generateTextMock.mockResolvedValueOnce({ text: "ok" })
     const { result } = renderHook(() => useCanvasActions())
     await act(async () => {
       await result.current.run({ actionType: "improve" as never, content: "x" })
     })
-    // Resolved via provider-consumption — the legacy single-key path is skipped.
-    expect(getProviderModelMock).not.toHaveBeenCalled()
+    expect(createFeatureProviderModelMock).toHaveBeenCalledWith(
+      expect.objectContaining({ providerId: "openai", model: "gpt-5", apiKey: "sk-openai" })
+    )
     expect(generateTextMock).toHaveBeenCalled()
+  })
+
+  it("reports a data policy refusal as such, sends nothing and offers no retry", async () => {
+    settingsRef.current = {
+      ...ANTHROPIC_KEY,
+      autoRouting: { enabled: false, dataPolicy: { locality: "local-only" } },
+    } as never
+    const { result } = renderHook(() => useCanvasActions())
+    await act(async () => {
+      await result.current
+        .run({ actionType: "improve" as never, content: "x" })
+        .catch(() => undefined)
+    })
+    expect(generateTextMock).not.toHaveBeenCalled()
+    expect(result.current.errorKind).toBe("data-policy")
+    expect(result.current.retryable).toBe(false)
   })
 
   it("sends the shared prompt pair, attachments included", async () => {
@@ -438,6 +457,11 @@ jest.mock("@/lib/router-fusion/gate/load-engine", () => ({
 
 it("propagates the configured Canvas provider to the ledger and refuses before dispatch", async () => {
   mockReserve.mockResolvedValue({ kind: "refused", code: "BUDGET_EXHAUSTED" })
+  settingsRef.current = {
+    defaultProvider: "openai",
+    defaultModel: "gpt-5",
+    providerSettings: { openai: { enabled: true, apiKey: "sk-openai" } },
+  } as never
   const { result } = renderHook(() => useCanvasActions())
   await act(async () => {
     await expect(
@@ -451,8 +475,8 @@ it("propagates the configured Canvas provider to the ledger and refuses before d
   expect(mockReserve).toHaveBeenCalledWith(
     expect.objectContaining({
       featureId: "canvas-action",
-      providerId: "anthropic",
-      modelId: "claude-sonnet-4-5",
+      providerId: "openai",
+      modelId: "gpt-5",
       workspaceId: "ws",
     })
   )

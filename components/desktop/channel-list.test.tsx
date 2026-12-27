@@ -310,12 +310,18 @@ let conversationSidebar: Record<string, unknown> | null = null
 // the shipped default; individual tests flip it.
 let sidebarSide: "left" | "right" = "left"
 const saveSettings = jest.fn()
+// A provider that can run, so an unpinned row has a model to name.
+const mockProviderSettings = { anthropic: { enabled: true, apiKey: "sk-ant" } }
 jest.mock("@/stores/settings", () => ({
   useSettingsStore: <T,>(selector: (s: { settings: unknown; save: typeof saveSettings }) => T): T =>
     selector({
       settings:
         conversationSidebar || sidebarSide !== "left"
-          ? { conversationSidebar: conversationSidebar ?? undefined, sidebarSide }
+          ? {
+              conversationSidebar: conversationSidebar ?? undefined,
+              sidebarSide,
+              providerSettings: mockProviderSettings,
+            }
           : null,
       save: saveSettings,
     }),

@@ -59,7 +59,7 @@ jest.mock("@/hooks/chat/use-sessions", () => ({
 
 // Live queries: the characters and the per-conversation unread state.
 let mockUnread: { sessionId: string; unreadCount: number }[] = []
-jest.mock("@/lib/db/characters", () => ({ listCharacters: () => ({ kind: "characters" }) }))
+jest.mock("@/lib/db/characters", () => ({ listResolvedCharacters: () => ({ kind: "characters" }) }))
 jest.mock("@/lib/db/session-state", () => ({ listUnreadSessionStates: () => ({ kind: "states" }) }))
 jest.mock("@/hooks/data", () => ({
   useClientLiveQuery: (query: () => { kind: string }, _deps: unknown, fallback: unknown) =>

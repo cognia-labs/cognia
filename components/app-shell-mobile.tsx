@@ -141,14 +141,13 @@ import { useClientLiveQuery, useDexieFirstQuery } from "@/hooks/data"
 import { useMobileUnread } from "@/hooks/shell/use-unread-sessions"
 import { markMobileChatShellReady } from "@/lib/runtime/mobile-chat-ready"
 import { useChatStore } from "@/stores/chat"
-import { readNewChatDraft } from "@/stores/chat/new-chat-draft-store"
-import { newChatDraftSeedOf } from "@/lib/chat/new-chat-draft"
+import { takeNewChatDraft } from "@/lib/chat/take-new-chat-draft"
 import type { ChatTemplateRun } from "@/lib/chat/template/run"
 import { useSettingsStore } from "@/stores/settings"
 import { useUIStore } from "@/stores/ui"
 import { whenSeeded } from "@/lib/db/schema"
 import { openSessionForReading } from "@/lib/chat/unread-marker"
-import { listCharacters } from "@/lib/db/characters"
+import { listResolvedCharacters } from "@/lib/db/characters"
 import { getTeam } from "@/lib/db/teams"
 import { followSessionWorkspace } from "@/lib/chat/focus-session"
 import { guildFromSession } from "@/lib/chat/session-guild"
@@ -482,7 +481,7 @@ export function AppShellMobile() {
   // mounted outside the drawer, so opening it no longer re-reads and re-syncs
   // characters every time.
   const { data: characters } = useDexieFirstQuery<Character[]>({
-    query: () => listCharacters(),
+    query: () => listResolvedCharacters(),
     deps: [],
     initial: [],
     table: "characters",
@@ -615,9 +614,8 @@ export function AppShellMobile() {
           turnMetadata
         )
       }
-      // What the welcome composer was set to for this conversation (ADR-0270
-      // §7), read before creating it: focusing the new row ends the draft.
-      const draft = newChatDraftSeedOf(readNewChatDraft(), useChatStore.getState())
+      // What the welcome composer was set to for this conversation (ADR-0270 §7).
+      const draft = await takeNewChatDraft()
       // The scope the welcome on screen was drawn for, as the desktop reads it.
       const teamId = selectedGuild.kind === "team" ? selectedGuild.teamId : null
       const s = await create({

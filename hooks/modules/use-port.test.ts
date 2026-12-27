@@ -7,7 +7,7 @@ import {
   __setPortModulesForTesting,
 } from "@/lib/modules/ports"
 
-import { usePort } from "./use-port"
+import { usePort, usePortState } from "./use-port"
 
 interface GreeterPort {
   greet(): string
@@ -84,5 +84,19 @@ describe("usePort", () => {
       })
     )
     expect(result.current).toBeUndefined()
+  })
+})
+
+describe("usePortState", () => {
+  it("says why the load failed while the port is missing", async () => {
+    const offline = new Error("offline")
+    __setPortModulesForTesting(providing(async () => Promise.reject(offline)))
+    const { result } = renderHook(() => usePortState("test.greeter"))
+    expect(result.current).toEqual({ port: undefined, error: null })
+    await waitFor(() => expect(result.current).toEqual({ port: undefined, error: offline }))
+
+    // A later load that works leaves nothing to report.
+    act(() => __setPortForTesting("test.greeter", greeter))
+    expect(result.current).toEqual({ port: greeter, error: null })
   })
 })

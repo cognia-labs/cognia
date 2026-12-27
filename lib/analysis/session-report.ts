@@ -313,8 +313,16 @@ export function analyzeSession(input: AnalyzeInput, opts: AnalyzeOpts = {}): Ses
     totalDurationMs += row.durationMs
     totalReasoningTokens += row.reasoningTokens ?? 0
 
-    const prompt = row.inputTokens + row.cacheReadTokens + row.cacheCreationTokens
-    const window = getModelContextWindow(row.model)
+    const prompt =
+      row.contextTokens && row.contextTokens > 0
+        ? row.contextTokens
+        : row.contextInputTokens && row.contextInputTokens > 0
+          ? row.contextInputTokens
+          : row.inputTokens + row.cacheReadTokens + row.cacheCreationTokens
+    const window =
+      row.contextWindow && row.contextWindow > 0
+        ? row.contextWindow
+        : getModelContextWindow(row.model)
     if (window > 0) maxContextFraction = Math.max(maxContextFraction, prompt / window)
 
     if (prevAt !== null) {

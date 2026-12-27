@@ -45,6 +45,7 @@ import {
 } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
 import { useHostUpdate, type UseHostUpdateDeps } from "@/hooks/remote-host/use-host-update"
+import { useTimeAgo } from "@/hooks/ui/use-time-ago"
 import type { DeviceRow } from "@/lib/devices/types"
 import { managementRefOf } from "@/lib/devices/section-plan"
 import {
@@ -127,6 +128,7 @@ function phaseLine(t: Translate, status: HostUpdateStatus): string {
 export function HostUpdatesSection({ row, deps }: { row: DeviceRow; deps?: UseHostUpdateDeps }) {
   const t = useTranslations("devices.hostUpdates")
   const format = useFormatter()
+  const ago = useTimeAgo()
   const hostId = managementRefOf(row)
   const {
     status,
@@ -252,13 +254,13 @@ export function HostUpdatesSection({ row, deps }: { row: DeviceRow; deps?: UseHo
                     from: status.lastOutcome.from,
                     to: status.lastOutcome.to,
                     reason: status.lastOutcome.reason ?? "",
-                    when: format.relativeTime(status.lastOutcome.atMs),
+                    when: ago(status.lastOutcome.atMs),
                   })}
                 </p>
               ) : null}
               {status.lastCheckedAt ? (
                 <p className="text-xs text-muted-foreground">
-                  {t("lastChecked", { when: format.relativeTime(status.lastCheckedAt) })}
+                  {t("lastChecked", { when: ago(status.lastCheckedAt) })}
                 </p>
               ) : null}
             </div>

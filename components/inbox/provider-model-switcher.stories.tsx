@@ -1,5 +1,4 @@
 import type { Meta, StoryObj } from "@storybook/nextjs"
-import { fn } from "storybook/test"
 
 import { ProviderModelSwitcher } from "./provider-model-switcher"
 import { seedDb } from "@/lib/storybook/seed-db"
@@ -11,7 +10,7 @@ import { seedDb } from "@/lib/storybook/seed-db"
 const meta = {
   title: "Inbox/ProviderModelSwitcher",
   component: ProviderModelSwitcher,
-  args: { conversationKey: "slack:adapter-1:C1", sessionId: "ses_1", onChange: fn() },
+  args: { conversationKey: "slack:adapter-1:C1", sessionId: "ses_1" },
   parameters: { layout: "padded" },
 } satisfies Meta<typeof ProviderModelSwitcher>
 

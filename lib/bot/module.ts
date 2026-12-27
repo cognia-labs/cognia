@@ -19,6 +19,7 @@ export default defineHostModule({
   // What the runtime, the executors and the console build on (G4 checks this
   // equals what they import).
   dependsOn: [
+    "ai",
     "agent",
     "agent-runs",
     "connectors",

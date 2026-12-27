@@ -1,25 +1,4 @@
-/**
- * RAG (Retrieval Augmented Generation) Types
- */
-
-export type ChunkingStrategy = "fixed" | "sentence" | "paragraph" | "semantic"
-
-export interface ChunkingOptions {
-  strategy: ChunkingStrategy
-  chunkSize: number
-  chunkOverlap: number
-  minChunkSize?: number
-  maxChunkSize?: number
-}
-
-import type { DocumentChunk } from "./document"
-
-export interface ChunkingResult {
-  chunks: DocumentChunk[]
-  totalChunks: number
-  originalLength: number
-  strategy: ChunkingStrategy
-}
+import type { ChunkingOptions } from "@cognia/provider-embedding/chunking"
 
 export interface RAGDocument {
   id: string

@@ -32,7 +32,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from "react"
-import { useReducedMotion } from "motion/react"
+import { usePrefersReducedMotion } from "@/hooks/ui/use-media-query"
 
 import { Button } from "@/components/ui/button"
 import { LONG_PRESS_TOLERANCE_PX } from "@/components/interactions/long-press"
@@ -85,7 +85,7 @@ export function SwipeRow({
   // OS preference only: the app's own Reduce-motion setting is enforced by the
   // global `html.reduce-motion *` rule in `app/globals.css`, whose
   // `transition-duration: 1ms !important` outranks the inline transition below.
-  const reduce = useReducedMotion()
+  const reduce = usePrefersReducedMotion()
 
   const startRef = useRef<{ x: number; y: number; pointerId: number } | null>(null)
   const startTranslateRef = useRef(0)
@@ -290,8 +290,10 @@ export function SwipeRow({
         onPointerMove={onPointerMove}
         onPointerUp={() => endPress(false)}
         onPointerCancel={() => endPress(true)}
-        onLostPointerCapture={() => {
-          if (draggingRef.current) endPress(false)
+        onLostPointerCapture={(event) => {
+          // Taking capture from the touched child bubbles its loss here.
+          // Only the foreground losing its own capture ends the drag.
+          if (event.target === event.currentTarget && draggingRef.current) endPress(false)
         }}
         onClickCapture={onClickCapture}
         // A keyboard activation is never the tail of a drag.

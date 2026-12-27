@@ -51,5 +51,7 @@ export function buildGoalJudgeClient(
     featureId: "goal-judge",
     providerOverride: override?.provider,
     modelOverride: override?.model,
+    // The verdict on a turn is a step of the goal loop running in this conversation.
+    ownTurn: true,
   })
 }

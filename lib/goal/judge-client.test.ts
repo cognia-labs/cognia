@@ -40,10 +40,24 @@ describe("buildGoalJudgeClient", () => {
   })
 
   it("returns null when no model can be determined", () => {
-    const settings = makeSettings({ defaultModel: undefined })
-    // Provider has a key but no defaultModel anywhere → null.
+    // A custom provider with a key and an address, but no model anywhere.
+    const settings = makeSettings({
+      defaultModel: undefined,
+      defaultProvider: "mine",
+      customProviders: [
+        { id: "mine", name: "Mine", baseURL: "https://llm.example.com/v1", apiKey: "k" },
+      ],
+    })
     const session = makeSession({ model: undefined })
     expect(buildGoalJudgeClient(session, settings)).toBeNull()
+  })
+
+  it("judges on the conversation's own model whatever the data policy says", () => {
+    const settings = makeSettings({
+      autoRouting: { enabled: false, dataPolicy: { locality: "local-only" } },
+    })
+    const session = makeSession({ providerOverride: "anthropic", model: "claude-opus-5-5" })
+    expect(buildGoalJudgeClient(session, settings)?.model).toBe("claude-opus-5-5")
   })
 
   it("honors the session model and provider override", () => {

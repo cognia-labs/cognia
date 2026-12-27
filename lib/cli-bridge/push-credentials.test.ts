@@ -23,7 +23,7 @@ beforeEach(() => {
 
 type ProviderSettings = NonNullable<AppSettings["providerSettings"]>
 
-function ps(map: Record<string, { apiKey?: string }>): ProviderSettings {
+function ps(map: Record<string, Partial<ProviderSettings[string]>>): ProviderSettings {
   const out: ProviderSettings = {}
   for (const [id, v] of Object.entries(map)) {
     out[id] = { providerId: id, defaultModel: "m", enabled: true, ...v }
@@ -55,7 +55,7 @@ describe("gatherCredentials", () => {
       { providerSettings: ps({ openai: { apiKey: "sk-oai" }, anthropic: {} }) },
       { readAnthropicAuthToken: async () => "bearer-123" }
     )
-    expect(secrets.openai).toEqual({ apiKey: "sk-oai" })
+    expect(secrets.openai).toEqual({ apiKey: "sk-oai", baseURL: null })
     expect(secrets.anthropic).toEqual({ authToken: "bearer-123" })
   })
 
@@ -64,7 +64,7 @@ describe("gatherCredentials", () => {
       { providerSettings: ps({ anthropic: { apiKey: "sk-ant" } }) },
       { readAnthropicAuthToken: async () => "bearer" }
     )
-    expect(secrets.anthropic).toEqual({ apiKey: "sk-ant", authToken: "bearer" })
+    expect(secrets.anthropic).toEqual({ apiKey: "sk-ant", baseURL: null, authToken: "bearer" })
   })
 
   it("omits the bearer when none is available", async () => {
@@ -86,7 +86,7 @@ describe("gatherCredentials", () => {
         }),
       }
     )
-    expect(secrets.codex).toEqual({ apiKey: "sk-codex-vault" })
+    expect(secrets.codex).toEqual({ apiKey: "sk-codex-vault", baseURL: null })
   })
 
   it("does not serialize ChatGPT-login Codex credentials", async () => {
@@ -110,8 +110,99 @@ describe("gatherCredentials", () => {
       { providerSettings: ps({ codex: { apiKey: "sk-settings" } }) },
       { readAnthropicAuthToken: async () => null, readCodexVaultCredential }
     )
-    expect(secrets.codex).toEqual({ apiKey: "sk-settings" })
+    expect(secrets.codex).toEqual({ apiKey: "sk-settings", baseURL: null })
     expect(readCodexVaultCredential).not.toHaveBeenCalled()
+  })
+
+  const noAccounts = {
+    readAnthropicAuthToken: async () => null,
+    readCodexVaultCredential: async () => null,
+  }
+
+  it("sends a relay's address and headers with its key", async () => {
+    const secrets = await gatherCredentials(
+      {
+        providerSettings: ps({
+          openai: {
+            apiKey: "sk-relay",
+            baseURL: "https://relay.corp.test/v1",
+            customHeaders: { "X-Tenant": "acme" },
+          },
+          // The address the catalog ships, stored by an older settings page.
+          groq: { apiKey: "sk-groq", baseURL: "https://api.groq.com/openai/v1/" },
+        }),
+      },
+      noAccounts
+    )
+    expect(secrets).toEqual({
+      openai: {
+        apiKey: "sk-relay",
+        baseURL: "https://relay.corp.test/v1",
+        headers: { "X-Tenant": "acme" },
+      },
+      groq: { apiKey: "sk-groq", baseURL: null },
+    })
+  })
+
+  it("leaves out a switched-off provider and a key whose address no request can reach", async () => {
+    const secrets = await gatherCredentials(
+      {
+        providerSettings: ps({
+          deepseek: { apiKey: "sk-off", enabled: false },
+          openai: { apiKey: "sk-relay", baseURL: "relay.corp.test/v1" },
+        }),
+      },
+      noAccounts
+    )
+    expect(secrets).toEqual({})
+  })
+
+  it("sends the key a pool would use", async () => {
+    const secrets = await gatherCredentials(
+      {
+        providerSettings: ps({ groq: { apiKeys: ["sk-pool-1", "sk-pool-2"], currentKeyIndex: 1 } }),
+      },
+      noAccounts
+    )
+    expect(secrets.groq).toEqual({ apiKey: "sk-pool-2", baseURL: null })
+  })
+
+  it("sends a vault key for Codex with the relay its account names", async () => {
+    const secrets = await gatherCredentials(
+      { providerSettings: ps({}) },
+      {
+        ...noAccounts,
+        readCodexVaultCredential: async () => ({
+          apiKey: "sk-codex-relay",
+          baseURL: "https://codex-relay.test/v1",
+        }),
+      }
+    )
+    expect(secrets.codex).toEqual({
+      apiKey: "sk-codex-relay",
+      baseURL: "https://codex-relay.test/v1",
+    })
+  })
+
+  it("follows a chat turn's order between a relay, the Claude account and the row's key", async () => {
+    const row = ps({ anthropic: { apiKey: "sk-relay", baseURL: "https://relay.corp.test" } })
+    const deps = { ...noAccounts, readAnthropicAuthToken: async () => "bearer" }
+    expect((await gatherCredentials({ providerSettings: row }, deps)).anthropic).toEqual({
+      authToken: "bearer",
+    })
+    expect(
+      (
+        await gatherCredentials(
+          {
+            providerSettings: row,
+            activeProviderId: "ccswitch:claude:one",
+            apiKey: "sk-relay",
+            apiBaseUrl: "https://relay.corp.test",
+          },
+          deps
+        )
+      ).anthropic
+    ).toEqual({ apiKey: "sk-relay", baseURL: "https://relay.corp.test" })
   })
 })
 
@@ -127,7 +218,7 @@ describe("pushCredentialsToCli", () => {
     expect(fileName).toBe("credentials.json")
     expect(secret).toBe(true)
     const parsed = JSON.parse(content)
-    expect(parsed.providers.openai).toEqual({ apiKey: "sk-oai" })
+    expect(parsed.providers.openai).toEqual({ apiKey: "sk-oai", baseURL: null })
     expect(parsed.providers.anthropic).toEqual({ authToken: "bearer" })
   })
 
@@ -183,6 +274,7 @@ describe("pushCredentialsToCli", () => {
       providers: {
         openai: {
           apiKey: "sk-new-desktop",
+          baseURL: null,
           accounts: { work: { apiKey: "sk-cli-work" } },
         },
         deepseek: { apiKey: "sk-cli-only-deepseek" },
@@ -231,6 +323,36 @@ describe("pushCredentialsToCli", () => {
       searchProviders: { tavily: { apiKey: "tvly-cli" } },
     })
     expect(JSON.parse(files.get("/cli-home/desktop-managed-providers.json")!)).toEqual({})
+  })
+
+  it("replaces and removes a key together with its address and headers", async () => {
+    const files = new Map<string, string>()
+    const push = (row: Partial<ProviderSettings[string]>) =>
+      pushCredentialsToCli(
+        { providerSettings: ps({ openai: row }) },
+        {
+          resolveHome: async () => "/cli-home",
+          read: async (absPath) => files.get(absPath) ?? null,
+          readAnthropicAuthToken: async () => null,
+          write: async (fileName, content) => void files.set(`/cli-home/${fileName}`, content),
+        }
+      )
+    const stored = () => JSON.parse(files.get("/cli-home/credentials.json")!)
+
+    await push({
+      apiKey: "sk-relay",
+      baseURL: "https://relay.corp.test/v1",
+      customHeaders: { "X-Tenant": "acme" },
+    })
+    expect(stored().providers.openai).toEqual({
+      apiKey: "sk-relay",
+      baseURL: "https://relay.corp.test/v1",
+      headers: { "X-Tenant": "acme" },
+    })
+    await push({ apiKey: "sk-vendor" })
+    expect(stored().providers.openai).toEqual({ apiKey: "sk-vendor", baseURL: null })
+    await push({ apiKey: "sk-vendor", enabled: false })
+    expect(stored()).toEqual({})
   })
 
   it("refuses to overwrite corrupt credentials.json without leaking secrets (F23/F24)", async () => {
@@ -335,7 +457,7 @@ describe("pushCredentialsToCli checked writes", () => {
     )
     expect(count).toBe(1)
     expect(home.json("credentials.json")).toEqual({
-      providers: { openai: { apiKey: "sk-desktop" } },
+      providers: { openai: { apiKey: "sk-desktop", baseURL: null } },
     })
     expect(home.json("desktop-managed-providers.json")).toEqual({ openai: ["apiKey"] })
   })
@@ -362,6 +484,7 @@ describe("pushCredentialsToCli checked writes", () => {
       providers: {
         openai: {
           apiKey: "sk-desktop",
+          baseURL: null,
           accounts: {
             work: { apiKey: "sk-cli-work" },
             personal: { apiKey: "sk-cli-personal" },
@@ -420,7 +543,11 @@ describe("pushCredentialsToCli checked writes", () => {
     expect(home.files.get("/cli-home/desktop-managed-providers.json")).toBe(manifest)
     expect(home.json("credentials.json")).toEqual({
       providers: {
-        openai: { apiKey: "sk-desktop", accounts: { work: { apiKey: "sk-cli-work" } } },
+        openai: {
+          apiKey: "sk-desktop",
+          baseURL: null,
+          accounts: { work: { apiKey: "sk-cli-work" } },
+        },
       },
       searchProviders: { tavily: { apiKey: "tvly-cli" } },
     })

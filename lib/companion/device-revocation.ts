@@ -1,6 +1,10 @@
 "use client"
 
-import { companionAuthorizationHeaders, type AuthFetcher } from "@/lib/tauri/companion-auth"
+import {
+  companionAuthorizationHeaders,
+  sendWithCompanionAuthorization,
+  type AuthFetcher,
+} from "@/lib/tauri/companion-auth"
 import type { CompanionConfig } from "@/lib/tauri/companion-storage"
 import { pinnedFetch } from "@/lib/tauri/pinned-fetch"
 
@@ -39,12 +43,18 @@ export async function revokeCompanionDevice(
 
   let response: Response
   try {
-    const headers = await authorize(config, "DELETE", path, fetcher)
-    response = await fetcher(`${config.baseUrl.replace(/\/+$/, "")}${path}`, {
-      method: "DELETE",
-      headers,
-      serverFingerprint: config.serverFingerprint,
-    })
+    response = await sendWithCompanionAuthorization(
+      config,
+      "DELETE",
+      path,
+      (headers) =>
+        fetcher(`${config.baseUrl.replace(/\/+$/, "")}${path}`, {
+          method: "DELETE",
+          headers,
+          serverFingerprint: config.serverFingerprint,
+        }),
+      (...request) => authorize(...request, fetcher)
+    )
   } catch (error) {
     if (error instanceof CompanionDeviceRevocationError) throw error
     throw new CompanionDeviceRevocationError("network", 0, true, errorMessage(error), {

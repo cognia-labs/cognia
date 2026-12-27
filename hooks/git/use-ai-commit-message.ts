@@ -31,7 +31,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
-import { buildUtilityLlmClient } from "@/lib/ai/generation/utility-client"
+import {
+  buildUtilityLlmClient,
+  utilityCallRefusal,
+  type BuildUtilityClientArgs,
+} from "@/lib/ai/generation/utility-client"
 import { gateTextForModel, type GatedText } from "@cognia/redact"
 import { gitDiffStagedAll } from "@/lib/git/commands"
 import {
@@ -190,14 +194,16 @@ export function useAiCommitMessage(rootDir: string): UseAiCommitMessageResult {
       if (target.kind === "model") {
         // Resolve the model via the shared utility-client path (honors the
         // provider/model override, falls back to the chat default).
-        const client = buildUtilityLlmClient({
+        const clientArgs: BuildUtilityClientArgs = {
           session: null,
           appSettings: settings,
           override: { providerOverride: config.providerOverride, model: config.model },
           featureId: "git.commitMessage",
-        })
+        }
+        const client = buildUtilityLlmClient(clientArgs)
         if (!client) {
-          toast.error(t("commit.ai.failed"))
+          const barred = utilityCallRefusal(clientArgs) === "data-policy"
+          toast.error(t(barred ? "aiDataPolicy" : "commit.ai.failed"))
           return null
         }
         message = await generateCommitMessage(input, client, {

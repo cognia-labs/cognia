@@ -252,6 +252,34 @@ describe("buildAssessments", () => {
       "context.critical"
     )
   })
+
+  it("uses row.contextTokens and row.contextWindow instead of cumulative prompt sums when computing context pressure", () => {
+    const report = analyzeSession(
+      {
+        messages: [],
+        usageRows: [
+          row({
+            messageId: "m1",
+            sessionId: "s-ctx",
+            at: 1000,
+            model: "claude-sonnet-4-6",
+            inputTokens: 500_000,
+            outputTokens: 5_000,
+            cacheReadTokens: 800_000,
+            cacheCreationTokens: 0,
+            contextTokens: 100_000,
+            contextWindow: 1_000_000,
+            costUsd: 1,
+            durationMs: 1000,
+          }),
+        ],
+      },
+      { resolve }
+    )
+    const ctx = report.assessments.find((a) => a.id === "context")
+    expect(ctx?.level).toBe("healthy")
+    expect(ctx?.params).toMatchObject({ pct: 10 })
+  })
 })
 
 describe("rankToolCounts", () => {

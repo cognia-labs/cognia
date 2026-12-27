@@ -135,6 +135,7 @@ test("create writes a docker row with defaults", async () => {
     host: "127.0.0.1",
     port: 0,
     lastHealthStatus: "unknown",
+    config: { networkMode: "none", cpus: "2.0", memoryMb: 4096 },
   })
 })
 

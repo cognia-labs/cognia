@@ -1,215 +1,102 @@
 /**
  * @jest-environment jsdom
  */
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { NextIntlClientProvider } from "next-intl"
 
-import { render, screen, fireEvent, waitFor } from "@testing-library/react"
-import type { AppSettings } from "@cognia/agent-config-types"
-
-// ---------------------------------------------------------------------------
-// Mocks
-// ---------------------------------------------------------------------------
-
-jest.mock("@/components/ui/tooltip")
-jest.mock("@/components/ui/dropdown-menu")
-
-const mockUpsert = jest.fn().mockResolvedValue(undefined)
-jest.mock("@/lib/connectors/inbox-writes", () => ({
-  mutateConversationOverride: (m: unknown) => mockUpsert(m),
-}))
-
-const mockSettingsGet = jest.fn<Promise<AppSettings | undefined>, []>()
-jest.mock("@/lib/db/schema", () => ({
-  getDb: jest.fn(() => ({
-    settings: {
-      get: jest.fn(() => mockSettingsGet()),
-    },
-  })),
-}))
-
-let mockSettingsValue: AppSettings | undefined = undefined
-jest.mock("dexie-react-hooks", () => ({
-  useLiveQuery: jest.fn(() => mockSettingsValue),
-}))
-
-// ---------------------------------------------------------------------------
-// Subject
-// ---------------------------------------------------------------------------
-
+import { TooltipProvider } from "@/components/ui/tooltip"
+import { mountWindowedRows } from "@/lib/testing/windowed-rows"
+import enMessages from "@/i18n/messages/en.json"
+import { useSettingsStore } from "@/stores/settings"
 import { ProviderModelSwitcher } from "./provider-model-switcher"
+
+const mockUpsert = jest.fn()
+jest.mock("@/lib/connectors/inbox-writes", () => ({
+  mutateConversationOverride: (input: unknown) => mockUpsert(input),
+}))
+jest.mock("@/lib/runtime/standalone-mode", () => ({
+  ...jest.requireActual("@/lib/runtime/standalone-mode"),
+  isStandaloneChatMode: () => true,
+}))
+
+const strings = enMessages.inbox.providerModelSwitcher
+
+mountWindowedRows()
 
 beforeEach(() => {
   mockUpsert.mockReset().mockResolvedValue(undefined)
-  mockSettingsValue = undefined
-  mockSettingsGet.mockReset().mockResolvedValue(undefined)
+  useSettingsStore.setState({
+    settings: {
+      customProviders: [
+        {
+          id: "keyed",
+          name: "Keyed",
+          baseURL: "https://a.example",
+          apiKey: "k",
+          enabled: true,
+          models: ["alpha"],
+        },
+        {
+          id: "bare",
+          name: "Bare",
+          baseURL: "https://b.example",
+          apiKey: "",
+          enabled: true,
+          models: ["beta"],
+        },
+        {
+          id: "off",
+          name: "Off",
+          baseURL: "https://c.example",
+          apiKey: "k",
+          enabled: false,
+          models: ["gamma"],
+        },
+      ],
+    } as never,
+  })
+})
+afterEach(() => act(() => useSettingsStore.setState({ settings: undefined as never })))
+
+function open(override: { providerOverride?: string; modelOverride?: string } = {}) {
+  render(
+    <NextIntlClientProvider locale="en" messages={enMessages}>
+      <TooltipProvider>
+        <ProviderModelSwitcher conversationKey="telegram:tg:1" sessionId="s1" {...override} />
+      </TooltipProvider>
+    </NextIntlClientProvider>
+  )
+  fireEvent.click(screen.getByTestId("provider-model-switcher-trigger"))
+}
+const written = (input: object) =>
+  waitFor(() =>
+    expect(mockUpsert).toHaveBeenCalledWith({
+      kind: "upsert",
+      input: { conversationKey: "telegram:tg:1", sessionId: "s1", ...input },
+    })
+  )
+
+it("reads Default while nothing is overridden, with nothing to clear", () => {
+  open()
+  expect(screen.getByTestId("provider-model-switcher-trigger")).toHaveTextContent(strings.default)
+  expect(screen.queryByRole("option", { name: strings.clearOverride })).toBeNull()
 })
 
-describe("ProviderModelSwitcher", () => {
-  it("renders the 'Default' label when no overrides are set", () => {
-    render(<ProviderModelSwitcher conversationKey="telegram:tg:1" sessionId="s1" />)
-    const trigger = screen.getByTestId("provider-model-switcher-trigger")
-    expect(trigger).toBeInTheDocument()
-    expect(trigger).toHaveTextContent("Default")
-  })
+it("writes the picked model with its provider", async () => {
+  open()
+  fireEvent.click(screen.getByText("alpha"))
+  await written({ providerOverride: "keyed", modelOverride: "alpha" })
+})
 
-  it("renders 'provider · model' when both overrides are set", () => {
-    render(
-      <ProviderModelSwitcher
-        conversationKey="telegram:tg:1"
-        sessionId="s1"
-        providerOverride="codex"
-        modelOverride="gpt-5"
-      />
-    )
-    expect(screen.getByTestId("provider-model-switcher-trigger")).toHaveTextContent("codex · gpt-5")
-  })
+it("offers no model of a switched-off provider and does not take one without a key", () => {
+  open()
+  expect(screen.queryByText("gamma")).toBeNull()
+  fireEvent.click(screen.getByText("beta"))
+  expect(mockUpsert).not.toHaveBeenCalled()
+})
 
-  it("lists configured providers + models from app settings", () => {
-    // `enabledModels` is the real whitelist field. The fixtures used to say
-    // `models`, which does not exist on `UserProviderSettings` — the same
-    // invented shape the component itself collected against, so the test
-    // agreed with the bug instead of catching it.
-    mockSettingsValue = {
-      providerSettings: {
-        anthropic: {
-          enabled: true,
-          enabledModels: ["claude-opus-4-7", "claude-sonnet-4-6"],
-        },
-        openai: { enabled: true, enabledModels: ["gpt-5"] },
-        disabled: { enabled: false, enabledModels: ["model-x"] },
-      },
-      customProviders: [
-        { id: "homegrown", enabled: true, name: "Homegrown", customModels: ["lava-1"] },
-        { id: "disabled-custom", enabled: false, customModels: ["lava-2"] },
-      ],
-    } as unknown as AppSettings
-
-    render(<ProviderModelSwitcher conversationKey="telegram:tg:1" sessionId="s1" />)
-    fireEvent.click(screen.getByTestId("provider-model-switcher-trigger"))
-
-    expect(
-      screen.getByTestId("provider-model-option-anthropic-claude-opus-4-7")
-    ).toBeInTheDocument()
-    expect(
-      screen.getByTestId("provider-model-option-anthropic-claude-sonnet-4-6")
-    ).toBeInTheDocument()
-    expect(screen.getByTestId("provider-model-option-openai-gpt-5")).toBeInTheDocument()
-    expect(screen.getByTestId("provider-model-option-homegrown-lava-1")).toBeInTheDocument()
-    // Disabled providers are filtered out.
-    expect(screen.queryByTestId("provider-model-option-disabled-model-x")).not.toBeInTheDocument()
-    expect(
-      screen.queryByTestId("provider-model-option-disabled-custom-lava-2")
-    ).not.toBeInTheDocument()
-  })
-
-  it("selecting an option relays an upsert mutation with both overrides", async () => {
-    mockSettingsValue = {
-      providerSettings: {
-        codex: { enabled: true, enabledModels: ["gpt-5"] },
-      },
-    } as unknown as AppSettings
-    const onChange = jest.fn()
-    render(
-      <ProviderModelSwitcher
-        conversationKey="telegram:tg:9"
-        sessionId="s_abc"
-        onChange={onChange}
-      />
-    )
-    fireEvent.click(screen.getByTestId("provider-model-option-codex-gpt-5"))
-
-    await waitFor(() => {
-      expect(mockUpsert).toHaveBeenCalledWith({
-        kind: "upsert",
-        input: {
-          conversationKey: "telegram:tg:9",
-          sessionId: "s_abc",
-          providerOverride: "codex",
-          modelOverride: "gpt-5",
-        },
-      })
-    })
-    expect(onChange).toHaveBeenCalledWith({
-      providerOverride: "codex",
-      modelOverride: "gpt-5",
-    })
-  })
-
-  it("selecting 'clear override' writes undefined to both fields", async () => {
-    render(
-      <ProviderModelSwitcher
-        conversationKey="telegram:tg:1"
-        sessionId="s1"
-        providerOverride="codex"
-        modelOverride="gpt-5"
-      />
-    )
-    fireEvent.click(screen.getByTestId("provider-model-option-default"))
-
-    await waitFor(() => {
-      expect(mockUpsert).toHaveBeenCalledWith({
-        kind: "upsert",
-        input: {
-          conversationKey: "telegram:tg:1",
-          sessionId: "s1",
-          providerOverride: undefined,
-          modelOverride: undefined,
-        },
-      })
-    })
-  })
-
-  it("shows the empty-state row only when Anthropic is explicitly opted out", () => {
-    // An empty `providerSettings` is NOT an empty option list: the sidecar
-    // authenticates Anthropic via API key or subscription OAuth and needs no
-    // provider config, so a subscription-only user must still get a model
-    // list. Opting out takes an explicit `enabled: false`.
-    mockSettingsValue = { providerSettings: {} } as unknown as AppSettings
-    const { unmount } = render(<ProviderModelSwitcher conversationKey="ck" sessionId="s" />)
-    expect(screen.queryByTestId("provider-model-option-empty")).not.toBeInTheDocument()
-    unmount()
-
-    mockSettingsValue = {
-      providerSettings: { anthropic: { enabled: false } },
-    } as unknown as AppSettings
-    render(<ProviderModelSwitcher conversationKey="ck" sessionId="s" />)
-    expect(screen.getByTestId("provider-model-option-empty")).toBeInTheDocument()
-  })
-
-  it("offers every model a provider has, not just its default", () => {
-    // The regression: a local collector read `cfg.models`, so each built-in
-    // provider contributed exactly one option — its default.
-    mockSettingsValue = {
-      providerSettings: {
-        openai: {
-          enabled: true,
-          defaultModel: "gpt-4.1",
-          enabledModels: ["gpt-5.4", "gpt-5.4-mini"],
-          discoveredModels: [{ id: "o4-mini" }],
-        },
-      },
-    } as unknown as AppSettings
-    render(<ProviderModelSwitcher conversationKey="ck" sessionId="s" />)
-    for (const modelId of ["gpt-4.1", "gpt-5.4", "gpt-5.4-mini", "o4-mini"]) {
-      expect(screen.getByTestId(`provider-model-option-openai-${modelId}`)).toBeInTheDocument()
-    }
-  })
-
-  it("no-ops when the selected option matches the current overrides", async () => {
-    mockSettingsValue = {
-      providerSettings: { codex: { enabled: true, enabledModels: ["gpt-5"] } },
-    } as unknown as AppSettings
-    render(
-      <ProviderModelSwitcher
-        conversationKey="ck"
-        sessionId="s"
-        providerOverride="codex"
-        modelOverride="gpt-5"
-      />
-    )
-    fireEvent.click(screen.getByTestId("provider-model-option-codex-gpt-5"))
-    // Even after the click, upsert should not have been called because the
-    // selection is a no-op.
-    await new Promise((r) => setTimeout(r, 5))
-    expect(mockUpsert).not.toHaveBeenCalled()
-  })
+it("clears both halves of the override", async () => {
+  open({ providerOverride: "keyed", modelOverride: "alpha" })
+  fireEvent.click(screen.getByRole("option", { name: strings.clearOverride }))
+  await written({ providerOverride: undefined, modelOverride: undefined })
 })

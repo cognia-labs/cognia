@@ -84,8 +84,10 @@ jest.mock("@/stores/ui", () => ({
   useUIStore: (selector: (s: typeof uiState) => unknown) => selector(uiState),
 }))
 jest.mock("@/stores/settings", () => ({
-  useSettingsStore: (selector: (s: { settings: { apiKey?: string } }) => unknown) =>
-    selector({ settings: { apiKey: "sk" } }),
+  useSettingsStore: (selector: (s: { settings: object }) => unknown) =>
+    selector({
+      settings: { providerSettings: { anthropic: { providerId: "anthropic", apiKey: "FAKE" } } },
+    }),
 }))
 
 import type { RuntimeSnapshot } from "@/lib/runtime/operation-availability"

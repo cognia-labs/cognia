@@ -16,7 +16,11 @@
 import { useCallback, useMemo, useState } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
-import { buildUtilityLlmClient } from "@/lib/ai/generation/utility-client"
+import {
+  buildUtilityLlmClient,
+  utilityCallRefusal,
+  type BuildUtilityClientArgs,
+} from "@/lib/ai/generation/utility-client"
 import { gateTextForModel, type GatedText } from "@cognia/redact"
 import { generateDiffReview } from "@/lib/git/ai-review"
 import { hunkContentHash, normalizeReviewKey } from "@/lib/git/hunk-review"
@@ -81,14 +85,16 @@ export function useAiDiffReview(
       const gatedPath = textOf(pathGate)
       const gatedCustomInstructions = instructionsGate ? textOf(instructionsGate) : undefined
 
-      const client = buildUtilityLlmClient({
+      const clientArgs: BuildUtilityClientArgs = {
         session: null,
         appSettings: settings,
         override: { providerOverride: config.providerOverride, model: config.model },
         featureId: "git.reviewDiff",
-      })
+      }
+      const client = buildUtilityLlmClient(clientArgs)
       if (!client) {
-        toast.error(t("review.ai.failed"))
+        const barred = utilityCallRefusal(clientArgs) === "data-policy"
+        toast.error(t(barred ? "aiDataPolicy" : "review.ai.failed"))
         return null
       }
 

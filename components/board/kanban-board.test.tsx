@@ -274,6 +274,35 @@ describe("KanbanBoard", () => {
       expect(onDrop).toHaveBeenCalledWith("a", "col:done")
     })
 
+    it("drops and announces against the current geometry, not dnd-kit's last target", () => {
+      const onDrop = jest.fn()
+      renderBoard([A, C], { onDrop })
+      const card = { left: 296, top: 60, width: 248, height: 100 }
+      act(() => dndHandlers.onDragStart({ active: { id: "a" } }))
+      act(() => {
+        dndHandlers.collisionDetection({
+          active: { id: "a" },
+          collisionRect: card,
+          droppableContainers: LANES.map((lane) => ({ id: `col:${lane}` })),
+          droppableRects: new Map(
+            LANES.map((lane, index) => [
+              `col:${lane}`,
+              { left: 12 + index * 276, top: 0, width: 264, height: 900 },
+            ])
+          ),
+        } as never)
+      })
+      const stale = { active: { id: "a" }, over: { id: "a" } }
+      act(() => dndHandlers.onDragEnd(stale))
+      expect(onDrop).toHaveBeenCalledWith("a", "col:doing")
+      expect(dndAccessibility.announcements!.onDragEnd(stale)).toBe("dnd.dropped:Alpha,L:doing")
+    })
+
+    it("scrolls at once for an arrow, so a drop right behind it is not mid-scroll", () => {
+      renderBoard([A])
+      expect(keyboardSensorOptions?.scrollBehavior).toBe("instant")
+    })
+
     it("reports a drop outside any target as null", () => {
       const onDrop = jest.fn()
       renderBoard([A], { onDrop })
@@ -421,7 +450,7 @@ describe("KanbanBoard", () => {
       renderBoard([A], {
         accessibility: { announcements, screenReaderInstructions: { draggable: "how" } },
       })
-      expect(dndAccessibility.announcements).toBe(announcements)
+      expect(dndAccessibility.announcements?.onDragStart({ active: { id: "a" } })).toBe("mine")
       expect(dndAccessibility.screenReaderInstructions?.draggable).toBe("how")
     })
   })

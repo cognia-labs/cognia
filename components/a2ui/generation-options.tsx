@@ -17,7 +17,6 @@
  * the same app default `resolveSendOptions` would have picked anyway.
  */
 
-import { ANTHROPIC_DEFAULT_MODEL } from "@/lib/ai/provider-default-model"
 import { useState } from "react"
 import { useTranslations } from "next-intl"
 import { BotIcon, XIcon } from "lucide-react"
@@ -27,11 +26,13 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { AvatarBadge } from "@/components/shared/avatar-badge"
 import { CharacterPicker } from "@/components/chat/character-picker"
 import { ModelSelect, composerChipTriggerClass } from "@/components/shared/model-select"
+import { useModelSelectionSettings } from "@/hooks/ai/use-model-settings"
+import { useDerivedDefault } from "@/hooks/ai/use-provider-availability"
 import { useCharacters } from "@/lib/data-hooks/context"
-import { useSettingsStore } from "@/stores/settings"
 import { cn } from "@/lib/utils"
 import type { A2UIGenerationPreferences } from "@/lib/a2ui/generation-preferences"
-import { resolveAppDefaultModel } from "@/lib/ai/app-default-model"
+import { resolveEffectiveBuiltInModelSelection } from "@/lib/ai/app-default-model"
+import { resolveModelForBuiltInProvider } from "@/lib/ai/model-options"
 
 export interface A2UIGenerationOptionsProps {
   value: A2UIGenerationPreferences
@@ -47,9 +48,10 @@ export function A2UIGenerationOptions({
   className,
 }: A2UIGenerationOptionsProps) {
   const t = useTranslations("a2ui")
+  const tPicker = useTranslations("chat.composer.modelPicker")
   const characters = useCharacters() ?? []
-  const defaultModel = useSettingsStore((s) => s.settings?.defaultModel)
-  const defaultProvider = useSettingsStore((s) => s.settings?.defaultProvider)
+  const settings = useModelSelectionSettings()
+  const derivedDefault = useDerivedDefault(true)
   const [pickerOpen, setPickerOpen] = useState(false)
 
   // A preference pointing at a character that has since been deleted must not
@@ -59,16 +61,23 @@ export function A2UIGenerationOptions({
     ? (characters.find((character) => character.id === value.characterId) ?? null)
     : null
 
-  // Same fallback chain the chat picker shows, so an untouched hub composer
-  // displays the model the turn will actually run on rather than "unset".
-  //
-  // Read on the provider lane: the app-wide pair doubles as the external
-  // agent's default and can hold that agent's own model id plus the reserved
-  // marker, neither of which a mini-app generation runs on. Showing them here
-  // promised a model the turn would never use. See `lib/ai/app-default-model.ts`.
-  const appDefault = resolveAppDefaultModel({ defaultModel, defaultProvider })
-  const activeModel = value.model ?? appDefault.model ?? ANTHROPIC_DEFAULT_MODEL
-  const activeProvider = value.provider ?? appDefault.provider ?? "anthropic"
+  // The rule the generation turn itself resolves with, over the same sources.
+  const selection = resolveEffectiveBuiltInModelSelection({
+    session: { model: value.model, providerOverride: value.provider },
+    character: selected,
+    appSettings: settings,
+    ...derivedDefault,
+  })
+  const activeModel = selection.autoRequested
+    ? "auto"
+    : selection.unconfigured
+      ? ""
+      : (resolveModelForBuiltInProvider(
+          selection.provider,
+          selection.model,
+          settings.providerSettings,
+          settings.customProviders
+        ) ?? "")
 
   return (
     <div
@@ -126,9 +135,19 @@ export function A2UIGenerationOptions({
           the app default is — including Auto, when the user enabled it. */}
       <ModelSelect
         model={activeModel}
-        provider={activeProvider}
+        provider={selection.provider}
+        triggerLabel={
+          selection.unconfigured
+            ? tPicker(derivedDefault.anyReady ? "chooseModel" : "noModelConfigured")
+            : undefined
+        }
         onSelect={({ providerId, modelId }) =>
           onChange({ ...value, model: modelId, provider: providerId })
+        }
+        onResetToInherited={
+          value.model || value.provider
+            ? () => onChange({ ...value, model: undefined, provider: undefined })
+            : undefined
         }
         disabled={disabled}
         side="bottom"

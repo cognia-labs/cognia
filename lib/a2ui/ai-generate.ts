@@ -35,6 +35,8 @@ import { hasWebCompanionTarget } from "@/lib/platform/web-companion"
 import { resolveSendOptions } from "@/lib/claude/build-options"
 import { runAndCaptureAssistantReply } from "@/lib/ai/agent/execution/run-and-capture"
 import { type CaptureStreamEvent } from "@/lib/ai/agent/execution/capture-types"
+import { runRoutedCapture } from "@/lib/ai/routing/run-attempts"
+import { resolveCharacterById } from "@/lib/db/characters"
 import { generateAppFromDescription } from "@/lib/a2ui/app-generator"
 import { useA2UIStore } from "@/stores/a2ui"
 import { useSettingsStore } from "@/stores/settings"
@@ -273,20 +275,18 @@ async function runAiTurn(
 
   const settings = useSettingsStore.getState().settings
   const sessionId = mintSurfaceId() // wire-correlation only; never persisted
-  const sendOptions = await resolveSendOptions({
+  const session = {
     // Only spread the overrides the caller actually set: `resolveSendOptions`
     // treats an explicitly-undefined field as "no override" already, but
     // keeping them off the object entirely means the session literal stays
     // identical to the pre-override shape when the hub has no preferences.
-    session: {
-      id: sessionId,
-      a2uiEnabled: true,
-      ...(opts.characterId ? { characterId: opts.characterId } : {}),
-      ...(opts.model ? { model: opts.model } : {}),
-      ...(opts.providerOverride ? { providerOverride: opts.providerOverride } : {}),
-    } as unknown as ChatSession,
-    appSettings: settings,
-  })
+    id: sessionId,
+    a2uiEnabled: true,
+    ...(opts.characterId ? { characterId: opts.characterId } : {}),
+    ...(opts.model ? { model: opts.model } : {}),
+    ...(opts.providerOverride ? { providerOverride: opts.providerOverride } : {}),
+  } as unknown as ChatSession
+  const sendOptions = await resolveSendOptions({ session, appSettings: settings })
 
   const onEvent = opts.onDispatch
     ? (event: CaptureStreamEvent) => {
@@ -296,10 +296,21 @@ async function runAiTurn(
       }
     : undefined
 
-  const result = await runAndCaptureAssistantReply(sessionId, prompt, sendOptions, {
-    signal: opts.signal,
-    execution: { kind: "subagent", label: "A2UI app generation" },
-    onEvent,
+  // A tool call is what draws on the canvas, and it ends the search for another
+  // model: two of them never draw over each other.
+  const { result } = await runRoutedCapture({
+    sessionId,
+    options: sendOptions,
+    settings,
+    surface: "chat",
+    session,
+    character: opts.characterId ? await resolveCharacterById(opts.characterId) : undefined,
+    capture: {
+      signal: opts.signal,
+      execution: { kind: "subagent", label: "A2UI app generation" },
+      onEvent,
+    },
+    send: (options, capture) => runAndCaptureAssistantReply(sessionId, prompt, options, capture),
   })
 
   const capturedId = result.a2uiSurfaceOrder[0]

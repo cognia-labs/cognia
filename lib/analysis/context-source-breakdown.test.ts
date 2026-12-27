@@ -122,4 +122,34 @@ describe("buildContextSourceBreakdown", () => {
       first.rows.find((r) => r.id === "assistantMessages")?.tokens ?? 0
     )
   })
+
+  it("ignores messages prior to the latest compact-boundary", () => {
+    const pre = user("a".repeat(4_000))
+    const boundary = {
+      id: "cb",
+      role: "system",
+      parts: [{ type: "compact-boundary", preTokens: 50_000, postTokens: 2_000 }],
+    } as unknown as UIMessage
+    const post = user("b".repeat(400))
+    const { rows } = buildContextSourceBreakdown([pre, boundary, post])
+    expect(rows.find((r) => r.id === "userMessages")?.tokens).toBe(100)
+  })
+
+  it("weights CJK text higher than ASCII /4 and accounts for file attachment parts", () => {
+    const cjk = buildContextSourceBreakdown([user("中文上下文统计测试文本".repeat(30))])
+    const ascii = buildContextSourceBreakdown([user("a".repeat(300))])
+    expect(cjk.totalTokens).toBeGreaterThan(ascii.totalTokens * 2)
+
+    const withFile = buildContextSourceBreakdown([
+      {
+        id: "u-file",
+        role: "user",
+        parts: [
+          { type: "text", text: "see attached" },
+          { type: "file", mediaType: "image/png", url: "data:image/png;base64,AAAA" },
+        ],
+      } as unknown as UIMessage,
+    ])
+    expect(withFile.rows.find((r) => r.id === "mentionedFiles")?.tokens).toBe(1_600)
+  })
 })

@@ -18,7 +18,7 @@ export default defineHostModule({
   // they import): chat's renderers and bindings, the theme, artifacts and
   // share for saved pages, icons, and workflow's run helpers for execution
   // pages.
-  dependsOn: ["appearance", "artifact", "chat", "icons", "share", "workflow"],
+  dependsOn: ["ai", "appearance", "artifact", "chat", "icons", "share", "workflow"],
   // What other modules may import: the surface renderers chat, share and
   // plugins draw, the store, the chat action routing, the interactive page
   // dialog the export and harness screens open, and the app templates.

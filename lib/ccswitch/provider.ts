@@ -6,6 +6,7 @@ import type {
   ProviderModelDiscoveryEntry,
   UserProviderSettings,
 } from "@cognia/provider-types/provider"
+import { stripProviderSecrets } from "@cognia/provider-types/provider-secrets"
 
 /** Destinations with an Anthropic credential path for the bundled SDK switch. */
 export const CCSWITCH_PROPAGATION_AGENTS: readonly CcswitchAgentId[] = ["claude-code", "opencode"]
@@ -53,12 +54,9 @@ function relayEnablesContext1m(headers: Record<string, string> | undefined): boo
 }
 
 export interface ProviderRegistration {
-  /** The merged `providerSettings` map to persist (anthropic slot updated). */
-  providerSettings: Record<string, UserProviderSettings>
-  defaultProvider: string
+  /** The whole `anthropic` row to store in place of the present one. */
+  anthropic: UserProviderSettings
   defaultModel: string
-  /** Headers to forward to the sidecar (may be empty → clears prior relay's). */
-  customHeaders: Record<string, string>
 }
 
 /**
@@ -71,11 +69,12 @@ export interface ProviderRegistration {
  *
  * Returns `null` for a non-Claude kind. A provider without model overrides uses
  * the current built-in default while still replacing its credentials and URL.
- * Pure: the caller supplies the current `providerSettings` and persists.
+ * Nothing secret stays from the present row: its keys belong to the address
+ * they were entered for, and a pool left in place would be sent to the relay.
  */
 export function buildProviderRegistration(
   provider: CcswitchProvider,
-  current: { providerSettings?: Record<string, UserProviderSettings> }
+  previous: UserProviderSettings | undefined
 ): ProviderRegistration | null {
   if (!isClaudeRelayKind(provider.kind)) return null
 
@@ -114,9 +113,10 @@ export function buildProviderRegistration(
     models[0]?.id ||
     ANTHROPIC_FALLBACK_MODEL_ID
 
-  const prevAnthropic = current.providerSettings?.anthropic
-  const nextAnthropic: UserProviderSettings = {
-    ...(prevAnthropic ?? {}),
+  const anthropic: UserProviderSettings = {
+    ...(previous ? stripProviderSecrets(previous) : {}),
+    apiKeyRotationEnabled: undefined,
+    apiKeyRotationStrategy: undefined,
     providerId: "anthropic",
     enabled: true,
     apiKey: provider.apiKey?.trim() || undefined,
@@ -129,12 +129,7 @@ export function buildProviderRegistration(
   }
 
   return {
-    providerSettings: {
-      ...(current.providerSettings ?? {}),
-      anthropic: nextAnthropic,
-    },
-    defaultProvider: "anthropic",
+    anthropic,
     defaultModel: primaryModel,
-    customHeaders: provider.customHeaders ?? {},
   }
 }

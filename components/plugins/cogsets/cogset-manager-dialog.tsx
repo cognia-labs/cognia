@@ -1,7 +1,7 @@
 "use client"
 
 import { useState } from "react"
-import { useFormatter, useTranslations } from "next-intl"
+import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import {
   CopyIcon,
@@ -24,6 +24,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import type { CogsetsView } from "@/hooks/plugins/use-cogsets"
+import { useTimeAgo } from "@/hooks/ui/use-time-ago"
 import {
   createCogsetFromPlugins,
   editCogset,
@@ -54,7 +55,7 @@ export interface CogsetManagerDialogProps {
 export function CogsetManagerDialog(props: CogsetManagerDialogProps) {
   const { view, displayName, pluginName } = props
   const t = useTranslations("plugins.cogsets.manager")
-  const format = useFormatter()
+  const ago = useTimeAgo()
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const selected =
     view.cogsets.find((cogset) => cogset.id === selectedId) ??
@@ -238,7 +239,7 @@ export function CogsetManagerDialog(props: CogsetManagerDialogProps) {
                     {selected.lastApplied.status === "partial"
                       ? t("lastPartial")
                       : t("lastApplied", {
-                          time: format.relativeTime(new Date(selected.lastApplied.at)),
+                          time: ago(new Date(selected.lastApplied.at)),
                         })}
                   </p>
                   {selected.lastApplied.status === "partial" && (

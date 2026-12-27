@@ -10,6 +10,17 @@ jest.mock("@/lib/claude/build-options", () => ({ resolveSendOptions: jest.fn(asy
 jest.mock("@/lib/ai/agent/execution/run-and-capture", () => ({
   runAndCaptureAssistantReply: jest.fn(),
 }))
+// What a fallback changes in the options has its own suite (prepare-attempt.test.ts).
+const mockPrepareRoutedAttempt = jest.fn()
+jest.mock("@/lib/ai/routing/prepare-attempt", () => ({
+  prepareRoutedAttempt: (input: unknown) => mockPrepareRoutedAttempt(input),
+}))
+jest.mock("@/lib/ai/agent/execution/sidecar-client", () => ({
+  closeSession: jest.fn(async () => undefined),
+}))
+jest.mock("@/lib/db/characters", () => ({
+  resolveCharacterById: jest.fn(async (id: string) => ({ id })),
+}))
 jest.mock("@/lib/a2ui/app-generator", () => ({
   generateAppFromDescription: jest.fn(() => ({
     id: "tmpl-1",
@@ -272,6 +283,64 @@ describe("generateA2UIApp — create", () => {
     expect(streamed).toEqual([
       { type: "updateComponents", surfaceId: "canvas-1", components: [{ id: "a" }] },
     ])
+  })
+
+  describe("on a route with another candidate", () => {
+    const candidates = ["openai", "groq"].map((providerId) => ({ providerId, modelId: "m" }))
+    const unavailable = () => Object.assign(new Error("HTTP 503"), { status: 503 })
+    const providersAsked = () => mockRun.mock.calls.map(([, , options]) => options?.provider)
+
+    beforeEach(() => {
+      jest.mocked(resolveSendOptions).mockResolvedValueOnce({
+        provider: "openai",
+        model: "m",
+        routingPlan: {
+          decisionId: "d",
+          requested: { kind: "alias", alias: "fast" },
+          orderedCandidates: candidates,
+          selected: candidates[0],
+          reasonCodes: [],
+          rejected: [],
+        },
+      } as never)
+      mockPrepareRoutedAttempt.mockReset().mockImplementation(({ candidate, previous }) => ({
+        ...previous,
+        provider: candidate.providerId,
+        model: candidate.modelId,
+      }))
+    })
+
+    it("asks it before settling for the template", async () => {
+      mockRun.mockRejectedValueOnce(unavailable()).mockResolvedValueOnce(capturedResult())
+      await expect(
+        generateA2UIApp({ instruction: "x", mode: "create", characterId: "char_9" })
+      ).resolves.toMatchObject({ title: "My App", usedFallback: false })
+      expect(providersAsked()).toEqual(["openai", "groq"])
+      // Whose account choices the second attempt follows.
+      expect(mockPrepareRoutedAttempt).toHaveBeenCalledWith(
+        expect.objectContaining({
+          session: expect.objectContaining({ characterId: "char_9" }),
+          character: { id: "char_9" },
+        })
+      )
+    })
+
+    it("lets no second model draw on what the first one started", async () => {
+      const onDispatch = jest.fn()
+      mockRun.mockImplementationOnce(async (_sid, _prompt, _opts, cap) => {
+        cap?.onEvent?.({
+          type: "tool-call",
+          toolName: "mcp__a2ui-bridge__a2ui_update_components",
+          input: { surfaceId: "model-sid", components: [{ id: "a" }] },
+        } as CaptureStreamEvent)
+        throw unavailable()
+      })
+      await expect(
+        generateA2UIApp({ instruction: "x", mode: "edit", surfaceId: "canvas-1", onDispatch })
+      ).rejects.toBeInstanceOf(A2UIAiUnavailableError)
+      expect(onDispatch).toHaveBeenCalledTimes(1)
+      expect(providersAsked()).toEqual(["openai"])
+    })
   })
 
   it("falls back to the template generator when no transport is reachable", async () => {

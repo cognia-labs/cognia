@@ -85,6 +85,17 @@ export function usePresets() {
   return useDataAdapter().usePresets()
 }
 
+function useNoopPresets() {
+  return undefined
+}
+
+/** Like {@link usePresets}, returning `undefined` when no `DataAdapterProvider` is mounted. */
+export function useOptionalPresets() {
+  const adapter = useContext(DataAdapterContext)
+  const useResolvedPresets = adapter ? adapter.usePresets : useNoopPresets
+  return useResolvedPresets()
+}
+
 export function useClearMessages() {
   const adapter = useDataAdapter()
   return (sessionId: string) => adapter.clearMessages(sessionId)

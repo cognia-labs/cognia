@@ -24,8 +24,10 @@ import {
   type CanvasActionType,
 } from "@/lib/ai/generation/canvas-actions"
 import { RouterFusionRefusalError } from "@/lib/router-fusion/gate/faults"
-import { resolveStandaloneProvider } from "@/lib/ai/chat/resolve-standalone-provider"
-import { browserDirectHeaders, getStreamingFetch } from "@/lib/runtime/streaming-fetch"
+import {
+  BackgroundModelUnavailableError,
+  openBackgroundLanguageModel,
+} from "@/lib/ai/background-model"
 import { useSettingsStore } from "@/stores/settings"
 import { useCanvasSettingsStore } from "@/stores/canvas/canvas-settings-store"
 import { loggers } from "@cognia/logging"
@@ -46,7 +48,7 @@ export interface CanvasActionInvocation {
 }
 
 /** Why a run ended without a result, so the UI can say something useful. */
-export type CanvasActionErrorKind = "pii-blocked" | "cancelled" | "failed"
+export type CanvasActionErrorKind = "pii-blocked" | "data-policy" | "cancelled" | "failed"
 
 export interface CanvasActionState {
   running: boolean
@@ -81,6 +83,9 @@ const INITIAL: CanvasActionState = {
 
 function classifyError(error: unknown): CanvasActionErrorKind {
   if (error instanceof CanvasActionPiiBlockedError) return "pii-blocked"
+  if (error instanceof BackgroundModelUnavailableError && error.refusal.reason === "data-policy") {
+    return "data-policy"
+  }
   if (error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError")) {
     return "cancelled"
   }
@@ -99,40 +104,6 @@ export function useCanvasActions(): UseCanvasActionsResult {
     req: CanvasActionInvocation
     onDelta: ((chunk: string) => void) | null
   } | null>(null)
-
-  const buildModel = useCallback(async () => {
-    // Prefer the user's configured provider (any of Anthropic/OpenAI/Google/…)
-    // resolved from settings, with the streaming-capable fetch + browser-direct
-    // headers, which is what makes standalone BYOK on non-Anthropic providers
-    // work. Falls back to the legacy single-key Anthropic path for users whose
-    // key isn't in `providerSettings` (e.g. subscription/OAuth on desktop).
-    const resolution = resolveStandaloneProvider(settings)
-    if (resolution.kind === "resolved") {
-      const { createFeatureProviderModel } = await import("@/lib/ai/provider-consumption")
-      const model = createFeatureProviderModel(resolution, {
-        fetch: getStreamingFetch(),
-        headers: browserDirectHeaders(resolution.protocol),
-      })
-      return {
-        model,
-        providerId: resolution.providerId,
-        modelId: resolution.model ?? model.modelId,
-      }
-    }
-    const { getProviderModel } = await import("@cognia/provider-core/core/client")
-    const providerId = "anthropic"
-    const modelId = "claude-sonnet-4-5"
-    return {
-      providerId,
-      modelId,
-      model: getProviderModel({
-        provider: providerId,
-        model: modelId,
-        apiKey: settings?.apiKey ?? undefined,
-        fetch: getStreamingFetch(),
-      }),
-    }
-  }, [settings])
 
   const execute = useCallback(
     async (req: CanvasActionInvocation, onDelta: ((chunk: string) => void) | null) => {
@@ -168,7 +139,10 @@ export function useCanvasActions(): UseCanvasActionsResult {
         // Stream whenever the caller wants deltas, or whenever the setting asks
         // for it. A toolbar action still benefits from partial output landing
         // in the panel while a long rewrite is in flight.
-        const { model, ...deployment } = await buildModel()
+        const { model, ...deployment } = await openBackgroundLanguageModel({
+          settings,
+          featureId: "canvas-action",
+        })
         controller.signal.throwIfAborted()
         const shouldStream = onDelta !== null || streamingResponses
         if (shouldStream) {
@@ -241,7 +215,7 @@ export function useCanvasActions(): UseCanvasActionsResult {
         if (abortRef.current === controller) abortRef.current = null
       }
     },
-    [buildModel, streamingResponses]
+    [settings, streamingResponses]
   )
 
   const run = useCallback((req: CanvasActionInvocation) => execute(req, null), [execute])

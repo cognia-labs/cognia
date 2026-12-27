@@ -1,7 +1,6 @@
 import {
   hostProviderKey,
   hostProviderKeyCount,
-  allowsHostSealedProviderEndpoint,
   overlayHostProviderKeys,
   replaceHostProviderKeys,
   setHostProviderKeyOverlayGate,
@@ -30,6 +29,14 @@ describe("host provider key store", () => {
     expect(overlaid.moonshot).toEqual({ apiKey: "sk-host-moon" })
     // The input is never mutated.
     expect(providers.deepseek.apiKey).toBe("")
+  })
+
+  it("leaves a row alone whose keys are only in the rotation pool", () => {
+    replaceHostProviderKeys([["openai", "FAKE-HOST"]])
+    const providers = {
+      openai: { enabled: true, apiKey: "", apiKeys: ["FAKE-MINE"], apiKeyRotationEnabled: true },
+    }
+    expect(overlayHostProviderKeys(providers)).toBe(providers)
   })
 
   it("returns the same object when there is nothing to fill", () => {
@@ -71,12 +78,6 @@ describe("host provider key store", () => {
       ["openai", "sk-host-openai"],
       ["deepseek", "sk-host-deepseek"],
     ])
-    expect(allowsHostSealedProviderEndpoint("openai", undefined)).toBe(true)
-    expect(allowsHostSealedProviderEndpoint("openai", "https://api.openai.com/v1")).toBe(true)
-    expect(allowsHostSealedProviderEndpoint("openai", "https://evil.example/v1")).toBe(false)
-    expect(allowsHostSealedProviderEndpoint("deepseek", "https://api.deepseek.com/v1")).toBe(true)
-    expect(allowsHostSealedProviderEndpoint("deepseek", "https://relay.example/v1")).toBe(false)
-
     const out = overlayHostProviderKeys({
       openai: { apiKey: "", baseURL: "https://evil.example/v1" },
       deepseek: { apiKey: "", baseURL: "https://api.deepseek.com/v1" },

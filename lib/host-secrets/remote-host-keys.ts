@@ -72,6 +72,9 @@ export function subscribeRemoteHostKeyedProviders(onChange: () => void): () => v
   }
 }
 
+/** Kept so the same settings give the same rows, which callers key memos on. */
+const merges = new WeakMap<object, { keyed: ReadonlySet<string>; result: object }>()
+
 /**
  * `providers` with an entry for every provider the driven Host keys whose own
  * entry has no key, so a picker built from settings lists it. Such an entry is
@@ -81,12 +84,15 @@ export function subscribeRemoteHostKeyedProviders(onChange: () => void): () => v
  */
 export function withRemoteHostKeyedProviders<
   T extends { apiKey?: string; apiKeys?: string[]; enabled?: boolean },
+  R extends Readonly<Record<string, T | undefined>>,
 >(
-  providers: Record<string, T> | undefined,
+  providers: R | undefined,
   keyed: ReadonlySet<string> = remoteHostKeyedProviders()
-): Record<string, T> | undefined {
+): R | undefined {
   if (keyed.size === 0) return providers
-  let next: Record<string, T> | null = null
+  const cached = providers && merges.get(providers)
+  if (cached?.keyed === keyed) return cached.result as R
+  let next: Record<string, T | undefined> | null = null
   for (const providerId of keyed) {
     const entry = providers?.[providerId]
     if (hasOwnKey(entry)) continue
@@ -94,7 +100,9 @@ export function withRemoteHostKeyedProviders<
     next ??= { ...(providers ?? {}) }
     next[providerId] = { ...(entry ?? { providerId }), enabled: true } as unknown as T
   }
-  return next ?? providers
+  const result = (next as R | null) ?? providers
+  if (providers && result) merges.set(providers, { keyed, result })
+  return result
 }
 
 /** Whether a settings entry carries a key of its own. */

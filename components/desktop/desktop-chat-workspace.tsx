@@ -47,8 +47,8 @@ import { onComposerMentionRequest } from "@/lib/chat/composer-mention-request"
 import { useAgentChat, useSessions, useTeamChat } from "@/hooks/chat"
 import { useChatStore } from "@/stores/chat"
 import { useImNotifyStore } from "@/stores/chat/im-notify-store"
-import { readNewChatDraft } from "@/stores/chat/new-chat-draft-store"
-import { newChatDraftSeedOf, type NewChatDraftSeed } from "@/lib/chat/new-chat-draft"
+import type { NewChatDraftSeed } from "@/lib/chat/new-chat-draft"
+import { takeNewChatDraft } from "@/lib/chat/take-new-chat-draft"
 import { ImNotifyControl } from "@/components/chat/composer/im-notify-control"
 import type { ComposerMoreItem } from "@/components/chat/composer/bottom-toolbar"
 import type { ChatTemplateRun } from "@/lib/chat/template/run"
@@ -637,9 +637,8 @@ export function DesktopChatWorkspace() {
       // Quick-start respects the selected guild, same as the welcome CTA. A
       // bare `create()` auto-applies the default preset, so a direct
       // quick-start needs no character pick.
-      // What the welcome composer was set to for this conversation (ADR-0270
-      // §7), read before creating it: focusing the new row ends the draft.
-      const draft = newChatDraftSeedOf(readNewChatDraft(), useChatStore.getState())
+      // What the welcome composer was set to for this conversation (ADR-0270 §7).
+      const draft = await takeNewChatDraft()
       if (selectedGuild.kind === "team") {
         const s = await createTeamConversation(selectedGuild.teamId, draft)
         if (!s) return false

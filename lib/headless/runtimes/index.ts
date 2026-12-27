@@ -29,7 +29,7 @@
  *   `automation-policy`, `audit-retention`, `storage-retention`,
  *   `desktop-network-runtime`, `provider-core-runtime`, `routing-runtime`,
  *   `template-trust-reconciliation`, `background-task`,
- *   `provider-cost-mirror`, `work-submission-outbox` — the boot-initializer batch (T-A7..A9; see
+ *   `work-submission-outbox` — the boot-initializer batch (T-A7..A9; see
  *   ./initializers.ts for what is deliberately excluded and why).
  * - module runtimes (./modules.ts) — every module manifest's brain adapter
  *   (ADR-0250 §14, M2), right after the initializer batch. The manifests own

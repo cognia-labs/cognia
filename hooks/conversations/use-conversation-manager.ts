@@ -61,7 +61,7 @@ import {
   type ConversationManagerCounts,
   type ConversationManagerTab,
 } from "@/lib/conversations/conversation-manager"
-import { listCharacters } from "@/lib/db/characters"
+import { listResolvedCharacters } from "@/lib/db/characters"
 import { getSession } from "@/lib/db/sessions"
 import { listUnreadSessionStates } from "@/lib/db/session-state"
 import { useConversationManagerStore } from "@/stores/conversations"
@@ -109,7 +109,11 @@ export function useConversationManager({ query }: { query: string }) {
     assignToFolder,
     bulkAssignToFolder,
   } = useSessions({ crossWorkspace: true, listOnly: true, hydrateMessages: false })
-  const characters = useClientLiveQuery<Character[]>(() => listCharacters(), [], EMPTY_CHARACTERS)
+  const characters = useClientLiveQuery<Character[]>(
+    () => listResolvedCharacters(),
+    [],
+    EMPTY_CHARACTERS
+  )
   const sessionStates = useClientLiveQuery(() => listUnreadSessionStates(), [], EMPTY_STATES)
   const { teams } = useOrderedTeams()
   const projects = useProjectStore((s) => s.projects)
@@ -342,11 +346,7 @@ export function useConversationManager({ query }: { query: string }) {
     onSelect: openConversation,
   })
 
-  const { sessionRuntimeRefs, defaultRuntimeRef, agentNameOf, agentDefaultOf } =
-    useSessionModelLanes()
-  const defaultModel = useSettingsStore((s) => s.settings?.defaultModel)
-  const defaultProvider = useSettingsStore((s) => s.settings?.defaultProvider)
-  const autoRouting = useSettingsStore((s) => s.settings?.autoRouting)
+  const { sessionRuntimeRefs, modelContext } = useSessionModelLanes()
   const showCustomIcons = sidebarSettings?.showCustomIcons ?? true
   const characterById = useMemo(
     () => new Map((characters ?? EMPTY_CHARACTERS).map((character) => [character.id, character])),
@@ -365,30 +365,14 @@ export function useConversationManager({ query }: { query: string }) {
         modelLabelsOf: (session, character) =>
           sessionModelLabels(
             resolveSessionModelIdentity(session, {
+              ...modelContext,
               character,
               sessionRuntimeRef: recordedRuntimeRef(sessionRuntimeRefs, session.id),
-              defaultRuntimeRef,
-              defaultModel,
-              defaultProvider,
-              agentNameOf,
-              agentDefaultOf,
-              autoRouting,
-            })
+            }),
+            modelContext
           ),
       }),
-    [
-      characterById,
-      teamById,
-      workspaceNameById,
-      showCustomIcons,
-      sessionRuntimeRefs,
-      defaultRuntimeRef,
-      defaultModel,
-      defaultProvider,
-      autoRouting,
-      agentNameOf,
-      agentDefaultOf,
-    ]
+    [characterById, teamById, workspaceNameById, showCustomIcons, sessionRuntimeRefs, modelContext]
   )
 
   const [fullExportSession, setFullExportSession] = useState<ChatSession | null>(null)

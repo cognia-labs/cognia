@@ -21,8 +21,8 @@ import { BiometricRow } from "@/components/mobile/me/biometric-row"
 import { QuickUnlockSettings } from "@/components/account/quick-unlock/quick-unlock-settings"
 import { MeSection } from "@/components/mobile/me/me-section"
 import { SubPageShell } from "@/components/mobile/me/sub-page-shell"
+import { DefaultModelPicker } from "@/components/settings/agent-runtime/parts/default-model-picker"
 import { Item, ItemContent, ItemTitle } from "@/components/ui/item"
-import { Input } from "@/components/ui/input"
 import {
   Select,
   SelectContent,
@@ -35,7 +35,6 @@ import { DEFAULT_BIOMETRIC_GUARD } from "@cognia/agent-config-types"
 import { useSettingsPatch } from "@/hooks/use-settings-patch"
 import { useBiometricPolicyUpdate } from "@/hooks/use-biometric-policy-update"
 import { patchReduceMotion, resolveReduceMotion } from "@/lib/appearance/reduced-motion"
-import { isImeComposing } from "@/lib/ui/ime"
 import { isDeviceManagedAccount } from "@/lib/accounts/desktop-local-account"
 import {
   getBehaviorTelemetrySettings,
@@ -65,7 +64,6 @@ export default function MobilePreferencesPage() {
   const [savingTelemetry, setSavingTelemetry] = useState(false)
   const [localOptOutOverride, setLocalOptOutOverride] = useState(false)
   const fontScale = settings?.fontScale ?? "md"
-  const defaultModel = settings?.defaultModel ?? ""
   const policy: BiometricGuardPolicy = settings?.biometricRequiredFor ?? DEFAULT_BIOMETRIC_GUARD
   const reduceMotion = resolveReduceMotion(settings)
   const telemetryEnabled = localOptOutOverride
@@ -79,25 +77,6 @@ export default function MobilePreferencesPage() {
       setBehaviorTelemetryEnabled(true)
     }
   }, [settings?.behaviorTelemetry, settings?.telemetryEnabled])
-
-  // The model id is typed, so it is committed on blur or Enter, not per
-  // keystroke. Each save mirrors to a paired desktop as its own queued
-  // `app_settings_update`: typing "claude-opus" queued eleven jobs and set the
-  // desktop's default model to "c", "cl", "cla", … on the way. The draft is
-  // released once the write lands, unless typing has moved on since.
-  const [modelDraft, setModelDraft] = useState<string | null>(null)
-  const commitDefaultModel = () => {
-    if (modelDraft === null) return
-    const draft = modelDraft
-    const next = draft.trim()
-    if (next === defaultModel) {
-      setModelDraft(null)
-      return
-    }
-    void Promise.resolve(update({ defaultModel: next || undefined })).finally(() =>
-      setModelDraft((current) => (current === draft ? null : current))
-    )
-  }
 
   return (
     <SubPageShell
@@ -155,23 +134,9 @@ export default function MobilePreferencesPage() {
           <Item size="sm">
             <ItemContent>
               <ItemTitle className="text-xs">{tPanel("defaultModel")}</ItemTitle>
-              <Input
-                value={modelDraft ?? defaultModel}
-                onChange={(e) => setModelDraft(e.target.value)}
-                onBlur={commitDefaultModel}
-                onKeyDown={(e) => {
-                  if (e.key !== "Enter" || isImeComposing(e)) return
-                  e.preventDefault()
-                  commitDefaultModel()
-                }}
-                placeholder="claude-sonnet-4-6"
-                aria-label={tPanel("defaultModel")}
-                autoCapitalize="none"
-                autoCorrect="off"
-                spellCheck={false}
-                data-testid="pref-default-model"
-                className="mt-1"
-              />
+              <div className="mt-1">
+                <DefaultModelPicker />
+              </div>
             </ItemContent>
           </Item>
         </MeSection>

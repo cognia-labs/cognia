@@ -20,6 +20,8 @@ export interface TwinAnswerInput {
   grants: readonly AgentCapabilityGrantV1[]
   /** Host-created child run context; never supplied by model or plugin arguments. */
   personalContext?: { sessionId?: string; executionRunId?: string }
+  /** The session that waits for the answer; `null` when nobody does. */
+  calledFrom?: string | null
 }
 
 export interface TwinAnswerPort {

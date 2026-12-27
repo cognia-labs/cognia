@@ -4,7 +4,7 @@
 
 import { setProviderEnv } from "@/lib/ai/providers/sidecar-credentials"
 import { restartSidecar } from "@/lib/native/local-runtime"
-import { getSettings } from "@/lib/db/settings"
+import { putProvider } from "@/lib/settings/provider-mutations"
 import { isTauri } from "@/lib/tauri"
 import { useSettingsStore } from "@/stores/settings/settings-store"
 import { writeClaudeSettingsEnv, writeOpencodeAuthEnv } from "./client"
@@ -44,6 +44,10 @@ export interface ApplyResult {
    * targeted an official (OAuth) Claude provider (`useSubscription`).
    */
   subscription?: SubscriptionActivationResult
+  /** Configs with `stateIsolation: "isolated"` whose private roots are unaffected by shared host files (F15). */
+  isolatedConfigIds?: string[]
+  /** Live mounted external agent ids disconnected so they pick up the new provider profile (F15). */
+  reconnectedAgentIds?: string[]
 }
 
 /**
@@ -67,30 +71,26 @@ export async function applySwitch(plan: SwitchPlan): Promise<ApplyResult> {
     if (!result.subscription.activated) return result
   }
 
-  // Cognia-next: persist + push to sidecar. Registering the relay's models
-  // needs the current provider map to merge the `anthropic` slot without
-  // clobbering other providers, so read settings first.
-  const current = await getSettings()
-  const registration = buildProviderRegistration(plan.provider, {
-    providerSettings: current?.providerSettings,
-  })
-  // Write through the settings store rather than calling `saveSettings`
-  // directly. The store's `save` persists via the same Dexie path and then
-  // re-seeds its in-memory `settings`, which is what every provider surface
-  // renders from (Settings → Providers, the model picker). Persisting behind
-  // the store's back left those latched on the pre-switch provider list until
-  // an app reload, because `load()` early-returns once `loaded` is true.
-  await useSettingsStore.getState().save({
-    apiKey: plan.cogniaChanges.apiKeyAfter,
-    apiBaseUrl: plan.cogniaChanges.baseUrlAfter,
-    activeProviderId: plan.cogniaChanges.activeProviderIdAfter,
-    ...(registration
-      ? {
-          providerSettings: registration.providerSettings,
-          defaultProvider: registration.defaultProvider,
-          defaultModel: registration.defaultModel,
-        }
-      : {}),
+  // Cognia-next: persist + push to sidecar, through the settings store: its
+  // `settings` is what every provider surface renders from. The row is worked
+  // out inside the save, so a provider edited meanwhile keeps its edit.
+  await useSettingsStore.getState().save((current) => {
+    const registration = buildProviderRegistration(
+      plan.provider,
+      current.providerSettings?.anthropic
+    )
+    return {
+      ...(registration
+        ? {
+            ...putProvider(current, "anthropic", registration.anthropic),
+            defaultProvider: "anthropic",
+            defaultModel: registration.defaultModel,
+          }
+        : {}),
+      apiKey: plan.cogniaChanges.apiKeyAfter,
+      apiBaseUrl: plan.cogniaChanges.baseUrlAfter,
+      activeProviderId: plan.cogniaChanges.activeProviderIdAfter,
+    }
   })
   if (isTauri()) {
     // Always pass an explicit headers object so a switch to a provider without
@@ -98,7 +98,7 @@ export async function applySwitch(plan: SwitchPlan): Promise<ApplyResult> {
     await setProviderEnv(
       plan.cogniaChanges.apiKeyAfter ?? null,
       plan.cogniaChanges.baseUrlAfter ?? null,
-      registration?.customHeaders ?? {}
+      plan.provider.customHeaders ?? {}
     )
     // Official (OAuth) Claude provider: activate the Anthropic subscription so
     // cognia doesn't end up keyless. `subscription_set_active` pushes the
@@ -162,6 +162,50 @@ export async function applySwitch(plan: SwitchPlan): Promise<ApplyResult> {
         ok: false,
         error: err instanceof Error ? err.message : String(err),
       })
+    }
+  }
+
+  // F15: disconnect affected live external agent processes so active stdio
+  // sessions pick up the updated provider/auth immediately instead of running
+  // with stale env/files, and report isolated-state configs whose private roots
+  // are shielded from shared ~/.claude / opencode auth writes.
+  const succeededAgents = new Set(
+    result.agentResults.filter((entry) => entry.ok).map((entry) => entry.agentId)
+  )
+  if (succeededAgents.size > 0) {
+    try {
+      const { getExternalAgentManager } = await import("@/lib/ai/agent/external/manager")
+      const manager = getExternalAgentManager()
+      const isolatedConfigIds: string[] = []
+      const reconnectedAgentIds: string[] = []
+      for (const agent of manager.getAllAgents()) {
+        const preset =
+          typeof agent.config.metadata?.preset === "string"
+            ? agent.config.metadata.preset.toLowerCase()
+            : ""
+        const cmd = agent.config.process?.command?.toLowerCase() ?? ""
+        const matchesClaude =
+          succeededAgents.has("claude-code") &&
+          (agent.config.id === "claude-code" || preset.includes("claude") || cmd.includes("claude"))
+        const matchesOpencode =
+          succeededAgents.has("opencode") &&
+          (agent.config.id === "opencode" ||
+            preset.includes("opencode") ||
+            cmd.includes("opencode"))
+        if (!matchesClaude && !matchesOpencode) continue
+        if (agent.config.stateIsolation === "isolated") {
+          isolatedConfigIds.push(agent.config.id)
+          continue
+        }
+        if (agent.connectionStatus === "connected") {
+          await manager.disconnect(agent.config.id).catch(() => undefined)
+          reconnectedAgentIds.push(agent.config.id)
+        }
+      }
+      if (isolatedConfigIds.length > 0) result.isolatedConfigIds = isolatedConfigIds
+      if (reconnectedAgentIds.length > 0) result.reconnectedAgentIds = reconnectedAgentIds
+    } catch {
+      // Non-fatal: external agent manager may not be initialized in web/test mode.
     }
   }
 

@@ -82,7 +82,7 @@ import { useChatHistorySearch } from "@/hooks/chat/use-chat-history-search"
 import { useClientLiveQuery } from "@/hooks/data"
 import { useOrderedTeams } from "@/hooks/shell/use-ordered-teams"
 import { applyDragReorder } from "@/lib/shell/sidebar-nav"
-import { listCharacters } from "@/lib/db/characters"
+import { listResolvedCharacters } from "@/lib/db/characters"
 import { listUnreadSessionStates } from "@/lib/db/session-state"
 import { loggers } from "@cognia/logging"
 import { avatarColor, type AvatarSubject } from "@/lib/ui/avatar"
@@ -1007,11 +1007,7 @@ function ChannelListBodyImpl({
   // "sidebar"), distinct from the conversation-sidebar row density below. The
   // list root is the `sidebar` density surface so `--density-*` resolve here.
   const appearanceDensity = useSettingsStore((s) => s.settings?.density)
-  const defaultModel = useSettingsStore((s) => s.settings?.defaultModel)
-  const defaultProvider = useSettingsStore((s) => s.settings?.defaultProvider)
-  const autoRouting = useSettingsStore((s) => s.settings?.autoRouting)
-  const { sessionRuntimeRefs, defaultRuntimeRef, agentNameOf, agentDefaultOf } =
-    useSessionModelLanes()
+  const { sessionRuntimeRefs, modelContext } = useSessionModelLanes()
   const saveSettings = useSettingsStore((s) => s.save)
   const density: ConversationSidebarDensity = sidebarSettings?.density ?? "comfortable"
   const showPreview = sidebarSettings?.showPreview ?? false
@@ -1077,7 +1073,7 @@ function ChannelListBodyImpl({
         : selectedGuild,
     [selectedGuild]
   )
-  const characters = useClientLiveQuery<Character[]>(() => listCharacters(), [], [])
+  const characters = useClientLiveQuery<Character[]>(() => listResolvedCharacters(), [], [])
   const characterById = useMemo(() => {
     const map = new Map<string, Character>()
     for (const c of characters ?? []) map.set(c.id, c)
@@ -1647,15 +1643,11 @@ function ChannelListBodyImpl({
         modelLabelsOf: (session, character) =>
           sessionModelLabels(
             resolveSessionModelIdentity(session, {
+              ...modelContext,
               character,
               sessionRuntimeRef: recordedRuntimeRef(sessionRuntimeRefs, session.id),
-              defaultRuntimeRef,
-              defaultModel,
-              defaultProvider,
-              agentNameOf,
-              agentDefaultOf,
-              autoRouting,
-            })
+            }),
+            modelContext
           ),
       }),
     [
@@ -1666,13 +1658,8 @@ function ChannelListBodyImpl({
       homeWorkspaceId,
       showCustomIcons,
       merged,
-      defaultModel,
-      defaultProvider,
-      autoRouting,
       sessionRuntimeRefs,
-      defaultRuntimeRef,
-      agentNameOf,
-      agentDefaultOf,
+      modelContext,
     ]
   )
 

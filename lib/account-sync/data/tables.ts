@@ -50,8 +50,9 @@ export type FieldPolicy = "sync" | "local" | "key"
  * 4: GA 11-table organizational expansion (`projects`, `sessionFolders`,
  *    `promptPresets`, `promptOverrides`, `chatTemplates`) and unlocked
  *    `projectId` / `folderId` / `activePresetId` foreign keys + project memories.
+ * 5: a preset's `providerId`.
  */
-export const SYNC_SCHEMA_VERSION = 4
+export const SYNC_SCHEMA_VERSION = 5
 
 /**
  * Rows a table keeps on the device whatever their fields, named for the
@@ -448,6 +449,7 @@ const PROMPT_PRESET_FIELDS = {
   color: "sync",
   category: "sync",
   model: "sync",
+  providerId: "sync",
   permissionMode: "sync",
   effort: "sync",
   allowedTools: "sync",

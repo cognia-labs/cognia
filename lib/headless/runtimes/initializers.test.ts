@@ -75,7 +75,6 @@ const EXPECTED = [
   "provider-core-runtime",
   "routing-runtime",
   "background-task",
-  "provider-cost-mirror",
 ]
 
 function makeCtx(): HeadlessRuntimeContext {
@@ -152,6 +151,34 @@ describe("initializer batch headless smoke", () => {
       expect(getSquadRuntimeState()).toBe("ready")
       const { hasTeamWorkflowNodes } = await import("@/lib/workflow/nodes/teams/team-runtime-port")
       expect(hasTeamWorkflowNodes()).toBe(true)
+      // N-routing-05: a brain reads the user's settings and counts its own spend.
+      const { useSettingsStore } = await import("@/stores/settings")
+      expect(useSettingsStore.getState()).toMatchObject({ loaded: true, loadFailed: false })
+      await useSettingsStore.getState().save({
+        customProviders: [
+          {
+            id: "relay",
+            customModelMetadata: { m: { pricing: { promptPer1M: 50, completionPer1M: 0 } } },
+          },
+        ] as never,
+      })
+      const { commitUsageRow } = await import("@/lib/usage/usage-ledger")
+      await commitUsageRow({
+        messageId: "headless-spend",
+        sessionId: "s1",
+        at: Date.now(),
+        model: "m",
+        providerId: "relay",
+        inputTokens: 1_000_000,
+        outputTokens: 0,
+        cacheCreationTokens: 0,
+        cacheReadTokens: 0,
+        costUsd: 0,
+        durationMs: 1,
+      })
+      const { getProviderRoutingRuntimeAdapters } =
+        await import("@cognia/provider-routing/runtime-adapters")
+      expect(getProviderRoutingRuntimeAdapters().getTodaySpend("relay")).toBe(50)
       const workflow = await createWorkflow({
         name: "Headless plugin trigger",
         nodes: [

@@ -23,6 +23,7 @@ import {
   subscribeRuntimeTargetContext,
 } from "@/lib/runtime/runtime-target-context"
 import { useRemoteHostStore } from "@/stores/remote-host/remote-host-store"
+import { useRefusedSignInStore } from "@/stores/settings/refused-sign-in-store"
 
 import {
   clearRemoteHostKeyedProviders,
@@ -183,6 +184,10 @@ export function followRemoteHostKeys(
         const providers = await listProviders(hostId)
         if (stopped || ticket !== generation || drivenHostId() !== hostId) return
         setRemoteHostKeyedProviders(hostId, providers)
+        // No event says that a key was replaced, so one the Host's provider
+        // refused gets another try after each read.
+        const { forget } = useRefusedSignInStore.getState()
+        for (const provider of providers) forget(provider)
       } catch (error) {
         log(
           `the Host's provider keys could not be listed: ${error instanceof Error ? error.message : String(error)}`

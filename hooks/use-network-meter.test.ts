@@ -26,10 +26,10 @@ jest.mock("@cognia/logging", () => {
   }
 })
 
-let settings: Record<string, unknown> | null = null
 jest.mock("@/stores/settings/settings-store", () => ({
-  useSettingsStore: (selector: (s: { settings: Record<string, unknown> | null }) => unknown) =>
-    selector({ settings }),
+  useSettingsStore: jest
+    .requireActual<typeof import("zustand")>("zustand")
+    .create(() => ({ settings: null })),
 }))
 
 import {
@@ -40,7 +40,11 @@ import {
   useNetworkMeter,
 } from "./use-network-meter"
 import { DEFAULT_SIGNALING_URL } from "@/lib/signaling/types"
+import { useSettingsStore } from "@/stores/settings/settings-store"
 import { relayHealthUrl } from "@/lib/signaling/relay-health"
+
+const withSettings = (settings: Record<string, unknown> | null) =>
+  useSettingsStore.setState({ settings } as never)
 
 function counters(rx: number, tx: number, atMs: number) {
   return { rxBytes: rx, txBytes: tx, atMs, interfaces: [{ name: "en0", rxBytes: rx, txBytes: tx }] }
@@ -76,7 +80,7 @@ beforeEach(() => {
   readNetworkCounters.mockReset()
   probeLatency.mockReset().mockResolvedValue(sample(120))
   warn.mockReset()
-  settings = null
+  withSettings(null)
   setVisibility("visible")
 })
 afterEach(() => jest.useRealTimers())
@@ -151,18 +155,20 @@ describe("useNetworkMeter", () => {
 
   it("measures to the configured provider and restarts the history when it changes", async () => {
     readNetworkCounters.mockResolvedValue(counters(0, 0, 1))
-    settings = { signalingUrl: "wss://relay.example.com" }
+    withSettings({ signalingUrl: "wss://relay.example.com" })
     const { result, rerender } = renderHook(() => useNetworkMeter({ enabled: true }))
     await flush()
     expect(result.current.target?.kind).toBe("relay")
     expect(result.current.latencyHistory).toHaveLength(1)
 
-    settings = {
-      defaultProvider: "deepseek",
-      providerSettings: {
-        deepseek: { enabled: true, apiKey: "k", baseURL: "https://api.deepseek.com/v1" },
-      },
-    }
+    act(() =>
+      withSettings({
+        defaultProvider: "deepseek",
+        providerSettings: {
+          deepseek: { enabled: true, apiKey: "k", baseURL: "https://api.deepseek.com/v1" },
+        },
+      })
+    )
     rerender()
     await flush()
     expect(result.current.target).toMatchObject({ kind: "provider", providerId: "deepseek" })

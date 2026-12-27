@@ -175,7 +175,7 @@ describe("runGithubIssueLoop", () => {
     })
     expect(deps.executeAgent).toHaveBeenCalledWith(
       expect.stringContaining("Fix the bug"),
-      expect.objectContaining({ cwd: "/tmp/worktree", toolsEnabled: true })
+      expect.objectContaining({ cwd: "/tmp/worktree", toolsEnabled: true, calledFrom: null })
     )
     expect(deps.remove).toHaveBeenCalledTimes(1)
   })

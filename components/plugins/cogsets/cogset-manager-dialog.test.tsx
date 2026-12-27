@@ -6,6 +6,7 @@ jest.mock("next-intl", () => ({
   useTranslations: () => (key: string, vars?: Record<string, unknown>) =>
     vars ? `${key}:${JSON.stringify(vars)}` : key,
   useFormatter: () => ({ relativeTime: () => "just now" }),
+  useNow: () => new Date(),
 }))
 const actions = {
   createCogsetFromPlugins: jest.fn(async () => ({ id: "copy" })),

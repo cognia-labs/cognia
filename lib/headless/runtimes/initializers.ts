@@ -306,19 +306,38 @@ registerHeadlessRuntime({
   },
 })
 
-// ── A9: provider routing runtime adapters ───────────────────────────────────
+// ── A9: provider routing ────────────────────────────────────────────────────
+//
+// The routing runtime reads the user's switches, aliases, budgets and prices
+// from the settings store. `SettingsHydrator` loads, follows and lends it to the
+// usage ledger in a window; nothing did here, so a brain routed and priced as if
+// the user had set nothing.
 
 registerHeadlessRuntime({
   name: "routing-runtime",
   criticality: "required",
   hosts: ["brain"],
   start: async () => {
-    const [{ setProviderRoutingRuntimeAdapters }, { buildRoutingRuntimeAdapters }] =
-      await Promise.all([
-        import("@cognia/provider-routing/runtime-adapters"),
-        import("@/lib/ai/routing/runtime-deps"),
-      ])
-    setProviderRoutingRuntimeAdapters(buildRoutingRuntimeAdapters())
+    const [
+      { installRoutingRuntime },
+      { useSettingsStore },
+      { followStoredSettings },
+      { setUsagePricingSettingsSource },
+    ] = await Promise.all([
+      import("@/lib/ai/routing/install-runtime"),
+      import("@/stores/settings/settings-store"),
+      import("@/stores/settings/follow-stored-settings"),
+      import("@/lib/usage/usage-ledger"),
+    ])
+    await useSettingsStore.getState().load()
+    const teardowns = [
+      followStoredSettings(),
+      setUsagePricingSettingsSource(() => useSettingsStore.getState().settings ?? undefined),
+      installRoutingRuntime(),
+    ]
+    return () => {
+      for (const stop of teardowns.reverse()) stop()
+    }
   },
 })
 
@@ -331,25 +350,6 @@ registerHeadlessRuntime({
   start: async () => {
     const { startBackgroundTaskRecovery } = await import("@/lib/background-tasks/redispatch")
     return startBackgroundTaskRecovery()
-  },
-})
-
-registerHeadlessRuntime({
-  name: "provider-cost-mirror",
-  criticality: "optional",
-  hosts: ["brain"],
-  start: async () => {
-    const [{ getTodaysCostByProvider, localDayString }, store] = await Promise.all([
-      import("@/lib/db/provider-cost-daily"),
-      import("@/stores/settings/provider-cost-mirror-store"),
-    ])
-    // Same best-effort semantics as the desktop initializer.
-    await getTodaysCostByProvider()
-      .then((totals) =>
-        store.useProviderCostMirrorStore.getState().hydrate(totals, localDayString())
-      )
-      .catch(() => {})
-    // The storage-retention runtime owns the atomic daily usage/cost prune.
   },
 })
 

@@ -20,6 +20,7 @@ describe("detectActive", () => {
   it("matches cognia by (apiKey, baseUrl) tuple", async () => {
     mGet.mockResolvedValue({
       id: "singleton",
+      activeProviderId: "ccswitch:claude:a",
       apiKey: "sk-ant-x",
       apiBaseUrl: "https://api.anthropic.com",
       alwaysAllowTools: [],
@@ -34,6 +35,7 @@ describe("detectActive", () => {
   it("returns undefined cognia when no provider matches", async () => {
     mGet.mockResolvedValue({
       id: "singleton",
+      activeProviderId: "ccswitch:claude:gone",
       apiKey: "unknown",
       apiBaseUrl: undefined,
       alwaysAllowTools: [],
@@ -43,9 +45,15 @@ describe("detectActive", () => {
     expect(state.cognia).toBeUndefined()
   })
 
+  it("names no provider for a key that no switch stored", async () => {
+    mGet.mockResolvedValue({ apiKey: "sk-ant-x", apiBaseUrl: "https://api.anthropic.com" })
+    expect((await detectActive([provider({ id: "a" })])).cognia).toBeUndefined()
+  })
+
   it("flags drift when cognia and an agent disagree", async () => {
     mGet.mockResolvedValue({
       id: "singleton",
+      activeProviderId: "ccswitch:claude:a",
       apiKey: "sk-ant-x",
       apiBaseUrl: "https://api.anthropic.com",
       alwaysAllowTools: [],
@@ -98,7 +106,11 @@ it("normalizes URL slashes and prefers the stored composite identity for equival
 })
 
 it("trims credentials before matching", async () => {
-  mGet.mockResolvedValue({ apiKey: "  sk-x ", apiBaseUrl: " https://e " })
+  mGet.mockResolvedValue({
+    activeProviderId: "ccswitch:claude:renamed",
+    apiKey: "  sk-x ",
+    apiBaseUrl: " https://e ",
+  })
   const state = await detectActive([provider({ apiKey: "sk-x", baseUrl: "https://e" })])
   expect(state.cognia).toBe("ccswitch:claude:p1")
 })

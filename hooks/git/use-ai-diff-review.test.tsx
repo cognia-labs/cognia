@@ -6,6 +6,7 @@ import type { GitDiff, GitFileChange, GitHunk } from "@cognia/plugin-contract/ty
 let mockSettings: { gitSettings?: unknown }
 let mockPii: boolean
 let mockClient: { complete: jest.Mock } | null
+let mockRefusal: "data-policy" | "not-configured" | null
 let mockFindings: { hunk: number; severity: string; note: string }[]
 
 const mockSetAiFinding = jest.fn()
@@ -16,6 +17,7 @@ const mockGenerate = jest.fn((_input?: unknown) => Promise.resolve(mockFindings)
 
 jest.mock("@/lib/ai/generation/utility-client", () => ({
   buildUtilityLlmClient: (arg: unknown) => mockBuildClient(arg),
+  utilityCallRefusal: () => mockRefusal,
 }))
 let mockWithheld = false
 jest.mock("@cognia/redact", () => ({
@@ -75,6 +77,7 @@ beforeEach(() => {
   mockPii = true
   mockWithheld = false
   mockClient = { complete: jest.fn() }
+  mockRefusal = null
   mockFindings = [{ hunk: 1, severity: "warning", note: "issue" }]
 })
 
@@ -198,6 +201,19 @@ describe("useAiDiffReview", () => {
     expect(out).toBeNull()
     expect(mockToast.error).toHaveBeenCalled()
     expect(mockGenerate).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ["data-policy", "aiDataPolicy"],
+    ["not-configured", "review.ai.failed"],
+  ] as const)("says why nothing was sent when refused as %s", async (refusal, message) => {
+    mockClient = null
+    mockRefusal = refusal
+    const { result } = renderHook(() => useAiDiffReview("/r", change, diff([hunk(1, "p1")])))
+    await act(async () => {
+      expect(await result.current.review()).toBeNull()
+    })
+    expect(mockToast.error).toHaveBeenCalledWith(message)
   })
 
   it("surfaces an error toast + state when generation throws", async () => {

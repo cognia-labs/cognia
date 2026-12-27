@@ -39,6 +39,10 @@ const mockTransferInstall = jest.fn()
 jest.mock("@/lib/plugin/cogpack/transfer-install", () => ({
   installTransferredCogpack: (input: unknown) => mockTransferInstall(input),
 }))
+const mockHostFrontendTrust = jest.fn()
+jest.mock("@/lib/plugin/lifecycle/host-frontend-trust", () => ({
+  applyHostFrontendTrust: (...args: unknown[]) => mockHostFrontendTrust(...args),
+}))
 const mockHostPackageChange = jest.fn()
 jest.mock("@/lib/plugin/lifecycle/host-package-change", () => ({
   applyHostPackageChange: (command: string, input: unknown) =>
@@ -145,6 +149,7 @@ import {
   GOAL_SUBGOALS_GENERATE_ANSWER_WINDOW_MS,
   GOAL_VERIFY_RETRY_ANSWER_WINDOW_MS,
   installDesktopWriteSource,
+  stopHostStateAuthority,
   projectBrainRuntimeEnvelope,
 } from "./desktop-write-source"
 import { waitFor } from "@testing-library/react"
@@ -729,6 +734,24 @@ describe("dispatchCommand: HostState authority", () => {
       accountId: "local-default",
       runtimeTargetId: "target-a",
     })
+  })
+
+  it("stops with its process, and starts anew for a request after that", async () => {
+    const payload = {
+      protocolVersion: 1,
+      accountId: "local-default",
+      callerAccountId: "local-default",
+      runtimeTargetId: "target-a",
+      authoritativeHostId: "host-a",
+    }
+    await dispatchCommand("host_state_status", payload)
+    mockHostStateService.stop.mockClear()
+    mockCreateHostStateService.mockClear()
+    await stopHostStateAuthority()
+    await stopHostStateAuthority()
+    expect(mockHostStateService.stop).toHaveBeenCalledTimes(1)
+    await dispatchCommand("host_state_status", payload)
+    expect(mockCreateHostStateService).toHaveBeenCalledTimes(1)
   })
 
   it("p6e projects a brain-made runtime envelope onto the same authority", async () => {
@@ -2666,6 +2689,18 @@ describe("dispatchCommand: package changes a device asks the Host for", () => {
     await expect(dispatchCommand(command, payload)).resolves.toEqual({ applied: command })
     expect(mockHostPackageChange).toHaveBeenCalledWith(command, payload)
   })
+})
+
+describe("dispatchCommand: a device trusting a plugin on the Host", () => {
+  it.each(["plugin_frontend_trust_get", "plugin_frontend_trust_set"])(
+    "answers %s from the Host's own trust (ADR-0258)",
+    async (command) => {
+      mockHostFrontendTrust.mockResolvedValue({ trusted: true })
+      const payload = { pluginId: "demo", trusted: true }
+      await expect(dispatchCommand(command, payload)).resolves.toEqual({ trusted: true })
+      expect(mockHostFrontendTrust).toHaveBeenCalledWith(command, payload)
+    }
+  )
 })
 
 describe("dispatchCommand: adapter_update_policy", () => {

@@ -28,4 +28,15 @@ describe("useTemplateCatalog", () => {
     act(() => catalog.removeSource("plugin:plugin.demo"))
     expect(result.current.definitions).toHaveLength(0)
   })
+
+  it("keeps the same list between renders while the catalog is unchanged", async () => {
+    const catalog = new TemplateCatalog()
+    const { result, rerender } = renderHook(() => useTemplateCatalog({ domain: "skill" }, catalog))
+    const first = result.current.definitions
+    rerender()
+    expect(result.current.definitions).toBe(first)
+
+    act(() => catalog.replaceSource("plugin:other", []))
+    expect(result.current.definitions).not.toBe(first)
+  })
 })

@@ -1,5 +1,6 @@
 // Active-provider matching and drift projection; never writes credentials.
 
+import { activeCcswitchRelay } from "@/lib/ai/providers/ccswitch-relay-env"
 import { getSettings } from "@/lib/db/settings"
 import type { ActiveProviderState, CcswitchAgentId, CcswitchProvider } from "@/types/ccswitch"
 import { canSwitchProvider, ccswitchProviderRefId } from "./provider"
@@ -26,12 +27,14 @@ export async function detectActive(
 ): Promise<ActiveProviderState> {
   const settings = await getSettings()
   const candidates = providers.filter(canSwitchProvider)
+  const relay = activeCcswitchRelay(settings)
+  const env = { apiKey: relay?.apiKey, baseUrl: relay?.baseURL }
   const matched =
     candidates.find(
       (provider) =>
         ccswitchProviderRefId(provider) === settings.activeProviderId &&
-        matchProvider([provider], { apiKey: settings.apiKey, baseUrl: settings.apiBaseUrl })
-    ) ?? matchProvider(candidates, { apiKey: settings.apiKey, baseUrl: settings.apiBaseUrl })
+        matchProvider([provider], env)
+    ) ?? matchProvider(candidates, env)
   const cognia = matched ? ccswitchProviderRefId(matched) : undefined
 
   const agents: Partial<Record<CcswitchAgentId, string | undefined>> = {}

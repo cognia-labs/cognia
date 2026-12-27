@@ -83,6 +83,8 @@ export interface RetrievalRuntimePort {
   vectorDeps(): Promise<TwinRuntimeDepsForBuild | undefined>
   /** Embed a query through the PII gate and the embedding cache. */
   embedQuery(text: string, input: RetrievalQueryEmbeddingInput): Promise<{ embedding: number[] }>
+  /** Clear the reranker and query expansion models that `lost` names. */
+  clearModels(lost: (choice: { providerId?: string; model?: string }) => boolean): Promise<void>
 }
 
 declare module "@/lib/modules/ports" {

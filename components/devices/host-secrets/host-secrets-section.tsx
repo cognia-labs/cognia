@@ -21,7 +21,7 @@
 
 import { getAllProviders } from "@cognia/provider-types/provider"
 import { KeyRoundIcon, ShieldAlertIcon, Trash2Icon } from "lucide-react"
-import { useFormatter, useTranslations } from "next-intl"
+import { useTranslations } from "next-intl"
 import { useEffect, useMemo, useRef, useState } from "react"
 import { toast } from "sonner"
 
@@ -49,6 +49,7 @@ import {
 } from "@/components/ui/select"
 import { useHostSecrets } from "@/hooks/remote-host/use-host-secrets"
 import { useMigrationLease } from "@/hooks/remote-host/use-migration-lease"
+import { useTimeAgo } from "@/hooks/ui/use-time-ago"
 import type { DeviceRow } from "@/lib/devices/types"
 import { managementRefOf } from "@/lib/devices/section-plan"
 import { loadCompanionConfig } from "@/lib/tauri/transport-companion"
@@ -110,7 +111,7 @@ export function HostSecretsSection({
 }) {
   const t = useTranslations("devices.hostSecrets")
   const tc = useTranslations("devices.alwaysOn.consent")
-  const format = useFormatter()
+  const ago = useTimeAgo()
   const hostId = managementRefOf(row)
   const host = row.label
   const remoteHost = useRemoteHostStore((state) =>
@@ -161,7 +162,7 @@ export function HostSecretsSection({
       : entry.name
 
   const provenance = (entry: HostSecretEntry): string => {
-    const when = entry.setAt ? format.relativeTime(entry.setAt) : null
+    const when = entry.setAt ? ago(entry.setAt) : null
     if (entry.setBy) {
       const device =
         entry.setBy.deviceId === ownDeviceId

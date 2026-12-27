@@ -422,7 +422,6 @@ async function runAgenticEditorTurn(
         runId: input.run.id,
         ...(input.run.projectId ? { projectId: input.run.projectId } : {}),
         options,
-        sdkLane,
         deps: d,
       })
     try {

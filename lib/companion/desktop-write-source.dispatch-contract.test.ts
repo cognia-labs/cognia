@@ -39,6 +39,11 @@ jest.mock("@/lib/db/workflow-folders", () => ({
 jest.mock("@/lib/workflow/remote/host-commands", () => ({
   publishWorkflowDraft: jest.fn(async () => ({ published: { at: 1 }, interface: {} })),
 }))
+jest.mock("@/lib/credentials/http-credential-store", () => ({
+  saveHttpCredential: jest.fn(async () => undefined),
+  deleteHttpCredential: jest.fn(async () => undefined),
+  listHttpCredentials: jest.fn(async () => []),
+}))
 jest.mock("@/lib/scheduler/sources/workflow-source", () => {
   const pause = jest.fn(async () => undefined)
   const resume = jest.fn(async () => undefined)
@@ -152,6 +157,10 @@ import { registerRun, unregisterRun } from "@/lib/workflow/runtime/run-cancel-re
 const workflows = jest.requireMock("@/lib/db/workflows") as Record<string, jest.Mock>
 const workflowFolders = jest.requireMock("@/lib/db/workflow-folders") as Record<string, jest.Mock>
 const hostCommands = jest.requireMock("@/lib/workflow/remote/host-commands") as Record<
+  string,
+  jest.Mock
+>
+const httpCredentials = jest.requireMock("@/lib/credentials/http-credential-store") as Record<
   string,
   jest.Mock
 >
@@ -381,6 +390,33 @@ describe("dispatchCommand: workflow CRUD", () => {
   it("workflow_delete deletes by id", async () => {
     await dispatchCommand("workflow_delete", { id: "wf1" })
     expect(workflows.deleteWorkflow).toHaveBeenCalledWith("wf1")
+  })
+
+  it("workflow_credential_set seals the key with its site and answers nothing", async () => {
+    const id = "wfcred_0123456789abcdefghijk"
+    const origin = "https://api.example.com"
+    await expect(
+      dispatchCommand("workflow_credential_set", { id, value: "sk-1", origin, adminLease: "l" })
+    ).resolves.toBeNull()
+    expect(httpCredentials.saveHttpCredential).toHaveBeenCalledWith(id, { value: "sk-1", origin })
+    await expect(dispatchCommand("workflow_credential_set", { id, origin })).rejects.toThrow(
+      "requires id, value and origin"
+    )
+  })
+
+  it("workflow_credential_status names keys and sites, workflow_credential_delete removes one", async () => {
+    const id = "wfcred_0123456789abcdefghijk"
+    const credentials = [{ id, origin: "https://api.example.com" }]
+    httpCredentials.listHttpCredentials.mockResolvedValueOnce(credentials)
+    await expect(dispatchCommand("workflow_credential_status", { ids: [id, 7] })).resolves.toEqual({
+      credentials,
+    })
+    expect(httpCredentials.listHttpCredentials).toHaveBeenCalledWith([id])
+    await expect(dispatchCommand("workflow_credential_delete", { id })).resolves.toBeNull()
+    expect(httpCredentials.deleteHttpCredential).toHaveBeenCalledWith(id)
+    await expect(dispatchCommand("workflow_credential_delete", {})).rejects.toThrow(
+      /id is required/
+    )
   })
 
   it("workflow_run_list returns runs", async () => {

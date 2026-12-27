@@ -17,6 +17,10 @@ jest.mock("@/lib/db/settings", () => ({
   getSettings: jest.fn(),
 }))
 
+// What the settings row held when the save ran, and what the save made of it.
+let mockCurrent: Record<string, unknown>
+let mockSaved: Record<string, unknown> | undefined
+
 jest.mock("./client", () => ({
   writeClaudeSettingsEnv: jest.fn(),
   writeOpencodeAuthEnv: jest.fn(),
@@ -84,6 +88,14 @@ function provider(overrides: Partial<CcswitchProvider>): CcswitchProvider {
 beforeEach(() => {
   jest.resetAllMocks()
   mIsTauri.mockReturnValue(true)
+  mockCurrent = { id: "singleton" }
+  mockSaved = undefined
+  mSave.mockImplementation(
+    async (change: (current: Record<string, unknown>) => Record<string, unknown>) => {
+      mockSaved = change(mockCurrent)
+      return { ...mockCurrent, ...mockSaved }
+    }
+  )
 })
 
 describe("applySwitch", () => {
@@ -100,7 +112,7 @@ describe("applySwitch", () => {
     const result = await applySwitch(plan)
 
     expect(result.cogniaApplied).toBe(true)
-    expect(mSave).toHaveBeenCalledWith({
+    expect(mockSaved).toEqual({
       apiKey: "sk-ant-x",
       apiBaseUrl: "https://api.anthropic.com",
       activeProviderId: "ccswitch:claude:p1",
@@ -119,6 +131,8 @@ describe("applySwitch", () => {
           discoveredModelsLastFetched: expect.any(Number),
         },
       },
+      // The tiers nobody edited follow the models the switch brought.
+      modelMappings: expect.any(Array),
     })
     expect(mSetProviderEnv).toHaveBeenCalledWith("sk-ant-x", "https://api.anthropic.com", {})
     expect(mRestart).toHaveBeenCalled()
@@ -299,6 +313,7 @@ describe("applySwitch", () => {
 
     expect(mWriteOpencode).toHaveBeenCalledWith({
       OPENCODE_API_KEY: "sk-ant-x",
+      OPENCODE_BASE_URL: "https://api.anthropic.com",
       __provider: "anthropic",
     })
     expect(result.agentResults[0]).toMatchObject({ agentId: "opencode", ok: true })
@@ -319,10 +334,10 @@ describe("applySwitch", () => {
 
 describe("applySwitch — relay model registration", () => {
   it("persists the registered models + default and forwards the 1M header", async () => {
-    mGet.mockResolvedValue({
+    mockCurrent = {
       id: "singleton",
       providerSettings: { openai: { providerId: "openai", defaultModel: "gpt-4o", enabled: true } },
-    })
+    }
     const p = provider({
       id: "kimi",
       name: "Kimi",
@@ -336,7 +351,11 @@ describe("applySwitch — relay model registration", () => {
     const plan = planSwitch(p, { cognia: true, agents: [] }, { apiKey: "old" })
     await applySwitch(plan)
 
-    const saved = mSave.mock.calls[0][0]
+    const saved = mockSaved as {
+      defaultProvider: string
+      defaultModel: string
+      providerSettings: Record<string, { enabledModels?: string[] }>
+    }
     expect(saved.defaultProvider).toBe("anthropic")
     expect(saved.defaultModel).toBe("kimi-k2-0905")
     expect(saved.providerSettings.anthropic.enabledModels).toEqual([
@@ -352,7 +371,6 @@ describe("applySwitch — relay model registration", () => {
   })
 
   it("clears prior relay headers when switching to a plain provider", async () => {
-    mGet.mockResolvedValue({ id: "singleton" })
     const plan = planSwitch(
       provider({ kind: "claude", model: "claude-3-opus" }),
       { cognia: true, agents: [] },
@@ -377,9 +395,7 @@ describe("applySwitch — relay model registration", () => {
       providerSettings: { openai: { providerId: "openai", enabled: true } },
     }
     useSettingsStore.setState({ settings: stale as never, loaded: true })
-    mGet.mockResolvedValue(stale)
-    // Mirror the real `saveSettings`: merge the patch over current and return it.
-    mSave.mockImplementation(async (patch: Record<string, unknown>) => ({ ...stale, ...patch }))
+    mockCurrent = stale
 
     const p = provider({
       id: "kimi",
@@ -396,6 +412,55 @@ describe("applySwitch — relay model registration", () => {
     expect(settings?.defaultModel).toBe("kimi-k2-0905")
     expect(settings?.providerSettings?.anthropic?.enabledModels).toEqual(["kimi-k2-0905"])
     expect(settings?.apiKey).toBe("sk-moon")
+  })
+
+  it("starts the next relay in the save that replaces the row of the last one", async () => {
+    mockCurrent = {
+      id: "singleton",
+      activeProviderId: "ccswitch:claude:first",
+      apiKey: "FAKE-FIRST",
+      apiBaseUrl: "https://first.example",
+      providerSettings: {
+        anthropic: {
+          providerId: "anthropic",
+          enabled: true,
+          apiKey: "FAKE-FIRST",
+          baseURL: "https://first.example",
+        },
+      },
+    }
+    const next = provider({ id: "next", apiKey: "FAKE-NEXT", baseUrl: "https://next.example" })
+    await applySwitch(planSwitch(next, { cognia: true, agents: [] }, { apiKey: "FAKE-FIRST" }))
+
+    expect(mockSaved).toMatchObject({
+      activeProviderId: "ccswitch:claude:next",
+      apiKey: "FAKE-NEXT",
+      apiBaseUrl: "https://next.example",
+      providerSettings: {
+        anthropic: { apiKey: "FAKE-NEXT", baseURL: "https://next.example" },
+      },
+    })
+  })
+
+  it("keeps an edit made to a provider while the switch was running", async () => {
+    // The store on screen is older than the row the save finds.
+    useSettingsStore.setState({
+      settings: {
+        id: "singleton",
+        providerSettings: { openai: { providerId: "openai", enabled: true, apiKey: "fake-old" } },
+      } as never,
+      loaded: true,
+    })
+    mockCurrent = {
+      id: "singleton",
+      providerSettings: { openai: { providerId: "openai", enabled: true, apiKey: "fake-new" } },
+    }
+    await applySwitch(planSwitch(provider({}), { cognia: true, agents: [] }, { apiKey: "old" }))
+
+    expect(mockSaved?.providerSettings).toMatchObject({
+      openai: { apiKey: "fake-new" },
+      anthropic: { apiKey: "sk-ant-x" },
+    })
   })
 })
 
@@ -442,7 +507,11 @@ describe("current CC Switch identities and protocol boundaries", () => {
   })
 
   it("does not mark another app with the same id as active", async () => {
-    mGet.mockResolvedValue({ apiKey: "sk-ant-x", apiBaseUrl: "https://api.anthropic.com" })
+    mGet.mockResolvedValue({
+      activeProviderId: "ccswitch:claude:p1",
+      apiKey: "sk-ant-x",
+      apiBaseUrl: "https://api.anthropic.com",
+    })
     const state = await detectActive([provider({ kind: "codex" }), provider({ kind: "claude" })])
     expect(state.cognia).toBe("ccswitch:claude:p1")
   })

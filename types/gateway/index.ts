@@ -6,6 +6,10 @@
  * only the Tauri shell provides) — web/mobile builds hide the whole surface.
  */
 
+import type { GatewayModelMetadata } from "@cognia/agent-contracts/gateway-task"
+
+export type { GatewayModelMetadata }
+
 /** Which interface the listener binds to. */
 export type GatewayBindInterface = "loopback" | "lan"
 
@@ -228,6 +232,8 @@ export interface GatewayStatus extends GatewayAccountScope {
   routingStrategyUnavailable?: string | null
   /** True when requests are planned locally without renderer IPC. */
   localRoutingEnabled?: boolean
+  /** Settings of the current snapshot that are not in service, and why. */
+  snapshotProblems?: GatewaySnapshotProblem[]
 }
 
 /** A scoped API key WITH its secret — returned only on create / reveal. */
@@ -300,21 +306,42 @@ export interface GatewayApiKeyPatch {
 export interface GatewaySnapshotEntry {
   providerId: string
   modelId: string
-  /** Optional deployment-level weight used by weighted alias distribution. */
+  /** Share of a weighted alias. 0 is tried only after every other entry. */
   weight?: number
   deploymentId?: string
   available?: boolean
+  /** `auto` may not pick this model by itself. An alias may still name it. */
+  autoExcluded?: boolean
+  /** Where it differs from the provider's own. */
   locality?: "local" | "remote"
+  /** An absent flag is unknown, not "no". */
   capabilities?: {
     tools?: boolean
     vision?: boolean
+    audio?: boolean
+    video?: boolean
     structuredOutput?: boolean
     streaming?: boolean
+    /** Input tokens it takes: the window minus room for the answer. */
     contextTokens?: number
   }
+  /** Blended USD per 1M tokens, for ranking and price ceilings. 0 is free. */
   pricingPer1M?: number
+  /** USD per 1M tokens in each direction, for the cap on one request. */
+  inputPer1M?: number
+  outputPer1M?: number
+  /** The provider's median latency. Absent until one was measured. */
   latencyMs?: number
-  successRate?: number
+  /** Results of this deployment, or of its provider while it has none. */
+  health?: {
+    requests: number
+    successRate: number
+    /** 95th percentile, or the median when that is all there is. */
+    latencyMs?: number
+    lastErrorAtMs?: number
+  }
+  /** An open circuit breaker keeps requests away until this time. */
+  circuitOpenUntilMs?: number
   conditions?: { maxCostPer1M?: number; maxLatencyMs?: number }
 }
 
@@ -324,6 +351,8 @@ export interface GatewayAliasSnapshot {
   /** Explicit aliases own their distribution policy. Legacy snapshots default to priority. */
   distribution?: "priority" | "weighted" | "round-robin"
   entries: GatewaySnapshotEntry[]
+  /** Cognia's own guess at a tier rather than an alias the user wrote. */
+  isDefault?: boolean
   parameterDefaults?: {
     temperature?: number
     maxTokens?: number
@@ -345,11 +374,38 @@ export type GatewayRoutingStrategy =
 
 export interface GatewayAutoRoutingPolicy {
   modelId: string
+  /** One the gateway cannot run, such as a plugin's, falls back to reliability. */
   strategy: GatewayRoutingStrategy | (string & {})
+  /** The tiers, low to high. Empty means fast, balanced and powerful. */
   candidateAliases: string[]
   thresholds?: { balanced: number; powerful: number }
-  /** Requested plugin/custom strategy that degraded to reliability. */
-  strategyUnavailable?: string
+  /** Task category to alias, tried before the tiers. */
+  categoryAliases?: Record<string, string>
+  /**
+   * Every model `auto` may use, tried after the tiers. Each tier lists all of
+   * them, best first, as positions in `entries`.
+   */
+  catalog?: {
+    entries: GatewaySnapshotEntry[]
+    fast: number[]
+    balanced: number[]
+    powerful: number[]
+  }
+  /** Where `auto` goes when nothing else can serve: an alias, then entries. */
+  fallback?: { alias?: string; entries: GatewaySnapshotEntry[] }
+  /** The pair the `difficulty` strategy picks from, while it is set up. */
+  difficulty?: {
+    threshold: number
+    strong: { providerId: string; modelId: string }
+    weak: { providerId: string; modelId: string }
+  }
+}
+
+/** Which providers Cognia may choose on its own. It never binds a named pair. */
+export interface GatewayDataPolicySnapshot {
+  locality: "any" | "local-only"
+  allowedProviderIds?: string[]
+  excludedProviderIds: string[]
 }
 
 /** Versioned, secret-free policy executed on the Rust request hot path. */
@@ -357,26 +413,48 @@ export interface GatewayRoutingPolicySnapshotV2 {
   schemaVersion: 2
   policyRevision: string
   auto: GatewayAutoRoutingPolicy
+  /** Deployments tried after the first one. 0 means one attempt. */
   maxFallbackAttempts: number
-  tierAliases?: Record<string, string>
+  dataPolicy?: GatewayDataPolicySnapshot
+  /** Tried ahead of the rest, in this order. */
+  preferredProviders?: string[]
+  maxCostPerRequestUsd?: number
+  /** The user's own pre-call filters. Absent runs the built-in ones. */
+  filterChain?: string[]
   providerConstraints?: Array<{
     providerId: string
     maxRequestsPerMinute?: number
     maxTokensPerMinute?: number
     dailyCostBudget?: number
-    priority?: number
     enabled: boolean
     currentRequestsPerMinute?: number
     currentTokensPerMinute?: number
     currentDailyCost?: number
-    circuitOpen?: boolean
+    /** When the day the cost belongs to ends. */
+    dailyCostResetsAtMs?: number
   }>
-  circuitBreaker?: {
-    enabled: boolean
-    failureThreshold?: number
-    windowDurationMs?: number
-    cooldownMs?: number
-  }
+}
+
+/** Why a part of the published settings is not in service. */
+export type GatewaySnapshotProblemCode =
+  | "provider-duplicate"
+  | "provider-header"
+  | "provider-account"
+  | "provider-invalid"
+  | "model-details"
+  | "alias-duplicate"
+  | "alias-reserved"
+  | "alias-invalid"
+  | "alias-entry-invalid"
+  | "thresholds-invalid"
+  | "limit-invalid"
+
+/** One setting the gateway left out. It carries names, never credentials. */
+export interface GatewaySnapshotProblem {
+  code: GatewaySnapshotProblemCode
+  /** The provider or alias it belongs to. */
+  subject: string
+  detail?: string
 }
 
 /** Upstream multi-account rotation strategy — mirrors the app's
@@ -390,24 +468,6 @@ export interface GatewayTransportSnapshot {
   authHeaderName?: string
   staticHeaders?: Array<[string, string]>
   forwardedSemanticHeaders?: string[]
-}
-
-/** Model facts published to external runtimes; omitted values remain unknown. */
-export interface GatewayModelMetadata {
-  id: string
-  name?: string
-  contextLength?: number
-  maxInputTokens?: number
-  maxOutputTokens?: number
-  supportsTools?: boolean
-  supportsReasoning?: boolean
-  supportsVision?: boolean
-  supportsAudio?: boolean
-  supportsVideo?: boolean
-  supportsStreaming?: boolean
-  supportsStructuredOutput?: boolean
-  supportsDecisions?: boolean
-  supportedEndpoints?: string[]
 }
 
 /**
@@ -472,6 +532,13 @@ export interface GatewayProviderSnapshot {
   /** Whether the pool actually rotates (mirrors `apiKeyRotationEnabled`). */
   rotationEnabled?: boolean
   enabled: boolean
+  /** "local" when its requests stay on this device or its private network. */
+  locality?: "local" | "remote"
+  /**
+   * What its requests are paid with. One that started on a subscription never
+   * moves to another kind; absent is not known to be a subscription.
+   */
+  billing?: "subscription" | "metered"
   models: string[]
   /** Projection policy: an explicit disable must not be rescued by a vault key. */
   credentialFallbackAllowed?: boolean
@@ -741,4 +808,26 @@ export interface GatewayTaskModelPlan {
   bindings?: Record<string, { providerId: string; modelId: string; accountId?: string | null }>
   /** Resolved private deployment for each selector, frozen by the issuer. */
   selectorDeployments?: Record<string, string>
+}
+
+export interface GatewayPrepareLocalTaskRequest {
+  requestId: string
+  expectedOwnerAccountId?: string | null
+  expectedAccountGeneration?: number
+  claimDeadlineMs?: number
+  mint: GatewayMintRouteTicketRequest
+}
+
+export interface GatewayPreparedLocalTask {
+  ticketId: string
+  secret: string
+  boundPort: number
+  accountGeneration: number
+  leaseHandle: string
+  claimDeadlineMs: number
+}
+
+export interface GatewayReleaseLocalTaskRequest {
+  leaseHandle: string
+  expectedAccountGeneration?: number
 }

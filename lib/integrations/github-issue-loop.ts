@@ -258,6 +258,8 @@ export async function runGithubIssueLoop(
       try {
         const run = await deps.executeAgent(prompt, {
           executionIdentity: { runId: `execution:job:integration:${context.jobId}` },
+          // Whoever queued the job does not wait for it.
+          calledFrom: null,
           cwd: workspace.path,
           toolsEnabled: true,
           abortSignal: context.signal,

@@ -34,18 +34,19 @@ import {
   DragOverlay,
   KeyboardSensor,
   PointerSensor,
-  closestCorners,
   defaultDropAnimationSideEffects,
   useDroppable,
   useSensor,
   useSensors,
   type Announcements,
+  type CollisionDetection,
   type DragEndEvent,
   type DragMoveEvent,
   type DragOverEvent,
   type DragStartEvent,
   type DropAnimation,
   type KeyboardCoordinateGetter,
+  type Over,
 } from "@dnd-kit/core"
 import {
   SortableContext,
@@ -60,7 +61,11 @@ import { createPortal } from "react-dom"
 import { useFlowMotion } from "@/components/chat/motion/motion-reveal"
 import { Button } from "@/components/ui/button"
 import { useBoardEdgeScroll } from "@/hooks/issues/use-board-edge-scroll"
-import { nextBoardColumnCoordinates, type BoardRect } from "@/lib/issues/board-keyboard"
+import {
+  boardDropTarget,
+  nextBoardColumnCoordinates,
+  type BoardRect,
+} from "@/lib/issues/board-keyboard"
 import { cn } from "@/lib/utils"
 
 /** One column's worth of items, in the order the consumer wants them shown. */
@@ -155,6 +160,11 @@ export interface KanbanBoardProps<TId extends string, TItem> {
     column: KanbanColumnModel<TId, TItem>,
     drag: KanbanDragState<TItem>
   ) => number | null
+  /**
+   * Whether an item's place within its own column can change. When it cannot,
+   * the board opens no gap for it there. Absent means every item can.
+   */
+  canReorder?: (item: TItem) => boolean
   /** Fires on release, with the raw dnd-kit ids. The consumer resolves what it means. */
   onDrop?: (activeId: string, overId: string | null) => void
   /** Read-only rendering: no sensors, every droppable disabled. */
@@ -226,6 +236,7 @@ export function KanbanBoard<TId extends string, TItem>({
   onAddItem,
   isDimmed,
   insertionIndex,
+  canReorder,
   onDrop,
   dragDisabled = false,
   emptyState,
@@ -307,8 +318,74 @@ export function KanbanBoard<TId extends string, TItem>({
 
   const sensors = useSensors(
     useSensor(PointerSensor, POINTER_ACTIVATION),
-    useSensor(KeyboardSensor, { coordinateGetter, keyboardCodes: KEYBOARD_CODES })
+    useSensor(KeyboardSensor, {
+      coordinateGetter,
+      keyboardCodes: KEYBOARD_CODES,
+      // An arrow that needs the board scrolled moves the card by scrolling
+      // alone. Smooth, that takes hundreds of milliseconds, and a Space pressed
+      // meanwhile drops the card wherever the scroll has got to.
+      scrollBehavior: "instant",
+    })
   )
+
+  /** The last geometry dnd-kit measured; its rects stay live as the board scrolls. */
+  const lastCollision = useRef<Parameters<CollisionDetection>[0] | null>(null)
+  const targetOf = useCallback(
+    ({
+      active,
+      collisionRect,
+      droppableContainers,
+      droppableRects,
+    }: Parameters<CollisionDetection>[0]): string | null => {
+      const columnRects = new Map<string, BoardRect>()
+      const cards = new Map<TId, Array<{ id: string; rect: BoardRect }>>()
+      for (const container of droppableContainers) {
+        const id = String(container.id)
+        const rect = droppableRects.get(container.id)
+        if (!rect) continue
+        const cardColumn = columnByItemId.get(id)
+        if (columnByDropId.has(id)) columnRects.set(id, rect)
+        else if (cardColumn !== undefined) {
+          const list = cards.get(cardColumn) ?? []
+          list.push({ id, rect })
+          cards.set(cardColumn, list)
+        }
+      }
+      const activeKey = String(active.id)
+      const homeColumn = columnByItemId.get(activeKey)
+      const target = boardDropTarget<string>({
+        collisionRect,
+        columnRects,
+        cardsOf: (columnDropId) => cards.get(columnByDropId.get(columnDropId)!) ?? [],
+        home: homeColumn === undefined ? null : dropId(homeColumn),
+      })
+      const dragged = itemsById.get(activeKey)
+      const staysHome = target !== null && columnOfTarget(target) === homeColumn
+      return staysHome && dragged && canReorder && !canReorder(dragged) ? activeKey : target
+    },
+    [columnByDropId, columnByItemId, columnOfTarget, itemsById, canReorder, dropId]
+  )
+  const collisionDetection = useCallback<CollisionDetection>(
+    (args) => {
+      lastCollision.current = args
+      const target = targetOf(args)
+      return target === null ? [] : [{ id: target }]
+    },
+    [targetOf]
+  )
+
+  /**
+   * Where a release lands. dnd-kit's `event.over` is state it sets in an
+   * effect after the move it belongs to, so a key or a button released right
+   * behind a move still reports the target before it. The geometry is current,
+   * so the target is read from that. Undefined until the first release.
+   */
+  const release = useRef<string | null | undefined>(undefined)
+  const releaseTargetOf = (event: DragEndEvent): string | null => {
+    const args = lastCollision.current
+    if (args && args.active.id === event.active.id) return targetOf(args)
+    return event.over ? String(event.over.id) : null
+  }
 
   const activeItem = activeId ? (itemsById.get(activeId) ?? null) : null
   const drag: KanbanDragState<TItem> = activeId ? { activeId, activeItem, overId } : IDLE_DRAG
@@ -342,15 +419,36 @@ export function KanbanBoard<TId extends string, TItem>({
     }
   }, [itemsById, columnIdOfItem, columnOfTarget, itemLabel, columnLabel, t])
 
+  const baseAnnouncements = accessibility?.announcements ?? defaultAnnouncements
+  const announcements = useMemo<Announcements>(
+    () => ({
+      ...baseAnnouncements,
+      // dnd-kit announces after `onDragEnd` ran, so what is read out is the
+      // target the drop was resolved against.
+      onDragEnd: (event) => {
+        const target = release.current
+        if (target === undefined) return baseAnnouncements.onDragEnd(event)
+        return baseAnnouncements.onDragEnd({
+          ...event,
+          over: target === null ? null : ({ ...event.over, id: target } as Over),
+        })
+      },
+    }),
+    [baseAnnouncements]
+  )
+
   function endDrag() {
+    lastCollision.current = null
     setActiveId(null)
     setOverId(null)
     edgeScroll.stop()
   }
 
   function handleDragEnd(event: DragEndEvent) {
+    const target = releaseTargetOf(event)
+    release.current = target
     endDrag()
-    onDrop?.(String(event.active.id), event.over ? String(event.over.id) : null)
+    onDrop?.(String(event.active.id), target)
   }
 
   /**
@@ -369,15 +467,18 @@ export function KanbanBoard<TId extends string, TItem>({
   return (
     <DndContext
       sensors={dragDisabled ? NO_SENSORS : sensors}
-      collisionDetection={closestCorners}
+      collisionDetection={collisionDetection}
       autoScroll={AUTO_SCROLL}
       accessibility={{
-        announcements: accessibility?.announcements ?? defaultAnnouncements,
+        announcements,
         screenReaderInstructions: accessibility?.screenReaderInstructions ?? {
           draggable: t("dnd.instructions"),
         },
       }}
-      onDragStart={(event: DragStartEvent) => setActiveId(String(event.active.id))}
+      onDragStart={(event: DragStartEvent) => {
+        release.current = undefined
+        setActiveId(String(event.active.id))
+      }}
       onDragMove={handleDragMove}
       onDragOver={(event: DragOverEvent) => {
         const next = event.over ? String(event.over.id) : null

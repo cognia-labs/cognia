@@ -15,9 +15,16 @@
  * check); in a browser the commands do not exist and `available` stays false.
  */
 
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
 
+import { resolveAppDefaultModel } from "@/lib/ai/app-default-model"
 import { resolveStandaloneProvider } from "@/lib/ai/chat/resolve-standalone-provider"
+import { resolveDerivedDefault } from "@/lib/ai/model-options"
+import {
+  getProviderSignIns,
+  providerAvailabilityContext,
+  subscribeProviderSignIns,
+} from "@/lib/ai/provider-availability"
 import {
   computeThroughput,
   probeLatency,
@@ -84,18 +91,22 @@ export function useNetworkMeter({ enabled }: { enabled: boolean }): NetworkMeter
   const visible = useDocumentVisible()
   const active = enabled && visible
 
-  const defaultProvider = useSettingsStore((s) => s.settings?.defaultProvider)
-  const providerSettings = useSettingsStore((s) => s.settings?.providerSettings)
-  const customProviders = useSettingsStore((s) => s.settings?.customProviders)
-  const signalingUrl = useSettingsStore((s) => s.settings?.signalingUrl)
-  const target = useMemo(
-    () =>
-      resolveLatencyTarget({
-        provider: resolveStandaloneProvider({ defaultProvider, providerSettings, customProviders }),
-        signalingUrl: signalingUrl?.trim() || DEFAULT_SIGNALING_URL,
-      }),
-    [defaultProvider, providerSettings, customProviders, signalingUrl]
+  const settings = useSettingsStore((s) => s.settings)
+  const signIns = useSyncExternalStore(
+    subscribeProviderSignIns,
+    getProviderSignIns,
+    getProviderSignIns
   )
+  const target = useMemo(() => {
+    const providerId =
+      resolveAppDefaultModel(settings).provider ??
+      resolveDerivedDefault({ ...providerAvailabilityContext(settings), signIns })
+        .soleEligibleDefault?.provider
+    return resolveLatencyTarget({
+      provider: providerId ? resolveStandaloneProvider(settings, providerId) : undefined,
+      signalingUrl: settings?.signalingUrl?.trim() || DEFAULT_SIGNALING_URL,
+    })
+  }, [settings, signIns])
   const targetUrl = target?.url ?? null
 
   const [available, setAvailable] = useState(false)

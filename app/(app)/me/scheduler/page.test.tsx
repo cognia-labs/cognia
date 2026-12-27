@@ -121,7 +121,9 @@ jest.mock("@/lib/scheduler/task-draft-handoff", () => ({
 }))
 
 jest.mock("@/components/mobile/run-approvals/run-approvals-card", () => ({
-  RunApprovalsCard: () => <div data-testid="run-approvals-card-stub" />,
+  RunApprovalsCard: ({ linkedId }: { linkedId?: string }) => (
+    <div data-testid="run-approvals-card-stub">{linkedId}</div>
+  ),
 }))
 jest.mock("@/components/mobile/me/sub-page-shell", () => ({
   SubPageShell: ({
@@ -282,6 +284,12 @@ describe("MobileSchedulerPage", () => {
     searchParams = new URLSearchParams("item=app%3At1&run=app%3Ar1")
     render(<MobileSchedulerPage />)
     expect(routerReplace).toHaveBeenCalledWith("/scheduler?item=app%3At1&run=app%3Ar1")
+  })
+
+  it("hands the approvals card the approval a tapped notification named", () => {
+    searchParams = new URLSearchParams("approval=tool%3Ar1")
+    render(<MobileSchedulerPage />)
+    expect(screen.getByTestId("run-approvals-card-stub")).toHaveTextContent("tool:r1")
   })
 
   it("puts the attention block above the tabs and one row per item on the tasks tab", () => {

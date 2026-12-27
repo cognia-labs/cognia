@@ -3,8 +3,12 @@
  *
  * Projects the desktop's configured provider secrets into the cognia CLI's
  * `~/.cognia/credentials.json` (shape `{ providers: { [id]: { apiKey?,
- * authToken?, accounts? } }, searchProviders? }`, written 0600) so the
- * standalone `cognia-agent` CLI runs with the same portable auth.
+ * baseURL?, headers?, authToken?, accounts? } }, searchProviders? }`, written
+ * 0600) so the standalone `cognia-agent` CLI runs with the same portable auth.
+ *
+ * A key travels with the address it was entered for and that row's headers, so
+ * the CLI cannot send it to another server: not to the provider's own when the
+ * row is a relay's, and not to the relay of a CLI config when it is not.
  *
  * Desktop push merges into the existing file rather than overwriting it (F24):
  * CLI-owned named accounts (`providers[id].accounts`), CLI-only providers, and
@@ -18,6 +22,9 @@
 import type { AppSettings } from "@cognia/agent-config-types"
 import { readTextFile } from "@/lib/file/host-file-commands"
 import { isTauri } from "@/lib/tauri"
+import { activeCcswitchRelay, type RelaySettings } from "@/lib/ai/providers/ccswitch-relay-env"
+import { getActiveCredential, isValidHttpUrl } from "@cognia/provider-core/providers/completeness"
+import { getBuiltInProviderDefaultBaseURL } from "@cognia/provider-types/built-in-provider-catalog"
 import { getAccount, getActiveAccount } from "@/lib/subscription/core/transport"
 import {
   resolveCodexVaultCredential,
@@ -43,6 +50,9 @@ const VALID_SEARCH_SLOTS = new Set<DesktopManagedSlot>(["apiKey", "apiKeys", "cx
 
 export interface CliProviderSecret {
   apiKey?: string
+  /** The address `apiKey` belongs to: `null` for the provider's own, absent when the CLI saved none. */
+  baseURL?: string | null
+  headers?: Record<string, string>
   authToken?: string
   accounts?: Record<string, { apiKey?: string; authToken?: string }>
 }
@@ -65,16 +75,34 @@ export interface CliCredentialsFile {
  */
 export function buildCredentialsFile(
   secrets: Record<string, CliProviderSecret>
-): { providers: Record<string, { apiKey?: string; authToken?: string }> } | null {
-  const providers: Record<string, { apiKey?: string; authToken?: string }> = {}
+): { providers: Record<string, Omit<CliProviderSecret, "accounts">> } | null {
+  const providers: Record<string, Omit<CliProviderSecret, "accounts">> = {}
   for (const [id, entry] of Object.entries(secrets)) {
-    const clean: { apiKey?: string; authToken?: string } = {}
-    if (entry.apiKey?.trim()) clean.apiKey = entry.apiKey.trim()
+    const clean: Omit<CliProviderSecret, "accounts"> = {}
+    if (entry.apiKey?.trim()) Object.assign(clean, keyOf(entry), { apiKey: entry.apiKey.trim() })
     if (entry.authToken?.trim()) clean.authToken = entry.authToken.trim()
     if (clean.apiKey || clean.authToken) providers[id] = clean
   }
   if (Object.keys(providers).length === 0) return null
   return { providers }
+}
+
+/** An entry's API key with the address and headers that belong to it. */
+function keyOf(
+  entry: CliProviderSecret
+): Pick<CliProviderSecret, "apiKey" | "baseURL" | "headers"> {
+  return {
+    ...(entry.apiKey !== undefined ? { apiKey: entry.apiKey } : {}),
+    ...(entry.baseURL !== undefined ? { baseURL: entry.baseURL } : {}),
+    ...(entry.headers ? { headers: { ...entry.headers } } : {}),
+  }
+}
+
+/** Take a key off an entry; its address and headers mean nothing without it. */
+function dropKey(entry: CliProviderSecret): void {
+  delete entry.apiKey
+  delete entry.baseURL
+  delete entry.headers
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -121,6 +149,8 @@ function parseExistingCredentials(raw: string | null): CliCredentialsFile {
       if (!isPlainRecord(entry)) continue
       const copy: CliProviderSecret = {}
       if (typeof entry.apiKey === "string") copy.apiKey = entry.apiKey
+      if (typeof entry.baseURL === "string" || entry.baseURL === null) copy.baseURL = entry.baseURL
+      if (isPlainRecord(entry.headers)) copy.headers = entry.headers as Record<string, string>
       if (typeof entry.authToken === "string") copy.authToken = entry.authToken
       if (isPlainRecord(entry.accounts)) {
         const accounts: Record<string, { apiKey?: string; authToken?: string }> = {}
@@ -163,7 +193,7 @@ function parseExistingCredentials(raw: string | null): CliCredentialsFile {
  * Pure: merge desktop-managed default slots into an existing CLI credentials
  * file while preserving CLI named accounts, CLI-only providers, and search
  * credentials, and clearing previously desktop-managed slots that were removed
- * on the desktop (F24).
+ * on the desktop (F24). The `apiKey` slot covers the key's address and headers.
  */
 export function mergeCredentialsFile(
   existing: CliCredentialsFile,
@@ -180,7 +210,7 @@ export function mergeCredentialsFile(
   const providers: Record<string, CliProviderSecret> = {}
   for (const [id, entry] of Object.entries(existing.providers ?? {})) {
     providers[id] = {
-      ...(entry.apiKey !== undefined ? { apiKey: entry.apiKey } : {}),
+      ...keyOf(entry),
       ...(entry.authToken !== undefined ? { authToken: entry.authToken } : {}),
       ...(entry.accounts ? { accounts: structuredClone(entry.accounts) } : {}),
     }
@@ -195,7 +225,8 @@ export function mergeCredentialsFile(
     for (const slot of prevSlots) {
       if (slot !== "apiKey" && slot !== "authToken") continue
       if (!incomingEntry?.[slot] && current[slot] !== undefined) {
-        delete current[slot]
+        if (slot === "apiKey") dropKey(current)
+        else delete current.authToken
         removedAnyManaged = true
       }
     }
@@ -209,7 +240,8 @@ export function mergeCredentialsFile(
     const slots: DesktopManagedSlot[] = []
     const current = providers[id] ?? {}
     if (entry.apiKey) {
-      current.apiKey = entry.apiKey
+      dropKey(current)
+      Object.assign(current, keyOf(entry))
       slots.push("apiKey")
     }
     if (entry.authToken) {
@@ -333,23 +365,47 @@ export interface GatherCredentialsDeps {
 }
 
 /**
- * Gather every desktop provider secret that maps to CLI credentials.json.
- * Never throws on missing subscription accounts — a broken vault just omits
- * the Anthropic bearer rather than aborting the API-key push.
+ * A key with its address and headers, or null when the address is not one a
+ * request can go to: the key alone would go to the provider's own.
+ */
+function portableKey(
+  providerId: string,
+  apiKey: string,
+  address: string | undefined,
+  headers?: Record<string, string>
+): CliProviderSecret | null {
+  const own = address?.trim()
+  const shipped = getBuiltInProviderDefaultBaseURL(providerId)
+  const baseURL = own && own.replace(/\/+$/, "") !== shipped?.replace(/\/+$/, "") ? own : null
+  if (baseURL !== null && !isValidHttpUrl(baseURL)) return null
+  return {
+    apiKey,
+    baseURL,
+    ...(headers && Object.keys(headers).length > 0 ? { headers } : {}),
+  }
+}
+
+/**
+ * Gather every desktop provider secret that maps to CLI credentials.json: the
+ * key a direct call would use, of each provider that is switched on. Never
+ * throws on missing subscription accounts — a broken vault just omits the
+ * Anthropic bearer rather than aborting the API-key push.
  */
 export async function gatherCredentials(
-  settings: Pick<AppSettings, "providerSettings">,
+  settings: RelaySettings,
   deps: GatherCredentialsDeps = {}
 ): Promise<Record<string, CliProviderSecret>> {
   const out: Record<string, CliProviderSecret> = {}
-  const providerSettings = settings.providerSettings ?? {}
-  for (const [id, ps] of Object.entries(providerSettings)) {
-    const apiKey = ps?.apiKey?.trim()
-    if (apiKey) out[id] = { ...(out[id] ?? {}), apiKey }
+  for (const [id, row] of Object.entries(settings.providerSettings ?? {})) {
+    const apiKey = row?.enabled === false ? "" : getActiveCredential(row)
+    const entry = apiKey && portableKey(id, apiKey, row?.baseURL, row?.customHeaders)
+    if (entry) out[id] = entry
   }
+  // The order of a chat turn: an active CC Switch relay, the account, the row's
+  // key. An entry has one address, so a relay's key stays out beside the token.
   const readToken = deps.readAnthropicAuthToken ?? defaultReadAnthropicAuthToken
-  const authToken = await readToken()
-  if (authToken) out.anthropic = { ...(out.anthropic ?? {}), authToken }
+  const authToken = activeCcswitchRelay(settings) ? null : await readToken()
+  if (authToken) out.anthropic = { ...(out.anthropic?.baseURL ? {} : out.anthropic), authToken }
 
   if (!out.codex?.apiKey) {
     const readCodexCredential =
@@ -360,7 +416,8 @@ export async function gatherCredentials(
     // standard API-key mode (identified by the absence of those headers) is
     // projected into the standalone CLI.
     const codexApiKey = credential && !credential.headers ? credential.apiKey.trim() : ""
-    if (codexApiKey) out.codex = { apiKey: codexApiKey }
+    const entry = codexApiKey && portableKey("codex", codexApiKey, credential?.baseURL)
+    if (entry) out.codex = entry
   }
   return out
 }
@@ -437,7 +494,7 @@ export interface PushCredentialsDeps extends GatherCredentialsDeps {
  * replaced: the push fails with the read error.
  */
 export async function pushCredentialsToCli(
-  settings: Pick<AppSettings, "providerSettings" | "searchProviders">,
+  settings: RelaySettings & Pick<AppSettings, "searchProviders">,
   deps: PushCredentialsDeps = {}
 ): Promise<number> {
   const secrets = await gatherCredentials(settings, deps)

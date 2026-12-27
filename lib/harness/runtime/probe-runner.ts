@@ -37,6 +37,7 @@ import type {
 import { capturedTurnUnfinished } from "@/lib/ai/agent/execution/capture-types"
 import type { UsageInfo } from "@/lib/chat/sdk-message-adapter"
 import type { SurfaceUsageInput } from "@/lib/db/session-usage"
+import { turnCostAuthority } from "@/lib/usage/turn-cost-authority"
 import type {
   HarnessBlockedAction,
   HarnessEvolutionRun,
@@ -320,7 +321,6 @@ export async function runProbe(input: ProbeInput, deps: ProbeRunnerDeps): Promis
         runId: run.id,
         projectId: run.projectId,
         options,
-        sdkLane,
         deps,
       })
       usageBooked = true
@@ -375,7 +375,6 @@ export async function runProbe(input: ProbeInput, deps: ProbeRunnerDeps): Promis
         runId: run.id,
         projectId: run.projectId,
         options: undefined,
-        sdkLane: false,
         deps,
       }).catch(() => undefined)
     }
@@ -393,13 +392,13 @@ export async function bookProbeUsage(
     runId: string
     projectId?: string
     options: SendOptions | undefined
-    sdkLane: boolean
     deps: Pick<ProbeRunnerDeps, "bookUsage" | "surfaceUsageFromUsageInfo">
   }
 ): Promise<ProbeUsage> {
   if (!usage) return { inputTokens: 0, outputTokens: 0, costUnknown: true }
+  const costAuthority = turnCostAuthority(ctx.options)
   const surfaceUsage: SurfaceUsageInput = {
-    ...ctx.deps.surfaceUsageFromUsageInfo(usage, { costAuthority: ctx.sdkLane }),
+    ...ctx.deps.surfaceUsageFromUsageInfo(usage, { costAuthority }),
     ...(ctx.options?.model ? { model: ctx.options.model } : {}),
     ...(ctx.options?.provider ? { providerId: ctx.options.provider } : {}),
     ...(ctx.options?.turnId ? { turnId: ctx.options.turnId } : {}),
@@ -419,7 +418,9 @@ export async function bookProbeUsage(
   }
   // The AI-SDK lane reports zero when the provider gave no cost: unknown, not free.
   const reported =
-    usage.totalCostUsd == null || (usage.totalCostUsd === 0 && !ctx.sdkLane)
+    usage.totalCostUsd == null ||
+    costAuthority === false ||
+    (usage.totalCostUsd === 0 && !costAuthority)
       ? undefined
       : usage.totalCostUsd
   const priced = booking && booking.costKnown ? booking.costUsd : undefined
