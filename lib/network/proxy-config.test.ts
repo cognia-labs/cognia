@@ -1,10 +1,8 @@
-import bypassCases from "@/protocol/fixtures/proxy-bypass-cases.json"
 import { DEFAULT_NETWORK_PROXY_SETTINGS, type NetworkProxySettings } from "@/types/network/proxy"
 import {
   isProxyActive,
-  normalizeProxyHostForMatch,
+  importBypassEntries,
   redactProxyUrl,
-  shouldBypass,
   validateProxyHost,
   validateProxyPort,
 } from "./proxy-config"
@@ -43,52 +41,15 @@ describe("isProxyActive", () => {
   })
 })
 
-describe("shouldBypass", () => {
-  it.each(bypassCases.cases)("routes $url like the Host and the sidecar", ({ url, direct }) => {
-    expect(shouldBypass(url, bypassCases.bypass)).toBe(direct)
-  })
-
-  const bypass = ["localhost", "127.0.0.1", "::1", ".internal"]
-
-  it("returns false when bypass list is empty", () => {
-    expect(shouldBypass("https://api.example.com", [])).toBe(false)
-  })
-
-  it("returns false for non-URL strings", () => {
-    expect(shouldBypass("not-a-url", bypass)).toBe(false)
-  })
-
-  it("matches loopback hosts", () => {
-    expect(shouldBypass("http://localhost/foo", bypass)).toBe(true)
-    expect(shouldBypass("http://127.0.0.1:3000/x", bypass)).toBe(true)
-  })
-
-  it("matches an exact-host entry case-insensitively", () => {
-    expect(shouldBypass("http://Localhost/foo", bypass)).toBe(true)
-  })
-
-  it("matches a domain suffix entry", () => {
-    expect(shouldBypass("https://api.internal/foo", bypass)).toBe(true)
-    expect(shouldBypass("https://internal/foo", bypass)).toBe(true)
-  })
-
-  it("matches IPv4 and IPv6 CIDR entries without matching adjacent networks", () => {
-    expect(shouldBypass("https://10.42.8.9/path", ["10.42.0.0/16"])).toBe(true)
-    expect(shouldBypass("https://10.43.8.9/path", ["10.42.0.0/16"])).toBe(false)
-    expect(shouldBypass("https://[2001:db8:abcd::2]/path", ["2001:db8::/32"])).toBe(true)
-    expect(shouldBypass("https://[2001:db9::2]/path", ["2001:db8::/32"])).toBe(false)
-  })
-
-  it("ignores malformed CIDR entries", () => {
-    expect(shouldBypass("https://10.42.8.9/path", ["10.42.0.0/99", "bad/24"])).toBe(false)
-  })
-
-  it("does not match unrelated hosts", () => {
-    expect(shouldBypass("https://api.anthropic.com", bypass)).toBe(false)
-  })
-
-  it("ignores empty/whitespace bypass entries", () => {
-    expect(shouldBypass("https://api.anthropic.com", ["", "   "])).toBe(false)
+describe("importBypassEntries", () => {
+  it("reads a plain domain the way the system that wrote it does", () => {
+    expect(importBypassEntries(["corp.test"], "macos-scutil").entries).toEqual(["corp.test"])
+    expect(importBypassEntries(["corp.test"], "windows-registry").entries).toEqual(["corp.test"])
+    expect(
+      importBypassEntries(["corp.test", "*.lab.test", "localhost", "10.0.0.1"], "linux-gsettings")
+        .entries
+    ).toEqual([".corp.test", ".lab.test", "localhost", "10.0.0.1"])
+    expect(importBypassEntries(["corp.test:8443"], "env").entries).toEqual([".corp.test:8443"])
   })
 })
 
@@ -163,27 +124,6 @@ describe("validateProxyPort", () => {
     expect(validateProxyPort(65536)).toBe(false)
     expect(validateProxyPort(8080.5)).toBe(false)
     expect(validateProxyPort(Number.NaN)).toBe(false)
-  })
-})
-
-describe("IPv6 handling across the config surface", () => {
-  it("bypasses an IPv6 target that matches a bare entry", () => {
-    // `URL.hostname` returns `"[::1]"`, so the literal comparison used to test
-    // `"[::1]" === "::1"` and never match — with `::1` in the DEFAULT bypass
-    // list, loopback IPv6 was silently proxied.
-    expect(shouldBypass("http://[::1]:3000/health", ["::1"])).toBe(true)
-    expect(shouldBypass("http://[::1]:3000/health", ["[::1]"])).toBe(true)
-    expect(shouldBypass("http://[2001:db8::1]/x", ["::1"])).toBe(false)
-  })
-
-  it("still matches an IPv6 CIDR entry", () => {
-    expect(shouldBypass("http://[2001:db8::5]/x", ["2001:db8::/32"])).toBe(true)
-    expect(shouldBypass("http://[2001:dead::5]/x", ["2001:db8::/32"])).toBe(false)
-  })
-
-  it("normalizes a bracketed hostname for matching", () => {
-    expect(normalizeProxyHostForMatch("[::1]")).toBe("::1")
-    expect(normalizeProxyHostForMatch(" PROXY.Corp ")).toBe("proxy.corp")
   })
 })
 

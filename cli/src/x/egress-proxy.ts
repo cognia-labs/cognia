@@ -20,8 +20,11 @@
  * dead gateway.
  */
 
+import { NO_PROXY_EXACT_ENV, readNoProxy } from "@cognia/network-guard/proxy-bypass"
+
 import { redactProxyUrl, shouldBypass } from "@/lib/network/proxy-config"
-import { TunnelError, parseProxyUrl, type ProxyEndpoint } from "./egress-tunnel"
+import type { ProxyPolicy } from "../../../sidecar/src/platform/net/proxy-policy.ts"
+import { TunnelError, parseProxyUrl, type ProxyEndpoint } from "@cognia/network-guard/proxy-tunnel"
 
 // ────────────────────────────────────────────────────────────────────────────
 // Types
@@ -169,7 +172,6 @@ export function resolveEgressProxy(input: EgressProxyInput): EgressProxyPlan {
 
   const inherited = firstEnv(input.env, PROXY_ENV_NAMES)
   if (inherited) {
-    const noProxy = firstEnv(input.env, NO_PROXY_ENV_NAMES)
     return {
       kind: "proxy",
       source: "environment",
@@ -179,7 +181,7 @@ export function resolveEgressProxy(input: EgressProxyInput): EgressProxyPlan {
         LOOPBACK_BYPASS,
         flagBypass,
         input.configuredBypass,
-        splitList(noProxy?.value)
+        readNoProxy(input.env).entries
       ),
     }
   }
@@ -225,7 +227,25 @@ export function childProxyEnv(plan: EgressProxyPlan, gatewayBaseUrl: string): Ch
   const set: Record<string, string> = {}
   for (const name of PROXY_ENV_NAMES) set[name] = plan.url
   for (const name of NO_PROXY_ENV_NAMES) set[name] = bypass
+  // For a Cognia process the agent starts: this is a bypass list as it stands.
+  set[NO_PROXY_EXACT_ENV] = "1"
   return { set, unset: [] }
+}
+
+/**
+ * The plan for this process's own requests: to the desktop, the Host and the
+ * gateway. The gateway is always direct, wherever it is.
+ */
+export function ownProxyPolicy(plan: EgressProxyPlan, gatewayBaseUrl: string): ProxyPolicy | null {
+  if (plan.kind !== "proxy") return null
+  // SOCKS5 has several spellings; the dispatcher takes the endpoint's.
+  const url = plan.url.replace(/^\s*[a-z0-9]+:/i, `${plan.endpoint.protocol}:`)
+  const gateway = new URL(gatewayBaseUrl).hostname
+  return {
+    httpProxy: url,
+    httpsProxy: url,
+    bypasses: (origin) => origin.hostname === gateway || !routesThroughProxy(plan, origin.href),
+  }
 }
 
 /** One line for the launch banner. Credentials are redacted. */

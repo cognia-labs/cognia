@@ -818,14 +818,14 @@
       "line": 340,
       "lexicalGate": null,
       "classification": "host-system",
-      "authority": "cli/src/x/agent-launcher.ts#spawnAndWaitBun; cli/src/cli/x-command.ts; cli/src/x/agent-launcher.ts#launchAgent; cli/src/x/gateway-connect.ts; cli/src/x/egress-tunnel.ts#openTunnel; cli/src/x/proxy-server.ts#startProxyServer",
+      "authority": "cli/src/x/agent-launcher.ts#spawnAndWaitBun; cli/src/cli/x-command.ts; cli/src/x/agent-launcher.ts#launchAgent; cli/src/x/gateway-connect.ts; packages/network-guard/src/proxy-tunnel.ts#openTunnel; cli/src/x/proxy-server.ts#startProxyServer",
       "reason": "cognia x explicitly launches a user-selected external CLI and its local model gateway; this independent CLI surface is outside Cognia run-tool dispatch. Version probes and configured proxy tunnels serve that launch.",
       "basis": [
         "cli/src/x/agent-launcher.ts#spawnAndWaitBun",
         "cli/src/cli/x-command.ts",
         "cli/src/x/agent-launcher.ts#launchAgent",
         "cli/src/x/gateway-connect.ts",
-        "cli/src/x/egress-tunnel.ts#openTunnel",
+        "packages/network-guard/src/proxy-tunnel.ts#openTunnel",
         "cli/src/x/proxy-server.ts#startProxyServer"
       ]
     },
@@ -838,14 +838,14 @@
       "line": 379,
       "lexicalGate": null,
       "classification": "host-system",
-      "authority": "cli/src/x/agent-launcher.ts#spawnAndWait>child; cli/src/cli/x-command.ts; cli/src/x/agent-launcher.ts#launchAgent; cli/src/x/gateway-connect.ts; cli/src/x/egress-tunnel.ts#openTunnel; cli/src/x/proxy-server.ts#startProxyServer",
+      "authority": "cli/src/x/agent-launcher.ts#spawnAndWait>child; cli/src/cli/x-command.ts; cli/src/x/agent-launcher.ts#launchAgent; cli/src/x/gateway-connect.ts; packages/network-guard/src/proxy-tunnel.ts#openTunnel; cli/src/x/proxy-server.ts#startProxyServer",
       "reason": "cognia x explicitly launches a user-selected external CLI and its local model gateway; this independent CLI surface is outside Cognia run-tool dispatch. Version probes and configured proxy tunnels serve that launch.",
       "basis": [
         "cli/src/x/agent-launcher.ts#spawnAndWait>child",
         "cli/src/cli/x-command.ts",
         "cli/src/x/agent-launcher.ts#launchAgent",
         "cli/src/x/gateway-connect.ts",
-        "cli/src/x/egress-tunnel.ts#openTunnel",
+        "packages/network-guard/src/proxy-tunnel.ts#openTunnel",
         "cli/src/x/proxy-server.ts#startProxyServer"
       ]
     },
@@ -858,54 +858,54 @@
       "line": 109,
       "lexicalGate": null,
       "classification": "host-system",
-      "authority": "cli/src/x/detect-cli.ts#readVersion>child; cli/src/cli/x-command.ts; cli/src/x/agent-launcher.ts#launchAgent; cli/src/x/gateway-connect.ts; cli/src/x/egress-tunnel.ts#openTunnel; cli/src/x/proxy-server.ts#startProxyServer",
+      "authority": "cli/src/x/detect-cli.ts#readVersion>child; cli/src/cli/x-command.ts; cli/src/x/agent-launcher.ts#launchAgent; cli/src/x/gateway-connect.ts; packages/network-guard/src/proxy-tunnel.ts#openTunnel; cli/src/x/proxy-server.ts#startProxyServer",
       "reason": "cognia x explicitly launches a user-selected external CLI and its local model gateway; this independent CLI surface is outside Cognia run-tool dispatch. Version probes and configured proxy tunnels serve that launch.",
       "basis": [
         "cli/src/x/detect-cli.ts#readVersion>child",
         "cli/src/cli/x-command.ts",
         "cli/src/x/agent-launcher.ts#launchAgent",
         "cli/src/x/gateway-connect.ts",
-        "cli/src/x/egress-tunnel.ts#openTunnel",
+        "packages/network-guard/src/proxy-tunnel.ts#openTunnel",
         "cli/src/x/proxy-server.ts#startProxyServer"
       ]
     },
     {
-      "key": "cli/src/x/egress-tunnel.ts::openTunnel>connect::network::45ae9a47a72e:1",
-      "file": "cli/src/x/egress-tunnel.ts",
+      "key": "packages/network-guard/src/proxy-tunnel.ts::openTunnel>connect::network::45ae9a47a72e:1",
+      "file": "packages/network-guard/src/proxy-tunnel.ts",
       "owner": "openTunnel>connect",
       "kind": "network",
       "primitive": "node:net => net.connect",
       "line": 409,
       "lexicalGate": null,
       "classification": "host-system",
-      "authority": "cli/src/x/egress-tunnel.ts#openTunnel>connect; cli/src/cli/x-command.ts; cli/src/x/agent-launcher.ts#launchAgent; cli/src/x/gateway-connect.ts; cli/src/x/egress-tunnel.ts#openTunnel; cli/src/x/proxy-server.ts#startProxyServer",
+      "authority": "packages/network-guard/src/proxy-tunnel.ts#openTunnel>connect; cli/src/cli/x-command.ts; cli/src/x/agent-launcher.ts#launchAgent; cli/src/x/gateway-connect.ts; packages/network-guard/src/proxy-tunnel.ts#openTunnel; cli/src/x/proxy-server.ts#startProxyServer",
       "reason": "cognia x explicitly launches a user-selected external CLI and its local model gateway; this independent CLI surface is outside Cognia run-tool dispatch. Version probes and configured proxy tunnels serve that launch.",
       "basis": [
-        "cli/src/x/egress-tunnel.ts#openTunnel>connect",
+        "packages/network-guard/src/proxy-tunnel.ts#openTunnel>connect",
         "cli/src/cli/x-command.ts",
         "cli/src/x/agent-launcher.ts#launchAgent",
         "cli/src/x/gateway-connect.ts",
-        "cli/src/x/egress-tunnel.ts#openTunnel",
+        "packages/network-guard/src/proxy-tunnel.ts#openTunnel",
         "cli/src/x/proxy-server.ts#startProxyServer"
       ]
     },
     {
-      "key": "cli/src/x/egress-tunnel.ts::openTunnel>tlsConnect::network::eba4827c05fd:1",
-      "file": "cli/src/x/egress-tunnel.ts",
+      "key": "packages/network-guard/src/proxy-tunnel.ts::openTunnel>tlsConnect::network::eba4827c05fd:1",
+      "file": "packages/network-guard/src/proxy-tunnel.ts",
       "owner": "openTunnel>tlsConnect",
       "kind": "network",
       "primitive": "node:tls => tls.connect",
       "line": 410,
       "lexicalGate": null,
       "classification": "host-system",
-      "authority": "cli/src/x/egress-tunnel.ts#openTunnel>tlsConnect; cli/src/cli/x-command.ts; cli/src/x/agent-launcher.ts#launchAgent; cli/src/x/gateway-connect.ts; cli/src/x/egress-tunnel.ts#openTunnel; cli/src/x/proxy-server.ts#startProxyServer",
+      "authority": "packages/network-guard/src/proxy-tunnel.ts#openTunnel>tlsConnect; cli/src/cli/x-command.ts; cli/src/x/agent-launcher.ts#launchAgent; cli/src/x/gateway-connect.ts; packages/network-guard/src/proxy-tunnel.ts#openTunnel; cli/src/x/proxy-server.ts#startProxyServer",
       "reason": "cognia x explicitly launches a user-selected external CLI and its local model gateway; this independent CLI surface is outside Cognia run-tool dispatch. Version probes and configured proxy tunnels serve that launch.",
       "basis": [
-        "cli/src/x/egress-tunnel.ts#openTunnel>tlsConnect",
+        "packages/network-guard/src/proxy-tunnel.ts#openTunnel>tlsConnect",
         "cli/src/cli/x-command.ts",
         "cli/src/x/agent-launcher.ts#launchAgent",
         "cli/src/x/gateway-connect.ts",
-        "cli/src/x/egress-tunnel.ts#openTunnel",
+        "packages/network-guard/src/proxy-tunnel.ts#openTunnel",
         "cli/src/x/proxy-server.ts#startProxyServer"
       ]
     },
@@ -918,14 +918,14 @@
       "line": 120,
       "lexicalGate": null,
       "classification": "host-system",
-      "authority": "cli/src/x/proxy-server.ts#listUpstreamModels>res; cli/src/cli/x-command.ts; cli/src/x/agent-launcher.ts#launchAgent; cli/src/x/gateway-connect.ts; cli/src/x/egress-tunnel.ts#openTunnel; cli/src/x/proxy-server.ts#startProxyServer",
+      "authority": "cli/src/x/proxy-server.ts#listUpstreamModels>res; cli/src/cli/x-command.ts; cli/src/x/agent-launcher.ts#launchAgent; cli/src/x/gateway-connect.ts; packages/network-guard/src/proxy-tunnel.ts#openTunnel; cli/src/x/proxy-server.ts#startProxyServer",
       "reason": "cognia x explicitly launches a user-selected external CLI and its local model gateway; this independent CLI surface is outside Cognia run-tool dispatch. Version probes and configured proxy tunnels serve that launch.",
       "basis": [
         "cli/src/x/proxy-server.ts#listUpstreamModels>res",
         "cli/src/cli/x-command.ts",
         "cli/src/x/agent-launcher.ts#launchAgent",
         "cli/src/x/gateway-connect.ts",
-        "cli/src/x/egress-tunnel.ts#openTunnel",
+        "packages/network-guard/src/proxy-tunnel.ts#openTunnel",
         "cli/src/x/proxy-server.ts#startProxyServer"
       ]
     },
@@ -938,14 +938,14 @@
       "line": 239,
       "lexicalGate": null,
       "classification": "host-system",
-      "authority": "cli/src/x/proxy-server.ts#startProxyServer>server; cli/src/cli/x-command.ts; cli/src/x/agent-launcher.ts#launchAgent; cli/src/x/gateway-connect.ts; cli/src/x/egress-tunnel.ts#openTunnel; cli/src/x/proxy-server.ts#startProxyServer",
+      "authority": "cli/src/x/proxy-server.ts#startProxyServer>server; cli/src/cli/x-command.ts; cli/src/x/agent-launcher.ts#launchAgent; cli/src/x/gateway-connect.ts; packages/network-guard/src/proxy-tunnel.ts#openTunnel; cli/src/x/proxy-server.ts#startProxyServer",
       "reason": "cognia x explicitly launches a user-selected external CLI and its local model gateway; this independent CLI surface is outside Cognia run-tool dispatch. Version probes and configured proxy tunnels serve that launch.",
       "basis": [
         "cli/src/x/proxy-server.ts#startProxyServer>server",
         "cli/src/cli/x-command.ts",
         "cli/src/x/agent-launcher.ts#launchAgent",
         "cli/src/x/gateway-connect.ts",
-        "cli/src/x/egress-tunnel.ts#openTunnel",
+        "packages/network-guard/src/proxy-tunnel.ts#openTunnel",
         "cli/src/x/proxy-server.ts#startProxyServer"
       ]
     },

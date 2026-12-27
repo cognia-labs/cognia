@@ -590,6 +590,7 @@ describe("xCommand launch isolation, gateway and proxy", () => {
     let connectDeps: ConnectDeps | undefined
     let proxyConfig: import("../x/proxy-server").ProxyConfig | undefined
     let shutdowns = 0
+    const ownRoutes: Array<Parameters<NonNullable<XCommandDeps["routeOwnFetch"]>>[0]> = []
     const run = () =>
       xCommand(parseArgv(argv), {
         out: sink,
@@ -621,10 +622,12 @@ describe("xCommand launch isolation, gateway and proxy", () => {
           launchConfig = cfg
           return 0
         },
+        routeOwnFetch: async (policy) => void ownRoutes.push(policy),
         ...overrides,
       })
     return {
       run,
+      ownRoutes,
       lines,
       errors,
       get launchConfig() {
@@ -649,7 +652,48 @@ describe("xCommand launch isolation, gateway and proxy", () => {
       CLAUDE_CONFIG_DIR: "/home/u/.cognia/x/claude/default",
     })
     expect(h.lines.join("")).toContain('isolated profile "default"')
-    expect(h.lines.join("")).toContain("Egress proxy: direct (no proxy configured)")
+  })
+
+  it("says whose proxy settings the model requests follow", async () => {
+    const behindGateway = harness(["x", "claude", "--model", "m", "--proxy", "http://flag:1"])
+    await behindGateway.run()
+    const lines = behindGateway.lines.join("")
+    expect(lines).toContain("Model requests: sent by the gateway, with its own proxy settings")
+    expect(lines).toContain("Agent's own traffic: http://flag:1/ via --proxy")
+    expect(lines).not.toContain("Egress proxy:")
+
+    const local = harness(["x", "claude", "--model", "m"], {
+      connect: async () => ({
+        baseUrl: "http://127.0.0.1:1",
+        apiKey: "k",
+        shutdown: async () => {},
+        mode: "node-proxy" as const,
+      }),
+    })
+    await local.run()
+    expect(local.lines.join("")).toContain("Egress proxy: direct (no proxy configured)")
+    expect(local.lines.join("")).not.toContain("Model requests:")
+  })
+
+  it("sends its own requests by the plan, and the gateway's always direct", async () => {
+    const env = { HTTPS_PROXY: "http://shell:1", NO_PROXY: "corp.test" }
+    const inherited = harness(["x", "claude", "--model", "m", "--gateway", "http://127.0.0.1:5"], {
+      env,
+    })
+    await inherited.run()
+    const [policy] = inherited.ownRoutes
+    expect(policy).toMatchObject({ httpProxy: "http://shell:1", httpsProxy: "http://shell:1" })
+    expect(policy!.bypasses(new URL("http://127.0.0.1:5"))).toBe(true)
+    expect(policy!.bypasses(new URL("https://api.corp.test"))).toBe(true)
+    expect(policy!.bypasses(new URL("https://api.example.com"))).toBe(false)
+
+    const off = harness(["x", "claude", "--model", "m", "--proxy", "off"], { env })
+    await off.run()
+    expect(off.ownRoutes).toEqual([null])
+
+    const unset = harness(["x", "claude", "--model", "m"])
+    await unset.run()
+    expect(unset.ownRoutes).toEqual([])
   })
 
   it("passes --profile and --shared-home to the home resolver", async () => {
@@ -738,6 +782,7 @@ describe("xCommand launch isolation, gateway and proxy", () => {
         all_proxy: "socks5://user:pw@127.0.0.1:1080",
         NO_PROXY: "localhost,127.0.0.1,::1,.corp",
         no_proxy: "localhost,127.0.0.1,::1,.corp",
+        COGNIA_NO_PROXY_EXACT: "1",
       },
       unset: [],
     })

@@ -320,27 +320,6 @@ function normalizeProxyHost(value: string): string {
     .replace(/\.+$/, "")
 }
 
-/**
- * Whether `NO_PROXY` sends `hostname` direct. The entries follow the product's
- * bypass rules (`shouldBypass` in `lib/network/proxy-config.ts`,
- * `ProxyConfig::should_bypass` in `cognia-net`), which is how the Host writes
- * the list it injects: an exact host, `.suffix` for a domain and every
- * subdomain, a CIDR for IP literals, plus the conventional `*` for everything.
- */
-export function hookProxyBypassed(hostname: string, noProxy: string | undefined): boolean {
-  if (!noProxy) return false
-  const host = normalizeProxyHost(hostname)
-  if (!host) return false
-  return noProxy.split(/[,\s]+/).some((raw) => {
-    const entry = normalizeProxyHost(raw)
-    if (!entry) return false
-    if (entry === "*") return true
-    if (entry.includes("/")) return cidrContains(entry, host)
-    if (entry.startsWith(".")) return host === entry.slice(1) || host.endsWith(entry)
-    return host === entry
-  })
-}
-
 /** Environment a hook POST reads its proxy from (`process.env` in production). */
 export type HookProxyEnv = Readonly<Record<string, string | undefined>>
 
@@ -361,6 +340,38 @@ function firstEnv(env: HookProxyEnv, names: readonly string[]): string | undefin
 }
 
 /**
+ * Whether `NO_PROXY` sends `target` direct. By convention a plain domain also
+ * covers its subdomains; `COGNIA_NO_PROXY_EXACT` marks the Host's own bypass
+ * list, where it is that one host. `protocol/fixtures/proxy-bypass-cases.json`
+ * pins the rules for this and every other process that has the list.
+ */
+export function hookProxyBypassed(target: URL, env: HookProxyEnv): boolean {
+  const host = normalizeProxyHost(target.hostname)
+  if (!host) return false
+  const address = ipBytes(host)
+  const port = target.port || (target.protocol === "https:" ? "443" : "80")
+  const exact = env.COGNIA_NO_PROXY_EXACT === "1"
+  const entries =
+    firstEnv(env, ["NO_PROXY", "no_proxy"])
+      ?.toLowerCase()
+      .split(/[,\s]+/) ?? []
+  return entries.filter(Boolean).some((entry) => {
+    if (entry === "*") return true
+    if (entry.includes("/")) return cidrContains(entry, host)
+    const [, name = entry, entryPort] = /^(\[[^\]]+\]|[^:]+):(\d+)$/.exec(entry) ?? []
+    if (entryPort !== undefined && entryPort !== port) return false
+    const domain = normalizeProxyHost(name)
+    const listed = ipBytes(domain)
+    if (listed) {
+      return address?.length === listed.length && listed.every((byte, i) => byte === address[i])
+    }
+    const suffix = domain.replace(/^\*?\./, "")
+    if (!domain.startsWith("*.") && host === suffix) return true
+    return (domain !== suffix || !exact) && host.endsWith(`.${suffix}`)
+  })
+}
+
+/**
  * The route for a hook POST to `target`, from the same proxy environment the
  * Host injects into the sidecar (`proxy_config::env_vars`) and the sidecar's
  * fetch dispatcher honours. A loopback destination is always direct. A proxy
@@ -378,9 +389,7 @@ export function resolveHookProxyRoute(target: URL, env: HookProxyEnv): HookProxy
     "all_proxy",
   ])
   if (!raw) return { kind: "direct" }
-  if (hookProxyBypassed(target.hostname, firstEnv(env, ["NO_PROXY", "no_proxy"]))) {
-    return { kind: "direct" }
-  }
+  if (hookProxyBypassed(target, env)) return { kind: "direct" }
   let proxy: URL
   try {
     proxy = new URL(raw)

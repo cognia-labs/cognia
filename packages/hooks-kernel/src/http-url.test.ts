@@ -1,4 +1,5 @@
 /** @jest-environment node */
+import bypassCases from "../../../protocol/fixtures/proxy-bypass-cases.json"
 import {
   allowedHttpHookUrlPatternCovers,
   hookProxyBypassed,
@@ -130,16 +131,19 @@ describe("narrowAllowedHttpHookUrls", () => {
 })
 
 describe("hookProxyBypassed", () => {
+  it.each(bypassCases.cases)("routes $url as the Host does", ({ url, direct }) => {
+    const env = { NO_PROXY: bypassCases.bypass.join(","), COGNIA_NO_PROXY_EXACT: "1" }
+    expect(hookProxyBypassed(new URL(url), env)).toBe(direct)
+  })
+
   it.each([
-    ["hooks.corp.com", "hooks.corp.com", true],
-    ["hooks.corp.com", ".corp.com", true],
-    ["corp.com", ".corp.com", true],
-    ["evilcorp.com", ".corp.com", false],
-    ["hooks.corp.com", "*", true],
-    ["93.184.215.14", "93.184.0.0/16", true],
-    ["93.185.0.1", "93.184.0.0/16", false],
-    ["hooks.corp.com", "", false],
-  ])("%s with NO_PROXY=%s → %s", (host, noProxy, expected) => {
-    expect(hookProxyBypassed(host, noProxy)).toBe(expected)
+    ["https://hooks.corp.com/", "hooks.corp.com", true],
+    ["https://hooks.corp.com/", "corp.com", true],
+    ["https://hooks.corp.com/", ".corp.com", true],
+    ["https://evilcorp.com/", "corp.com", false],
+    ["https://hooks.corp.com/", "*", true],
+    ["https://hooks.corp.com/", "", false],
+  ])("reads a conventional list: %s with NO_PROXY=%s → %s", (url, noProxy, expected) => {
+    expect(hookProxyBypassed(new URL(url), { no_proxy: noProxy })).toBe(expected)
   })
 })

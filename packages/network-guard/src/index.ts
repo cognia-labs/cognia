@@ -4,7 +4,8 @@
  * web-clone sidecar engine).
  *
  * Dependency-free and browser-safe by construction: no DNS, no sockets, no
- * Node built-ins. Runtime-specific behaviour (the app's Settings guidance, the
+ * Node built-ins. (The Node-only `./proxy-tunnel` is a separate entry, never
+ * exported from here.) Runtime-specific behaviour (the app's Settings guidance, the
  * webclone process policy) lives in thin adapters at each call site; only the
  * classification lives here.
  */

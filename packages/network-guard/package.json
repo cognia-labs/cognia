@@ -2,7 +2,7 @@
   "name": "@cognia/network-guard",
   "version": "0.0.0",
   "private": true,
-  "description": "Cognia SSRF policy core: the canonical host/URL classifier shared by the app web_fetch gate, the connector inbound-media floor, and the vendored web-clone engine — dependency-free, browser-safe, zero app imports.",
+  "description": "Cognia SSRF policy core: the canonical host/URL classifier shared by the app web_fetch gate, the connector inbound-media floor, and the vendored web-clone engine, plus the proxy bypass rules and a Node-only proxy tunnel (./proxy-tunnel) — dependency-free, browser-safe main entry, zero app imports.",
   "type": "module",
   "main": "./src/index.ts",
   "types": "./src/index.ts",

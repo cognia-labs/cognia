@@ -2,6 +2,8 @@ import { extname } from "node:path"
 import { request as httpRequest } from "node:http"
 import { request as httpsRequest, type RequestOptions } from "node:https"
 import type { Agent, IncomingMessage } from "node:http"
+import { readNoProxy, shouldBypass } from "@cognia/network-guard/proxy-bypass"
+import { createTunnelAgent, parseProxyUrl } from "@cognia/network-guard/proxy-tunnel"
 import { HttpProxyAgent } from "http-proxy-agent"
 import { HttpsProxyAgent } from "https-proxy-agent"
 import { isValidCachedResponse, mimeFromExt, checkResourceFilter } from "./validators.js"
@@ -17,50 +19,45 @@ import { guardOutboundUrl } from "./ssrf-guard.js"
 
 const MAX_REDIRECTS = 10
 
+type ProxyEnv = Record<string, string | undefined>
+
+/** One agent per proxy and target scheme, so requests share its connections. */
+const proxyAgents = new Map<string, Agent>()
+
 /**
- * Whether NO_PROXY sends this host direct. A plain domain also covers its
- * subdomains, unless COGNIA_NO_PROXY_EXACT marks the Host's own list, where only
- * a leading dot does (see sidecar/src/platform/net/proxy-policy.ts).
+ * The agent `url` goes through, or undefined when it goes direct: no proxy
+ * variable is set, or `NO_PROXY` names the host.
+ *
+ * Throws for a proxy no agent can use. Going direct instead would leave the
+ * route the user asked for.
  */
-export function bypassesProxy(host: string, env: NodeJS.ProcessEnv = process.env): boolean {
-  const exact = env.COGNIA_NO_PROXY_EXACT === "1"
-  const target = host.toLowerCase().replace(/^\[|\]$/g, "")
-  return (env.NO_PROXY || env.no_proxy || "").split(/[,\s]+/).some((raw) => {
-    const entry = raw.toLowerCase()
-    if (!entry) return false
-    const domain = entry.replace(/^\./, "")
-    return target === domain || ((!exact || domain !== entry) && target.endsWith(`.${domain}`))
-  })
+export function resolveProxyAgent(url: string, env: ProxyEnv = process.env): Agent | undefined {
+  const isHttps = new URL(url).protocol === "https:"
+  const schemes = isHttps ? ["HTTPS_PROXY", "HTTP_PROXY"] : ["HTTP_PROXY", "HTTPS_PROXY"]
+  const proxyUrl = [...schemes, "ALL_PROXY"]
+    .flatMap((name) => [env[name], env[name.toLowerCase()]])
+    .find((value) => value?.trim())
+    ?.trim()
+  if (!proxyUrl || shouldBypass(url, readNoProxy(env).entries)) return undefined
+
+  const key = `${isHttps ? "https" : "http"} ${proxyUrl}`
+  let agent = proxyAgents.get(key)
+  if (!agent) {
+    agent = createProxyAgent(proxyUrl, isHttps)
+    proxyAgents.set(key, agent)
+  }
+  return agent
 }
 
-/**
- * Resolve proxy agent for a given URL based on environment variables.
- * Supports HTTPS_PROXY / HTTP_PROXY / NO_PROXY (and lowercase variants).
- */
-function resolveProxyAgent(url: string): Agent | undefined {
-  const urlObj = new URL(url)
-  const isHttps = urlObj.protocol === "https:"
-  if (bypassesProxy(urlObj.hostname)) return undefined
-
-  const proxyUrl = isHttps
-    ? (process.env.HTTPS_PROXY ??
-      process.env.https_proxy ??
-      process.env.HTTP_PROXY ??
-      process.env.http_proxy ??
-      "")
-    : (process.env.HTTP_PROXY ??
-      process.env.http_proxy ??
-      process.env.HTTPS_PROXY ??
-      process.env.https_proxy ??
-      "")
-
-  if (!proxyUrl) return undefined
-
-  // HttpsProxyAgent for HTTPS targets (CONNECT tunnel through HTTP proxy)
-  // HttpProxyAgent for HTTP targets (direct proxy forwarding)
-  return isHttps
-    ? (new HttpsProxyAgent(proxyUrl) as unknown as Agent)
-    : (new HttpProxyAgent(proxyUrl) as unknown as Agent)
+function createProxyAgent(proxyUrl: string, isHttps: boolean): Agent {
+  const endpoint = parseProxyUrl(proxyUrl)
+  if (endpoint.protocol === "socks5") return createTunnelAgent(endpoint, isHttps)
+  // An https: page needs a CONNECT tunnel. An http: page is asked of the proxy
+  // itself, because many proxies refuse to tunnel to port 80.
+  const options = { keepAlive: true }
+  return (isHttps
+    ? new HttpsProxyAgent(proxyUrl, options)
+    : new HttpProxyAgent(proxyUrl, options)) as unknown as Agent
 }
 
 export interface FetchResult {
@@ -95,74 +92,89 @@ function headerValue(val: string | string[] | undefined): string {
   return val ?? ""
 }
 
+/**
+ * Fetch `url` within `timeout` ms, all of its redirects included. The pool's own
+ * limit in `downloadAllAssets` counts one `timeout` per attempt.
+ */
 export async function fetchWithTimeout(
   url: string,
   timeout: number,
   referer?: string,
-  maxSize?: number,
-  redirectCount = 0
+  maxSize?: number
 ): Promise<FetchResult> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeout)
+  try {
+    let target = url
+    for (let redirects = 0; ; redirects += 1) {
+      const answer = await requestOnce(target, controller.signal, referer, maxSize)
+      if (typeof answer !== "string") return answer
+      if (redirects >= MAX_REDIRECTS) throw new Error(`Too many redirects for ${url}`)
+      target = answer
+    }
+  } catch (error) {
+    if (controller.signal.aborted) throw new Error(`Timeout after ${timeout}ms`, { cause: error })
+    throw error
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/** One request: its result, or the address it redirects to. */
+async function requestOnce(
+  url: string,
+  signal: AbortSignal,
+  referer?: string,
+  maxSize?: number
+): Promise<FetchResult | string> {
   validateUrlScheme(url)
-  // SSRF gate — enforced on the entry URL, every sub-resource, and (via the
-  // recursive call below) every redirect target. This is the single choke
-  // point all HTTP-adapter fetches funnel through.
+  // SSRF gate — enforced on the entry URL, every sub-resource, and every
+  // redirect target. This is the single choke point all HTTP-adapter fetches
+  // funnel through.
   guardOutboundUrl(url)
 
   const urlObj = new URL(url)
   const isHttps = urlObj.protocol === "https:"
-  const requestFn = isHttps ? httpsRequest : httpRequest
+  const options: RequestOptions = {
+    hostname: urlObj.hostname,
+    port: urlObj.port || (isHttps ? 443 : 80),
+    path: urlObj.pathname + urlObj.search,
+    method: "GET",
+    headers: {
+      "User-Agent":
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+      ...(referer ? { Referer: referer } : {}),
+    },
+    signal,
+    agent: resolveProxyAgent(url),
+  }
 
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), timeout)
-
-  return new Promise<FetchResult>((resolve, reject) => {
-    const proxyAgent = resolveProxyAgent(url)
-
-    const options: RequestOptions = {
-      hostname: urlObj.hostname,
-      port: urlObj.port || (isHttps ? 443 : 80),
-      path: urlObj.pathname + urlObj.search,
-      method: "GET",
-      headers: {
-        "User-Agent":
-          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-        ...(referer ? { Referer: referer } : {}),
-      },
-      signal: controller.signal,
-      agent: proxyAgent,
-    }
-
-    const req = requestFn(options, (res: IncomingMessage) => {
+  return new Promise<FetchResult | string>((resolve, reject) => {
+    const req = (isHttps ? httpsRequest : httpRequest)(options, (res: IncomingMessage) => {
       const statusCode = res.statusCode ?? 0
 
-      // Handle redirects (up to MAX_REDIRECTS)
       if (statusCode >= 300 && statusCode < 400 && res.headers.location) {
-        clearTimeout(timer)
-        const redirectUrl = new URL(res.headers.location, url).href
-        if (redirectCount >= MAX_REDIRECTS) {
-          reject(new Error(`Too many redirects for ${url}`))
-          return
-        }
-        // Consume the response body to free memory, then follow redirect
+        // Consume the response body so the connection can be used again.
         res.resume()
-        fetchWithTimeout(redirectUrl, timeout, referer, maxSize, redirectCount + 1).then(
-          resolve,
-          reject
-        )
+        try {
+          resolve(new URL(res.headers.location, url).href)
+        } catch (error) {
+          reject(error)
+        }
         return
+      }
+
+      const refuseSize = (size: number, limit: number) => {
+        reject(new SizeLimitError(size, limit))
+        req.destroy()
       }
 
       // Check Content-Length header before reading
       if (maxSize && maxSize > 0) {
-        const cl = res.headers["content-length"]
-        if (cl) {
-          const size = parseInt(Array.isArray(cl) ? cl[0] : cl, 10)
-          if (!isNaN(size) && size > maxSize) {
-            clearTimeout(timer)
-            res.resume() // drain to prevent memory leak
-            reject(new SizeLimitError(size, maxSize))
-            return
-          }
+        const size = parseInt(headerValue(res.headers["content-length"]), 10)
+        if (!isNaN(size) && size > maxSize) {
+          refuseSize(size, maxSize)
+          return
         }
       }
 
@@ -172,17 +184,13 @@ export async function fetchWithTimeout(
       res.on("data", (chunk: Buffer) => {
         totalLength += chunk.length
         if (maxSize && maxSize > 0 && totalLength > maxSize) {
-          clearTimeout(timer)
-          controller.abort()
-          req.destroy()
-          reject(new SizeLimitError(totalLength, maxSize))
+          refuseSize(totalLength, maxSize)
           return
         }
         chunks.push(chunk)
       })
 
       res.on("end", () => {
-        clearTimeout(timer)
         const buffer = Buffer.concat(chunks)
         const contentType = headerValue(res.headers["content-type"]) || mimeFromExt(url)
 
@@ -195,21 +203,10 @@ export async function fetchWithTimeout(
         })
       })
 
-      res.on("error", (err: Error) => {
-        clearTimeout(timer)
-        reject(err)
-      })
+      res.on("error", reject)
     })
 
-    req.on("error", (err: Error) => {
-      clearTimeout(timer)
-      if (err.name === "AbortError" || (err as any).code === "ABORT_ERR") {
-        reject(new Error(`Timeout after ${timeout}ms`))
-      } else {
-        reject(err)
-      }
-    })
-
+    req.on("error", reject)
     req.end()
   })
 }

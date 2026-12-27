@@ -30,8 +30,10 @@ export function installEnvProxy(
   ).setGlobalProxyFromEnv ?? null,
   warn: (message: string) => void = (message) => process.stderr.write(`${message}\n`)
 ): "proxy" | "direct" | "dead-end" | "unproxied" {
-  const proxied = Boolean(env.HTTPS_PROXY || env.https_proxy || env.HTTP_PROXY || env.http_proxy)
-  if (!proxied) return "direct"
+  const all = env.ALL_PROXY || env.all_proxy
+  const httpsProxy = env.HTTPS_PROXY || env.https_proxy || all
+  const httpProxy = env.HTTP_PROXY || env.http_proxy || all
+  if (!httpsProxy && !httpProxy) return "direct"
   if (!setGlobalProxyFromEnv) {
     // Node before 24.5 has no global proxy; the host requires Node 26.
     warn(
@@ -40,7 +42,8 @@ export function installEnvProxy(
     return "unproxied"
   }
   try {
-    setGlobalProxyFromEnv(env)
+    // Node reads no ALL_PROXY of its own.
+    setGlobalProxyFromEnv(all ? { ...env, HTTPS_PROXY: httpsProxy, HTTP_PROXY: httpProxy } : env)
     return "proxy"
   } catch (error) {
     warn(

@@ -111,6 +111,11 @@ test.each(["config", "auth", "run", "worker", "sessions-of-the-api"])(
   }
 )
 
+test("x chooses its own proxy, so an unusable inherited one cannot stop it", async () => {
+  await expect(boot("x", "claude", "--proxy", "off")).resolves.toBe(0)
+  expect(mockOrder).toEqual(["runtime", "main", "stop"])
+})
+
 test("catches and exits 1 when the built-in hook runner rejects instead of leaving an unhandled rejection", async () => {
   jest.resetModules()
   const argv = process.argv

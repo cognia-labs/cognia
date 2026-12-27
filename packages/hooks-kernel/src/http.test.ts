@@ -10,7 +10,6 @@ import path from "node:path"
 
 import { HOOK_PII_BLOCK_REASON } from "./outbound"
 import {
-  hookProxyBypassed,
   hookUrlRefusal,
   interpolateHookHeaders,
   isLoopbackHookHost,
@@ -619,9 +618,9 @@ describe("resolveHookProxyRoute", () => {
     for (const noProxy of [".corp.example", "api.hooks.corp.example", "*", "other, .example"]) {
       expect(resolveHookProxyRoute(target, { ...proxied, NO_PROXY: noProxy }).kind).toBe("direct")
     }
-    expect(resolveHookProxyRoute(target, { ...proxied, no_proxy: "corp.example" }).kind).toBe(
-      "connect"
-    )
+    // The Host's own list names one host; NO_PROXY by convention a whole domain.
+    const exact = { ...proxied, no_proxy: "corp.example", COGNIA_NO_PROXY_EXACT: "1" }
+    expect(resolveHookProxyRoute(target, exact).kind).toBe("connect")
     expect(
       resolveHookProxyRoute(new URL("https://93.184.215.14/x"), {
         ...proxied,
@@ -638,6 +637,5 @@ describe("resolveHookProxyRoute", () => {
       kind: "invalid",
       reason: "HTTP hook proxy URL is invalid",
     })
-    expect(hookProxyBypassed("[::1]", "::1")).toBe(true)
   })
 })

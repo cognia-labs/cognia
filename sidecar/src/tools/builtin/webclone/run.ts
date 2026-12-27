@@ -238,10 +238,12 @@ const WEBCLONE_SAFE_ENV_PREFIXES = [
   "NODE_EXTRA_CA_CERTS",
   "HTTP_PROXY",
   "HTTPS_PROXY",
+  "ALL_PROXY",
   "NO_PROXY",
   "COGNIA_NO_PROXY_EXACT",
   "http_proxy",
   "https_proxy",
+  "all_proxy",
   "no_proxy",
 ]
 

@@ -18,7 +18,11 @@ import { URL } from "node:url"
 
 import { openProxyLedger, type ProxyAttempt } from "../proxy-ledger"
 import { shouldBypass } from "@/lib/network/proxy-config"
-import { createTunnelAgent, formatAuthority, type ProxyEndpoint } from "./egress-tunnel"
+import {
+  createTunnelAgent,
+  formatAuthority,
+  type ProxyEndpoint,
+} from "@cognia/network-guard/proxy-tunnel"
 
 // ────────────────────────────────────────────────────────────────────────────
 // Types

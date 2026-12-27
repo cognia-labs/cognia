@@ -77,9 +77,9 @@ async function boot(): Promise<number> {
   // as a process failure to the supervisor.
   installClosedPipeHandler(process)
   const argv = process.argv.slice(2)
-  const { commandNeeds } = await import("./command-needs")
+  const { commandNeeds, followsEnvironmentProxy } = await import("./command-needs")
   const needs = commandNeeds(argv, Boolean(process.stdout.isTTY && process.stdin.isTTY))
-  if (needs !== "nothing") {
+  if (needs !== "nothing" && followsEnvironmentProxy(argv)) {
     const { installProcessProxy } = await import("../runtime/process-proxy")
     await installProcessProxy()
   }

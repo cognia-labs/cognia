@@ -21,6 +21,23 @@ const SELF_PREPARED_COMMANDS = new Set([
   "worker",
 ])
 
+/** Commands that choose the proxy for their own requests, from their flags and config. */
+const OWN_PROXY_COMMANDS = new Set(["x"])
+
+/**
+ * Whether the entry follows the environment's proxy for this command line. Not
+ * for a command that chooses: `x --proxy off` must work although the inherited
+ * value is one that nothing could use.
+ */
+export function followsEnvironmentProxy(argv: readonly string[]): boolean {
+  try {
+    const { command } = parseArgv([...argv])
+    return command === undefined || !OWN_PROXY_COMMANDS.has(command)
+  } catch {
+    return true
+  }
+}
+
 /**
  * What the entry prepares before a command line runs:
  *

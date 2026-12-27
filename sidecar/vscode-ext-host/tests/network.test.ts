@@ -34,6 +34,16 @@ test("a proxy configured: it is installed for every client", () => {
   assert.deepEqual(calls, [env])
 })
 
+test("ALL_PROXY alone is a proxy too, for the schemes without one of their own", () => {
+  const { calls, set } = recorder()
+  const env = { ALL_PROXY: "http://all:1", HTTPS_PROXY: "http://tls:2" }
+  assert.equal(
+    installEnvProxy(env, set, () => {}),
+    "proxy"
+  )
+  assert.deepEqual(calls, [{ ...env, HTTP_PROXY: "http://all:1" }])
+})
+
 test("unusable proxy settings send traffic nowhere rather than straight out", () => {
   const { calls, set } = recorder({ throwsFor: "not a url" })
   const warnings: any[] = []

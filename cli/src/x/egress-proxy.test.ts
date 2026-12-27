@@ -9,6 +9,7 @@ import {
   PROXY_ENV_NAMES,
   childProxyEnv,
   describeEgressProxy,
+  ownProxyPolicy,
   resolveEgressProxy,
   routesThroughProxy,
 } from "./egress-proxy"
@@ -49,6 +50,19 @@ describe("resolveEgressProxy", () => {
       endpoint: { protocol: "socks5", host: "127.0.0.1", port: 1080 },
     })
     expect(plan.bypass).toEqual([...LOOPBACK_BYPASS, ".corp.internal", "10.0.0.0/8"])
+  })
+
+  it("reads NO_PROXY by its convention, and the Host's own list as it stands", () => {
+    const env = { HTTPS_PROXY: "http://p:1", NO_PROXY: "corp.test 10.0.0.0/8,api.test:8443" }
+    const conventional = resolveEgressProxy({ env })
+    expect(routesThroughProxy(conventional, "https://git.corp.test/")).toBe(false)
+    expect(routesThroughProxy(conventional, "https://10.1.2.3/")).toBe(false)
+    expect(routesThroughProxy(conventional, "https://api.test:8443/")).toBe(false)
+    expect(routesThroughProxy(conventional, "https://api.test/")).toBe(true)
+
+    const exact = resolveEgressProxy({ env: { ...env, COGNIA_NO_PROXY_EXACT: "1" } })
+    expect(routesThroughProxy(exact, "https://corp.test/")).toBe(false)
+    expect(routesThroughProxy(exact, "https://git.corp.test/")).toBe(true)
   })
 
   it("turns the proxy off with the literal `off`, even when the environment has one", () => {
@@ -105,6 +119,8 @@ describe("childProxyEnv", () => {
     for (const name of NO_PROXY_ENV_NAMES) {
       expect(env.set[name]).toBe("localhost,127.0.0.1,::1,gateway.lan")
     }
+    // A Cognia process the agent starts reads the list as it stands.
+    expect(env.set.COGNIA_NO_PROXY_EXACT).toBe("1")
     expect(env.unset).toEqual([])
   })
 
@@ -120,6 +136,17 @@ describe("childProxyEnv", () => {
 
   it("leaves the environment alone when nothing is configured", () => {
     expect(childProxyEnv(resolveEgressProxy({ env: {} }), GATEWAY)).toEqual({ set: {}, unset: [] })
+  })
+})
+
+describe("ownProxyPolicy", () => {
+  it("names the endpoint the way the dispatcher takes it and keeps the gateway direct", () => {
+    const plan = resolveEgressProxy({ flag: "socks5h://u:p@p:1080", env: {} })
+    const policy = ownProxyPolicy(plan, "https://gateway.lan:47823")!
+    expect(policy.httpsProxy).toBe("socks5://u:p@p:1080")
+    expect(policy.bypasses(new URL("https://gateway.lan:47823"))).toBe(true)
+    expect(policy.bypasses(new URL("https://api.example.com"))).toBe(false)
+    expect(ownProxyPolicy(resolveEgressProxy({ flag: "off", env: {} }), GATEWAY)).toBeNull()
   })
 })
 

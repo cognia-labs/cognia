@@ -34,6 +34,7 @@ import {
   GatewayUnavailableError,
   RemoteGatewayRefusedError,
   connectGateway,
+  resolveGatewayUrl,
   type GatewayConnection,
 } from "../x/gateway-connect"
 import { launchAgent } from "../x/agent-launcher"
@@ -42,6 +43,7 @@ import {
   EgressProxyError,
   childProxyEnv,
   describeEgressProxy,
+  ownProxyPolicy,
   resolveEgressProxy,
   type EgressProxyPlan,
 } from "../x/egress-proxy"
@@ -49,6 +51,7 @@ import { LaunchProfileError, describeLaunchHome, resolveLaunchHome } from "../x/
 import type { TicketMintRequest } from "../x/mint-ticket"
 import type { ProxyConfig } from "../x/proxy-server"
 import type { ExternalBackendConfig, ResolvedConfig } from "../config/schema"
+import { routeProcessFetch } from "../runtime/process-proxy"
 
 // ────────────────────────────────────────────────────────────────────────────
 // Types
@@ -63,6 +66,8 @@ export interface XCommandDeps {
   launch?: typeof launchAgent
   persistModel?: typeof setAgentBackendModel
   launchHome?: typeof resolveLaunchHome
+  /** Applies the egress plan to this process's own requests. */
+  routeOwnFetch?: typeof routeProcessFetch
   /** Process environment (tests substitute a clean one). */
   env?: Record<string, string | undefined>
 }
@@ -85,11 +90,13 @@ Flags:
                             config remembers one
   --gateway <url>           Route through this gateway listener instead of the
                             default (loopback unless --allow-remote-gateway)
-  --proxy <url|off>         Egress proxy for the upstream hop and the agent's
-                            own traffic: http://, https://, socks5://, socks5h://
+  --proxy <url|off>         Egress proxy for the local proxy's upstream hop and
+                            the agent's own traffic: http://, https://, socks5://, socks5h://
                             with optional user:pass@. "off" ignores an inherited
                             HTTPS_PROXY. Loopback and the gateway never go
-                            through it.
+                            through it. Behind a running gateway it covers the
+                            agent's own traffic only: the gateway sends the model
+                            requests with its own settings.
   --proxy-bypass <a,b>      Extra hosts, .suffixes or CIDRs that dial direct
   --profile <name>          Isolated agent home to use (default "default");
                             each profile is a separate instance with its own
@@ -228,24 +235,9 @@ export async function xCommand(args: ParsedArgs, deps: XCommandDeps = {}): Promi
     return 2
   }
 
-  // Resolve model
-  const modelFlag = stringFlag(args, "model")
-  const remembered = config.agentBackends?.[agent]?.model
-  const model =
-    modelFlag ||
-    (await (deps.selectModel ?? selectModel)(agent, offeredModels(agent, config), remembered))
-  if (!model) {
-    out.error(
-      `\x1b[31m✗\x1b[0m No model chosen for ${agent}.\n` +
-        `  Pass \x1b[33m--model <id>\x1b[0m, or run this once in a terminal to choose one.\n`
-    )
-    return 2
-  }
-
-  out.write(`\x1b[36m→\x1b[0m Model: ${model}\n`)
-
-  // Egress proxy: decided once, before anything dials out. Both the local
-  // proxy's upstream hop and the agent's own traffic follow this plan.
+  // Egress proxy: decided once, before anything dials out. This process's own
+  // requests, the local proxy's upstream hop and the agent's own traffic follow
+  // this plan.
   const env = deps.env ?? process.env
   const backend: ExternalBackendConfig | undefined = config.agentBackends?.[agent]
   let egress: EgressProxyPlan
@@ -264,13 +256,32 @@ export async function xCommand(args: ParsedArgs, deps: XCommandDeps = {}): Promi
     }
     throw err
   }
-  out.write(`\x1b[36m→\x1b[0m Egress proxy: ${describeEgressProxy(egress)}\n`)
+  const gatewayUrl = stringFlag(args, "gateway") ?? backend?.gateway
+  if (egress.kind === "proxy" || egress.reason !== "unset") {
+    const baseUrl = resolveGatewayUrl({ env, ...(gatewayUrl ? { gatewayUrl } : {}) })
+    await (deps.routeOwnFetch ?? routeProcessFetch)(ownProxyPolicy(egress, baseUrl))
+  }
+
+  // Resolve model
+  const modelFlag = stringFlag(args, "model")
+  const remembered = config.agentBackends?.[agent]?.model
+  const model =
+    modelFlag ||
+    (await (deps.selectModel ?? selectModel)(agent, offeredModels(agent, config), remembered))
+  if (!model) {
+    out.error(
+      `\x1b[31m✗\x1b[0m No model chosen for ${agent}.\n` +
+        `  Pass \x1b[33m--model <id>\x1b[0m, or run this once in a terminal to choose one.\n`
+    )
+    return 2
+  }
+
+  out.write(`\x1b[36m→\x1b[0m Model: ${model}\n`)
 
   // Connect to gateway. The upstream provider keys are only materialized if
   // the local proxy actually starts: the gateway path never sees them.
   const verbose = boolFlag(args, "verbose")
   const connect = deps.connect ?? connectGateway
-  const gatewayUrl = stringFlag(args, "gateway") ?? backend?.gateway
   let builtProxyConfig: ReturnType<typeof buildProxyConfig> | undefined
   const getProxyConfig = () => {
     if (!builtProxyConfig) {
@@ -317,6 +328,15 @@ export async function xCommand(args: ParsedArgs, deps: XCommandDeps = {}): Promi
   }
 
   out.write(`\x1b[36m→\x1b[0m Connected via ${MODE_LABELS[gateway.mode]} (${gateway.baseUrl})\n`)
+  // Only the local proxy sends the model requests by this launch's plan. Behind
+  // a gateway they leave from its Host, whose settings are not known here.
+  const route = describeEgressProxy(egress)
+  if (gateway.mode === "node-proxy") {
+    out.write(`\x1b[36m→\x1b[0m Egress proxy: ${route}\n`)
+  } else {
+    out.write(`\x1b[36m→\x1b[0m Model requests: sent by the gateway, with its own proxy settings\n`)
+    out.write(`\x1b[36m→\x1b[0m Agent's own traffic: ${route}\n`)
+  }
 
   // The agent's home: an isolated profile unless the user opts into their
   // own directory. Resolved after the gateway so a Codex profile's

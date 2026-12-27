@@ -1,7 +1,8 @@
 import { defineConfig } from "tsup"
 
-// @cognia/network-guard is a pure classifier: no fetch, no DNS, no Node
-// built-ins, no Dexie, no Tauri. It runs unchanged in the renderer (the
+// @cognia/network-guard's main entry is a pure classifier: no fetch, no DNS, no
+// Node built-ins, no Dexie, no Tauri. (`proxy-tunnel` is a Node-only entry of its
+// own, for the CLI and the web page fetcher.) The classifier runs unchanged in the renderer (the
 // `web_fetch` gate and the connector inbound-media floor) and in Node (the
 // isolated `sidecar/webclone` child process), which is the whole reason those
 // three call sites cannot disagree about what counts as a private target.
