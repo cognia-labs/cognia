@@ -1352,6 +1352,7 @@ export async function maybeHandleControlCommand(
         arg,
         event,
         characterId: override?.characterId ?? resolved.characterId,
+        ...(active ? { session: active } : {}),
         reply,
         scheduler: deps.scheduler,
         renderTasks: vendor?.commands?.renderTasks,

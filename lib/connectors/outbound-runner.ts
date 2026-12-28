@@ -2414,7 +2414,10 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
                   await db.outboundQueue.update(job.id, { deliveredParts, updatedAt: clock() })
                 })
                 if (part.id)
-                  await recordDeliveredMessage(adapterId, conversationKey, part.id, part.chatId)
+                  await recordDeliveredMessage(adapterId, conversationKey, part.id, {
+                    platformChatId: part.chatId,
+                    sessionId: job.aiReply?.sessionId,
+                  })
               },
             })
           }
@@ -2670,7 +2673,7 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
         )
       // Delivered-message ledger (exact `reply-to-bot` rule): only a REAL
       // platform id counts. Best-effort, never throws.
-      await recordDelivery(adapterId, conversationKey, result)
+      await recordDelivery(adapterId, conversationKey, result, job.aiReply?.sessionId)
       try {
         opts.onDelivered?.(conversationKey)
       } catch {
@@ -2709,7 +2712,7 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
       if (narrowed || job.personalDeliveryNotice)
         await sendPersonalNotice(false).catch(() => undefined)
       const err = result.error!
-      await recordDelivery(adapterId, conversationKey, result)
+      await recordDelivery(adapterId, conversationKey, result, job.aiReply?.sessionId)
       void trackEvent("connector.message.sent", {
         adapterId,
         platform: adapter.meta.type,
@@ -2891,7 +2894,9 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
         const messageId = answer.messageIds.at(-1)
         if (!(await resolveUnknownDelivery(job.id, "delivered", messageId))) continue
         for (const id of answer.messageIds)
-          await recordDeliveredMessage(job.adapterId, job.conversationKey, id)
+          await recordDeliveredMessage(job.adapterId, job.conversationKey, id, {
+            sessionId: job.aiReply?.sessionId,
+          })
         opts.onDelivered?.(job.conversationKey)
       } catch (err) {
         if (opts.signal.aborted) return

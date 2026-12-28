@@ -121,6 +121,7 @@ describe("agent scheduler handlers", () => {
     const port = deps()
     port.getSession.mockResolvedValue({
       id: "session-1",
+      projectId: "p-1",
       characterId: "char-1",
       platformBinding: { adapterId: "bot-1", conversationKey: "telegram:bot-1:chat" },
     })
@@ -134,6 +135,8 @@ describe("agent scheduler handlers", () => {
         payload: expect.objectContaining({
           adapterId: "bot-1",
           conversationKey: "telegram:bot-1:chat",
+          sessionId: "session-1",
+          projectId: "p-1",
           characterId: "char-1",
         }),
       })

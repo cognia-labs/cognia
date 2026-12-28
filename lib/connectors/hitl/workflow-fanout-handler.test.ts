@@ -3,6 +3,10 @@ import { createDbTestFixture } from "@/lib/db/test-fixture"
 import { recordCallbackBinding } from "@/lib/connectors/adapters/_shared/a2ui-mapper"
 import { enqueueGoverned } from "@/lib/connectors/delivery-gateway"
 import { consumeCallbackBindingAtomically } from "@/lib/connectors/callback-authorization"
+import {
+  deleteFanoutSubscription,
+  setSubscriptionEnabled,
+} from "@/lib/db/workflow-fanout-subscriptions"
 import { recoverPendingWorkflowApprovals } from "./workflow-approval-handler"
 import { handleWorkflowFanoutCallback } from "./workflow-fanout-handler"
 
@@ -197,6 +201,57 @@ describe("handleWorkflowFanoutCallback", () => {
         (row) => row.request.editTargetMessageId === "card"
       )
     ).toHaveLength(1)
+  })
+
+  describe("an approval whose confirmation could not be sent", () => {
+    const subscribe = async () => {
+      const { adapterId, conversationKey } = await seedBindingPair()
+      const binding = (await getDb()
+        .connectorCallbackBindings.where("[adapterId+actionId]")
+        .equals([adapterId, "wffanoutapp:abc"])
+        .first())!
+      jest.mocked(enqueueGoverned).mockRejectedValueOnce(new Error("offline"))
+      await expect(
+        handleWorkflowFanoutCallback({
+          binding,
+          adapterId,
+          conversationKey,
+          platform: "lark",
+          cancelled: false,
+          authorizationMode: "audit",
+        })
+      ).rejects.toThrow("offline")
+      const [subscription] = await getDb().workflowFanoutSubscriptions.toArray()
+      return { id: subscription!.id, binding }
+    }
+    const confirmations = async () =>
+      (await getDb().outboundQueue.toArray()).filter((job) =>
+        job.idempotencyKey.startsWith("wf-fanout-ok:")
+      ).length
+    const settled = async (id: string) =>
+      (await getDb().connectorCallbackBindings.get(id))?.workflowDispatch?.status
+
+    it("has subscribed, and only the confirmation is repeated", async () => {
+      const { id, binding } = await subscribe()
+      const before = await getDb().workflowFanoutSubscriptions.get(id)
+      await recoverPendingWorkflowApprovals({ ownsAdapter: () => true })
+      await recoverPendingWorkflowApprovals({ ownsAdapter: () => true })
+      expect(await getDb().workflowFanoutSubscriptions.get(id)).toEqual(before)
+      expect(await confirmations()).toBe(1)
+      expect(await settled(binding.id)).toBe("settled")
+    })
+
+    it.each([
+      ["switched off", (id: string) => setSubscriptionEnabled(id, false), false],
+      ["deleted", (id: string) => deleteFanoutSubscription(id), undefined],
+    ])("does not bring back a subscription %s since", async (_, change, enabled) => {
+      const { id, binding } = await subscribe()
+      await change(id)
+      await recoverPendingWorkflowApprovals({ ownsAdapter: () => true })
+      expect((await getDb().workflowFanoutSubscriptions.get(id))?.enabled).toBe(enabled)
+      expect(await confirmations()).toBe(0)
+      expect(await settled(binding.id)).toBe("settled")
+    })
   })
 
   it("recovers a consumed fan-out approval after a crash before subscription write (A08)", async () => {

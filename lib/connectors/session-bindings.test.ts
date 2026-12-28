@@ -6,6 +6,7 @@
 import {
   migrateLegacyConversationListState,
   resolveConversationLinkSession,
+  findOriginSession,
   findSessionByConversationKey,
   listSessionsByConversationKey,
   listSessionsByConversationChat,
@@ -49,6 +50,66 @@ function imSession(id: string, updatedAt: number, key = KEY): ChatSession {
     updatedAt,
   }
 }
+
+describe("findOriginSession", () => {
+  const inProject = (id: string, updatedAt: number, projectId?: string) => ({
+    ...imSession(id, updatedAt),
+    ...(projectId ? { projectId } : {}),
+  })
+  const switchTo = (activeSessionId: string) =>
+    getDb().conversationOverrides.put({
+      id: "ov",
+      conversationKey: KEY,
+      sessionId: activeSessionId,
+      activeSessionId,
+      createdAt: 1,
+      updatedAt: 1,
+    } as never)
+
+  it("stays in the chat the work was started from after a switch", async () => {
+    await getDb().sessions.bulkPut([inProject("a", 1, "pa"), inProject("b", 9, "pb")])
+    await switchTo("b")
+    const origin = { sessionId: "a", projectId: "pa" }
+    expect((await findOriginSession(KEY, origin))?.id).toBe("a")
+    expect((await findOriginSession(KEY))?.id).toBe("b")
+  })
+
+  it("goes on in the current chat once its own is deleted, but not in another project", async () => {
+    await getDb().sessions.bulkPut([inProject("b", 1, "pa"), inProject("c", 9, "pb")])
+    await switchTo("b")
+    const gone = { sessionId: "gone", projectId: "pa" as string | null }
+    expect((await findOriginSession(KEY, gone))?.id).toBe("b")
+    await switchTo("c")
+    expect(await findOriginSession(KEY, gone)).toBeUndefined()
+    expect(await findOriginSession(KEY, { ...gone, projectId: null })).toBeUndefined()
+    // A card's project is not recorded, so the current chat takes it.
+    expect((await findOriginSession(KEY, { sessionId: "gone" }))?.id).toBe("c")
+  })
+
+  it("does not follow a chat of another conversation", async () => {
+    await getDb().sessions.bulkPut([
+      imSession("mine", 1),
+      imSession("theirs", 9, "telegram:tg-1:7"),
+    ])
+    expect((await findOriginSession(KEY, { sessionId: "theirs" }))?.id).toBe("mine")
+  })
+})
+
+describe("findSessionByConversationKey after a switch", () => {
+  it("is the chosen chat, not the one updated last", async () => {
+    await getDb().sessions.bulkPut([imSession("chosen", 1), imSession("busier", 9)])
+    expect((await findSessionByConversationKey(KEY))?.id).toBe("busier")
+    await getDb().conversationOverrides.put({
+      id: "ov",
+      conversationKey: KEY,
+      sessionId: "chosen",
+      activeSessionId: "chosen",
+      createdAt: 1,
+      updatedAt: 1,
+    } as never)
+    expect((await findSessionByConversationKey(KEY))?.id).toBe("chosen")
+  })
+})
 
 function makeEvent(): NormalizedInboundEvent {
   return {

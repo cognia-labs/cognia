@@ -155,12 +155,14 @@ const mockJob = {
   sourceMessageId: "m",
   event: { plainText: "secret" },
 }
+let mockHandOffs: unknown[] = []
+const mockDecideHandOff = jest.fn(async (..._args: unknown[]) => true)
 const mockRetry = jest.fn(async () => true)
 const mockResume = jest.fn(async () => ({}))
 jest.mock("@/lib/db/schema", () => ({
   getDb: () => ({
+    workflows: { bulkGet: async () => [{ name: "Ticket" }] },
     connectorInboundJobs: {
-      get: async () => mockJob,
       where: () => ({
         equals: (key: string) => ({
           toArray: async () => (key === "recovery_required" ? [mockJob] : []),
@@ -174,6 +176,8 @@ jest.mock("@/lib/db/connector-inbound-jobs", () => ({
   conversationInboundJobs: (key: string, status: string) => ({
     toArray: async () => (key === "room" && status === "recovery_required" ? [mockJob] : []),
   }),
+  listFailedWorkflowHandOffs: async () => mockHandOffs,
+  decideFailedWorkflowHandOff: (...args: unknown[]) => mockDecideHandOff(...args),
   retryConnectorInboundJobFromStart: (...args: unknown[]) => mockRetry(...(args as [])),
   dismissConnectorInboundJobRecovery: (...args: unknown[]) => mockDismiss(...args),
 }))
@@ -214,6 +218,44 @@ it("discloses only the recovery summary and resolves a confirmed current job on 
   })
   expect(mockResume).toHaveBeenCalledTimes(1)
   expect(mockResume).toHaveBeenCalledWith("job")
+})
+
+it("lists and settles workflows a message could not start, bound to the failure seen", async () => {
+  const read = hostWriteCommands.connector_inbound_recovery_get!
+  const resolve = hostWriteCommands.connector_inbound_recovery_resolve!
+  mockHandOffs = [
+    {
+      ...mockJob,
+      automationFanOut: { state: "failed", failedAt: 5, failedWorkflows: { "wf:n": "wf" } },
+    },
+  ]
+  try {
+    const { jobs } = (await read({ conversationKey: "room" }, context)) as { jobs: unknown[] }
+    expect(jobs).toHaveLength(2)
+    expect(jobs[1]).toMatchObject({ id: "workflows:job", updatedAt: 5, workflows: ["Ticket"] })
+    const args = {
+      id: "workflows:job",
+      action: "dismiss",
+      conversationKey: "room",
+      updatedAt: 5,
+      callerDeviceId: "phone",
+    }
+    await expect(resolve({ ...args, updatedAt: 4 }, context)).resolves.toMatchObject({
+      changed: false,
+    })
+    await expect(resolve({ ...args, conversationKey: "else" }, context)).resolves.toMatchObject({
+      changed: false,
+    })
+    expect(mockDecideHandOff).not.toHaveBeenCalled()
+    await expect(resolve(args, context)).resolves.toEqual({ changed: true })
+    expect(mockDecideHandOff).toHaveBeenCalledWith("job", "dismiss", {
+      failedAt: 5,
+      audit: { callerDeviceId: "phone" },
+    })
+    expect(mockDismiss).not.toHaveBeenCalled()
+  } finally {
+    mockHandOffs = []
+  }
 })
 
 it("answers a refused continuation with its reason and runs nothing", async () => {

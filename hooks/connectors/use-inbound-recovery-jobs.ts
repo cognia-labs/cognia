@@ -14,15 +14,14 @@ import { useEffect, useReducer } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import {
+  listInboundRecoveryJobs,
   onRemoteRecoveryResolved,
-  toInboundRecoveryJob,
   type InboundRecoveryJob,
 } from "@/lib/connectors/inbound-recovery"
 import { useInboxWriteReadiness } from "@/lib/connectors/inbox-writes/use-inbox-write-route"
 import { transport } from "@/lib/tauri/transport-instance"
 import { useLiveQuery } from "dexie-react-hooks"
 import { useActiveDatabaseEpoch } from "@/hooks/db/use-active-database-epoch"
-import { conversationInboundJobs } from "@/lib/db/connector-inbound-jobs"
 
 const NO_RECOVERY_JOBS: InboundRecoveryJob[] = []
 
@@ -60,8 +59,7 @@ export function useInboundRecoveryJobs(conversationKey = ""): InboundRecoveryJob
         })
       return { epoch: dbEpoch, conversationKey, rows: jobs, remote }
     }
-    const rows = await conversationInboundJobs(conversationKey, "recovery_required").toArray()
-    return { epoch: dbEpoch, conversationKey, rows: rows.map(toInboundRecoveryJob) }
+    return { epoch: dbEpoch, conversationKey, rows: await listInboundRecoveryJobs(conversationKey) }
   }, [conversationKey, dbEpoch, remote, revision, canRead])
   return canRead &&
     result &&

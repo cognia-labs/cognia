@@ -38,7 +38,10 @@ const mockEffects = jest.fn(
 )
 const mockResume = jest.fn(async () => ({ resumed: 1, recoveryRequired: 0 }))
 
+const mockDecide = jest.fn(async (_id: string, _action: string, _options: object) => true)
 jest.mock("@/lib/db/connector-inbound-jobs", () => ({
+  decideFailedWorkflowHandOff: (id: string, action: string, options: object) =>
+    mockDecide(id, action, options),
   retryConnectorInboundJobFromStart: (id: string, options: { confirmed: boolean }) =>
     mockRetry(id, options),
   dismissConnectorInboundJobRecovery: (id: string, options: { expectedUpdatedAt: number }) =>
@@ -50,7 +53,10 @@ jest.mock("@/lib/ai/agent/recovery/reconcile-crashed-runs", () => ({
   resumeCrashedAgentRun: (id: string) => mockContinue(id),
 }))
 jest.mock("@/lib/connectors/bus", () => ({
-  getBus: () => ({ resumeInboundJob: mockResume }),
+  getBus: () => ({
+    resumeInboundJob: mockResume,
+    resumeAutomationFanOuts: async () => undefined,
+  }),
 }))
 
 import en from "@/i18n/messages/en/inbox.json"
@@ -131,6 +137,47 @@ describe("InboundRecoveryNotice", () => {
     expect(
       screen.getByText("A result for a member who has left: that chat or member is no longer there")
     ).toBeVisible()
+  })
+
+  describe("a workflow that did not get the message", () => {
+    const workflowJob = () =>
+      job({
+        id: "workflows:job-1",
+        recoveryReason: "workflow_start_failed",
+        executionRunId: undefined,
+        workflows: ["File a ticket"],
+      })
+    const line =
+      "The workflow File a ticket did not get message om-1: it could not be started after several tries"
+
+    it("is started without a question: nothing is repeated", async () => {
+      render(<InboundRecoveryNotice jobs={[workflowJob()]} />)
+      expect(screen.getByText(line)).toBeVisible()
+      expect(screen.queryByRole("button", { name: "Continue safely" })).toBeNull()
+      expect(screen.queryByText(en.inboundRecovery.refusals["missing-run-id"])).toBeNull()
+      await userEvent.click(screen.getByRole("button", { name: "Start now" }))
+      await waitFor(() =>
+        expect(mockDecide).toHaveBeenCalledWith("job-1", "retry", { failedAt: 8 })
+      )
+      expect(screen.queryByRole("alertdialog")).toBeNull()
+      expect(mockRetry).not.toHaveBeenCalled()
+    })
+
+    it("is left out only once confirmed", async () => {
+      render(<InboundRecoveryNotice jobs={[workflowJob()]} />)
+      await userEvent.click(screen.getByRole("button", { name: "Don't start" }))
+      const dialog = await screen.findByRole("alertdialog", { name: "Leave this message out?" })
+      expect(within(dialog).getByText(line)).toBeVisible()
+      expect(mockDecide).not.toHaveBeenCalled()
+      // The run behind the message itself is not in question.
+      expect(mockEffects).not.toHaveBeenCalled()
+      await userEvent.click(within(dialog).getByRole("button", { name: "Don't start" }))
+      await waitFor(() =>
+        expect(mockDecide).toHaveBeenCalledWith("job-1", "dismiss", { failedAt: 8 })
+      )
+      expect(mockToastSuccess).toHaveBeenCalledWith(en.inboundRecovery.skipWorkflowsDone)
+      expect(mockDismiss).not.toHaveBeenCalled()
+    })
   })
 
   const openAbandon = async (user: ReturnType<typeof userEvent.setup>) => {

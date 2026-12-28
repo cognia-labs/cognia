@@ -147,22 +147,11 @@ See [AI and A2UI](./ai-and-a2ui) for how the generic handoff projects a callback
 
 ## Workflow Fan-out
 
-`fanOutWorkflowTriggers(event)` (`lib/connectors/bus.ts:525`) is the last step of a successful inbound run. It resolves every workflow subscribed to `trigger.connector.inbound` via `findMatchingWorkflows` and dispatches each one through `dispatchTrigger`, isolating per-workflow failures so one bad workflow never crashes the bus:
+Every message observers are owed is recorded with its inbound job (`automationFanOut`), and the hand-off runs from that record. `fanOutWorkflowTriggers` asks `findMatchingWorkflows` who subscribed to `trigger.connector.inbound` and starts each through `dispatchTrigger`.
 
-```ts
-// lib/connectors/bus.ts:538 — per-workflow isolation
-const dispatches = matches.map(async (m) => {
-  try {
-    await dispatchTrigger({
-      workflowId: m.workflowId,
-      kind: "trigger.connector.inbound",
-      payload: event,
-      originAt,
-      binding: { adapterId: event.adapterId, conversationKey: event.conversationKey },
-    })
-  } catch (err) { /* audit adapter.error workflow_dispatch_failed */ }
-})
-```
+- **Order.** One workflow gets a conversation's messages in the order they came. While a start is still owed for an earlier message, the later ones wait for that workflow. Other workflows and Bots go on.
+- **Failure.** A start that fails is audited as `workflow_dispatch_failed` and made again after 5 seconds, 30 seconds and 2 minutes.
+- **Giving up.** After the fourth failure the message becomes a to-do that names the workflow, with **Start now** and **Don't start**, and the messages behind it go through. A workflow started from the to-do runs after messages that already went.
 
 Fan-out runs for **every** non-dropped, non-blocked decision — even `draft-prepare` — because a workflow may legitimately react to a draft-mode message. It is suppressed for `decision === "drop"` (no StoredMessage to act on) and for blocked events (so it can't bypass the rate-limit gate indirectly). See [visual workflows](../visual-workflows) for the trigger-bridge side.
 

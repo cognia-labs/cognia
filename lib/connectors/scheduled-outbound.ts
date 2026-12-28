@@ -8,7 +8,7 @@
  *     Action:  Calls enqueueOutbound directly — no AI involved.
  *
  *   connection:scheduled:digest
- *     Payload: { adapterId, conversationKey, characterId, prompt }
+ *     Payload: { adapterId, conversationKey, characterId, prompt, sessionId?, projectId? }
  *     Action:  Drives a real AI turn via the full build-options pipeline:
  *              resolveSendOptions → safeSendPrompt (PII gate) →
  *              assistantReplyToSegments → enqueueOutbound. A2UI surfaces
@@ -66,7 +66,8 @@ import {
   resolveScheduledNoticeI18n,
 } from "@/lib/connectors/scheduled-notice-i18n"
 import { isLateDelivery } from "@/lib/scheduler/catchup-policy"
-import { findSessionByConversationKey } from "./runtime"
+import { findOriginSession, type SessionOrigin } from "./session-bindings"
+import { incompleteRunStop, withIncompleteNote } from "./ai-loop/incomplete-run"
 import { registerImElicitationContext } from "./hitl/im-elicitation-context"
 import { makeImPermissionResponder } from "./hitl/tool-approval"
 import {
@@ -121,6 +122,9 @@ interface ScheduledDigestPayload {
   conversationKey: string
   characterId: string
   prompt: string
+  /** The chat the schedule was made in, and its project (`null` for none). */
+  sessionId?: string
+  projectId?: string | null
 }
 
 // ---------------------------------------------------------------------------
@@ -144,7 +148,9 @@ function isScheduledDigestPayload(d: unknown): d is ScheduledDigestPayload {
     typeof p.adapterId === "string" &&
     typeof p.conversationKey === "string" &&
     typeof p.characterId === "string" &&
-    typeof p.prompt === "string"
+    typeof p.prompt === "string" &&
+    (p.sessionId === undefined || typeof p.sessionId === "string") &&
+    (p.projectId === undefined || p.projectId === null || typeof p.projectId === "string")
   )
 }
 
@@ -320,6 +326,8 @@ export interface RunDigestInput {
   deliveryTarget?: ConversationDeliveryTarget
   adapterId: string
   conversationKey: string
+  /** The chat this work was started from. Default: the one the conversation is working in. */
+  origin?: SessionOrigin
   /** Optional character override; falls back to session.characterId. */
   characterId?: string
   /** The user-visible prompt the assistant should respond to. */
@@ -345,14 +353,26 @@ export interface RunDigestInput {
   capabilityGrants?: AgentCapabilityGrantV1[]
   /** Cancels the turn (the scheduled execution's signal). */
   signal?: AbortSignal
+  /**
+   * Called once, right before the model runs: nothing has been done until then,
+   * and anything may have been from then on. A rejection stops the turn.
+   */
+  onStart?: () => Promise<void>
 }
 
 export interface RunDigestResult {
   success: boolean
   output?: Record<string, unknown>
   error?: string
-  /** `needs-approval` when a tool request went unapproved for want of an answer. */
-  terminalReason?: "needs-approval"
+  /**
+   * `needs-approval` when a tool request went unapproved for want of an answer;
+   * `turn-incomplete` when the turn stopped early and what it had was sent.
+   */
+  terminalReason?: "needs-approval" | "turn-incomplete"
+  /** `false` when another try would do the turn's work twice or end the same way. */
+  retryable?: false
+  /** Why nothing was done, for a caller that explains it to a person. */
+  refusal?: "session_missing" | "pii_blocked"
 }
 
 /** The digest turn's permission handling, built from its {@link DigestApprover}. */
@@ -468,7 +488,7 @@ export async function runConnectorDigestTurn(input: RunDigestInput): Promise<Run
   // a session because there is no inbound user event to seed conversation
   // context. If the session is missing the task fails loud so the
   // operator can repair the binding.
-  const session = await findSessionByConversationKey(conversationKey)
+  const session = await findOriginSession(conversationKey, input.origin)
   if (!session) {
     await appendAudit({
       adapterId,
@@ -478,7 +498,11 @@ export async function runConnectorDigestTurn(input: RunDigestInput): Promise<Run
       reason: "session_missing",
       message: `scheduler:digest: no ChatSession for ${conversationKey}`,
     })
-    return { success: false, error: `No ChatSession for ${conversationKey}` }
+    return {
+      success: false,
+      error: `No ChatSession for ${conversationKey}`,
+      refusal: "session_missing",
+    }
   }
 
   if (
@@ -574,6 +598,12 @@ export async function runConnectorDigestTurn(input: RunDigestInput): Promise<Run
   }
   if (sendOptions.suppressedReason) return suppressed(sendOptions.suppressedReason)
 
+  // A turn whose answer has nowhere to go must not run at all.
+  const deliveryTarget = input.deliveryTarget ?? session.platformBinding?.deliveryTarget
+  if (!deliveryTarget || deliveryTarget.address.adapterId !== adapterId) {
+    return { success: false, error: "Scheduled digest has no persisted delivery target" }
+  }
+
   // Nobody wants the rest of the turn once a person takes the conversation over
   // or the connection is turned off.
   const stopController = new AbortController()
@@ -598,9 +628,8 @@ export async function runConnectorDigestTurn(input: RunDigestInput): Promise<Run
   // explicit `conversation` actor scope. When the platform cannot be resolved
   // at all (no adapter row, malformed key) the card could never be addressed,
   // so the registration is skipped and the tool falls back to the desktop.
-  const digestDeliveryTarget = input.deliveryTarget ?? session.platformBinding?.deliveryTarget
   let elicitationPlatform: PlatformKind | undefined =
-    adapterRow?.type ?? digestDeliveryTarget?.address.platform
+    adapterRow?.type ?? deliveryTarget.address.platform
   if (!elicitationPlatform) {
     try {
       elicitationPlatform = parseConversationKey(conversationKey).platform
@@ -623,13 +652,10 @@ export async function runConnectorDigestTurn(input: RunDigestInput): Promise<Run
       // A card can only be answered where it can be addressed.
       ...(elicitationPlatform
         ? {
-            conversationRef: digestDeliveryTarget?.conversationRef ?? {
-              platform: elicitationPlatform,
-              adapterId,
-            },
+            conversationRef: deliveryTarget.conversationRef,
           }
         : {}),
-      ...(digestDeliveryTarget ? { deliveryTarget: digestDeliveryTarget } : {}),
+      deliveryTarget,
       ...(overrideRow?.approvalMode ? { approvalMode: overrideRow.approvalMode } : {}),
       signal: turnSignal,
     }
@@ -642,11 +668,8 @@ export async function runConnectorDigestTurn(input: RunDigestInput): Promise<Run
           : {}),
         adapterId,
         conversationKey,
-        conversationRef: digestDeliveryTarget?.conversationRef ?? {
-          platform: elicitationPlatform,
-          adapterId,
-        },
-        ...(digestDeliveryTarget ? { deliveryTarget: digestDeliveryTarget } : {}),
+        conversationRef: deliveryTarget.conversationRef,
+        deliveryTarget,
         actorScope: { mode: "conversation" },
         signal: elicitationController.signal,
       })
@@ -657,10 +680,7 @@ export async function runConnectorDigestTurn(input: RunDigestInput): Promise<Run
     personalContext,
     conversationKey,
     adapter: getBus().getAdapter(adapterId),
-    conversationRef: digestDeliveryTarget?.conversationRef ?? {
-      platform: "qq-official",
-      adapterId,
-    },
+    conversationRef: deliveryTarget.conversationRef,
     streamKey: `digest:${crypto.randomUUID()}`,
     signal: captureSignal,
     enabled: Boolean(
@@ -680,6 +700,7 @@ export async function runConnectorDigestTurn(input: RunDigestInput): Promise<Run
   )
   let captured: Awaited<ReturnType<DigestSendPromptFn>>
   try {
+    await input.onStart?.()
     captured = await injectedDigestSender(session.id, prompt, sendOptions, {
       adapterId,
       conversationKey,
@@ -712,7 +733,13 @@ export async function runConnectorDigestTurn(input: RunDigestInput): Promise<Run
       reason,
       message: msg,
     })
-    return { success: false, error: msg }
+    return {
+      success: false,
+      error: msg,
+      ...(err instanceof PiiGateBlocked
+        ? { refusal: "pii_blocked" as const, retryable: false as const }
+        : {}),
+    }
   } finally {
     unwatchReplyStop()
     await replyStream?.captured()
@@ -724,38 +751,61 @@ export async function runConnectorDigestTurn(input: RunDigestInput): Promise<Run
   }
   // The turn is over: close the run a parked request opened.
   await permissions.finish("completed")
-  // A request nobody approved: the reply (which says what is still pending) is
-  // delivered as usual, and the run is marked `needs_approval`.
-  const settle = (result: RunDigestResult): RunDigestResult =>
-    result.success && permissions.needsApproval()
-      ? {
-          success: false,
-          error: permissions.summary(),
-          terminalReason: "needs-approval",
-          output: {
-            ...result.output,
-            status: NEEDS_APPROVAL_STATUS,
-            needsApproval: [...permissions.denials()],
-          },
-        }
-      : result
+  const stop = incompleteRunStop(captured)
+  if (stop) {
+    await appendAudit({
+      adapterId,
+      kind: "adapter.error",
+      at: Date.now(),
+      conversationKey,
+      reason: "ai_run_stopped_incomplete",
+      message: stop.summary,
+      fields: {
+        scheduledTaskId: sourceTaskId,
+        resultSubtype: captured.resultSubtype,
+        stop: stop.reason,
+      },
+    }).catch(() => undefined)
+  }
+  // The reply is delivered as usual either way (it says what is still pending,
+  // or that it is not the whole answer), and the run is marked for what it is:
+  // waiting on a request nobody approved, or stopped before it was done.
+  const settle = (result: RunDigestResult): RunDigestResult => {
+    if (!result.success) return { ...result, retryable: false }
+    if (permissions.needsApproval())
+      return {
+        success: false,
+        error: permissions.summary(),
+        terminalReason: "needs-approval",
+        output: {
+          ...result.output,
+          status: NEEDS_APPROVAL_STATUS,
+          needsApproval: [...permissions.denials()],
+        },
+      }
+    if (stop)
+      return {
+        success: false,
+        error: stop.summary,
+        terminalReason: "turn-incomplete",
+        output: { ...result.output, partial: true, stop: stop.reason },
+      }
+    return result
+  }
 
   // ── Step 5: project text + A2UI surfaces into outbound segments ─────
-  const deliveryTarget = input.deliveryTarget ?? session.platformBinding?.deliveryTarget
-  if (!deliveryTarget || deliveryTarget.address.adapterId !== adapterId) {
-    return { success: false, error: "Scheduled digest has no persisted delivery target" }
-  }
   const platform = deliveryTarget.address.platform
   // A run that fired from a missed slot is labelled before projection, so the
   // note rides the same `text` segment every adapter already knows how to send
   // (rather than needing a per-platform surface). See `catchup-policy.ts` for
   // which task types can be late at all.
   const locale = appSettings?.language
+  const answer = withIncompleteNote(captured.text, stop)
   const deliveredText = lateForSlot
     ? `${resolveScheduledNoticeI18n(locale).lateDelivery(
         formatScheduledSlot(lateForSlot, locale)
-      )}\n\n${captured.text}`
-    : captured.text
+      )}\n\n${answer}`
+    : answer
   let outboundSegments: MessageSegment[] = assistantReplyToSegments({
     text: deliveredText,
     a2uiSurfaces: captured.a2uiSurfaces,
@@ -774,7 +824,7 @@ export async function runConnectorDigestTurn(input: RunDigestInput): Promise<Run
   // truth (it round-trips through `buildConversationKey`).
   if (input.signal?.aborted) {
     await replyStream?.cancel()
-    return { success: false, error: "Scheduled digest aborted before delivery" }
+    return settle({ success: false, error: "Scheduled digest aborted before delivery" })
   }
   const deliverables = captured.deliverables ?? []
   const parts = buildOutboundDeliverableGroups({
@@ -784,7 +834,7 @@ export async function runConnectorDigestTurn(input: RunDigestInput): Promise<Run
   })
   if (parts.length === 0) {
     await replyStream?.cancel()
-    return { success: false, error: "The turn ended without an answer to send" }
+    return settle({ success: false, error: "The turn ended without an answer to send" })
   }
   const request = {
     conversationRef: deliveryTarget.conversationRef,
@@ -822,7 +872,7 @@ export async function runConnectorDigestTurn(input: RunDigestInput): Promise<Run
           segments: parts.flatMap((part) => part.segments),
         },
       })
-      if (!draft) return { success: false, error: "The draft was withheld for privacy" }
+      if (!draft) return settle({ success: false, error: "The draft was withheld for privacy" })
       await appendAudit({
         adapterId,
         kind: "draft.prepared",
@@ -903,7 +953,7 @@ export async function runConnectorDigestTurn(input: RunDigestInput): Promise<Run
   } catch (err) {
     await replyStream?.cancel()
     const msg = err instanceof Error ? err.message : String(err)
-    return { success: false, error: msg }
+    return settle({ success: false, error: msg })
   }
 }
 
@@ -936,6 +986,9 @@ async function handleScheduledDigest(
   return runConnectorDigestTurn({
     adapterId: payload.adapterId,
     conversationKey: payload.conversationKey,
+    ...(payload.sessionId
+      ? { origin: { sessionId: payload.sessionId, projectId: payload.projectId } }
+      : {}),
     characterId: payload.characterId,
     prompt: payload.prompt,
     sourceTaskId: task.id,

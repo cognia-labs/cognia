@@ -28258,7 +28258,8 @@
         "recovery_execution_drift": "运行停止后，智能体或其设置发生了变化",
         "recovery_gateway_ticket_remint_failed": "未能续期这次运行的模型访问权限",
         "route_handler_failed": "消息未能交给对应的智能体",
-        "source_revised_before_dispatch": "消息在处理前被编辑或撤回"
+        "source_revised_before_dispatch": "消息在处理前被编辑或撤回",
+        "workflow_start_failed": "多次尝试都没能启动"
       },
       "refusals": {
         "ambiguous-side-effects": "运行停止时仍有工具在执行，可能已经生效。请先核对结果，再决定是否从头重试。",
@@ -28284,8 +28285,14 @@
       "sendHere": "交给当前对话",
       "sendHereConfirmTitle": "把这个结果交给当前对话？",
       "sendHereWarning": "现在负责在这个群里回答的成员会收到结果，并可能在群里回复。",
+      "skipWorkflows": "不再启动",
+      "skipWorkflowsConfirmTitle": "不为这条消息启动？",
+      "skipWorkflowsDone": "不会再为这条消息启动工作流",
+      "skipWorkflowsWarning": "工作流不会再处理这条消息，且无法撤销。",
+      "startWorkflows": "立即启动",
       "title": "入站恢复",
-      "unknown": "未知原因"
+      "unknown": "未知原因",
+      "workflows": "工作流「{workflows}」没有收到消息 {id}：{reason}"
     },
     "labels": {
       "addAria": "添加或移除标签",

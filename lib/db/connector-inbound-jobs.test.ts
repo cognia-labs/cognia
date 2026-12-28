@@ -2,6 +2,9 @@ import { getDb } from "./schema"
 import { mergeTelegramAlbum } from "@/lib/connectors/adapters/telegram/album"
 import { countRowsRead, createDbTestFixture } from "./test-fixture"
 import {
+  decideFailedWorkflowHandOff,
+  listFailedWorkflowHandOffs,
+  workflowTriggersOwedBefore,
   bindConnectorInboundJobExecutionRun,
   claimConnectorInboundJob,
   claimNextConnectorInboundJob,
@@ -1375,6 +1378,103 @@ describe("work owed to observers", () => {
     const settled = await getDb().connectorInboundJobs.get(id)
     expect(settled?.event).not.toHaveProperty("raw")
     expect(settled?.pendingEdit).not.toHaveProperty("raw")
+  })
+
+  describe("workflows that could not be started", () => {
+    const receiptOf = async (id: string) =>
+      (await getDb().connectorInboundJobs.get(id))!.automationFanOut!
+    const failed = { "wf:n": "wf" }
+
+    it("settle for the message, stay for a person, and outlive the history window", async () => {
+      const id = await owed("m1")
+      await settleConnectorAutomationFanOut(id, failed)
+      expect(await receiptOf(id)).toMatchObject({ state: "failed", failedWorkflows: failed })
+      expect(await listPendingConnectorAutomationFanOuts()).toEqual([])
+      expect((await listFailedWorkflowHandOffs()).map((row) => row.id)).toEqual([id])
+      await sweepTerminalConnectorInboundJobs({
+        now: Date.now() + 2 * INBOUND_HISTORY_RETENTION_MS,
+      })
+      expect(await getDb().connectorInboundJobs.get(id)).toBeDefined()
+    })
+
+    it("are not owed for a recalled message", async () => {
+      const id = await owed("m1")
+      await beginConnectorAutomationHandOff(id, 5)
+      await recordConnectorInboundRecall(recallOf("m1"), 10)
+      await settleConnectorAutomationFanOut(id, failed)
+      expect(await receiptOf(id)).toMatchObject({ state: "settled" })
+      expect(await listFailedWorkflowHandOffs()).toEqual([])
+    })
+
+    it("are tried again, and only they, when a person says so", async () => {
+      const id = await owed("m1")
+      await settleConnectorAutomationFanOut(id, failed)
+      const { failedAt } = await receiptOf(id)
+      const audit = { callerDeviceId: "phone" }
+      // Another failure than the one shown.
+      expect(await decideFailedWorkflowHandOff(id, "retry", { failedAt: failedAt! - 1 })).toBe(
+        false
+      )
+      expect(await decideFailedWorkflowHandOff(id, "retry", { failedAt: failedAt!, audit })).toBe(
+        true
+      )
+      expect(await beginConnectorAutomationHandOff(id)).toMatchObject({
+        taken: { bots: true },
+        workflowAttempts: { "wf:n": 0 },
+      })
+      expect(await listFailedWorkflowHandOffs()).toEqual([])
+      expect(await decideFailedWorkflowHandOff(id, "retry", { failedAt: failedAt! })).toBe(false)
+      expect(await getDb().connectorAudit.toArray()).toEqual([
+        expect.objectContaining({
+          kind: "command.applied",
+          reason: "workflow_start",
+          fields: { action: "retry", callerDeviceId: "phone", jobId: id },
+        }),
+      ])
+    })
+
+    it("are left alone when a person says so", async () => {
+      const id = await owed("m1")
+      await settleConnectorAutomationFanOut(id, failed)
+      const { failedAt } = await receiptOf(id)
+      expect(await decideFailedWorkflowHandOff(id, "dismiss", { failedAt: failedAt! })).toBe(true)
+      expect(await receiptOf(id)).toMatchObject({ state: "settled" })
+      expect((await receiptOf(id)).failedWorkflows).toBeUndefined()
+    })
+
+    it("are shown and decided while the message still waits for a Bot", async () => {
+      const id = await owed("m1")
+      await deferConnectorAutomationFanOut(id, {
+        taken: { workflows: true },
+        retryInstallationIds: ["bot"],
+        failedWorkflows: failed,
+      })
+      expect((await listFailedWorkflowHandOffs()).map((row) => row.id)).toEqual([id])
+      const { failedAt } = await receiptOf(id)
+      expect(await decideFailedWorkflowHandOff(id, "dismiss", { failedAt: failedAt! })).toBe(true)
+      expect(await receiptOf(id)).toMatchObject({
+        state: "pending",
+        taken: { workflows: true },
+        retryInstallationIds: ["bot"],
+      })
+      expect(await listFailedWorkflowHandOffs()).toEqual([])
+    })
+  })
+
+  it("names the workflows an earlier message is still owed to", async () => {
+    const nobody = () => false
+    const first = await owed("1", { now: 1 })
+    const second = await owed("2", { now: 2 })
+    // Not offered yet: any workflow may still take it.
+    expect(await workflowTriggersOwedBefore(first, nobody)).toEqual(new Set())
+    expect(await workflowTriggersOwedBefore(second, nobody)).toBe("all")
+    await deferConnectorAutomationFanOut(first, { workflowAttempts: { "wf:n": 1 } })
+    expect(await workflowTriggersOwedBefore(second, nobody)).toEqual(new Set(["wf:n"]))
+    // One that waits for its connection holds up nobody.
+    expect(await workflowTriggersOwedBefore(second, (row) => row.id === first)).toEqual(new Set())
+    await settleConnectorAutomationFanOut(first, { "wf:n": "wf" })
+    expect(await workflowTriggersOwedBefore(second, nobody)).toEqual(new Set())
+    expect(await workflowTriggersOwedBefore("gone", nobody)).toEqual(new Set())
   })
 
   it("reads owed messages in the order they were accepted, then limits", async () => {

@@ -68,6 +68,15 @@ beforeEach(async () => {
   workflow("wf", {}, "trigger.connector.inbound")
 })
 
+/** Moves the clock past the wait after a failed start. */
+function retryIsDue(): void {
+  const real = Date.now
+  jest.spyOn(Date, "now").mockImplementation(() => real() + 10_000)
+}
+afterEach(() => {
+  jest.restoreAllMocks()
+})
+
 function workflow(
   id: string,
   params: Record<string, unknown>,
@@ -253,6 +262,7 @@ describe("workflows published after a message", () => {
     expect(await receiptOf(old)).toMatchObject({ state: "pending", workflowTriggers: ["wf:n"] })
 
     seed("wf", "wf_new")
+    retryIsDue()
     await getBus().resumeAutomationFanOuts()
     await getBus().dispatchInboundFull(message(adapterId, 2, "new"))
     await getBus().flushInboundTurns()
@@ -287,6 +297,7 @@ describe("workflows published after a message", () => {
     await getBus().dispatchInboundFull(old)
     await getBus().flushInboundTurns()
     seed("wf_new")
+    retryIsDue()
     await getBus().resumeAutomationFanOuts()
     await getBus().flushInboundTurns()
     expect(taken()).toEqual([["wf", "old"]])
@@ -378,6 +389,7 @@ describe("Bots that are not registered yet", () => {
     const event = message(adapterId, 1, "hello")
     await getBus().dispatchInboundFull(event)
     await getBus().flushInboundTurns()
+    retryIsDue()
     await getBus().resumeAutomationFanOuts()
     await getBus().flushInboundTurns()
     expect(handed()).toEqual(["hello", "hello"])
@@ -485,6 +497,7 @@ describe("system events", () => {
     dispatchTrigger.mockRejectedValueOnce(new Error("admission unavailable"))
     await getBus().dispatchInboundFull(gesture(adapterId, { originEventId: undefined }))
     await getBus().flushInboundTurns()
+    retryIsDue()
     await getBus().resumeAutomationFanOuts()
     await getBus().flushInboundTurns()
     const keys = dispatchTrigger.mock.calls.map(([input]) => input.occurrenceKey)

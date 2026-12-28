@@ -64,7 +64,13 @@ import { upsertIdentity } from "@/lib/db/platform-identities"
 import { resolveCharacterById } from "@/lib/db/characters"
 import { captureDatabaseScope, getDb } from "@/lib/db/schema"
 import { reportGovernanceProjectionFailure } from "@/lib/db/governance-ledger"
-import { recordAndCheckInbound, isRecordedInbound } from "./dedup"
+import {
+  isRecordedInbound,
+  recordAndCheckInbound,
+  recordCallbackSettled,
+  recordCallbackStarted,
+  recordedCallback,
+} from "./dedup"
 import { recordDelivery, wasDeliveredByUs } from "./delivered-messages"
 import { isReactionSystemEvent, recordInboundReaction } from "@/lib/connectors/reactions-inbound"
 import { resolveCallbackBinding } from "./adapters/_shared/a2ui-mapper"
@@ -140,7 +146,9 @@ import {
   settleConnectorAutomationFanOut,
   beginConnectorAutomationHandOff,
   deferConnectorAutomationFanOut,
+  type ConnectorAutomationHandOff,
   listPendingConnectorAutomationFanOuts,
+  workflowTriggersOwedBefore,
   INBOUND_HISTORY_RETENTION_MS,
   ensureConnectorInboundJob,
   listRecoverableConnectorInboundJobs,
@@ -200,9 +208,11 @@ import { recordConnectorMetric } from "./metrics"
 import {
   authorizeConnectorCallback,
   notifyCallbackDenied,
+  notifyClickUnfinished,
   notifyRunControlRejected,
   resolveHostRunControlBinding,
   resolveLarkCallbackConversation,
+  type UnfinishedClick,
 } from "./callback-authorization"
 import { safeStableActivityId } from "@/lib/execution/run-activity"
 import { invalidatePersistSnapshot, stampSessionLastMessage } from "@/lib/db/messages"
@@ -271,11 +281,16 @@ export type RouteHandler = (
  * resolved to — null when no binding exists (the callback's
  * `conversationKey` is the only hint). Handler decides whether to drop
  * orphan callbacks or treat them as raw action events.
+ *
+ * The handler calls `onStart` right before it does anything that must not
+ * happen twice, and stops when that rejects: from then on the click is spent.
+ * It resolves with why the click did not come to an end, if it did not.
  */
 export type CallbackHandler = (
   event: ConnectorCallbackEvent,
-  boundConversationKey: string | null
-) => void | Promise<void>
+  boundConversationKey: string | null,
+  onStart: () => Promise<void>
+) => void | Promise<UnfinishedClick | void>
 
 /**
  * Retention window for the per-conversation last-bot-reply timestamp used by
@@ -333,17 +348,37 @@ const BOT_RETRY_MIN_MS = 5_000
 const BOT_RETRY_MAX_MS = 5 * 60_000
 
 /**
+ * How long after each failure a workflow is started again for a message. After
+ * the last one a person is asked, and the conversation's later messages, which
+ * waited so the workflow gets them in order, go on.
+ */
+const WORKFLOW_RETRY_DELAYS_MS = [5_000, 30_000, 2 * 60_000]
+
+/** From when a receipt counts as held: a person's decision is newer than the message. */
+function observersOwedSince(receipt: NonNullable<ConnectorInboundJobRow["automationFanOut"]>) {
+  return receipt.decidedAt ?? receipt.acceptedAt
+}
+
+/** A recorded message, and the connection it came through. */
+interface OwedMessage {
+  id: string
+  adapter: AdapterInstanceRow | undefined
+}
+
+/** What starting a message's workflows left to do. */
+interface WorkflowStarts {
+  /** By `triggerKey`: how often starting it has failed, `0` for one waiting its turn. */
+  owed: Record<string, number>
+  /** Given up on, by `triggerKey`, with the workflow's id. */
+  failed: Record<string, string>
+}
+
+/**
  * The fan-out queue a record waits in. Gestures have their own: they never
  * wait for a message's workflow, nor a message for theirs.
  */
 function automationLane(job: ConnectorInboundJobRow): string {
   return job.event.kind === "system" ? `${job.conversationKey}\u0000system` : job.conversationKey
-}
-
-/** Let every sibling finish before reporting the first failure. */
-async function settleAll(work: Promise<void>[]): Promise<void> {
-  const failed = (await Promise.allSettled(work)).find((result) => result.status === "rejected")
-  if (failed?.status === "rejected") throw failed.reason
 }
 
 const MAX_PREPARING_CONVERSATIONS = 64
@@ -1065,6 +1100,8 @@ export class ConnectorBus {
         owned.set(adapterId, await getAdapterInstance(adapterId))
     }
     const reserved = new Map<string, number>()
+    // By queue: triggers a message waiting for its retry holds up for those behind it.
+    const heldUp = new Map<string, Set<string>>()
     const now = Date.now()
     const jobs = await listPendingConnectorAutomationFanOuts(
       MAX_TURN_QUEUE_DEPTH,
@@ -1072,13 +1109,18 @@ export class ConnectorBus {
       (job) => {
         if (!owned.has(job.adapterId)) return false
         const receipt = job.automationFanOut!
-        const adapterRow = owned.get(job.adapterId)
-        if (adapterRow && offPeriodHold(adapterRow, receipt.acceptedAt) === "wait") return false
-        if (receipt.retryAt !== undefined && receipt.retryAt > now) return false
-        // An observer left pending by an earlier run waits for the boot
-        // replay gate; observers of new messages keep flowing.
-        if (heldAsLeftOver(receipt.acceptedAt)) return false
+        if (this.observersHeld(job, owned.get(job.adapterId))) return false
         const lane = automationLane(job)
+        const owedTriggers = Object.keys(receipt.workflowAttempts ?? {})
+        const waiting = heldUp.get(lane)
+        const onlyWaits =
+          receipt.taken?.bots === true &&
+          receipt.workflowAttempts !== undefined &&
+          owedTriggers.every((key) => waiting?.has(key))
+        if (onlyWaits || (receipt.retryAt !== undefined && receipt.retryAt > now)) {
+          heldUp.set(lane, new Set([...(waiting ?? []), ...owedTriggers]))
+          return false
+        }
         const depth = reserved.get(lane) ?? this.fanOutQueues.get(lane)?.depth ?? 0
         if (depth >= MAX_TURN_QUEUE_DEPTH) return false
         reserved.set(lane, depth + 1)
@@ -1086,6 +1128,20 @@ export class ConnectorBus {
       }
     )
     for (const job of jobs) this.enqueueAutomationFanOut(job)
+  }
+
+  /** Whether a receipt waits for its connection, or for the replay gate, rather than for its turn. */
+  private observersHeld(
+    job: ConnectorInboundJobRow,
+    adapterRow: AdapterInstanceRow | undefined
+  ): boolean {
+    const since = observersOwedSince(job.automationFanOut!)
+    return (
+      (adapterRow !== undefined && offPeriodHold(adapterRow, since) === "wait") ||
+      // An observer left pending by an earlier run waits for the boot
+      // replay gate; observers of new messages keep flowing.
+      heldAsLeftOver(since)
+    )
   }
 
   /**
@@ -2490,6 +2546,7 @@ export class ConnectorBus {
     const { id, adapterId, conversationKey, sourceMessageId } = job
     if (this.automationFanOutInFlight.has(id)) return true
     const acceptedAt = job.automationFanOut?.acceptedAt ?? job.createdAt
+    const owedSince = job.automationFanOut ? observersOwedSince(job.automationFanOut) : acceptedAt
     const key = automationLane(job)
     let queue = this.fanOutQueues.get(key)
     if (!queue) {
@@ -2513,7 +2570,13 @@ export class ConnectorBus {
     const step: Promise<void> = queue.tail
       .catch(() => undefined)
       .then(async () => {
-        settled = await this.handOffAutomation({ id, adapterId, conversationKey, acceptedAt })
+        settled = await this.handOffAutomation({
+          id,
+          adapterId,
+          conversationKey,
+          acceptedAt,
+          owedSince,
+        })
         if (settled && options.completeJob)
           await completeConnectorInboundJob(id, { now: Date.now() })
       })
@@ -2535,8 +2598,9 @@ export class ConnectorBus {
 
   /**
    * Hand one recorded message to the observers it is still owed to. `true` once
-   * the receipt is settled; `false` when a Bot is not ready and is offered the
-   * message again later. Throws when a transfer failed: the receipt stays
+   * the receipt is settled; `false` when some of them get it later: a Bot that
+   * is not ready, a workflow that could not be started, or one that has yet to
+   * take an earlier message. Throws when a transfer failed: the receipt stays
    * pending, without the observers that already have the message.
    */
   private async handOffAutomation(job: {
@@ -2544,11 +2608,13 @@ export class ConnectorBus {
     adapterId: string
     conversationKey: string
     acceptedAt: number
+    owedSince: number
   }): Promise<boolean> {
-    const { id, adapterId, conversationKey, acceptedAt } = job
-    while (await waitForConversationAutomation(conversationKey, acceptedAt)) {
+    const { id, adapterId, conversationKey, acceptedAt, owedSince } = job
+    let gaveUpOn: Record<string, string> = {}
+    while (await waitForConversationAutomation(conversationKey, owedSince)) {
       const adapter = await getAdapterInstance(adapterId)
-      const offHold = adapter && offPeriodHold(adapter, acceptedAt)
+      const offHold = adapter && offPeriodHold(adapter, owedSince)
       if (offHold === "wait") return false
       if (offHold === "record") break
       const override = (await readForResolution(conversationKey)) ?? null
@@ -2558,13 +2624,10 @@ export class ConnectorBus {
       const owed = await beginConnectorAutomationHandOff(id)
       if (!owed) return true
       const event = structuredClone(owed.event)
-      if (event.kind === "system") {
-        await this.dispatchSystemTriggers(event, id, acceptedAt, owed.workflowTriggers)
-        break
-      }
+      const gesture = event.kind === "system"
       // Re-apply the media model & PII gate under current policy on every
       // fan-out (including crash recovery of pre-gate snapshots).
-      if (adapter) {
+      if (adapter && !gesture) {
         applyMediaModelGate(
           event,
           resolveMediaModelPolicy({
@@ -2576,23 +2639,30 @@ export class ConnectorBus {
           })
         )
       }
-      if (!(await this.executionContentAllowed(event, adapter ?? undefined))) break
+      if (!gesture && !(await this.executionContentAllowed(event, adapter ?? undefined))) break
       const [workflows, bots] = await Promise.allSettled([
         owed.taken.workflows
-          ? undefined
-          : this.fanOutWorkflowTriggers(
-              event,
-              acceptedAt,
-              adapter && conversationCharacterId(adapter, override),
-              owed.workflowTriggers
-            ),
-        owed.taken.bots
+          ? ({ owed: {}, failed: {} } satisfies WorkflowStarts)
+          : gesture
+            ? this.dispatchSystemTriggers(event, { id, adapter }, acceptedAt, owed)
+            : this.fanOutWorkflowTriggers(
+                event,
+                { id, adapter },
+                acceptedAt,
+                adapter && conversationCharacterId(adapter, override),
+                owed
+              ),
+        // Bots take messages only.
+        owed.taken.bots || gesture
           ? ({} as BotConnectorInboundResult)
           : this.dispatchBotFanOut(event, acceptedAt, owed.retryInstallationIds),
       ])
       const botResult = bots.status === "fulfilled" ? bots.value : undefined
       const waiting = botResult?.deferred ? [] : (botResult?.retryInstallationIds ?? [])
-      const workflowsTaken = workflows.status === "fulfilled"
+      const starts = workflows.status === "fulfilled" ? workflows.value : undefined
+      const retries = Object.values<number>(starts?.owed ?? {}).filter((attempts) => attempts > 0)
+      const workflowsTaken = starts !== undefined && Object.keys(starts.owed).length === 0
+      gaveUpOn = starts?.failed ?? {}
       const botsTaken = botResult !== undefined && !botResult.deferred && waiting.length === 0
       if (workflowsTaken && botsTaken) break
       const now = Date.now()
@@ -2608,24 +2678,31 @@ export class ConnectorBus {
         }).catch(() => undefined)
         break
       }
+      const delays = [
+        ...retries.map((attempts) => WORKFLOW_RETRY_DELAYS_MS[attempts - 1]!),
+        // Wait as long again as the message has waited, within bounds: a plugin
+        // that is loading registers in seconds, one that is off in days.
+        ...(waiting.length > 0
+          ? [Math.min(BOT_RETRY_MAX_MS, Math.max(BOT_RETRY_MIN_MS, age))]
+          : []),
+      ]
       await deferConnectorAutomationFanOut(id, {
         taken: {
           ...(workflowsTaken ? { workflows: true as const } : {}),
           ...(botsTaken ? { bots: true as const } : {}),
         },
         ...(waiting.length > 0 ? { retryInstallationIds: waiting } : {}),
-        // Wait as long again as the message has waited, within bounds: a plugin
-        // that is loading registers in seconds, one that is off in days.
-        ...(workflowsTaken && waiting.length > 0
-          ? { retryAt: now + Math.min(BOT_RETRY_MAX_MS, Math.max(BOT_RETRY_MIN_MS, age)) }
-          : {}),
+        ...(starts && !workflowsTaken ? { workflowAttempts: starts.owed } : {}),
+        ...(Object.keys(gaveUpOn).length > 0 ? { failedWorkflows: gaveUpOn } : {}),
+        ...(starts && delays.length > 0 ? { retryAt: now + Math.min(...delays) } : {}),
       })
+      gaveUpOn = {}
       if (workflows.status === "rejected") throw workflows.reason
       if (bots.status === "rejected") throw bots.reason
-      if (waiting.length > 0) return false
+      if (waiting.length > 0 || !workflowsTaken) return false
       // A pause got in first: wait it out and hand the message over again.
     }
-    await settleConnectorAutomationFanOut(id)
+    await settleConnectorAutomationFanOut(id, gaveUpOn)
     return true
   }
 
@@ -3916,12 +3993,12 @@ export class ConnectorBus {
    */
   private async dispatchSystemTriggers(
     event: NormalizedInboundEvent,
-    jobId: string,
+    job: OwedMessage,
     acceptedAt: number,
-    listening: readonly string[] | undefined
-  ): Promise<void> {
+    owed: Pick<ConnectorAutomationHandOff, "workflowTriggers" | "workflowAttempts">
+  ): Promise<WorkflowStarts> {
     const targetDeliveredByUs = await systemTargetDeliveredByUs(event)
-    const matches = await this.matchWorkflows(event, listening, () =>
+    const matches = await this.matchWorkflows(event, owed.workflowTriggers, () =>
       findMatchingWorkflows("trigger.connector.system", {
         adapterId: event.adapterId,
         conversationKey: event.conversationKey,
@@ -3931,21 +4008,60 @@ export class ConnectorBus {
     )
     const occurrenceKey = event.originEventId
       ? `system:${event.platform}:${event.selfId}:${event.originEventId}`
-      : `system:${jobId}`
-    await settleAll(
-      matches.map(
-        (match) =>
-          new Promise<void>((resolve, reject) => {
-            this.dispatchWorkflowMatch(
-              event,
-              "trigger.connector.system",
-              match,
-              { originAt: acceptedAt, occurrenceKey },
-              resolve
-            ).then(resolve, reject)
-          })
-      )
+      : `system:${job.id}`
+    return this.startInOrder(
+      job,
+      matches,
+      owed.workflowAttempts,
+      (match) =>
+        new Promise<void>((resolve, reject) => {
+          this.dispatchWorkflowMatch(
+            event,
+            "trigger.connector.system",
+            match,
+            { originAt: acceptedAt, occurrenceKey },
+            resolve
+          ).then(resolve, reject)
+        })
     )
+  }
+
+  /**
+   * Start the workflows a message is owed to, each on its own: one that still
+   * owes an earlier message of the conversation a start waits for it, and one
+   * that cannot be started keeps nobody else waiting. A start that failed
+   * before is made again until {@link WORKFLOW_RETRY_DELAYS_MS} runs out.
+   */
+  private async startInOrder(
+    job: OwedMessage,
+    matches: ReturnType<typeof findMatchingWorkflows>,
+    attempts: Record<string, number> | undefined,
+    start: (match: { workflowId: string; nodeId: string }) => Promise<void>
+  ): Promise<WorkflowStarts> {
+    const due = attempts ? matches.filter((match) => triggerKey(match) in attempts) : matches
+    const starts: WorkflowStarts = { owed: {}, failed: {} }
+    if (due.length === 0) return starts
+    const behind = await workflowTriggersOwedBefore(job.id, (row) =>
+      this.observersHeld(row, job.adapter)
+    )
+    await Promise.all(
+      due.map(async (match) => {
+        const key = triggerKey(match)
+        const failures = attempts?.[key] ?? 0
+        if (behind === "all" || behind.has(key)) {
+          starts.owed[key] = failures
+          return
+        }
+        try {
+          await start(match)
+        } catch {
+          // Audited where it failed.
+          if (failures < WORKFLOW_RETRY_DELAYS_MS.length) starts.owed[key] = failures + 1
+          else starts.failed[key] = match.workflowId
+        }
+      })
+    )
+    return starts
   }
 
   /**
@@ -4016,15 +4132,16 @@ export class ConnectorBus {
    * Fan a `trigger.connector.inbound` event out to every matching workflow, and
    * wait for all of them before this conversation's FIFO advances: a workflow
    * that keeps conversation state must see message N before N+1. Failures in
-   * one workflow don't break the others or the bus; one keeps the receipt.
+   * one workflow don't break the others or the bus; see {@link startInOrder}.
    */
   private async fanOutWorkflowTriggers(
     event: NormalizedInboundEvent,
+    job: OwedMessage,
     acceptedAt: number,
     characterId: string | undefined,
-    listening: readonly string[] | undefined
-  ): Promise<void> {
-    const matches = await this.matchWorkflows(event, listening, () =>
+    owed: Pick<ConnectorAutomationHandOff, "workflowTriggers" | "workflowAttempts">
+  ): Promise<WorkflowStarts> {
+    const matches = await this.matchWorkflows(event, owed.workflowTriggers, () =>
       findMatchingWorkflows("trigger.connector.inbound", {
         adapterId: event.adapterId,
         conversationKey: event.conversationKey,
@@ -4041,10 +4158,8 @@ export class ConnectorBus {
     // messages in one second are two runs, and a message replayed after a
     // restart is still one (ADR-0224).
     const occurrence = { originAt: acceptedAt, occurrenceKey: connectorOccurrenceKey(event) }
-    await settleAll(
-      matches.map((match) =>
-        this.dispatchWorkflowMatch(event, "trigger.connector.inbound", match, occurrence)
-      )
+    return this.startInOrder(job, matches, owed.workflowAttempts, (match) =>
+      this.dispatchWorkflowMatch(event, "trigger.connector.inbound", match, occurrence)
     )
   }
 
@@ -4505,11 +4620,14 @@ export class ConnectorBus {
    *
    * Dedup commit protocol: the triggerId is checked up front but only
    * COMMITTED to the persistent ledger on a terminal outcome (success or
-   * permanent failure). A transient failure — the binding lookup threw on a
-   * Dexie hiccup — leaves it unrecorded so the platform's redelivery can
-   * retry the click instead of losing it forever. Double-fire while the
-   * first delivery is still processing is guarded by the in-memory
-   * `callbackInFlight` set.
+   * permanent failure), or when the handler is about to start the AI turn the
+   * click asks for, whichever comes first. A transient failure before that —
+   * the binding lookup threw on a Dexie hiccup, the conversation's policy could
+   * not be read — leaves it unrecorded so the click can be made or delivered
+   * again instead of being lost forever. Double-fire while the first delivery is
+   * still processing is guarded by the in-memory `callbackInFlight` set. A click
+   * recorded as started that nothing is processing was cut short by a restart:
+   * it is not run again, and the conversation is told so.
    *
    * Resolves `"retry"` only while the click has no answer, so a transport may
    * hold back what follows and deliver it again. A click that was answered but
@@ -4554,7 +4672,7 @@ export class ConnectorBus {
         decide({ status: "in_flight" })
         return "retry"
       }
-      const duplicate = await isRecordedInbound(event.adapterId, dedupId, "callback")
+      const duplicate = await recordedCallback(event.adapterId, dedupId)
       if (this.callbackInFlight.has(flightKey)) {
         decide({ status: "in_flight" })
         return "retry"
@@ -4570,6 +4688,18 @@ export class ConnectorBus {
           message: `triggerId=${event.triggerId}`,
           fields: { actionType: event.actionType },
         })
+        if (duplicate.callbackState === "started") {
+          const conversationKey =
+            (
+              await resolveCallbackBinding(
+                event.adapterId,
+                event.bindingActionId ?? event.triggerId,
+                { includeExpired: true }
+              )
+            )?.conversationKey ?? event.conversationKey
+          if (conversationKey) await notifyClickUnfinished(event, conversationKey, "interrupted")
+          await recordCallbackSettled(event.adapterId, dedupId)
+        }
         return "terminal"
       }
       this.callbackInFlight.add(flightKey)
@@ -4578,7 +4708,7 @@ export class ConnectorBus {
       // and is audited by the outer catch.
       terminal = true
       try {
-        terminal = await this.runConnectorCallback(event, decide)
+        terminal = await this.runConnectorCallback(event, decide, dedupId)
       } finally {
         if (terminal) {
           await recordAndCheckInbound(event.adapterId, dedupId, "callback").catch(() => undefined)
@@ -4613,7 +4743,8 @@ export class ConnectorBus {
    */
   private async runConnectorCallback(
     event: ConnectorCallbackEvent,
-    decide: (decision: ConnectorCallbackDecision) => void
+    decide: (decision: ConnectorCallbackDecision) => void,
+    dedupId: string
   ): Promise<boolean> {
     const now = Date.now()
 
@@ -6494,20 +6625,36 @@ export class ConnectorBus {
       conversationKey: resolvedConversationKey ?? undefined,
     }
     decide({ status: "accepted", kind: resolvedBinding?.kind ?? "generic", action: event.value })
+    let started = false
+    let unfinished: UnfinishedClick | void
+    let failure: unknown
     try {
-      await this.callbackHandler(projected, resolvedConversationKey)
-    } catch (err) {
-      await appendAudit({
-        adapterId: event.adapterId,
-        kind: "callback.handler_failed",
-        at: Date.now(),
-        conversationKey: resolvedConversationKey ?? undefined,
-        reason: err instanceof Error ? err.name : "unknown",
-        message: err instanceof Error ? err.message : String(err),
-        fields: { triggerId: event.triggerId, surfaceId: resolvedSurfaceId },
+      unfinished = await this.callbackHandler(projected, resolvedConversationKey, async () => {
+        await recordCallbackStarted(event.adapterId, dedupId)
+        started = true
       })
+    } catch (err) {
+      failure = err
+      unfinished = started ? "interrupted" : "not_started"
     }
-    return true
+    if (started) await recordCallbackSettled(event.adapterId, dedupId).catch(() => undefined)
+    if (!unfinished) return true
+    await appendAudit({
+      adapterId: event.adapterId,
+      kind: "callback.handler_failed",
+      at: Date.now(),
+      conversationKey: resolvedConversationKey ?? undefined,
+      reason: failure instanceof Error ? failure.name : unfinished,
+      ...(failure === undefined
+        ? {}
+        : { message: failure instanceof Error ? failure.message : String(failure) }),
+      fields: { triggerId: event.triggerId, surfaceId: resolvedSurfaceId, outcome: unfinished },
+    }).catch(() => undefined)
+    // The person was told their click was accepted, so they must hear it was not done.
+    if (resolvedConversationKey)
+      await notifyClickUnfinished(projected, resolvedConversationKey, unfinished)
+    // Nothing was done before the start, so the same click may be made again.
+    return started
   }
 
   listAdapters(): PlatformAdapter[] {

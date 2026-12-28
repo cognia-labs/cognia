@@ -105,8 +105,9 @@ let getCharacterImpl: jest.Mock = jest.fn(async () => undefined)
 let getSettingsImpl: jest.Mock = jest.fn(async () => ({ activeProjectId: "proj_test" }))
 let tryBuildRetrievalVectorDepsImpl: jest.Mock = jest.fn(async () => undefined)
 
-jest.mock("./runtime", () => ({
-  findSessionByConversationKey: (k: string) => sessionLookup(k),
+jest.mock("./session-bindings", () => ({
+  ...jest.requireActual("./session-bindings"),
+  findOriginSession: (k: string, origin?: unknown) => sessionLookup(k, origin),
 }))
 jest.mock("@/lib/claude/build-options", () => ({
   __esModule: true,
@@ -854,19 +855,13 @@ describe("connection:scheduled:digest executor — full AI loop", () => {
 
   // The turn already cost tokens by this point, so a target mismatch here is worth
   // reporting distinctly from the pre-turn checks.
-  it("fails after the turn when the session has no usable delivery target", async () => {
+  it("does not run the turn when the session has no usable delivery target", async () => {
     sessionLookup = jest.fn(async () => ({
       ...mockSession,
       platformBinding: { ...mockSession.platformBinding, deliveryTarget: undefined },
     }))
-    __setDigestSendPromptForTesting(
-      jest.fn(async () => ({
-        text: "text",
-        messageId: "msg-no-target",
-        a2uiSurfaces: {},
-        a2uiSurfaceOrder: [],
-      })) as never
-    )
+    const send = jest.fn()
+    __setDigestSendPromptForTesting(send as never)
 
     const result = await callExecutor(
       "connection:scheduled:digest",
@@ -880,7 +875,65 @@ describe("connection:scheduled:digest executor — full AI loop", () => {
     )
     expect(result.success).toBe(false)
     expect(result.error).toContain("no persisted delivery target")
+    expect(send).not.toHaveBeenCalled()
     expect(await getDb().outboundQueue.count()).toBe(0)
+  })
+
+  it.each([
+    ["the turn limit", { resultSubtype: "error_max_turns" }, "max_turns"],
+    ["the budget limit", { resultSubtype: "error_max_budget_usd" }, "max_budget"],
+    [
+      "the length limit",
+      { resultSubtype: "success", turnOutcome: { kind: "incomplete", reason: "max_tokens" } },
+      "max_tokens",
+    ],
+  ])("sends what it had at %s as unfinished, and does not run again", async (_, ended, stop) => {
+    __setDigestSendPromptForTesting(
+      jest.fn(async () => ({ text: "the first half", messageId: "msg-half", ...ended })) as never
+    )
+    const result = await callExecutor(
+      "connection:scheduled:digest",
+      makeTask(),
+      makeExecution({
+        adapterId: "adp_discord",
+        conversationKey: "discord:adp_discord:ch_test",
+        characterId: "char_001",
+        prompt: "Give me the daily summary",
+      })
+    )
+    expect(result).toMatchObject({
+      success: false,
+      terminalReason: "turn-incomplete",
+      output: { partial: true, stop, assistantMessageId: "msg-half" },
+    })
+    const [job] = await getDb().outboundQueue.toArray()
+    expect(JSON.stringify(job!.request.segments)).toMatch(
+      /the first half.*This reply|the first half.*this reply/
+    )
+    expect(
+      (await getDb().connectorAudit.toArray()).filter(
+        (row) => row.reason === "ai_run_stopped_incomplete"
+      )
+    ).toHaveLength(1)
+  })
+
+  it("works in the chat the schedule was made in", async () => {
+    await callExecutor(
+      "connection:scheduled:digest",
+      makeTask(),
+      makeExecution({
+        adapterId: "adp_discord",
+        conversationKey: "discord:adp_discord:ch_test",
+        characterId: "char_001",
+        prompt: "Give me the daily summary",
+        sessionId: "chat-of-the-schedule",
+        projectId: null,
+      })
+    )
+    expect(sessionLookup).toHaveBeenCalledWith("discord:adp_discord:ch_test", {
+      sessionId: "chat-of-the-schedule",
+      projectId: null,
+    })
   })
 
   it("falls back to task.payload when the execution carries no input", async () => {
@@ -963,7 +1016,8 @@ describe("connection:scheduled:digest executor — full AI loop", () => {
         prompt: "Give me the daily summary",
       })
     )
-    expect(result).toEqual({ success: false, error: "quota exceeded" })
+    // The turn has run: another try would do its work a second time.
+    expect(result).toEqual({ success: false, error: "quota exceeded", retryable: false })
   })
 
   it.each([

@@ -14,9 +14,11 @@ const mockJobs = jest.fn((_conversationKey: string, _status: string) => ({ toArr
 jest.mock("@/lib/db/connector-inbound-jobs", () => ({
   conversationInboundJobs: (conversationKey: string, status: string) =>
     mockJobs(conversationKey, status),
+  listFailedWorkflowHandOffs: async () => [],
 }))
 let mockDbEpoch = 0
 jest.mock("@/lib/db/schema", () => ({
+  getDb: jest.fn(),
   activeDatabaseEpoch: () => mockDbEpoch,
   onActiveDatabaseChange: () => () => {},
 }))

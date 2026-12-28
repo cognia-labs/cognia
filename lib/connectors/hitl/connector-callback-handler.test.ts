@@ -20,6 +20,7 @@ jest.mock("@/lib/connectors/scheduled-outbound", () => ({
   runConnectorDigestTurn: jest.fn(async () => ({ success: true, output: {} })),
 }))
 
+import { recordDeliveredMessage } from "@/lib/connectors/delivered-messages"
 import { runConnectorDigestTurn } from "@/lib/connectors/scheduled-outbound"
 
 const mockRunDigest = runConnectorDigestTurn as jest.MockedFunction<typeof runConnectorDigestTurn>
@@ -119,6 +120,7 @@ describe("defaultConnectorCallbackHandler", () => {
       adapterId: "adp_sl",
       conversationKey: "slack:adp_sl:C_test",
       characterId: undefined,
+      onStart: expect.any(Function),
       prompt: expect.stringContaining("[A2UI slack callback]"),
       sourceTaskId: "cb:trig_001",
       // The turn answers the click, in its own conversation (ADR-0239).
@@ -143,6 +145,63 @@ describe("defaultConnectorCallbackHandler", () => {
     expect(mockRunDigest).not.toHaveBeenCalled()
     // History row is still written so the surface debugger sees the click.
     expect(await getDb().a2uiEventHistory.count()).toBe(1)
+  })
+})
+
+describe("what became of the click", () => {
+  const refuse = (result: Awaited<ReturnType<typeof runConnectorDigestTurn>>, start = false) =>
+    mockRunDigest.mockImplementationOnce(async (input) => {
+      if (start) await input.onStart?.()
+      return result
+    })
+
+  it("goes on in the chat whose card it was", async () => {
+    await recordDeliveredMessage("adp_sl", "slack:adp_sl:C_test", "C_test:17.1", {
+      sessionId: "chat-of-the-card",
+    })
+    await defaultConnectorCallbackHandler(
+      { ...baseEvent, originatingMessageId: "17.1" },
+      "slack:adp_sl:C_test"
+    )
+    expect(mockRunDigest).toHaveBeenCalledWith(
+      expect.objectContaining({ origin: { sessionId: "chat-of-the-card" } })
+    )
+  })
+
+  it("says nothing was done when the turn never started", async () => {
+    refuse({ success: false, error: "policy unreadable" })
+    const onStart = jest.fn(async () => undefined)
+    await expect(
+      defaultConnectorCallbackHandler(baseEvent, "slack:adp_sl:C_test", onStart)
+    ).resolves.toBe("not_started")
+    expect(onStart).not.toHaveBeenCalled()
+  })
+
+  it("tells a click that stopped part-way apart, and a missing chat", async () => {
+    refuse({ success: false, error: "sidecar died" }, true)
+    await expect(defaultConnectorCallbackHandler(baseEvent, "slack:adp_sl:C_test")).resolves.toBe(
+      "interrupted"
+    )
+    refuse({ success: false, error: "gone", refusal: "session_missing" })
+    await expect(defaultConnectorCallbackHandler(baseEvent, "slack:adp_sl:C_test")).resolves.toBe(
+      "session_missing"
+    )
+  })
+
+  it("counts an answer that says it is unfinished as an answer", async () => {
+    refuse({ success: false, error: "limit", terminalReason: "turn-incomplete" }, true)
+    await expect(
+      defaultConnectorCallbackHandler(baseEvent, "slack:adp_sl:C_test")
+    ).resolves.toBeUndefined()
+  })
+
+  it("does not count as started when its start could not be recorded", async () => {
+    refuse({ success: false, error: "ledger" }, true)
+    await expect(
+      defaultConnectorCallbackHandler(baseEvent, "slack:adp_sl:C_test", async () => {
+        throw new Error("ledger")
+      })
+    ).rejects.toThrow("ledger")
   })
 })
 

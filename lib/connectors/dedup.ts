@@ -11,8 +11,14 @@
  * needing a parallel table.
  */
 
-import type { InboundLedgerNamespace } from "@/lib/db/connector-types"
-import { recordInbound, isInboundRecorded, pruneOldest } from "@/lib/db/inbound-ledger"
+import type { InboundLedgerNamespace, InboundLedgerRow } from "@/lib/db/connector-types"
+import {
+  getLedgerRow,
+  isInboundRecorded,
+  pruneOldest,
+  recordInbound,
+} from "@/lib/db/inbound-ledger"
+import { getDb } from "@/lib/db/schema"
 
 const PRUNE_EVERY = 200
 const LEDGER_CAP = 10_000
@@ -54,11 +60,12 @@ export async function recordAndCheckInbound(
   adapterId: string,
   platformMessageId: string,
   namespace: InboundLedgerNamespace = "inbound",
-  conversationKey?: string
+  conversationKey?: string,
+  facts?: Pick<InboundLedgerRow, "callbackState">
 ): Promise<boolean> {
   callCount++
 
-  const isNew = await recordInbound(adapterId, platformMessageId, namespace, conversationKey)
+  const isNew = await recordInbound(adapterId, platformMessageId, namespace, conversationKey, facts)
 
   // Lazy prune on every PRUNE_EVERY-th call
   if (callCount % PRUNE_EVERY === 0) {
@@ -68,6 +75,32 @@ export async function recordAndCheckInbound(
   }
 
   return isNew
+}
+
+/** The recorded click `triggerId`, or `undefined` when it may still be handled. */
+export async function recordedCallback(
+  adapterId: string,
+  triggerId: string
+): Promise<InboundLedgerRow | undefined> {
+  return getLedgerRow(adapterId, triggerId, "callback")
+}
+
+/**
+ * Record that the click `triggerId` is about to be acted on, so that nothing
+ * runs it a second time. Rejects when it cannot be written: the click must not
+ * be acted on then.
+ */
+export async function recordCallbackStarted(adapterId: string, triggerId: string): Promise<void> {
+  await recordAndCheckInbound(adapterId, triggerId, "callback", undefined, {
+    callbackState: "started",
+  })
+}
+
+/** Record that a started click has ended, however it ended. */
+export async function recordCallbackSettled(adapterId: string, triggerId: string): Promise<void> {
+  const row = await recordedCallback(adapterId, triggerId)
+  if (row?.callbackState === "started")
+    await getDb().inboundLedger.update(row.id, { callbackState: "settled" })
 }
 
 /** Test-only: reset the call counter so prune-threshold tests are deterministic. */

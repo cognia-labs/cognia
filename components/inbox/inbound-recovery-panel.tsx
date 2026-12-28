@@ -53,7 +53,8 @@ export function useAbandonRecovery(route: InboxWriteRoute): {
 
   const ask = async (job: InboundRecoveryJob): Promise<boolean> => {
     let effects: InboundRecoveryEffects | undefined
-    if (route !== "remote") {
+    // Leaving a workflow out of one message ends nothing else.
+    if (route !== "remote" && !job.workflows) {
       effects = await readInboundRecoveryEffects(job.id, job.updatedAt)
       if (!effects) {
         toast.info(reasonText.refused("inbound-job-not-recoverable"))
@@ -72,8 +73,8 @@ export function useAbandonRecovery(route: InboxWriteRoute): {
         ? [t("abandonEndsOnHost")]
         : []
     return confirm({
-      title: t("abandonConfirmTitle"),
-      description: t("abandonWarning"),
+      title: t(job.workflows ? "skipWorkflowsConfirmTitle" : "abandonConfirmTitle"),
+      description: t(job.workflows ? "skipWorkflowsWarning" : "abandonWarning"),
       details: (
         <div className="space-y-2">
           <p className="text-muted-foreground break-words">{reasonText.describe(job)}</p>
@@ -86,7 +87,7 @@ export function useAbandonRecovery(route: InboxWriteRoute): {
           ) : null}
         </div>
       ),
-      confirmLabel: t("abandon"),
+      confirmLabel: t(job.workflows ? "skipWorkflows" : "abandon"),
       destructive: true,
       testid: "inbound-recovery-abandon-confirm",
     })
@@ -98,7 +99,7 @@ export function useAbandonRecovery(route: InboxWriteRoute): {
         route === "remote"
           ? await resolveRemoteRecovery(job, "dismiss")
           : await resolveLocalRecovery(job, "dismiss")
-      if (outcome.changed) toast.success(t("abandonDone"))
+      if (outcome.changed) toast.success(t(job.workflows ? "skipWorkflowsDone" : "abandonDone"))
       else toast.info(reasonText.refused("inbound-job-not-recoverable"))
     } catch {
       // Here the failed transaction ended nothing; a Host may have acted and lost the answer.
@@ -140,7 +141,8 @@ export function InboundRecoveryNotice({ jobs }: InboundRecoveryNoticeProps) {
 
   const resolve = async (job: InboundRecoveryJob, action: "continue" | "retry"): Promise<void> => {
     const { id } = job
-    if (action === "retry") {
+    // Starting a workflow that never started repeats nothing, so it needs no question.
+    if (action === "retry" && !job.workflows) {
       const lost = lostReceiver(job)
       const confirmed = await confirm({
         title: t(lost ? "sendHereConfirmTitle" : "retryConfirmTitle"),
@@ -176,7 +178,7 @@ export function InboundRecoveryNotice({ jobs }: InboundRecoveryNoticeProps) {
 
   const refusalId = (job: InboundRecoveryJob) => `inbound-recovery-refusal-${job.id}`
   const refusalOf = (job: InboundRecoveryJob) =>
-    job.executionRunId || lostReceiver(job)
+    job.executionRunId || lostReceiver(job) || job.workflows
       ? refusals[job.id]
       : reasonText.refused("missing-run-id")
 
@@ -188,12 +190,14 @@ export function InboundRecoveryNotice({ jobs }: InboundRecoveryNoticeProps) {
           <div key={job.id} className="flex flex-wrap items-center gap-2">
             <span
               className={
-                lostReceiver(job) ? "min-w-0 flex-1 break-words" : "min-w-0 flex-1 truncate"
+                lostReceiver(job) || job.workflows
+                  ? "min-w-0 flex-1 break-words"
+                  : "min-w-0 flex-1 truncate"
               }
             >
               {reasonText.describe(job)}
             </span>
-            {lostReceiver(job) ? null : (
+            {lostReceiver(job) || job.workflows ? null : (
               <Button
                 size="sm"
                 variant="outline"
@@ -207,12 +211,14 @@ export function InboundRecoveryNotice({ jobs }: InboundRecoveryNoticeProps) {
             )}
             <Button
               size="sm"
-              variant={lostReceiver(job) ? "outline" : "destructive"}
+              variant={lostReceiver(job) || job.workflows ? "outline" : "destructive"}
               className="h-6 px-2 text-[11px]"
               disabled={route === "unavailable" || workingId === job.id}
               onClick={() => void resolve(job, "retry")}
             >
-              {t(lostReceiver(job) ? "sendHere" : "retryFromStart")}
+              {t(
+                job.workflows ? "startWorkflows" : lostReceiver(job) ? "sendHere" : "retryFromStart"
+              )}
             </Button>
             <Button
               size="sm"
@@ -230,7 +236,7 @@ export function InboundRecoveryNotice({ jobs }: InboundRecoveryNoticeProps) {
                 })
               }
             >
-              {t("abandon")}
+              {t(job.workflows ? "skipWorkflows" : "abandon")}
             </Button>
             {refusalOf(job) ? (
               <p id={refusalId(job)} className="basis-full text-muted-foreground">

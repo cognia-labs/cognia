@@ -10,7 +10,7 @@ import { getDb } from "@/lib/db/schema"
 import { getAdapterInstance } from "@/lib/db/adapter-instances"
 import { getBus, __resetBusForTesting } from "./bus"
 import { appendAudit } from "./audit"
-import { isRecordedInbound, recordAndCheckInbound } from "./dedup"
+import { recordedCallback, recordAndCheckInbound } from "./dedup"
 import { resolveCallbackBinding } from "./adapters/_shared/a2ui-mapper"
 import {
   authorizeConnectorCallback,
@@ -47,7 +47,9 @@ jest.mock("@/lib/skills/built-in/context", () => ({
 }))
 
 jest.mock("./dedup", () => ({
-  isRecordedInbound: jest.fn(),
+  recordedCallback: jest.fn(),
+  recordCallbackStarted: jest.fn(),
+  recordCallbackSettled: jest.fn(async () => undefined),
   recordAndCheckInbound: jest.fn(),
 }))
 jest.mock("./audit", () => ({ appendAudit: jest.fn() }))
@@ -64,6 +66,7 @@ jest.mock("./callback-authorization", () => ({
   })),
   authorizeConnectorCallback: jest.fn(),
   notifyCallbackDenied: jest.fn(),
+  notifyClickUnfinished: jest.fn(async () => undefined),
   notifyRunControlRejected: jest.fn(async () => undefined),
   resolveLarkCallbackConversation: jest.fn(async () => null),
 }))
@@ -132,7 +135,7 @@ function deferred() {
 beforeEach(() => {
   __resetBusForTesting()
   jest.clearAllMocks()
-  jest.mocked(isRecordedInbound).mockResolvedValue(false)
+  jest.mocked(recordedCallback).mockResolvedValue(undefined)
   jest.mocked(recordAndCheckInbound).mockResolvedValue(true)
   jest.mocked(appendAudit).mockResolvedValue(undefined as never)
   jest.mocked(resolveCallbackBinding).mockResolvedValue(undefined)
@@ -204,7 +207,9 @@ describe("ConnectorBus callback decisions", () => {
 
   it("reports deduped before writing its audit row", async () => {
     const onDecision = jest.fn()
-    jest.mocked(isRecordedInbound).mockResolvedValue(true)
+    jest.mocked(recordedCallback).mockResolvedValue({
+      callbackState: "settled",
+    } as Awaited<ReturnType<typeof recordedCallback>>)
     jest.mocked(appendAudit).mockImplementationOnce(async () => {
       expect(onDecision).toHaveBeenCalledWith({ status: "deduped" })
       return undefined as never
@@ -324,7 +329,7 @@ describe("ConnectorBus callback decisions", () => {
   it("leaves the one-shot callback response available for retry when ledger lookup fails", async () => {
     const onDecision = jest.fn()
     const error = jest.spyOn(console, "error").mockImplementation(() => undefined)
-    jest.mocked(isRecordedInbound).mockRejectedValueOnce(new Error("ledger unavailable"))
+    jest.mocked(recordedCallback).mockRejectedValueOnce(new Error("ledger unavailable"))
     try {
       await expect(getBus().dispatchConnectorCallback(event(), { onDecision })).resolves.toBe(
         "retry"
@@ -753,8 +758,8 @@ it("uses a stored binding action separately from unique press dedup identity", a
   expect(resolveCallbackBinding).toHaveBeenCalledWith("lark-bot", "stored-action", {
     includeExpired: true,
   })
-  expect(isRecordedInbound).toHaveBeenCalledWith("lark-bot", "press-one", "callback")
-  expect(isRecordedInbound).toHaveBeenCalledWith("lark-bot", "press-two", "callback")
+  expect(recordedCallback).toHaveBeenCalledWith("lark-bot", "press-one")
+  expect(recordedCallback).toHaveBeenCalledWith("lark-bot", "press-two")
   expect(bus.callbackHandler).toHaveBeenCalledTimes(2)
 })
 

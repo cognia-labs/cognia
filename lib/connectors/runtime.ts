@@ -165,6 +165,7 @@ import {
   discloseReplyStreamText,
   discloseReplyStreamSegments,
 } from "./reply-stream"
+import { incompleteRunStop, withIncompleteNote } from "./ai-loop/incomplete-run"
 import { connectorInjectionProtection, inspectConnectorText } from "./content-safety"
 import { hasNoLeakingPii, redactText } from "@cognia/redact"
 import { trackInboxEvent } from "@/lib/telemetry/inbox-events"
@@ -389,45 +390,6 @@ const IM_FAILURE_NOTICE = {
     body: "绑定的团队或工作流无法启动，本条消息未被处理。/ The bound team or workflow could not start; this message was not processed.",
   },
 } as const
-
-/**
- * How a turn that stopped at a hard ceiling is reported, keyed by the SDK
- * `result` subtype `runAndCapture` surfaces as `resultSubtype`.
- *
- * Such a turn still returns whatever text it produced, so it used to flow down
- * the success path: the run finished `completed`, the live card said done, and
- * the IM user read a cut-off answer as the whole one. Any other `error_*`
- * subtype is the SDK reporting a run that ended before finishing, so it gets
- * the generic entry. Bilingual for the same reason as {@link IM_FAILURE_NOTICE}.
- */
-const INCOMPLETE_RUN_STOP = {
-  error_max_turns: {
-    reason: "max_turns",
-    summary: "Stopped at the turn limit",
-    note: "（已达到轮数上限，回复可能不完整。/ Stopped at the turn limit; this reply may be incomplete.）",
-  },
-  error_max_budget_usd: {
-    reason: "max_budget",
-    summary: "Stopped at the budget limit",
-    note: "（已达到预算上限，回复可能不完整。/ Stopped at the budget limit; this reply may be incomplete.）",
-  },
-  other: {
-    reason: "incomplete",
-    summary: "Stopped before finishing",
-    note: "（运行未正常结束，回复可能不完整。/ The run stopped before finishing; this reply may be incomplete.）",
-  },
-} as const
-
-/** The stop report for a captured turn, or `null` when it finished normally. */
-export function incompleteRunStop(
-  resultSubtype: string | undefined
-): (typeof INCOMPLETE_RUN_STOP)[keyof typeof INCOMPLETE_RUN_STOP] | null {
-  if (!resultSubtype?.startsWith("error")) return null
-  if (resultSubtype === "error_max_turns" || resultSubtype === "error_max_budget_usd") {
-    return INCOMPLETE_RUN_STOP[resultSubtype]
-  }
-  return INCOMPLETE_RUN_STOP.other
-}
 
 /**
  * Fire-and-forget an IM failure notice (control-plane notifications): lands in
@@ -3794,7 +3756,7 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
             ).catch(() => undefined)
           }
 
-          const limitStop = incompleteRunStop(captured.resultSubtype)
+          const limitStop = incompleteRunStop(captured)
           if (limitStop) {
             await appendAudit({
               adapterId: event.adapterId,
@@ -3869,11 +3831,7 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
           // the live card gets that the run hit its ceiling. Folded into the
           // answer text rather than sent as its own segment, because the Lark
           // result card takes the last text segment as the answer.
-          const recoveredText = limitStop
-            ? answerText.trim()
-              ? `${answerText}\n\n${limitStop.note}`
-              : limitStop.note
-            : answerText
+          const recoveredText = withIncompleteNote(answerText, limitStop)
           // A member answering through a shared bot leads with its name; one
           // whose own bot carries the reply is already known by it.
           const deliveredText =

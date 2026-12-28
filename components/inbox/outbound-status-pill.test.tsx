@@ -15,6 +15,11 @@ jest.mock("@/lib/connectors/outbound-decisions", () => ({
   resendOutboundJob: (...args: unknown[]) => mockRetry(...args),
 }))
 
+jest.mock("@/lib/connectors/inbox-writes/use-inbox-write-route", () => ({
+  ...jest.requireActual("@/lib/connectors/inbox-writes/use-inbox-write-route"),
+  useInboxWriteReadiness: () => ({ route: "local", availability: { state: "available" } }),
+}))
+
 import type { OutboundJobRow } from "@/lib/db/connector-types"
 
 function makeJob(id: string, status: OutboundJobRow["status"]): OutboundJobRow {

@@ -252,6 +252,26 @@ describe("maybeHandleControlCommand", () => {
     )
   })
 
+  it("/schedule belongs to the chat it was typed in", async () => {
+    const active = { ...session("chat-1"), projectId: "p-1" }
+    const h = harness({ active })
+    const createTask = jest.fn(async (input: object) => ({ id: "t1", ...input }))
+    h.deps.scheduler = { getAllTasks: async () => [], createTask } as never
+    await maybeHandleControlCommand(
+      makeEvent({ plainText: "/schedule 5m summarize" }),
+      makeAdapter({ controlCommands: { mode: "allowlist", allowedUserIds: ["u1"] } }),
+      undefined,
+      RESOLVED,
+      h.deps
+    )
+    expect(createTask).toHaveBeenCalledWith(
+      expect.objectContaining({
+        payload: expect.objectContaining({ sessionId: "chat-1", projectId: "p-1" }),
+      }),
+      expect.anything()
+    )
+  })
+
   it("/agent status is readable by an ordinary topic participant", async () => {
     const h = harness()
     await maybeHandleControlCommand(

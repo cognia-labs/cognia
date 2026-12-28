@@ -26,6 +26,7 @@ import type { OutboundResult } from "@cognia/plugin-contract/types/connectors/ou
 
 import { getDb } from "@/lib/db/schema"
 import {
+  getLedgerRow,
   isInboundRecorded,
   listRecordedIds,
   messageIdInConversation,
@@ -45,18 +46,35 @@ export const LANDED_CHAT_LEDGER_NAMESPACE = "landed-chat" as const
 /**
  * Record a platform message id we successfully delivered. Idempotent — a
  * second call for the same tuple is a no-op. Never throws: a ledger failure
- * must not fail the delivery that already happened.
+ * must not fail the delivery that already happened. `sessionId` names the chat
+ * whose answer it is, so a click on its card goes on there.
  */
 export async function recordDeliveredMessage(
   adapterId: string,
   conversationKey: string,
   platformMessageId: string,
-  platformChatId?: string
+  { platformChatId, sessionId }: { platformChatId?: string; sessionId?: string } = {}
 ): Promise<void> {
   if (!adapterId || !conversationKey) return
   try {
     if (platformMessageId) {
-      await recordInbound(adapterId, platformMessageId, DELIVERED_LEDGER_NAMESPACE, conversationKey)
+      const isNew = await recordInbound(
+        adapterId,
+        platformMessageId,
+        DELIVERED_LEDGER_NAMESPACE,
+        conversationKey,
+        sessionId ? { sessionId } : {}
+      )
+      // An adapter may have recorded it first, not knowing whose answer it is.
+      if (!isNew && sessionId) {
+        const row = await getLedgerRow(
+          adapterId,
+          platformMessageId,
+          DELIVERED_LEDGER_NAMESPACE,
+          conversationKey
+        )
+        if (row && !row.sessionId) await getDb().inboundLedger.update(row.id, { sessionId })
+      }
     }
     if (platformChatId) {
       await recordInbound(adapterId, platformChatId, LANDED_CHAT_LEDGER_NAMESPACE, conversationKey)
@@ -74,12 +92,33 @@ export async function recordDeliveredMessage(
 export async function recordDelivery(
   adapterId: string,
   conversationKey: string,
-  result: Pick<OutboundResult, "platformMessageId" | "platformMessageIds" | "platformChatId">
+  result: Pick<OutboundResult, "platformMessageId" | "platformMessageIds" | "platformChatId">,
+  sessionId?: string
 ): Promise<void> {
   const ids = new Set([...(result.platformMessageIds ?? []), result.platformMessageId ?? ""])
   if (ids.size > 1) ids.delete("")
   for (const id of ids)
-    await recordDeliveredMessage(adapterId, conversationKey, id, result.platformChatId)
+    await recordDeliveredMessage(adapterId, conversationKey, id, {
+      platformChatId: result.platformChatId,
+      sessionId,
+    })
+}
+
+/** The chat whose answer the bot's message is, when that is known. Never throws. */
+export async function sessionOfDeliveredMessage(
+  adapterId: string,
+  conversationKey: string,
+  platformMessageId: string
+): Promise<string | undefined> {
+  return getLedgerRow(
+    adapterId,
+    platformMessageId,
+    DELIVERED_LEDGER_NAMESPACE,
+    conversationKey
+  ).then(
+    (row) => row?.sessionId,
+    () => undefined
+  )
 }
 
 /**

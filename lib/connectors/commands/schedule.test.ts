@@ -119,6 +119,7 @@ describe("IM schedule policy", () => {
       name: "schedule",
       arg: "5m summarize this chat",
       event: event(),
+      session: { id: "chat-1" },
       characterId: "char-1",
       reply,
       scheduler: runtime,
@@ -133,6 +134,8 @@ describe("IM schedule policy", () => {
           conversationKey: "telegram:bot:private",
           characterId: "char-1",
           prompt: "summarize this chat",
+          sessionId: "chat-1",
+          projectId: null,
         }),
         notification: expect.objectContaining({
           channels: ["im"],

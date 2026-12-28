@@ -3,12 +3,13 @@ import { getDb } from "@/lib/db/schema"
 import {
   createExecutionRun,
   getExecutionRun,
+  getExecutionRunBinding,
   putExecutionRunBinding,
   runEventJournal,
   appendRunObservation,
   semanticRunEvent,
 } from "@/lib/db/execution-runs"
-import { listForWorkflow } from "@/lib/db/workflow-fanout-subscriptions"
+import { listForWorkflow, mirrorRun } from "@/lib/db/workflow-fanout-subscriptions"
 import { listUnfinishedWorkflowRuns } from "@/lib/workflow/runtime/run-admission"
 import { topoSort } from "@/lib/workflow/runtime/topo-sort"
 import {
@@ -24,11 +25,15 @@ import { getConnectorConversationState } from "@/lib/db/connector-conversation-s
 import {
   EXECUTION_TERMINAL_STATUSES,
   isTerminalRunStatus,
+  type ExecutionRunBinding,
   type ExecutionRunKind,
   type PrincipalRefV1,
   type RunTriggerV1,
 } from "@cognia/plugin-contract/types/execution/run"
-import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
+import type {
+  ConversationDeliveryTarget,
+  NormalizedInboundEvent,
+} from "@cognia/plugin-contract/types/connectors/event"
 import { startAgentStateExecutionBridge } from "./agent-state-bridge"
 import { RunAuthorityError } from "./run-authority"
 import {
@@ -270,50 +275,48 @@ export async function syncWorkflowExecutionRun(
   if (!run) throw new Error(`Failed to create execution run ${runId}`)
 
   const origin = sourceRun.triggeredBy
-  const destinations = [
-    ...(origin?.adapterId && origin.conversationKey
-      ? [
-          {
-            adapterId: origin.adapterId,
-            conversationKey: origin.conversationKey,
-            sourceMessageId: origin.sourceMessageId,
-            deliveryTarget: origin.deliveryTarget,
-          },
-        ]
-      : []),
-    ...subscriptions
-      .filter((subscription) => mirrorsRun(subscription, sourceRun))
-      .map((subscription) => ({
-        adapterId: subscription.adapterId,
-        conversationKey: subscription.conversationKey,
-      })),
-  ]
-  const unique = new Map(
-    destinations.map((target) => [`${target.adapterId}:${target.conversationKey}`, target])
-  )
-  for (const target of unique.values()) {
-    const id = bindingId(runId, target.adapterId, target.conversationKey)
-    const existing = await getDb().executionRunBindings.get(id)
-    if (existing) continue
+  const bindingFor = async (target: {
+    adapterId: string
+    conversationKey: string
+    sourceMessageId?: string
+    deliveryTarget?: ConversationDeliveryTarget
+  }): Promise<ExecutionRunBinding> => {
     const deliveryTarget =
-      ("deliveryTarget" in target ? target.deliveryTarget : undefined) ??
+      target.deliveryTarget ??
       (await getConnectorConversationState(target.conversationKey))?.deliveryTarget
-    await putExecutionRunBinding({
-      id,
+    return {
+      id: bindingId(runId, target.adapterId, target.conversationKey),
       runId,
       projectId: sourceRun.projectId,
       adapterId: target.adapterId,
       conversationKey: target.conversationKey,
       status: "active",
       deliveryMode: "native",
-      ...("sourceMessageId" in target && target.sourceMessageId
-        ? { sourceMessageId: target.sourceMessageId }
-        : {}),
+      ...(target.sourceMessageId ? { sourceMessageId: target.sourceMessageId } : {}),
       ...(deliveryTarget ? { deliveryTarget } : {}),
       lastProjectedRevision: 0,
       createdAt: Date.now(),
       updatedAt: Date.now(),
-    })
+    }
+  }
+  let originBindingId: string | undefined
+  if (origin?.adapterId && origin.conversationKey) {
+    originBindingId = bindingId(runId, origin.adapterId, origin.conversationKey)
+    if (!(await getExecutionRunBinding(originBindingId)))
+      await putExecutionRunBinding(
+        await bindingFor({
+          adapterId: origin.adapterId,
+          conversationKey: origin.conversationKey,
+          sourceMessageId: origin.sourceMessageId,
+          deliveryTarget: origin.deliveryTarget,
+        })
+      )
+  }
+  for (const subscription of subscriptions) {
+    if (!mirrorsRun(subscription, sourceRun)) continue
+    const binding = await bindingFor(subscription)
+    // The run already answers there, on the message that started it.
+    if (binding.id !== originBindingId) await mirrorRun(subscription.id, binding)
   }
 
   // The `runId` index groups rows but does not preserve their append order;

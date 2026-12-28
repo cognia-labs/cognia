@@ -16,7 +16,7 @@ export interface InboundRecoveryText {
   refused: (code: string | undefined) => string
   /** Which message it is, or whose result, and why it is parked. */
   describe: (
-    job: Pick<InboundRecoveryJob, "sourceMessageId" | "recoveryReason" | "receiver">
+    job: Pick<InboundRecoveryJob, "sourceMessageId" | "recoveryReason" | "receiver" | "workflows">
   ) => string
 }
 
@@ -32,11 +32,19 @@ export function useInboundRecoveryText(): InboundRecoveryText {
   }
   return {
     parked,
-    describe: ({ sourceMessageId, recoveryReason, receiver }) => {
+    describe: ({ sourceMessageId, recoveryReason, receiver, workflows }) => {
       const reason = parked(recoveryReason)
+      const list = new Intl.ListFormat(locale, { type: "conjunction" })
+      if (workflows)
+        return t("workflows", {
+          workflows: list.format(workflows),
+          count: workflows.length,
+          id: sourceMessageId,
+          reason,
+        })
       if (!receiver) return t("message", { id: sourceMessageId, reason })
       const members = receiver.members.length
-        ? new Intl.ListFormat(locale, { type: "conjunction" }).format(receiver.members)
+        ? list.format(receiver.members)
         : t("resultUnknownMember")
       return receiver.chat
         ? t("resultInChat", { members, chat: receiver.chat, reason })

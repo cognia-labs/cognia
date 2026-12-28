@@ -76,6 +76,7 @@ interface SchedulingDeps {
     | {
         id: string
         characterId?: string
+        projectId?: string | null
         platformBinding?: { adapterId?: string; conversationKey?: string }
       }
     | undefined
@@ -131,6 +132,7 @@ async function resolveSession(
   | {
       id: string
       characterId?: string
+      projectId?: string | null
       platformBinding?: { adapterId?: string; conversationKey?: string }
     }
   | undefined
@@ -192,6 +194,8 @@ export async function scheduleTaskCore(
             conversationKey: binding!.conversationKey!,
             characterId: session.characterId ?? "",
             prompt: input.prompt.trim(),
+            sessionId: session.id,
+            projectId: session.projectId ?? null,
           }
         : { sessionId: input.sessionId, prompt: input.prompt.trim() },
       createdBy: { kind: "agent", sessionId: input.sessionId },

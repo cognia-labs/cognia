@@ -6,6 +6,10 @@
  * the live rows for a workflowId at watcher creation; the Settings UI +
  * the `wf_subscribe_workflow_fanout` Claude tool both write here.
  *
+ * Ending a subscription (switching it off, deleting it or its workflow) also
+ * ends, in the same transaction, the updates of the runs it is mirroring right
+ * now. The run's own origin conversation and other mirrors go on.
+ *
  * One row per `(workflowId, adapterId, conversationKey)` triple — Dexie
  * doesn't support multi-column unique constraints, so `create*` writes
  * upsert by the deterministic id `wfsub:<workflowId>:<adapterId>:<conversationKey>`.
@@ -14,6 +18,7 @@
  * than duplicating).
  */
 
+import type { ExecutionRunBinding } from "@cognia/plugin-contract/types/execution/run"
 import type { WorkflowFanoutSubscriptionRow } from "./connector-types"
 import { getDb } from "./schema"
 
@@ -38,6 +43,15 @@ function subscriptionId(input: {
   conversationKey: string
 }): string {
   return `wfsub:${input.workflowId}:${input.adapterId}:${input.conversationKey}`
+}
+
+/** The subscription of one workflow to one conversation, if there is one. */
+export async function findFanoutSubscription(input: {
+  workflowId: string
+  adapterId: string
+  conversationKey: string
+}): Promise<WorkflowFanoutSubscriptionRow | undefined> {
+  return getDb().workflowFanoutSubscriptions.get(subscriptionId(input))
 }
 
 /**
@@ -103,15 +117,72 @@ export async function listForWorkflow(
 
 /** Toggle enabled without dropping the row. */
 export async function setSubscriptionEnabled(id: string, enabled: boolean): Promise<void> {
-  await getDb().workflowFanoutSubscriptions.update(id, {
-    enabled,
-    updatedAt: Date.now(),
+  const now = Date.now()
+  await withMirrors(async (db) => {
+    await db.workflowFanoutSubscriptions.update(id, { enabled, updatedAt: now })
+    if (!enabled) await stopMirrors([id], now)
   })
 }
 
 /** Hard delete. */
 export async function deleteFanoutSubscription(id: string): Promise<void> {
-  await getDb().workflowFanoutSubscriptions.delete(id)
+  await withMirrors(async (db) => {
+    await stopMirrors([id], Date.now())
+    await db.workflowFanoutSubscriptions.delete(id)
+  })
+}
+
+function withMirrors<T>(work: (db: ReturnType<typeof getDb>) => Promise<T>): Promise<T> {
+  const db = getDb()
+  return db.transaction("rw", db.workflowFanoutSubscriptions, db.executionRunBindings, () =>
+    work(db)
+  )
+}
+
+/** End the updates of the runs these subscriptions are mirroring. */
+async function stopMirrors(ids: readonly string[], now: number): Promise<void> {
+  const db = getDb()
+  const rows = await db.workflowFanoutSubscriptions.bulkGet([...ids])
+  const conversations = new Set(rows.flatMap((row) => (row ? [row.conversationKey] : [])))
+  const mirrors = await db.executionRunBindings
+    .where("conversationKey")
+    .anyOf([...conversations])
+    .filter(
+      (binding) =>
+        binding.mirror !== undefined &&
+        ids.includes(binding.mirror.subscriptionId) &&
+        (binding.status === "active" || binding.status === "degraded")
+    )
+    .toArray()
+  for (const binding of mirrors)
+    await db.executionRunBindings.update(binding.id, {
+      status: "disabled",
+      mirror: { ...binding.mirror!, stoppedAt: now },
+      updatedAt: now,
+    })
+}
+
+/**
+ * Show a run in the conversation a subscription names, unless the subscription
+ * has ended since the caller read it. A mirror that ended with it goes on once
+ * the subscription is switched on again.
+ */
+export async function mirrorRun(
+  subscriptionId: string,
+  binding: Omit<ExecutionRunBinding, "mirror">
+): Promise<void> {
+  await withMirrors(async (db) => {
+    const subscription = await db.workflowFanoutSubscriptions.get(subscriptionId)
+    if (!subscription?.enabled) return
+    const existing = await db.executionRunBindings.get(binding.id)
+    if (!existing) await db.executionRunBindings.add({ ...binding, mirror: { subscriptionId } })
+    else if (existing.status === "disabled" && existing.mirror?.stoppedAt !== undefined)
+      await db.executionRunBindings.update(existing.id, {
+        status: "active",
+        mirror: { subscriptionId },
+        updatedAt: Date.now(),
+      })
+  })
 }
 
 /**
@@ -140,13 +211,16 @@ export async function listForChannel(
  * operator wants to reset).
  */
 export async function deleteSubscriptionsForWorkflow(workflowId: string): Promise<number> {
-  const ids = await getDb()
-    .workflowFanoutSubscriptions.where("workflowId")
-    .equals(workflowId)
-    .primaryKeys()
-  if (ids.length === 0) return 0
-  await getDb().workflowFanoutSubscriptions.bulkDelete(ids as string[])
-  return ids.length
+  return withMirrors(async (db) => {
+    const ids = await db.workflowFanoutSubscriptions
+      .where("workflowId")
+      .equals(workflowId)
+      .primaryKeys()
+    if (ids.length === 0) return 0
+    await stopMirrors(ids, Date.now())
+    await db.workflowFanoutSubscriptions.bulkDelete(ids)
+    return ids.length
+  })
 }
 
 /** Pure helper exposed for tests that need to seed deterministic ids. */

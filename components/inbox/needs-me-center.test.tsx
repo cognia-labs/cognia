@@ -598,6 +598,25 @@ describe("blocked work (N02)", () => {
     }
   })
 
+  it("names a workflow that did not get its message, and offers to leave it out", () => {
+    show([
+      blocked({
+        kind: "inbound_recovery",
+        job: {
+          id: "workflows:j",
+          conversationKey: "room",
+          sourceMessageId: "source",
+          updatedAt: 2,
+          recoveryReason: "workflow_start_failed",
+          workflows: ["File a ticket"],
+        },
+      }),
+    ])
+    expect(screen.getAllByText(/The workflow File a ticket did not get message/)[0]).toBeVisible()
+    expect(screen.getByRole("button", { name: "Don't start" })).toBeVisible()
+    expect(screen.queryByRole("button", { name: "Abandon" })).toBeNull()
+  })
+
   describe("abandoning a stopped message", () => {
     const texts = en.inboundRecovery
     const item = blocked({

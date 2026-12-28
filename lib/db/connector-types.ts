@@ -184,6 +184,14 @@ export interface InboundLedgerRow {
   namespace: InboundLedgerNamespace
   platformMessageId: string
   receivedAt: number
+  /** `"outbound"` rows: the chat whose answer this message is. Non-indexed. */
+  sessionId?: string
+  /**
+   * `"callback"` rows of a click an AI turn answers: `started` from just before
+   * the turn until it ends. One still `started` with no turn running was cut
+   * short by a restart. Non-indexed.
+   */
+  callbackState?: "started" | "settled"
   /** Non-indexed QQ alias data; null is a conflicting, unusable mapping. */
   qqReference?: { messageId: string; referenceIndex: string } | null
   /** Non-indexed native stream checkpoint; persisted before each external write. */
@@ -792,7 +800,8 @@ export type ConnectorInboundJobStatus =
 export interface ConnectorInboundJobRow {
   /** Independent observer receipt survives responder completion and restart. */
   automationFanOut?: {
-    state: "pending" | "settled"
+    /** `failed`: settled, except for workflows a person has to decide about. */
+    state: "pending" | "settled" | "failed"
     acceptedAt: number
     /** This observer was the source job's only consumer when intake was accepted. */
     completeJobOnSettle?: true
@@ -812,6 +821,17 @@ export interface ConnectorInboundJobRow {
     retryInstallationIds?: string[]
     /** Not offered again before this time. */
     retryAt?: number
+    /**
+     * The only workflow triggers (`triggerKey`) still owed the message, and how
+     * often starting each has failed; `0` for one that waits its turn behind an
+     * earlier message. Absent until the message was first offered to them.
+     */
+    workflowAttempts?: Record<string, number>
+    /** Triggers (`triggerKey`) that could not be started, with their workflow's id. */
+    failedWorkflows?: Record<string, string>
+    failedAt?: number
+    /** When a person last asked for the failed ones to be started. */
+    decidedAt?: number
   }
   id: string
   adapterId: string

@@ -5,7 +5,13 @@
 
 import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { getDb } from "@/lib/db/schema"
-import { recordAndCheckInbound, __resetPruneCounterForTesting } from "./dedup"
+import {
+  recordAndCheckInbound,
+  recordCallbackSettled,
+  recordCallbackStarted,
+  recordedCallback,
+  __resetPruneCounterForTesting,
+} from "./dedup"
 
 const restoreDb = setupDbTestFixture({ seeded: false })
 beforeEach(async () => {
@@ -79,4 +85,21 @@ describe("recordAndCheckInbound", () => {
     const count = await db.inboundLedger.count()
     expect(count).toBe(300)
   }, 10_000)
+})
+
+describe("clicks an AI turn answers", () => {
+  it("is spent from the moment it starts, and remembers whether it ended", async () => {
+    expect(await recordedCallback("adp", "press")).toBeUndefined()
+    await recordCallbackStarted("adp", "press")
+    expect((await recordedCallback("adp", "press"))?.callbackState).toBe("started")
+    await recordCallbackSettled("adp", "press")
+    expect((await recordedCallback("adp", "press"))?.callbackState).toBe("settled")
+  })
+
+  it("settles nothing for a click that never started", async () => {
+    await recordAndCheckInbound("adp", "plain", "callback")
+    await recordCallbackSettled("adp", "plain")
+    await recordCallbackSettled("adp", "unknown")
+    expect((await recordedCallback("adp", "plain"))?.callbackState).toBeUndefined()
+  })
 })

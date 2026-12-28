@@ -85,7 +85,7 @@ import {
   type EnqueueInput,
 } from "@/lib/db/outbound-jobs"
 import { listRecent } from "@/lib/db/connector-audit"
-import { landedChatsOf, wasDeliveredByUs } from "./delivered-messages"
+import { landedChatsOf, sessionOfDeliveredMessage, wasDeliveredByUs } from "./delivered-messages"
 import {
   __resetAdapterRuntimeStateForTesting,
   ConversationLane,
@@ -430,6 +430,17 @@ describe("an AI answer whose conversation a person took over", () => {
       )
     }
   )
+
+  it("remembers which chat an answer came from, and that a notice came from none", async () => {
+    await mode("auto")
+    let n = 0
+    send.mockImplementation(async () => ({ ok: true as const, platformMessageId: `m${++n}` }))
+    await push({ aiReply })
+    await push()
+    await drain((rows) => rows.length === 2 && rows.every((row) => row.status === "sent"))
+    expect(await sessionOfDeliveredMessage("takeover", chat, "m1")).toBe("s1")
+    expect(await sessionOfDeliveredMessage("takeover", chat, "m2")).toBeUndefined()
+  })
 
   it("is stopped right before the send when the person comes in at the last moment", async () => {
     await mode("auto")

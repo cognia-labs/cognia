@@ -630,6 +630,65 @@ describe("ConnectorBus.dispatchConnectorCallback", () => {
     expect(audit.some((r) => r.kind === "callback.handler_failed")).toBe(true)
   })
 
+  describe("a click whose work does not come to an end", () => {
+    const notices = async () =>
+      (await getDb().outboundQueue.toArray())
+        .filter((job) => job.idempotencyKey.startsWith("cb-unfinished:"))
+        .map((job) => JSON.stringify(job.request.segments))
+
+    it("may be made again when nothing was done", async () => {
+      const bus = getBus()
+      const handler = jest
+        .fn<ReturnType<CallbackHandler>, Parameters<CallbackHandler>>()
+        .mockResolvedValueOnce("not_started")
+        .mockImplementationOnce(async (_event, _key, onStart) => onStart())
+      bus.callbackHandler = handler
+      const decisions: string[] = []
+      const press = () =>
+        bus.dispatchConnectorCallback(makeEvent({ triggerId: "again" }), {
+          onDecision: (decision) => decisions.push(decision.status),
+        })
+      // The transport must not send the same bytes again: the person was told.
+      await expect(press()).resolves.toBe("terminal")
+      expect(await notices()).toEqual([expect.stringContaining("press it again")])
+      await press()
+      await press()
+      expect(decisions).toEqual(["accepted", "accepted", "deduped"])
+      expect(handler).toHaveBeenCalledTimes(2)
+      expect(await notices()).toHaveLength(1)
+    })
+
+    it("is never run twice once it has started", async () => {
+      const bus = getBus()
+      const handler = jest.fn<ReturnType<CallbackHandler>, Parameters<CallbackHandler>>(
+        async (_event, _key, onStart) => {
+          await onStart()
+          throw new Error("sidecar died")
+        }
+      )
+      bus.callbackHandler = handler
+      await bus.dispatchConnectorCallback(makeEvent({ triggerId: "half" }))
+      await bus.dispatchConnectorCallback(makeEvent({ triggerId: "half" }))
+      expect(handler).toHaveBeenCalledTimes(1)
+      expect(await notices()).toEqual([expect.stringContaining("stopped part-way")])
+      expect(
+        (await getDb().connectorAudit.toArray()).find((r) => r.kind === "callback.handler_failed")
+      ).toMatchObject({ message: "sidecar died", fields: { outcome: "interrupted" } })
+    })
+
+    it("tells the conversation once about one a restart cut short", async () => {
+      const { recordCallbackStarted } = await import("./dedup")
+      await recordCallbackStarted("adp_tg", "restart")
+      const bus = getBus()
+      const handler = jest.fn<ReturnType<CallbackHandler>, Parameters<CallbackHandler>>()
+      bus.callbackHandler = handler
+      await bus.dispatchConnectorCallback(makeEvent({ triggerId: "restart" }))
+      await bus.dispatchConnectorCallback(makeEvent({ triggerId: "restart" }))
+      expect(handler).not.toHaveBeenCalled()
+      expect(await notices()).toEqual([expect.stringContaining("stopped part-way")])
+    })
+  })
+
   it("is a no-op when callbackHandler is null (still writes audit)", async () => {
     const bus = getBus()
     bus.callbackHandler = null

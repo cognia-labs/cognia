@@ -638,6 +638,12 @@ export interface ExecutionRunBinding {
   deliveryMode: "native" | "card-edit" | "append" | "final-only" | "none"
   platformMessageId?: string
   presentationState?: Record<string, unknown>
+  /**
+   * Set when a workflow subscription, not the run's own origin, brought the run
+   * into this conversation. Ending the subscription ends the updates at once
+   * and stamps `stoppedAt`.
+   */
+  mirror?: { subscriptionId: string; stoppedAt?: number }
   lastProjectedRevision: number
   createdAt: number
   updatedAt: number

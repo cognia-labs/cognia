@@ -19,7 +19,7 @@ import { DEFAULT_BACKUP_AUTO_SCHEDULE, type BackupAutoSchedule } from "@cognia/a
 
 import { Button } from "@/components/ui/button"
 import { FactList, FactRow } from "@/components/surface/fact-list"
-import { findActiveSessionForConversation } from "@/lib/connectors/session-bindings"
+import { findOriginSession } from "@/lib/connectors/session-bindings"
 import { getDb } from "@/lib/db/schema"
 import { getSettings } from "@/lib/db/settings"
 import { formatInterval } from "@/lib/scheduler/format-utils"
@@ -218,6 +218,9 @@ function PluginFacts({ task }: { task?: ScheduledTask }) {
 interface DigestPayload {
   adapterId?: string
   conversationKey?: string
+  /** The chat it was created in, and that chat's project. */
+  sessionId?: string
+  projectId?: string | null
   characterId?: string
   prompt?: string
 }
@@ -228,7 +231,11 @@ function ConnectorDigestFacts({ task }: { task?: ScheduledTask }) {
   const payload = (task.payload ?? {}) as DigestPayload
   const openSourceConversation = async () => {
     if (!payload.conversationKey) return
-    const session = await findActiveSessionForConversation(payload.conversationKey)
+    const { sessionId, projectId } = payload
+    const session = await findOriginSession(
+      payload.conversationKey,
+      sessionId ? { sessionId, projectId } : undefined
+    )
     if (!session) {
       toast.error(t("sourceConversationMissing"))
       return

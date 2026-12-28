@@ -28258,7 +28258,8 @@
         "recovery_execution_drift": "The agent or its settings changed after the run stopped",
         "recovery_gateway_ticket_remint_failed": "Model access for this run could not be renewed",
         "route_handler_failed": "The message could not be handed to its agent",
-        "source_revised_before_dispatch": "The message was edited or withdrawn before it was handled"
+        "source_revised_before_dispatch": "The message was edited or withdrawn before it was handled",
+        "workflow_start_failed": "it could not be started after several tries"
       },
       "refusals": {
         "ambiguous-side-effects": "A tool was still running when the run stopped, and it may already have taken effect. Check its result before you retry from the start.",
@@ -28284,8 +28285,14 @@
       "sendHere": "Send to the current chat",
       "sendHereConfirmTitle": "Send this result to the current chat?",
       "sendHereWarning": "Whoever answers in this group now gets the result and may reply to it there.",
+      "skipWorkflows": "Don't start",
+      "skipWorkflowsConfirmTitle": "Leave this message out?",
+      "skipWorkflowsDone": "The workflow won't be started for this message",
+      "skipWorkflowsWarning": "The workflow won't be started for this message. You can't undo this.",
+      "startWorkflows": "Start now",
       "title": "Inbound recovery",
-      "unknown": "Unknown reason"
+      "unknown": "Unknown reason",
+      "workflows": "{count, plural, =1 {The workflow {workflows} did} other {The workflows {workflows} did}} not get message {id}: {reason}"
     },
     "labels": {
       "addAria": "Add or remove labels",

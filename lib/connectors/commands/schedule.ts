@@ -19,6 +19,7 @@ import {
   buildA2UIMessageSegment,
 } from "@/lib/connectors/a2ui-bridge/surface-builder"
 import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
+import type { ChatSession } from "@cognia/agent-config-types"
 import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
 import type { CreateScheduledTaskInput, ScheduledTask, TaskExecution } from "@/types/scheduler"
 
@@ -37,6 +38,8 @@ interface ScheduleCommandInput {
   arg: string
   event: NormalizedInboundEvent
   characterId?: string
+  /** The chat the command was typed in: its schedules go on there. */
+  session?: Pick<ChatSession, "id" | "projectId">
   reply: (
     content: string | MessageSegment[],
     kind: "applied" | "denied" | "unknown",
@@ -258,6 +261,9 @@ export async function handleScheduleCommand(input: ScheduleCommandInput): Promis
         conversationKey: input.event.conversationKey,
         characterId: input.characterId ?? "",
         prompt: action.prompt,
+        ...(input.session
+          ? { sessionId: input.session.id, projectId: input.session.projectId ?? null }
+          : {}),
       },
       notification: {
         onStart: false,

@@ -147,22 +147,11 @@ flowchart TD
 
 ## 工作流扇出
 
-`fanOutWorkflowTriggers(event)`（`lib/connectors/bus.ts:525`）是一次成功入站运行的最后一步。它通过 `findMatchingWorkflows` 解析每个订阅了 `trigger.connector.inbound` 的工作流，并通过 `dispatchTrigger` 逐个分发，隔离单个工作流的失败，使一个坏工作流永不拖垮总线：
+每条需要交给观察者的消息都会随入站任务一起记录（`automationFanOut`），交接就从这条记录开始。`fanOutWorkflowTriggers` 通过 `findMatchingWorkflows` 查出谁订阅了 `trigger.connector.inbound`，再用 `dispatchTrigger` 逐个启动。
 
-```ts
-// lib/connectors/bus.ts:538 — per-workflow isolation
-const dispatches = matches.map(async (m) => {
-  try {
-    await dispatchTrigger({
-      workflowId: m.workflowId,
-      kind: "trigger.connector.inbound",
-      payload: event,
-      originAt,
-      binding: { adapterId: event.adapterId, conversationKey: event.conversationKey },
-    })
-  } catch (err) { /* audit adapter.error workflow_dispatch_failed */ }
-})
-```
+- **顺序**：同一个工作流按到达顺序收到一个会话的消息。只要更早的消息还没成功启动它，后面的消息就等着；其他工作流和 Bot 照常进行。
+- **失败**：启动失败会记为 `workflow_dispatch_failed` 审计，并在 5 秒、30 秒、2 分钟后各重试一次。
+- **放弃**：第四次失败后，这条消息转为待办，写明是哪个工作流，可选择**立即启动**或**不再启动**，后面的消息随即放行。从待办里启动的工作流，会排在已经处理过的消息之后运行。
 
 扇出对**每个**非 drop、非拦截的决策都会运行 —— 甚至 `draft-prepare` 也会，因为工作流完全可能合理地响应一条草稿模式的消息。它在 `decision === "drop"` 时被抑制（没有 StoredMessage 可供处理），在被拦截事件上也被抑制（以免间接绕过限速门）。trigger-bridge 一侧见[可视化工作流](../visual-workflows)。
 

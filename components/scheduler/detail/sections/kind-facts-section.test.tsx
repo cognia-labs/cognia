@@ -20,7 +20,7 @@ jest.mock("../../backup-schedule-dialog", () => ({
 }))
 const findSession = jest.fn()
 jest.mock("@/lib/connectors/session-bindings", () => ({
-  findActiveSessionForConversation: (key: string) => findSession(key),
+  findOriginSession: (...args: unknown[]) => findSession(...args),
 }))
 const setActiveSession = jest.fn()
 const setSelectedGuild = jest.fn()
@@ -184,6 +184,8 @@ describe("KindFactsSection", () => {
       payload: {
         adapterId: "lark",
         conversationKey: "chat:1",
+        sessionId: "s9",
+        projectId: null,
         characterId: "c1",
         prompt: "Summarise",
       },
@@ -193,6 +195,8 @@ describe("KindFactsSection", () => {
     expect(screen.getByTestId("digest-prompt-block")).toHaveTextContent("Summarise")
     fireEvent.click(screen.getByTestId("digest-open-conversation"))
     await waitFor(() => expect(setActiveSession).toHaveBeenCalledWith("s9"))
+    // The chat it runs in, whatever the group has moved on to since.
+    expect(findSession).toHaveBeenCalledWith("chat:1", { sessionId: "s9", projectId: null })
     expect(setSelectedGuild).toHaveBeenCalledWith({ kind: "dm" })
     fireEvent.click(screen.getByTestId("digest-open-conversation"))
     await waitFor(() => expect(toast.error).toHaveBeenCalled())

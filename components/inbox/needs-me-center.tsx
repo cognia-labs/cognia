@@ -34,6 +34,7 @@ import {
 
 import { AssistantReadinessSheet } from "./assistant-readiness"
 import { InboundRecoveryNotice, useAbandonRecovery } from "./inbound-recovery-panel"
+import { useInboundRecoveryText } from "./use-inbound-recovery-text"
 import { OutboundRecipients } from "@/components/chat/decisions/outbound-recipients"
 import { RadarSuggestionCard } from "@/components/radar/radar-suggestions"
 import { Badge } from "@/components/ui/badge"
@@ -474,6 +475,7 @@ function ResponsibilityCard({
 }) {
   const t = useTranslations("inbox.needsMe")
   const recoveryText = useTranslations("inbox.inboundRecovery")
+  const { describe: describeRecovery } = useInboundRecoveryText()
   const goalStatus = useTranslations("goal.status")
   const locale = useLocale()
   const canSettle =
@@ -613,7 +615,9 @@ function ResponsibilityCard({
           : t("taskFailed")
         : blocked?.kind === "draft_follow_up"
           ? t("followUpUnfinished")
-          : item.subtitle
+          : blocked?.kind === "inbound_recovery"
+            ? describeRecovery(blocked.job)
+            : item.subtitle
 
   return (
     <Surface radius="panel" className="border p-3" data-testid={`needs-me-item-${item.id}`}>
@@ -800,7 +804,7 @@ function ResponsibilityCard({
                   data-testid={`needs-me-abandon-recovery-${item.id}`}
                   onClick={() => onAbandonRecovery(blocked.job)}
                 >
-                  {recoveryText("abandon")}
+                  {recoveryText(blocked.job.workflows ? "skipWorkflows" : "abandon")}
                 </Button>
               </>
             )}

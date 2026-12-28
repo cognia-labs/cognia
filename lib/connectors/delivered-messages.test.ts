@@ -7,6 +7,7 @@ import {
   findDeliveredConversationKey,
   landedChatsOf,
   recordDeliveredMessage,
+  sessionOfDeliveredMessage,
   recordDelivery,
   wasDeliveredByUs,
 } from "./delivered-messages"
@@ -88,9 +89,11 @@ describe("delivered-messages ledger", () => {
 
   it("records the chat a delivery landed in, once per conversation and chat", async () => {
     const person = "lark:bot-1:ou_person"
-    await recordDeliveredMessage("bot-1", person, "om_1", "oc_dm")
-    await recordDeliveredMessage("bot-1", person, "om_2", "oc_dm")
-    await recordDeliveredMessage("bot-1", "lark:bot-1:oc_group", "om_3", "oc_group")
+    await recordDeliveredMessage("bot-1", person, "om_1", { platformChatId: "oc_dm" })
+    await recordDeliveredMessage("bot-1", person, "om_2", { platformChatId: "oc_dm" })
+    await recordDeliveredMessage("bot-1", "lark:bot-1:oc_group", "om_3", {
+      platformChatId: "oc_group",
+    })
     await expect(landedChatsOf("bot-1", person)).resolves.toEqual(["oc_dm"])
     await expect(landedChatsOf("bot-1", "lark:bot-1:oc_group")).resolves.toEqual(["oc_group"])
     await expect(landedChatsOf("bot-2", person)).resolves.toEqual([])
@@ -117,8 +120,22 @@ describe("delivered-messages ledger", () => {
     expect(await getDb().inboundLedger.count()).toBe(5)
   })
 
+  it("remembers whose answer a message is, also when an adapter recorded it first", async () => {
+    const key = "telegram:tg-1:100"
+    await recordDelivery("tg-1", key, { platformMessageId: "100:5" }, "chat-a")
+    await expect(sessionOfDeliveredMessage("tg-1", key, "5")).resolves.toBe("chat-a")
+    await recordDeliveredMessage("tg-1", key, "6")
+    await expect(sessionOfDeliveredMessage("tg-1", key, "6")).resolves.toBeUndefined()
+    await recordDelivery("tg-1", key, { platformMessageId: "6" }, "chat-b")
+    await expect(sessionOfDeliveredMessage("tg-1", key, "6")).resolves.toBe("chat-b")
+    // What a message was sent as does not change afterwards.
+    await recordDelivery("tg-1", key, { platformMessageId: "5" }, "chat-b")
+    await expect(sessionOfDeliveredMessage("tg-1", key, "5")).resolves.toBe("chat-a")
+    await expect(sessionOfDeliveredMessage("tg-1", key, "unknown")).resolves.toBeUndefined()
+  })
+
   it("records a landed chat without a message id, and nothing for an empty conversation", async () => {
-    await recordDeliveredMessage("bot-1", "lark:bot-1:ou_p", "", "oc_dm")
+    await recordDeliveredMessage("bot-1", "lark:bot-1:ou_p", "", { platformChatId: "oc_dm" })
     await expect(landedChatsOf("bot-1", "lark:bot-1:ou_p")).resolves.toEqual(["oc_dm"])
     expect(await getDb().inboundLedger.count()).toBe(1)
     await expect(landedChatsOf("bot-1", "")).resolves.toEqual([])

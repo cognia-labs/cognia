@@ -642,14 +642,80 @@ export async function notifyRunControlRejected(
   reason = "source_rejected",
   overrides: { enqueue?: typeof EnqueueOutboundFn } = {}
 ): Promise<void> {
-  const enqueue =
-    overrides.enqueue ?? (await import("@/lib/connectors/delivery-gateway")).enqueueGoverned
   const text =
     RUN_CONTROL_REJECT_NOTICE[reason] ??
     [
       "The control was not accepted. View the latest run status and try again.",
       "操作未被接受，请查看最新运行状态后重试。",
     ].join("\n")
+  await enqueueCallbackNotice(
+    event,
+    conversationKey,
+    text,
+    `cb-run-rejected:${event.triggerId}`,
+    overrides
+  )
+}
+
+/** Why a click on a card did not come to an end; the bus and the click's handler share it. */
+export type UnfinishedClick =
+  /** Nothing was done; the same click may be made again. */
+  | "not_started"
+  /** Nothing was done: the conversation has no chat the click could go on in. */
+  | "session_missing"
+  /** Nothing was done: what it would send to the model holds private information. */
+  | "pii_blocked"
+  /** It stopped after it had begun, so it is never run again by itself. */
+  | "interrupted"
+
+const UNFINISHED_CLICK_NOTICE: Readonly<Record<UnfinishedClick, string>> = {
+  not_started: [
+    "Your click could not be handled just now and nothing was changed. You can press it again.",
+    "刚才的点击暂时没能处理，也没有做任何改动，可以再点一次。",
+  ].join("\n"),
+  session_missing: [
+    "The chat this card belongs to no longer exists. Send a new message to start one.",
+    "这张卡片所在的会话已经不在了，发一条新消息就可以重新开始。",
+  ].join("\n"),
+  pii_blocked: [
+    "Your click was not handled: it would have sent private information to the model.",
+    "刚才的点击没有处理：其中含有不能发给模型的隐私信息。",
+  ].join("\n"),
+  interrupted: [
+    "Handling your click stopped part-way. It will not be run again on its own, so check what was done before you ask again.",
+    "刚才的点击处理到一半停下了。为避免重复操作不会自动重做，请先确认已经做了什么，再决定要不要重来。",
+  ].join("\n"),
+}
+
+/** Tell the conversation that a click it saw accepted did not come to an end. */
+export async function notifyClickUnfinished(
+  event: ConnectorCallbackEvent,
+  conversationKey: string,
+  why: UnfinishedClick,
+  overrides: { enqueue?: typeof EnqueueOutboundFn } = {}
+): Promise<void> {
+  await enqueueCallbackNotice(
+    event,
+    conversationKey,
+    UNFINISHED_CLICK_NOTICE[why],
+    // A click that may be made again is told of each time; the others end once.
+    why === "not_started" || why === "session_missing"
+      ? `cb-unfinished:${event.triggerId}:${why}:${Date.now()}`
+      : `cb-unfinished:${event.triggerId}:${why}`,
+    overrides
+  )
+}
+
+/** Answer a click with a fixed notice where it was made. Never throws. */
+async function enqueueCallbackNotice(
+  event: ConnectorCallbackEvent,
+  conversationKey: string,
+  text: string,
+  idempotencyKey: string,
+  overrides: { enqueue?: typeof EnqueueOutboundFn }
+): Promise<void> {
+  const enqueue =
+    overrides.enqueue ?? (await import("@/lib/connectors/delivery-gateway")).enqueueGoverned
   const parsed = tryParseKey(conversationKey)
   await enqueue({
     personalContext: personalSinkHost.explicitHostPersonalSinkContext("fixed-notice"),
@@ -671,7 +737,7 @@ export async function notifyRunControlRejected(
           : {}),
       },
       segments: [{ type: "text", text }],
-      metadata: { idempotencyKey: `cb-run-rejected:${event.triggerId}` },
+      metadata: { idempotencyKey },
     },
     source: "ai-run",
     authorization: {

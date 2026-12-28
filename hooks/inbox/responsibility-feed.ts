@@ -17,8 +17,8 @@ import {
   subscribeAttention,
 } from "@/lib/attention/attention-store"
 import {
+  listInboundRecoveryJobs,
   onRemoteRecoveryResolved,
-  toInboundRecoveryJob,
   type InboundRecoveryJob,
 } from "@/lib/connectors/inbound-recovery"
 import type { InboxWriteRoute } from "@/lib/connectors/inbox-writes/route"
@@ -390,10 +390,7 @@ class ResponsibilityFeed {
     )
     this.query(
       "recoveries",
-      async () =>
-        (
-          await getDb().connectorInboundJobs.where("status").equals("recovery_required").toArray()
-        ).map(toInboundRecoveryJob),
+      () => listInboundRecoveryJobs(),
       (rows) => this.settle("recoveries", rows)
     )
     this.query("suggestions", listOpenRadarSuggestions, (rows) => {

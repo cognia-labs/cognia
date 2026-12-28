@@ -22,6 +22,8 @@
 
 import type { ConnectorCallbackEvent } from "@cognia/plugin-contract/types/connectors/index"
 import { getDb } from "@/lib/db/schema"
+import type { UnfinishedClick } from "@/lib/connectors/callback-authorization"
+import { sessionOfDeliveredMessage } from "@/lib/connectors/delivered-messages"
 import { runConnectorDigestTurn } from "@/lib/connectors/scheduled-outbound"
 import type { A2UIEventHistoryRow } from "@/lib/db/a2ui-types"
 
@@ -31,21 +33,37 @@ const EVENT_HISTORY_CAP = 1000
  * Default `CallbackHandler` implementation. Side-effects:
  *   - inserts an `a2uiEventHistory` row capped at 1k entries
  *   - drives `runConnectorDigestTurn` with the synthesized prompt
+ *
+ * Resolves with why the click did not come to an end, if it did not. A turn
+ * that ran and was stopped by a limit or a missing approval has answered: its
+ * reply says so.
  */
 export async function defaultConnectorCallbackHandler(
   event: ConnectorCallbackEvent,
-  boundConversationKey: string | null
-): Promise<void> {
+  boundConversationKey: string | null,
+  onStart?: () => Promise<void>
+): Promise<UnfinishedClick | undefined> {
   // ── Step 1: append to event history ───────────────────────────────
   await appendA2UIEventHistory(event)
 
   // ── Step 2: drive the AI loop ─────────────────────────────────────
   const conversationKey = boundConversationKey ?? event.conversationKey ?? null
-  if (!conversationKey) return
+  if (!conversationKey) return undefined
   const prompt = synthesizeCallbackPrompt(event)
-  await runConnectorDigestTurn({
+  // The card goes on in the chat that sent it, whichever one the conversation
+  // has been switched to since.
+  const sessionId = event.originatingMessageId
+    ? await sessionOfDeliveredMessage(event.adapterId, conversationKey, event.originatingMessageId)
+    : undefined
+  let started = false
+  const result = await runConnectorDigestTurn({
     adapterId: event.adapterId,
     conversationKey,
+    ...(sessionId ? { origin: { sessionId } } : {}),
+    onStart: async () => {
+      await onStart?.()
+      started = true
+    },
     ...(event.deliveryTarget ? { deliveryTarget: event.deliveryTarget } : {}),
     // Character isn't known to the callback — let the runner fall back
     // to the session's stored characterId. Passing undefined skips the
@@ -62,6 +80,8 @@ export async function defaultConnectorCallbackHandler(
     // an approval card there that they may answer.
     approver: { kind: "conversation", initiatorUserId: event.user.remoteUserId },
   })
+  if (result.success || result.terminalReason) return undefined
+  return result.refusal ?? (started ? "interrupted" : "not_started")
 }
 
 /**

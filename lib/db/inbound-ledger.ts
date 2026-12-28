@@ -95,11 +95,22 @@ export async function isInboundRecorded(
   namespace: InboundLedgerNamespace = "inbound",
   conversationKey?: string
 ): Promise<boolean> {
-  const existing = await getDb()
+  return (
+    (await getLedgerRow(adapterId, platformMessageId, namespace, conversationKey)) !== undefined
+  )
+}
+
+/** The row {@link recordInbound} wrote for the tuple, if any. */
+export async function getLedgerRow(
+  adapterId: string,
+  platformMessageId: string,
+  namespace: InboundLedgerNamespace,
+  conversationKey?: string
+): Promise<InboundLedgerRow | undefined> {
+  return getDb()
     .inboundLedger.where("[adapterId+namespace+platformMessageId]")
     .equals([adapterId, namespace, composeDedupId(platformMessageId, namespace, conversationKey)])
     .first()
-  return existing !== undefined
 }
 
 /**
@@ -144,12 +155,14 @@ export async function listRecordedIds(
  *                          are only unique per chat (Telegram, Slack).
  *                          Callback trigger ids are already globally unique
  *                          per adapter, so callback callers omit it.
+ * @param facts             what else the row keeps; ignored when it exists.
  */
 export async function recordInbound(
   adapterId: string,
   platformMessageId: string,
   namespace: InboundLedgerNamespace = "inbound",
-  conversationKey?: string
+  conversationKey?: string,
+  facts: Pick<InboundLedgerRow, "sessionId" | "callbackState"> = {}
 ): Promise<boolean> {
   const db = getDb()
   const dedupId = composeDedupId(platformMessageId, namespace, conversationKey)
@@ -168,6 +181,7 @@ export async function recordInbound(
     namespace,
     platformMessageId: dedupId,
     receivedAt: Date.now(),
+    ...facts,
   }
   try {
     await db.inboundLedger.add(row)

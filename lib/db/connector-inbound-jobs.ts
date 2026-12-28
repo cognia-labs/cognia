@@ -69,7 +69,7 @@ function terminalPayload(
   row: ConnectorInboundJobRow,
   options: { retainRecoveryChannelData?: boolean } = {}
 ): Pick<ConnectorInboundJobRow, "event" | "pendingEdit"> {
-  if (row.automationFanOut?.state === "pending")
+  if (row.automationFanOut && row.automationFanOut.state !== "settled")
     return { event: row.event, pendingEdit: row.pendingEdit }
   return {
     event: compactTerminalEvent(row.event, options),
@@ -351,10 +351,12 @@ export async function recordConnectorInboundRecall(
         await db.connectorInboundJobs.update(job.id, {
           recalledAt: now,
           ...mutationStamp(job, now),
-          ...(job.automationFanOut?.state === "pending" &&
-          job.automationFanOut.handedOffAt === undefined
-            ? settledFanOut(job, now, { cancelled: true })
-            : {}),
+          ...(job.automationFanOut?.state === "failed"
+            ? settledFanOut(job, now)
+            : job.automationFanOut?.state === "pending" &&
+                job.automationFanOut.handedOffAt === undefined
+              ? settledFanOut(job, now, { cancelled: true })
+              : {}),
         })
       }
       const affected: ConnectorInboundJobRow[] = []
@@ -1239,7 +1241,12 @@ export async function sweepTerminalConnectorInboundJobs(
       ...(await db.connectorInboundJobs
         .where("[status+updatedAt]")
         .between([status, -Infinity], [status, cutoff], true, true)
-        .filter((row) => row.automationFanOut?.state !== "pending")
+        .filter(
+          (row) =>
+            row.automationFanOut?.state !== "pending" &&
+            // What a person still has to decide keeps as long as other recoveries.
+            (row.automationFanOut?.state !== "failed" || row.updatedAt <= recoveryCutoff)
+        )
         .limit(batchLimit - candidates.length)
         .toArray())
     )
@@ -1333,14 +1340,30 @@ export async function acceptConnectorAutomationFanOut(
   })
 }
 
-/** The row once nothing is owed to its observers; `cancelled` when a recall got there first. */
+/**
+ * The row once nothing is owed to its observers; `cancelled` when a recall got
+ * there first, `failed` when a person has to decide about some workflows.
+ */
 function settledFanOut(
   row: ConnectorInboundJobRow,
   now: number,
-  options: { cancelled?: true } = {}
+  options: { cancelled?: true; failed?: Record<string, string> } = {}
 ): Partial<ConnectorInboundJobRow> {
-  const { retryInstallationIds: _retry, retryAt: _retryAt, ...receipt } = row.automationFanOut!
-  const automationFanOut = { ...receipt, state: "settled" as const, ...options }
+  const {
+    retryInstallationIds: _retry,
+    retryAt: _retryAt,
+    workflowAttempts: _attempts,
+    failedWorkflows: _failed,
+    failedAt: _failedAt,
+    ...receipt
+  } = row.automationFanOut!
+  const automationFanOut = {
+    ...receipt,
+    ...(options.failed
+      ? { state: "failed" as const, failedWorkflows: options.failed, failedAt: now }
+      : { state: "settled" as const }),
+    ...(options.cancelled ? { cancelled: true as const } : {}),
+  }
   const completesJob = receipt.completeJobOnSettle && COMPLETABLE_STATUSES.has(row.status)
   const status = !completesJob ? row.status : options.cancelled ? "history_only" : "completed"
   return {
@@ -1363,13 +1386,121 @@ function settledFanOut(
   }
 }
 
-export async function settleConnectorAutomationFanOut(id: string): Promise<void> {
+export async function settleConnectorAutomationFanOut(
+  id: string,
+  /** Triggers given up on now, beside those the receipt already names. */
+  failedNow: Record<string, string> = {}
+): Promise<void> {
   const db = getDb()
   await db.transaction("rw", db.connectorInboundJobs, async () => {
     const row = await db.connectorInboundJobs.get(id)
     if (row?.automationFanOut?.state !== "pending") return
-    await db.connectorInboundJobs.update(id, settledFanOut(row, Date.now()))
+    const failed = { ...row.automationFanOut.failedWorkflows, ...failedNow }
+    await db.connectorInboundJobs.update(
+      id,
+      settledFanOut(
+        row,
+        Date.now(),
+        Object.keys(failed).length > 0 && row.recalledAt === undefined ? { failed } : {}
+      )
+    )
   })
+}
+
+/** Messages a workflow could not be started for, however often it was tried. */
+export async function listFailedWorkflowHandOffs(): Promise<ConnectorInboundJobRow[]> {
+  const jobs = getDb().connectorInboundJobs
+  // A message whose Bots are not ready yet is still pending; its workflows need not wait for them.
+  return jobs
+    .where("[automationFanOut.state+createdAt]")
+    .between(["failed", Dexie.minKey], ["failed", Dexie.maxKey])
+    .or("[automationFanOut.state+createdAt]")
+    .between(["pending", Dexie.minKey], ["pending", Dexie.maxKey])
+    .filter((row) => row.automationFanOut?.failedWorkflows !== undefined)
+    .toArray()
+}
+
+/**
+ * A person's word on the workflows a message could not start: try them again,
+ * or leave them. It holds for the failure they saw (`failedAt`) only.
+ */
+export async function decideFailedWorkflowHandOff(
+  id: string,
+  action: "retry" | "dismiss",
+  options: { failedAt: number; now?: number; audit?: { callerDeviceId?: string } }
+): Promise<boolean> {
+  const db = getDb()
+  const now = options.now ?? Date.now()
+  return db.transaction("rw", db.connectorInboundJobs, db.connectorAudit, async () => {
+    const row = await db.connectorInboundJobs.get(id)
+    const receipt = row?.automationFanOut
+    if (!row || !receipt?.failedWorkflows || receipt.failedAt !== options.failedAt) return false
+    const { failedWorkflows, failedAt: _failedAt, retryAt: _retryAt, taken, ...kept } = receipt
+    if (action === "retry") {
+      await db.connectorInboundJobs.update(id, {
+        automationFanOut: {
+          ...kept,
+          state: "pending",
+          decidedAt: now,
+          // A settled receipt owes the Bots nothing any more.
+          ...(taken?.bots || receipt.state === "failed" ? { taken: { bots: true as const } } : {}),
+          workflowAttempts: {
+            ...kept.workflowAttempts,
+            ...Object.fromEntries(Object.keys(failedWorkflows).map((key) => [key, 0])),
+          },
+        },
+        updatedAt: now,
+      })
+    } else if (receipt.state === "failed") {
+      await db.connectorInboundJobs.update(id, settledFanOut(row, now))
+    } else {
+      await db.connectorInboundJobs.update(id, {
+        automationFanOut: { ...kept, ...(taken ? { taken } : {}) },
+      })
+    }
+    if (options.audit)
+      await appendAudit({
+        adapterId: row.adapterId,
+        conversationKey: row.conversationKey,
+        kind: "command.applied",
+        at: now,
+        reason: "workflow_start",
+        fields: { action, callerDeviceId: options.audit.callerDeviceId, jobId: id },
+      })
+    return true
+  })
+}
+
+/**
+ * The workflow triggers an earlier message of the same queue is still owed to,
+ * so that a workflow takes a conversation's messages in the order they came;
+ * `"all"` when it is not known which. `held` names messages that wait for
+ * something else than their turn: nothing waits behind those.
+ */
+export async function workflowTriggersOwedBefore(
+  id: string,
+  held: (row: ConnectorInboundJobRow) => boolean
+): Promise<ReadonlySet<string> | "all"> {
+  const db = getDb()
+  const job = await db.connectorInboundJobs.get(id)
+  if (!job) return new Set()
+  const isGesture = (row: ConnectorInboundJobRow) => row.event.kind === "system"
+  const earlier = await db.connectorInboundJobs
+    .where("[automationFanOut.state+createdAt]")
+    .between(["pending", Dexie.minKey], ["pending", job.createdAt], true, true)
+    .filter(
+      (row) =>
+        row.id !== id &&
+        row.conversationKey === job.conversationKey &&
+        isGesture(row) === isGesture(job) &&
+        row.recalledAt === undefined &&
+        !row.automationFanOut!.taken?.workflows &&
+        (row.createdAt < job.createdAt || byArrival(row, job) < 0) &&
+        !held(row)
+    )
+    .toArray()
+  if (earlier.some((row) => row.automationFanOut!.workflowAttempts === undefined)) return "all"
+  return new Set(earlier.flatMap((row) => Object.keys(row.automationFanOut!.workflowAttempts!)))
 }
 
 /** What the observers are handed: the message as it stands now, and who still needs it. */
@@ -1378,6 +1509,8 @@ export interface ConnectorAutomationHandOff {
   taken: { workflows?: true; bots?: true }
   /** The only workflow triggers it may go to; absent when they are not known. */
   workflowTriggers?: string[]
+  /** See the receipt's `workflowAttempts`. */
+  workflowAttempts?: Record<string, number>
   retryInstallationIds?: string[]
 }
 
@@ -1417,6 +1550,7 @@ export async function beginConnectorAutomationHandOff(
             : row.event,
         taken: receipt.taken ?? {},
         ...(receipt.workflowTriggers ? { workflowTriggers: receipt.workflowTriggers } : {}),
+        ...(receipt.workflowAttempts ? { workflowAttempts: receipt.workflowAttempts } : {}),
         ...(receipt.retryInstallationIds
           ? { retryInstallationIds: receipt.retryInstallationIds }
           : {}),
@@ -1430,15 +1564,24 @@ export async function deferConnectorAutomationFanOut(
   id: string,
   owed: Pick<
     NonNullable<ConnectorInboundJobRow["automationFanOut"]>,
-    "taken" | "retryInstallationIds" | "retryAt"
+    "taken" | "retryInstallationIds" | "retryAt" | "workflowAttempts" | "failedWorkflows"
   >
 ): Promise<void> {
   const db = getDb()
   await db.transaction("rw", db.connectorInboundJobs, async () => {
     const receipt = (await db.connectorInboundJobs.get(id))?.automationFanOut
     if (receipt?.state !== "pending") return
-    const { retryAt: _retryAt, ...kept } = receipt
-    await db.connectorInboundJobs.update(id, { automationFanOut: { ...kept, ...owed } })
+    const { retryAt: _retryAt, workflowAttempts: _attempts, ...kept } = receipt
+    const failedWorkflows = { ...kept.failedWorkflows, ...owed.failedWorkflows }
+    await db.connectorInboundJobs.update(id, {
+      automationFanOut: {
+        ...kept,
+        ...owed,
+        ...(Object.keys(failedWorkflows).length > 0
+          ? { failedWorkflows, failedAt: owed.failedWorkflows ? Date.now() : kept.failedAt }
+          : {}),
+      },
+    })
   })
 }
 

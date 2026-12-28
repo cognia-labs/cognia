@@ -65,6 +65,9 @@ jest.mock("./dedup", () => ({
   // Read-only probe used by dispatchConnectorCallback's check-then-commit
   // dedup — `false` = "not seen yet" so every test callback dispatches.
   isRecordedInbound: jest.fn().mockResolvedValue(false),
+  recordedCallback: jest.fn().mockResolvedValue(undefined),
+  recordCallbackStarted: jest.fn().mockResolvedValue(undefined),
+  recordCallbackSettled: jest.fn().mockResolvedValue(undefined),
 }))
 jest.mock("./audit", () => ({
   appendAudit: jest.fn().mockResolvedValue(undefined),

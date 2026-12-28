@@ -16,9 +16,11 @@ import { recordDeliveredMessage } from "./delivered-messages"
 import {
   acceptConnectorAutomationFanOut,
   enqueueConnectorInboundJob,
+  listFailedWorkflowHandOffs,
   listPendingConnectorAutomationFanOuts,
   listRecoverableConnectorInboundJobs,
 } from "@/lib/db/connector-inbound-jobs"
+import { listInboundRecoveryJobs, resolveLocalRecovery } from "./inbound-recovery"
 import type {
   NormalizedInboundEvent,
   PlatformAdapter,
@@ -36,6 +38,7 @@ jest.mock("@/lib/workflow/runtime/trigger-bridge", () => ({
 
 jest.mock("@/lib/workflow/runtime/trigger-subscriptions", () => ({
   __esModule: true,
+  triggerKey: jest.requireActual("@/lib/workflow/runtime/trigger-subscriptions").triggerKey,
   ensureTriggerSubscriptions: () => ensureTriggerSubscriptionsMock(),
   findMatchingWorkflows: (...args: unknown[]) => findMatchingWorkflowsMock(...args),
 }))
@@ -134,6 +137,20 @@ beforeEach(async () => {
       jest.requireActual("@/lib/db/connector-inbound-jobs").listRecoverableConnectorInboundJobs
     )
 }, 30_000)
+
+let clockAhead: jest.SpyInstance<number, []> | undefined
+/** Moves the clock past the longest wait between two tries. */
+function retriesComeDue() {
+  const now = Date.now() + 3 * 60_000
+  clockAhead?.mockRestore()
+  const real = Date.now
+  const started = real()
+  clockAhead = jest.spyOn(Date, "now").mockImplementation(() => now + (real() - started))
+}
+afterEach(() => {
+  clockAhead?.mockRestore()
+  clockAhead = undefined
+})
 
 describe("ConnectorBus workflow trigger fan-out", () => {
   it("routes a common typed interaction to configured workflows without accepting observer mutations", async () => {
@@ -263,6 +280,7 @@ describe("ConnectorBus workflow trigger fan-out", () => {
       ).toEqual([event.messageId])
       expect(bus.routeHandler).toHaveBeenCalledTimes(1)
       unavailable = false
+      retriesComeDue()
       await bus.resumeAutomationFanOuts()
       await bus.flushInboundTurns()
       expect(await listPendingConnectorAutomationFanOuts()).toEqual([])
@@ -289,6 +307,7 @@ describe("ConnectorBus workflow trigger fan-out", () => {
       const [pending] = await listPendingConnectorAutomationFanOuts()
       expect(pending?.status).toBe("queued")
       bus.routeHandler = jest.fn().mockResolvedValue(undefined)
+      retriesComeDue()
       if (recovery === "startup") await bus.resumeDurableInboundJobs()
       else await bus.resumeAutomationFanOuts()
       await bus.flushInboundTurns()
@@ -378,6 +397,8 @@ describe("ConnectorBus workflow trigger fan-out", () => {
         if (deadline) clearTimeout(deadline)
         release()
         await bus.flushInboundTurns()
+        retriesComeDue()
+        await bus.resumeAutomationFanOuts()
         await waitFor(async () => expect(await listPendingConnectorAutomationFanOuts()).toEqual([]))
         await bus.flushInboundTurns()
       }
@@ -627,7 +648,7 @@ describe("ConnectorBus workflow trigger fan-out", () => {
     expect(dispatchTriggerMock).toHaveBeenCalledTimes(1)
   })
 
-  it("audits a workflow failure, dispatches its siblings and drains the next inbound turn", async () => {
+  it("keeps a workflow's order over a failure, and holds up nothing else", async () => {
     const adapterId = await seedAutoAdapter()
     findMatchingWorkflowsMock.mockReturnValue([
       { workflowId: "wf_oops", nodeId: "n", params: {} },
@@ -642,14 +663,27 @@ describe("ConnectorBus workflow trigger fan-out", () => {
     ).resolves.toBeUndefined()
     await getBus().dispatchInboundFull(privateEvent(adapterId, "msg_3"))
     await getBus().flushInboundTurns()
-    expect(
+    const started = () =>
       dispatchTriggerMock.mock.calls.map(([arg]) => [arg.workflowId, arg.payload.messageId])
-    ).toEqual([
+    // The one that failed waits with the messages behind it; the other goes on.
+    expect(started()).toEqual([
       ["wf_oops", "msg_2"],
       ["wf_ok", "msg_2"],
-      ["wf_oops", "msg_3"],
       ["wf_ok", "msg_3"],
     ])
+    await getBus().resumeAutomationFanOuts()
+    await getBus().flushInboundTurns()
+    expect(started()).toHaveLength(3)
+
+    retriesComeDue()
+    await getBus().resumeAutomationFanOuts()
+    await waitFor(() => expect(started()).toHaveLength(5))
+    expect(started().slice(3)).toEqual([
+      ["wf_oops", "msg_2"],
+      ["wf_oops", "msg_3"],
+    ])
+    await getBus().flushInboundTurns()
+    expect(await listPendingConnectorAutomationFanOuts()).toEqual([])
     const audits = await getDb().connectorAudit.where("adapterId").equals(adapterId).toArray()
     expect(audits.filter((row) => row.reason === "workflow_dispatch_failed")).toEqual([
       expect.objectContaining({
@@ -658,6 +692,47 @@ describe("ConnectorBus workflow trigger fan-out", () => {
         fields: { workflowId: "wf_oops", nodeId: "n" },
       }),
     ])
+  })
+
+  it("asks a person after a workflow failed again and again, and lets the rest through", async () => {
+    const adapterId = await seedAutoAdapter()
+    findMatchingWorkflowsMock.mockReturnValue([{ workflowId: "wf_down", nodeId: "n", params: {} }])
+    let brokenFor: string | undefined = "msg_bad"
+    const started: string[] = []
+    dispatchTriggerMock.mockImplementation(async ({ payload }) => {
+      started.push(payload.messageId)
+      if (payload.messageId === brokenFor) throw new Error("cannot start")
+    })
+    await getBus().dispatchInboundFull(privateEvent(adapterId, "msg_bad"))
+    await getBus().dispatchInboundFull(privateEvent(adapterId, "msg_next"))
+    await getBus().flushInboundTurns()
+    for (let round = 0; round < 3; round += 1) {
+      expect(started).not.toContain("msg_next")
+      expect(await listFailedWorkflowHandOffs()).toEqual([])
+      retriesComeDue()
+      await getBus().resumeAutomationFanOuts()
+      await getBus().flushInboundTurns()
+    }
+    await waitFor(() => expect(started).toContain("msg_next"))
+    expect(started.filter((id) => id === "msg_bad")).toHaveLength(4)
+    await getBus().flushInboundTurns()
+    expect(await listPendingConnectorAutomationFanOuts()).toEqual([])
+
+    const [todo] = await listInboundRecoveryJobs()
+    expect(todo).toMatchObject({
+      sourceMessageId: "msg_bad",
+      recoveryReason: "workflow_start_failed",
+      workflows: ["wf_down"],
+    })
+    // Nobody else has decided since, and the failure seen is the one decided on.
+    await expect(
+      resolveLocalRecovery({ ...todo!, updatedAt: todo!.updatedAt - 1 }, "retry")
+    ).resolves.toMatchObject({ changed: false })
+    brokenFor = undefined
+    await expect(resolveLocalRecovery(todo!, "retry")).resolves.toEqual({ changed: true })
+    await waitFor(() => expect(started.filter((id) => id === "msg_bad")).toHaveLength(5))
+    await getBus().flushInboundTurns()
+    expect(await listInboundRecoveryJobs()).toEqual([])
   })
 
   // The point of B3: a slow inbound-subscribed workflow must not hold the
@@ -761,6 +836,7 @@ describe("ConnectorBus workflow trigger fan-out", () => {
     expect(dispatchTriggerMock).toHaveBeenCalledTimes(1)
 
     // Durable recovery replays the unsettled reaction workflow receipt cleanly.
+    retriesComeDue()
     await getBus().resumeAutomationFanOuts()
     await getBus().flushInboundTurns()
     await waitFor(() => expect(dispatchTriggerMock).toHaveBeenCalledTimes(2))

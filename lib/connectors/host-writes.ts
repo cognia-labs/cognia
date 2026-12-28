@@ -20,8 +20,8 @@ import type { HistoryLoadOutcome } from "./history-load"
 import { parseAdapterPolicyRelay } from "./adapter-policy-relay"
 import { isConnectorRuntimeOwnedHere } from "./bootstrap/install-connector-runtime"
 import {
+  listInboundRecoveryJobs,
   resolveLocalRecovery,
-  toInboundRecoveryJob,
   type InboundRecoveryOutcome,
 } from "./inbound-recovery"
 
@@ -194,17 +194,11 @@ async function adapterInstanceMutate(payload: Record<string, unknown>): Promise<
 async function connectorInboundRecoveryGet(payload: Record<string, unknown>) {
   requireConnectorRuntimeOwnership("connector_inbound_recovery_get")
   const { conversationKey, all } = payload
-  const { getDb } = await import("@/lib/db/schema")
-  let jobs
-  if (all === true && conversationKey === undefined) {
-    jobs = await getDb().connectorInboundJobs.where("status").equals("recovery_required").toArray()
-  } else if (typeof conversationKey === "string" && conversationKey && all === undefined) {
-    const { conversationInboundJobs } = await import("@/lib/db/connector-inbound-jobs")
-    jobs = await conversationInboundJobs(conversationKey, "recovery_required").toArray()
-  } else {
-    throw new Error("Specify conversationKey or all")
-  }
-  return { jobs: jobs.map(toInboundRecoveryJob) }
+  if (all === true && conversationKey === undefined)
+    return { jobs: await listInboundRecoveryJobs() }
+  if (typeof conversationKey === "string" && conversationKey && all === undefined)
+    return { jobs: await listInboundRecoveryJobs(conversationKey) }
+  throw new Error("Specify conversationKey or all")
 }
 
 async function connectorInboundRecoveryResolve(
@@ -220,16 +214,11 @@ async function connectorInboundRecoveryResolve(
     throw new Error("Invalid recovery decision")
   }
   if (action === "retry" && confirmed !== true) throw new Error("Retry must be confirmed")
-  const { getDb } = await import("@/lib/db/schema")
-  const job = await getDb().connectorInboundJobs.get(id)
-  if (
-    !job ||
-    job.conversationKey !== conversationKey ||
-    job.status !== "recovery_required" ||
-    job.updatedAt !== updatedAt
-  )
-    // The device that asked shows the reason in its own language.
-    return { changed: false, reason: "inbound-job-not-recoverable" }
+  const jobs =
+    typeof conversationKey === "string" ? await listInboundRecoveryJobs(conversationKey) : []
+  const job = jobs.find((candidate) => candidate.id === id && candidate.updatedAt === updatedAt)
+  // The device that asked shows the reason in its own language.
+  if (!job) return { changed: false, reason: "inbound-job-not-recoverable" }
   return resolveLocalRecovery(job, action, {
     callerDeviceId: typeof callerDeviceId === "string" ? callerDeviceId : undefined,
   })

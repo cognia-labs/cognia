@@ -36,36 +36,59 @@ import type { SiblingConversation } from "@cognia/plugin-contract/lib/connectors
 export type { SiblingConversation } from "@cognia/plugin-contract/lib/connectors/session-bindings"
 
 /**
- * Find a ChatSession bound to the given IM conversation. Uses the v85
- * `platformConversationKey` index; falls back to the legacy full-scan match
- * on `platformBinding.conversationKey` for any row the backfill missed (e.g.
- * a session written between the index add and the upgrade in the same tick).
- * Authority-only agent transcripts are never connector targets. Ownership
- * guards also reject older owned rows that mixed authority and delivery.
- * Returns the most-recently-updated connector match when several exist.
+ * The ChatSession an IM conversation is working in: the one `/new` or
+ * `/switch` chose, else the most recently updated of those bound to it.
+ * `undefined` when none is. Never creates a row.
  */
 export async function findSessionByConversationKey(
   conversationKey: string
 ): Promise<ChatSession | undefined> {
-  const db = getDb()
-  const indexed = await db.sessions
-    .where("platformConversationKey")
+  const override = await getDb()
+    .conversationOverrides.where("conversationKey")
     .equals(conversationKey)
-    .filter((s) => !s.agentTurnOwner)
-    .toArray()
-  if (indexed.length > 0) {
-    return indexed.sort((a, b) => b.updatedAt - a.updatedAt)[0]
-  }
-  // Legacy fallback: rows that pre-date v85 and weren't reached by the
-  // backfill (defensive — the upgrade hook normally covers them). Stream via
-  // `.each()` to avoid materializing every session row into memory.
-  let best: ChatSession | undefined
-  await db.sessions.each((s) => {
-    if (s.agentTurnOwner || s.platformConversationKey) return
-    if (s.platformBinding?.conversationKey !== conversationKey) return
-    if (!best || s.updatedAt > best.updatedAt) best = s
-  })
-  return best
+    .first()
+  return findActiveSessionForConversation(conversationKey, override)
+}
+
+/** Where stored work (a schedule, a sent card) was started from. */
+export interface SessionOrigin {
+  sessionId: string
+  /** The project that chat was in; `null` for none. Left out when it was not recorded. */
+  projectId?: string | null
+}
+
+/**
+ * The ChatSession stored work goes on in: the one it was started from, however
+ * the conversation has been switched since. Once that chat is deleted the
+ * conversation's current one takes over, but only inside the same project:
+ * another project's files and instructions are not what was asked for.
+ */
+export async function findOriginSession(
+  conversationKey: string,
+  origin?: SessionOrigin
+): Promise<ChatSession | undefined> {
+  const own = origin && (await findBoundSession(conversationKey, origin.sessionId))
+  if (own) return own
+  const current = await findSessionByConversationKey(conversationKey)
+  if (origin?.projectId === undefined) return current
+  return (current?.projectId ?? null) === origin.projectId ? current : undefined
+}
+
+/**
+ * The named session when this conversation may work in it: it is bound here, or
+ * it is another private Lark thread of the same chat. Authority-only agent
+ * transcripts are never connector targets.
+ */
+async function findBoundSession(
+  conversationKey: string,
+  sessionId: string
+): Promise<ChatSession | undefined> {
+  const session = await getDb().sessions.get(sessionId)
+  if (!session || session.agentTurnOwner) return undefined
+  const boundTo = session.platformConversationKey ?? session.platformBinding?.conversationKey
+  return boundTo === conversationKey || isPrivateLarkChatSession(conversationKey, session)
+    ? session
+    : undefined
 }
 
 /**
@@ -181,14 +204,9 @@ export async function findActiveSessionForConversation(
   conversationKey: string,
   override?: Pick<ConversationOverrideRow, "activeSessionId"> | undefined
 ): Promise<ChatSession | undefined> {
-  const bound = await listSessionsByConversationKey(conversationKey)
-  if (override?.activeSessionId) {
-    const active = bound.find((s) => s.id === override.activeSessionId)
-    if (active) return active
-    const selected = await getDb().sessions.get(override.activeSessionId)
-    if (selected && isPrivateLarkChatSession(conversationKey, selected)) return selected
-  }
-  return bound[0]
+  const active =
+    override?.activeSessionId && (await findBoundSession(conversationKey, override.activeSessionId))
+  return active || (await listSessionsByConversationKey(conversationKey))[0]
 }
 
 function isPrivateLarkChatSession(conversationKey: string, session: ChatSession): boolean {

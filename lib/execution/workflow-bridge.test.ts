@@ -8,7 +8,10 @@ jest.mock("./agent-state-bridge", () => ({
 
 import { waitFor } from "@testing-library/dom"
 import { getDb } from "@/lib/db/schema"
-import { createFanoutSubscription } from "@/lib/db/workflow-fanout-subscriptions"
+import {
+  createFanoutSubscription,
+  setSubscriptionEnabled,
+} from "@/lib/db/workflow-fanout-subscriptions"
 import { LOCAL_PERSON_RUN, startToolExecutionRun } from "./acting-authority"
 import {
   __resetWorkflowExecutionBridgeForTesting,
@@ -775,6 +778,77 @@ describe("workflow execution bridge", () => {
     expect((await executionRunBindings.toArray()).map((row) => row.runId)).toEqual([
       workflowExecutionRunId("live"),
     ])
+  })
+})
+
+describe("a run shown in more than one conversation", () => {
+  const origin = {
+    adapterId: "lark-1",
+    conversationKey: "lark:lark-1:origin",
+    sourceMessageId: "message-a",
+    deliveryTarget: {
+      address: {
+        platform: "lark" as const,
+        adapterId: "lark-1",
+        conversationKey: "lark:lark-1:origin",
+        scopeKind: "group" as const,
+      },
+      conversationRef: { platform: "lark" as const, adapterId: "lark-1", messageId: "message-a" },
+      refreshedAt: 1,
+    },
+  }
+  const subscribe = (conversationKey: string) =>
+    createFanoutSubscription({
+      workflowId: "wf-1",
+      adapterId: "lark-1",
+      conversationKey,
+      createdBy: "settings-ui",
+    })
+  const shown = async () =>
+    Object.fromEntries(
+      (await getDb().executionRunBindings.toArray()).map((row) => [row.conversationKey, row])
+    )
+
+  it("keeps the message it answers when its own conversation is subscribed too", async () => {
+    const run = workflowRun({ triggeredBy: { source: "im", ...origin } as never })
+    await syncWorkflowExecutionRun(run, [], [await subscribe(origin.conversationKey)])
+    const binding = (await shown())[origin.conversationKey]!
+    expect(binding).toMatchObject({
+      sourceMessageId: "message-a",
+      deliveryTarget: origin.deliveryTarget,
+    })
+    // Ending the subscription does not end the run's own card.
+    await setSubscriptionEnabled(
+      (await getDb().workflowFanoutSubscriptions.toArray())[0]!.id,
+      false
+    )
+    expect((await shown())[origin.conversationKey]!.status).toBe("active")
+    expect(binding.mirror).toBeUndefined()
+  })
+
+  it("stops updating a group at once when its subscription ends, and goes on when it is back", async () => {
+    const run = workflowRun({ triggeredBy: { source: "im", ...origin } as never })
+    const [team, other] = [
+      await subscribe("lark:lark-1:team"),
+      await subscribe("lark:lark-1:other"),
+    ]
+    await syncWorkflowExecutionRun(run, [], [team, other])
+    await setSubscriptionEnabled(team.id, false)
+    const statuses = async () =>
+      Object.fromEntries(Object.entries(await shown()).map(([key, row]) => [key, row.status]))
+    expect(await statuses()).toEqual({
+      "lark:lark-1:origin": "active",
+      "lark:lark-1:team": "disabled",
+      "lark:lark-1:other": "active",
+    })
+    // The bridge read the subscriptions before the switch.
+    await syncWorkflowExecutionRun(run, [], [team, other])
+    expect((await statuses())["lark:lark-1:team"]).toBe("disabled")
+
+    await setSubscriptionEnabled(team.id, true)
+    const live = await getDb().workflowFanoutSubscriptions.toArray()
+    await syncWorkflowExecutionRun(run, [], live)
+    expect((await statuses())["lark:lark-1:team"]).toBe("active")
   })
 })
 

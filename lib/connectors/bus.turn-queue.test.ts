@@ -1090,9 +1090,11 @@ describe("ConnectorBus turn queue — automated room turns (ADR-0177 batch 5)", 
     }
     const internal = bus as unknown as {
       turnQueues: Map<string, { tail: Promise<void>; depth: number }>
-      fanOutWorkflowTriggers: (event: NormalizedInboundEvent) => Promise<void>
+      fanOutWorkflowTriggers: (event: NormalizedInboundEvent) => Promise<object>
     }
-    const automations = jest.spyOn(internal, "fanOutWorkflowTriggers").mockResolvedValue()
+    const automations = jest
+      .spyOn(internal, "fanOutWorkflowTriggers")
+      .mockResolvedValue({ owed: {}, failed: {} })
     internal.turnQueues.set(key, { tail: Promise.resolve(), depth: 100 })
     try {
       await bus.dispatchInboundFull(privateEvent(adapterId, "overflow"))

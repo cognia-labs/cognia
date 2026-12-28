@@ -63,7 +63,6 @@ import {
   shouldEmbedInboundText,
   recentGroupContextBlock,
   withConversationContext,
-  incompleteRunStop,
   type RunAndCaptureFn,
 } from "./runtime"
 import { hasNoLeakingPii, redactText } from "@cognia/redact"
@@ -6339,15 +6338,6 @@ describe("installRuntime — ai-run (dispatch-failure IM notification)", () => {
 })
 
 describe("installRuntime — ai-run (stopped at a limit)", () => {
-  it("maps SDK result subtypes to a stop report", () => {
-    expect(incompleteRunStop(undefined)).toBeNull()
-    expect(incompleteRunStop("success")).toBeNull()
-    expect(incompleteRunStop("degraded")).toBeNull()
-    expect(incompleteRunStop("error_max_turns")?.reason).toBe("max_turns")
-    expect(incompleteRunStop("error_max_budget_usd")?.reason).toBe("max_budget")
-    expect(incompleteRunStop("error_during_execution")?.reason).toBe("incomplete")
-  })
-
   it("finishes the run failed and marks the delivered partial reply as incomplete", async () => {
     const captured: Awaited<ReturnType<RunAndCaptureFn>> = {
       text: "partial answer",
@@ -6377,6 +6367,34 @@ describe("installRuntime — ai-run (stopped at a limit)", () => {
     expect(audits.find((a) => a.reason === "ai_run_stopped_incomplete")?.fields).toEqual(
       expect.objectContaining({ stop: "max_turns", resultSubtype: "error_max_turns" })
     )
+  })
+
+  it("does the same for a reply cut at the length limit, which reports a success subtype", async () => {
+    ;(DEFAULT_RUN_AND_CAPTURE as jest.Mock).mockResolvedValueOnce({
+      text: "the first half",
+      messageId: "uuid-max-tokens",
+      resultSubtype: "success",
+      turnOutcome: { kind: "incomplete", reason: "max_tokens" },
+    })
+
+    await callHandler(makeEvent({ conversationKey: "telegram:adapter_1:chat_cut" }), "ai-run")
+
+    const run = await getDb().executionRuns.where("kind").equals("agent-turn").first()
+    const types = (await getDb().executionRunEvents.where("runId").equals(run!.id).toArray()).map(
+      (item) => item.type
+    )
+    expect(types).toContain("run.failed")
+    expect(types).not.toContain("run.completed")
+    const reply = (await getDb().outboundQueue.toArray()).find(
+      (job) => job.request.metadata?.idempotencyKey === "airun:uuid-max-tokens"
+    )
+    expect(JSON.stringify(reply!.request.segments)).toMatch(
+      /the first half.*cut off at the length limit/
+    )
+    expect(
+      (await getDb().connectorAudit.toArray()).find((a) => a.reason === "ai_run_stopped_incomplete")
+        ?.fields
+    ).toEqual(expect.objectContaining({ stop: "max_tokens", resultSubtype: "success" }))
   })
 
   it("leaves a normal finish completed with no note", async () => {

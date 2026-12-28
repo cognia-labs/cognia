@@ -7,6 +7,10 @@
  * it enqueues "⊘ 已取消" without writing anything. In both cases the
  * sibling binding is dropped so the user can't double-tap.
  *
+ * The subscription and the note that this approval made it are one write.
+ * Recovery after that only repeats the confirmation: what someone has since
+ * done to the subscription stands.
+ *
  * The persisted target must match both the binding and the verified click.
  * Stored payloads cannot grant authority to subscribe another conversation.
  */
@@ -18,7 +22,10 @@ import {
   type ConversationDeliveryTarget,
   parseConversationKey,
 } from "@cognia/plugin-contract/types/connectors/event"
-import { createFanoutSubscription } from "@/lib/db/workflow-fanout-subscriptions"
+import {
+  createFanoutSubscription,
+  findFanoutSubscription,
+} from "@/lib/db/workflow-fanout-subscriptions"
 import {
   consumeCallbackBindingAtomically,
   type CallbackAuthorizationMode,
@@ -251,20 +258,43 @@ async function dispatchAcceptedFanout(
     return { state: "denied" }
   }
 
-  await createFanoutSubscription({
+  const subscription = {
     workflowId: payload.workflowId,
     adapterId: payload.target.adapterId,
     conversationKey: payload.target.conversationKey,
     createdBy: payload.createdBy,
-  })
-  await pushOutboundText({
-    adapterId: input.adapterId,
-    platform,
-    conversationKey,
-    ...(input.deliveryTarget ? { deliveryTarget: input.deliveryTarget } : {}),
-    text: "✅ 已订阅 Workflow 的运行进度到当前会话",
-    idempotencyKey: `wf-fanout-ok:${input.binding.surfaceId}`,
-  })
+  }
+  let subscribed = true
+  if (receipt) {
+    const accepted = receipt
+    subscribed = await db.transaction(
+      "rw",
+      db.connectorCallbackBindings,
+      db.workflowFanoutSubscriptions,
+      async () => {
+        const current = await findFanoutSubscription(subscription)
+        if (accepted.status === "started") return current?.enabled === true
+        const changedSince = current !== undefined && current.updatedAt > accepted.acceptedAt
+        if (!changedSince) await createFanoutSubscription(subscription)
+        await db.connectorCallbackBindings.update(binding.id, {
+          workflowDispatch: { ...accepted, status: "started" },
+        })
+        return changedSince ? current.enabled : true
+      }
+    )
+    receipt = { ...accepted, status: "started" }
+  } else {
+    await createFanoutSubscription(subscription)
+  }
+  if (subscribed)
+    await pushOutboundText({
+      adapterId: input.adapterId,
+      platform,
+      conversationKey,
+      ...(input.deliveryTarget ? { deliveryTarget: input.deliveryTarget } : {}),
+      text: "✅ 已订阅 Workflow 的运行进度到当前会话",
+      idempotencyKey: `wf-fanout-ok:${input.binding.surfaceId}`,
+    })
   await settle("processed")
   return { state: "processed" }
 }
