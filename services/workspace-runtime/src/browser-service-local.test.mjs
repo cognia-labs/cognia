@@ -1898,7 +1898,7 @@ test("input reuses one CDP session per page so events arrive in order", async (t
   await Promise.all([
     service.dispatchInput("s1", { kind: "mouse", payload: press }),
     service.dispatchInput("s1", { kind: "mouse", payload: release }),
-    service.dispatchInput("s1", { kind: "key", payload: { type: "keyDown", key: "a" } }),
+    service.dispatchInput("s1", { kind: "key", payload: { type: "keyDown", key: "a", text: "a" } }),
   ])
   const created = context.cdpSessions.slice(before)
   assert.equal(created.length, 1)

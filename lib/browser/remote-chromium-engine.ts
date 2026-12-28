@@ -13,6 +13,7 @@ import type {
   SubmissionGuardedEngine,
 } from "@/lib/browser/protocol"
 import type { BrowserExtension } from "@/lib/browser/extensions-client"
+import type { RecordedTarget } from "@/lib/browser/recording/protocol"
 import {
   BrowserSessionError,
   type BrowserDownloadSummary,
@@ -138,11 +139,20 @@ export class RemoteChromiumEngine implements BrowserEngine, SubmissionGuardedEng
   ): Promise<{ id: string; decision: string }> {
     return this.call("browser_submission_resolve", { holdId, decision })
   }
-  recordingControl(action: "start" | "resume" | "stop" | "drain"): Promise<unknown> {
-    return this.call("browser_recording_control", { action })
+  recordingControl(
+    action: "start" | "resume" | "stop" | "drain",
+    pageId?: string
+  ): Promise<unknown> {
+    return this.call("browser_recording_control", { action, ...(pageId ? { pageId } : {}) })
   }
-  resolveRecordedTarget(selector: string): Promise<string> {
-    return this.call("browser_recording_ref", { selector })
+  resolveRecordedTarget(
+    selector: string,
+    recorded?: Pick<RecordedTarget, "role" | "name">
+  ): Promise<string> {
+    return this.call("browser_recording_ref", {
+      selector,
+      ...(recorded ? { role: recorded.role, name: recorded.name } : {}),
+    })
   }
   snapshot(options?: SnapshotOptions): Promise<BrowserSnapshot> {
     if (!options) return this.call("browser_snapshot", { options })

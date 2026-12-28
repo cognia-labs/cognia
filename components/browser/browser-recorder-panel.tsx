@@ -47,6 +47,9 @@ export interface BrowserRecorderPanelProps {
   now?: () => number
   /** Host-specific recorder; absent keeps the embedded desktop recorder. */
   recorder?: UseFlowRecorder
+  /** Whether this browser can record, and replay. Saved flows stay readable either way. */
+  canRecord?: boolean
+  canReplay?: boolean
   /**
    * Reports the live take: its step count while recording, `null` otherwise.
    *
@@ -202,6 +205,7 @@ interface FlowReviewProps {
   setName: Dispatch<SetStateAction<string>>
   secrets: Record<string, string>
   setSecrets: Dispatch<SetStateAction<Record<string, string>>>
+  canReplay: boolean
   onSendToChat?: (markdown: string) => void
 }
 
@@ -213,6 +217,7 @@ function FlowReview({
   setName,
   secrets,
   setSecrets,
+  canReplay,
   onSendToChat,
 }: FlowReviewProps) {
   const t = useTranslations("browser")
@@ -223,15 +228,17 @@ function FlowReview({
   }, [flow, name, t])
 
   const replay = useCallback(async () => {
-    const ok = await recorder.replay(flow, secrets)
-    if (ok) {
-      toast.success(t("record.replaySucceeded", { count: flow.steps.length }))
+    const result = await recorder.replay(flow, secrets)
+    const last = result.steps.at(-1)
+    if (result.ok || !last) {
+      toast.success(t("record.replaySucceeded", { count: result.steps.length }))
       return
     }
-    const failed = recorder.replayProgress
-    if (failed && !failed.ok) {
-      toast.error(t("record.replayFailed", { index: failed.index + 1, error: failed.error ?? "" }))
-    }
+    const index = last.index + 1
+    if (last.state === "sent") toast.warning(t("record.replayUnconfirmed", { index }))
+    else if (last.state === "waiting") toast.warning(t("record.replayWaiting", { index }))
+    else if (last.state === "stopped") toast.info(t("record.replayStopped", { index }))
+    else toast.error(t("record.replayFailed", { index, error: last.error ?? "" }))
   }, [flow, recorder, secrets, t])
 
   const named = useCallback(() => ({ ...flow, name: name.trim() || flow.name }), [flow, name])
@@ -307,8 +314,14 @@ function FlowReview({
           size="sm"
           variant="ghost"
           onClick={() => void replay()}
-          disabled={recorder.replaying || !isReplayable(flow)}
-          title={isReplayable(flow) ? undefined : t("record.replayNothing")}
+          disabled={recorder.replaying || !canReplay || !isReplayable(flow)}
+          title={
+            !canReplay
+              ? t("record.replayUnsupported")
+              : isReplayable(flow)
+                ? undefined
+                : t("record.replayNothing")
+          }
         >
           <Play aria-hidden />
           {recorder.replaying ? t("record.replaying") : t("record.replay")}
@@ -367,6 +380,8 @@ export function BrowserRecorderPanel({
   onSendToChat,
   now = Date.now,
   recorder: providedRecorder,
+  canRecord = true,
+  canReplay = true,
   onRecordingChange,
 }: BrowserRecorderPanelProps) {
   const t = useTranslations("browser")
@@ -414,13 +429,18 @@ export function BrowserRecorderPanel({
   }, [pageUrl, recorder, t])
 
   /** Load a saved flow into the same state `stop()` fills, so it can replay. */
-  const select = useCallback((row: BrowserRecordingRow) => {
-    setFlow(row)
-    setName(row.name)
-    // A different flow needs its own secrets; carrying them over would silently
-    // feed one flow's password to another.
-    setSecrets({})
-  }, [])
+  const select = useCallback(
+    (row: BrowserRecordingRow) => {
+      // The stop button goes with the flow being replaced.
+      recorder.stopReplay()
+      setFlow(row)
+      setName(row.name)
+      // A different flow needs its own secrets; carrying them over would silently
+      // feed one flow's password to another.
+      setSecrets({})
+    },
+    [recorder]
+  )
 
   const rename = useCallback(
     async (id: string, next: string) => {
@@ -444,10 +464,18 @@ export function BrowserRecorderPanel({
         setFlow(finished)
         setName(finished.name)
       }
-    } catch (error) {
-      toast.error(t("record.captureFailed", { error: String(error) }))
+    } catch {
+      // The take failed, which `recorder.failure` reports below.
     }
-  }, [recorder, t])
+  }, [recorder])
+
+  const { failure } = recorder
+  const announcedFailure = useRef<Error | null>(null)
+  useEffect(() => {
+    if (!failure || announcedFailure.current === failure) return
+    announcedFailure.current = failure
+    toast.error(t("record.captureFailed", { error: failure.message }))
+  }, [failure, t])
 
   const limitAnnounced = useRef(false)
   useEffect(() => {
@@ -484,8 +512,16 @@ export function BrowserRecorderPanel({
             size="sm"
             variant="secondary"
             onClick={() => void start()}
-            disabled={!pageUrl}
-            title={pageUrl ? undefined : t("record.startHint")}
+            disabled={!pageUrl || !canRecord || recorder.replaying}
+            title={
+              !canRecord
+                ? t("record.unsupported")
+                : !pageUrl
+                  ? t("record.startHint")
+                  : recorder.replaying
+                    ? t("record.replayFirst")
+                    : undefined
+            }
           >
             <Circle aria-hidden />
             {t("record.start")}
@@ -498,7 +534,9 @@ export function BrowserRecorderPanel({
   const body = (
     <>
       {steps.length === 0 ? (
-        <p className="text-muted-foreground py-4 text-center text-xs">{t("record.empty")}</p>
+        <p className="text-muted-foreground py-4 text-center text-xs">
+          {canRecord ? t("record.empty") : t("record.unsupported")}
+        </p>
       ) : (
         <ScrollArea className="max-h-48">
           <ol className="flex flex-col gap-1">
@@ -550,6 +588,7 @@ export function BrowserRecorderPanel({
           setName={setName}
           secrets={secrets}
           setSecrets={setSecrets}
+          canReplay={canReplay}
           onSendToChat={onSendToChat}
         />
       )}

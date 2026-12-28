@@ -151,6 +151,11 @@
     "replayFailed": "第 {index} 步失败：{error}",
     "replayNothing": "该流程没有可重放的操作",
     "replaySucceeded": "已回放 {count} 步",
+    "replayFirst": "请先停止回放",
+    "replayStopped": "回放已停止，第 {index} 步没有执行。",
+    "replayUnconfirmed": "第 {index} 步已经发出，但结果未知。再次回放前，请先查看页面。",
+    "replayUnsupported": "这个浏览器不支持回放录制的流程",
+    "replayWaiting": "第 {index} 步执行后，页面在等待回答，回放到此结束。请在页面上处理对话框。",
     "replaying": "回放中…",
     "save": "保存流程",
     "saved": "流程已保存",
@@ -180,7 +185,8 @@
     },
     "stop": "停止",
     "stopReplay": "停止回放",
-    "title": "录制操作"
+    "title": "录制操作",
+    "unsupported": "这个浏览器不支持录制操作。已保存的流程仍可查看和导出。"
   },
   "remote": {
     "unsupportedOperation": "当前 Host 不支持此操作，请更新 Host 并重新连接。",

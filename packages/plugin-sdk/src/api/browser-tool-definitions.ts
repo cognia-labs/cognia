@@ -140,7 +140,7 @@ export const BROWSER_TOOL_DEFINITIONS = {
   browser_press_key: submitting({
     name: "browser_press_key",
     description:
-      "Press a key chord on the page: a named key (Enter, Tab, Escape, Backspace, Delete, Home, End, PageUp, PageDown, ArrowUp/Down/Left/Right, F1–F24) or a chord (ctrl+a, shift+Tab, alt+ArrowLeft). Optionally target a ref; default is the focused element. For typing text use browser_type, not this.",
+      "Press a key chord on the page: a named key (Enter, Tab, Escape, Backspace, Delete, Home, End, PageUp, PageDown, ArrowUp/Down/Left/Right, F1–F24) or a chord (ctrl+a, shift+Tab, alt+ArrowLeft). Optionally target a ref; default is the focused element. In the embedded preview and the browser extension only Enter and Space act by themselves (submit, press); any other key reaches only the page's own key handlers. For typing text use browser_type, not this.",
     parametersSchema: {
       type: "object",
       properties: { key: { type: "string" }, ref: { type: "string" } },
@@ -200,9 +200,11 @@ export const BROWSER_TOOL_DEFINITIONS = {
     },
   }),
   browser_type: submitting(
-    refTool("browser_type", "Type text into the ref'd field.", {
-      text: { type: "string" },
-    })
+    refTool(
+      "browser_type",
+      "Type text into the ref'd field at the caret, keeping what is there. A field without the focus gets it, with the caret at its start. To replace the content use browser_fill_form.",
+      { text: { type: "string" } }
+    )
   ),
   browser_fill_form: submitting({
     name: "browser_fill_form",
@@ -233,9 +235,11 @@ export const BROWSER_TOOL_DEFINITIONS = {
     },
   }),
   browser_select: submitting(
-    refTool("browser_select", "Select an option value on the ref'd control.", {
-      value: { type: "string" },
-    })
+    refTool(
+      "browser_select",
+      "Select an option of the ref'd list by its value or its label. An option that is not there is an error and changes nothing.",
+      { value: { type: "string" } }
+    )
   ),
   browser_hover: submitting(refTool("browser_hover", "Hover the ref'd element.")),
   browser_focus: submitting(refTool("browser_focus", "Focus the ref'd element.")),

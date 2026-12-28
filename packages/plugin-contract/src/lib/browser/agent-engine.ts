@@ -13,14 +13,28 @@ import type {
 import type { BrowserDownloadSummary, BrowserPageSummary } from "./session-types"
 import type { BrowserExtension } from "./extensions-client"
 import type { CredentialFillReason } from "./passwords"
+import type { RecordedTarget } from "./recording/protocol"
 import type { Screenshot } from "../automation/types"
 
 export interface BrowserEngine {
   navigate(url: string): Promise<void | BrowserMutationResult>
-  /** Host UI recording only: fixed helpers, never arbitrary page evaluation. */
-  recordingControl?(action: "start" | "resume" | "stop" | "drain"): Promise<unknown>
-  /** Resolve one top-document recorded selector in this engine's ref namespace. */
-  resolveRecordedTarget?(selector: string): Promise<string>
+  /**
+   * Host UI recording only: fixed helpers, never arbitrary page evaluation.
+   * `pageId` names the page being recorded; without it the active page is meant.
+   */
+  recordingControl?(
+    action: "start" | "resume" | "stop" | "drain",
+    pageId?: string
+  ): Promise<unknown>
+  /**
+   * Resolve one top-document recorded selector in this engine's ref namespace.
+   * `recorded` is what the element was called when it was recorded; another
+   * element at the same place does not match.
+   */
+  resolveRecordedTarget?(
+    selector: string,
+    recorded?: Pick<RecordedTarget, "role" | "name">
+  ): Promise<string>
   snapshot(opts?: SnapshotOptions): Promise<BrowserSnapshot>
   act(
     reference: string,

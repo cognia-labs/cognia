@@ -283,8 +283,8 @@ export function createDispatcher(browser, supervisor, media, eventJournal, parti
       ),
     "browser.recording.control": ({ sessionId, action }) =>
       browser.recordingControl(sessionId, action),
-    "browser.recording.ref": ({ sessionId, selector }) =>
-      browser.resolveRecordedTarget(sessionId, selector),
+    "browser.recording.ref": ({ sessionId, selector, role, name }) =>
+      browser.resolveRecordedTarget(sessionId, selector, { role, name }),
     "browser.console": ({ sessionId, readerId }) => browser.readConsole(sessionId, readerId),
     "browser.network": ({ sessionId, readerId }) => browser.readNetwork(sessionId, readerId),
     "browser.back": ({ sessionId }) => browser.back(sessionId),

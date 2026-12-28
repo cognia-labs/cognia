@@ -559,7 +559,7 @@ describe("EmbeddedEngine", () => {
     await engine.recordingControl("drain")
     await engine.recordingControl("stop")
     await expect(engine.resolveRecordedTarget("#save")).resolves.toBe("e1")
-    expect(mockClient.embedRefFor).toHaveBeenCalledWith("#save")
+    expect(mockClient.embedRefFor).toHaveBeenCalledWith({ selector: "#save" })
     expect(mockClient.embedStartRecord).toHaveBeenCalled()
   })
   it("exposes the embedded webview as one activatable page", async () => {
@@ -920,6 +920,76 @@ describe("EmbeddedEngine.waitForLoad", () => {
       timeoutMs: 0,
     })
     expect(res).toEqual({ ok: false, timedOut: true })
+  })
+
+  describe("after its own navigation", () => {
+    const at = (url: string, startedAt: number, ready = "complete") => ({
+      ok: true,
+      value: { url, ready, startedAt },
+    })
+    const wait = { timeoutMs: 1000, intervalMs: 1 }
+    async function leave(from: string, to: string) {
+      const engine = new EmbeddedEngine()
+      mockClient.embedEvaluate.mockReset().mockResolvedValueOnce(at(from, 1))
+      await engine.navigate(to)
+      return engine
+    }
+
+    it("does not take the page it leaves for the one that is coming", async () => {
+      const engine = await leave("http://localhost/before", "http://localhost/next")
+      mockClient.embedEvaluate.mockResolvedValue(at("http://localhost/before", 1))
+      await expect(engine.waitForLoad({ timeoutMs: 0 })).resolves.toEqual({
+        ok: false,
+        timedOut: true,
+      })
+      mockClient.embedEvaluate
+        .mockResolvedValueOnce(at("http://localhost/next", 2, "loading"))
+        .mockResolvedValue(at("http://localhost/next", 2))
+      await expect(engine.waitForLoad(wait)).resolves.toMatchObject({ ok: true })
+    })
+
+    it("waits for the same address to load again", async () => {
+      const url = "http://localhost/app"
+      const engine = await leave(url, url)
+      mockClient.embedEvaluate
+        .mockResolvedValueOnce(at(url, 1))
+        .mockResolvedValueOnce(at(url, 1))
+        .mockResolvedValue(at(url, 2))
+      await expect(engine.waitForLoad({ ...wait, targetUrl: url })).resolves.toMatchObject({
+        ok: true,
+      })
+      expect(mockClient.embedEvaluate).toHaveBeenCalledTimes(4)
+    })
+
+    it("accepts a redirect back to where it came from", async () => {
+      const engine = await leave("http://localhost/login", "http://localhost/dashboard")
+      mockClient.embedEvaluate.mockResolvedValue(at("http://localhost/login", 2))
+      await expect(
+        engine.waitForLoad({
+          timeoutMs: 0,
+          targetUrl: "http://localhost/dashboard",
+          fromUrl: "http://localhost/login",
+        })
+      ).resolves.toMatchObject({ ok: true })
+    })
+
+    it("knows that a new fragment keeps the document", async () => {
+      const engine = await leave("http://localhost/app#a", "http://localhost/app#b")
+      mockClient.embedEvaluate
+        .mockResolvedValueOnce(at("http://localhost/app#a", 1))
+        .mockResolvedValue(at("http://localhost/app#b", 1))
+      await expect(engine.waitForLoad(wait)).resolves.toMatchObject({ ok: true })
+      expect(mockClient.embedEvaluate).toHaveBeenCalledTimes(3)
+    })
+
+    it("leaves a page that does not answer", async () => {
+      const engine = new EmbeddedEngine()
+      mockClient.embedEvaluate.mockReset().mockRejectedValueOnce(new Error("webview busy"))
+      await engine.navigate("http://localhost/next")
+      expect(mockClient.embedNavigate).toHaveBeenLastCalledWith("http://localhost/next")
+      mockClient.embedEvaluate.mockResolvedValue(at("http://localhost/next", 2))
+      await expect(engine.waitForLoad(wait)).resolves.toMatchObject({ ok: true })
+    })
   })
 
   it("without target/from it waits for readyState complete", async () => {

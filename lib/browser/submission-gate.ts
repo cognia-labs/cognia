@@ -147,7 +147,7 @@ export interface SubmissionGateDeps {
 }
 
 export interface SubmissionGateOptions {
-  /** The run gave up (a workflow run cancelled): withdraw its questions. */
+  /** The caller gave up (a workflow step stopped): withdraw what its actions asked. */
   signal?: AbortSignal
 }
 
@@ -233,6 +233,9 @@ class PageDrainer {
   private loop: Promise<void> | null = null
   private readonly sites = new Map<string, Promise<SiteDecision>>()
   private readonly pending = new Set<Promise<unknown>>()
+  /** The actions that wait for this page's questions. */
+  private readonly waiting = new Set<{ signal?: AbortSignal }>()
+  private asking = new AbortController()
   /** Every site refused and every navigation allowed, in order, for an action to look at. */
   readonly refused: string[] = []
   allowedNavigations = 0
@@ -253,6 +256,29 @@ class PageDrainer {
       released = true
       this.retained -= 1
     }
+  }
+
+  /**
+   * An action waits for the page's questions until the returned function is
+   * called. Which of several actions caused a report cannot be told, so what
+   * was asked is withdrawn once every one of them has given up.
+   */
+  wait(signal?: AbortSignal): () => void {
+    const action = { signal }
+    this.waiting.add(action)
+    if (!signal?.aborted && this.asking.signal.aborted) this.asking = new AbortController()
+    signal?.addEventListener("abort", this.withdraw)
+    this.withdraw()
+    return () => {
+      signal?.removeEventListener("abort", this.withdraw)
+      this.waiting.delete(action)
+      this.withdraw()
+    }
+  }
+
+  private readonly withdraw = () => {
+    if (this.waiting.size === 0) return
+    if ([...this.waiting].every(({ signal }) => signal?.aborted)) this.asking.abort()
   }
 
   handle(reports: readonly BrowserSubmissionReport[]): void {
@@ -288,6 +314,26 @@ class PageDrainer {
     })()
   }
 
+  /** Decide about a site once; a question that is withdrawn decides nothing. */
+  private ask(key: string, report: BrowserSubmissionReport): Promise<SiteDecision> {
+    const { signal } = this.asking
+    const decision = this.gate.decide(
+      { url: report.url, basis: "request", operation: report.method },
+      signal
+    )
+    this.sites.set(key, decision)
+    const forget = () => {
+      if (this.sites.get(key) === decision) this.sites.delete(key)
+    }
+    const answered = () => {
+      signal.removeEventListener("abort", forget)
+      if (signal.aborted) forget()
+    }
+    signal.addEventListener("abort", forget)
+    decision.then(answered, answered)
+    return decision
+  }
+
   private async decide(report: BrowserSubmissionReport): Promise<void> {
     // Personal marks can change during this page's life. Every report must
     // re-read them, including reports for a site authorized earlier.
@@ -298,18 +344,9 @@ class PageDrainer {
       personalAllowed = false
     }
     const key = outboundFingerprint(submissionSiteTarget(report.url))
-    let decision = personalAllowed ? this.sites.get(key) : undefined
-    if (!decision) {
-      decision = personalAllowed
-        ? this.gate.decide({
-            url: report.url,
-            basis: "request",
-            operation: report.method,
-          })
-        : Promise.resolve({ allowed: false, site: report.url })
-      if (personalAllowed) this.sites.set(key, decision)
-    }
-    const { allowed, site } = await decision
+    const { allowed, site } = await (personalAllowed
+      ? (this.sites.get(key) ?? this.ask(key, report))
+      : { allowed: false, site: report.url })
     if (!report.held) return
     if (!allowed) this.refused.push(site)
     else if (report.navigation) this.allowedNavigations += 1
@@ -324,7 +361,6 @@ class GateCore {
   private readonly pluginEgress?: ReturnType<typeof pluginEgressContextResolver>
   constructor(
     private readonly asker: BrowserSubmissionAsker,
-    private readonly options: SubmissionGateOptions,
     private readonly deps: SubmissionGateDeps
   ) {
     this.pluginEgress =
@@ -397,7 +433,10 @@ class GateCore {
   }
 
   /** Plan one submission and, when the policy asks, ask a person. */
-  async decide(input: Omit<BrowserSubmissionPlanInput, "asker">): Promise<SiteDecision> {
+  async decide(
+    input: Omit<BrowserSubmissionPlanInput, "asker">,
+    signal?: AbortSignal
+  ): Promise<SiteDecision> {
     const asker = this.resolvedAsker()
     const site =
       siteOf(submissionSiteTarget(input.url)) ?? (input.url || "a page with no web address")
@@ -419,7 +458,7 @@ class GateCore {
         const context: BrowserSubmissionAskContext = {
           approvalOrigin: "plugin",
           label: `Browser: ${siteOf(decision.ask.target) ?? "page with no web address"}`,
-          ...(this.options.signal ? { signal: this.options.signal } : {}),
+          ...(signal ? { signal } : {}),
         }
         const answer = await (this.deps.ask ?? defaultAsk)(decision.ask, context)
         this.record(
@@ -453,7 +492,8 @@ async function ensureGuardMode(
   }
 }
 
-function gatedEngine(engine: BrowserEngine, core: GateCore): BrowserEngine {
+/** The gate of one engine and asker; each caller's facade of it asks with that caller's signal. */
+function gateOf(engine: BrowserEngine, core: GateCore): (signal?: AbortSignal) => BrowserEngine {
   const guarded = isSubmissionGuardedEngine(engine) ? engine : null
   const drainers = new Map<string, PageDrainer>()
 
@@ -469,12 +509,20 @@ function gatedEngine(engine: BrowserEngine, core: GateCore): BrowserEngine {
   }
 
   /** Plan an action that may submit before it runs; the refused sites, or none. */
-  const planPossible = async (operation: string, url: string): Promise<string[]> => {
-    const { allowed, site } = await core.decide({ url, basis: "possible", operation })
+  const planPossible = async (
+    operation: string,
+    url: string,
+    signal?: AbortSignal
+  ): Promise<string[]> => {
+    const { allowed, site } = await core.decide({ url, basis: "possible", operation }, signal)
     return allowed ? [] : [site]
   }
 
-  const run = async (method: GatedMethod, args: unknown[]): Promise<unknown> => {
+  const run = async (
+    method: GatedMethod,
+    args: unknown[],
+    signal?: AbortSignal
+  ): Promise<unknown> => {
     let personalTarget: string | undefined
     if ((method === "navigate" || method === "createPage") && typeof args[0] === "string")
       personalTarget = args[0]
@@ -501,7 +549,7 @@ function gatedEngine(engine: BrowserEngine, core: GateCore): BrowserEngine {
     // Personal enforcement needs the request held even while ADR-0239 only observes.
     if (!guarded || !(await ensureGuardMode(guarded, "hold"))) {
       if (!possible) return call()
-      const refused = await planPossible(possible, personalTarget ?? "")
+      const refused = await planPossible(possible, personalTarget ?? "", signal)
       return refused.length > 0 ? refusedResult(method, undefined, refused) : call()
     }
 
@@ -512,26 +560,31 @@ function gatedEngine(engine: BrowserEngine, core: GateCore): BrowserEngine {
       // The guard cannot report for this action. Shadow mode only observes,
       // so the action runs as it would have; enforcement decides before it.
       if (!enforce || !possible) return call()
-      const refused = await planPossible(possible, personalTarget ?? "")
+      const refused = await planPossible(possible, personalTarget ?? "", signal)
       return refused.length > 0 ? refusedResult(method, undefined, refused) : call()
     }
     const drainer = drainerFor(first.pageId)
     drainer.handle(first.reports)
     if (first.unguarded && possible) {
-      const refused = await planPossible(possible, personalTarget ?? "")
+      const refused = await planPossible(possible, personalTarget ?? "", signal)
       if (refused.length > 0) return refusedResult(method, undefined, refused)
     }
     const refusedBefore = drainer.refused.length
     const navigationsBefore = drainer.allowedNavigations
+    const finishWaiting = drainer.wait(signal)
     const release = drainer.retain()
     let result: unknown
     try {
-      result = await call()
+      try {
+        result = await call()
+      } finally {
+        release()
+      }
+      // A question raised while the action ran is answered before it returns.
+      await drainer.settled()
     } finally {
-      release()
+      finishWaiting()
     }
-    // A question raised while the action ran is answered before it returns.
-    await drainer.settled()
     const refused = drainer.refused.slice(refusedBefore)
     if (refused.length > 0) return refusedResult(method, result, [...new Set(refused)])
     if (drainer.allowedNavigations > navigationsBefore) {
@@ -541,23 +594,31 @@ function gatedEngine(engine: BrowserEngine, core: GateCore): BrowserEngine {
     return result
   }
 
-  return new Proxy(engine, {
-    get(target, property) {
-      if ((SUBMISSION_GUARD_METHODS as readonly PropertyKey[]).includes(property)) return undefined
-      if (typeof property === "string" && GATED_METHODS.has(property)) {
-        return (...args: unknown[]) => run(property as GatedMethod, args)
-      }
-      const value = Reflect.get(target, property, target)
-      return typeof value === "function" ? value.bind(target) : value
-    },
-    has(target, property) {
-      if ((SUBMISSION_GUARD_METHODS as readonly PropertyKey[]).includes(property)) return false
-      return Reflect.has(target, property)
-    },
-  })
+  return (signal) =>
+    new Proxy(engine, {
+      get(target, property) {
+        if ((SUBMISSION_GUARD_METHODS as readonly PropertyKey[]).includes(property))
+          return undefined
+        if (typeof property === "string" && GATED_METHODS.has(property)) {
+          return (...args: unknown[]) => run(property as GatedMethod, args, signal)
+        }
+        const value = Reflect.get(target, property, target)
+        return typeof value === "function" ? value.bind(target) : value
+      },
+      has(target, property) {
+        if ((SUBMISSION_GUARD_METHODS as readonly PropertyKey[]).includes(property)) return false
+        return Reflect.has(target, property)
+      },
+    })
 }
 
-const gated = new WeakMap<BrowserEngine, Map<string, BrowserEngine>>()
+interface Gate {
+  /** For callers with no signal. A plugin's own facade is kept by this identity. */
+  engine: BrowserEngine
+  withSignal: (signal: AbortSignal) => BrowserEngine
+}
+
+const gates = new WeakMap<BrowserEngine, Map<string, Gate>>()
 
 function askerKey(asker: BrowserSubmissionAsker): string {
   switch (asker.kind) {
@@ -579,7 +640,8 @@ function askerKey(asker: BrowserSubmissionAsker): string {
 
 /**
  * The engine an agent drives, through the gate, for `asker`. The same engine
- * and asker give the same gated engine, so a facade built over it is reused.
+ * and asker share one gate, and without a signal the same gated engine, so a
+ * facade built over it is reused.
  */
 export function gateBrowserEngine(
   engine: BrowserEngine,
@@ -587,14 +649,16 @@ export function gateBrowserEngine(
   options: SubmissionGateOptions = {},
   deps: SubmissionGateDeps = {}
 ): BrowserEngine {
-  const byAsker = gated.get(engine) ?? new Map<string, BrowserEngine>()
-  gated.set(engine, byAsker)
+  const byAsker = gates.get(engine) ?? new Map<string, Gate>()
+  gates.set(engine, byAsker)
   const key = `${askerKey(asker)}:execution:${asker.executionRunId ?? "active"}:instance:${asker.kind === "plugin" ? pluginEgressInstanceKey(asker.pluginId) : "host"}`
-  const existing = byAsker.get(key)
-  if (existing) return existing
-  const wrapped = gatedEngine(engine, new GateCore(asker, options, deps))
-  byAsker.set(key, wrapped)
-  return wrapped
+  let gate = byAsker.get(key)
+  if (!gate) {
+    const facade = gateOf(engine, new GateCore(asker, deps))
+    gate = { engine: facade(), withSignal: facade }
+    byAsker.set(key, gate)
+  }
+  return options.signal ? gate.withSignal(options.signal) : gate.engine
 }
 
 /** The sidecar session id the External Bridge drives the browser tools under (`bridgeBrowserSessionId`). */

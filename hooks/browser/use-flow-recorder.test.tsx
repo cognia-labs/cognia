@@ -18,8 +18,8 @@ import { act, renderHook, waitFor } from "@testing-library/react"
 
 import { browserClient } from "@/lib/browser/client"
 import { BROWSER_EVENTS } from "@/lib/browser/protocol"
-import type { RecordedFlow } from "@/lib/browser/recording/protocol"
-import { replayFlow } from "@/lib/browser/recording/replayer"
+import type { RecordedFlow, RecordedStep } from "@/lib/browser/recording/protocol"
+import { replayFlow, type ReplayResult } from "@/lib/browser/recording/replayer"
 import { isTauri } from "@/lib/tauri"
 import { onTauriEvent } from "@/lib/tauri/events"
 import { useFlowRecorder } from "./use-flow-recorder"
@@ -28,9 +28,6 @@ const onEvent = onTauriEvent as jest.Mock
 const replay = replayFlow as jest.Mock
 const drainRecord = browserClient.embedDrainRecord as jest.Mock
 const resumeRecord = browserClient.embedResumeRecord as jest.Mock
-
-/** What the mocked `replayFlow` settles with. */
-type ReplayResult = { ok: boolean; steps: never[] }
 
 const BASE = "http://localhost:3000"
 const handlers = new Map<string, (payload: unknown) => void>()
@@ -51,6 +48,22 @@ beforeEach(() => {
     handlers.set(event, handler)
     return unlisten
   })
+})
+
+/** A driver whose page hands over `takes` one drain at a time. */
+function pageDriver(...takes: RecordedStep[][]) {
+  return {
+    start: jest.fn().mockResolvedValue(undefined),
+    resume: jest.fn().mockResolvedValue(undefined),
+    stop: jest.fn().mockResolvedValue(undefined),
+    drain: jest.fn(async () => takes.shift() ?? []),
+  }
+}
+
+const click = (selector: string, at = 1): RecordedStep => ({
+  act: "click",
+  at,
+  target: { selector, role: "button", name: selector, domPath: null },
 })
 
 function emit(event: string, payload: unknown) {
@@ -166,31 +179,58 @@ describe("pane events", () => {
   })
 
   it("uses an injected engine and recording driver without subscribing to desktop events", async () => {
-    const driver = {
-      start: jest.fn().mockResolvedValue(undefined),
-      resume: jest.fn().mockResolvedValue(undefined),
-      stop: jest.fn().mockResolvedValue(undefined),
-      drain: jest.fn().mockResolvedValue([]),
-    }
+    const driver = pageDriver()
     const engine = { id: "remote" }
     const { result } = renderHook(() =>
-      useFlowRecorder({
-        now,
-        driver,
-        engine: engine as never,
-        listenToPaneEvents: false,
-      })
+      useFlowRecorder({ now, driver, engine: engine as never, listenToPaneEvents: false })
     )
 
     await act(() => result.current.start(BASE))
-    act(() => result.current.noteNavigation(`${BASE}/remote`))
-    await act(() => result.current.noteLoaded())
-    await act(() => result.current.replay(flow()))
+    await act(async () => void (await result.current.replay(flow())))
 
     expect(onEvent).not.toHaveBeenCalled()
-    expect(driver.resume).toHaveBeenCalled()
-    expect(result.current.steps[1]).toMatchObject({ url: `${BASE}/remote` })
+    expect(driver.start).toHaveBeenCalled()
     expect(replay).toHaveBeenCalledWith(expect.anything(), engine, expect.anything())
+  })
+
+  it("carries a take over to the page that is shown next", async () => {
+    const first = pageDriver([click("#one")])
+    const second = pageDriver([click("#two")])
+    const { result, rerender } = renderHook(
+      ({ driver, pageUrl }) => useFlowRecorder({ now, driver, pageUrl, listenToPaneEvents: false }),
+      { initialProps: { driver: first, pageUrl: BASE } }
+    )
+    await act(() => result.current.start(BASE))
+    await act(async () => rerender({ driver: second, pageUrl: `${BASE}/second` }))
+    await waitFor(() => expect(second.start).toHaveBeenCalled())
+    let finished: RecordedFlow | null = null
+    await act(async () => {
+      finished = await result.current.stop()
+    })
+
+    expect(first.stop).toHaveBeenCalled()
+    expect(second.stop).toHaveBeenCalled()
+    expect(
+      finished!.steps.map((step) => ("target" in step ? step.target?.selector : step.act))
+    ).toEqual(["navigate", "#one", "navigate", "#two"])
+  })
+
+  it("ends a take that can no longer read its page, and says why", async () => {
+    const driver = pageDriver()
+    const { result } = renderHook(() => useFlowRecorder({ now, driver, listenToPaneEvents: false }))
+    await act(() => result.current.start(BASE))
+    const broken = Object.assign(new Error("invalid recording"), {
+      code: "browser_recording_invalid",
+    })
+    driver.drain.mockRejectedValue(broken)
+    await waitFor(() => expect(result.current.failure).toBe(broken), { timeout: 3000 })
+    await waitFor(() => expect(result.current.recording).toBe(false))
+    expect(driver.stop).toHaveBeenCalled()
+
+    driver.drain.mockResolvedValue([])
+    await act(() => result.current.start(BASE))
+    expect(result.current.failure).toBeNull()
+    expect(result.current.recording).toBe(true)
   })
 
   // A take that outlives the pane leaves the page armed with nobody draining it.
@@ -206,7 +246,7 @@ describe("editing", () => {
   it("appends an assertion", async () => {
     const { result } = renderHook(() => useFlowRecorder({ now }))
     await act(() => result.current.start(BASE))
-    act(() => result.current.addAssertion("Welcome"))
+    await act(async () => result.current.addAssertion("Welcome"))
     expect(result.current.steps[1]).toMatchObject({ act: "wait_for", text: "Welcome" })
   })
 
@@ -219,11 +259,11 @@ describe("editing", () => {
 })
 
 describe("replay", () => {
-  it("reports success and raises then clears the in-flight flag", async () => {
+  it("hands back the result and raises then clears the in-flight flag", async () => {
     let settle: (r: ReplayResult) => void = () => {}
     replay.mockImplementation(() => new Promise<ReplayResult>((resolve) => (settle = resolve)))
     const { result } = renderHook(() => useFlowRecorder({ now }))
-    let done: Promise<boolean> | undefined
+    let done: Promise<ReplayResult> | undefined
     act(() => {
       done = result.current.replay(flow())
     })
@@ -231,32 +271,23 @@ describe("replay", () => {
     // against a hook that never raised the flag at all.
     expect(result.current.replaying).toBe(true)
 
-    let ok = false
     await act(async () => {
       settle({ ok: true, steps: [] })
-      ok = (await done) as boolean
+      await expect(done).resolves.toEqual({ ok: true, steps: [] })
     })
-    expect(ok).toBe(true)
     expect(result.current.replaying).toBe(false)
   })
 
-  it("surfaces per-step progress", async () => {
-    const step = {
-      act: "click",
-      at: 1,
-      target: { selector: "#a", role: null, name: null, domPath: null },
-    }
+  it("stops a replay when the pane goes away", async () => {
+    let signal: AbortSignal | undefined
     replay.mockImplementation(
-      async (_f: RecordedFlow, _e: unknown, opts: { onStep?: (r: unknown) => void }) => {
-        opts.onStep?.({ index: 0, step, ok: false, error: "boom" })
-        return { ok: false, steps: [] }
-      }
+      (_f: RecordedFlow, _e: unknown, opts: { signal: AbortSignal }) =>
+        new Promise<ReplayResult>(() => (signal = opts.signal))
     )
-    const { result } = renderHook(() => useFlowRecorder({ now }))
-    await act(async () => {
-      await result.current.replay(flow())
-    })
-    expect(result.current.replayProgress).toMatchObject({ index: 0, ok: false, error: "boom" })
+    const { result, unmount } = renderHook(() => useFlowRecorder({ now }))
+    act(() => void result.current.replay(flow()))
+    unmount()
+    expect(signal!.aborted).toBe(true)
   })
 
   it("forwards secrets to the replayer", async () => {
@@ -277,7 +308,7 @@ describe("replay", () => {
       () => new Promise<ReplayResult>((_resolve, reject) => (fail = reject))
     )
     const { result } = renderHook(() => useFlowRecorder({ now }))
-    let done: Promise<boolean> | undefined
+    let done: Promise<ReplayResult> | undefined
     act(() => {
       done = result.current.replay(flow())
     })
@@ -303,7 +334,7 @@ describe("replay", () => {
         })
     )
     const { result } = renderHook(() => useFlowRecorder({ now }))
-    let done: Promise<boolean> | undefined
+    let done: Promise<ReplayResult> | undefined
     act(() => {
       done = result.current.replay(flow())
     })

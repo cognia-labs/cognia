@@ -6,6 +6,8 @@
  * tier (`resolveTrustTier`) decides routing and whether page content must be
  * treated as untrusted.
  */
+import { withTimeout } from "@cognia/primitives"
+
 import type { Screenshot } from "@/lib/automation/types"
 import { emitAgentActivity } from "@/lib/browser/agent-activity"
 import { browserClient } from "@/lib/browser/client"
@@ -27,6 +29,7 @@ import {
   sharedLocalBrowserStore,
 } from "@/lib/browser/shared-local-browser"
 import { getActivePaneRect } from "@/lib/browser/pane-rect"
+import type { RecordedTarget } from "@/lib/browser/recording/protocol"
 import { SnapshotCache } from "@/lib/browser/snapshot-cache"
 import { isTauri, transport } from "@/lib/tauri"
 import { onTauriEvent } from "@/lib/tauri/events"
@@ -292,17 +295,55 @@ async function evaluateOrThrow(expression: string): Promise<unknown> {
 }
 
 /** Drives the in-app embedded webview via the Tauri `browser_embed_*` commands. */
+/** How long a page may take to say which document it is before the browser leaves it. */
+const LEAVING_READ_MS = 1_000
+
+interface EmbeddedDocument {
+  url: string
+  ready: string
+  /** Differs for every document, also when the same address loads again. */
+  startedAt: number
+}
+
+async function readEmbeddedDocument(): Promise<EmbeddedDocument | null> {
+  const read = await browserClient.embedEvaluate(
+    "({url:String(window.location.href),ready:String(document.readyState),startedAt:performance.timeOrigin})"
+  )
+  return read.ok && read.value && typeof read.value === "object"
+    ? (read.value as EmbeddedDocument)
+    : null
+}
+
 export class EmbeddedEngine implements BrowserEngine {
   readonly backend = "embedded" as const
   private credentialFilledInSession = false
+  /** The last navigation, and the document it is leaving. */
+  private navigation: { to: string; from: EmbeddedDocument } | null = null
   constructor() {
     installSnapshotInvalidation()
     installEmbeddedDownloadFeed()
   }
-  navigate(url: string) {
+  async navigate(url: string) {
     emitAgentActivity(`navigate ${url}`)
     invalidateEmbeddedSnapshot()
-    return browserClient.embedNavigate(url)
+    // A page too busy to answer must not keep the browser from leaving it.
+    const from = await withTimeout(
+      readEmbeddedDocument(),
+      LEAVING_READ_MS,
+      "embedded document"
+    ).catch(() => null)
+    await browserClient.embedNavigate(url)
+    this.navigation = from && { to: url, from }
+  }
+  /** Whether the page is still the one the last navigation leaves; undefined when unknown. */
+  private stillLeaving(current: EmbeddedDocument, target?: string): boolean | undefined {
+    const { navigation } = this
+    if (!navigation || (target !== undefined && target !== navigation.to)) return undefined
+    const { from, to } = navigation
+    if (current.startedAt !== from.startedAt) return false
+    // Only the fragment differs: the document stays, and its address changes.
+    const withinDocument = to.includes("#") && sameUrl(to, from.url, false)
+    return !withinDocument || !sameUrl(current.url, to)
   }
   recordingControl(action: "start" | "resume" | "stop" | "drain"): Promise<unknown> {
     switch (action) {
@@ -316,8 +357,11 @@ export class EmbeddedEngine implements BrowserEngine {
         return browserClient.embedDrainRecord()
     }
   }
-  resolveRecordedTarget(selector: string): Promise<string> {
-    return browserClient.embedRefFor(selector)
+  resolveRecordedTarget(
+    selector: string,
+    recorded?: Pick<RecordedTarget, "role" | "name">
+  ): Promise<string> {
+    return browserClient.embedRefFor({ ...recorded, selector })
   }
   async snapshot(opts?: SnapshotOptions) {
     // ADR-0127: serve the last walk while nothing invalidated it. Every
@@ -492,12 +536,13 @@ export class EmbeddedEngine implements BrowserEngine {
     }
   }
   /**
-   * Poll the page's URL + readyState until the navigation lands: the URL
-   * matches `targetUrl` (or has left `fromUrl` — redirects) and the document is
-   * `complete`. Eval failures mid-swap count as "not ready yet". Without
-   * target/from it degrades to a readyState-complete wait, which is the right
-   * shape for reload/back/forward and for settling after a click that may or
-   * may not navigate.
+   * Poll the page until the navigation lands and the document is `complete`.
+   * After {@link navigate} that is a document other than the one it left,
+   * wherever redirects took it. Otherwise the URL matches `targetUrl` (or has
+   * left `fromUrl`), and without either this is a readyState-complete wait,
+   * which is the right shape for reload/back/forward and for settling after a
+   * click that may or may not navigate. Eval failures mid-swap count as "not
+   * ready yet".
    */
   async waitForLoad(opts: WaitForLoadOptions = {}): Promise<WaitForResult> {
     const timeoutMs = opts.timeoutMs ?? 8000
@@ -508,19 +553,21 @@ export class EmbeddedEngine implements BrowserEngine {
     const deadline = Date.now() + timeoutMs
     for (;;) {
       try {
-        const res = await browserClient.embedEvaluate(
-          "({url:String(window.location.href),ready:String(document.readyState)})"
-        )
-        if (res.ok && res.value && typeof res.value === "object") {
-          const { url, ready } = res.value as { url?: string; ready?: string }
-          const cur = String(url ?? "")
-          const arrived = opts.targetUrl
-            ? sameUrl(cur, opts.targetUrl, opts.targetUrl.includes("#")) ||
-              (opts.fromUrl != null && !sameUrl(cur, opts.fromUrl, false))
-            : opts.fromUrl != null
-              ? !sameUrl(cur, opts.fromUrl)
-              : true
-          if (arrived && ready === "complete") return { ok: true, timedOut: false }
+        const current = await readEmbeddedDocument()
+        if (current?.ready === "complete") {
+          const cur = current.url
+          const leaving = this.stillLeaving(current, opts.targetUrl)
+          const arrived =
+            leaving !== undefined
+              ? !leaving
+              : opts.targetUrl
+                ? sameUrl(cur, opts.targetUrl, opts.targetUrl.includes("#")) ||
+                  (opts.fromUrl != null && !sameUrl(cur, opts.fromUrl, false))
+                : opts.fromUrl == null || !sameUrl(cur, opts.fromUrl)
+          if (arrived) {
+            this.navigation = null
+            return { ok: true, timedOut: false }
+          }
         }
       } catch {
         // Document mid-swap — the eval bridge can reject; keep polling.

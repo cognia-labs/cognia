@@ -10,7 +10,7 @@ import {
   type RecordedFlow,
   type RecordedStep,
 } from "@/lib/browser/recording/protocol"
-import { replayFlow, type ReplayStepResult } from "@/lib/browser/recording/replayer"
+import { replayFlow, type ReplayResult } from "@/lib/browser/recording/replayer"
 import { isTauri } from "@/lib/tauri"
 import { onTauriEvent } from "@/lib/tauri/events"
 import { safeUnlisten } from "@/lib/tauri/safe-unlisten"
@@ -18,18 +18,16 @@ import { safeUnlisten } from "@/lib/tauri/safe-unlisten"
 export interface UseFlowRecorder {
   recording: boolean
   steps: RecordedStep[]
-  /** Non-null while a replay is in flight; the last settled step. */
-  replayProgress: ReplayStepResult | null
+  /** Why the last take ended on its own; it has no flow. Null once another starts. */
+  failure: Error | null
   replaying: boolean
   start: (baseUrl: string) => Promise<void>
   /** Stop and return the finished flow (null when nothing was recording). */
   stop: () => Promise<RecordedFlow | null>
   addAssertion: (text: string) => void
   removeStep: (index: number) => void
-  replay: (flow: RecordedFlow, secrets?: Record<string, string>) => Promise<boolean>
+  replay: (flow: RecordedFlow, secrets?: Record<string, string>) => Promise<ReplayResult>
   stopReplay: () => void
-  noteNavigation: (url: string) => void
-  noteLoaded: () => Promise<void>
   /** Secret keys the given flow needs before it can replay. */
   secretsFor: (flow: RecordedFlow) => string[]
 }
@@ -38,7 +36,10 @@ export interface UseFlowRecorderOptions {
   /** Injected clock — `Date.now` is lint-banned and this keeps tests assertable. */
   now?: () => number
   engine?: BrowserEngine
+  /** Reaches the page that is shown. A take follows it to another page. */
   driver?: RecordingDriver
+  /** The address of the page `driver` reaches. */
+  pageUrl?: string | null
   listenToPaneEvents?: boolean
 }
 
@@ -51,19 +52,37 @@ export interface UseFlowRecorderOptions {
  * StrictMode mount→unmount→mount race.
  */
 export function useFlowRecorder(options: UseFlowRecorderOptions = {}): UseFlowRecorder {
-  const { now, driver, engine: injectedEngine, listenToPaneEvents = true } = options
+  const { now, driver, pageUrl = null, engine: injectedEngine, listenToPaneEvents = true } = options
   const [recording, setRecording] = useState(false)
   const [steps, setSteps] = useState<RecordedStep[]>([])
-  const [replayProgress, setReplayProgress] = useState<ReplayStepResult | null>(null)
+  const [failure, setFailure] = useState<Error | null>(null)
   const [replaying, setReplaying] = useState(false)
   const abortRef = useRef<AbortController | null>(null)
   const embeddedEngine = useMemo(() => new EmbeddedEngine(), [])
   const engine = injectedEngine ?? embeddedEngine
 
   const recorder = useMemo(
-    () => new FlowRecorder({ now: now ?? (() => Date.now()), onChange: setSteps, driver }),
-    [driver, now]
+    () =>
+      new FlowRecorder({
+        now: now ?? (() => Date.now()),
+        onChange: setSteps,
+        onFailure: setFailure,
+      }),
+    [now]
   )
+
+  useEffect(() => {
+    if (driver) recorder.follow(driver, pageUrl)
+  }, [driver, pageUrl, recorder])
+
+  // A take that cannot go on is over: nothing is being recorded any more.
+  useEffect(() => {
+    if (!failure || !recorder.recording) return
+    void recorder
+      .stop()
+      .catch(() => undefined)
+      .finally(() => setRecording(false))
+  }, [failure, recorder])
 
   // The page buffers element interactions but cannot report its own
   // navigations, and it loses its buffer whenever a document is replaced.
@@ -84,16 +103,18 @@ export function useFlowRecorder(options: UseFlowRecorderOptions = {}): UseFlowRe
     }
   }, [listenToPaneEvents, recorder])
 
-  // A take must not outlive the pane, or the page stays armed with nobody
-  // draining it.
+  // Neither a take nor a replay outlives the pane: the page would stay armed
+  // with nobody draining it, or go on being clicked with nobody watching.
   useEffect(() => {
     return () => {
+      abortRef.current?.abort()
       if (recorder.recording) void recorder.cancel()
     }
   }, [recorder])
 
   const start = useCallback(
     async (baseUrl: string) => {
+      setFailure(null)
       await recorder.start(baseUrl)
       setRecording(true)
     },
@@ -108,7 +129,7 @@ export function useFlowRecorder(options: UseFlowRecorderOptions = {}): UseFlowRe
     }
   }, [recorder])
 
-  const addAssertion = useCallback((text: string) => recorder.addAssertion(text), [recorder])
+  const addAssertion = useCallback((text: string) => void recorder.addAssertion(text), [recorder])
   const removeStep = useCallback((index: number) => recorder.removeStep(index), [recorder])
 
   const replay = useCallback(
@@ -116,14 +137,8 @@ export function useFlowRecorder(options: UseFlowRecorderOptions = {}): UseFlowRe
       const controller = new AbortController()
       abortRef.current = controller
       setReplaying(true)
-      setReplayProgress(null)
       try {
-        const result = await replayFlow(flow, engine, {
-          secrets,
-          signal: controller.signal,
-          onStep: setReplayProgress,
-        })
-        return result.ok
+        return await replayFlow(flow, engine, { secrets, signal: controller.signal })
       } finally {
         setReplaying(false)
         abortRef.current = null
@@ -133,15 +148,13 @@ export function useFlowRecorder(options: UseFlowRecorderOptions = {}): UseFlowRe
   )
 
   const stopReplay = useCallback(() => abortRef.current?.abort(), [])
-  const noteNavigation = useCallback((url: string) => recorder.noteNavigation(url), [recorder])
-  const noteLoaded = useCallback(() => recorder.noteLoaded(), [recorder])
 
   const secretsFor = useCallback((flow: RecordedFlow) => requiredSecrets(flow), [])
 
   return {
     recording,
     steps,
-    replayProgress,
+    failure,
     replaying,
     start,
     stop,
@@ -149,8 +162,6 @@ export function useFlowRecorder(options: UseFlowRecorderOptions = {}): UseFlowRe
     removeStep,
     replay,
     stopReplay,
-    noteNavigation,
-    noteLoaded,
     secretsFor,
   }
 }

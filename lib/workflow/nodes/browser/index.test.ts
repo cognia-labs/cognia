@@ -68,6 +68,7 @@ function makeEngine() {
         url: string
         title: string
         nodes: Array<Record<string, unknown>>
+        truncated?: boolean
       }> => ({ generation: 1, url: "https://example.com/", title: "Example", nodes: [] })
     ),
     act: jest.fn(
@@ -75,7 +76,14 @@ function makeEngine() {
         _ref?: string,
         _action?: string,
         _args?: unknown
-      ): Promise<{ ok: boolean; error: string | null; generation: number }> => ({
+      ): Promise<{
+        ok: boolean
+        error: string | null
+        generation: number
+        code?: string
+        dialogPending?: boolean
+        dialog?: { type: string; message: string }
+      }> => ({
         ok: true,
         error: null,
         generation: 2,
@@ -100,6 +108,20 @@ import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflo
 
 let runCounter = 0
 
+const log = jest.fn()
+
+/** An engine on the open pane, where every step of these tests runs. */
+function paneEngine() {
+  const engine = makeEngine()
+  hasEmbedOwner.mockReturnValue(true)
+  routeEngine.mockReturnValue({ engine, backend: "embedded", tier: "trusted" })
+  return engine
+}
+
+async function output(kind: string, params: Record<string, unknown>) {
+  return (await run(kind, params)).output as Record<string, unknown>
+}
+
 function run(kind: string, params: Record<string, unknown>, extra: Record<string, unknown> = {}) {
   const executor = getExecutor(kind as never, 1)!
   return executor.execute({
@@ -111,7 +133,7 @@ function run(kind: string, params: Record<string, unknown>, extra: Record<string
     signal: new AbortController().signal,
     credentialRefs: {},
     resolveSecret: async () => undefined,
-    log: () => undefined,
+    log,
     ...extra,
   } as unknown as StepExecutionContext)
 }
@@ -294,6 +316,18 @@ describe("action.browser.open", () => {
     expect(out).toMatchObject({ url: "https://example.com/landed", redirected: true })
   })
 
+  it("fails when the page did not load, and may be tried again", async () => {
+    const engine = paneEngine()
+    engine.waitForLoad.mockResolvedValue({ ok: false, timedOut: true })
+    const error = await run("action.browser.open", {
+      url: "https://example.com/next",
+      timeoutMs: 200,
+    }).catch((caught: unknown) => caught)
+    expect(error).toMatchObject({ message: expect.stringContaining("did not finish loading") })
+    expect((error as { retryable?: boolean }).retryable).toBeUndefined()
+    expect(engine.waitForLoad).toHaveBeenCalledWith({ timeoutMs: 200 })
+  })
+
   it("requires a url", async () => {
     await expect(run("action.browser.open", {})).rejects.toThrow(/requires 'url'/)
   })
@@ -315,6 +349,34 @@ describe("action.browser.snapshot", () => {
       unknown
     >
     expect(out).toMatchObject({ nodeCount: 10, totalNodeCount: 500, truncated: true })
+  })
+
+  it("passes on that the engine had already cut the tree", async () => {
+    const engine = paneEngine()
+    engine.snapshot.mockResolvedValue({
+      generation: 1,
+      url: "https://example.com/",
+      title: "T",
+      nodes: [{ ref: "r1", name: "苹果", value: null }],
+      truncated: true,
+    })
+    expect(await output("action.browser.snapshot", {})).toMatchObject({ truncated: true })
+    expect(await output("action.browser.readPage", {})).toMatchObject({ truncated: true })
+  })
+
+  it("measures the text in bytes, not in characters", async () => {
+    const engine = paneEngine()
+    engine.snapshot.mockResolvedValue({
+      generation: 1,
+      url: "https://example.com/",
+      title: "T",
+      nodes: [{ ref: "r1", name: "苹果", value: null }],
+    })
+    expect(await output("action.browser.readPage", {})).toMatchObject({
+      text: "苹果",
+      byteLength: 6,
+      truncated: false,
+    })
   })
 })
 
@@ -346,6 +408,67 @@ describe("action.browser.act", () => {
 
     await run("action.browser.act", { action: "select", ref: "r3", value: "opt-2" })
     expect(engine.act).toHaveBeenLastCalledWith("r3", "select", { value: "opt-2" })
+  })
+
+  it("fails on what the page did not take, with the engine's code", async () => {
+    const engine = paneEngine()
+    engine.act.mockResolvedValue({ ok: false, error: "unknown ref", generation: 3 })
+    await expect(run("action.browser.act", { action: "click", ref: "gone" })).rejects.toMatchObject(
+      {
+        message: "action.browser.act: click failed: unknown ref",
+        code: "browser_action_failed",
+        retryable: false,
+      }
+    )
+    engine.act.mockResolvedValue({
+      ok: false,
+      error: "refused",
+      generation: 3,
+      code: "outbound_refused",
+    })
+    await expect(run("action.browser.act", { action: "click", ref: "r1" })).rejects.toMatchObject({
+      code: "outbound_refused",
+    })
+  })
+
+  it("does not take an open question for an action that is done", async () => {
+    const engine = paneEngine()
+    engine.act.mockResolvedValue({
+      ok: true,
+      error: null,
+      generation: 3,
+      dialogPending: true,
+      dialog: { type: "confirm", message: "Delete it?" },
+    })
+    await expect(run("action.browser.act", { action: "click", ref: "r1" })).rejects.toMatchObject({
+      message: expect.stringContaining("waiting for an answer: Delete it?"),
+      code: "browser_action_unconfirmed",
+      retryable: false,
+    })
+  })
+
+  it("sends nothing once the step is stopped", async () => {
+    const engine = paneEngine()
+    const controller = new AbortController()
+    engine.getPage.mockImplementation(async () => {
+      controller.abort(new Error("stopped"))
+      return { url: "https://example.com/", title: "Example" }
+    })
+    await expect(
+      run("action.browser.act", { action: "click", ref: "r1" }, { signal: controller.signal })
+    ).rejects.toThrow("stopped")
+    expect(engine.act).not.toHaveBeenCalled()
+  })
+
+  it("clears a field only when told to", async () => {
+    const engine = paneEngine()
+    for (const action of ["fill", "type", "select"])
+      await expect(run("action.browser.act", { action, ref: "r1" })).rejects.toThrow(
+        `'${action}' requires 'value'`
+      )
+    expect(engine.act).not.toHaveBeenCalled()
+    await run("action.browser.act", { action: "fill", ref: "r1", value: "" })
+    expect(engine.act).toHaveBeenCalledWith("r1", "fill", { text: "" })
   })
 
   it("requires a ref for an element action, and rejects an unknown action", async () => {
@@ -427,24 +550,65 @@ describe("action.browser.fillForm", () => {
     expect(engine.act).toHaveBeenCalledTimes(1)
   })
 
-  it("reports where it stopped rather than claiming a known form state", async () => {
-    const engine = makeEngine()
-    hasEmbedOwner.mockReturnValue(true)
-    routeEngine.mockReturnValue({ engine, backend: "embedded", tier: "trusted" })
+  const fields = [
+    { ref: "a", value: "1" },
+    { ref: "b", value: "2" },
+    { ref: "c", value: "3" },
+  ]
+
+  it("fails where a field is not taken, and says which ones are filled", async () => {
+    const engine = paneEngine()
     engine.act
       .mockResolvedValueOnce({ ok: true, error: null, generation: 1 })
       .mockResolvedValueOnce({ ok: false, error: "no such element", generation: 1 })
-    const out = (
-      await run("action.browser.fillForm", {
-        fields: [
-          { ref: "a", value: "1" },
-          { ref: "b", value: "2" },
-          { ref: "c", value: "3" },
-        ],
-      })
-    ).output as Record<string, unknown>
-    expect(out).toMatchObject({ ok: false, failedIndex: 1, failedRef: "b", completedCount: 1 })
+    await expect(run("action.browser.fillForm", { fields })).rejects.toMatchObject({
+      message: "action.browser.fillForm: field 2 (b) failed: no such element",
+      retryable: false,
+    })
     expect(engine.act).toHaveBeenCalledTimes(2)
+    expect(log).toHaveBeenCalledWith("warn", "Filled 1 of 3 fields.", {
+      completed: ["a"],
+      failedIndex: 1,
+      failedRef: "b",
+    })
+  })
+
+  it("fills no further field once the step is stopped", async () => {
+    const engine = paneEngine()
+    const controller = new AbortController()
+    engine.act.mockImplementationOnce(async () => {
+      controller.abort(new Error("stopped"))
+      return { ok: true, error: null, generation: 1 }
+    })
+    await expect(
+      run("action.browser.fillForm", { fields }, { signal: controller.signal })
+    ).rejects.toThrow("stopped")
+    expect(engine.act).toHaveBeenCalledTimes(1)
+    expect(log).toHaveBeenCalledWith(
+      "warn",
+      "Filled 1 of 3 fields.",
+      expect.objectContaining({ completed: ["a"] })
+    )
+  })
+
+  it("leaves the form alone when any field has no value", async () => {
+    const engine = paneEngine()
+    for (const broken of [{ ref: "b" }, { ref: "b", value: null }, { value: "2" }])
+      await expect(
+        run("action.browser.fillForm", { fields: [fields[0], broken] })
+      ).rejects.toMatchObject({ retryable: false })
+    expect(engine.act).not.toHaveBeenCalled()
+
+    await run("action.browser.fillForm", {
+      fields: [
+        { ref: "a", value: "" },
+        { ref: "b", value: 7 },
+      ],
+    })
+    expect(engine.act.mock.calls.map(([ref, , args]) => [ref, args])).toEqual([
+      ["a", { text: "" }],
+      ["b", { text: "7" }],
+    ])
   })
 })
 
@@ -478,8 +642,9 @@ describe("action.browser.screenshot", () => {
     const engine = makeEngine()
     hasEmbedOwner.mockReturnValue(true)
     routeEngine.mockReturnValue({ engine, backend: "embedded", tier: "trusted" })
+    // Four Base64 characters are three bytes.
     const out = (await run("action.browser.screenshot", {})).output as Record<string, unknown>
-    expect(out).toMatchObject({ byteLength: 4, width: 800, height: 600 })
+    expect(out).toMatchObject({ byteLength: 3, width: 800, height: 600 })
     expect(out.imageBase64).toBeUndefined()
 
     const withImage = (await run("action.browser.screenshot", { includeImage: true }))
@@ -494,6 +659,44 @@ describe("action.browser.screenshot", () => {
     await expect(run("action.browser.screenshot", { scope: "element" })).rejects.toThrow(
       /element scope requires 'ref'/
     )
+  })
+})
+
+describe("action.browser.diagnostics", () => {
+  it("tells nothing found from not asked for and not readable", async () => {
+    const engine = paneEngine()
+    expect(await output("action.browser.diagnostics", { include: "console" })).toMatchObject({
+      console: [],
+      consoleCount: 0,
+      consoleError: null,
+      network: null,
+      networkCount: null,
+      networkError: null,
+    })
+    expect(engine.readNetwork).not.toHaveBeenCalled()
+
+    engine.readNetwork.mockRejectedValue(new Error("not available"))
+    expect(await output("action.browser.diagnostics", {})).toMatchObject({
+      consoleCount: 0,
+      network: null,
+      networkCount: null,
+      networkError: "not available",
+    })
+    await expect(run("action.browser.diagnostics", { include: "network" })).rejects.toThrow(
+      /nothing could be read\. not available/
+    )
+  })
+
+  it("keeps the last errors", async () => {
+    const engine = paneEngine()
+    engine.readConsole.mockResolvedValue([
+      { level: "error", text: "first" },
+      { level: "log", text: "fine" },
+      { level: "error", text: "last" },
+    ] as never)
+    expect(
+      await output("action.browser.diagnostics", { errorsOnly: true, limit: 1 })
+    ).toMatchObject({ console: [{ text: "last" }], consoleCount: 1 })
   })
 })
 
@@ -544,35 +747,40 @@ describe("action.browser.replayFlow", () => {
     await expect(secretFor("PIN", "https://example.com/login")).rejects.toThrow("no key (PIN)")
   })
 
-  it("reports which step failed", async () => {
+  it.each([
+    ["failed", "element gone", "browser_action_failed"],
+    ["waiting", "the page is waiting for an answer", "browser_action_unconfirmed"],
+    ["sent", "the page did not settle", "browser_action_unconfirmed"],
+  ])("fails at a step that is %s, and names it", async (state, error, code) => {
     getRecording.mockResolvedValue({
       id: "rec1",
       name: "Login",
       baseUrl: "http://localhost:3000/",
-      steps: [],
+      steps: [
+        { act: "navigate", at: 0, url: "http://localhost:3000/" },
+        { act: "press_key", at: 1, key: "Enter" },
+        { act: "press_key", at: 2, key: "Tab" },
+      ],
       createdAt: 1,
       updatedAt: 1,
     })
-    const engine = makeEngine()
-    hasEmbedOwner.mockReturnValue(true)
-    routeEngine.mockReturnValue({ engine, backend: "embedded", tier: "trusted" })
+    paneEngine()
     replayFlow.mockResolvedValue({
       ok: false,
       steps: [
-        { index: 0, step: {}, ok: true, error: null },
-        { index: 1, step: {}, ok: false, error: "element gone" },
+        { index: 0, step: { act: "navigate" }, state: "done", ok: true, error: null },
+        { index: 1, step: { act: "press_key" }, state, ok: false, error },
       ],
     })
-    const out = (await run("action.browser.replayFlow", { recordingId: "rec1" })).output as Record<
-      string,
-      unknown
-    >
-    expect(out).toMatchObject({
-      ok: false,
-      stepCount: 2,
-      completedCount: 1,
+    await expect(run("action.browser.replayFlow", { recordingId: "rec1" })).rejects.toMatchObject({
+      message: `action.browser.replayFlow: step 2 of 3 (press_key): ${error}`,
+      code,
+      retryable: false,
+    })
+    expect(log).toHaveBeenCalledWith("warn", "Replayed 1 of 3 steps.", {
       failedStepIndex: 1,
-      error: "element gone",
+      act: "press_key",
+      state,
     })
   })
 

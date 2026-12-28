@@ -1751,3 +1751,291 @@ describe("overlay.injected Phase 2 perception (depth, viewportOnly, SoM, actAt)"
     }
   })
 })
+
+const CORE = fs.readFileSync(path.join(__dirname, "automation-core.injected.js"), "utf8")
+
+type PageWindow = {
+  __cogniaAct: (ref: string, action: string, argsJson: string) => string
+  __cogniaRefFor: (target: string) => string
+  __cogniaAutomationCore?: unknown
+}
+
+const page = () => window as unknown as PageWindow
+const refTo = (selector: string) => page().__cogniaRefFor(selector)
+const act = (ref: string, action: string, args: Record<string, unknown> = {}) =>
+  JSON.parse(page().__cogniaAct(ref, action, JSON.stringify(args))) as {
+    ok: boolean
+    error: string | null
+  }
+
+describe("refs of another document", () => {
+  it("name nothing in this one", () => {
+    const random = jest.spyOn(Math, "random").mockReturnValueOnce(0.25).mockReturnValueOnce(0.75)
+    try {
+      document.body.innerHTML = `<button id="first">First</button>`
+      install()
+      const old = refTo("#first")
+      expect(old).toMatch(/^e\d+$/)
+
+      document.body.innerHTML = `<button id="other">Different</button>`
+      install()
+      const other = document.querySelector("#other")!
+      const clicked = jest.fn()
+      other.addEventListener("click", clicked)
+      expect(refTo("#other")).not.toBe(old)
+      expect(act(old, "click")).toMatchObject({ ok: false, error: `unknown ref: ${old}` })
+      expect(clicked).not.toHaveBeenCalled()
+    } finally {
+      random.mockRestore()
+    }
+  })
+})
+
+describe("finding a recorded element again", () => {
+  const find = (target: Record<string, unknown>) => {
+    const ref = page().__cogniaRefFor(JSON.stringify(target))
+    return ref ? document.querySelector(`[data-cognia-ref="${ref}"]`)?.id : null
+  }
+
+  it("follows the name when the order changed", () => {
+    document.body.innerHTML = `<ul><li><button id="b2">Second</button></li><li><button id="b1">First</button></li></ul>`
+    install()
+    const selector = "body > ul > li:nth-of-type(1) > button"
+    expect(find({ selector, role: "button", name: "First" })).toBe("b1")
+  })
+
+  it("finds nothing once the element is gone, whatever stands in its place", () => {
+    document.body.innerHTML = `<ul><li><button id="b2">Second</button></li></ul>`
+    install()
+    const selector = "body > ul > li > button"
+    expect(find({ selector, role: "button", name: "First" })).toBeNull()
+    expect(find({ selector, role: "link", name: "Second" })).toBeNull()
+  })
+
+  it("does not choose between two elements of the same name", () => {
+    document.body.innerHTML = `<p id="gone"></p><button id="a">Delete</button><button id="b">Delete</button>`
+    install()
+    expect(find({ selector: "#gone > button", role: "button", name: "Delete" })).toBeNull()
+    // The place still tells them apart.
+    expect(find({ selector: "#b", role: "button", name: "Delete" })).toBe("b")
+  })
+
+  it("does not move to an element nobody can see", () => {
+    document.body.innerHTML = `<div style="display:none"><button id="a">Save</button></div><button id="b">Save</button>`
+    install()
+    expect(find({ selector: "#gone", role: "button", name: "Save" })).toBe("b")
+  })
+
+  it("goes by the place alone when the element had no name", () => {
+    document.body.innerHTML = `<div id="card"><p>3 minutes ago</p></div>`
+    install()
+    expect(find({ selector: "#card", role: null, name: null })).toBe("card")
+    expect(find({ selector: "div", role: null, name: null })).toBe("card")
+  })
+
+  it("answers a malformed target with nothing", () => {
+    install()
+    expect(refTo("[")).toBe("")
+    expect(refTo("{not json")).toBe("")
+  })
+})
+
+describe.each([
+  ["with the automation core", true],
+  ["without it", false],
+])("what a person could not do is refused, %s", (_name, withCore) => {
+  const rect = { x: 0, y: 0, left: 0, top: 0, right: 20, bottom: 20, width: 20, height: 20 }
+  const originalRect = HTMLElement.prototype.getBoundingClientRect
+  const originalHit = document.elementFromPoint
+
+  beforeEach(() => {
+    HTMLElement.prototype.getBoundingClientRect = () => rect as DOMRect
+    document.body.innerHTML = `<button id="b">Go</button>`
+    if (withCore) (0, eval)(CORE)
+    install()
+  })
+
+  afterEach(() => {
+    delete page().__cogniaAutomationCore
+    HTMLElement.prototype.getBoundingClientRect = originalRect
+    document.elementFromPoint = originalHit
+  })
+
+  const clicksOn = (el: Element) => {
+    const clicked = jest.fn()
+    el.addEventListener("click", clicked)
+    return clicked
+  }
+
+  it.each([
+    ["a disabled button", (b: HTMLElement) => b.setAttribute("disabled", ""), /disabled/],
+    [
+      "an aria-disabled one",
+      (b: HTMLElement) => b.setAttribute("aria-disabled", "true"),
+      /disabled/,
+    ],
+    ["one in a hidden parent", () => (document.body.style.display = "none"), /not visible/],
+    ["one no longer on the page", (b: HTMLElement) => b.remove(), /no longer on the page/],
+  ])("does not click %s", (_case, change, error) => {
+    const button = document.querySelector<HTMLElement>("#b")!
+    const clicked = clicksOn(button)
+    const ref = refTo("#b")
+    change(button)
+    try {
+      expect(act(ref, "click")).toMatchObject({ ok: false, error: expect.stringMatching(error) })
+      expect(act(ref, "double_click").ok).toBe(false)
+      expect(clicked).not.toHaveBeenCalled()
+    } finally {
+      document.body.removeAttribute("style")
+    }
+  })
+
+  it("clicks what is ready", () => {
+    const clicked = clicksOn(document.querySelector("#b")!)
+    expect(act(refTo("#b"), "click")).toMatchObject({ ok: true })
+    expect(clicked).toHaveBeenCalledTimes(1)
+  })
+
+  it("does not write into a read-only field or a checkbox", () => {
+    document.body.innerHTML = `<input id="r" readonly value="kept" /><input id="c" type="checkbox" />`
+    for (const selector of ["#r", "#c"]) {
+      expect(act(refTo(selector), "fill", { text: "new" })).toMatchObject({
+        ok: false,
+        error: "The element does not take text.",
+      })
+    }
+    expect(document.querySelector<HTMLInputElement>("#r")!.value).toBe("kept")
+  })
+
+  if (withCore) {
+    it("does not click through what covers the element", () => {
+      document.body.innerHTML = `<button id="b">Go</button><div id="veil"></div>`
+      const clicked = clicksOn(document.querySelector("#b")!)
+      document.elementFromPoint = () => document.querySelector("#veil")
+      expect(act(refTo("#b"), "click")).toMatchObject({
+        ok: false,
+        error: "Another element covers this one.",
+      })
+      expect(clicked).not.toHaveBeenCalled()
+    })
+
+    it("still operates a checkbox covered by its own label", () => {
+      document.body.innerHTML = `<input id="c" type="checkbox" /><label id="l" for="c">On</label>`
+      document.elementFromPoint = () => document.querySelector("#l")
+      expect(act(refTo("#c"), "click")).toMatchObject({ ok: true })
+      expect(document.querySelector<HTMLInputElement>("#c")!.checked).toBe(true)
+    })
+  }
+})
+
+describe("typing, filling and choosing", () => {
+  const field = () => document.querySelector<HTMLInputElement>("#f")!
+
+  it("types at the caret and fills the whole field", () => {
+    document.body.innerHTML = `<input id="f" value="prefix" />`
+    install()
+    field().focus()
+    field().setSelectionRange(6, 6)
+    expect(act(refTo("#f"), "type", { text: "-end" })).toMatchObject({ ok: true })
+    expect(field().value).toBe("prefix-end")
+    act(refTo("#f"), "type", { text: "!" })
+    expect(field().value).toBe("prefix-end!")
+    act(refTo("#f"), "fill", { text: "new" })
+    expect(field().value).toBe("new")
+  })
+
+  it("types over the selection, and at the end of a field that has no caret", () => {
+    document.body.innerHTML = `<input id="f" value="one two" />`
+    install()
+    field().focus()
+    field().setSelectionRange(0, 3)
+    act(refTo("#f"), "type", { text: "1" })
+    expect(field().value).toBe("1 two")
+
+    document.body.innerHTML = `<input id="f" type="number" value="1" />`
+    act(refTo("#f"), "type", { text: "2" })
+    expect(field().value).toBe("12")
+  })
+
+  it("chooses an option by value or label and leaves the list alone otherwise", () => {
+    document.body.innerHTML = `<select id="s"><option value="a">Alpha</option><option value="b">Beta</option><option value="c" disabled>Gamma</option></select>`
+    install()
+    const list = document.querySelector<HTMLSelectElement>("#s")!
+    const changed = jest.fn()
+    list.addEventListener("change", changed)
+
+    expect(act(refTo("#s"), "select", { value: "b" })).toMatchObject({ ok: true })
+    expect(list.value).toBe("b")
+    expect(act(refTo("#s"), "select", { value: "Alpha" })).toMatchObject({ ok: true })
+    expect(list.value).toBe("a")
+    expect(changed).toHaveBeenCalledTimes(2)
+
+    for (const args of [{ value: "zzz" }, { value: "c" }, {}]) {
+      expect(act(refTo("#s"), "select", args).ok).toBe(false)
+      expect(list.value).toBe("a")
+    }
+    expect(changed).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe("Enter and Space do what they do for a person", () => {
+  const submitted = () => {
+    const submits = jest.fn((event: Event) => event.preventDefault())
+    document.querySelector("form")!.addEventListener("submit", submits)
+    return submits
+  }
+
+  it.each([
+    ["with a submit button", `<form><input id="f" /><button>Send</button></form>`, 1],
+    ["with one field and no button", `<form><input id="f" /></form>`, 1],
+    ["with two fields and no button", `<form><input id="f" /><input /></form>`, 0],
+    ["with a disabled button", `<form><input id="f" /><button disabled>Send</button></form>`, 0],
+  ])("Enter submits a form %s", (_name, html, times) => {
+    document.body.innerHTML = html
+    install()
+    const submits = submitted()
+    expect(act(refTo("#f"), "key", { key: "Enter" })).toMatchObject({ ok: true })
+    expect(submits).toHaveBeenCalledTimes(times)
+  })
+
+  it("leaves the key to a page that handles it", () => {
+    document.body.innerHTML = `<form><input id="f" /><button>Send</button></form>`
+    install()
+    const submits = submitted()
+    document.querySelector("#f")!.addEventListener("keydown", (event) => event.preventDefault())
+    act(refTo("#f"), "key", { key: "Enter" })
+    expect(submits).not.toHaveBeenCalled()
+  })
+
+  it("presses a button once and breaks a line in a text area", () => {
+    document.body.innerHTML = `<button id="b" type="button">Go</button><textarea id="t">ab</textarea>`
+    install()
+    const clicked = jest.fn()
+    document.querySelector("#b")!.addEventListener("click", clicked)
+    act(refTo("#b"), "key", { key: "Enter" })
+    expect(clicked).toHaveBeenCalledTimes(1)
+    act(refTo("#b"), "key", { key: "Space" })
+    expect(clicked).toHaveBeenCalledTimes(2)
+
+    const area = document.querySelector<HTMLTextAreaElement>("#t")!
+    area.focus()
+    area.setSelectionRange(1, 1)
+    act(refTo("#t"), "key", { key: "Enter" })
+    expect(area.value).toBe("a\nb")
+  })
+})
+
+it("scrolls one box by a recorded distance", () => {
+  document.body.innerHTML = `<div id="box"></div>`
+  install()
+  const box = document.querySelector("#box")!
+  box.scrollTop = 100
+  expect(act(refTo("#box"), "scroll_by", { direction: "down", amount: 80 })).toMatchObject({
+    ok: true,
+  })
+  expect(box.scrollTop).toBe(180)
+  act(refTo("#box"), "scroll_by", { direction: "up", amount: 30 })
+  expect(box.scrollTop).toBe(150)
+  act(refTo("#box"), "scroll_by", { direction: "right", amount: 20 })
+  expect(box.scrollLeft).toBe(20)
+})

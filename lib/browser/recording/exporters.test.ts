@@ -145,6 +145,31 @@ describe("toPlaywrightSpec", () => {
     expect(spec).toContain("await page.mouse.wheel(-80, 0)")
   })
 
+  it("scrolls the recorded box, wherever the pointer is", () => {
+    const box = { selector: "#box", role: null, name: null, domPath: null }
+    const steps: RecordedStep[] = [
+      { act: "scroll", at: 1, direction: "down", amount: 80, target: box },
+      {
+        act: "scroll",
+        at: 2,
+        direction: "left",
+        amount: 40,
+        target: { ...box, selector: ":root" },
+      },
+    ]
+    const spec = toPlaywrightSpec(flow(steps))
+    expect(spec).toContain(
+      'page.locator("#box").evaluate((box) => box.scrollBy({ top: 80, behavior: "instant" }))'
+    )
+    expect(spec).toContain('page.locator(":root")')
+    expect(spec).toContain("left: -40")
+    expect(spec).not.toContain("mouse.wheel")
+
+    const text = toAgentContext(flow(steps))
+    expect(text).toContain("scroll down by 80px inside #box")
+    expect(text).toMatch(/scroll left by 40px$/m)
+  })
+
   it("exports double-click modifiers and vertical scroll direction", () => {
     const spec = toPlaywrightSpec(
       flow([

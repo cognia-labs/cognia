@@ -68,7 +68,9 @@ describe("replayFlow", () => {
     const result = await replayFlow(flow([{ act: "click", at: 1, target: target() }]), engine)
 
     expect(result.ok).toBe(true)
-    expect(resolve).toHaveBeenCalledWith("#submit")
+    // What the element was called travels along, so that another one in its
+    // place does not match.
+    expect(resolve).toHaveBeenCalledWith("#submit", { role: "button", name: "Sign in" })
     expect(engine.act).toHaveBeenCalledWith("remote-opaque-ref", "click", {})
     expect(refFor).not.toHaveBeenCalled()
   })
@@ -220,7 +222,7 @@ describe("failure handling", () => {
     const engine = engineMock()
     const res = await replayFlow(flow([{ act: "click", at: 1, target: target() }]), engine)
     expect(res.ok).toBe(false)
-    expect(res.steps[0].error).toBe("no element matches #submit")
+    expect(res.steps[0].error).toBe('no element called "Sign in" matches #submit')
     expect(engine.act).not.toHaveBeenCalled()
   })
 
@@ -345,8 +347,55 @@ describe("abort", () => {
       { signal: controller.signal }
     )
     expect(res.ok).toBe(false)
-    expect(res.steps[1]).toMatchObject({ index: 1, ok: false, error: "replay stopped" })
+    // The first page was asked for; whether it arrived is not known.
+    expect(res.steps).toEqual([expect.objectContaining({ index: 0, ok: false, state: "sent" })])
     expect(engine.act).not.toHaveBeenCalled()
+  })
+
+  it("sends nothing once stopped, even while it was looking for the element", async () => {
+    const controller = new AbortController()
+    const found = Promise.withResolvers<string>()
+    const engine = engineMock({ resolveRecordedTarget: jest.fn(() => found.promise) })
+    const replay = replayFlow(flow([{ act: "click", at: 1, target: target() }]), engine, {
+      signal: controller.signal,
+    })
+    controller.abort()
+    found.resolve("e7")
+    await expect(replay).resolves.toMatchObject({
+      ok: false,
+      steps: [{ state: "stopped", error: "replay stopped" }],
+    })
+    await Promise.resolve()
+    expect(engine.act).not.toHaveBeenCalled()
+  })
+
+  it("does not call an action undone that had already been sent", async () => {
+    const controller = new AbortController()
+    const engine = engineMock({
+      act: jest.fn(() => {
+        controller.abort()
+        return new Promise(() => {})
+      }),
+    })
+    const result = await replayFlow(
+      flow([
+        { act: "click", at: 1, target: target() },
+        { act: "click", at: 2, target: target("#next") },
+      ]),
+      engine,
+      { signal: controller.signal }
+    )
+    expect(result.steps).toEqual([expect.objectContaining({ index: 0, ok: false, state: "sent" })])
+    expect(engine.act).toHaveBeenCalledTimes(1)
+  })
+
+  it("reports a replay stopped before it began", async () => {
+    const engine = engineMock()
+    const result = await replayFlow(flow([{ act: "press_key", at: 1, key: "Enter" }]), engine, {
+      signal: AbortSignal.abort(),
+    })
+    expect(result.steps).toEqual([expect.objectContaining({ state: "stopped" })])
+    expect(engine.pressKey).not.toHaveBeenCalled()
   })
 
   it("runs to completion when never aborted", async () => {
@@ -372,22 +421,64 @@ it.each(["click", "double_click", "press_key"] as const)(
       engine
     )
     expect(result.ok).toBe(false)
-    expect(result.steps).toHaveLength(1)
+    expect(result.steps).toEqual([expect.objectContaining({ state: "sent" })])
     expect(engine.navigate).not.toHaveBeenCalled()
     expect(engine.act.mock.calls.length + engine.pressKey.mock.calls.length).toBe(1)
   }
 )
-it("confirms an already reached destination without navigating there twice", async () => {
-  const engine = engineMock({
-    getPage: jest.fn().mockResolvedValue({ url: "http://localhost:3000/next" }),
-  })
+
+it.each(["click", "press_key", "hover", "navigate"] as const)(
+  "does not call a %s done while the page is waiting for an answer",
+  async (act) => {
+    const waiting = {
+      ok: true,
+      error: null,
+      generation: 1,
+      dialogPending: true,
+      dialog: { type: "confirm", message: "Delete it?" },
+    }
+    const engine = engineMock({
+      act: jest.fn().mockResolvedValue(waiting),
+      pressKey: jest.fn().mockResolvedValue(waiting),
+      navigate: jest.fn().mockResolvedValue(waiting),
+    })
+    const step: RecordedStep =
+      act === "press_key"
+        ? { act, at: 1, key: "Enter" }
+        : act === "navigate"
+          ? { act, at: 1, url: "/next" }
+          : { act, at: 1, target: target() }
+    const result = await replayFlow(flow([step, { act: "wait_for", at: 2, text: "x" }]), engine)
+    expect(result.ok).toBe(false)
+    expect(result.steps).toEqual([
+      expect.objectContaining({ state: "waiting", error: expect.stringContaining("Delete it?") }),
+    ])
+    expect(engine.waitForText).not.toHaveBeenCalled()
+  }
+)
+
+it("scrolls the box that scrolled, and the pointer's place only without one", async () => {
+  const engine = engineMock({ scroll: jest.fn().mockResolvedValue({ ok: true }) })
   const result = await replayFlow(
     flow([
-      { act: "click", at: 1, target: target() },
-      { act: "navigate", at: 2, url: "/next" },
+      { act: "scroll", at: 1, direction: "down", amount: 80, target: target("#box") },
+      { act: "scroll", at: 2, direction: "left", amount: 40 },
     ]),
     engine
   )
+  expect(result.ok).toBe(true)
+  expect(engine.act.mock.calls).toEqual([["e7", "scroll_by", { direction: "down", amount: 80 }]])
+  expect(engine.scroll.mock.calls).toEqual([[{ direction: "left", amount: 40 }]])
+})
+
+it.each([
+  { act: "click", at: 1, target: target() },
+  { act: "fill", at: 1, target: target("#q"), value: "a" },
+] satisfies RecordedStep[])("confirms where a $act led without going there twice", async (step) => {
+  const engine = engineMock({
+    getPage: jest.fn().mockResolvedValue({ url: "http://localhost:3000/next" }),
+  })
+  const result = await replayFlow(flow([step, { act: "navigate", at: 2, url: "/next" }]), engine)
   expect(result.ok).toBe(true)
   expect(engine.navigate).not.toHaveBeenCalled()
   expect(engine.waitForLoad).toHaveBeenLastCalledWith({ targetUrl: "http://localhost:3000/next" })

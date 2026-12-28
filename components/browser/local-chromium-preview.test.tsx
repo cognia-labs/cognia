@@ -188,6 +188,42 @@ function renderPreview(
   )
 }
 
+/** A preview with a frame of its 800×600 page on the canvas. */
+async function paintedPreview(session = makeSession()) {
+  jest.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800)
+  jest.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600)
+  jest
+    .spyOn(HTMLCanvasElement.prototype, "getBoundingClientRect")
+    .mockReturnValue(new DOMRect(0, 0, 800, 600))
+  jest
+    .spyOn(HTMLCanvasElement.prototype, "getContext")
+    .mockReturnValue({ drawImage: jest.fn() } as unknown as null)
+  globalThis.createImageBitmap = jest
+    .fn()
+    .mockResolvedValue({ width: 800, height: 600, close: jest.fn() })
+  const view = renderPreview(session)
+  await act(async () => undefined)
+  const frame = new Uint8Array(25)
+  const header = new DataView(frame.buffer)
+  header.setUint8(0, 1)
+  header.setUint8(1, 1)
+  header.setUint16(2, 24)
+  header.setUint32(4, 9)
+  header.setUint16(8, 800)
+  header.setUint16(10, 600)
+  header.setUint32(20, 1)
+  await act(async () => sharedMock.mock.lastCall[0].onFrame(frame))
+  rpcMock.mockClear()
+  return { ...view, canvas: screen.getByRole("application", { name: "Local browser page" }) }
+}
+
+const inputs = () => rpcMock.mock.calls.filter(([name]) => name === "browser.input")
+
+function press(canvas: HTMLElement, at = { clientX: 1, clientY: 1 }) {
+  fireEvent.pointerDown(canvas, { buttons: 1, ...at })
+  fireEvent.mouseDown(canvas, { buttons: 1, detail: 1, ...at })
+}
+
 describe("adaptive viewport", () => {
   let size: { width: number; height: number }
   let observers: { callback: ResizeObserverCallback; elements: Set<Element> }[]
@@ -682,11 +718,11 @@ it("preserves high-density bitmap pixels while mapping input in CSS page coordin
       y: 0,
       toJSON: () => ({}),
     })
-    fireEvent.pointerDown(canvas, { clientX: 415, clientY: 725 })
+    press(canvas, { clientX: 415, clientY: 725 })
     expect(rpcMock).toHaveBeenLastCalledWith(
       "browser.input",
       expect.objectContaining({
-        input: { kind: "mouse", payload: expect.objectContaining({ x: 415, y: 725 }) },
+        input: expect.objectContaining({ payload: expect.objectContaining({ x: 415, y: 725 }) }),
       })
     )
   } finally {
@@ -905,27 +941,80 @@ it("does not re-navigate the initial address the session already loaded", async 
   expect(resolveMock).not.toHaveBeenCalled()
 })
 
-it("forwards native input to the runtime, one event at a time in order", async () => {
-  renderPreview(makeSession())
-  const canvas = screen.getByRole("application", { name: "Local browser page" })
-  await act(async () => {
-    fireEvent.pointerDown(canvas, { clientX: 1, clientY: 1 })
-    fireEvent.pointerUp(canvas, { clientX: 1, clientY: 1 })
-    fireEvent.keyDown(canvas, { key: "a", code: "KeyA" })
-    fireEvent.wheel(canvas, { deltaY: 40 })
+describe("native input", () => {
+  const originalDecode = globalThis.createImageBitmap
+  afterEach(() => {
+    globalThis.createImageBitmap = originalDecode
+    jest.restoreAllMocks()
   })
-  const kinds = rpcMock.mock.calls.map(([, payload]) => payload.input.payload.type)
-  expect(kinds).toEqual(["mousePressed", "mouseReleased", "keyDown", "mouseWheel"])
-  expect(rpcMock.mock.calls[2]).toEqual([
-    "browser.input",
-    {
-      sessionId: "pane-1",
-      input: {
-        kind: "key",
-        payload: { type: "keyDown", key: "a", code: "KeyA", modifiers: 0, text: "a" },
+
+  it("reaches the page in the picture, one event at a time in order", async () => {
+    const { canvas } = await paintedPreview()
+    await act(async () => {
+      press(canvas)
+      fireEvent.pointerUp(canvas, { clientX: 1, clientY: 1 })
+      fireEvent.keyDown(canvas, { key: "a", code: "KeyA" })
+      fireEvent.wheel(canvas, { deltaY: 40 })
+    })
+    const kinds = inputs().map(([, payload]) => payload.input.payload.type)
+    expect(kinds).toEqual(["mousePressed", "mouseReleased", "keyDown", "mouseWheel"])
+    expect(inputs()[2]).toEqual([
+      "browser.input",
+      {
+        sessionId: "pane-1",
+        pageId: "p1",
+        input: {
+          kind: "key",
+          payload: { type: "keyDown", key: "a", code: "KeyA", modifiers: 0, text: "a" },
+          frameSequence: 9,
+        },
       },
-    },
-  ])
+    ])
+  })
+
+  it("holds input behind the event in flight and coalesces the moves and wheels waiting", async () => {
+    const { canvas } = await paintedPreview()
+    let finish: () => void = () => undefined
+    rpcMock.mockImplementation((name: string) =>
+      name === "browser.input"
+        ? new Promise<void>((resolve) => {
+            finish = resolve
+          })
+        : Promise.resolve()
+    )
+    press(canvas)
+    fireEvent.pointerMove(canvas, { buttons: 1, clientX: 1, clientY: 1 })
+    fireEvent.pointerMove(canvas, { buttons: 1, clientX: 2, clientY: 2 })
+    fireEvent.wheel(canvas, { deltaY: 40 })
+    fireEvent.wheel(canvas, { deltaY: 60 })
+    // Only the press is out; the rest waits for it.
+    expect(inputs()).toHaveLength(1)
+    for (let index = 0; index < 3; index += 1) {
+      await act(async () => finish())
+    }
+    const sent = inputs().map(([, payload]) => payload.input.payload)
+    expect(sent.map((payload) => payload.type)).toEqual([
+      "mousePressed",
+      "mouseMoved",
+      "mouseWheel",
+    ])
+    expect(sent[2]).toMatchObject({ deltaY: 100 })
+  })
+
+  it("marks a press on the page for a moment", async () => {
+    const { container, canvas } = await paintedPreview()
+    jest.useFakeTimers()
+    try {
+      press(canvas, { clientX: 20, clientY: 20 })
+      expect(container.querySelector(".animate-ping")).not.toBeNull()
+      act(() => {
+        jest.advanceTimersByTime(500)
+      })
+      expect(container.querySelector(".animate-ping")).toBeNull()
+    } finally {
+      jest.useRealTimers()
+    }
+  })
 })
 
 it("keeps IME input wired through the extracted surface in the ordinary preview", async () => {
@@ -939,33 +1028,9 @@ it("keeps IME input wired through the extracted surface in the ordinary preview"
   expect(rpcMock).toHaveBeenCalledTimes(1)
   expect(rpcMock).toHaveBeenCalledWith("browser.input", {
     sessionId: "pane-1",
+    pageId: "p1",
     input: { kind: "key", payload: { type: "char", text: "文档" } },
   })
-})
-
-it("holds input behind the event in flight and coalesces the moves and wheels waiting", async () => {
-  let finish: () => void = () => undefined
-  rpcMock.mockImplementation(
-    () =>
-      new Promise<void>((resolve) => {
-        finish = resolve
-      })
-  )
-  renderPreview(makeSession())
-  const canvas = screen.getByRole("application", { name: "Local browser page" })
-  fireEvent.pointerDown(canvas, { clientX: 1, clientY: 1 })
-  fireEvent.pointerMove(canvas, { clientX: 1, clientY: 1 })
-  fireEvent.pointerMove(canvas, { clientX: 2, clientY: 2 })
-  fireEvent.wheel(canvas, { deltaY: 40 })
-  fireEvent.wheel(canvas, { deltaY: 60 })
-  // Only the press is out; the rest waits for it.
-  expect(rpcMock).toHaveBeenCalledTimes(1)
-  for (let index = 0; index < 3; index += 1) {
-    await act(async () => finish())
-  }
-  const sent = rpcMock.mock.calls.map(([, payload]) => payload.input.payload)
-  expect(sent.map((payload) => payload.type)).toEqual(["mousePressed", "mouseMoved", "mouseWheel"])
-  expect(sent[2]).toMatchObject({ deltaY: 100 })
 })
 
 it("answers a page dialog through the session", async () => {
@@ -1128,22 +1193,6 @@ describe("element pick, annotations and Adjust (ADR-0214)", () => {
     expect(engine.adjust).toHaveBeenCalledWith("revert", { previewId: "x" })
     act(() => props.onClearSelection())
     expect(engine.clearSelection).toHaveBeenCalled()
-  })
-
-  it("clears the click pointer ping indicator shortly after pointerDown", () => {
-    jest.useFakeTimers()
-    try {
-      const { container } = renderPreview(makeSession())
-      const canvas = screen.getByRole("application", { name: "Local browser page" })
-      fireEvent.pointerDown(canvas, { clientX: 20, clientY: 20 })
-      expect(container.querySelector(".animate-ping")).not.toBeNull()
-      act(() => {
-        jest.advanceTimersByTime(500)
-      })
-      expect(container.querySelector(".animate-ping")).toBeNull()
-    } finally {
-      jest.useRealTimers()
-    }
   })
 
   it("keeps the picker off until the session is ready", () => {

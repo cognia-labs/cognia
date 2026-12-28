@@ -264,8 +264,36 @@ describe("editing", () => {
   it("appends a human-authored assertion", async () => {
     const rec = recorder()
     await rec.start(BASE)
-    rec.addAssertion("Welcome")
+    await rec.addAssertion("Welcome")
     expect(rec.current()[1]).toEqual({ act: "wait_for", at: 1, text: "Welcome" })
+  })
+
+  it("puts an assertion after what the page has seen, however late that arrives", async () => {
+    const slow = Promise.withResolvers<RecordedStep[]>()
+    drainRecord.mockReturnValueOnce(slow.promise).mockResolvedValueOnce([clickStep("#second")])
+    const rec = recorder()
+    await rec.start(BASE)
+    void rec.poll()
+    const first = rec.addAssertion("Welcome")
+    const second = rec.addAssertion("Ada")
+    slow.resolve([clickStep("#first")])
+    await Promise.all([first, second])
+    expect(rec.current().map((step) => step.act)).toEqual([
+      "navigate",
+      "click",
+      "click",
+      "wait_for",
+      "wait_for",
+    ])
+    expect(rec.current().slice(3)).toMatchObject([{ text: "Welcome" }, { text: "Ada" }])
+  })
+
+  it("keeps an assertion added just before the take is stopped", async () => {
+    const rec = recorder()
+    await rec.start(BASE)
+    void rec.addAssertion("Welcome")
+    const flow = await rec.stop()
+    expect(flow?.steps.map((step) => step.act)).toEqual(["navigate", "wait_for"])
   })
 
   it("removes a step by index", async () => {
@@ -288,7 +316,7 @@ describe("editing", () => {
 
   it("ignores edits outside a take", () => {
     const rec = recorder()
-    rec.addAssertion("x")
+    void rec.addAssertion("x")
     rec.removeStep(0)
     expect(rec.current()).toEqual([])
   })
@@ -394,4 +422,126 @@ it("stops pulling at the take-wide cap and keeps its head", async () => {
   expect(drainRecord).toHaveBeenCalledTimes(5)
   expect((await rec.stop())?.steps[0]).toMatchObject({ url: BASE })
   expect(stopRecord).toHaveBeenCalledTimes(1)
+})
+
+describe("following the page that is shown", () => {
+  const NEXT = "http://localhost:3000/next"
+  const page = (name: string, log: string[], steps: RecordedStep[][] = []) => ({
+    start: jest.fn(async () => void log.push(`${name} start`)),
+    resume: jest.fn(async () => void log.push(`${name} resume`)),
+    stop: jest.fn(async () => void log.push(`${name} stop`)),
+    drain: jest.fn(async () => {
+      log.push(`${name} drain`)
+      return steps.shift() ?? []
+    }),
+  })
+  const settled = () => jest.advanceTimersByTimeAsync(0)
+
+  it("takes the last steps of the old page, stops it, and goes on in the new one", async () => {
+    const log: string[] = []
+    const first = page("first", log, [[clickStep("#open")]])
+    const second = page("second", log, [[clickStep("#inside")]])
+    const rec = new FlowRecorder({ now, pollMs: 100 })
+    rec.follow(first, BASE)
+    await rec.start(BASE)
+    rec.follow(second, NEXT)
+    await settled()
+    expect(log).toEqual(["first start", "first drain", "first stop", "second start"])
+
+    await jest.advanceTimersByTimeAsync(100)
+    const flow = await rec.stop()
+    expect(flow?.steps.map((step) => (step.act === "navigate" ? step.url : step.act))).toEqual([
+      BASE,
+      "click",
+      NEXT,
+      "click",
+    ])
+    expect(first.stop).toHaveBeenCalledTimes(1)
+    expect(second.stop).toHaveBeenCalledTimes(1)
+  })
+
+  it("finishes the hand-over before a take that is stopped during it", async () => {
+    const log: string[] = []
+    const first = page("first", log, [[clickStep("#open")]])
+    const second = page("second", log)
+    const rec = new FlowRecorder({ now, pollMs: 100 })
+    rec.follow(first, BASE)
+    await rec.start(BASE)
+    rec.follow(second, NEXT)
+    const flow = await rec.stop()
+    expect(flow?.steps.map((step) => step.act)).toEqual(["navigate", "click", "navigate"])
+    expect(second.stop).toHaveBeenCalledTimes(1)
+    expect(rec.recording).toBe(false)
+  })
+
+  it("goes on when the old page is already gone", async () => {
+    const log: string[] = []
+    const first = page("first", log)
+    const gone = Object.assign(new Error("Page not found"), { code: "browser_page_not_found" })
+    first.drain.mockRejectedValue(gone)
+    first.stop.mockRejectedValue(gone)
+    const second = page("second", log, [[clickStep("#inside")]])
+    const rec = new FlowRecorder({ now, pollMs: 100 })
+    rec.follow(first, BASE)
+    await rec.start(BASE)
+    rec.follow(second, NEXT)
+    const flow = await rec.stop()
+    expect(flow?.steps.map((step) => step.act)).toEqual(["navigate", "navigate", "click"])
+  })
+
+  it("ends on the page shown last when several come up quickly", async () => {
+    const log: string[] = []
+    const [first, second, third] = ["first", "second", "third"].map((name) => page(name, log))
+    const rec = new FlowRecorder({ now, pollMs: 100 })
+    rec.follow(first, BASE)
+    await rec.start(BASE)
+    rec.follow(second, NEXT)
+    rec.follow(third, `${NEXT}/3`)
+    rec.follow(third, `${NEXT}/4`)
+    await settled()
+    expect(second.start).not.toHaveBeenCalled()
+    expect(third.start).toHaveBeenCalledTimes(1)
+    expect(rec.current()).toMatchObject([{ url: BASE }, { url: `${NEXT}/4` }])
+    await rec.stop()
+  })
+
+  it("reads and re-arms the same page when only its address changes", async () => {
+    const log: string[] = []
+    const first = page("first", log)
+    const rec = new FlowRecorder({ now, pollMs: 100 })
+    rec.follow(first, BASE)
+    await rec.start(BASE)
+    rec.follow(first, NEXT)
+    await settled()
+    expect(log).toEqual(["first start", "first drain", "first resume"])
+    expect(rec.current()).toMatchObject([{ url: BASE }, { url: NEXT }])
+    await rec.stop()
+  })
+
+  it("says so when the new page cannot be recorded", async () => {
+    const log: string[] = []
+    const second = page("second", log)
+    second.start.mockRejectedValue(new Error("no recording here"))
+    const onFailure = jest.fn()
+    const rec = new FlowRecorder({ now, pollMs: 100, onFailure })
+    rec.follow(page("first", log), BASE)
+    await rec.start(BASE)
+    rec.follow(second, NEXT)
+    await settled()
+    expect(onFailure).toHaveBeenCalledTimes(1)
+    await expect(rec.stop()).rejects.toThrow("no recording here")
+    expect(rec.recording).toBe(false)
+  })
+
+  it("says so when a running take cannot go on", async () => {
+    const onFailure = jest.fn()
+    const rec = new FlowRecorder({ now, pollMs: 100, onFailure })
+    await rec.start(BASE)
+    drainRecord.mockRejectedValue(
+      Object.assign(new Error("invalid"), { code: "browser_recording_invalid" })
+    )
+    await jest.advanceTimersByTimeAsync(300)
+    expect(onFailure).toHaveBeenCalledTimes(1)
+    await expect(rec.stop()).rejects.toThrow("invalid")
+  })
 })

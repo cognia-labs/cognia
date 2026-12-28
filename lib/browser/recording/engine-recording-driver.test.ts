@@ -12,13 +12,18 @@ beforeEach(() => {
 it("uses fixed recording controls while arbitrary evaluation remains forbidden", async () => {
   evaluate.mockRejectedValue(new Error("browser_human_input_required"))
   recordingControl.mockResolvedValue(undefined)
-  const driver = createEngineRecordingDriver(engine)
+  const driver = createEngineRecordingDriver(engine, "p1")
 
   await driver.start()
   await driver.resume()
   await driver.stop()
 
-  expect(recordingControl.mock.calls).toEqual([["start"], ["resume"], ["stop"]])
+  // The page it was made for, whichever is in front by now.
+  expect(recordingControl.mock.calls).toEqual([
+    ["start", "p1"],
+    ["resume", "p1"],
+    ["stop", "p1"],
+  ])
   expect(evaluate).not.toHaveBeenCalled()
 })
 
@@ -48,12 +53,19 @@ it("refuses engines without recording controls instead of falling back to evalua
   expect(evaluate).not.toHaveBeenCalled()
 })
 
-it("marks unknown helper failures permanent but preserves navigation context races", async () => {
+it("marks unknown helper failures permanent", async () => {
   recordingControl.mockRejectedValueOnce(new Error("Recording helper unavailable"))
   await expect(createEngineRecordingDriver(engine).drain()).rejects.toMatchObject({
     code: "browser_recording_invalid",
   })
-  const transient = new Error("Execution context was destroyed during navigation")
+})
+
+it.each([
+  new Error("Execution context was destroyed during navigation"),
+  new Error("Page not found"),
+  Object.assign(new Error("gone"), { code: "browser_page_not_found" }),
+  Object.assign(new Error("Handle the dialog"), { code: "browser_dialog_pending" }),
+])("lets a take go on after %s", async (transient) => {
   recordingControl.mockRejectedValueOnce(transient)
   await expect(createEngineRecordingDriver(engine).drain()).rejects.toBe(transient)
 })

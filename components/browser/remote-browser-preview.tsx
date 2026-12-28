@@ -27,7 +27,7 @@ import { useTranslations } from "next-intl"
 import {
   type FormEvent,
   type KeyboardEvent,
-  type PointerEvent,
+  type MouseEvent,
   type ReactNode,
   useMemo,
   useCallback,
@@ -71,6 +71,7 @@ import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Textarea } from "@/components/ui/textarea"
 import { useBrowserHistory } from "@/hooks/browser/use-browser-history"
+import { NO_PICTURE, useCanvasInput, type CanvasPicture } from "@/hooks/browser/use-canvas-input"
 import { useRecentPages } from "@/hooks/browser/use-recent-pages"
 import { useFlowRecorder } from "@/hooks/browser/use-flow-recorder"
 import { useSelectionToChat } from "@/hooks/browser/use-selection-to-chat"
@@ -80,6 +81,7 @@ import {
   type BrowserEngine,
 } from "@/lib/browser/agent-engine"
 import type { BrowserBackend } from "@/lib/browser/backend-availability"
+import type { LocalBrowserInput } from "@/lib/browser/local-input-queue"
 import {
   RemoteChromiumEngine,
   REMOTE_BROWSER_APPROVAL_OPERATIONS,
@@ -94,7 +96,6 @@ import {
 } from "@/lib/db/browser-profiles"
 import {
   RemoteBrowserStream,
-  canvasPointToFrame,
   type RemoteBrowserConnectionState,
   type RemoteBrowserFrame,
   type RemoteBrowserLease,
@@ -156,7 +157,7 @@ interface StreamLike {
   connect(): Promise<void>
   close(): void
   takeover(): void
-  sendInput(input: { kind: "mouse" | "key"; payload: Record<string, unknown> }): boolean
+  sendInput(input: LocalBrowserInput): boolean
 }
 
 /** What `browser_runtime_status` answers — the only RPC served uncompiled. */
@@ -221,12 +222,6 @@ const DEVTOOLS_POLL_MS = 1_500
 const DEVTOOLS_IDLE_POLL_MS = 6_000
 const createRemoteStream = (options: RemoteBrowserStreamOptions) => new RemoteBrowserStream(options)
 
-function mouseButton(button: number): "left" | "middle" | "right" {
-  if (button === 1) return "middle"
-  if (button === 2) return "right"
-  return "left"
-}
-
 function formatDownloadSize(bytes: number | undefined): string {
   if (typeof bytes !== "number" || !Number.isFinite(bytes) || bytes < 0) return ""
   if (bytes < 1024) return `${bytes} B`
@@ -244,20 +239,6 @@ function safeWorkspaceDownloadPath(filename: string): string {
   return base
 }
 
-function inputModifiers(event: {
-  altKey?: boolean
-  ctrlKey?: boolean
-  metaKey?: boolean
-  shiftKey?: boolean
-}): number {
-  return (
-    (event.altKey ? 1 : 0) |
-    (event.ctrlKey ? 2 : 0) |
-    (event.metaKey ? 4 : 0) |
-    (event.shiftKey ? 8 : 0)
-  )
-}
-
 /**
  * The flow recorder for a runtime-backed engine (cloud or local Chromium): the
  * page is driven through the engine, so recording goes through it too rather
@@ -265,33 +246,35 @@ function inputModifiers(event: {
  */
 export function EngineRecorder({
   engine,
+  pageId,
   pageUrl,
+  operations,
   onSendToChat,
   onRecordingChange,
 }: {
   engine: BrowserEngine
+  /** The page shown. A take moves with it instead of following whatever is in front. */
+  pageId?: string
   pageUrl: string | null
+  /** What the runtime behind the engine offers; absent means everything. */
+  operations?: readonly string[]
   onSendToChat: (markdown: string) => void
   onRecordingChange: (steps: number | null) => void
 }) {
-  const driver = useMemo(() => createEngineRecordingDriver(engine), [engine])
+  const driver = useMemo(() => createEngineRecordingDriver(engine, pageId), [engine, pageId])
   const recorder = useFlowRecorder({
     engine,
     driver,
+    pageUrl,
     listenToPaneEvents: false,
   })
-  const { noteLoaded, noteNavigation } = recorder
-
-  useEffect(() => {
-    if (!pageUrl) return
-    noteNavigation(pageUrl)
-    void noteLoaded()
-  }, [noteLoaded, noteNavigation, pageUrl])
 
   return (
     <BrowserRecorderPanel
       pageUrl={pageUrl}
       recorder={recorder}
+      canRecord={!operations || operations.includes("browser_recording_control")}
+      canReplay={!operations || operations.includes("browser_recording_ref")}
       onSendToChat={onSendToChat}
       onRecordingChange={onRecordingChange}
     />
@@ -320,7 +303,7 @@ export function RemoteBrowserPreview({
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const streamRef = useRef<StreamLike | null>(null)
   const engineRef = useRef<RemoteChromiumEngine | null>(null)
-  const frameSizeRef = useRef({ width: 1, height: 1 })
+  const pictureRef = useRef<CanvasPicture>(NO_PICTURE)
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [connection, setConnection] = useState<RemoteBrowserConnectionState>("connecting")
   const [engine, setEngine] = useState<RemoteChromiumEngine | null>(null)
@@ -456,16 +439,6 @@ export function RemoteBrowserPreview({
     const timer = setTimeout(() => setClickPointer(null), 450)
     return () => clearTimeout(timer)
   }, [clickPointer])
-  const composingRef = useRef(false)
-  const mouseRef = useRef<{ pointerId: number; button: number; x: number; y: number } | null>(null)
-  const touchRef = useRef<{
-    pointerId: number
-    startX: number
-    startY: number
-    lastX: number
-    lastY: number
-    scrolled: boolean
-  } | null>(null)
   const toolbarRef = useRef<HTMLDivElement>(null)
   const [zoom, setZoom] = useState(1)
   const [findOpen, setFindOpen] = useState(false)
@@ -522,7 +495,11 @@ export function RemoteBrowserPreview({
     const arrivals = new WeakMap<RemoteBrowserFrame, number>()
     const painter = createFramePainter(() => canvasRef.current, undefined, {
       onTiming(frame, decodeMs, paintMs) {
-        frameSizeRef.current = { width: frame.width, height: frame.height }
+        pictureRef.current = {
+          width: frame.width,
+          height: frame.height,
+          sequence: frame.sequence,
+        }
         recordOperationDuration("network.browser.frame-decode", decodeMs)
         recordOperationDuration("network.browser.frame-paint", paintMs)
         if (inputAt !== undefined && (arrivals.get(frame) ?? 0) >= inputAt) {
@@ -703,8 +680,6 @@ export function RemoteBrowserPreview({
           onLease: (next) => {
             if (disposed) return
             leaseRef.current = next
-            mouseRef.current = null
-            touchRef.current = null
             setLease(next)
           },
           onViewers: (count) => {
@@ -806,6 +781,7 @@ export function RemoteBrowserPreview({
       disposed = true
       navigationAttemptRef.current += 1
       painter.dispose()
+      pictureRef.current = NO_PICTURE
       if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current)
       streamRef.current?.close()
       streamRef.current = null
@@ -813,8 +789,6 @@ export function RemoteBrowserPreview({
       setEngine(null)
       releaseEngine?.()
       leaseRef.current = null
-      mouseRef.current = null
-      touchRef.current = null
       setLease(null)
       setPages([])
       setDownloads([])
@@ -964,10 +938,7 @@ export function RemoteBrowserPreview({
         toast.error(t("clipboard.empty"))
         return
       }
-      streamRef.current?.sendInput({
-        kind: "key",
-        payload: { type: "char", text },
-      })
+      canvasInput.typeText(text)
       toast.success(t("clipboard.pasted"))
     } catch {
       toast.error(t("clipboard.failed"))
@@ -1057,8 +1028,9 @@ export function RemoteBrowserPreview({
     }
   }
 
-  const pickRemoteElement = async (event: PointerEvent<HTMLCanvasElement>) => {
-    const point = pointerPayload(event)
+  const pickRemoteElement = async (event: MouseEvent<HTMLCanvasElement>) => {
+    const point = canvasInput.pointAt(event)
+    if (!point) return
     try {
       const snapshot = await engineRef.current?.snapshot({ includeText: true })
       if (!snapshot) return
@@ -1139,102 +1111,27 @@ export function RemoteBrowserPreview({
     }
   }
 
-  const pointerPayload = (
-    event: {
-      clientX: number
-      clientY: number
-      button: number
-      buttons?: number
-      detail?: number
-      altKey?: boolean
-      ctrlKey?: boolean
-      metaKey?: boolean
-      shiftKey?: boolean
-      currentTarget: HTMLCanvasElement
-    },
-    kind: "move" | "press" | "release" | "wheel" = "press"
-  ) => {
-    const point = canvasPointToFrame(
-      { x: event.clientX, y: event.clientY },
-      event.currentTarget.getBoundingClientRect(),
-      frameSizeRef.current
-    )
-    const modifiers = inputModifiers(event)
-    if (kind === "move") {
-      return {
-        ...point,
-        button: "none",
-        buttons: event.buttons ?? 0,
-        modifiers,
-      }
-    }
-    if (kind === "wheel") {
-      return {
-        ...point,
-        modifiers,
-      }
-    }
-    return {
-      ...point,
-      button: mouseButton(event.button),
-      buttons: event.buttons ?? 0,
-      clickCount: Math.max(1, event.detail || 1),
-      modifiers,
-    }
-  }
-
-  const releaseMouse = (event: PointerEvent<HTMLCanvasElement>, cancelled = false) => {
-    const pressed = mouseRef.current
-    if (!pressed || pressed.pointerId !== event.pointerId) return
-    mouseRef.current = null
-    streamRef.current?.sendInput({
-      kind: "mouse",
-      payload: {
-        type: "mouseReleased",
-        ...pointerPayload(event, "release"),
-        ...(cancelled ? { x: pressed.x, y: pressed.y } : {}),
-        button: mouseButton(pressed.button),
-        buttons: 0,
-      },
-    })
-  }
-  const cancelPointer = (event: PointerEvent<HTMLCanvasElement>) => {
-    if (touchRef.current?.pointerId === event.pointerId) touchRef.current = null
-    releaseMouse(event, true)
-  }
-
-  const showClickPointer = (event: PointerEvent<HTMLCanvasElement>) => {
+  const showClickPointer = (event: MouseEvent<HTMLCanvasElement>) => {
     const rect = event.currentTarget.getBoundingClientRect()
     const x = Math.max(0, Math.min(100, ((event.clientX - rect.left) / rect.width) * 100))
     const y = Math.max(0, Math.min(100, ((event.clientY - rect.top) / rect.height) * 100))
     setClickPointer((previous) => ({ x, y, key: (previous?.key ?? 0) + 1 }))
   }
 
-  const sendKey = (event: KeyboardEvent<HTMLCanvasElement>, type: "keyDown" | "keyUp") => {
-    if (!lease || lease.controller.kind !== "human") return
-    if (
-      composingRef.current ||
-      event.nativeEvent.isComposing ||
-      event.key === "Process" ||
-      event.keyCode === 229
-    ) {
-      return
-    }
-    event.preventDefault()
-    const hasShortcutModifier = event.ctrlKey || event.metaKey || event.altKey
-    streamRef.current?.sendInput({
-      kind: "key",
-      payload: {
-        type,
-        key: event.key,
-        code: event.code,
-        modifiers: inputModifiers(event),
-        ...(type === "keyDown" && event.key.length === 1 && !hasShortcutModifier
-          ? { text: event.key }
-          : {}),
-      },
-    })
-  }
+  const canvasInput = useCanvasInput({
+    picture: pictureRef,
+    pageId: activePage?.id,
+    enabled: lease?.controller.kind === "human",
+    send: (input) => streamRef.current?.sendInput(input) ?? false,
+    pick: selectMode ? (event) => void pickRemoteElement(event) : undefined,
+    onPress: showClickPointer,
+    takeKey: (event) => {
+      if (!isFindShortcut(event)) return false
+      event.preventDefault()
+      setFindOpen(true)
+      return true
+    },
+  })
 
   return (
     <div className="flex h-full min-h-0 flex-col" data-testid="remote-browser-preview">
@@ -1646,146 +1543,7 @@ export function RemoteBrowserPreview({
                 ? "cursor-default"
                 : "cursor-not-allowed"
           )}
-          onContextMenu={(event) => event.preventDefault()}
-          onPointerMove={(event) => {
-            if (event.pointerType === "touch") {
-              const touch = touchRef.current
-              if (!touch || touch.pointerId !== event.pointerId) return
-              const dx = touch.lastX - event.clientX
-              const dy = touch.lastY - event.clientY
-              if (
-                !touch.scrolled &&
-                Math.hypot(event.clientX - touch.startX, event.clientY - touch.startY) >= 8
-              ) {
-                touch.scrolled = true
-              }
-              if (touch.scrolled && (dx !== 0 || dy !== 0)) {
-                touch.lastX = event.clientX
-                touch.lastY = event.clientY
-                streamRef.current?.sendInput({
-                  kind: "mouse",
-                  payload: {
-                    type: "mouseWheel",
-                    ...pointerPayload(event, "wheel"),
-                    deltaX: dx,
-                    deltaY: dy,
-                  },
-                })
-              }
-              return
-            }
-            const move = pointerPayload(event, "move")
-            const pressed = mouseRef.current
-            if (pressed && pressed.pointerId === event.pointerId) {
-              pressed.x = move.x
-              pressed.y = move.y
-            }
-            streamRef.current?.sendInput({
-              kind: "mouse",
-              payload: { type: "mouseMoved", ...move },
-            })
-          }}
-          onPointerDown={(event) => {
-            event.currentTarget.focus()
-            if (selectMode) {
-              void pickRemoteElement(event)
-              return
-            }
-            if (event.pointerType === "touch") {
-              touchRef.current = {
-                pointerId: event.pointerId,
-                startX: event.clientX,
-                startY: event.clientY,
-                lastX: event.clientX,
-                lastY: event.clientY,
-                scrolled: false,
-              }
-              return
-            }
-            showClickPointer(event)
-            const press = pointerPayload(event, "press")
-            if (
-              streamRef.current?.sendInput({
-                kind: "mouse",
-                payload: { type: "mousePressed", ...press },
-              })
-            ) {
-              mouseRef.current = {
-                pointerId: event.pointerId,
-                button: event.button,
-                x: press.x,
-                y: press.y,
-              }
-              event.currentTarget.setPointerCapture?.(event.pointerId)
-            }
-          }}
-          onPointerUp={(event) => {
-            if (event.pointerType === "touch") {
-              if (selectMode) return
-              const touch = touchRef.current
-              touchRef.current = null
-              if (!touch || touch.pointerId !== event.pointerId || touch.scrolled) return
-              showClickPointer(event)
-              const press = pointerPayload(event, "press")
-              streamRef.current?.sendInput({
-                kind: "mouse",
-                payload: { type: "mousePressed", ...press, button: "left", clickCount: 1 },
-              })
-              streamRef.current?.sendInput({
-                kind: "mouse",
-                payload: { type: "mouseReleased", ...press, button: "left", clickCount: 1 },
-              })
-              return
-            }
-            releaseMouse(event)
-          }}
-          onPointerCancel={cancelPointer}
-          onLostPointerCapture={cancelPointer}
-          onPaste={(event) => {
-            if (lease?.controller.kind !== "human") return
-            const text = event.clipboardData?.getData("text/plain")
-            if (!text) return
-            event.preventDefault()
-            streamRef.current?.sendInput({
-              kind: "key",
-              payload: { type: "char", text },
-            })
-          }}
-          onWheel={(event) => {
-            event.preventDefault()
-            streamRef.current?.sendInput({
-              kind: "mouse",
-              payload: {
-                type: "mouseWheel",
-                ...pointerPayload(event, "wheel"),
-                deltaX: event.deltaX,
-                deltaY: event.deltaY,
-              },
-            })
-          }}
-          onKeyDown={(event) => {
-            if (isFindShortcut(event)) {
-              event.preventDefault()
-              setFindOpen(true)
-              return
-            }
-            sendKey(event, "keyDown")
-          }}
-          onKeyUp={(event) => sendKey(event, "keyUp")}
-          onCompositionStart={() => {
-            composingRef.current = true
-          }}
-          onCompositionEnd={(event) => {
-            composingRef.current = false
-            if (event.data && lease?.controller.kind === "human") {
-              streamRef.current?.sendInput({
-                kind: "key",
-                payload: { type: "char", text: event.data },
-              })
-            }
-            event.currentTarget.textContent = ""
-          }}
-          onBeforeInput={(event) => event.preventDefault()}
+          {...canvasInput.handlers}
         />
         {clickPointer && (
           <span
@@ -1900,7 +1658,9 @@ export function RemoteBrowserPreview({
           recorder={
             <EngineRecorder
               engine={engine}
+              pageId={activePage?.id}
               pageUrl={activePage?.url ?? null}
+              operations={operations}
               onSendToChat={(markdown) => void sendText(markdown, { sessionId: chatSessionId })}
               onRecordingChange={setRecordingSteps}
             />

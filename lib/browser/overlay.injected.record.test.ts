@@ -12,6 +12,8 @@
 import fs from "node:fs"
 import path from "node:path"
 
+import { appendSteps, type RecordedStep } from "@/lib/browser/recording/protocol"
+
 const CODE = fs.readFileSync(path.join(__dirname, "overlay.injected.js"), "utf8")
 
 const FLAG_KEY = "__cognia_recording"
@@ -47,6 +49,7 @@ function install(): RecordApi {
 }
 
 const api = install()
+let collected: Step[] = []
 
 it("locks the narrow recording helpers against page replacement", () => {
   for (const name of ["__cogniaRecordingControl", "__cogniaRecordedRefFor"]) {
@@ -57,14 +60,9 @@ it("locks the narrow recording helpers against page replacement", () => {
   }
 })
 
+/** A click of the mouse. What the browser derives by itself carries `detail: 0`. */
 function click(el: Element, init: MouseEventInit = {}) {
-  el.dispatchEvent(new MouseEvent("click", { bubbles: true, ...init }))
-}
-
-function doubleClick(el: Element, init: MouseEventInit = {}) {
-  click(el, init)
-  click(el, init)
-  el.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, ...init }))
+  el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1, ...init }))
 }
 
 function hover(el: Element) {
@@ -74,6 +72,18 @@ function hover(el: Element) {
 function wheel(el: Element, init: WheelEventInit) {
   el.dispatchEvent(new WheelEvent("wheel", { bubbles: true, ...init }))
 }
+
+/** The layout jsdom does not have. */
+function scrollable(el: Element, at: { scrollTop?: number; scrollHeight?: number } = {}) {
+  const box = { clientHeight: 100, clientWidth: 100, scrollHeight: 500, scrollWidth: 500, ...at }
+  for (const [key, value] of Object.entries(box))
+    Object.defineProperty(el, key, { configurable: true, writable: true, value })
+  if (el !== document.documentElement)
+    Object.assign((el as HTMLElement).style, { overflowX: "auto", overflowY: "auto" })
+}
+
+const drain = () => JSON.parse(api.drainRecord()) as Step[]
+const acts = (steps: Step[]) => steps.map((step) => step.act)
 
 function change(el: Element) {
   el.dispatchEvent(new Event("change", { bubbles: true }))
@@ -90,6 +100,10 @@ function focusin(el: Element) {
 
 function keydown(el: Element, init: KeyboardEventInit) {
   el.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, ...init }))
+}
+
+function keyup(el: Element, init: KeyboardEventInit) {
+  el.dispatchEvent(new KeyboardEvent("keyup", { bubbles: true, ...init }))
 }
 
 beforeEach(() => {
@@ -118,6 +132,26 @@ describe("recordTarget", () => {
     document.body.innerHTML = `<div id="plain">text</div>`
     const target = api.recordTarget(document.querySelector("#plain")!)
     expect(target.role).toBeNull()
+  })
+
+  it.each([
+    ["a list row", `<ul><li><button>A</button></li><li><button>A</button></li></ul>`],
+    ["a repeated id", `<p id="x"><button>A</button></p><p id="x"><button>A</button></p>`],
+  ])("names one element only, in %s", (_name, html) => {
+    document.body.innerHTML = html
+    for (const button of document.querySelectorAll("button")) {
+      const matches = document.querySelectorAll(api.recordTarget(button).selector)
+      expect([...matches]).toEqual([button])
+    }
+  })
+
+  it.each([
+    ["typed content", `<textarea id="t">draft</textarea>`],
+    ["the options of a list", `<select id="t"><option>One</option></select>`],
+    ["the text it contains", `<div id="t"><p>3 minutes ago</p></div>`],
+  ])("does not take %s for a name", (_name, html) => {
+    document.body.innerHTML = html
+    expect(api.recordTarget(document.querySelector("#t")!).name).toBeNull()
   })
 
   it("reads an input's name from its placeholder", () => {
@@ -204,15 +238,69 @@ describe("click capture", () => {
     expect(pointer).toHaveStyle({ left: "120px", top: "80px" })
   })
 
-  it("collapses the native click-click-dblclick sequence into one double click", () => {
+  it.each([
+    ["in one read", () => {}],
+    ["with a read in between", () => collected.push(...drain())],
+  ])("makes one step of a double click, %s", (_name, between) => {
+    collected = []
     document.body.innerHTML = `<button>Open</button>`
-    doubleClick(document.querySelector("button")!)
+    const button = document.querySelector("button")!
+    click(button)
+    between()
+    click(button, { detail: 2 })
+    button.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, detail: 2 }))
+    collected.push(...drain())
 
-    expect(api.recordedSteps()).toHaveLength(1)
-    expect(api.recordedSteps()[0]).toMatchObject({
+    const steps = appendSteps([], collected as RecordedStep[])
+    expect(steps).toHaveLength(1)
+    expect(steps[0]).toMatchObject({
       act: "double_click",
       target: { role: "button", name: "Open" },
     })
+  })
+
+  it("keeps two deliberate clicks", () => {
+    document.body.innerHTML = `<button>Add</button>`
+    const button = document.querySelector("button")!
+    click(button)
+    click(button)
+    expect(appendSteps([], drain() as RecordedStep[])).toHaveLength(2)
+  })
+
+  it.each([
+    ["for", `<label id="l" for="flag">Flag</label><input type="checkbox" id="flag" />`],
+    ["wrapping", `<label id="l">Flag <input type="checkbox" id="flag" /></label>`],
+  ])("records a click on a label once (%s)", (_name, html) => {
+    document.body.innerHTML = html
+    const flag = document.querySelector<HTMLInputElement>("#flag")!
+    const label = document.querySelector("#l")!
+
+    // jsdom follows the label to its control, as a browser does.
+    click(label)
+    expect(flag.checked).toBe(true)
+    expect(drain()).toMatchObject([{ act: "click", target: { selector: "#l" } }])
+
+    // The next press is a new gesture, wherever it lands.
+    flag.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, detail: 1 }))
+    click(flag)
+    expect(drain()).toMatchObject([{ act: "click", target: { selector: "#flag" } }])
+  })
+
+  it("does not record a click the page makes while handling one", () => {
+    document.body.innerHTML = `<button id="pick">Pick</button><a id="hidden">x</a>`
+    const pick = document.querySelector("#pick")!
+    pick.addEventListener("click", () => document.querySelector<HTMLElement>("#hidden")!.click())
+    click(pick)
+    expect(drain()).toMatchObject([{ act: "click", target: { selector: "#pick" } }])
+  })
+
+  it("records a click made with the keyboard or by assistive technology", () => {
+    document.body.innerHTML = `<button>Go</button>`
+    const button = document.querySelector("button")!
+    keydown(button, { key: " " })
+    keyup(button, { key: " " })
+    click(button, { detail: 0 })
+    expect(acts(drain())).toEqual(["click"])
   })
 })
 
@@ -230,16 +318,172 @@ describe("pointer and scroll capture", () => {
     })
   })
 
-  it("records vertical and horizontal wheel gestures", () => {
-    document.body.innerHTML = `<main>Content</main>`
-    const main = document.querySelector("main")!
-    wheel(main, { deltaY: 180 })
-    wheel(main, { deltaX: -60 })
+  it("does not take the page moving under a still pointer for a hover", () => {
+    document.body.innerHTML = `<ul><li>One</li><li>Two</li></ul>`
+    const [one, two] = document.querySelectorAll("li")
+    scrollable(document.querySelector("ul")!)
+    const at = { clientX: 40, clientY: 50 }
+    wheel(one, { deltaY: 20, ...at })
+    two.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, ...at }))
+    expect(acts(drain())).toEqual(["scroll"])
 
-    expect(api.recordedSteps()).toEqual([
-      expect.objectContaining({ act: "scroll", direction: "down", amount: 180 }),
-      expect.objectContaining({ act: "scroll", direction: "left", amount: 60 }),
+    two.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, clientX: 41, clientY: 50 }))
+    expect(acts(drain())).toEqual(["hover"])
+  })
+})
+
+describe("scroll capture", () => {
+  beforeEach(() => {
+    document.body.innerHTML = `<div id="box"><p>Row</p></div>`
+  })
+
+  it("names the box that scrolled and adds the wheel turns up", () => {
+    scrollable(document.querySelector("#box")!)
+    const row = document.querySelector("p")!
+    wheel(row, { deltaY: 100 })
+    wheel(row, { deltaY: 80 })
+    expect(drain()).toEqual([
+      expect.objectContaining({
+        act: "scroll",
+        direction: "down",
+        amount: 180,
+        target: expect.objectContaining({ selector: "#box" }),
+      }),
     ])
+  })
+
+  it("records both axes, but only where the box can go", () => {
+    const box = document.querySelector("#box")!
+    scrollable(box)
+    wheel(box, { deltaY: 90, deltaX: 30 })
+    expect(drain()).toMatchObject([
+      { direction: "down", amount: 90 },
+      { direction: "right", amount: 30 },
+    ])
+    ;(box as HTMLElement).style.overflowX = "hidden"
+    wheel(box, { deltaY: 90, deltaX: 30 })
+    expect(drain()).toMatchObject([{ direction: "down", amount: 90 }])
+  })
+
+  it("goes to the page when no box around the pointer scrolls", () => {
+    scrollable(document.documentElement)
+    wheel(document.querySelector("p")!, { deltaY: 60 })
+    expect(drain()).toMatchObject([
+      { act: "scroll", direction: "down", amount: 60, target: { selector: ":root" } },
+    ])
+    scrollable(document.documentElement, { scrollHeight: 100 })
+  })
+
+  it("keeps a change of direction apart", () => {
+    const box = document.querySelector("#box")!
+    scrollable(box, { scrollTop: 50 })
+    wheel(box, { deltaY: 90 })
+    wheel(box, { deltaY: -40 })
+    expect(drain()).toMatchObject([
+      { direction: "down", amount: 90 },
+      { direction: "up", amount: 40 },
+    ])
+  })
+
+  it("puts the pointer in place for a page that handles the wheel itself", () => {
+    const box = document.querySelector("#box")!
+    scrollable(box)
+    box.addEventListener("wheel", (event) => event.preventDefault())
+    wheel(box, { deltaY: 90, cancelable: true })
+    wheel(box, { deltaY: 90, cancelable: true })
+    const steps = drain()
+    expect(steps).toMatchObject([
+      { act: "hover", target: { selector: "#box" } },
+      { act: "scroll", direction: "down", amount: 180 },
+    ])
+    expect(steps[1]).not.toHaveProperty("target")
+  })
+
+  it("converts lines to pixels and leaves zooming out", () => {
+    const box = document.querySelector("#box")!
+    scrollable(box)
+    wheel(box, { deltaY: 3, deltaMode: 1 })
+    wheel(box, { deltaY: 30, ctrlKey: true })
+    expect(drain()).toMatchObject([{ amount: 48 }])
+  })
+})
+
+describe("typing", () => {
+  const type = (el: HTMLInputElement | HTMLTextAreaElement, value: string) => {
+    el.value = value
+    input(el)
+  }
+
+  it("comes before the Enter that submits it, and Enter is the only submit", () => {
+    document.body.innerHTML = `<form><input id="q" /><button id="send">Send</button></form>`
+    const field = document.querySelector("input")!
+    type(field, "ap")
+    type(field, "apple")
+    keydown(field, { key: "Enter" })
+    change(field)
+    click(document.querySelector("#send")!, { detail: 0 })
+    keyup(field, { key: "Enter" })
+    expect(drain()).toMatchObject([
+      { act: "fill", value: "apple", target: { selector: "#q" } },
+      { act: "press_key", key: "Enter", target: { selector: "#q" } },
+    ])
+  })
+
+  it("does not record the click behind Enter on a button", () => {
+    document.body.innerHTML = `<button id="send">Send</button>`
+    const button = document.querySelector("button")!
+    keydown(button, { key: "Enter" })
+    click(button, { detail: 0 })
+    keyup(button, { key: "Enter" })
+    click(button)
+    expect(acts(drain())).toEqual(["press_key", "click"])
+  })
+
+  it("is not lost while the field still has the focus", () => {
+    document.body.innerHTML = `<input id="q" />`
+    const field = document.querySelector("input")!
+    type(field, "apple")
+    expect(drain()).toMatchObject([{ act: "fill", value: "apple" }])
+    // Leaving the field reports the same text again.
+    change(field)
+    expect(drain()).toEqual([])
+    type(field, "apples")
+    change(field)
+    expect(drain()).toMatchObject([{ act: "fill", value: "apples" }])
+  })
+
+  it("is not lost when the page goes away", () => {
+    document.body.innerHTML = `<input id="q" />`
+    type(document.querySelector("input")!, "apple")
+    window.dispatchEvent(new Event("pagehide"))
+    expect(window.sessionStorage.getItem(STEPS_KEY)).toContain("apple")
+  })
+
+  it("belongs to the address it was typed at", () => {
+    const original = location.href
+    document.body.innerHTML = `<input id="q" />`
+    try {
+      type(document.querySelector("input")!, "apple")
+      history.pushState({}, "", "#results")
+      keydown(document.body, { key: "Escape" })
+      expect(acts(drain())).toEqual(["fill", "navigate", "press_key"])
+    } finally {
+      history.replaceState({}, "", original)
+    }
+  })
+
+  it("keeps a secret out of an unfinished edit too", () => {
+    document.body.innerHTML = `<input type="password" id="pw" />`
+    const field = document.querySelector("input")!
+    type(field, "hunter2")
+    keydown(field, { key: "Enter" })
+    change(field)
+    const steps = drain()
+    expect(steps).toMatchObject([
+      { act: "fill", secret: true, value: "" },
+      { act: "press_key", key: "Enter" },
+    ])
+    expect(JSON.stringify(steps)).not.toContain("hunter2")
   })
 })
 
@@ -452,6 +696,15 @@ describe("key capture", () => {
     document.body.innerHTML = `<input id="q" placeholder="Search" />`
     keydown(document.querySelector("input")!, { key: "Enter" })
     expect(api.recordedSteps()[0].target).toMatchObject({ selector: "#q", name: "Search" })
+  })
+
+  it("leaves the keys of an input method and of a list to their own events", () => {
+    document.body.innerHTML = `<input id="q" /><select id="s"><option>a</option></select>`
+    const field = document.querySelector("input")!
+    keydown(field, { key: "Enter", isComposing: true })
+    keydown(field, { key: "Enter", keyCode: 229 } as KeyboardEventInit)
+    keydown(document.querySelector("select")!, { key: "ArrowDown" })
+    expect(drain()).toEqual([])
   })
 
   it("ignores a keydown with no key", () => {

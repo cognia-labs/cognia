@@ -1,8 +1,10 @@
 import type {
+  DoubleClickStep,
   FillStep,
   RecordedFlow,
   RecordedStep,
   RecordedTarget,
+  ScrollStep,
   SelectStep,
 } from "@cognia/plugin-contract/lib/browser/recording/protocol"
 export type {
@@ -25,7 +27,8 @@ export type {
  * are distinct interactions that must both replay. Successive `fill`/`select` on
  * the same element are edits of one value, and replaying the intermediate ones
  * is both slower and less faithful (the page only ever saw the settled value on
- * `change`).
+ * `change`). Successive scrolls of one box in one direction are one scroll, read
+ * in pieces.
  *
  * Why this returns the survivor instead of a boolean: for a `fill`, deciding
  * "these collapse" and deciding "what survives" cannot be separated without
@@ -40,6 +43,12 @@ export type {
  */
 function collapsed(prev: RecordedStep, next: RecordedStep): RecordedStep | null {
   if (prev.act !== next.act) return null
+  if (next.act === "scroll") {
+    const start = prev as ScrollStep
+    const same =
+      start.direction === next.direction && start.target?.selector === next.target?.selector
+    return same ? { ...next, amount: start.amount + next.amount } : null
+  }
   if (next.act !== "fill" && next.act !== "select") return null
   const a = prev as FillStep | SelectStep
   const b = next as FillStep | SelectStep
@@ -57,14 +66,34 @@ function collapsed(prev: RecordedStep, next: RecordedStep): RecordedStep | null 
 /** ADR-0072 bounds a whole take, including its opening navigation. */
 export const MAX_RECORD_STEPS = 500
 
-/** Copy the accumulated history once per drain, preserving edit and navigation coalescing. */
+/**
+ * Take the two clicks a double click is made of back out of `steps`. They are
+ * recorded, and often read, before the browser reports the double click. The
+ * first one's target is kept: it was read before either click changed the page.
+ */
+function foldOwnClicks(steps: RecordedStep[], next: DoubleClickStep): DoubleClickStep {
+  let target = next.target
+  let clicks = 0
+  for (let index = steps.length - 1; index >= 0 && clicks < 2; index--) {
+    const step = steps[index]
+    if (step.act === "hover") continue
+    if (step.act !== "click" || step.target.selector !== next.target.selector) break
+    target = step.target
+    steps.splice(index, 1)
+    clicks++
+  }
+  return { ...next, target }
+}
+
+/** Copy the accumulated history once per drain, one step per gesture. */
 export function appendSteps(
   steps: RecordedStep[],
   batch: readonly RecordedStep[],
   limit = MAX_RECORD_STEPS
 ): RecordedStep[] {
   const result = steps.slice(0, limit)
-  for (const next of batch) {
+  for (const recorded of batch) {
+    const next = recorded.act === "double_click" ? foldOwnClicks(result, recorded) : recorded
     const prev = result.at(-1)
     const merged = prev && collapsed(prev, next)
     if (merged) result[result.length - 1] = merged

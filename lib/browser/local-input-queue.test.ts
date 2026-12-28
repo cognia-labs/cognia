@@ -107,6 +107,33 @@ describe("createLocalInputQueue", () => {
     ])
   })
 
+  it("merges nothing across pages", async () => {
+    const { sent, dispatch, release } = gatedDispatch()
+    const queue = createLocalInputQueue(dispatch)
+    queue.send({ ...mouse("mousePressed"), pageId: "a" })
+    queue.send({ ...mouse("mouseMoved"), pageId: "a" })
+    queue.send({ ...mouse("mouseMoved"), pageId: "b" })
+    queue.send({ ...mouse("mouseWheel", { deltaY: 10 }), pageId: "a" })
+    queue.send({ ...mouse("mouseWheel", { deltaY: 10 }), pageId: "b" })
+    for (let index = 0; index < 5; index += 1) await release()
+    expect(sent.map((input) => input.pageId)).toEqual(["a", "a", "b", "a", "b"])
+  })
+
+  it("aims a merged scroll at the first picture and a merged move at the last", async () => {
+    const { sent, dispatch, release } = gatedDispatch()
+    const queue = createLocalInputQueue(dispatch)
+    queue.send(mouse("mousePressed"))
+    queue.send({ ...mouse("mouseWheel", { deltaY: 10 }), frameSequence: 4 })
+    queue.send({ ...mouse("mouseWheel", { deltaY: 20 }), frameSequence: 5 })
+    queue.send({ ...mouse("mouseMoved", { x: 1 }), frameSequence: 5 })
+    queue.send({ ...mouse("mouseMoved", { x: 2 }), frameSequence: 6 })
+    for (let index = 0; index < 3; index += 1) await release()
+    expect(sent.slice(1)).toMatchObject([
+      { frameSequence: 4, payload: { type: "mouseWheel", deltaY: 30 } },
+      { frameSequence: 6, payload: { type: "mouseMoved", x: 2 } },
+    ])
+  })
+
   it("keeps going after a failed event", async () => {
     const dispatch = jest
       .fn<Promise<unknown>, [LocalBrowserInput]>()

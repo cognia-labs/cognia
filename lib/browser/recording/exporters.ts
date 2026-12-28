@@ -82,6 +82,10 @@ function playwrightLine(flow: RecordedFlow, step: RecordedStep): string | null {
       const horizontal = step.direction === "left" || step.direction === "right"
       const signed =
         step.direction === "left" || step.direction === "up" ? -step.amount : step.amount
+      if (step.target) {
+        const by = horizontal ? `left: ${signed}` : `top: ${signed}`
+        return `  await page.locator(${quote(step.target.selector)}).evaluate((box) => box.scrollBy({ ${by}, behavior: "instant" }))`
+      }
       return `  await page.mouse.wheel(${horizontal ? signed : 0}, ${horizontal ? 0 : signed})`
     }
     case "fill": {
@@ -147,7 +151,9 @@ function agentLine(flow: RecordedFlow, step: RecordedStep): string | null {
     case "hover":
       return `hover ${describeTarget(step.target)} — selector: ${step.target.selector}`
     case "scroll":
-      return `scroll ${step.direction} by ${step.amount}px`
+      return step.target && step.target.selector !== ":root"
+        ? `scroll ${step.direction} by ${step.amount}px inside ${describeTarget(step.target)} — selector: ${step.target.selector}`
+        : `scroll ${step.direction} by ${step.amount}px`
     case "fill":
       return step.secret
         ? `fill ${describeTarget(step.target)} with the ${secretKey(step.target)} secret (value not recorded; ask the user) — selector: ${step.target.selector}`

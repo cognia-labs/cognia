@@ -46,6 +46,11 @@ jest.mock("@/lib/browser/shared-local-browser", () => ({
   releaseOwner: () => releaseOwnerMock(),
 }))
 
+jest.mock("@/lib/browser/submission-gate", () => {
+  const actual = jest.requireActual("@/lib/browser/submission-gate")
+  return { ...actual, gateBrowserEngine: jest.fn(actual.gateBrowserEngine) }
+})
+
 import {
   __resetBrowserEnginePrimingForTesting,
   assertBrowserUrlAllowed,
@@ -154,21 +159,19 @@ describe("resolveRunBrowserEngine", () => {
     expect(args.domainGrants).toEqual([])
   })
 
-  it("hands the step its run's engine behind the submission gate (ADR-0239 phase 2b)", async () => {
-    const step = { ...ctx(), workflowId: "wf1", signal: new AbortController().signal }
-    const { engine } = await resolveRunBrowserEngine(step, "http://localhost/", "k")
-    const raw = getRunBrowserSession("run1")!.engine
-    expect(engine).not.toBe(raw)
-    expect(engine).toBe(
-      gateBrowserEngine(raw, { kind: "workflow", workflowId: "wf1", runId: "run1" })
-    )
-    expect((engine as unknown as Record<string, unknown>).browserSessionId).toBe(
-      (raw as unknown as Record<string, unknown>).browserSessionId
-    )
-    // The same run's next step drives the same gated engine.
-    await expect(resolveRunBrowserEngine(step, "http://localhost/", "k")).resolves.toMatchObject({
-      engine,
-    })
+  it("hands each step its run's engine, behind a gate that asks with the step's signal", async () => {
+    const run = { kind: "workflow", workflowId: "wf1", runId: "run1" }
+    for (const { signal } of [new AbortController(), new AbortController()]) {
+      const step = { ...ctx(), workflowId: "wf1", signal }
+      const { engine } = await resolveRunBrowserEngine(step, "http://localhost/", "k")
+      const raw = getRunBrowserSession("run1")!.engine
+      expect(engine).not.toBe(raw)
+      expect(gateBrowserEngine).toHaveBeenLastCalledWith(raw, run, { signal })
+      expect((engine as unknown as Record<string, unknown>).browserSessionId).toBe(
+        (raw as unknown as Record<string, unknown>).browserSessionId
+      )
+    }
+    expect(call.mock.calls.filter(([name]) => name === "browser_session_ensure")).toHaveLength(1)
   })
 
   it("denies rather than permits when priming the grants fails", async () => {

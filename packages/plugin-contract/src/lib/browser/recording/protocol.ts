@@ -70,6 +70,8 @@ export interface ScrollStep extends StepBase {
   act: "scroll"
   direction: "up" | "down" | "left" | "right"
   amount: number
+  /** What scrolled (`:root` for the page itself). Absent when the page handled the wheel on its own. */
+  target?: RecordedTarget
 }
 
 /** A settled value for a text input / textarea (recorded on `change`, not per keystroke). */

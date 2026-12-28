@@ -73,8 +73,8 @@ export function assertBrowserUrlAllowed(
 /**
  * The engine a workflow step drives, behind the submission gate (ADR-0239
  * phase 2b): what its actions send to a site is planned in the workflow run's
- * origin, and a person is asked on the cockpit and the phone. The run's
- * signal withdraws its questions.
+ * origin, and a person is asked on the cockpit and the phone. The step's
+ * signal withdraws what its own actions asked.
  */
 export async function resolveRunBrowserEngine(
   ctx: StepExecutionContext,

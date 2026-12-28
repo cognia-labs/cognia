@@ -67,7 +67,7 @@ function guardedEngine(
   let mode: BrowserSubmissionGuardMode = "off"
   let queued: BrowserSubmissionReport[] = []
   let windowOpen = false
-  const waiting = new Map<string, () => void>()
+  const waiting = new Map<string, (() => void)[]>()
   const engine = {
     backend: "local-chromium" as const,
     configureSubmissionGuard: jest.fn(async (next: BrowserSubmissionGuardMode) => {
@@ -83,7 +83,7 @@ function guardedEngine(
       return { pageId: pageId ?? "p1", reports, windowOpen, unguarded: options.unguarded === true }
     }),
     resolveSubmission: jest.fn(async (id: string, decision: string) => {
-      waiting.get(id)?.()
+      for (const release of waiting.get(id) ?? []) release()
       return { id, decision }
     }),
     act: jest.fn(async () => {
@@ -92,7 +92,12 @@ function guardedEngine(
       for (const submitted of options.submits ?? []) {
         const entry = { ...submitted, held: mode === "hold" }
         queued.push(entry)
-        if (entry.held) held.push(new Promise<void>((resolve) => waiting.set(entry.id, resolve)))
+        if (entry.held)
+          held.push(
+            new Promise<void>((resolve) =>
+              waiting.set(entry.id, [...(waiting.get(entry.id) ?? []), resolve])
+            )
+          )
       }
       await Promise.all(held)
       windowOpen = false
@@ -495,20 +500,88 @@ describe("gateBrowserEngine", () => {
     )
   })
 
-  it("withdraws a run's questions with its signal", async () => {
-    const engine = plainEngine()
-    const controller = new AbortController()
-    const { gateDeps, askPerson } = deps(ENFORCE, "ask", {
-      kind: "unavailable",
-      reason: "cancelled",
+  describe("withdrawing questions", () => {
+    const run = { kind: "workflow" as const, workflowId: "w1", runId: "r1" }
+
+    /** A person who answers only when told to; a withdrawn question answers itself. */
+    function openQuestions() {
+      const questions: {
+        signal?: AbortSignal
+        answer: (answer: BrowserSubmissionAnswer) => void
+      }[] = []
+      const made = deps(ENFORCE, "ask")
+      made.askPerson.mockImplementation(
+        (_ask, { signal }) =>
+          new Promise((resolve) => {
+            questions.push({ signal, answer: resolve })
+            const withdrawn = () => resolve({ kind: "unavailable", reason: "cancelled" })
+            if (signal?.aborted) withdrawn()
+            else signal?.addEventListener("abort", withdrawn)
+          })
+      )
+      return { ...made, questions }
+    }
+    const until = async (done: () => boolean) => {
+      for (let turn = 0; turn < 200 && !done(); turn += 1) await tick()
+      expect(done()).toBe(true)
+    }
+
+    it("uses the signal of the step that asks, not of the first on the engine", async () => {
+      const engine = plainEngine()
+      const { gateDeps, questions } = openQuestions()
+      const step = (signal: AbortSignal) =>
+        gateBrowserEngine(asEngine(engine), run, { signal }, gateDeps)
+      const first = new AbortController()
+      step(first.signal)
+      const second = new AbortController()
+      const clicked = step(second.signal).act("r1", "click", {})
+      await until(() => questions.length === 1)
+      first.abort()
+      expect(questions[0].signal?.aborted).toBe(false)
+      second.abort()
+      await expect(clicked).resolves.toMatchObject({ ok: false, code: "outbound_refused" })
+      expect(engine.act).not.toHaveBeenCalled()
     })
-    const gated = gateBrowserEngine(
-      asEngine(engine),
-      { kind: "workflow", workflowId: "w1", runId: "r1" },
-      { signal: controller.signal },
-      gateDeps
-    )
-    await gated.act("r1", "click", {})
-    expect(askPerson.mock.calls[0][1]).toMatchObject({ signal: controller.signal })
+
+    it("asks again after a question about the site was withdrawn", async () => {
+      const engine = guardedEngine({ submits: [report()] })
+      const { gateDeps, questions } = openQuestions()
+      const step = (signal: AbortSignal) =>
+        gateBrowserEngine(asEngine(engine), run, { signal }, gateDeps)
+      const first = new AbortController()
+      const stopped = step(first.signal).act("r1", "click", {})
+      await until(() => questions.length === 1)
+      first.abort()
+      await expect(stopped).resolves.toMatchObject({ code: "outbound_refused" })
+
+      const clicked = step(new AbortController().signal).act("r1", "click", {})
+      await until(() => questions.length === 2)
+      questions[1].answer({ kind: "allowed" })
+      await expect(clicked).resolves.toMatchObject({ ok: true })
+    })
+
+    it("keeps a question while one of the actions waiting for it goes on", async () => {
+      const engine = guardedEngine({ submits: [report()] })
+      const { gateDeps, questions } = openQuestions()
+      const step = (signal: AbortSignal) =>
+        gateBrowserEngine(asEngine(engine), run, { signal }, gateDeps)
+      const first = new AbortController()
+      const second = new AbortController()
+      const both = [first, second].map(({ signal }) => step(signal).act("r1", "click", {}))
+      await until(() => questions.length === 1)
+      first.abort()
+      await tick()
+      expect(questions[0].signal?.aborted).toBe(false)
+      questions[0].answer({ kind: "allowed" })
+      await expect(both[1]).resolves.toMatchObject({ ok: true })
+    })
+
+    it("gives callers without a signal one engine", () => {
+      const engine = asEngine(plainEngine())
+      const { gateDeps } = openQuestions()
+      expect(gateBrowserEngine(engine, chat, {}, gateDeps)).toBe(
+        gateBrowserEngine(engine, chat, {}, gateDeps)
+      )
+    })
   })
 })

@@ -5,7 +5,9 @@ jest.mock("next-intl", () => ({
   useTranslations: () => (key: string, values?: Record<string, unknown>) =>
     values ? `${key}:${JSON.stringify(values)}` : key,
 }))
-jest.mock("sonner", () => ({ toast: { info: jest.fn(), success: jest.fn(), error: jest.fn() } }))
+jest.mock("sonner", () => ({
+  toast: { info: jest.fn(), success: jest.fn(), warning: jest.fn(), error: jest.fn() },
+}))
 // Radix's real DropdownMenu never dispatches onSelect under jsdom (its pointer
 // handling needs a layout engine), so the repo's convention is to flatten it —
 // see components/settings/search/search-provider-grid.test.tsx. The menu's own
@@ -53,6 +55,7 @@ import { useLiveQuery } from "dexie-react-hooks"
 
 import { useFlowRecorder } from "@/hooks/browser/use-flow-recorder"
 import type { RecordedFlow, RecordedStep } from "@/lib/browser/recording/protocol"
+import type { ReplayStepResult } from "@/lib/browser/recording/replayer"
 import {
   deleteRecording,
   listRecordingsForBase,
@@ -81,17 +84,23 @@ function target(name: string | null = "Sign in", selector = "#submit") {
   return { selector, role: "button", name, domPath: "form > button" }
 }
 
+/** The last step a replay ran. */
+function ran(state: ReplayStepResult["state"], over: Partial<ReplayStepResult> = {}) {
+  const step: RecordedStep = { act: "navigate", at: 0, url: BASE }
+  return { index: 0, step, ok: state === "done", state, error: null, ...over }
+}
+
 function recorderMock(over: Partial<ReturnType<typeof useFlowRecorder>> = {}) {
   const value = {
     recording: false,
     steps: [] as RecordedStep[],
-    replayProgress: null,
+    failure: null,
     replaying: false,
     start: jest.fn().mockResolvedValue(undefined),
     stop: jest.fn().mockResolvedValue(null),
     addAssertion: jest.fn(),
     removeStep: jest.fn(),
-    replay: jest.fn().mockResolvedValue(true),
+    replay: jest.fn().mockResolvedValue({ ok: true, steps: [ran("done")] }),
     stopReplay: jest.fn(),
     secretsFor: jest.fn().mockReturnValue([]),
     ...over,
@@ -147,14 +156,42 @@ describe("arming", () => {
     expect(screen.queryByRole("button", { name: "record.save" })).not.toBeInTheDocument()
   })
 
-  it("reports a failed stop instead of offering an incomplete flow for saving", async () => {
+  it("reports a take that ended on its own once, and each one after it", () => {
+    const failed = (message: string) => {
+      recorderMock({ failure: new Error(message) })
+      return <BrowserRecorderPanel pageUrl={BASE} />
+    }
+    const view = render(failed("drain failed"))
+    expect(toast.error).toHaveBeenCalledWith('record.captureFailed:{"error":"drain failed"}')
+    expect(screen.queryByRole("button", { name: "record.save" })).not.toBeInTheDocument()
+
+    recorderMock()
+    view.rerender(<BrowserRecorderPanel pageUrl={BASE} />)
+    expect(toast.error).toHaveBeenCalledTimes(1)
+    view.rerender(failed("page closed"))
+    expect(toast.error).toHaveBeenCalledTimes(2)
+    expect(toast.error).toHaveBeenLastCalledWith('record.captureFailed:{"error":"page closed"}')
+  })
+
+  it("offers nothing for saving after a stop that failed", async () => {
     const user = userEvent.setup()
     recorderMock({ recording: true, stop: jest.fn().mockRejectedValue(new Error("drain failed")) })
     render(<BrowserRecorderPanel pageUrl={BASE} />)
     await user.click(screen.getByRole("button", { name: "record.stop" }))
-    expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("record.captureFailed"))
     expect(screen.queryByRole("button", { name: "record.save" })).not.toBeInTheDocument()
   })
+
+  it.each([
+    ["while a replay drives the page", { replaying: true }, {}, "record.replayFirst"],
+    ["in a browser that cannot record", {}, { canRecord: false }, "record.unsupported"],
+  ])("does not record %s", (_case, state, props, title) => {
+    recorderMock(state)
+    render(<BrowserRecorderPanel pageUrl={BASE} {...props} />)
+    const button = screen.getByRole("button", { name: "record.start" })
+    expect(button).toBeDisabled()
+    expect(button).toHaveAttribute("title", title)
+  })
+
   it("cannot record without a loaded page", () => {
     render(<BrowserRecorderPanel pageUrl={null} />)
     expect(screen.getByRole("button", { name: "record.start" })).toBeDisabled()
@@ -366,34 +403,42 @@ describe("review", () => {
     expect(toast.success).toHaveBeenCalledWith('record.replaySucceeded:{"count":1}')
   })
 
-  it("reports which step failed", async () => {
+  async function replayEnding(last: ReplayStepResult) {
     const user = userEvent.setup()
     recorderMock({
       recording: true,
       stop: jest.fn().mockResolvedValue(flow()),
-      replay: jest.fn().mockResolvedValue(false),
-      replayProgress: { index: 2, step: flow().steps[0], ok: false, error: "no element" },
+      replay: jest.fn().mockResolvedValue({ ok: false, steps: [last] }),
     })
     render(<BrowserRecorderPanel pageUrl={BASE} />)
     await user.click(screen.getByRole("button", { name: "record.stop" }))
     await user.click(screen.getByRole("button", { name: "record.replay" }))
+    expect(toast.success).not.toHaveBeenCalled()
+  }
+
+  it("reports which step failed", async () => {
+    await replayEnding(ran("failed", { index: 2, error: "no element" }))
     expect(toast.error).toHaveBeenCalledWith('record.replayFailed:{"index":3,"error":"no element"}')
   })
 
-  // A replay the user aborted settles false with no failing step to point at.
-  it("stays quiet when a replay ends without a failing step", async () => {
-    const user = userEvent.setup()
-    recorderMock({
-      recording: true,
-      stop: jest.fn().mockResolvedValue(flow()),
-      replay: jest.fn().mockResolvedValue(false),
-      replayProgress: null,
-    })
-    render(<BrowserRecorderPanel pageUrl={BASE} />)
-    await user.click(screen.getByRole("button", { name: "record.stop" }))
-    await user.click(screen.getByRole("button", { name: "record.replay" }))
+  it.each([
+    ["sent", "warning", 'record.replayUnconfirmed:{"index":3}'],
+    ["waiting", "warning", 'record.replayWaiting:{"index":3}'],
+    ["stopped", "info", 'record.replayStopped:{"index":3}'],
+  ] as const)("does not call a step that is %s a failure", async (state, level, message) => {
+    await replayEnding(ran(state, { index: 2 }))
+    expect(toast[level]).toHaveBeenCalledWith(message)
     expect(toast.error).not.toHaveBeenCalled()
-    expect(toast.success).not.toHaveBeenCalled()
+  })
+
+  it("offers no replay to a browser that cannot run one", async () => {
+    const user = userEvent.setup()
+    recorderMock({ recording: true, stop: jest.fn().mockResolvedValue(flow()) })
+    render(<BrowserRecorderPanel pageUrl={BASE} canReplay={false} />)
+    await user.click(screen.getByRole("button", { name: "record.stop" }))
+    const button = screen.getByRole("button", { name: "record.replay" })
+    expect(button).toBeDisabled()
+    expect(button).toHaveAttribute("title", "record.replayUnsupported")
   })
 
   it("locks the replay button while a replay is in flight", async () => {
@@ -511,6 +556,15 @@ describe("saved flows", () => {
     expect(screen.getByLabelText("record.name")).toHaveValue("saved login")
     await user.click(screen.getByRole("button", { name: "record.replay" }))
     expect(rec.replay).toHaveBeenCalledWith(expect.objectContaining({ id: "s1" }), {})
+  })
+
+  it("stops a replay of the flow that is put aside for another", async () => {
+    const user = userEvent.setup()
+    const rec = recorderMock({ replaying: true })
+    savedRows([saved()])
+    render(<BrowserRecorderPanel pageUrl={BASE} />)
+    await user.click(screen.getByRole("button", { name: "saved login" }))
+    expect(rec.stopReplay).toHaveBeenCalled()
   })
 
   it("shows a selected flow's steps", async () => {

@@ -861,7 +861,13 @@ test("a named pageId addresses that tab, except where the page is the op's subje
   await control("browser.navigate", { sessionId: "s", url: "http://localhost/x" })
   await control("browser.page.create", { sessionId: "s", activate: false })
   await control("browser.recording.control", { sessionId: "s", pageId: "p2", action: "drain" })
-  await control("browser.recording.ref", { sessionId: "s", pageId: "p2", selector: "#submit" })
+  await control("browser.recording.ref", {
+    sessionId: "s",
+    pageId: "p2",
+    selector: "#submit",
+    role: "button",
+    name: "Send",
+  })
   assert.deepEqual(calls, [
     ["target", "s", "p2"],
     ["navigate", "s", "http://localhost/"],
@@ -871,7 +877,7 @@ test("a named pageId addresses that tab, except where the page is the op's subje
     ["target", "s", "p2"],
     ["recordingControl", "s", "drain"],
     ["target", "s", "p2"],
-    ["resolveRecordedTarget", "s", "#submit"],
+    ["resolveRecordedTarget", "s", "#submit", { role: "button", name: "Send" }],
   ])
 })
 

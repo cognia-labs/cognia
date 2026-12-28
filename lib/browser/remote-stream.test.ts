@@ -252,16 +252,19 @@ describe("canvasPointToFrame", () => {
     })
   })
 
-  it("clamps a point in the bars to the nearest edge", () => {
+  it("finds no page in the bars, only its nearest pixel for a drag", () => {
     const box = { left: 0, top: 0, width: 300, height: 600 }
-    expect(canvasPointToFrame({ x: -20, y: 5 }, box, frame)).toEqual({ x: 0, y: 0 })
-    expect(canvasPointToFrame({ x: 320, y: 595 }, box, frame)).toEqual({ x: 1280, y: 720 })
+    expect(canvasPointToFrame({ x: 150, y: 5 }, box, frame)).toBeNull()
+    expect(canvasPointToFrame({ x: 300, y: 300 }, box, frame)).toBeNull()
+    expect(canvasPointToFrame({ x: -20, y: 5 }, box, frame, true)).toEqual({ x: 0, y: 0 })
+    expect(canvasPointToFrame({ x: 320, y: 595 }, box, frame, true)).toEqual({ x: 1279, y: 719 })
   })
 
-  it("answers the origin rather than NaN before anything has been measured", () => {
-    expect(
-      canvasPointToFrame({ x: 5, y: 5 }, { left: 0, top: 0, width: 0, height: 0 }, frame)
-    ).toEqual({ x: 0, y: 0 })
+  it("finds nothing before anything has been measured or painted", () => {
+    const none = { left: 0, top: 0, width: 0, height: 0 }
+    const box = { left: 0, top: 0, width: 300, height: 600 }
+    expect(canvasPointToFrame({ x: 5, y: 5 }, none, frame, true)).toBeNull()
+    expect(canvasPointToFrame({ x: 5, y: 5 }, box, { width: 0, height: 0 }, true)).toBeNull()
   })
 })
 

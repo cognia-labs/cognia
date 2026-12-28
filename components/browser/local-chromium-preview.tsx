@@ -739,6 +739,7 @@ function LocalPreviewBody({
           <LocalBrowserCanvas
             canvas={canvas}
             sessionId={sessionId}
+            pageId={shownPageId ?? undefined}
             ready={ready}
             label={t("canvas")}
             onPointerPress={(event) => {
@@ -853,6 +854,7 @@ function LocalPreviewBody({
           recorder={
             <EngineRecorder
               engine={engine}
+              pageId={activePage?.id}
               pageUrl={activePage?.url ?? null}
               onSendToChat={(markdown) => void sendText(markdown, { sessionId: chatSessionId })}
               onRecordingChange={setRecordingSteps}

@@ -22,8 +22,10 @@
  *    backend out of two. That is how dormant features ship.
  */
 
-import type { BrowserEngine } from "@/lib/browser/agent-engine"
-import type { BrowserActionResult } from "@/lib/browser/protocol"
+import type { BrowserEngine, BrowserMutationResult } from "@/lib/browser/agent-engine"
+import { BrowserActionError, requireBrowserAction } from "@/lib/browser/action-outcome"
+import { withRequestAbort } from "@/lib/network/request-abort"
+import { base64ToBytes } from "@/lib/utils/base64"
 import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
 import { requireStepKey } from "@/lib/workflow/credentials/step-key"
 import { registerNodeExecutor } from "../registry"
@@ -86,9 +88,21 @@ async function engineOnCurrentPage(
   return { engine: resolved.engine, url: page.url, title: page.title }
 }
 
-function actionResultOutput(result: BrowserActionResult | void): Record<string, unknown> {
-  if (!result) return { ok: true, error: null, generation: undefined }
-  return { ok: result.ok, error: result.error, generation: result.generation }
+/**
+ * Give the page something to do, unless the step was stopped before.
+ *
+ * What the page did not take, or has yet to confirm, fails the step: the node's
+ * onError and its error edge are where the author says how to go on.
+ */
+async function send<T extends BrowserMutationResult | void>(
+  ctx: StepExecutionContext,
+  what: string,
+  operation: () => Promise<T>
+): Promise<T> {
+  ctx.signal.throwIfAborted()
+  const result = await operation()
+  requireBrowserAction(result, what)
+  return result
 }
 
 registerNodeExecutor({
@@ -99,9 +113,14 @@ registerNodeExecutor({
     if (!url) throw nonRetryable("action.browser.open requires 'url'")
     const { engine, backend, tier } = await resolveRunBrowserEngine(ctx, url, "action.browser.open")
 
-    await engine.navigate(url)
+    await send(ctx, "action.browser.open", () => engine.navigate(url))
     const timeoutMs = int(params(ctx), "timeoutMs")
-    await engine.waitForLoad(timeoutMs ? { timeoutMs } : undefined)
+    const loaded = await withRequestAbort(ctx.signal, () =>
+      engine.waitForLoad(timeoutMs ? { timeoutMs } : undefined)
+    )
+    // Opening a page again does no harm, so this one may be retried.
+    if (!loaded.ok)
+      throw new Error(`action.browser.open: ${url} did not finish loading within the timeout`)
 
     // Re-checked on the LANDED url, not the requested one. A redirect off the
     // granted domain fails the step rather than licensing whatever it reached.
@@ -144,7 +163,7 @@ registerNodeExecutor({
         nodes,
         nodeCount: nodes.length,
         totalNodeCount: snapshot.nodes.length,
-        truncated: snapshot.nodes.length > nodes.length,
+        truncated: snapshot.truncated === true || snapshot.nodes.length > nodes.length,
       },
     }
   },
@@ -175,9 +194,9 @@ registerNodeExecutor({
         url,
         title,
         text,
-        byteLength: text.length,
+        byteLength: new TextEncoder().encode(text).length,
         nodeCount: nodes.length,
-        truncated: snapshot.nodes.length > nodes.length,
+        truncated: snapshot.truncated === true || snapshot.nodes.length > nodes.length,
       },
     }
   },
@@ -198,31 +217,37 @@ registerNodeExecutor({
     const ref = str(p, "ref")
     const value = typeof p.value === "string" ? p.value : undefined
 
-    let result: BrowserActionResult | void
-    if (action === "key") {
-      const key = value ?? str(p, "key")
-      if (!key) throw nonRetryable("action.browser.act: a key action requires 'value'")
-      result = await engine.pressKey(key, ref)
-    } else if (action === "scroll") {
-      result = await engine.scroll({
-        reference: ref,
-        direction: str(p, "direction") as "up" | "down" | "left" | "right" | "top" | "bottom",
-        amount: int(p, "amount"),
-      })
-    } else {
+    const perform = (): Promise<BrowserMutationResult | void> => {
+      if (action === "key") {
+        const key = value ?? str(p, "key")
+        if (!key) throw nonRetryable("action.browser.act: a key action requires 'value'")
+        return engine.pressKey(key, ref)
+      }
+      if (action === "scroll") {
+        return engine.scroll({
+          reference: ref,
+          direction: str(p, "direction") as "up" | "down" | "left" | "right" | "top" | "bottom",
+          amount: int(p, "amount"),
+        })
+      }
       if (!ref) throw nonRetryable(`action.browser.act: '${action}' requires 'ref'`)
+      const writes = action === "fill" || action === "type"
+      // An engine takes a missing text for an empty one, and clears the field.
+      if (value === undefined && (writes || action === "select"))
+        throw nonRetryable(`action.browser.act: '${action}' requires 'value'`)
       // Both the overlay (`overlay.injected.js`) and the Chromium runtime read
       // `args.text` for `fill`/`type` and `args.value` for `select`.
-      const actArgs =
-        value === undefined
-          ? {}
-          : action === "fill" || action === "type"
-            ? { text: value }
-            : { value }
-      result = await engine.act(ref, action, actArgs)
+      return engine.act(
+        ref,
+        action,
+        value === undefined ? {} : writes ? { text: value } : { value }
+      )
     }
+    const result = await send(ctx, `action.browser.act: ${action}`, perform)
 
-    return { output: { url, action, ref, ...actionResultOutput(result) } }
+    return {
+      output: { url, action, ref, ok: true, error: null, generation: result?.generation },
+    }
   },
 })
 
@@ -232,41 +257,36 @@ registerNodeExecutor({
   retryable: false,
   execute: async (ctx: StepExecutionContext) => {
     const p = params(ctx)
-    const rawFields = Array.isArray(p.fields) ? (p.fields as unknown[]) : []
-    if (rawFields.length === 0) throw nonRetryable("action.browser.fillForm requires 'fields'")
+    // Every field is read before the first is typed, so that a mistake in a
+    // later one leaves the form as it was.
+    const fields = (Array.isArray(p.fields) ? (p.fields as unknown[]) : []).map(formField)
+    if (fields.length === 0) throw nonRetryable("action.browser.fillForm requires 'fields'")
     const { engine, url } = await engineOnCurrentPage(ctx, "action.browser.fillForm")
 
     const completed: string[] = []
-    for (const [index, raw] of rawFields.entries()) {
-      const field = raw as { ref?: unknown; value?: unknown; credentialRef?: unknown }
-      const ref = typeof field.ref === "string" ? field.ref.trim() : ""
-      if (!ref) throw nonRetryable(`action.browser.fillForm: field ${index} has no 'ref'`)
-
-      // `credentialRef` names a slot of this step. The page may have moved
-      // since the last field, so the key is checked against where it is now.
-      const slot = typeof field.credentialRef === "string" ? field.credentialRef : ""
-      const args = slot
-        ? {
-            text: await requireStepKey(ctx, slot, (await engine.getPage()).url),
-            humanProvidedSecret: true,
-          }
-        : { text: typeof field.value === "string" ? field.value : "" }
-
-      const result = await engine.act(ref, "fill", args)
-      // Ordered and non-transactional, like the agent tool it mirrors: report
-      // where it stopped rather than pretending the form is in a known state.
-      if (result && result.ok === false) {
-        return {
-          output: {
-            url,
-            completed,
-            completedCount: completed.length,
-            failedIndex: index,
-            failedRef: ref,
-            error: result.error ?? null,
-            ok: false,
-          },
-        }
+    for (const [index, field] of fields.entries()) {
+      const { ref } = field
+      try {
+        // The page may have moved since the last field, so the key is checked
+        // against where it is now.
+        const args =
+          "slot" in field
+            ? {
+                text: await requireStepKey(ctx, field.slot, (await engine.getPage()).url),
+                humanProvidedSecret: true,
+              }
+            : { text: field.text }
+        await send(ctx, `action.browser.fillForm: field ${index + 1} (${ref})`, () =>
+          engine.act(ref, "fill", args)
+        )
+      } catch (error) {
+        // Fields are filled in order and stay filled: say how far it got.
+        ctx.log("warn", `Filled ${completed.length} of ${fields.length} fields.`, {
+          completed,
+          failedIndex: index,
+          failedRef: ref,
+        })
+        throw error
       }
       completed.push(ref)
     }
@@ -276,6 +296,24 @@ registerNodeExecutor({
     }
   },
 })
+
+type FormField = { ref: string } & ({ text: string } | { slot: string })
+
+function formField(raw: unknown, index: number): FormField {
+  const field = (raw ?? {}) as { ref?: unknown; value?: unknown; credentialRef?: unknown }
+  const ref = typeof field.ref === "string" ? field.ref.trim() : ""
+  if (!ref) throw nonRetryable(`action.browser.fillForm: field ${index + 1} has no 'ref'`)
+  // `credentialRef` names a slot of this step.
+  if (typeof field.credentialRef === "string" && field.credentialRef)
+    return { ref, slot: field.credentialRef }
+  // An expression may give a number.
+  if (typeof field.value === "string" || typeof field.value === "number")
+    return { ref, text: String(field.value) }
+  throw nonRetryable(
+    `action.browser.fillForm: field ${index + 1} (${ref}) has neither 'value' nor ` +
+      `'credentialRef'. An empty 'value' clears a field.`
+  )
+}
 
 registerNodeExecutor({
   kind: "action.browser.waitFor",
@@ -297,11 +335,13 @@ registerNodeExecutor({
     const mode: "appear" | "disappear" = p.mode === "disappear" ? "disappear" : "appear"
     const opts = timeoutMs ? { mode, timeoutMs } : { mode }
 
-    const result = text
-      ? await engine.waitForText(text, opts)
-      : selector
-        ? await engine.waitForSelector(selector, opts)
-        : await engine.waitForNetworkIdle(timeoutMs ? { timeoutMs } : undefined)
+    const result = await withRequestAbort(ctx.signal, () =>
+      text
+        ? engine.waitForText(text, opts)
+        : selector
+          ? engine.waitForSelector(selector, opts)
+          : engine.waitForNetworkIdle(timeoutMs ? { timeoutMs } : undefined)
+    )
 
     const met = result.ok && !result.timedOut
     if (!met && p.failOnTimeout !== false) {
@@ -337,7 +377,7 @@ registerNodeExecutor({
         // them without carrying the image.
         imageBase64: p.includeImage === true ? shot.bytes : undefined,
         mimeType: "image/png",
-        byteLength: shot.bytes.length,
+        byteLength: base64ToBytes(shot.bytes).length,
         width: shot.width,
         height: shot.height,
       },
@@ -355,28 +395,47 @@ registerNodeExecutor({
     const wantConsole = p.include !== "network"
     const wantNetwork = p.include !== "console"
 
-    const [consoleEntries, networkEntries] = await Promise.all([
-      wantConsole ? engine.readConsole().catch(() => []) : Promise.resolve([]),
-      wantNetwork ? engine.readNetwork().catch(() => []) : Promise.resolve([]),
+    const [fromConsole, fromNetwork] = await Promise.all([
+      readEntries(
+        wantConsole,
+        () => engine.readConsole(),
+        limit,
+        (entry) => (p.errorsOnly === true ? entry.level === "error" : true)
+      ),
+      readEntries(wantNetwork, () => engine.readNetwork(), limit),
     ])
-    const errorsOnly = p.errorsOnly === true
-    const consoleRows = (
-      errorsOnly
-        ? consoleEntries.filter((e) => (e as { level?: string }).level === "error")
-        : consoleEntries
-    ).slice(-limit)
+    const failures = [fromConsole.error, fromNetwork.error].filter(Boolean)
+    if (failures.length === Number(wantConsole) + Number(wantNetwork))
+      throw new Error(`action.browser.diagnostics: nothing could be read. ${failures.join("; ")}`)
 
     return {
       output: {
         url,
-        console: consoleRows,
-        consoleCount: consoleRows.length,
-        network: networkEntries.slice(-limit),
-        networkCount: Math.min(networkEntries.length, limit),
+        console: fromConsole.entries,
+        consoleCount: fromConsole.entries?.length ?? null,
+        consoleError: fromConsole.error,
+        network: fromNetwork.entries,
+        networkCount: fromNetwork.entries?.length ?? null,
+        networkError: fromNetwork.error,
       },
     }
   },
 })
+
+/** `entries` is null for what was not read, and `error` says when that was not by choice. */
+async function readEntries<T>(
+  wanted: boolean,
+  read: () => Promise<T[]>,
+  limit: number,
+  keep: (entry: T) => boolean = () => true
+): Promise<{ entries: T[] | null; error: string | null }> {
+  if (!wanted) return { entries: null, error: null }
+  try {
+    return { entries: (await read()).filter(keep).slice(-limit), error: null }
+  } catch (error) {
+    return { entries: null, error: error instanceof Error ? error.message : String(error) }
+  }
+}
 
 registerNodeExecutor({
   kind: "action.browser.replayFlow",
@@ -414,15 +473,29 @@ registerNodeExecutor({
       secretFor: (key, pageUrl) => requireStepKey(ctx, key, pageUrl),
       signal: ctx.signal,
     })
-    const failedIndex = result.steps.findIndex((step) => !step.ok)
+    const last = result.steps.at(-1)
+    if (!result.ok && last) {
+      const { index, step, state, error } = last
+      ctx.log("warn", `Replayed ${index} of ${recording.steps.length} steps.`, {
+        failedStepIndex: index,
+        act: step.act,
+        state,
+      })
+      throw new BrowserActionError(
+        state === "sent" || state === "waiting"
+          ? "browser_action_unconfirmed"
+          : "browser_action_failed",
+        `action.browser.replayFlow: step ${index + 1} of ${recording.steps.length} (${step.act}): ${error}`
+      )
+    }
     return {
       output: {
         recordingId,
-        ok: result.ok,
+        ok: true,
         stepCount: result.steps.length,
-        completedCount: result.steps.filter((step) => step.ok).length,
-        failedStepIndex: failedIndex === -1 ? null : failedIndex,
-        error: failedIndex === -1 ? null : result.steps[failedIndex].error,
+        completedCount: result.steps.length,
+        failedStepIndex: null,
+        error: null,
       },
     }
   },

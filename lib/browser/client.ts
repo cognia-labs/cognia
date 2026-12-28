@@ -16,7 +16,7 @@ import type {
   NetworkState,
   SnapshotOptions,
 } from "@/lib/browser/protocol"
-import type { RecordedStep } from "@/lib/browser/recording/protocol"
+import type { RecordedStep, RecordedTarget } from "@/lib/browser/recording/protocol"
 import type { CdpCapability, CdpGrant } from "@/types/browser-developer"
 import { transport } from "@/lib/tauri"
 
@@ -285,10 +285,18 @@ export const browserClient = {
     }),
 
   // --- Action recording (ADR-0072) ----------------------------------------
-  /** Resolve a recorded selector to a live snapshot ref; "" when not found. */
-  embedRefFor: (selector: string) =>
+  /**
+   * Resolve a recorded element to a live snapshot ref; "" when not found. The
+   * command hands its argument to the page's `__cogniaRefFor`, which takes the
+   * whole description as JSON.
+   */
+  embedRefFor: ({
+    selector,
+    role,
+    name,
+  }: Pick<RecordedTarget, "selector"> & Partial<Pick<RecordedTarget, "role" | "name">>) =>
     transport.call<string>("browser_embed_ref_for", {
-      selector,
+      selector: JSON.stringify({ selector, role, name }),
       ownerToken: requiredEmbedOwnerToken(),
     }),
   /** Begin a fresh take, discarding anything the page had buffered. */

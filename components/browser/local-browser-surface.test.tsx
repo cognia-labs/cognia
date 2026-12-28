@@ -6,39 +6,158 @@ import { localBrowser } from "@/lib/browser/local-client"
 jest.mock("@/lib/browser/local-client", () => ({
   localBrowser: { rpc: jest.fn(async () => undefined) },
 }))
-function Surface({ pageId = "page" }: { pageId?: string }) {
+type FrameCanvas = ReturnType<typeof useFrameCanvas>
+const VIEWPORT = { width: 800, height: 600, deviceScaleFactor: 1.5, fitToWidth: false }
+let painted: FrameCanvas
+
+function Surface({
+  pageId = "page",
+  sessionId = "viewer",
+}: {
+  pageId?: string
+  sessionId?: string
+}) {
   const canvas = useFrameCanvas()
+  useEffect(() => {
+    painted = canvas
+  }, [canvas])
   return (
-    <LocalBrowserCanvas canvas={canvas} sessionId="viewer" pageId={pageId} ready label="Document" />
+    <LocalBrowserCanvas
+      canvas={canvas}
+      sessionId={sessionId}
+      pageId={pageId}
+      ready
+      label="Document"
+    />
   )
 }
-beforeEach(() => jest.clearAllMocks())
-it("targets native pointer, wheel and key input at the supplied isolated page", async () => {
+
+/** One screencast frame, decoded and drawn. */
+async function paint(sequence: number, { width, height } = VIEWPORT) {
+  const frame = new Uint8Array(25)
+  const header = new DataView(frame.buffer)
+  header.setUint8(0, 1)
+  header.setUint8(1, 1)
+  header.setUint16(2, 24)
+  header.setUint32(4, sequence)
+  header.setUint16(8, width)
+  header.setUint16(10, height)
+  header.setUint32(20, 1)
+  await act(async () => {
+    painted.requestViewport(VIEWPORT)
+    painted.applyViewport(VIEWPORT, { frameSequence: 0 })
+    painted.drawFrame(frame)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  })
+}
+
+const calls = () => jest.mocked(localBrowser.rpc).mock.calls.map(([, payload]) => payload!)
+const click = (canvas: HTMLElement) => {
+  fireEvent.pointerDown(canvas, { button: 0 })
+  fireEvent.mouseDown(canvas, { button: 0, detail: 1 })
+  fireEvent.pointerUp(canvas, { button: 0 })
+}
+
+const originalDecode = globalThis.createImageBitmap
+const drawImage = jest.fn()
+beforeEach(() => {
+  jest.clearAllMocks()
+  globalThis.createImageBitmap = jest
+    .fn()
+    .mockResolvedValue({ width: 1200, height: 900, close: jest.fn() })
+  jest.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ drawImage } as never)
+  jest
+    .spyOn(HTMLCanvasElement.prototype, "getBoundingClientRect")
+    .mockReturnValue(new DOMRect(0, 0, 800, 600))
+})
+afterEach(() => {
+  globalThis.createImageBitmap = originalDecode
+  jest.restoreAllMocks()
+})
+it("targets native pointer, wheel and key input at the page in the picture", async () => {
   render(<Surface />)
+  await paint(3)
   const canvas = screen.getByRole("application", { name: "Document" })
   await act(async () => {
-    fireEvent.pointerDown(canvas, { button: 0 })
-    fireEvent.pointerUp(canvas, { button: 0 })
+    click(canvas)
     fireEvent.wheel(canvas, { deltaY: 20 })
     fireEvent.keyDown(canvas, { key: "a", code: "KeyA" })
     fireEvent.keyUp(canvas, { key: "a", code: "KeyA" })
   })
   expect(
-    jest
-      .mocked(localBrowser.rpc)
-      .mock.calls.map(([, payload]) => [
-        payload?.sessionId,
-        payload?.pageId,
-        (payload?.input as { payload: { type: string } }).payload.type,
-      ])
+    calls().map(({ sessionId, pageId, input }) => {
+      const { payload, frameSequence } = input as {
+        payload: { type: string }
+        frameSequence: number
+      }
+      return [sessionId, pageId, frameSequence, payload.type]
+    })
   ).toEqual([
-    ["viewer", "page", "mousePressed"],
-    ["viewer", "page", "mouseReleased"],
-    ["viewer", "page", "mouseWheel"],
-    ["viewer", "page", "keyDown"],
-    ["viewer", "page", "keyUp"],
+    ["viewer", "page", 3, "mousePressed"],
+    ["viewer", "page", 3, "mouseReleased"],
+    ["viewer", "page", 3, "mouseWheel"],
+    ["viewer", "page", 3, "keyDown"],
+    ["viewer", "page", 3, "keyUp"],
   ])
 })
+
+it("still delivers a click that was waiting when another page came to the front", async () => {
+  const { rerender } = render(<Surface pageId="a" />)
+  await paint(3)
+  const canvas = screen.getByRole("application", { name: "Document" })
+  let answer!: () => void
+  jest
+    .mocked(localBrowser.rpc)
+    .mockImplementationOnce(() => new Promise((resolve) => (answer = () => resolve(undefined))))
+  fireEvent.pointerMove(canvas)
+  click(canvas)
+  rerender(<Surface pageId="b" />)
+  fireEvent.keyDown(canvas, { key: "a", code: "KeyA" })
+  await act(async () => answer())
+  expect(
+    calls().map(({ pageId, input }) => [
+      pageId,
+      (input as { payload: { type: string } }).payload.type,
+    ])
+  ).toEqual([
+    ["a", "mouseMoved"],
+    ["a", "mousePressed"],
+    ["a", "mouseReleased"],
+    ["b", "keyDown"],
+  ])
+})
+
+it("does not report a failure of the session it no longer shows", async () => {
+  const onError = jest.fn()
+  const canvas = {
+    canvasRef: createRef<HTMLCanvasElement>(),
+    pictureRef: { current: { width: 0, height: 0 } },
+    drawFrame: jest.fn(),
+    resetPage: jest.fn(),
+    requestViewport: jest.fn(),
+    applyViewport: jest.fn(),
+  }
+  const surface = (sessionId: string) => (
+    <LocalBrowserCanvas
+      canvas={canvas}
+      sessionId={sessionId}
+      ready
+      label="Document"
+      onError={onError}
+    />
+  )
+  jest.mocked(localBrowser.rpc).mockRejectedValue(new Error("gone"))
+  const { rerender } = render(surface("first"))
+  const element = screen.getByRole("application", { name: "Document" })
+  fireEvent.keyDown(element, { key: "a", code: "KeyA" })
+  rerender(surface("second"))
+  await act(async () => undefined)
+  expect(onError).not.toHaveBeenCalled()
+  await act(async () => void fireEvent.keyDown(element, { key: "a", code: "KeyA" }))
+  expect(onError).toHaveBeenCalledTimes(1)
+  jest.mocked(localBrowser.rpc).mockResolvedValue(undefined)
+})
+
 it("commits IME text once without forwarding composing keystrokes", async () => {
   render(<Surface />)
   const canvas = screen.getByRole("application", { name: "Document" })
@@ -54,101 +173,26 @@ it("commits IME text once without forwarding composing keystrokes", async () => 
     input: { kind: "key", payload: { type: "char", text: "文档" } },
   })
 })
-it("forwards double-click count, modifiers, hover button=none, strips chord text, and prevents context menu", async () => {
+it("accepts frames within 2px fractional-DPR viewport tolerance", async () => {
   render(<Surface />)
-  const canvas = screen.getByRole("application", { name: "Document" })
-  await act(async () => {
-    fireEvent.pointerMove(canvas, { buttons: 0, shiftKey: true })
-    fireEvent.pointerDown(canvas, { button: 0, detail: 2, metaKey: true })
-    fireEvent.pointerUp(canvas, { button: 0, detail: 2, metaKey: true })
-    fireEvent.wheel(canvas, { deltaY: 10, ctrlKey: true })
-    fireEvent.keyDown(canvas, { key: "c", code: "KeyC", metaKey: true })
-  })
-  const payloads = jest
-    .mocked(localBrowser.rpc)
-    .mock.calls.map(
-      ([, payload]) => (payload?.input as { payload: Record<string, unknown> }).payload
-    )
-  expect(payloads[0]).toMatchObject({
-    type: "mouseMoved",
-    button: "none",
-    buttons: 0,
-    modifiers: 8,
-  })
-  expect(payloads[1]).toMatchObject({
-    type: "mousePressed",
-    button: "left",
-    clickCount: 2,
-    modifiers: 4,
-  })
-  expect(payloads[2]).toMatchObject({
-    type: "mouseReleased",
-    button: "left",
-    clickCount: 2,
-    modifiers: 4,
-  })
-  expect(payloads[3]).toMatchObject({ type: "mouseWheel", deltaY: 10, modifiers: 2 })
-  expect(payloads[4]).toEqual({
-    type: "keyDown",
-    key: "c",
-    code: "KeyC",
-    modifiers: 4,
-  })
-  const prevented = !fireEvent.contextMenu(canvas)
-  expect(prevented).toBe(true)
+  await paint(1, { ...VIEWPORT, width: 803, height: 600 })
+  expect(drawImage).not.toHaveBeenCalled()
+  await paint(2, { ...VIEWPORT, width: 801, height: 599 })
+  expect(drawImage).toHaveBeenCalledTimes(1)
 })
 
-it("accepts frames within 2px fractional-DPR viewport tolerance", async () => {
-  const originalDecode = globalThis.createImageBitmap
-  const bitmap = { width: 801, height: 601, close: jest.fn() }
-  globalThis.createImageBitmap = jest.fn().mockResolvedValue(bitmap)
-  const capturedRef = createRef<ReturnType<typeof useFrameCanvas>>()
-  function Harness() {
-    const frameCanvas = useFrameCanvas()
-    useEffect(() => {
-      capturedRef.current = frameCanvas
-    }, [frameCanvas])
-    return (
-      <LocalBrowserCanvas
-        canvas={frameCanvas}
-        sessionId="viewer"
-        pageId="page"
-        ready
-        label="Document"
-      />
-    )
-  }
-  try {
-    render(<Harness />)
-    const captured = capturedRef.current!
-    const canvas = screen.getByRole("application", { name: "Document" }) as HTMLCanvasElement
-    const drawImage = jest.fn()
-    Object.defineProperty(canvas, "getContext", {
-      configurable: true,
-      value: () => ({ drawImage }),
-    })
-    captured.requestViewport({ width: 800, height: 600, deviceScaleFactor: 1.5, fitToWidth: false })
-    captured.applyViewport(
-      { width: 800, height: 600, deviceScaleFactor: 1.5, fitToWidth: false },
-      { frameSequence: 0 }
-    )
-    const frame = new Uint8Array(25)
-    const header = new DataView(frame.buffer)
-    header.setUint8(0, 1)
-    header.setUint8(1, 1)
-    header.setUint16(2, 24)
-    header.setUint32(4, 1)
-    header.setUint16(8, 801)
-    header.setUint16(10, 599)
-    header.setUint32(20, 1)
-    await act(async () => {
-      captured.drawFrame(frame)
-      await new Promise((resolve) => setTimeout(resolve, 0))
-    })
-    expect(drawImage).toHaveBeenCalledWith(bitmap, 0, 0)
-  } finally {
-    globalThis.createImageBitmap = originalDecode
-  }
+it("points at nothing once the page it showed is gone", async () => {
+  render(<Surface />)
+  await paint(3)
+  act(() => painted.resetPage())
+  const canvas = screen.getByRole("application", { name: "Document" })
+  await act(async () => {
+    click(canvas)
+    fireEvent.keyDown(canvas, { key: "a", code: "KeyA" })
+  })
+  expect(calls()).toEqual([
+    { sessionId: "viewer", pageId: "page", input: { kind: "key", payload: expect.anything() } },
+  ])
 })
 
 it("attaches and clears the supplied canvas ref across replacement and unmount", () => {
@@ -156,7 +200,7 @@ it("attaches and clears the supplied canvas ref across replacement and unmount",
   const second = createRef<HTMLCanvasElement>()
   const canvas = {
     canvasRef: first,
-    frameSizeRef: { current: { width: 1, height: 1 } },
+    pictureRef: { current: { width: 0, height: 0 } },
     drawFrame: jest.fn(),
     resetPage: jest.fn(),
     requestViewport: jest.fn(),
@@ -179,50 +223,4 @@ it("attaches and clears the supplied canvas ref across replacement and unmount",
   expect(second.current).toBe(element)
   unmount()
   expect(second.current).toBeNull()
-})
-
-it("handles single-finger touch tap and drag-to-scroll with touch-none class", async () => {
-  render(<Surface />)
-  const canvas = screen.getByRole("application", { name: "Document" })
-  expect(canvas.className).toContain("touch-none")
-
-  // Touch tap (<8px movement) -> mousePressed + mouseReleased
-  await act(async () => {
-    fireEvent.pointerDown(canvas, { pointerId: 1, pointerType: "touch", clientX: 50, clientY: 60 })
-    fireEvent.pointerUp(canvas, { pointerId: 1, pointerType: "touch", clientX: 52, clientY: 61 })
-  })
-  expect(
-    jest
-      .mocked(localBrowser.rpc)
-      .mock.calls.map(
-        ([, payload]) => (payload?.input as { payload: { type: string } }).payload.type
-      )
-  ).toEqual(["mousePressed", "mouseReleased"])
-
-  jest.mocked(localBrowser.rpc).mockClear()
-
-  // Touch drag (>=8px movement) -> mouseWheel only (no stray click on pointerUp)
-  await act(async () => {
-    fireEvent.pointerDown(canvas, {
-      pointerId: 2,
-      pointerType: "touch",
-      clientX: 100,
-      clientY: 200,
-    })
-    fireEvent.pointerMove(canvas, {
-      pointerId: 2,
-      pointerType: "touch",
-      clientX: 100,
-      clientY: 160,
-    })
-    fireEvent.pointerUp(canvas, { pointerId: 2, pointerType: "touch", clientX: 100, clientY: 160 })
-  })
-  expect(localBrowser.rpc).toHaveBeenCalledTimes(1)
-  expect(
-    (
-      jest.mocked(localBrowser.rpc).mock.calls[0][1] as {
-        input: { payload: Record<string, unknown> }
-      }
-    ).input.payload
-  ).toMatchObject({ type: "mouseWheel", deltaX: 0, deltaY: 40 })
 })

@@ -151,6 +151,11 @@
     "replayFailed": "Step {index} failed: {error}",
     "replayNothing": "This flow has no actions to replay",
     "replaySucceeded": "Replayed {count} steps",
+    "replayFirst": "Stop the replay first",
+    "replayStopped": "Replay stopped. Step {index} was not run.",
+    "replayUnconfirmed": "Step {index} was sent, but its result is not known. Check the page before you replay again.",
+    "replayUnsupported": "This browser cannot replay recorded flows",
+    "replayWaiting": "Step {index} left the page waiting for an answer, and the replay ended there. Answer the dialog on the page.",
     "replaying": "Replaying…",
     "save": "Save flow",
     "saved": "Flow saved",
@@ -180,7 +185,8 @@
     },
     "stop": "Stop",
     "stopReplay": "Stop replay",
-    "title": "Record actions"
+    "title": "Record actions",
+    "unsupported": "This browser cannot record actions. Saved flows can still be viewed and exported."
   },
   "remote": {
     "unsupportedOperation": "This Host does not support this action. Update the Host and reconnect.",

@@ -17,6 +17,7 @@ import { isBrowserSelection } from "@/lib/browser/client"
 import { localBrowser } from "@/lib/browser/local-client"
 import type { BrowserSelection } from "@/lib/browser/protocol"
 import type { BrowserAdjustAction } from "@/lib/browser/adjust"
+import type { RecordedTarget } from "@/lib/browser/recording/protocol"
 import { fillCredential } from "@/lib/browser/passwords"
 import {
   credentialFilledEvaluateRefusal,
@@ -212,11 +213,20 @@ export class LocalChromiumEngine implements BrowserEngine, SubmissionGuardedEngi
   ): Promise<{ id: string; decision: string }> {
     return this.op("browser.submission.resolve", { holdId, decision })
   }
-  recordingControl(action: "start" | "resume" | "stop" | "drain"): Promise<unknown> {
-    return this.op("browser.recording.control", { action })
+  recordingControl(
+    action: "start" | "resume" | "stop" | "drain",
+    pageId?: string
+  ): Promise<unknown> {
+    return this.op("browser.recording.control", { action, ...(pageId ? { pageId } : {}) })
   }
-  resolveRecordedTarget(selector: string): Promise<string> {
-    return this.op("browser.recording.ref", { selector })
+  resolveRecordedTarget(
+    selector: string,
+    recorded?: Pick<RecordedTarget, "role" | "name">
+  ): Promise<string> {
+    return this.op("browser.recording.ref", {
+      selector,
+      ...(recorded ? { role: recorded.role, name: recorded.name } : {}),
+    })
   }
   snapshot(options?: SnapshotOptions): Promise<BrowserSnapshot> {
     const { fresh: _fresh, format: _format, diff: _diff, ...rest } = options ?? {}

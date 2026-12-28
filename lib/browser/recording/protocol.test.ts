@@ -11,6 +11,7 @@ import {
   type RecordedFlow,
   type RecordedStep,
   type RecordedTarget,
+  type ScrollStep,
   type SelectStep,
 } from "@/lib/browser/recording/protocol"
 
@@ -59,6 +60,70 @@ describe("appendStep collapse rules", () => {
 
   it("never collapses clicks — two clicks are two real interactions", () => {
     expect(appendStep([click("#submit")], click("#submit"))).toHaveLength(2)
+  })
+})
+
+describe("a double click and the clicks it is made of", () => {
+  const double = (selector: string, over: Partial<RecordedTarget> = {}): RecordedStep => ({
+    act: "double_click",
+    at: 9,
+    target: target(selector, over),
+  })
+
+  it.each([
+    ["in one read", (steps: RecordedStep[]) => appendSteps([], steps)],
+    ["read one by one", (steps: RecordedStep[]) => steps.reduce(appendStep, [] as RecordedStep[])],
+  ])("are one step when they arrive %s", (_name, collect) => {
+    expect(collect([click("#row"), click("#row"), double("#row")])).toEqual([double("#row")])
+  })
+
+  it("leaves an earlier click on the same element alone", () => {
+    const steps = appendSteps(
+      [],
+      [click("#row", 1), click("#row", 2), click("#row", 3), double("#row")]
+    )
+    expect(steps).toEqual([click("#row", 1), double("#row")])
+  })
+
+  it("leaves clicks on other elements alone", () => {
+    const steps = appendSteps([], [click("#other"), click("#row"), double("#row")])
+    expect(steps).toEqual([click("#other"), double("#row")])
+  })
+
+  it("keeps the name the element had before the first click changed it", () => {
+    const steps = appendSteps([], [click("#row"), click("#row"), double("#row", { name: "Open" })])
+    expect(steps).toEqual([double("#row", { name: "Sign in" })])
+  })
+})
+
+describe("scrolling", () => {
+  const scroll = (
+    direction: ScrollStep["direction"],
+    amount: number,
+    selector?: string
+  ): ScrollStep => ({
+    act: "scroll",
+    at: 1,
+    direction,
+    amount,
+    ...(selector ? { target: target(selector) } : {}),
+  })
+
+  it("adds up the pieces of one scroll", () => {
+    expect(appendSteps([], [scroll("down", 80, "#box"), scroll("down", 40, "#box")])).toEqual([
+      scroll("down", 120, "#box"),
+    ])
+    expect(appendSteps([scroll("down", 80)], [scroll("down", 40)])).toEqual([scroll("down", 120)])
+  })
+
+  it("keeps another box and another direction apart", () => {
+    const steps = [
+      scroll("down", 80, "#box"),
+      scroll("down", 80, ":root"),
+      scroll("up", 80, ":root"),
+      scroll("up", 80),
+    ]
+    expect(appendSteps([], steps)).toEqual(steps)
   })
 })
 

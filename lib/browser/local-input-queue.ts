@@ -1,6 +1,6 @@
 /**
- * The user's mouse and keyboard on the local Chromium canvas, delivered to the
- * runtime's `browser.input` one at a time.
+ * The user's mouse and keyboard on a page's canvas, delivered to the runtime
+ * one at a time.
  *
  * Each event is a separate IPC call and loopback request, and those run
  * concurrently: fired independently, a `mouseReleased` could reach Chromium
@@ -14,12 +14,17 @@
  *   scroll at the latest position, so a fast fling scrolls as far, in fewer
  *   round trips.
  *
- * Presses, releases and keys are never merged or dropped.
+ * Presses, releases and keys are never merged or dropped, and nothing is
+ * merged across pages.
  */
 
 export interface LocalBrowserInput {
   kind: "mouse" | "key"
   payload: Record<string, unknown>
+  /** The page it was meant for, when the canvas knew it. */
+  pageId?: string
+  /** The screencast frame on the canvas, which tells the runtime the page. */
+  frameSequence?: number
 }
 
 export interface LocalInputQueue {
@@ -38,6 +43,7 @@ function numeric(value: unknown): number {
 /** `next` folded into the waiting `last`, or null when they must stay apart. */
 function coalesce(last: LocalBrowserInput, next: LocalBrowserInput): LocalBrowserInput | null {
   if (
+    last.pageId !== next.pageId ||
     (last.payload.modifiers ?? 0) !== (next.payload.modifiers ?? 0) ||
     (last.payload.buttons ?? 0) !== (next.payload.buttons ?? 0) ||
     last.payload.button !== next.payload.button
@@ -45,8 +51,9 @@ function coalesce(last: LocalBrowserInput, next: LocalBrowserInput): LocalBrowse
     return null
   if (isMouse(last, "mouseMoved") && isMouse(next, "mouseMoved")) return next
   if (isMouse(last, "mouseWheel") && isMouse(next, "mouseWheel")) {
+    // The scroll goes to the page it began on.
     return {
-      kind: "mouse",
+      ...last,
       payload: {
         ...next.payload,
         deltaX: numeric(last.payload.deltaX) + numeric(next.payload.deltaX),

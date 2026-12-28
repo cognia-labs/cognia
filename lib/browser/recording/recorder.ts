@@ -8,7 +8,7 @@
  *    so this polls the page's buffer on an interval and re-arms on
  *    `browser://loaded` (the page's sessionStorage mirror covers the
  *    same-origin case; this covers cross-origin, where it does not carry over).
- *  - Accumulating across documents into one flow.
+ *  - Accumulating across documents, and across the pages shown, into one flow.
  */
 import { browserClient } from "@/lib/browser/client"
 import {
@@ -47,6 +47,8 @@ export interface RecorderOptions {
   pollMs?: number
   /** Fired whenever the accumulated step list changes, for a live step list. */
   onChange?: (steps: RecordedStep[]) => void
+  /** Fired when the take cannot go on. {@link FlowRecorder.stop} then rejects with the same error. */
+  onFailure?: (error: Error) => void
   /** Host adapter; defaults to the desktop embedded webview. */
   driver?: RecordingDriver
 }
@@ -63,6 +65,10 @@ export class FlowRecorder {
   private draining: Promise<void> | null = null
   private rearming: Promise<void> | null = null
   private stopping: Promise<RecordedFlow | null> | null = null
+  private asserting: Promise<void> | null = null
+  private moving: Promise<void> | null = null
+  /** The page {@link follow} named last. */
+  private shown: { driver: RecordingDriver; url: string | null } | null = null
   private disarming: Promise<void> | null = null
   private starting: Promise<unknown> | null = null
   // A URL notification may arrive before the last click has left the old document.
@@ -73,11 +79,10 @@ export class FlowRecorder {
   private failure: Error | null = null
   /** Orders renderer-minted steps; the page's own `at` counter is per-document. */
   private seq = 0
+  private driver: RecordingDriver
 
-  constructor(private readonly opts: RecorderOptions) {}
-
-  private get driver(): RecordingDriver {
-    return this.opts.driver ?? embeddedRecordingDriver
+  constructor(private readonly opts: RecorderOptions) {
+    this.driver = opts.driver ?? embeddedRecordingDriver
   }
 
   get recording(): boolean {
@@ -91,6 +96,7 @@ export class FlowRecorder {
     this.navigationIndex = null
     this.journalRoutes = []
     this.disarming = null
+    this.asserting = null
     this.failure = null
     const at = this.opts.now()
     this.seq = 0
@@ -116,8 +122,77 @@ export class FlowRecorder {
     this.schedule()
   }
 
+  /**
+   * Record the page that is shown: `driver` reaches it, `url` is its address.
+   * A take goes on when another page comes to the front. The steps of the page
+   * left behind are taken first, and it is told to stop.
+   */
+  follow(driver: RecordingDriver, url: string | null): void {
+    this.shown = { driver, url }
+    if (this.moving) return
+    if (driver === this.driver) {
+      if (!url) return
+      this.noteNavigation(url)
+      void this.noteLoaded()
+    } else if (!this.flow || this.stopping || this.disarming) {
+      this.driver = driver
+    } else {
+      this.moving = this.move(this.flow).finally(() => {
+        this.moving = null
+        this.schedule()
+      })
+    }
+  }
+
+  private async move(take: RecordedFlow): Promise<void> {
+    this.unschedule()
+    while (this.shown && this.shown.driver !== this.driver) {
+      await this.catchUp()
+      if (this.flow !== take || this.disarming || this.failure) break
+      // A page that is already closed needs no stopping.
+      await this.driver.stop().catch(() => undefined)
+      const { driver, url } = this.shown
+      const returned = driver === this.driver
+      this.driver = driver
+      this.navigationIndex = null
+      this.journalRoutes = []
+      if (url && !returned) this.append({ act: "navigate", at: this.seq++, url })
+      if (this.disarming) break
+      try {
+        this.starting = driver.start()
+        await this.starting
+      } catch (error) {
+        this.fail(error)
+        break
+      }
+      // The page may have moved on while recording started.
+      if (this.shown.driver === driver && this.shown.url && this.shown.url !== url)
+        this.append({ act: "navigate", at: this.seq++, url: this.shown.url })
+    }
+    if (this.shown) this.driver = this.shown.driver
+  }
+
+  /** Everything the page has seen so far is in {@link steps} once this resolves. */
+  private async catchUp(): Promise<void> {
+    await this.starting?.catch(() => undefined)
+    await this.rearming
+    await this.draining
+    await this.poll()
+  }
+
+  private append(step: RecordedStep): void {
+    this.steps = appendStep(this.steps, step)
+    this.emit()
+  }
+
+  private unschedule(): void {
+    if (this.timer) clearTimeout(this.timer)
+    this.timer = null
+  }
+
   private schedule() {
     if (!this.flow || this.failure || this.stopping || this.disarming || this.timer) return
+    if (this.moving) return
     this.timer = setTimeout(() => {
       this.timer = null
       void this.poll().then(() => this.schedule())
@@ -184,7 +259,7 @@ export class FlowRecorder {
    * even when an interaction on that route has since been drained.
    */
   noteNavigation(url: string): void {
-    if (!this.flow || this.stopping || this.disarming) return
+    if (!this.flow || this.stopping || this.disarming || this.moving) return
     const reported = this.journalRoutes.indexOf(url)
     if (reported >= 0) {
       this.journalRoutes.splice(0, reported + 1)
@@ -204,7 +279,7 @@ export class FlowRecorder {
    * touches the page's state.
    */
   async noteLoaded(): Promise<void> {
-    if (!this.flow || this.stopping || this.disarming) return
+    if (!this.flow || this.stopping || this.disarming || this.moving) return
     if (this.rearming) return this.rearming
     this.rearming = this.resumeAfterDrain().finally(() => {
       this.rearming = null
@@ -223,11 +298,22 @@ export class FlowRecorder {
     }
   }
 
-  /** Add a human-authored assertion. */
-  addAssertion(text: string): void {
-    if (!this.flow || this.stopping || this.disarming) return
-    this.steps = appendStep(this.steps, { act: "wait_for", at: this.seq++, text })
-    this.emit()
+  /** Add a human-authored assertion, after everything the page has seen so far. */
+  addAssertion(text: string): Promise<void> {
+    if (!this.flow || this.stopping || this.disarming) return Promise.resolve()
+    return (this.asserting = this.assertAfter(this.asserting, this.flow, text))
+  }
+
+  private async assertAfter(
+    earlier: Promise<void> | null,
+    take: RecordedFlow,
+    text: string
+  ): Promise<void> {
+    await earlier
+    await this.moving
+    await this.catchUp()
+    if (this.flow !== take || this.failure) return
+    this.append({ act: "wait_for", at: this.seq++, text })
   }
 
   /** Drop a step the user does not want in the flow. */
@@ -250,8 +336,7 @@ export class FlowRecorder {
   }
 
   private disarm(): Promise<void> {
-    if (this.timer) clearTimeout(this.timer)
-    this.timer = null
+    this.unschedule()
     return (this.disarming ??= this.driver.stop().then(
       () => undefined,
       (error) => this.rememberPermanentFailure(error)
@@ -259,12 +344,10 @@ export class FlowRecorder {
   }
 
   private async finish(take: RecordedFlow): Promise<RecordedFlow | null> {
-    if (this.timer) clearTimeout(this.timer)
-    this.timer = null
-    await this.starting
-    await this.rearming
-    await this.draining
-    await this.poll()
+    this.unschedule()
+    await this.moving
+    await this.asserting
+    await this.catchUp()
     await this.disarm()
     const flow: RecordedFlow = { ...take, steps: this.steps, updatedAt: this.opts.now() }
     this.flow = null
@@ -303,10 +386,14 @@ export class FlowRecorder {
         (code.startsWith("browser_recording_") ||
           code === "browser_human_input_required" ||
           code === "browser_feature_unsupported"))
-    ) {
-      this.failure = error instanceof Error ? error : new Error(String(error))
-      if (this.timer) clearTimeout(this.timer)
-      this.timer = null
-    }
+    )
+      this.fail(error)
+  }
+
+  private fail(error: unknown): void {
+    this.unschedule()
+    if (this.failure) return
+    this.failure = error instanceof Error ? error : new Error(String(error))
+    this.opts.onFailure?.(this.failure)
   }
 }

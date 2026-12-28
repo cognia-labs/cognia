@@ -1,4 +1,9 @@
-import { createLocalInputQueue, type LocalInputQueue } from "./local-input-queue"
+import {
+  createLocalInputQueue,
+  type LocalBrowserInput,
+  type LocalInputQueue,
+} from "./local-input-queue"
+
 export type RemoteBrowserCodec = "jpeg" | "webp" | "h264"
 
 export interface RemoteBrowserFrame {
@@ -61,24 +66,30 @@ export function decodeRemoteBrowserFrame(buffer: ArrayBuffer): RemoteBrowserFram
  * element. Scaling against the element's box instead of the drawn picture sent
  * every click to the wrong spot — off by the letterbox and stretched along the
  * other axis — which on a tall chat rail meant clicking a button hit whatever
- * sat a few hundred pixels away from it. Points in the bars clamp to the edge.
+ * sat a few hundred pixels away from it.
+ *
+ * Null for a point in the bars, where there is no page, unless `clamp` asks for
+ * the nearest pixel: a drag that began on the page goes on outside it.
  */
 export function canvasPointToFrame(
   client: { x: number; y: number },
   box: { left: number; top: number; width: number; height: number },
-  frame: { width: number; height: number }
-): { x: number; y: number } {
-  if (box.width <= 0 || box.height <= 0 || frame.width <= 0 || frame.height <= 0) {
-    return { x: 0, y: 0 }
-  }
+  frame: { width: number; height: number },
+  clamp = false
+): { x: number; y: number } | null {
+  if (box.width <= 0 || box.height <= 0 || frame.width <= 0 || frame.height <= 0) return null
   const scale = Math.min(box.width / frame.width, box.height / frame.height)
   const drawnWidth = frame.width * scale
   const drawnHeight = frame.height * scale
   const left = box.left + (box.width - drawnWidth) / 2
   const top = box.top + (box.height - drawnHeight) / 2
+  const x = (client.x - left) / scale
+  const y = (client.y - top) / scale
+  if (x >= 0 && x < frame.width && y >= 0 && y < frame.height) return { x, y }
+  if (!clamp) return null
   return {
-    x: Math.max(0, Math.min(frame.width, (client.x - left) / scale)),
-    y: Math.max(0, Math.min(frame.height, (client.y - top) / scale)),
+    x: Math.max(0, Math.min(frame.width - 1, x)),
+    y: Math.max(0, Math.min(frame.height - 1, y)),
   }
 }
 
@@ -94,10 +105,6 @@ export function remoteBrowserWebSocketUrl(
   base.hash = ""
   return base.toString()
 }
-
-type BrowserInput =
-  | { kind: "mouse"; payload: Record<string, unknown> }
-  | { kind: "key"; payload: Record<string, unknown> }
 
 export interface RemoteBrowserStreamOptions {
   sessionId: string
@@ -167,7 +174,7 @@ export class RemoteBrowserStream {
     this.sendEnvelope("control.takeover", {})
   }
 
-  sendInput(input: BrowserInput): boolean {
+  sendInput(input: LocalBrowserInput): boolean {
     if (!this.socket || !this.lease || this.lease.controller.kind !== "human") return false
     if (typeof this.socket.readyState === "number" && this.socket.readyState !== 1) return false
     this.queue?.send(input)

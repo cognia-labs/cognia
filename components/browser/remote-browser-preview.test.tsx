@@ -77,7 +77,13 @@ jest.mock("@/hooks/browser/use-selection-to-chat", () => ({
   useSelectionToChat: () => ({ sendScreenshotBytes, sendComment, sendText }),
 }))
 jest.mock("@/components/browser/browser-recorder-panel", () => ({
-  BrowserRecorderPanel: () => <div data-testid="remote-browser-recorder" />,
+  BrowserRecorderPanel: ({ canRecord, canReplay }: { canRecord: boolean; canReplay: boolean }) => (
+    <div
+      data-testid="remote-browser-recorder"
+      data-record={String(canRecord)}
+      data-replay={String(canReplay)}
+    />
+  ),
 }))
 const openExternal = jest.fn().mockResolvedValue(undefined)
 jest.mock("@/lib/tauri/opener", () => ({
@@ -108,7 +114,7 @@ const snapshot = jest.fn().mockResolvedValue({
       role: "button",
       name: "Buy",
       tag: "button",
-      rect: { x: 0, y: 0, width: 1, height: 1 },
+      rect: { x: 40, y: 40, width: 20, height: 20 },
       value: null,
       state: { disabled: false, checked: null, expanded: null },
     },
@@ -125,7 +131,7 @@ const evaluate = jest.fn().mockResolvedValue({
       tagName: "BUTTON",
       id: "buy",
       classes: null,
-      rect: { x: 0, y: 0, width: 1, height: 1 },
+      rect: { x: 40, y: 40, width: 20, height: 20 },
       outerHTML: '<button id="buy">Buy</button>',
       text: "Buy",
       pageUrl: "https://example.com/current",
@@ -260,6 +266,41 @@ beforeEach(() => {
     return Promise.resolve(undefined)
   })
 })
+
+const PICKED = { width: 100, height: 100 }
+
+/** The canvas in `box`, with a frame of the page painted on it. */
+async function paintedCanvas(
+  box = { width: 800, height: 600 },
+  frame = { width: 800, height: 600, sequence: 5 }
+) {
+  const canvas = screen.getByRole("application", { name: "browser.remote.canvas" })
+  jest
+    .spyOn(canvas, "getBoundingClientRect")
+    .mockReturnValue(new DOMRect(0, 0, box.width, box.height))
+  const decode = globalThis.createImageBitmap
+  globalThis.createImageBitmap = jest.fn().mockResolvedValue({ ...frame, close: jest.fn() })
+  try {
+    await act(async () => {
+      streamOptions?.onFrame?.({
+        version: 1,
+        codec: "jpeg",
+        timestamp: 0,
+        jpeg: new Uint8Array([1]),
+        ...frame,
+      })
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+  } finally {
+    globalThis.createImageBitmap = decode
+  }
+  return canvas
+}
+
+function press(canvas: HTMLElement, clientX: number, clientY: number, init: MouseEventInit = {}) {
+  fireEvent.pointerDown(canvas, { buttons: 1, clientX, clientY })
+  fireEvent.mouseDown(canvas, { buttons: 1, detail: 1, clientX, clientY, ...init })
+}
 
 it("navigates one initial request once and keeps the same connection after a page change", async () => {
   const props = {
@@ -546,30 +587,17 @@ it("takes human control before forwarding pointer input", async () => {
   act(() => {
     streamOptions?.onLease?.({ epoch: 3, controller: { kind: "human", id: "device-1" } })
   })
-  const canvas = screen.getByRole("application", { name: "browser.remote.canvas" })
-  Object.defineProperty(canvas, "getBoundingClientRect", {
-    value: () => ({ left: 0, top: 0, width: 800, height: 600 }),
-  })
-  fireEvent(
-    canvas,
-    new MouseEvent("pointerdown", { bubbles: true, clientX: 400, clientY: 300, button: 0 })
-  )
+  const canvas = await paintedCanvas()
+  press(canvas, 400, 300)
   expect(sendInput).toHaveBeenCalledWith({
     kind: "mouse",
     payload: expect.objectContaining({ type: "mousePressed", button: "left" }),
+    pageId: "page-1",
+    frameSequence: 5,
   })
   expect(screen.getByTestId("remote-browser-click-pointer")).toHaveStyle({
     left: "50%",
     top: "50%",
-  })
-
-  fireEvent(
-    canvas,
-    new MouseEvent("pointerdown", { bubbles: true, clientX: -10, clientY: 700, button: 0 })
-  )
-  expect(screen.getByTestId("remote-browser-click-pointer")).toHaveStyle({
-    left: "0%",
-    top: "100%",
   })
 })
 
@@ -660,22 +688,21 @@ it("forwards wheel input while the human owns the remote lease", async () => {
     streamOptions?.onLease?.({ epoch: 3, controller: { kind: "human", id: "device-1" } })
   })
 
-  fireEvent.wheel(screen.getByRole("application", { name: "browser.remote.canvas" }), {
-    deltaX: 4,
-    deltaY: 120,
-  })
+  fireEvent.wheel(await paintedCanvas(), { deltaX: 4, deltaY: 120 })
 
-  expect(sendInput).toHaveBeenCalledWith({
-    kind: "mouse",
-    payload: expect.objectContaining({
-      type: "mouseWheel",
-      deltaX: 4,
-      deltaY: 120,
-      x: expect.any(Number),
-      y: expect.any(Number),
-      modifiers: 0,
-    }),
-  })
+  expect(sendInput).toHaveBeenCalledWith(
+    expect.objectContaining({
+      kind: "mouse",
+      payload: expect.objectContaining({
+        type: "mouseWheel",
+        deltaX: 4,
+        deltaY: 120,
+        x: expect.any(Number),
+        y: expect.any(Number),
+        modifiers: 0,
+      }),
+    })
+  )
 })
 
 it("keeps the address bar synchronized with in-page remote navigation", async () => {
@@ -784,15 +811,9 @@ it("selects a remote element by snapshot ref and sends it through the shared com
   await act(async () => streamOptions?.onState?.("connected"))
 
   fireEvent.click(screen.getByRole("button", { name: "browser.actions.selectElement" }))
-  const canvas = screen.getByRole("application", { name: "browser.remote.canvas" })
-  Object.defineProperty(canvas, "getBoundingClientRect", {
-    value: () => ({ left: 0, top: 0, width: 100, height: 100 }),
-  })
+  const canvas = await paintedCanvas(PICKED, { ...PICKED, sequence: 5 })
   await act(async () => {
-    fireEvent(
-      canvas,
-      new MouseEvent("pointerdown", { bubbles: true, clientX: 50, clientY: 50, button: 0 })
-    )
+    press(canvas, 50, 50)
     await Promise.resolve()
     await Promise.resolve()
   })
@@ -800,10 +821,7 @@ it("selects a remote element by snapshot ref and sends it through the shared com
   expect(snapshot).toHaveBeenCalledWith({ includeText: true })
   expect(evaluate).toHaveBeenCalledWith('window.__cogniaSelectionForRef("e1")')
   expect(screen.getByRole("textbox", { name: "browser.comment.title" })).toBeInTheDocument()
-  expect(sendInput).not.toHaveBeenCalledWith({
-    kind: "mouse",
-    payload: expect.objectContaining({ type: "mousePressed" }),
-  })
+  expect(sendInput).not.toHaveBeenCalled()
 
   fireEvent.change(screen.getByRole("textbox", { name: "browser.comment.title" }), {
     target: { value: "Make this clearer" },
@@ -1097,20 +1115,38 @@ it("carries the same collapsible tools strip as the embedded pane", async () => 
   expect(screen.getByTestId("remote-browser-recorder")).toBeInTheDocument()
 })
 
+it.each([
+  [[], "false", "false"],
+  [["browser_recording_control"], "true", "false"],
+  [["browser_recording_control", "browser_recording_ref"], "true", "true"],
+])("offers of the recorder what the runtime has: %j", async (offered, record, replay) => {
+  const answer = transportCall.getMockImplementation()
+  transportCall.mockImplementation((name: string, ...rest: unknown[]) =>
+    name === "browser_capability"
+      ? Promise.resolve({ capabilities: ["browser"], operations: offered })
+      : answer?.(name, ...rest)
+  )
+  render(
+    <RemoteBrowserPreview
+      chatSessionId="chat-1"
+      workspaceId="workspace-1"
+      createStream={createStream}
+    />
+  )
+  fireEvent.click(await screen.findByTestId("browser-tools-toggle"))
+  const recorder = screen.getByTestId("remote-browser-recorder")
+  await waitFor(() => expect(recorder).toHaveAttribute("data-record", record))
+  expect(recorder).toHaveAttribute("data-replay", replay)
+})
+
 /** Connect, arm select mode, and pick the snapshot's button onto the canvas. */
 async function pickElement() {
   await waitFor(() => expect(streamOptions).not.toBeNull())
   await act(async () => streamOptions?.onState?.("connected"))
   fireEvent.click(screen.getByRole("button", { name: "browser.actions.selectElement" }))
-  const canvas = screen.getByRole("application", { name: "browser.remote.canvas" })
-  Object.defineProperty(canvas, "getBoundingClientRect", {
-    value: () => ({ left: 0, top: 0, width: 100, height: 100 }),
-  })
+  const canvas = await paintedCanvas(PICKED, { ...PICKED, sequence: 5 })
   await act(async () => {
-    fireEvent(
-      canvas,
-      new MouseEvent("pointerdown", { bubbles: true, clientX: 50, clientY: 50, button: 0 })
-    )
+    press(canvas, 50, 50)
     await Promise.resolve()
     await Promise.resolve()
   })
@@ -1213,20 +1249,21 @@ it("maps pointer input through the letterbox to page pixels", async () => {
   act(() => {
     streamOptions?.onLease?.({ epoch: 1, controller: { kind: "human", id: "device-1" } })
   })
-  const canvas = screen.getByRole("application", { name: "browser.remote.canvas" })
-  Object.defineProperty(canvas, "getBoundingClientRect", {
-    value: () => ({ left: 0, top: 0, width: 300, height: 600 }),
-  })
-  // No frame has been drawn in jsdom, so the frame is still the 1×1 seed:
-  // drawn 300×300, centred with 150px bars above and below.
-  fireEvent(
-    canvas,
-    new MouseEvent("pointerdown", { bubbles: true, clientX: 150, clientY: 300, button: 0 })
+  const canvas = await paintedCanvas(
+    { width: 300, height: 600 },
+    { width: 1280, height: 720, sequence: 1 }
   )
-  expect(sendInput).toHaveBeenCalledWith({
-    kind: "mouse",
-    payload: expect.objectContaining({ type: "mousePressed", x: 0.5, y: 0.5 }),
-  })
+  press(canvas, 150, 300)
+  expect(sendInput).toHaveBeenCalledWith(
+    expect.objectContaining({
+      payload: expect.objectContaining({ type: "mousePressed", x: 640, y: 360 }),
+    })
+  )
+  fireEvent.pointerUp(canvas, { clientX: 150, clientY: 300 })
+  sendInput.mockClear()
+  // Above the picture there is no page.
+  press(canvas, 150, 100)
+  expect(sendInput).not.toHaveBeenCalled()
 })
 
 describe("engine switch", () => {
@@ -1310,43 +1347,35 @@ it("preserves double-click count, strips text on shortcut chords, handles IME an
     streamOptions?.onState?.("connected")
     streamOptions?.onLease?.({ epoch: 4, controller: { kind: "human", id: "device-1" } })
   })
-  const canvas = screen.getByRole("application", { name: "browser.remote.canvas" })
-  Object.defineProperty(canvas, "getBoundingClientRect", {
-    value: () => ({ left: 0, top: 0, width: 800, height: 600 }),
-  })
-  fireEvent(
-    canvas,
-    new MouseEvent("pointerdown", {
-      bubbles: true,
-      clientX: 400,
-      clientY: 300,
-      button: 0,
-      detail: 2,
-      shiftKey: true,
+  const canvas = await paintedCanvas()
+  press(canvas, 400, 300, { detail: 2, shiftKey: true })
+  expect(sendInput).toHaveBeenCalledWith(
+    expect.objectContaining({
+      payload: expect.objectContaining({ type: "mousePressed", clickCount: 2, modifiers: 8 }),
     })
   )
-  expect(sendInput).toHaveBeenCalledWith({
-    kind: "mouse",
-    payload: expect.objectContaining({ type: "mousePressed", clickCount: 2, modifiers: 8 }),
-  })
 
   sendInput.mockClear()
   fireEvent.keyDown(canvas, { key: "c", code: "KeyC", ctrlKey: true })
   await waitFor(() =>
-    expect(sendInput).toHaveBeenCalledWith({
-      kind: "key",
-      payload: { type: "keyDown", key: "c", code: "KeyC", modifiers: 2 },
-    })
+    expect(sendInput).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: "key",
+        payload: { type: "keyDown", key: "c", code: "KeyC", modifiers: 2 },
+      })
+    )
   )
 
   sendInput.mockClear()
   fireEvent.compositionStart(canvas)
   fireEvent.compositionEnd(canvas, { data: "你好" })
   await waitFor(() =>
-    expect(sendInput).toHaveBeenCalledWith({
-      kind: "key",
-      payload: { type: "char", text: "你好" },
-    })
+    expect(sendInput).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: "key",
+        payload: { type: "char", text: "你好" },
+      })
+    )
   )
 
   act(() => {
@@ -1408,20 +1437,19 @@ it("supports touch tap/drag scrolling, multi-device viewer badge, clipboard past
   expect(screen.getByTestId("remote-browser-viewers")).toBeInTheDocument()
 
   // Touch drag -> mouseWheel & touch tap -> mousePressed + mouseReleased
-  const canvas = screen.getByRole("application", { name: "browser.remote.canvas" })
+  const canvas = await paintedCanvas()
   expect(canvas.className).toContain("touch-none")
-  Object.defineProperty(canvas, "getBoundingClientRect", {
-    value: () => ({ left: 0, top: 0, width: 800, height: 600 }),
-  })
   sendInput.mockClear()
   fireEvent.pointerDown(canvas, { pointerId: 7, pointerType: "touch", clientX: 200, clientY: 300 })
   fireEvent.pointerMove(canvas, { pointerId: 7, pointerType: "touch", clientX: 200, clientY: 250 })
   fireEvent.pointerUp(canvas, { pointerId: 7, pointerType: "touch", clientX: 200, clientY: 250 })
   await waitFor(() =>
-    expect(sendInput).toHaveBeenCalledWith({
-      kind: "mouse",
-      payload: expect.objectContaining({ type: "mouseWheel", deltaX: 0, deltaY: 50 }),
-    })
+    expect(sendInput).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: "mouse",
+        payload: expect.objectContaining({ type: "mouseWheel", deltaX: 0, deltaY: 50 }),
+      })
+    )
   )
 
   sendInput.mockClear()
@@ -1438,10 +1466,12 @@ it("supports touch tap/drag scrolling, multi-device viewer badge, clipboard past
   sendInput.mockClear()
   fireEvent.click(screen.getByRole("button", { name: "browser.remote.clipboard.paste" }))
   await waitFor(() =>
-    expect(sendInput).toHaveBeenCalledWith({
-      kind: "key",
-      payload: { type: "char", text: "copied from host" },
-    })
+    expect(sendInput).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: "key",
+        payload: { type: "char", text: "copied from host" },
+      })
+    )
   )
 
   // Cloud downloads live update, save to workspace, and delete
@@ -1558,8 +1588,8 @@ it.each(["pointercancel", "lostpointercapture"])(
     render(<RemoteBrowserPreview chatSessionId="a" workspaceId="w" createStream={createStream} />)
     await waitFor(() => expect(connect).toHaveBeenCalled())
     act(() => streamOptions?.onLease?.({ epoch: 1, controller: { kind: "human", id: "a" } }))
-    const canvas = screen.getByRole("application", { name: "browser.remote.canvas" })
-    fireEvent(canvas, new MouseEvent("pointerdown", { bubbles: true, button: 2, buttons: 2 }))
+    const canvas = await paintedCanvas()
+    press(canvas, 10, 10, { button: 2, buttons: 2 })
     fireEvent(canvas, new MouseEvent(type, { bubbles: true, button: 0, buttons: 0 }))
     fireEvent(canvas, new MouseEvent("lostpointercapture", { bubbles: true }))
     expect(sendInput.mock.calls.map(([v]) => [v.payload.type, v.payload.button])).toEqual([

@@ -39,6 +39,7 @@ import {
   normalizeSelectionDrain,
   normalizeSelectionForRef,
 } from "./element-selection.mjs"
+import { keyChord, keyEventPayload, modifierName } from "./keyboard.mjs"
 import { encodeMediaFrame } from "./protocol.mjs"
 import {
   SubmissionGuard,
@@ -53,15 +54,23 @@ const ACT_AT_ACTIONS = new Set(["click", "double_click", "hover"])
 const ACT_AT_BUTTONS = new Set(["left", "middle", "right"])
 
 function normalizeModifiers(raw) {
-  if (!Array.isArray(raw)) return []
-  return raw.map((modifier) => {
-    const value = String(modifier).toLowerCase()
-    if (value === "ctrl" || value === "control") return "Control"
-    if (value === "cmd" || value === "meta") return "Meta"
-    if (value === "alt" || value === "option") return "Alt"
-    if (value === "shift") return "Shift"
-    return String(modifier)
-  })
+  return Array.isArray(raw) ? raw.map(modifierName) : []
+}
+
+/** Scroll one element's content; `:root` is the page. Runs in the page. */
+function scrollElementBy(node, { direction, amount }) {
+  const box =
+    node === node.ownerDocument.documentElement
+      ? (node.ownerDocument.scrollingElement ?? node)
+      : node
+  const horizontal = direction === "left" || direction === "right"
+  const by = direction === "left" || direction === "up" ? -amount : amount
+  box.scrollBy({ [horizontal ? "left" : "top"]: by, behavior: "instant" })
+}
+
+/** The one fixed call a recording makes in its isolated world. */
+function recordingCall(action) {
+  return `typeof __cogniaRecordingControl === "function" ? __cogniaRecordingControl(${JSON.stringify(action)}) : null`
 }
 
 /** `session.create` fields only local mode (ADR-0201) accepts. */
@@ -1908,7 +1917,7 @@ export class RemoteChromiumService {
     })
     page.on("close", () => {
       session.submissions.forgetPage(pageId)
-      void record.recordingCdp?.detach().catch(() => undefined)
+      void record.recordingWorld?.then(({ cdp }) => cdp.detach()).catch(() => undefined)
       // A beforeunload close event means the user already accepted. Do not
       // race that answer by dismissing the same dialog during page teardown.
       if (
@@ -2476,9 +2485,18 @@ export class RemoteChromiumService {
         else if (action === "focus") await element.focus()
         else if (action === "fill") await element.fill(String(args?.text ?? ""), { signal })
         else if (action === "type") await element.type(String(args?.text ?? ""), { signal })
-        else if (action === "select") await element.selectOption(args?.value, { signal })
-        else if (action === "key") await element.press(String(args?.key ?? ""), { signal })
-        else if (action === "scroll") await element.scrollIntoViewIfNeeded({ signal })
+        else if (action === "select") {
+          // Without a value Playwright clears the control.
+          if (args?.value === undefined || args.value === null)
+            throw new RemoteBrowserError("browser_option_invalid", "A value to select is required")
+          await element.selectOption(args.value, { signal })
+        } else if (action === "key") await element.press(keyChord(args?.key), { signal })
+        else if (action === "scroll_by") {
+          const { direction, amount } = args ?? {}
+          if (!["up", "down", "left", "right"].includes(direction) || !Number.isFinite(amount))
+            throw new RemoteBrowserError("browser_option_invalid", "Invalid scroll distance")
+          await element.evaluate(scrollElementBy, { direction, amount })
+        } else if (action === "scroll") await element.scrollIntoViewIfNeeded({ signal })
         else throw new RemoteBrowserError("browser_action_invalid", "Unsupported browser action")
         return { ok: true, error: null, generation }
       } finally {
@@ -2712,7 +2730,7 @@ export class RemoteChromiumService {
         )
       }
       signal.throwIfAborted()
-      await page.keyboard.press(key)
+      await page.keyboard.press(keyChord(key))
       return { ok: true, error: null, generation: record.generation }
     })
   }
@@ -2790,81 +2808,105 @@ export class RemoteChromiumService {
   }
 
   /** Dedicated isolated world: site scripts and shared storage are untrusted. */
+  recordingWorld(session, record) {
+    record.recordingWorld ??= (async () => {
+      const cdp = await session.context.newCDPSession(record.page)
+      const worldName = "cognia-recording"
+      // Execution context → frame. Only the main frame of the moment records.
+      const contexts = new Map()
+      const world = { cdp, worldName, contexts, mainFrameId: null, script: null }
+      cdp.on("Runtime.executionContextCreated", ({ context }) => {
+        if (context.name === worldName) contexts.set(context.id, context.auxData?.frameId)
+      })
+      cdp.on("Runtime.executionContextDestroyed", ({ executionContextId }) => {
+        contexts.delete(executionContextId)
+      })
+      cdp.on("Runtime.executionContextsCleared", () => contexts.clear())
+      cdp.on("Runtime.bindingCalled", ({ name, payload, executionContextId }) => {
+        if (
+          name !== "__cogniaRecordStep" ||
+          !record.recordingActive ||
+          world.mainFrameId === null ||
+          contexts.get(executionContextId) !== world.mainFrameId
+        )
+          return
+        try {
+          const steps = normalizeRecordingSteps(`[${payload}]`)
+          if (record.recordingSteps.length >= 500) throw new Error("Recording step limit reached")
+          record.recordingSteps.push(...steps)
+        } catch {
+          record.recordingError = new RemoteBrowserError(
+            "browser_recording_invalid",
+            "Recording event was invalid or exceeded its limit"
+          )
+        }
+      })
+      await cdp.send("Runtime.enable")
+      await cdp.send("Page.enable")
+      await cdp.send("Runtime.addBinding", {
+        name: "__cogniaRecordStep",
+        executionContextName: worldName,
+      })
+      return world
+    })()
+    return record.recordingWorld
+  }
+
+  /** The page's own helpers, installed in the isolated world. */
+  recordingSource() {
+    return `window.__cogniaIsolatedRecording = true;\n${this.automationCoreScript}\n${this.overlayScript}\n`
+  }
+
+  /**
+   * Arm documents that are still to come, or no longer do. Steps travel to a
+   * host-owned queue, so navigation cannot restore site-authored sessionStorage
+   * or discard the last click before leaving a page.
+   */
+  async armRecordingDocuments(world, armed) {
+    if (armed && !world.script) {
+      world.script = world.cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+        worldName: world.worldName,
+        source: `${this.recordingSource()}${recordingCall("resume")}`,
+      })
+      await world.script
+    } else if (!armed && world.script) {
+      const { identifier } = await world.script
+      world.script = null
+      await world.cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier })
+    }
+  }
+
   async recordingEvaluate(session, record, action) {
     try {
-      if (!record.recordingCdpReady) {
-        record.recordingSteps = []
-        record.recordingContextIds = new Set()
-        record.recordingCdpReady = (async () => {
-          const cdp = await session.context.newCDPSession(record.page)
-          record.recordingCdp = cdp
-          const worldName = "cognia-recording-v1"
-          cdp.on("Runtime.executionContextCreated", ({ context }) => {
-            if (
-              context.name === worldName &&
-              context.auxData?.frameId === record.recordingMainFrameId
-            )
-              record.recordingContextIds.add(context.id)
-          })
-          cdp.on("Runtime.executionContextDestroyed", ({ executionContextId }) => {
-            record.recordingContextIds.delete(executionContextId)
-          })
-          cdp.on("Runtime.executionContextsCleared", () => record.recordingContextIds.clear())
-          cdp.on("Runtime.bindingCalled", ({ name, payload, executionContextId }) => {
-            if (
-              name !== "__cogniaRecordStep" ||
-              !record.recordingActive ||
-              !record.recordingContextIds.has(executionContextId)
-            )
-              return
-            try {
-              const steps = normalizeRecordingSteps(`[${payload}]`)
-              if (record.recordingSteps.length >= 500)
-                throw new Error("Recording step limit reached")
-              record.recordingSteps.push(...steps)
-            } catch {
-              record.recordingError = new RemoteBrowserError(
-                "browser_recording_invalid",
-                "Recording event was invalid or exceeded its limit"
-              )
-            }
-          })
-          await cdp.send("Runtime.enable")
-          await cdp.send("Page.enable")
-          await cdp.send("Runtime.addBinding", {
-            name: "__cogniaRecordStep",
-            executionContextName: worldName,
-          })
-          // The private world is reinstalled for new documents. Steps travel
-          // to a host-owned queue, so navigation cannot restore site-authored
-          // sessionStorage or discard the last click before leaving a page.
-          const source = `window.__cogniaIsolatedRecording = true;\n${this.overlayScript}\nwindow.__cogniaRecordingControl("resume");`
-          await cdp.send("Page.addScriptToEvaluateOnNewDocument", { worldName, source })
-          return { cdp, worldName, source }
-        })()
-      }
-      const { cdp, worldName, source } = await record.recordingCdpReady
+      const world = await this.recordingWorld(session, record)
+      const { cdp, worldName, contexts } = world
+      if (action === "stop") await this.armRecordingDocuments(world, false)
+      else if (action !== "drain") await this.armRecordingDocuments(world, true)
       const { frameTree } = await cdp.send("Page.getFrameTree")
-      record.recordingMainFrameId = frameTree.frame.id
+      const frameId = frameTree.frame.id
+      world.mainFrameId = frameId
+      const evaluate = async (contextId, expression) => {
+        const answer = await cdp.send("Runtime.evaluate", {
+          contextId,
+          expression,
+          returnByValue: true,
+        })
+        if (answer.exceptionDetails) throw new Error("Recording helper unavailable")
+        return answer.result?.value
+      }
+      // The helpers are large and a drain runs several times a second: send them
+      // only to a document that does not have them yet.
+      const installed = [...contexts].findLast(([, frame]) => frame === frameId)?.[0]
+      const known =
+        installed === undefined ? null : await evaluate(installed, recordingCall(action))
+      if (known !== null && known !== undefined) return known
       const { executionContextId } = await cdp.send("Page.createIsolatedWorld", {
-        frameId: frameTree.frame.id,
+        frameId,
         worldName,
         grantUniveralAccess: false,
       })
-      record.recordingContextIds.add(executionContextId)
-      const installed = await cdp.send("Runtime.evaluate", {
-        contextId: executionContextId,
-        expression: source,
-        returnByValue: true,
-      })
-      if (installed.exceptionDetails) throw new Error("Recording helper unavailable")
-      const result = await cdp.send("Runtime.evaluate", {
-        contextId: executionContextId,
-        expression: `window.__cogniaRecordingControl(${JSON.stringify(action)})`,
-        returnByValue: true,
-      })
-      if (result.exceptionDetails) throw new Error("Recording helper unavailable")
-      return result.result?.value
+      contexts.set(executionContextId, frameId)
+      return await evaluate(executionContextId, `${this.recordingSource()}${recordingCall(action)}`)
     } catch (error) {
       // Losing a document during navigation is retriable. All other helper
       // failures invalidate the take instead of saving a partial recording.
@@ -2888,16 +2930,24 @@ export class RemoteChromiumService {
     if (!["start", "resume", "stop", "drain"].includes(action)) {
       throw new RemoteBrowserError("browser_recording_invalid", "Unsupported recording action")
     }
-    this.assertNoPendingDialog(session)
-    const { record } = this.activeRecord(session)
+    const { pageId, record } = this.activeRecord(session)
+    // An open dialog stops the page's scripts, not what they already reported:
+    // the click that opened it is in the queue.
+    const held = record.pendingDialog && (action === "drain" || action === "stop")
+    if (!held) this.assertNoPendingDialog(session, pageId)
     if (action === "start") {
       record.recordingSteps = []
       record.recordingError = null
     }
     if (action === "start" || action === "resume") record.recordingActive = true
-    let raw
+    let raw = "1"
     try {
-      raw = await this.recordingEvaluate(session, record, action)
+      if (!held) raw = await this.recordingEvaluate(session, record, action)
+      else if (action === "stop")
+        // The renderer answers once the dialog is gone.
+        void record.recordingWorld
+          ?.then((world) => this.armRecordingDocuments(world, false))
+          .catch(() => undefined)
     } catch (error) {
       if (action === "start") record.recordingActive = false
       throw error
@@ -2906,7 +2956,8 @@ export class RemoteChromiumService {
     if (record.recordingError) throw record.recordingError
     if (action === "drain") {
       // Evaluation flushes earlier binding events before this response.
-      if (record.recordingCdpReady) return normalizeRecordingSteps(record.recordingSteps.splice(0))
+      if (record.recordingWorld || held)
+        return normalizeRecordingSteps((record.recordingSteps ?? []).splice(0))
       return normalizeRecordingSteps(raw)
     }
     if (raw !== "1")
@@ -2914,11 +2965,23 @@ export class RemoteChromiumService {
     return null
   }
 
-  /** Recorded selectors address the main document; refs keep page/generation affinity. */
-  async resolveRecordedTarget(sessionId, selector) {
+  /**
+   * A recorded element's ref: the one at `selector` if it is still called what
+   * `recorded` says, else the only one that is. Recorded selectors address the
+   * main document; refs keep page/generation affinity.
+   */
+  async resolveRecordedTarget(sessionId, selector, recorded) {
     const session = this.requireSession(sessionId)
     if (typeof selector !== "string" || !selector || selector.length > 4096) {
       throw new RemoteBrowserError("browser_recording_invalid", "Invalid recorded selector")
+    }
+    const target = { selector }
+    for (const key of ["role", "name"]) {
+      const value = recorded?.[key]
+      if (value === undefined) continue
+      if (value !== null && (typeof value !== "string" || value.length > 4096))
+        throw new RemoteBrowserError("browser_recording_invalid", "Invalid recorded target")
+      target[key] = value
     }
     this.assertNoPendingDialog(session)
     return this.scanReferences(session, async (pageId, record, generation, check) => {
@@ -2934,7 +2997,7 @@ export class RemoteChromiumService {
           throw new Error("Recorded-target helper unavailable")
         }
         return descriptor.value(value)
-      }, selector)
+      }, JSON.stringify(target))
       if (nativeRef === "") return ""
       if (typeof nativeRef !== "string" || !/^e\d+$/.test(nativeRef)) {
         throw new RemoteBrowserError("browser_recording_invalid", "Invalid recorded target ref")
@@ -3701,6 +3764,11 @@ export class RemoteChromiumService {
       }
       session.screencastSequence = ++this.frameSequence
       state.sequence = session.screencastSequence
+      const spans = (session.framePages ??= [])
+      if (spans.at(-1)?.pageId !== pageId) {
+        spans.push({ pageId, from: state.sequence })
+        if (spans.length > 32) spans.shift()
+      }
       const pending = {
         sequence: state.sequence,
         cdpSessionId: local && !acknowledged ? event.sessionId : null,
@@ -3925,10 +3993,26 @@ export class RemoteChromiumService {
     return session.screencastTask
   }
 
+  /**
+   * The page a person's input is for: the one in the picture they were looking
+   * at. Another page may have come to the front while the input was on its way.
+   */
+  inputPage(session, { frameSequence, pageId: named }) {
+    const shown =
+      Number.isInteger(frameSequence) && frameSequence <= (session.screencastSequence ?? 0)
+        ? session.framePages?.findLast(({ from }) => from <= frameSequence)
+        : undefined
+    const pageId = shown?.pageId ?? named
+    if (pageId === undefined) return this.activeRecord(session)
+    const record = session.pages.get(pageId)
+    if (!record) throw new RemoteBrowserError("browser_page_not_found", "Page not found")
+    return { pageId, record }
+  }
+
   async dispatchInput(sessionId, input) {
     const session = this.requireSession(sessionId)
-    this.assertNoPendingDialog(session)
-    const { pageId, record } = this.activeRecord(session)
+    const { pageId, record } = this.inputPage(session, input)
+    this.assertNoPendingDialog(session, pageId)
     if (input.kind !== "mouse" && input.kind !== "key") {
       throw new RemoteBrowserError("browser_input_invalid", "Unsupported input kind")
     }
@@ -3942,7 +4026,7 @@ export class RemoteChromiumService {
     } else {
       record.humanTyped = true
       session.humanKeyboardInputPages.add(pageId)
-      await cdp.send("Input.dispatchKeyEvent", input.payload)
+      await cdp.send("Input.dispatchKeyEvent", keyEventPayload(input.payload))
     }
   }
 
