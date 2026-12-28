@@ -141,7 +141,6 @@ async function loadConversationScope(scope: Scope, cache?: SessionListReadCache)
     listRows ?? (await db.sessions.filter((session) => session.platformBinding != null).toArray()),
     scope
   )
-  const ids = sessions.map((session) => session.id).sort()
   const keys = [
     ...new Set(sessions.map((session) => session.platformBinding!.conversationKey)),
   ].sort()
@@ -153,9 +152,7 @@ async function loadConversationScope(scope: Scope, cache?: SessionListReadCache)
   return {
     db,
     sessions,
-    ids,
     keys,
-    stateKey: JSON.stringify(ids),
     overrideKey: JSON.stringify(keys),
     previewKey: legacy.length ? JSON.stringify(legacy) : undefined,
   }
@@ -167,10 +164,16 @@ async function loadOverrides({ db, keys }: ConversationScope) {
   return keys.length ? db.conversationOverrides.where("conversationKey").anyOf(keys).toArray() : []
 }
 
-async function loadStates({ db, ids }: ConversationScope) {
-  if (!ids.length) return []
-  const states = await db.sessionState.bulkGet(ids)
-  return states.filter((state): state is SessionStateRow => state !== undefined)
+/** Every unread count, out of its index: most conversations are read, and a row would be decrypted. */
+async function loadUnread(db: ReturnType<typeof getDb>) {
+  const unread: Pick<SessionStateRow, "sessionId" | "unreadCount">[] = []
+  await db.sessionState
+    .where("unreadCount")
+    .above(0)
+    .eachKey((unreadCount, { primaryKey }) => {
+      unread.push({ sessionId: primaryKey, unreadCount: unreadCount as number })
+    })
+  return unread
 }
 
 async function firstPreviews(db: ReturnType<typeof getDb>, rows: ConversationRowItem[]) {
@@ -191,8 +194,8 @@ async function firstPreviews(db: ReturnType<typeof getDb>, rows: ConversationRow
 /** Read every count, but prioritize preview reads for the first triage page. */
 export async function loadConversationPage(scope: Scope) {
   const source = await loadConversationScope(scope)
-  const [overrides, states] = await Promise.all([loadOverrides(source), loadStates(source)])
-  const rows = buildConversationRows(source.sessions, overrides, states)
+  const [overrides, unread] = await Promise.all([loadOverrides(source), loadUnread(source.db)])
+  const rows = buildConversationRows(source.sessions, overrides, unread)
   if (!source.previewKey) return { db: source.db, rows, remaining: [] }
   const { previews, remaining } = await firstPreviews(source.db, rows)
   return { db: source.db, rows: withPreviews(rows, previews), remaining }
@@ -249,22 +252,23 @@ export function useConversationRows(scope: ConversationRowsScope = {}): Conversa
   const { adapterId, platformKind } = scope
   const [attempt, setAttempt] = useState(0)
   const epoch = useActiveDatabaseEpoch()
-  const request = useMemo(() => {
-    const cache: SessionListReadCache = new WeakMap()
-    return { adapterId, platformKind, activeProjectId, attempt, epoch, cache }
-  }, [adapterId, platformKind, activeProjectId, attempt, epoch])
-  const list = useScopedRead(request, "sessions", () =>
-    loadConversationScope(request, request.cache)
+  const request = useMemo(
+    () => ({ adapterId, platformKind, activeProjectId, attempt, epoch }),
+    [adapterId, platformKind, activeProjectId, attempt, epoch]
   )
+  // Kept across scopes: another platform filter shows the same conversations,
+  // which need not be decrypted again.
+  const [cache] = useState<SessionListReadCache>(() => new WeakMap())
+  const list = useScopedRead(request, "sessions", () => loadConversationScope(request, cache))
   const source = list?.value
   const overrides = useScopedRead(request, source?.overrideKey, () => loadOverrides(source!))
-  const states = useScopedRead(request, source?.stateKey, () => loadStates(source!))
+  const unread = useScopedRead(request, "unread", () => loadUnread(getDb()))
   const joined = useMemo(
     () =>
-      source && overrides?.value && states?.value
-        ? buildConversationRows(source.sessions, overrides.value, states.value)
+      source && overrides?.value && unread?.value
+        ? buildConversationRows(source.sessions, overrides.value, unread.value)
         : undefined,
-    [source, overrides, states]
+    [source, overrides, unread]
   )
   const first = useScopedRead(request, joined ? source?.previewKey : undefined, () =>
     firstPreviews(source!.db, joined!)
@@ -282,7 +286,7 @@ export function useConversationRows(scope: ConversationRowsScope = {}): Conversa
   const retry = useCallback(() => setAttempt((n) => n + 1), [])
   return {
     rows,
-    error: list?.error ?? overrides?.error ?? states?.error ?? first?.error ?? tail?.error ?? null,
+    error: list?.error ?? overrides?.error ?? unread?.error ?? first?.error ?? tail?.error ?? null,
     retry,
   }
 }

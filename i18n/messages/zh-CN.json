@@ -57478,7 +57478,8 @@
         "nextRetry": "下次重试：{time}",
         "quietHoursResume": "约 {minutes} 分钟后恢复",
         "retry": "重试",
-        "retryAria": "重试 {id}"
+        "retryAria": "重试 {id}",
+        "showMore": "显示更多（{shown} / {total}）"
       },
       "outboundTuning": {
         "balanceHelp": "当此机器人的出站限流耗尽时，消息按顺序溢出到下方第一个仍有余量的可用机器人。已转移的消息不会再次转移。",

@@ -5,7 +5,7 @@
 import { act, renderHook, waitFor } from "@testing-library/react"
 import type { ChatSession } from "@cognia/agent-config-types"
 import { getDb } from "@/lib/db/schema"
-import { createDbTestFixture } from "@/lib/db/test-fixture"
+import { countRowsRead, createDbTestFixture } from "@/lib/db/test-fixture"
 import type { ConversationOverrideRow } from "@/lib/db/connector-types"
 import {
   CONVERSATION_PREVIEW_MAX,
@@ -256,6 +256,19 @@ describe("against Dexie", () => {
     hydrate.mockRestore()
   })
 
+  it("takes the unread counts from their index, however many conversations are read", async () => {
+    await seed()
+    const { sessionState } = getDb()
+    await sessionState.bulkPut(
+      Array.from({ length: 30 }, (_, i) => ({ sessionId: `s-${i}`, unreadCount: 0, lastReadAt: 1 }))
+    )
+    const read = await countRowsRead(sessionState, async () => {
+      const rows = await loadConversationRows({})
+      expect(rows.filter((row) => row.unreadCount).map((row) => row.session.id)).toEqual(["legacy"])
+    })
+    expect(read).toBe(0)
+  })
+
   it("applies the scope", async () => {
     await seed()
     const rows = await loadConversationRows({ adapterId: "a2" })
@@ -277,7 +290,7 @@ describe("against Dexie", () => {
     const legacy = () => result.current.rows?.find((row) => row.session.id === "legacy")
     await waitFor(() => expect(legacy()?.lastMessagePreview).toBe("newest legacy"))
     const list = jest.spyOn(db.sessions, "count")
-    const state = jest.spyOn(db.sessionState, "bulkGet")
+    const state = jest.spyOn(db.sessionState, "where")
     const overrides = jest.spyOn(db.conversationOverrides, "where")
     const previews = jest.spyOn(db.messages, "where")
     const table = jest.spyOn(db, "table")
@@ -339,9 +352,9 @@ describe("against Dexie", () => {
 
   it("captures a failed read instead of throwing past the pane boundaries, and retries", async () => {
     await seed()
-    const spy = jest
-      .spyOn(getDb().sessionState, "bulkGet")
-      .mockRejectedValue(new Error("TransactionInactiveError"))
+    const spy = jest.spyOn(getDb().sessionState, "where").mockImplementation(() => {
+      throw new Error("TransactionInactiveError")
+    })
     const { result } = renderHook(() => useConversationRows())
     await waitFor(() => expect(result.current.error?.message).toBe("TransactionInactiveError"))
     expect(result.current.rows).toBeUndefined()

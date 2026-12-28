@@ -35,7 +35,12 @@ import type {
   OutboundJobRow,
   OutboundJobStatus,
 } from "@/lib/db/connector-types"
-import { deleteOutboundJob, retryOutboundJob } from "@/lib/db/outbound-jobs"
+import {
+  deleteOutboundJob,
+  deleteOutboundJobs,
+  listOutboundJobIds,
+  retryOutboundJob,
+} from "@/lib/db/outbound-jobs"
 import { appendAudit } from "@/lib/connectors/audit"
 import { cn } from "@/lib/utils"
 import {
@@ -56,6 +61,9 @@ const ALL_STATUSES: OutboundJobStatus[] = [
 ]
 
 type StatusFilter = OutboundJobStatus | "all"
+
+/** Rows drawn at first, and added by each "show more". */
+const PAGE_SIZE = 50
 
 const STATUS_VARIANT_MAP: Record<
   OutboundJobStatus,
@@ -116,12 +124,6 @@ async function retryAllDeadlettered(ids: string[]) {
   for (const id of ids) {
     await retryJob(id, "deadlettered")
   }
-}
-
-/** Drop every dead-letter row from the active filter scope. */
-async function clearAllDeadlettered(ids: string[]) {
-  if (ids.length === 0) return
-  for (const id of ids) await deleteOutboundJob(id)
 }
 
 /**
@@ -203,6 +205,11 @@ export function OutboundTab({ initialFilter = "all", adapterId }: OutboundTabPro
   const t = useTranslations("settings.connections.outbound")
   const tStatus = useTranslations("inbox.outboundStatus")
   const [filter, setFilter] = useState<StatusFilter>(initialFilter)
+  const [shown, setShown] = useState(PAGE_SIZE)
+  const chooseFilter = (next: StatusFilter) => {
+    setFilter(next)
+    setShown(PAGE_SIZE)
+  }
   // Capture render time once so we don't call Date.now() during render on every re-render
   // (satisfies react-hooks/purity). Jobs with nextAttemptAt in the future show a retry hint.
   const [now] = useState(() => Date.now())
@@ -219,13 +226,19 @@ export function OutboundTab({ initialFilter = "all", adapterId }: OutboundTabPro
     })
   }
 
-  const allJobs = useLiveQuery<OutboundJobRow[]>(
-    () =>
-      typeof window === "undefined"
-        ? Promise.resolve([])
-        : getDb().outboundQueue.orderBy("createdAt").reverse().toArray(),
-    []
-  )
+  const view = `${filter}:${adapterId ?? ""}`
+  const read = useLiveQuery(async () => {
+    if (typeof window === "undefined") return
+    const ids = await listOutboundJobIds({
+      adapterId,
+      status: filter === "all" ? undefined : filter,
+    })
+    // The dead-letter actions cover the whole view, so all of its rows are
+    // read. Any other view reads what it draws.
+    const wanted = filter === "deadlettered" ? ids : ids.slice(0, shown)
+    const rows = await getDb().outboundQueue.bulkGet(wanted)
+    return { view, total: ids.length, jobs: rows.filter((row) => row !== undefined) }
+  }, [view, shown])
 
   // Adapter rows — joined per-job so derive-job-badge can read `muted` /
   // `quietHours` without an extra live query per row.
@@ -257,18 +270,14 @@ export function OutboundTab({ initialFilter = "all", adapterId }: OutboundTabPro
     }
   }
 
-  const canonical = allJobs?.filter((job) => !job.reroutedToJobId)
-  const scoped = !canonical
-    ? []
-    : adapterId
-      ? canonical.filter((j) => j.adapterId === adapterId)
-      : canonical
-  const jobs = filter === "all" ? scoped : scoped.filter((j) => j.status === filter)
-
-  const deadletteredIds = jobs
-    .filter((j) => j.status === "deadlettered" && !j.pendingReceipt && !j.syncedFromHost)
-    .map((j) => j.id)
-  const showBulkRetry = filter === "deadlettered" && deadletteredIds.length > 0
+  // The previous view stays on screen until the chosen one is read, but its
+  // rows are never what a bulk action works on.
+  const jobs = read?.jobs ?? []
+  const deadletteredIds =
+    filter === "deadlettered" && read?.view === view
+      ? jobs.filter((j) => !j.pendingReceipt && !j.syncedFromHost).map((j) => j.id)
+      : []
+  const showBulkRetry = deadletteredIds.length > 0
 
   return (
     <div className="space-y-4">
@@ -277,7 +286,7 @@ export function OutboundTab({ initialFilter = "all", adapterId }: OutboundTabPro
         <Toggle
           size="sm"
           pressed={filter === "all"}
-          onPressedChange={() => setFilter("all")}
+          onPressedChange={() => chooseFilter("all")}
           aria-label={t("filterAllAria")}
         >
           {t("filterAll")}
@@ -289,7 +298,7 @@ export function OutboundTab({ initialFilter = "all", adapterId }: OutboundTabPro
               key={s}
               size="sm"
               pressed={filter === s}
-              onPressedChange={() => setFilter(s)}
+              onPressedChange={() => chooseFilter(s)}
               aria-label={t("filterStatusAria", { status: statusLabel })}
             >
               {statusLabel}
@@ -338,7 +347,7 @@ export function OutboundTab({ initialFilter = "all", adapterId }: OutboundTabPro
                 <AlertDialogFooter>
                   <AlertDialogCancel>{t("bulkRetryCancel")}</AlertDialogCancel>
                   <AlertDialogAction
-                    onClick={() => clearAllDeadlettered(deadletteredIds)}
+                    onClick={() => void deleteOutboundJobs(deadletteredIds)}
                     data-testid="outbound-clear-confirm"
                   >
                     {t("clearAllConfirm")}
@@ -376,8 +385,8 @@ export function OutboundTab({ initialFilter = "all", adapterId }: OutboundTabPro
       </div>
 
       {/* Job list */}
-      {jobs.length === 0 ? (
-        <Card>
+      {!read ? null : jobs.length === 0 ? (
+        <Card data-testid="outbound-empty">
           <CardContent className="py-8 text-center">
             <InboxIcon className="mx-auto mb-3 h-8 w-8 text-muted-foreground" />
             <p className="text-sm text-muted-foreground">{t("empty")}</p>
@@ -385,7 +394,7 @@ export function OutboundTab({ initialFilter = "all", adapterId }: OutboundTabPro
         </Card>
       ) : (
         <div className="space-y-2">
-          {jobs.map((job) => {
+          {jobs.slice(0, shown).map((job) => {
             const derivedBadge = deriveJobBadge({
               job,
               adapter: adapterById.get(job.adapterId) ?? null,
@@ -536,6 +545,16 @@ export function OutboundTab({ initialFilter = "all", adapterId }: OutboundTabPro
               </div>
             )
           })}
+          {read.total > shown && (
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => setShown(shown + PAGE_SIZE)}
+              data-testid="outbound-show-more"
+            >
+              {t("showMore", { shown, total: read.total })}
+            </Button>
+          )}
         </div>
       )}
     </div>

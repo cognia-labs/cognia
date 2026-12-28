@@ -144,7 +144,6 @@ const mockUseLiveQuery = useLiveQuery as jest.MockedFunction<typeof useLiveQuery
 
 import { AdaptersTab } from "./adapters-tab"
 import { defaultPrivateChatPolicy } from "@cognia/plugin-contract/types/connectors/policy"
-import type { OutboundJobRow } from "@/lib/db/connector-types"
 
 const baseAdapter: AdapterInstanceRow = {
   id: "cai_test_1",
@@ -162,23 +161,18 @@ const baseAdapter: AdapterInstanceRow = {
 }
 
 /**
- * `AdaptersTab` calls `useLiveQuery` twice in a fixed order:
- *   1) adapterInstances rows
- *   2) outboundQueue rows
- * (The per-row health hook is mocked, so it does not add to this sequence.)
- * This helper drives each call independently. Modulo by 2 so re-renders
- * re-issue the same sequence.
+ * `AdaptersTab` reads its adapters, and how much each has yet to send. Only
+ * the second read passes a value to use until it has run.
  */
-function setupAdapterQueries(opts: {
+function setupAdapterQueries({
+  adapters,
+  pending,
+}: {
   adapters: AdapterInstanceRow[]
-  jobs?: OutboundJobRow[]
+  pending?: Map<string, number>
 }): void {
-  let i = 0
-  mockUseLiveQuery.mockImplementation(() => {
-    const value = [opts.adapters, opts.jobs ?? []][i % 2]
-    i++
-    return value as unknown as ReturnType<typeof useLiveQuery>
-  })
+  mockUseLiveQuery.mockImplementation(((_query: unknown, _deps: unknown, initial?: unknown) =>
+    initial ? (pending ?? initial) : adapters) as typeof useLiveQuery)
 }
 
 beforeEach(() => {
@@ -377,30 +371,9 @@ describe("AdaptersTab", () => {
   })
 
   it("renders the pending-outbound badge when the adapter has queued jobs", () => {
-    const job: OutboundJobRow = {
-      id: "job-pend",
-      adapterId: baseAdapter.id,
-      conversationKey: "telegram:cai_test_1:1",
-      request: {
-        conversationRef: { platform: "telegram", adapterId: baseAdapter.id },
-        segments: [],
-        metadata: { idempotencyKey: "k" },
-      },
-      status: "pending",
-      attempts: 0,
-      createdAt: 1,
-      nextAttemptAt: 1,
-      idempotencyKey: "k",
-      source: "ai-run",
-    }
-    setupAdapterQueries({
-      adapters: [baseAdapter],
-      jobs: [job, { ...job, id: "job-sending", status: "sending" }],
-    })
+    setupAdapterQueries({ adapters: [baseAdapter], pending: new Map([[baseAdapter.id, 2]]) })
     render(<AdaptersTab />)
-    const badge = screen.getByTestId(`adapter-pending-${baseAdapter.id}`)
-    expect(badge).toBeInTheDocument()
-    expect(badge.textContent).toMatch(/2/)
+    expect(screen.getByTestId(`adapter-pending-${baseAdapter.id}`)).toHaveTextContent(/2/)
   })
 
   it("does not render the pending badge when no jobs are queued", () => {
@@ -462,37 +435,6 @@ describe("AdaptersTab", () => {
     await waitFor(() =>
       expect(screen.queryByText(/configure telegram bot/i)).not.toBeInTheDocument()
     )
-  })
-
-  it("excludes sent/failed/deadlettered jobs from the pending count", () => {
-    const job = (status: OutboundJobRow["status"], id: string): OutboundJobRow => ({
-      id,
-      adapterId: baseAdapter.id,
-      conversationKey: "telegram:cai_test_1:1",
-      request: {
-        conversationRef: { platform: "telegram", adapterId: baseAdapter.id },
-        segments: [],
-        metadata: { idempotencyKey: id },
-      },
-      status,
-      attempts: 0,
-      createdAt: 1,
-      nextAttemptAt: 1,
-      idempotencyKey: id,
-      source: "ai-run",
-    })
-    setupAdapterQueries({
-      adapters: [baseAdapter],
-      jobs: [
-        job("sent", "j1"),
-        job("failed", "j2"),
-        job("deadlettered", "j3"),
-        job("pending", "j4"),
-      ],
-    })
-    render(<AdaptersTab />)
-    const badge = screen.getByTestId(`adapter-pending-${baseAdapter.id}`)
-    expect(badge.textContent).toMatch(/1/)
   })
 
   /**

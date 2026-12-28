@@ -1548,7 +1548,8 @@
     "nextRetry": "Next retry: {time}",
     "quietHoursResume": "Resumes in ~{minutes} min",
     "retry": "Retry",
-    "retryAria": "Retry {id}"
+    "retryAria": "Retry {id}",
+    "showMore": "Show more ({shown} / {total})"
   },
   "outboundTuning": {
     "balanceHelp": "When this bot's outbound rate limit is exhausted, deliveries spill over to the first enabled bot below that still has capacity (in order). A re-routed message is never re-routed a second time.",

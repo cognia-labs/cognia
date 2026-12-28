@@ -10,7 +10,8 @@ import { Card, CardContent } from "@/components/ui/card"
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from "@/components/ui/sheet"
 import { SettingsEmptyState } from "@/components/settings/common/settings-section"
 import { getDb } from "@/lib/db/schema"
-import type { AdapterInstanceRow, OutboundJobRow } from "@/lib/db/connector-types"
+import type { AdapterInstanceRow } from "@/lib/db/connector-types"
+import { countUnsentOutboundJobs } from "@/lib/db/outbound-jobs"
 import {
   isPlatformKind,
   type PlatformKind,
@@ -42,6 +43,8 @@ import { usePlaceNewItem } from "@/hooks/remote-host/use-place-new-item"
 const PLANNED_KINDS: readonly PlatformKind[] = listConnectorMetadata()
   .filter((meta) => meta.status === "planned")
   .map((meta) => meta.type)
+
+const NO_PENDING: Map<string, number> = new Map()
 
 type EditingDialog = {
   /**
@@ -102,22 +105,17 @@ export function AdaptersTab() {
     [pluginConnectors]
   )
 
-  // Per-adapter pending+sending count for the row badge. Reads the
-  // outboundQueue directly so the count is always live (vs. waiting up to
-  // 30 s for the next heartbeat to refresh `pendingOutboundCount`).
-  const outboundJobs = useLiveQuery<OutboundJobRow[]>(
-    () => (typeof window === "undefined" ? Promise.resolve([]) : getDb().outboundQueue.toArray()),
-    []
+  // Per-adapter pending+sending count for the row badge. Counted in the queue
+  // so it is always live (vs. waiting up to 30 s for the next heartbeat to
+  // refresh `pendingOutboundCount`).
+  const pendingByAdapter = useLiveQuery(
+    async () =>
+      typeof window === "undefined"
+        ? NO_PENDING
+        : countUnsentOutboundJobs(await getDb().adapterInstances.toCollection().primaryKeys()),
+    [],
+    NO_PENDING
   )
-  const pendingByAdapter = useMemo(() => {
-    const counts = new Map<string, number>()
-    for (const job of outboundJobs ?? []) {
-      if (job.status === "pending" || job.status === "sending") {
-        counts.set(job.adapterId, (counts.get(job.adapterId) ?? 0) + 1)
-      }
-    }
-    return counts
-  }, [outboundJobs])
 
   // Configured-instance count per platform kind, for the picker badges.
   const configuredCounts = useMemo(() => {

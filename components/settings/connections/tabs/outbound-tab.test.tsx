@@ -2,87 +2,68 @@
  * @jest-environment jsdom
  */
 
-import { render, screen, fireEvent, waitFor } from "@testing-library/react"
+import { render, screen, fireEvent, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
+import type { ComponentProps } from "react"
 import type {
   AdapterInstanceRow,
-  ConnectorAuditRow,
+  ConnectorHeartbeatRow,
   OutboundJobRow,
 } from "@/lib/db/connector-types"
+import { getDb } from "@/lib/db/schema"
+import { countRowsRead, setupDbTestFixture } from "@/lib/db/test-fixture"
 
 // ---------------------------------------------------------------------------
 // Mocks
 // ---------------------------------------------------------------------------
 
-const mockDbDelete = jest.fn().mockResolvedValue(undefined)
-const mockBulkModify = jest.fn().mockResolvedValue(undefined)
-const mockDbGet = jest.fn().mockResolvedValue(undefined)
-const mockRetryOutboundJob = jest.fn().mockResolvedValue({ status: "pending" })
-const mockDeleteOutboundJob = jest.fn().mockResolvedValue(undefined)
-const mockAppendAudit = jest.fn().mockResolvedValue(undefined)
-
-jest.mock("@/lib/db/schema", () => ({
-  getDb: jest.fn(() => ({
-    outboundQueue: {
-      orderBy: jest.fn().mockReturnThis(),
-      reverse: jest.fn().mockReturnThis(),
-      toArray: jest.fn().mockResolvedValue([]),
-      get: mockDbGet,
-      delete: mockDbDelete,
-      where: jest.fn().mockReturnValue({
-        anyOf: jest.fn().mockReturnValue({ modify: mockBulkModify }),
-      }),
-    },
-    adapterInstances: {
-      toArray: jest.fn().mockResolvedValue([]),
-    },
-    connectorAudit: {
-      where: jest.fn().mockReturnValue({
-        above: jest.fn().mockReturnValue({
-          filter: jest.fn().mockReturnValue({ toArray: jest.fn().mockResolvedValue([]) }),
-        }),
-      }),
-    },
-  })),
-}))
+const mockRetryOutboundJob = jest.fn()
+const mockDeleteOutboundJob = jest.fn()
+const mockDeleteOutboundJobs = jest.fn()
+const mockAppendAudit = jest.fn()
 
 jest.mock("@/lib/db/outbound-jobs", () => ({
-  __esModule: true,
-  retryOutboundJob: (...a: unknown[]) => mockRetryOutboundJob(...(a as [string])),
-  deleteOutboundJob: (...a: unknown[]) => mockDeleteOutboundJob(...a),
+  ...jest.requireActual("@/lib/db/outbound-jobs"),
+  retryOutboundJob: (...args: unknown[]) => mockRetryOutboundJob(...args),
+  deleteOutboundJob: (...args: unknown[]) => mockDeleteOutboundJob(...args),
+  deleteOutboundJobs: (...args: unknown[]) => mockDeleteOutboundJobs(...args),
+}))
+
+const mockDownload = jest.fn((_rows: OutboundJobRow[], _format: string) => ({
+  blob: new Blob(),
+  filename: "dlq",
+}))
+jest.mock("@/lib/connectors/dlq-export", () => ({
+  buildDlqDownload: (rows: OutboundJobRow[], format: string) => mockDownload(rows, format),
 }))
 
 jest.mock("@/lib/connectors/audit", () => ({
   __esModule: true,
-  appendAudit: (...a: unknown[]) => mockAppendAudit(...a),
+  appendAudit: (...args: unknown[]) => mockAppendAudit(...args),
 }))
 
-jest.mock("dexie-react-hooks", () => ({
-  useLiveQuery: jest.fn(),
-}))
-
-import { useLiveQuery } from "dexie-react-hooks"
-const mockUseLiveQuery = useLiveQuery as jest.MockedFunction<typeof useLiveQuery>
-
-/**
- * `outbound-tab.tsx` calls `useLiveQuery` three times in a fixed order:
- *   1) outboundQueue rows
- *   2) adapterInstances rows
- *   3) connectorAudit heartbeats
- * Drive each one independently from the test.
- */
-function setupQueries(opts: {
-  jobs: OutboundJobRow[]
-  adapters?: AdapterInstanceRow[]
-  heartbeats?: ConnectorAuditRow[]
-}): void {
-  let i = 0
-  mockUseLiveQuery.mockImplementation(() => {
-    const value = [opts.jobs, opts.adapters ?? [], opts.heartbeats ?? []][i % 3]
-    i++
-    return value as unknown as ReturnType<typeof useLiveQuery>
-  })
+/** Put these rows in the queue, open the tab, and wait for its first read. */
+async function openTab(
+  jobs: OutboundJobRow[],
+  {
+    adapters = [],
+    heartbeats = [],
+    ...props
+  }: {
+    adapters?: AdapterInstanceRow[]
+    heartbeats?: ConnectorHeartbeatRow[]
+  } & ComponentProps<typeof OutboundTab> = {}
+) {
+  const db = getDb()
+  await db.outboundQueue.bulkPut(jobs)
+  await db.adapterInstances.bulkPut(adapters)
+  await db.connectorHeartbeats.bulkPut(heartbeats)
+  render(<OutboundTab {...props} />)
+  await screen.findAllByTestId(jobs.length ? /^outbound-row-/ : "outbound-empty")
 }
+
+const rowIds = () =>
+  screen.queryAllByTestId(/^outbound-row-/).map((row) => row.dataset.testid!.slice(13))
 
 import { OutboundTab } from "./outbound-tab"
 
@@ -142,13 +123,6 @@ const deadletteredJob: OutboundJobRow = {
   source: "ai-run",
 }
 
-const deadletteredJob2: OutboundJobRow = {
-  ...deadletteredJob,
-  id: "job-dead-2",
-  conversationKey: "telegram:a1:00002",
-  idempotencyKey: "idem-dead-2",
-}
-
 function makeAdapter(overrides: Partial<AdapterInstanceRow> = {}): AdapterInstanceRow {
   return {
     id: "a1",
@@ -171,271 +145,229 @@ function heartbeatRow(
   adapterId: string,
   fields: Record<string, unknown>,
   at: number = now - 1000
-): ConnectorAuditRow {
+): ConnectorHeartbeatRow {
   return {
     id: `aud-${adapterId}-${at}`,
     adapterId,
     kind: "adapter.heartbeat",
     at,
     fields,
-  } as ConnectorAuditRow
+  } as ConnectorHeartbeatRow
 }
 
-beforeEach(() => {
+const restoreDb = setupDbTestFixture({ seeded: false })
+
+beforeEach(async () => {
+  await restoreDb()
   jest.clearAllMocks()
-  setupQueries({ jobs: [pendingJob, failedJob, sentJob] })
+  mockRetryOutboundJob.mockResolvedValue({ status: "pending" })
 })
 
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
+const ALL = [pendingJob, failedJob, sentJob]
 
 describe("OutboundTab", () => {
-  it("renders all jobs by default (no filter)", () => {
-    render(<OutboundTab />)
+  it("renders all jobs by default, newest first", async () => {
+    await openTab(ALL)
+    expect(rowIds()).toEqual(["job-pending", "job-sent", "job-failed"])
     expect(screen.getByText("telegram:a1:12345")).toBeInTheDocument()
-    expect(screen.getByText("telegram:a1:99999")).toBeInTheDocument()
-    expect(screen.getByText("discord:a2:77777")).toBeInTheDocument()
   })
 
-  it("shows empty state when no jobs", () => {
-    setupQueries({ jobs: [] })
-    render(<OutboundTab />)
+  it("shows empty state when no jobs", async () => {
+    await openTab([])
     expect(screen.getByText(/no outbound jobs in flight/i)).toBeInTheDocument()
   })
 
-  it("renders status filter chips for all statuses", () => {
-    render(<OutboundTab />)
+  it("renders status filter chips for all statuses", async () => {
+    await openTab(ALL)
     // Labels are reused from the inbox's `inbox.outboundStatus.status.*` namespace
     // (pending→Queued, deadlettered→Dead-lettered, …) instead of the raw enum.
-    const statusLabels = [
+    for (const status of [
       "Queued",
       "Sending",
       "Sent",
       "Failed",
       "Delivery unknown",
       "Dead-lettered",
-    ]
-    for (const s of statusLabels) {
+    ]) {
       expect(
-        screen.getByRole("button", { name: new RegExp(`filter ${s}`, "i") })
+        screen.getByRole("button", { name: new RegExp(`filter ${status}`, "i") })
       ).toBeInTheDocument()
     }
   })
 
-  it("renders translated status badges for each job", () => {
-    render(<OutboundTab />)
+  it("renders translated status badges for each job", async () => {
+    await openTab(ALL)
     // Each translated label appears in both the filter chip and the job badge.
     expect(screen.getAllByText("Queued").length).toBeGreaterThanOrEqual(2)
     expect(screen.getAllByText("Failed").length).toBeGreaterThanOrEqual(2)
     expect(screen.getAllByText("Sent").length).toBeGreaterThanOrEqual(2)
   })
 
-  it("renders Retry button for failed jobs", () => {
-    render(<OutboundTab />)
+  it("offers Retry on failed jobs and Cancel on pending ones only", async () => {
+    await openTab(ALL)
+    expect(screen.getAllByRole("button", { name: /^retry /i })).toHaveLength(1)
     expect(screen.getByRole("button", { name: /retry job-failed/i })).toBeInTheDocument()
-  })
-
-  it("does not render Retry button for pending jobs", () => {
-    render(<OutboundTab />)
-    expect(screen.queryByRole("button", { name: /retry job-pending/i })).not.toBeInTheDocument()
-  })
-
-  it("renders Cancel button for pending jobs", () => {
-    render(<OutboundTab />)
+    expect(screen.getAllByRole("button", { name: /^cancel /i })).toHaveLength(1)
     expect(screen.getByRole("button", { name: /cancel job-pending/i })).toBeInTheDocument()
   })
 
-  it("does not render Cancel button for sent jobs", () => {
-    render(<OutboundTab />)
-    expect(screen.queryByRole("button", { name: /cancel job-sent/i })).not.toBeInTheDocument()
-  })
-
-  it("clicking Retry re-arms a failed job and audits the replay", async () => {
-    mockDbGet.mockResolvedValue({ ...failedJob })
-    mockRetryOutboundJob.mockClear()
-    mockAppendAudit.mockClear()
-    render(<OutboundTab />)
-    fireEvent.click(screen.getByRole("button", { name: /retry job-failed/i }))
-    await waitFor(() => {
-      expect(mockRetryOutboundJob).toHaveBeenCalledWith("job-failed", "failed")
-    })
-    await waitFor(() => {
+  it.each([
+    ["failed", failedJob],
+    ["deadlettered", deadletteredJob],
+  ] as const)("clicking Retry re-arms a %s job and audits the replay", async (status, job) => {
+    await openTab([job])
+    fireEvent.click(screen.getByRole("button", { name: new RegExp(`retry ${job.id}`, "i") }))
+    await waitFor(() =>
       expect(mockAppendAudit).toHaveBeenCalledWith(
         expect.objectContaining({ kind: "outbound.replayed", adapterId: "a1" })
       )
-    })
+    )
+    // Through the helper: it resets the attempts, which a job at its limit needs.
+    expect(mockRetryOutboundJob).toHaveBeenCalledWith(job.id, status)
   })
 
-  it("manual retry of a failed job resets attempts (matches retryOutboundJob)", async () => {
-    // A job already at max attempts would instantly re-dead-letter on the
-    // runner's max-attempts gate if the retry left `attempts` untouched.
-    const maxedJob = { ...failedJob, id: "job-maxed", attempts: 5 }
-    setupQueries({ jobs: [maxedJob] })
-    mockDbGet.mockResolvedValue({ ...maxedJob })
-    mockRetryOutboundJob.mockClear()
-    render(<OutboundTab />)
-    fireEvent.click(screen.getByRole("button", { name: /retry job-maxed/i }))
-    await waitFor(() => {
-      expect(mockRetryOutboundJob).toHaveBeenCalledWith("job-maxed", "failed")
-    })
-  })
-
-  it("clicking Retry on a dead-lettered job routes through retryOutboundJob", async () => {
-    setupQueries({ jobs: [deadletteredJob] })
-    mockDbGet.mockResolvedValue({ ...deadletteredJob })
-    mockRetryOutboundJob.mockClear()
-    mockAppendAudit.mockClear()
-    render(<OutboundTab />)
-    fireEvent.click(screen.getByRole("button", { name: /retry job-dead-1/i }))
-    await waitFor(() => {
-      expect(mockRetryOutboundJob).toHaveBeenCalledWith("job-dead-1", "deadlettered")
-    })
-    await waitFor(() => {
-      expect(mockAppendAudit).toHaveBeenCalledWith(
-        expect.objectContaining({ kind: "outbound.replayed" })
-      )
-    })
-  })
-
-  it("clicking Cancel deletes the job", async () => {
-    render(<OutboundTab />)
+  it("clicking Cancel deletes the job through the helper that records its tombstone", async () => {
+    await openTab(ALL)
     fireEvent.click(screen.getByRole("button", { name: /cancel job-pending/i }))
-    await waitFor(() => {
-      expect(mockDeleteOutboundJob).toHaveBeenCalledWith("job-pending")
-    })
-    // The helper records the sync tombstone; a raw delete would not.
-    expect(mockDbDelete).not.toHaveBeenCalled()
+    await waitFor(() => expect(mockDeleteOutboundJob).toHaveBeenCalledWith("job-pending"))
   })
 
-  it("filters to only pending jobs when 'pending' filter is pressed", async () => {
-    render(<OutboundTab />)
+  it("shows one status when its filter is pressed", async () => {
+    await openTab(ALL)
     fireEvent.click(screen.getByRole("button", { name: /filter queued/i }))
-    await waitFor(() => {
-      expect(screen.getByText("telegram:a1:12345")).toBeInTheDocument()
-      expect(screen.queryByText("telegram:a1:99999")).not.toBeInTheDocument()
-      expect(screen.queryByText("discord:a2:77777")).not.toBeInTheDocument()
+    await waitFor(() => expect(rowIds()).toEqual(["job-pending"]))
+  })
+
+  it("keeps to one connection and leaves out a job another bot took over", async () => {
+    await openTab([...ALL, { ...deadletteredJob, reroutedToJobId: "job-sent" }], {
+      adapterId: "a1",
     })
+    expect(rowIds()).toEqual(["job-pending", "job-failed"])
+  })
+
+  it("reads and draws a long history one page at a time", async () => {
+    const history = Array.from({ length: 120 }, (_, i) => ({
+      ...sentJob,
+      id: `sent-${i}`,
+      createdAt: now - i,
+    }))
+    const read = await countRowsRead(getDb().outboundQueue, () => openTab(history))
+    expect(read).toBe(50)
+    expect(rowIds()).toHaveLength(50)
+
+    fireEvent.click(screen.getByRole("button", { name: "Show more (50 / 120)" }))
+    await waitFor(() => expect(rowIds()).toHaveLength(100))
+    fireEvent.click(screen.getByRole("button", { name: "Show more (100 / 120)" }))
+    await waitFor(() => expect(rowIds()).toHaveLength(120))
+    expect(screen.queryByTestId("outbound-show-more")).not.toBeInTheDocument()
+
+    // Another view starts at its first page.
+    fireEvent.click(screen.getByRole("button", { name: /filter sent/i }))
+    await waitFor(() => expect(rowIds()).toHaveLength(50))
   })
 })
 
 describe("OutboundTab — derived badges (Task 2.2)", () => {
-  it("renders the muted badge when the job's adapter is muted", () => {
-    setupQueries({
-      jobs: [pendingJob],
-      adapters: [makeAdapter({ id: "a1", muted: true })],
-    })
-    render(<OutboundTab />)
-    expect(screen.getByTestId("outbound-derived-paused-muted")).toBeInTheDocument()
+  it("renders the muted badge when the job's adapter is muted", async () => {
+    await openTab([pendingJob], { adapters: [makeAdapter({ id: "a1", muted: true })] })
+    expect(await screen.findByTestId("outbound-derived-paused-muted")).toBeInTheDocument()
   })
 
-  it("renders the circuit-blocked badge when the heartbeat reports breaker open", () => {
-    setupQueries({
-      jobs: [pendingJob],
+  it("renders the circuit-blocked badge when the heartbeat reports breaker open", async () => {
+    await openTab([pendingJob], {
       adapters: [makeAdapter({ id: "a1" })],
       heartbeats: [heartbeatRow("a1", { breakerState: "open" })],
     })
-    render(<OutboundTab />)
-    expect(screen.getByTestId("outbound-derived-circuit-blocked")).toBeInTheDocument()
+    expect(await screen.findByTestId("outbound-derived-circuit-blocked")).toBeInTheDocument()
   })
 
-  it("does not surface paused-* badges on sent jobs", () => {
-    setupQueries({
-      jobs: [sentJob],
+  it("does not surface paused-* badges on sent jobs", async () => {
+    // The pending row shows its badge, so the connection has been read.
+    await openTab([sentJob, { ...pendingJob, adapterId: "a2" }], {
       adapters: [makeAdapter({ id: "a2", muted: true })],
     })
-    render(<OutboundTab />)
-    expect(screen.queryByTestId(/outbound-derived-paused/)).not.toBeInTheDocument()
+    await screen.findByTestId("outbound-derived-paused-muted")
+    expect(
+      within(screen.getByTestId("outbound-row-job-sent")).queryByTestId(/outbound-derived-paused/)
+    ).not.toBeInTheDocument()
   })
 })
 
 describe("OutboundTab — row expand (Task P2.2) + deadletter age (P2.3)", () => {
-  it("hides the detail block by default", () => {
-    setupQueries({ jobs: [failedJob] })
-    render(<OutboundTab />)
-    expect(screen.queryByTestId(`outbound-detail-${failedJob.id}`)).not.toBeInTheDocument()
+  it("shows the last error and idempotency key only while the row is expanded", async () => {
+    await openTab([failedJob])
+    const detail = () => screen.queryByTestId(`outbound-detail-${failedJob.id}`)
+    expect(detail()).not.toBeInTheDocument()
+    fireEvent.click(screen.getByTestId(`outbound-toggle-${failedJob.id}`))
+    expect(detail()).toHaveTextContent(/timeout/i)
+    expect(detail()).toHaveTextContent("idem-2")
+    fireEvent.click(screen.getByTestId(`outbound-toggle-${failedJob.id}`))
+    expect(detail()).not.toBeInTheDocument()
   })
 
-  it("toggles the detail block when the chevron is clicked", async () => {
-    setupQueries({ jobs: [failedJob] })
-    render(<OutboundTab />)
-    fireEvent.click(screen.getByTestId(`outbound-toggle-${failedJob.id}`))
-    await waitFor(() => {
-      expect(screen.getByTestId(`outbound-detail-${failedJob.id}`)).toBeInTheDocument()
-    })
-    fireEvent.click(screen.getByTestId(`outbound-toggle-${failedJob.id}`))
-    await waitFor(() => {
-      expect(screen.queryByTestId(`outbound-detail-${failedJob.id}`)).not.toBeInTheDocument()
-    })
-  })
-
-  it("renders the deadletter age label only for deadlettered jobs", () => {
-    setupQueries({ jobs: [deadletteredJob, failedJob, pendingJob] })
-    render(<OutboundTab />)
-    expect(screen.getByTestId(`outbound-deadletter-age-${deadletteredJob.id}`)).toBeInTheDocument()
-    expect(screen.queryByTestId(`outbound-deadletter-age-${failedJob.id}`)).not.toBeInTheDocument()
-    expect(screen.queryByTestId(`outbound-deadletter-age-${pendingJob.id}`)).not.toBeInTheDocument()
-  })
-
-  it("expand shows the lastError + idempotencyKey when present", async () => {
-    setupQueries({ jobs: [failedJob] })
-    render(<OutboundTab />)
-    fireEvent.click(screen.getByTestId(`outbound-toggle-${failedJob.id}`))
-    const detail = await screen.findByTestId(`outbound-detail-${failedJob.id}`)
-    expect(detail.textContent).toMatch(/timeout/i)
-    expect(detail.textContent).toContain("idem-2")
+  it("renders the deadletter age label only for deadlettered jobs", async () => {
+    await openTab([deadletteredJob, failedJob, pendingJob])
+    expect(
+      screen.getAllByTestId(/^outbound-deadletter-age-/).map((label) => label.dataset.testid)
+    ).toEqual([`outbound-deadletter-age-${deadletteredJob.id}`])
   })
 })
 
-describe("OutboundTab — bulk-retry deadlettered (Task 5.2)", () => {
-  it("clears every dead letter through the atomic deletion and execution lifecycle", async () => {
-    const user = userEvent.setup()
-    setupQueries({ jobs: [deadletteredJob, deadletteredJob2] })
-    render(<OutboundTab />)
-    await user.click(screen.getByRole("button", { name: /filter dead-lettered/i }))
-    await user.click(screen.getByRole("button", { name: /^clear \(/i }))
-    const dialog = await screen.findByRole("alertdialog")
-    expect(dialog).toBeInTheDocument()
-    await user.click(screen.getByRole("button", { name: /^delete all$/i }))
-    await waitFor(() => expect(mockDeleteOutboundJob).toHaveBeenCalledTimes(2))
-    expect(mockDeleteOutboundJob.mock.calls).toEqual([[deadletteredJob.id], [deadletteredJob2.id]])
-  })
-  it("does not show the bulk-retry trigger unless filter is 'deadlettered'", () => {
-    setupQueries({ jobs: [deadletteredJob, deadletteredJob2] })
-    render(<OutboundTab />)
+describe("OutboundTab — bulk actions on dead letters (Task 5.2)", () => {
+  // More than one page, plus two that nothing here may resend or drop.
+  const dead = Array.from({ length: 60 }, (_, i) => ({
+    ...deadletteredJob,
+    id: `dead-${i}`,
+    createdAt: now - i,
+  }))
+  const reviewed: OutboundJobRow = {
+    ...deadletteredJob,
+    id: "reviewed",
+    pendingReceipt: { id: "r", acceptedAt: 1 },
+  }
+  const mirrored: OutboundJobRow = { ...deadletteredJob, id: "mirrored", syncedFromHost: true }
+  const deadIds = dead.map((job) => job.id)
+  const openDead = async () => {
+    await openTab([sentJob, ...dead, reviewed, mirrored])
+    fireEvent.click(screen.getByRole("button", { name: /filter dead-lettered/i }))
+    await screen.findByTestId("outbound-bulk-retry-trigger")
+  }
+
+  it("shows the bulk actions only on the dead-letter view, with the full count", async () => {
+    await openTab([sentJob, ...dead])
     expect(screen.queryByTestId("outbound-bulk-retry-trigger")).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: /filter dead-lettered/i }))
+    expect(await screen.findByTestId("outbound-bulk-retry-trigger")).toHaveTextContent("60")
+    expect(rowIds()).toHaveLength(50)
   })
 
-  it("shows the bulk-retry trigger when filter is 'deadlettered' with jobs present", async () => {
-    setupQueries({ jobs: [deadletteredJob, deadletteredJob2] })
-    render(<OutboundTab />)
-    fireEvent.click(screen.getByRole("button", { name: /filter dead-lettered/i }))
-    await waitFor(() => {
-      expect(screen.getByTestId("outbound-bulk-retry-trigger")).toBeInTheDocument()
-    })
+  it("clears every dead letter, those not on screen too, in one deletion", async () => {
+    const user = userEvent.setup()
+    await openDead()
+    await user.click(screen.getByTestId("outbound-clear-trigger"))
+    await user.click(await screen.findByTestId("outbound-clear-confirm"))
+    await waitFor(() => expect(mockDeleteOutboundJobs).toHaveBeenCalledTimes(1))
+    expect(mockDeleteOutboundJobs).toHaveBeenCalledWith(deadIds)
   })
 
-  it("replays each dead-lettered job via retryOutboundJob on confirmation", async () => {
-    setupQueries({ jobs: [deadletteredJob, deadletteredJob2] })
-    mockDbGet.mockImplementation(async (id: string) => ({ ...deadletteredJob, id }))
-    mockRetryOutboundJob.mockClear()
-    mockAppendAudit.mockClear()
-    render(<OutboundTab />)
-    fireEvent.click(screen.getByRole("button", { name: /filter dead-lettered/i }))
-    await waitFor(() => {
-      expect(screen.getByTestId("outbound-bulk-retry-trigger")).toBeInTheDocument()
-    })
+  it("replays every dead letter and audits each", async () => {
+    await openDead()
     fireEvent.click(screen.getByTestId("outbound-bulk-retry-trigger"))
-    await waitFor(() => {
-      expect(screen.getByTestId("outbound-bulk-retry-confirm")).toBeInTheDocument()
-    })
-    fireEvent.click(screen.getByTestId("outbound-bulk-retry-confirm"))
-    await waitFor(() => {
-      expect(mockRetryOutboundJob).toHaveBeenCalledWith("job-dead-1", "deadlettered")
-      expect(mockRetryOutboundJob).toHaveBeenCalledWith("job-dead-2", "deadlettered")
-    })
-    await waitFor(() => {
-      expect(mockAppendAudit).toHaveBeenCalledTimes(2)
-    })
+    fireEvent.click(await screen.findByTestId("outbound-bulk-retry-confirm"))
+    await waitFor(() => expect(mockAppendAudit).toHaveBeenCalledTimes(60))
+    expect(mockRetryOutboundJob.mock.calls).toEqual(deadIds.map((id) => [id, "deadlettered"]))
+  })
+
+  it("exports the whole view", async () => {
+    URL.createObjectURL = jest.fn(() => "blob:dlq")
+    URL.revokeObjectURL = jest.fn()
+    // jsdom cannot follow the download link.
+    const follow = jest.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {})
+    await openDead()
+    fireEvent.click(screen.getByTestId("outbound-export-csv"))
+    follow.mockRestore()
+    const [rows, format] = mockDownload.mock.calls[0]
+    expect(format).toBe("csv")
+    expect(rows.map((row) => row.id).sort()).toEqual([...deadIds, "mirrored", "reviewed"].sort())
   })
 })
