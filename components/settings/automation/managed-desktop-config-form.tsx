@@ -461,12 +461,7 @@ export function ManagedDesktopConfigForm({
                 </p>
               ) : null}
               {gate === "agentControl" ? (
-                <p
-                  className="text-xs text-muted-foreground"
-                  data-dormant="managed-desktop-agent-delegation"
-                >
-                  {f("agentControlDormant")}
-                </p>
+                <p className="text-xs text-muted-foreground">{f("agentControlHint")}</p>
               ) : null}
             </div>
           )

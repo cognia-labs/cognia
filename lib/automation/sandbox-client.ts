@@ -22,8 +22,8 @@ export interface SandboxDesktopStatus {
   leaseExpiresAt: number | null
   fence: number
   canAcquire: boolean
-  /** Task/agent delegation is dormant until ADR-0233 */
-  agentControlDormant: true
+  /** The Host's configuration does not allow agents to control this desktop. */
+  agentControlDormant: boolean
 }
 export interface SandboxDesktopSession {
   managed: boolean

@@ -52,7 +52,13 @@ import type {
   SandboxFileResult,
 } from "@cognia/plugin-contract/lib/plugin/api/sandbox-api"
 
-export type SandboxConfine = NonNullable<CallContext["sandboxConfine"]>
+/** ADR-0028: what the commands and file calls of one session may reach. */
+export interface SandboxConfine {
+  writable?: string[]
+  readable?: string[]
+  network?: "off" | "on" | "allowlist"
+  networkHosts?: string[]
+}
 
 /** The audit row's provider for the `container` tier. */
 const CONTAINER_AUDIT_PROVIDER = "cognia-sandbox-pool"
@@ -699,11 +705,7 @@ export class SandboxSessionRuntime {
       )
     }
 
-    const result: CallContext = {
-      ...base,
-      ...(record.confine ? { sandboxConfine: record.confine } : {}),
-    }
-    if (record.binding.computerTarget === "local") return result
+    if (record.binding.computerTarget === "local") return { ...base }
 
     if (record.lume) {
       const diagnostic = await (this.deps.getLumeClient?.() ?? lumeClient).diagnose()
@@ -719,7 +721,7 @@ export class SandboxSessionRuntime {
         operationContext(projectLumeResource(current, diagnostic.enabled)),
         "gui"
       )
-      return { ...result, sandboxConnectionId: `lume-binding:${binding.bindingId}` }
+      return { ...base, sandboxConnectionId: `lume-binding:${binding.bindingId}` }
     }
 
     const row = await this.requireConnection(record.binding.connectionId)
@@ -727,7 +729,7 @@ export class SandboxSessionRuntime {
       await requireManagedDesktopDelegation(row, record.sessionId, record.characterId)
     assertSandboxOperationAllowed(operationContext(row), "gui")
     return {
-      ...result,
+      ...base,
       sandboxConnectionId: row.id,
       ...(row.config.provider === "e2b"
         ? {

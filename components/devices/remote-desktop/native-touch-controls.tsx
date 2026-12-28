@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useLayoutEffect, useState } from "react"
+import { useEffect, useImperativeHandle, useLayoutEffect, useState, type RefObject } from "react"
 import {
   KEYSYM,
   MODIFIER_KEYSYM,
@@ -15,7 +15,8 @@ import {
 import type { Point } from "@/lib/automation/types"
 import type { NativeUiAction } from "@/lib/remote-desktop/frames"
 
-type SendInput = (action: NativeUiAction, point: Point | null) => void
+/** `seen` is false for a gesture that began before its picture was on screen. */
+type SendInput = (action: NativeUiAction, point: Point | null, seen?: boolean) => void
 interface Geometry {
   width: number
   height: number
@@ -23,7 +24,10 @@ interface Geometry {
   displayHeight: number
 }
 
-/** Gesture-to-UiAction adapter belongs to the native viewer, not the kit or RFB. */
+/** Gesture-to-UiAction adapter belongs to the native viewer, not the kit or RFB.
+ * A tap waits for a second one to become a double click. Whatever else comes
+ * first ends that wait: the tap may have moved the focus the next input needs.
+ */
 export class NativeTouchAdapter implements TouchSurfaceSink {
   private down: {
     send: SendInput
@@ -40,8 +44,9 @@ export class NativeTouchAdapter implements TouchSurfaceSink {
   private tapSender?: SendInput
   // Trackpad taps synthesize both mouse edges on release. Pin their source
   // when the finger lands, before a newly painted frame can replace it.
-  beginTouch() {
-    this.tapSender = this.send
+  beginTouch(seen = true) {
+    const send = this.send
+    this.tapSender = seen ? send : (action, point) => send(action, point, false)
   }
   constructor(
     private geometry: () => Geometry | null,
@@ -82,8 +87,10 @@ export class NativeTouchAdapter implements TouchSurfaceSink {
       this.down = null
       if (size.width !== from.width || size.height !== from.height) return
       if (Math.hypot(point.x - from.point.x, point.y - from.point.y) > 4) {
+        this.settleTap()
         from.send({ kind: "drag", to: point, opts: { button: from.button } }, from.point)
       } else if (from.button === "right" || from.longPress || Date.now() - from.at >= 500) {
+        this.settleTap()
         from.send({ kind: "click", button: "right", count: 1 }, point)
       } else if (
         this.click &&
@@ -94,25 +101,31 @@ export class NativeTouchAdapter implements TouchSurfaceSink {
         this.click = null
         send({ kind: "click", button: "left", count: 2 }, point)
       } else {
-        this.flushClick()
-        this.click = { send: from.send, point, timer: setTimeout(() => this.flushClick(), 300) }
+        this.settleTap()
+        this.click = { send: from.send, point, timer: setTimeout(this.settleTap, 300) }
       }
     }
   }
   scroll = (at: TouchPoint, dy: number) => {
     const point = this.point(at)
+    this.settleTap()
     if (point) this.send({ kind: "scroll", opts: { dx: 0, dy: Math.round(dy) } }, point)
   }
-  private flushClick() {
+  /** Send a tap that still waits for a second one. */
+  settleTap = () => {
     if (!this.click) return
     const { send, point, timer } = this.click
     clearTimeout(timer)
     this.click = null
     send({ kind: "click", button: "left", count: 1 }, point)
   }
+  /** The press in progress ends without an action; a tap already made stays. */
   cancel = () => {
     this.tapSender = undefined
     this.down = null
+  }
+  discard() {
+    this.cancel()
     this.modifiers.clear()
     if (this.click) clearTimeout(this.click.timer)
     this.click = null
@@ -127,6 +140,7 @@ export class NativeTouchAdapter implements TouchSurfaceSink {
       return
     }
     if (down) return
+    this.settleTap()
     const names: Record<number, string> = {
       [KEYSYM.BackSpace]: "Backspace",
       [KEYSYM.Tab]: "Tab",
@@ -158,6 +172,7 @@ export class NativeTouchAdapter implements TouchSurfaceSink {
   }
   sendText = (text: string, modifiers: readonly Modifier[]) => {
     if (!text) return
+    this.settleTap()
     if (!modifiers.length) {
       this.send({ kind: "typeText", text }, null)
       return
@@ -181,12 +196,18 @@ export function NativeTouchControls({
   height,
   labels,
   input,
+  painted,
+  settleRef,
 }: {
   surface: () => HTMLElement | null
   width: number
   height: number
   labels: TouchLabels
   input: SendInput
+  /** Whether the current picture is on screen yet. */
+  painted: () => boolean
+  /** Lets a viewer put its own keys and text behind a tap that still waits. */
+  settleRef?: RefObject<(() => void) | null>
 }) {
   const [mode, setMode] = useState<TouchInputMode>("trackpad")
   const geometry = () => {
@@ -197,13 +218,14 @@ export function NativeTouchControls({
   useLayoutEffect(() => {
     adapter.update(geometry, input)
   })
-  useEffect(() => () => adapter.cancel(), [adapter])
+  useEffect(() => () => adapter.discard(), [adapter])
+  useImperativeHandle(settleRef, () => adapter.settleTap, [adapter])
   return (
     <>
       <div
         className="contents"
         onPointerDownCapture={(event) => {
-          if (event.isPrimary) adapter.beginTouch()
+          if (event.isPrimary) adapter.beginTouch(painted())
         }}
       >
         <TouchTrackpadLayer canvas={surface} labels={labels} inputMode={mode} sink={adapter} />
@@ -213,9 +235,13 @@ export function NativeTouchControls({
           labels={labels}
           sendKey={adapter.sendKey}
           sendText={adapter.sendText}
-          sendCtrlAltDel={() => input({ kind: "pressKey", chord: "ctrl+alt+Delete" }, null)}
+          sendCtrlAltDel={() => {
+            adapter.settleTap()
+            input({ kind: "pressKey", chord: "ctrl+alt+Delete" }, null)
+          }}
           inputMode={mode}
           onInputModeChange={(next) => {
+            adapter.settleTap()
             adapter.cancel()
             setMode(next)
           }}

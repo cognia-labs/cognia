@@ -1,5 +1,6 @@
 jest.mock("@/lib/automation/lume-client", () => ({ lumeClient: { run: jest.fn() } }))
 import { renderHook, act, waitFor } from "@testing-library/react"
+import { DEFAULT_DOCKER_SANDBOX_IMAGE } from "@/lib/sandbox/docker-adapter"
 import type { SandboxConnectionRow } from "@cognia/plugin-contract/types/sandbox/index"
 
 jest.mock("dexie-react-hooks", () => ({
@@ -131,7 +132,7 @@ test("create writes a docker row with defaults", async () => {
   expect(lastWrite()).toMatchObject({
     name: "home",
     provider: "docker",
-    image: "cognia-cua-desktop:0.3.46-2",
+    image: DEFAULT_DOCKER_SANDBOX_IMAGE,
     host: "127.0.0.1",
     port: 0,
     lastHealthStatus: "unknown",

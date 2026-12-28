@@ -57,7 +57,6 @@ test("session remote target flows through resolve + runtime ref to the executor 
   ).resolves.toEqual({
     surface: "computerUse",
     sandboxConnectionId: "conn-9",
-    sandboxConfine: { writable: ["/workspace"], network: "off" },
   })
 })
 

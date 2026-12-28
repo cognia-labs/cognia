@@ -12,7 +12,7 @@ use crate::cua_sandbox::{
 use async_trait::async_trait;
 use cognia_remote_desktop::{
     audit,
-    control::{ControlError, ControlLeaseCore},
+    control::{ControlError, ControlLeaseCore, FrameProof},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -329,7 +329,9 @@ fn core_frame_error(error: ControlError) -> ManagedDesktopError {
     match error {
         ControlError::ObserverLimit => refused("managed_desktop_control_observer_limit"),
         ControlError::FrameLimit => refused("managed_desktop_control_frame_limit"),
-        ControlError::StaleFrame => refused("managed_desktop_control_stale_frame"),
+        ControlError::StaleFrame | ControlError::Overtaken => {
+            refused("managed_desktop_control_stale_frame")
+        }
         ControlError::LeaseExpired => refused("managed_desktop_control_lease_expired"),
     }
 }
@@ -1306,6 +1308,25 @@ impl ManagedDesktopService {
         self.release_ended_agent_inputs().await;
         outcome
     }
+    /// Whether this agent may use the desktop now. The number changes whenever
+    /// a person takes control or a delegation ends, so what an agent saw under
+    /// another one is no longer good for an action.
+    pub(crate) async fn agent_epoch(
+        &self,
+        id: &str,
+        generation: u64,
+        session: Option<String>,
+        character: Option<String>,
+    ) -> AutomationResult<u64> {
+        self.agent_operation_admission(id, generation, session, character, false)
+            .await
+            .map_err(|error| AutomationError::PermissionDenied { reason: error.code })?;
+        let preempt = self.control_agent_preemption(id).await;
+        if preempt.pending.load(Ordering::SeqCst) {
+            return Err(AutomationError::PreemptedBeforeSend);
+        }
+        Ok(preempt.epoch.load(Ordering::SeqCst))
+    }
     async fn agent_operation_admission(
         &self,
         id: &str,
@@ -1911,43 +1932,57 @@ impl ManagedDesktopService {
             None
         };
         let slot = self.control_slot(id, generation).await;
-        // Input has priority over the stream: a stream capture never queues
-        // control input behind a network screenshot, it skips the tick.
-        let mut c = if stream {
-            slot.try_lock()
-                .map_err(|_| retryable("managed_desktop_frame_busy"))?
-        } else {
-            slot.lock().await
-        };
-        // On a fresh/reconnected client (`c.client.is_none()`), verify the live
-        // remote boundary BEFORE opening a WSS connection with guest/traffic
-        // tokens or decoding untrusted pixels; on steady-state reuse, use the
-        // local pre-check and verify the live boundary once post-capture.
-        let row = if c.client.is_none() {
-            self.control_check(p, id, generation, authority, smoke)
-                .await?
-        } else {
+        let preempt = self.control_agent_preemption(id).await;
+        // Neither the screenshot nor the provider checks hold the desktop: a
+        // person who types, takes over, renews or gives back does not queue
+        // behind them. A stream capture never waits at all, it skips the tick.
+        let busy = || retryable("managed_desktop_frame_busy");
+        let _observing = desktop_session::hold(&preempt.observing, stream)
+            .await
+            .ok_or_else(busy)?;
+        let connected = desktop_session::hold(&slot, stream)
+            .await
+            .ok_or_else(busy)?
+            .client
+            .is_some();
+        // On a fresh/reconnected client, verify the live remote boundary
+        // BEFORE opening a WSS connection with guest/traffic tokens or decoding
+        // untrusted pixels; on steady-state reuse, use the local pre-check and
+        // verify the live boundary once post-capture.
+        let row = if connected {
             self.control_check_local(p, id, generation, authority, smoke)
                 .await?
+        } else {
+            self.control_check(p, id, generation, authority, smoke)
+                .await?
         };
-        c.expire();
-        if human_admission.as_ref().is_some_and(|live| !live())
-            || (human_admission.is_some() && c.lease.is_some())
-        {
-            return Err(refused("managed_desktop_acceptance_human_control"));
-        }
-        let client = self.control_client(&row, &mut c).await?;
-        let (screenshot, pixels) = desktop_session::capture_decoded(&client)
+        let (client, began) = {
+            let mut c = desktop_session::hold(&slot, stream)
+                .await
+                .ok_or_else(busy)?;
+            c.expire();
+            if human_admission.as_ref().is_some_and(|live| !live())
+                || (human_admission.is_some() && c.lease.is_some())
+            {
+                return Err(refused("managed_desktop_acceptance_human_control"));
+            }
+            (self.control_client(&row, &mut c).await?, c.core.revision())
+        };
+        let look = desktop_session::observe(&client)
             .await
             .map_err(control_error)?;
-        if let Err(e) = self
+        let admitted = self
             .control_check(p, id, generation, authority, smoke)
+            .await;
+        let mut c = desktop_session::hold(&slot, stream)
             .await
-        {
+            .ok_or_else(busy)?;
+        if let Err(e) = admitted {
             // A stream capture runs on one viewer's authority while another
             // principal may hold the lease: that viewer losing access drops
             // the pixels and never cancels the controller's lease or proofs.
-            if !stream {
+            // Nor does a check that began under an earlier controller.
+            if !stream && c.core.revision() == began {
                 c.invalidate();
             }
             return Err(e);
@@ -1972,24 +2007,32 @@ impl ManagedDesktopService {
         } else {
             p.principal_id.clone()
         };
-        let proof = c
-            .core
-            .register_frame(
-                &proof_principal,
-                now,
-                row.desktop.deadline_at,
-                screenshot.width,
-                screenshot.height,
-            )
-            .map_err(core_frame_error)?;
+        let proof = match c.core.register_frame(
+            &proof_principal,
+            now,
+            row.desktop.deadline_at,
+            look.shown,
+            began,
+        ) {
+            Ok(proof) => proof,
+            Err(ControlError::Overtaken) if stream => return Err(busy()),
+            // The picture is real and worth showing. An input that names it is
+            // refused like one that names an expired frame.
+            Err(ControlError::Overtaken) => FrameProof {
+                frame_id: Uuid::new_v4().to_string(),
+                fence: c.core.fence,
+                expires_at: now.saturating_add(FRAME_MS),
+            },
+            Err(error) => return Err(core_frame_error(error)),
+        };
         Ok((
             ManagedControlFrame {
                 frame_id: proof.frame_id,
                 fence: proof.fence,
                 expires_at: proof.expires_at,
-                screenshot,
+                screenshot: look.screenshot,
             },
-            pixels,
+            look.image,
         ))
     }
     pub async fn control_acquire(
@@ -2230,13 +2273,14 @@ impl ManagedDesktopService {
         let frame = control
             .core
             .frame(&p.principal_id, input.frame_id, input.fence)
-            .map_err(|_| refused("managed_desktop_control_stale_frame"))?;
+            .map_err(core_frame_error)?;
+        let (width, height) = frame.shown.dimensions();
         if let Some(point) = input.point {
-            desktop_session::validate_point(point, frame.width, frame.height)
+            desktop_session::validate_point(point, width, height)
                 .map_err(|_| refused("managed_desktop_control_input_limit"))?;
         }
         if let UiAction::Drag { to, .. } = &input.action {
-            desktop_session::validate_point(*to, frame.width, frame.height)
+            desktop_session::validate_point(*to, width, height)
                 .map_err(|_| refused("managed_desktop_control_input_limit"))?;
         }
         desktop_session::validate_action(input.point, &input.action)
@@ -2290,20 +2334,17 @@ impl ManagedDesktopService {
             return Err(e);
         }
         c.require_lease(p, token, fence)?;
-        let f = c
-            .frames
-            .get(&p.principal_id)
-            .and_then(|frames| {
-                frames
-                    .iter()
-                    .find(|f| f.id == frame_id && f.fence == fence && Instant::now() < f.deadline)
-            })
-            .ok_or_else(|| refused("managed_desktop_control_stale_frame"))?;
+        let frame = c
+            .core
+            .frame(&p.principal_id, frame_id, fence)
+            .map_err(core_frame_error)?
+            .clone();
+        let (width, height) = frame.shown.dimensions();
         if let Some(point) = point {
-            desktop_session::validate_point(point, f.width, f.height).map_err(control_error)?;
+            desktop_session::validate_point(point, width, height).map_err(control_error)?;
         }
         if let UiAction::Drag { to, opts } = &action {
-            desktop_session::validate_point(*to, f.width, f.height).map_err(control_error)?;
+            desktop_session::validate_point(*to, width, height).map_err(control_error)?;
             if opts.duration_ms.unwrap_or(150) > 2_000 || opts.steps.unwrap_or(12) > 60 {
                 return Err(refused("managed_desktop_control_input_limit"));
             }
@@ -2324,13 +2365,17 @@ impl ManagedDesktopService {
             .as_ref()
             .ok_or_else(|| refused("managed_desktop_control_lease_expired"))?
             .deadline
-            .min(f.deadline);
-        let observed_size = (f.width, f.height);
-        let current = desktop_session::capture(&client)
+            .min(frame.deadline);
+        let current = desktop_session::observe(&client)
             .await
-            .map_err(control_error)?;
-        if (current.width, current.height) != observed_size || Instant::now() >= deadline {
-            c.frames.clear();
+            .map_err(control_error)?
+            .shown;
+        if current.dimensions() != (width, height) || Instant::now() >= deadline {
+            c.core.discard_frames();
+            return Err(refused("managed_desktop_control_stale_frame"));
+        }
+        let aimed = desktop_session::aimed_points(point, &action);
+        if !c.core.still_aims(&p.principal_id, &frame, &current, &aimed) {
             return Err(refused("managed_desktop_control_stale_frame"));
         }
         if let Err(error) = self
@@ -2343,7 +2388,7 @@ impl ManagedDesktopService {
             return Err(error);
         }
         c.require_lease(p, token, fence)?;
-        c.frames.clear(); // A coordinate frame is single-use even on uncertainty.
+        c.core.discard_frames(); // A coordinate frame is single-use even on uncertainty.
         self.transaction(|s, _| {
             s.control_quarantines.insert(id.into());
             Ok(())
@@ -3849,8 +3894,9 @@ mod tests {
                 id: "frame".into(),
                 fence: lease.fence,
                 deadline: Instant::now() + Duration::from_secs(5),
-                width: 100,
-                height: 80,
+                shown: Arc::new(cognia_remote_desktop::sketch::FrameSketch::new(
+                    1, 1, 3, &[0; 3],
+                )),
             }],
         );
         c.invalidate();
@@ -3959,6 +4005,99 @@ mod tests {
             .capture_frame_inner(p, &row.id, row.generation, &authority, true, true)
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_target_that_changed_after_the_look_gets_no_click_and_control_stays() {
+        use crate::cua_sandbox::desktop_session::testing::{drawn_guest, screen};
+        let f = wire_fixture().await;
+        let (service, p, row) = (&f.domain.service, &f.domain.p, &f.row);
+        let authority = Authority(Arc::new(AtomicBool::new(true)));
+        // Shot 0 proves readiness, 1 is the look, 2 the check before the click.
+        let (client, guest) = drawn_guest(|shot| {
+            let color = if shot < 2 { [0, 30, 210] } else { [210, 20, 0] };
+            screen(100, 80, &[((0, 16, 60, 28), color)])
+        });
+        let slot = service.control_slot(&row.id, row.generation).await;
+        slot.lock().await.client = Some(client);
+        let lease = service
+            .control_acquire_inner(p, &row.id, row.generation, true, &authority, true)
+            .await
+            .unwrap();
+        let click = |frame_id: String| {
+            let (lease, authority) = (&lease, &authority);
+            async move {
+                let input = ManagedControlInput {
+                    token: &lease.token,
+                    fence: lease.fence,
+                    frame_id: &frame_id,
+                    point: Some(Point { x: 20, y: 30 }),
+                    action: UiAction::Click {
+                        button: None,
+                        count: None,
+                    },
+                };
+                service
+                    .control_input_inner(p, &row.id, row.generation, input, authority, true)
+                    .await
+            }
+        };
+        let look = || service.control_frame_inner(p, &row.id, row.generation, &authority, true);
+        let refusal = click(look().await.unwrap().frame_id).await.unwrap_err();
+        assert_eq!(refusal.code, "managed_desktop_control_stale_frame");
+        assert!(guest.sent().is_empty());
+        // The person sees the new picture and clicks what is there now.
+        click(look().await.unwrap().frame_id).await.unwrap();
+        assert_eq!(guest.sent(), ["left_click"]);
+        assert_eq!(guest.shots(), 5);
+    }
+
+    #[tokio::test]
+    async fn renewal_and_release_do_not_wait_for_an_observers_screenshot() {
+        let f = wire_fixture().await;
+        let (p, row) = (&f.domain.p, &f.row);
+        let service = &f.domain.service;
+        let authority = Authority(Arc::new(AtomicBool::new(true)));
+        for stream in [true, false] {
+            let lease = service
+                .control_acquire_inner(p, &row.id, row.generation, true, &authority, true)
+                .await
+                .unwrap();
+            f.pause_frame.store(true, Ordering::SeqCst);
+            let look =
+                service.capture_frame_inner(p, &row.id, row.generation, &authority, true, stream);
+            let person = async {
+                f.frame_started.notified().await;
+                let (token, fence) = (&lease.token, lease.fence);
+                let held = ManagedControlLeaseRef { token, fence };
+                let prompt = async {
+                    service
+                        .control_renew_inner(p, &row.id, row.generation, held, &authority, true)
+                        .await?;
+                    service
+                        .native_control_release(p, &row.id, row.generation, token, fence)
+                        .await
+                };
+                let done = tokio::time::timeout(Duration::from_secs(2), prompt).await;
+                f.pause_frame.store(false, Ordering::SeqCst);
+                f.frame_continue.notify_one();
+                done.expect("queued behind a screenshot").unwrap();
+            };
+            let (look, ()) = tokio::join!(look, person);
+            match look {
+                Err(error) => {
+                    assert!(stream);
+                    assert_eq!(error.code, "managed_desktop_frame_busy");
+                }
+                // Shown to whoever asked, but no input can name it.
+                Ok((frame, _)) => {
+                    assert!(!stream);
+                    assert_eq!(frame.screenshot.width, 20);
+                }
+            }
+            let slot = service.control_slot(&row.id, row.generation).await;
+            assert!(slot.lock().await.frames.is_empty());
+        }
     }
 
     #[tokio::test]
@@ -4256,7 +4395,7 @@ impl ManagedDesktopService {
             .deliver_workspace_operation(&row, request, live, false)
             .await;
         if result.is_ok() {
-            c.frames.clear();
+            c.core.discard_frames();
         }
         result
     }
@@ -4339,7 +4478,7 @@ impl ManagedDesktopService {
             let _active = AgentOperationStatus::begin(c.agent_active.clone());
             c.publish();
             let result = work(row, live).await;
-            c.frames.clear();
+            c.core.discard_frames();
             result
         }
         .await;
@@ -5273,6 +5412,67 @@ mod workspace_tests {
             .await
             .unwrap();
         assert_eq!(f.service.state.lock().await.operation_bytes[&next.id], 1);
+    }
+    #[tokio::test]
+    async fn an_agent_looks_at_and_acts_on_its_managed_desktop_like_on_a_sandbox() {
+        use crate::automation::{cua_route::with_agent_identity, types::AutomationError};
+        use crate::cua_sandbox::{
+            desktop_session::testing::{drawn_guest, look, pixel_action, screen},
+            registry::{install_for_test, CuaSandboxRegistry},
+        };
+        let (f, row) = fixture().await;
+        let service = Arc::new(f.service.clone());
+        let _installed = install_for_test(&service).await;
+        let replaced = Arc::new(AtomicBool::new(false));
+        let shown = replaced.clone();
+        let (client, guest) = drawn_guest(move |_| {
+            let color = if shown.load(Ordering::SeqCst) {
+                [210, 20, 0]
+            } else {
+                [0, 30, 210]
+            };
+            screen(100, 80, &[((0, 16, 60, 28), color)])
+        });
+        let slot = f.service.control_slot(&row.id, row.generation).await;
+        slot.lock().await.client = Some(client);
+        let id = format!("managed:{}:{}", row.id, row.generation);
+        let registry = CuaSandboxRegistry::default();
+        let agent = Some("session".to_owned());
+        with_agent_identity(agent, None, async {
+            let act = |request| registry.remote_perform_action(&id, request, "turn");
+            assert!(look(&registry, &id).await.is_err(), "not delegated yet");
+            let grant = delegate(&f, &row).await;
+
+            let click = pixel_action(&look(&registry, &id).await.unwrap());
+            act(click.clone()).await.unwrap();
+            assert_eq!(guest.sent(), ["left_click"]);
+            assert!(act(click).await.is_err(), "a look allows one action");
+
+            let click = pixel_action(&look(&registry, &id).await.unwrap());
+            replaced.store(true, Ordering::SeqCst);
+            let changed = act(click).await;
+            assert!(
+                matches!(changed, Err(AutomationError::StaleElement)),
+                "{changed:?}"
+            );
+
+            let click = pixel_action(&look(&registry, &id).await.unwrap());
+            let preempt = f.service.control_agent_preemption(&row.id).await;
+            drop(desktop_session::PendingTakeover::begin(preempt).unwrap());
+            assert!(
+                act(click).await.is_err(),
+                "a person had the desktop meanwhile"
+            );
+
+            look(&registry, &id).await.unwrap();
+            f.service
+                .delegation_revoke(&f.p, &grant.id, grant.revision, &authority())
+                .await
+                .unwrap();
+            assert!(look(&registry, &id).await.is_err(), "the delegation ended");
+        })
+        .await;
+        assert_eq!(guest.sent(), ["left_click"]);
     }
     #[tokio::test]
     async fn delegated_operations_refuse_wrong_grantee_stale_generation_human_and_disabled_switch()

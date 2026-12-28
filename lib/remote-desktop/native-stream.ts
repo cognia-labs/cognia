@@ -1,5 +1,10 @@
 /** Native observation reconnects automatically. Explicit control never reconnects
  * and each input consumes exactly one proof.
+ *
+ * One controller's clicks, keys and text are one ordered sequence. With Host
+ * receipts the next one goes out only after the one before it was carried out,
+ * and a click, key or text that was not holds back everything typed after it:
+ * it could land in the field the user meant to leave.
  */
 import {
   closeRemoteDesktopSession,
@@ -10,7 +15,9 @@ import {
 } from "./host-client"
 import {
   encodeNativeInput,
+  MAX_TYPED_TEXT_BYTES,
   NativeFrameDecoder,
+  typedTextBytes,
   type NativeFrame,
   type NativeInputResult,
   type NativeControlInput,
@@ -20,22 +27,39 @@ import {
   type RemoteDesktopRawChannel,
   type RemoteDesktopStream,
 } from "./stream"
+import { placesFocus, repeatsClick } from "./pointer"
 import type { RemoteDesktopHostRef } from "./types"
 
+/** Also how long an open connection may go without its first picture. */
 export const NATIVE_OPEN_TIMEOUT_MS = 15_000
+const RECEIPT_TIMEOUT_MS = 15_000
+const MAX_QUEUED_INPUTS = 32
 export const NATIVE_RECONNECT_MS = [500, 1000, 2000, 4000, 8000] as const
 /** Every yielded value includes the current JPEG, including header-only ticks.
  * Compare jpeg identity to avoid decoding unchanged pixels; always update proof.
  */
 export interface NativeFrameStream extends AsyncIterable<NativeFrame> {
   close(): void
-  input(input: Omit<NativeControlInput, "frameId">, observed?: NativeFrame): void
+  input(input: SequencedInput, observed?: NativeFrame): void
+  /** The user saw the hold and goes on typing where the focus is now. */
+  resumeTyping(): void
+}
+type SequencedInput = Omit<NativeControlInput, "frameId">
+/** The input that was not carried out, and how many after it were not sent. */
+export interface NativeInputHold {
+  sequence: number
+  status: Exclude<NativeInputResult["status"], "accepted">
+  dropped: number
 }
 export interface NativeFrameStreamOptions {
   signal?: AbortSignal
   onInputResult?: (result: NativeInputResult) => void
-  /** Queued actions that never reached the Host when control ended. */
+  /** Actions that never reached the Host when control ended. */
   onUnsentInputs?: (count: number) => void
+  /** Typing is held back, or `null` once it may go on. */
+  onHold?: (hold: NativeInputHold | null) => void
+  /** Control ended without the caller closing it. */
+  onControlLost?: (error: unknown) => void
   onReconnect?: (attempt: number, error: unknown) => void
   mode?: "view" | "control"
   takeover?: boolean
@@ -52,7 +76,8 @@ type Channel = WebSocket | RemoteDesktopRawChannel
 interface LiveConnection {
   ended: Promise<unknown>
   close(): void
-  input(input: Omit<NativeControlInput, "frameId">, observed?: NativeFrame): void
+  input(input: SequencedInput, observed?: NativeFrame): void
+  resumeTyping(): void
 }
 function lost(): RemoteDesktopError {
   return new RemoteDesktopError("remote_desktop_connection_lost")
@@ -166,24 +191,54 @@ export async function openNativeFrameStream(
           timer: ReturnType<typeof setTimeout>
         }
       | undefined
-    const pendingReceipts = new Map<number, ReturnType<typeof setTimeout>>()
-    const settle = (result: NativeInputResult) => {
-      if (!pendingReceipts.has(result.sequence)) return
-      clearTimeout(pendingReceipts.get(result.sequence))
-      pendingReceipts.delete(result.sequence)
-      options.onInputResult?.(result)
+    let firstFrame: ReturnType<typeof setTimeout> | undefined
+    let proof: NativeFrame | undefined
+    let usedFrame: string | undefined
+    let lastSent: SequencedInput | undefined
+    let inFlight:
+      { sequence: number; input: SequencedInput; timer: ReturnType<typeof setTimeout> } | undefined
+    let hold: NativeInputHold | undefined
+    const queue: { sequence: number; input: SequencedInput }[] = []
+    const setHold = (next: NativeInputHold | undefined) => {
+      hold = next
+      options.onHold?.(next ?? null)
     }
-    const queue: { sequence: number; input: Omit<NativeControlInput, "frameId"> }[] = []
+    /** Follow an outcome: a carried-out click ends a hold, a failure starts one. */
+    const conclude = (input: SequencedInput, { sequence, status }: NativeInputResult) => {
+      if (cleaned) return
+      if (status === "accepted") {
+        if (hold && sequence > hold.sequence && placesFocus(input.action)) setHold(undefined)
+        return
+      }
+      if (input.action.kind === "scroll") return
+      // What was typed before the failed input does not depend on it.
+      const kept = queue.filter((queued) => queued.sequence < sequence)
+      const dropped = (hold?.dropped ?? 0) + queue.length - kept.length
+      queue.splice(0, queue.length, ...kept)
+      setHold(
+        hold && hold.sequence > sequence ? { ...hold, dropped } : { sequence, status, dropped }
+      )
+    }
+    const settle = (result: NativeInputResult) => {
+      if (inFlight?.sequence !== result.sequence) return
+      const { input, timer } = inFlight
+      clearTimeout(timer)
+      inFlight = undefined
+      // The Host spends every proof it had issued when it carries an input out.
+      usedFrame = proof?.frameId
+      options.onInputResult?.(result)
+      conclude(input, result)
+    }
     const cleanup = () => {
       if (cleaned) return
       cleaned = true
+      clearTimeout(firstFrame)
       clearTimeout(wheel?.timer)
+      const unsent = queue.length + (wheel && (wheel.dx || wheel.dy) ? 1 : 0)
       wheel = undefined
-      for (const sequence of pendingReceipts.keys()) settle({ sequence, status: "unknown" })
-      if (queue.length) {
-        options.onUnsentInputs?.(queue.length)
-        queue.length = 0
-      }
+      queue.length = 0
+      if (inFlight) settle({ sequence: inFlight.sequence, status: "unknown" })
+      if (unsent) options.onUnsentInputs?.(unsent)
       if (renewTimer) clearInterval(renewTimer)
       signal.removeEventListener("abort", onAbort)
       if (socket) socket.onopen = null
@@ -224,32 +279,44 @@ export async function openNativeFrameStream(
         transport.close()
         throw abortError()
       }
-      const decoder = new NativeFrameDecoder(session.inputReceipts ? settle : undefined)
       let pixels: NativeFrame | undefined
-      let proof: NativeFrame | undefined
-      let usedFrame: string | undefined
-      const flush = () => {
-        if (!proof || usedFrame === proof.frameId || queue.length === 0 || cleaned || !channel)
-          return
-        const { input, sequence } = queue.shift()!
+      const onFrame = (frame: NativeFrame) => {
+        if (frame.encoding === "jpeg") pixels = frame
+        else if (!pixels || pixels.width !== frame.width || pixels.height !== frame.height)
+          throw new RemoteDesktopError("remote_desktop_frame_invalid")
+        clearTimeout(firstFrame)
+        // Header-only refreshes update the proof while retaining visible pixels.
+        proof = { ...frame, jpeg: pixels!.jpeg }
+        deliver(proof)
+        flush()
+      }
+      const decoder = new NativeFrameDecoder(onFrame, session.inputReceipts ? settle : undefined)
+      const send = ({ sequence, input }: (typeof queue)[number], frame: NativeFrame) => {
         const bytes = encodeNativeInput(
-          { ...input, frameId: proof.frameId },
+          { ...input, frameId: frame.frameId },
           session.inputReceipts ? sequence : undefined
         )
+        usedFrame = frame.frameId
         if (session.inputReceipts) {
-          pendingReceipts.set(
-            sequence,
-            setTimeout(() => settle({ sequence, status: "unknown" }), 15_000)
+          const timer = setTimeout(
+            () => settle({ sequence, status: "unknown" }),
+            RECEIPT_TIMEOUT_MS
           )
-        }
-        usedFrame = proof.frameId
+          inFlight = { sequence, input, timer }
+        } else conclude(input, { sequence, status: "accepted" })
+        lastSent = input
         try {
-          channel.send(bytes)
+          channel!.send(bytes)
         } catch (error) {
           // A wheel flush can run from a timer. Use the same teardown and
           // unknown receipt handling as an asynchronous transport failure.
           end(error)
         }
+      }
+      const flush = () => {
+        if (!proof || usedFrame === proof.frameId || inFlight || cleaned || !channel) return
+        const next = queue.shift()
+        if (next) send(next, proof)
       }
       if (typeof transport.connection === "string") {
         const ws = (deps.socket ?? ((url) => new WebSocket(url, ["binary"])))(transport.connection)
@@ -274,16 +341,7 @@ export async function openNativeFrameStream(
         try {
           if (!(event.data instanceof ArrayBuffer))
             throw new RemoteDesktopError("remote_desktop_protocol_invalid")
-          for (const frame of decoder.push(new Uint8Array(event.data))) {
-            if (frame.encoding === "jpeg") pixels = frame
-            else if (!pixels || pixels.width !== frame.width || pixels.height !== frame.height) {
-              throw new RemoteDesktopError("remote_desktop_frame_invalid")
-            }
-            // Header-only refreshes update the proof while retaining visible pixels.
-            proof = { ...frame, jpeg: pixels!.jpeg }
-            deliver(proof)
-            flush()
-          }
+          decoder.push(new Uint8Array(event.data))
         } catch (error) {
           end(error)
         }
@@ -300,6 +358,12 @@ export async function openNativeFrameStream(
         }
       }
       channel.onerror = () => end(lost())
+      // Renewals alone would keep control of a desktop nobody can see.
+      if (!proof)
+        firstFrame = setTimeout(
+          () => end(new RemoteDesktopError("remote_desktop_native_timeout")),
+          NATIVE_OPEN_TIMEOUT_MS
+        )
       let renewing = false
       renewTimer = setInterval(() => {
         if (renewing || stopped) return
@@ -318,42 +382,52 @@ export async function openNativeFrameStream(
         const { point, dx, dy, frame } = gesture
         if (dx || dy) submit({ point, action: { kind: "scroll", opts: { dx, dy } } }, frame)
       }
+      const skip = (input: SequencedInput, status: "rejected" | "stale" | "busy") => {
+        const result = { sequence: ++sequence, status }
+        options.onInputResult?.(result)
+        // The first press of a double click is still being carried out.
+        const unfinished = inFlight !== undefined || (proof && usedFrame === proof.frameId)
+        if (!(unfinished && repeatsClick(input, lastSent))) conclude(input, result)
+      }
       const submit: LiveConnection["input"] = (input, observed) => {
-        const action = input.action
-        if (action.kind === "typeText" && new TextEncoder().encode(action.text).length > 4096) {
-          options.onInputResult?.({ sequence: ++sequence, status: "rejected" })
+        const { action, point } = input
+        if (action.kind === "typeText" && typedTextBytes(action.text) > MAX_TYPED_TEXT_BYTES) {
+          skip(input, "rejected")
           return
         }
-        const pointer =
-          input.point != null || (action.kind !== "typeText" && action.kind !== "pressKey")
-        // Pointer coordinates are never queued for a different frame. Identical
-        // pixels with a new proof can still finish a long gesture.
-        if (
-          pointer &&
-          (!observed ||
+        if (point != null || (action.kind !== "typeText" && action.kind !== "pressKey")) {
+          // Pointer coordinates are never queued for a different frame. Identical
+          // pixels with a new proof can still finish a long gesture.
+          if (
+            !observed ||
             !proof ||
+            inFlight ||
             usedFrame === proof.frameId ||
             queue.length ||
             proof.jpeg !== observed.jpeg ||
             proof.fence !== observed.fence ||
             proof.width !== observed.width ||
-            proof.height !== observed.height)
-        ) {
-          options.onInputResult?.({ sequence: ++sequence, status: "stale" })
+            proof.height !== observed.height
+          )
+            skip(input, "stale")
+          else send({ sequence: ++sequence, input }, proof)
+          return
+        }
+        if (hold) {
+          setHold({ ...hold, dropped: hold.dropped + 1 })
           return
         }
         const last = queue.at(-1)?.input.action
         if (
-          !pointer &&
           action.kind === "typeText" &&
           last?.kind === "typeText" &&
-          new TextEncoder().encode(last.text + action.text).length <= 4096
+          typedTextBytes(last.text + action.text) <= MAX_TYPED_TEXT_BYTES
         ) {
           last.text += action.text
           return
         }
-        if (queue.length >= 32 || pendingReceipts.size >= 32) {
-          options.onInputResult?.({ sequence: ++sequence, status: "busy" })
+        if (queue.length >= MAX_QUEUED_INPUTS) {
+          skip(input, "busy")
           return
         }
         queue.push({ sequence: ++sequence, input: { ...input, action: { ...action } } })
@@ -389,6 +463,9 @@ export async function openNativeFrameStream(
           flushWheel()
           submit(input, observed)
         },
+        resumeTyping() {
+          if (hold) setHold(undefined)
+        },
       }
     } catch (error) {
       cleanup()
@@ -423,6 +500,7 @@ export async function openNativeFrameStream(
       if (stopped) return
       // A disconnected control session is never re-acquired automatically.
       if (options.mode === "control") {
+        options.onControlLost?.(error)
         close()
         return
       }
@@ -448,6 +526,7 @@ export async function openNativeFrameStream(
       if (stopped || !live) throw lost()
       live.input(input, observed)
     },
+    resumeTyping: () => live?.resumeTyping(),
     [Symbol.asyncIterator]() {
       if (iterated) throw new Error("Native frame stream supports one consumer")
       iterated = true

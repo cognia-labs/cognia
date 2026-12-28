@@ -919,6 +919,7 @@ export async function openManagedDesktop(
   const bound = channel?.transport ?? localTransport
   const detachers: Array<() => void> = [identity.dispose]
   let closed = false
+  let acquiring: Promise<unknown> | undefined
   let controlAdmin: HostAdminLease | undefined
   const identityCurrent = () => {
     const current = useAccountStore.getState()
@@ -963,7 +964,9 @@ export async function openManagedDesktop(
       identity.assertActive()
       const result = await bound.call<T>(command, payload)
       identity.assertActive()
-      if (!cleanup && (invalid || closed)) throw new Error("managed_desktop_session_invalidated")
+      // A lease granted after the close is still this session's to give back.
+      if (!cleanup && name !== "managed_desktop_control_acquire" && (invalid || closed))
+        throw new Error("managed_desktop_session_invalidated")
       return result
     }
     if (target.kind === "local")
@@ -994,8 +997,8 @@ export async function openManagedDesktop(
         ...MANAGED_OPERATION_COMMANDS,
       ].includes(name)
     ) {
-      if (!controlAdmin || controlAdmin.expiresAt <= Date.now())
-        throw new Error("managed_desktop_admin_lease_expired")
+      // The Host knows when it expires; the clock here may differ.
+      if (!controlAdmin) throw new Error("managed_desktop_admin_lease_missing")
       return dispatch(name, { ...request, adminLease: controlAdmin.token })
     }
     return dispatch(name, request)
@@ -1003,6 +1006,21 @@ export async function openManagedDesktop(
   const proof = (lease: SandboxControlLease) => {
     if (lease.fence === undefined) throw new Error("managed_desktop_missing_fence")
     return { token: lease.token, fence: lease.fence }
+  }
+  const release = (lease: SandboxControlLease) =>
+    callControl<void>("managed_desktop_control_release", proof(lease), true)
+  async function acquireControl(takeover: boolean): Promise<SandboxControlLease> {
+    const lease = await callControl<SandboxControlLease>("managed_desktop_control_acquire", {
+      takeover,
+    })
+    if (!invalid && !closed) return lease
+    // Nobody will hold this lease. If giving it back fails, it runs out.
+    await release(lease).catch(() => undefined)
+    throw new Error("managed_desktop_session_invalidated")
+  }
+  const disconnect = () => {
+    detachers.forEach((detach) => detach())
+    channel?.release()
   }
   return {
     managed: true,
@@ -1015,11 +1033,21 @@ export async function openManagedDesktop(
       callControl("managed_desktop_clipboard_set", { ...proof(lease), text }),
     status: () => callControl<SandboxDesktopStatus>("managed_desktop_control_status", {}),
     frame: () => callControl<SandboxDesktopFrame>("managed_desktop_control_frame", {}),
-    acquire: (takeover) =>
-      callControl<SandboxControlLease>("managed_desktop_control_acquire", { takeover }),
+    acquire: (takeover) => {
+      const attempt = acquireControl(takeover)
+      const answered = attempt.then(
+        () => undefined,
+        () => undefined
+      )
+      acquiring = answered
+      void answered.then(() => {
+        if (acquiring === answered) acquiring = undefined
+      })
+      return attempt
+    },
     renew: (lease) =>
       callControl<SandboxControlLease>("managed_desktop_control_renew", proof(lease)),
-    release: (lease) => callControl<void>("managed_desktop_control_release", proof(lease), true),
+    release,
     input: (lease, frame, point, action) => {
       if (!frame.frameId || frame.fence !== lease.fence)
         return Promise.reject(new Error("managed_desktop_missing_frame_proof"))
@@ -1040,9 +1068,11 @@ export async function openManagedDesktop(
     close: () => {
       if (closed) return
       closed = true
-      detachers.forEach((detach) => detach())
-      channel?.release()
       listeners.clear()
+      // The connection stays until an acquire on its way is answered, because
+      // its lease would keep everyone else out until it ran out.
+      if (acquiring) void acquiring.then(disconnect)
+      else disconnect()
     },
   }
 }

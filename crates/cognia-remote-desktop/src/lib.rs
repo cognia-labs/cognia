@@ -13,6 +13,7 @@ pub mod frames;
 pub mod launch;
 pub mod rfb;
 pub mod session;
+pub mod sketch;
 pub mod target;
 
 #[cfg(test)]

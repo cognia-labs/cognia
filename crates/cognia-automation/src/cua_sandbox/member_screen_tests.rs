@@ -216,6 +216,48 @@ async fn input_needs_the_lease_and_a_fresh_frame_and_counts_as_use() {
 }
 
 #[tokio::test]
+async fn a_click_waits_for_a_new_look_once_the_stream_saw_its_target_change() {
+    use super::super::desktop_session::testing::{drawn_guest, screen};
+    let (screens, _port) = shown();
+    let principal = owner(&screens, SessionMode::Control);
+    let source = screens
+        .resolve("d".into(), principal.clone())
+        .await
+        .unwrap();
+    let hand = screens
+        .acquire_input("d".into(), principal, false)
+        .await
+        .unwrap();
+    // A clock moves in the second picture, a dialog covers the target in the third.
+    let (client, guest) = drawn_guest(|shot| {
+        let shapes = [((90, 0, 30, 8), [0; 3]), ((0, 0, 60, 60), [0, 0, 90])];
+        screen(120, 80, &shapes[..shot])
+    });
+    screens.find("d").unwrap().state.lock().await.client = Some(client);
+    let first = source.capture().await.unwrap();
+    source.capture().await.unwrap();
+    // Nothing is held during the third screenshot.
+    let shutter = guest.shutter.lock().await;
+    let last = tokio::spawn(source.capture());
+    guest.asked_for(3).await;
+    tokio::time::timeout(Duration::from_secs(1), hand.renew())
+        .await
+        .expect("a renewal queued behind a screenshot")
+        .unwrap();
+    drop(shutter);
+    let last = last.await.unwrap().unwrap();
+    let error = hand.input(click(&first, 10)).await.unwrap_err();
+    assert_eq!(
+        (error.error.code, error.fatal),
+        ("remote_desktop_input_stale_frame", false)
+    );
+    assert!(guest.sent().is_empty());
+    hand.input(click(&last, 10)).await.unwrap();
+    assert_eq!(guest.sent(), ["left_click"]);
+    assert_eq!(guest.shots(), 3, "an input takes no screenshot of its own");
+}
+
+#[tokio::test]
 async fn what_a_broken_input_left_pressed_is_released_first() {
     let (screens, port) = shown();
     let principal = owner(&screens, SessionMode::Control);

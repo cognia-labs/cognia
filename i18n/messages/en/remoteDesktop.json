@@ -156,6 +156,7 @@
     "connectTimeout": "The server did not answer in time.",
     "connectionLost": "The connection was lost.",
     "controlBusy": "Another session is in control.",
+    "controlExpired": "Your control of this desktop ended. Take control again when you are ready.",
     "credentialInvalid": "Passwords must be 1–256 characters.",
     "credentialMissing": "No password is stored for this connection. Edit it and enter one.",
     "credentialRequired": "The server requires a password. Edit the connection and enter one.",
@@ -164,9 +165,13 @@
     "endpointForbidden": "This address is not allowed (loopback, link-local or cloud metadata).",
     "endpointInvalid": "Enter a valid host name or IP address and port.",
     "endpointUnconfirmed": "Confirm the address before saving.",
+    "frameInvalid": "The desktop sent a picture that cannot be read.",
     "handshakeTimeout": "The server did not finish the handshake in time.",
     "integrationUnavailable": "This kind of provider is not available in this version.",
     "internal": "Something went wrong on this desktop.",
+    "nativeBusy": "The desktop is busy with another action. Try again in a moment.",
+    "nativeTimeout": "The desktop sent no picture in time.",
+    "nativeUnavailable": "The desktop's screen is not available right now. Check that the desktop is running.",
     "leaseLost": "Control was taken by another session.",
     "pageTokenInvalid": "The list could not be continued. Reload it.",
     "protocolInvalid": "The server sent something that is not VNC.",
@@ -229,6 +234,14 @@
       "unknown": "Input {sequence} unconfirmed. Check the desktop before retrying.",
       "busy": "Input {sequence} skipped. Allow pending input to finish."
     },
+    "typing": {
+      "held": "Typing is paused so that it does not reach the wrong place. Click where you want to type, or continue where the cursor is now.",
+      "dropped": "{count, plural, one {# key press or text was not sent.} other {# key presses or texts were not sent.}}",
+      "resume": "Continue typing"
+    },
+    "takingControl": "Taking control. Waiting for the first picture…",
+    "cancel": "Cancel",
+    "retry": "Try again",
     "touch": {
       "surfaceLabel": "Trackpad: drag to move the pointer, tap to click, tap with two fingers to right-click, drag with two fingers to scroll, press and hold to drag",
       "trackpad": "Trackpad",

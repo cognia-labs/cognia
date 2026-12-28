@@ -404,11 +404,9 @@ describe("enablement switches", () => {
     expect(api.saveConfig.mock.calls[0][1].enablement.agentControl).toBe(false)
   })
 
-  test("labels agent control as not yet reachable by chat agents", () => {
+  test("says what agent control opens to a conversation", () => {
     renderForm({ config: guiQualified }, zhMessages)
-    expect(
-      document.querySelector("[data-dormant='managed-desktop-agent-delegation']")
-    ).toHaveTextContent(zhMessages.configForm.agentControlDormant)
+    expect(screen.getByText(zhMessages.configForm.agentControlHint)).toBeInTheDocument()
   })
 })
 

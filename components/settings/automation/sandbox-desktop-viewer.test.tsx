@@ -1,29 +1,6 @@
-jest.mock("next-intl", () => {
-  const messages = {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    automation: require("@/i18n/messages/en/automation.json"),
-  }
-  return {
-    NextIntlClientProvider: ({ children }: { children: React.ReactNode }) => children,
-    useTranslations:
-      (namespace: string) => (key: string, values?: Record<string, string | number>) => {
-        const value = `${namespace}.${key}`
-          .split(".")
-          .reduce<unknown>(
-            (at, part) =>
-              at && typeof at === "object" ? (at as Record<string, unknown>)[part] : undefined,
-            messages
-          )
-        return typeof value === "string"
-          ? value.replace(/\{(\w+)\}/g, (_, name: string) => String(values?.[name] ?? `{${name}}`))
-          : key
-      },
-  }
-})
 jest.mock("@/lib/automation/managed-desktop-client", () => ({ openManagedDesktop: jest.fn() }))
 import { openManagedDesktop } from "@/lib/automation/managed-desktop-client"
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
-import { NextIntlClientProvider } from "next-intl"
 import messages from "@/i18n/messages/en/automation.json"
 import { act } from "react"
 import { useSandboxDesktop } from "@/hooks/automation/use-sandbox-desktop"
@@ -57,6 +34,8 @@ function state(overrides = {}) {
     acquiring: false,
     error: null,
     transport: "frames" as const,
+    typingHeld: false,
+    resumeTyping: jest.fn(),
     acquire: jest.fn(),
     release: jest.fn(),
     refresh: jest.fn(),
@@ -65,15 +44,18 @@ function state(overrides = {}) {
   }
 }
 function viewer() {
-  return (
-    <NextIntlClientProvider locale="en" messages={{ automation: messages }}>
-      <SandboxDesktopViewer connectionId="c1" enabled />
-    </NextIntlClientProvider>
-  )
+  return <SandboxDesktopViewer connectionId="c1" enabled />
+}
+/** The browser has decoded the picture and put it on screen. */
+function painted() {
+  fireEvent.load(screen.getByRole("img"))
 }
 function mount() {
-  return render(viewer())
+  const view = render(viewer())
+  if (screen.queryByRole("img")) painted()
+  return view
 }
+const skipped = messages.sandboxConnections.desktopViewer.inputSkipped
 beforeEach(() => {
   jest.mocked(openManagedDesktop).mockReset()
   jest.resetAllMocks()
@@ -150,15 +132,13 @@ test("a screenshot-only Lume viewer preserves human control without a stream gra
   useDesktop.mockReturnValue(model)
   useStream.mockReturnValue(stream)
   render(
-    <NextIntlClientProvider locale="en" messages={{ automation: messages }}>
-      <SandboxDesktopViewer
-        connectionId="lume"
-        enabled
-        allowStreaming={false}
-        transferTargetId="lume:r:1:b"
-        transferFolder="/workspace"
-      />
-    </NextIntlClientProvider>
+    <SandboxDesktopViewer
+      connectionId="lume"
+      enabled
+      allowStreaming={false}
+      transferTargetId="lume:r:1:b"
+      transferFolder="/workspace"
+    />
   )
   expect(useStream).toHaveBeenCalledWith("lume", false, undefined, expect.any(Function))
   expect(useDesktop).toHaveBeenCalledWith(
@@ -283,8 +263,9 @@ test("a drag survives a newer capture of the same desktop dimensions", () => {
 
 test.each([{ width: 400 }, { bytes: "eg==" }])(
   "changed desktop %j cancels a pending drag",
-  (changes) => {
+  async (changes) => {
     const model = state({ controlling: true })
+    model.input.mockResolvedValue(false)
     useDesktop.mockReturnValue(model)
     const { rerender } = mount()
     const img = screen.getByRole("img")
@@ -300,10 +281,11 @@ test.each([{ width: 400 }, { bytes: "eg==" }])(
     useDesktop.mockReturnValue({ ...model, frame: { ...frame, ...changes, capturedAt: 43 } })
     rerender(viewer())
     fireEvent.pointerUp(img, { clientX: 200, clientY: 200, button: 0 })
-    expect(model.input).not.toHaveBeenCalled()
-    expect(
-      screen.getByText(/Input was skipped while waiting for the next frame/i)
-    ).toBeInTheDocument()
+    // Nothing is aimed at the new picture, and typing can tell a click is missing.
+    expect(model.input.mock.calls).toEqual([
+      [expect.objectContaining({ kind: "drag" }), { x: 100, y: 100 }, null],
+    ])
+    expect(await screen.findByText(skipped)).toBeInTheDocument()
   }
 )
 
@@ -345,29 +327,35 @@ test("wheel input scrolls only the controlled desktop, not the containing sheet"
 test("managed viewer labels quarantine, disables takeover, and hides local transfer", () => {
   const model = state({ status: { qualified: true, state: "quarantined", canAcquire: false } })
   useDesktop.mockReturnValue(model)
-  render(
-    <NextIntlClientProvider locale="en" messages={{ automation: messages }}>
-      <SandboxDesktopViewer connectionId="managed" enabled openDesktop={jest.fn()} />
-    </NextIntlClientProvider>
-  )
+  render(<SandboxDesktopViewer connectionId="managed" enabled openDesktop={jest.fn()} />)
   expect(screen.getByRole("status")).toHaveTextContent(
     messages.sandboxConnections.desktopViewer.quarantined
   )
   expect(screen.queryByRole("region", { name: "File transfer" })).not.toBeInTheDocument()
   expect(screen.getByRole("button", { name: "Take control" })).toBeDisabled()
-  expect(
-    screen.getByText(messages.sandboxConnections.desktopViewer.agentDormant)
-  ).toBeInTheDocument()
 })
+
+test.each([true, false])(
+  "says agents cannot use a managed desktop only when the Host says so: %s",
+  (agentControlDormant) => {
+    useDesktop.mockReturnValue(
+      state({
+        status: { qualified: true, state: "observer", canAcquire: true, agentControlDormant },
+      })
+    )
+    render(<SandboxDesktopViewer connectionId="managed" enabled openDesktop={jest.fn()} />)
+    expect(
+      screen.queryAllByText(messages.sandboxConnections.desktopViewer.agentDormant)
+    ).toHaveLength(agentControlDormant ? 1 : 0)
+  }
+)
 
 test("managed mobile observation explicitly disables control", () => {
   useDesktop.mockReturnValue(
     state({ status: { qualified: true, state: "observer", canAcquire: true } })
   )
   render(
-    <NextIntlClientProvider locale="en" messages={{ automation: messages }}>
-      <SandboxDesktopViewer connectionId="managed" enabled openDesktop={jest.fn()} observeOnly />
-    </NextIntlClientProvider>
+    <SandboxDesktopViewer connectionId="managed" enabled openDesktop={jest.fn()} observeOnly />
   )
   expect(
     screen.getByText(messages.sandboxConnections.desktopViewer.mobileObservation)
@@ -386,11 +374,7 @@ test("a phone can explicitly take control of a qualified managed desktop", () =>
   const userAgent = jest.spyOn(navigator, "userAgent", "get").mockReturnValue("iPhone")
   const model = state({ status: { qualified: true, state: "observer", canAcquire: true } })
   useDesktop.mockReturnValue(model)
-  render(
-    <NextIntlClientProvider locale="en" messages={{ automation: messages }}>
-      <SandboxDesktopViewer connectionId="managed-phone" enabled openDesktop={jest.fn()} />
-    </NextIntlClientProvider>
-  )
+  render(<SandboxDesktopViewer connectionId="managed-phone" enabled openDesktop={jest.fn()} />)
   expect(screen.getByRole("button", { name: "Take control" })).toBeEnabled()
   fireEvent.click(screen.getByRole("button", { name: "Take control" }))
   expect(model.acquire).toHaveBeenCalledWith(true)
@@ -400,11 +384,7 @@ test("a phone can explicitly take control of a qualified managed desktop", () =>
 test("managed take-control gesture requests explicit native takeover from observer mode", () => {
   const model = state({ status: { qualified: true, state: "observer", canAcquire: true } })
   useDesktop.mockReturnValue(model)
-  render(
-    <NextIntlClientProvider locale="en" messages={{ automation: messages }}>
-      <SandboxDesktopViewer connectionId="managed" enabled openDesktop={jest.fn()} />
-    </NextIntlClientProvider>
-  )
+  render(<SandboxDesktopViewer connectionId="managed" enabled openDesktop={jest.fn()} />)
   fireEvent.click(screen.getByRole("button", { name: "Take control" }))
   expect(model.acquire).toHaveBeenCalledWith(true)
 })
@@ -453,11 +433,7 @@ test("control of the lease is carried into the stream, and given up when the str
 
 test("a managed desktop never asks for a stream", () => {
   useDesktop.mockReturnValue(state())
-  render(
-    <NextIntlClientProvider locale="en" messages={{ automation: messages }}>
-      <SandboxDesktopViewer connectionId="c1" enabled openDesktop={jest.fn()} />
-    </NextIntlClientProvider>
-  )
+  render(<SandboxDesktopViewer connectionId="c1" enabled openDesktop={jest.fn()} />)
   expect(useStream).toHaveBeenCalledWith("c1", false, undefined, expect.any(Function))
   expect(useDesktop.mock.calls.at(-1)?.[4]).toMatchObject({ onLeaseChange: undefined })
 })
@@ -479,11 +455,7 @@ test("an obsolete claim cannot release control after the viewer connection chang
   const { rerender } = mount()
   const options = useDesktop.mock.calls.at(-1)?.[4]
   act(() => options?.onLeaseChange?.({ token: "old", fence: 2, expiresAt: Date.now() + 15000 }))
-  rerender(
-    <NextIntlClientProvider locale="en" messages={{ automation: messages }}>
-      <SandboxDesktopViewer connectionId="c2" enabled />
-    </NextIntlClientProvider>
-  )
+  rerender(<SandboxDesktopViewer connectionId="c2" enabled />)
   await act(async () => finish(false))
   expect(model.release).not.toHaveBeenCalled()
 })
@@ -665,18 +637,16 @@ test("passes the remote Host ref to useSandboxDesktop for remote managed desktop
   useDesktop.mockReturnValue(state({ controlling: false }))
   const openDesktop = jest.fn()
   render(
-    <NextIntlClientProvider locale="en" messages={messages}>
-      <SandboxDesktopViewer
-        connectionId="md-1"
-        enabled
-        openDesktop={openDesktop}
-        managed={{
-          target: { kind: "remote", hostId: "host-remote-42" },
-          ref: { desktopId: "md-1", generation: 1 },
-          operationsQualified: true,
-        }}
-      />
-    </NextIntlClientProvider>
+    <SandboxDesktopViewer
+      connectionId="md-1"
+      enabled
+      openDesktop={openDesktop}
+      managed={{
+        target: { kind: "remote", hostId: "host-remote-42" },
+        ref: { desktopId: "md-1", generation: 1 },
+        operationsQualified: true,
+      }}
+    />
   )
   expect(useDesktop).toHaveBeenCalledWith(
     "md-1",
@@ -696,17 +666,9 @@ test("shows feedback when keyboard input is skipped on a consumed frame and clea
   mount()
   const img = screen.getByRole("img")
   fireEvent.keyDown(img, { key: "a" })
-  await waitFor(() =>
-    expect(
-      screen.getByText(/Input was skipped while waiting for the next frame/i)
-    ).toBeInTheDocument()
-  )
+  await waitFor(() => expect(screen.getByText(skipped)).toBeInTheDocument())
   fireEvent.keyDown(img, { key: "b" })
-  await waitFor(() =>
-    expect(
-      screen.queryByText(/Input was skipped while waiting for the next frame/i)
-    ).not.toBeInTheDocument()
-  )
+  await waitFor(() => expect(screen.queryByText(skipped)).not.toBeInTheDocument())
 })
 
 test("earlier in-flight input succeeding does not erase feedback for a newer skipped keystroke (P11)", async () => {
@@ -725,16 +687,10 @@ test("earlier in-flight input succeeding does not erase feedback for a newer ski
   const img = screen.getByRole("img")
   fireEvent.keyDown(img, { key: "a" })
   fireEvent.keyDown(img, { key: "b" })
-  await waitFor(() =>
-    expect(
-      screen.getByText(/Input was skipped while waiting for the next frame/i)
-    ).toBeInTheDocument()
-  )
+  await waitFor(() => expect(screen.getByText(skipped)).toBeInTheDocument())
   resolveFirst(true)
   await Promise.resolve()
-  expect(
-    screen.getByText(/Input was skipped while waiting for the next frame/i)
-  ).toBeInTheDocument()
+  expect(screen.getByText(skipped)).toBeInTheDocument()
 })
 
 test("delivers committed IME text once without intermediate key strokes", () => {
@@ -746,4 +702,174 @@ test("delivers committed IME text once without intermediate key strokes", () => 
   fireEvent.compositionEnd(image, { data: "中文" })
   expect(model.input).toHaveBeenCalledTimes(1)
   expect(model.input).toHaveBeenCalledWith({ kind: "typeText", text: "中文" }, null, 42)
+})
+
+test("input waits until the new picture is on screen", async () => {
+  const model = state({ controlling: true })
+  useDesktop.mockReturnValue(model)
+  const { rerender } = mount()
+  const img = screen.getByRole("img")
+  jest.spyOn(img, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 800, 600))
+  model.input.mockResolvedValue(false)
+  useDesktop.mockReturnValue({ ...model, frame: { ...frame, bytes: "bmV4dA==", capturedAt: 43 } })
+  rerender(viewer())
+  const press = () => {
+    fireEvent.pointerDown(img, { clientX: 100, clientY: 100, button: 0 })
+    fireEvent.pointerUp(img, { clientX: 100, clientY: 100, button: 0 })
+  }
+  // The second frame has arrived, the first one is still what the user sees.
+  press()
+  fireEvent.wheel(img, { clientX: 1, clientY: 1, deltaY: 5 })
+  expect(model.input.mock.calls.map((call) => call[2])).toEqual([null, null])
+  expect(await screen.findByText(skipped)).toBeInTheDocument()
+  model.input.mockClear()
+  // A press that began on the old picture is not finished on the new one.
+  fireEvent.pointerDown(img, { clientX: 100, clientY: 100, button: 0 })
+  model.input.mockClear()
+  painted()
+  fireEvent.pointerUp(img, { clientX: 100, clientY: 100, button: 0 })
+  expect(model.input).not.toHaveBeenCalled()
+  press()
+  expect(model.input).toHaveBeenLastCalledWith(
+    { kind: "click", button: "left", count: 1 },
+    { x: 100, y: 100 },
+    43
+  )
+  // A picture that fails to load is not on screen either.
+  fireEvent.error(img)
+  press()
+  expect(model.input).toHaveBeenLastCalledWith(expect.anything(), { x: 100, y: 100 }, null)
+})
+
+test("extra mouse buttons are not left clicks, and another pointer ends no press", () => {
+  const model = state({ controlling: true })
+  useDesktop.mockReturnValue(model)
+  mount()
+  const img = screen.getByRole("img")
+  jest.spyOn(img, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 800, 600))
+  const pointer = (type: string, button: number, x: number, pointerId = 1) => {
+    const event = new MouseEvent(type, { bubbles: true, button, clientX: x, clientY: 10 })
+    Object.defineProperty(event, "pointerId", { value: pointerId })
+    fireEvent(img, event)
+  }
+  for (const button of [3, 4]) {
+    pointer("pointerdown", button, 10)
+    pointer("pointerup", button, 10)
+  }
+  pointer("pointerdown", 2, 10)
+  pointer("pointerup", 2, 300, 2)
+  expect(model.input).not.toHaveBeenCalled()
+  pointer("pointerup", 2, 300)
+  expect(model.input.mock.calls).toEqual([
+    [{ kind: "drag", to: { x: 300, y: 10 }, opts: { button: "right" } }, { x: 10, y: 10 }, 42],
+  ])
+})
+
+test("text over the Host's limit stays in the box and control stays with the user", async () => {
+  const model = state({ controlling: true })
+  useDesktop.mockReturnValue(model)
+  mount()
+  const box = screen.getByRole("textbox")
+  const send = screen.getByRole("button", { name: "Send text" })
+  // 4096 bytes: 1365 characters of three bytes and one of one.
+  const fits = "汉".repeat(1365) + "a"
+  for (const long of [fits + "a", "汉".repeat(1366), "😀".repeat(1025)]) {
+    fireEvent.change(box, { target: { value: long } })
+    expect(send).toBeDisabled()
+    expect(screen.getByRole("alert")).toHaveTextContent("At most 4,096 bytes")
+    expect(box).toHaveValue(long)
+  }
+  fireEvent.change(box, { target: { value: fits } })
+  expect(screen.queryByRole("alert")).toBeNull()
+  fireEvent.click(send)
+  await waitFor(() => expect(box).toHaveValue(""))
+  expect(model.input.mock.calls).toEqual([[{ kind: "typeText", text: fits }, null, 42]])
+  expect(model.release).not.toHaveBeenCalled()
+})
+
+test("a replaced container starts without the draft and click mode of the old one", () => {
+  useDesktop.mockReturnValue(state({ controlling: true }))
+  const container = (containerId?: string, transferTargetId?: string) => (
+    <SandboxDesktopViewer
+      connectionId="c1"
+      enabled
+      containerId={containerId}
+      transferTargetId={transferTargetId}
+    />
+  )
+  const { rerender } = render(container("a"))
+  const draft = () => {
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "for a" } })
+    fireEvent.click(screen.getByRole("button", { name: "Double-click mode" }))
+  }
+  const expectDraft = (kept: boolean) => {
+    expect(screen.getByRole("textbox")).toHaveValue(kept ? "for a" : "")
+    expect(screen.getByRole("button", { name: "Double-click mode" })).toHaveAttribute(
+      "aria-pressed",
+      String(kept)
+    )
+  }
+  draft()
+  rerender(container("a"))
+  expectDraft(true)
+  rerender(container("b"))
+  expectDraft(false)
+  // A Lume machine keeps its name and changes its boot.
+  rerender(container("b", "lume:r:1:first"))
+  draft()
+  rerender(container("b", "lume:r:1:second"))
+  expectDraft(false)
+})
+
+test("typing that waits can be let go on", () => {
+  const model = state({ controlling: true, typingHeld: true })
+  useDesktop.mockReturnValue(model)
+  mount()
+  expect(
+    screen.getByText(messages.sandboxConnections.desktopViewer.typing.held)
+  ).toBeInTheDocument()
+  fireEvent.click(screen.getByRole("button", { name: "Continue typing" }))
+  expect(model.resumeTyping).toHaveBeenCalledTimes(1)
+})
+
+test.each([
+  ["open", "notConnected", true],
+  ["session", "notConnected", false],
+  ["capture", "disconnected", true],
+  ["delayed", "disconnected", true],
+] as const)(
+  "a desktop without a picture says what helps: %s",
+  (error, placeholder, refreshable) => {
+    const model = state({ frame: null, error })
+    useDesktop.mockReturnValue(model)
+    render(<SandboxDesktopViewer connectionId="managed" enabled openDesktop={jest.fn()} />)
+    const text = messages.sandboxConnections.desktopViewer
+    expect(screen.getByRole("alert")).toHaveTextContent(text.error[error])
+    expect(screen.getByText(text[placeholder])).toBeInTheDocument()
+    const refresh = screen.getByRole("button", { name: "Refresh screen" })
+    if (refreshable) expect(refresh).toBeEnabled()
+    else expect(refresh).toBeDisabled()
+  }
+)
+
+test("a phone's tap reaches the desktop before the text box is sent", async () => {
+  const userAgent = jest.spyOn(navigator, "userAgent", "get").mockReturnValue("iPhone")
+  try {
+    const model = state({ controlling: true })
+    useDesktop.mockReturnValue(model)
+    mount()
+    const img = screen.getByRole("img")
+    jest.spyOn(img, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 800, 600))
+    fireEvent.change(screen.getByRole("textbox", { name: "Text to type in the sandbox" }), {
+      target: { value: "hi" },
+    })
+    const surface = screen.getByTestId("vnc-trackpad")
+    fireEvent.pointerDown(surface, { clientX: 10, clientY: 10 })
+    fireEvent.pointerUp(surface, { clientX: 10, clientY: 10 })
+    fireEvent.click(screen.getByRole("button", { name: "Send text" }))
+    await waitFor(() => expect(model.input).toHaveBeenCalledTimes(2))
+    expect(model.input.mock.calls.map(([action]) => action.kind)).toEqual(["click", "typeText"])
+  } finally {
+    userAgent.mockRestore()
+  }
 })

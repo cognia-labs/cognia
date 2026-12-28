@@ -1021,11 +1021,10 @@ describe("SandboxSessionRuntime", () => {
     expect(context).toMatchObject({
       surface: "computerUse",
       sandboxConnectionId: "connection-1",
-      sandboxConfine: { writable: ["/workspace"], network: "off" },
     })
   })
 
-  it("keeps bound GUI confinement when sandboxed shell tools are disabled", async () => {
+  it("keeps the bound desktop when sandboxed shell tools are disabled", async () => {
     const deps = createDeps()
     deps.getConnection.mockResolvedValue(runningConnection())
     const runtime = new SandboxSessionRuntime(deps)
@@ -1045,7 +1044,6 @@ describe("SandboxSessionRuntime", () => {
 
     await expect(runtime.decorateComputerUseContext(ref, {})).resolves.toMatchObject({
       sandboxConnectionId: "connection-1",
-      sandboxConfine: { writable: ["/workspace"], network: "off" },
     })
   })
 

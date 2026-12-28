@@ -8,8 +8,18 @@ import {
   openNativeFrameStream,
   type NativeFrameStream,
   type NativeFrameStreamDeps,
+  type NativeInputHold,
 } from "@/lib/remote-desktop/native-stream"
 import type { NativeFrame, NativeUiAction, NativeInputResult } from "@/lib/remote-desktop/frames"
+import { remoteDesktopErrorMessage } from "@/lib/remote-desktop/error-messages"
+import { toRemoteDesktopError, type RemoteDesktopError } from "@/lib/remote-desktop/host-client"
+import {
+  pressAction,
+  pressedButton,
+  surfacePoint,
+  wheelAction,
+  type PressedButton,
+} from "@/lib/remote-desktop/pointer"
 import type { RemoteDesktopHostRef } from "@/lib/remote-desktop/types"
 import { NativeTouchControls } from "./native-touch-controls"
 import type { Point } from "@/lib/automation/types"
@@ -37,13 +47,24 @@ function NativeDesktopSession({ host, targetId, deps }: NativeDesktopViewerProps
   const tErrors = useTranslations("remoteDesktop.errors")
   const [mode, setMode] = useState<"view" | "control">("view")
   const [connected, setConnected] = useState(false)
-  const [failed, setFailed] = useState(false)
+  // Pictures coming back answer the first. The second stays until the user
+  // takes control again: watching goes on without it.
+  const [viewError, setViewError] = useState<RemoteDesktopError | null>(null)
+  const [controlError, setControlError] = useState<RemoteDesktopError | null>(null)
+  const [attempt, setAttempt] = useState(0)
   const [screen, setScreen] = useState<{ frame: NativeFrame; src: string } | null>(null)
   const stream = useRef<NativeFrameStream | null>(null)
   const image = useRef<HTMLImageElement | null>(null)
   const surface = useCallback(() => image.current, [])
   const painted = useRef<NativeFrame | null>(null)
-  const down = useRef<{ point: Point; frame: NativeFrame } | null>(null)
+  const down = useRef<{
+    point: Point
+    frame: NativeFrame
+    button: PressedButton
+    pointerId: number
+  } | null>(null)
+  const settleTap = useRef<(() => void) | null>(null)
+  const [hold, setHold] = useState<NativeInputHold | null>(null)
   const [receipt, setReceipt] = useState<NativeInputResult | null>(null)
   const [unconfirmed, setUnconfirmed] = useState<{ sequence: number; count: number }>()
   const [unsent, setUnsent] = useState(0)
@@ -87,7 +108,19 @@ function NativeDesktopSession({ host, targetId, deps }: NativeDesktopViewerProps
                   count: (previous?.count ?? 0) + 1,
                 }))
                 setReceipt(null)
-              } else setReceipt(result)
+              } else
+                // An older input succeeding late does not answer a newer failure.
+                setReceipt((previous) =>
+                  previous && previous.status !== "accepted" && previous.sequence > result.sequence
+                    ? previous
+                    : result
+                )
+            },
+            onHold: (next) => {
+              if (active) setHold(next)
+            },
+            onControlLost: (error) => {
+              if (active) setControlError(toRemoteDesktopError(error))
             },
             onUnsentInputs: (count) => {
               if (active) setUnsent(count)
@@ -114,17 +147,19 @@ function NativeDesktopSession({ host, targetId, deps }: NativeDesktopViewerProps
           }
           setScreen({ frame, src: url! })
           setConnected(true)
-          setFailed(false)
+          setViewError(null)
         }
         if (active) {
           setConnected(false)
           if (mode === "control") setMode("view")
         }
-      } catch {
+      } catch (error) {
         if (active) {
-          setFailed(true)
           setConnected(false)
-          if (mode === "control") setMode("view")
+          if (mode === "control") {
+            setControlError(toRemoteDesktopError(error))
+            setMode("view")
+          } else setViewError(toRemoteDesktopError(error))
         }
       }
     })()
@@ -139,80 +174,87 @@ function NativeDesktopSession({ host, targetId, deps }: NativeDesktopViewerProps
       window.removeEventListener("blur", release)
       document.removeEventListener("visibilitychange", visibility)
     }
-  }, [stableHost, targetId, mode, deps])
+  }, [stableHost, targetId, mode, deps, attempt])
   const input = useCallback(
-    (action: NativeUiAction, point: Point | null, observed = screen?.frame) => {
+    (
+      action: NativeUiAction,
+      point: Point | null,
+      observed: NativeFrame | null = screen?.frame ?? null
+    ) => {
       try {
+        // Without the picture it was aimed at, the stream reports it as skipped.
         stream.current?.input(
           { action, point },
-          observed?.jpeg === painted.current?.jpeg ? observed : undefined
+          observed && observed.jpeg === painted.current?.jpeg ? observed : undefined
         )
-      } catch {
+      } catch (error) {
         stream.current?.close()
         setMode("view")
-        setFailed(true)
+        setControlError(toRemoteDesktopError(error))
       }
     },
     [screen]
   )
-  const point = (x: number, y: number): Point | null => {
-    const rect = image.current?.getBoundingClientRect()
-    if (!rect?.width || !rect.height || !screen) return null
-    return {
-      x: Math.max(
-        0,
-        Math.min(
-          screen.frame.width - 1,
-          Math.floor(((x - rect.left) * screen.frame.width) / rect.width)
-        )
-      ),
-      y: Math.max(
-        0,
-        Math.min(
-          screen.frame.height - 1,
-          Math.floor(((y - rect.top) * screen.frame.height) / rect.height)
-        )
-      ),
-    }
+  const point = useCallback(
+    (x: number, y: number): Point | null =>
+      image.current && screen
+        ? surfacePoint(
+            image.current.getBoundingClientRect(),
+            x,
+            y,
+            screen.frame.width,
+            screen.frame.height
+          )
+        : null,
+    [screen]
+  )
+  /** Keys and text go behind a tap that still waits for a second one. */
+  const sendKeys = (action: NativeUiAction) => {
+    settleTap.current?.()
+    input(action, null)
   }
   useEffect(() => {
     const element = image.current
     if (!element || !controlling) return
     const wheel = (event: WheelEvent) => {
       event.preventDefault()
-      const rect = element.getBoundingClientRect()
-      if (!screen || !rect.width || !rect.height) return
-      const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? rect.height : 1
-      input(
-        {
-          kind: "scroll",
-          opts: { dx: Math.round(event.deltaX * unit), dy: Math.round(event.deltaY * unit) },
-        },
-        {
-          x: Math.max(
-            0,
-            Math.min(
-              screen.frame.width - 1,
-              Math.floor(((event.clientX - rect.left) * screen.frame.width) / rect.width)
-            )
-          ),
-          y: Math.max(
-            0,
-            Math.min(
-              screen.frame.height - 1,
-              Math.floor(((event.clientY - rect.top) * screen.frame.height) / rect.height)
-            )
-          ),
-        }
-      )
+      const at = point(event.clientX, event.clientY)
+      if (at) input(wheelAction(event, element.getBoundingClientRect().height), at)
     }
     element.addEventListener("wheel", wheel, { passive: false })
     return () => element.removeEventListener("wheel", wheel)
-  }, [controlling, screen, input])
+  }, [controlling, point, input])
+  const takingControl = mode === "control" && !connected
+  const errorText = (error: RemoteDesktopError) => {
+    const { key, values } = remoteDesktopErrorMessage(error.code, error.detail)
+    return tErrors(key, values)
+  }
+  // The input typing waits on outranks whatever the Host answered since.
+  const told = hold && hold.status !== "unknown" ? hold : receipt
   return (
     <section aria-label={t("title")} className="space-y-2">
-      {failed ? <p role="alert">{tErrors("unavailable")}</p> : null}
-      {receipt || unconfirmed || unsent > 0 ? (
+      {viewError || controlError ? (
+        <div role="alert">
+          {controlError && <p>{errorText(controlError)}</p>}
+          {viewError && (
+            <>
+              <p>{errorText(viewError)}</p>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  setViewError(null)
+                  setAttempt((value) => value + 1)
+                }}
+              >
+                {t("retry")}
+              </Button>
+            </>
+          )}
+        </div>
+      ) : null}
+      {takingControl ? <p role="status">{t("takingControl")}</p> : null}
+      {told || unconfirmed || unsent > 0 || hold ? (
         <div role="status">
           {unconfirmed && (
             <p>
@@ -222,15 +264,28 @@ function NativeDesktopSession({ host, targetId, deps }: NativeDesktopViewerProps
             </p>
           )}
           {unsent > 0 && <p>{t("input.unsent", { count: unsent })}</p>}
-          {receipt && <p>{t(`input.${receipt.status}`, { sequence: receipt.sequence })}</p>}
+          {told && <p>{t(`input.${told.status}`, { sequence: told.sequence })}</p>}
+          {hold && controlling ? (
+            <>
+              <p>{t("typing.held")}</p>
+              {hold.dropped > 0 && <p>{t("typing.dropped", { count: hold.dropped })}</p>}
+              <Button size="sm" variant="outline" onClick={() => stream.current?.resumeTyping()}>
+                {t("typing.resume")}
+              </Button>
+            </>
+          ) : null}
         </div>
       ) : null}
       <div
         className="relative"
         onPointerDownCapture={(event) => {
-          // A pending image must not become a gesture's source when it loads
-          // between press and release. This also covers the touch overlay.
-          if (screen && painted.current?.jpeg !== screen.frame.jpeg) event.stopPropagation()
+          // A picture that has not loaded cannot be what the user aimed at,
+          // even when it loads before the release.
+          if (touch || !screen || painted.current?.jpeg === screen.frame.jpeg) return
+          event.stopPropagation()
+          const button = pressedButton(event.button)
+          const at = point(event.clientX, event.clientY)
+          if (controlling && button && at) input({ kind: "click", button, count: 1 }, at, null)
         }}
       >
         {screen ? (
@@ -250,35 +305,33 @@ function NativeDesktopSession({ host, targetId, deps }: NativeDesktopViewerProps
               draggable={false}
               tabIndex={controlling ? 0 : -1}
               onPointerDown={(event) => {
-                if (!controlling || touch) return
+                const button = pressedButton(event.button)
+                if (!controlling || touch || !button) return
                 event.preventDefault()
                 event.currentTarget.focus()
                 const at = point(event.clientX, event.clientY)
-                down.current = at ? { point: at, frame: screen.frame } : null
+                down.current = at
+                  ? { point: at, frame: screen.frame, button, pointerId: event.pointerId }
+                  : null
                 event.currentTarget.setPointerCapture?.(event.pointerId)
               }}
               onPointerUp={(event) => {
                 const from = down.current
+                if (from?.pointerId !== event.pointerId) return
                 down.current = null
-                if (!controlling || !from) return
                 const to = point(event.clientX, event.clientY)
-                if (to)
-                  input(
-                    Math.hypot(from.point.x - to.x, from.point.y - to.y) > 4
-                      ? { kind: "drag", to, opts: { button: "left" } }
-                      : { kind: "click", button: event.button === 2 ? "right" : "left", count: 1 },
-                    from.point,
-                    from.frame
-                  )
+                // Let go outside the picture, the way to call a press off.
+                if (controlling && from && to)
+                  input(pressAction(from.point, to, from.button), from.point, from.frame)
               }}
-              onPointerCancel={() => {
-                down.current = null
+              onPointerCancel={(event) => {
+                if (down.current?.pointerId === event.pointerId) down.current = null
               }}
               onContextMenu={(event) => {
                 if (controlling) event.preventDefault()
               }}
               onCompositionEnd={(event) => {
-                if (controlling && event.data) input({ kind: "typeText", text: event.data }, null)
+                if (controlling && event.data) sendKeys({ kind: "typeText", text: event.data })
               }}
               onKeyDown={(event) => {
                 if (
@@ -295,7 +348,7 @@ function NativeDesktopSession({ host, targetId, deps }: NativeDesktopViewerProps
                   setMode("view")
                   return
                 }
-                input(
+                sendKeys(
                   event.key.length === 1 && !event.ctrlKey && !event.altKey && !event.metaKey
                     ? { kind: "typeText", text: event.key }
                     : {
@@ -309,8 +362,7 @@ function NativeDesktopSession({ host, targetId, deps }: NativeDesktopViewerProps
                         ]
                           .filter(Boolean)
                           .join("+"),
-                      },
-                  null
+                      }
                 )
               }}
             />
@@ -320,28 +372,32 @@ function NativeDesktopSession({ host, targetId, deps }: NativeDesktopViewerProps
                 width={screen.frame.width}
                 height={screen.frame.height}
                 labels={t}
-                input={input}
+                input={(action, at, seen = true) => input(action, at, seen ? undefined : null)}
+                painted={() => painted.current?.jpeg === screen.frame.jpeg}
+                settleRef={settleTap}
               />
             ) : null}
           </>
-        ) : (
+        ) : viewError ? null : (
           <p role="status">{t("loading")}</p>
         )}
       </div>
       <Button
         size="sm"
-        disabled={!connected}
+        disabled={mode === "view" && !connected}
         onClick={() => {
           setConnected(false)
           if (mode === "view") {
             setReceipt(null)
+            setHold(null)
             setUnconfirmed(undefined)
             setUnsent(0)
+            setControlError(null)
           } else stream.current?.close()
           setMode((value) => (value === "view" ? "control" : "view"))
         }}
       >
-        {controlling ? t("release") : t("takeControl")}
+        {controlling ? t("release") : takingControl ? t("cancel") : t("takeControl")}
       </Button>
     </section>
   )

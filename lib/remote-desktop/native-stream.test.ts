@@ -1,8 +1,10 @@
 import fixture from "@/crates/cognia-remote-desktop/fixtures/frame-v1.json"
 import {
   openNativeFrameStream,
+  NATIVE_OPEN_TIMEOUT_MS,
   NATIVE_RECONNECT_MS,
   type NativeFrameStreamDeps,
+  type NativeFrameStreamOptions,
 } from "./native-stream"
 import type { RemoteDesktopRawChannel } from "./stream"
 import type { RemoteDesktopSessionOpened } from "./types"
@@ -22,9 +24,63 @@ class Channel {
     new DataView(bytes.buffer).setBigUint64(24, BigInt(fence))
     this.onmessage?.({ data: bytes.buffer } as MessageEvent)
   }
+  /** The same picture under a new single-use proof. */
+  refresh(proof: number) {
+    const bytes = Uint8Array.from(Buffer.from(fixture.unchanged.hex, "hex"))
+    new DataView(bytes.buffer).setBigUint64(24, BigInt(42))
+    bytes[40] = proof
+    this.onmessage?.({ data: bytes.buffer } as MessageEvent)
+  }
+  receipt(sequence: number, status: "accepted" | "rejected" | "stale" | "unknown" = "accepted") {
+    const bytes = new Uint8Array(64)
+    bytes.set([67, 71, 73, 82])
+    new DataView(bytes.buffer).setUint32(4, sequence)
+    bytes[8] = ["accepted", "rejected", "stale", "unknown"].indexOf(status)
+    this.onmessage?.({ data: bytes.buffer } as MessageEvent)
+  }
+  /** What went to the Host: `[sequence, action]`. */
+  sent() {
+    return this.send.mock.calls.map(([bytes]) => {
+      const { sequence, input } = JSON.parse(new TextDecoder().decode(bytes.subarray(4)))
+      return [sequence, input.action]
+    })
+  }
   disconnect() {
     this.onclose?.({} as Event)
   }
+}
+/** A control session whose Host reports every outcome, with its first picture. */
+async function control(options: NativeFrameStreamOptions = {}) {
+  const f = setup()
+  f.openSession.mockResolvedValue({
+    sessionId: "control",
+    transport: "companion",
+    mode: "control",
+    inputReceipts: true,
+    expiresAt: Date.now() + 15000,
+    lease: { token: "lease", fence: 1, expiresAt: Date.now() + 15000 },
+  })
+  const on = {
+    onInputResult: jest.fn(),
+    onUnsentInputs: jest.fn(),
+    onHold: jest.fn(),
+    onControlLost: jest.fn(),
+  }
+  const stream = await openNativeFrameStream(
+    { kind: "local" },
+    "sandbox:a",
+    { mode: "control", ...on, ...options },
+    f.deps
+  )
+  const channel = f.channels[0]!
+  channel.deliver()
+  const frames = stream[Symbol.asyncIterator]()
+  const seen = (await frames.next()).value!
+  const click = (x = 1) =>
+    stream.input({ point: { x, y: 1 }, action: { kind: "click", button: "left" } }, seen)
+  const type = (text: string) => stream.input({ action: { kind: "typeText", text } })
+  const press = (chord: string) => stream.input({ action: { kind: "pressKey", chord } })
+  return { ...f, ...on, stream, channel, frames, seen, click, type, press }
 }
 function setup() {
   const channels: Channel[] = []
@@ -90,52 +146,194 @@ describe("native frame observation stream", () => {
     expect(f.closeSession).toHaveBeenCalledWith(expect.anything(), "control")
     expect(() => stream.input({ action: { kind: "typeText", text: "late" } })).toThrow()
   })
-  it("pins clicks to painted frames, coalesces text, and reports refusal without ending control", async () => {
+  it("sends the next input only after the one before it was carried out", async () => {
+    const f = await control()
+    f.press("Tab")
+    f.type("a")
+    f.type("b")
+    // A new picture is no proof that the key has been handled.
+    f.channel.refresh(1)
+    expect(f.channel.sent()).toEqual([[1, { kind: "pressKey", chord: "Tab" }]])
+    f.channel.receipt(1)
+    // Every proof from before the outcome is spent.
+    expect(f.channel.send).toHaveBeenCalledTimes(1)
+    f.channel.refresh(2)
+    expect(f.channel.sent().slice(1)).toEqual([[2, { kind: "typeText", text: "ab" }]])
+    f.channel.receipt(2)
+    expect(f.onInputResult.mock.calls).toEqual([
+      [{ sequence: 1, status: "accepted" }],
+      [{ sequence: 2, status: "accepted" }],
+    ])
+    expect(f.onHold).not.toHaveBeenCalled()
+    f.stream.close()
+  })
+  it("holds back typing that follows a click the Host never got", async () => {
+    const f = await control()
+    f.click(1)
+    // Another place, while the first click is still on its way.
+    f.click(200)
+    f.type("secret")
+    expect(f.onHold.mock.calls).toEqual([
+      [{ sequence: 2, status: "stale", dropped: 0 }],
+      [{ sequence: 2, status: "stale", dropped: 1 }],
+    ])
+    // The older click succeeding late says nothing about the newer one.
+    f.channel.receipt(1)
+    f.channel.refresh(1)
+    f.press("Enter")
+    expect(f.channel.send).toHaveBeenCalledTimes(1)
+    expect(f.onHold).toHaveBeenLastCalledWith({ sequence: 2, status: "stale", dropped: 2 })
+    // A click that lands decides the focus again.
+    f.click(200)
+    f.type("ok")
+    expect(f.onHold).toHaveBeenLastCalledWith({ sequence: 2, status: "stale", dropped: 3 })
+    f.channel.receipt(3)
+    expect(f.onHold).toHaveBeenLastCalledWith(null)
+    f.type("ok")
+    f.channel.refresh(2)
+    expect(f.channel.sent().at(-1)).toEqual([4, { kind: "typeText", text: "ok" }])
+    f.stream.close()
+  })
+  it.each(["rejected", "stale", "unknown"] as const)(
+    "drops what was typed after a click that came back %s, until the user goes on",
+    async (status) => {
+      const f = await control()
+      f.click()
+      f.type("into the old field")
+      f.press("Enter")
+      f.channel.receipt(1, status)
+      f.channel.refresh(1)
+      expect(f.channel.send).toHaveBeenCalledTimes(1)
+      expect(f.onHold.mock.calls).toEqual([[{ sequence: 1, status, dropped: 2 }]])
+      f.stream.resumeTyping()
+      expect(f.onHold).toHaveBeenLastCalledWith(null)
+      f.type("again")
+      expect(f.channel.sent().at(-1)).toEqual([4, { kind: "typeText", text: "again" }])
+      f.stream.close()
+    }
+  )
+  it("keeps what was typed before the input that failed", async () => {
+    const f = await control()
+    f.press("a")
+    f.type("before")
+    f.click()
+    f.channel.receipt(1)
+    f.channel.refresh(1)
+    expect(f.channel.sent().at(-1)).toEqual([2, { kind: "typeText", text: "before" }])
+    expect(f.onHold).toHaveBeenCalledWith({ sequence: 3, status: "stale", dropped: 0 })
+    f.stream.close()
+  })
+  it("a wheel turn that was not carried out holds nothing back", async () => {
+    const f = await control()
+    f.stream.input(
+      { action: { kind: "scroll", opts: { dx: 0, dy: 1 } }, point: { x: 1, y: 1 } },
+      f.seen
+    )
+    await jest.advanceTimersByTimeAsync(20)
+    f.type("x")
+    f.channel.receipt(1, "stale")
+    f.channel.refresh(1)
+    expect(f.channel.sent().at(-1)).toEqual([2, { kind: "typeText", text: "x" }])
+    expect(f.onHold).not.toHaveBeenCalled()
+    f.stream.close()
+  })
+  it("the second press of a double click holds nothing back while the first is on its way", async () => {
+    const f = await control()
+    f.click(1)
+    f.click(3)
+    f.type("x")
+    expect(f.onInputResult).toHaveBeenCalledWith({ sequence: 2, status: "stale" })
+    expect(f.onHold).not.toHaveBeenCalled()
+    f.channel.receipt(1)
+    f.channel.refresh(1)
+    expect(f.channel.sent().at(-1)).toEqual([3, { kind: "typeText", text: "x" }])
+    f.stream.close()
+  })
+  it("a click aimed at a picture that is gone is not replayed on the new one", async () => {
+    const f = await control()
+    f.channel.deliver(43)
+    f.click()
+    expect(f.channel.send).not.toHaveBeenCalled()
+    expect(f.onInputResult).toHaveBeenCalledWith({ sequence: 1, status: "stale" })
+    expect(f.onHold).toHaveBeenCalledWith({ sequence: 1, status: "stale", dropped: 0 })
+    f.stream.close()
+  })
+  it("bounds the queue and counts what never left when control ends", async () => {
+    const f = await control()
+    f.press("Tab")
+    for (let index = 0; index < 33; index++) f.press("Tab")
+    expect(f.onInputResult).toHaveBeenCalledWith({ sequence: 34, status: "busy" })
+    expect(f.onHold).toHaveBeenLastCalledWith({ sequence: 34, status: "busy", dropped: 0 })
+    expect(f.channel.close).not.toHaveBeenCalled()
+    f.stream.close()
+    expect(f.onUnsentInputs).toHaveBeenCalledWith(32)
+    expect(f.onInputResult).toHaveBeenLastCalledWith({ sequence: 1, status: "unknown" })
+    expect(f.onControlLost).not.toHaveBeenCalled()
+  })
+  it.each([
+    { turns: [3], unsent: 1 },
+    { turns: [2, -2], unsent: undefined },
+  ])("counts a wheel turn of $turns that control ended on", async ({ turns, unsent }) => {
+    const f = await control()
+    for (const dy of turns)
+      f.stream.input(
+        { action: { kind: "scroll", opts: { dx: 0, dy } }, point: { x: 1, y: 1 } },
+        f.seen
+      )
+    f.channel.disconnect()
+    await jest.advanceTimersByTimeAsync(20)
+    expect(f.channel.send).not.toHaveBeenCalled()
+    expect(f.onUnsentInputs.mock.calls).toEqual(unsent ? [[unsent]] : [])
+    expect(f.onControlLost).toHaveBeenCalledWith(
+      expect.objectContaining({ code: "remote_desktop_connection_lost" })
+    )
+  })
+  it("gives up control of a desktop that never shows a picture, renewals or not", async () => {
     const f = setup()
     f.openSession.mockResolvedValue({
       sessionId: "control",
       transport: "companion",
       mode: "control",
-      inputReceipts: true,
       expiresAt: Date.now() + 15000,
       lease: { token: "lease", fence: 1, expiresAt: Date.now() + 15000 },
     })
-    const onInputResult = jest.fn()
-    const onUnsentInputs = jest.fn()
+    const onControlLost = jest.fn()
+    await openNativeFrameStream(
+      { kind: "local" },
+      "sandbox:a",
+      { mode: "control", onControlLost },
+      f.deps
+    )
+    await jest.advanceTimersByTimeAsync(NATIVE_OPEN_TIMEOUT_MS - 1)
+    expect(f.renewSession).toHaveBeenCalled()
+    expect(onControlLost).not.toHaveBeenCalled()
+    await jest.advanceTimersByTimeAsync(1)
+    expect(onControlLost).toHaveBeenCalledWith(
+      expect.objectContaining({ code: "remote_desktop_native_timeout" })
+    )
+    expect(f.closeSession).toHaveBeenCalledWith({ kind: "local" }, "control")
+    expect(f.openSession).toHaveBeenCalledTimes(1)
+  })
+  it("reconnects a view that never got its first picture", async () => {
+    const f = setup()
+    const onReconnect = jest.fn()
     const stream = await openNativeFrameStream(
       { kind: "local" },
       "sandbox:a",
-      { mode: "control", onInputResult, onUnsentInputs },
+      { onReconnect },
       f.deps
     )
-    const channel = f.channels[0]!
-    channel.deliver()
-    const seen = (await stream[Symbol.asyncIterator]().next()).value!
-    const click = { action: { kind: "click" as const }, point: { x: 1, y: 1 } }
-    stream.input(click, seen)
-    stream.input(click, seen)
-    expect(onInputResult).toHaveBeenCalledWith(expect.objectContaining({ status: "stale" }))
-    for (let i = 0; i < 80; i++) stream.input({ action: { kind: "typeText", text: "x" } })
-    const ack = new Uint8Array(64)
-    ack.set([67, 71, 73, 82, 0, 0, 0, 1, 1])
-    channel.onmessage?.({ data: ack.buffer } as MessageEvent)
-    expect(onInputResult).toHaveBeenCalledWith({ sequence: 1, status: "rejected" })
-    const bytes = Uint8Array.from(Buffer.from(fixture.hex, "hex"))
-    bytes[40]! ^= 1
-    channel.onmessage?.({ data: bytes.buffer } as MessageEvent)
-    stream.input(click, seen)
-    expect(channel.send).toHaveBeenCalledTimes(2)
-    const sent = channel.send.mock.calls[1]![0] as Uint8Array
-    expect(JSON.parse(new TextDecoder().decode(sent.subarray(4))).input.action.text).toBe(
-      "x".repeat(80)
+    await jest.advanceTimersByTimeAsync(NATIVE_OPEN_TIMEOUT_MS)
+    expect(onReconnect).toHaveBeenCalledWith(
+      1,
+      expect.objectContaining({ code: "remote_desktop_native_timeout" })
     )
-    for (let index = 0; index < 40; index++)
-      stream.input({ action: { kind: "pressKey", chord: "Tab" } })
-    expect(onInputResult).toHaveBeenCalledWith(expect.objectContaining({ status: "busy" }))
-    expect(channel.close).not.toHaveBeenCalled()
+    await jest.advanceTimersByTimeAsync(NATIVE_RECONNECT_MS[0])
+    f.channels[1]!.deliver()
+    await jest.advanceTimersByTimeAsync(NATIVE_OPEN_TIMEOUT_MS)
+    // A quiet screen after the first picture is no failure.
+    expect(f.openSession).toHaveBeenCalledTimes(2)
     stream.close()
-    expect(onUnsentInputs).toHaveBeenCalledWith(32)
-    expect(onInputResult).toHaveBeenCalledWith(expect.objectContaining({ status: "unknown" }))
   })
   it("merges small wheel jitter and handles delayed send failures in the stream", async () => {
     const f = setup()
@@ -170,6 +368,7 @@ describe("native frame observation stream", () => {
         .opts.dy
     ).toBe(64)
     expect(channel.close).not.toHaveBeenCalled()
+    channel.receipt(2)
     const bytes = Uint8Array.from(Buffer.from(fixture.hex, "hex"))
     bytes[40]! ^= 1
     channel.onmessage?.({ data: bytes.buffer } as MessageEvent)

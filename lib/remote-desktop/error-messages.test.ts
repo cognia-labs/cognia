@@ -23,7 +23,12 @@ describe("remote desktop error messages", () => {
     for (const messages of [en, zh]) {
       const errors = messages.errors as Record<string, string>
       for (const code of REMOTE_DESKTOP_ERROR_CODES) {
-        expect(errors[errorKeyOf(code)]).toEqual(expect.any(String))
+        const message = errors[errorKeyOf(code)]
+        expect(message).toEqual(expect.any(String))
+        // A refusal without a detail must not show the placeholder either.
+        const { values } = remoteDesktopErrorMessage(code)
+        const named = [...message!.matchAll(/\{(\w+)\}/g)].map((match) => match[1])
+        expect(Object.keys(values)).toEqual(expect.arrayContaining(named))
       }
       expect(errors.unknown).toContain("{code}")
     }

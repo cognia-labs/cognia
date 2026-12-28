@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::desktop_session::{DesktopPreemption, RemoteDesktop};
+use super::desktop_session::{self, AgentLooks, AgentView, DesktopPreemption, Look, RemoteDesktop};
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
 use super::hardening::{
@@ -22,7 +22,7 @@ use super::lifecycle::{
     ExecOutcome,
 };
 use super::remote_client::CuaRemoteClient;
-use crate::automation::types::{AutomationError, Result};
+use crate::automation::types::{Action, ActionOutput, AutomationError, Result};
 
 const MAX_DOCKER_CONTAINER_NAME_LEN: usize = 63;
 const CONTAINER_NAME_PREFIX: &str = "cua-";
@@ -37,6 +37,31 @@ static MANAGED_SERVICE: once_cell::sync::Lazy<
 /// renderer registry instances. A weak reference cannot keep shutdown alive.
 pub fn install_managed_agent_service(service: Option<&Arc<super::managed::ManagedDesktopService>>) {
     *MANAGED_SERVICE.write() = service.map(Arc::downgrade);
+}
+
+/// The installed service is process-wide, so the tests that need one take turns.
+#[cfg(test)]
+pub(crate) async fn install_for_test(
+    service: &Arc<super::managed::ManagedDesktopService>,
+) -> impl Drop {
+    static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    struct Installed(#[allow(dead_code)] tokio::sync::MutexGuard<'static, ()>);
+    impl Drop for Installed {
+        fn drop(&mut self) {
+            install_managed_agent_service(None);
+        }
+    }
+    let turn = TURN.lock().await;
+    install_managed_agent_service(Some(service));
+    Installed(turn)
+}
+
+fn managed_service() -> Result<Arc<super::managed::ManagedDesktopService>> {
+    MANAGED_SERVICE
+        .read()
+        .as_ref()
+        .and_then(std::sync::Weak::upgrade)
+        .ok_or_else(|| backend_err("managed_desktop_host_unavailable"))
 }
 
 fn managed_target(id: &str) -> Result<(&str, u64)> {
@@ -80,7 +105,12 @@ pub struct CuaSandboxRegistry {
     /// Selkies session tables (ADR-0234), one writer per connection.
     pub(crate) streams: super::stream::StreamSlots,
     pub(crate) stream_backend: super::stream::StreamBackendHandle,
+    /// What agents were shown of managed desktops, the last used one at the end.
+    managed_looks: Arc<Mutex<Vec<(String, Arc<Mutex<AgentLooks>>)>>>,
 }
+
+/// Each keeps screenshots. An agent that comes back to an older one looks again.
+const MAX_MANAGED_LOOKS: usize = 4;
 
 fn backend_err(msg: impl Into<String>) -> AutomationError {
     AutomationError::BackendError {
@@ -309,18 +339,62 @@ impl CuaSandboxRegistry {
     pub(crate) async fn managed_operation(
         &self,
         connection_id: &str,
-        action: crate::automation::types::Action,
-    ) -> Result<crate::automation::types::ActionOutput> {
+        action: Action,
+    ) -> Result<ActionOutput> {
         let (id, generation) = managed_target(connection_id)?;
-        let service = MANAGED_SERVICE
-            .read()
-            .as_ref()
-            .and_then(std::sync::Weak::upgrade)
-            .ok_or_else(|| backend_err("managed_desktop_host_unavailable"))?;
         let (session, character) = crate::automation::cua_route::agent_identity();
-        service
+        managed_service()?
             .agent_operation(id, generation, session, character, action)
             .await
+    }
+
+    /// The whole managed desktop, with what an action compares its target to.
+    pub(super) async fn managed_look(&self, connection_id: &str) -> Result<Look> {
+        let look = Action::Screenshot {
+            opts: Default::default(),
+        };
+        match self.managed_operation(connection_id, look).await? {
+            ActionOutput::Screenshot(shot) => desktop_session::decode(shot.bytes).await,
+            _ => Err(backend_err("managed desktop result mismatch")),
+        }
+    }
+
+    /// Where this agent's looks at a desktop are kept, if it may use it now.
+    pub(crate) async fn agent_view(&self, connection_id: &str) -> Result<AgentView> {
+        if !connection_id.starts_with("managed:") {
+            return self
+                .agent_guard(connection_id)
+                .await
+                .map(AgentView::Sandbox);
+        }
+        let (id, generation) = managed_target(connection_id)?;
+        let (session, character) = crate::automation::cua_route::agent_identity();
+        let admitted = managed_service()?
+            .agent_epoch(id, generation, session, character)
+            .await;
+        let slot = {
+            let mut kept = self.managed_looks.lock().await;
+            let known = kept.iter().position(|(known, _)| known == connection_id);
+            let entry = known.map(|at| kept.remove(at));
+            if admitted.is_ok() {
+                let entry = entry.unwrap_or_else(|| (connection_id.into(), Default::default()));
+                if kept.len() >= MAX_MANAGED_LOOKS {
+                    kept.remove(0);
+                }
+                kept.push(entry.clone());
+                Some(entry.1)
+            } else {
+                None
+            }
+        };
+        let epoch = admitted?;
+        let mut looks = slot.expect("kept while admitted").lock_owned().await;
+        // A person had the desktop, or the delegation was given anew.
+        if looks.epoch != epoch {
+            looks.forget();
+            looks.epoch = epoch;
+        }
+        Ok(AgentView::Managed(looks))
     }
     #[cfg(test)]
     pub(crate) async fn insert_test_client(&self, id: &str, client: Arc<CuaRemoteClient>) {
@@ -372,15 +446,6 @@ impl CuaSandboxRegistry {
         connection_id: &str,
     ) -> OwnedMutexGuard<RemoteDesktop> {
         self.desktop_slot(connection_id).await.0.lock_owned().await
-    }
-
-    /// The desktop lock only if it is free right now; stream captures yield
-    /// to control input instead of queueing in front of it.
-    pub(crate) async fn try_desktop_guard(
-        &self,
-        connection_id: &str,
-    ) -> Option<OwnedMutexGuard<RemoteDesktop>> {
-        self.desktop_slot(connection_id).await.0.try_lock_owned().ok()
     }
 
     pub(crate) async fn agent_guard(
@@ -617,11 +682,7 @@ impl CuaSandboxRegistry {
         request: super::managed::operations::GuestOperation,
     ) -> Result<super::managed::operations::GuestOperationResult> {
         let (id, generation) = managed_target(connection_id)?;
-        let service = MANAGED_SERVICE
-            .read()
-            .as_ref()
-            .and_then(std::sync::Weak::upgrade)
-            .ok_or_else(|| backend_err("managed_desktop_host_unavailable"))?;
+        let service = managed_service()?;
         let (session, character) = crate::automation::cua_route::agent_identity();
         service
             .agent_workspace_operation(id, generation, session, character, request)
@@ -647,11 +708,7 @@ impl CuaSandboxRegistry {
         max_bytes: Option<usize>,
     ) -> Result<super::file_transfer::SandboxFileDownload> {
         let (id, generation) = managed_target(connection_id)?;
-        let service = MANAGED_SERVICE
-            .read()
-            .as_ref()
-            .and_then(std::sync::Weak::upgrade)
-            .ok_or_else(|| backend_err("managed_desktop_host_unavailable"))?;
+        let service = managed_service()?;
         let (session, character) = crate::automation::cua_route::agent_identity();
         let result = match max_bytes {
             Some(limit) => {
@@ -746,7 +803,7 @@ impl CuaSandboxRegistry {
         }
         require_unmanaged(connection_id)?;
         let mut desktop = self.agent_guard(connection_id).await?;
-        desktop.sessions = crate::automation::session::UiSessionManager::default();
+        desktop.looks.forget();
         let (name, state) = self.require_running(connection_id).await?;
         desktop
             .run_mutation(docker_exec(
@@ -912,7 +969,7 @@ impl CuaSandboxRegistry {
         // Docker admission can outlive the lease; authorization must still be
         // current when the guest mutation is actually dispatched.
         desktop.require_controller(token)?;
-        desktop.sessions = crate::automation::session::UiSessionManager::default();
+        desktop.looks.forget();
         let reply = desktop
             .run_mutation(file_transfer::execute(
                 &state.id,
@@ -1370,9 +1427,7 @@ mod tests {
                 })
             }))
             .await;
-        // Keep this test's service local to the current task; other registry
-        // tests deliberately fail before looking up the installed service.
-        install_managed_agent_service(Some(&service));
+        let installed = install_for_test(&service).await;
         let id = format!("managed:{}:{}", row.id, row.generation);
         let registry = CuaSandboxRegistry::default();
         crate::automation::cua_route::with_agent_identity(Some("session".into()), None, async {
@@ -1431,8 +1486,7 @@ mod tests {
             );
         })
         .await;
-        install_managed_agent_service(None);
-        drop((directory, service));
+        drop((installed, directory, service));
     }
     #[test]
     fn transfers_reject_a_replaced_container_identity() {

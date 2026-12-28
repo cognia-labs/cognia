@@ -3,6 +3,8 @@ import { useSandboxDesktop } from "./use-sandbox-desktop"
 import { sandboxClient } from "@/lib/automation/sandbox-client"
 import { openNativeFrameStream, type NativeFrameStream } from "@/lib/remote-desktop/native-stream"
 import type { NativeFrame } from "@/lib/remote-desktop/frames"
+import { openManagedDesktop } from "@/lib/automation/managed-desktop-client"
+import { localTransport } from "@/lib/tauri/transport-instance"
 
 jest.mock("@/lib/remote-desktop/native-stream", () => ({ openNativeFrameStream: jest.fn() }))
 
@@ -13,6 +15,17 @@ jest.mock("@/lib/automation/sandbox-client", () => ({
     renewControl: jest.fn(),
     releaseControl: jest.fn(),
     controlInput: jest.fn(),
+  },
+}))
+// Only the transport is a double: the managed session itself is the real one.
+jest.mock("@/lib/tauri/transport-instance", () => ({
+  localTransport: { call: jest.fn(), subscribe: jest.fn() },
+  onTransportChange: () => () => undefined,
+}))
+jest.mock("@/stores/account/account-store", () => ({
+  useAccountStore: {
+    getState: () => ({ unlockedAccountId: "owner", locked: false }),
+    subscribe: () => () => undefined,
   },
 }))
 const client = jest.mocked(sandboxClient)
@@ -62,6 +75,7 @@ function nativeFrames() {
   const stream: NativeFrameStream = {
     close,
     input: jest.fn(),
+    resumeTyping: jest.fn(),
     [Symbol.asyncIterator]: () => ({
       next: () =>
         queued.length
@@ -810,7 +824,9 @@ test("an auxiliary screenshot failure keeps a streaming lease but clears native 
   expect(client.releaseControl).not.toHaveBeenCalled()
   expect(onLeaseChange).not.toHaveBeenCalledWith(null)
   expect(client.renewControl).toHaveBeenCalled()
-  expect(await result.current.input({ kind: "click" }, { x: 1, y: 2 }, 42)).toBe(false)
+  await act(async () => {
+    expect(await result.current.input({ kind: "click" }, { x: 1, y: 2 }, 42)).toBe(false)
+  })
   expect(client.controlInput).not.toHaveBeenCalled()
   await tick(5000)
   expect(result.current.frame).toEqual(frame)
@@ -924,7 +940,9 @@ test("rejects stale frame inputs and releases control after renewal failure", as
   await act(async () => {
     await result.current.acquire()
   })
-  expect(await result.current.input({ kind: "click" }, { x: 0, y: 0 }, 41)).toBe(false)
+  await act(async () => {
+    expect(await result.current.input({ kind: "click" }, { x: 0, y: 0 }, 41)).toBe(false)
+  })
   client.renewControl.mockRejectedValueOnce(new Error("expired"))
   await tick(5000)
   expect(result.current.controlling).toBe(false)
@@ -1086,7 +1104,9 @@ test("managed acquisition requires a fresh fenced frame before enabling input", 
   await tick()
   expect(result.current.controlling).toBe(false)
   expect(result.current.frame).toBeNull()
-  expect(await result.current.input({ kind: "click" }, { x: 1, y: 1 }, 42)).toBe(false)
+  await act(async () => {
+    expect(await result.current.input({ kind: "click" }, { x: 1, y: 1 }, 42)).toBe(false)
+  })
   await act(async () => {
     complete({ screenshot: frame, frameId: "fresh", fence: 2, expiresAt: Date.now() + 5000 })
   })
@@ -1159,34 +1179,56 @@ test("managed unqualified status never captures or acquires", async () => {
   expect(result.current.status?.state).toBe("dormant")
 })
 
-test("managed transport replacement releases a late lease on the original session", async () => {
-  const first = managedSession()
-  const second = managedSession()
-  const openFirst = jest.fn().mockResolvedValue(first)
-  const openSecond = jest.fn().mockResolvedValue(second)
-  let complete!: (lease: unknown) => void
-  first.acquire.mockImplementationOnce(
-    () =>
-      new Promise((resolve) => {
-        complete = resolve
-      })
-  )
-  const { result, rerender } = renderHook(({ open }) => useSandboxDesktop("cloud", true, open), {
-    initialProps: { open: openFirst },
-  })
-  await tick()
-  act(() => {
-    void result.current.acquire()
-  })
-  rerender({ open: openSecond })
-  await tick()
-  await act(async () => {
-    complete({ token: "late", fence: 9, expiresAt: Date.now() + 15000 })
-  })
-  expect(first.release).toHaveBeenCalledWith(expect.objectContaining({ token: "late", fence: 9 }))
-  expect(second.release).not.toHaveBeenCalled()
-  expect(result.current.controlling).toBe(false)
-})
+test.each(["replace", "unmount"])(
+  "control granted after the viewer goes is given back by the session that asked: %s",
+  async (change) => {
+    let grant!: (lease: unknown) => void
+    const sent: { name: string; args: Record<string, unknown> }[] = []
+    jest.mocked(localTransport.call).mockImplementation((async (
+      _command: string,
+      request: (typeof sent)[number]
+    ) => {
+      sent.push(request)
+      switch (request.name) {
+        case "managed_desktop_control_status":
+          return { qualified: true, state: "observer", fence: 1, canAcquire: true }
+        case "managed_desktop_control_frame":
+          return proofFor()
+        case "managed_desktop_control_acquire":
+          return new Promise((resolve) => {
+            grant = resolve
+          })
+      }
+    }) as never)
+    const opener = (desktopId: string) => () =>
+      openManagedDesktop({ kind: "local" }, { desktopId, generation: 1 })
+    const { result, rerender, unmount } = renderHook(
+      ({ open }) => useSandboxDesktop("cloud", true, open),
+      { initialProps: { open: opener("first") } }
+    )
+    await tick()
+    await tick()
+    expect(result.current.frame).toEqual(frame)
+    act(() => {
+      void result.current.acquire()
+    })
+    await tick()
+    if (change === "unmount") unmount()
+    else rerender({ open: opener("second") })
+    await tick()
+    await act(async () => {
+      grant({ token: "late", fence: 9, expiresAt: Date.now() + 15000 })
+    })
+    await tick()
+    expect(sent.filter(({ name }) => name === "managed_desktop_control_release")).toEqual([
+      {
+        name: "managed_desktop_control_release",
+        args: { desktopId: "first", generation: 1, token: "late", fence: 9 },
+      },
+    ])
+    expect(result.current.controlling).toBe(false)
+  }
+)
 
 test("mobile managed observer cannot acquire even when Host permits it", async () => {
   const desktop = managedSession()
@@ -1496,3 +1538,229 @@ test.each([false, true])(
     expect(client.desktopFrame).toHaveBeenCalledTimes(1)
   }
 )
+
+describe("Host clock", () => {
+  async function watching() {
+    const source = nativeFrames()
+    openNative.mockResolvedValue(source.stream)
+    const desktop = managedSession()
+    const open = jest.fn().mockResolvedValue(desktop)
+    const { result } = renderHook(() => useSandboxDesktop("cloud", true, open))
+    await tick()
+    return { source, desktop, result }
+  }
+
+  test.each([-6_000, 6_000])(
+    "a Host whose clock is off by %i ms can be watched and controlled",
+    async (skew) => {
+      const { source, desktop, result } = await watching()
+      const host = () => Date.now() + skew
+      const send = (overrides: Partial<NativeFrame> = {}) =>
+        source.send({ capturedAtMs: host(), ...overrides })
+      await send({ fence: 1 })
+      expect(result.current.frame).not.toBeNull()
+      desktop.acquire.mockResolvedValue({ token: "managed", fence: 2, expiresAt: host() + 15_000 })
+      // Renewals hang: only the lease's own end may take control away.
+      desktop.renew.mockImplementation(() => new Promise(() => {}))
+      desktop.status.mockResolvedValue({
+        qualified: true,
+        state: "controlled",
+        controllerIsSelf: true,
+        fence: 2,
+        canAcquire: false,
+      })
+      act(() => {
+        void result.current.acquire()
+      })
+      await tick()
+      await send({ fence: 2 })
+      expect(result.current.controlling).toBe(true)
+      await act(async () => {
+        expect(
+          await result.current.input(
+            { kind: "click" },
+            { x: 1, y: 1 },
+            result.current.frame!.capturedAt
+          )
+        ).toBe(true)
+      })
+      await tick(14_000)
+      expect(result.current.controlling).toBe(true)
+      await tick(1_001)
+      expect(result.current.controlling).toBe(false)
+    }
+  )
+
+  test("pictures that keep arriving late are named, and end control", async () => {
+    const { source, desktop, result } = await watching()
+    await source.send({ fence: 1 })
+    act(() => {
+      void result.current.acquire()
+    })
+    await tick()
+    await source.send({ fence: 2 })
+    expect(result.current.controlling).toBe(true)
+    // One late picture is a hiccup while the one on screen is still fresh.
+    await source.send({ fence: 2, capturedAtMs: Date.now() - 5_500 })
+    expect(result.current.error).toBeNull()
+    desktop.status.mockImplementation(() => new Promise(() => {}))
+    await tick(5_100)
+    await source.send({ fence: 2, capturedAtMs: Date.now() - 5_500 })
+    expect(result.current.error).toBe("delayed")
+    expect(result.current.frame).toBeNull()
+    expect(result.current.controlling).toBe(false)
+    await source.send({ fence: 3 })
+    expect(result.current.error).toBeNull()
+    expect(result.current.frame).not.toBeNull()
+    expect(desktop.acquire).toHaveBeenCalledTimes(1)
+  })
+
+  test("a refresh follows a Host clock that was set back", async () => {
+    const { source, result } = await watching()
+    await source.send()
+    await tick(5_100)
+    const back = () => Date.now() - 60_000
+    await source.send({ capturedAtMs: back() })
+    expect(result.current.error).toBe("delayed")
+    await act(async () => {
+      await result.current.refresh()
+    })
+    await source.send({ capturedAtMs: back() })
+    expect(result.current.error).toBeNull()
+    expect(result.current.frame).not.toBeNull()
+  })
+})
+
+describe("refreshing a managed desktop", () => {
+  test("opens a desktop that could not be opened, for viewing only", async () => {
+    const desktop = managedSession()
+    const open = jest.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValue(desktop)
+    const { result } = renderHook(() => useSandboxDesktop("cloud", true, open))
+    await tick()
+    expect(result.current.error).toBe("open")
+    // Nothing is retried behind the user's back.
+    await tick(10_000)
+    expect(open).toHaveBeenCalledTimes(1)
+    await act(async () => {
+      void result.current.refresh()
+      await result.current.refresh()
+    })
+    await tick()
+    expect(open).toHaveBeenCalledTimes(2)
+    expect(result.current.error).toBeNull()
+    expect(result.current.frame).toEqual(frame)
+    expect(desktop.acquire).not.toHaveBeenCalled()
+  })
+
+  test("leaves a session whose identity changed closed", async () => {
+    const desktop = managedSession()
+    const open = jest.fn().mockResolvedValue(desktop)
+    const { result } = renderHook(() => useSandboxDesktop("cloud", true, open))
+    await tick()
+    await act(async () => {
+      desktop.invalidate()
+    })
+    await act(async () => {
+      await result.current.refresh()
+    })
+    await tick(10_000)
+    expect(result.current.error).toBe("session")
+    expect(open).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe("one controller's input is one sequence", () => {
+  const at = (x: number) => ({ x, y: 1 })
+  async function controlling() {
+    let captures = 42
+    client.desktopFrame.mockImplementation(async () =>
+      proofFor({ ...frame, capturedAt: ++captures })
+    )
+    const { result } = renderHook(() => useSandboxDesktop("c1", true))
+    await tick()
+    await act(async () => {
+      await result.current.acquire()
+    })
+    const input = (...args: Parameters<typeof result.current.input>) =>
+      act(async () => result.current.input(...args))
+    const now = () => result.current.frame!.capturedAt
+    const type = (text: string) => input({ kind: "typeText", text }, null, now())
+    const sent = () => client.controlInput.mock.calls.map((call) => call[5])
+    return { result, input, now, type, sent }
+  }
+
+  test("typing waits after a click that was skipped, until a click lands", async () => {
+    const f = await controlling()
+    expect(await f.input({ kind: "click" }, at(1), f.now() - 1)).toBe(false)
+    expect(f.result.current.typingHeld).toBe(true)
+    expect(await f.type("secret")).toBe(false)
+    expect(await f.input({ kind: "pressKey", chord: "Enter" }, null, f.now())).toBe(false)
+    expect(f.sent()).toEqual([])
+    expect(f.result.current.controlling).toBe(true)
+    expect(await f.input({ kind: "click" }, at(1), f.now())).toBe(true)
+    expect(f.result.current.typingHeld).toBe(false)
+    expect(await f.type("ok")).toBe(true)
+    expect(f.sent()).toEqual([{ kind: "click" }, { kind: "typeText", text: "ok" }])
+  })
+
+  test.each([
+    "permission denied: sandbox desktop frame is stale or surface changed",
+    { code: "managed_desktop_control_stale_frame", retryable: false },
+    new Error("managed_desktop_control_stale_frame"),
+  ])("a click the Host refused as aimed at an older picture keeps control: %j", async (refusal) => {
+    const f = await controlling()
+    client.controlInput.mockRejectedValueOnce(refusal)
+    const observed = f.now()
+    const results = await act(async () =>
+      Promise.all([
+        f.result.current.input({ kind: "click" }, at(1), observed),
+        f.result.current.input({ kind: "typeText", text: "secret" }, null, observed),
+      ])
+    )
+    expect(results).toEqual([false, false])
+    expect(f.sent()).toEqual([{ kind: "click" }])
+    expect(f.result.current.controlling).toBe(true)
+    expect(f.result.current.error).toBeNull()
+    expect(client.releaseControl).not.toHaveBeenCalled()
+    expect(f.result.current.typingHeld).toBe(true)
+    act(() => f.result.current.resumeTyping())
+    expect(f.result.current.typingHeld).toBe(false)
+    expect(await f.type("again")).toBe(true)
+  })
+
+  test("a scroll that was skipped and the second press of a double click hold nothing back", async () => {
+    const f = await controlling()
+    expect(await f.input({ kind: "scroll" }, at(1), f.now() - 1)).toBe(false)
+    expect(f.result.current.typingHeld).toBe(false)
+    const observed = f.now()
+    const results = await act(async () =>
+      Promise.all([
+        f.result.current.input({ kind: "click", button: "left" }, at(1), observed),
+        f.result.current.input({ kind: "click", button: "left" }, at(3), observed),
+        f.result.current.input({ kind: "typeText", text: "x" }, null, observed),
+      ])
+    )
+    expect(results).toEqual([true, false, true])
+    expect(f.result.current.typingHeld).toBe(false)
+  })
+
+  test("text over the Host's limit is not sent and does not cost control", async () => {
+    const f = await controlling()
+    expect(await f.type("汉".repeat(1366))).toBe(false)
+    expect(f.sent()).toEqual([])
+    expect(f.result.current.controlling).toBe(true)
+    expect(f.result.current.error).toBeNull()
+    act(() => f.result.current.resumeTyping())
+    expect(await f.type("汉".repeat(1365) + "a")).toBe(true)
+  })
+
+  test("what held typing back ends with control", async () => {
+    const f = await controlling()
+    await f.input({ kind: "click" }, at(1), null)
+    expect(f.result.current.typingHeld).toBe(true)
+    await act(async () => {
+      await f.result.current.release()
+    })
+    expect(f.result.current.typingHeld).toBe(false)
+  })
+})

@@ -156,6 +156,7 @@
     "connectTimeout": "服务器未及时响应。",
     "connectionLost": "连接已断开。",
     "controlBusy": "其他会话正在控制。",
+    "controlExpired": "你对这个桌面的控制已经结束。准备好后可以重新接管。",
     "credentialInvalid": "密码长度须为 1–256 个字符。",
     "credentialMissing": "该连接没有保存密码。请编辑并输入密码。",
     "credentialRequired": "服务器要求密码。请编辑连接并输入密码。",
@@ -164,9 +165,13 @@
     "endpointForbidden": "不允许连接该地址（回环、链路本地或云元数据地址）。",
     "endpointInvalid": "请输入有效的主机名或 IP 地址和端口。",
     "endpointUnconfirmed": "保存前请确认地址。",
+    "frameInvalid": "桌面传来的画面无法读取。",
     "handshakeTimeout": "服务器未及时完成握手。",
     "integrationUnavailable": "此版本不支持这类提供方。",
     "internal": "本机出现错误。",
+    "nativeBusy": "桌面正在处理另一个操作，请稍后重试。",
+    "nativeTimeout": "桌面没有及时传来画面。",
+    "nativeUnavailable": "暂时无法获取桌面画面，请确认桌面正在运行。",
     "leaseLost": "控制权已被其他会话取得。",
     "pageTokenInvalid": "无法继续加载列表，请重新加载。",
     "protocolInvalid": "服务器发送的不是 VNC 数据。",
@@ -229,6 +234,14 @@
       "unknown": "操作 {sequence} 的结果未知，请先检查桌面再重试。",
       "busy": "操作 {sequence} 已跳过，请等待之前的输入处理完毕。"
     },
+    "typing": {
+      "held": "为避免输入到错误的位置，已暂停键盘输入。请点击要输入的位置，或者在当前光标处继续。",
+      "dropped": "有 {count} 次按键或文字没有发送。",
+      "resume": "继续输入"
+    },
+    "takingControl": "正在接管，等待第一帧画面…",
+    "cancel": "取消",
+    "retry": "重试",
     "touch": {
       "surfaceLabel": "触控板：拖动移动指针，轻点单击，双指轻点右键，双指拖动滚动，长按后拖动",
       "trackpad": "触控板",

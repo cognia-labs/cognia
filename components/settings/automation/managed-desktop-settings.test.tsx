@@ -228,7 +228,7 @@ test("steps its heading below the host's chapter title when unframed", async () 
   expect(heading).not.toHaveClass("text-sm")
   // Every note under it, not just the description, reads at the sheet's 11px.
   for (const key of ["description", "hostConfig", "manual"] as const)
-    expect(screen.getByText(messages[key])).toHaveClass("text-[11px]")
+    expect(await screen.findByText(messages[key])).toHaveClass("text-[11px]")
   unmount()
   render(settings())
   expect(await screen.findByRole("heading", { name: messages.title })).toHaveClass(

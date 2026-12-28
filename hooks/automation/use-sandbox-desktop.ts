@@ -10,10 +10,24 @@ import {
   type OpenSandboxDesktop,
 } from "@/lib/automation/sandbox-client"
 import type { Point, Screenshot, UiAction } from "@/lib/automation/types"
+import { MAX_TYPED_TEXT_BYTES, typedTextBytes } from "@/lib/remote-desktop/frames"
+import { HostClock } from "@/lib/remote-desktop/host-clock"
 import { openNativeFrameStream, type NativeFrameStream } from "@/lib/remote-desktop/native-stream"
+import { placesFocus, repeatsClick } from "@/lib/remote-desktop/pointer"
 import { LOCAL_REMOTE_DESKTOP_HOST, type RemoteDesktopHostRef } from "@/lib/remote-desktop/types"
 
-export type SandboxDesktopError = "capture" | "control" | "input" | "release" | "session" | null
+export type SandboxDesktopError =
+  | "capture"
+  /** Pictures arrive, but too late to act on. */
+  | "delayed"
+  | "control"
+  | "input"
+  /** The desktop could not be opened; a refresh opens it again. */
+  | "open"
+  | "release"
+  /** The account or connection changed; only a new viewer may open it again. */
+  | "session"
+  | null
 const POLL_MS = 1_000
 /** While a Selkies stream shows the desktop, snapshots only gate control. */
 export const STREAM_POLL_MS = 5_000
@@ -58,6 +72,16 @@ function focusInStream(connectionId: string): boolean {
   return windowFocused() ?? document.hasFocus()
 }
 
+/** The Host looked at the desktop again and sent nothing: control is unchanged. */
+function refusedUnsent(error: unknown): boolean {
+  const { code, message } = Object(error) as { code?: unknown; message?: unknown }
+  return [error, code, message].some(
+    (text) =>
+      typeof text === "string" &&
+      /sandbox desktop frame is stale|managed_desktop_control_stale_frame/.test(text)
+  )
+}
+
 /** The session closure owns all timers and leases, including late async completions. */
 export function useSandboxDesktop(
   connectionId: string,
@@ -72,6 +96,7 @@ export function useSandboxDesktop(
   const [acquiring, setAcquiring] = useState(false)
   const [error, setError] = useState<SandboxDesktopError>(null)
   const [transport, setTransport] = useState<"stream" | "frames">("stream")
+  const [typingHeld, setTypingHeld] = useState(false)
   // Read through refs: toggling the stream must not restart the session and
   // drop the lease.
   const streaming = useRef(Boolean(options.streaming))
@@ -88,7 +113,8 @@ export function useSandboxDesktop(
     release: (expectedLease?: SandboxControlLease) => Promise<void>
     refresh: () => Promise<void>
     presentationChanged: () => void
-    input: (action: UiAction, point: Point | null, capturedAt: number) => Promise<boolean>
+    input: (action: UiAction, point: Point | null, capturedAt: number | null) => Promise<boolean>
+    resumeTyping: () => void
   } | null>(null)
 
   const streamHostKind = options.nativeStreamHost?.kind ?? "local"
@@ -144,13 +170,25 @@ export function useSandboxDesktop(
             ),
           close: () => undefined,
         }
-    let receivedAt = 0
+    let opening = false
+    let clock = new HostClock()
+    let receivedAt = Number.NEGATIVE_INFINITY
     let poll: ReturnType<typeof setTimeout> | undefined
     let renewal: ReturnType<typeof setTimeout> | undefined
     let expiry: ReturnType<typeof setTimeout> | undefined
     let inputs: Promise<unknown> = Promise.resolve()
     let pendingInputs = 0
     let wakeKeyboard: (() => void) | undefined
+    let inputSequence = 0
+    let lastInput: { action: UiAction; point: Point | null } | undefined
+    /** The newest input that was not carried out and that typing depends on. */
+    let heldBy: number | null = null
+    const holdTyping = (sequence: number | null) => {
+      const next = sequence === null ? null : Math.max(heldBy ?? 0, sequence)
+      if (next === heldBy) return
+      heldBy = next
+      if (alive) setTypingHeld(heldBy !== null)
+    }
     const healthyVideo = () =>
       streaming.current && streamHealthy.current && desktop?.managed === false
     let videoOnly = false
@@ -197,6 +235,7 @@ export function useSandboxDesktop(
       generation += 1
       const previous = lease
       lease = null
+      holdTyping(null)
       controllerFrame?.reject()
       wakeKeyboard?.()
       clearTimeout(renewal)
@@ -225,7 +264,7 @@ export function useSandboxDesktop(
       if (!lease) return
       const token = lease.token
       clearTimeout(expiry)
-      expiry = setTimeout(() => void release(), Math.max(0, lease.expiresAt - Date.now()))
+      expiry = setTimeout(() => void release(), Math.max(0, clock.until(lease.expiresAt)))
       renewal = setTimeout(async () => {
         try {
           const next = await desktop!.renew(lease!)
@@ -244,6 +283,15 @@ export function useSandboxDesktop(
       currentFrame = null
       currentProof = null
       if (alive) setFrame(null)
+    }
+    const pictureRecovered = () =>
+      setError((previous) => (previous === "capture" || previous === "delayed" ? null : previous))
+    /** Say so once nothing on screen is fresh, instead of waiting in silence. */
+    const pictureLate = () => {
+      if (performance.now() - receivedAt <= MAX_FRAME_AGE_MS) return
+      clearFrame()
+      void release()
+      setError("delayed")
     }
     const stopNativeStream = () => {
       const previous = nativeStream
@@ -277,6 +325,7 @@ export function useSandboxDesktop(
             signal: controller.signal,
             onReconnect: () => {
               if (!active()) return
+              clock = new HostClock()
               clearFrame()
               void release()
               setError("capture")
@@ -302,6 +351,7 @@ export function useSandboxDesktop(
       try {
         for await (const next of opened) {
           if (!active()) break
+          clock.observe(next.capturedAtMs)
           if (
             mutationPending ||
             (desktop.managed &&
@@ -319,7 +369,10 @@ export function useSandboxDesktop(
             continue
           }
           const expiresAt = next.capturedAtMs + MAX_FRAME_AGE_MS
-          if (expiresAt <= Date.now()) continue
+          if (clock.until(expiresAt) <= 0) {
+            pictureLate()
+            continue
+          }
           if (nativePixels?.jpeg !== next.jpeg) {
             let binary = ""
             for (let offset = 0; offset < next.jpeg.length; offset += 8192)
@@ -344,9 +397,9 @@ export function useSandboxDesktop(
             fence: next.fence,
             expiresAt,
           }
-          receivedAt = Date.now()
+          receivedAt = performance.now()
           setFrame(currentFrame)
-          setError((previous) => (previous === "capture" ? null : previous))
+          pictureRecovered()
           controllerFrame?.resolve()
           wakeKeyboard?.()
         }
@@ -421,17 +474,21 @@ export function useSandboxDesktop(
         if (
           !proof.frameId ||
           !Number.isFinite(proof.expiresAt) ||
-          proof.expiresAt <= Date.now() ||
           (lease && proof.fence !== lease.fence)
         )
           throw new Error("Invalid frame proof")
+        clock.observe(proof.expiresAt - MAX_FRAME_AGE_MS)
+        if (clock.until(proof.expiresAt) <= 0) {
+          pictureLate()
+          return
+        }
         currentProof = proof
         if (!next.bytes || next.width <= 0 || next.height <= 0) throw new Error("Invalid frame")
         currentFrame = next
-        receivedAt = Date.now()
+        receivedAt = performance.now()
         setFrame(next)
         wakeKeyboard?.()
-        setError((previous) => (previous === "capture" ? null : previous))
+        pictureRecovered()
       } catch {
         if (!alive || generation !== requestedGeneration || captureEpoch !== requestedCaptureEpoch)
           return
@@ -504,7 +561,7 @@ export function useSandboxDesktop(
             !proof.frameId ||
             !Number.isFinite(proof.expiresAt) ||
             proof.fence !== next.fence ||
-            proof.expiresAt! <= Date.now() ||
+            clock.until(proof.expiresAt) <= 0 ||
             !proof.screenshot.bytes ||
             proof.screenshot.width <= 0 ||
             proof.screenshot.height <= 0
@@ -512,7 +569,7 @@ export function useSandboxDesktop(
             throw new Error("Invalid controller frame")
           currentProof = proof
           currentFrame = proof.screenshot
-          receivedAt = Date.now()
+          receivedAt = performance.now()
           setFrame(proof.screenshot)
         }
         if (
@@ -538,39 +595,65 @@ export function useSandboxDesktop(
       }
     }
 
-    const input = (action: UiAction, point: Point | null, capturedAt: number): Promise<boolean> => {
-      const token = lease?.token
+    /**
+     * One controller's clicks, keys and text are one ordered sequence. An input
+     * that is skipped holds back the typing after it, which could land in the
+     * field the user meant to leave, until a later click is carried out or the
+     * user goes on. `capturedAt` is null once the picture it was aimed at left
+     * the screen: coordinates are never replayed on another one.
+     */
+    const input = (
+      action: UiAction,
+      point: Point | null,
+      capturedAt: number | null
+    ): Promise<boolean> => {
+      const inputLease = lease
+      if (!inputAllowed || !inputLease) return Promise.resolve(false)
+      const sequence = ++inputSequence
       const requestedGeneration = generation
       const observedFrame = currentFrame
       const observedProof = currentProof
-      const inputLease = lease
       const keyboard = !point && (action.kind === "typeText" || action.kind === "pressKey")
-      const deadline = Date.now() + MAX_FRAME_AGE_MS
-      // Validate the pixels the user acted on when accepting the event. A
-      // newer capture must not discard already accepted keyboard input.
+      const held = () => keyboard && heldBy !== null && sequence > heldBy
+      if (held()) return Promise.resolve(false)
+      const deadline = performance.now() + MAX_FRAME_AGE_MS
+      const controlled = () =>
+        alive &&
+        visible() &&
+        lease?.token === inputLease.token &&
+        generation === requestedGeneration
+      const skip = () => {
+        if (controlled() && action.kind !== "scroll") holdTyping(sequence)
+        return false
+      }
+      // The first press of a double click is still being carried out, or its
+      // proof is not replaced yet.
+      if ((pendingInputs > 0 || !observedProof) && repeatsClick({ action, point }, lastInput))
+        return Promise.resolve(false)
+      // Keys only need a fresh picture. Coordinates need the very pixels the
+      // user acted on.
       if (
-        !inputAllowed ||
-        !inputLease ||
         pendingInputs >= 32 ||
         (!keyboard && !observedProof) ||
         !observedFrame ||
-        observedFrame.capturedAt !== capturedAt ||
-        Date.now() - receivedAt > MAX_FRAME_AGE_MS
+        (!keyboard && observedFrame.capturedAt !== capturedAt) ||
+        performance.now() - receivedAt > MAX_FRAME_AGE_MS ||
+        (action.kind === "typeText" && typedTextBytes(action.text) > MAX_TYPED_TEXT_BYTES)
       )
-        return Promise.resolve(false)
+        return Promise.resolve(skip())
+      lastInput = { action, point }
       pendingInputs++
       const result = inputs
         .then(async () => {
+          if (held()) return false
           // A text/key action belongs to this control lease. Wait in order for
           // a fresh proof. Coordinates must retain the exact observed proof.
-          if (
-            keyboard &&
-            !currentProof &&
-            lease?.token === token &&
-            generation === requestedGeneration
-          ) {
+          if (keyboard && !currentProof && controlled()) {
             await new Promise<void>((resolve) => {
-              const timer = setTimeout(() => wakeKeyboard?.(), Math.max(0, deadline - Date.now()))
+              const timer = setTimeout(
+                () => wakeKeyboard?.(),
+                Math.max(0, deadline - performance.now())
+              )
               wakeKeyboard = () => {
                 clearTimeout(timer)
                 wakeKeyboard = undefined
@@ -580,48 +663,45 @@ export function useSandboxDesktop(
           }
           const proof = keyboard ? currentProof : observedProof
           if (
-            Date.now() >= deadline ||
-            !alive ||
-            !visible() ||
-            !token ||
-            lease?.token !== token ||
-            generation !== requestedGeneration ||
-            Date.now() >= lease.expiresAt ||
+            !controlled() ||
+            !desktop ||
+            performance.now() >= deadline ||
+            clock.until((lease ?? inputLease).expiresAt) <= 0 ||
             !currentFrame ||
             (point !== null &&
               (currentFrame.width !== observedFrame.width ||
                 currentFrame.height !== observedFrame.height ||
                 currentFrame.sourceWidth !== observedFrame.sourceWidth ||
                 currentFrame.sourceHeight !== observedFrame.sourceHeight)) ||
-            Date.now() - receivedAt > MAX_FRAME_AGE_MS
+            performance.now() - receivedAt > MAX_FRAME_AGE_MS ||
+            !proof ||
+            clock.until(proof.expiresAt) <= 0 ||
+            proof.fence !== inputLease.fence ||
+            currentProof !== proof ||
+            proof.frameId === consumedFrameId
           )
-            return false
+            return skip()
+          consumedFrameId = proof.frameId
+          currentProof = null
+          captureEpoch += 1
+          mutationPending = true
+          let failure: { error: unknown } | undefined
           try {
-            if (
-              !proof ||
-              !desktop ||
-              proof.expiresAt <= Date.now() ||
-              proof.fence !== inputLease.fence ||
-              currentProof !== proof ||
-              proof.frameId === consumedFrameId
-            )
-              return false
-            consumedFrameId = proof.frameId
-            currentProof = null
-            captureEpoch += 1
-            mutationPending = true
-            try {
-              await desktop.input(inputLease, proof, point, action)
-            } finally {
-              mutationPending = false
-            }
-            await refresh()
-            return true
-          } catch {
+            await desktop.input(inputLease, proof, point, action)
+          } catch (error) {
+            failure = { error }
+          } finally {
+            mutationPending = false
+          }
+          if (failure && !refusedUnsent(failure.error)) {
             await release()
             if (alive) setError("input")
             return false
           }
+          if (failure) skip()
+          else if (placesFocus(action) && heldBy !== null && sequence > heldBy) holdTyping(null)
+          await refresh()
+          return !failure
         })
         .finally(() => {
           pendingInputs--
@@ -678,31 +758,48 @@ export function useSandboxDesktop(
       }
       if (!healthyObserver()) void refresh()
     }
-    session.current = { acquire, release, refresh, input, presentationChanged }
+    const open = async () => {
+      if (!openDesktop || opening) return
+      opening = true
+      setError((previous) => (previous === "open" ? null : previous))
+      try {
+        const opened = await openDesktop()
+        if (!alive) {
+          opened.close()
+          return
+        }
+        desktop = opened
+        detachInvalidated = opened.onInvalidated?.(invalidate)
+        void refresh()
+      } catch {
+        if (alive) setError("open")
+      } finally {
+        opening = false
+      }
+    }
+    /** The user asks for the picture again. Control is never part of that. */
+    const reload = async () => {
+      if (!alive || !enabled || invalidated) return
+      if (!desktop) return open()
+      if (!lease && !acquiringLease) clock = new HostClock()
+      await refresh()
+    }
+    session.current = {
+      acquire,
+      release,
+      refresh: reload,
+      input,
+      presentationChanged,
+      resumeTyping: () => holdTyping(null),
+    }
     const initial = setTimeout(() => {
       setFrame(null)
       setControlling(false)
       setError(null)
       setStatus(null)
       setTransport("stream")
-      if (openDesktop && enabled) {
-        void openDesktop()
-          .then((opened) => {
-            if (!alive) {
-              opened.close()
-              return
-            }
-            desktop = opened
-            detachInvalidated = opened.onInvalidated?.(invalidate)
-            void refresh()
-          })
-          .catch(() => {
-            if (alive) {
-              invalidate()
-              setError("capture")
-            }
-          })
-      } else void refresh()
+      if (openDesktop && enabled) void open()
+      else void refresh()
     }, 0)
     // With focus inside the stream frame, leaving the app fires no `blur`
     // here; the native window losing focus gives control back instead.
@@ -750,10 +847,11 @@ export function useSandboxDesktop(
   )
   const refresh = useCallback(() => session.current?.refresh(), [])
   const input = useCallback(
-    (action: UiAction, point: Point | null, capturedAt: number) =>
+    (action: UiAction, point: Point | null, capturedAt: number | null) =>
       session.current?.input(action, point, capturedAt) ?? Promise.resolve(false),
     []
   )
+  const resumeTyping = useCallback(() => session.current?.resumeTyping(), [])
   return {
     status,
     frame: enabled ? frame : null,
@@ -761,9 +859,11 @@ export function useSandboxDesktop(
     acquiring,
     error,
     transport,
+    typingHeld,
     acquire,
     release,
     refresh,
     input,
+    resumeTyping,
   }
 }

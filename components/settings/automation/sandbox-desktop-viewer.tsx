@@ -3,6 +3,7 @@
 import {
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -20,6 +21,14 @@ import {
 import { screenshotMimeType } from "@/lib/automation/model-frame"
 import type { Point, Screenshot, UiAction } from "@/lib/automation/types"
 import type { OpenSandboxDesktop, SandboxControlLease } from "@/lib/automation/sandbox-client"
+import { MAX_TYPED_TEXT_BYTES, typedTextBytes } from "@/lib/remote-desktop/frames"
+import {
+  pressAction,
+  pressedButton,
+  surfacePoint,
+  wheelAction,
+  type PressedButton,
+} from "@/lib/remote-desktop/pointer"
 import { isCapacitor } from "@/lib/platform/detect"
 import { prefersTouchInput } from "@cognia/plugin-ui"
 import { NativeTouchControls } from "@/components/devices/remote-desktop/native-touch-controls"
@@ -32,22 +41,13 @@ function framePoint(
   clientY: number,
   frame: Screenshot
 ): Point | null {
-  const rect = image.getBoundingClientRect()
-  if (
-    !rect.width ||
-    !rect.height ||
-    clientX < rect.left ||
-    clientY < rect.top ||
-    clientX > rect.right ||
-    clientY > rect.bottom
+  return surfacePoint(
+    image.getBoundingClientRect(),
+    clientX,
+    clientY,
+    frame.sourceWidth ?? frame.width,
+    frame.sourceHeight ?? frame.height
   )
-    return null
-  const width = frame.sourceWidth ?? frame.width
-  const height = frame.sourceHeight ?? frame.height
-  return {
-    x: Math.min(width - 1, Math.floor(((clientX - rect.left) / rect.width) * width)),
-    y: Math.min(height - 1, Math.floor(((clientY - rect.top) / rect.height) * height)),
-  }
 }
 
 /**
@@ -71,9 +71,11 @@ interface SandboxDesktopViewerProps {
 }
 export function SandboxDesktopViewer(props: SandboxDesktopViewerProps) {
   const target = props.managed
+  // A replaced container or a newly booted machine is another desktop: drafts
+  // and pointer preferences made for the old one stay behind.
   return (
     <SandboxDesktopViewerSession
-      key={`${props.connectionId}:${props.enabled}:${target?.ref.desktopId ?? ""}:${target?.ref.generation ?? ""}:${target?.operationsQualified ?? false}:${target?.target.kind === "remote" ? target.target.hostId : "local"}`}
+      key={`${props.connectionId}:${props.transferTargetId ?? props.containerId ?? ""}:${props.enabled}:${target?.ref.desktopId ?? ""}:${target?.ref.generation ?? ""}:${target?.operationsQualified ?? false}:${target?.target.kind === "remote" ? target.target.hostId : "local"}`}
       {...props}
     />
   )
@@ -160,6 +162,8 @@ function SandboxDesktopViewerSession({
     input,
     status,
     transport,
+    typingHeld,
+    resumeTyping,
   } = useSandboxDesktop(
     managed?.ref.desktopId ?? connectionId,
     enabled,
@@ -176,6 +180,7 @@ function SandboxDesktopViewerSession({
     releaseRef.current = release
   })
   const [text, setText] = useState("")
+  const textErrorId = useId()
   const [sending, setSending] = useState(false)
   const [inputSkipped, setInputSkipped] = useState(false)
   const inputSkippedRef = useRef(false)
@@ -248,18 +253,27 @@ function SandboxDesktopViewerSession({
   }
   const image = useRef<HTMLImageElement>(null)
   const touchSurface = useCallback(() => image.current, [])
+  const settleTap = useRef<(() => void) | null>(null)
+  /** The pixels the image element shows, which can trail the newest frame. */
+  const painted = useRef<string | null>(null)
   const start = useRef<{
     point: Point
     frame: Screenshot
     startedAt: number
-    button: "left" | "middle" | "right"
+    button: PressedButton
+    pointerId: number
   } | null>(null)
 
   const sendInput = useCallback(
-    async (action: UiAction, point: Point | null, capturedAt: number): Promise<boolean> => {
+    async (
+      action: UiAction,
+      point: Point | null,
+      observed: Screenshot | null
+    ): Promise<boolean> => {
       const seq = ++inputSeqRef.current
       const epoch = controlEpochRef.current
-      const accepted = await input(action, point, capturedAt)
+      const seen = observed && (!point || painted.current === observed.bytes)
+      const accepted = await input(action, point, seen ? observed.capturedAt : null)
       if (epoch !== controlEpochRef.current) return accepted
       if (!accepted) {
         skippedSeqRef.current = Math.max(skippedSeqRef.current, seq)
@@ -293,16 +307,7 @@ function SandboxDesktopViewerSession({
       const point = framePoint(element, event.clientX, event.clientY, frame)
       if (!point) return
       event.preventDefault()
-      // Browser wheel deltas may represent pixels, lines, or pages.
-      const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? element.clientHeight : 1
-      void sendInput(
-        {
-          kind: "scroll",
-          opts: { dx: Math.round(event.deltaX * unit), dy: Math.round(event.deltaY * unit) },
-        },
-        point,
-        frame.capturedAt
-      )
+      void sendInput(wheelAction(event, element.clientHeight), point, frame)
     }
     // React delegates wheel handlers as passive listeners, so suppress native
     // sheet scrolling at the actual desktop surface instead.
@@ -311,46 +316,42 @@ function SandboxDesktopViewerSession({
   }, [controlling, frame, sendInput])
 
   function pointerDown(event: PointerEvent<HTMLImageElement>) {
-    if (!controlling || !frame) return
+    const button = pressedButton(event.button)
+    if (!controlling || !frame || touchScreen || !button) return
     event.preventDefault()
     event.currentTarget.focus()
     const point = framePoint(event.currentTarget, event.clientX, event.clientY, frame)
     if (!point) return
-    start.current = {
-      point,
-      frame,
-      startedAt: Date.now(),
-      button: event.button === 2 ? "right" : event.button === 1 ? "middle" : "left",
-    }
+    start.current = { point, frame, startedAt: Date.now(), button, pointerId: event.pointerId }
     event.currentTarget.setPointerCapture?.(event.pointerId)
   }
 
   function pointerUp(event: PointerEvent<HTMLImageElement>) {
     const previous = start.current
+    if (previous?.pointerId !== event.pointerId) return
     start.current = null
     if (!controlling || !frame || !previous) return
-    if (
+    const point = framePoint(event.currentTarget, event.clientX, event.clientY, frame)
+    // Let go outside the picture, the way to call a press off.
+    if (!point) return
+    const replaced =
       Date.now() - previous.startedAt > 5_000 ||
       previous.frame.bytes !== frame.bytes ||
       previous.frame.width !== frame.width ||
       previous.frame.height !== frame.height ||
       previous.frame.sourceWidth !== frame.sourceWidth ||
       previous.frame.sourceHeight !== frame.sourceHeight
-    ) {
-      skippedSeqRef.current = ++inputSeqRef.current
-      updateInputSkipped(true)
-      return
-    }
-    const point = framePoint(event.currentTarget, event.clientX, event.clientY, frame)
-    if (!point) return
-    const distance = Math.hypot(point.x - previous.point.x, point.y - previous.point.y)
     void sendInput(
-      distance > 4
-        ? { kind: "drag", to: point, opts: { button: previous.button } }
-        : { kind: "click", button: previous.button, count: doubleClick ? 2 : 1 },
+      pressAction(previous.point, point, previous.button, doubleClick ? 2 : 1),
       previous.point,
-      frame.capturedAt
+      replaced ? null : frame
     )
+  }
+
+  /** Keys and text go behind a tap that still waits for a second one. */
+  const sendKeys = (action: UiAction) => {
+    settleTap.current?.()
+    return sendInput(action, null, frame)
   }
 
   function keyDown(event: KeyboardEvent<HTMLImageElement>) {
@@ -374,7 +375,7 @@ function SandboxDesktopViewerSession({
       event.metaKey ? "meta" : "",
       event.shiftKey ? "shift" : "",
     ].filter(Boolean)
-    void sendInput(
+    void sendKeys(
       event.key.length === 1 && !event.ctrlKey && !event.altKey && !event.metaKey
         ? { kind: "typeText", text: event.key }
         : {
@@ -383,18 +384,18 @@ function SandboxDesktopViewerSession({
               ...modifiers,
               event.key === " " ? "Space" : event.key === "+" ? "Plus" : event.key,
             ].join("+"),
-          },
-      null,
-      frame.capturedAt
+          }
     )
   }
 
+  const textBytes = typedTextBytes(text)
+  const textTooLong = textBytes > MAX_TYPED_TEXT_BYTES
   async function sendText() {
-    if (!frame || !controlling || !text || sending) return
+    if (!frame || !controlling || !text || textTooLong || sending) return
     const submitted = text
     setSending(true)
     try {
-      if (await sendInput({ kind: "typeText", text: submitted }, null, frame.capturedAt)) {
+      if (await sendKeys({ kind: "typeText", text: submitted })) {
         setText((current) => (current === submitted ? "" : current))
       }
     } finally {
@@ -433,7 +434,7 @@ function SandboxDesktopViewerSession({
       {streamStatus === "unmonitored" ? (
         <p className="text-xs text-muted-foreground">{t("streamLegacy")}</p>
       ) : null}
-      {openDesktop ? (
+      {status?.agentControlDormant ? (
         <p className="text-xs text-muted-foreground" data-dormant="managed-desktop-agent-control">
           {t("agentDormant")}
         </p>
@@ -454,10 +455,18 @@ function SandboxDesktopViewerSession({
               : `error.${error}`
           )}
         </p>
-      ) : controlling && inputSkipped ? (
-        <p role="status" className="text-xs text-amber-600 dark:text-amber-400">
-          {t("inputSkipped")}
-        </p>
+      ) : controlling && (inputSkipped || typingHeld) ? (
+        <div role="status" className="space-y-1 text-xs text-amber-600 dark:text-amber-400">
+          {inputSkipped && <p>{t("inputSkipped")}</p>}
+          {typingHeld && (
+            <>
+              <p>{t("typing.held")}</p>
+              <Button size="sm" variant="outline" onClick={resumeTyping}>
+                {t("typing.resume")}
+              </Button>
+            </>
+          )}
+        </div>
       ) : null}
       {streamGrant ? (
         // Remounted per grant: a role change closes Selkies' socket anyway.
@@ -474,12 +483,32 @@ function SandboxDesktopViewerSession({
           className="block aspect-[16/10] w-full rounded border bg-black"
         />
       ) : frame ? (
-        <div className="relative">
+        <div
+          className="relative"
+          onPointerDownCapture={(event) => {
+            // A picture that has not loaded cannot be what the user aimed at,
+            // even when it loads before the release.
+            if (touchScreen || painted.current === frame.bytes) return
+            event.stopPropagation()
+            const button = pressedButton(event.button)
+            const at = image.current
+              ? framePoint(image.current, event.clientX, event.clientY, frame)
+              : null
+            if (controlling && button && at)
+              void sendInput({ kind: "click", button, count: 1 }, at, null)
+          }}
+        >
           {/* Native img preserves the screenshot pixel aspect ratio for pointer mapping. */}
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img
             ref={image}
             src={`data:${screenshotMimeType(frame.format)};base64,${frame.bytes}`}
+            onLoad={() => {
+              painted.current = frame.bytes
+            }}
+            onError={() => {
+              painted.current = null
+            }}
             alt={t("screen")}
             width={frame.width}
             height={frame.height}
@@ -488,15 +517,14 @@ function SandboxDesktopViewerSession({
             className={`block h-auto w-full rounded border outline-none focus-visible:ring-2 focus-visible:ring-ring ${controlling ? "touch-none cursor-crosshair" : ""}`}
             onPointerDown={pointerDown}
             onPointerUp={pointerUp}
-            onPointerCancel={() => {
-              start.current = null
+            onPointerCancel={(event) => {
+              if (start.current?.pointerId === event.pointerId) start.current = null
             }}
             onContextMenu={(event) => {
               if (controlling) event.preventDefault()
             }}
             onCompositionEnd={(event) => {
-              if (controlling && event.data)
-                void sendInput({ kind: "typeText", text: event.data }, null, frame.capturedAt)
+              if (controlling && event.data) void sendKeys({ kind: "typeText", text: event.data })
             }}
             onKeyDown={keyDown}
           />
@@ -506,19 +534,32 @@ function SandboxDesktopViewerSession({
               width={frame.sourceWidth ?? frame.width}
               height={frame.sourceHeight ?? frame.height}
               labels={(key) => t(key)}
-              input={(action, point) => {
-                void sendInput(action, point, frame.capturedAt)
+              input={(action, point, seen = true) => {
+                void sendInput(action, point, seen ? frame : null)
               }}
+              painted={() => painted.current === frame.bytes}
+              settleRef={settleTap}
             />
           ) : null}
         </div>
       ) : (
         <div className="rounded border p-6 text-center text-xs text-muted-foreground">
-          {enabled ? (error ? t("disconnected") : t("loading")) : t("unavailable")}
+          {!enabled
+            ? t("unavailable")
+            : error === "open" || error === "session"
+              ? t("notConnected")
+              : error
+                ? t("disconnected")
+                : t("loading")}
         </div>
       )}
       <div className="flex flex-wrap gap-2">
-        <Button size="sm" variant="outline" disabled={!enabled} onClick={() => void refresh()}>
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={!enabled || error === "session"}
+          onClick={() => void refresh()}
+        >
           {t("refresh")}
         </Button>
         <Button
@@ -556,8 +597,15 @@ function SandboxDesktopViewerSession({
             aria-label={t("textLabel")}
             placeholder={t("textPlaceholder")}
             value={text}
+            aria-invalid={textTooLong}
+            aria-describedby={textTooLong ? textErrorId : undefined}
             onChange={(event) => setText(event.target.value)}
           />
+          {textTooLong ? (
+            <p id={textErrorId} role="alert" className="text-xs text-destructive">
+              {t("textTooLong", { size: textBytes, max: MAX_TYPED_TEXT_BYTES })}
+            </p>
+          ) : null}
           <div className="flex flex-wrap gap-2">
             <Button
               size="sm"
@@ -567,15 +615,18 @@ function SandboxDesktopViewerSession({
             >
               {t("doubleClick")}
             </Button>
-            <Button size="sm" disabled={!text || sending} onClick={() => void sendText()}>
+            <Button
+              size="sm"
+              disabled={!text || textTooLong || sending}
+              onClick={() => void sendText()}
+            >
               {t("sendText")}
             </Button>
             <Button
               size="sm"
               variant="outline"
               onClick={() => {
-                if (frame)
-                  void sendInput({ kind: "pressKey", chord: "Escape" }, null, frame.capturedAt)
+                if (frame) void sendKeys({ kind: "pressKey", chord: "Escape" })
               }}
             >
               {t("sendEscape")}
@@ -585,7 +636,6 @@ function SandboxDesktopViewerSession({
       ) : null}
       {!openDesktop || managed ? (
         <SandboxFileTransfer
-          key={`${connectionId}:${transferTargetId ?? containerId ?? ""}`}
           connectionId={connectionId}
           managed={managed}
           containerId={transferTargetId ?? containerId}

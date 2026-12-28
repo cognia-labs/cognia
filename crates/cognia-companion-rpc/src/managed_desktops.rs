@@ -1695,19 +1695,14 @@ async fn execute_human_pipeline(
         command,
     );
     let context = GateContext {
-        surface: Surface::ComputerUse,
-        plugin_id: None,
-        process_name: None,
-        window_title: None,
-        target_url: None,
         click_x: a.point.map(|p| p.x),
         click_y: a.point.map(|p| p.y),
-        force_tier: None,
         command_detail: Some(detail),
         session_key: Some(format!(
             "managed:{}:{}:{}",
             p.owner_principal_id, a.desktop_id, a.fence
         )),
+        ..GateContext::new(Surface::ComputerUse)
     };
     let result = run_gated_enf(None, &runtime.enforcement, context, command, || async {
         authority

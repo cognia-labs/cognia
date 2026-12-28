@@ -4,12 +4,20 @@
 
 use super::{protocol, remote_client::CuaRemoteClient, CuaSandboxRegistry};
 use crate::automation::{
-    commands::now_ms, permission::ScreenshotScalingSettings,
-    platform::shared::screenshot::downscale_encoded, session::*, types::*,
+    commands::now_ms,
+    execution,
+    permission::ScreenshotScalingSettings,
+    platform::shared::{screenshot::downscale_encoded, tree_shape::TreeCut},
+    session::*,
+    types::*,
 };
 use base64::Engine as _;
 pub use cognia_remote_desktop::control::ControlLease;
-use cognia_remote_desktop::{audit, control::ControlLeaseCore};
+use cognia_remote_desktop::{
+    audit,
+    control::{ControlError, ControlLeaseCore, FrameProof},
+    sketch::{still_aims, FrameSketch},
+};
 use serde::Serialize;
 use serde_json::json;
 use std::{
@@ -19,12 +27,13 @@ use std::{
     },
     time::Instant,
 };
-use tokio::sync::OwnedMutexGuard;
 
 const LOCAL_PRINCIPAL: &str = "local-owner";
 /// Every client-local viewer (Settings, the chat dock, a second window) is the
 /// same principal. The bounded window covers a 7 Hz stream plus RPC viewers.
 const LOCAL_FRAMES_PER_PRINCIPAL: usize = cognia_remote_desktop::frames::FRAME_PROOFS_PER_PRINCIPAL;
+/// Agent sessions whose last look at one desktop is kept for the next action.
+const MAX_OBSERVED: usize = 32;
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -40,6 +49,22 @@ pub(crate) struct DesktopPreemption {
     pub epoch: AtomicU64,
     pub pending: AtomicBool,
     pub notify: tokio::sync::Notify,
+    /// Taken by an observer for its screenshot, which does not hold the
+    /// desktop. The guest answers one request at a time, so without this a row
+    /// of observers would stand before a person's input.
+    pub observing: tokio::sync::Mutex<()>,
+}
+
+/// Lock at once, or let whoever holds it go first.
+pub(super) async fn hold<T>(
+    lock: &tokio::sync::Mutex<T>,
+    yields: bool,
+) -> Option<tokio::sync::MutexGuard<'_, T>> {
+    if yields {
+        lock.try_lock().ok()
+    } else {
+        Some(lock.lock().await)
+    }
 }
 
 /// Cancellation must clear pending admission even while waiting for the mutex.
@@ -63,7 +88,7 @@ impl Drop for PendingTakeover {
 
 #[derive(Default)]
 pub(crate) struct RemoteDesktop {
-    pub sessions: UiSessionManager,
+    pub(crate) looks: AgentLooks,
     control: ControlLeaseCore,
     // Cancellation leaves quarantine resident until cleanup is confirmed.
     cleanup_unconfirmed: bool,
@@ -76,6 +101,86 @@ pub(crate) struct RemoteDesktop {
     pub(crate) preempt: Arc<DesktopPreemption>,
     pub(crate) agent_epoch: u64,
     pub(crate) target_id: String,
+}
+
+/// What agents were shown of one desktop and may act on.
+#[derive(Default)]
+pub(crate) struct AgentLooks {
+    pub(crate) sessions: UiSessionManager,
+    observed: Vec<Observed>,
+    /// What the last refused action was aimed at and what was there instead.
+    refused: Vec<Arc<FrameSketch>>,
+    /// Managed desktops only: whose hand the looks were taken under.
+    pub(super) epoch: u64,
+}
+
+/// What the frame behind an unused turn token showed.
+struct Observed {
+    session_id: String,
+    turn_token: String,
+    shown: Arc<FrameSketch>,
+}
+
+impl AgentLooks {
+    pub(super) fn forget(&mut self) {
+        self.sessions = UiSessionManager::default();
+        self.observed.clear();
+    }
+    fn remember(&mut self, revision: &UiStateRevision, shown: Arc<FrameSketch>) {
+        // A new look of a session ends its former token.
+        self.observed
+            .retain(|look| look.session_id != revision.session_id);
+        if self.observed.len() >= MAX_OBSERVED {
+            self.observed.remove(0);
+        }
+        self.observed.push(Observed {
+            session_id: revision.session_id.clone(),
+            turn_token: revision.turn_token.clone(),
+            shown,
+        });
+    }
+    fn shown_with(&self, turn_token: &str) -> Option<Arc<FrameSketch>> {
+        self.observed
+            .iter()
+            .find(|look| look.turn_token == turn_token)
+            .map(|look| look.shown.clone())
+    }
+    /// The agent looks once for each action, so what a refused action saw is
+    /// kept: a place that changes again and again is moving, not replaced.
+    fn require_same_target(
+        &mut self,
+        observed: Option<Arc<FrameSketch>>,
+        current: Arc<FrameSketch>,
+        targets: &[(i32, i32)],
+    ) -> Result<()> {
+        let earlier = std::mem::take(&mut self.refused);
+        let Some(observed) = observed else {
+            return Err(AutomationError::StaleElement);
+        };
+        let earlier: Vec<&FrameSketch> = earlier.iter().map(|look| &**look).collect();
+        if still_aims(&earlier, &observed, &current, targets) {
+            return Ok(());
+        }
+        self.refused = vec![observed, current];
+        Err(AutomationError::StaleElement)
+    }
+}
+
+/// An agent's looks at a desktop, held for one operation.
+pub(crate) enum AgentView {
+    /// A sandbox of this computer. Its client and its input state are at hand.
+    Sandbox(tokio::sync::OwnedMutexGuard<RemoteDesktop>),
+    /// A managed desktop. The Host checks the delegation, the generation and a
+    /// person's control again with every operation it is asked for.
+    Managed(tokio::sync::OwnedMutexGuard<AgentLooks>),
+}
+impl AgentView {
+    pub(crate) fn looks(&mut self) -> &mut AgentLooks {
+        match self {
+            Self::Sandbox(desktop) => &mut desktop.looks,
+            Self::Managed(looks) => looks,
+        }
+    }
 }
 
 fn denied(reason: impl Into<String>) -> AutomationError {
@@ -111,7 +216,7 @@ impl RemoteDesktop {
         self.control.fence
     }
     pub(crate) fn invalidate(&mut self) {
-        self.sessions = UiSessionManager::default();
+        self.looks.forget();
         self.control.invalidate();
     }
     fn audit(&self, kind: &str, decision: &str, fields: serde_json::Value) {
@@ -127,7 +232,7 @@ impl RemoteDesktop {
     }
     fn expire(&mut self) {
         if let Some(lease) = self.control.expire() {
-            self.sessions = UiSessionManager::default();
+            self.looks.forget();
             audit::record_background(
                 "remote_desktop.lease.expire",
                 "sandbox",
@@ -217,7 +322,7 @@ impl RemoteDesktop {
         if self.control.lease.is_some() {
             return Err(denied("sandbox desktop is already under human control"));
         }
-        self.sessions = UiSessionManager::default();
+        self.looks.forget();
         Ok(self.control.issue(LOCAL_PRINCIPAL, now_ms(), i64::MAX))
     }
 }
@@ -242,15 +347,26 @@ fn require_desktop_locator(connection_id: &str, locator: &AppLocator) -> Result<
 /// Fully decode bounded frames before issuing coordinate/token surfaces. Header
 /// dimensions alone do not prove that the renderer can consume the pixel data.
 pub(crate) async fn capture(client: &CuaRemoteClient) -> Result<Screenshot> {
-    capture_decoded(client)
-        .await
-        .map(|(screenshot, _)| screenshot)
+    observe(client).await.map(|look| look.screenshot)
 }
 
-/// Keep validated pixels for streaming. RPC callers only need the wire screenshot.
-pub(super) async fn capture_decoded(
-    client: &CuaRemoteClient,
-) -> Result<(Screenshot, image::DynamicImage)> {
+/// One screenshot with its validated pixels and what an input compares.
+pub(super) struct Look {
+    pub screenshot: Screenshot,
+    pub image: image::DynamicImage,
+    pub shown: Arc<FrameSketch>,
+}
+
+fn sketch(image: &image::DynamicImage) -> FrameSketch {
+    let (width, height) = (image.width(), image.height());
+    match image {
+        image::DynamicImage::ImageRgb8(pixels) => FrameSketch::new(width, height, 3, pixels),
+        image::DynamicImage::ImageRgba8(pixels) => FrameSketch::new(width, height, 4, pixels),
+        other => FrameSketch::new(width, height, 3, &other.to_rgb8()),
+    }
+}
+
+pub(super) async fn observe(client: &CuaRemoteClient) -> Result<Look> {
     let response = client.call_simple(protocol::SCREENSHOT, json!({})).await?;
     let bytes = response
         .get("image_data")
@@ -262,10 +378,14 @@ pub(super) async fn capture_decoded(
     if bytes.len() > 64 * 1024 * 1024 {
         return Err(backend("cua screenshot exceeds 64 MiB"));
     }
-    let encoded_string: String = bytes.into();
+    decode(bytes.into()).await
+}
+
+/// Validate one encoded screenshot and keep its pixels.
+pub(super) async fn decode(encoded_string: String) -> Result<Look> {
     // Run base64 + full pixel validation on the blocking pool so capture never
     // starves the Tokio async runtime while holding the desktop control lock.
-    let (width, height, format, encoded_string, image) = tokio::task::spawn_blocking(move || {
+    let look = tokio::task::spawn_blocking(move || {
         let decoded = base64::engine::general_purpose::STANDARD
             .decode(&encoded_string)
             .map_err(|e| backend(format!("invalid cua screenshot: {e}")))?;
@@ -305,12 +425,14 @@ pub(super) async fn capture_decoded(
         if image.width() != width || image.height() != height {
             return Err(backend("cua screenshot dimensions changed during decoding"));
         }
-        Ok((width, height, format, encoded_string, image))
+        let shown = Arc::new(sketch(&image));
+        Ok((width, height, format, encoded_string, image, shown))
     })
     .await
     .map_err(|e| backend(format!("cua screenshot decode worker failed: {e}")))??;
-    Ok((
-        Screenshot {
+    let (width, height, format, encoded_string, image, shown) = look;
+    Ok(Look {
+        screenshot: Screenshot {
             bytes: encoded_string,
             width,
             height,
@@ -320,7 +442,23 @@ pub(super) async fn capture_decoded(
             source_height: None,
         },
         image,
-    ))
+        shown,
+    })
+}
+
+/// The places that must still look the same when `action` goes out. Scrolling
+/// itself moves what lies under the pointer, and keys have no place.
+pub(super) fn aimed_points(point: Option<Point>, action: &UiAction) -> Vec<(i32, i32)> {
+    let end = match action {
+        UiAction::Drag { to, .. } => Some(*to),
+        UiAction::Click { .. } => None,
+        _ => return Vec::new(),
+    };
+    point
+        .into_iter()
+        .chain(end)
+        .map(|point| (point.x, point.y))
+        .collect()
 }
 
 impl CuaSandboxRegistry {
@@ -423,50 +561,70 @@ impl CuaSandboxRegistry {
         Ok(())
     }
     pub async fn desktop_frame(&self, id: &str) -> Result<ControlFrame> {
-        let desktop = self.desktop_guard(id).await;
-        self.frame_with(id, desktop)
-            .await
+        self.observe_desktop(id, false)
+            .await?
             .map(|(frame, _, _)| frame)
+            .ok_or_else(|| backend("sandbox desktop is busy"))
     }
     /// The stream's capture: skipped (busy) while input holds the desktop.
     pub(crate) async fn desktop_stream_frame(
         &self,
         id: &str,
     ) -> Result<Option<(ControlFrame, bool, image::DynamicImage)>> {
-        let Some(desktop) = self.try_desktop_guard(id).await else {
-            return Ok(None);
-        };
-        self.frame_with(id, desktop).await.map(Some)
+        self.observe_desktop(id, true).await
     }
-    async fn frame_with(
+    /// The desktop is not held during the screenshot, so a person who types,
+    /// takes over or gives back waits for at most what is on the wire. What
+    /// they did meanwhile ends this frame's right to authorize an input.
+    async fn observe_desktop(
         &self,
         id: &str,
-        mut desktop: OwnedMutexGuard<RemoteDesktop>,
-    ) -> Result<(ControlFrame, bool, image::DynamicImage)> {
+        yields: bool,
+    ) -> Result<Option<(ControlFrame, bool, image::DynamicImage)>> {
+        let (slot, preempt) = self.desktop_slot(id).await;
+        let Some(_observing) = hold(&preempt.observing, yields).await else {
+            return Ok(None);
+        };
+        let began = {
+            let Some(mut desktop) = hold(&slot, yields).await else {
+                return Ok(None);
+            };
+            desktop.expire();
+            desktop.control.revision()
+        };
+        let look = observe(self.client(id).await?.as_ref()).await?;
+        let Some(mut desktop) = hold(&slot, yields).await else {
+            return Ok(None);
+        };
         desktop.expire();
-        let (screenshot, image) = capture_decoded(self.client(id).await?.as_ref()).await?;
-        desktop.expire();
-        let proof = desktop
-            .control
-            .register_frame(
-                LOCAL_PRINCIPAL,
-                now_ms(),
-                i64::MAX,
-                screenshot.width,
-                screenshot.height,
-            )
-            .map_err(|_| denied("sandbox desktop frame limit reached"))?;
+        let now = now_ms();
+        let proof =
+            match desktop
+                .control
+                .register_frame(LOCAL_PRINCIPAL, now, i64::MAX, look.shown, began)
+            {
+                Ok(proof) => proof,
+                Err(ControlError::Overtaken) if yields => return Ok(None),
+                // The picture is real and worth showing. An input that names it
+                // is refused like one that names an expired frame.
+                Err(ControlError::Overtaken) => FrameProof {
+                    frame_id: uuid::Uuid::new_v4().to_string(),
+                    fence: desktop.control.fence,
+                    expires_at: now + cognia_remote_desktop::control::FRAME_MS,
+                },
+                Err(_) => return Err(denied("sandbox desktop frame limit reached")),
+            };
         let human = desktop.control.status().lease.is_some();
-        Ok((
+        Ok(Some((
             ControlFrame {
                 frame_id: proof.frame_id,
                 fence: proof.fence,
                 expires_at: proof.expires_at,
-                screenshot,
+                screenshot: look.screenshot,
             },
             human,
-            image,
-        ))
+            look.image,
+        )))
     }
     pub async fn control_input(
         &self,
@@ -485,11 +643,12 @@ impl CuaSandboxRegistry {
                 .frame(LOCAL_PRINCIPAL, frame_id, fence)
                 .map_err(|_| denied("sandbox desktop frame is stale or consumed"))?
                 .clone();
+            let (width, height) = frame.shown.dimensions();
             if let Some(point) = point {
-                validate_point(point, frame.width, frame.height)?;
+                validate_point(point, width, height)?;
             }
             if let UiAction::Drag { to, .. } = &action {
-                validate_point(*to, frame.width, frame.height)?;
+                validate_point(*to, width, height)?;
             }
             validate_control_action(point, &action)?;
             let lease = desktop.control.lease.as_ref().expect("validated lease");
@@ -498,12 +657,17 @@ impl CuaSandboxRegistry {
             let revoked = desktop.control.revoked.clone();
             let client = self.client(id).await?;
             preflight(&client, &action)?;
-            let current = capture(&client).await?;
+            let current = observe(&client).await?.shown;
             desktop.require_control_lease(token, fence)?;
-            if (current.width, current.height) != (frame.width, frame.height)
-                || Instant::now() >= deadline
+            if current.dimensions() != (width, height) || Instant::now() >= deadline {
+                desktop.control.discard_frames();
+                return Err(denied("sandbox desktop frame is stale or surface changed"));
+            }
+            let aimed = aimed_points(point, &action);
+            if !desktop
+                .control
+                .still_aims(LOCAL_PRINCIPAL, &frame, &current, &aimed)
             {
-                desktop.control.frames.clear();
                 return Err(denied("sandbox desktop frame is stale or surface changed"));
             }
             desktop
@@ -537,8 +701,12 @@ impl CuaSandboxRegistry {
         result
     }
     pub async fn remote_list_apps(&self, id: &str) -> Result<Vec<ResolvedApplication>> {
-        let _desktop = self.agent_guard(id).await?;
-        capture(self.client(id).await?.as_ref()).await?;
+        // The one entry is known without a picture. The desktop answered with
+        // one before this client was handed out, and every look and action
+        // takes its own.
+        if let AgentView::Sandbox(_) = self.agent_view(id).await? {
+            self.client(id).await?;
+        }
         Ok(vec![desktop_application(id)])
     }
     pub async fn remote_get_app_state(
@@ -551,33 +719,59 @@ impl CuaSandboxRegistry {
         scaling: ScreenshotScalingSettings,
     ) -> Result<UiStateRevision> {
         require_desktop_locator(id, &locator)?;
-        let mut desktop = self.agent_guard(id).await?;
-        let client = self.client(id).await?;
-        let original = capture(&client).await?;
+        let mut view = self.agent_view(id).await?;
+        // Optional accessibility must never suppress pixel access. Unsupported
+        // tree commands yield a truthful empty tree; no semantic refs invented.
+        let (look, mut roots) = match &view {
+            AgentView::Sandbox(_) => {
+                let client = self.client(id).await?;
+                let look = observe(&client).await?;
+                let tree = client
+                    .call_simple(protocol::ACCESSIBILITY_TREE, json!({}))
+                    .await;
+                let roots = tree.map_or_else(
+                    |_| vec![],
+                    |tree| {
+                        crate::automation::cua_route::flatten_a11y(
+                            tree.get("tree")
+                                .or_else(|| tree.get("nodes"))
+                                .unwrap_or(&tree),
+                            0,
+                        )
+                    },
+                );
+                (look, roots)
+            }
+            AgentView::Managed(_) => {
+                let look = self.managed_look(id).await?;
+                let tree = Action::ReadTree {
+                    root: None,
+                    opts: TreeOpts::default(),
+                };
+                let roots = match self.managed_operation(id, tree).await {
+                    Ok(ActionOutput::Tree(roots)) => roots,
+                    _ => vec![],
+                };
+                (look, roots)
+            }
+        };
+        let Look {
+            screenshot: original,
+            shown,
+            ..
+        } = look;
         let (width, height) = (original.width, original.height);
         let shot = if scaling.enabled {
             downscale_encoded(original.clone(), scaling.max_width, scaling.max_height)?
         } else {
             original.clone()
         };
-        // Optional accessibility must never suppress pixel access. Unsupported
-        // tree commands yield a truthful empty tree; no semantic refs invented.
-        let mut roots = match client
-            .call_simple(protocol::ACCESSIBILITY_TREE, json!({}))
-            .await
-        {
-            Ok(tree) => crate::automation::cua_route::flatten_a11y(
-                tree.get("tree")
-                    .or_else(|| tree.get("nodes"))
-                    .unwrap_or(&tree),
-                0,
-            ),
-            Err(_) => vec![],
-        };
-        if let Some(depth) = options.max_depth {
-            limit_tree_depth(&mut roots, depth);
-        }
-        let mut revision = desktop
+        let cut = options
+            .max_depth
+            .is_some_and(|depth| limit_tree_depth(&mut roots, depth))
+            .then_some(TreeCut::DepthLimit);
+        let mut revision = view
+            .looks()
             .sessions
             .record_state(CapturedUiState {
                 session_id,
@@ -602,10 +796,13 @@ impl CuaSandboxRegistry {
                 captured_at: shot.captured_at,
                 screenshot: Some(shot),
                 roots,
+                cut,
+                max_depth: options.max_depth,
                 max_nodes: options.max_nodes,
                 projection: options.projection,
             })
             .map_err(session_error)?;
+        view.looks().remember(&revision, shown);
         if options.disable_diff {
             revision.diff = None;
         }
@@ -621,8 +818,9 @@ impl CuaSandboxRegistry {
         locator: &Locator,
         limit: usize,
     ) -> Result<Vec<UiTreeNode>> {
-        self.agent_guard(id)
+        self.agent_view(id)
             .await?
+            .looks()
             .sessions
             .query_elements(session, lineage, revision, locator, limit)
             .map_err(session_error)
@@ -635,8 +833,9 @@ impl CuaSandboxRegistry {
         revision: u64,
         region: Rect,
     ) -> Result<ZoomedRegion> {
-        self.agent_guard(id)
+        self.agent_view(id)
             .await?
+            .looks()
             .sessions
             .zoom_region(session, lineage, revision, region)
             .map_err(session_error)
@@ -648,8 +847,9 @@ impl CuaSandboxRegistry {
         token: Option<&str>,
         limit: usize,
     ) -> Result<ExpandedElements> {
-        self.agent_guard(id)
+        self.agent_view(id)
             .await?
+            .looks()
             .sessions
             .expand_element(handle, token, limit)
             .map_err(session_error)
@@ -661,36 +861,51 @@ impl CuaSandboxRegistry {
         turn_binding: &str,
     ) -> Result<ActionResult> {
         let started = Instant::now();
-        let mut desktop = self.agent_guard(id).await?;
+        let mut view = self.agent_view(id).await?;
         if matches!(request.strategy, ActionStrategy::Semantic)
             || matches!(request.target, ActionTarget::Element { .. })
         {
             return Err(AutomationError::UnsupportedPlatform);
         }
-        let prepared = desktop
+        let looks = view.looks();
+        let prepared = looks
             .sessions
             .prepare_action(&request, turn_binding)
             .map_err(session_error)?;
+        let observed = looks.shown_with(&request.turn_token);
         // Once an input can be submitted, no other observation may authorize
         // a follow-up action, even if this caller is cancelled during delivery.
-        desktop.sessions = UiSessionManager::default();
+        looks.forget();
         let mut action = request.action;
         if let UiAction::Drag { to, .. } = &mut action {
             *to = pixel_to_global_point(&prepared.state.surface, *to).map_err(session_error)?;
         }
-        let client = self.client(id).await?;
-        let current = capture(&client).await?;
-        let bounds = prepared.state.surface.logical_bounds;
-        if current.width != bounds.width as u32 || current.height != bounds.height as u32 {
-            desktop.sessions = UiSessionManager::default();
-            return Err(AutomationError::StaleElement);
-        }
         validate_action(prepared.point, &action)?;
-        preflight(&client, &action)?;
-        let client = desktop.agent_client(&client);
-        desktop
-            .run_mutation(deliver(&client, prepared.point, &action))
-            .await?;
+        let aimed = aimed_points(prepared.point, &action);
+        match &mut view {
+            AgentView::Sandbox(desktop) => {
+                let client = self.client(id).await?;
+                let current = observe(&client).await?.shown;
+                preflight(&client, &action)?;
+                desktop
+                    .looks
+                    .require_same_target(observed, current, &aimed)?;
+                let client = desktop.agent_client(&client);
+                // Looking at the desktop took a round trip. A call that was
+                // cancelled in the meantime sends nothing.
+                execution::check_call()?;
+                desktop
+                    .run_mutation(deliver(&client, prepared.point, &action))
+                    .await?;
+            }
+            AgentView::Managed(looks) => {
+                let current = self.managed_look(id).await?.shown;
+                looks.require_same_target(observed, current, &aimed)?;
+                let action = managed_action(prepared.point, action)?;
+                execution::check_call()?;
+                self.managed_operation(id, action).await?;
+            }
+        }
         Ok(ActionResult {
             delivery: Some(crate::automation::session::ActionDelivery {
                 engine: crate::automation::session::DeliveryEngine::Remote,
@@ -709,14 +924,56 @@ impl CuaSandboxRegistry {
     }
 }
 
-fn limit_tree_depth(nodes: &mut [ElementInfo], remaining: u32) {
+/// The Host's own word for an action it delivers to a managed desktop.
+fn managed_action(point: Option<Point>, action: UiAction) -> Result<Action> {
+    let at = || point.ok_or_else(|| backend("remote pointer action requires a point"));
+    Ok(match action {
+        UiAction::Click { button, count } => {
+            let Point { x, y } = at()?;
+            Action::Click {
+                target: ClickTarget::Point { x, y },
+                opts: ClickOpts {
+                    button,
+                    count,
+                    ..Default::default()
+                },
+            }
+        }
+        UiAction::Drag { to, opts } => Action::Drag {
+            from: at()?,
+            to,
+            opts,
+        },
+        UiAction::Scroll { opts } => {
+            let Point { x, y } = at()?;
+            Action::Scroll {
+                target: ScrollTarget::Point { x, y },
+                opts,
+            }
+        }
+        UiAction::PressKey { chord } => Action::Keys { chord },
+        UiAction::TypeText { text } => Action::Type {
+            text,
+            opts: Default::default(),
+        },
+        _ => return Err(AutomationError::UnsupportedPlatform),
+    })
+}
+
+/// Whether anything was cut off.
+fn limit_tree_depth(nodes: &mut [ElementInfo], remaining: u32) -> bool {
+    let mut cut = false;
     for node in nodes {
         if remaining == 0 {
-            node.children = None;
+            cut |= node
+                .children
+                .take()
+                .is_some_and(|children| !children.is_empty());
         } else if let Some(children) = node.children.as_mut() {
-            limit_tree_depth(children, remaining - 1);
+            cut |= limit_tree_depth(children, remaining - 1);
         }
     }
+    cut
 }
 
 pub(crate) fn validate_point(point: Point, width: u32, height: u32) -> Result<()> {
@@ -868,10 +1125,318 @@ pub(crate) fn button_name(button: MouseButton) -> &'static str {
     }
 }
 
+/// A guest whose screen a test draws.
+#[cfg(test)]
+pub(crate) mod testing {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    pub const GREY: [u8; 3] = [200, 200, 200];
+    /// A rectangle `(x, y, width, height)` of one color.
+    pub type Shape = ((u32, u32, u32, u32), [u8; 3]);
+
+    pub fn screen(width: u32, height: u32, shapes: &[Shape]) -> image::RgbImage {
+        image::RgbImage::from_fn(width, height, |x, y| {
+            let shape = shapes.iter().rev().find(|((left, top, wide, high), _)| {
+                (*left..left + wide).contains(&x) && (*top..top + high).contains(&y)
+            });
+            image::Rgb(shape.map_or(GREY, |(_, color)| *color))
+        })
+    }
+
+    #[derive(Default)]
+    pub struct DrawnGuest {
+        /// Every command but the screenshots.
+        pub sent: std::sync::Mutex<Vec<String>>,
+        pub shots: AtomicUsize,
+        /// While a test holds this, a screenshot that was asked for hangs.
+        pub shutter: tokio::sync::Mutex<()>,
+    }
+    impl DrawnGuest {
+        pub fn sent(&self) -> Vec<String> {
+            self.sent.lock().unwrap().clone()
+        }
+        pub fn shots(&self) -> usize {
+            self.shots.load(Ordering::SeqCst)
+        }
+        pub async fn asked_for(&self, shots: usize) {
+            let asked = async {
+                while self.shots() < shots {
+                    tokio::task::yield_now().await;
+                }
+            };
+            tokio::time::timeout(std::time::Duration::from_secs(5), asked)
+                .await
+                .expect("the guest was not asked for a screenshot");
+        }
+    }
+
+    /// What an agent asks for before it acts, at full size.
+    pub async fn look(registry: &CuaSandboxRegistry, id: &str) -> Result<UiStateRevision> {
+        let bundle_id = desktop_application(id).bundle_id.unwrap();
+        registry
+            .remote_get_app_state(
+                id,
+                "session".into(),
+                "turn".into(),
+                AppLocator::BundleId { bundle_id },
+                GetAppStateOptions::default(),
+                ScreenshotScalingSettings {
+                    enabled: false,
+                    max_width: 100,
+                    max_height: 80,
+                },
+            )
+            .await
+    }
+
+    /// A left click at (20, 30) of what the agent saw.
+    pub fn pixel_action(revision: &UiStateRevision) -> ActionRequest {
+        ActionRequest {
+            turn_token: revision.turn_token.clone(),
+            strategy: ActionStrategy::Pixel,
+            target: ActionTarget::Pixel {
+                target: PixelTarget {
+                    session_id: revision.session_id.clone(),
+                    lineage_id: revision.lineage_id.clone(),
+                    revision: revision.revision,
+                    point: Point { x: 20, y: 30 },
+                    screenshot_width: revision.surface.pixel_width,
+                    screenshot_height: revision.surface.pixel_height,
+                },
+            },
+            action: UiAction::Click {
+                button: None,
+                count: None,
+            },
+        }
+    }
+
+    /// `draw` gets the number of the screenshot, counted from zero.
+    pub fn drawn_guest(
+        draw: impl Fn(usize) -> image::RgbImage + Send + Sync + 'static,
+    ) -> (Arc<CuaRemoteClient>, Arc<DrawnGuest>) {
+        let guest = Arc::new(DrawnGuest::default());
+        let (seen, draw) = (guest.clone(), Arc::new(draw));
+        let client = CuaRemoteClient::from_handler(Arc::new(move |request, _| {
+            let (guest, draw) = (seen.clone(), draw.clone());
+            Box::pin(async move {
+                if request.command != protocol::SCREENSHOT {
+                    if request.command != protocol::ACCESSIBILITY_TREE {
+                        guest.sent.lock().unwrap().push(request.command);
+                    }
+                    return Ok(json!({ "success": true, "tree": { "role": "desktop" } }));
+                }
+                let shot = guest.shots.fetch_add(1, Ordering::SeqCst);
+                drop(guest.shutter.lock().await);
+                let mut png = std::io::Cursor::new(Vec::new());
+                draw(shot)
+                    .write_to(&mut png, image::ImageFormat::Png)
+                    .unwrap();
+                let data = base64::engine::general_purpose::STANDARD.encode(png.into_inner());
+                Ok(json!({ "image_data": data }))
+            })
+        }));
+        (client, guest)
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::testing::{drawn_guest, look, pixel_action, screen, DrawnGuest, Shape};
     use super::*;
     use std::time::Duration;
+
+    async fn drawn_registry(
+        draw: impl Fn(usize) -> image::RgbImage + Send + Sync + 'static,
+    ) -> (CuaSandboxRegistry, Arc<DrawnGuest>) {
+        let (client, guest) = drawn_guest(draw);
+        let registry = CuaSandboxRegistry::default();
+        registry.insert_test_client("a", client).await;
+        (registry, guest)
+    }
+
+    const CLICK: UiAction = UiAction::Click {
+        button: None,
+        count: None,
+    };
+    /// Around the point [`pixel_action`] aims at.
+    const BUTTON: Shape = ((0, 16, 60, 28), [0, 30, 210]);
+
+    fn is_stale(result: Result<()>) -> bool {
+        matches!(result, Err(AutomationError::PermissionDenied { reason })
+            if reason == "sandbox desktop frame is stale or surface changed")
+    }
+
+    #[tokio::test]
+    async fn an_input_goes_out_only_while_its_target_looks_as_it_did_when_it_was_aimed_at() {
+        const REPLACED: Shape = ((0, 16, 60, 28), [210, 20, 0]);
+        const CLOCK: Shape = ((80, 0, 20, 8), [0, 0, 0]);
+        for (width, shapes, sent) in [
+            (100, vec![BUTTON], 1),
+            (100, vec![BUTTON, CLOCK], 1),
+            (100, vec![REPLACED], 0),
+            (101, vec![BUTTON], 0),
+        ] {
+            for human in [true, false] {
+                let after = screen(width, 80, &shapes);
+                // The human path also proves readiness when it takes control.
+                let observed = if human { 2 } else { 1 };
+                let (registry, guest) = drawn_registry(move |shot| {
+                    if shot < observed {
+                        screen(100, 80, &[BUTTON])
+                    } else {
+                        after.clone()
+                    }
+                })
+                .await;
+                let refused = if human {
+                    let lease = registry.acquire_control("a", true).await.unwrap();
+                    let frame = registry.desktop_frame("a").await.unwrap();
+                    let point = Some(Point { x: 20, y: 30 });
+                    let result = registry
+                        .control_input(
+                            "a",
+                            &lease.token,
+                            lease.fence,
+                            &frame.frame_id,
+                            point,
+                            CLICK,
+                        )
+                        .await;
+                    // A refused click leaves the person in control.
+                    registry
+                        .renew_control("a", &lease.token, lease.fence)
+                        .await
+                        .unwrap();
+                    is_stale(result)
+                } else {
+                    let state = observe(&registry).await;
+                    let result = registry
+                        .remote_perform_action("a", pixel_action(&state), "turn")
+                        .await;
+                    // Nothing was sent, so the next look may act again.
+                    observe(&registry).await;
+                    matches!(result, Err(AutomationError::StaleElement))
+                };
+                assert_eq!(refused, sent == 0, "human {human}, {shapes:?}");
+                // One look, one check and nothing more.
+                let looks = guest.shots() - usize::from(!human);
+                assert_eq!(looks, observed + 1);
+                assert_eq!(guest.sent().len(), sent, "human {human}, {shapes:?}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_drag_needs_both_ends_and_a_scroll_or_a_key_needs_none() {
+        const END: Shape = ((60, 56, 40, 24), [0, 0, 0]);
+        let drag = UiAction::Drag {
+            to: Point { x: 80, y: 70 },
+            opts: Default::default(),
+        };
+        let scroll = UiAction::Scroll {
+            opts: ScrollOpts { dx: 0, dy: 1 },
+        };
+        let key = UiAction::TypeText { text: "a".into() };
+        let point = Some(Point { x: 5, y: 10 });
+        for (action, point, goes_out) in [
+            (CLICK, point, true),
+            (drag, point, false),
+            (scroll, Some(Point { x: 80, y: 70 }), true),
+            (key, None, true),
+        ] {
+            let (registry, guest) =
+                drawn_registry(|shot| screen(100, 80, if shot < 2 { &[] } else { &[END] })).await;
+            let lease = registry.acquire_control("a", true).await.unwrap();
+            let frame = registry.desktop_frame("a").await.unwrap();
+            let result = registry
+                .control_input(
+                    "a",
+                    &lease.token,
+                    lease.fence,
+                    &frame.frame_id,
+                    point,
+                    action.clone(),
+                )
+                .await;
+            assert_eq!(result.is_ok(), goes_out, "{action:?}");
+            assert_eq!(!guest.sent().is_empty(), goes_out, "{action:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_agent_can_click_a_playing_video_after_one_more_look() {
+        let (registry, guest) = drawn_registry(|shot| {
+            screen(100, 80, &[((0, 0, 100, 80), [(shot * 40 % 256) as u8; 3])])
+        })
+        .await;
+        for goes_out in [false, true] {
+            let state = observe(&registry).await;
+            let result = registry
+                .remote_perform_action("a", pixel_action(&state), "turn")
+                .await;
+            assert_eq!(result.is_ok(), goes_out);
+        }
+        assert_eq!(guest.sent(), ["left_click"]);
+    }
+
+    #[tokio::test]
+    async fn listing_the_one_application_takes_no_screenshot() {
+        let (registry, guest) = drawn_registry(|_| screen(100, 80, &[])).await;
+        let apps = registry.remote_list_apps("a").await.unwrap();
+        assert_eq!(apps, [desktop_application("a")]);
+        assert_eq!(guest.shots(), 0);
+        registry.acquire_control("a", true).await.unwrap();
+        assert!(registry.remote_list_apps("a").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_person_does_not_wait_for_an_observers_screenshot() {
+        for stream in [false, true] {
+            let (registry, guest) = drawn_registry(|_| screen(100, 80, &[])).await;
+            let lease = registry.acquire_control("a", true).await.unwrap();
+            let shutter = guest.shutter.lock().await;
+            let observer = registry.clone();
+            let look = tokio::spawn(async move {
+                if stream {
+                    let look = observer.desktop_stream_frame("a").await.unwrap();
+                    look.map(|(frame, _, _)| frame)
+                } else {
+                    Some(observer.desktop_frame("a").await.unwrap())
+                }
+            });
+            guest.asked_for(2).await;
+            // A second stream tick stands back instead of queueing a request.
+            assert!(registry.desktop_stream_frame("a").await.unwrap().is_none());
+            let prompt = async {
+                let lease = registry
+                    .renew_control("a", &lease.token, lease.fence)
+                    .await?;
+                registry
+                    .release_control("a", &lease.token, lease.fence)
+                    .await
+            };
+            tokio::time::timeout(Duration::from_secs(1), prompt)
+                .await
+                .expect("renewal and release queued behind a screenshot")
+                .unwrap();
+            drop(shutter);
+            // Control ended meanwhile: the picture authorizes nothing.
+            let look = look.await.unwrap();
+            assert_eq!(look.is_none(), stream);
+            let lease = registry.acquire_control("a", true).await.unwrap();
+            if let Some(frame) = look {
+                assert_eq!(frame.screenshot.width, 100);
+                assert!(registry
+                    .control_input("a", &lease.token, lease.fence, &frame.frame_id, None, CLICK)
+                    .await
+                    .is_err());
+            }
+            assert!(guest.sent().is_empty());
+            assert_eq!(guest.shots(), 3);
+        }
+    }
     #[tokio::test]
     async fn lume_unsupported_compounds_do_not_move_or_quarantine_the_desktop() {
         let raw = CuaRemoteClient::from_checked_handler(
@@ -986,9 +1551,11 @@ mod tests {
         let mut desktop = RemoteDesktop::for_target("c1".into(), Default::default());
         // Five live proofs per viewer in the five-second window, two viewers.
         for _ in 0..10 {
+            let shown = Arc::new(FrameSketch::new(1, 1, 3, &[0; 3]));
+            let since = desktop.control.revision();
             desktop
                 .control
-                .register_frame(LOCAL_PRINCIPAL, 1000, i64::MAX, 1, 1)
+                .register_frame(LOCAL_PRINCIPAL, 1000, i64::MAX, shown, since)
                 .unwrap();
         }
         let lease = desktop.acquire().unwrap();
@@ -1030,7 +1597,8 @@ mod tests {
             &json!({"children":[{"children":[{"title":"hidden"}]}]}),
             0,
         );
-        limit_tree_depth(&mut roots, 1);
+        assert!(limit_tree_depth(&mut roots, 1));
+        assert!(!limit_tree_depth(&mut roots, 1));
         assert!(roots[0].children.as_ref().unwrap()[0].children.is_none());
     }
     #[test]
@@ -1196,43 +1764,7 @@ mod tests {
     }
 
     async fn observe(reg: &CuaSandboxRegistry) -> UiStateRevision {
-        reg.remote_get_app_state(
-            "a",
-            "session".into(),
-            "turn".into(),
-            AppLocator::BundleId {
-                bundle_id: desktop_application("a").bundle_id.unwrap(),
-            },
-            GetAppStateOptions::default(),
-            ScreenshotScalingSettings {
-                enabled: false,
-                max_width: 100,
-                max_height: 80,
-            },
-        )
-        .await
-        .unwrap()
-    }
-
-    fn pixel_action(revision: &UiStateRevision) -> ActionRequest {
-        ActionRequest {
-            turn_token: revision.turn_token.clone(),
-            strategy: ActionStrategy::Pixel,
-            target: ActionTarget::Pixel {
-                target: PixelTarget {
-                    session_id: revision.session_id.clone(),
-                    lineage_id: revision.lineage_id.clone(),
-                    revision: revision.revision,
-                    point: Point { x: 20, y: 30 },
-                    screenshot_width: revision.surface.pixel_width,
-                    screenshot_height: revision.surface.pixel_height,
-                },
-            },
-            action: UiAction::Click {
-                button: None,
-                count: None,
-            },
-        }
+        look(reg, "a").await.unwrap()
     }
 
     #[tokio::test]

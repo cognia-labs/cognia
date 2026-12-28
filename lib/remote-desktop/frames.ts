@@ -20,6 +20,11 @@ export type NativeInputResult = {
   sequence: number
   status: "accepted" | "rejected" | "stale" | "unknown" | "busy"
 }
+/** Every Host refuses more typed text than this in one action. */
+export const MAX_TYPED_TEXT_BYTES = 4096
+export function typedTextBytes(text: string): number {
+  return new TextEncoder().encode(text).length
+}
 export function encodeNativeInput(
   input: NativeControlInput,
   sequence?: number
@@ -93,56 +98,72 @@ export function decodeNativeFrameHeader(bytes: Uint8Array): NativeFrameHeader {
     encoding,
   }
 }
-export function decodeNativeFrame(bytes: Uint8Array): NativeFrame {
-  const header = decodeNativeFrameHeader(bytes)
-  if (bytes.byteLength !== NATIVE_FRAME_HEADER_BYTES + header.payloadBytes) invalid()
-  const jpeg = bytes.slice(NATIVE_FRAME_HEADER_BYTES)
-  if (
-    header.encoding === "jpeg" &&
-    (jpeg.length < 4 ||
-      jpeg[0] !== 0xff ||
-      jpeg[1] !== 0xd8 ||
-      jpeg.at(-2) !== 0xff ||
-      jpeg.at(-1) !== 0xd9)
-  )
-    invalid()
-  return { ...header, jpeg }
-}
-/** Bounded incremental parser, including split headers and coalesced frames. */
+/**
+ * Bounded incremental parser, including split headers and coalesced frames.
+ * Frames and receipts are handed out in the order the Host wrote them, because
+ * a proof that came before a receipt is spent. Each JPEG is copied once, into a
+ * buffer of its announced size, however many chunks it arrives in.
+ */
 export class NativeFrameDecoder {
-  constructor(private readonly onReceipt?: (result: NativeInputResult) => void) {}
-  private pending = new Uint8Array(0)
-  push(chunk: Uint8Array): NativeFrame[] {
+  constructor(
+    private readonly onFrame: (frame: NativeFrame) => void,
+    private readonly onReceipt?: (result: NativeInputResult) => void
+  ) {}
+  private readonly head = new Uint8Array(NATIVE_FRAME_HEADER_BYTES)
+  private headBytes = 0
+  private body: { header: NativeFrameHeader; jpeg: Uint8Array; filled: number } | undefined
+
+  push(chunk: Uint8Array): void {
     if (chunk.byteLength > NATIVE_FRAME_MAX_BYTES) invalid()
-    const bytes = new Uint8Array(this.pending.byteLength + chunk.byteLength)
-    bytes.set(this.pending)
-    bytes.set(chunk, this.pending.byteLength)
     let offset = 0
-    const frames: NativeFrame[] = []
-    while (bytes.length - offset >= NATIVE_FRAME_HEADER_BYTES) {
-      const remaining = bytes.subarray(offset)
-      // CGIR is a fixed-size native input receipt, never image data.
-      const view = new DataView(remaining.buffer, remaining.byteOffset, NATIVE_FRAME_HEADER_BYTES)
-      if (view.getUint32(0) === 0x43474952) {
-        const sequence = view.getUint32(4)
-        const status = (["accepted", "rejected", "stale", "unknown"] as const)[view.getUint8(8)]
-        if (!sequence || !status || !this.onReceipt || remaining.subarray(9, 64).some(Boolean))
-          invalid()
-        this.onReceipt({ sequence, status })
-        offset += NATIVE_FRAME_HEADER_BYTES
-        continue
+    while (offset < chunk.length) {
+      if (!this.body) {
+        const part = chunk.subarray(offset, offset + this.head.length - this.headBytes)
+        this.head.set(part, this.headBytes)
+        this.headBytes += part.length
+        offset += part.length
+        if (this.headBytes < this.head.length) return
+        this.headBytes = 0
+        if (this.readReceipt()) continue
+        const header = decodeNativeFrameHeader(this.head)
+        const jpeg = new Uint8Array(header.payloadBytes)
+        if (header.encoding === "unchanged") {
+          this.onFrame({ ...header, jpeg })
+          continue
+        }
+        this.body = { header, jpeg, filled: 0 }
       }
-      const header = decodeNativeFrameHeader(remaining)
-      const size = NATIVE_FRAME_HEADER_BYTES + header.payloadBytes
-      if (remaining.length < size) break
-      frames.push(decodeNativeFrame(remaining.subarray(0, size)))
-      offset += size
+      const { header, jpeg, filled } = this.body
+      const part = chunk.subarray(offset, offset + jpeg.length - filled)
+      jpeg.set(part, filled)
+      this.body.filled += part.length
+      offset += part.length
+      if (this.body.filled < jpeg.length) return
+      this.body = undefined
+      if (
+        jpeg.length < 4 ||
+        jpeg[0] !== 0xff ||
+        jpeg[1] !== 0xd8 ||
+        jpeg.at(-2) !== 0xff ||
+        jpeg.at(-1) !== 0xd9
+      )
+        invalid()
+      this.onFrame({ ...header, jpeg })
     }
-    this.pending = bytes.slice(offset)
-    if (this.pending.byteLength >= NATIVE_FRAME_MAX_BYTES) invalid()
-    return frames
   }
+
+  /** CGIR is a fixed-size native input receipt, never image data. */
+  private readReceipt(): boolean {
+    const view = new DataView(this.head.buffer)
+    if (view.getUint32(0) !== 0x43474952) return false
+    const sequence = view.getUint32(4)
+    const status = (["accepted", "rejected", "stale", "unknown"] as const)[view.getUint8(8)]
+    if (!sequence || !status || !this.onReceipt || this.head.subarray(9).some(Boolean)) invalid()
+    this.onReceipt({ sequence, status })
+    return true
+  }
+
   finish(): void {
-    if (this.pending.byteLength) invalid()
+    if (this.headBytes || this.body) invalid()
   }
 }

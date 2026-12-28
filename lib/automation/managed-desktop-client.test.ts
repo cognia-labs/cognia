@@ -1139,7 +1139,7 @@ test("all remote operation RPCs require and carry the bound control admin lease"
     { desktopId: "desktop", generation: 2 }
   )
   const lease = { token: "control", fence: 5, expiresAt: Date.now() + 15000 }
-  await expect(session.clipboardGet(lease)).rejects.toThrow("managed_desktop_admin_lease_expired")
+  await expect(session.clipboardGet(lease)).rejects.toThrow("managed_desktop_admin_lease_missing")
   const admin = { token: "step-up", expiresAt: Date.now() + 60000 }
   jest.mocked(issueHostAdminLease).mockResolvedValue(admin as never)
   bound.transport.call.mockResolvedValue(lease)
@@ -1170,9 +1170,101 @@ test("all remote operation RPCs require and carry the bound control admin lease"
         adminLease: "step-up",
       })
     )
-  admin.expiresAt = 0
-  await expect(session.clipboardSet(lease, "text")).rejects.toThrow(
-    "managed_desktop_admin_lease_expired"
-  )
+  // Its end is a Host time, so only the Host can say that it is over.
+  admin.expiresAt = Date.now() - 6000
+  await session.clipboardSet(lease, "text")
+  const refusal = "REMOTE_CONSENT_REQUIRED: admin lease is invalid or expired"
+  bound.transport.call.mockRejectedValueOnce(new Error(refusal))
+  await expect(session.clipboardSet(lease, "text")).rejects.toThrow(refusal)
   session.close()
+})
+
+test.each(["local", "remote"] as const)(
+  "closing while the %s Host still grants control gives the late lease back",
+  async (kind) => {
+    const bound = prepareViewer()
+    const sent: string[] = []
+    const granted = deferred<unknown>()
+    const answer = (name: string) => {
+      sent.push(name)
+      return name === "managed_desktop_control_acquire" ? granted.promise : Promise.resolve()
+    }
+    bound.transport.call.mockImplementation(answer)
+    jest
+      .mocked(localTransport.call)
+      .mockImplementation(((_: string, { name }: { name: string }) => answer(name)) as never)
+    jest
+      .mocked(issueHostAdminLease)
+      .mockResolvedValue({ token: "step-up", expiresAt: Date.now() + 60000 } as never)
+    const session = await openManagedDesktop(
+      kind === "local" ? { kind } : { kind, hostId: "chosen" },
+      { desktopId: "desktop", generation: 2 }
+    )
+    const acquired = session.acquire(true)
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(sent).toEqual(["managed_desktop_control_acquire"])
+    session.close()
+    expect(bound.release).not.toHaveBeenCalled()
+    granted.resolve({ token: "late", fence: 9, expiresAt: Date.now() + 15000 })
+    await expect(acquired).rejects.toThrow("session_invalidated")
+    expect(sent).toEqual(["managed_desktop_control_acquire", "managed_desktop_control_release"])
+    const proof = { desktopId: "desktop", generation: 2, token: "late", fence: 9 }
+    if (kind === "local")
+      expect(localTransport.call).toHaveBeenLastCalledWith("managed_desktop_local_call", {
+        name: "managed_desktop_control_release",
+        args: proof,
+      })
+    else {
+      expect(bound.transport.call).toHaveBeenLastCalledWith("managed_desktop_control_release", {
+        ...proof,
+        adminLease: "step-up",
+      })
+      expect(bound.release).toHaveBeenCalledTimes(1)
+    }
+    await expect(session.acquire(true)).rejects.toThrow("session_invalidated")
+    expect(sent).toHaveLength(2)
+  }
+)
+
+test("closing before the step-up is granted asks for no control and frees the connection", async () => {
+  const bound = prepareViewer()
+  const admin = deferred<unknown>()
+  jest.mocked(issueHostAdminLease).mockReturnValue(admin.promise as never)
+  const session = await openManagedDesktop(
+    { kind: "remote", hostId: "chosen" },
+    { desktopId: "desktop", generation: 2 }
+  )
+  const acquired = session.acquire(true)
+  session.close()
+  admin.resolve({ token: "step-up", expiresAt: Date.now() + 60000 })
+  await expect(acquired).rejects.toThrow("session_invalidated")
+  await Promise.resolve()
+  expect(bound.transport.call).not.toHaveBeenCalled()
+  expect(bound.release).toHaveBeenCalledTimes(1)
+})
+
+test("a lease that cannot be given back still frees the connection", async () => {
+  const bound = prepareViewer()
+  const granted = deferred<unknown>()
+  bound.transport.call.mockImplementation((name: string) =>
+    name === "managed_desktop_control_acquire"
+      ? granted.promise
+      : Promise.reject(new Error("offline"))
+  )
+  jest
+    .mocked(issueHostAdminLease)
+    .mockResolvedValue({ token: "step-up", expiresAt: Date.now() + 60000 } as never)
+  const session = await openManagedDesktop(
+    { kind: "remote", hostId: "chosen" },
+    { desktopId: "desktop", generation: 2 }
+  )
+  const acquired = session.acquire(true)
+  await Promise.resolve()
+  await Promise.resolve()
+  session.close()
+  granted.resolve({ token: "late", fence: 9, expiresAt: Date.now() + 15000 })
+  await expect(acquired).rejects.toThrow("session_invalidated")
+  await Promise.resolve()
+  expect(bound.release).toHaveBeenCalledTimes(1)
 })

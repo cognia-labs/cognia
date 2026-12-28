@@ -27,7 +27,7 @@ use serde_json::json;
 use tokio::io::{AsyncRead, AsyncWrite};
 
 use super::desktop_session::{
-    capture_decoded, deliver, input_audit_fields, validate_control_action, validate_point,
+    aimed_points, deliver, input_audit_fields, observe, validate_control_action, validate_point,
 };
 use super::remote_client::CuaRemoteClient;
 use super::{frame_source, protocol};
@@ -222,6 +222,10 @@ impl MemberScreens {
     }
 }
 
+fn busy() -> RemoteDesktopError {
+    RemoteDesktopError::new("remote_desktop_native_busy")
+}
+
 fn unavailable(_: impl std::fmt::Display) -> RemoteDesktopError {
     RemoteDesktopError::new("remote_desktop_native_unavailable")
 }
@@ -301,22 +305,25 @@ impl Viewer {
 
     async fn capture(&self) -> Result<CapturedFrame> {
         self.admitted().await?;
-        let (proof, human, captured_at, pixels) = {
-            let mut state = self
-                .screen
-                .state
-                .try_lock()
-                .map_err(|_| RemoteDesktopError::new("remote_desktop_native_busy"))?;
+        // The screen is not held during the screenshot, so an input, a renewal
+        // or a release does not queue behind it.
+        let (client, began) = {
+            let mut state = self.screen.state.try_lock().map_err(|_| busy())?;
+            state.control.expire();
             let client = self.screens.client(&self.screen.id, &mut state).await?;
-            let (shot, pixels) = capture_decoded(&client).await.map_err(unavailable)?;
+            (client, state.control.revision())
+        };
+        let look = observe(&client).await.map_err(unavailable)?;
+        let (proof, human) = {
+            let mut state = self.screen.state.try_lock().map_err(|_| busy())?;
             state.control.expire();
             let proof = state
                 .control
-                .register_frame(VIEWERS, now_ms(), i64::MAX, shot.width, shot.height)
-                .map_err(|_| RemoteDesktopError::new("remote_desktop_native_busy"))?;
-            let human = state.control.status().lease.is_some();
-            (proof, human, shot.captured_at, pixels)
+                .register_frame(VIEWERS, now_ms(), i64::MAX, look.shown, began)
+                .map_err(|_| busy())?;
+            (proof, state.control.status().lease.is_some())
         };
+        let (captured_at, pixels) = (look.screenshot.captured_at, look.image);
         self.admitted().await?;
         frame_source::from_pixels(proof.frame_id, proof.fence, captured_at, pixels, human).await
     }
@@ -370,9 +377,20 @@ impl Hand {
             UiAction::Drag { to, .. } => Some(to),
             _ => None,
         }) {
-            validate_point(*point, frame.width, frame.height).map_err(|_| invalid(()))?;
+            let (width, height) = frame.shown.dimensions();
+            validate_point(*point, width, height).map_err(|_| invalid(()))?;
         }
         validate_control_action(point, &action).map_err(|_| invalid(()))?;
+        // The stream is the only thing that looks at this screen, so its newest
+        // frame says whether the target is still there.
+        let aimed = aimed_points(point, &action);
+        let newest = state.control.newest_frame(VIEWERS);
+        if newest.is_some_and(|newest| {
+            let control = &state.control;
+            !control.still_aims(VIEWERS, &frame, &newest.shown, &aimed)
+        }) {
+            return Err(stale());
+        }
 
         let client = screens.client(&screen.id, &mut state).await;
         let client = client.map_err(NativeInputError::fatal)?;

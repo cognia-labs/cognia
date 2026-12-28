@@ -1,5 +1,6 @@
 //! In-memory principal-bound leases and single-use frame proofs.
 //! Callers own authorization, target identity, quiescence and error mapping.
+use crate::sketch::{self, FrameSketch};
 use serde::Serialize;
 use std::{
     collections::BTreeMap,
@@ -35,8 +36,7 @@ pub struct Frame {
     pub id: String,
     pub fence: u64,
     pub deadline: Instant,
-    pub width: u32,
-    pub height: u32,
+    pub shown: Arc<FrameSketch>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -53,6 +53,8 @@ pub enum ControlError {
     StaleFrame,
     ObserverLimit,
     FrameLimit,
+    /// Control changed hands or an input went out while the frame was captured.
+    Overtaken,
 }
 
 pub struct ControlStatus<'a> {
@@ -69,6 +71,7 @@ pub struct ControlLeaseCore {
     pub frames: BTreeMap<String, Vec<Frame>>,
     pub fence: u64,
     pub revoked: Arc<AtomicU64>,
+    revision: u64,
     frames_per_principal: usize,
 }
 
@@ -88,6 +91,7 @@ impl ControlLeaseCore {
             frames: BTreeMap::new(),
             fence: 0,
             revoked: Arc::new(AtomicU64::new(0)),
+            revision: 0,
             frames_per_principal: frames_per_principal.max(1),
         }
     }
@@ -95,7 +99,19 @@ impl ControlLeaseCore {
     pub fn invalidate(&mut self) {
         self.fence = self.fence.saturating_add(1);
         self.lease = None;
+        self.discard_frames();
+    }
+
+    /// End every outstanding proof, also those of captures still on their way.
+    pub fn discard_frames(&mut self) {
         self.frames.clear();
+        self.revision += 1;
+    }
+
+    /// Read this before a capture and hand it to [`Self::register_frame`], so
+    /// that the desktop need not be held while the picture is taken.
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     /// Return the invalidated lease so the Host can audit observed expiry.
@@ -164,14 +180,18 @@ impl ControlLeaseCore {
         Ok(lease.dto.clone())
     }
 
+    /// `since` is the revision at which the capture began.
     pub fn register_frame(
         &mut self,
         principal: &str,
         now: i64,
         ttl_cap: i64,
-        width: u32,
-        height: u32,
+        shown: Arc<FrameSketch>,
+        since: u64,
     ) -> Result<FrameProof, ControlError> {
+        if since != self.revision {
+            return Err(ControlError::Overtaken);
+        }
         self.frames.retain(|_, frames| {
             frames.retain(|frame| Instant::now() < frame.deadline);
             !frames.is_empty()
@@ -190,8 +210,7 @@ impl ControlLeaseCore {
             id: frame_id.clone(),
             fence: self.fence,
             deadline: Instant::now() + Duration::from_millis(ttl as u64),
-            width,
-            height,
+            shown,
         });
         Ok(FrameProof {
             frame_id,
@@ -220,6 +239,31 @@ impl ControlLeaseCore {
             .ok_or(ControlError::StaleFrame)
     }
 
+    pub fn newest_frame(&self, principal: &str) -> Option<&Frame> {
+        self.frames.get(principal)?.last()
+    }
+
+    /// Whether the places an input aims at in `frame` look the same in
+    /// `current`. Ask before [`Self::take_frame`], which forgets the frames.
+    pub fn still_aims(
+        &self,
+        principal: &str,
+        frame: &Frame,
+        current: &FrameSketch,
+        targets: &[(i32, i32)],
+    ) -> bool {
+        let frames = self.frames.get(principal).map_or(&[][..], Vec::as_slice);
+        let at = frames
+            .iter()
+            .position(|known| known.id == frame.id)
+            .unwrap_or(0);
+        let earlier: Vec<&FrameSketch> = frames[at.saturating_sub(sketch::MOVING_LOOKS)..at]
+            .iter()
+            .map(|frame| &*frame.shown)
+            .collect();
+        sketch::still_aims(&earlier, &frame.shown, current, targets)
+    }
+
     /// Every mutation consumes all outstanding proofs, even if its outcome is uncertain.
     pub fn take_frame(
         &mut self,
@@ -228,7 +272,7 @@ impl ControlLeaseCore {
         fence: u64,
     ) -> Result<Frame, ControlError> {
         let frame = self.frame(principal, frame_id, fence)?.clone();
-        self.frames.clear();
+        self.discard_frames();
         Ok(frame)
     }
 
@@ -246,6 +290,14 @@ impl ControlLeaseCore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn shown() -> Arc<FrameSketch> {
+        Arc::new(FrameSketch::new(100, 80, 3, &[0; 24000]))
+    }
+    fn register(core: &mut ControlLeaseCore, principal: &str) -> Result<FrameProof, ControlError> {
+        let since = core.revision();
+        core.register_frame(principal, 1000, 60000, shown(), since)
+    }
 
     #[test]
     fn leases_bind_principal_token_fence_epoch_and_expire() {
@@ -283,7 +335,7 @@ mod tests {
         let mut core = ControlLeaseCore::default();
         let lease = core.issue("human", 1000, 2000);
         assert_eq!(lease.expires_at, 2000);
-        let proof = core.register_frame("human", 1000, 60000, 100, 80).unwrap();
+        let proof = register(&mut core, "human").unwrap();
         assert_eq!(proof.expires_at, 6000);
         let deadline = core
             .frame("human", &proof.frame_id, proof.fence)
@@ -308,8 +360,8 @@ mod tests {
     #[test]
     fn frames_are_principal_and_fence_bound_and_single_use_globally() {
         let mut core = ControlLeaseCore::default();
-        let proof = core.register_frame("human", 1000, 60000, 100, 80).unwrap();
-        let other = core.register_frame("other", 1000, 60000, 100, 80).unwrap();
+        let proof = register(&mut core, "human").unwrap();
+        let other = register(&mut core, "other").unwrap();
         assert!(core.frame("other", &proof.frame_id, proof.fence).is_err());
         assert!(core
             .frame("human", &proof.frame_id, proof.fence + 1)
@@ -317,34 +369,80 @@ mod tests {
         assert_eq!(
             core.take_frame("human", &proof.frame_id, proof.fence)
                 .unwrap()
-                .width,
-            100
+                .shown
+                .dimensions(),
+            (100, 80)
         );
         assert!(core
             .take_frame("human", &proof.frame_id, proof.fence)
             .is_err());
         assert!(core.frame("other", &other.frame_id, other.fence).is_err());
-        let proof = core.register_frame("human", 1000, 60000, 100, 80).unwrap();
+        let proof = register(&mut core, "human").unwrap();
         core.invalidate();
         assert!(core.frame("human", &proof.frame_id, proof.fence).is_err());
+    }
+
+    #[test]
+    fn a_capture_overtaken_by_an_input_or_a_handover_authorizes_nothing() {
+        let mut core = ControlLeaseCore::default();
+        let began = core.revision();
+        let proof = core
+            .register_frame("human", 1000, 60000, shown(), began)
+            .unwrap();
+        core.take_frame("human", &proof.frame_id, proof.fence)
+            .unwrap();
+        assert_eq!(
+            core.register_frame("human", 1000, 60000, shown(), began)
+                .unwrap_err(),
+            ControlError::Overtaken
+        );
+        let began = core.revision();
+        core.issue("human", 1000, 60000);
+        assert_eq!(
+            core.register_frame("human", 1000, 60000, shown(), began)
+                .unwrap_err(),
+            ControlError::Overtaken
+        );
+        assert!(core.frames.is_empty());
+    }
+
+    #[test]
+    fn the_frames_before_the_one_aimed_at_tell_a_moving_place_from_a_new_one() {
+        let grey = |grey| Arc::new(FrameSketch::new(100, 80, 3, &[grey; 24000]));
+        let mut core = ControlLeaseCore::default();
+        let mut look = |shown: &Arc<FrameSketch>| {
+            let since = core.revision();
+            let proof = core
+                .register_frame("human", 1000, 60000, shown.clone(), since)
+                .unwrap();
+            core.frame("human", &proof.frame_id, proof.fence)
+                .unwrap()
+                .clone()
+        };
+        let still = [look(&grey(0)), look(&grey(0)), look(&grey(0))];
+        let video = [look(&grey(60)), look(&grey(120))];
+        let target = [(50, 40)];
+        assert!(core.still_aims("human", &still[2], &grey(0), &target));
+        assert!(!core.still_aims("human", &still[2], &grey(200), &target));
+        // One change may be a dialog that opened, two in a row are a video.
+        assert!(!core.still_aims("human", &video[0], &grey(200), &target));
+        assert!(core.still_aims("human", &video[1], &grey(200), &target));
     }
 
     #[test]
     fn a_raised_frame_cap_admits_several_viewers_of_one_principal() {
         let mut core = ControlLeaseCore::with_frame_limit(16);
         for _ in 0..16 {
-            core.register_frame("local-owner", 1000, 60000, 1, 1)
-                .unwrap();
+            register(&mut core, "local-owner").unwrap();
         }
         assert_eq!(
-            core.register_frame("local-owner", 1000, 60000, 1, 1)
-                .unwrap_err(),
+            register(&mut core, "local-owner").unwrap_err(),
             ControlError::FrameLimit
         );
         let mut floor = ControlLeaseCore::with_frame_limit(0);
-        floor.register_frame("p", 1000, 60000, 1, 1).unwrap();
+        register(&mut floor, "p").unwrap();
         assert_eq!(
-            floor.register_frame("p", 1000, 60000, 1, 1).unwrap_err(),
+            register(&mut floor, "p").unwrap_err(),
             ControlError::FrameLimit
         );
         assert_eq!(
@@ -357,19 +455,18 @@ mod tests {
     fn frame_limits_preserve_existing_proofs_and_expired_slots_are_reused() {
         let mut core = ControlLeaseCore::default();
         for n in 0..32 {
-            core.register_frame(&n.to_string(), 1000, 60000, 1, 1)
-                .unwrap();
+            register(&mut core, &n.to_string()).unwrap();
         }
         assert!(matches!(
-            core.register_frame("excess", 1000, 60000, 1, 1),
+            register(&mut core, "excess"),
             Err(ControlError::ObserverLimit)
         ));
         for _ in 1..8 {
-            core.register_frame("0", 1000, 60000, 1, 1).unwrap();
+            register(&mut core, "0").unwrap();
         }
         let oldest = core.frames["0"][0].id.clone();
         assert!(matches!(
-            core.register_frame("0", 1000, 60000, 1, 1),
+            register(&mut core, "0"),
             Err(ControlError::FrameLimit)
         ));
         assert!(core.frame("0", &oldest, core.fence).is_ok());
@@ -377,7 +474,7 @@ mod tests {
             frame.deadline = Instant::now();
         }
         assert!(core.frame("0", &oldest, core.fence).is_err());
-        core.register_frame("excess", 1000, 60000, 1, 1).unwrap();
+        register(&mut core, "excess").unwrap();
         assert_eq!(core.frames.len(), 32);
         assert!(!core.frames.contains_key("0"));
     }
