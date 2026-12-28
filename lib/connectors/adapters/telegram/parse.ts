@@ -334,9 +334,10 @@ function buildPlatformIdentity(
 function detectMentions(
   selfId: string,
   msg: TelegramMessage,
-  richMentions: string[] = []
+  richMentions: string[],
+  selfName: string | undefined
 ): { selfMentioned: boolean; users: string[] } {
-  const acc = new MentionAccumulator(selfId)
+  const acc = new MentionAccumulator(selfId, selfName)
 
   // Reply to the bot's own message counts as a self-mention.
   if (msg.reply_to_message?.from?.id !== undefined) {
@@ -354,6 +355,11 @@ function detectMentions(
       acc.add(mentioned)
     } else if (entity.type === "text_mention" && entity.user) {
       acc.add(String(entity.user.id))
+    } else if (entity.type === "bot_command") {
+      // `/ask@some_bot` is how a group says which of its bots a command is for.
+      const command = textSource.slice(entity.offset, entity.offset + entity.length)
+      const at = command.indexOf("@")
+      if (at > 0) acc.add(command.slice(at).trim())
     }
   }
   for (const user of richMentions) acc.add(user)
@@ -714,6 +720,7 @@ function messageToEvent(
   selfId: string,
   msg: TelegramMessage,
   rawUpdate: TelegramUpdate,
+  selfUsername: string | undefined,
   kindOverride?: "create" | "edit",
   replacesMessageId?: string
 ): NormalizedInboundEvent {
@@ -733,9 +740,15 @@ function messageToEvent(
     username: from?.username ?? chat.username,
   })
 
-  const richMentions = new MentionAccumulator(selfId)
+  const selfName = selfUsername ? `@${selfUsername}` : undefined
+  const richMentions = new MentionAccumulator(selfId, selfName)
   const segments = buildSegments(msg, richMentions)
-  const { selfMentioned, users } = detectMentions(selfId, msg, richMentions.finalize().users)
+  const { selfMentioned, users } = detectMentions(
+    selfId,
+    msg,
+    richMentions.finalize().users,
+    selfName
+  )
   const plainText = segmentsToPlainText(segments)
 
   const replyTo =
@@ -1120,7 +1133,9 @@ export function albumGroupIdOf(update: TelegramUpdate): string | undefined {
 export function parseTelegramUpdate(
   adapterId: string,
   selfId: string,
-  update: TelegramUpdate
+  update: TelegramUpdate,
+  /** The bot's handle without `@`: an ordinary mention names it, not its id. */
+  selfUsername?: string
 ): NormalizedInboundEvent | null {
   // ── Edits (regular chat or channel post) → kind=edit ──────────────────
   if (update.edited_message !== undefined) {
@@ -1129,6 +1144,7 @@ export function parseTelegramUpdate(
       selfId,
       update.edited_message,
       update,
+      selfUsername,
       "edit",
       String(update.edited_message.message_id)
     )
@@ -1139,6 +1155,7 @@ export function parseTelegramUpdate(
       selfId,
       update.edited_channel_post,
       update,
+      selfUsername,
       "edit",
       String(update.edited_channel_post.message_id)
     )
@@ -1157,5 +1174,5 @@ export function parseTelegramUpdate(
   // ── Regular create paths ──────────────────────────────────────────────
   const msg = update.message ?? update.channel_post
   if (!msg) return null
-  return messageToEvent(adapterId, selfId, msg, update)
+  return messageToEvent(adapterId, selfId, msg, update, selfUsername)
 }

@@ -280,6 +280,7 @@ export async function ensureConnectorInboundJob(
         return { job: promoted, inserted: true }
       })
     }
+    if (album && !options.historyOnly) return acceptTelegramAlbum(event, album, row)
     const existing = await db.connectorInboundJobs
       .where("[adapterId+platformMessageId]")
       .equals([event.adapterId, platformMessageId])
@@ -459,10 +460,58 @@ function findTelegramAlbum(event: NormalizedInboundEvent, memberId: string) {
     .first()
 }
 
-/** Read and revise the latest album atomically so concurrent edits do not overwrite siblings. */
+/**
+ * Take a new album in. An edit can beat it: it was recorded under the member it
+ * names, before that was known to belong to an album, and is folded in here.
+ */
+async function acceptTelegramAlbum(
+  event: NormalizedInboundEvent,
+  members: readonly string[],
+  row: ConnectorInboundJobRow
+): Promise<ConnectorInboundEnqueueResult> {
+  const db = getDb()
+  return db.transaction("rw", db.connectorInboundJobs, async () => {
+    const known =
+      (await findTelegramAlbum(event, event.messageId)) ??
+      (await db.connectorInboundJobs
+        .where("[adapterId+platformMessageId]")
+        .equals([event.adapterId, row.platformMessageId])
+        .first())
+    if (known && known.event.kind !== "edit") return { job: known, inserted: false }
+    const early = (
+      await db.connectorInboundJobs
+        .where("[adapterId+sourceMessageId]")
+        .anyOf(members.map((member) => [event.adapterId, member]))
+        .filter((job) => isMutationOf(event, job) && job.event.kind === "edit")
+        .toArray()
+    ).filter((job) => job.pendingEdit !== undefined)
+    let whole = event
+    for (const { pendingEdit } of early)
+      whole = mergeTelegramAlbumEdit(whole, pendingEdit!) ?? whole
+    const job: ConnectorInboundJobRow =
+      whole === event
+        ? row
+        : {
+            ...row,
+            pendingEdit: whole,
+            mutationRevision: Math.max(...early.map((job) => job.mutationRevision ?? 0)),
+            mutationPending: 1,
+          }
+    // What stood in for a member would otherwise be taken for a message of its own.
+    await db.connectorInboundJobs.bulkDelete(early.map(({ id }) => id))
+    await db.connectorInboundJobs.put(job)
+    return { job, inserted: true }
+  })
+}
+
+/**
+ * Read and revise the latest album atomically so concurrent edits do not
+ * overwrite siblings. `"stale"` when the album already has a later edit of the
+ * same member.
+ */
 export async function recordTelegramAlbumEdit(
   event: NormalizedInboundEvent
-): Promise<NormalizedInboundEvent | undefined> {
+): Promise<NormalizedInboundEvent | "stale" | undefined> {
   // A pending edit is already the assembled album on recovery.
   const memberId = event.replacesMessageId
   if (event.platform !== "telegram" || !memberId || event.channelData?.telegramAlbum) return
@@ -473,6 +522,7 @@ export async function recordTelegramAlbumEdit(
     const album = await findTelegramAlbum(event, memberId)
     if (!album) return
     const merged = mergeTelegramAlbumEdit(album.pendingEdit ?? album.event, event)
+    if (!merged) return "stale"
     await recordConnectorInboundEdit(merged)
     return merged
   })

@@ -32,6 +32,7 @@ import {
 import { getBus } from "@/lib/connectors/bus"
 import { gateInboundEvent } from "@/lib/connectors/at-gate"
 import { recordCallbackBinding } from "@/lib/connectors/adapters/_shared/a2ui-mapper"
+import { sentMessages } from "@/lib/connectors/adapters/_shared/sent-messages"
 import { getAdapterInstance, patchAdapterInstanceSettings } from "@/lib/db/adapter-instances"
 import { parseRetryAfter } from "@/lib/network/retry-after"
 import { MATRIX_A2UI_CAPABILITY, MATRIX_CAPS } from "./capability"
@@ -652,13 +653,15 @@ export function createMatrixAdapter(opts: MatrixAdapterOptions): PlatformAdapter
       return { ok: true }
     }
 
-    let lastEventId: string | undefined
+    // The adapter-public id is the "<roomId>|<eventId>" composite so it
+    // round-trips into delete()/addReaction()/edit() (which need the room).
+    const sent: string[] = []
     try {
       for (let i = 0; i < contents.length; i += 1) {
         // Stable txn per chunk so retries dedup server-side.
         const txnId = `${req.metadata.idempotencyKey}:${i}`
         const eventId = await sendSerializedContent(roomId, txnId, contents[i])
-        lastEventId = eventId
+        sent.push(buildMatrixMessageId(roomId, eventId))
         rememberOwnEvent(eventId)
         const binding = a2uiBindings.find((entry) => entry.contentIndex === i)
         if (binding) {
@@ -666,15 +669,13 @@ export function createMatrixAdapter(opts: MatrixAdapterOptions): PlatformAdapter
         }
       }
 
-      // The adapter-public id is the "<roomId>|<eventId>" composite so it
-      // round-trips into delete()/addReaction()/edit() (which need the room).
       return {
         ok: true,
-        ...(lastEventId ? { platformMessageId: buildMatrixMessageId(roomId, lastEventId) } : {}),
+        ...sentMessages(sent),
         ...(downgrades?.length ? { downgrades } : {}),
       }
     } catch (err) {
-      return errorToResult(err)
+      return { ...errorToResult(err), ...sentMessages(sent) }
     }
   }
 

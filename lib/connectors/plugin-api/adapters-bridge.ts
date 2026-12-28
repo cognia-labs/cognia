@@ -98,6 +98,9 @@ export type AdapterFactory = PluginAdapterFactory
 
 // ── Registry ─────────────────────────────────────────────────────────────────
 
+/** Which connection a Python connector runs for, by `pluginId:contributionId`. */
+const runningPythonConnections = new Map<string, string>()
+
 /**
  * Build a `PlatformAdapter` whose behaviour lives in the plugin's Python
  * subprocess. Two parts of the contract cannot cross the process boundary
@@ -114,6 +117,7 @@ export type AdapterFactory = PluginAdapterFactory
  */
 async function createPythonPlatformAdapter(
   pluginId: string,
+  adapterId: string,
   def: PluginConnectorDef
 ): Promise<PlatformAdapter> {
   const contributionId = def.type
@@ -132,14 +136,28 @@ async function createPythonPlatformAdapter(
   // `a2uiCapability()` is synchronous like `health()`, so the matrix is fetched
   // once at build time and answered from cache thereafter.
   const described = await proxy.describe()
-  const adapterId = `${pluginId}:${contributionId}`
+  const contribution = `${pluginId}:${contributionId}`
   let health: AdapterHealth = { state: "down" }
   let detachInbound: (() => void) | null = null
+  const release = () => {
+    if (runningPythonConnections.get(contribution) === adapterId)
+      runningPythonConnections.delete(contribution)
+  }
 
   return {
     id: adapterId,
     meta: described.meta,
     async start(ctx: AdapterContext): Promise<void> {
+      // The subprocess has one object per contribution, and neither its `send`
+      // nor what it pushes names a connection: a second one would receive and
+      // answer as the first.
+      const running = runningPythonConnections.get(contribution)
+      if (running !== undefined && running !== adapterId) {
+        const reason = `The Python connector "${contributionId}" can run only one connection at a time`
+        health = { state: "down", reason }
+        throw new Error(reason)
+      }
+      runningPythonConnections.set(contribution, adapterId)
       // Wire inbound BEFORE the plugin starts so no early event is dropped.
       detachInbound = subscribePythonContributionPush({
         pluginId,
@@ -156,6 +174,7 @@ async function createPythonPlatformAdapter(
       } catch (error) {
         detachInbound?.()
         detachInbound = null
+        release()
         health = {
           state: "down",
           reason: error instanceof Error ? error.message : String(error),
@@ -164,11 +183,14 @@ async function createPythonPlatformAdapter(
       }
     },
     async stop(): Promise<void> {
+      // Stopping the subprocess would stop the connection that does run.
+      if (runningPythonConnections.get(contribution) !== adapterId) return
       try {
         await proxy.stop()
       } finally {
         detachInbound?.()
         detachInbound = null
+        release()
         health = { state: "down" }
       }
     },
@@ -217,7 +239,8 @@ export async function registerPluginAdapters(
     // the IPC proxy, built lazily per instance so a restart of the subprocess
     // does not strand a captured handle.
     const factory: PluginAdapterFactory | unknown = pythonBacked
-      ? ((async () => createPythonPlatformAdapter(pluginId, def)) satisfies PluginAdapterFactory)
+      ? ((async ({ adapterId }) =>
+          createPythonPlatformAdapter(pluginId, adapterId, def)) satisfies PluginAdapterFactory)
       : exports[def.factory]
 
     const result = registerPluginConnector({

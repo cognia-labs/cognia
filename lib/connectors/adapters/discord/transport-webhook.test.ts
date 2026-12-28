@@ -4,13 +4,14 @@
  * projects the emitted interaction into the ConnectorBus callback pipeline.
  */
 
+import { invoke } from "@tauri-apps/api/core"
 import { listen } from "@tauri-apps/api/event"
 import { getBus } from "@/lib/connectors/bus"
 import { startWebhookTransport } from "./transport-webhook"
 
 jest.mock("@tauri-apps/api/event", () => ({ listen: jest.fn() }))
 jest.mock("@/lib/connectors/bus", () => {
-  const dispatchConnectorCallback = jest.fn(async () => {})
+  const dispatchConnectorCallback = jest.fn(async () => "terminal")
   return { getBus: () => ({ dispatchConnectorCallback }) }
 })
 
@@ -37,8 +38,12 @@ const componentInteraction = {
   data: { custom_id: "a2ui:s:c:go", component_type: 2 },
 }
 
+const mockInvoke = invoke as jest.Mock
+const flush = () => new Promise((resolve) => setTimeout(resolve, 0))
+
 beforeEach(() => {
   mockListen.mockReset()
+  mockInvoke.mockReset().mockResolvedValue([])
   busDispatch.mockClear()
 })
 
@@ -65,7 +70,7 @@ describe("startWebhookTransport", () => {
       emit: jest.fn(async () => {}),
     })
     bridge.emit(componentInteraction)
-    await Promise.resolve()
+    await flush()
     expect(busDispatch).toHaveBeenCalledTimes(1)
   })
 
@@ -79,7 +84,7 @@ describe("startWebhookTransport", () => {
       type: 2,
       data: { type: 1, name: "ask", options: [{ name: "prompt", type: 3, value: "hello" }] },
     })
-    await Promise.resolve()
+    await flush()
     expect(emit).toHaveBeenCalledWith(
       expect.objectContaining({
         plainText: "/ask\nprompt: hello",
@@ -100,8 +105,74 @@ describe("startWebhookTransport", () => {
     })
     bridge.emit("not-an-object")
     bridge.emit({ type: 2, id: "i2", token: "t", channel_id: "c1", data: {} }) // command → parse returns null
-    await Promise.resolve()
+    await flush()
     expect(busDispatch).not.toHaveBeenCalled()
+  })
+
+  describe("interactions Discord was told are received (C10)", () => {
+    type Row = { id: string; payload: string; receivedAt: number; admitted: boolean }
+    let journal: Row[]
+    beforeEach(() => {
+      journal = [
+        {
+          id: "row-1",
+          payload: JSON.stringify(componentInteraction),
+          receivedAt: 1,
+          admitted: false,
+        },
+      ]
+      mockInvoke.mockImplementation(async (command: string, args: { id?: string }) => {
+        if (command === "connectors_webhook_inbound_list")
+          return journal.map((entry) => ({ ...entry }))
+        const row = journal.find((entry) => entry.id === args.id)
+        if (command === "connectors_webhook_inbound_claim") {
+          if (row) row.admitted = true
+          return row !== undefined
+        }
+        if (command === "connectors_webhook_inbound_ack")
+          journal = journal.filter((entry) => entry !== row)
+        return undefined
+      })
+    })
+    const start = (onWaiting?: (waiting: boolean) => void) =>
+      startWebhookTransport({
+        adapterId: "dc-1",
+        selfId: "self",
+        signal: new AbortController().signal,
+        emit: jest.fn(async () => {}),
+        onWaiting,
+      })
+
+    it("handles a click journaled before the app went away, once", async () => {
+      makeListen()
+      const handle = await start()
+      await flush()
+      expect(busDispatch).toHaveBeenCalledTimes(1)
+      expect(busDispatch).toHaveBeenCalledWith(
+        expect.objectContaining({ triggerId: "a2ui:s:c:go", originatingMessageId: undefined })
+      )
+      expect(journal).toEqual([])
+      handle.stop()
+      const again = await start()
+      await flush()
+      expect(busDispatch).toHaveBeenCalledTimes(1)
+      again.stop()
+    })
+
+    it("keeps a click until the bus has recorded it", async () => {
+      makeListen()
+      busDispatch.mockResolvedValueOnce("retry")
+      const onWaiting = jest.fn()
+      const handle = await start(onWaiting)
+      await flush()
+      expect(journal).toHaveLength(1)
+      expect(onWaiting.mock.calls).toEqual([[true]])
+      await new Promise((resolve) => setTimeout(resolve, 300))
+      expect(busDispatch).toHaveBeenCalledTimes(2)
+      expect(journal).toEqual([])
+      expect(onWaiting.mock.calls).toEqual([[true], [false]])
+      handle.stop()
+    })
   })
 
   it("unlistens on stop() and on abort", async () => {

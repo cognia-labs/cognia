@@ -88,7 +88,7 @@ jest.mock("@/lib/connectors/hitl/ask-user-registry", () => ({
 }))
 const mockRecordDelivered = jest.fn().mockResolvedValue(undefined)
 jest.mock("./delivered-messages", () => ({
-  recordDeliveredMessage: (...args: unknown[]) => mockRecordDelivered(...args),
+  recordDelivery: (...args: unknown[]) => mockRecordDelivered(...args),
   wasDeliveredByUs: jest.fn().mockResolvedValue(false),
 }))
 
@@ -370,12 +370,11 @@ describe("ConnectorBus — sendOutbound", () => {
         },
       }
       await bus.sendOutbound("a1", req)
-      expect(mockRecordDelivered).toHaveBeenCalledWith(
-        "a1",
-        "telegram:a1:42",
-        "pm_1",
-        platformChatId
-      )
+      expect(mockRecordDelivered).toHaveBeenCalledWith("a1", "telegram:a1:42", {
+        ok: true,
+        platformMessageId: "pm_1",
+        ...(platformChatId ? { platformChatId } : {}),
+      })
     }
   )
 

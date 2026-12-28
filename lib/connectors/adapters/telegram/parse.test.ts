@@ -340,6 +340,30 @@ describe("parseTelegramUpdate", () => {
     })
   })
 
+  it.each([
+    ["@mybot hello", "mention", 0, 6, true],
+    ["hey @MyBot", "mention", 4, 6, true],
+    ["@mybot2 hello", "mention", 0, 7, false],
+    ["/ask@mybot hello", "bot_command", 0, 10, true],
+    ["/ask@otherbot hello", "bot_command", 0, 13, false],
+    ["/ask hello", "bot_command", 0, 4, false],
+  ] as const)("knows its own handle in %j (C07)", (text, type, offset, length, mentioned) => {
+    const update = {
+      update_id: 1,
+      message: {
+        message_id: 5,
+        date: 1,
+        chat: { id: -100, type: "supergroup", title: "G" },
+        from: { id: 9, is_bot: false, first_name: "A" },
+        text,
+        entities: [{ type, offset, length }],
+      },
+    } as unknown as TelegramUpdate
+    const event = parseTelegramUpdate(ADAPTER_ID, SELF_ID, update, "mybot")!
+    expect(event.mentions.selfMentioned).toBe(mentioned)
+    expect(event.mentions.users.includes(SELF_ID)).toBe(mentioned)
+  })
+
   describe("group text with @mention", () => {
     const update = groupMentionFixture as TelegramUpdate
     const result = parseTelegramUpdate(ADAPTER_ID, SELF_ID, update)

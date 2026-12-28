@@ -95,6 +95,56 @@ describe("connector conversation state", () => {
     expect(closed?.expiresAt).toBeUndefined()
   })
 
+  it("never lets late history undo what a later message set (C05)", async () => {
+    const key = TARGET.address.conversationKey
+    const at = (timestamp: number, sourceMessageId: string): ConversationDeliveryTarget => ({
+      ...TARGET,
+      sourceMessageId,
+      refreshedAt: timestamp,
+    })
+    await activateConnectorConversation(at(80_000, "live"), {
+      activatedBy: "ou-1",
+      expiresAt: 170_000,
+      sourceTimestamp: 80_000,
+      now: 80_000,
+    })
+    const live = {
+      activationStatus: "active",
+      activatedBy: "ou-1",
+      lastHumanActivityAt: 80_000,
+      expiresAt: 170_000,
+      updatedAt: 80_000,
+      deliveryTarget: { sourceMessageId: "live" },
+      historyCursor: { afterTimestamp: 80_000 },
+    }
+    const old = at(40_000, "old")
+    const late = { expiresAt: 130_000, sourceTimestamp: 40_000, now: 40_000 }
+    await refreshConnectorConversationDeliveryTarget(old, { now: 80_000 })
+    await touchConnectorConversation(key, { deliveryTarget: old, ...late })
+    expect(await getConnectorConversationState(key)).toMatchObject(live)
+    await activateConnectorConversation(old, { activatedBy: "ou-2", ...late })
+    expect(await getConnectorConversationState(key)).toMatchObject(live)
+
+    // A topic closed after the old message stays closed.
+    await closeConnectorConversation(key, { now: 81_000 })
+    await activateConnectorConversation(old, { activatedBy: "ou-2", ...late })
+    expect((await getConnectorConversationState(key))?.activationStatus).toBe("inactive")
+
+    // What really came later moves all of it on.
+    await activateConnectorConversation(at(90_000, "next"), {
+      activatedBy: "ou-3",
+      expiresAt: 180_000,
+      sourceTimestamp: 90_000,
+      now: 90_000,
+    })
+    expect(await getConnectorConversationState(key)).toMatchObject({
+      activationStatus: "active",
+      lastHumanActivityAt: 90_000,
+      expiresAt: 180_000,
+      deliveryTarget: { sourceMessageId: "next" },
+    })
+  })
+
   it("creates an inactive target row and never downgrades verified readiness", async () => {
     const initial = await refreshConnectorConversationDeliveryTarget(TARGET, {
       deliveryReadiness: "all_messages_verified",

@@ -7,6 +7,7 @@ import {
   findDeliveredConversationKey,
   landedChatsOf,
   recordDeliveredMessage,
+  recordDelivery,
   wasDeliveredByUs,
 } from "./delivered-messages"
 
@@ -99,6 +100,21 @@ describe("delivered-messages ledger", () => {
       .count()
     expect(landed).toBe(2)
     await expect(wasDeliveredByUs("bot-1", person, "om_2")).resolves.toBe(true)
+  })
+
+  it("records every message of one delivery, or only the chat it landed in", async () => {
+    const key = "telegram:tg-1:100"
+    await recordDelivery("tg-1", key, {
+      platformMessageId: "3",
+      platformMessageIds: ["1", "2", "3"],
+      platformChatId: "100",
+    })
+    for (const id of ["1", "2", "3"])
+      await expect(wasDeliveredByUs("tg-1", key, id)).resolves.toBe(true)
+    await recordDelivery("tg-1", "telegram:tg-1:200", { platformChatId: "200" })
+    await expect(landedChatsOf("tg-1", "telegram:tg-1:200")).resolves.toEqual(["200"])
+    await recordDelivery("tg-1", "telegram:tg-1:300", {})
+    expect(await getDb().inboundLedger.count()).toBe(5)
   })
 
   it("records a landed chat without a message id, and nothing for an empty conversation", async () => {

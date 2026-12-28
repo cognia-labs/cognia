@@ -6,7 +6,7 @@ import {
   buildWeComTemplateCard,
   parseTemplateCardEvent,
   parseActionId,
-  buildAckUpdateCard,
+  buildAnswerCard,
 } from "./a2ui-mapper"
 import type { A2UIMessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
 import type { WeComInboundEventBody } from "./protocol"
@@ -210,17 +210,34 @@ describe("parseTemplateCardEvent", () => {
   })
 })
 
-describe("buildAckUpdateCard", () => {
-  it("preserves the task_id and sets the ack text", () => {
-    const body: WeComInboundEventBody = {
-      aibotid: "self",
-      msgtype: "event",
-      event: { eventtype: "template_card_event", template_card: { task_id: "t9" } },
-    }
-    const card = buildAckUpdateCard(body, "✓")
-    expect(card.task_id).toBe("t9")
-    expect(card.main_title?.title).toBe("✓")
+describe("buildAnswerCard", () => {
+  const body: WeComInboundEventBody = {
+    aibotid: "self",
+    msgtype: "event",
+    event: { eventtype: "template_card_event", template_card: { task_id: "t9" } },
+  }
+
+  it.each([
+    [{ status: "accepted", kind: "generic" } as const, "✓"],
+    [{ status: "deduped" } as const, "已处理过了 / Already handled"],
+    [
+      { status: "expired" } as const,
+      "此卡片已失效，请重新发起 / This card has expired, please start again",
+    ],
+  ])("replaces a used-up card, task_id preserved (%j)", (decision, title) => {
+    expect(buildAnswerCard(body, decision)).toMatchObject({
+      task_id: "t9",
+      main_title: { title },
+      button_list: [],
+    })
   })
+
+  it.each([
+    { status: "denied", reason: "actor_forbidden" } as const,
+    { status: "failed" } as const,
+  ])("leaves the buttons to those who may still press them (%j)", (decision) =>
+    expect(buildAnswerCard(body, decision)).toBeNull()
+  )
 })
 
 it.each(["tapa:request", "tapd:request", "wffanoutapp:request", "skill_invoke:skill:request"])(

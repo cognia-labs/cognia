@@ -65,7 +65,7 @@ import { resolveCharacterById } from "@/lib/db/characters"
 import { getDb } from "@/lib/db/schema"
 import { reportGovernanceProjectionFailure } from "@/lib/db/governance-ledger"
 import { recordAndCheckInbound, isRecordedInbound } from "./dedup"
-import { recordDeliveredMessage, wasDeliveredByUs } from "./delivered-messages"
+import { recordDelivery, wasDeliveredByUs } from "./delivered-messages"
 import { isReactionSystemEvent, recordInboundReaction } from "@/lib/connectors/reactions-inbound"
 import { resolveCallbackBinding } from "./adapters/_shared/a2ui-mapper"
 import { projectInboundToA2UI } from "./adapters/_shared/inbound-a2ui-dispatch"
@@ -143,6 +143,7 @@ import {
   INBOUND_HISTORY_RETENTION_MS,
   ensureConnectorInboundJob,
   listRecoverableConnectorInboundJobs,
+  conversationInboundJobs,
   markConnectorInboundJobHistoryOnly,
   markConnectorInboundJobRecoveryRequired,
   recoverStaleConnectorInboundJobs,
@@ -298,6 +299,34 @@ const RATE_BUCKET_WINDOW_MS = 60_000
  * of queueing unboundedly.
  */
 const MAX_TURN_QUEUE_DEPTH = 100
+/** Unanswered messages one conversation may leave with the operator before the rest stay history. */
+const MAX_PARKED_OVERFLOW = 20
+
+/**
+ * What the chat is told about a message that got no turn. Sending it again is
+ * the wrong advice when something else already acts on it, or when it can be
+ * answered as it is.
+ */
+function turnOverflowNotice(message: { recoverable: boolean; automations: boolean }): string {
+  const zh = ["当前会话排队的请求已达上限，AI 没有回复这条消息。"]
+  const en = [
+    "Too many requests are waiting in this conversation, so the AI did not answer this message.",
+  ]
+  if (message.recoverable) {
+    zh.push("消息已保留，管理员可以在收件箱里让 AI 重新处理。")
+    en.push("It is kept: an operator can have it answered from the inbox.")
+  }
+  if (message.automations) {
+    zh.push("订阅了本会话的自动化仍会收到它，重发会让它们再执行一次。")
+    en.push(
+      "Automations that follow this conversation still receive it; sending it again would run them twice."
+    )
+  } else if (!message.recoverable) {
+    zh.push("请等前面的请求完成后再发一次。")
+    en.push("Please send it again once the earlier ones are done.")
+  }
+  return `${zh.join("")} / ${en.join(" ")}`
+}
 /** How soon, and how late, a Bot that was not ready is offered a message again. */
 const BOT_RETRY_MIN_MS = 5_000
 const BOT_RETRY_MAX_MS = 5 * 60_000
@@ -753,10 +782,12 @@ export class ConnectorBus {
   async resumeStrandedQueuedJobs(
     due: (conversationKey: string) => boolean = () => true
   ): Promise<number> {
-    const jobs = (await listRecoverableConnectorInboundJobs()).filter((job) =>
-      due(job.conversationKey)
-    )
     const settled = Array.from(this.stranded).filter(([key]) => due(key))
+    const owed = await this.settleInboundMutations(due)
+    const jobs = this.holdBack(
+      (await listRecoverableConnectorInboundJobs()).filter((job) => due(job.conversationKey)),
+      owed
+    )
     const full = new Set<string>()
     let resumed = 0
     for (const job of jobs) {
@@ -793,12 +824,18 @@ export class ConnectorBus {
   /**
    * Bring earlier messages nobody carries back in front of a new one. Runs under
    * the conversation's preparation lock. One that fails again is tried later: it
-   * must not hold up everything said after it.
+   * must not hold up everything said after it. `false` when the conversation
+   * still owes an edit or recall: nothing may be answered from what it changes,
+   * so the new message stays queued with the rest.
    */
-  private async resumeStrandedBefore(next: ConnectorInboundJobRow): Promise<void> {
-    if (!this.stranded.delete(next.conversationKey)) return
+  private async resumeStrandedBefore(next: ConnectorInboundJobRow): Promise<boolean> {
+    if (!this.stranded.delete(next.conversationKey)) return true
+    const owed = await this.settleInboundMutations((key) =>
+      mutationConversationMatches(key, next.conversationKey)
+    )
+    if (this.holdBack([next], owed).length === 0) return false
     for (const job of await listPendingConnectorInboundJobs(next.conversationKey)) {
-      if (job.id === next.id) return
+      if (job.id === next.id) return true
       if (this.isCarriedJob(job.id) || isHeldInboundJob(job)) continue
       this.preparingJobs.add(job.id)
       try {
@@ -810,7 +847,7 @@ export class ConnectorBus {
             context: {},
           })
         // No room for it yet: what follows stays behind it.
-        if (this.stranded.has(job.conversationKey)) return
+        if (this.stranded.has(job.conversationKey)) return true
       } catch (err) {
         this.strand(job.conversationKey)
         await this.auditStrandedFailure(job, err)
@@ -818,6 +855,7 @@ export class ConnectorBus {
         this.preparingJobs.delete(job.id)
       }
     }
+    return true
   }
 
   /**
@@ -877,25 +915,7 @@ export class ConnectorBus {
   async resumeDurableInboundJobs(
     options: { reclaimRunning?: boolean } = {}
   ): Promise<{ resumed: number; recoveryRequired: number }> {
-    // Mutation intents commit before native runtime invalidation. Repair them
-    // before resuming any turn, including intents on terminal source jobs.
-    for (const job of await listConnectorInboundMutationJobs()) {
-      const identity = { ...job.event, messageId: job.sourceMessageId }
-      const target = await this.findStoredPlatformMessage(identity, job.sourceMessageId)
-      if (job.recalledAt !== undefined) {
-        await this.applyMessageDelete(
-          { ...identity, kind: "delete", replacesMessageId: job.sourceMessageId },
-          job.recalledAt
-        )
-      } else if (!target) {
-        continue
-      } else if (job.event.platform === "matrix") {
-        await this.reconcileMatrixRevisions(identity, target, Date.now())
-      } else if (job.pendingEdit) {
-        await this.applyMessageEdit(job.pendingEdit, Date.now())
-      }
-      await acknowledgeConnectorInboundMutation(job.id, job.mutationRevision)
-    }
+    const owed = await this.settleInboundMutations()
     const recoveryRequired = options.reclaimRunning
       ? await recoverStaleConnectorInboundJobs({
           reclaimAllRunning: true,
@@ -909,11 +929,73 @@ export class ConnectorBus {
           (await listRecoverableConnectorInboundJobs()).length +
           (await listPendingConnectorAutomationFanOuts()).length
       )
-        .then(() => this.replayRecoverableInboundJobs())
+        .then(async () => this.replayRecoverableInboundJobs(await this.settleInboundMutations()))
         .catch((err) => console.error("[connector-bus] held inbound recovery failed", err))
       return { resumed: 0, recoveryRequired }
     }
-    return { resumed: await this.replayRecoverableInboundJobs(), recoveryRequired }
+    return { resumed: await this.replayRecoverableInboundJobs(owed), recoveryRequired }
+  }
+
+  /**
+   * Carry out edits and recalls that were accepted but not written yet. They
+   * commit before native runtime invalidation, so they are repaired before any
+   * turn is resumed, including those on terminal source jobs. One that fails is
+   * tried again later and holds up only its own conversation: the returned keys
+   * are those still owed one.
+   */
+  private async settleInboundMutations(
+    due: (conversationKey: string) => boolean = () => true
+  ): Promise<ReadonlySet<string>> {
+    const owed = new Set<string>()
+    for (const job of await listConnectorInboundMutationJobs()) {
+      const key = job.conversationKey
+      if (!due(key)) {
+        // Its own turn comes later; until then its threads wait with it.
+        if (this.stranded.has(key)) owed.add(key)
+        continue
+      }
+      try {
+        await this.settleInboundMutation(job)
+      } catch (err) {
+        if (!owed.has(key)) this.strand(key)
+        owed.add(key)
+        await this.auditStrandedFailure(job, err)
+      }
+    }
+    return owed
+  }
+
+  /** The jobs that may run now; the others come back once their edit or recall is written. */
+  private holdBack(
+    jobs: ConnectorInboundJobRow[],
+    owed: ReadonlySet<string>
+  ): ConnectorInboundJobRow[] {
+    if (owed.size === 0) return jobs
+    const held = new Set(owed)
+    return jobs.filter(({ conversationKey }) => {
+      if (![...owed].some((key) => mutationConversationMatches(key, conversationKey))) return true
+      if (!held.has(conversationKey)) this.strand(conversationKey)
+      held.add(conversationKey)
+      return false
+    })
+  }
+
+  private async settleInboundMutation(job: ConnectorInboundJobRow): Promise<void> {
+    const identity = { ...job.event, messageId: job.sourceMessageId }
+    const target = await this.findStoredPlatformMessage(identity, job.sourceMessageId)
+    if (job.recalledAt !== undefined) {
+      await this.applyMessageDelete(
+        { ...identity, kind: "delete", replacesMessageId: job.sourceMessageId },
+        job.recalledAt
+      )
+    } else if (!target) {
+      return
+    } else if (job.event.platform === "matrix") {
+      await this.reconcileMatrixRevisions(identity, target, Date.now())
+    } else if (job.pendingEdit) {
+      await this.applyMessageEdit(job.pendingEdit, Date.now())
+    }
+    await acknowledgeConnectorInboundMutation(job.id, job.mutationRevision)
   }
 
   /** An operator decision authorizes just this job, even while boot replay is held. */
@@ -925,8 +1007,8 @@ export class ConnectorBus {
   }
 
   /** Run every job accepted but never started, then the observers left pending. */
-  private async replayRecoverableInboundJobs(): Promise<number> {
-    const jobs = await listRecoverableConnectorInboundJobs()
+  private async replayRecoverableInboundJobs(owed: ReadonlySet<string>): Promise<number> {
+    const jobs = this.holdBack(await listRecoverableConnectorInboundJobs(), owed)
     for (const job of jobs) {
       try {
         await this.runInboundPipeline(job.event, job)
@@ -1167,15 +1249,17 @@ export class ConnectorBus {
     }
 
     // ── Edit / Delete / System short-circuit ─────────────────────────────────
-    if (event.kind === "edit") {
+    if (event.kind === "edit" || event.kind === "delete") {
       this.notifyInboundObservers(event)
-      await this.applyMessageEdit(event, now)
-      notifyAccepted()
-      return "executed"
-    }
-    if (event.kind === "delete") {
-      this.notifyInboundObservers(event)
-      await this.applyMessageDelete(event, now)
+      try {
+        if (event.kind === "edit") await this.applyMessageEdit(event, now)
+        else await this.applyMessageDelete(event, now)
+      } catch (err) {
+        // Once recorded it holds up its conversation, so it must not wait for a
+        // restart or for the platform to send it again.
+        this.strand(event.conversationKey)
+        throw err
+      }
       notifyAccepted()
       return "executed"
     }
@@ -1290,8 +1374,8 @@ export class ConnectorBus {
         this.preparingJobs.add(jobId)
         event = current.event
         inboundJob = current
-      } else if (!bypassPrep) {
-        await this.resumeStrandedBefore(inboundJob)
+      } else if (!bypassPrep && !(await this.resumeStrandedBefore(inboundJob))) {
+        return "skipped" as const
       }
       return this.continueInboundAfterDurableAccept(event, inboundJob, {
         now,
@@ -2318,7 +2402,8 @@ export class ConnectorBus {
         decision,
         resolved,
         override,
-        adapterRow
+        adapterRow,
+        automationAccepted
       )
     }
 
@@ -2630,9 +2715,11 @@ export class ConnectorBus {
 
   /**
    * Chain a route-handler turn onto the conversation's FIFO. Depth is capped
-   * at {@link MAX_TURN_QUEUE_DEPTH}; beyond it the turn is dropped with an
-   * `adapter.error` / `turn_queue_overflow` audit. Queue entries are deleted
-   * once their tail settles so the map stays bounded.
+   * at {@link MAX_TURN_QUEUE_DEPTH}; beyond it there is no turn, only an
+   * `adapter.error` / `turn_queue_overflow` audit, a notice in the chat and,
+   * for a message that waits for an answer, an entry in the inbox's recovery
+   * list. Queue entries are deleted once their tail settles so the map stays
+   * bounded. `automations`: observers get the message whatever happens here.
    */
   private async enqueueRouteHandlerTurn(
     inboundJobId: string,
@@ -2640,7 +2727,8 @@ export class ConnectorBus {
     decision: RouteDecision,
     resolved: ResolvedBinding,
     override: ConversationOverrideRow | null,
-    adapterRow: AdapterInstanceRow
+    adapterRow: AdapterInstanceRow,
+    automations = false
   ): Promise<boolean> {
     const key = event.conversationKey
     let queue = this.turnQueues.get(key)
@@ -2661,22 +2749,31 @@ export class ConnectorBus {
         at: overflowAt,
         conversationKey: key,
         reason: "turn_queue_overflow",
-        message: `retained inbound message ${event.messageId} as history-only (${queue.depth} turns queued)`,
+        message: `no turn for inbound message ${event.messageId} (${queue.depth} turns queued)`,
       }).catch(() => undefined)
-      await markConnectorInboundJobHistoryOnly(inboundJobId, "pending_limit_exceeded")
+      const automatedTurn = claimsAutomatedRoomTurn(event)
+      // Somebody waits for this answer: the operator can still have it given,
+      // without the automations below getting the message a second time.
+      const recoverable =
+        (decision === "ai-run" || decision === "draft-prepare") &&
+        !automatedTurn &&
+        (await conversationInboundJobs(key, "recovery_required").count()) < MAX_PARKED_OVERFLOW &&
+        (await markConnectorInboundJobRecoveryRequired(inboundJobId, "pending_limit_exceeded", {
+          pendingOnly: true,
+        }))
+      if (!recoverable)
+        await markConnectorInboundJobHistoryOnly(inboundJobId, "pending_limit_exceeded")
       // W07: emit a coalesced task-level rejection receipt for interactive turns
       // (suppressed for silent/muted conversations and automated room turns).
       const interactiveTurn =
         (decision === "ai-run" || decision === "draft-prepare") &&
-        !claimsAutomatedRoomTurn(event) &&
+        !automatedTurn &&
         adapterRow.muted !== true &&
         override?.muted !== true
       const lastNotifiedAt = this.turnOverflowNotifiedAt.get(key) ?? 0
       if (interactiveTurn && overflowAt - lastNotifiedAt >= TURN_OVERFLOW_NOTICE_COOLDOWN_MS) {
         this.turnOverflowNotifiedAt.set(key, overflowAt)
-        const noticeText =
-          "当前会话排队任务过多（已达上限），此消息未被处理，请稍后重试。 / " +
-          "Too many pending requests in this conversation (queue full); this message was not processed — please resend once earlier tasks finish."
+        const noticeText = turnOverflowNotice({ recoverable, automations })
         void import("./delivery-gateway")
           .then(({ enqueueGoverned }) =>
             enqueueGoverned({
@@ -3447,6 +3544,7 @@ export class ConnectorBus {
 
   private async applyMessageEdit(incoming: NormalizedInboundEvent, now: number): Promise<void> {
     const albumEdit = await recordTelegramAlbumEdit(incoming)
+    if (albumEdit === "stale") return
     const event = albumEdit ?? incoming
     const replaces = event.replacesMessageId
     if (!replaces) {
@@ -3973,16 +4071,9 @@ export class ConnectorBus {
         ...(!result.ok && result.error?.code ? { errorCode: result.error.code } : {}),
       })
       // Direct-wire sends bypass the outbound runner, so record the delivered
-      // id here for the exact `reply-to-bot` rule (best-effort, never throws).
+      // ids here for the exact `reply-to-bot` rule (best-effort, never throws).
       const directTargetKey = req.deliveryTarget?.address.conversationKey
-      if (result.ok && (result.platformMessageId || result.platformChatId) && directTargetKey) {
-        await recordDeliveredMessage(
-          adapterId,
-          directTargetKey,
-          result.platformMessageId ?? "",
-          result.platformChatId
-        )
-      }
+      if (directTargetKey) await recordDelivery(adapterId, directTargetKey, result)
       return result
     } catch (error) {
       void trackEvent("connector.message.sent", {
@@ -4397,6 +4488,11 @@ export class ConnectorBus {
    * retry the click instead of losing it forever. Double-fire while the
    * first delivery is still processing is guarded by the in-memory
    * `callbackInFlight` set.
+   *
+   * Resolves `"retry"` only while the click has no answer, so a transport may
+   * hold back what follows and deliver it again. A click that was answered but
+   * not consumed (a refused form the user may correct) is `"terminal"` here:
+   * sending the same bytes again would get the same answer forever.
    */
   async dispatchConnectorCallback(
     event: ConnectorCallbackEvent,
@@ -4415,9 +4511,11 @@ export class ConnectorBus {
     const flightKey = `${event.adapterId}:${dedupId}`
     let terminal = false
     let decisionSent = false
+    let answered = false
     const decide = (decision: ConnectorCallbackDecision) => {
       if (decisionSent) return
       decisionSent = true
+      answered = decision.status !== "in_flight"
       try {
         options?.onDecision?.(decision)
       } catch (err) {
@@ -4465,7 +4563,7 @@ export class ConnectorBus {
         }
         this.callbackInFlight.delete(flightKey)
       }
-      return terminal ? "terminal" : "retry"
+      return terminal || answered ? "terminal" : "retry"
     } catch (err) {
       console.error("[connector-bus] callback pipeline failed", err)
       await appendAudit({
@@ -4477,7 +4575,7 @@ export class ConnectorBus {
         message: err instanceof Error ? err.message : String(err),
         fields: { triggerId: event.triggerId },
       }).catch(() => undefined)
-      return terminal ? "terminal" : "retry"
+      return terminal || answered ? "terminal" : "retry"
     } finally {
       // Covers terminal no-handler branches and failures before a route is known.
       // Non-terminal `"retry"` outcomes intentionally skip the fallback error toast

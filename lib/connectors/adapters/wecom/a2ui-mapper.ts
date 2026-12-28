@@ -16,7 +16,10 @@
 
 import { namespacedCallbackAction } from "@/lib/ai/agent/execution/hitl/callback-prefixes"
 import type { A2UIMessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
-import type { ConnectorCallbackEvent } from "@cognia/plugin-contract/types/connectors/interaction"
+import type {
+  ConnectorCallbackDecision,
+  ConnectorCallbackEvent,
+} from "@cognia/plugin-contract/types/connectors/interaction"
 import { buildConversationKey } from "@cognia/plugin-contract/types/connectors/event"
 import {
   walkA2UISurface,
@@ -104,19 +107,33 @@ export async function buildWeComTemplateCard(
 }
 
 /**
- * Minimal acknowledgement card sent via `aibot_respond_update_msg` within the
- * 5 s window after a `template_card_event`, so the user sees their click was
- * received while the assistant turn runs. Preserves the original `task_id`
- * when WeCom supplies one.
+ * The card that replaces a clicked one within the 5 s window after a
+ * `template_card_event`, preserving its `task_id`. `null` keeps the card as it
+ * is: a refused or failed click has used nothing up, and another member, or a
+ * second try, still needs the buttons.
  */
-export function buildAckUpdateCard(
+export function buildAnswerCard(
   body: WeComInboundEventBody,
-  ackText: string
-): WeComTemplateCard {
+  decision: ConnectorCallbackDecision
+): WeComTemplateCard | null {
+  let text: string
+  switch (decision.status) {
+    case "accepted":
+      text = "✓"
+      break
+    case "deduped":
+      text = "已处理过了 / Already handled"
+      break
+    case "expired":
+      text = "此卡片已失效，请重新发起 / This card has expired, please start again"
+      break
+    default:
+      return null
+  }
   return {
     card_type: "button_interaction",
-    main_title: { title: ackText },
-    sub_title_text: ackText,
+    main_title: { title: text },
+    sub_title_text: text,
     task_id: body.event.template_card?.task_id,
     button_list: [],
   }

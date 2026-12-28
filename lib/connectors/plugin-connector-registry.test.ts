@@ -174,15 +174,28 @@ describe("listPluginConnectorsFor", () => {
 
 describe("buildPluginAdapter", () => {
   it("delegates to the owning plugin's factory", async () => {
-    const adapter = { id: "a" }
+    const adapter = { id: "row-1" }
     const factory = jest.fn().mockResolvedValue(adapter)
     register({}, "p1", factory)
 
     expect(await buildPluginAdapter({ id: "row-1", type: "mastodon" })).toBe(adapter)
     expect(factory).toHaveBeenCalledWith({
       pluginId: "p1",
+      adapterId: "row-1",
       connectorDef: expect.objectContaining({ type: "mastodon" }),
     })
+  })
+
+  it("gives every configured connection its own identity, whatever the plugin returns", async () => {
+    register(
+      {},
+      "p1",
+      jest.fn(async () => ({ id: "mastodon" }))
+    )
+    const ids = await Promise.all(
+      ["row-1", "row-2"].map(async (id) => (await buildPluginAdapter({ id, type: "mastodon" }))?.id)
+    )
+    expect(ids).toEqual(["row-1", "row-2"])
   })
 
   it("returns null for an unowned kind, so the row is explainable rather than fatal", async () => {

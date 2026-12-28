@@ -121,6 +121,11 @@ export interface OutboundResult {
   pendingReceipt?: { id: string }
   platformMessageId?: string
   /**
+   * Every platform message the send became, when it was more than one. On a
+   * failed send: the ones that arrived before it failed.
+   */
+  platformMessageIds?: string[]
+  /**
    * The platform's id of the chat a send landed in, when the platform reports
    * one. Lark returns the single chat (`oc_…`) of a message addressed to a
    * person by open id; the host records it so a later reply to or edit of a

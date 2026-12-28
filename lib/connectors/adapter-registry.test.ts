@@ -123,7 +123,7 @@ function makeGetMeResp(id: number) {
   return {
     status: 200,
     headers: {},
-    body: JSON.stringify({ ok: true, result: { id } }),
+    body: JSON.stringify({ ok: true, result: { id, username: "testbot" } }),
   }
 }
 
@@ -332,6 +332,10 @@ describe("buildAdapterFromRow", () => {
     const adapter = await buildAdapterFromRow(row)
     expect(adapter).not.toBeNull()
     expect(mockCreateTelegramAdapter).toHaveBeenCalledTimes(1)
+    // An ordinary mention carries the handle, never the id (C07).
+    expect(mockCreateTelegramAdapter).toHaveBeenCalledWith(
+      expect.objectContaining({ selfId: "77777", selfUsername: "testbot" })
+    )
     expect(mockCreateDiscordAdapter).not.toHaveBeenCalled()
   })
 

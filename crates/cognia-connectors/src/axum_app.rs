@@ -821,50 +821,12 @@ async fn qq_official_webhook_handler(
         // DISPATCH — durably journal before returning HTTP 200 ACK so consumer
         // startup or process restarts never lose acknowledged callbacks (QQ-04).
         Some(0) => {
-            let adapter_for_store = adapter_id.to_string();
-            let raw_payload = match serde_json::to_string(&payload) {
-                Ok(s) => s,
-                Err(_) => {
-                    return error_response(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "dispatch encoding failed",
-                    )
-                }
-            };
             let replay_key = format!("qq:{adapter_id}:{}", signature.to_ascii_lowercase());
-            let pending = match tokio::task::spawn_blocking(move || {
-                journal_callback(replay_key, || {
-                    super::webhook_ingress::enqueue_verified(
-                        &adapter_for_store,
-                        &raw_payload,
-                        &proof,
-                    )
-                })
-            })
-            .await
+            if let Err(refused) =
+                journal_and_wake(adapter_id, replay_key, payload, proof, emitter).await
             {
-                Ok(Ok(None)) => {
-                    return json_response(StatusCode::OK, &serde_json::json!({ "op": 12, "d": 0 }))
-                }
-                Ok(Ok(Some(pending))) => pending,
-                Ok(Err(err)) if err == "webhook credentials changed" => {
-                    return error_response(StatusCode::UNAUTHORIZED, "client secret changed")
-                }
-                Ok(Err(_)) | Err(_) => {
-                    return error_response(
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        "webhook ingress unavailable",
-                    )
-                }
-            };
-            let mut wakeup = payload;
-            if let Some(obj) = wakeup.as_object_mut() {
-                obj.insert(
-                    "__cogniaIngressId".to_string(),
-                    serde_json::Value::String(pending.id),
-                );
+                return refused;
             }
-            emitter.emit_webhook(adapter_id, &wakeup);
             json_response(StatusCode::OK, &serde_json::json!({ "op": 12, "d": 0 }))
         }
         // Unknown / undocumented op over webhook — ACK, do not forward.
@@ -905,15 +867,30 @@ fn discord_ack_for_interaction(payload: &serde_json::Value) -> Option<(serde_jso
 }
 
 /// Discord Interactions Endpoint handler — verifies the Ed25519 signature, then
-/// answers PING with PONG (no emit) or interactions with a deferred ACK while
-/// emitting the interaction to the renderer for the actual reply.
+/// answers PING and autocomplete in-band, or journals a command, click or modal
+/// submit before telling Discord it was received. Discord sends each interaction
+/// once, so one that cannot be stored is refused and shows as failed to the user.
 async fn discord_webhook_handler(
     adapter_id: &str,
     headers: &HeaderMap,
     body: &[u8],
     emitter: &dyn EventEmitter,
 ) -> Response {
-    let payload = match verify_discord(adapter_id, headers, body).await {
+    let adapter_for_secret = adapter_id.to_string();
+    let proof = match tokio::task::spawn_blocking(move || {
+        super::webhook_ingress::capture_secret(&adapter_for_secret, "publicKey")
+    })
+    .await
+    {
+        Ok(Ok(Some(proof))) => proof,
+        Ok(Ok(None)) => {
+            return error_response(StatusCode::UNAUTHORIZED, "public key not configured")
+        }
+        Ok(Err(_)) | Err(_) => {
+            return error_response(StatusCode::INTERNAL_SERVER_ERROR, "keyring read failed")
+        }
+    };
+    let payload = match verify_discord_signed(proof.secret(), headers, body) {
         Ok(p) => p,
         Err((status, msg)) => return error_response(status, msg),
     };
@@ -922,9 +899,72 @@ async fn discord_webhook_handler(
         return error_response(StatusCode::BAD_REQUEST, "unsupported interaction type");
     };
     if should_emit {
-        emitter.emit_webhook(adapter_id, &payload);
+        let signature = header_text(headers, "X-Signature-Ed25519").to_ascii_lowercase();
+        let replay_key = format!("discord:{adapter_id}:{signature}");
+        if let Err(refused) =
+            journal_and_wake(adapter_id, replay_key, payload, proof, emitter).await
+        {
+            return refused;
+        }
     }
     json_response(StatusCode::OK, &response)
+}
+
+fn header_text<'a>(headers: &'a HeaderMap, name: &str) -> &'a str {
+    headers
+        .get(name)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+}
+
+/// Writes a verified delivery to the durable journal and wakes its adapter with
+/// the row's id. A delivery already journaled is left alone. `Err` carries the
+/// answer that keeps the platform from taking the delivery as received.
+async fn journal_and_wake(
+    adapter_id: &str,
+    replay_key: String,
+    payload: serde_json::Value,
+    proof: super::webhook_ingress::WebhookSecretProof,
+    emitter: &dyn EventEmitter,
+) -> Result<(), Response> {
+    let raw_payload = serde_json::to_string(&payload).map_err(|_| {
+        error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "dispatch encoding failed",
+        )
+    })?;
+    let adapter_for_store = adapter_id.to_string();
+    let journaled = tokio::task::spawn_blocking(move || {
+        journal_callback(replay_key, || {
+            super::webhook_ingress::enqueue_verified(&adapter_for_store, &raw_payload, &proof)
+        })
+    })
+    .await;
+    let pending = match journaled {
+        Ok(Ok(None)) => return Ok(()),
+        Ok(Ok(Some(pending))) => pending,
+        Ok(Err(err)) if err == "webhook credentials changed" => {
+            return Err(error_response(
+                StatusCode::UNAUTHORIZED,
+                "webhook credentials changed",
+            ))
+        }
+        Ok(Err(_)) | Err(_) => {
+            return Err(error_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "webhook ingress unavailable",
+            ))
+        }
+    };
+    let mut wakeup = payload;
+    if let Some(obj) = wakeup.as_object_mut() {
+        obj.insert(
+            "__cogniaIngressId".to_string(),
+            serde_json::Value::String(pending.id),
+        );
+    }
+    emitter.emit_webhook(adapter_id, &wakeup);
+    Ok(())
 }
 
 /// 200 OK with a JSON body (`application/json`).
@@ -1367,7 +1407,15 @@ async fn verify_discord(
     let public_key = super::keyring::get(adapter_id, "publicKey")
         .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "keyring read failed"))?
         .ok_or((StatusCode::UNAUTHORIZED, "public key not configured"))?;
+    verify_discord_signed(&public_key, headers, body)
+}
 
+/// Checks a request against the public key it was captured with.
+fn verify_discord_signed(
+    public_key: &str,
+    headers: &HeaderMap,
+    body: &[u8],
+) -> Result<serde_json::Value, (StatusCode, &'static str)> {
     let timestamp = headers
         .get("X-Signature-Timestamp")
         .and_then(|v| v.to_str().ok())
@@ -1378,7 +1426,7 @@ async fn verify_discord(
         .and_then(|v| v.to_str().ok())
         .ok_or((StatusCode::UNAUTHORIZED, "missing signature header"))?;
 
-    super::sigverify::discord::verify_ed25519(timestamp, body, signature, &public_key)
+    super::sigverify::discord::verify_ed25519(timestamp, body, signature, public_key)
         .map_err(|_| (StatusCode::UNAUTHORIZED, "signature verification failed"))?;
 
     // Replay protection: the signature stays valid forever, so reject stale
@@ -2284,10 +2332,69 @@ mod tests {
             }
             let events = emitter.events.lock();
             assert_eq!(events.len(), usize::from(emitted));
+            let journaled = super::super::webhook_ingress::list(id).unwrap();
+            assert_eq!(journaled.len(), usize::from(emitted));
             if emitted {
+                // What Discord was told is received is on disk, whether or not
+                // anything was listening for the wakeup.
+                assert_eq!(
+                    serde_json::from_str::<serde_json::Value>(&journaled[0].payload).unwrap(),
+                    payload
+                );
+                payload["__cogniaIngressId"] = journaled[0].id.clone().into();
                 assert_eq!(events[0].1, payload);
+                super::super::webhook_ingress::acknowledge(id, &journaled[0].id).unwrap();
             }
         }
+        super::super::keyring::delete(id, "publicKey").unwrap();
+    }
+
+    #[tokio::test]
+    async fn discord_interaction_that_cannot_be_journaled_is_not_acknowledged() {
+        use ed25519_dalek::{Signer, SigningKey};
+        let id = "discord-journal-full";
+        let signing = SigningKey::from_bytes(&[0x62; 32]);
+        super::super::keyring::set(
+            id,
+            "publicKey",
+            &hex::encode(signing.verifying_key().as_bytes()),
+        )
+        .unwrap();
+        let state = ConnectorsState::new();
+        register(&state, id, "discord");
+        let (app, emitter) = test_router_with(state);
+        let proof = super::super::webhook_ingress::capture_secret(id, "publicKey")
+            .unwrap()
+            .unwrap();
+        for i in 0..256 {
+            super::super::webhook_ingress::enqueue_verified(
+                id,
+                &serde_json::json!({ "type": 3, "id": format!("i-{i}") }).to_string(),
+                &proof,
+            )
+            .unwrap();
+        }
+
+        let body = serde_json::json!({ "type": 3, "id": "one-too-many" }).to_string();
+        let timestamp = chrono::Utc::now().timestamp().to_string();
+        let mut signed = timestamp.as_bytes().to_vec();
+        signed.extend_from_slice(body.as_bytes());
+        let response = post_webhook(
+            app,
+            &format!("/webhook/discord/{id}"),
+            vec![
+                ("x-signature-timestamp", timestamp),
+                (
+                    "x-signature-ed25519",
+                    hex::encode(signing.sign(&signed).to_bytes()),
+                ),
+            ],
+            body,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(emitter.events.lock().is_empty());
+
         super::super::keyring::delete(id, "publicKey").unwrap();
     }
 

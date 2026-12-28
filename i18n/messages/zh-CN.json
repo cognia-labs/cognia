@@ -28235,6 +28235,7 @@
         "inbound_runtime_restarted": "处理这条消息时 Cognia 重启了",
         "lark_follow_up_control_failed": "未能在飞书中更改跟进设置",
         "paused_by_operator": "已被人工暂停",
+        "pending_limit_exceeded": "会话中排队的请求已达上限",
         "recovery_execution_drift": "运行停止后，智能体或其设置发生了变化",
         "recovery_gateway_ticket_remint_failed": "未能续期这次运行的模型访问权限",
         "route_handler_failed": "消息未能交给对应的智能体",

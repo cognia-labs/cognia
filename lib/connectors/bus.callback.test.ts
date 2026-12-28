@@ -231,12 +231,12 @@ describe("ConnectorBus.dispatchConnectorCallback", () => {
     try {
       const real = callback("host-message")
       const forged = callback("forged-message")
-      await expect(bus.dispatchConnectorCallback(real, { onDecision })).resolves.toBe("retry")
+      await expect(bus.dispatchConnectorCallback(real, { onDecision })).resolves.toBe("terminal")
       expect(onDecision).toHaveBeenLastCalledWith({
         status: "denied",
         reason: "run_conversation_mismatch",
       })
-      await expect(bus.dispatchConnectorCallback(forged)).resolves.toBe("retry")
+      await expect(bus.dispatchConnectorCallback(forged)).resolves.toBe("terminal")
       expect(stop).not.toHaveBeenCalled()
       expect(await getDb().executionRunEvents.where("runId").equals("receipt-race").count()).toBe(0)
 
@@ -253,7 +253,9 @@ describe("ConnectorBus.dispatchConnectorCallback", () => {
         updatedAt: 1,
       })
       for (let retry = 0; retry < 2; retry++) {
-        await expect(bus.dispatchConnectorCallback(forged, { onDecision })).resolves.toBe("retry")
+        await expect(bus.dispatchConnectorCallback(forged, { onDecision })).resolves.toBe(
+          "terminal"
+        )
         expect(onDecision).toHaveBeenLastCalledWith({
           status: "denied",
           reason: "run_conversation_mismatch",

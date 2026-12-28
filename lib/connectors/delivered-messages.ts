@@ -22,6 +22,7 @@
  */
 
 import { CONVERSATION_KEY_SEP } from "@cognia/plugin-contract/types/connectors/event"
+import type { OutboundResult } from "@cognia/plugin-contract/types/connectors/outbound"
 
 import { getDb } from "@/lib/db/schema"
 import {
@@ -63,6 +64,22 @@ export async function recordDeliveredMessage(
   } catch {
     /* best-effort — the delivery already succeeded */
   }
+}
+
+/**
+ * Record every message a send became, so a reply to its third part is as much a
+ * reply to the bot as one to its first. A failed send counts for the parts that
+ * arrived.
+ */
+export async function recordDelivery(
+  adapterId: string,
+  conversationKey: string,
+  result: Pick<OutboundResult, "platformMessageId" | "platformMessageIds" | "platformChatId">
+): Promise<void> {
+  const ids = new Set([...(result.platformMessageIds ?? []), result.platformMessageId ?? ""])
+  if (ids.size > 1) ids.delete("")
+  for (const id of ids)
+    await recordDeliveredMessage(adapterId, conversationKey, id, result.platformChatId)
 }
 
 /**

@@ -24,7 +24,12 @@ jest.mock("@/lib/connectors/at-gate", () => ({
   gateInboundEvent: jest.fn(async () => true),
 }))
 jest.mock("@/lib/connectors/bus", () => ({
-  getBus: () => ({ dispatchConnectorCallback: jest.fn(async () => undefined) }),
+  getBus: () => ({
+    dispatchConnectorCallback: jest.fn(async () => "terminal"),
+    registerInboundMediaEnricher: jest.fn(),
+    unregisterInboundMediaEnricher: jest.fn(),
+  }),
+  registerInboundAcceptanceHook: jest.fn(),
 }))
 jest.mock("./a2ui-mapper", () => ({
   ...jest.requireActual("./a2ui-mapper"),

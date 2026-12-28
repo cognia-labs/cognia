@@ -30,8 +30,16 @@
  * sent and never got an answer to.
  */
 
-import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
+import type {
+  MentionDescriptor,
+  NormalizedInboundEvent,
+} from "@cognia/plugin-contract/types/connectors/event"
 import { segmentsToPlainText } from "@cognia/plugin-contract/types/connectors/segment"
+import {
+  inboundEditRevision,
+  isNewerInboundEdit,
+  type TelegramAlbumMembers,
+} from "@/lib/connectors/inbound-revision"
 
 /** Telegram's hard limit on album members. */
 export const TELEGRAM_ALBUM_MAX_PARTS = 10
@@ -88,6 +96,22 @@ interface OpenGroup {
   seq: number
 }
 
+/** What the members mention together: the bot is addressed when any of them addresses it. */
+function mentionedBy(members: readonly (MentionDescriptor | undefined)[]): MentionDescriptor {
+  return {
+    selfMentioned: members.some((mentions) => mentions?.selfMentioned),
+    users: [...new Set(members.flatMap((mentions) => mentions?.users ?? []))],
+  }
+}
+
+/** Kept per member only when one of them mentions somebody. */
+const memberMentions = (
+  members: readonly (MentionDescriptor | undefined)[]
+): Pick<TelegramAlbumMembers, "mentions"> =>
+  members.some((mentions) => mentions?.selfMentioned || mentions?.users.length)
+    ? { mentions: members.map((mentions) => mentions ?? { selfMentioned: false, users: [] }) }
+    : {}
+
 /**
  * Merge album parts into the single event the user meant to send.
  *
@@ -118,26 +142,40 @@ export function mergeTelegramAlbum(
     // A reply on ANY part addresses the album; keep the first part's reply
     // descriptor, and fall back to whichever part carried one.
     replyTo: first.replyTo ?? ordered.find((part) => part.replyTo)?.replyTo,
+    mentions: mentionedBy(ordered.map((part) => part.mentions)),
     channelData: {
       ...first.channelData,
       telegramAlbum: {
         messageIds: ordered.map((part) => part.messageId),
         segmentCounts: ordered.map((part) => part.segments.length),
-      },
+        ...memberMentions(ordered.map((part) => part.mentions)),
+      } satisfies TelegramAlbumMembers,
     },
   }
 }
 
-/** Replace just the addressed member, keeping the transcript anchored to the first. */
+/**
+ * Replace just the addressed member, keeping the transcript anchored to the
+ * first. Members are edited independently and their edits arrive in any order,
+ * so each is compared with the last edit of the same member only. `undefined`
+ * when that one was newer.
+ */
 export function mergeTelegramAlbumEdit(
   original: NormalizedInboundEvent,
   edit: NormalizedInboundEvent
-): NormalizedInboundEvent {
-  const album = original.channelData?.telegramAlbum as
-    { messageIds: string[]; segmentCounts: number[] } | undefined
+): NormalizedInboundEvent | undefined {
+  const album = original.channelData?.telegramAlbum as TelegramAlbumMembers | undefined
   if (!album) return edit
   const index = album.messageIds.indexOf(edit.replacesMessageId ?? edit.messageId)
   if (index < 0) return edit
+  const revision = inboundEditRevision(edit)
+  if (!isNewerInboundEdit(revision, album.revisions?.[index])) return undefined
+  const revisions = album.messageIds.map((_, at) =>
+    at === index ? revision : (album.revisions?.[at] ?? null)
+  )
+  const mentions = album.messageIds.map((_, at) =>
+    at === index ? edit.mentions : album.mentions?.[at]
+  )
   const segmentCounts = [...album.segmentCounts]
   const offset = segmentCounts.slice(0, index).reduce((sum, size) => sum + size, 0)
   const segments = [...original.segments]
@@ -149,10 +187,17 @@ export function mergeTelegramAlbumEdit(
     replacesMessageId: original.messageId,
     segments,
     plainText: segmentsToPlainText(segments),
+    mentions: mentionedBy(mentions),
     channelData: {
       ...original.channelData,
       ...edit.channelData,
-      telegramAlbum: { ...album, segmentCounts },
+      telegramAlbum: {
+        messageIds: album.messageIds,
+        segmentCounts,
+        ...memberMentions(mentions),
+        revisions,
+        edits: (album.edits ?? 0) + 1,
+      } satisfies TelegramAlbumMembers,
     },
   }
 }

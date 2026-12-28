@@ -642,6 +642,44 @@ it("resumes multipart delivery after restart and defers only the throttled adapt
   }
 })
 
+it("knows every part of a delivery as ours, the ones before a failure too (D06)", async () => {
+  await enqueue("sl", "slack:sl:c1", "parts")
+  const slack = makeAdapter("sl", async (_request, options) => {
+    for (const id of ["first", "middle", "last"]) await options!.onPartDelivered!({ id })
+    return { ok: true, platformMessageId: "first" }
+  })
+  slack.meta.type = "slack"
+  await enqueue("whole", "telegram:whole:c2", "whole")
+  const whole = makeAdapter("whole", async () => ({
+    ok: true,
+    platformMessageId: "t3",
+    platformMessageIds: ["t1", "t2", "t3"],
+  }))
+  await enqueue("cut", "telegram:cut:c3", "cut")
+  const cut = makeAdapter("cut", async () => ({
+    ok: false,
+    platformMessageId: "p2",
+    platformMessageIds: ["p1", "p2"],
+    error: { code: "delivery_unknown", message: "stopped half way", retryable: false },
+  }))
+  const runner = createRunner(new Map([slack, whole, cut].map((entry) => [entry.id, entry])))
+  try {
+    await waitForJobs(
+      (rows) =>
+        rows.filter((row) => row.status === "sent").length === 2 &&
+        rows.some((row) => row.status === "delivery_unknown")
+    )
+  } finally {
+    runner.stop()
+    await runner.promise
+  }
+  const ours = async (adapterId: string, key: string, ids: string[]) =>
+    Promise.all(ids.map((id) => wasDeliveredByUs(adapterId, key, id)))
+  expect(await ours("sl", "slack:sl:c1", ["first", "middle", "last"])).toEqual([true, true, true])
+  expect(await ours("whole", "telegram:whole:c2", ["t1", "t2", "t3"])).toEqual([true, true, true])
+  expect(await ours("cut", "telegram:cut:c3", ["p1", "p2", "p3"])).toEqual([true, true, false])
+})
+
 it("persists a capable adapter's async receipt before send returns and never resends accepted work", async () => {
   const row = await enqueue("async", "telegram:async:chat", "async-key")
   const adapter = makeAdapter("async", async () => ({ ok: true }))

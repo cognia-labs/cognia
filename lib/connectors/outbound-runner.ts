@@ -129,7 +129,7 @@ import {
 } from "@cognia/plugin-contract/lib/connectors/circuit-breaker"
 import { createTokenBucket, type TokenBucket } from "./rate-limit"
 import { sanitizeOutboundTuning } from "./outbound-tuning"
-import { recordDeliveredMessage } from "./delivered-messages"
+import { recordDeliveredMessage, recordDelivery } from "./delivered-messages"
 import { askPlatform, canAskPlatform } from "./unknown-delivery"
 import { prepareDraftRow } from "@/lib/db/connector-drafts"
 import {
@@ -2413,6 +2413,8 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
                     throw new OutboundSourceChangedError("Multipart delivery claim changed")
                   await db.outboundQueue.update(job.id, { deliveredParts, updatedAt: clock() })
                 })
+                if (part.id)
+                  await recordDeliveredMessage(adapterId, conversationKey, part.id, part.chatId)
               },
             })
           }
@@ -2668,14 +2670,7 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
         )
       // Delivered-message ledger (exact `reply-to-bot` rule): only a REAL
       // platform id counts. Best-effort, never throws.
-      if (result.platformMessageId || result.platformChatId) {
-        await recordDeliveredMessage(
-          adapterId,
-          conversationKey,
-          result.platformMessageId ?? "",
-          result.platformChatId
-        )
-      }
+      await recordDelivery(adapterId, conversationKey, result)
       try {
         opts.onDelivered?.(conversationKey)
       } catch {
@@ -2714,6 +2709,7 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
       if (narrowed || job.personalDeliveryNotice)
         await sendPersonalNotice(false).catch(() => undefined)
       const err = result.error!
+      await recordDelivery(adapterId, conversationKey, result)
       void trackEvent("connector.message.sent", {
         adapterId,
         platform: adapter.meta.type,

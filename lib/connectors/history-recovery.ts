@@ -9,6 +9,7 @@ import {
 import { findSessionByConversationKey, insertInboundMessage } from "./runtime"
 import { appendAudit } from "./audit"
 import { gateInboundEvent } from "./at-gate"
+import type { ConversationAdmissionReason } from "./conversation-admission"
 import { parseControlCommand, isSafetyControlCommand } from "./commands/parse"
 
 export const DEFAULT_HISTORY_CATCHUP_MS = 24 * 60 * 60 * 1_000
@@ -34,6 +35,18 @@ async function persistHistoryOnly(event: NormalizedInboundEvent, reason: string)
     .filter((message) => message.sessionId === session.id)
     .first()
   if (!duplicate) await insertInboundMessage(event, session.id, event.timestamp)
+}
+
+/** Admission's own answer to a message that came after its topic's window closed. */
+const CLOSED_TOPIC_REASONS: ReadonlySet<string | undefined> = new Set<ConversationAdmissionReason>([
+  "topic_activation_expired",
+  "topic_activation_required",
+])
+
+/** Whether admission, not this pass, turned the message away because its topic had closed. */
+async function closedTopicTurnedAway(event: NormalizedInboundEvent): Promise<boolean> {
+  const { job } = await ensureConnectorInboundJob(event, "queue", { historyOnly: true })
+  return job.status === "history_only" && CLOSED_TOPIC_REASONS.has(job.recoveryReason)
 }
 
 function isEligibleForRecovery(
@@ -160,17 +173,18 @@ export async function recoverActiveConversationHistory(
           const safetyCommand = isHumanMessage && isSafetyControlCommand(event.plainText)
           const parsedCommand = parseControlCommand(event.plainText)
           const isHumanCreate = isHumanMessage && parsedCommand.kind === "not-a-command"
-          const withinTopicLifetime =
-            state.expiresAt === undefined || event.timestamp <= state.expiresAt
 
+          // Whether the topic was still open for a message is admission's to
+          // say, message by message: each one it takes keeps it open for the next.
           if (
             safetyCommand ||
-            (isHumanCreate &&
-              withinTopicLifetime &&
-              event.timestamp >= cutoff &&
-              executedForConversation < executionLimit)
+            (isHumanCreate && event.timestamp >= cutoff && executedForConversation < executionLimit)
           ) {
             const outcome = (await bus.dispatchBackfilledInbound(event)) ?? "executed"
+            if (outcome === "skipped" && (await closedTopicTurnedAway(event))) {
+              await persistHistoryOnly(event, "history_catchup_topic_expired")
+              historyOnly++
+            }
             if (outcome === "executed") {
               if (!safetyCommand) executedForConversation++
               executed++
@@ -189,11 +203,9 @@ export async function recoverActiveConversationHistory(
               ? "history_catchup_non_human"
               : parsedCommand.kind !== "not-a-command"
                 ? "history_catchup_command_skipped"
-                : !withinTopicLifetime
-                  ? "history_catchup_topic_expired"
-                  : event.timestamp < cutoff
-                    ? "history_catchup_too_old"
-                    : "history_catchup_execution_limit"
+                : event.timestamp < cutoff
+                  ? "history_catchup_too_old"
+                  : "history_catchup_execution_limit"
             try {
               await persistHistoryOnly(event, reason)
               historyOnly++

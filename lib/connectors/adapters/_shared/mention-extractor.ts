@@ -26,15 +26,28 @@ export class MentionAccumulator {
   private readonly seen = new Set<string>()
   private selfMentioned = false
 
-  constructor(private readonly selfId: string) {}
+  /**
+   * `selfName` is the bot's handle where people mention it by name rather than
+   * by id. Handles are compared whole and without regard to case.
+   */
+  constructor(
+    private readonly selfId: string,
+    private readonly selfName?: string
+  ) {}
+
+  private named(id: string): string {
+    const name = this.selfName
+    return name && this.selfId && id.toLowerCase() === name.toLowerCase() ? this.selfId : id
+  }
 
   /**
    * Record a candidate mention. No-op when the id is empty/undefined or
    * has already been observed for this message. Marks `selfMentioned`
    * automatically when the id matches `selfId`.
    */
-  add(id: string | null | undefined): void {
-    if (!id) return
+  add(mentioned: string | null | undefined): void {
+    if (!mentioned) return
+    const id = this.named(mentioned)
     if (this.seen.has(id)) {
       // Still flip selfMentioned even on duplicate adds — a self-mention
       // that appears multiple times (e.g., reply-to AND inline @) should

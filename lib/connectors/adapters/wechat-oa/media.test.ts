@@ -86,6 +86,53 @@ it("uploads remote video and thumbnail separately", async () => {
   expect(mockInvoke.mock.calls[1][1].req.uploadUrl).toContain("type=thumb")
 })
 
+it("uploads a picture that is held here under a name WeChat reads its format from", async () => {
+  mockInvoke.mockResolvedValue(uploadResponse({ media_id: "held" }))
+  const picture = { type: "image", url: "data:image/png;base64,iVBORw==", mimeType: "image/png" }
+  const messages = await prepareWechatMessages(
+    req([picture as OutboundRequest["segments"][number]]),
+    token,
+    "https://api.weixin.qq.com"
+  )
+  expect(messages).toEqual([{ touser: "user", msgtype: "image", image: { media_id: "held" } }])
+  expect(JSON.stringify(mockInvoke.mock.calls[0])).toContain('"filename":"media.png"')
+})
+
+describe("files, which WeChat OA has no message for (D05)", () => {
+  const send = (url: string) =>
+    prepareWechatMessages(
+      req([
+        { type: "text", text: "Here is the report." },
+        { type: "file", name: "report.pdf", url, mimeType: "application/pdf", sizeBytes: 1 },
+      ]),
+      token,
+      "https://api.weixin.qq.com"
+    )
+
+  it("sends a link the reader can open", async () => {
+    await expect(send("https://cdn.example/report.pdf")).resolves.toEqual([
+      {
+        touser: "user",
+        msgtype: "text",
+        text: { content: "Here is the report.\n[report.pdf] https://cdn.example/report.pdf" },
+      },
+    ])
+  })
+
+  it.each([
+    ["a small file", `data:application/pdf;base64,${"A".repeat(40)}`],
+    ["a long file", `data:application/pdf;base64,${"A".repeat(200_000)}`],
+    ["a file on this machine", "file:///Users/me/report.pdf"],
+    ["a file of the session", "cognia-session-asset://s/a"],
+  ])("sends nothing and says which file it cannot send: %s", async (_label, url) => {
+    const outcome = await send(url).catch((error: unknown) => error)
+    expect(outcome).toMatchObject({ code: "unsupported_segment", retryable: false })
+    expect((outcome as Error).message).toContain("report.pdf")
+    expect((outcome as Error).message).not.toContain("base64")
+    expect(mockInvoke).not.toHaveBeenCalled()
+  })
+})
+
 it("refreshes upload authentication once", async () => {
   mockInvoke
     .mockResolvedValueOnce(uploadResponse({ errcode: 40001 }))
@@ -99,7 +146,7 @@ it("refreshes upload authentication once", async () => {
   expect(messages[0]).toMatchObject({ voice: { media_id: "fresh" } })
 })
 
-it.each(["data:image/png;base64,eA==", "invalid", "wxmedia://", "file://remote/share/f"])(
+it.each(["asset://photo", "invalid", "wxmedia://", "file://remote/share/f"])(
   "rejects unsupported source %s",
   async (source) => {
     await expect(

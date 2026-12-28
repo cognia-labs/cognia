@@ -1,4 +1,7 @@
-import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
+import type {
+  MentionDescriptor,
+  NormalizedInboundEvent,
+} from "@cognia/plugin-contract/types/connectors/event"
 import { parseConversationKey } from "@cognia/plugin-contract/types/connectors/event"
 import { bareMatrixEventId } from "./adapters/matrix/ids"
 
@@ -30,6 +33,37 @@ export interface InboundEditRevision {
   order?: string
 }
 
+/** The messages a Telegram album is made of, in `channelData.telegramAlbum`. */
+export interface TelegramAlbumMembers {
+  messageIds: string[]
+  /** How many segments of the whole each member contributes, in order. */
+  segmentCounts: number[]
+  /** By member; absent when none mentions anybody. */
+  mentions?: MentionDescriptor[]
+  /** The last edit taken for each member; `null` for one never edited. */
+  revisions?: (InboundEditRevision | null)[]
+  /** How many member edits this whole contains. */
+  edits?: number
+}
+
+/**
+ * An album with edited members is newer than the same album with fewer of them,
+ * whichever member's edit was sent last.
+ */
+function albumRevision(album: Record<string, unknown>): InboundEditRevision | undefined {
+  const { revisions, edits } = album as Partial<TelegramAlbumMembers>
+  const known = revisions?.filter((revision) => revision !== null) ?? []
+  if (known.length === 0) return undefined
+  const order = known.reduce((latest, revision) => {
+    const next = revision.order ?? ""
+    return next > latest ? next : latest
+  }, "")
+  return {
+    at: Math.max(...known.map((revision) => revision.at)),
+    order: `${order}.${String(edits ?? 0).padStart(9, "0")}`,
+  }
+}
+
 /** Matrix homeservers deliver untrusted replacement relations for client validation. */
 export function isAuthorizedInboundEdit(
   event: NormalizedInboundEvent,
@@ -45,6 +79,10 @@ export function isAuthorizedInboundEdit(
 
 /** Keep wire precision: millisecond timestamps alone cannot order every edit. */
 export function inboundEditRevision(event: NormalizedInboundEvent): InboundEditRevision {
+  if (event.platform === "telegram") {
+    const album = albumRevision(object(event.channelData?.telegramAlbum))
+    if (album) return album
+  }
   const raw = object(event.raw)
   const revision: InboundEditRevision = { at: event.timestamp }
   if (event.platform === "telegram" && Number.isSafeInteger(raw.update_id)) {

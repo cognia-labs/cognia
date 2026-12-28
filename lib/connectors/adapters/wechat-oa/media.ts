@@ -2,17 +2,30 @@ import { connectorsMediaUpload } from "@/lib/connectors/tauri/commands"
 import type { OutboundRequest } from "@cognia/plugin-contract/types/connectors/outbound"
 import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
 import { clearWechatOaTokenCache } from "./auth"
-import { serializeOutbound, type WechatCustomMessage } from "./serialize"
+import { hasPublicLink, serializeOutbound, type WechatCustomMessage } from "./serialize"
 
 export class WechatMediaError extends Error {
   constructor(
     message: string,
     readonly retryable = false,
-    readonly code: "validation" | "auth_failed" | "platform_4xx" | "platform_5xx" = "validation"
+    readonly code:
+      | "validation"
+      | "unsupported_segment"
+      | "auth_failed"
+      | "platform_4xx"
+      | "platform_5xx" = "validation"
   ) {
     super(message)
     this.name = "WechatMediaError"
   }
+}
+
+/** WeChat reads the format off the file name. */
+function extensionOf(kind: string, mimeType?: string): string {
+  if (kind === "voice") return mimeType === "audio/amr" ? "amr" : "mp3"
+  if (kind === "video") return "mp4"
+  const image = mimeType?.match(/^image\/(png|gif|bmp)$/i)?.[1]
+  return image?.toLowerCase() ?? "jpg"
 }
 
 /**
@@ -32,6 +45,13 @@ export async function prepareWechatMessages(
   for (const segment of req.segments) {
     if (segment.type === "card")
       throw new WechatMediaError("WeChat OA does not support opaque native cards")
+    if (segment.type === "file" && !hasPublicLink(segment)) {
+      throw new WechatMediaError(
+        `WeChat OA cannot send files, and "${segment.name}" has no public link to send instead`,
+        false,
+        "unsupported_segment"
+      )
+    }
     if (segment.type === "video" && !segment.thumbnailUrl) {
       throw new WechatMediaError("WeChat OA video requires thumbnailUrl")
     }
@@ -49,16 +69,14 @@ export async function prepareWechatMessages(
     } catch {
       throw new WechatMediaError("WeChat OA media requires an HTTP or file URL")
     }
-    if (!["http:", "https:", "file:"].includes(url.protocol))
+    if (!["http:", "https:", "file:", "data:"].includes(url.protocol))
       throw new WechatMediaError("Unsupported WeChat OA media source")
     if (url.protocol === "file:" && url.hostname && url.hostname !== "localhost")
       throw new WechatMediaError("Remote file hosts are not supported")
-    const filename = decodeURIComponent(
-      url.pathname.split("/").pop() ||
-        `media.${kind === "voice" ? "mp3" : kind === "video" ? "mp4" : "jpg"}`
-    )
-    let localPath = decodeURIComponent(url.pathname)
-    if (/^\/[A-Za-z]:\//.test(localPath)) localPath = localPath.slice(1)
+    // A `data:` address holds the bytes and no name.
+    const path = url.protocol === "data:" ? "" : decodeURIComponent(url.pathname)
+    const filename = path.split("/").pop() || `media.${extensionOf(kind, mimeType)}`
+    const localPath = /^\/[A-Za-z]:\//.test(path) ? path.slice(1) : path
     for (let attempt = 0; attempt < 2; attempt++) {
       const token = await accessToken()
       const response = JSON.parse(

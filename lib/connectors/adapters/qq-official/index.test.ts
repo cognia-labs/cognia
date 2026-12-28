@@ -2791,6 +2791,47 @@ describe("createQQOfficialAdapter — credentials", () => {
 })
 
 describe("createQQOfficialAdapter — health reason", () => {
+  it("tries a message the bus could not take again, then goes on with the next (C09)", async () => {
+    jest.useFakeTimers()
+    const a = adapter()
+    try {
+      const queue = [
+        { ...C2C_DISPATCH, s: 11 },
+        { ...C2C_DISPATCH, s: 12, d: { ...C2C_DISPATCH.d, id: "in-2", content: "again" } },
+      ]
+      const ackSequence = jest.fn()
+      mockStartGateway.mockReturnValue({
+        selfId: "bot",
+        ackSequence,
+        dispatches: fakeDispatches(async () =>
+          queue.length ? { done: false, value: queue.shift() } : new Promise(() => {})
+        ),
+      })
+      const ctx = fakeCtx()
+      const taken: string[] = []
+      jest
+        .mocked(ctx.emit)
+        .mockRejectedValueOnce(new Error("storage unavailable"))
+        .mockImplementation(async (event) => void taken.push(event.plainText))
+      await a.start(ctx)
+      const { onHealth } = mockStartGateway.mock.calls[0][0] as {
+        onHealth: (health: { state: string }) => void
+      }
+      onHealth({ state: "running" })
+      await jest.advanceTimersByTimeAsync(0)
+      expect(a.health()).toMatchObject({ state: "degraded", reason: "inbound_acceptance_failed" })
+      expect(ackSequence).not.toHaveBeenCalled()
+
+      await jest.advanceTimersByTimeAsync(250)
+      expect(taken).toEqual(["hi", "again"])
+      expect(ackSequence.mock.calls).toEqual([[11], [12]])
+      expect(a.health().state).toBe("running")
+    } finally {
+      await a.stop()
+      jest.useRealTimers()
+    }
+  })
+
   it("marks degraded with a reason when the gateway loop throws", async () => {
     mockStartGateway.mockReturnValue({
       selfId: "",

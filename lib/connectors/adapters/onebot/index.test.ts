@@ -36,6 +36,17 @@ jest.mock("./inbound-media", () => ({
   enrichOneBotInboundMedia: jest.fn().mockResolvedValue(undefined),
 }))
 import { enrichOneBotInboundMedia } from "./inbound-media"
+type MediaHooks = { onAccepted: () => void; afterAccepted: () => Promise<void> }
+const mockMediaHooks = new WeakMap<NormalizedInboundEvent, MediaHooks>()
+const mockEnrichers = new Set<string>()
+jest.mock("@/lib/connectors/bus", () => ({
+  getBus: () => ({
+    registerInboundMediaEnricher: (id: string) => mockEnrichers.add(id),
+    unregisterInboundMediaEnricher: (id: string) => mockEnrichers.delete(id),
+  }),
+  registerInboundAcceptanceHook: (event: NormalizedInboundEvent, hooks: MediaHooks) =>
+    mockMediaHooks.set(event, hooks),
+}))
 import { effectiveCapabilities } from "@/lib/connectors/effective-capabilities"
 
 const mockListen = listen as jest.Mock
@@ -72,8 +83,12 @@ function createEventBus() {
 function makeCtx(): { ctx: AdapterContext; emitted: NormalizedInboundEvent[] } {
   const emitted: NormalizedInboundEvent[] = []
   const ctx: AdapterContext = {
+    // Like the bus: on disk first, its media made ready after.
     emit: jest.fn(async (e: NormalizedInboundEvent) => {
       emitted.push(e)
+      const hooks = mockMediaHooks.get(e)
+      hooks?.onAccepted()
+      await hooks?.afterAccepted()
     }),
     tauri: {
       httpRequest: jest.fn(),
@@ -287,6 +302,48 @@ describe("createOneBotAdapter — forward-ws transport", () => {
     })
 
     await adapter.stop()
+  })
+
+  it("takes a picture in before the text sent after it, and its download holds nobody up (C08)", async () => {
+    const bus = createEventBus()
+    mockListen.mockImplementation(bus.listenImpl)
+    const download = new Promise<void>(() => {})
+    mockEnrichMedia.mockImplementation((event: NormalizedInboundEvent) =>
+      event.messageId === "1" ? download : Promise.resolve()
+    )
+    const adapter = makeAdapter()
+    const { ctx, emitted } = makeCtx()
+    try {
+      await adapter.start(ctx)
+      expect(mockEnrichers.has("ob-1")).toBe(true)
+      const message = (id: number, user: number, segments: unknown[]) =>
+        bus.trigger(
+          "connectors://onebot/ob-1/event",
+          JSON.stringify({
+            time: 1700000000,
+            self_id: 100000,
+            post_type: "message",
+            message_type: "private",
+            message_id: id,
+            user_id: user,
+            sender: { user_id: user, nickname: "Alice" },
+            message: segments,
+          })
+        )
+      message(1, 200001, [{ type: "image", data: { url: "https://cdn/photo" } }])
+      message(2, 200001, [{ type: "text", data: { text: "what is this?" } }])
+      message(3, 200002, [{ type: "text", data: { text: "hi" } }])
+      await new Promise((r) => setTimeout(r, 20))
+      const ids = emitted.map((event) => event.messageId)
+      expect(ids.sort()).toEqual(["1", "2", "3"])
+      expect(emitted.findIndex((event) => event.messageId === "1")).toBeLessThan(
+        emitted.findIndex((event) => event.messageId === "2")
+      )
+    } finally {
+      await adapter.stop()
+      mockEnrichMedia.mockReset().mockResolvedValue(undefined)
+    }
+    expect(mockEnrichers.has("ob-1")).toBe(false)
   })
 
   it("only trusts the forward-ws address while the transport is dialling it", async () => {

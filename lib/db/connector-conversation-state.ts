@@ -15,6 +15,18 @@ function observedUnionGroupOpenId(
   return typeof value === "string" && value.trim() ? value.trim() : undefined
 }
 
+/**
+ * Where to reach the chat, as the message sent last says. History that turns up
+ * late must not move a reply back to an older topic or message.
+ */
+function latestTarget(
+  existing: ConnectorConversationStateRow | undefined,
+  deliveryTarget: ConversationDeliveryTarget
+): ConversationDeliveryTarget {
+  const known = existing?.deliveryTarget
+  return known && deliveryTarget.refreshedAt < known.refreshedAt ? known : deliveryTarget
+}
+
 /** Refresh delivery coordinates for every accepted transport event. */
 export async function refreshConnectorConversationDeliveryTarget(
   deliveryTarget: ConversationDeliveryTarget,
@@ -44,7 +56,7 @@ export async function refreshConnectorConversationDeliveryTarget(
       expiresAt: existing?.expiresAt,
       dispatchMode: existing?.dispatchMode,
       deliveryReadiness: readiness,
-      deliveryTarget,
+      deliveryTarget: latestTarget(existing, deliveryTarget),
       deliveryPermissions: existing?.deliveryPermissions,
       historyCursor: existing?.historyCursor,
       ...(existing?.recoveryCursor ? { recoveryCursor: existing.recoveryCursor } : {}),
@@ -74,6 +86,10 @@ function liveCursors(
   return { historyCursor, ...(recoveryCursor ? { recoveryCursor } : {}) }
 }
 
+/** Catch-up replays history at its own time: it never undoes what a later message set. */
+const isOlderActivity = (existing: ConnectorConversationStateRow, at: number): boolean =>
+  existing.lastHumanActivityAt !== undefined && at < existing.lastHumanActivityAt
+
 export async function activateConnectorConversation(
   deliveryTarget: ConversationDeliveryTarget,
   options: { activatedBy: string; expiresAt: number; sourceTimestamp?: number; now?: number }
@@ -87,21 +103,31 @@ export async function activateConnectorConversation(
     const row: ConnectorConversationStateRow = {
       conversationKey: deliveryTarget.address.conversationKey,
       adapterId: deliveryTarget.address.adapterId,
-      activationStatus: "active",
-      activatedBy: options.activatedBy,
-      activatedAt: existing?.activatedAt ?? now,
-      lastHumanActivityAt: now,
-      expiresAt: options.expiresAt,
+      ...(existing && isOlderActivity(existing, now)
+        ? {
+            activationStatus: existing.activationStatus,
+            activatedBy: existing.activatedBy,
+            activatedAt: existing.activatedAt,
+            lastHumanActivityAt: existing.lastHumanActivityAt,
+            expiresAt: existing.expiresAt,
+          }
+        : {
+            activationStatus: "active",
+            activatedBy: options.activatedBy,
+            activatedAt: existing?.activatedAt ?? now,
+            lastHumanActivityAt: now,
+            expiresAt: options.expiresAt,
+          }),
       dispatchMode: existing?.dispatchMode,
       deliveryReadiness: existing?.deliveryReadiness ?? "unknown",
-      deliveryTarget,
+      deliveryTarget: latestTarget(existing, deliveryTarget),
       deliveryPermissions: existing?.deliveryPermissions,
       ...liveCursors(existing, options.sourceTimestamp),
       ...(existing?.accountId ? { accountId: existing.accountId } : {}),
       ...(existing?.lastPrincipalId ? { lastPrincipalId: existing.lastPrincipalId } : {}),
       ...(qqUnionGroupOpenId ? { qqUnionGroupOpenId } : {}),
       createdAt: existing?.createdAt ?? now,
-      updatedAt: now,
+      updatedAt: Math.max(now, existing?.updatedAt ?? 0),
     }
     await getDb().connectorConversationStates.put(row)
     return row
@@ -124,14 +150,17 @@ export async function touchConnectorConversation(
     const now = options.now ?? Date.now()
     const qqUnionGroupOpenId =
       observedUnionGroupOpenId(options.deliveryTarget) ?? existing.qqUnionGroupOpenId
+    const older = isOlderActivity(existing, now)
     const row: ConnectorConversationStateRow = {
       ...existing,
-      ...(options.deliveryTarget ? { deliveryTarget: options.deliveryTarget } : {}),
-      ...(options.expiresAt !== undefined ? { expiresAt: options.expiresAt } : {}),
+      ...(options.deliveryTarget
+        ? { deliveryTarget: latestTarget(existing, options.deliveryTarget) }
+        : {}),
+      ...(options.expiresAt !== undefined && !older ? { expiresAt: options.expiresAt } : {}),
       ...liveCursors(existing, options.sourceTimestamp),
       ...(qqUnionGroupOpenId ? { qqUnionGroupOpenId } : {}),
-      lastHumanActivityAt: now,
-      updatedAt: now,
+      ...(older ? {} : { lastHumanActivityAt: now }),
+      updatedAt: Math.max(now, existing.updatedAt),
     }
     await getDb().connectorConversationStates.put(row)
     return row

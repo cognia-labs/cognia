@@ -16,7 +16,7 @@
  *   (c) a throwing route handler is audited, dispatch resolves, and the next
  *       event still dispatches (transport-loop survivability).
  *   (d) same-conversation ordering is preserved.
- *   (e) queue overflow remains durable as history-only work with a diagnostic.
+ *   (e) a message past the queue's limit is kept for the operator, with a diagnostic.
  */
 
 import { setupDbTestFixture } from "@/lib/db/test-fixture"
@@ -27,8 +27,10 @@ import {
   enqueueConnectorInboundJob,
   retryConnectorInboundJobFromStart,
   acceptConnectorAutomationFanOut,
+  conversationInboundJobs,
   completeConnectorInboundJob,
   listPendingConnectorAutomationFanOuts,
+  recordConnectorInboundRecall,
 } from "@/lib/db/connector-inbound-jobs"
 
 jest.mock("./bootstrap/install-connector-runtime", () => ({
@@ -47,6 +49,7 @@ import {
 } from "@/lib/db/adapter-instances"
 import { upsertByConversationKey } from "@/lib/db/conversation-overrides"
 import { listRecent } from "@/lib/db/connector-audit"
+import { resolveLocalRecovery } from "./inbound-recovery"
 import { markConnectorInboundJobRecoveryRequired } from "@/lib/db/connector-inbound-jobs"
 import { getBus, __resetBusForTesting, registerInboundAcceptanceHook } from "./bus"
 import { __resetTopicsForTesting, publishTopic, readTopic } from "@/lib/runtime/topics"
@@ -579,7 +582,7 @@ describe("ConnectorBus turn queue — overflow backpressure", () => {
     bus.routeHandler = handler
 
     // 102 distinct messages on ONE conversation while the handler is wedged:
-    // 100 queue (including the running one), 2 remain in durable history only.
+    // 100 queue (including the running one), 2 are left with the operator.
     for (let i = 0; i < 102; i++) {
       await bus.dispatchInboundFull(privateEvent(adapterId, `msg_flood_${i}`))
     }
@@ -594,12 +597,12 @@ describe("ConnectorBus turn queue — overflow backpressure", () => {
     await bus.flushInboundTurns()
     expect(handler).toHaveBeenCalledTimes(100)
 
-    const historyOnly = await getDb()
+    const unanswered = await getDb()
       .connectorInboundJobs.where("status")
-      .equals("history_only")
+      .equals("recovery_required")
       .toArray()
-    expect(historyOnly).toHaveLength(2)
-    expect(historyOnly.every((job) => job.recoveryReason === "pending_limit_exceeded")).toBe(true)
+    expect(unanswered).toHaveLength(2)
+    expect(unanswered.every((job) => job.recoveryReason === "pending_limit_exceeded")).toBe(true)
 
     // The queue map is cleaned up once drained (bounded map).
     await bus.dispatchInboundFull(privateEvent(adapterId, "msg_after_flood"))
@@ -1060,18 +1063,66 @@ describe("ConnectorBus turn queue — automated room turns (ADR-0177 batch 5)", 
         j.idempotencyKey.startsWith(`turn-overflow:${adapterId}:${key}:`)
       )
       expect(notices).toHaveLength(1)
+      // The automations have the message: sending it again would run them twice.
+      const text = JSON.stringify(notices[0].request.segments)
+      expect(text).toContain("重发会让它们再执行一次")
+      expect(text).toContain("收件箱")
+      expect(text).not.toContain("再发一次")
     })
     const jobs = await getDb().connectorInboundJobs.toArray()
-    expect(jobs.find((j) => j.sourceMessageId === "overflow-1")).toMatchObject({
-      status: "history_only",
-      recoveryReason: "pending_limit_exceeded",
-    })
-    expect(jobs.find((j) => j.sourceMessageId === "overflow-2")).toMatchObject({
-      status: "history_only",
-      recoveryReason: "pending_limit_exceeded",
-    })
+    for (const id of ["overflow-1", "overflow-2"])
+      expect(jobs.find((j) => j.sourceMessageId === id)).toMatchObject({
+        status: "recovery_required",
+        recoveryReason: "pending_limit_exceeded",
+      })
 
     gate.resolve()
+  })
+
+  it("answers an overflowed message from the inbox without running its automations again (C12)", async () => {
+    const adapterId = await seedAdapter()
+    const bus = getBus()
+    const key = `telegram:${adapterId}:chatA`
+    const answered: string[] = []
+    bus.routeHandler = async (event) => {
+      answered.push(event.messageId)
+    }
+    const internal = bus as unknown as {
+      turnQueues: Map<string, { tail: Promise<void>; depth: number }>
+      fanOutWorkflowTriggers: (event: NormalizedInboundEvent) => Promise<void>
+    }
+    const automations = jest.spyOn(internal, "fanOutWorkflowTriggers").mockResolvedValue()
+    internal.turnQueues.set(key, { tail: Promise.resolve(), depth: 100 })
+    try {
+      await bus.dispatchInboundFull(privateEvent(adapterId, "overflow"))
+      internal.turnQueues.delete(key)
+      await bus.flushInboundTurns()
+      expect(answered).toEqual([])
+      expect(automations).toHaveBeenCalledTimes(1)
+
+      const [job] = await conversationInboundJobs(key, "recovery_required").toArray()
+      await expect(resolveLocalRecovery(job, "retry")).resolves.toEqual({ changed: true })
+      await bus.flushInboundTurns()
+      expect(answered).toEqual(["overflow"])
+      expect(automations).toHaveBeenCalledTimes(1)
+      expect((await getDb().connectorInboundJobs.get(job.id))?.status).toBe("completed")
+    } finally {
+      automations.mockRestore()
+    }
+  })
+
+  it("leaves at most twenty overflowed messages of one conversation with the operator", async () => {
+    const adapterId = await seedAdapter()
+    const bus = getBus()
+    const key = `telegram:${adapterId}:chatA`
+    bus.routeHandler = async () => undefined
+    ;(
+      bus as unknown as { turnQueues: Map<string, { tail: Promise<void>; depth: number }> }
+    ).turnQueues.set(key, { tail: Promise.resolve(), depth: 100 })
+    for (let i = 0; i < 22; i++)
+      await bus.dispatchInboundFull(privateEvent(adapterId, `overflow-${i}`))
+    expect(await conversationInboundJobs(key, "recovery_required").count()).toBe(20)
+    expect(await conversationInboundJobs(key, "history_only").count()).toBe(2)
   })
 
   it("A03: does not notify subscribeInbound observers when conversation admission rejects a message", async () => {
@@ -1417,6 +1468,91 @@ it("enriches a new history event after admission", async () => {
   getBus().registerInboundMediaEnricher(id, enrich)
   await getBus().dispatchBackfilledInbound(privateEvent(id, "history"))
   expect(enrich).toHaveBeenCalledTimes(1)
+})
+
+describe("a recall that cannot be written (C02)", () => {
+  async function owedRecall() {
+    const adapterId = await seedAdapter()
+    const bus = getBus()
+    const seen: string[] = []
+    bus.routeHandler = async (event) => {
+      seen.push(event.messageId)
+    }
+    const withdrawn = privateEvent(adapterId, "withdrawn")
+    await getDb().messages.put({
+      id: "stored",
+      // Its conversation cannot be read yet, so the recall cannot be written.
+      sessionId: "s-a",
+      role: "user",
+      parts: [{ type: "text", text: "secret" }],
+      platformMessageId: "withdrawn",
+      metadata: {
+        platformMessage: {
+          messageId: "withdrawn",
+          platform: "telegram",
+          adapterId,
+          conversationKey: withdrawn.conversationKey,
+          sender: withdrawn.sender,
+        },
+      },
+      createdAt: 1,
+    } as never)
+    const recall = {
+      ...withdrawn,
+      kind: "delete" as const,
+      messageId: "recall",
+      replacesMessageId: "withdrawn",
+    }
+    const heal = () => getDb().sessions.put({ id: "s-a", title: "A", createdAt: 1 } as never)
+    const stored = async () => (await getDb().messages.get("stored"))?.parts
+    return { adapterId, bus, seen, recall, heal, stored }
+  }
+  const statusOf = async (messageId: string) =>
+    (await getDb().connectorInboundJobs.toArray()).find((job) => job.sourceMessageId === messageId)
+      ?.status
+
+  it("holds up only its own conversation at start-up and is written later", async () => {
+    const { adapterId, bus, seen, recall, heal, stored } = await owedRecall()
+    await recordConnectorInboundRecall(recall, Date.now())
+    await enqueueConnectorInboundJob(privateEvent(adapterId, "a-next"), "queue")
+    await enqueueConnectorInboundJob(privateEvent(adapterId, "b", "chatB"), "queue")
+    const running = await enqueueConnectorInboundJob(privateEvent(adapterId, "c", "chatC"), "queue")
+    await claimConnectorInboundJob(running.id, { leaseOwner: "gone", leaseMs: 1, now: 1 })
+
+    expect(await bus.resumeDurableInboundJobs({ reclaimRunning: true })).toEqual({
+      resumed: 1,
+      recoveryRequired: 1,
+    })
+    await bus.flushInboundTurns()
+    expect(seen).toEqual(["b"])
+    expect(await statusOf("c")).toBe("recovery_required")
+    expect(await statusOf("a-next")).toBe("queued")
+    expect(await listRecent(adapterId, 10)).toContainEqual(
+      expect.objectContaining({ reason: "inbound_stranded_recovery_failed" })
+    )
+
+    // A new message there must not be answered from what was withdrawn either.
+    await bus.dispatchInboundFull(privateEvent(adapterId, "a-later"))
+    await bus.flushInboundTurns()
+    expect(seen).toEqual(["b"])
+
+    await heal()
+    await bus.resumeStrandedQueuedJobs()
+    await bus.flushInboundTurns()
+    expect(await stored()).toEqual([{ type: "text", text: "[deleted]" }])
+    expect(seen).toEqual(["b", "a-next", "a-later"])
+  })
+
+  it("is tried again without a restart when it fails as it arrives", async () => {
+    const { adapterId, bus, seen, recall, heal, stored } = await owedRecall()
+    await bus.dispatchInboundFull(recall)
+    expect(await stored()).toEqual([{ type: "text", text: "secret" }])
+    await heal()
+    await bus.dispatchInboundFull(privateEvent(adapterId, "a-next"))
+    await bus.flushInboundTurns()
+    expect(await stored()).toEqual([{ type: "text", text: "[deleted]" }])
+    expect(seen).toEqual(["a-next"])
+  })
 })
 
 it("does not reclaim a turn running in this boot generation", async () => {

@@ -1583,6 +1583,8 @@ test("multi-call send returns delivery_unknown (not retryable 429) after a prior
 
   expect(res).toEqual({
     ok: false,
+    // The part that did arrive, so an answer to it is known as an answer to us.
+    platformMessageId: "555:101",
     error: expect.objectContaining({
       code: "delivery_unknown",
       retryable: false,

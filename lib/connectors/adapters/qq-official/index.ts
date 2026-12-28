@@ -51,13 +51,15 @@ import type {
 } from "@cognia/plugin-contract/types/connectors/outbound"
 import type { ReactionRef } from "@cognia/plugin-contract/types/connectors/adapter"
 import { builtInConnectorRuntimeCapabilities } from "@cognia/plugin-contract/types/connectors/runtime-capability"
+import { untilTaken } from "@/lib/connectors/adapters/_shared/hand-over"
+import {
+  takeFromJournal,
+  type JournalClaim,
+} from "@/lib/connectors/adapters/_shared/journaled-webhook"
 import { conversationBoundRoute } from "@/lib/connectors/adapters/_shared/message-route"
 import {
   connectorsHttpRequest,
   connectorsMediaUpload,
-  connectorsWebhookInboundAck,
-  connectorsWebhookInboundClaim,
-  connectorsWebhookInboundList,
   type TauriHttpResponse,
 } from "@/lib/connectors/tauri/commands"
 import { gateInboundEvent } from "@/lib/connectors/at-gate"
@@ -266,6 +268,8 @@ interface QQLastInbound {
 }
 
 const LAST_INBOUND_CAP = 500
+/** Health reason while an event the bus could not take is tried again. */
+const INBOUND_WAITS = "inbound_acceptance_failed"
 
 /**
  * A typing indicator consumes one passive-reply slot of the inbound msg_id.
@@ -653,19 +657,13 @@ export function createQQOfficialAdapter(opts: QQOfficialAdapterOptions): Platfor
       ).body.data ?? {},
   })
 
-  interface DurableWebhookContext {
-    ingressId: string
-    admitted: boolean
-    onAdmitted: () => void
-  }
-
   /** Shared per-dispatch pipeline: parse → at-gate → bus emit. */
   async function handleDispatch(
     ctx: AdapterContext,
     selfId: string,
     dispatch: QQDispatch,
     active: () => boolean,
-    durable?: DurableWebhookContext
+    durable?: JournalClaim
   ): Promise<"accepted" | "dropped"> {
     if (!active()) return "dropped"
     if (!selfId && opts.selfId) {
@@ -678,11 +676,7 @@ export function createQQOfficialAdapter(opts: QQOfficialAdapterOptions): Platfor
     }
     if (dispatch.t === "INTERACTION_CREATE" && qqInteractionAckId(dispatch)) {
       if (durable) {
-        if (!durable.admitted) {
-          if (!(await connectorsWebhookInboundClaim(opts.id, durable.ingressId))) return "dropped"
-          durable.onAdmitted()
-        }
-        if (!active()) return "dropped"
+        if (!(await durable.claim()) || !active()) return "dropped"
         await handleInteraction(ctx, selfId, dispatch, active)
         return "accepted"
       }
@@ -691,19 +685,11 @@ export function createQQOfficialAdapter(opts: QQOfficialAdapterOptions): Platfor
     }
     const event = parseQQDispatch(opts.id, selfId, dispatch)
     if (!event) {
-      if (durable?.admitted) throw new Error("inbound_admitted_event_unparseable")
+      if (durable?.claimed) throw new Error("inbound_admitted_event_unparseable")
       return "accepted"
     }
     if (event.kind === "delete" || event.kind === "edit" || event.deliveryStatus) {
-      if (durable) {
-        if (!durable.admitted) {
-          if (!(await connectorsWebhookInboundClaim(opts.id, durable.ingressId))) return "dropped"
-          durable.onAdmitted()
-        }
-        if (!active()) return "dropped"
-        await ctx.emit(event)
-        return "accepted"
-      }
+      if (durable && (!(await durable.claim()) || !active())) return "dropped"
       await ctx.emit(event)
       return "accepted"
     }
@@ -741,7 +727,7 @@ export function createQQOfficialAdapter(opts: QQOfficialAdapterOptions): Platfor
         }
       }
     }
-    if (!durable?.admitted && !(await gateInboundEvent(opts.id, event))) return "accepted"
+    if (!durable?.claimed && !(await gateInboundEvent(opts.id, event))) return "accepted"
     if (!active()) return "dropped"
     // Download what the parser could only reference, so a picture sent to the
     // bot reaches the model as an image rather than as the text
@@ -749,16 +735,7 @@ export function createQQOfficialAdapter(opts: QQOfficialAdapterOptions): Platfor
     // going to be dropped costs no downloads.
     await enrichQQInboundMedia(event)
     if (!active()) return "dropped"
-    if (durable) {
-      if (!durable.admitted) {
-        if (!(await connectorsWebhookInboundClaim(opts.id, durable.ingressId))) return "dropped"
-        durable.onAdmitted()
-      }
-      if (!active()) return "dropped"
-      lastActivityAt = Date.now()
-      await ctx.emit(event)
-      return "accepted"
-    }
+    if (durable && (!(await durable.claim()) || !active())) return "dropped"
     lastActivityAt = Date.now()
     await ctx.emit(event)
     return "accepted"
@@ -769,6 +746,13 @@ export function createQQOfficialAdapter(opts: QQOfficialAdapterOptions): Platfor
     (opts.receiveGuildMessages ? 1 << 9 : 0) |
     (opts.receiveMessageAudit ? 1 << 27 : 0)
   const gatewaySessionStore = createQQGatewaySessionStore(opts.id, gatewayIntents)
+
+  /** An event the bus could not take is tried again before anything after it. */
+  function inboundWaits(active: () => boolean): void {
+    if (!active()) return
+    healthState = "degraded"
+    healthReason = INBOUND_WAITS
+  }
 
   async function start(ctx: AdapterContext): Promise<void> {
     if (abortController) return
@@ -805,7 +789,6 @@ export function createQQOfficialAdapter(opts: QQOfficialAdapterOptions): Platfor
           })) {
             if (signal.aborted) break
             const ingressId = dispatch.__cogniaIngressId
-            const initialAdmitted = Boolean(ingressId) && dispatch.__cogniaIngressAdmitted === true
             const cleanDispatch: QQDispatch = {
               op: dispatch.op,
               t: dispatch.t,
@@ -819,61 +802,20 @@ export function createQQOfficialAdapter(opts: QQOfficialAdapterOptions): Platfor
               await handleDispatch(ctx, gatewaySelfId, cleanDispatch, active)
               continue
             }
-            // Durable pre-ACK journal path (QQ-04): claim atomically with
-            // credential rotation, require durable bus acceptance, and ACK the
-            // exact native journal row only after persistence succeeds.
-            let retryDelay = 250
-            let accepted = false
-            let admitted = initialAdmitted
-            while (active()) {
-              try {
-                if (!accepted) {
-                  const rows = await connectorsWebhookInboundList(opts.id)
-                  const retained = Array.isArray(rows)
-                    ? rows.find((row) => row.id === ingressId)
-                    : undefined
-                  if (!retained || !active()) break
-                  admitted ||= retained.admitted === true
-                  const disposition = await handleDispatch(
-                    ctx,
-                    gatewaySelfId,
-                    cleanDispatch,
-                    active,
-                    {
-                      ingressId,
-                      admitted,
-                      onAdmitted: () => {
-                        admitted = true
-                      },
-                    }
-                  )
-                  if (disposition === "dropped" || !active()) break
-                  accepted = true
-                }
-                if (!active()) break
-                await connectorsWebhookInboundAck(opts.id, ingressId)
-                if (!active()) break
-                lastActivityAt = Date.now()
-                healthState = "running"
-                healthReason = undefined
-                break
-              } catch {
-                if (!active()) break
-                healthState = "degraded"
-                healthReason = "inbound_acceptance_failed"
-                await new Promise<void>((resolve) => {
-                  const finish = () => {
-                    clearTimeout(timer)
-                    signal.removeEventListener("abort", finish)
-                    resolve()
-                  }
-                  const timer = setTimeout(finish, retryDelay)
-                  signal.addEventListener("abort", finish, { once: true })
-                  if (signal.aborted) finish()
-                })
-                retryDelay = Math.min(retryDelay * 2, 30_000)
-              }
-            }
+            // Durable pre-ACK journal path (QQ-04): the row is released only
+            // once the bus has the event on disk.
+            const released = await takeFromJournal({
+              adapterId: opts.id,
+              ingressId,
+              claimed: dispatch.__cogniaIngressAdmitted === true,
+              signal,
+              take: (claim) => handleDispatch(ctx, gatewaySelfId, cleanDispatch, active, claim),
+              onFailure: () => inboundWaits(active),
+            })
+            if (!released || !active()) continue
+            lastActivityAt = Date.now()
+            healthState = "running"
+            healthReason = undefined
           }
         } catch (err) {
           if (active()) {
@@ -913,8 +855,23 @@ export function createQQOfficialAdapter(opts: QQOfficialAdapterOptions): Platfor
         for await (const dispatch of gateway.dispatches) {
           if (signal.aborted) break
           gatewaySelfId = gateway.selfId
-          await handleDispatch(ctx, gatewaySelfId, dispatch, active)
-          if (active() && typeof dispatch.s === "number") gateway.ackSequence?.(dispatch.s)
+          let waited = false
+          await untilTaken(
+            signal,
+            async () => {
+              await handleDispatch(ctx, gatewaySelfId, dispatch, active)
+            },
+            () => {
+              waited = true
+              inboundWaits(active)
+            }
+          )
+          if (!active()) continue
+          if (waited && healthReason === INBOUND_WAITS) {
+            healthState = "running"
+            healthReason = undefined
+          }
+          if (typeof dispatch.s === "number") gateway.ackSequence?.(dispatch.s)
         }
         if (active() && !fatalGatewayClose) {
           healthState = "down"

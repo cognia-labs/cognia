@@ -33,6 +33,7 @@ import { insertInboundMessage } from "./runtime"
 import {
   enqueueConnectorInboundJob,
   completeConnectorInboundJob,
+  ensureConnectorInboundJob,
   recordConnectorInboundEdit,
   recordConnectorInboundRecall,
 } from "@/lib/db/connector-inbound-jobs"
@@ -176,6 +177,53 @@ describe("ConnectorBus.applyMessageEdit (v49 indexed lookup)", () => {
     ])
     expect(await getDb().connectorInboundJobs.count()).toBe(1)
   })
+
+  it.each([
+    ["its first photo", ["1"], ["new 1", "2"]],
+    ["another photo", ["2"], ["1", "new 2"]],
+    ["both, the later one first", ["2", "1"], ["new 1", "new 2"]],
+  ] as const)(
+    "keeps every photo when an edit of %s beats the album (C06)",
+    async (_, edits, urls) => {
+      const base = {
+        ...makeEditEvent("telegram", "1", ""),
+        kind: "create" as const,
+        replacesMessageId: undefined,
+        timestamp: 1_000,
+      }
+      for (const id of edits)
+        await getBus().dispatchInboundFull({
+          ...makeEditEvent("telegram", id, ""),
+          messageId: id,
+          segments: [{ type: "image", url: `new ${id}` }],
+          timestamp: 5_000,
+          raw: { update_id: 100 + Number(id) },
+        })
+      const album = mergeTelegramAlbum(
+        ["1", "2"].map((messageId) => ({
+          ...base,
+          messageId,
+          segments: [{ type: "image" as const, url: messageId }],
+        }))
+      )
+      const { job, inserted } = await ensureConnectorInboundJob(album, "queue")
+      expect(inserted).toBe(true)
+      expect(job.pendingEdit?.segments).toEqual(urls.map((url) => ({ type: "image", url })))
+      const stored = await insertInboundMessage(album, "s-test")
+      expect(stored.parts).toEqual(urls.map((url) => ({ type: "text", text: `[image: ${url}]` })))
+      // One message in the ledger: no photo is left standing as one of its own.
+      expect(await getDb().connectorInboundJobs.count()).toBe(1)
+      expect((await ensureConnectorInboundJob(album, "queue")).inserted).toBe(false)
+      expect(
+        (
+          await ensureConnectorInboundJob(
+            mergeTelegramAlbum([{ ...base, messageId: "2" }]),
+            "queue"
+          )
+        ).inserted
+      ).toBe(false)
+    }
+  )
 
   it("keeps a recall-before-create fence through restart within the retained window", async () => {
     const create = {

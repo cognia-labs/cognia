@@ -26,6 +26,7 @@ import { ALL_PLATFORM_KINDS } from "@cognia/plugin-contract/types/connectors/pla
 import type { PlatformAdapter } from "@cognia/plugin-contract/types/connectors/index"
 import type { PluginAdapterFactory } from "@cognia/plugin-contract/types/connectors/plugin-adapter"
 import type { PluginConnectorDef } from "@cognia/plugin-contract/types/plugin/plugin"
+import { bindPluginAdapter } from "./plugin-instance-identity"
 
 /** Why a contribution was refused. Every value is actionable by the author. */
 export type PluginConnectorRejection =
@@ -329,10 +330,12 @@ export async function buildPluginAdapter(row: {
 }): Promise<PlatformAdapter | null> {
   const registration = byKind.get(row.type)
   if (!registration) return null
-  return registration.factory({
+  const adapter = await registration.factory({
     pluginId: registration.pluginId,
+    adapterId: row.id,
     connectorDef: registration.def,
   })
+  return bindPluginAdapter(adapter, row.id)
 }
 
 /** Test-only: forget every registration. */

@@ -4,6 +4,7 @@ import {
   mergeTelegramAlbumEdit,
   TELEGRAM_ALBUM_MAX_PARTS,
 } from "./album"
+import { inboundEditRevision, isNewerInboundEdit } from "@/lib/connectors/inbound-revision"
 import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
 
@@ -87,11 +88,39 @@ describe("mergeTelegramAlbum", () => {
   it("edits either member without removing its siblings", () => {
     const original = mergeTelegramAlbum([part("10", [photo("a")]), part("11", [photo("b")])])
     const first = mergeTelegramAlbumEdit(original, part("10", [photo("a"), text("new")]))
-    const second = mergeTelegramAlbumEdit(first, part("11", [photo("c")]))
+    const second = mergeTelegramAlbumEdit(first!, part("11", [photo("c")]))!
     expect(second.messageId).toBe("10")
     expect(second.segments).toEqual([photo("a"), text("new"), photo("c")])
     expect(second.plainText).toContain("new")
     expect(original.segments).toEqual([photo("a"), photo("b")])
+  })
+
+  it("addresses the bot when any member does (C07)", () => {
+    const mention = { selfMentioned: true, users: ["bot"] }
+    const merged = mergeTelegramAlbum([
+      part("10", [photo("a")]),
+      part("11", [photo("b"), text("@bot")], { mentions: mention }),
+    ])
+    expect(merged.mentions).toEqual(mention)
+    // An edit of the other photo does not take the mention away; its own edit does.
+    const other = mergeTelegramAlbumEdit(merged, part("10", [photo("c")]))!
+    expect(other.mentions).toEqual(mention)
+    const gone = mergeTelegramAlbumEdit(other, part("11", [photo("b")]))!
+    expect(gone.mentions).toEqual({ selfMentioned: false, users: [] })
+  })
+
+  it("orders edits per member, so a late one of another photo still counts (C06)", () => {
+    const edit = (id: string, url: string, update_id: number) =>
+      part(id, [photo(url)], { raw: { update_id }, timestamp: 5_000 })
+    const album = mergeTelegramAlbum([part("10", [photo("a")]), part("11", [photo("b")])])
+    const second = mergeTelegramAlbumEdit(album, edit("11", "b2", 20))!
+    const both = mergeTelegramAlbumEdit(second, edit("10", "a2", 19))!
+    expect(both.segments).toEqual([photo("a2"), photo("b2")])
+    // The whole counts as newer each time, though the edit added last was sent first.
+    expect(isNewerInboundEdit(inboundEditRevision(both), inboundEditRevision(second))).toBe(true)
+    expect(isNewerInboundEdit(inboundEditRevision(second), inboundEditRevision(both))).toBe(false)
+    expect(mergeTelegramAlbumEdit(both, edit("11", "old", 18))).toBeUndefined()
+    expect(mergeTelegramAlbumEdit(both, edit("11", "b2", 20))).toBeUndefined()
   })
 
   it("keeps existing channelData", () => {

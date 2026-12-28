@@ -71,8 +71,10 @@ import {
 } from "./protocol"
 import { parseWeComMessage, type WeComConversationRef } from "./parse"
 import { serializeSegments, clampUtf8, type WeComMediaSegment } from "./serialize"
-import { buildWeComTemplateCard, parseTemplateCardEvent, buildAckUpdateCard } from "./a2ui-mapper"
+import { buildWeComTemplateCard, parseTemplateCardEvent, buildAnswerCard } from "./a2ui-mapper"
 import { uploadWeComMedia, fetchAndDecryptMedia, bytesToBase64, base64ToBytes } from "./media"
+import type { ConnectorCallbackDecision } from "@cognia/plugin-contract/types/connectors/interaction"
+import { createArrivalOrder, handOver, handOverClick } from "../_shared/hand-over"
 import { enrichInboundMedia, sniffImageMediaType } from "../_shared/inbound-media"
 import { resolveWelcomeMessage, type WeComAdapterSettings } from "./welcome"
 import { buildMenuClickInboundEvent, buildWeComMenuCard, parseMenuButtonClick } from "./menu-card"
@@ -149,6 +151,8 @@ const WECOM_CONFIG_SCHEMA = {
 // the callback. We keep a req_id addressable for the 10-minute stream budget;
 // the 5 s SLAs are met by replying inline in the event handler.
 const REQ_TTL_MS = 10 * 60 * 1000
+/** How long after a click WeCom still replaces its card. */
+const CARD_UPDATE_WINDOW_MS = 5_000
 
 /** Consecutive heartbeat-ack misses before the socket is declared half-dead. */
 const PING_MISS_LIMIT = 2
@@ -215,6 +219,8 @@ export function createWeComAdapter(opts: WeComAdapterOptions): PlatformAdapter {
   const ackDebts = new Map<string, number>()
   /** Clears this bot's entry in the live-connection registry; see `subscribe`. */
   let unregisterLiveConnection: (() => void) | null = null
+
+  const inOrder = createArrivalOrder()
 
   const wsUrl = opts._wsUrl ?? WECOM_WS_URL
   const backoffBaseMs = opts._backoffBaseMs ?? 1000
@@ -366,11 +372,20 @@ export function createWeComAdapter(opts: WeComAdapterOptions): PlatformAdapter {
     const event = parseWeComMessage(opts.id, selfId, body, reqId)
     if (!event) return
     recordActiveReq(reqId, (event.conversationRef as WeComConversationRef).chatId)
-    await resolveInboundMedia(event, body)
-    if (!active()) return
-    if (!(await gateInboundEvent(opts.id, event)) || !active()) return
-    lastActivityAt = Date.now()
-    await context.emit(event)
+    await accept(event, context, active)
+  }
+
+  /** WeCom pushes each message once: it is taken in at once and in order, its media after. */
+  async function accept(
+    event: NormalizedInboundEvent,
+    context: AdapterContext,
+    active: () => boolean
+  ): Promise<void> {
+    await inOrder(event.conversationKey, gateInboundEvent(opts.id, event), async (allowed) => {
+      if (!allowed || !active()) return
+      lastActivityAt = Date.now()
+      await handOver(context, event, { enrich: resolveInboundMedia, mayRetry: active })
+    })
   }
 
   async function handleEvent(
@@ -408,16 +423,16 @@ export function createWeComAdapter(opts: WeComAdapterOptions): PlatformAdapter {
         reqId,
         body.chatid || (body.chattype === "single" ? body.from?.userid : undefined)
       )
-      // Ack the card within 5 s so the user sees the click registered.
-      // Counted: its ack shares the (now-active) req_id a later reply may
-      // await via `request()` — see `ackDebts`.
-      if (reqId) {
-        await rawSendCounted(
-          reqId,
-          buildUpdateCardFrame(reqId, buildAckUpdateCard(body, "✓"))
-        ).catch(() => undefined)
+      const clickedAt = Date.now()
+      // The card shows what became of the click, once that is known. WeCom
+      // takes an update for 5 s after the click; later the card keeps its
+      // buttons. Counted: its ack shares the (now-active) req_id a later reply
+      // may await via `request()` — see `ackDebts`.
+      const answerCard = async (decision: ConnectorCallbackDecision): Promise<void> => {
+        const card = buildAnswerCard(body, decision)
+        if (!card || !reqId || !active() || Date.now() - clickedAt > CARD_UPDATE_WINDOW_MS) return
+        await rawSendCounted(reqId, buildUpdateCardFrame(reqId, card)).catch(() => undefined)
       }
-      if (!active()) return
       // Quick-command (menu) buttons live in the `qc:` namespace — check
       // them BEFORE falling through to the generic A2UI callback dispatch
       // so the resolver doesn't try to look up a non-existent binding.
@@ -426,9 +441,9 @@ export function createWeComAdapter(opts: WeComAdapterOptions): PlatformAdapter {
         const cmd = resolveQuickCommand(quickCommands, menuClick.triggerKey)
         if (cmd) {
           const event = buildMenuClickInboundEvent(opts.id, selfId, body, cmd, reqId)
-          if (event && (await gateInboundEvent(opts.id, event)) && active()) {
-            lastActivityAt = Date.now()
-            await context.emit(event)
+          if (event) {
+            await accept(event, context, active)
+            await answerCard({ status: "accepted", kind: "generic" })
           }
         }
         return
@@ -439,7 +454,10 @@ export function createWeComAdapter(opts: WeComAdapterOptions): PlatformAdapter {
         // `ConnectorCallbackEvent` carries no conversationRef (shared type),
         // so the reply window recorded above is recovered at send() time via
         // the `liveReqByChat` chat-level fallback.
-        await getBus().dispatchConnectorCallback(callback)
+        await handOverClick(callback, {
+          mayRetry: active,
+          onDecision: (decision) => void answerCard(decision),
+        })
       }
       return
     }
@@ -452,11 +470,10 @@ export function createWeComAdapter(opts: WeComAdapterOptions): PlatformAdapter {
    * The shared enrichment pass extracts document text from the decrypted
    * bytes. A failed attachment keeps its metadata but never its encrypted URL
    * as a usable resource; other attachments still resolve independently.
+   * `event.raw` is the message as WeCom sent it, with each attachment's key.
    */
-  async function resolveInboundMedia(
-    event: NormalizedInboundEvent,
-    body: WeComInboundMsgBody
-  ): Promise<void> {
+  async function resolveInboundMedia(event: NormalizedInboundEvent): Promise<void> {
+    const body = event.raw as WeComInboundMsgBody
     const refs = [body.quote, body].flatMap((content: Partial<WeComInboundMsgBody> | undefined) => {
       if (content?.msgtype === "image" && content.image)
         return [{ ...content.image, type: "image" }]
@@ -978,6 +995,7 @@ export function createWeComAdapter(opts: WeComAdapterOptions): PlatformAdapter {
     ctx = c
     removeAbortListener?.()
     stopCalled = false
+    getBus().registerInboundMediaEnricher(opts.id, resolveInboundMedia)
     healthState = "starting"
     // Honour the runtime's abort signal: abort tears the adapter down just
     // like stop() — reconnect loop halted, Rust-side handle closed.
@@ -1006,6 +1024,7 @@ export function createWeComAdapter(opts: WeComAdapterOptions): PlatformAdapter {
     removeAbortListener?.()
     removeAbortListener = undefined
     ctx = null
+    getBus().unregisterInboundMediaEnricher(opts.id)
     // Release the connection slot before the socket goes: once this adapter is
     // stopping, a probe for these credentials must open its own connection
     // rather than read a health value that is about to become "down".

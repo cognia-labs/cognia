@@ -4,7 +4,9 @@
  *   POST /cgi-bin/message/custom/send?access_token=<token>
  *     { touser, msgtype: "text", text: { content } }
  *
- * v1 sends text only; richer segments are flattened into the text body.
+ * Images, voice and video are uploaded and sent as themselves (`media.ts`);
+ * everything else becomes text. A file has no message type here, so only one
+ * the reader can open by its link is sent.
  */
 
 import type { OutboundRequest } from "@cognia/plugin-contract/types/connectors/outbound"
@@ -15,6 +17,11 @@ export type WechatCustomMessage =
   | { touser: string; msgtype: "image"; image: { media_id: string } }
   | { touser: string; msgtype: "voice"; voice: { media_id: string } }
   | { touser: string; msgtype: "video"; video: { media_id: string; thumb_media_id: string } }
+
+/** Whether whoever reads the message can open the attachment by its address. */
+export function hasPublicLink(segment: { url: string }): boolean {
+  return /^https?:\/\//i.test(segment.url)
+}
 
 export function buildWechatContent(segments: MessageSegment[]): string {
   const parts: string[] = []
@@ -33,7 +40,8 @@ export function buildWechatContent(segments: MessageSegment[]): string {
       case "video":
       case "voice":
       case "file":
-        parts.push(`[${seg.type}] ${seg.url}`)
+        if (!hasPublicLink(seg)) throw new Error(`WeChat OA has no text for a ${seg.type}`)
+        parts.push(`[${(seg.type === "file" && seg.name) || seg.type}] ${seg.url}`)
         break
       case "a2ui":
         parts.push(seg.plainTextMirror || "[interactive message]")

@@ -62,7 +62,9 @@ import {
   setTelegramWebhook,
   type TelegramWebhookEnvironment,
 } from "./webhook-registration"
-import { getBus, registerInboundAcceptanceHook } from "@/lib/connectors/bus"
+import { getBus } from "@/lib/connectors/bus"
+import { handOver } from "@/lib/connectors/adapters/_shared/hand-over"
+import { sentMessages } from "@/lib/connectors/adapters/_shared/sent-messages"
 import { gateInboundEvent } from "@/lib/connectors/at-gate"
 import { getAdapterInstance, updateAdapterInstance } from "@/lib/db/adapter-instances"
 import { appendAudit } from "@/lib/connectors/audit"
@@ -75,6 +77,8 @@ export interface TelegramAdapterOptions {
   botToken: () => Promise<string>
   /** Bot's own user id as a string (from getMe at startup). */
   selfId: string
+  /** Bot's own handle without `@` (from getMe at startup). */
+  selfUsername?: string
   /**
    * Host lookups behind the webhook URL (tunnel origin, deployment origin).
    * Injected so tests never touch the Tauri bridge.
@@ -579,13 +583,7 @@ export function createTelegramAdapter(opts: TelegramAdapterOptions): PlatformAda
         await enrich(event)
         return ctx.emit(event)
       }
-      await new Promise<void>((accept, reject) => {
-        registerInboundAcceptanceHook(event, {
-          onAccepted: accept,
-          afterAccepted: () => enrich(event),
-        })
-        void ctx.emit(event).then(accept, reject)
-      })
+      await handOver(ctx, event, { enrich })
     }
 
     let flushing = 0
@@ -753,7 +751,7 @@ export function createTelegramAdapter(opts: TelegramAdapterOptions): PlatformAda
       }
 
       // Regular message / edit → message event.
-      const event = parseTelegramUpdate(opts.id, opts.selfId, update)
+      const event = parseTelegramUpdate(opts.id, opts.selfId, update, opts.selfUsername)
       if (event) {
         lastActivityAt = Date.now()
         // An album arrives as N updates sharing a media_group_id. Buffer
@@ -829,7 +827,7 @@ export function createTelegramAdapter(opts: TelegramAdapterOptions): PlatformAda
   }
 
   async function send(req: OutboundRequest): Promise<OutboundResult> {
-    let platformMessageId: string | undefined
+    const sent: string[] = []
     // A reference that names no chat would serialize `chat_id: ""` and leave
     // the refusal to Telegram; refuse it here as the validation error it is.
     if (telegramChatIdOf(req.conversationRef as Record<string, unknown>) === undefined) {
@@ -843,7 +841,6 @@ export function createTelegramAdapter(opts: TelegramAdapterOptions): PlatformAda
       }
     }
 
-    let sentAnyCall = false
     try {
       const calls = await serializeOutboundAsync(req, opts.id)
       for (const call of calls) {
@@ -853,13 +850,12 @@ export function createTelegramAdapter(opts: TelegramAdapterOptions): PlatformAda
           call.upload
         )
         if (result.message_id === undefined) throw new TelegramUnconfirmedError(call.method)
-        sentAnyCall = true
         // Composite "chatId:messageId" (audited fix #1) — message-scoped
         // ops (delete / edit / reactions) receive only this one string
         // back from callers, and Telegram requires chat_id + message_id.
         // Same convention as the Discord adapter's "channelId:messageId".
         const sentChatId = result.chat_id ?? String(call.payload["chat_id"] ?? "")
-        platformMessageId = `${sentChatId}:${result.message_id}`
+        sent.push(`${sentChatId}:${result.message_id}`)
         // B2 — post-send ForceReply binding. The mapper signals which
         // A2UI surface + component asked for input; we couldn't know
         // the platform message_id until Telegram echoed it back. The
@@ -897,7 +893,7 @@ export function createTelegramAdapter(opts: TelegramAdapterOptions): PlatformAda
       }
       return {
         ok: true,
-        platformMessageId,
+        ...sentMessages(sent),
         ...(calls.some((call) => call.downgrades?.length)
           ? { downgrades: calls.flatMap((call) => call.downgrades ?? []) }
           : {}),
@@ -906,6 +902,7 @@ export function createTelegramAdapter(opts: TelegramAdapterOptions): PlatformAda
       if (err instanceof TelegramUnconfirmedError) {
         return {
           ok: false,
+          ...sentMessages(sent),
           error: { code: "delivery_unknown", message: err.message, retryable: false },
         }
       }
@@ -914,9 +911,10 @@ export function createTelegramAdapter(opts: TelegramAdapterOptions): PlatformAda
       // message/document (Telegram has no remote idempotency token). Escalate
       // directly to `delivery_unknown` for operator reconciliation, including
       // on HTTP 429 rate-limit responses.
-      if (sentAnyCall) {
+      if (sent.length > 0) {
         return {
           ok: false,
+          ...sentMessages(sent),
           error: {
             code: "delivery_unknown",
             message: `Telegram partial send failed after prior call succeeded: ${err instanceof Error ? err.message : String(err)}`,

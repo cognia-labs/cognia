@@ -6,6 +6,16 @@ describe("MentionAccumulator", () => {
     expect(acc.finalize()).toEqual({ selfMentioned: false, users: [] })
   })
 
+  it("takes the bot's own handle for the bot, whole and in any case (C07)", () => {
+    const acc = new MentionAccumulator("7", "@mybot")
+    acc.add("@mybot_dev")
+    acc.add("@other")
+    expect(acc.finalize().selfMentioned).toBe(false)
+    acc.add("@MyBot")
+    acc.add("7")
+    expect(acc.finalize()).toEqual({ selfMentioned: true, users: ["@mybot_dev", "@other", "7"] })
+  })
+
   it("dedupes user ids while preserving insertion order", () => {
     const acc = new MentionAccumulator("bot_1")
     acc.add("alice")

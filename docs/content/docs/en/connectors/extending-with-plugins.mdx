@@ -60,10 +60,11 @@ import type { PlatformAdapter } from "@cognia/plugin-contract/types/connectors"
 import type { PluginAdapterContext } from "@/lib/connectors/plugin-api/adapters-bridge"
 
 export function createMastodonAdapter(ctx: PluginAdapterContext): PlatformAdapter {
-  const { connectorDef } = ctx
+  // `adapterId` is the connection being built: one connector can have several.
+  const { adapterId, connectorDef } = ctx
 
   return {
-    id: `mastodon_${crypto.randomUUID()}`,
+    id: adapterId,
     meta: {
       type: connectorDef.type,
       displayName: "Mastodon",

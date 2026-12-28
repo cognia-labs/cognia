@@ -29,6 +29,7 @@ import {
   type DiscordModalPayload,
 } from "./a2ui-mapper"
 import { resolveCallbackBinding } from "@/lib/connectors/adapters/_shared/a2ui-mapper"
+import { sentMessages } from "@/lib/connectors/adapters/_shared/sent-messages"
 import {
   parseDiscordDispatch,
   parseDiscordInteraction,
@@ -378,6 +379,10 @@ export function createDiscordAdapter(opts: DiscordAdapterOptions): PlatformAdapt
         selfId,
         signal,
         emit: emitInbound,
+        onWaiting: (waiting) => {
+          if (waiting) setHealth("degraded", "Discord interaction was not accepted, trying again")
+          else setHealth("running")
+        },
       })
       setHealth("running")
       return
@@ -566,7 +571,7 @@ export function createDiscordAdapter(opts: DiscordAdapterOptions): PlatformAdapt
       (s) => s.type !== "voice" && s.type !== "image" && s.type !== "file" && s.type !== "video"
     )
 
-    let platformMessageId: string | undefined
+    const sent: string[] = []
     // Platform idempotency (ADR-0009): every message-create of this job —
     // voice lane, media lane and each REST chunk — carries a deterministic
     // `nonce` derived from the job's idempotencyKey, so a retry after a lost
@@ -588,7 +593,7 @@ export function createDiscordAdapter(opts: DiscordAdapterOptions): PlatformAdapt
           replyToMessageId,
           nonce: idempotencyKey ? discordNonce(idempotencyKey, `voice:${voiceIndex}`) : undefined,
         })
-        platformMessageId = `${channelId}:${confirmedMessageId({ id: result.messageId })}`
+        sent.push(`${channelId}:${confirmedMessageId({ id: result.messageId })}`)
       }
 
       if (mediaSegments.length > 0) {
@@ -602,7 +607,7 @@ export function createDiscordAdapter(opts: DiscordAdapterOptions): PlatformAdapt
           replyToMessageId: otherSegments.length === 0 ? replyToMessageId : undefined,
           nonce: idempotencyKey ? discordNonce(idempotencyKey, "media") : undefined,
         })
-        platformMessageId = `${channelId}:${confirmedMessageId({ id })}`
+        sent.push(`${channelId}:${confirmedMessageId({ id })}`)
       }
 
       for (const call of calls) {
@@ -611,18 +616,18 @@ export function createDiscordAdapter(opts: DiscordAdapterOptions): PlatformAdapt
           call.url.replace(DISCORD_API_BASE, ""),
           call.payload
         )
-        platformMessageId = `${channelId}:${confirmedMessageId(created)}`
+        sent.push(`${channelId}:${confirmedMessageId(created)}`)
       }
       return {
         ok: true,
-        platformMessageId,
+        ...sentMessages(sent),
         ...(calls.some((call) => call.downgrades?.length)
           ? { downgrades: calls.flatMap((call) => call.downgrades ?? []) }
           : {}),
       }
     } catch (err) {
       // The last confirmed message, when an earlier one of this request arrived.
-      return { ok: false, platformMessageId, error: toOutboundError(err) }
+      return { ok: false, ...sentMessages(sent), error: toOutboundError(err) }
     }
   }
 

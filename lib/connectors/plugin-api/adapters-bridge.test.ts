@@ -434,6 +434,28 @@ describe("connectors-bridge python backend", () => {
     expect(emit).toHaveBeenCalledTimes(1)
   })
 
+  it("refuses a second connection of a python connector instead of mixing the two (D07)", async () => {
+    const stop = jest.fn().mockResolvedValue(undefined)
+    stubProxy({ stop })
+    await registerPluginAdapters("py.connector", pythonManifest(), {})
+    const build = async (id: string) => (await buildPluginAdapter({ id, type: "mastodon" }))!
+    const [first, second] = [await build("row-1"), await build("row-2")]
+    expect([first.id, second.id]).toEqual(["row-1", "row-2"])
+    const ctx = (adapterId: string) => ({ adapterId, emit: jest.fn() }) as never
+
+    await first.start(ctx("row-1"))
+    await expect(second.start(ctx("row-2"))).rejects.toThrow("one connection at a time")
+    expect(second.health()).toMatchObject({ state: "down" })
+    await second.stop()
+    expect(stop).not.toHaveBeenCalled()
+    expect(first.health().state).toBe("running")
+
+    await first.stop()
+    await second.start(ctx("row-2"))
+    expect(second.health().state).toBe("running")
+    await second.stop()
+  })
+
   it("surfaces a failed python start to the supervisor rather than swallowing it", async () => {
     stubProxy({ start: jest.fn().mockRejectedValue(new Error("python boom")) })
     await registerPluginAdapters("py.connector", pythonManifest(), {})

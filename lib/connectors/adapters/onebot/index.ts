@@ -67,6 +67,9 @@ import {
   type OneBotTransport,
 } from "./transport"
 import { enrichOneBotInboundMedia } from "./inbound-media"
+import { createArrivalOrder, handOver } from "@/lib/connectors/adapters/_shared/hand-over"
+import { sentMessages } from "@/lib/connectors/adapters/_shared/sent-messages"
+import { getBus } from "@/lib/connectors/bus"
 import { gateInboundEvent } from "@/lib/connectors/at-gate"
 
 // ---------------------------------------------------------------------------
@@ -113,6 +116,14 @@ const ONEBOT_CONFIG_SCHEMA = {
 // ---------------------------------------------------------------------------
 // Factory
 // ---------------------------------------------------------------------------
+
+/** Which chat a raw event belongs to, before anything is parsed. */
+function chatOfRawEvent(rawEvent: unknown): string {
+  const { group_id, guild_id, channel_id, user_id } = (rawEvent ?? {}) as Record<string, unknown>
+  return group_id !== undefined || channel_id !== undefined
+    ? ["group", guild_id, channel_id, group_id].join(":")
+    : `user:${String(user_id)}`
+}
 
 export function createOneBotAdapter(opts: OneBotAdapterOptions): PlatformAdapter {
   let healthState: AdapterHealthState = "starting"
@@ -362,6 +373,24 @@ export function createOneBotAdapter(opts: OneBotAdapterOptions): PlatformAdapter
     healthState = "starting"
     healthReason = undefined
 
+    // Download what the parser could only reference, so a picture sent into
+    // the group reaches the model as an image rather than as the text
+    // `[image: …]`. Only the address the transport is ACTUALLY dialling widens
+    // the download floor — `useForwardWs`, the same condition the transport
+    // picked itself. A `forwardWsUrl` left on the config after a switch back to
+    // reverse-ws is not a host anything is talking to, and trusting it would
+    // keep the LAN exception open with no connection behind it.
+    const enrichMedia = (event: NormalizedInboundEvent) =>
+      enrichOneBotInboundMedia(event, {
+        ...(currentVariant === "v12"
+          ? { transport, supportedActions: getSupportedV12Actions }
+          : {}),
+        ...(useForwardWs ? { forwardWsUrl: opts.forwardWsUrl } : {}),
+      })
+    getBus().registerInboundMediaEnricher(opts.id, enrichMedia)
+    // The implementation pushes each message once and does not wait for us.
+    const inOrder = createArrivalOrder()
+
     // The transport owns the socket lifecycle and the RPC response channel.
     // Kick a `get_version_info` probe on every open so reconnects update
     // implMetadata if the user upgraded their upstream (NapCat → Lagrange swap,
@@ -423,38 +452,30 @@ export function createOneBotAdapter(opts: OneBotAdapterOptions): PlatformAdapter
         // reply snippet (`get_msg`) before the synchronous parse so the mapper
         // renders the real bodies. Best-effort; leaves the raw event unchanged
         // on failure.
-        const enriched = await resolveReplySnippet(
-          await resolveForwardContent(rawEvent, transport),
-          transport
-        )
-        const result = parseOneBotEvent(opts.id, enriched)
-        if (!active() || result === null) return
-
-        // Cache the detected variant
-        currentVariant = result.variant
-
-        if (result.parsed !== null) {
+        const read = async () => {
+          const enriched = await resolveReplySnippet(
+            await resolveForwardContent(rawEvent, transport),
+            transport
+          )
+          const result = parseOneBotEvent(opts.id, enriched)
+          if (!active() || result === null) return null
+          // Cache the detected variant
+          currentVariant = result.variant
           // im-refactored-crayon — at-strategy + chat allow/blocklist gate.
-          if (!(await gateInboundEvent(opts.id, result.parsed))) return
-          lastActivityAt = Date.now()
-          // Download what the parser could only reference, so a picture sent
-          // into the group reaches the model as an image rather than as the
-          // text `[image: …]`. After the gate: a message that is going to be
-          // dropped costs no downloads.
-          // Only the address the transport is ACTUALLY dialling widens the
-          // download floor — `useForwardWs`, the same condition the transport
-          // picked itself. A `forwardWsUrl` left on the config after a switch
-          // back to reverse-ws is not a host anything is talking to, and
-          // trusting it would keep the LAN exception open with no connection
-          // behind it.
-          await enrichOneBotInboundMedia(result.parsed, {
-            ...(result.variant === "v12"
-              ? { transport, supportedActions: getSupportedV12Actions }
-              : {}),
-            ...(useForwardWs ? { forwardWsUrl: opts.forwardWsUrl } : {}),
-          })
-          if (active()) await ctx.emit(result.parsed)
+          return result.parsed && (await gateInboundEvent(opts.id, result.parsed))
+            ? result.parsed
+            : null
         }
+        await inOrder(chatOfRawEvent(rawEvent), read(), async (event) => {
+          if (!event || !active()) return
+          lastActivityAt = Date.now()
+          await handOver(ctx, event, { enrich: enrichMedia, mayRetry: active })
+        }).catch((error) => {
+          if (active())
+            ctx.logger.warn("onebot: inbound message not accepted", {
+              reason: error instanceof Error ? error.message : String(error),
+            })
+        })
       },
     })
   }
@@ -462,6 +483,7 @@ export function createOneBotAdapter(opts: OneBotAdapterOptions): PlatformAdapter
   async function stop(): Promise<void> {
     stopCalled = true
     lifecycle += 1
+    getBus().unregisterInboundMediaEnricher(opts.id)
     await transport.stop()
     clearVariantCache(opts.id)
     currentVariant = null
@@ -532,27 +554,27 @@ export function createOneBotAdapter(opts: OneBotAdapterOptions): PlatformAdapter
       }
     }
 
-    let platformMessageId: string | undefined
+    const sent: string[] = []
 
     try {
       for (const call of calls) {
         const resp = await transport.send(call)
-        platformMessageId = oneBotMessageId(resp, call.action)
+        sent.push(oneBotMessageId(resp, call.action))
       }
       // Health contract: lastActivityAt = last successful inbound OR outbound.
       lastActivityAt = Date.now()
-      return { ok: true, platformMessageId }
+      return { ok: true, ...sentMessages(sent) }
     } catch (err) {
-      return failedSend(err, platformMessageId)
+      return failedSend(err, sent)
     }
   }
 
-  function failedSend(err: unknown, platformMessageId?: string): OutboundResult {
+  function failedSend(err: unknown, sent: string[] = []): OutboundResult {
     // Retrying a partially delivered request would duplicate earlier messages.
-    const uncertain = platformMessageId !== undefined
+    const uncertain = sent.length > 0
     return {
       ok: false,
-      ...(platformMessageId ? { platformMessageId } : {}),
+      ...sentMessages(sent),
       error: {
         code: uncertain
           ? "delivery_unknown"

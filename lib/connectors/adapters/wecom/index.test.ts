@@ -3,6 +3,7 @@ import { createWeComAdapter, type WeComAdapterOptions } from "./index"
 import { buildWeComTemplateCard } from "./a2ui-mapper"
 import type { AdapterContext } from "@cognia/plugin-contract/types/connectors/adapter"
 import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
+import type { ConnectorCallbackDecision } from "@cognia/plugin-contract/types/connectors/interaction"
 import type { WeComConversationRef } from "./parse"
 
 // ── mock the generic WS bridge ────────────────────────────────────────────
@@ -20,9 +21,27 @@ const mockGate = jest.fn(async (..._a: unknown[]) => true)
 jest.mock("@/lib/connectors/at-gate", () => ({
   gateInboundEvent: (...a: Parameters<typeof mockGate>) => mockGate(...a),
 }))
-const mockDispatch = jest.fn(async (..._a: unknown[]) => undefined)
+type CallbackOptions = { onDecision?: (decision: ConnectorCallbackDecision) => void }
+const mockDispatch = jest.fn(
+  async (_callback: unknown, options?: CallbackOptions): Promise<"terminal" | "retry"> => {
+    options?.onDecision?.({ status: "accepted", kind: "generic" })
+    return "terminal"
+  }
+)
+type MediaHooks = { onAccepted: () => void; afterAccepted: () => Promise<void> }
+const mockMediaHooks = new WeakMap<NormalizedInboundEvent, MediaHooks>()
+const mockEnrichers = new Map<string, (event: NormalizedInboundEvent) => Promise<void>>()
 jest.mock("@/lib/connectors/bus", () => ({
-  getBus: () => ({ dispatchConnectorCallback: mockDispatch }),
+  getBus: () => ({
+    dispatchConnectorCallback: mockDispatch,
+    registerInboundMediaEnricher: (
+      id: string,
+      enrich: (event: NormalizedInboundEvent) => Promise<void>
+    ) => mockEnrichers.set(id, enrich),
+    unregisterInboundMediaEnricher: (id: string) => mockEnrichers.delete(id),
+  }),
+  registerInboundAcceptanceHook: (event: NormalizedInboundEvent, hooks: MediaHooks) =>
+    mockMediaHooks.set(event, hooks),
 }))
 
 // ── observe the live-connection registration ───────────────────────────────
@@ -98,8 +117,16 @@ const tick = (): Promise<unknown> =>
   fakeClock ? jest.advanceTimersByTimeAsync(0) : new Promise((r) => setTimeout(r, 0))
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
-/** Typed emit mock so `emit.mock.calls[0][0]` narrows to the event. */
-const makeEmit = () => jest.fn(async (_e: NormalizedInboundEvent) => undefined)
+/**
+ * Typed emit mock so `emit.mock.calls[0][0]` narrows to the event. Like the bus,
+ * it takes the event in first and has its media made ready after.
+ */
+const makeEmit = () =>
+  jest.fn(async (event: NormalizedInboundEvent): Promise<void> => {
+    const hooks = mockMediaHooks.get(event)
+    hooks?.onAccepted()
+    await hooks?.afterAccepted()
+  })
 
 function makeCtx(emit: jest.Mock, signal?: AbortSignal): AdapterContext {
   return {
@@ -540,6 +567,8 @@ describe("createWeComAdapter — inbound", () => {
       })
     )
     await ready
+    // The message itself is in before its picture is; only the download is late.
+    expect(oldEmit).toHaveBeenCalledTimes(1)
     await adapter.stop()
     const before = sentFrames().length
     mockWsOpen.mockResolvedValue("h2")
@@ -564,7 +593,7 @@ describe("createWeComAdapter — inbound", () => {
     oldController.abort()
     await tick()
     try {
-      expect(oldEmit).not.toHaveBeenCalled()
+      expect(oldEmit).toHaveBeenCalledTimes(1)
       expect(nextEmit).not.toHaveBeenCalled()
       expect(adapter.health().state).toBe("running")
       expect(mockWsClose).not.toHaveBeenCalledWith("h2")
@@ -613,6 +642,50 @@ describe("createWeComAdapter — inbound", () => {
     expect(ev.plainText).toBe("hello bot")
     expect((ev.conversationRef as WeComConversationRef).reqId).toBe("r-live")
     await adapter.stop()
+  })
+
+  it("takes a picture in before the text sent after it, and its download holds nobody up (C08)", async () => {
+    const emit = makeEmit()
+    const { adapter, bus } = await startSubscribed(emit)
+    try {
+      let finish!: (bytes: Uint8Array) => void
+      mockDecryptMedia.mockReturnValue(
+        new Promise<Uint8Array>((resolve) => {
+          finish = resolve
+        })
+      )
+      // The gate answers for the picture last.
+      let admit!: (allowed: boolean) => void
+      mockGate.mockImplementationOnce(
+        () =>
+          new Promise<boolean>((resolve) => {
+            admit = resolve
+          })
+      )
+      const picture = {
+        msgtype: "image",
+        text: undefined,
+        image: { url: "https://cdn/photo", aeskey: "k" },
+      }
+      bus.trigger("connectors://ws/h1/message", msgFrame("photo", "", picture))
+      bus.trigger("connectors://ws/h1/message", msgFrame("text", "what is this?"))
+      bus.trigger("connectors://ws/h1/message", msgFrame("other", "hi", { chatid: "c2" }))
+      await tick()
+      const seen = () => emit.mock.calls.map(([event]) => event.messageId)
+      expect(seen()).toEqual(["m-other"])
+      admit(true)
+      await tick()
+      expect(seen()).toEqual(["m-other", "m-photo", "m-text"])
+      expect(emit.mock.calls[1][0].segments[0]).toMatchObject({ url: "https://cdn/photo" })
+      finish(Uint8Array.from([0xff, 0xd8, 0xff, 0xe0]))
+      await tick()
+      expect(emit.mock.calls[1][0].segments[0]).toMatchObject({ mimeType: "image/jpeg" })
+      // A restart makes a picture ready the same way.
+      expect(mockEnrichers.has("wc1")).toBe(true)
+    } finally {
+      await adapter.stop()
+    }
+    expect(mockEnrichers.has("wc1")).toBe(false)
   })
 
   it("does not emit when the gate denies", async () => {
@@ -1213,6 +1286,36 @@ describe("createWeComAdapter — events", () => {
     })
     // Ack card update frame fired within the handler.
     expect(sentFrames().some((f) => f.cmd === "aibot_respond_update_msg")).toBe(true)
+    await adapter.stop()
+  })
+
+  it("asks again about a click that could not be recorded, and marks the card only then (C11)", async () => {
+    const { adapter, bus } = await startSubscribed(makeEmit())
+    mockWsSend.mockClear()
+    mockDispatch.mockClear()
+    mockDispatch.mockImplementationOnce(async () => "retry")
+    bus.trigger("connectors://ws/h1/message", cardEventFrame("rc", "a2ui:s1:b1:go"))
+    await tick()
+    expect(mockDispatch).toHaveBeenCalledTimes(1)
+    expect(sentFrames().some((f) => f.cmd === "aibot_respond_update_msg")).toBe(false)
+
+    await sleep(300)
+    expect(mockDispatch).toHaveBeenCalledTimes(2)
+    expect(mockDispatch.mock.calls[1][0]).toEqual(mockDispatch.mock.calls[0][0])
+    expect(sentFrames().filter((f) => f.cmd === "aibot_respond_update_msg")).toHaveLength(1)
+    await adapter.stop()
+  })
+
+  it("leaves the card as it is when the click was refused", async () => {
+    const { adapter, bus } = await startSubscribed(makeEmit())
+    mockWsSend.mockClear()
+    mockDispatch.mockImplementationOnce(async (_callback, options) => {
+      options?.onDecision?.({ status: "denied", reason: "actor_forbidden" })
+      return "terminal"
+    })
+    bus.trigger("connectors://ws/h1/message", cardEventFrame("rc", "a2ui:s1:b1:go"))
+    await tick()
+    expect(sentFrames().some((f) => f.cmd === "aibot_respond_update_msg")).toBe(false)
     await adapter.stop()
   })
 

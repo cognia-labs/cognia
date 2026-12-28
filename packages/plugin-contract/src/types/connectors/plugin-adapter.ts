@@ -4,6 +4,11 @@ import type { PlatformAdapter } from "./adapter"
 /** Stable host context supplied to a TypeScript connector contribution. */
 export interface PluginAdapterContext {
   pluginId: string
+  /**
+   * The connection the adapter is built for: one per configured row, several
+   * per connector. Use it as the adapter's `id`.
+   */
+  adapterId: string
   connectorDef: PluginConnectorDef
 }
 

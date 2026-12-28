@@ -91,7 +91,7 @@ export async function buildAdapterFromRow(
  * Instantiate a Telegram PlatformAdapter from a persisted AdapterInstanceRow.
  *
  * Reads the bot token from the keyring and calls getMe to fetch the bot's
- * own user id (selfId), then delegates to createTelegramAdapter.
+ * own user id (selfId) and handle, then delegates to createTelegramAdapter.
  */
 export async function buildTelegramAdapter(row: AdapterInstanceRow): Promise<PlatformAdapter> {
   const transport = row.transportMode === "webhook" ? "webhook" : "longpoll"
@@ -101,14 +101,19 @@ export async function buildTelegramAdapter(row: AdapterInstanceRow): Promise<Pla
   const token = tokenRaw ?? ""
 
   let selfId = ""
+  let selfUsername: string | undefined
   try {
     const resp = await connectorsHttpRequest({
       url: `https://api.telegram.org/bot${token}/getMe`,
       method: "GET",
     })
-    const parsed = JSON.parse(resp.body) as { ok: boolean; result?: { id?: number } }
+    const parsed = JSON.parse(resp.body) as {
+      ok: boolean
+      result?: { id?: number; username?: string }
+    }
     if (parsed.ok && parsed.result?.id !== undefined) {
       selfId = String(parsed.result.id)
+      selfUsername = parsed.result.username
     }
   } catch {
     // Non-fatal: selfId will be empty string; adapter still starts but may
@@ -122,6 +127,7 @@ export async function buildTelegramAdapter(row: AdapterInstanceRow): Promise<Pla
     transport,
     botToken: () => connectorsKeyringGet(row.id, "botToken").then((t) => t ?? ""),
     selfId,
+    selfUsername,
   })
 }
 

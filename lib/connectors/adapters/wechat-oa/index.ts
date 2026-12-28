@@ -345,7 +345,9 @@ export function createWechatOaAdapter(opts: WechatOaAdapterOptions): PlatformAda
         if (messages.length > 1) await options?.onPartDelivered?.({})
       }
       const downgrades = req.segments
-        .filter((segment) => ["mention", "location", "poll", "reply"].includes(segment.type))
+        .filter((segment) =>
+          ["mention", "location", "poll", "reply", "file"].includes(segment.type)
+        )
         .map((segment) => ({
           from: segment.type,
           to: "text" as const,

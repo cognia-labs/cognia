@@ -59,7 +59,8 @@ import { startSocketMode } from "./transport-socket-mode"
 import { startSlackWebhookTransport } from "./transport-webhook"
 import { parseConversationKey } from "@cognia/plugin-contract/types/connectors/event"
 import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
-import { getBus, registerInboundAcceptanceHook } from "@/lib/connectors/bus"
+import { getBus } from "@/lib/connectors/bus"
+import { handOver } from "@/lib/connectors/adapters/_shared/hand-over"
 import { gateInboundEvent } from "@/lib/connectors/at-gate"
 
 export interface SlackAdapterOptions {
@@ -425,15 +426,9 @@ export function createSlackAdapter(opts: SlackAdapterOptions): PlatformAdapter {
       }
       // Both generators ACK on resumption. Release them at durable commit
       // (including dedup), leaving downloads in the bus's per-chat FIFO.
-      await new Promise<void>((accept, reject) => {
-        registerInboundAcceptanceHook(event, {
-          onAccepted: accept,
-          afterAccepted: () => enrich(event),
-        })
-        // Failed admission leaves this delivery unacknowledged.
-        // The bus audits and recovers failures after acceptance separately.
-        void ctx.emit(event).then(accept, reject)
-      })
+      // Failed admission leaves this delivery unacknowledged; the bus audits and
+      // recovers failures after acceptance separately.
+      await handOver(ctx, event, { enrich })
     }
 
     // Send the admission decision back into the generator for this envelope.

@@ -685,6 +685,7 @@
       "inbound_runtime_restarted": "Cognia restarted while this message was being handled",
       "lark_follow_up_control_failed": "The follow-up setting could not be changed in Feishu",
       "paused_by_operator": "Paused by a person",
+      "pending_limit_exceeded": "Too many requests were waiting in this conversation",
       "recovery_execution_drift": "The agent or its settings changed after the run stopped",
       "recovery_gateway_ticket_remint_failed": "Model access for this run could not be renewed",
       "route_handler_failed": "The message could not be handed to its agent",

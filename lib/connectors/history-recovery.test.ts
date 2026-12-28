@@ -4,6 +4,13 @@ import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { getDb } from "@/lib/db/schema"
 import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 import type { PlatformAdapter } from "@cognia/plugin-contract/types/connectors/adapter"
+import {
+  ensureConnectorInboundJob,
+  markConnectorInboundJobHistoryOnly,
+} from "@/lib/db/connector-inbound-jobs"
+import type { AdapterInstanceRow } from "@/lib/db/connector-types"
+import { admitConversationEvent } from "./conversation-admission"
+import { parseControlCommand } from "./commands/parse"
 import { recoverActiveConversationHistory } from "./history-recovery"
 
 jest.mock("./runtime", () => ({
@@ -45,6 +52,30 @@ function event(
     timestamp,
     raw: {},
   } satisfies NormalizedInboundEvent
+}
+
+const ADAPTER = {
+  id: "lk-1",
+  type: "lark",
+  inboundActivationPolicy: "mention_activates",
+  deliveryReadiness: "all_messages_verified",
+  activationTtlMs: 90_000,
+  settings: {},
+} as unknown as AdapterInstanceRow
+
+/** Takes a message as the bus does: commands pass, the rest is admission's to say. */
+const admitting = (dispatched: string[]) => async (value: NormalizedInboundEvent) => {
+  const { job } = await ensureConnectorInboundJob(value, "queue")
+  const admission =
+    parseControlCommand(value.plainText).kind === "not-a-command"
+      ? await admitConversationEvent(value, ADAPTER, { now: value.timestamp, override: null })
+      : { allowed: true as const }
+  if (!admission.allowed) {
+    await markConnectorInboundJobHistoryOnly(job.id, admission.reason!)
+    return "skipped" as const
+  }
+  dispatched.push(value.messageId)
+  return "executed" as const
 }
 
 describe("active conversation history recovery", () => {
@@ -193,11 +224,16 @@ describe("active conversation history recovery", () => {
             fetchHistoryPage,
           } as unknown as PlatformAdapter,
         ],
+        // The topic stays shut for what came after it closed.
         dispatchBackfilledInbound: async (value) => {
-          dispatched.push(value.messageId)
+          if (value.messageId === "before-expiry") {
+            dispatched.push(value.messageId)
+            return "executed"
+          }
+          return admitting(dispatched)(value)
         },
       },
-      { now: 120_000, catchupMs: 30_000, executionLimit: 1 }
+      { now: 120_000, catchupMs: 30_000, executionLimit: 2 }
     )
 
     expect(dispatched).toEqual(["old-goal-stop", "before-expiry", "after-expiry-silent"])
@@ -327,6 +363,56 @@ describe("active conversation history recovery", () => {
     })
   })
 
+  it.each([1, 3])(
+    "keeps a topic open for what follows a message that renewed it, over %s page(s) (C04)",
+    async (perPage) => {
+      const key = TARGET.address.conversationKey
+      await getDb().connectorConversationStates.update(key, { expiresAt: 100_000 })
+      const missed = [
+        event("renews", 95_000),
+        event("within-renewed", 105_000),
+        event("also-within", 106_000),
+        event("too-late", 197_000),
+        {
+          ...event("wakes-again", 198_000),
+          mentions: { selfMentioned: true, users: [] },
+        },
+        event("follows-the-wake", 199_000),
+      ]
+      let page = 0
+      const fetchHistoryPage = async () => {
+        const events = missed.slice(page * perPage, ++page * perPage)
+        return {
+          events,
+          ...(page * perPage < missed.length
+            ? { nextCursor: { kind: "timestamp", pageToken: String(page) } }
+            : {}),
+        }
+      }
+      const dispatched: string[] = []
+      const result = await recoverActiveConversationHistory(
+        {
+          listAdapters: () => [{ id: "lk-1", fetchHistoryPage } as unknown as PlatformAdapter],
+          dispatchBackfilledInbound: admitting(dispatched),
+        },
+        { now: 200_000 }
+      )
+      expect(dispatched).toEqual([
+        "renews",
+        "within-renewed",
+        "also-within",
+        "wakes-again",
+        "follows-the-wake",
+      ])
+      expect(result).toEqual({ conversations: 1, executed: 5, historyOnly: 1 })
+      expect(await getDb().connectorConversationStates.get(key)).toMatchObject({
+        activationStatus: "active",
+        expiresAt: 199_000 + 90_000,
+        recoveryCursor: { afterTimestamp: 199_000 },
+      })
+    }
+  )
+
   it("ADV10: still fetches and executes post-expiry safety commands when recoveryCursor already reached expiresAt", async () => {
     await getDb().connectorConversationStates.update(TARGET.address.conversationKey, {
       expiresAt: 100_000,
@@ -343,10 +429,7 @@ describe("active conversation history recovery", () => {
     const result = await recoverActiveConversationHistory(
       {
         listAdapters: () => [{ id: "lk-1", fetchHistoryPage } as unknown as PlatformAdapter],
-        dispatchBackfilledInbound: async (value) => {
-          dispatched.push(value.messageId)
-          return "executed"
-        },
+        dispatchBackfilledInbound: admitting(dispatched),
       },
       { now: 120_000, catchupMs: 30_000, executionLimit: 10 }
     )
