@@ -653,7 +653,7 @@ function ResponsibilityCard({
             {item.kind === "sla_overdue" ? (
               <OverdueBy dueAt={item.dueAt} />
             ) : subtitle ? (
-              <p className="truncate text-xs text-muted-foreground">{subtitle}</p>
+              <p className="line-clamp-3 text-xs break-words text-muted-foreground">{subtitle}</p>
             ) : null}
             {blocked?.kind === "scheduled_task" && blocked.error ? (
               <p className="line-clamp-2 text-xs text-muted-foreground">{blocked.error}</p>

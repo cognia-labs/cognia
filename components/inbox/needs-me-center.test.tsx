@@ -612,7 +612,10 @@ describe("blocked work (N02)", () => {
         },
       }),
     ])
-    expect(screen.getAllByText(/The workflow File a ticket did not get message/)[0]).toBeVisible()
+    const reason = screen.getAllByText(/The workflow File a ticket did not get message/)[0]
+    expect(reason).toBeVisible()
+    // One line on a phone hides why.
+    expect(reason).not.toHaveClass("truncate")
     expect(screen.getByRole("button", { name: "Don't start" })).toBeVisible()
     expect(screen.queryByRole("button", { name: "Abandon" })).toBeNull()
   })
