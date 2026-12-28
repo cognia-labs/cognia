@@ -22,7 +22,7 @@ import { useInboxWriteReadiness } from "@/lib/connectors/inbox-writes/use-inbox-
 import { transport } from "@/lib/tauri/transport-instance"
 import { useLiveQuery } from "dexie-react-hooks"
 import { useActiveDatabaseEpoch } from "@/hooks/db/use-active-database-epoch"
-import { getDb } from "@/lib/db/schema"
+import { conversationInboundJobs } from "@/lib/db/connector-inbound-jobs"
 
 const NO_RECOVERY_JOBS: InboundRecoveryJob[] = []
 
@@ -60,11 +60,7 @@ export function useInboundRecoveryJobs(conversationKey = ""): InboundRecoveryJob
         })
       return { epoch: dbEpoch, conversationKey, rows: jobs, remote }
     }
-    const rows = await getDb()
-      .connectorInboundJobs.where("conversationKey")
-      .equals(conversationKey)
-      .filter((job) => job.status === "recovery_required")
-      .toArray()
+    const rows = await conversationInboundJobs(conversationKey, "recovery_required").toArray()
     return { epoch: dbEpoch, conversationKey, rows: rows.map(toInboundRecoveryJob) }
   }, [conversationKey, dbEpoch, remote, revision, canRead])
   return canRead &&

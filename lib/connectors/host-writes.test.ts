@@ -142,9 +142,6 @@ jest.mock("@/lib/db/schema", () => ({
       where: () => ({
         equals: (key: string) => ({
           toArray: async () => (key === "recovery_required" ? [mockJob] : []),
-          filter: (predicate: (job: unknown) => boolean) => ({
-            toArray: async () => (key === "room" && predicate(mockJob) ? [mockJob] : []),
-          }),
         }),
       }),
     },
@@ -152,6 +149,9 @@ jest.mock("@/lib/db/schema", () => ({
 }))
 const mockDismiss = jest.fn(async (..._args: unknown[]) => true)
 jest.mock("@/lib/db/connector-inbound-jobs", () => ({
+  conversationInboundJobs: (key: string, status: string) => ({
+    toArray: async () => (key === "room" && status === "recovery_required" ? [mockJob] : []),
+  }),
   retryConnectorInboundJobFromStart: (...args: unknown[]) => mockRetry(...(args as [])),
   dismissConnectorInboundJobRecovery: (...args: unknown[]) => mockDismiss(...args),
 }))

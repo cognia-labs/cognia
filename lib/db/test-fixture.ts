@@ -1,6 +1,6 @@
 import "@/lib/db/sqlite-indexeddb/auto"
 
-import Dexie from "dexie"
+import Dexie, { type DBCoreTable, type Table } from "dexie"
 import { getActiveSqliteIdbFactory, SqliteIDBTransaction } from "@/lib/db/sqlite-indexeddb"
 import { deletePluginDatabasesForMain } from "./plugin-databases"
 import {
@@ -305,6 +305,50 @@ export function setupDbTestFixture(options: DbTestFixtureOptions = {}): DbTestFi
   beforeAll(fixture.initialize)
   afterAll(fixture.dispose)
   return fixture.restore
+}
+
+/**
+ * How many of `table`'s rows `run` took out of storage. A query that filters in
+ * memory counts every row it looked at, so a test can pin that a lookup stays
+ * the same size as history grows. Keys alone do not count.
+ */
+export async function countRowsRead<T, K>(table: Table<T, K>, run: () => unknown): Promise<number> {
+  // `db.sessions` and `db.table("sessions")` are separate objects over one store.
+  const targets = [table, getDb().table(table.name)] as unknown as { core: DBCoreTable }[]
+  const { core } = targets[0]
+  let rows = 0
+  const present = <T>(values: T[]): T[] => {
+    rows += values.filter((value) => value !== undefined).length
+    return values
+  }
+  const counted: DBCoreTable = {
+    ...core,
+    get: (request) => core.get(request).then((row) => present([row])[0]),
+    getMany: (request) => core.getMany(request).then(present),
+    query: (request) =>
+      core.query(request).then((response) => {
+        if (request.values) present(response.result)
+        return response
+      }),
+    openCursor: (request) =>
+      core.openCursor(request).then((cursor) => {
+        if (!cursor || !request.values) return cursor
+        const start = cursor.start.bind(cursor)
+        cursor.start = (onNext) =>
+          start(() => {
+            rows++
+            onNext()
+          })
+        return cursor
+      }),
+  }
+  for (const target of targets) target.core = counted
+  try {
+    await run()
+  } finally {
+    for (const target of targets) target.core = core
+  }
+  return rows
 }
 
 /** Full database isolation for suites that exercise generated keys or account selection. */

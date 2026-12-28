@@ -59,7 +59,10 @@ import {
   closeConnectorConversation,
   getConnectorConversationState,
 } from "@/lib/db/connector-conversation-state"
-import { countPendingConnectorInboundJobs } from "@/lib/db/connector-inbound-jobs"
+import {
+  conversationInboundJobs,
+  countPendingConnectorInboundJobs,
+} from "@/lib/db/connector-inbound-jobs"
 import { updateAdapterInstance } from "@/lib/db/adapter-instances"
 import { getSettings } from "@/lib/db/settings"
 import { isRoutingPlaceholderModel } from "@cognia/provider-routing/alias-resolver"
@@ -183,11 +186,7 @@ async function loadAgentTopicStatus(
   const [queueDepth, bindings, recoveryCount] = await Promise.all([
     countPendingConnectorInboundJobs(conversationKey),
     db.executionRunBindings.where("conversationKey").equals(conversationKey).toArray(),
-    db.connectorInboundJobs
-      .where("conversationKey")
-      .equals(conversationKey)
-      .filter((job) => job.status === "recovery_required")
-      .count(),
+    conversationInboundJobs(conversationKey, "recovery_required").count(),
   ])
   const activeBinding = bindings.find(
     (binding) => binding.status === "active" || binding.status === "degraded"

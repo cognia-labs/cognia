@@ -450,7 +450,7 @@ export const LEGACY_COGNIA_DB_NAME = "cognia-claude"
 /** Bump when CURRENT_SCHEMA changes. IndexedDB only runs an upgrade when this
  * number INCREASES, so editing CURRENT_SCHEMA without bumping leaves every
  * existing database on its old store set with no error of any kind. */
-export const CURRENT_SCHEMA_VERSION = 298
+export const CURRENT_SCHEMA_VERSION = 302
 
 /** Multi-entry index for a manifest containing several frozen prompt variants. */
 export function promptEvidenceKeys(manifest: EvalExperimentRow["manifest"]): string[] {
@@ -1248,7 +1248,8 @@ export const CURRENT_SCHEMA: Record<string, string | null> = {
   syncTombstones:
     "[table+id], table, deletedAt, [table+deletedAt], [table+deletedAt+id], [table+syncRevision+id]",
   accountSyncInbox: "&serverSeq, reason, [op.schemaVer+serverSeq]",
-  executionRuns: `${SCHEMA_V247.executionRuns}, [syncRevision+id]`,
+  // v302: `retry.at` finds the ended runs whose card still offers a retry already taken.
+  executionRuns: `${SCHEMA_V247.executionRuns}, [syncRevision+id], retry.at`,
   hostStateActions:
     "&[hostGeneration+actionId], channel, hostSeq, outcome, dispatchState, broadcastState, summaryState, asideContextRetirement.clearedAt, createdAt, updatedAt",
   accountSyncOutbox: "&[table+rowId], table, state",
@@ -1341,7 +1342,12 @@ export const CURRENT_SCHEMA: Record<string, string | null> = {
   // v291: work still owed is read by its state, in the order it was accepted,
   // instead of filtering the whole history. One delivery may carry several
   // events, so the delivery id is no longer unique among them.
-  connectorInboundJobs: `${SCHEMA_V240.connectorInboundJobs}, [automationFanOut.state+createdAt]`,
+  // v302: edits and recalls find their message, and the ones not yet applied,
+  // without reading a connection's history.
+  connectorInboundJobs: `${SCHEMA_V240.connectorInboundJobs}, [automationFanOut.state+createdAt], [adapterId+sourceMessageId], mutationPending, *coveredMessageIds`,
+  // v302: the message a conversation waits on is found past everything it already sent.
+  // Only a job another bot took over has `reroutedToJobId`, and lists leave those out.
+  outboundQueue: `${SCHEMA_V247.outboundQueue}, [conversationKey+status+orderSeq], reroutedToJobId`,
   integrationEvents:
     "&id, [accountId+deliveryId], [pluginId+integrationId], accountId, subscriptionId, eventType, occurredAt, receivedAt, [projectionState+projectionDueAt], [accountId+projectionState]",
   integrationActionJobs: `${SCHEMA_V240.integrationActionJobs}, [status+createdAt], [status+nextAttemptAt]`,

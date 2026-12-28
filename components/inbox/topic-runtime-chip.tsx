@@ -4,6 +4,10 @@ import { useTranslations } from "next-intl"
 import { useLiveQuery } from "dexie-react-hooks"
 import { GitBranchIcon } from "lucide-react"
 import { InboxChip } from "./inbox-chip"
+import {
+  conversationInboundJobs,
+  countPendingConnectorInboundJobs,
+} from "@/lib/db/connector-inbound-jobs"
 import { getDb } from "@/lib/db/schema"
 import {
   resolveDeliveryReadiness,
@@ -20,11 +24,12 @@ export function TopicRuntimeChip({ adapterId, conversationKey }: TopicRuntimeChi
   const t = useTranslations("inbox.topicRuntime")
   const diagnostic = useLiveQuery(async () => {
     const db = getDb()
-    const [adapter, state, override, jobs, bindings] = await Promise.all([
+    const [adapter, state, override, queueDepth, recoveryCount, bindings] = await Promise.all([
       db.adapterInstances.get(adapterId),
       db.connectorConversationStates.get(conversationKey),
       db.conversationOverrides.where("conversationKey").equals(conversationKey).first(),
-      db.connectorInboundJobs.where("conversationKey").equals(conversationKey).toArray(),
+      countPendingConnectorInboundJobs(conversationKey),
+      conversationInboundJobs(conversationKey, "recovery_required").count(),
       db.executionRunBindings.where("conversationKey").equals(conversationKey).toArray(),
     ])
     if (!adapter) return undefined
@@ -47,8 +52,8 @@ export function TopicRuntimeChip({ adapterId, conversationKey }: TopicRuntimeChi
       active:
         state?.activationStatus === "active" &&
         (state.expiresAt === undefined || state.expiresAt > Date.now()),
-      queueDepth: jobs.filter((job) => job.status === "queued" || job.status === "steering").length,
-      recoveryCount: jobs.filter((job) => job.status === "recovery_required").length,
+      queueDepth,
+      recoveryCount,
       activeRunId: bindings.find((binding) => binding.status === "active")?.runId,
       fallback: effective !== requested ? "delivery_unverified" : undefined,
       capabilities,

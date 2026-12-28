@@ -191,16 +191,12 @@ async function connectorInboundRecoveryGet(payload: Record<string, unknown>) {
   requireConnectorRuntimeOwnership("connector_inbound_recovery_get")
   const { conversationKey, all } = payload
   const { getDb } = await import("@/lib/db/schema")
-  const table = getDb().connectorInboundJobs
   let jobs
   if (all === true && conversationKey === undefined) {
-    jobs = await table.where("status").equals("recovery_required").toArray()
+    jobs = await getDb().connectorInboundJobs.where("status").equals("recovery_required").toArray()
   } else if (typeof conversationKey === "string" && conversationKey && all === undefined) {
-    jobs = await table
-      .where("conversationKey")
-      .equals(conversationKey)
-      .filter((job) => job.status === "recovery_required")
-      .toArray()
+    const { conversationInboundJobs } = await import("@/lib/db/connector-inbound-jobs")
+    jobs = await conversationInboundJobs(conversationKey, "recovery_required").toArray()
   } else {
     throw new Error("Specify conversationKey or all")
   }

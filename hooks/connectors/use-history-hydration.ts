@@ -24,6 +24,7 @@ import { findSessionByConversationKey, insertInboundMessage } from "@/lib/connec
 import { getDb } from "@/lib/db/schema"
 import { isTauri } from "@/lib/tauri"
 import type { PlatformHistoryCursor } from "@cognia/plugin-contract/types/connectors/adapter"
+import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 
 /** Max events pulled per hydrate() call. Adapters also cap their own pages. */
 export const HISTORY_PAGE_MAX = 50
@@ -102,30 +103,34 @@ export function useHistoryHydration(
       }
 
       const conversationState = await db.connectorConversationStates.get(conversationKey)
-      const existing = await db.messages.where("sessionId").equals(session.id).toArray()
-      const seen = new Set<string>()
-      let oldestPlatformId: string | undefined
-      let oldestAt = Number.POSITIVE_INFINITY
-      for (const m of existing) {
-        if (typeof m.platformMessageId === "string") {
-          seen.add(m.platformMessageId)
-          if (m.createdAt < oldestAt) {
-            oldestAt = m.createdAt
-            oldestPlatformId = m.platformMessageId
-          }
-        }
-      }
+      const oldest = await db.messages
+        .where("[sessionId+createdAt]")
+        .between([session.id, -Infinity], [session.id, Infinity])
+        .filter((message) => typeof message.platformMessageId === "string")
+        .first()
+      const oldestAt = oldest?.createdAt ?? Number.POSITIVE_INFINITY
 
       let inserted = 0
-      const persistEvent = async (event: Parameters<typeof insertInboundMessage>[0]) => {
+      const persistEvents = async (events: readonly NormalizedInboundEvent[]) => {
         // Only back-fill plain messages; edit/delete/system events have no
         // standalone history row to create.
-        if (event.kind && event.kind !== "create") return
-        if (event.conversationKey !== conversationKey) return
-        if (event.messageId && seen.has(event.messageId)) return
-        await insertInboundMessage(event, session.id, event.timestamp)
-        if (event.messageId) seen.add(event.messageId)
-        inserted++
+        const creates = events.filter(
+          (event) =>
+            (event.kind ?? "create") === "create" && event.conversationKey === conversationKey
+        )
+        const ids = creates.flatMap((event) => (event.messageId ? [event.messageId] : []))
+        const stored = await db.messages
+          .where("platformMessageId")
+          .anyOf(ids)
+          .filter((message) => message.sessionId === session.id)
+          .toArray()
+        const seen = new Set(stored.map((message) => message.platformMessageId))
+        for (const event of creates) {
+          if (event.messageId && seen.has(event.messageId)) continue
+          await insertInboundMessage(event, session.id, event.timestamp)
+          if (event.messageId) seen.add(event.messageId)
+          inserted++
+        }
       }
 
       if (adapter.fetchHistoryPage) {
@@ -151,7 +156,7 @@ export function useHistoryHydration(
           const page = await adapter.fetchHistoryPage(target, cursor, {
             max: HISTORY_PAGE_MAX - inserted,
           })
-          for (const event of page.events) await persistEvent(event)
+          await persistEvents(page.events)
           cursor = page.nextCursor
           if (!cursor) break
         }
@@ -164,10 +169,10 @@ export function useHistoryHydration(
           before:
             adapter.historyCursorKind === "timestamp" && Number.isFinite(oldestAt)
               ? String(oldestAt)
-              : oldestPlatformId,
+              : oldest?.platformMessageId,
           max: HISTORY_PAGE_MAX,
         })) {
-          await persistEvent(event)
+          await persistEvents([event])
         }
       }
 

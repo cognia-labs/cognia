@@ -8,9 +8,7 @@ import {
 
 export const port: InboundJobsPort = {
   findJobForRun: (runId) =>
-    getDb()
-      .connectorInboundJobs.filter((job) => job.executionRunId === runId)
-      .first(),
+    getDb().connectorInboundJobs.where("executionRunId").equals(runId).first(),
 
   continueJob: (id, options) => continueConnectorInboundJobSafely(id, options),
 

@@ -237,12 +237,12 @@ export async function resolveBuiltInSkillTurnActors(
   try {
     const { getDb } = await import("@/lib/db/schema")
     const db = getDb()
-    const jobs = await db.connectorInboundJobs
-      .where("conversationKey")
-      .equals(conversationKey)
-      .toArray()
-    const running = jobs
-      .filter((job) => job.status === "running" && (!adapterId || job.adapterId === adapterId))
+    const inStatus = (status: "running" | "steering") =>
+      db.connectorInboundJobs
+        .where("[conversationKey+status+receivedAt]")
+        .between([conversationKey, status, -Infinity], [conversationKey, status, Infinity])
+    const running = (await inStatus("running").toArray())
+      .filter((job) => !adapterId || job.adapterId === adapterId)
       .sort((a, b) => b.receivedAt - a.receivedAt)
     const current = running[0]
     const initiatorUserId = current?.event.sender.remoteUserId
@@ -254,43 +254,31 @@ export async function resolveBuiltInSkillTurnActors(
     // id. A completed steer without attribution cannot safely be left out.
     // Only a message that arrived after this run's own can have been steered
     // into it; an older one belongs to an earlier turn.
-    if (
-      jobs.some(
+    const unattributed = await db.connectorInboundJobs
+      .where("[status+updatedAt]")
+      .between(["completed", current.createdAt], ["completed", Infinity])
+      .filter(
         (job) =>
-          job !== current &&
-          job.status === "completed" &&
+          job.conversationKey === conversationKey &&
           job.dispatchMode === "steer" &&
           !job.executionRunId &&
-          (!Number.isFinite(job.createdAt) ||
-            !Number.isFinite(current.createdAt) ||
-            job.createdAt >= current.createdAt)
+          job.createdAt >= current.createdAt
       )
-    )
-      return unknown
+      .first()
+    if (unattributed) return unknown
     // Only a live handoff is uncertain. Queued input and a refused handoff
     // marked steer-replay wait for the next turn, so neither contributes here.
-    if (
-      jobs.some(
-        (job) =>
-          job.status === "steering" && job.event.channelData?.dispatchIntent !== "steer-replay"
-      )
-    )
-      return unknown
-    if (
-      running.some(
-        (job) =>
-          job !== current &&
-          (!current.executionRunId || job.executionRunId !== current.executionRunId)
-      )
-    )
-      return unknown
-    const contributors = jobs.filter(
-      (job) =>
-        running.includes(job) ||
-        (current.executionRunId &&
-          job.executionRunId === current.executionRunId &&
-          job.status === "completed")
-    )
+    const steering = await inStatus("steering")
+      .filter((job) => job.event.channelData?.dispatchIntent !== "steer-replay")
+      .first()
+    if (steering) return unknown
+    if (running.some((job) => job.executionRunId !== current.executionRunId)) return unknown
+    const settled = await db.connectorInboundJobs
+      .where("executionRunId")
+      .equals(current.executionRunId)
+      .filter((job) => job.conversationKey === conversationKey && job.status === "completed")
+      .toArray()
+    const contributors = [...running, ...settled]
     const senders = new Map<string, BuiltInSkillActingSender>()
     for (const job of contributors) {
       if (adapterId && job.adapterId !== adapterId) return unknown

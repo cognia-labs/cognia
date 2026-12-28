@@ -14,13 +14,39 @@ jest.mock("@/lib/db/execution-runs", () => ({
   getExecutionRun: (id: string) => mockRunGet(id),
   listExecutionRuns: (...args: unknown[]) => mockListRuns(...args),
 }))
+/** The inbound queue read through an index: a query sees only the rows its range covers. */
+const mockInboundTable = {
+  where: (index: string) => {
+    const keys = index.replace(/[[\]]/g, "").split("+")
+    const collection = (match: (row: Record<string, unknown>) => boolean) => {
+      const toArray = async () => ((await mockJobs()) as Record<string, unknown>[]).filter(match)
+      return {
+        toArray,
+        first: async () => (await toArray())[0],
+        filter: (next: (row: Record<string, unknown>) => boolean) =>
+          collection((row) => match(row) && next(row)),
+      }
+    }
+    return {
+      equals: (value: unknown) => collection((row) => row[keys[0]] === value),
+      between: (lower: unknown[]) =>
+        collection((row) =>
+          lower.every((bound, i) =>
+            i < lower.length - 1
+              ? row[keys[i]] === bound
+              : typeof bound !== "number" || (row[keys[i]] as number) >= bound
+          )
+        ),
+    }
+  },
+}
 const mockDb = {
   sessions: { get: (...a: unknown[]) => mockSessionGet(...a) },
   projects: { get: (...a: unknown[]) => mockProjectGet(...a) },
   executionRuns: { get: (...a: unknown[]) => mockRunGet(...a) },
   agentTeams: { get: (...a: unknown[]) => mockTeamGet(...a) },
   agentTeamRuns: { get: (...a: unknown[]) => mockTeamRunGet(...a) },
-  connectorInboundJobs: { where: () => ({ equals: () => ({ toArray: () => mockJobs() }) }) },
+  connectorInboundJobs: mockInboundTable,
 }
 jest.mock("@/lib/db/schema", () => ({
   getDb: jest.fn(() => ({
@@ -29,9 +55,7 @@ jest.mock("@/lib/db/schema", () => ({
     executionRuns: { get: (...a: unknown[]) => mockRunGet(...a) },
     agentTeams: { get: (...a: unknown[]) => mockTeamGet(...a) },
     agentTeamRuns: { get: (...a: unknown[]) => mockTeamRunGet(...a) },
-    connectorInboundJobs: {
-      where: () => ({ equals: () => ({ toArray: () => mockJobs() }) }),
-    },
+    connectorInboundJobs: mockInboundTable,
   })),
 }))
 
@@ -104,10 +128,12 @@ describe("acting IM senders", () => {
   const binding = { platform: "lark", adapterId: "a1", conversationKey: "lark:a1:oc_1" }
   const job = (remoteUserId: string, extra: Record<string, unknown> = {}) => ({
     adapterId: "a1",
+    conversationKey: binding.conversationKey,
     status: "running",
     executionRunId: "run-1",
     receivedAt: 1,
     createdAt: 1,
+    updatedAt: extra.createdAt ?? 1,
     event: {
       sender: { remoteUserId },
       channelData: { identityScope: { unionId: `union-${remoteUserId}` } },
@@ -212,6 +238,23 @@ describe("acting IM senders", () => {
         createdAt: 2,
       }),
       job("other", { status: "queued", dispatchMode: "queue", receivedAt: 6 }),
+    ])
+    expect((await resolveBuiltInSkillContext("s1")).actingSenders).toEqual([
+      { remoteUserId: "owner", unionId: "union-owner" },
+    ])
+  })
+
+  it("keeps another conversation's steer and run out of the answer", async () => {
+    mockJobs.mockResolvedValue([
+      job("owner"),
+      job("elsewhere", { status: "completed", conversationKey: "lark:a1:oc_2" }),
+      job("elsewhere", {
+        status: "completed",
+        dispatchMode: "steer",
+        executionRunId: undefined,
+        createdAt: 5,
+        conversationKey: "lark:a1:oc_2",
+      }),
     ])
     expect((await resolveBuiltInSkillContext("s1")).actingSenders).toEqual([
       { remoteUserId: "owner", unionId: "union-owner" },
@@ -595,9 +638,11 @@ describe("resolveBuiltInSkillContext", () => {
     mockJobs.mockResolvedValue([
       {
         adapterId: "a1",
+        conversationKey: binding.conversationKey,
         status: "running",
         executionRunId: "root-run",
         receivedAt: 1,
+        createdAt: 1,
         event: { sender: { remoteUserId: "other" } },
       },
     ])

@@ -22,10 +22,43 @@ jest.mock("@/lib/connectors/runtime", () => ({
 const mockGetSession = jest.fn()
 const mockToArray = jest.fn()
 const mockGetConversationState = jest.fn()
+type StoredRow = { platformMessageId?: string; createdAt: number; sessionId?: string }
+type RowTest = (row: StoredRow) => boolean
+/** Rows a query took out of storage, whether it kept them or not. */
+let mockRowsRead = 0
+async function mockStoredRows(): Promise<StoredRow[]> {
+  const rows = (await mockToArray()) as StoredRow[]
+  return rows.map((row) => ({ sessionId: "sess-1", ...row }))
+}
+const mockReads = (keep: RowTest) => (row: StoredRow) => {
+  mockRowsRead++
+  return keep(row)
+}
+const mockMessages = {
+  where: (_index: string) => ({
+    between: ([sessionId]: [string, number]) => ({
+      filter: (keep: RowTest) => ({
+        first: async () =>
+          (await mockStoredRows())
+            .filter((row) => row.sessionId === sessionId)
+            .sort((a, b) => a.createdAt - b.createdAt)
+            .find(mockReads(keep)),
+      }),
+    }),
+    anyOf: (ids: string[]) => ({
+      filter: (keep: RowTest) => ({
+        toArray: async () =>
+          (await mockStoredRows())
+            .filter((row) => ids.includes(row.platformMessageId ?? ""))
+            .filter(mockReads(keep)),
+      }),
+    }),
+  }),
+}
 jest.mock("@/lib/db/schema", () => ({
   getDb: () => ({
     sessions: { get: (...args: unknown[]) => mockGetSession(...args) },
-    messages: { where: () => ({ equals: () => ({ toArray: () => mockToArray() }) }) },
+    messages: mockMessages,
     connectorConversationStates: { get: (...args: unknown[]) => mockGetConversationState(...args) },
   }),
 }))
@@ -224,6 +257,30 @@ describe("useHistoryHydration", () => {
     )
   })
 
+  it("reads the oldest stored message and the page's own ids, not the whole session (F07)", async () => {
+    mockToArray.mockResolvedValue([
+      { createdAt: 10 },
+      ...Array.from({ length: 500 }, (_, i) => ({
+        platformMessageId: `m${i}`,
+        createdAt: 100 + i,
+      })),
+      // Another conversation of the same bot can use the same id.
+      { platformMessageId: "older", createdAt: 5, sessionId: "sess-2" },
+    ])
+    mockGetConversationState.mockResolvedValue({ deliveryTarget: { address: {} } })
+    const fetchHistoryPage = jest
+      .fn()
+      .mockResolvedValue({ events: [makeEvent("m0", 100), makeEvent("older", 50)] })
+    mockListAdapters.mockReturnValue([{ id: "adp", fetchHistoryPage }])
+    mockRowsRead = 0
+    const { result } = renderHook(() => useHistoryHydration("k", "adp"))
+    await act(async () => void (await result.current.hydrate()))
+
+    expect(fetchHistoryPage.mock.calls[0][1]).toEqual({ kind: "timestamp", beforeTimestamp: 100 })
+    expect(mockInsert.mock.calls.map(([event]) => event.messageId)).toEqual(["older"])
+    expect(mockRowsRead).toBe(4)
+  })
+
   it("drops an adapter history event that belongs to another conversation scope", async () => {
     mockListAdapters.mockReturnValue([
       {
@@ -242,8 +299,7 @@ describe("useHistoryHydration", () => {
     mockListAdapters.mockReturnValue([
       {
         id: "adp",
-        fetchHistory: () =>
-          gen([{ messageId: "e1", timestamp: 1, kind: "edit" }, makeEvent("m1", 2)]),
+        fetchHistory: () => gen([{ ...makeEvent("e1", 1), kind: "edit" }, makeEvent("m1", 2)]),
       },
     ])
     const { result } = renderHook(() => useHistoryHydration("k", "adp"))

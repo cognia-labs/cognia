@@ -11,6 +11,10 @@ jest.mock("@/components/ui/tooltip")
 
 const mockGetDb = jest.fn()
 jest.mock("@/lib/db/schema", () => ({ getDb: () => mockGetDb() }))
+jest.mock("@/lib/db/connector-inbound-jobs", () => ({
+  countPendingConnectorInboundJobs: async () => 0,
+  conversationInboundJobs: () => ({ count: async () => 0 }),
+}))
 
 const mockResolveInboundActivationPolicy = jest.fn((..._args: unknown[]) => "mention_activates")
 const mockResolveDeliveryReadiness = jest.fn((..._args: unknown[]) => "all_messages_verified")
@@ -97,7 +101,6 @@ describe("TopicRuntimeChip", () => {
       adapterInstances: { get: jest.fn(async () => ({ type: "lark" })) },
       connectorConversationStates: { get: jest.fn(async () => undefined) },
       conversationOverrides: emptyQuery,
-      connectorInboundJobs: emptyQuery,
       executionRunBindings: emptyQuery,
     })
     mockUseLiveQuery.mockImplementation(useLiveQueryHarness)

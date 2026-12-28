@@ -822,7 +822,10 @@ export interface ConnectorInboundJobRow {
   matrixRedactedEditIds?: string[]
   /** Durable mutation intent must not expire before its canonical write commits. */
   mutationRevision?: number
-  appliedMutationRevision?: number
+  /** Set from the intent until its canonical write commits. Indexed: only these rows are looked at. */
+  mutationPending?: 1
+  /** Other platform messages this row stands for: an album's photos, a Matrix message's edits. */
+  coveredMessageIds?: string[]
   leaseOwner?: string
   leaseExpiresAt?: number
   executionRunId?: string

@@ -1611,7 +1611,8 @@ describe("installRuntime — ai-run (happy path)", () => {
     const mutation = (await getDb().connectorInboundJobs.toArray()).find(
       (job) => job.sourceMessageId === create.messageId
     )!
-    expect(mutation.appliedMutationRevision).toBe(mutation.mutationRevision)
+    expect(mutation.mutationRevision).toBeGreaterThan(0)
+    expect(mutation.mutationPending).toBeUndefined()
   })
 
   it.each([false, true])(
@@ -1729,7 +1730,8 @@ describe("installRuntime — ai-run (happy path)", () => {
     const mutation = (await getDb().connectorInboundJobs.toArray()).find(
       (job) => job.sourceMessageId === event.messageId
     )!
-    expect(mutation.appliedMutationRevision).toBe(mutation.mutationRevision)
+    expect(mutation.mutationRevision).toBeGreaterThan(0)
+    expect(mutation.mutationPending).toBeUndefined()
     const duplicate = await insertInboundMessage(event, "recall-before-create")
     expect(duplicate.id).toBe(row.id)
     expect(duplicate.parts).toEqual(row.parts)
@@ -1757,7 +1759,8 @@ describe("installRuntime — ai-run (happy path)", () => {
     const mutation = (await getDb().connectorInboundJobs.toArray()).find(
       (job) => job.sourceMessageId === event.messageId
     )!
-    expect(mutation.appliedMutationRevision).toBe(mutation.mutationRevision)
+    expect(mutation.mutationRevision).toBeGreaterThan(0)
+    expect(mutation.mutationPending).toBeUndefined()
     expect(DEFAULT_RUN_AND_CAPTURE).toHaveBeenCalledWith(
       expect.any(String),
       expect.stringContaining("edited question"),

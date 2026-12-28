@@ -21,6 +21,7 @@ import type {
   ConnectorDraftRow,
   OutboundJobRow,
   OutboundJobSource,
+  OutboundJobStatus,
   OutboundJobWorkflowSource,
 } from "./connector-types"
 import type {
@@ -1004,16 +1005,6 @@ export async function findDeliveredByIdempotencyKey(
   return rows.find((r) => r.id !== excludeJobId && r.status === "sent")
 }
 
-/**
- * Return the oldest OLDER non-terminal sibling in the same conversation
- * lane — `pending`, `failed`, or `sending` with a strictly smaller
- * `createdAt` — or undefined when none exists. The runner consults this
- * before delivering a due job so per-conversation FIFO holds ACROSS drain
- * passes, not just within one: a deferred older retry must resolve
- * (deliver or dead-letter) before a newer sibling may go out. Bounded
- * index range on `[conversationKey+orderSeq]`; a row without an `orderSeq`
- * is in no lane.
- */
 function isActiveOutboundRow(row: OutboundJobRow): boolean {
   return (
     row.status === "pending" ||
@@ -1025,28 +1016,51 @@ function isActiveOutboundRow(row: OutboundJobRow): boolean {
   )
 }
 
+/** The statuses {@link isActiveOutboundRow} accepts; an unknown delivery only until its receipt settles. */
+const LANE_STATUSES = ["pending", "failed", "sending", "delivery_unknown"] as const
+
+/** The first active row of a lane between two positions, both excluded. Sent rows are never read. */
+async function firstActiveOutboundRow(
+  conversationKey: string,
+  after: number,
+  before: number
+): Promise<OutboundJobRow | undefined> {
+  const heads = await Promise.all(
+    LANE_STATUSES.map((status) =>
+      getDb()
+        .outboundQueue.where("[conversationKey+status+orderSeq]")
+        .between([conversationKey, status, after], [conversationKey, status, before], false, false)
+        .filter(isActiveOutboundRow)
+        .first()
+    )
+  )
+  return heads.reduce(
+    (first, row) => (row && (!first || row.orderSeq! < first.orderSeq!) ? row : first),
+    undefined
+  )
+}
+
+/**
+ * Return the oldest OLDER non-terminal sibling in the same conversation
+ * lane, or undefined when none exists. The runner consults this before
+ * delivering a due job so per-conversation FIFO holds ACROSS drain passes, not
+ * just within one: a deferred older retry must resolve (deliver or
+ * dead-letter) before a newer sibling may go out. A row without an `orderSeq`
+ * is in no lane.
+ */
 export async function findOlderActiveOutboundSibling(
-  job: Pick<OutboundJobRow, "id" | "conversationKey" | "orderSeq">
+  job: Pick<OutboundJobRow, "conversationKey" | "orderSeq">
 ): Promise<OutboundJobRow | undefined> {
   if (job.orderSeq === undefined) return undefined
-  return getDb()
-    .outboundQueue.where("[conversationKey+orderSeq]")
-    .between([job.conversationKey, -Infinity], [job.conversationKey, job.orderSeq], true, false)
-    .filter((row) => row.id !== job.id && isActiveOutboundRow(row))
-    .first()
+  return firstActiveOutboundRow(job.conversationKey, -Infinity, job.orderSeq)
 }
 
 /** Return the next active FIFO sibling after a terminal conversation head. */
 export async function findNextActiveOutboundSibling(
   job: Pick<OutboundJobRow, "conversationKey" | "orderSeq">
 ): Promise<OutboundJobRow | undefined> {
-  const active = isActiveOutboundRow
   if (job.orderSeq === undefined) return undefined
-  return getDb()
-    .outboundQueue.where("[conversationKey+orderSeq]")
-    .between([job.conversationKey, job.orderSeq], [job.conversationKey, Infinity], false, true)
-    .filter(active)
-    .first()
+  return firstActiveOutboundRow(job.conversationKey, job.orderSeq, Infinity)
 }
 
 /**
@@ -1455,10 +1469,53 @@ export async function listPendingForConversation(
   conversationKey: string
 ): Promise<OutboundJobRow[]> {
   return getDb()
-    .outboundQueue.where("[conversationKey+orderSeq]")
-    .between([conversationKey, -Infinity], [conversationKey, Infinity])
-    .filter((r) => r.status === "pending")
+    .outboundQueue.where("[conversationKey+status+orderSeq]")
+    .between([conversationKey, "pending", -Infinity], [conversationKey, "pending", Infinity])
     .toArray()
+}
+
+/**
+ * Ids of the jobs in scope, newest first, leaving out the ones another bot took
+ * over. Keys only: a row holds a whole message, and the sent history is long.
+ */
+export async function listOutboundJobIds({
+  adapterId,
+  status,
+}: { adapterId?: string; status?: OutboundJobStatus } = {}): Promise<string[]> {
+  const { outboundQueue } = getDb()
+  const scope =
+    adapterId && status
+      ? outboundQueue.where("[adapterId+status]").equals([adapterId, status])
+      : adapterId
+        ? outboundQueue
+            .where("[adapterId+status]")
+            .between([adapterId, Dexie.minKey], [adapterId, Dexie.maxKey])
+        : status && outboundQueue.where("status").equals(status)
+  const [byAge, rerouted, scoped] = await Promise.all([
+    outboundQueue.orderBy("createdAt").primaryKeys(),
+    outboundQueue.where("reroutedToJobId").above("").primaryKeys(),
+    scope ? scope.primaryKeys() : undefined,
+  ])
+  const hidden = new Set(rerouted)
+  const wanted = scoped && new Set(scoped)
+  return byAge.filter((id) => !hidden.has(id) && (!wanted || wanted.has(id))).reverse()
+}
+
+/** How many messages each connection has yet to hand over, counted in the index. */
+export async function countUnsentOutboundJobs(
+  adapterIds: readonly string[]
+): Promise<Map<string, number>> {
+  const { outboundQueue } = getDb()
+  const unsent = (adapterId: string, status: OutboundJobStatus) =>
+    outboundQueue.where("[adapterId+status]").equals([adapterId, status]).count()
+  return new Map(
+    await Promise.all(
+      adapterIds.map(async (id) => {
+        const [pending, sending] = await Promise.all([unsent(id, "pending"), unsent(id, "sending")])
+        return [id, pending + sending] as const
+      })
+    )
+  )
 }
 
 /**

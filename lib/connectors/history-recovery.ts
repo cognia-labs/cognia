@@ -29,9 +29,9 @@ async function persistHistoryOnly(event: NormalizedInboundEvent, reason: string)
   const session = await findSessionByConversationKey(event.conversationKey)
   if (!session) return
   const duplicate = await getDb()
-    .messages.where("sessionId")
-    .equals(session.id)
-    .filter((message) => message.platformMessageId === event.messageId)
+    .messages.where("platformMessageId")
+    .equals(event.messageId)
+    .filter((message) => message.sessionId === session.id)
     .first()
   if (!duplicate) await insertInboundMessage(event, session.id, event.timestamp)
 }
@@ -77,7 +77,8 @@ export async function recoverActiveConversationHistory(
       ? getDb().connectorConversationStates.where("adapterId").equals(options.adapterId).toArray()
       : getDb().connectorConversationStates.toArray(),
     getDb()
-      .executionRunBindings.filter((row) => row.status === "active" || row.status === "degraded")
+      .executionRunBindings.where("status")
+      .anyOf("active", "degraded")
       .toArray()
       .catch(() => []),
   ])

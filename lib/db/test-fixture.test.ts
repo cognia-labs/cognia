@@ -1,6 +1,7 @@
 import Dexie from "dexie"
 import { getDb, whenSeeded } from "./schema"
 import {
+  countRowsRead,
   createDbTestFixture,
   createRecreatedDbTestFixture,
   DB_TEST_TIMEOUT_MS,
@@ -51,6 +52,30 @@ describe("createDbTestFixture", () => {
 
     expect(await getDb().skills.count()).toBe(seededSkillCount)
     expect(await getDb().table("settings").get("leaked-setting")).toBeUndefined()
+    await fixture.dispose()
+  })
+
+  it("counts the rows a read takes out of storage, filtered ones included", async () => {
+    const fixture = createDbTestFixture({ seeded: false })
+    await fixture.initialize()
+    const { sessionState } = getDb()
+    await sessionState.bulkAdd(
+      [0, 1, 2, 3].map((n) => ({ sessionId: `s${n}`, lastReadAt: n, unreadCount: n }))
+    )
+    expect(await countRowsRead(sessionState, () => sessionState.toArray())).toBe(4)
+    expect(
+      await countRowsRead(sessionState, () =>
+        sessionState.filter((row) => row.unreadCount === 3).toArray()
+      )
+    ).toBe(4)
+    expect(
+      await countRowsRead(sessionState, () => sessionState.where("unreadCount").equals(3).toArray())
+    ).toBe(1)
+    expect(await countRowsRead(sessionState, () => sessionState.get("s1"))).toBe(1)
+    expect(await countRowsRead(sessionState, () => sessionState.get("missing"))).toBe(0)
+    expect(await countRowsRead(sessionState, () => sessionState.count())).toBe(0)
+    // Later reads are no longer counted.
+    expect((await sessionState.toArray()).length).toBe(4)
     await fixture.dispose()
   })
 

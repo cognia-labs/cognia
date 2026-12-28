@@ -2754,11 +2754,81 @@ describe("createLarkAdapter", () => {
         ["ByCreateTimeDesc", null],
         ["ByCreateTimeDesc", "next"],
       ])
-      expect(await page(topicId, { afterTimestamp: 1714900000000 })).toEqual([
-        [null, null],
-        [null, "next"],
-      ])
     }
+    expect(await page(undefined, { afterTimestamp: 1714900000000 })).toEqual([
+      [null, null],
+      [null, "next"],
+    ])
+  })
+
+  it("catches a long thread up from its newest message, not from its first (F08)", async () => {
+    // 200 pages of history, two of them after the boundary; minutes apart, newest first.
+    const PAGES = 200
+    const boundary = 1714900000000
+    const queries: URLSearchParams[] = []
+    let roots = 0
+    const item = (n: number) => ({
+      message_id: `om_${n}`,
+      chat_id: "oc_1",
+      thread_id: "omt_1",
+      root_id: "om_root",
+      msg_type: "text",
+      body: { content: JSON.stringify({ text: String(n) }) },
+      create_time: String(boundary + n * 60_000),
+      sender: { id: "ou_1", id_type: "open_id", sender_type: "user" },
+    })
+    mockHttp((raw) => {
+      const url = new URL(raw)
+      if (url.pathname.endsWith("/om_root")) {
+        roots++
+        const { root_id: _root, ...root } = item(-PAGES)
+        return { code: 0, data: { items: [{ ...root, message_id: "om_root" }] } }
+      }
+      if (url.pathname.includes("/im/v1/chats/")) return { code: 0, data: { chat_mode: "group" } }
+      queries.push(url.searchParams)
+      const page = Number(url.searchParams.get("page_token") ?? 0)
+      return {
+        code: 0,
+        data: {
+          items: [item(4 - page * 2), item(3 - page * 2)],
+          has_more: page < PAGES,
+          page_token: String(page + 1),
+        },
+      }
+    })
+    const adapter = makeAdapter()
+    const target = {
+      address: {
+        conversationKey: "lark:lark-1:oc_1:om_root",
+        platform: "lark" as const,
+        adapterId: "lark-1",
+        scopeKind: "thread" as const,
+        containerId: "oc_1",
+        topicId: "om_root",
+      },
+      conversationRef: { platform: "lark" as const, adapterId: "lark-1" },
+      refreshedAt: 1,
+    }
+    // A token an earlier build stored belongs to the oldest-first walk.
+    const cursor = { kind: "timestamp" as const, afterTimestamp: boundary, pageToken: "old" }
+    const page = await adapter.fetchHistoryPage!(target, cursor, { max: 50 })
+
+    expect(page.events.map((event) => event.messageId)).toEqual([
+      "om_0",
+      "om_1",
+      "om_2",
+      "om_3",
+      "om_4",
+    ])
+    expect(page.nextCursor).toBeUndefined()
+    expect(queries.map((q) => [q.get("sort_type"), q.get("page_token")])).toEqual([
+      ["ByCreateTimeDesc", null],
+      ["ByCreateTimeDesc", "1"],
+      ["ByCreateTimeDesc", "2"],
+    ])
+    // The thread's platform id does not change, so its root is asked for once.
+    await adapter.fetchHistoryPage!(target, cursor, { max: 50 })
+    expect(roots).toBe(1)
   })
 
   it("fetchHistoryPage() returns every fetched message its cursor moves past", async () => {
@@ -3100,7 +3170,7 @@ describe("createLarkAdapter", () => {
     }
     const page = await makeAdapter().fetchHistoryPage!(
       target,
-      { kind: "timestamp", afterTimestamp: 1714900000000, pageToken: "p1" },
+      { kind: "timestamp", beforeTimestamp: 1714900000000, pageToken: "p1" },
       { max: 50 }
     )
     const historyCall = mockInvoke.mock.calls.find(
@@ -3110,12 +3180,12 @@ describe("createLarkAdapter", () => {
     const url = new URL((historyCall![1] as { req: { url: string } }).req.url)
     expect(url.searchParams.get("container_id_type")).toBe("thread")
     expect(url.searchParams.get("container_id")).toBe("omt_target")
-    expect(url.searchParams.has("start_time")).toBe(false)
+    expect(url.searchParams.has("end_time")).toBe(false)
     expect(url.searchParams.get("page_token")).toBe("p1")
     expect(page.nextCursor).toEqual({
       kind: "timestamp",
-      afterTimestamp: 1714900000000,
-      beforeTimestamp: undefined,
+      afterTimestamp: undefined,
+      beforeTimestamp: 1714900000000,
       pageToken: "p2",
     })
     await expect(
@@ -3158,14 +3228,6 @@ describe("createLarkAdapter", () => {
         const items = url.pathname.endsWith("/om_root")
           ? [root]
           : [
-              root,
-              {
-                ...root,
-                message_id: "om_reply",
-                root_id: "om_root",
-                parent_id: "om_root",
-                create_time: "1714900001000",
-              },
               {
                 ...root,
                 message_id: "om_later",
@@ -3173,6 +3235,14 @@ describe("createLarkAdapter", () => {
                 parent_id: "om_reply",
                 create_time: "1714900003000",
               },
+              {
+                ...root,
+                message_id: "om_reply",
+                root_id: "om_root",
+                parent_id: "om_root",
+                create_time: "1714900001000",
+              },
+              root,
             ]
         return {
           status: 200,

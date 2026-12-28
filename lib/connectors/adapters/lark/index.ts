@@ -960,9 +960,8 @@ export function createLarkAdapter(opts: LarkAdapterOptions): PlatformAdapter {
           )
         }
         const matchedJob = await db.connectorInboundJobs
-          .where("adapterId")
-          .equals(opts.id)
-          .filter((job) => job.sourceMessageId === targetMsgId)
+          .where("[adapterId+sourceMessageId]")
+          .equals([opts.id, targetMsgId])
           .first()
         if (matchedJob?.conversationKey) {
           return applyResolvedKey(
@@ -1630,7 +1629,10 @@ export function createLarkAdapter(opts: LarkAdapterOptions): PlatformAdapter {
     const managedThread = topicId?.startsWith("om_") === true
     let threadId = topicId
     let rootItems: Array<Record<string, unknown>> | undefined
-    if (managedThread) {
+    const knownRoot = managedThread ? messageFacts.get(topicId!) : undefined
+    if (knownRoot?.threadId && knownRoot.chatId === chatId) {
+      threadId = knownRoot.threadId
+    } else if (managedThread) {
       // Managed topics use the stable root message id locally. The history
       // API requires the platform's allocated omt_ id, obtainable from the root.
       const rootResponse = (await doRequest(
@@ -1645,18 +1647,27 @@ export function createLarkAdapter(opts: LarkAdapterOptions): PlatformAdapter {
       threadId = typeof root.thread_id === "string" && root.thread_id ? root.thread_id : undefined
       // A newly created root can have no replies and no allocated thread yet.
       if (!threadId) rootItems = [root]
+      else remember(messageFacts, topicId!, messageFactsIn(root)!)
     }
-    const pageSize = Math.max(1, Math.min(50, pageOpts.max))
+    const afterSeconds =
+      cursor?.afterTimestamp === undefined
+        ? undefined
+        : Number(toEpochSeconds(String(cursor.afterTimestamp)))
+    // A thread takes no time range, so walking up to `after` would pass all of
+    // its history on every reconnect. Its catch-up walks back from the newest
+    // message to `after` instead and answers as one page: the caller handles
+    // messages oldest first, and cannot start until the oldest one is here.
+    const threadCatchUp = topicId !== undefined && afterSeconds !== undefined
+    const pageSize = threadCatchUp ? 50 : Math.max(1, Math.min(50, pageOpts.max))
     const params: Record<string, string> = {
       container_id_type: topicId ? "thread" : "chat",
       container_id: threadId ?? chatId,
       page_size: String(pageSize),
     }
     // Feishu rejects a new order within one page_token chain, and each cursor of
-    // a chain repeats its bounds. Catch-up keeps the ascending default its
-    // persisted tokens were issued for.
-    if (cursor?.afterTimestamp === undefined) params["sort_type"] = "ByCreateTimeDesc"
-    if (cursor?.pageToken) params["page_token"] = cursor.pageToken
+    // a chain repeats its bounds. A chat's catch-up keeps the ascending default
+    // its persisted tokens were issued for.
+    if (threadCatchUp || afterSeconds === undefined) params["sort_type"] = "ByCreateTimeDesc"
     // Lark does not support time ranges on thread containers. Filter the
     // returned items locally while retaining the platform pagination cursor.
     if (!topicId && cursor?.afterTimestamp !== undefined) {
@@ -1666,19 +1677,36 @@ export function createLarkAdapter(opts: LarkAdapterOptions): PlatformAdapter {
       cursor?.beforeTimestamp !== undefined ? historyUpperBound(cursor.beforeTimestamp) : undefined
     if (!topicId && upperBound) params["end_time"] = upperBound.endTime
 
-    const search = new URLSearchParams(params).toString()
-    const response = rootItems
-      ? { data: { items: rootItems } }
-      : ((await doRequest("service-data", "GET", `/im/v1/messages?${search}`)) as {
-          data?: {
-            items?: Array<Record<string, unknown>>
-            page_token?: string
-            has_more?: boolean
-          }
-        } | null)
+    const readPage = async (pageToken: string | undefined) => {
+      const search = new URLSearchParams({
+        ...params,
+        ...(pageToken ? { page_token: pageToken } : {}),
+      })
+      const response = (await doRequest("service-data", "GET", `/im/v1/messages?${search}`)) as {
+        data?: { items?: Array<Record<string, unknown>>; page_token?: string; has_more?: boolean }
+      } | null
+      const { items = [], page_token, has_more } = response?.data ?? {}
+      return { items, nextToken: has_more && page_token ? page_token : undefined }
+    }
+    let nextToken: string | undefined
+    let items = rootItems
+    if (!items && threadCatchUp) {
+      items = []
+      const read = new Set<string>()
+      do {
+        if (nextToken) read.add(nextToken)
+        const page = await readPage(nextToken)
+        items.push(...page.items)
+        const passed = page.items.some((item) => Number(item.create_time) / 1000 < afterSeconds)
+        nextToken = passed ? undefined : page.nextToken
+        if (nextToken && read.has(nextToken)) throw new Error("Repeated history cursor")
+      } while (nextToken)
+      items.reverse()
+    } else if (!items) {
+      ;({ items, nextToken } = await readPage(cursor?.pageToken))
+    }
 
     const events: NormalizedInboundEvent[] = []
-    const items = response?.data?.items ?? []
     const appId = await opts.appId()
     // When `/im/v1/messages` omits `chat_type` (standard Feishu behaviour) and
     // the caller target does not already prove `private` scope, lazily query
@@ -1759,28 +1787,23 @@ export function createLarkAdapter(opts: LarkAdapterOptions): PlatformAdapter {
       if (event?.conversationKey !== conversationKey) continue
       const createdMs = Number(raw.create_time)
       if (upperBound && createdMs > upperBound.lastMs) continue
-      if (topicId) {
-        const after = cursor?.afterTimestamp
-        if (
-          !Number.isFinite(createdMs) ||
-          (after !== undefined && createdMs / 1000 < Number(toEpochSeconds(String(after))))
-        )
-          continue
-      }
+      if (
+        topicId &&
+        (!Number.isFinite(createdMs) ||
+          (afterSeconds !== undefined && createdMs / 1000 < afterSeconds))
+      )
+        continue
       events.push(event)
     }
 
-    const nextToken = response?.data?.page_token
-    const hasMore = response?.data?.has_more
-    const nextCursor =
-      hasMore && nextToken
-        ? {
-            kind: "timestamp" as const,
-            beforeTimestamp: cursor?.beforeTimestamp,
-            afterTimestamp: cursor?.afterTimestamp,
-            pageToken: nextToken,
-          }
-        : undefined
+    const nextCursor = nextToken
+      ? {
+          kind: "timestamp" as const,
+          beforeTimestamp: cursor?.beforeTimestamp,
+          afterTimestamp: cursor?.afterTimestamp,
+          pageToken: nextToken,
+        }
+      : undefined
     return { events, nextCursor }
   }
 
@@ -2081,10 +2104,13 @@ export function createLarkAdapter(opts: LarkAdapterOptions): PlatformAdapter {
    * places the message again before it sends; any other answer is final.
    */
   const LOOKUP_CACHE_LIMIT = 512
-  const messageFacts = new Map<
-    string,
-    { chatId: string; senderOpenId?: string; threadId?: string; rootId?: string }
-  >()
+  interface MessageFacts {
+    chatId: string
+    senderOpenId?: string
+    threadId?: string
+    rootId?: string
+  }
+  const messageFacts = new Map<string, MessageFacts>()
   const chatModes = new Map<string, string>()
   function remember<V>(cache: Map<string, V>, key: string, value: V): V {
     if (cache.size >= LOOKUP_CACHE_LIMIT) {
@@ -2125,34 +2151,32 @@ export function createLarkAdapter(opts: LarkAdapterOptions): PlatformAdapter {
       { id: opts.id, code: err.code }
     )
   }
+  function messageFactsIn(raw: Record<string, unknown> | undefined): MessageFacts | undefined {
+    const item = raw as
+      | {
+          chat_id?: string
+          thread_id?: string | null
+          root_id?: string | null
+          sender?: { id?: string; id_type?: string }
+        }
+      | undefined
+    if (!item?.chat_id) return undefined
+    return {
+      chatId: item.chat_id,
+      ...(item.sender?.id_type === "open_id" && item.sender.id
+        ? { senderOpenId: item.sender.id }
+        : {}),
+      ...(typeof item.thread_id === "string" && item.thread_id ? { threadId: item.thread_id } : {}),
+      ...(typeof item.root_id === "string" && item.root_id ? { rootId: item.root_id } : {}),
+    }
+  }
   async function messageFactsOf(messageId: string) {
     const cached = messageFacts.get(messageId)
     if (cached) return cached
     const found = await lookup(`/im/v1/messages/${encodeURIComponent(messageId)}`, (resp) => {
-      const item = (
-        resp as {
-          data?: {
-            items?: Array<{
-              message_id?: string
-              chat_id?: string
-              thread_id?: string | null
-              root_id?: string | null
-              sender?: { id?: string; id_type?: string }
-            }>
-          }
-        } | null
-      )?.data?.items?.[0]
-      if (!item?.chat_id || item.message_id !== messageId) return undefined
-      return {
-        chatId: item.chat_id,
-        ...(item.sender?.id_type === "open_id" && item.sender.id
-          ? { senderOpenId: item.sender.id }
-          : {}),
-        ...(typeof item.thread_id === "string" && item.thread_id
-          ? { threadId: item.thread_id }
-          : {}),
-        ...(typeof item.root_id === "string" && item.root_id ? { rootId: item.root_id } : {}),
-      }
+      const item = (resp as { data?: { items?: Array<Record<string, unknown>> } } | null)?.data
+        ?.items?.[0]
+      return item?.message_id === messageId ? messageFactsIn(item) : undefined
     })
     return found ? remember(messageFacts, messageId, found) : undefined
   }

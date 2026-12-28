@@ -1,6 +1,6 @@
 import { getDb } from "./schema"
 import { mergeTelegramAlbum } from "@/lib/connectors/adapters/telegram/album"
-import { createDbTestFixture } from "./test-fixture"
+import { countRowsRead, createDbTestFixture } from "./test-fixture"
 import {
   bindConnectorInboundJobExecutionRun,
   claimConnectorInboundJob,
@@ -12,7 +12,10 @@ import {
   deferConnectorAutomationFanOut,
   settleConnectorAutomationFanOut,
   listPendingConnectorAutomationFanOuts,
+  conversationInboundJobs,
   countPendingConnectorInboundJobs,
+  latestConversationInboundJob,
+  recordTelegramAlbumEdit,
   continueConnectorInboundJobSafely,
   dismissConnectorInboundJobRecovery,
   readInboundRecoveryEffects,
@@ -87,6 +90,148 @@ it("deduplicates individual and partial Telegram album redeliveries in the origi
   expect((await ensureConnectorInboundJob(other, "queue")).inserted).toBe(true)
 })
 
+describe("reads that do not grow with history", () => {
+  const HISTORY = 40
+  const jobs = () => getDb().connectorInboundJobs
+
+  async function seedHistory(create: NormalizedInboundEvent) {
+    await jobs().bulkAdd(
+      Array.from({ length: HISTORY }, (_, i) => ({
+        id: `old-${i}`,
+        adapterId: create.adapterId,
+        platformMessageId: `${create.conversationKey}\u001fold-${i}`,
+        sourceMessageId: `old-${i}`,
+        conversationKey: create.conversationKey,
+        event: { ...create, messageId: `old-${i}` },
+        dispatchMode: "queue" as const,
+        status: "completed" as const,
+        attempts: 1,
+        receivedAt: i,
+        createdAt: i,
+        updatedAt: i,
+      }))
+    )
+  }
+
+  it("counts, lists and claims what waits without reading what is finished", async () => {
+    const create = event("waiting", 1_000)
+    await seedHistory(create)
+    await enqueueConnectorInboundJob(create, "queue")
+    await enqueueConnectorInboundJob(event("steered", 999), "steer")
+    const { conversationKey } = create
+
+    expect(
+      await countRowsRead(jobs(), async () =>
+        expect(await countPendingConnectorInboundJobs(conversationKey)).toBe(2)
+      )
+    ).toBe(0)
+    expect(
+      await countRowsRead(jobs(), async () =>
+        expect(
+          (await listPendingConnectorInboundJobs(conversationKey)).map((job) => job.sourceMessageId)
+        ).toEqual(["steered", "waiting"])
+      )
+    ).toBe(2)
+    expect(
+      await countRowsRead(jobs(), async () =>
+        expect(
+          (await claimNextConnectorInboundJob(conversationKey, { leaseOwner: "a", leaseMs: 1 }))
+            ?.sourceMessageId
+        ).toBe("steered")
+      )
+    ).toBeLessThanOrEqual(4)
+    expect(await conversationInboundJobs(conversationKey, "running").count()).toBe(1)
+    expect(
+      await countRowsRead(jobs(), async () =>
+        expect(
+          (await latestConversationInboundJob(conversationKey, () => true))?.sourceMessageId
+        ).toBe("waiting")
+      )
+    ).toBe(3)
+  })
+
+  it("claims two messages of one instant in the platform's own order", async () => {
+    for (const id of ["10", "9"])
+      await enqueueConnectorInboundJob(event(id, 5), "queue", { now: 5 })
+    const { conversationKey } = event("9", 5)
+    const claim = () =>
+      claimNextConnectorInboundJob(conversationKey, { leaseOwner: "a", leaseMs: 1 })
+    expect((await claim())?.sourceMessageId).toBe("9")
+    expect((await claim())?.sourceMessageId).toBe("10")
+    expect(await claim()).toBeUndefined()
+  })
+
+  it("finds an edited or recalled message, and the open mutations, by key", async () => {
+    const create = event("source", 1_000)
+    await seedHistory(create)
+    await enqueueConnectorInboundJob(create, "queue")
+    // The platform names the chat, not the thread the message was filed under.
+    const chat = { ...create, conversationKey: "lark:lk-1:oc-1", replacesMessageId: "source" }
+
+    const edited = await countRowsRead(jobs(), () =>
+      recordConnectorInboundEdit({ ...chat, kind: "edit", messageId: "e1", plainText: "fixed" })
+    )
+    expect(edited).toBeLessThan(10)
+    expect(
+      await countRowsRead(jobs(), async () => {
+        const open = await listConnectorInboundMutationJobs()
+        expect(open.map((job) => job.pendingEdit?.plainText)).toEqual(
+          expect.arrayContaining(["fixed"])
+        )
+      })
+    ).toBeLessThanOrEqual(2)
+
+    const recalled = await countRowsRead(jobs(), () =>
+      recordConnectorInboundRecall({ ...chat, kind: "delete", messageId: "r1" }, 2_000)
+    )
+    expect(recalled).toBeLessThan(10)
+    const row = await jobs()
+      .where("[adapterId+sourceMessageId]")
+      .equals(["lk-1", "source"])
+      .toArray()
+    expect(row.find((job) => job.conversationKey === create.conversationKey)?.recalledAt).toBe(
+      2_000
+    )
+  })
+
+  it("finds the album a photo belongs to without reading the conversation", async () => {
+    const photo = (messageId: string): NormalizedInboundEvent => ({
+      ...event(messageId, 1_000),
+      platform: "telegram",
+      conversationKey: "telegram:lk-1:chat",
+      segments: [{ type: "image", mediaKey: messageId, url: "" } as never],
+    })
+    const parts = [photo("1"), photo("2"), photo("3")]
+    await seedHistory(parts[0])
+    const album = mergeTelegramAlbum(parts)
+    const { job } = await ensureConnectorInboundJob(album, "queue")
+    expect(job.coveredMessageIds).toEqual(["1", "2", "3"])
+
+    expect(
+      await countRowsRead(jobs(), async () =>
+        expect(
+          (await ensureConnectorInboundJob(mergeTelegramAlbum(parts.slice(1)), "queue")).inserted
+        ).toBe(false)
+      )
+    ).toBe(1)
+    // Another chat numbers its messages the same way.
+    const elsewhere = { ...mergeTelegramAlbum(parts.slice(1)), conversationKey: "telegram:lk-1:b" }
+    expect((await ensureConnectorInboundJob(elsewhere, "queue")).inserted).toBe(true)
+    expect(
+      await recordTelegramAlbumEdit({ ...parts[2], kind: "edit", replacesMessageId: "3" })
+    ).toBeDefined()
+    expect((await jobs().get(job.id))?.mutationPending).toBe(1)
+  })
+})
+
+it("keeps a message whose platform gave no usable time", async () => {
+  const create = event("no-time", Number.NaN)
+  await enqueueConnectorInboundJob(create, "queue", { now: 7 })
+  expect(await listPendingConnectorInboundJobs(create.conversationKey)).toMatchObject([
+    { sourceMessageId: "no-time", receivedAt: 7 },
+  ])
+})
+
 it("does not acknowledge a newer mutation using an older window's token", async () => {
   const create = event("ack-source", 1)
   const job = await enqueueConnectorInboundJob(create, "queue")
@@ -107,7 +252,7 @@ it("does not acknowledge a newer mutation using an older window's token", async 
   })
   await acknowledgeConnectorInboundMutation(job.id, first.mutationRevision)
   const latest = (await getDb().connectorInboundJobs.get(job.id))!
-  expect(latest.appliedMutationRevision).toBeUndefined()
+  expect(latest.mutationPending).toBe(1)
   expect(await listConnectorInboundMutationJobs()).toEqual([latest])
   await acknowledgeConnectorInboundMutation(job.id, latest.mutationRevision)
   expect(await listConnectorInboundMutationJobs()).toEqual([])

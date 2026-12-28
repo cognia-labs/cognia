@@ -190,6 +190,54 @@ it("v292 counts runs and the versions they hold without reading a run", async ()
   }
 })
 
+it("v302 finds a message by its platform id and a lane's next job past what was sent", async () => {
+  expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(302)
+  const name = "connector-queue-indexes-v302"
+  const previous = new Dexie(name)
+  previous.version(298).stores({
+    ...CURRENT_SCHEMA,
+    connectorInboundJobs:
+      "&id, &[adapterId+platformMessageId], [conversationKey+status+receivedAt], adapterId, conversationKey, status, leaseExpiresAt, executionRunId, receivedAt, [status+updatedAt], [automationFanOut.state+createdAt]",
+    outboundQueue:
+      "&id, conversationKey, [conversationKey+createdAt], [conversationKey+orderSeq], status, nextAttemptAt, idempotencyKey, &notificationOperationKey, [adapterId+status], createdAt, [status+nextAttemptAt], [status+claimedAt], projectId, [projectId+status], updatedAt",
+  })
+  await previous.open()
+  await previous.table("connectorInboundJobs").bulkPut([
+    { id: "j1", adapterId: "a", platformMessageId: "c\u001fm1", sourceMessageId: "m1" },
+    { id: "j2", adapterId: "b", platformMessageId: "c\u001fm1", sourceMessageId: "m1" },
+  ])
+  await previous.table("outboundQueue").bulkPut([
+    { id: "o1", conversationKey: "c", status: "sent", orderSeq: 1 },
+    { id: "o2", conversationKey: "c", status: "pending", orderSeq: 2 },
+  ])
+  previous.close()
+  const current = new CogniaDB(name)
+  try {
+    await current.open()
+    expect(current.verno).toBe(CURRENT_SCHEMA_VERSION)
+    const jobs = current.table("connectorInboundJobs")
+    // Rows written before the change are found as well: their fields were always plain.
+    expect(
+      await jobs.where("[adapterId+sourceMessageId]").equals(["a", "m1"]).primaryKeys()
+    ).toEqual(["j1"])
+    expect(
+      await current
+        .table("outboundQueue")
+        .where("[conversationKey+status+orderSeq]")
+        .between(["c", "pending", Dexie.minKey], ["c", "pending", Dexie.maxKey])
+        .primaryKeys()
+    ).toEqual(["o2"])
+    await jobs.update("j2", { mutationPending: 1, coveredMessageIds: ["m1", "m2"] })
+    expect(await jobs.where("mutationPending").equals(1).primaryKeys()).toEqual(["j2"])
+    expect(await jobs.where("coveredMessageIds").equals("m2").primaryKeys()).toEqual(["j2"])
+    await jobs.update("j2", { mutationPending: undefined })
+    expect(await jobs.where("mutationPending").equals(1).count()).toBe(0)
+  } finally {
+    current.close()
+    await Dexie.delete(name)
+  }
+})
+
 it("v291 reads owed work by its state and keeps the events of one delivery apart", async () => {
   expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(291)
   const name = "trigger-delivery-indexes-v291"

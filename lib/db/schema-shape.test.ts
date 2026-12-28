@@ -37,7 +37,7 @@ it("retains the frozen versions followed by one current declaration", () => {
     (db as unknown as { _versions: Array<{ _cfg: { version: number } }> })._versions.map(
       (version) => version._cfg.version
     )
-  ).toEqual([240, 241, 242, CURRENT_SCHEMA_VERSION])
+  ).toEqual([240, 241, 242, 298, CURRENT_SCHEMA_VERSION])
   expect(db.verno).toBe(CURRENT_SCHEMA_VERSION)
   db.close()
 })
@@ -148,6 +148,22 @@ it("preserves the compound indexes hot paths depend on", () => {
   expect(indexesOf("notifications")).toEqual(expect.arrayContaining(["correlationId"]))
   expect(indexesOf("gatewayRequestLog")).toEqual(
     expect.arrayContaining(["sessionId", "[keyId+at]", "[sessionId+at]"])
+  )
+  expect(indexesOf("outboundQueue")).toEqual(
+    expect.arrayContaining([
+      "[conversationKey+orderSeq]",
+      "[conversationKey+status+orderSeq]",
+      "reroutedToJobId",
+    ])
+  )
+  expect(indexesOf("executionRuns")).toContain("retry.at")
+  expect(indexesOf("connectorInboundJobs")).toEqual(
+    expect.arrayContaining([
+      "[conversationKey+status+receivedAt]",
+      "[adapterId+sourceMessageId]",
+      "mutationPending",
+      "coveredMessageIds",
+    ])
   )
   expect(indexesOf("scheduledTasks")).toEqual(expect.arrayContaining(["failureCount"]))
   for (const table of [

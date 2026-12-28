@@ -1439,11 +1439,8 @@ async function insertInboundMessageWithRevision(
       }
       row.metadata = { ...row.metadata, personalMarkVersion: 1 }
       await db.messages.add(row)
-      if (mutation) {
-        await db.connectorInboundJobs.update(mutation.id, {
-          appliedMutationRevision: mutation.mutationRevision ?? 0,
-        })
-      }
+      if (mutation)
+        await db.connectorInboundJobs.update(mutation.id, { mutationPending: undefined })
       await stampSessionLastMessage(sessionId, row)
       await db.sessions.update(sessionId, { updatedAt: now })
       if (

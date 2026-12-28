@@ -1,6 +1,6 @@
 {
-  "latestVersion": 298,
-  "schemaSha256": "becc4b8cbe180d8b85424d3cd5a4537bd738f580c431dc17ee04e3af419b5c26",
+  "latestVersion": 302,
+  "schemaSha256": "a79a37941cf4f3c2d8775da7593e2325eeea4cc011e32dc462463d96c14391dd",
   "staticTableCount": 405,
   "companionSyncTableCount": 61,
   "companionSyncTables": [

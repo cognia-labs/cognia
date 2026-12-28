@@ -131,6 +131,7 @@ import {
   claimConnectorInboundJob,
   markConnectorInboundJobKeptWhileOff,
   releaseConnectorInboundJob,
+  latestConversationInboundJob,
   listPendingConnectorInboundJobs,
   bindConnectorInboundJobExecutionRun,
   completeConnectorInboundJob,
@@ -2536,17 +2537,10 @@ export class ConnectorBus {
    */
   async enqueueAutomatedRoomTurn(input: AutomatedRoomTurnInput): Promise<boolean> {
     // The bot's own id, as the conversation's newest platform message named it.
-    // Stream through the conversation's rows with `.each()` instead of
-    // materializing every historical inbound job into an array.
-    let latest: ConnectorInboundJobRow | undefined
-    await getDb()
-      .connectorInboundJobs.where("conversationKey")
-      .equals(input.binding.conversationKey)
-      .each((job) => {
-        if (job.adapterId !== input.binding.adapterId || claimsAutomatedRoomTurn(job.event)) return
-        if (!latest || job.receivedAt > latest.receivedAt) latest = job
-      })
-      .catch(() => undefined)
+    const latest = await latestConversationInboundJob(
+      input.binding.conversationKey,
+      (job) => job.adapterId === input.binding.adapterId && !claimsAutomatedRoomTurn(job.event)
+    ).catch(() => undefined)
     const event = buildAutomatedRoomTurnEvent(input, latest?.event.selfId ?? "", Date.now())
     return this.runAutomatedRoomTurn(event)
   }

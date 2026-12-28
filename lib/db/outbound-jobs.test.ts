@@ -14,6 +14,8 @@ import {
   pickNextDue,
   peekNextWakeAt,
   subscribeOutboundEnqueued,
+  countUnsentOutboundJobs,
+  listOutboundJobIds,
   listPendingForConversation,
   markSending,
   markSent,
@@ -44,7 +46,7 @@ import {
 } from "./outbound-jobs"
 import { getDb } from "./schema"
 import { saveSettings } from "./settings"
-import { createDbTestFixture } from "./test-fixture"
+import { countRowsRead, createDbTestFixture } from "./test-fixture"
 import { prepareDraftRow } from "./connector-drafts"
 import type { OutboundRequest } from "@cognia/plugin-contract/types/connectors/outbound"
 import { planDelivery } from "@/lib/policy/action-review/plan-delivery"
@@ -924,6 +926,55 @@ describe("outbound-jobs", () => {
     expect(aJobs.map((j) => j.id)).toEqual([a1.id, a2.id, a3.id])
   })
 
+  it("lists the ids in scope newest first and counts what is unsent, reading no rows", async () => {
+    const { outboundQueue } = getDb()
+    await outboundQueue.bulkPut(
+      (
+        [
+          ["oldest", "a", "sent"],
+          ["dead", "a", "deadlettered"],
+          ["moved", "a", "deadlettered", "taken-over"],
+          ["taken-over", "b", "pending"],
+          ["sending", "a", "sending"],
+          ["newest", "a", "pending"],
+        ] as const
+      ).map(([id, adapterId, status, reroutedToJobId], createdAt) => ({
+        id,
+        adapterId,
+        status,
+        createdAt,
+        nextAttemptAt: 0,
+        conversationKey: "c",
+        ...(reroutedToJobId ? { reroutedToJobId } : {}),
+      })) as never[]
+    )
+    const read = await countRowsRead(outboundQueue, async () => {
+      expect(await listOutboundJobIds()).toEqual([
+        "newest",
+        "sending",
+        "taken-over",
+        "dead",
+        "oldest",
+      ])
+      expect(await listOutboundJobIds({ adapterId: "a" })).toEqual([
+        "newest",
+        "sending",
+        "dead",
+        "oldest",
+      ])
+      expect(await listOutboundJobIds({ status: "pending" })).toEqual(["newest", "taken-over"])
+      expect(await listOutboundJobIds({ adapterId: "a", status: "deadlettered" })).toEqual(["dead"])
+      expect(await countUnsentOutboundJobs(["a", "b", "idle"])).toEqual(
+        new Map([
+          ["a", 2],
+          ["b", 1],
+          ["idle", 0],
+        ])
+      )
+    })
+    expect(read).toBe(0)
+  })
+
   it("listPendingForConversation excludes non-pending rows", async () => {
     const row = await enqueue({
       adapterId: "adp_1",
@@ -1673,6 +1724,48 @@ describe("outbound-jobs", () => {
       await getDb().outboundQueue.update(next.id, { status: "deadlettered" })
 
       expect((await findNextActiveOutboundSibling(head))?.id).toBe(last.id)
+    })
+
+    it("finds both neighbours past a long sent history without reading it", async () => {
+      const conversationKey = "conv_long"
+      const jobs = await enqueueOutboundMany(
+        Array.from({ length: 40 }, (_, i) => ({
+          adapterId: "adp_1",
+          conversationKey,
+          request: makeRequest(`long-${i}`),
+          source: "ai-run" as const,
+        })),
+        { now: 5_000 }
+      )
+      const { outboundQueue } = getDb()
+      const [unsettled, settled, waiting, last] = [jobs[20], jobs[25], jobs[38], jobs[39]]
+      await outboundQueue
+        .where("id")
+        .noneOf([waiting.id, last.id])
+        .modify((row) => {
+          row.status = "sent"
+        })
+      const receipt = { kind: "test", createdAt: 1 } as never
+      await outboundQueue.update(unsettled.id, {
+        status: "delivery_unknown",
+        pendingReceipt: receipt,
+      })
+      await outboundQueue.update(settled.id, { status: "delivery_unknown" })
+
+      const read = await countRowsRead(outboundQueue, async () => {
+        expect((await findOlderActiveOutboundSibling(last))?.id).toBe(unsettled.id)
+        expect((await findNextActiveOutboundSibling(unsettled))?.id).toBe(waiting.id)
+        expect((await listPendingForConversation(conversationKey)).map((job) => job.id)).toEqual([
+          waiting.id,
+          last.id,
+        ])
+      })
+      expect(read).toBeLessThan(10)
+      // Once its receipt settles, an unknown delivery no longer holds the lane.
+      await outboundQueue.update(unsettled.id, {
+        pendingReceipt: { ...(receipt as object), resolvedAt: 2 } as never,
+      })
+      expect((await findOlderActiveOutboundSibling(last))?.id).toBe(waiting.id)
     })
 
     it("does not cross conversation boundaries", async () => {

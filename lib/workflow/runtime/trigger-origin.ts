@@ -28,12 +28,10 @@ import type { WorkflowTriggeredFrom } from "@cognia/plugin-contract/types/workfl
 async function resolveTurnInitiator(
   conversationKey: string
 ): Promise<Pick<WorkflowTriggeredFrom, "initiator">> {
-  const jobs = await getDb()
-    .connectorInboundJobs.where("conversationKey")
-    .equals(conversationKey)
-    .filter((row) => row.status === "running")
-    .toArray()
-  const current = jobs.sort((a, b) => b.receivedAt - a.receivedAt)[0]
+  const current = await getDb()
+    .connectorInboundJobs.where("[conversationKey+status+receivedAt]")
+    .between([conversationKey, "running", -Infinity], [conversationKey, "running", Infinity])
+    .last()
   if (!current) return {}
   const sender = current.event.sender
   return {

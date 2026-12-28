@@ -13,10 +13,15 @@ jest.mock("@/lib/db/schema", () => ({
   getDb: () => ({
     connectorInboundJobs: {
       where: () => ({
-        equals: (key: string) => ({
+        equals: ([adapterId, messageId]: [string, string]) => ({
           filter: (match: (row: CapturedInboundJob) => boolean) => ({
             first: async () =>
-              mockInboundJobs.find((row) => row.conversationKey === key && match(row)),
+              mockInboundJobs.find(
+                (row) =>
+                  row.conversationKey.split(":")[1] === adapterId &&
+                  row.sourceMessageId === messageId &&
+                  match(row)
+              ),
           }),
         }),
       }),

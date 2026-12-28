@@ -74,10 +74,11 @@ interface ResolvedPrivateReplyTarget {
 }
 
 async function findCapturedGroupMessage(groupConversationKey: string, messageId: string) {
+  const { adapterId } = parseConversationKey(groupConversationKey)
   return getDb()
-    .connectorInboundJobs.where("conversationKey")
-    .equals(groupConversationKey)
-    .filter((row) => row.sourceMessageId === messageId || row.event.messageId === messageId)
+    .connectorInboundJobs.where("[adapterId+sourceMessageId]")
+    .equals([adapterId, messageId])
+    .filter((row) => row.conversationKey === groupConversationKey)
     .first()
 }
 

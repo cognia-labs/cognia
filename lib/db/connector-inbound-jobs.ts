@@ -12,7 +12,7 @@ import type { ActiveRunDispatchMode } from "@cognia/plugin-contract/types/connec
 import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 import { CONVERSATION_KEY_SEP } from "@cognia/plugin-contract/types/connectors/event"
 import type { ExecutionRun } from "@cognia/plugin-contract/types/execution/run"
-import type { ConnectorInboundJobRow } from "./connector-types"
+import type { ConnectorInboundJobRow, ConnectorInboundJobStatus } from "./connector-types"
 import { append as appendAudit } from "./connector-audit"
 import { emitNotificationProjectionWake } from "./notification-projection-work"
 import { getDb, withDbReopenRetry } from "./schema"
@@ -24,11 +24,15 @@ import {
   withInboundEdit,
 } from "@/lib/connectors/inbound-revision"
 
-const PENDING_STATUSES = new Set<ConnectorInboundJobRow["status"]>(["queued", "steering"])
-const COMPLETABLE_STATUSES = new Set<ConnectorInboundJobRow["status"]>([
-  "queued",
-  "running",
-  "steering",
+const PENDING_STATUSES = new Set<ConnectorInboundJobStatus>(["queued", "steering"])
+const COMPLETABLE_STATUSES = new Set<ConnectorInboundJobStatus>(["queued", "running", "steering"])
+
+const TERMINAL_STATUSES = new Set<ConnectorInboundJobStatus>([
+  "completed",
+  "history_only",
+  "dismissed",
+  "failed",
+  "recovery_required",
 ])
 
 export const INBOUND_HISTORY_RETENTION_MS = 7 * 24 * 60 * 60 * 1_000
@@ -83,6 +87,32 @@ function byIdentity(a: ConnectorInboundJobRow, b: ConnectorInboundJobRow): numbe
 }
 function byArrival(a: ConnectorInboundJobRow, b: ConnectorInboundJobRow): number {
   return a.receivedAt - b.receivedAt || a.createdAt - b.createdAt || byIdentity(a, b)
+}
+
+/** One conversation's rows in one status, oldest first; the rest of its history is not read. */
+export function conversationInboundJobs(
+  conversationKey: string,
+  status: ConnectorInboundJobStatus
+) {
+  return getDb()
+    .connectorInboundJobs.where("[conversationKey+status+receivedAt]")
+    .between([conversationKey, status, Dexie.minKey], [conversationKey, status, Dexie.maxKey])
+}
+
+/** The conversation's newest row, in any status, that `accept` takes. */
+export async function latestConversationInboundJob(
+  conversationKey: string,
+  accept: (row: ConnectorInboundJobRow) => boolean
+): Promise<ConnectorInboundJobRow | undefined> {
+  const newest = await Promise.all(
+    [...COMPLETABLE_STATUSES, ...TERMINAL_STATUSES].map((status) =>
+      conversationInboundJobs(conversationKey, status).reverse().filter(accept).first()
+    )
+  )
+  return newest.reduce(
+    (latest, row) => (row && (!latest || row.receivedAt > latest.receivedAt) ? row : latest),
+    undefined
+  )
 }
 
 /** Lease fencing token proving a mutation belongs to the current claim attempt (L04). */
@@ -151,21 +181,16 @@ function selectMatrixEdit(
 }
 
 function mutationStamp(job: ConnectorInboundJobRow, now = Date.now()) {
-  return { mutationRevision: (job.mutationRevision ?? 0) + 1, updatedAt: now }
+  return {
+    mutationRevision: (job.mutationRevision ?? 0) + 1,
+    mutationPending: 1 as const,
+    updatedAt: now,
+  }
 }
 
+/** Edits and recalls whose canonical write has not committed. Read before every reply is sent. */
 export async function listConnectorInboundMutationJobs(): Promise<ConnectorInboundJobRow[]> {
-  return getDb()
-    .connectorInboundJobs.filter(
-      (job) =>
-        (job.recalledAt !== undefined ||
-          job.pendingEdit !== undefined ||
-          job.matrixEditRevisions !== undefined) &&
-        (job.mutationRevision === undefined
-          ? job.appliedMutationRevision === undefined
-          : job.mutationRevision > (job.appliedMutationRevision ?? 0))
-    )
-    .toArray()
+  return getDb().connectorInboundJobs.where("mutationPending").equals(1).toArray()
 }
 
 export async function acknowledgeConnectorInboundMutation(
@@ -176,7 +201,7 @@ export async function acknowledgeConnectorInboundMutation(
   await db.transaction("rw", db.connectorInboundJobs, async () => {
     const current = await db.connectorInboundJobs.get(id)
     if (current && current.mutationRevision === revision)
-      await db.connectorInboundJobs.update(id, { appliedMutationRevision: revision ?? 0 })
+      await db.connectorInboundJobs.update(id, { mutationPending: undefined })
   })
 }
 
@@ -192,6 +217,7 @@ export async function ensureConnectorInboundJob(
 ): Promise<ConnectorInboundEnqueueResult> {
   const platformMessageId = scopedPlatformMessageId(event)
   const now = options.now ?? Date.now()
+  const album = telegramAlbumMembers(event)
   const row: ConnectorInboundJobRow = {
     id: inboundJobId(event.adapterId, platformMessageId),
     adapterId: event.adapterId,
@@ -202,7 +228,9 @@ export async function ensureConnectorInboundJob(
     dispatchMode,
     status: options.historyOnly ? "history_only" : dispatchMode === "steer" ? "steering" : "queued",
     attempts: 0,
-    receivedAt: event.timestamp,
+    ...(album ? { coveredMessageIds: album } : {}),
+    // Ordered through an index, which holds no row whose time is not a number.
+    receivedAt: Number.isFinite(event.timestamp) ? event.timestamp : now,
     createdAt: now,
     updatedAt: now,
   }
@@ -229,16 +257,24 @@ export async function ensureConnectorInboundJob(
           current.matrixEditRevisions !== undefined
             ? selectMatrixEdit(current, event.sender.remoteUserId)
             : current.pendingEdit
-        const promoted = {
+        const pendingEdit =
+          candidate && isAuthorizedInboundEdit(candidate, event.sender.remoteUserId)
+            ? candidate
+            : undefined
+        const promoted: ConnectorInboundJobRow = {
           ...row,
-          matrixEditRevisions: current.matrixEditRevisions,
-          matrixRedactedEditIds: current.matrixRedactedEditIds,
+          ...(current.matrixEditRevisions
+            ? {
+                matrixEditRevisions: current.matrixEditRevisions,
+                matrixRedactedEditIds: current.matrixRedactedEditIds,
+                coveredMessageIds: current.coveredMessageIds,
+              }
+            : {}),
           mutationRevision: current.mutationRevision,
-          appliedMutationRevision: current.appliedMutationRevision,
-          pendingEdit:
-            candidate && isAuthorizedInboundEdit(candidate, event.sender.remoteUserId)
-              ? candidate
-              : undefined,
+          ...(current.mutationPending && (pendingEdit || current.matrixEditRevisions)
+            ? { mutationPending: current.mutationPending }
+            : {}),
+          ...(pendingEdit ? { pendingEdit } : {}),
         }
         await db.connectorInboundJobs.put(promoted)
         return { job: promoted, inserted: true }
@@ -249,9 +285,9 @@ export async function ensureConnectorInboundJob(
       .equals([event.adapterId, platformMessageId])
       .first()
     if (existing) return acceptExisting(existing)
-    if (event.platform === "telegram" && event.channelData?.telegramAlbum) {
-      const album = await findTelegramAlbum(event, event.messageId)
-      if (album) return { job: album, inserted: false }
+    if (album) {
+      const known = await findTelegramAlbum(event, event.messageId)
+      if (known) return { job: known, inserted: false }
     }
     try {
       await db.connectorInboundJobs.add(row)
@@ -278,6 +314,24 @@ export async function enqueueConnectorInboundJob(
   return (await ensureConnectorInboundJob(event, dispatchMode, options)).job
 }
 
+/** Whether an edit or recall that arrived as `event` may address this row. */
+function isMutationOf(event: NormalizedInboundEvent, job: ConnectorInboundJobRow): boolean {
+  return (
+    job.adapterId === event.adapterId &&
+    job.event.platform === event.platform &&
+    mutationConversationMatches(event.conversationKey, job.conversationKey)
+  )
+}
+
+/** The rows of the message an edit or recall names; it does not always name the message's thread. */
+function jobsOfMessage(event: NormalizedInboundEvent, sourceMessageId: string) {
+  return getDb()
+    .connectorInboundJobs.where("[adapterId+sourceMessageId]")
+    .equals([event.adapterId, sourceMessageId])
+    .filter((job) => isMutationOf(event, job))
+    .toArray()
+}
+
 /** Reuse the durable occurrence ledger so a queued create cannot outrun recall. */
 export async function recordConnectorInboundRecall(
   event: NormalizedInboundEvent,
@@ -291,44 +345,38 @@ export async function recordConnectorInboundRecall(
         now,
         historyOnly: true,
       })
-      const jobs = await db.connectorInboundJobs
-        .where("adapterId")
-        .equals(event.adapterId)
-        .filter(
-          (job) =>
-            job.event.platform === event.platform &&
-            mutationConversationMatches(event.conversationKey, job.conversationKey)
-        )
-        .toArray()
+      for (const job of await jobsOfMessage(event, event.replacesMessageId!)) {
+        if (job.recalledAt !== undefined) continue
+        await db.connectorInboundJobs.update(job.id, {
+          recalledAt: now,
+          ...mutationStamp(job, now),
+          ...(job.automationFanOut?.state === "pending" &&
+          job.automationFanOut.handedOffAt === undefined
+            ? settledFanOut(job, now, { cancelled: true })
+            : {}),
+        })
+      }
       const affected: ConnectorInboundJobRow[] = []
-      for (const job of jobs) {
-        if (job.sourceMessageId === event.replacesMessageId && job.recalledAt === undefined) {
-          await db.connectorInboundJobs.update(job.id, {
-            recalledAt: now,
-            ...mutationStamp(job, now),
-            ...(job.automationFanOut?.state === "pending" &&
-            job.automationFanOut.handedOffAt === undefined
-              ? settledFanOut(job, now, { cancelled: true })
-              : {}),
-          })
+      if (event.platform !== "matrix") return affected
+      // A redaction can also withdraw one edit of a message that stays.
+      const edited = await db.connectorInboundJobs
+        .where("coveredMessageIds")
+        .equals(event.replacesMessageId!)
+        .filter((job) => isMutationOf(event, job))
+        .toArray()
+      for (const job of edited) {
+        if (job.matrixRedactedEditIds?.includes(event.replacesMessageId!)) continue
+        const next = {
+          ...job,
+          matrixRedactedEditIds: [...(job.matrixRedactedEditIds ?? []), event.replacesMessageId!],
         }
-        if (
-          event.platform === "matrix" &&
-          job.matrixEditRevisions?.[event.replacesMessageId!] &&
-          !job.matrixRedactedEditIds?.includes(event.replacesMessageId!)
-        ) {
-          const next = {
-            ...job,
-            matrixRedactedEditIds: [...(job.matrixRedactedEditIds ?? []), event.replacesMessageId!],
-          }
-          next.pendingEdit = selectMatrixEdit(
-            next,
-            (job.event.kind ?? "create") === "create" ? job.event.sender.remoteUserId : undefined
-          )
-          Object.assign(next, mutationStamp(job, now))
-          await db.connectorInboundJobs.put(next)
-          affected.push(next)
-        }
+        next.pendingEdit = selectMatrixEdit(
+          next,
+          (job.event.kind ?? "create") === "create" ? job.event.sender.remoteUserId : undefined
+        )
+        Object.assign(next, mutationStamp(job, now))
+        await db.connectorInboundJobs.put(next)
+        affected.push(next)
       }
       return affected
     })
@@ -393,14 +441,21 @@ export async function findConnectorInboundMutation(
   )
 }
 
+function telegramAlbumMembers(event: NormalizedInboundEvent): string[] | undefined {
+  if (event.platform !== "telegram") return undefined
+  return (event.channelData?.telegramAlbum as { messageIds: string[] } | undefined)?.messageIds
+}
+
 function findTelegramAlbum(event: NormalizedInboundEvent, memberId: string) {
   return getDb()
-    .connectorInboundJobs.where("conversationKey")
-    .equals(event.conversationKey)
-    .filter((row) => {
-      const members = row.event.channelData?.telegramAlbum as { messageIds: string[] } | undefined
-      return row.adapterId === event.adapterId && members?.messageIds.includes(memberId) === true
-    })
+    .connectorInboundJobs.where("coveredMessageIds")
+    .equals(memberId)
+    .filter(
+      (row) =>
+        row.adapterId === event.adapterId &&
+        row.conversationKey === event.conversationKey &&
+        row.event.platform === "telegram"
+    )
     .first()
 }
 
@@ -431,16 +486,7 @@ export async function recordConnectorInboundEdit(event: NormalizedInboundEvent):
       await ensureConnectorInboundJob({ ...event, messageId: event.replacesMessageId! }, "queue", {
         historyOnly: true,
       })
-      const jobs = await db.connectorInboundJobs
-        .where("adapterId")
-        .equals(event.adapterId)
-        .filter(
-          (job) =>
-            job.sourceMessageId === event.replacesMessageId &&
-            job.event.platform === event.platform &&
-            mutationConversationMatches(event.conversationKey, job.conversationKey)
-        )
-        .toArray()
+      const jobs = await jobsOfMessage(event, event.replacesMessageId!)
       const recalledEdit =
         event.platform === "matrix"
           ? await findConnectorInboundMutation({ ...event, messageId: event.messageId })
@@ -460,6 +506,7 @@ export async function recordConnectorInboundEdit(event: NormalizedInboundEvent):
           const next = {
             ...job,
             matrixEditRevisions: history,
+            coveredMessageIds: Object.keys(history),
             matrixRedactedEditIds: [
               ...new Set([
                 ...(job.matrixRedactedEditIds ?? []),
@@ -502,16 +549,39 @@ export async function recordConnectorInboundEdit(event: NormalizedInboundEvent):
 export async function listPendingConnectorInboundJobs(
   conversationKey: string
 ): Promise<ConnectorInboundJobRow[]> {
-  const rows = await getDb()
-    .connectorInboundJobs.where("conversationKey")
-    .equals(conversationKey)
-    .filter((row) => PENDING_STATUSES.has(row.status))
-    .toArray()
-  return rows.sort(byArrival)
+  const rows = await Promise.all(
+    Array.from(PENDING_STATUSES, (status) =>
+      conversationInboundJobs(conversationKey, status).toArray()
+    )
+  )
+  return rows.flat().sort(byArrival)
 }
 
 export async function countPendingConnectorInboundJobs(conversationKey: string): Promise<number> {
-  return (await listPendingConnectorInboundJobs(conversationKey)).length
+  const counts = await Promise.all(
+    Array.from(PENDING_STATUSES, (status) =>
+      conversationInboundJobs(conversationKey, status).count()
+    )
+  )
+  return counts.reduce((total, count) => total + count, 0)
+}
+
+/** The pending row that arrived first; however long the backlog is, only its head is read. */
+async function firstPendingConnectorInboundJob(
+  conversationKey: string
+): Promise<ConnectorInboundJobRow | undefined> {
+  const statuses = [...PENDING_STATUSES]
+  const heads = await Promise.all(
+    statuses.map((status) => conversationInboundJobs(conversationKey, status).first())
+  )
+  const receivedAt = Math.min(...heads.map((row) => row?.receivedAt ?? Infinity))
+  if (receivedAt === Infinity) return undefined
+  // The index does not order two rows of one instant the way `byArrival` does.
+  const tied = await getDb()
+    .connectorInboundJobs.where("[conversationKey+status+receivedAt]")
+    .anyOf(statuses.map((status) => [conversationKey, status, receivedAt]))
+    .toArray()
+  return tied.sort(byArrival)[0]
 }
 
 export async function listRecoverableConnectorInboundJobs(): Promise<ConnectorInboundJobRow[]> {
@@ -618,27 +688,21 @@ export async function claimNextConnectorInboundJob(
 ): Promise<ConnectorInboundJobRow | undefined> {
   return withDbReopenRetry(() => {
     const db = getDb()
-    return db.transaction("rw", db.connectorInboundJobs, () =>
-      db.connectorInboundJobs
-        .where("conversationKey")
-        .equals(conversationKey)
-        .filter((row) => PENDING_STATUSES.has(row.status))
-        .toArray()
-        .then((rows) => {
-          const next = rows.sort(byArrival)[0]
-          if (!next) return undefined
-          const now = options.now ?? Date.now()
-          const claimed: ConnectorInboundJobRow = {
-            ...next,
-            status: "running",
-            leaseOwner: options.leaseOwner,
-            leaseExpiresAt: now + options.leaseMs,
-            attempts: next.attempts + 1,
-            updatedAt: now,
-          }
-          return db.connectorInboundJobs.put(claimed).then(() => claimed)
-        })
-    )
+    return db.transaction("rw", db.connectorInboundJobs, async () => {
+      const next = await firstPendingConnectorInboundJob(conversationKey)
+      if (!next) return undefined
+      const now = options.now ?? Date.now()
+      const claimed: ConnectorInboundJobRow = {
+        ...next,
+        status: "running",
+        leaseOwner: options.leaseOwner,
+        leaseExpiresAt: now + options.leaseMs,
+        attempts: next.attempts + 1,
+        updatedAt: now,
+      }
+      await db.connectorInboundJobs.put(claimed)
+      return claimed
+    })
   })
 }
 
@@ -1155,7 +1219,7 @@ export async function sweepTerminalConnectorInboundJobs(
               ? recoveryCutoff
               : undefined
         if (cutoff === undefined || row.updatedAt > cutoff) continue
-        if ((row.mutationRevision ?? 0) > (row.appliedMutationRevision ?? 0)) {
+        if (row.mutationPending) {
           const canonical = await db.messages
             .where("platformMessageId")
             .equals(row.sourceMessageId)
@@ -1218,14 +1282,6 @@ export async function acceptConnectorAutomationFanOut(
     return true
   })
 }
-
-const TERMINAL_STATUSES = new Set<ConnectorInboundJobRow["status"]>([
-  "completed",
-  "history_only",
-  "dismissed",
-  "failed",
-  "recovery_required",
-])
 
 /** The row once nothing is owed to its observers; `cancelled` when a recall got there first. */
 function settledFanOut(

@@ -9,15 +9,14 @@ jest.mock("dexie-react-hooks", () => ({
   useLiveQuery: (factory: () => unknown, deps: unknown[]) => mockUseLiveQuery(factory, deps),
 }))
 
-type JobPredicate = (job: { status: string }) => boolean
-
 const mockToArray = jest.fn()
-const mockFilter = jest.fn((_predicate: JobPredicate) => ({ toArray: mockToArray }))
-const mockEquals = jest.fn((_key: string) => ({ filter: mockFilter }))
-const mockWhere = jest.fn((_index: string) => ({ equals: mockEquals }))
+const mockJobs = jest.fn((_conversationKey: string, _status: string) => ({ toArray: mockToArray }))
+jest.mock("@/lib/db/connector-inbound-jobs", () => ({
+  conversationInboundJobs: (conversationKey: string, status: string) =>
+    mockJobs(conversationKey, status),
+}))
 let mockDbEpoch = 0
 jest.mock("@/lib/db/schema", () => ({
-  getDb: () => ({ connectorInboundJobs: { where: mockWhere } }),
   activeDatabaseEpoch: () => mockDbEpoch,
   onActiveDatabaseChange: () => () => {},
 }))
@@ -71,13 +70,8 @@ describe("useInboundRecoveryJobs", () => {
     renderHook(() => useInboundRecoveryJobs("lark:a:c1"))
     await runFactory()
 
-    expect(mockWhere).toHaveBeenCalledWith("conversationKey")
-    expect(mockEquals).toHaveBeenCalledWith("lark:a:c1")
+    expect(mockJobs).toHaveBeenCalledWith("lark:a:c1", "recovery_required")
     expect(mockToArray).toHaveBeenCalled()
-
-    const predicate = mockFilter.mock.calls[0]![0]
-    expect(predicate({ status: "recovery_required" })).toBe(true)
-    expect(predicate({ status: "done" })).toBe(false)
   })
 
   // The non-conversation Inbox routes mount the notice area unconditionally.
@@ -85,7 +79,7 @@ describe("useInboundRecoveryJobs", () => {
     mockUseLiveQuery.mockReturnValue({ epoch: 0, conversationKey: "", rows: [] })
     renderHook(() => useInboundRecoveryJobs(undefined))
     await expect(runFactory()).resolves.toEqual({ epoch: 0, conversationKey: "", rows: [] })
-    expect(mockWhere).not.toHaveBeenCalled()
+    expect(mockJobs).not.toHaveBeenCalled()
   })
 
   it("re-subscribes when the conversation or database epoch changes", () => {
@@ -110,7 +104,7 @@ it("reads recovery from the active Host, again after a decision", async () => {
   expect(mockCall).toHaveBeenCalledWith("connector_inbound_recovery_get", {
     conversationKey: "room",
   })
-  expect(mockWhere).not.toHaveBeenCalled()
+  expect(mockJobs).not.toHaveBeenCalled()
   expect(mockUseLiveQuery.mock.calls.at(-1)![1]).toEqual(["room", 0, true, 0, true])
   await act(async () => {
     await resolveRemoteRecovery(job, "dismiss")
@@ -123,7 +117,7 @@ it("reports a failed Host read without exposing unrelated local jobs", async () 
   mockCall.mockRejectedValueOnce(new Error("offline"))
   renderHook(() => useInboundRecoveryJobs("room"))
   expect(await runFactory()).toMatchObject({ remote: true, rows: [] })
-  expect(mockWhere).not.toHaveBeenCalled()
+  expect(mockJobs).not.toHaveBeenCalled()
   expect(mockToast).toHaveBeenCalledWith(
     "Couldn't load conversations. Try again.",
     expect.anything()
