@@ -226,6 +226,41 @@ test("desktop Rspack replaces the actual stylesheet link on hot updates", () => 
   }
 })
 
+test("every Rspack dev client requests async chunks by ID", () => {
+  // An open page knows a newly compiled route only by its chunk IDs.
+  for (const env of [
+    {},
+    { NEXT_PUBLIC_E2E: "1" },
+    { TAURI_ENV_PLATFORM: "darwin" },
+    { TAURI_ENV_PLATFORM: "darwin", TAURI_DEV_HOST: "10.0.0.1" },
+  ]) {
+    const next = config({ NODE_ENV: "development", COGNIA_DEV_BUNDLER: "rspack", ...env })
+    const output = {
+      filename: "static/chunks/[name].js",
+      chunkFilename: "static/chunks/[name].js",
+    }
+    next.webpack(
+      { module: { rules: [] }, optimization: {}, output, resolve: {}, plugins: [] },
+      { dev: true, isServer: false, webpack: { NormalModuleReplacementPlugin: class {} } }
+    )
+    assert.equal(output.filename, "static/chunks/[name].js")
+    assert.equal(output.chunkFilename, "static/chunks/[id].js")
+  }
+})
+
+test("every Rspack dev compiler retires its previous build", () => {
+  const { devRetiredBuild } = require("./scripts/build/dev-async-chunks.mjs")
+  const plugins = (env, isServer) =>
+    config({ NODE_ENV: "development", ...env }).webpack(
+      { module: { rules: [] }, optimization: {}, output: {}, resolve: {}, plugins: [] },
+      { dev: true, isServer, webpack: { NormalModuleReplacementPlugin: class {} } }
+    ).plugins
+  for (const isServer of [false, true]) {
+    assert.ok(plugins({ COGNIA_DEV_BUNDLER: "rspack" }, isServer).includes(devRetiredBuild))
+    assert.ok(!plugins({ COGNIA_DEV_BUNDLER: "webpack" }, isServer).includes(devRetiredBuild))
+  }
+})
+
 test("desktop CSS hot updates keep a loaded sheet active through the swap", async (t) => {
   const rspack = require("next-rspack/rspack-core")
   const root = realpathSync(mkdtempSync(join(tmpdir(), "cognia-webview-css-")))
@@ -666,6 +701,20 @@ test("the dev launcher selects Rspack before next-intl and isolates its client l
   assert.equal(prod.loadedRspack, false)
   assert.equal(config({ ...env, NEXT_PUBLIC_PLATFORM: "mobile" }).loadedRspack, false)
   assert.equal(config({ ...env, NEXT_PUBLIC_PLATFORM: "mobile" }).intlSawRspack, false)
+})
+
+test("a direct next dev uses Rspack unless the command names a compiler", () => {
+  const selected = (env) => config({ NODE_ENV: "development", ...env }).intlSawRspack
+  assert.equal(selected({ TURBOPACK: "auto" }), true)
+  // Next reads the config again after next-rspack replaced the mark.
+  assert.equal(selected({ NEXT_RSPACK: "true" }), true)
+  assert.equal(selected({ TURBOPACK: "1" }), false, "next dev --turbopack")
+  assert.equal(selected({}), false, "next dev --webpack")
+  for (const bundler of ["webpack", "turbopack"]) {
+    assert.equal(selected({ COGNIA_DEV_BUNDLER: bundler, TURBOPACK: "auto" }), false)
+  }
+  assert.equal(selected({ TURBOPACK: "auto", NEXT_PUBLIC_PLATFORM: "mobile" }), false)
+  assert.equal(config({ NODE_ENV: "production", TURBOPACK: "auto" }).loadedRspack, false)
 })
 
 test("the SSR gate applies only to default-only client page entries", () => {

@@ -61,6 +61,30 @@ export const devWebviewCss = {
   },
 }
 
+// Next looks up browser errors in the last finished build. The Rspack bundled
+// with next-rspack 16.4.5 points that object at the running build, and reading
+// its modules then aborts the dev server (vercel/next.js#98213). Next catches
+// this error and leaves the stack frame unmapped. Remove this once
+// @next/rspack-core includes web-infra-dev/rspack#15454.
+export const devRetiredBuild = {
+  apply(compiler) {
+    const plugin = "CogniaDevRetiredBuild"
+    let last
+    compiler.hooks.watchRun.tap(plugin, () => {
+      if (!last) return
+      Object.defineProperty(last, "modules", {
+        get() {
+          throw new Error("A newer build has started")
+        },
+      })
+      last = undefined
+    })
+    compiler.hooks.thisCompilation.tap(plugin, (compilation) => {
+      last = compilation
+    })
+  },
+}
+
 // Webpack normally inlines the list of chunks in every import() call. Next
 // adds routes to the same compilation on demand. That changes which modules
 // are already available to a lazy chunk and rewrites live importers, forcing

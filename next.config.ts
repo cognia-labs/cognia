@@ -9,7 +9,11 @@ import createNextIntlPlugin from "next-intl/plugin"
 import withSerwistInit from "@serwist/next"
 import type { NextConfig } from "next"
 import type { webpack as Webpack } from "next/dist/compiled/webpack/webpack"
-import { devAsyncChunks, devWebviewCss } from "./scripts/build/dev-async-chunks.mjs"
+import {
+  devAsyncChunks,
+  devRetiredBuild,
+  devWebviewCss,
+} from "./scripts/build/dev-async-chunks.mjs"
 import { createDevLazyCompilation } from "./scripts/build/dev-lazy-compilation.mjs"
 import { publicPrecacheEntries } from "./scripts/build/sw-precache-policy.mjs"
 
@@ -45,10 +49,13 @@ const devInteractionChunks = new Set([
   "components/settings/project-environment-manager.tsx",
 ])
 
+// The launcher names its choice. A direct `next dev` names none, and Next marks
+// that as TURBOPACK=auto until next-rspack replaces the mark with NEXT_RSPACK.
+const bundlerLeftOpen = process.env.TURBOPACK === "auto" || process.env.NEXT_RSPACK === "true"
 const useRspack =
   process.env.NODE_ENV === "development" &&
   !isMobileBuild &&
-  process.env.COGNIA_DEV_BUNDLER === "rspack"
+  (process.env.COGNIA_DEV_BUNDLER ? process.env.COGNIA_DEV_BUNDLER === "rspack" : bundlerLeftOpen)
 
 // Local desktop WebViews share the browser's same-origin Next HMR connection.
 // Keep remote dev hosts, static exports and eager test runs independent of it.
@@ -553,6 +560,7 @@ const nextConfig: NextConfig = {
     // import() sites the async request cap also prevents shared code and
     // inline source maps from being extracted. Keep the initial request cap.
     if (dev && useRspack) {
+      config.plugins.push(devRetiredBuild)
       // Work on compiled JS so TS, React Refresh and Next's dynamic import
       // analysis still see the original source. Server imports stay native.
       if (!isServer) {
@@ -569,11 +577,11 @@ const nextConfig: NextConfig = {
             delete css.options.insert
             config.plugins.push(devWebviewCss)
           }
-          // A second window can receive a new route's import list before
-          // its runtime knows the chunk names. Both runtimes know the IDs.
-          if (config.output.chunkFilename === "static/chunks/[name].js") {
-            config.output.chunkFilename = "static/chunks/[id].js"
-          }
+        }
+        // An open page can receive a new route's import list before its
+        // runtime knows the chunk names. Every runtime knows the IDs.
+        if (config.output.chunkFilename === "static/chunks/[name].js") {
+          config.output.chunkFilename = "static/chunks/[id].js"
         }
         config.module.rules.push({
           enforce: "post",

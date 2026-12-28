@@ -4,7 +4,7 @@ import { createRequire } from "node:module"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
-import { devAsyncChunks } from "./dev-async-chunks.mjs"
+import { devAsyncChunks, devRetiredBuild } from "./dev-async-chunks.mjs"
 
 const require = createRequire(import.meta.url)
 const { webpack } = require("next/dist/compiled/webpack/webpack")
@@ -70,4 +70,54 @@ test("adding a second entry changes the runtime list without rewriting the first
       assert.equal(await needsChunk(), 39)
     }
   }
+})
+
+test("reading the last build during a rebuild throws instead of ending the process", async (t) => {
+  const { rspack } = require("next-rspack/rspack-core")
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "dev-retired-build-")))
+  const entry = join(root, "index.js")
+  writeFileSync(entry, "module.exports = 1")
+  writeFileSync(join(root, "added.js"), "module.exports = 2")
+  const compiler = rspack({
+    context: root,
+    mode: "development",
+    entry,
+    output: { path: join(root, "dist") },
+    plugins: [devRetiredBuild],
+  })
+  const builds = []
+  let duringRebuild
+  // Rspack holds the module graph while it resolves a request.
+  compiler.hooks.normalModuleFactory.tap("probe", (factory) => {
+    factory.hooks.beforeResolve.tap("probe", ({ request }) => {
+      if (request !== "./added") return
+      try {
+        duringRebuild = [...builds.at(-1).modules].length
+      } catch (error) {
+        duringRebuild = error
+      }
+    })
+  })
+  const rebuilt = Promise.withResolvers()
+  const first = Promise.withResolvers()
+  const watcher = compiler.watch({ aggregateTimeout: 5 }, (error, stats) => {
+    if (error) {
+      first.reject(error)
+      return rebuilt.reject(error)
+    }
+    builds.push(stats.compilation)
+    first.resolve()
+    if (duringRebuild !== undefined) rebuilt.resolve()
+  })
+  t.after(async () => {
+    await new Promise((resolve) => watcher.close(resolve))
+    await new Promise((resolve) => compiler.close(resolve))
+    rmSync(root, { recursive: true, force: true })
+  })
+  await first.promise
+  assert.equal([...builds[0].modules].length, 1, "a finished build stays readable")
+  writeFileSync(entry, 'module.exports = require("./added")')
+  await rebuilt.promise
+  assert.match(String(duringRebuild), /A newer build has started/)
+  assert.equal([...builds.at(-1).modules].length, 2)
 })

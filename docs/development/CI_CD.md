@@ -454,8 +454,9 @@ Web dev and production prepare the browser assets. Tauri and the editor call
 The shared Next launcher uses the experimental `next-rspack` integration for
 web, desktop, portless and editor sessions. The CLI may print Turbopack before
 the config selects Rspack. Use `pnpm dev:webpack` or set
-`COGNIA_DEV_BUNDLER=webpack` to diagnose bundler issues. Mobile and production
-keep their existing compilers. Both dev compilers share async dependencies
+`COGNIA_DEV_BUNDLER=webpack` to diagnose bundler issues. A direct `next dev`
+also gets Rspack unless the command names another compiler. Mobile and
+production keep their existing compilers. Both dev compilers share async dependencies
 and retain source maps. The Rspack client loader isolates chunk lists so
 compiling a new route does not invalidate mounted React components.
 The main Rspack web and local desktop profiles compile selected dynamic
@@ -476,11 +477,24 @@ Local desktop Rspack clients use the
 for hot updates. When updating the compiler, edit a rule in `app/globals.css`
 with the pet and region picker open. Check both the new computed style and
 its removal in the same document. A successful compilation alone can miss
-a detached replacement stylesheet. Local desktop development also uses
+a detached replacement stylesheet. Rspack development uses
 [chunk IDs](https://rspack.rs/config/output#outputchunkfilename) for async
-JavaScript filenames so an existing window can request a newly compiled
+JavaScript filenames so an open page can request a newly compiled
 route before it receives the updated name map. Check the first navigation
 to Settings, return to the conversation, and verify the draft.
+
+Production stays on Webpack. On 2026-12-28 (M4 Pro, 48 GB, Next 16.4.5, no
+compiler cache) Rspack compiled the export in 2.7 minutes against 4.3, but
+the browser scripts grew from 412 MB to 1515 MB and the home page loaded
+48.8 MB of them, against about 16 MB from a Webpack build one day older.
+Next's Rspack rules put every npm package into one `lib` chunk and test chunk
+names with a pattern, so unnamed async chunks never share code. Replacing
+both rules in `next.config.ts` is the next thing to try, and is not measured.
+
+`devRetiredBuild` in `scripts/build/dev-async-chunks.mjs` keeps a browser error
+from ending the dev server while a route compiles
+([next.js#98213](https://github.com/vercel/next.js/issues/98213)). Next then
+logs `Failed to lookup module by ID` and leaves that stack frame unmapped.
 
 The registry generator also emits `lib/modules/generated/dev-lazy.json`.
 It lists optional implementations, preserving startup effects, runtime

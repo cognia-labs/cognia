@@ -11,8 +11,11 @@
       "name": "cognia-next-direct",
       "runtimeExecutable": "env",
       "runtimeArgs": [
-        "NODE_OPTIONS=--max-old-space-size=12288",
-        "./node_modules/.bin/next",
+        "NODE_OPTIONS=--max-old-space-size=12288 --no-experimental-webstorage",
+        "node",
+        "scripts/build/with-plugin-artifacts.mjs",
+        "--",
+        "next",
         "dev",
         "--port",
         "3000"
