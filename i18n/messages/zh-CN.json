@@ -45120,6 +45120,7 @@
     "enabled": "已启用",
     "enabledHint": "关闭后，初始化和动作都会被跳过并直接报告成功。",
     "failure": "环境命令失败：{message}",
+    "failureRepository": "仓库中已批准的初始化失败：{message}",
     "initNotice": {
       "miseIsolationUnavailable": "主机不支持隔离初始化，已跳过 mise install。更新主机后即可使用。",
       "miseMissing": "已跳过 mise install：运行初始化的环境里 PATH 上没有 mise。Cognia 不会安装它。",
@@ -45264,13 +45265,9 @@
     "remove": "移除",
     "repoConfig": {
       "approve": "批准并使用",
+      "approveFailed": "批准没有保存，因此这份文件的内容都没有生效。请重试。",
       "approved": "已批准",
-      "declaredActions": "动作（{count}）",
-      "declaredCapabilities": "建议的能力（{count}）",
       "declaredExecution": "运行于",
-      "declaredRoots": "附加根目录（{count}）",
-      "declaredSetup": "初始化",
-      "declaredVariables": "变量（{count}）",
       "description": "仓库可以在 .cognia/workspace.json 中携带初始化步骤、动作与变量，随仓库共享给每一个打开它的人。",
       "diff": {
         "currentFull": "它现在请求的全部内容",
@@ -45280,6 +45277,7 @@
           "base": "工作树基线",
           "cacheLink": "缓存链接",
           "capability": "建议的能力 {subject}",
+          "dependsOn": "等待的仓库",
           "environment": "运行环境配置块",
           "execution": "运行位置",
           "include": "复制到每个工作树",
@@ -45309,6 +45307,7 @@
       "diffPrevious": "先前批准的",
       "executionLocal": "工作区目录",
       "executionWorktree": "独立工作树",
+      "hostOs": "脚本在这里的 {os} 上运行。专为 {os} 编写的脚本会替代通用脚本。",
       "missingSecrets": "尚未绑定：{names}",
       "notify": {
         "changed": {
@@ -45333,7 +45332,6 @@
         "label": "{name} 的配置"
       },
       "overriddenVariables": "以下变量以你的本机值为准：{names}",
-      "requiredSecrets": "需要在本设备绑定这些密钥：{names}",
       "reviewChanges": "复核变更",
       "status": {
         "absent": "该仓库没有 .cognia/workspace.json。",
@@ -45544,7 +45542,9 @@
     "setupReuseOutputs": "必需的输出（每行一个）",
     "setupReuseOutputsPlaceholder": "node_modules",
     "status": "上次初始化：{status}",
+    "stopUnconfirmed": "主机尚未确认停止，脚本可能仍在主机上运行。",
     "success": "环境命令已完成。",
+    "successRepository": "仓库中已批准的初始化已完成。",
     "title": "项目环境",
     "unnamed": "未命名环境",
     "unsaved": "有未保存的更改",
@@ -73439,6 +73439,7 @@
     },
     "projectActions": {
       "failed": "{name} 执行失败",
+      "gone": "{name} 已不存在，或所属环境已停用。",
       "keyword": "运行",
       "menuLabel": "运行项目动作",
       "meta": "项目动作",
@@ -73446,6 +73447,7 @@
       "startFailed": "{name} 无法启动",
       "stop": "停止 {name}",
       "stopLabel": "停止",
+      "stopUnconfirmed": "{name}：主机尚未确认停止，它可能仍在运行。",
       "stopped": "{name} 已停止",
       "stopping": "正在停止 {name}…",
       "succeeded": "{name} 已完成",

@@ -23,6 +23,14 @@ import type {
 import type { ChatSession } from "@cognia/agent-config-types"
 import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 import type { ProjectEnvironmentExecutionResult } from "@/lib/project-environment/executor"
+import {
+  currentEnvironmentHostKey,
+  ExecutionRouteChangedError,
+} from "@/lib/project-environment/host-route"
+import type { EnvironmentForRun } from "@/lib/project-environment/resolve-environment"
+import { resolveExecutionRoot } from "@/lib/workspace/session-root"
+
+import { currentTerminalHostKey } from "./host-capabilities"
 
 /** One runnable action and the environment that declares it. */
 export interface ProjectAction {
@@ -35,6 +43,8 @@ export interface ProjectActionTarget {
   cwd: string
   scope: "local" | "managedWorktree"
   projectId: string
+  /** The environment the conversation uses, or the workspace's default. */
+  environmentId?: string
   /** The conversation it runs for, when there is one; scopes the terminal tab and the run. */
   sessionId?: string
 }
@@ -58,47 +68,89 @@ function runnable(action: ProjectEnvironmentAction): boolean {
   )
 }
 
-/** The enabled environments' runnable actions in a workspace, in declaration order. */
-export async function listProjectActions(
-  projectId: string,
-  deps: { list: (projectId: string) => Promise<ProjectEnvironment[]> } = {
-    list: async (id) => (await import("@/lib/db/project-environments")).listProjectEnvironments(id),
-  }
-): Promise<ProjectAction[]> {
-  const environments = await deps.list(projectId)
-  return environments
-    .filter((environment) => environment.isEnabled)
-    .flatMap((environment) =>
-      environment.actions.filter(runnable).map((action) => ({ environment, action }))
+export interface ListProjectActionsDeps {
+  list: (projectId: string) => Promise<ProjectEnvironment[]>
+  /** The environment as a run at `root` would have it, the repository's approved part included. */
+  resolve: (environment: ProjectEnvironment, root: string) => Promise<EnvironmentForRun>
+}
+
+const DEFAULT_LIST_DEPS: ListProjectActionsDeps = {
+  list: async (id) => (await import("@/lib/db/project-environments")).listProjectEnvironments(id),
+  resolve: async (environment, executionRoot) => {
+    const { resolveEnvironmentForRun } =
+      await import("@/lib/project-environment/resolve-environment")
+    return resolveEnvironmentForRun(
+      {
+        environment,
+        executionRoot,
+        surface: "interactive",
+        projectId: environment.projectId,
+      },
+      // Looking at a menu is no run: what still needs approval is told by one.
+      { report: () => {} }
     )
+  },
 }
 
 /**
- * Where a conversation's actions run: its worktree when it has one, else its
- * checkout. `null` for a conversation without a directory.
+ * The actions that can run at `target`, in declaration order. An approved
+ * `.cognia/workspace.json` declares them for the whole repository, so they are
+ * listed once, with the variables of the environment that `target` uses.
+ */
+export async function listProjectActions(
+  target: ProjectActionTarget,
+  deps: Partial<ListProjectActionsDeps> = {}
+): Promise<ProjectAction[]> {
+  const { list, resolve } = { ...DEFAULT_LIST_DEPS, ...deps }
+  const enabled = (await list(target.projectId)).filter((environment) => environment.isEnabled)
+  const chosen = enabled.find((environment) => environment.id === target.environmentId)
+  const environments = chosen
+    ? [chosen, ...enabled.filter((environment) => environment !== chosen)]
+    : enabled
+  const resolved = await Promise.all(
+    environments.map((environment) => resolve(environment, target.cwd))
+  )
+  const repository = resolved.find(({ verdict }) => verdict.kind === "approved")
+  return (repository ? [repository] : resolved).flatMap(({ environment }) =>
+    environment.actions.filter(runnable).map((action) => ({ environment, action }))
+  )
+}
+
+/**
+ * Where a conversation's actions run: the directory its turns work in. `null`
+ * for one without a directory here, such as a worktree that is not on this
+ * device or a folder on an SSH machine.
  */
 export function conversationActionTarget(
   session: Pick<ChatSession, "id" | "projectId" | "executionContext">
 ): ProjectActionTarget | null {
   const context = session.executionContext
   const projectId = context?.projectId || session.projectId
-  const cwd = context?.worktreePath?.trim() || context?.projectRoot?.trim()
-  if (!context || !cwd || !projectId) return null
+  if (!context || !projectId) return null
+  const { root, managed } = resolveExecutionRoot({ executionContext: context })
+  if (!root) return null
   return {
-    cwd,
-    scope:
-      context.location === "managedWorktree" && context.worktreePath ? "managedWorktree" : "local",
+    cwd: root,
+    scope: managed ? "managedWorktree" : "local",
     projectId,
+    ...(context.environmentId ? { environmentId: context.environmentId } : {}),
     sessionId: session.id,
   }
 }
 
 /** Where a workspace's actions run without a conversation: its primary checkout. */
 export function workspaceActionTarget(
-  project: Pick<Project, "id" | "roots">
+  project: Pick<Project, "id" | "roots" | "defaultEnvironmentId">
 ): ProjectActionTarget | null {
   const root = project.roots.find((candidate) => candidate.isPrimary) ?? project.roots[0]
-  return root?.path ? { cwd: root.path, scope: "local", projectId: project.id } : null
+  return root?.path
+    ? {
+        cwd: root.path,
+        scope: "local",
+        projectId: project.id,
+        ...(project.defaultEnvironmentId ? { environmentId: project.defaultEnvironmentId } : {}),
+      }
+    : null
 }
 
 export interface RunProjectActionDeps {
@@ -108,7 +160,13 @@ export interface RunProjectActionDeps {
     command: string,
     cwd: string,
     chatSessionId: string,
-    options: { env?: Record<string, string>; title?: string }
+    options: {
+      env?: Record<string, string>
+      title?: string
+      projectId: string
+      /** The Host the command was chosen for. */
+      hostKey: string
+    }
   ) => Promise<void>
   execute: (
     input: import("@/lib/project-environment/executor").ExecuteProjectEnvironmentInput
@@ -117,18 +175,25 @@ export interface RunProjectActionDeps {
 
 const DEFAULT_DEPS: RunProjectActionDeps = {
   hostOs: async () => {
-    const { ensureHostCapabilities } = await import("./host-capabilities")
-    const platform = (await ensureHostCapabilities())?.platform
-    return platform && platform !== "other" ? platform : null
+    const { terminalHostPlatform } = await import("./host-capabilities")
+    const platform = await terminalHostPlatform()
+    return platform === "other" ? null : platform
   },
   runInTerminal: async (command, cwd, chatSessionId, options) => {
     const { runInTerminalDock } = await import("./run-in-dock")
     await runInTerminalDock(command, cwd, chatSessionId, options)
   },
   execute: async (input) => {
+    const hostKey = currentEnvironmentHostKey()
     const { executeProjectEnvironment } = await import("@/lib/project-environment/executor")
+    assertSameHost(hostKey)
     return executeProjectEnvironment(input)
   },
+}
+
+/** An action was picked for one Host. It ends when another one is selected first. */
+function assertSameHost(hostKey: string): void {
+  if (currentEnvironmentHostKey() !== hostKey) throw new ExecutionRouteChangedError(hostKey)
 }
 
 /** Run one action at `target`; see the module comment for which way it runs. */
@@ -136,7 +201,8 @@ export async function runProjectAction(
   { environment, action }: ProjectAction,
   target: ProjectActionTarget,
   deps: Partial<RunProjectActionDeps> = {},
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  onStopUnconfirmed?: () => void
 ): Promise<ProjectActionOutcome> {
   const resolved = { ...DEFAULT_DEPS, ...deps }
   if (runsOnHost(environment)) {
@@ -148,9 +214,11 @@ export async function runProjectAction(
       actionId: action.id,
       ...(target.sessionId ? { credentialContext: { sessionId: target.sessionId } } : {}),
       ...(signal ? { signal } : {}),
+      ...(onStopUnconfirmed ? { onStopUnconfirmed } : {}),
     })
     return { kind: "completed", result }
   }
+  const hostKey = currentTerminalHostKey()
   const os = await resolved.hostOs()
   const { resolveEnvironmentScript } = await import("@/lib/project-environment/executor")
   const command = os
@@ -160,6 +228,8 @@ export async function runProjectAction(
   await resolved.runInTerminal(command, target.cwd, target.sessionId ?? "", {
     ...(Object.keys(environment.variables).length > 0 ? { env: environment.variables } : {}),
     title: action.name,
+    projectId: target.projectId,
+    hostKey,
   })
   return { kind: "terminal" }
 }
@@ -175,9 +245,13 @@ export const runningProjectActions = createStore<{
   runs: Readonly<Record<string, AbortController>>
 }>(() => ({ runs: {} }))
 
-/** Names one action in one working copy. */
-export function projectActionRunId(entry: ProjectAction, target: ProjectActionTarget): string {
-  return ["project-action", target.cwd, entry.environment.id, entry.action.id].join(":")
+/** Names one action in one working copy on one Host. */
+export function projectActionRunId(
+  entry: ProjectAction,
+  target: ProjectActionTarget,
+  hostKey: string = currentEnvironmentHostKey()
+): string {
+  return ["project-action", hostKey, target.cwd, entry.environment.id, entry.action.id].join(":")
 }
 
 function trackRun(runId: string, controller: AbortController): () => void {
@@ -190,10 +264,16 @@ function trackRun(runId: string, controller: AbortController): () => void {
 }
 
 export interface ProjectActionReportDeps {
+  /** The action as it is declared now; `undefined` once it is gone or disabled. */
+  current: (
+    action: ProjectAction,
+    target: ProjectActionTarget
+  ) => Promise<ProjectAction | undefined>
   run: (
     action: ProjectAction,
     target: ProjectActionTarget,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    onStopUnconfirmed?: () => void
   ) => Promise<ProjectActionOutcome>
   /**
    * Tell the person how an action ended, or why it could not start. With a
@@ -210,7 +290,12 @@ export interface ProjectActionReportDeps {
 }
 
 const DEFAULT_REPORT_DEPS: ProjectActionReportDeps = {
-  run: (action, target, signal) => runProjectAction(action, target, {}, signal),
+  current: async ({ environment, action }, target) =>
+    (await listProjectActions(target)).find(
+      (entry) => entry.environment.id === environment.id && entry.action.id === action.id
+    ),
+  run: (action, target, signal, onStopUnconfirmed) =>
+    runProjectAction(action, target, {}, signal, onStopUnconfirmed),
   notify: (kind, title, detail, runId) => {
     void import("sonner").then(({ toast }) =>
       toast[kind](title, {
@@ -243,9 +328,10 @@ function outputTail(text: string | undefined, lines = 6): string | undefined {
 }
 
 /**
- * Run an action and tell the person how it went: a terminal tab speaks for
- * itself, a Host run is reported with the tail of its output. A run that could
- * not start is reported and thrown, for a caller that keeps its own log.
+ * Run an action as it is declared now and tell the person how it went: a
+ * terminal tab speaks for itself, a Host run is reported with the tail of its
+ * output. A run that could not start is reported and thrown, for a caller that
+ * keeps its own log.
  */
 export async function runProjectActionAndReport(
   entry: ProjectAction,
@@ -253,9 +339,12 @@ export async function runProjectActionAndReport(
   t: Translate,
   deps: Partial<ProjectActionReportDeps> = {}
 ): Promise<void> {
-  const { run, notify, progress } = { ...DEFAULT_REPORT_DEPS, ...deps }
+  const { current, run, notify, progress } = { ...DEFAULT_REPORT_DEPS, ...deps }
   const name = entry.action.name
-  const runId = runsOnHost(entry.environment) ? projectActionRunId(entry, target) : undefined
+  const hostKey = currentEnvironmentHostKey()
+  const runId = runsOnHost(entry.environment)
+    ? projectActionRunId(entry, target, hostKey)
+    : undefined
   // Started again while it runs: its message is still on screen.
   if (runId && runningProjectActions.getState().runs[runId]) return
   const controller = new AbortController()
@@ -272,7 +361,12 @@ export async function runProjectActionAndReport(
   }
   let outcome: ProjectActionOutcome
   try {
-    outcome = await run(entry, target, controller.signal)
+    const declared = await current(entry, target)
+    if (!declared) throw new Error(t("terminal.projectActions.gone", { name }))
+    assertSameHost(hostKey)
+    outcome = await run(declared, target, controller.signal, () => {
+      if (runId) progress(runId, t("terminal.projectActions.stopUnconfirmed", { name }))
+    })
   } catch (error) {
     notify(
       "error",
@@ -299,10 +393,14 @@ export async function runProjectActionAndReport(
     notify("info", t("terminal.projectActions.stopped", { name }), undefined, runId)
     return
   }
+  if (result.stopUnconfirmed) {
+    notify("error", t("terminal.projectActions.stopUnconfirmed", { name }), result.error, runId)
+    return
+  }
   const output = outputTail(result.stderr) || outputTail(result.stdout)
   if (result.timedOut) {
     notify("error", t("terminal.projectActions.timedOut", { name }), output, runId)
     return
   }
-  notify("error", t("terminal.projectActions.failed", { name }), result.error || output, runId)
+  notify("error", t("terminal.projectActions.failed", { name }), output || result.error, runId)
 }

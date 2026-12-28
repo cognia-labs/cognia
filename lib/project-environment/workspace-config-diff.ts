@@ -37,6 +37,7 @@ export type WorkspaceConfigChangeField =
   | "cacheLink"
   | "include"
   | "sparsePath"
+  | "dependsOn"
   | "environment"
 
 export interface WorkspaceConfigChange {
@@ -167,7 +168,8 @@ function flattenKeys(value: unknown, into: Record<string, true> = {}): Record<st
  * Every difference between the approved and the current configuration, in
  * the order a reviewer reads them: what runs (setup, actions), what it runs
  * with (variables, secrets), where (execution, base, roots), then what it
- * suggests (capabilities, provisioning paths) and its runtime environment.
+ * suggests (capabilities, provisioning paths), which repositories it waits
+ * for and its runtime environment.
  */
 export function diffWorkspaceConfig(
   previous: WorkspaceRepositoryConfigV1,
@@ -254,6 +256,9 @@ export function diffWorkspaceConfig(
   )
   out.push(...membership("include", previous.include, current.include))
   out.push(...membership("sparsePath", previous.sparsePaths, current.sparsePaths))
+  const repositories = (config: WorkspaceRepositoryConfigV1) =>
+    (config.dependsOn ?? []).map((dependency) => dependency.repository)
+  out.push(...membership("dependsOn", repositories(previous), repositories(current)))
 
   const environment = change(
     "environment",

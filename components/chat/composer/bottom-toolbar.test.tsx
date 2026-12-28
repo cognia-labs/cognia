@@ -703,6 +703,16 @@ describe("BottomToolbar — narrow-width More menu", () => {
     expect(screen.getByTestId("composition-chip")).toBeInTheDocument()
   })
 
+  it("opens during a reply, so a running project action can be stopped", () => {
+    mockToolbarWidth = 300
+    chatStoreState.status = "streaming"
+    render(<BottomToolbar session={session} variant="embedded" />)
+    const more = screen.getByTestId("composer-toolbar-more")
+    expect(more).toBeEnabled()
+    fireEvent.click(more)
+    expect(screen.getByTestId("composition-chip")).toBeInTheDocument()
+  })
+
   // The width that used to render "Standard" + a bare shield as a floating
   // card inside the input box. At this width nothing needs to fold, so the
   // roster sits on the row itself and no "⋯" exists to open.

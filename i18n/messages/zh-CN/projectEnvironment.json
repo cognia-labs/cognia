@@ -133,12 +133,7 @@
   "repoConfig": {
     "approve": "批准并使用",
     "approved": "已批准",
-    "declaredActions": "动作（{count}）",
-    "declaredCapabilities": "建议的能力（{count}）",
     "declaredExecution": "运行于",
-    "declaredRoots": "附加根目录（{count}）",
-    "declaredSetup": "初始化",
-    "declaredVariables": "变量（{count}）",
     "description": "仓库可以在 .cognia/workspace.json 中携带初始化步骤、动作与变量，随仓库共享给每一个打开它的人。",
     "diffCurrent": "仓库中当前的",
     "diffPrevious": "先前批准的",
@@ -164,7 +159,6 @@
       }
     },
     "overriddenVariables": "以下变量以你的本机值为准：{names}",
-    "requiredSecrets": "需要在本设备绑定这些密钥：{names}",
     "reviewChanges": "复核变更",
     "status": {
       "absent": "该仓库没有 .cognia/workspace.json。",
@@ -199,7 +193,8 @@
         "cacheLink": "缓存链接",
         "include": "复制到每个工作树",
         "sparsePath": "稀疏检出路径",
-        "environment": "运行环境配置块"
+        "environment": "运行环境配置块",
+        "dependsOn": "等待的仓库"
       },
       "os": {
         "macos": "macOS",
@@ -213,7 +208,9 @@
     "otherRepositories": {
       "description": "这个仓库有自己的配置文件，需要单独批准。批准之前，它的任务副本不会使用这份配置。",
       "label": "{name} 的配置"
-    }
+    },
+    "hostOs": "脚本在这里的 {os} 上运行。专为 {os} 编写的脚本会替代通用脚本。",
+    "approveFailed": "批准没有保存，因此这份文件的内容都没有生效。请重试。"
   },
   "retry": "重试初始化",
   "runAction": "运行{name}",
@@ -612,5 +609,8 @@
       "store_locked": "Host 密钥库已锁定",
       "unauthorized": "未授权给当前工作区"
     }
-  }
+  },
+  "stopUnconfirmed": "主机尚未确认停止，脚本可能仍在主机上运行。",
+  "successRepository": "仓库中已批准的初始化已完成。",
+  "failureRepository": "仓库中已批准的初始化失败：{message}"
 }

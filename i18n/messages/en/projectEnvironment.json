@@ -133,12 +133,7 @@
   "repoConfig": {
     "approve": "Approve and use",
     "approved": "Approved",
-    "declaredActions": "Actions ({count})",
-    "declaredCapabilities": "Suggested capabilities ({count})",
     "declaredExecution": "Runs in",
-    "declaredRoots": "Extra roots ({count})",
-    "declaredSetup": "Setup",
-    "declaredVariables": "Variables ({count})",
     "description": "Setup steps, actions and variables a repository can ship in .cognia/workspace.json, shared with everyone who opens it.",
     "diffCurrent": "In the repository now",
     "diffPrevious": "Previously approved",
@@ -164,7 +159,6 @@
       }
     },
     "overriddenVariables": "Your local values win for: {names}",
-    "requiredSecrets": "Needs these secrets bound on this device: {names}",
     "reviewChanges": "Review the change",
     "status": {
       "absent": "This repository ships no .cognia/workspace.json.",
@@ -199,7 +193,8 @@
         "cacheLink": "Cache link",
         "include": "Copied into each worktree",
         "sparsePath": "Sparse checkout path",
-        "environment": "Runtime environment block"
+        "environment": "Runtime environment block",
+        "dependsOn": "Waits for the repository"
       },
       "os": {
         "macos": "macOS",
@@ -213,7 +208,9 @@
     "otherRepositories": {
       "description": "This repository ships its own configuration and is approved on its own. Until it is approved, its task copies are made without it.",
       "label": "Configuration of {name}"
-    }
+    },
+    "hostOs": "Scripts run on {os} here. A script written for {os} replaces the general one.",
+    "approveFailed": "The approval was not saved, so nothing from this file is applied. Try again."
   },
   "retry": "Retry setup",
   "runAction": "Run {name}",
@@ -612,5 +609,8 @@
       "store_locked": "Host store locked",
       "unauthorized": "Not authorized for workspace"
     }
-  }
+  },
+  "stopUnconfirmed": "The Host has not confirmed the stop. The script may still be running there.",
+  "successRepository": "The repository's approved setup completed.",
+  "failureRepository": "The repository's approved setup failed: {message}"
 }

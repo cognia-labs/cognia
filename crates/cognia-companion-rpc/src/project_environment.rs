@@ -16,7 +16,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Arc, Weak,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::sync::{Mutex as AsyncMutex, Notify};
 
@@ -24,6 +24,8 @@ const DEFAULT_TIMEOUT_SECS: u64 = 30;
 // Bootstrap may use up to one hour plus five seconds for cleanup.
 const MAX_TIMEOUT_SECS: u64 = 60 * 60 + 5;
 const CANCEL_WAIT_BUDGET: Duration = Duration::from_secs(3);
+/// How long a stop is kept for an operation that has not arrived yet.
+const EARLY_CANCEL_TTL: Duration = Duration::from_secs(10 * 60);
 
 /// Server-side acknowledgement for cancelling an in-flight setup/action.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -31,8 +33,9 @@ const CANCEL_WAIT_BUDGET: Duration = Duration::from_secs(3);
 pub struct ProjectEnvironmentCancelOutcome {
     /// True when the named operation was found and signalled to stop.
     pub cancelled: bool,
-    /// True when the operation finished tearing down its process tree within
-    /// the cancellation wait budget.
+    /// True when nothing of the operation runs any more and nothing of it will
+    /// start: it tore down its process tree within the wait budget, had already
+    /// ended, or is refused when it arrives.
     pub terminated: bool,
 }
 
@@ -47,8 +50,16 @@ struct ActiveOperation {
 static WORKSPACE_LOCKS: Lazy<SyncMutex<HashMap<PathBuf, Weak<AsyncMutex<()>>>>> =
     Lazy::new(|| SyncMutex::new(HashMap::new()));
 
-static ACTIVE_OPERATIONS: Lazy<SyncMutex<HashMap<String, ActiveOperation>>> =
-    Lazy::new(|| SyncMutex::new(HashMap::new()));
+#[derive(Default)]
+struct Operations {
+    active: HashMap<String, ActiveOperation>,
+    /// Stops that overtook the request they are for. Requests travel
+    /// separately, so without this the operation would start after its stop.
+    cancelled_early: HashMap<String, Instant>,
+}
+
+static OPERATIONS: Lazy<SyncMutex<Operations>> =
+    Lazy::new(|| SyncMutex::new(Operations::default()));
 
 fn canonical_workspace_key(workspace_root: &Path) -> PathBuf {
     std::fs::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf())
@@ -86,13 +97,16 @@ impl OperationGuard {
             if id.len() > 128 {
                 return Err("project environment operationId is too long".into());
             }
-            let mut table = ACTIVE_OPERATIONS.lock();
-            if table.contains_key(id) {
+            let mut operations = OPERATIONS.lock();
+            if operations.active.contains_key(id) {
                 return Err(format!(
                     "project environment operationId is already active: {id}"
                 ));
             }
-            table.insert(id.clone(), op.clone());
+            if operations.cancelled_early.remove(id).is_some() {
+                op.cancel.store(true, Ordering::Release);
+            }
+            operations.active.insert(id.clone(), op.clone());
         }
         Ok(Self { id: normalized, op })
     }
@@ -113,7 +127,7 @@ impl OperationGuard {
 impl Drop for OperationGuard {
     fn drop(&mut self) {
         if let Some(id) = &self.id {
-            ACTIVE_OPERATIONS.lock().remove(id);
+            OPERATIONS.lock().active.remove(id);
         }
         self.op.finished.store(true, Ordering::Release);
         self.op.done.notify_waiters();
@@ -727,13 +741,21 @@ pub async fn project_environment_cancel(
         return Err("invalid project environment operationId".into());
     }
     let op = {
-        let table = ACTIVE_OPERATIONS.lock();
-        table.get(trimmed).cloned()
+        let mut operations = OPERATIONS.lock();
+        let active = operations.active.get(trimmed).cloned();
+        if active.is_none() {
+            let now = Instant::now();
+            operations
+                .cancelled_early
+                .retain(|_, at| now.duration_since(*at) < EARLY_CANCEL_TTL);
+            operations.cancelled_early.insert(trimmed.to_string(), now);
+        }
+        active
     };
     let Some(op) = op else {
         return Ok(ProjectEnvironmentCancelOutcome {
             cancelled: false,
-            terminated: false,
+            terminated: true,
         });
     };
     op.cancel.store(true, Ordering::Release);
@@ -1511,14 +1533,45 @@ mod tests {
         assert!(!active_result.timed_out);
         assert_eq!(active_result.exit_code, None);
 
-        // Cancelling an already-finished or unknown operation is a clean no-op.
-        let unknown_ack = project_environment_cancel(active_id).await.unwrap();
+        // An operation that already ended has nothing left to stop.
+        let ended_ack = project_environment_cancel(active_id).await.unwrap();
         assert_eq!(
-            unknown_ack,
+            ended_ack,
             ProjectEnvironmentCancelOutcome {
                 cancelled: false,
-                terminated: false,
+                terminated: true,
             }
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_stop_that_arrives_first_keeps_its_operation_from_starting() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd: String = dir.path().to_string_lossy().into();
+        let id = format!("op-early-{}", uuid::Uuid::new_v4());
+        let run = |id: String| {
+            execute_on_host(
+                script("touch ran".into()),
+                cwd.clone(),
+                BTreeMap::new(),
+                vec![],
+                None,
+                Some(30),
+                Some(id),
+                ExecutionHost::Local,
+                |_| async { Ok(None) },
+                cognia_exec_sandbox::run_confined,
+            )
+        };
+
+        let ack = project_environment_cancel(id.clone()).await.unwrap();
+        assert!(ack.terminated);
+        assert!(run(id.clone()).await.unwrap().cancelled);
+        assert!(!dir.path().join("ran").exists());
+
+        // The stop was for that one request, not for the id.
+        assert_eq!(run(id).await.unwrap().exit_code, Some(0));
+        assert!(dir.path().join("ran").exists());
     }
 }

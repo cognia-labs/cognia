@@ -157,7 +157,6 @@ it("keeps host script selection and keyring values inside the execution host", a
     cwd: "/worktree",
     variables: { NODE_ENV: "development" },
     keyringReferences: [{ variable: "API_TOKEN", keyringRef: "project:token" }],
-    policy: { network: "on", requireSandbox: false },
     timeoutSecs: SCRIPT_TIMEOUT_SECS,
   })
   // Far more than the Host's 30 seconds, which a dependency install exceeds.
@@ -243,23 +242,144 @@ it("executes reusable actions without overwriting setup initialization state", a
   expect(updateInitializationMock).not.toHaveBeenCalled()
 })
 
-it("routes web execution through the existing transport with a fail-closed cloud policy", async () => {
-  tauri = false
-  await expect(
-    executeProjectEnvironment({
+it.each([true, false])(
+  "leaves a policy the environment does not have to the Host, in a desktop shell or not (%s)",
+  async (desktop) => {
+    tauri = desktop
+    const input = {
       environment,
       executionRoot: "/repo",
-      scope: "local",
-      surface: "interactive",
+      scope: "local" as const,
+      surface: "interactive" as const,
+    }
+    await executeProjectEnvironment(input)
+    await executeProjectEnvironment({ ...input, actionId: "test" })
+    for (const [, payload] of callMock.mock.calls) expect(payload.policy).toBeUndefined()
+
+    const policy = { requiredRuntimeCapabilities: [], network: "off" as const }
+    await executeProjectEnvironment({ ...input, environment: { ...environment, policy } })
+    expect(callMock.mock.lastCall?.[1].policy).toEqual(policy)
+  }
+)
+
+it("names what failed: the action or the setup", async () => {
+  callMock.mockResolvedValue({ stdout: "", stderr: "bad", exit_code: 3, timed_out: false })
+  const input = {
+    environment,
+    executionRoot: "/repo",
+    scope: "local" as const,
+    surface: "interactive" as const,
+  }
+  await expect(executeProjectEnvironment({ ...input, actionId: "test" })).resolves.toMatchObject({
+    error: "Project environment action exited with code 3",
+    stderr: "bad",
+  })
+  await expect(executeProjectEnvironment(input)).resolves.toMatchObject({
+    error: "Project environment setup exited with code 3",
+  })
+})
+
+describe("stopping a run", () => {
+  const native = { stdout: "out", stderr: "err", exit_code: 0, timed_out: false }
+  const input = {
+    environment,
+    executionRoot: "/repo",
+    scope: "local" as const,
+    surface: "interactive" as const,
+    actionId: "test",
+  }
+
+  /** Start the action, stop it once it runs, and let `settle` decide how the Host answers. */
+  async function stopped(
+    answers: Array<{ terminated: boolean } | Error>,
+    settle: (finish: (value: unknown) => void, fail: (cause: Error) => void) => void
+  ) {
+    const controller = new AbortController()
+    let finish!: (value: unknown) => void
+    let fail!: (cause: Error) => void
+    callMock.mockImplementation((name: string) => {
+      if (name === "project_environment_execute") {
+        return new Promise((resolve, reject) => {
+          finish = resolve
+          fail = reject
+        })
+      }
+      const answer = answers.shift() ?? { terminated: true }
+      return answer instanceof Error ? Promise.reject(answer) : Promise.resolve(answer)
     })
-  ).resolves.toEqual(expect.objectContaining({ success: true, bypassed: false }))
-  expect(callMock).toHaveBeenCalledWith(
-    "project_environment_execute",
-    expect.objectContaining({
-      script: environment.setupScript,
-      policy: { network: "off", requireSandbox: true },
+    const onStopUnconfirmed = jest.fn()
+    const running = executeProjectEnvironment({
+      ...input,
+      signal: controller.signal,
+      onStopUnconfirmed,
     })
+    await jest.advanceTimersByTimeAsync(0)
+    controller.abort()
+    await jest.advanceTimersByTimeAsync(0)
+    settle(finish, fail)
+    return { running, onStopUnconfirmed }
+  }
+
+  const cancels = () =>
+    callMock.mock.calls.filter(([name]) => name === "project_environment_cancel").length
+
+  beforeEach(() => jest.useFakeTimers())
+  afterEach(() => jest.useRealTimers())
+
+  it.each([
+    ["finished", { ...native, exit_code: 0 }, { success: true }],
+    ["failed", { ...native, exit_code: 2 }, { success: false, exitCode: 2 }],
+    [
+      "timed out",
+      { ...native, exit_code: null, timed_out: true },
+      { success: false, timedOut: true },
+    ],
+  ])(
+    "reports a run that %s before the stop reached it as that",
+    async (_name, result, expected) => {
+      const { running } = await stopped([{ terminated: true }], (finish) => finish(result))
+      const outcome = await running
+      expect(outcome).toMatchObject(expected)
+      expect(outcome.cancelled).toBeUndefined()
+    }
   )
+
+  it("asks again until the Host confirms, and says so meanwhile", async () => {
+    let finish!: (value: unknown) => void
+    const { running, onStopUnconfirmed } = await stopped(
+      [new Error("socket closed"), { terminated: false }, { terminated: true }],
+      (end) => {
+        finish = end
+      }
+    )
+    expect(cancels()).toBe(1)
+    expect(onStopUnconfirmed).toHaveBeenCalledTimes(1)
+    await jest.advanceTimersByTimeAsync(2_000)
+    expect(cancels()).toBe(2)
+    expect(onStopUnconfirmed).toHaveBeenCalledTimes(2)
+    await jest.advanceTimersByTimeAsync(2_000)
+    await jest.advanceTimersByTimeAsync(10_000)
+    expect(cancels()).toBe(3)
+
+    finish({ ...native, exit_code: null, cancelled: true })
+    await expect(running).resolves.toMatchObject({ success: false, cancelled: true })
+  })
+
+  it("does not call a run stopped when the connection breaks before the Host confirms", async () => {
+    const { running } = await stopped([new Error("offline")], (_finish, fail) =>
+      fail(new Error("offline"))
+    )
+    const outcome = await running
+    expect(outcome).toMatchObject({ success: false, stopUnconfirmed: true, error: "offline" })
+    expect(outcome.cancelled).toBeUndefined()
+  })
+
+  it("calls it stopped when only the answer to a confirmed stop is lost", async () => {
+    const { running } = await stopped([{ terminated: true }], (_finish, fail) =>
+      fail(new Error("offline"))
+    )
+    await expect(running).resolves.toMatchObject({ success: false, cancelled: true })
+  })
 })
 
 it("uses the default script when the host has no override", () => {
@@ -836,7 +956,6 @@ describe("mise install (ADR-0147, 2026-11-08 amendment)", () => {
       cwd: "/worktree",
       variables: {},
       keyringReferences: [],
-      policy: { network: "on", requireSandbox: false },
       timeoutSecs: SCRIPT_TIMEOUT_SECS,
     })
     expect(scripts()[1]).toEqual(environment.setupScript)

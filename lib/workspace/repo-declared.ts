@@ -185,7 +185,11 @@ export interface SeededDeclarations {
 
 function joinRepoPath(base: string, relative: string): string {
   const trimmed = base.replace(/[\\/]+$/, "")
-  const rel = relative.replace(/^[./\\]+/, "")
+  // Whole `.` segments only: a leading dot is part of a hidden folder's name.
+  const rel = relative
+    .split(/[\\/]+/)
+    .filter((segment) => segment && segment !== ".")
+    .join("/")
   return rel ? `${trimmed}/${rel}` : trimmed
 }
 

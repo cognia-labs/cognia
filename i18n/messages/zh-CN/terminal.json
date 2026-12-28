@@ -551,6 +551,7 @@
   },
   "projectActions": {
     "failed": "{name} 执行失败",
+    "gone": "{name} 已不存在，或所属环境已停用。",
     "keyword": "运行",
     "menuLabel": "运行项目动作",
     "meta": "项目动作",
@@ -561,7 +562,8 @@
     "stopped": "{name} 已停止",
     "stopping": "正在停止 {name}…",
     "succeeded": "{name} 已完成",
-    "timedOut": "{name} 运行时间过长，已被停止"
+    "timedOut": "{name} 运行时间过长，已被停止",
+    "stopUnconfirmed": "{name}：主机尚未确认停止，它可能仍在运行。"
   },
   "sshWorkspace": {
     "badge": "无沙箱 · 等同 Shell · 需本桌面保持连接",

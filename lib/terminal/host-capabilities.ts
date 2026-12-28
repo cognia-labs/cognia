@@ -29,6 +29,7 @@
  * invalidates stale protocol features instead of serving the previous host's.
  */
 
+import { detectDesktopOsFamily } from "@/lib/platform/os"
 import { subscribeRuntimeTargetContext } from "@/lib/runtime/runtime-target-context"
 import { subscribeActiveRemoteTransport } from "@/lib/tauri/transport-routing"
 
@@ -227,6 +228,19 @@ export async function ensureHostCapabilities(): Promise<TerminalHostCapabilities
   const warm = getHostCapabilities()
   if (warm) return warm
   return runHostHelloProbe(key)
+}
+
+/**
+ * The operating system of the machine that a new terminal runs on. The desktop's
+ * own terminal has no host to ask: it runs on the machine that draws it.
+ */
+export async function terminalHostPlatform(): Promise<TerminalHostPlatform | null> {
+  const { selectTerminalTransportChain } = await import("./pick-transport")
+  if (selectTerminalTransportChain()[0] === "tauri-channel") {
+    const family = detectDesktopOsFamily()
+    return family === "unknown" ? null : family
+  }
+  return (await ensureHostCapabilities())?.platform ?? null
 }
 
 /**

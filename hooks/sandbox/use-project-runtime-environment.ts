@@ -288,10 +288,14 @@ export function useProjectRuntimeEnvironment(
       }
       if (reloadEpoch.current !== epoch || !route.isCurrent()) return
 
+      const request = panelRequest(current)
+      // Nothing in an untrusted checkout is read, its declaration files included.
+      const restricted = Boolean(current.executionRoot) && (await from.restricted(request))
+
       // Independent of the catalog: a declaration is worth showing even where
       // nothing can be admitted, and the driver answers for itself.
       const [files, driver, approvals, ports] = await Promise.all([
-        current.executionRoot
+        current.executionRoot && !restricted
           ? environmentDeclarationRead(current.executionRoot, route.transport).catch((cause) => {
               if (!isPoolDisabled(cause)) error ??= messageOf(cause)
               return undefined
@@ -307,16 +311,17 @@ export function useProjectRuntimeEnvironment(
       ])
       if (reloadEpoch.current !== epoch || !route.isCurrent()) return
 
-      let declaration: EnvironmentDeclarationVerdict = { kind: "absent" }
+      let declaration: EnvironmentDeclarationVerdict = restricted
+        ? { kind: "restricted" }
+        : { kind: "absent" }
       if (files) {
         try {
-          const request = panelRequest(current)
           const readFile = declarationReader(files)
           declaration = await readEnvironmentDeclaration(
             {
               root: current.executionRoot,
               workspaceConfig: await from.workspaceConfig(request, readFile),
-              restricted: await from.restricted(request),
+              restricted: false,
             },
             { readFile }
           )

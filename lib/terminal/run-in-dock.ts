@@ -25,10 +25,11 @@
  * long-running commands can pass a higher limit.
  */
 
+import { ExecutionRouteChangedError } from "@/lib/ai/agent/execution/execution-route"
 import { requestAgentTrust } from "./agent-trust"
 import { unlessAborted } from "@/lib/utils/abort"
 import { awaitCommandEnd, unsupportedOutcome } from "./await-command-end"
-import { ensureHostCapabilities } from "./host-capabilities"
+import { currentTerminalHostKey, ensureHostCapabilities } from "./host-capabilities"
 import { getLiveSession } from "./session-registry"
 import { resolveDefaultShell } from "./shell-detect"
 import { spawnFromDock } from "./spawn-orchestrator"
@@ -99,6 +100,16 @@ function resolveTimeoutMs(perCallMs: number | undefined): number {
     /* settings store not initialised — fall through */
   }
   return DEFAULT_TIMEOUT_MS
+}
+
+/** Type `command` and submit it. Resolves once the Host took it, where the transport can tell. */
+function submitLine(
+  session: NonNullable<ReturnType<typeof getLiveSession>>,
+  command: string
+): Promise<void> {
+  return typeof session.writeConfirmed === "function"
+    ? session.writeConfirmed(command + "\r")
+    : session.write(command + "\r")
 }
 
 export async function runInDockTab(input: RunInDockInput): Promise<RunInDockOutcome> {
@@ -173,11 +184,7 @@ export async function runInDockTab(input: RunInDockInput): Promise<RunInDockOutc
       return withSessionRunLock(sessionId, input.signal, async () => {
         input.signal?.throwIfAborted()
         try {
-          if (typeof session.writeConfirmed === "function") {
-            await session.writeConfirmed(input.command + "\r")
-          } else {
-            await session.write(input.command + "\r")
-          }
+          await submitLine(session, input.command)
         } catch (error) {
           return { kind: "error", message: error instanceof Error ? error.message : String(error) }
         }
@@ -199,10 +206,7 @@ export async function runInDockTab(input: RunInDockInput): Promise<RunInDockOutc
       // 4. Trailing CR triggers shell submit (and OSC 633 C, then D).
       // A10 + B04: await confirmed write so host rejection / disconnect aborts
       // immediately instead of misreporting a stale result.
-      start: () =>
-        typeof session.writeConfirmed === "function"
-          ? session.writeConfirmed(input.command + "\r")
-          : session.write(input.command + "\r"),
+      start: () => submitLine(session, input.command),
     })
     if (ended.kind === "timeout") return { kind: "timeout", sessionId }
     if (ended.kind === "write_failed") return { kind: "error", message: ended.message }
@@ -266,21 +270,28 @@ async function withSessionRunLock<T>(
  *
  * `options.env` is layered over the project's terminal env and `options.title`
  * names the tab — a launch configuration's dev server is labelled by its name.
+ * The tab belongs to `options.projectId`, or to the project on screen without
+ * one. With `options.hostKey` the command was chosen for that Host and runs on
+ * no other.
  *
- * @throws when the spawn is denied or fails.
+ * @throws when the spawn is denied or fails, when the Host changed, or when the
+ * Host did not take the command.
  */
 export async function runInTerminalDock(
   command: string,
   cwd: string,
   chatSessionId: string,
-  options: { env?: Record<string, string>; title?: string } = {}
+  options: {
+    env?: Record<string, string>
+    title?: string
+    projectId?: string
+    hostKey?: string
+  } = {}
 ): Promise<void> {
   const store = useTerminalStore.getState()
   const projectState = useProjectStore.getState()
-  const activeProjectId = projectState.activeProjectId
-  const project = activeProjectId
-    ? (projectState.projects.find((p) => p.id === activeProjectId) ?? null)
-    : null
+  const projectId = options.projectId ?? projectState.activeProjectId
+  const project = projectId ? (projectState.projects.find((p) => p.id === projectId) ?? null) : null
   const terminal = useSettingsStore.getState().settings?.terminal as
     | {
         defaultShell?: string
@@ -302,6 +313,10 @@ export async function runInTerminalDock(
   })
   const resolvedCwd =
     cwd.trim() || project?.terminalConfig?.cwd?.trim() || project?.rootDir?.trim() || undefined
+  // The spawn below binds the Host that is selected now.
+  if (options.hostKey !== undefined && options.hostKey !== currentTerminalHostKey()) {
+    throw new ExecutionRouteChangedError(options.hostKey)
+  }
 
   const outcome = await spawnFromDock({
     req: {
@@ -313,7 +328,7 @@ export async function runInTerminalDock(
         options.env && Object.keys(options.env).length > 0
           ? { ...project?.terminalConfig?.env, ...options.env }
           : project?.terminalConfig?.env,
-      projectId: activeProjectId ?? undefined,
+      projectId: projectId ?? undefined,
       enableShellIntegration: terminal?.enableShellIntegration ?? true,
       forceUtf8: terminal?.forceUtf8 ?? true,
       sandboxed: terminal?.sandboxed ?? false,
@@ -335,7 +350,8 @@ export async function runInTerminalDock(
 
   // Reveal + focus the dock, then pipe the command.
   store.setPanelOpen(true)
-  store.setActiveSession(activeProjectId ?? null, outcome.sessionId)
+  store.setActiveSession(projectId ?? null, outcome.sessionId)
   const session = getLiveSession(outcome.sessionId)
-  if (session) void session.write(command + "\r")
+  if (!session) throw new Error(`session ${outcome.sessionId} is not live`)
+  await submitLine(session, command)
 }

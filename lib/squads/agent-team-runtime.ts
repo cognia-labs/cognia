@@ -715,37 +715,24 @@ export async function runTeamLifecycle(
                 childRunId: input.childRunId,
               })
               try {
-                // AGT14: merge approved repository `.cognia/workspace.json`
-                // setup/variables before running Squad worktree setup.
-                let effectiveProfile = input.profile.profile
-                if (effectiveProfile.environmentId && team.projectId) {
-                  try {
-                    const [{ getProjectEnvironment }, { resolveEnvironmentForRun }] =
-                      await Promise.all([
-                        import("@/lib/db/project-environments"),
-                        import("@/lib/project-environment/resolve-environment"),
-                      ])
-                    const storedEnv = await getProjectEnvironment(effectiveProfile.environmentId)
-                    if (storedEnv) {
-                      const resolved = await resolveEnvironmentForRun({
-                        environment: storedEnv,
-                        executionRoot: lease.primaryAlias,
-                        surface: "scheduled",
-                        projectId: team.projectId,
-                      })
-                      effectiveProfile = {
-                        ...effectiveProfile,
-                        setupScript:
-                          resolved.environment.setupScript ?? effectiveProfile.setupScript,
-                        variables: {
-                          ...effectiveProfile.variables,
-                          ...resolved.environment.variables,
-                        },
-                      }
-                    }
-                  } catch {
-                    // Fall back to frozen profile when workspace config is absent/unapproved.
-                  }
+                // The version this run froze, with the repository's approved
+                // `.cognia/workspace.json` on top (AGT14). The environment's
+                // current row may have been edited since and has no say here.
+                const frozen = input.profile.profile
+                const [{ environmentOfVersion }, { resolveEnvironmentForRun }] = await Promise.all([
+                  import("@/lib/db/project-environments"),
+                  import("@/lib/project-environment/resolve-environment"),
+                ])
+                const { environment } = await resolveEnvironmentForRun({
+                  environment: environmentOfVersion(frozen),
+                  executionRoot: lease.primaryAlias,
+                  surface: "scheduled",
+                  projectId: frozen.projectId,
+                })
+                const effectiveProfile = {
+                  ...frozen,
+                  setupScript: environment.setupScript,
+                  variables: environment.variables,
                 }
                 if (remote) await remote.runSetup(effectiveProfile, lease.primaryAlias)
                 else

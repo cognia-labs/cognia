@@ -45120,6 +45120,7 @@
     "enabled": "Enabled",
     "enabledHint": "When off, setup and actions are skipped and report success.",
     "failure": "Environment command failed: {message}",
+    "failureRepository": "The repository's approved setup failed: {message}",
     "initNotice": {
       "miseIsolationUnavailable": "The host skipped mise install because it does not support isolated setup. Update the host to enable it.",
       "miseMissing": "mise install was skipped: mise is not on PATH where setup runs. Cognia does not install it.",
@@ -45264,13 +45265,9 @@
     "remove": "Remove",
     "repoConfig": {
       "approve": "Approve and use",
+      "approveFailed": "The approval was not saved, so nothing from this file is applied. Try again.",
       "approved": "Approved",
-      "declaredActions": "Actions ({count})",
-      "declaredCapabilities": "Suggested capabilities ({count})",
       "declaredExecution": "Runs in",
-      "declaredRoots": "Extra roots ({count})",
-      "declaredSetup": "Setup",
-      "declaredVariables": "Variables ({count})",
       "description": "Setup steps, actions and variables a repository can ship in .cognia/workspace.json, shared with everyone who opens it.",
       "diff": {
         "currentFull": "Everything it asks for now",
@@ -45280,6 +45277,7 @@
           "base": "Worktree base",
           "cacheLink": "Cache link",
           "capability": "Suggested capability {subject}",
+          "dependsOn": "Waits for the repository",
           "environment": "Runtime environment block",
           "execution": "Runs in",
           "include": "Copied into each worktree",
@@ -45309,6 +45307,7 @@
       "diffPrevious": "Previously approved",
       "executionLocal": "the workspace folder",
       "executionWorktree": "its own worktree",
+      "hostOs": "Scripts run on {os} here. A script written for {os} replaces the general one.",
       "missingSecrets": "Not bound yet: {names}",
       "notify": {
         "changed": {
@@ -45333,7 +45332,6 @@
         "label": "Configuration of {name}"
       },
       "overriddenVariables": "Your local values win for: {names}",
-      "requiredSecrets": "Needs these secrets bound on this device: {names}",
       "reviewChanges": "Review the change",
       "status": {
         "absent": "This repository ships no .cognia/workspace.json.",
@@ -45544,7 +45542,9 @@
     "setupReuseOutputs": "Required outputs (one per line)",
     "setupReuseOutputsPlaceholder": "node_modules",
     "status": "Last initialization: {status}",
+    "stopUnconfirmed": "The Host has not confirmed the stop. The script may still be running there.",
     "success": "Environment command completed.",
+    "successRepository": "The repository's approved setup completed.",
     "title": "Project environment",
     "unnamed": "Untitled environment",
     "unsaved": "Unsaved changes",
@@ -73439,6 +73439,7 @@
     },
     "projectActions": {
       "failed": "{name} failed",
+      "gone": "{name} is no longer declared, or its environment is turned off.",
       "keyword": "run",
       "menuLabel": "Run a project action",
       "meta": "Project action",
@@ -73446,6 +73447,7 @@
       "startFailed": "{name} could not start",
       "stop": "Stop {name}",
       "stopLabel": "Stop",
+      "stopUnconfirmed": "{name}: the Host has not confirmed the stop. It may still be running.",
       "stopped": "{name} was stopped",
       "stopping": "Stopping {name}…",
       "succeeded": "{name} finished",

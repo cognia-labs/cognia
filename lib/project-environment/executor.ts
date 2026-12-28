@@ -18,7 +18,6 @@ import {
   type BootstrapValidationCode,
 } from "./bootstrap-agent"
 import { resolveBootstrapSystemPrompt } from "./bootstrap-prompts"
-import { isTauri } from "@/lib/tauri"
 import { ensureExecutionPortLease } from "@/lib/task-workspace/execution-port-lease"
 import { sha256Hex } from "@/lib/data/crypto"
 import { readWorkspaceFile, statWorkspaceFile } from "@/lib/files/workspace-fs"
@@ -30,7 +29,6 @@ import type {
   ProjectEnvironment,
   ProjectEnvironmentAction,
   ProjectEnvironmentOs,
-  ProjectEnvironmentPolicy,
   ProjectEnvironmentScript,
 } from "@cognia/plugin-contract/types/project-environment"
 import {
@@ -77,8 +75,10 @@ export interface ProjectEnvironmentExecutionResult {
   stderrTruncated?: boolean
   /** True when execution stopped due to timeout. */
   timedOut?: boolean
-  /** True when execution was cancelled via `AbortSignal` / Host cancel. */
+  /** True when the Host confirmed that the stop ended the run. */
   cancelled?: boolean
+  /** A stop was asked for and nothing is known of it: the script may still run on the Host. */
+  stopUnconfirmed?: boolean
   error?: string
   bootstrapValidationCode?: BootstrapValidationCode
   /** Setup was skipped: the last setup in this root succeeded with the same fingerprint. */
@@ -113,6 +113,8 @@ export interface ExecuteProjectEnvironmentInput {
   force?: boolean
   /** Cancel an in-flight setup or action on the execution Host. */
   signal?: AbortSignal
+  /** The Host has not confirmed a requested stop yet; it is asked again until the run ends. */
+  onStopUnconfirmed?: () => void
 }
 
 export function resolveEnvironmentScript(
@@ -190,15 +192,8 @@ export async function executeProjectEnvironment(
         ...(mise.notices.length ? { notices: mise.notices } : {}),
       }
     }
-    const policy =
-      input.environment.policy ??
-      (isTauri()
-        ? { network: "on" as const, requireSandbox: false }
-        : { network: "off" as const, requireSandbox: true })
-
-    if (action)
-      return await runScript(input, script, policy, route, { recordInitialization: false })
-    return await runSetupCoalesced(input, policy, route, mise)
+    if (action) return await runScript(input, script, route, { recordInitialization: false })
+    return await runSetupCoalesced(input, route, mise)
   } catch (cause) {
     if (cause instanceof ExecutionRouteChangedError) {
       return { success: false, bypassed: false, error: cause.message }
@@ -261,10 +256,6 @@ async function planMiseForRoute(
     return { step: null, notices: [] }
   })
 }
-
-/** The environment's own policy, or the host default applied when it has none. */
-type HostExecutionPolicy =
-  ProjectEnvironmentPolicy | { network: "on" | "off"; requireSandbox: boolean }
 
 // ---------------------------------------------------------------------------
 // Setup: one at a time per root, joined when identical, skipped when unchanged
@@ -333,7 +324,6 @@ async function waitForFlight(
 
 async function runSetupCoalesced(
   input: ExecuteProjectEnvironmentInput,
-  policy: HostExecutionPolicy,
   route: EnvironmentHostRoute,
   initialMise: MiseStepPlan
 ): Promise<ProjectEnvironmentExecutionResult> {
@@ -433,7 +423,7 @@ async function runSetupCoalesced(
     signature,
     promise: undefined as unknown as Promise<ProjectEnvironmentExecutionResult>,
   }
-  const promise = runSetupOnce(input, policy, route, signature, currentMise, flight)
+  const promise = runSetupOnce(input, route, signature, currentMise, flight)
   flight.promise = promise
   setupFlights.set(key, flight)
   try {
@@ -445,7 +435,6 @@ async function runSetupCoalesced(
 
 async function runSetupOnce(
   input: ExecuteProjectEnvironmentInput,
-  policy: HostExecutionPolicy,
   route: EnvironmentHostRoute,
   signature: string,
   mise: MiseStepPlan,
@@ -458,7 +447,7 @@ async function runSetupOnce(
   } catch (validationError) {
     // Invalid imported config must reach the normal recorded failure path,
     // even if it carries a matching historic fingerprint.
-    return runScript(input, input.environment.setupScript, policy, route, {
+    return runScript(input, input.environment.setupScript, route, {
       recordInitialization: true,
       validationError,
       mise,
@@ -524,7 +513,6 @@ async function runSetupOnce(
   return runScript(
     bootstrapInvalidated ? { ...input, force: true } : input,
     input.environment.setupScript,
-    policy,
     route,
     {
       recordInitialization: true,
@@ -580,10 +568,22 @@ class MiseStepFailedError extends Error {
   }
 }
 
+/** How long to wait before asking the Host again to stop a run. */
+const STOP_RETRY_MS = 2_000
+
+/** The connection broke after a stop was asked for and before the Host confirmed it. */
+class StopUnconfirmedError extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause })
+    this.name = "StopUnconfirmedError"
+  }
+}
+
 async function invokeHostExecute(
   route: EnvironmentHostRoute,
   payload: Record<string, unknown>,
-  signal: AbortSignal | undefined
+  signal: AbortSignal | undefined,
+  onStopUnconfirmed?: () => void
 ): Promise<NativeEnvironmentResult> {
   if (signal?.aborted) {
     return { stdout: "", stderr: "", exit_code: null, timed_out: false, cancelled: true }
@@ -591,35 +591,47 @@ async function invokeHostExecute(
   route.assertCurrent()
   const operationId = signal ? createUniqueId() : undefined
   const requestPayload = operationId ? { ...payload, operationId } : payload
-  let cancelSent = false
-  const sendCancel = () => {
-    if (!operationId || cancelSent) return
-    cancelSent = true
-    void route.transport.call("project_environment_cancel", { operationId }).catch(() => undefined)
+  let ended = false
+  let stopConfirmed = false
+  // Asked again until the Host confirms or the run ends: one lost request must
+  // not leave a script running that the person stopped.
+  const requestStop = async () => {
+    while (!ended) {
+      stopConfirmed = await route.transport
+        .call<{ terminated: boolean }>("project_environment_cancel", { operationId })
+        .then(
+          (outcome) => outcome.terminated,
+          () => false
+        )
+      if (stopConfirmed || ended) return
+      onStopUnconfirmed?.()
+      await new Promise((resolve) => setTimeout(resolve, STOP_RETRY_MS))
+    }
   }
-  if (signal) {
-    signal.addEventListener("abort", sendCancel, { once: true })
-  }
+  const onAbort = () => void requestStop()
+  signal?.addEventListener("abort", onAbort, { once: true })
   try {
-    const result = await route.transport.call<NativeEnvironmentResult>(
+    // The Host's answer stands: a script that failed or timed out before the
+    // stop reached it failed or timed out.
+    return await route.transport.call<NativeEnvironmentResult>(
       "project_environment_execute",
       requestPayload
     )
-    if (signal?.aborted && !result.cancelled && result.exit_code !== 0) {
-      return { ...result, cancelled: true }
+  } catch (cause) {
+    if (!signal?.aborted) throw cause
+    if (stopConfirmed) {
+      return { stdout: "", stderr: "", exit_code: null, timed_out: false, cancelled: true }
     }
-    return result
+    throw new StopUnconfirmedError(cause)
   } finally {
-    if (signal) {
-      signal.removeEventListener("abort", sendCancel)
-    }
+    ended = true
+    signal?.removeEventListener("abort", onAbort)
   }
 }
 
 async function runScript(
   input: ExecuteProjectEnvironmentInput,
   script: ProjectEnvironmentScript,
-  policy: HostExecutionPolicy,
   route: EnvironmentHostRoute,
   options: {
     recordInitialization: boolean
@@ -711,10 +723,11 @@ async function runScript(
               cwd: input.executionRoot,
               variables: {},
               keyringReferences: [],
-              policy,
+              policy: input.environment.policy,
               timeoutSecs,
             },
-            input.signal
+            input.signal,
+            input.onStopUnconfirmed
           ),
         true
       )
@@ -756,13 +769,16 @@ async function runScript(
                   cwd: input.executionRoot,
                   variables: bootstrap?.variables ?? input.environment.variables,
                   keyringReferences: input.environment.keyringReferences,
-                  policy,
+                  // Left open when the environment has none: the Host that runs the
+                  // script decides, so every device gets the same result.
+                  policy: input.environment.policy,
                   // The CLI must retain its configured budget plus time to reap tool groups.
                   timeoutSecs: bootstrap
                     ? Math.max(input.timeoutSecs ?? 0, bootstrap.timeoutSecs)
                     : timeoutSecs,
                 },
-                input.signal
+                input.signal,
+                input.onStopUnconfirmed
               ),
             true
           )
@@ -782,10 +798,12 @@ async function runScript(
     const error = cause instanceof Error ? cause.message : String(cause)
     const miseOutput = cause instanceof MiseStepFailedError ? cause.output : undefined
     const routeChanged = cause instanceof ExecutionRouteChangedError
+    const stopUnconfirmed = cause instanceof StopUnconfirmedError
     const bypassed =
       !(cause instanceof PersonalEgressDeniedError) &&
       !portLeaseFailed &&
       !routeChanged &&
+      !stopUnconfirmed &&
       input.surface === "interactive" &&
       input.bypassOnFailure === true
     if (options.recordInitialization) {
@@ -810,6 +828,7 @@ async function runScript(
       success: bypassed,
       bypassed,
       error,
+      ...(stopUnconfirmed ? { stopUnconfirmed: true } : {}),
       ...(miseOutput
         ? {
             exitCode: miseOutput.exit_code ?? undefined,
@@ -857,7 +876,7 @@ async function finishNativeResult(
         : "Project environment setup timed out"
       : success
         ? undefined
-        : `Project environment setup exited with code ${result.exit_code ?? "unknown"}`
+        : `Project environment ${isAction ? "action" : "setup"} exited with code ${result.exit_code ?? "unknown"}`
   const bypassed =
     !success && !cancelled && input.surface === "interactive" && input.bypassOnFailure === true
 

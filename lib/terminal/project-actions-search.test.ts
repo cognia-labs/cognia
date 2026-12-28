@@ -29,7 +29,8 @@ const worktreeChat = {
     location: "managedWorktree",
     projectId: "p1",
     projectRoot: "/repo",
-    worktreePath: "/wt/s1",
+    workspaceBinding: { kind: "managed", workspaceId: "w1" },
+    execution: { roots: [{ role: "primary", aliasPath: "/wt/s1" }] },
   },
 } as unknown as ChatSession
 
@@ -68,6 +69,14 @@ describe("paletteActionTarget", () => {
     ).toEqual({ cwd: "/repo", scope: "local", projectId: "p1" })
     expect(paletteActionTarget(ctx({ activeProjectId: null }))).toBeNull()
   })
+
+  it("does not run a conversation's action in the checkout when its worktree is elsewhere", () => {
+    const elsewhere = {
+      ...worktreeChat,
+      executionContext: { ...worktreeChat.executionContext, execution: undefined },
+    } as unknown as ChatSession
+    expect(paletteActionTarget(ctx({ activeSessionId: "s1", sessions: [elsewhere] }))).toBeNull()
+  })
 })
 
 describe("project actions provider", () => {
@@ -75,14 +84,19 @@ describe("project actions provider", () => {
     const run = jest.fn(async () => ({ kind: "terminal" as const }))
     const notify = jest.fn()
     const list = jest.fn(async () => actions)
-    const provider = createProjectActionsProvider({ list, run, notify })
+    const provider = createProjectActionsProvider({
+      list,
+      current: async (action) => action,
+      run,
+      notify,
+    })
     const result = await provider.search({
       query: query("tests"),
       ctx: ctx(),
       limit: 10,
       signal: new AbortController().signal,
     })
-    expect(list).toHaveBeenCalledWith("p1")
+    expect(list).toHaveBeenCalledWith({ cwd: "/repo", scope: "local", projectId: "p1" })
     expect(result.items.map((item) => item.title)).toEqual(["Run tests"])
     const [item] = result.items
     expect(item).toMatchObject({
@@ -95,7 +109,8 @@ describe("project actions provider", () => {
     expect(run).toHaveBeenCalledWith(
       actions[1],
       { cwd: "/repo", scope: "local", projectId: "p1" },
-      expect.any(AbortSignal)
+      expect.any(AbortSignal),
+      expect.any(Function)
     )
   })
 

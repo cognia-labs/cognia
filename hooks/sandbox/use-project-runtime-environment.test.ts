@@ -178,6 +178,15 @@ describe("useProjectRuntimeEnvironment", () => {
     expect(result.current.error).toBeUndefined()
   })
 
+  it("reads no declaration files of an untrusted checkout, and says it is not trusted", async () => {
+    const { result } = renderHook(() =>
+      useProjectRuntimeEnvironment(input(), { ...sources, restricted: async () => true })
+    )
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(client.environmentDeclarationRead).not.toHaveBeenCalled()
+    expect(result.current.declaration).toEqual({ kind: "restricted" })
+  })
+
   it("does not retain the previous Host catalog and driver when reloading offline", async () => {
     const { result } = renderHook(() => useProjectRuntimeEnvironment(input(), sources))
     await waitFor(() => expect(result.current.loading).toBe(false))

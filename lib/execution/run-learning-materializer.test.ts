@@ -5,6 +5,7 @@ import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { getDb } from "@/lib/db/schema"
 import { putRunRetrospectiveBundle } from "@/lib/db/run-retrospectives"
 import {
+  compareProjectEnvironmentVersions,
   createProjectEnvironmentVersion,
   getProjectEnvironmentVersion,
 } from "@/lib/db/project-environments"
@@ -100,9 +101,16 @@ describe("run learning materializer", () => {
     expect(rejected.status).toBe("rejected")
   })
 
-  it("keeps runtime and setup reuse on the environment version a proposal creates", async () => {
+  it("keeps everything a proposal does not name on the environment version a proposal creates", async () => {
     const setupReuse = { enabled: true, inputs: ["pnpm-lock.yaml"], outputs: ["node_modules"] }
     const runtime = { source: { kind: "auto" as const }, updatedAt: 1 }
+    const bootstrapAgent = {
+      enabled: true,
+      task: "Install the tools",
+      model: "model-1",
+      baseUrl: "https://models.example.com/v1",
+      checks: [{ name: "ready", command: "true" }],
+    }
     const base = await createProjectEnvironmentVersion(
       {
         id: "env-1",
@@ -112,9 +120,10 @@ describe("run learning materializer", () => {
         setupScript: { default: "pnpm install" },
         actions: [],
         variables: {},
-        keyringReferences: [],
+        keyringReferences: [{ variable: "COGNIA_BOOTSTRAP_API_KEY", keyringRef: "project:key" }],
         runtime,
         setupReuse,
+        bootstrapAgent,
         createdAt: 1,
         updatedAt: 1,
       },
@@ -137,6 +146,15 @@ describe("run learning materializer", () => {
     })
 
     const created = await getProjectEnvironmentVersion(effect.id)
-    expect(created).toMatchObject({ setupScript: { default: "pnpm ci" }, runtime, setupReuse })
+    expect(created).toMatchObject({
+      setupScript: { default: "pnpm ci" },
+      runtime,
+      setupReuse,
+      bootstrapAgent,
+    })
+    // Nothing but what the proposal names differs.
+    expect(compareProjectEnvironmentVersions(base, created!).map((entry) => entry.field)).toEqual([
+      "setupScript",
+    ])
   })
 })

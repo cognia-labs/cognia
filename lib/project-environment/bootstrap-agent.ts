@@ -4,6 +4,7 @@ import type {
   ProjectEnvironmentOs,
   ProjectEnvironmentScript,
 } from "@cognia/plugin-contract/types/project-environment"
+import { validateSetupReusePath } from "./setup-reuse-path"
 
 export const BOOTSTRAP_CONFIG_ENV = "COGNIA_BOOTSTRAP_CONFIG"
 export const BOOTSTRAP_BINARY_ENV = "COGNIA_BOOTSTRAP_BINARY"
@@ -391,24 +392,14 @@ export function assertBootstrapAdvancedOptions(value: ProjectEnvironmentBootstra
   }
   const reuse = value.reuse ?? {}
   keys(reuse, ["inputs", "outputs"], "reuse")
-  for (const paths of [reuse.inputs, reuse.outputs]) {
-    if (paths !== undefined && !Array.isArray(paths)) invalid("reuse")
-  }
   for (const paths of [reuse.inputs ?? [], reuse.outputs ?? []]) {
-    if (
-      !Array.isArray(paths) ||
-      paths.length > 128 ||
-      new Set(paths).size !== paths.length ||
-      paths.some(
-        (path) =>
-          typeof path !== "string" ||
-          !path ||
-          path.includes("\0") ||
-          path.startsWith("/") ||
-          path.split("/").some((part) => !part || part === "." || part === "..")
-      )
-    )
-      invalid("reuse")
+    if (!Array.isArray(paths) || paths.length > 128) invalid("reuse")
+    const normalized = paths.map((path) => {
+      const verdict =
+        typeof path === "string" ? validateSetupReusePath(path) : { ok: false as const }
+      return verdict.ok ? verdict.path : invalid("reuse")
+    })
+    if (new Set(normalized).size !== normalized.length) invalid("reuse")
   }
 }
 

@@ -33,6 +33,7 @@ import {
   getProtocolFeatures,
   hostSupportsProtocolFeature,
   recordProtocolFeatures,
+  terminalHostPlatform,
 } from "./host-capabilities"
 
 const HOST = {
@@ -129,6 +130,28 @@ describe("recordHostCapabilities", () => {
     recordHostCapabilities(HOST)
     recordHostCapabilities({ platform: "linux" })
     expect(getHostCapabilities()).toEqual(HOST)
+  })
+})
+
+describe("terminalHostPlatform", () => {
+  it("is this machine's own system for the desktop's own terminal", async () => {
+    mockChain = ["tauri-channel"]
+    const userAgent = jest
+      .spyOn(window.navigator, "userAgent", "get")
+      .mockReturnValue("Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
+    await expect(terminalHostPlatform()).resolves.toBe("windows")
+    userAgent.mockRestore()
+  })
+
+  it("is what the Host reported when the terminal runs there", async () => {
+    mockChain = ["ws"]
+    recordHostCapabilities(HOST)
+    await expect(terminalHostPlatform()).resolves.toBe("linux")
+  })
+
+  it("stays unknown for a Host that did not answer", async () => {
+    mockChain = ["ws"]
+    await expect(terminalHostPlatform()).resolves.toBeNull()
   })
 })
 

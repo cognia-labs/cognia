@@ -54,6 +54,7 @@ import type { DeclarationProblem } from "./environment-declaration"
 import {
   AcceptanceProfilesConfigError,
   PROJECT_ACCEPTANCE_PROFILES_METADATA_KEY,
+  WORKSPACE_CONFIG_PATH,
   WorkspaceConfigError,
   jsonPointer,
   mergeAcceptanceProfiles,
@@ -158,6 +159,8 @@ export interface EvaluateWorkspaceConfigInput {
 
 export interface EvaluateWorkspaceConfigDeps {
   readFile: (root: string, relPath: string, maxBytes: number) => Promise<string>
+  /** Whether the file is there, from its metadata: nothing in it is read. */
+  fileExists: (root: string, relPath: string) => Promise<boolean>
   /** The Host's trust verdict for the workspace (`lib/workspace/trust-gate.ts`). */
   isRestricted: (project: Pick<Project, "roots"> | null | undefined) => Promise<boolean>
   approvedDigestFor: (path: string) => Promise<string | undefined>
@@ -173,6 +176,10 @@ const DEFAULT_DEPS: EvaluateWorkspaceConfigDeps = {
   readFile: async (root, relPath, maxBytes) => {
     const { readWorkspaceFile } = await import("@/lib/files/workspace-fs")
     return readWorkspaceFile(root, relPath, maxBytes)
+  },
+  fileExists: async (root, relPath) => {
+    const { statWorkspaceFile } = await import("@/lib/files/workspace-fs")
+    return (await statWorkspaceFile(root, relPath)).exists
   },
   isRestricted: async (project) => {
     const { isWorkspaceRestricted } = await import("@/lib/workspace/trust-gate")
@@ -223,9 +230,8 @@ export async function evaluateWorkspaceConfig(
   // parsed, not digested, and not reported field-by-field.
   const restricted = await resolved.isRestricted(input.project).catch(() => true)
   if (restricted) {
-    // Only worth saying when there is something to say. Probing for the file's
-    // existence is safe — it reads nothing out of it.
-    const present = await fileExists(resolved, root)
+    // Only worth saying when there is something to say.
+    const present = await resolved.fileExists(root, WORKSPACE_CONFIG_PATH).catch(() => false)
     return present ? { kind: "restricted" } : { kind: "absent" }
   }
 
@@ -265,16 +271,6 @@ export async function evaluateWorkspaceConfig(
     config,
     ...(approvedDigest ? { approvedDigest } : {}),
     ...(approvedConfig ? { approvedConfig } : {}),
-  }
-}
-
-async function fileExists(deps: EvaluateWorkspaceConfigDeps, root: string): Promise<boolean> {
-  try {
-    const { WORKSPACE_CONFIG_PATH, WORKSPACE_CONFIG_MAX_BYTES } = await import("./workspace-config")
-    await deps.readFile(root, WORKSPACE_CONFIG_PATH, WORKSPACE_CONFIG_MAX_BYTES)
-    return true
-  } catch {
-    return false
   }
 }
 
@@ -495,13 +491,14 @@ export interface EvaluateAcceptanceProfilesInput {
 
 export interface EvaluateAcceptanceProfilesDeps extends Pick<
   EvaluateWorkspaceConfigDeps,
-  "readFile" | "isRestricted"
+  "readFile" | "fileExists" | "isRestricted"
 > {
   approvalsFor: (path: string) => Promise<AcceptanceProfileApprovalRecord[]>
 }
 
 const DEFAULT_ACCEPTANCE_DEPS: EvaluateAcceptanceProfilesDeps = {
   readFile: DEFAULT_DEPS.readFile,
+  fileExists: DEFAULT_DEPS.fileExists,
   isRestricted: DEFAULT_DEPS.isRestricted,
   approvalsFor: listAcceptanceProfileApprovals,
 }
@@ -544,7 +541,7 @@ export async function evaluateAcceptanceProfiles(
   if (restricted) {
     const present =
       input.projectProfiles !== undefined ||
-      (await fileExists({ ...DEFAULT_DEPS, readFile: resolved.readFile }, root))
+      (await resolved.fileExists(root, WORKSPACE_CONFIG_PATH).catch(() => false))
     return present ? { kind: "restricted" } : { kind: "absent" }
   }
 

@@ -57,6 +57,7 @@ const CONFIG = {
 function deps(over: Partial<EvaluateWorkspaceConfigDeps> = {}): EvaluateWorkspaceConfigDeps {
   return {
     readFile: jest.fn(async () => JSON.stringify(CONFIG)),
+    fileExists: jest.fn(async () => true),
     isRestricted: jest.fn(async () => false),
     approvedDigestFor: jest.fn(async () => undefined),
     approvedConfigFor: jest.fn(async () => undefined),
@@ -69,13 +70,14 @@ const base = { configRoot: WORKTREE, project }
 describe("evaluateWorkspaceConfig", () => {
   it("does not read the file at all in an untrusted workspace", async () => {
     const readFile = jest.fn(async () => JSON.stringify(CONFIG))
+    const fileExists = jest.fn(async () => true)
     const verdict = await evaluateWorkspaceConfig(
       base,
-      deps({ isRestricted: jest.fn(async () => true), readFile })
+      deps({ isRestricted: jest.fn(async () => true), readFile, fileExists })
     )
     expect(verdict).toEqual({ kind: "restricted" })
-    // The existence probe is the only read, and its result is never parsed.
-    expect(readFile).toHaveBeenCalledTimes(1)
+    expect(readFile).not.toHaveBeenCalled()
+    expect(fileExists).toHaveBeenCalledWith(WORKTREE, ".cognia/workspace.json")
   })
 
   it("says nothing when an untrusted workspace has no such file", async () => {
@@ -83,9 +85,7 @@ describe("evaluateWorkspaceConfig", () => {
       base,
       deps({
         isRestricted: jest.fn(async () => true),
-        readFile: jest.fn(async () => {
-          throw new Error("No such file")
-        }),
+        fileExists: jest.fn(async () => false),
       })
     )
     expect(verdict).toEqual({ kind: "absent" })
@@ -362,6 +362,7 @@ function accDeps(
 ): EvaluateAcceptanceProfilesDeps {
   return {
     readFile: jest.fn(async () => JSON.stringify(file)),
+    fileExists: jest.fn(async () => true),
     isRestricted: jest.fn(async () => false),
     approvalsFor: jest.fn(async () => []),
     ...over,
@@ -454,23 +455,20 @@ describe("evaluateAcceptanceProfiles", () => {
       accDeps({ isRestricted: jest.fn(async () => true), readFile, approvalsFor })
     )
     expect(verdict).toEqual({ kind: "restricted" })
-    // The existence probe is the only read, and its result is never parsed.
-    expect(readFile).toHaveBeenCalledTimes(1)
+    expect(readFile).not.toHaveBeenCalled()
     expect(approvalsFor).not.toHaveBeenCalled()
 
-    const noFile = jest.fn(async () => {
-      throw new Error("No such file")
-    })
+    const noFile = jest.fn(async () => false)
     await expect(
       evaluateAcceptanceProfiles(
         { ...accBase, projectProfiles: { unit: UNIT } },
-        accDeps({ isRestricted: jest.fn(async () => true), readFile: noFile })
+        accDeps({ isRestricted: jest.fn(async () => true), fileExists: noFile })
       )
     ).resolves.toEqual({ kind: "restricted" })
     await expect(
       evaluateAcceptanceProfiles(
         accBase,
-        accDeps({ isRestricted: jest.fn(async () => true), readFile: noFile })
+        accDeps({ isRestricted: jest.fn(async () => true), fileExists: noFile })
       )
     ).resolves.toEqual({ kind: "absent" })
   })

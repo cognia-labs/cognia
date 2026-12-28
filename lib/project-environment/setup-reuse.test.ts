@@ -14,7 +14,6 @@ import {
   recordAllowsReuse,
   setupOutputsPresent,
   setupSignature,
-  validateSetupReusePath,
   type SetupReuseIo,
 } from "./setup-reuse"
 
@@ -43,24 +42,6 @@ function io(files: Record<string, string>, extraStats: Record<string, boolean> =
     sha256Hex: async (value) => `h(${value})`,
   }
 }
-
-describe("validateSetupReusePath", () => {
-  it.each([
-    ["pnpm-lock.yaml", "pnpm-lock.yaml"],
-    ["./package.json", "package.json"],
-    ["node_modules/", "node_modules"],
-    ["apps\\web\\package.json", "apps/web/package.json"],
-  ])("accepts %s as %s", (raw, path) => {
-    expect(validateSetupReusePath(raw)).toEqual({ ok: true, path })
-  })
-
-  it.each(["", "   ", "/etc/passwd", "C:/Windows", "../outside", "a/../../b", "a//b"])(
-    "refuses %p",
-    (raw) => {
-      expect(validateSetupReusePath(raw)).toEqual({ ok: false })
-    }
-  )
-})
 
 describe("assertSetupReuse", () => {
   it("accepts a valid declaration", () => {

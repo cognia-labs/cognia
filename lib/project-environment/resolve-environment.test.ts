@@ -55,6 +55,7 @@ function deps(over: Partial<ResolveEnvironmentDeps> = {}): Partial<ResolveEnviro
     report: jest.fn(),
     now: () => 999,
     readFile: jest.fn(async () => JSON.stringify(CONFIG)),
+    fileExists: jest.fn(async () => true),
     isRestricted: jest.fn(async () => false),
     approvedDigestFor: jest.fn(async () => undefined),
     ...over,

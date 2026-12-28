@@ -13,6 +13,7 @@ import type {
   ProjectEnvironmentSetupReuse,
 } from "@cognia/plugin-contract/types/project-environment"
 import { BootstrapAgentValidationError } from "./bootstrap-agent"
+import { validateSetupReusePath } from "./setup-reuse-path"
 import type { ProjectSecretPreflightItem } from "./project-secrets"
 
 /** Bumped when the fingerprint's input shape changes, so old records stop matching. */
@@ -60,24 +61,6 @@ export interface SetupReuseIo {
     root: string,
     refs: readonly string[]
   ) => Promise<ProjectSecretPreflightItem[]>
-}
-
-/**
- * A root-relative path setup reuse may read, or a reason it may not. Absolute
- * paths and `..` segments are refused outright rather than normalized: the
- * workspace fs commands confine reads to the root anyway, and a declaration
- * that tries to leave it is a mistake worth surfacing, not silently fixing.
- */
-export function validateSetupReusePath(raw: string): { ok: true; path: string } | { ok: false } {
-  const path = raw
-    .trim()
-    .replace(/\\/g, "/")
-    .replace(/^\.\/+/, "")
-    .replace(/\/+$/, "")
-  if (!path) return { ok: false }
-  if (path.startsWith("/") || /^[A-Za-z]:/.test(path)) return { ok: false }
-  if (path.split("/").some((segment) => segment === ".." || segment === "")) return { ok: false }
-  return { ok: true, path }
 }
 
 /** Throws on an invalid declaration; used by the save-time boundary check. */

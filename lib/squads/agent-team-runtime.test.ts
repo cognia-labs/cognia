@@ -70,7 +70,7 @@ jest.mock("@/lib/integrations/outbound-hold", () => ({
   pushHeldIntegrationJob: jest.fn(async () => undefined),
   withdrawHeldIntegrationJob: jest.fn(),
 }))
-const executeEnvironmentMock = jest.fn(async () => ({ success: true }))
+const executeEnvironmentMock = jest.fn(async (_input?: unknown) => ({ success: true }))
 jest.mock("@/lib/terminal/ssh-workspace-git", () => ({
   ...jest.requireActual("@/lib/terminal/ssh-workspace-git"),
   createSshWorkspaceGit: () => ({
@@ -226,7 +226,7 @@ jest.mock("@/lib/squads/squad-readiness", () => {
   return { ...actual, evaluateSquadReadiness: jest.fn(actual.evaluateSquadReadiness) }
 })
 jest.mock("@/lib/project-environment/executor", () => ({
-  executeProjectEnvironment: () => executeEnvironmentMock(),
+  executeProjectEnvironment: (input: unknown) => executeEnvironmentMock(input),
 }))
 // Mock plugin hooks so we don't need to boot the plugin store.
 jest.mock("@/lib/plugin/messaging/hooks-system", () => ({
@@ -1892,6 +1892,48 @@ describe("runTeamLifecycle (F-path synthesizer)", () => {
     expect(result.status).toBe("completed")
     expect(prompts[2]).toContain("APPROVED-MAPLE")
     expect(prompts[2]).not.toContain("DRAFT-CEDAR")
+  })
+
+  it("sets a worktree up with the version the run froze, not a later edit", async () => {
+    const definition = {
+      projectId: "project-1",
+      name: "dev",
+      actions: [],
+      keyringReferences: [],
+      createdAt: 1,
+    }
+    await getDb().projectEnvironmentVersions.put({
+      ...definition,
+      id: "env-1:v1",
+      environmentId: "env-1",
+      version: 1,
+      setupScript: { default: "frozen setup" },
+      variables: { MODE: "frozen" },
+      policy: { requiredRuntimeCapabilities: [] },
+    })
+    await getDb().projectEnvironments.put({
+      ...definition,
+      id: "env-1",
+      isEnabled: true,
+      setupScript: { default: "edited setup" },
+      variables: { MODE: "edited", ADDED: "later" },
+      updatedAt: 2,
+    })
+    const team = { ...baseTeam, projectId: "project-1" } as AgentTeam
+    const deps = buildDeps(team, [task("frozen")], [lead, worker("w1")])
+    ;(executeAgent as jest.Mock).mockResolvedValue({ channel: "text", text: "done" })
+    expect((await runTeamLifecycle(team.id, deps)).status).toBe("completed")
+    const setups = executeEnvironmentMock.mock.calls.map(
+      ([input]) => (input as { environment: Record<string, unknown> }).environment
+    )
+    expect(setups.length).toBeGreaterThan(0)
+    for (const environment of setups) {
+      expect(environment).toMatchObject({
+        setupScript: { default: "frozen setup" },
+        variables: { MODE: "frozen" },
+      })
+      expect(environment.variables).not.toHaveProperty("ADDED")
+    }
   })
 
   it.each(["isolated-parallel", "single-writer"])(

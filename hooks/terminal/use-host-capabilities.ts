@@ -14,14 +14,16 @@
  * open a remote probe. Callers read `null` as "use the local story".
  */
 
-import { useEffect, useSyncExternalStore } from "react"
+import { useEffect, useState, useSyncExternalStore } from "react"
 
 import {
   currentTerminalHostKey,
   ensureHostCapabilities,
   getHostCapabilities,
   subscribeHostCapabilities,
+  terminalHostPlatform,
   type TerminalHostCapabilities,
+  type TerminalHostPlatform,
 } from "@/lib/terminal/host-capabilities"
 
 /** SSR / pre-hydration: the static export has no host to describe. */
@@ -52,6 +54,29 @@ export function useHostCapabilities(): TerminalHostCapabilities | null {
     void ensureHostCapabilities()
   }, [hostKey])
   return capabilities
+}
+
+/** The operating system that scripts and terminals run on, or null until it is known. */
+export function useHostPlatform(): TerminalHostPlatform | null {
+  const hostKey = useSyncExternalStore(
+    subscribeHostCapabilities,
+    currentTerminalHostKey,
+    serverHostKey
+  )
+  const [answer, setAnswer] = useState<{
+    hostKey: string
+    platform: TerminalHostPlatform | null
+  } | null>(null)
+  useEffect(() => {
+    let current = true
+    void terminalHostPlatform().then((platform) => {
+      if (current) setAnswer({ hostKey, platform })
+    })
+    return () => {
+      current = false
+    }
+  }, [hostKey])
+  return answer?.hostKey === hostKey ? answer.platform : null
 }
 
 export default useHostCapabilities

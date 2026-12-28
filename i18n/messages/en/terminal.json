@@ -551,6 +551,7 @@
   },
   "projectActions": {
     "failed": "{name} failed",
+    "gone": "{name} is no longer declared, or its environment is turned off.",
     "keyword": "run",
     "menuLabel": "Run a project action",
     "meta": "Project action",
@@ -561,7 +562,8 @@
     "stopped": "{name} was stopped",
     "stopping": "Stopping {name}…",
     "succeeded": "{name} finished",
-    "timedOut": "{name} took too long and was stopped"
+    "timedOut": "{name} took too long and was stopped",
+    "stopUnconfirmed": "{name}: the Host has not confirmed the stop. It may still be running."
   },
   "sshWorkspace": {
     "badge": "No Sandbox · Shell-Equivalent · Needs This Desktop Connected",

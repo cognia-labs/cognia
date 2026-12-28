@@ -34,6 +34,7 @@ import {
   approveWorkspaceConfig as persistApproval,
   getWorkspaceApproval,
   recordSeededDeclarations,
+  withdrawWorkspaceConfigApproval,
 } from "@/lib/workspace/approvals"
 import type { WorkspaceApproval } from "@/lib/workspace/approvals"
 import {
@@ -64,6 +65,8 @@ export interface RepoWorkspaceConfigState {
   unavailable: string | null
   loading: boolean
   approving: boolean
+  /** The last approval was not saved, so nothing of the file is applied. */
+  approveFailed: boolean
   /** Absolute path the approval is recorded against, or null. */
   approvalKey: string | null
   /** Record approval of the digest currently on screen. */
@@ -73,14 +76,16 @@ export interface RepoWorkspaceConfigState {
 
 export interface UseRepoWorkspaceConfigDeps extends Partial<EvaluateWorkspaceConfigDeps> {
   approve: (path: string, digest: string, config?: WorkspaceRepositoryConfigV1) => Promise<boolean>
+  /** Undo `approve` when the workspace could not take what was approved with it. */
+  withdraw: typeof withdrawWorkspaceConfigApproval
   /** Whether this runtime can read the file. Production asks the command gate. */
   readGate: WorkspaceCommandGate
   /** The approval row, for the declarations already offered on this device. */
   trustRecord: (path: string) => Promise<WorkspaceApproval | undefined>
   /** Persist the seeded set. Written together with the workspace change. */
   recordSeeded: (path: string, seeded: readonly string[]) => Promise<boolean>
-  /** Apply the seeded roots and capability overlay to the workspace row. */
-  applyToWorkspace: (projectId: string, patch: Partial<Project>) => void
+  /** Save the seeded roots and capability overlay on the workspace row; rejects when it cannot. */
+  applyToWorkspace: (projectId: string, patch: Partial<Project>) => Promise<unknown>
 }
 
 const LOADING: WorkspaceConfigVerdict = { kind: "absent" }
@@ -142,6 +147,7 @@ export function useRepoWorkspaceConfig(
     null
   )
   const [approving, setApproving] = useState(false)
+  const [approveFailed, setApproveFailed] = useState(false)
 
   useEffect(() => {
     // Nothing to read from here. `unavailable` already says so; returning
@@ -189,11 +195,16 @@ export function useRepoWorkspaceConfig(
   const approve = useCallback(async () => {
     if (verdict.kind !== "unapproved" || !approvalKey || !project) return
     setApproving(true)
+    setApproveFailed(false)
     try {
       const persist = deps?.approve ?? persistApproval
       // The content goes with the digest, so the next change can be shown
-      // as a change against exactly what was approved here.
-      await persist(approvalKey, verdict.digest, verdict.config)
+      // as a change against exactly what was approved here. Refused when the
+      // folder stopped being trusted meanwhile: then nothing is applied.
+      if (!(await persist(approvalKey, verdict.digest, verdict.config))) {
+        setApproveFailed(true)
+        return
+      }
       // Another repository's file reaches its own worktrees only (its
       // provisioning and `dependsOn`). Its roots and capabilities would land
       // on the whole workspace, and its root ids could collide with the
@@ -217,10 +228,25 @@ export function useRepoWorkspaceConfig(
         const apply =
           deps?.applyToWorkspace ??
           ((id: string, patch: Partial<Project>) =>
-            useProjectStore.getState().updateProject(id, patch))
-        apply(project.id, { capabilityOverlay: seed.overlay, roots: seed.roots })
+            useProjectStore.getState().updateProjectDurably(id, patch))
+        try {
+          await apply(project.id, { capabilityOverlay: seed.overlay, roots: seed.roots })
+        } catch {
+          // Kept, the approval would say "applied" and offer no way to add the
+          // roots and capabilities that are missing.
+          await (deps?.withdraw ?? withdrawWorkspaceConfigApproval)(
+            approvalKey,
+            verdict.approvedDigest
+              ? { digest: verdict.approvedDigest, config: verdict.approvedConfig }
+              : undefined
+          )
+          setApproveFailed(true)
+          return
+        }
         await (deps?.recordSeeded ?? recordSeededDeclarations)(approvalKey, seed.seeded)
       }
+    } catch {
+      setApproveFailed(true)
     } finally {
       setApproving(false)
       // Re-read rather than assume: the file can change between render and
@@ -230,7 +256,16 @@ export function useRepoWorkspaceConfig(
     }
   }, [verdict, approvalKey, approvalRoot, project, deps])
 
-  return { verdict, unavailable, loading, approving, approvalKey, approve, refresh }
+  return {
+    verdict,
+    unavailable,
+    loading,
+    approving,
+    approveFailed,
+    approvalKey,
+    approve,
+    refresh,
+  }
 }
 
 /**

@@ -3,10 +3,15 @@
  */
 
 const mockEnsure = jest.fn(async () => null)
+const mockPlatform = jest.fn(async (): Promise<string | null> => "linux")
 
 jest.mock("@/lib/terminal/host-capabilities", () => {
   const actual = jest.requireActual("@/lib/terminal/host-capabilities")
-  return { ...actual, ensureHostCapabilities: () => mockEnsure() }
+  return {
+    ...actual,
+    ensureHostCapabilities: () => mockEnsure(),
+    terminalHostPlatform: () => mockPlatform(),
+  }
 })
 
 import { render, screen, act } from "@testing-library/react"
@@ -19,7 +24,7 @@ import {
   recordHostCapabilities,
 } from "@/lib/terminal/host-capabilities"
 
-import { useHostCapabilities } from "./use-host-capabilities"
+import { useHostCapabilities, useHostPlatform } from "./use-host-capabilities"
 
 function Probe() {
   const host = useHostCapabilities()
@@ -89,5 +94,24 @@ describe("useHostCapabilities", () => {
     })
     expect(screen.getByTestId("shell")).toHaveTextContent("unknown")
     expect(mockEnsure).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe("useHostPlatform", () => {
+  function PlatformProbe() {
+    return <span data-testid="platform">{useHostPlatform() ?? "unknown"}</span>
+  }
+
+  it("shows the system of the machine that runs the scripts, and forgets it on another Host", async () => {
+    render(<PlatformProbe />)
+    expect(screen.getByTestId("platform")).toHaveTextContent("unknown")
+    expect(await screen.findByText("linux")).toBeInTheDocument()
+
+    let answer!: (platform: string) => void
+    mockPlatform.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+    act(() => setActiveRemoteTransport({ call: jest.fn() } as unknown as Transport))
+    expect(screen.getByTestId("platform")).toHaveTextContent("unknown")
+    await act(async () => answer("windows"))
+    expect(screen.getByTestId("platform")).toHaveTextContent("windows")
   })
 })

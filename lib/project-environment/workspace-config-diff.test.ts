@@ -99,6 +99,25 @@ describe("diffWorkspaceConfig", () => {
     ])
   })
 
+  it("names the repository a changed dependency adds or drops", () => {
+    const waitsFor = (...repositories: string[]) =>
+      config({ dependsOn: repositories.map((repository) => ({ repository })) })
+    expect(
+      diffWorkspaceConfig(
+        waitsFor("github.com/acme/api", "github.com/acme/ui"),
+        waitsFor("github.com/acme/api", "github.com/acme/sdk")
+      )
+    ).toEqual([
+      expect.objectContaining({
+        kind: "removed",
+        field: "dependsOn",
+        before: "github.com/acme/ui",
+      }),
+      expect.objectContaining({ kind: "added", field: "dependsOn", after: "github.com/acme/sdk" }),
+    ])
+    expect(diffWorkspaceConfig(waitsFor("github.com/acme/api"), config())).toHaveLength(1)
+  })
+
   it("reports where it runs, its base, roots, capabilities and environment block", () => {
     const changes = diffWorkspaceConfig(
       config(),

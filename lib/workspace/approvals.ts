@@ -129,6 +129,27 @@ export async function approveWorkspaceConfig(
   })
 }
 
+/** Take back an approval whose workspace changes could not be saved, returning to `previous`. */
+export async function withdrawWorkspaceConfigApproval(
+  path: string,
+  previous?: { digest: string; config?: WorkspaceRepositoryConfigV1 }
+): Promise<boolean> {
+  return withdrawWorkspaceApproval(path, (row) => {
+    const {
+      approvedConfigDigest: _digest,
+      approvedConfigAt: _at,
+      approvedConfig: _config,
+      ...rest
+    } = row
+    if (!previous) return rest
+    return {
+      ...rest,
+      approvedConfigDigest: previous.digest,
+      ...(previous.config ? { approvedConfig: previous.config } : {}),
+    }
+  })
+}
+
 /** The configuration approved for this root, when it was recorded with its content. */
 export async function getApprovedWorkspaceConfig(
   path: string

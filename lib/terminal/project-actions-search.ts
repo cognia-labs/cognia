@@ -28,23 +28,27 @@ import {
 export const PROJECT_ACTIONS_PROVIDER_ID = "builtin.project-actions"
 
 export interface ProjectActionsProviderDeps extends Partial<ProjectActionReportDeps> {
-  list: (projectId: string) => Promise<ProjectAction[]>
+  list: (target: ProjectActionTarget) => Promise<ProjectAction[]>
 }
 
 const DEFAULT_DEPS: ProjectActionsProviderDeps = {
-  list: (projectId) => listProjectActions(projectId),
+  list: (target) => listProjectActions(target),
 }
 
-/** Where the palette runs actions: the active conversation's copy, else the workspace's checkout. */
+/**
+ * Where the palette runs actions: the directory of the workspace's active
+ * conversation, else the workspace's checkout. A conversation that works
+ * somewhere this device cannot reach offers none: the checkout is not its place.
+ */
 export function paletteActionTarget(ctx: GlobalSearchContext): ProjectActionTarget | null {
   const project = ctx.workspaces.find((workspace) => workspace.id === ctx.activeProjectId)
   if (!project) return null
   const session = ctx.activeSessionId
     ? ctx.sessions.find((candidate) => candidate.id === ctx.activeSessionId)
     : undefined
-  const fromConversation =
-    session && session.projectId === project.id ? conversationActionTarget(session) : null
-  return fromConversation ?? workspaceActionTarget(project)
+  return session?.projectId === project.id && session.executionContext
+    ? conversationActionTarget(session)
+    : workspaceActionTarget(project)
 }
 
 export function createProjectActionsProvider(
@@ -76,7 +80,7 @@ export function createProjectActionsProvider(
     async search({ query, ctx, limit }) {
       const target = paletteActionTarget(ctx)
       if (!target) return toProviderResult([], 0, false)
-      const actions = await deps.list(target.projectId)
+      const actions = await deps.list(target)
       const { hits, total, truncated } = matchTitles(actions, query.needle, {
         getTitle: (entry) => entry.action.name,
         getSecondary: (entry) => entry.environment.name,

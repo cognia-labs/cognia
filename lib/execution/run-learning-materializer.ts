@@ -235,28 +235,21 @@ export async function applyRunLearningProposalEffect(
 
   if (proposal.targetKind === "project-environment") {
     if (!proposal.targetId) throw new Error("Environment proposal requires a version targetId")
-    const { getProjectEnvironmentVersion, createProjectEnvironmentVersion } =
+    const { getProjectEnvironmentVersion, createProjectEnvironmentVersion, environmentOfVersion } =
       await import("@/lib/db/project-environments")
     const current = await getProjectEnvironmentVersion(proposal.targetId)
     if (!current) throw new Error(`Unknown project environment version: ${proposal.targetId}`)
     const patch = parseObject(proposal.after, "Environment proposal")
     const version = await createProjectEnvironmentVersion(
       {
-        id: current.environmentId,
-        projectId: current.projectId,
+        // What a proposal cannot edit stays as it was in the version it replaces.
+        ...environmentOfVersion(current, Date.now()),
         name: typeof patch.name === "string" ? patch.name : current.name,
-        isEnabled: true,
         setupScript: (patch.setupScript ?? current.setupScript) as typeof current.setupScript,
         actions: (patch.actions ?? current.actions) as typeof current.actions,
         variables: (patch.variables ?? current.variables) as typeof current.variables,
         keyringReferences: (patch.keyringReferences ??
           current.keyringReferences) as typeof current.keyringReferences,
-        // Not proposal-editable: carried so the new version keeps the runtime
-        // selection and setup reuse of the one it replaces.
-        ...(current.runtime ? { runtime: structuredClone(current.runtime) } : {}),
-        ...(current.setupReuse ? { setupReuse: structuredClone(current.setupReuse) } : {}),
-        createdAt: current.createdAt,
-        updatedAt: Date.now(),
       },
       (patch.policy ?? current.policy) as typeof current.policy,
       Date.now(),

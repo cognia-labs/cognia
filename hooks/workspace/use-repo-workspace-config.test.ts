@@ -55,12 +55,14 @@ const CONFIG = { version: 1, setup: { default: "pnpm install" } }
 function deps(over: Record<string, unknown> = {}) {
   return {
     readFile: jest.fn(async () => JSON.stringify(CONFIG)),
+    fileExists: jest.fn(async () => true),
     isRestricted: jest.fn(async () => false),
     approvedDigestFor: jest.fn(async () => undefined),
     approve: jest.fn(async () => true),
     // Injected so the seeding half never reaches Dexie from a component test.
     trustRecord: jest.fn(async () => undefined),
     recordSeeded: jest.fn(async () => true),
+    withdraw: jest.fn(async () => true),
     applyToWorkspace: mockUpdateProject,
     ...over,
   }
@@ -251,6 +253,68 @@ describe("seeding what the repository declares", () => {
     })
     expect(mockUpdateProject).not.toHaveBeenCalled()
     expect(recordSeeded).not.toHaveBeenCalled()
+  })
+
+  it("applies nothing when the approval is refused", async () => {
+    // The folder's trust ended while the person was reading.
+    const recordSeeded = jest.fn(async () => true)
+    const { result } = renderHook(() =>
+      useRepoWorkspaceConfig(
+        "p1",
+        "/repos/app",
+        declaringDeps({ recordSeeded, approve: jest.fn(async () => false) })
+      )
+    )
+    await waitFor(() => expect(result.current.verdict.kind).toBe("unapproved"))
+    await act(async () => {
+      await result.current.approve()
+    })
+    expect(mockUpdateProject).not.toHaveBeenCalled()
+    expect(recordSeeded).not.toHaveBeenCalled()
+    expect(result.current.approveFailed).toBe(true)
+  })
+
+  it("takes the approval back when the workspace cannot be saved, and works on a retry", async () => {
+    let approved: string | undefined
+    const recordSeeded = jest.fn(async () => true)
+    const withdraw = jest.fn(async () => {
+      approved = undefined
+      return true
+    })
+    mockUpdateProject.mockRejectedValueOnce(new Error("quota"))
+    const { result } = renderHook(() =>
+      useRepoWorkspaceConfig(
+        "p1",
+        "/repos/app",
+        declaringDeps({
+          recordSeeded,
+          withdraw,
+          approve: jest.fn(async (_path: string, digest: string) => {
+            approved = digest
+            return true
+          }),
+          approvedDigestFor: jest.fn(async () => approved),
+        })
+      )
+    )
+    await waitFor(() => expect(result.current.verdict.kind).toBe("unapproved"))
+    await act(async () => {
+      await result.current.approve()
+    })
+    expect(withdraw).toHaveBeenCalledWith("/repos/app", undefined)
+    expect(recordSeeded).not.toHaveBeenCalled()
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(result.current).toMatchObject({
+      approveFailed: true,
+      verdict: { kind: "unapproved" },
+    })
+
+    await act(async () => {
+      await result.current.approve()
+    })
+    await waitFor(() => expect(result.current.verdict.kind).toBe("approved"))
+    expect(result.current.approveFailed).toBe(false)
+    expect(recordSeeded).toHaveBeenCalledTimes(1)
   })
 
   it("writes nothing when the repository declares nothing to seed", async () => {

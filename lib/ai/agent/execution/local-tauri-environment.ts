@@ -1,9 +1,6 @@
 import type { PersonalCredentialContext } from "@/lib/execution/personal-credential"
 import type { AgentTeamEvidenceKind } from "@cognia/plugin-contract/types/agent/agent-team-runtime"
-import type {
-  ProjectEnvironment,
-  ProjectEnvironmentVersion,
-} from "@cognia/plugin-contract/types/project-environment"
+import type { ProjectEnvironmentVersion } from "@cognia/plugin-contract/types/project-environment"
 import type { WorkspaceBundleTurnLease } from "@/lib/task-workspace/run-lease"
 import type {
   AcquireWorkspaceBundle,
@@ -118,25 +115,6 @@ export interface LocalTauriEnvironmentOptions {
   collectEvidence?: AgentExecutionEnvironment["collectEvidence"]
 }
 
-function asMutableEnvironment(profile: ProjectEnvironmentVersion): ProjectEnvironment {
-  return {
-    id: profile.environmentId,
-    projectId: profile.projectId,
-    name: profile.name,
-    isEnabled: true,
-    setupScript: profile.setupScript,
-    actions: profile.actions,
-    variables: profile.variables,
-    keyringReferences: profile.keyringReferences,
-    policy: profile.policy,
-    ...(profile.runtime ? { runtime: profile.runtime } : {}),
-    ...(profile.setupReuse ? { setupReuse: profile.setupReuse } : {}),
-    ...(profile.bootstrapAgent ? { bootstrapAgent: profile.bootstrapAgent } : {}),
-    createdAt: profile.createdAt,
-    updatedAt: profile.createdAt,
-  }
-}
-
 export interface LocalTauriProbedCapabilities {
   sandboxSupported: boolean
   networkOffSupported: boolean
@@ -219,9 +197,12 @@ export function createLocalTauriExecutionEnvironment(
       credentialContext?: PersonalCredentialContext,
       signal?: AbortSignal
     ) => {
-      const { executeProjectEnvironment } = await import("@/lib/project-environment/executor")
+      const [{ executeProjectEnvironment }, { environmentOfVersion }] = await Promise.all([
+        import("@/lib/project-environment/executor"),
+        import("@/lib/db/project-environments"),
+      ])
       return executeProjectEnvironment({
-        environment: asMutableEnvironment(profile),
+        environment: environmentOfVersion(profile),
         credentialContext,
         executionRoot: repositoryPath,
         scope: "managedWorktree",

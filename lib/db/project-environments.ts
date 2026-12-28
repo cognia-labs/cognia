@@ -283,6 +283,20 @@ export function versionMatchesEnvironment(
   )
 }
 
+/** The environment as a version holds it, with every field the version kept. */
+export function environmentOfVersion(
+  version: ProjectEnvironmentVersion,
+  updatedAt = version.createdAt
+): ProjectEnvironment {
+  const {
+    id: _versionId,
+    environmentId,
+    version: _number,
+    ...definition
+  } = structuredClone(version)
+  return { ...definition, id: environmentId, isEnabled: true, updatedAt }
+}
+
 /** Rollback is itself a new immutable version; historical rows never mutate. */
 export async function rollbackProjectEnvironmentVersion(
   targetVersionId: string,
@@ -291,21 +305,7 @@ export async function rollbackProjectEnvironmentVersion(
   const target = await getProjectEnvironmentVersion(targetVersionId)
   if (!target) throw new Error(`Unknown project environment version: ${targetVersionId}`)
   return createProjectEnvironmentVersion(
-    {
-      id: target.environmentId,
-      projectId: target.projectId,
-      name: target.name,
-      isEnabled: true,
-      setupScript: structuredClone(target.setupScript),
-      actions: structuredClone(target.actions),
-      variables: structuredClone(target.variables),
-      keyringReferences: structuredClone(target.keyringReferences),
-      ...(target.runtime ? { runtime: structuredClone(target.runtime) } : {}),
-      ...(target.setupReuse ? { setupReuse: structuredClone(target.setupReuse) } : {}),
-      ...(target.bootstrapAgent ? { bootstrapAgent: structuredClone(target.bootstrapAgent) } : {}),
-      createdAt: target.createdAt,
-      updatedAt: createdAt,
-    },
+    environmentOfVersion(target, createdAt),
     structuredClone(target.policy),
     createdAt
   )

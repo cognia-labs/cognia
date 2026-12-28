@@ -9,9 +9,9 @@
  * existing — so this card always states the verdict, including the boring one.
  *
  * When approval is pending it shows what is being asked for BEFORE the button,
- * because "Approve" is meaningless next to a filename. The counts are the
- * shape; the setup script is the part that actually runs, so it is shown
- * verbatim rather than summarized.
+ * because "Approve" is meaningless next to a filename. Every script, variable
+ * and path is shown verbatim, the ones for other operating systems included:
+ * the Host picks among them after the approval.
  *
  * Two layers: `ProjectEnvironmentRepoConfigView` renders a verdict it is
  * handed, and `ProjectEnvironmentRepoConfig` reads one itself. The environment
@@ -31,7 +31,11 @@ import {
   useRepoWorkspaceConfig,
   type RepoWorkspaceConfigState,
 } from "@/hooks/workspace/use-repo-workspace-config"
-import type { WorkspaceRepositoryConfigV1 } from "@/lib/project-environment/workspace-config"
+import { useHostPlatform } from "@/hooks/terminal/use-host-capabilities"
+import {
+  parseWorkspaceConfig,
+  type WorkspaceRepositoryConfigV1,
+} from "@/lib/project-environment/workspace-config"
 import {
   diffWorkspaceConfig,
   type WorkspaceConfigChange,
@@ -53,55 +57,89 @@ interface Props {
   deps?: Parameters<typeof useRepoWorkspaceConfig>[2]
 }
 
-function countCapabilities(config: WorkspaceRepositoryConfigV1): number {
-  return Object.values(config.capabilities).reduce(
-    (total, byId) => total + Object.keys(byId ?? {}).length,
-    0
+/** A file that asks for nothing: what a first approval is compared with. */
+const EMPTY_CONFIG = parseWorkspaceConfig('{"version":1}')
+
+/** Says which of several scripts this machine takes. Asks the Host only when a file has several. */
+function HostScriptNote() {
+  const t = useTranslations("projectEnvironment.repoConfig")
+  const platform = useHostPlatform()
+  if (!platform || platform === "other") return null
+  return (
+    <p className="text-[11px] text-muted-foreground" data-testid="repo-config-host-os">
+      {t("hostOs", { os: t(`diff.os.${platform}`) })}
+    </p>
   )
 }
 
-/** The declared shape, as short factual lines rather than a rendered form. */
+/** Everything the file asks for, one row each, with the value verbatim. */
 function Declared({ config }: { config: WorkspaceRepositoryConfigV1 }) {
   const t = useTranslations("projectEnvironment.repoConfig")
-  const setup = config.setup.default.trim()
-  const capabilityCount = countCapabilities(config)
-  const rows: string[] = []
-  if (config.actions.length) rows.push(t("declaredActions", { count: config.actions.length }))
-  const variableCount = Object.keys(config.variables).length
-  if (variableCount) rows.push(t("declaredVariables", { count: variableCount }))
-  if (config.roots.length) rows.push(t("declaredRoots", { count: config.roots.length }))
-  if (capabilityCount) rows.push(t("declaredCapabilities", { count: capabilityCount }))
+  const label = useChangeLabel()
+  const entries = diffWorkspaceConfig(EMPTY_CONFIG, config).filter(
+    (entry) => entry.field !== "execution"
+  )
+  const picksByOs = [config.setup, ...config.actions.map((action) => action.script)].some(
+    (script) => Object.values(script.byOs ?? {}).some((body) => body?.trim())
+  )
 
   return (
     <div className="space-y-2" data-testid="repo-config-declared">
-      {setup ? (
-        <div>
-          <p className="text-[11px] font-medium text-muted-foreground">{t("declaredSetup")}</p>
-          <pre className="mt-1 max-h-40 overflow-auto rounded-control bg-muted/60 p-2 font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-all">
-            {setup}
-          </pre>
-        </div>
-      ) : null}
       <p className="text-[11px] text-muted-foreground">
         {t("declaredExecution")}:{" "}
         {config.defaults.execution === "worktree" ? t("executionWorktree") : t("executionLocal")}
       </p>
-      {rows.length ? (
-        <div className="flex flex-wrap gap-1">
-          {rows.map((row) => (
-            <Badge key={row} variant="secondary" className="text-[10px] font-normal">
-              {row}
-            </Badge>
-          ))}
-        </div>
-      ) : null}
-      {config.requiredSecrets.length ? (
-        <p className="text-[11px] text-muted-foreground">
-          {t("requiredSecrets", { names: config.requiredSecrets.join(", ") })}
-        </p>
-      ) : null}
+      {picksByOs ? <HostScriptNote /> : null}
+      {entries.map((entry) => (
+        <ChangeValue
+          key={entry.id}
+          label={label(entry)}
+          value={displayValue(t, entry, entry.after ?? "")}
+          tone="bg-muted/60"
+        />
+      ))}
     </div>
   )
+}
+
+/** `Declared`, folded: there for a reader who wants it, not competing with the status. */
+function DeclaredFolded({ config }: { config: WorkspaceRepositoryConfigV1 }) {
+  const t = useTranslations("projectEnvironment.repoConfig")
+  return (
+    <details className="group/full">
+      <summary className="cursor-pointer list-none text-[11px] text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
+        {t("diff.currentFull")}
+      </summary>
+      <div className="mt-2">
+        <Declared config={config} />
+      </div>
+    </details>
+  )
+}
+
+type RepoConfigTranslate = ReturnType<typeof useTranslations<"projectEnvironment.repoConfig">>
+
+function displayValue(
+  t: RepoConfigTranslate,
+  change: WorkspaceConfigChange,
+  value: string
+): string {
+  if (change.field === "execution") {
+    return value === "worktree" ? t("executionWorktree") : t("executionLocal")
+  }
+  if (change.field === "capability") return t(value === "on" ? "diff.on" : "diff.off")
+  return value
+}
+
+/** Names the part of the file a change is about. */
+function useChangeLabel(): (change: WorkspaceConfigChange) => string {
+  const t = useTranslations("projectEnvironment.repoConfig")
+  return (change) =>
+    change.field === "setupOs"
+      ? t("diff.field.setupOs", {
+          os: t(`diff.os.${change.subject as "macos" | "windows" | "linux"}`),
+        })
+      : t(`diff.field.${change.field}`, { subject: change.subject ?? "" })
 }
 
 const KIND_TONE: Record<WorkspaceConfigChange["kind"], string> = {
@@ -149,21 +187,8 @@ function ConfigChanges({
   current: WorkspaceRepositoryConfigV1
 }) {
   const t = useTranslations("projectEnvironment.repoConfig")
+  const label = useChangeLabel()
   const changes = diffWorkspaceConfig(previous, current)
-  const display = (change: WorkspaceConfigChange, value: string) =>
-    change.field === "execution"
-      ? value === "worktree"
-        ? t("executionWorktree")
-        : t("executionLocal")
-      : change.field === "capability"
-        ? t(value === "on" ? "diff.on" : "diff.off")
-        : value
-  const label = (change: WorkspaceConfigChange) =>
-    change.field === "setupOs"
-      ? t("diff.field.setupOs", {
-          os: t(`diff.os.${change.subject as "macos" | "windows" | "linux"}`),
-        })
-      : t(`diff.field.${change.field}`, { subject: change.subject ?? "" })
 
   return (
     <div className="@container/repo-diff space-y-2" data-testid="repo-config-changes">
@@ -189,7 +214,7 @@ function ConfigChanges({
                 {change.before !== undefined ? (
                   <ChangeValue
                     label={t("diffPrevious")}
-                    value={display(change, change.before)}
+                    value={displayValue(t, change, change.before)}
                     tone={
                       change.kind === "removed"
                         ? "bg-destructive/10 text-destructive line-through decoration-destructive/40"
@@ -200,7 +225,7 @@ function ConfigChanges({
                 {change.after !== undefined ? (
                   <ChangeValue
                     label={t("diffCurrent")}
-                    value={display(change, change.after)}
+                    value={displayValue(t, change, change.after)}
                     tone={change.kind === "added" ? "bg-emerald-500/10" : "bg-amber-500/10"}
                   />
                 ) : null}
@@ -289,7 +314,7 @@ function repositoryName(root: string): string {
 
 export function ProjectEnvironmentRepoConfigView({ state }: { state: RepoWorkspaceConfigState }) {
   const t = useTranslations("projectEnvironment.repoConfig")
-  const { verdict, loading, approving, approve, unavailable } = state
+  const { verdict, loading, approving, approveFailed, approve, unavailable } = state
 
   // Not a verdict about the repository: this runtime has no way to read the
   // file, and saying "could not be read" here made a healthy repository look
@@ -378,16 +403,7 @@ export function ProjectEnvironmentRepoConfigView({ state }: { state: RepoWorkspa
             )
           ) : null}
           {changed && verdict.approvedConfig ? (
-            // The full current file is still there for a reviewer who wants
-            // it, folded under the changes rather than competing with them.
-            <details className="group/full">
-              <summary className="cursor-pointer list-none text-[11px] text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
-                {t("diff.currentFull")}
-              </summary>
-              <div className="mt-2">
-                <Declared config={verdict.config} />
-              </div>
-            </details>
+            <DeclaredFolded config={verdict.config} />
           ) : (
             <Declared config={verdict.config} />
           )}
@@ -403,7 +419,17 @@ export function ProjectEnvironmentRepoConfigView({ state }: { state: RepoWorkspa
         </>
       ) : null}
 
-      {verdict.kind === "approved" ? <Declared config={verdict.config} /> : null}
+      {approveFailed ? (
+        <p
+          role="alert"
+          className="text-[11px] leading-snug text-destructive"
+          data-testid="repo-config-approve-failed"
+        >
+          {t("approveFailed")}
+        </p>
+      ) : null}
+
+      {verdict.kind === "approved" ? <DeclaredFolded config={verdict.config} /> : null}
     </div>
   )
 }

@@ -103,6 +103,7 @@ import {
 } from "@/lib/db/project-environments"
 import { trackHostEnvironment } from "@/lib/workspace/host-environment"
 import { executeProjectEnvironment } from "@/lib/project-environment/executor"
+import { resolveEnvironmentForRun } from "@/lib/project-environment/resolve-environment"
 import {
   captureEnvironmentHostRoute,
   currentEnvironmentHostKey,
@@ -499,7 +500,12 @@ export function ProjectEnvironmentManager({
    * `HostSecretsSection`.
    */
   const runHostSecretWrite = async (
-    act: (ctx: { route: EnvironmentHostRoute; adminLease?: string }) => Promise<void>
+    act: (ctx: {
+      route: EnvironmentHostRoute
+      adminLease?: string
+      /** Wait for the Host, and end the write when another one was selected meanwhile. */
+      host: <T>(answer: Promise<T>) => Promise<T>
+    }) => Promise<void>
   ): Promise<boolean> => {
     const targetScope = hostScopeKey
     const route = captureEnvironmentHostRoute()
@@ -524,7 +530,12 @@ export function ProjectEnvironmentManager({
         adminLease = token
       }
       route.assertCurrent()
-      await act({ route, adminLease })
+      const host = async <T,>(answer: Promise<T>): Promise<T> => {
+        const value = await answer
+        route.assertCurrent()
+        return value
+      }
+      await act({ route, adminLease, host })
       return true
     } catch (cause) {
       if (activeHostScopeRef.current === targetScope) {
@@ -546,8 +557,10 @@ export function ProjectEnvironmentManager({
     const name = (newSecretRef.trim() || defaultSecretRefForVariable(variable)).trim()
     const value = newSecretValue
     if (!variable || !name || !value) return
-    await runHostSecretWrite(async ({ route, adminLease }) => {
-      await setProjectSecret({ name, value, cwd: executionRoot || undefined, adminLease }, route)
+    await runHostSecretWrite(async ({ route, adminLease, host }) => {
+      await host(
+        setProjectSecret({ name, value, cwd: executionRoot || undefined, adminLease }, route)
+      )
       setNewSecretValue("")
       setNewSecretVar("")
       setNewSecretRef("")
@@ -557,7 +570,7 @@ export function ProjectEnvironmentManager({
         { variable, keyringRef: name },
       ]
       setSecrets(nextRows)
-      await refreshSecretPreflight(nextRows, route)
+      await host(refreshSecretPreflight(nextRows, route))
       setMessage({ kind: "success", text: t("secretActions.created") })
     })
   }
@@ -565,9 +578,9 @@ export function ProjectEnvironmentManager({
   const handleGrantSecret = async (name: string): Promise<boolean> => {
     if (!executionRoot.trim() || !name.trim()) return false
     const trimmedName = name.trim()
-    return runHostSecretWrite(async ({ route, adminLease }) => {
-      await grantProjectSecret({ name: trimmedName, cwd: executionRoot, adminLease }, route)
-      await refreshSecretPreflight(secrets, route)
+    return runHostSecretWrite(async ({ route, adminLease, host }) => {
+      await host(grantProjectSecret({ name: trimmedName, cwd: executionRoot, adminLease }, route))
+      await host(refreshSecretPreflight(secrets, route))
       setMessage({ kind: "success", text: t("secretActions.granted", { name: trimmedName }) })
     })
   }
@@ -575,10 +588,10 @@ export function ProjectEnvironmentManager({
   const handleDeleteHostSecret = async (name: string) => {
     const trimmedName = name.trim()
     if (!trimmedName) return
-    await runHostSecretWrite(async ({ route, adminLease }) => {
-      await deleteProjectSecret(trimmedName, route, adminLease)
+    await runHostSecretWrite(async ({ route, adminLease, host }) => {
+      await host(deleteProjectSecret(trimmedName, route, adminLease))
       setHostSecrets((current) => current.filter((entry) => entry.name !== trimmedName))
-      await refreshSecretPreflight(secrets, route)
+      await host(refreshSecretPreflight(secrets, route))
       setMessage({ kind: "success", text: t("secretActions.deleted", { name: trimmedName }) })
     })
   }
@@ -588,10 +601,12 @@ export function ProjectEnvironmentManager({
     if (!row || !row.name.trim() || !row.value.trim()) return
     const variable = row.name.trim()
     const refName = defaultSecretRefForVariable(variable)
-    await runHostSecretWrite(async ({ route, adminLease }) => {
-      await setProjectSecret(
-        { name: refName, value: row.value, cwd: executionRoot || undefined, adminLease },
-        route
+    await runHostSecretWrite(async ({ route, adminLease, host }) => {
+      await host(
+        setProjectSecret(
+          { name: refName, value: row.value, cwd: executionRoot || undefined, adminLease },
+          route
+        )
       )
       setVariables((current) => current.filter((_, itemIndex) => itemIndex !== index))
       const nextSecrets = [
@@ -599,7 +614,7 @@ export function ProjectEnvironmentManager({
         { variable, keyringRef: refName },
       ]
       setSecrets(nextSecrets)
-      await refreshSecretPreflight(nextSecrets, route)
+      await host(refreshSecretPreflight(nextSecrets, route))
       setMessage({ kind: "success", text: t("secretActions.movedToSecret", { name: variable }) })
     })
   }
@@ -610,18 +625,20 @@ export function ProjectEnvironmentManager({
     if (parsedDotEnv.entries.length === 0) return
     const secretEntries = parsedDotEnv.entries.filter((entry) => entry.looksSecret && entry.value)
     const plainEntries = parsedDotEnv.entries.filter((entry) => !entry.looksSecret || !entry.value)
-    await runHostSecretWrite(async ({ route, adminLease }) => {
+    await runHostSecretWrite(async ({ route, adminLease, host }) => {
       const nextSecrets = [...secrets]
       for (const entry of secretEntries) {
         const refName = defaultSecretRefForVariable(entry.variable)
-        await setProjectSecret(
-          {
-            name: refName,
-            value: entry.value,
-            cwd: executionRoot || undefined,
-            adminLease,
-          },
-          route
+        await host(
+          setProjectSecret(
+            {
+              name: refName,
+              value: entry.value,
+              cwd: executionRoot || undefined,
+              adminLease,
+            },
+            route
+          )
         )
         const existingIdx = nextSecrets.findIndex((item) => item.variable.trim() === entry.variable)
         if (existingIdx >= 0)
@@ -642,7 +659,7 @@ export function ProjectEnvironmentManager({
       setSecrets(nextSecrets)
       setDotEnvText("")
       setDotEnvOpen(false)
-      await refreshSecretPreflight(nextSecrets, route)
+      await host(refreshSecretPreflight(nextSecrets, route))
       setMessage({
         kind: "success",
         text: t("secretActions.dotEnvImported", {
@@ -667,6 +684,8 @@ export function ProjectEnvironmentManager({
     setSeenHostScope(hostScopeKey)
     setMessage(null)
     setRunOutput(null)
+    // A write that still runs belongs to the Host it was started on.
+    setSecretOpBusy(false)
     setAwaitingSecretConsent(null)
     setCreateSecretOpen(false)
     setNewSecretVar("")
@@ -926,12 +945,25 @@ export function ProjectEnvironmentManager({
     setMessage(null)
     setRunOutput(null)
     try {
-      const result = await executeProjectEnvironment({
-        environment: {
-          ...draft,
-          variables: plainVariables(variables),
-          keyringReferences: keyringReferences(secrets),
+      // The working copy, with the repository's approved part on top: the same
+      // setup that a conversation in this folder gets.
+      const { environment, verdict } = await resolveEnvironmentForRun(
+        {
+          environment: {
+            ...draft,
+            variables: plainVariables(variables),
+            keyringReferences: keyringReferences(secrets),
+          },
+          executionRoot,
+          surface: "interactive",
+          projectId,
         },
+        // This panel already shows what waits for approval.
+        { report: () => {} }
+      )
+      const fromRepository = verdict.kind === "approved"
+      const result = await executeProjectEnvironment({
+        environment,
         executionRoot,
         scope,
         surface: "interactive",
@@ -941,6 +973,11 @@ export function ProjectEnvironmentManager({
         // in-flight setup, and it records a fresh success for later reuse.
         force: actionId === undefined,
         signal: controller.signal,
+        onStopUnconfirmed: () => {
+          if (currentEnvironmentHostScopeKey() === startScope) {
+            setMessage({ kind: "error", text: t("stopUnconfirmed") })
+          }
+        },
       })
       const sameHost = currentEnvironmentHostScopeKey() === startScope
       if (sameHost) {
@@ -965,16 +1002,18 @@ export function ProjectEnvironmentManager({
         setMessage(
           result.cancelled
             ? { kind: "error", text: t("cancelled") }
-            : result.success
-              ? { kind: "success", text: t("success") }
-              : {
-                  kind: "error",
-                  text: t("failure", {
-                    message: result.bootstrapValidationCode
-                      ? t(`bootstrap.validation.${result.bootstrapValidationCode}`)
-                      : (result.error ?? "unknown"),
-                  }),
-                }
+            : result.stopUnconfirmed
+              ? { kind: "error", text: t("stopUnconfirmed") }
+              : result.success
+                ? { kind: "success", text: t(fromRepository ? "successRepository" : "success") }
+                : {
+                    kind: "error",
+                    text: t(fromRepository ? "failureRepository" : "failure", {
+                      message: result.bootstrapValidationCode
+                        ? t(`bootstrap.validation.${result.bootstrapValidationCode}`)
+                        : (result.error ?? "unknown"),
+                    }),
+                  }
         )
       }
       // A run records its result on the stored row. Refresh the list (its
@@ -1639,7 +1678,8 @@ export function ProjectEnvironmentManager({
                         <Button
                           size="sm"
                           variant="outline"
-                          disabled={busy}
+                          // The repository's actions replace these while they apply.
+                          disabled={busy || applied !== null}
                           onClick={() => void execute(action.id)}
                         >
                           {t("runAction", { name: action.name || t("actionName") })}

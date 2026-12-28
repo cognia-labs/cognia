@@ -17,6 +17,14 @@ jest.mock("@/lib/db/project-environments", () => ({
   deleteProjectEnvironment: (...args: unknown[]) => deleteMock(...args),
 }))
 const executeMock = jest.fn()
+const mockResolveUnchanged = async (input: { environment: Record<string, unknown> }) => ({
+  environment: input.environment,
+  verdict: { kind: "absent" },
+})
+const mockResolve = jest.fn(mockResolveUnchanged)
+jest.mock("@/lib/project-environment/resolve-environment", () => ({
+  resolveEnvironmentForRun: (input: never) => mockResolve(input),
+}))
 jest.mock("@/lib/project-environment/executor", () => ({
   executeProjectEnvironment: (...args: unknown[]) => executeMock(...args),
 }))
@@ -854,6 +862,10 @@ describe("the environment list and the editor's guard rails", () => {
 })
 
 describe("an approved repository configuration", () => {
+  afterEach(() => {
+    mockResolve.mockImplementation(mockResolveUnchanged)
+  })
+
   const config = {
     version: 1,
     roots: [],
@@ -898,6 +910,44 @@ describe("an approved repository configuration", () => {
     expect(screen.getByTestId("project-environment-missing-secrets")).toHaveTextContent(
       "Not bound yet: GH_TOKEN"
     )
+  })
+
+  it("runs the draft with the repository's part on top, and says whose setup it was", async () => {
+    mockVerdict = { kind: "approved", digest: "d", config }
+    mockResolve.mockImplementation(async (input) => ({
+      environment: { ...input.environment, setupScript: { default: "make setup" } },
+      verdict: { kind: "approved" },
+    }))
+    listMock.mockResolvedValue([
+      {
+        id: "env-1",
+        projectId: "project-1",
+        name: "Node",
+        isEnabled: true,
+        setupScript: { default: "local setup" },
+        actions: [{ id: "test", name: "Test", script: { default: "local test" } }],
+        variables: {},
+        keyringReferences: [],
+        createdAt: 1,
+        updatedAt: 1,
+      },
+    ])
+    render(<ProjectEnvironmentManager projectId="project-1" executionRoot="/repo" scope="local" />)
+    await screen.findByDisplayValue("Node")
+    fireEvent.change(screen.getByDisplayValue("local setup"), { target: { value: "edited" } })
+    // Its actions do not run while the repository's replace them.
+    expect(screen.getByRole("button", { name: "Run Test" })).toBeDisabled()
+
+    fireEvent.click(screen.getByRole("button", { name: "Run setup" }))
+    expect(
+      await screen.findByText("The repository's approved setup completed.")
+    ).toBeInTheDocument()
+    expect(mockResolve.mock.calls[0][0]).toMatchObject({
+      environment: { setupScript: { default: "edited" } },
+      executionRoot: "/repo",
+      projectId: "project-1",
+    })
+    expect(executeMock.mock.calls[0][0].environment.setupScript).toEqual({ default: "make setup" })
   })
 
   it("says nothing of the sort while the configuration is not applied", async () => {
@@ -965,6 +1015,27 @@ describe("command diagnostics, cancellation and Host-scoped status (F5, F9)", ()
 
     fireEvent.click(screen.getByRole("button", { name: "Dismiss output" }))
     expect(screen.queryByTestId("project-environment-run-output")).not.toBeInTheDocument()
+  })
+
+  it("says that a stop is not confirmed, and keeps the real outcome", async () => {
+    listMock.mockResolvedValue([stored()])
+    let unconfirmed!: () => void
+    let finish!: (value: unknown) => void
+    executeMock.mockImplementationOnce((input: { onStopUnconfirmed: () => void }) => {
+      unconfirmed = input.onStopUnconfirmed
+      return new Promise((resolve) => {
+        finish = resolve
+      })
+    })
+    render(<ProjectEnvironmentManager projectId="project-1" executionRoot="/repo" scope="local" />)
+    await screen.findByDisplayValue("Node")
+    fireEvent.click(screen.getByRole("button", { name: "Run setup" }))
+    fireEvent.click(await screen.findByTestId("project-environment-cancel-run"))
+    act(() => unconfirmed())
+    expect(screen.getByRole("alert")).toHaveTextContent("The Host has not confirmed the stop.")
+
+    await act(async () => finish({ success: false, bypassed: false, error: "exited with code 2" }))
+    expect(screen.getByRole("alert")).toHaveTextContent("exited with code 2")
   })
 
   it("offers Cancel run while setup is executing and aborts the executor signal", async () => {
@@ -1189,6 +1260,39 @@ describe("command diagnostics, cancellation and Host-scoped status (F5, F9)", ()
       })
     })
     expect(screen.queryByTestId("project-secret-consent")).not.toBeInTheDocument()
+  })
+
+  it("leaves the next Host's secrets editable while a write to the previous one still runs", async () => {
+    let finishWrite!: () => void
+    setProjectSecretMock.mockReset().mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishWrite = () =>
+            resolve({ name: "api_token", revision: "r1", authorizedWorkspaces: [] })
+        })
+    )
+    listMock.mockResolvedValue([stored()])
+    render(<ProjectEnvironmentManager projectId="project-1" executionRoot="/repo" scope="local" />)
+    const fill = async () => {
+      fireEvent.click(await screen.findByTestId("project-secret-create-toggle"))
+      const form = await screen.findByTestId("project-secret-create-form")
+      const inputs = form.querySelectorAll("input")
+      fireEvent.change(inputs[0]!, { target: { value: "API_TOKEN" } })
+      fireEvent.change(inputs[2]!, { target: { value: "sk-value" } })
+    }
+    await fill()
+    fireEvent.click(screen.getByTestId("project-secret-create-submit"))
+    await waitFor(() => expect(setProjectSecretMock).toHaveBeenCalledTimes(1))
+    expect(screen.getByTestId("project-secret-create-submit")).toBeDisabled()
+
+    act(() => setActiveRemoteTransport({ call: jest.fn(), subscribe: jest.fn(() => () => {}) }))
+    await fill()
+    expect(screen.getByTestId("project-secret-create-submit")).toBeEnabled()
+
+    // The late answer belongs to the first Host and changes nothing here.
+    await act(async () => finishWrite())
+    expect(screen.getByTestId("project-secret-create-submit")).toBeEnabled()
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument()
   })
 
   it("deletes a listed Host secret via deleteProjectSecret and removes it from the chip list (F3)", async () => {

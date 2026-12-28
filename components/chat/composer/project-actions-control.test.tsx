@@ -1,3 +1,5 @@
+import "fake-indexeddb/auto"
+
 import { act, render, renderHook, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { NextIntlClientProvider } from "next-intl"
@@ -11,11 +13,15 @@ import {
 } from "@/lib/terminal/project-actions"
 import { ProjectActionsControl, useThreadProjectActions } from "./project-actions-control"
 
-const mockList = jest.fn(async (_projectId: string): Promise<ProjectAction[]> => [])
+const mockEnvironments = jest.fn(async (_projectId: string): Promise<unknown[]> => [])
+jest.mock("@/lib/db/project-environments", () => ({
+  listProjectEnvironments: (projectId: string) => mockEnvironments(projectId),
+}))
+const mockList = jest.fn(async (..._args: unknown[]): Promise<ProjectAction[]> => [])
 const mockRunAndReport = jest.fn(async (..._args: unknown[]) => undefined)
 jest.mock("@/lib/terminal/project-actions", () => ({
   ...jest.requireActual("@/lib/terminal/project-actions"),
-  listProjectActions: (projectId: string) => mockList(projectId),
+  listProjectActions: (...args: unknown[]) => mockList(...args),
   runProjectActionAndReport: (...args: unknown[]) => mockRunAndReport(...args),
 }))
 
@@ -39,7 +45,8 @@ describe("useThreadProjectActions", () => {
     const { result } = renderHook(() => useThreadProjectActions(chat))
     await waitFor(() => expect(result.current.actions).toHaveLength(2))
     expect(result.current.target).toEqual(target)
-    expect(mockList).toHaveBeenCalledWith("p1")
+    expect(mockEnvironments).toHaveBeenCalledWith("p1")
+    expect(mockList).toHaveBeenCalledWith(target, expect.anything())
   })
 
   it("offers nothing for a thread without a directory", () => {

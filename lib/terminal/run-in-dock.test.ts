@@ -42,6 +42,7 @@ import {
   getPluginConsentBroker,
   resetPluginConsentBroker,
 } from "@/lib/plugin/security/consent-broker"
+import { ExecutionRouteChangedError } from "@/lib/ai/agent/execution/execution-route"
 import { runInDockTab, runInTerminalDock } from "./run-in-dock"
 import { spawnFromDock } from "./spawn-orchestrator"
 import { useProjectStore } from "@/stores/project/project-store"
@@ -496,14 +497,48 @@ describe("runInTerminalDock", () => {
     }
   })
 
-  it("tolerates a spawned session that is not live (reveals, no write)", async () => {
-    // No registerLiveSession → getLiveSession returns null; must not throw.
+  it("belongs to the project it is run for, whichever is on screen", async () => {
+    const fake = makeFakeSession("spawned-1")
+    registerLiveSession(fake as unknown as Parameters<typeof registerLiveSession>[0])
+    useProjectStore.setState({
+      projects: [
+        { id: "p1", rootDir: "/a", terminalConfig: { env: { FROM: "p1" } } },
+        { id: "p2", rootDir: "/b", terminalConfig: { env: { FROM: "p2" } } },
+      ],
+      activeProjectId: "p2",
+    } as never)
+    ;(spawnFromDock as jest.Mock).mockClear()
+    try {
+      await runInTerminalDock("pnpm dev", "/a", "chat-1", { projectId: "p1" })
+      const { req } = (spawnFromDock as jest.Mock).mock.calls[0][0]
+      expect(req).toMatchObject({ projectId: "p1", env: { FROM: "p1" } })
+    } finally {
+      useProjectStore.setState({ projects: [], activeProjectId: null } as never)
+    }
+  })
+
+  it("starts nothing when the Host is no longer the one the command was chosen for", async () => {
+    ;(spawnFromDock as jest.Mock).mockClear()
+    await expect(
+      runInTerminalDock("pnpm dev", "/w", "c", { hostKey: "another-host" })
+    ).rejects.toThrow(ExecutionRouteChangedError)
+    expect(spawnFromDock).not.toHaveBeenCalled()
+  })
+
+  it("throws when the Host did not take the command", async () => {
+    const fake = makeFakeSession("spawned-1")
+    fake.write.mockRejectedValueOnce(new Error("disconnected"))
+    registerLiveSession(fake as unknown as Parameters<typeof registerLiveSession>[0])
+    await expect(runInTerminalDock("pnpm dev", "/w", "c")).rejects.toThrow("disconnected")
+  })
+
+  it("throws when the spawned session is not live, so nobody takes the command for sent", async () => {
     ;(spawnFromDock as jest.Mock).mockResolvedValueOnce({
       kind: "spawned",
       sessionId: "ghost-1",
       shell: "/bin/bash",
     })
-    await expect(runInTerminalDock("ssh h", "/w", "c")).resolves.toBeUndefined()
+    await expect(runInTerminalDock("ssh h", "/w", "c")).rejects.toThrow("not live")
     expect(useTerminalStore.getState().panelOpen).toBe(true)
   })
 })

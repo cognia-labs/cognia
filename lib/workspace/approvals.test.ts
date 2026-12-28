@@ -24,6 +24,7 @@ import {
   recordSeededDeclarations,
   revokeEnvironmentApproval,
   updateWorkspaceApproval,
+  withdrawWorkspaceConfigApproval,
 } from "./approvals"
 
 const DIGEST = "a".repeat(64)
@@ -111,6 +112,22 @@ describe("workspace approvals", () => {
     const row = await getDb().workspaceApprovals.get("/repo")
     expect(row?.approvedEnvironment).toBeUndefined()
     expect(row?.approvedConfigDigest).toBe("d1")
+  })
+
+  it("takes a configuration approval back to the one before it, keeping the others", async () => {
+    trusted.add("/repo")
+    await approveEnvironmentDeclaration("/repo", environment)
+    await approveWorkspaceConfig("/repo", "d2")
+    await withdrawWorkspaceConfigApproval("/repo", { digest: "d1" })
+    const row = await getWorkspaceApproval("/repo")
+    expect(row).toMatchObject({
+      approvedConfigDigest: "d1",
+      approvedEnvironment: { declarationDigest: DIGEST },
+    })
+
+    await withdrawWorkspaceConfigApproval("/repo")
+    expect(await getWorkspaceApproval("/repo")).not.toHaveProperty("approvedConfigDigest")
+    expect((await getWorkspaceApproval("/repo"))?.approvedEnvironment).toBeDefined()
   })
 
   it("forgets a root's approvals when its trust is withdrawn here", async () => {

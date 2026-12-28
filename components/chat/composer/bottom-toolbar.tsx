@@ -735,12 +735,7 @@ function GenericBottomToolbar({
     </div>
   )
   const overflowMenu = (ambientOnRail: boolean) => (
-    <ToolbarMoreMenu
-      label={t("moreControls")}
-      active={tierActive}
-      disabled={isStreaming}
-      holdOpen={holdMoreOpen}
-    >
+    <ToolbarMoreMenu label={t("moreControls")} active={tierActive} holdOpen={holdMoreOpen}>
       {foldGroups(ambientOnRail)}
     </ToolbarMoreMenu>
   )
@@ -750,12 +745,7 @@ function GenericBottomToolbar({
   // one click away in the same disclosure the narrow layouts already use, in
   // their full labelled forms.
   const foldedMenu = (
-    <ToolbarMoreMenu
-      label={t("moreControls")}
-      active={tierActive}
-      disabled={isStreaming}
-      holdOpen={holdMoreOpen}
-    >
+    <ToolbarMoreMenu label={t("moreControls")} active={tierActive} holdOpen={holdMoreOpen}>
       <div className="flex flex-col gap-0.5">
         {executor.squadId ? (
           menuRow(tComposition("label"), squadSummary)
@@ -1053,17 +1043,17 @@ function ToolbarMenuRow({
  * narrow composer (e.g. inside the workflow chat sidebar). A `Popover` — not a
  * `DropdownMenu` — so the nested popover-trigger controls inside it keep their
  * own open-state (Radix's DismissableLayer stack handles the nesting).
+ * It opens during a reply too: each control inside locks itself, and a running
+ * project action must stay stoppable.
  */
 function ToolbarMoreMenu({
   label,
   active,
-  disabled,
   holdOpen = false,
   children,
 }: {
   label: string
   active: boolean
-  disabled: boolean
   /**
    * Refuse to close while a control inside is in use: a dictation recorded
    * from here would end the moment the popover unmounted its controls.
@@ -1088,7 +1078,6 @@ function ToolbarMoreMenu({
               size="icon"
               variant="ghost"
               aria-label={label}
-              disabled={disabled}
               data-testid="composer-toolbar-more"
               // `touch-hit`, not `touch-target`: the 44px box made this one
               // control twice the height of every chip beside it and stretched

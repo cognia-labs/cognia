@@ -256,6 +256,22 @@ describe("seedDeclarations", () => {
     expect(result.changed).toBe(false)
   })
 
+  it.each([
+    [".tools", `${REPO}/.tools`],
+    ["./.tools", `${REPO}/.tools`],
+    ["packages/./web", `${REPO}/packages/web`],
+    ["packages\\web", `${REPO}/packages/web`],
+  ])("mounts %s at %s", (path, expected) => {
+    const result = seedDeclarations({
+      declared: { capabilities: {}, roots: [{ id: "extra", path, role: "additional" }] },
+      overlay: undefined,
+      roots,
+      alreadySeeded: [],
+      repositoryRoot: REPO,
+    } as never)
+    expect(result.roots.map((root) => root.path)).toEqual([REPO, expected])
+  })
+
   it("joins declared paths onto the repository root without doubling separators", () => {
     const nested = declaredWorkspaceOf(
       parseWorkspaceConfig(

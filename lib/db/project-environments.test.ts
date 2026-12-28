@@ -10,6 +10,7 @@ import {
 import {
   deleteProjectEnvironment,
   createProjectEnvironmentVersion,
+  environmentOfVersion,
   compareProjectEnvironmentVersions,
   getProjectEnvironment,
   getProjectEnvironmentVersion,
@@ -285,6 +286,18 @@ describe("project environments persistence", () => {
 
     expect((await rollbackProjectEnvironmentVersion(reusing.id, 30)).setupReuse).toEqual(setupReuse)
     expect(await rollbackProjectEnvironmentVersion(plain.id, 40)).not.toHaveProperty("setupReuse")
+  })
+
+  it("gives back everything a version holds", async () => {
+    const policy = { requiredRuntimeCapabilities: ["filesystem" as const] }
+    const source = environment({
+      setupReuse: { enabled: true, inputs: ["pnpm-lock.yaml"], outputs: [] },
+    })
+    const version = await createProjectEnvironmentVersion(source, policy, 10)
+    const restored = environmentOfVersion(version, 20)
+    expect(restored).toMatchObject({ id: source.id, isEnabled: true, policy, updatedAt: 20 })
+    expect(restored).not.toHaveProperty("version")
+    expect(versionMatchesEnvironment(version, restored, policy)).toBe(true)
   })
 
   it("tells whether a version still snapshots its environment", async () => {
