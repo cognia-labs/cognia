@@ -1561,6 +1561,83 @@ describe("createSlackAdapter", () => {
     expect(url.searchParams.get("oldest")).toBe("1699999999.000000")
   })
 
+  describe("fetchHistory() in a thread", () => {
+    const root = 1700000000
+    const ts = (n: number) => `${root + n}.000100`
+    const key = `slack:sl-1:C01:${ts(0)}`
+
+    /** `conversations.replies`: root first, then earliest replies first, forward cursors. */
+    function mockReplies(count: number, pageSize: number) {
+      const all = Array.from({ length: count + 1 }, (_, n) => ({
+        type: "message",
+        user: "U1",
+        text: `reply ${n}`,
+        ts: ts(n),
+        thread_ts: ts(0),
+      }))
+      const calls: URL[] = []
+      mockInvoke.mockImplementation(async (cmd: string, args?: unknown) => {
+        if (cmd !== "connectors_http_request") return undefined
+        const url = new URL((args as { req: { url: string } }).req.url)
+        calls.push(url)
+        const q = url.searchParams
+        const items = all.filter(
+          (m, n) =>
+            n === 0 ||
+            (Number(m.ts) < Number(q.get("latest") ?? Infinity) &&
+              Number(m.ts) > Number(q.get("oldest") ?? 0))
+        )
+        const from = Number(q.get("cursor") ?? 0)
+        const next = from + pageSize
+        return {
+          status: 200,
+          headers: {},
+          body: JSON.stringify({
+            ok: true,
+            messages: items.slice(from, next),
+            has_more: next < items.length,
+            response_metadata: { next_cursor: next < items.length ? String(next) : "" },
+          }),
+        }
+      })
+      return calls
+    }
+
+    async function read(historyOpts: { before?: string; after?: string; max?: number }) {
+      const out: string[] = []
+      for await (const event of makeAdapter().fetchHistory!(key, historyOpts))
+        out.push(event.messageId)
+      return out
+    }
+
+    it("yields the replies closest to the boundary, newest first, without the root", async () => {
+      const calls = mockReplies(120, 15)
+      expect(await read({ before: ts(100), max: 5 })).toEqual([99, 98, 97, 96, 95].map(ts))
+      expect(calls).toHaveLength(7)
+      expect(calls[0].searchParams.get("latest")).toBe(ts(100))
+      expect(await read({ max: 2 })).toEqual([120, 119].map(ts))
+      expect(await read({ before: ts(3), max: 50 })).toEqual([2, 1].map(ts))
+    })
+
+    it("fails instead of returning the oldest replies when the page cap ends the walk", async () => {
+      mockReplies(160, 15)
+      await expect(read({ before: ts(160), max: 50 })).rejects.toThrow(/historyMaxPages/)
+    })
+
+    it("reads forward from `after`, oldest first", async () => {
+      mockReplies(120, 15)
+      expect(await read({ after: ts(40), max: 3 })).toEqual([41, 42, 43].map(ts))
+    })
+
+    it.each(["", '{"ok":tr', '{"ok":true}'])(
+      "does not take an unreadable page for the end of the history (%j)",
+      async (body) => {
+        mockInvoke.mockResolvedValue({ status: 200, headers: {}, body })
+        await expect(read({ before: ts(9) })).rejects.toThrow(/without a message list/)
+      }
+    )
+  })
+
   it("refreshCredentials() resolves without error", async () => {
     const adapter = makeAdapter()
     await expect(adapter.refreshCredentials!()).resolves.toBeUndefined()

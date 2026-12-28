@@ -9,7 +9,7 @@ jest.mock("next-intl", () => ({
     vars && "count" in vars ? `${key}:${vars.count}` : key,
 }))
 
-jest.mock("sonner", () => ({ toast: { success: jest.fn(), info: jest.fn() } }))
+jest.mock("sonner", () => ({ toast: { success: jest.fn() } }))
 
 const mockHydrate = jest.fn()
 const mockHook = jest.fn()
@@ -18,6 +18,7 @@ let hookReturn: {
   hydrating: boolean
   canHydrate: boolean
   lastCount: number | null
+  hasMore: boolean
   error: "unsupported" | "failed" | null
 }
 jest.mock("@/hooks/connectors/use-history-hydration", () => ({
@@ -31,7 +32,6 @@ import { HistoryLoadEarlier } from "./history-load-earlier"
 import { toast } from "sonner"
 
 const mockToastSuccess = toast.success as jest.Mock
-const mockToastInfo = toast.info as jest.Mock
 
 beforeEach(() => {
   jest.clearAllMocks()
@@ -40,6 +40,7 @@ beforeEach(() => {
     hydrating: false,
     canHydrate: true,
     lastCount: null,
+    hasMore: false,
     error: null,
   }
 })
@@ -60,13 +61,12 @@ describe("HistoryLoadEarlier", () => {
     })
   })
 
-  it("toasts 'none' when no earlier messages were found", async () => {
+  it("does not announce a load that brought nothing as a success", async () => {
     mockHydrate.mockResolvedValue(0)
     render(<HistoryLoadEarlier conversationKey="k" adapterId="adp" />)
     fireEvent.click(screen.getByRole("button", { name: "aria" }))
-    await waitFor(() => {
-      expect(mockToastInfo).toHaveBeenCalledWith("none")
-    })
+    await waitFor(() => expect(mockHydrate).toHaveBeenCalled())
+    expect(mockToastSuccess).not.toHaveBeenCalled()
   })
 
   it("disables the button in web mode (canHydrate=false)", () => {
@@ -150,5 +150,12 @@ it("shows an empty-history result only after a successful completed load", () =>
   expect(screen.queryByText("none")).not.toBeInTheDocument()
   hookReturn = { ...hookReturn, hydrating: false, error: "failed" }
   view.rerender(<HistoryLoadEarlier conversationKey="k" adapterId="adp" />)
+  expect(screen.queryByText("none")).not.toBeInTheDocument()
+})
+
+it("does not claim the start of the history while older pages are left", () => {
+  hookReturn = { ...hookReturn, lastCount: 0, hasMore: true }
+  render(<HistoryLoadEarlier conversationKey="k" adapterId="adp" />)
+  expect(screen.getByText("noneYet")).toBeInTheDocument()
   expect(screen.queryByText("none")).not.toBeInTheDocument()
 })

@@ -1586,20 +1586,34 @@ export function createLarkAdapter(opts: LarkAdapterOptions): PlatformAdapter {
    * im.message.receive_v1 envelope and projected through the live event
    * parser so the consumer sees the same NormalizedInboundEvent shape.
    *
+   * Order: newest first when only `before` (or nothing) bounds the walk, so a
+   * capped result is the part closest to the boundary; oldest first from
+   * `after`.
+   *
    * Bounds:
    *   - per-page size = 50 (Lark default; max 50)
    *   - max pages    = `opts.historyMaxPages` ?? 20
    *   - `historyOpts.before` / `historyOpts.after` are forwarded as
    *     `end_time` / `start_time`. Lark expects epoch SECONDS; callers that
-   *     pass epoch-milliseconds (any value > 10^12) are normalised down,
-   *     since a ms value would otherwise select an empty window in the
-   *     year ~56000.
+   *     pass epoch-milliseconds (any value > 10^12) are normalised, since a
+   *     ms value would otherwise select an empty window in the year ~56000.
    *   - `historyOpts.max` further caps the total messages yielded.
    */
   function toEpochSeconds(value: string): string {
     const n = Number(value)
     if (!Number.isFinite(n)) return value
     return n > 1e12 ? String(Math.floor(n / 1000)) : value
+  }
+
+  /**
+   * `end_time` is second-granular, so a millisecond boundary asks for the end
+   * of its second and `lastMs` drops what lies after it. A boundary given in
+   * seconds covers that whole second.
+   */
+  function historyUpperBound(before: number): { endTime: string; lastMs: number } {
+    return before > 1e12
+      ? { endTime: String(Math.floor(before / 1000) + 1), lastMs: before }
+      : { endTime: String(before), lastMs: before * 1000 + 999 }
   }
 
   async function fetchHistoryPage(
@@ -1638,15 +1652,19 @@ export function createLarkAdapter(opts: LarkAdapterOptions): PlatformAdapter {
       container_id: threadId ?? chatId,
       page_size: String(pageSize),
     }
+    // Feishu rejects a new order within one page_token chain, and each cursor of
+    // a chain repeats its bounds. Catch-up keeps the ascending default its
+    // persisted tokens were issued for.
+    if (cursor?.afterTimestamp === undefined) params["sort_type"] = "ByCreateTimeDesc"
     if (cursor?.pageToken) params["page_token"] = cursor.pageToken
     // Lark does not support time ranges on thread containers. Filter the
     // returned items locally while retaining the platform pagination cursor.
     if (!topicId && cursor?.afterTimestamp !== undefined) {
       params["start_time"] = toEpochSeconds(String(cursor.afterTimestamp))
     }
-    if (!topicId && cursor?.beforeTimestamp !== undefined) {
-      params["end_time"] = toEpochSeconds(String(cursor.beforeTimestamp))
-    }
+    const upperBound =
+      cursor?.beforeTimestamp !== undefined ? historyUpperBound(cursor.beforeTimestamp) : undefined
+    if (!topicId && upperBound) params["end_time"] = upperBound.endTime
 
     const search = new URLSearchParams(params).toString()
     const response = rootItems
@@ -1680,8 +1698,9 @@ export function createLarkAdapter(opts: LarkAdapterOptions): PlatformAdapter {
       inferredChatType = mode === "p2p" ? "p2p" : "group"
       return inferredChatType
     }
+    // `page_size` already honours `max`. Return every fetched item: `nextCursor`
+    // continues after this page, so an item left out here is never seen again.
     for (const item of items) {
-      if (events.length >= pageOpts.max) break
       // History items differ from live push events in TWO shapes (proven
       // against the real API): the type field is `msg_type` (live:
       // `message_type`) and the content JSON lives under `body.content`
@@ -1738,14 +1757,13 @@ export function createLarkAdapter(opts: LarkAdapterOptions): PlatformAdapter {
           managedThread || (normalizedMessage.chat_type === "p2p" && opts.replyInThread !== false),
       })
       if (event?.conversationKey !== conversationKey) continue
+      const createdMs = Number(raw.create_time)
+      if (upperBound && createdMs > upperBound.lastMs) continue
       if (topicId) {
-        const created = Number(raw.create_time) / 1000
         const after = cursor?.afterTimestamp
-        const before = cursor?.beforeTimestamp
         if (
-          !Number.isFinite(created) ||
-          (after !== undefined && created < Number(toEpochSeconds(String(after)))) ||
-          (before !== undefined && created > Number(toEpochSeconds(String(before))))
+          !Number.isFinite(createdMs) ||
+          (after !== undefined && createdMs / 1000 < Number(toEpochSeconds(String(after))))
         )
           continue
       }

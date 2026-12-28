@@ -38,7 +38,7 @@ export function HistoryLoadEarlier({
   unavailable,
 }: HistoryLoadEarlierProps) {
   const t = useTranslations("inbox.loadEarlier")
-  const { hydrate, hydrating, canHydrate, lastCount, error } = useHistoryHydration(
+  const { hydrate, hydrating, canHydrate, lastCount, hasMore, error } = useHistoryHydration(
     conversationKey,
     adapterId,
     sessionId
@@ -46,11 +46,7 @@ export function HistoryLoadEarlier({
 
   const handleClick = async () => {
     const count = await hydrate()
-    if (count > 0) {
-      toast.success(t("loaded", { count }))
-    } else if (!hydrating) {
-      toast.info(t("none"))
-    }
+    if (count > 0) toast.success(t("loaded", { count }))
   }
 
   if (unavailable) {
@@ -101,7 +97,7 @@ export function HistoryLoadEarlier({
       )}
       {lastCount === 0 && error === null && !hydrating && (
         <span className="ml-2 text-xs text-muted-foreground" role="status">
-          {t("none")}
+          {t(hasMore ? "noneYet" : "none")}
         </span>
       )}
     </div>

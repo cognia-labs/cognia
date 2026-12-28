@@ -3,13 +3,12 @@
 /**
  * On-demand "load earlier messages" hydration for a platform conversation.
  *
- * Every adapter implements `fetchHistory` (Telegram / Discord / Slack / Lark /
- * OneBot) but nothing in the runtime ever calls it — inbound history was never
- * back-filled into a session. This hook wires that consumer:
+ * Reads the messages closest before the oldest stored one, so repeated calls
+ * move back through the history without leaving a gap:
  *
  *   1. Resolve the running adapter from the bus (Tauri-only).
  *   2. Prefer the durable page contract with the persisted delivery target
- *      and a typed platform cursor. Legacy adapters retain their stream path.
+ *      and a typed platform cursor; adapters without it use `fetchHistory`.
  *   3. Skip events already stored (dedup by
  *      platformMessageId), and persist the rest via the same
  *      `insertInboundMessage` projection the live route handler uses — with the
@@ -19,7 +18,7 @@
  * to. No-op outside Tauri (the bus has no registered adapters in web mode).
  */
 
-import { useCallback, useState } from "react"
+import { useCallback, useRef, useState } from "react"
 import { getBus } from "@/lib/connectors/bus"
 import { findSessionByConversationKey, insertInboundMessage } from "@/lib/connectors/runtime"
 import { getDb } from "@/lib/db/schema"
@@ -29,10 +28,22 @@ import type { PlatformHistoryCursor } from "@cognia/plugin-contract/types/connec
 /** Max events pulled per hydrate() call. Adapters also cap their own pages. */
 export const HISTORY_PAGE_MAX = 50
 
+/** Platform pages read per hydrate() call. */
+const HISTORY_PAGE_WALK_MAX = 20
+
+/** Where the previous hydrate() stopped, and the boundary it had started from. */
+interface HistoryResumePoint {
+  scope: string
+  oldestAt: number
+  cursor: PlatformHistoryCursor
+}
+
 export interface HistoryHydrationResult {
   hydrating: boolean
   /** Number of messages inserted by the most recent hydrate(); null until first run. */
   lastCount: number | null
+  /** The most recent hydrate() stopped before the start of the history. */
+  hasMore: boolean
   /** Error kind from the most recent hydrate(); null on success. */
   error: "unsupported" | "failed" | null
   /** False in web mode (no running adapters) — callers render a disabled affordance. */
@@ -50,6 +61,9 @@ export function useHistoryHydration(
   const [lastCount, setLastCount] = useState<number | null>(null)
   const [error, setError] = useState<"unsupported" | "failed" | null>(null)
 
+  const [hasMore, setHasMore] = useState(false)
+  const resumeRef = useRef<HistoryResumePoint | null>(null)
+
   const canHydrate = isTauri()
 
   const hydrate = useCallback(async (): Promise<number> => {
@@ -59,6 +73,7 @@ export function useHistoryHydration(
     }
     setHydrating(true)
     setError(null)
+    setHasMore(false)
     try {
       const adapter = getBus()
         .listAdapters()
@@ -116,16 +131,33 @@ export function useHistoryHydration(
       if (adapter.fetchHistoryPage) {
         const target = conversationState?.deliveryTarget
         if (!target) throw new Error("missing persisted delivery target for history hydration")
-        let cursor: PlatformHistoryCursor | undefined = Number.isFinite(oldestAt)
-          ? { kind: "timestamp" as const, beforeTimestamp: oldestAt }
-          : undefined
-        for (let pageIndex = 0; pageIndex < 20 && inserted < HISTORY_PAGE_MAX; pageIndex++) {
+        // Continue where the last call stopped: a full walk can end without one
+        // new row (filtered messages, or a thread, which takes no time bound),
+        // and starting over from the boundary would end there every time. Rows
+        // removed since move the boundary forward and start over.
+        const scope = JSON.stringify([adapterId, conversationKey, session.id])
+        const resume = resumeRef.current
+        resumeRef.current = null
+        let cursor: PlatformHistoryCursor | undefined = !Number.isFinite(oldestAt)
+          ? undefined
+          : resume?.scope === scope && oldestAt <= resume.oldestAt
+            ? resume.cursor
+            : { kind: "timestamp" as const, beforeTimestamp: oldestAt }
+        for (
+          let pageIndex = 0;
+          pageIndex < HISTORY_PAGE_WALK_MAX && inserted < HISTORY_PAGE_MAX;
+          pageIndex++
+        ) {
           const page = await adapter.fetchHistoryPage(target, cursor, {
             max: HISTORY_PAGE_MAX - inserted,
           })
           for (const event of page.events) await persistEvent(event)
-          if (!page.nextCursor) break
           cursor = page.nextCursor
+          if (!cursor) break
+        }
+        if (cursor) {
+          resumeRef.current = { scope, oldestAt, cursor }
+          setHasMore(true)
         }
       } else if (adapter.fetchHistory) {
         for await (const event of adapter.fetchHistory(conversationKey, {
@@ -150,5 +182,5 @@ export function useHistoryHydration(
     }
   }, [conversationKey, adapterId, sessionId])
 
-  return { hydrating, lastCount, error, canHydrate, hydrate }
+  return { hydrating, lastCount, hasMore, error, canHydrate, hydrate }
 }

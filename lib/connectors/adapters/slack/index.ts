@@ -888,8 +888,11 @@ export function createSlackAdapter(opts: SlackAdapterOptions): PlatformAdapter {
    * the consumer sees the same NormalizedInboundEvent shape as a live
    * websocket delivery.
    *
+   * Order: newest first, so a capped result is the part closest to `before`.
+   * A thread read with `after` is the exception and runs oldest first.
+   *
    * Bounds:
-   *   - per-page size = 200 (Slack's `conversations.history` cap)
+   *   - per-page size = 200 (Slack's recommended page limit)
    *   - max pages    = `opts.historyMaxPages` ?? 10
    *   - `opts.before` is forwarded as `latest`; `opts.after` as `oldest`.
    *   - `opts.max` further caps total messages yielded.
@@ -904,29 +907,25 @@ export function createSlackAdapter(opts: SlackAdapterOptions): PlatformAdapter {
     const maxPages = opts.historyMaxPages ?? 10
     const overallCap = historyOpts.max ?? Number.POSITIVE_INFINITY
 
-    let cursor: string | undefined = undefined
-    let yielded = 0
-
-    for (let page = 0; page < maxPages; page++) {
+    const fetchPage = async (cursor: string | undefined) => {
       const params: Record<string, string> = { channel, limit: "200" }
       if (cursor) params["cursor"] = cursor
       if (historyOpts.before) params["latest"] = historyOpts.before
       if (historyOpts.after) params["oldest"] = historyOpts.after
       if (threadTs) params["ts"] = threadTs
 
-      const search = new URLSearchParams(params).toString()
-      const apiPath = threadTs
-        ? `conversations.replies?${search}`
-        : `conversations.history?${search}`
-
-      const response = (await doRequest("GET", apiPath)) as {
+      const method = threadTs ? "conversations.replies" : "conversations.history"
+      const response = (await doRequest("GET", `${method}?${new URLSearchParams(params)}`)) as {
         messages?: Array<Record<string, unknown>>
         response_metadata?: { next_cursor?: string }
       } | null
+      // An unreadable answer must not pass for the end of the history.
+      if (!Array.isArray(response?.messages)) {
+        throw new Error(`Slack ${method} answered without a message list`)
+      }
 
-      const messages = response?.messages ?? []
-      for (const msg of messages) {
-        if (yielded >= overallCap) return
+      const events: NormalizedInboundEvent[] = []
+      for (const msg of response.messages) {
         // Project a Slack message into the SlackEventEnvelope shape the
         // parser already understands. Synthesising channel + type lets us
         // share the live + history paths without a second parser.
@@ -940,16 +939,61 @@ export function createSlackAdapter(opts: SlackAdapterOptions): PlatformAdapter {
           } as SlackEventEnvelope["event"],
         } as SlackEventEnvelope
         const event = parseSlackEventCallback(opts.id, opts.selfId, envelope)
-        if (event) {
-          yielded++
-          yield event
-        }
+        if (!event) continue
+        // Slack always returns the thread's root, which belongs to the channel
+        // conversation and must not use up `max`.
+        if (threadTs && event.conversationKey !== conversationKey) continue
+        events.push(event)
       }
+      return { events, nextCursor: response.response_metadata?.next_cursor || undefined }
+    }
 
-      const nextCursor = response?.response_metadata?.next_cursor
-      if (!nextCursor || nextCursor.length === 0) return
+    if (threadTs && !historyOpts.after) {
+      yield* newestThreadReplies(fetchPage, maxPages, overallCap)
+      return
+    }
+
+    let cursor: string | undefined = undefined
+    let yielded = 0
+    for (let page = 0; page < maxPages; page++) {
+      const { events, nextCursor } = await fetchPage(cursor)
+      for (const event of events) {
+        if (yielded >= overallCap) return
+        yielded++
+        yield event
+      }
+      if (!nextCursor) return
       cursor = nextCursor
     }
+  }
+
+  /**
+   * `conversations.replies` lists the earliest replies first and has no reverse
+   * order, so the replies closest to `latest` are only known once the walk
+   * reaches it. Stopping early would hand back the oldest ones and hide the gap.
+   */
+  async function* newestThreadReplies(
+    fetchPage: (
+      cursor: string | undefined
+    ) => Promise<{ events: NormalizedInboundEvent[]; nextCursor?: string }>,
+    maxPages: number,
+    max: number
+  ): AsyncIterable<NormalizedInboundEvent> {
+    const newest: NormalizedInboundEvent[] = []
+    let cursor: string | undefined = undefined
+    for (let page = 0; page < maxPages; page++) {
+      const { events, nextCursor } = await fetchPage(cursor)
+      newest.push(...events)
+      if (newest.length > max) newest.splice(0, newest.length - max)
+      if (!nextCursor) {
+        yield* newest.reverse()
+        return
+      }
+      cursor = nextCursor
+    }
+    throw new Error(
+      `Slack thread has more replies than ${maxPages} pages can reach; raise historyMaxPages to load earlier ones`
+    )
   }
 
   /**

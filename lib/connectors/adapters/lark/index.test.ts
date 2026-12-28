@@ -2683,7 +2683,7 @@ describe("createLarkAdapter", () => {
     expect(rr.hasMore).toBe(true)
   })
 
-  it("fetchHistory() normalises millisecond before/after values to epoch seconds", async () => {
+  it("fetchHistory() normalises millisecond before/after values to seconds covering both ends", async () => {
     mockInvoke.mockImplementation(async (cmd: string, args?: unknown) => {
       if (cmd === "connectors_keyring_get") return null
       if (cmd !== "connectors_http_request") return undefined
@@ -2707,9 +2707,97 @@ describe("createLarkAdapter", () => {
         cmd === "connectors_http_request" && args.req?.url?.includes("/im/v1/messages")
     )
     const url = new URL((historyCall![1] as { req: { url: string } }).req.url)
-    // ms-epoch inputs (> 10^12) are divided down; seconds pass verbatim.
+    // ms-epoch inputs (> 10^12) are divided down, the end up to the next
+    // second so the boundary's own second is not cut; seconds pass verbatim.
     expect(url.searchParams.get("start_time")).toBe("1714899900")
-    expect(url.searchParams.get("end_time")).toBe("1714900100")
+    expect(url.searchParams.get("end_time")).toBe("1714900101")
+  })
+
+  it("orders a page by its direction and keeps that order through the token chain", async () => {
+    const queries: URLSearchParams[] = []
+    mockInvoke.mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === "connectors_keyring_get") return null
+      if (cmd !== "connectors_http_request") return undefined
+      const url = new URL((args as { req: { url: string } }).req.url)
+      if (url.pathname.includes("tenant_access_token")) return makeTatOkResp("t-order")
+      queries.push(url.searchParams)
+      return {
+        status: 200,
+        headers: {},
+        body: JSON.stringify({ code: 0, data: { items: [], has_more: true, page_token: "next" } }),
+      }
+    })
+    const page = async (topicId: string | undefined, bounds: Record<string, number>) => {
+      const target = {
+        address: {
+          conversationKey: "k",
+          platform: "lark" as const,
+          adapterId: "lark-1",
+          scopeKind: "group" as const,
+          containerId: "oc_1",
+          ...(topicId ? { topicId } : {}),
+        },
+        conversationRef: { platform: "lark" as const, adapterId: "lark-1" },
+        refreshedAt: 1,
+      }
+      const adapter = makeAdapter()
+      const first = await adapter.fetchHistoryPage!(
+        target,
+        { kind: "timestamp", ...bounds },
+        { max: 50 }
+      )
+      await adapter.fetchHistoryPage!(target, first.nextCursor, { max: 7 })
+      return queries.splice(0).map((q) => [q.get("sort_type"), q.get("page_token")])
+    }
+    for (const topicId of [undefined, "omt_1"]) {
+      expect(await page(topicId, { beforeTimestamp: 1714900000000 })).toEqual([
+        ["ByCreateTimeDesc", null],
+        ["ByCreateTimeDesc", "next"],
+      ])
+      expect(await page(topicId, { afterTimestamp: 1714900000000 })).toEqual([
+        [null, null],
+        [null, "next"],
+      ])
+    }
+  })
+
+  it("fetchHistoryPage() returns every fetched message its cursor moves past", async () => {
+    mockHttp((url) =>
+      url.includes("/im/v1/chats/")
+        ? { code: 0, data: { chat_mode: "group" } }
+        : {
+            code: 0,
+            data: {
+              items: [3, 2, 1].map((n) => ({
+                message_id: `om_${n}`,
+                chat_id: "oc_1",
+                msg_type: "text",
+                body: { content: JSON.stringify({ text: String(n) }) },
+                create_time: String(1714900000000 + n),
+                sender: { id: "ou_1", id_type: "open_id", sender_type: "user" },
+              })),
+              has_more: true,
+              page_token: "after-1",
+            },
+          }
+    )
+    const page = await makeAdapter().fetchHistoryPage!(
+      {
+        address: {
+          conversationKey: "lark:lark-1:oc_1",
+          platform: "lark",
+          adapterId: "lark-1",
+          scopeKind: "group",
+          containerId: "oc_1",
+        },
+        conversationRef: { platform: "lark", adapterId: "lark-1" },
+        refreshedAt: 1,
+      },
+      { kind: "timestamp", beforeTimestamp: 1714900000002 },
+      { max: 1 }
+    )
+    // om_3 lies after the boundary, in the same second.
+    expect(page.events.map((event) => event.messageId)).toEqual(["om_2", "om_1"])
   })
 
   it.each([undefined, {}, { data: {} }, "truncated"])(

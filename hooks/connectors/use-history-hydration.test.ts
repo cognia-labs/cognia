@@ -104,6 +104,57 @@ describe("useHistoryHydration", () => {
     )
   })
 
+  describe("a walk that ends before a new message is found", () => {
+    const cursorAt = (pageToken: string) => ({
+      kind: "timestamp" as const,
+      beforeTimestamp: 100,
+      pageToken,
+    })
+    const boundary = { kind: "timestamp", beforeTimestamp: 100 }
+    let fetchHistoryPage: jest.Mock
+    beforeEach(() => {
+      mockToArray.mockResolvedValue([{ platformMessageId: "m-old", createdAt: 100 }])
+      mockGetConversationState.mockResolvedValue({ deliveryTarget: { address: {} } })
+      let n = 0
+      fetchHistoryPage = jest.fn(async () => ({ events: [], nextCursor: cursorAt(`p${++n}`) }))
+      mockListAdapters.mockReturnValue([{ id: "adp", fetchHistoryPage }])
+    })
+    const cursors = () => fetchHistoryPage.mock.calls.map(([, cursor]) => cursor)
+
+    it("continues from its last page on the next call", async () => {
+      const { result } = renderHook(() => useHistoryHydration("k", "adp"))
+      await act(async () => void (await result.current.hydrate()))
+      expect(cursors()).toHaveLength(20)
+      expect(cursors()[0]).toEqual(boundary)
+      expect(result.current).toMatchObject({ lastCount: 0, hasMore: true })
+      fetchHistoryPage.mockClear()
+      fetchHistoryPage.mockResolvedValueOnce({ events: [] })
+      await act(async () => void (await result.current.hydrate()))
+      expect(cursors()).toEqual([cursorAt("p20")])
+      expect(result.current).toMatchObject({ lastCount: 0, hasMore: false })
+    })
+
+    it.each([
+      ["a failed page", () => fetchHistoryPage.mockRejectedValueOnce(new Error("expired")), true],
+      [
+        "rows removed since",
+        () => mockToArray.mockResolvedValue([{ platformMessageId: "m-new", createdAt: 200 }]),
+        false,
+      ],
+    ])("starts again at the boundary after %s", async (_label, change, extraCall) => {
+      const { result } = renderHook(() => useHistoryHydration("k", "adp"))
+      await act(async () => void (await result.current.hydrate()))
+      change()
+      if (extraCall) {
+        await act(async () => void (await result.current.hydrate()))
+        expect(result.current.error).toBe("failed")
+      }
+      fetchHistoryPage.mockClear()
+      await act(async () => void (await result.current.hydrate()))
+      expect(cursors()[0]).toEqual({ ...boundary, beforeTimestamp: extraCall ? 100 : 200 })
+    })
+  })
+
   it("inserts new history events with their original timestamp", async () => {
     let captured: { before?: string; max?: number } | undefined
     mockListAdapters.mockReturnValue([

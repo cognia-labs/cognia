@@ -28107,7 +28107,8 @@
       "error": "Couldn't load earlier messages",
       "loaded": "{count, plural, =1 {Loaded 1 earlier message} other {Loaded # earlier messages}}",
       "loading": "Loading…",
-      "none": "No earlier messages"
+      "none": "No earlier messages",
+      "noneYet": "Nothing new in the messages checked so far. Load again to look further back."
     },
     "modeSwitcher": {
       "aria": "Switch behaviour",
