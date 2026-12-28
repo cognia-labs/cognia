@@ -101,7 +101,7 @@
   },
   "banner": {
     "outboundSaturated": {
-      "count": "{count, plural, =1 {1 message capped} other {# messages capped}}",
+      "count": "{count, plural, =1 {1 message refused} other {# messages refused}}",
       "dismiss": "Dismiss",
       "headline": "{count, plural, =1 {1 adapter's outbound queue is saturated} other {# adapters' outbound queues are saturated}}",
       "viewOutbound": "View outbound"
@@ -937,7 +937,7 @@
   },
   "needsMe": {
     "title": "Needs my attention",
-    "subtitle": "Pending approvals, drafts, overdue SLAs, blocked commitments, and Radar suggestions.",
+    "subtitle": "Pending approvals, drafts, unconfirmed messages, overdue SLAs, blocked commitments, and Radar suggestions.",
     "loading": "Loading items waiting on you…",
     "filterAria": "Filter responsibility items",
     "slaOverdueDetail": "Response SLA overdue by {minutes} min",
@@ -948,14 +948,16 @@
       "sla_overdue": "Overdue SLA",
       "outbound_draft": "Drafts",
       "blocked_commitment": "Blocked",
-      "radar_suggestion": "Radar"
+      "radar_suggestion": "Radar",
+      "delivery_unknown": "Delivery unknown"
     },
     "kinds": {
       "hitl_approval": "Approval",
       "sla_overdue": "Overdue SLA",
       "outbound_draft": "Draft",
       "blocked_commitment": "Blocked",
-      "radar_suggestion": "Radar"
+      "radar_suggestion": "Radar",
+      "delivery_unknown": "Delivery unknown"
     },
     "actions": {
       "approve": "Approve",
@@ -1017,7 +1019,8 @@
         "suggestions": "Radar suggestions",
         "tasks": "Scheduled tasks",
         "workflowApprovals": "Workflow approvals",
-        "workflowForms": "Workflow forms"
+        "workflowForms": "Workflow forms",
+        "unknownDeliveries": "Messages with an unknown delivery"
       }
     },
     "briefing": {
@@ -1325,5 +1328,23 @@
       "home": "Home",
       "end": "End"
     }
+  },
+  "unknownDelivery": {
+    "delivered": "It arrived",
+    "abandoned": "Give up",
+    "resend": "Send again",
+    "resendTitle": "Send this message again?",
+    "resendDescription": "The first attempt may have arrived without an answer. If it did, the chat gets the message twice.",
+    "done": {
+      "delivered": "Marked as sent",
+      "abandoned": "Left unsent",
+      "resend": "Queued to send again"
+    },
+    "alreadyDecided": "This message was already settled.",
+    "failed": "That could not be saved. Try again.",
+    "checked": "The platform was asked at {time}; its chat history does not show this message.",
+    "unchecked": "The platform did not say whether it arrived.",
+    "partial": "{count, plural, =1 {1 part is confirmed} other {# parts are confirmed}}",
+    "sentAt": "Last attempt {time}"
   }
 }

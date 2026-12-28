@@ -37,6 +37,7 @@ import { renderFactForTarget, type DerivedNotificationFact } from "./delivery/fa
 import { operationKeyFor } from "./delivery/coordinator"
 import { foldIntoDigest } from "./policy/aggregation"
 import { getNotificationTarget } from "@/lib/db/notification-targets"
+import { jobExecutionTables } from "@/lib/db/execution-runs"
 import { deleteOutboundJob, notifyOutboundEnqueued, retryOutboundJob } from "@/lib/db/outbound-jobs"
 import { armNotificationTimer, cancelTimersFor } from "@/lib/db/notification-timers"
 import {
@@ -480,7 +481,7 @@ export async function retryNotificationDelivery(
     : ["failed", "rejected"]
   const moved = await db.transaction(
     "rw",
-    [db.notificationDeliveryIntents, db.outboundQueue],
+    [db.notificationDeliveryIntents, db.outboundQueue, ...jobExecutionTables(db)],
     async () => {
       const existing = await db.notificationDeliveryIntents.get(intentId)
       if (!existing || !isWholeIntent(existing) || !allowed.includes(existing.status)) return

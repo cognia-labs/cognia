@@ -13100,6 +13100,7 @@
   "chatPlatformComposer": {
     "attachmentsUnsupported": "当前连接无法向 {platform} 上传这些附件。可移除附件后发送文字，草稿已保留。",
     "destination": "发送到 {platform} · {destination}",
+    "queueFull": "没有发送：这个连接排队的消息已满。输入内容和附件已保留。",
     "reviewDrafts": "审阅草稿（{count}）",
     "sendFailed": "发送失败，已保留输入内容和附件。"
   },
@@ -27416,7 +27417,7 @@
     },
     "banner": {
       "outboundSaturated": {
-        "count": "{count, plural, =1 {1 条消息被限流} other {# 条消息被限流}}",
+        "count": "{count, plural, =1 {1 条消息未被接收} other {# 条消息未被接收}}",
         "dismiss": "关闭",
         "headline": "{count, plural, =1 {1 个适配器的出站队列已饱和} other {# 个适配器的出站队列已饱和}}",
         "viewOutbound": "查看出站队列"
@@ -28197,6 +28198,7 @@
       "filters": {
         "all": "全部",
         "blocked_commitment": "受阻任务",
+        "delivery_unknown": "送达未知",
         "hitl_approval": "待审批",
         "outbound_draft": "草稿",
         "radar_suggestion": "雷达建议",
@@ -28217,6 +28219,7 @@
           "recoveries": "中断的消息",
           "suggestions": "雷达建议",
           "tasks": "定时任务",
+          "unknownDeliveries": "送达未知的消息",
           "workflowApprovals": "工作流审批",
           "workflowForms": "工作流表单"
         },
@@ -28225,6 +28228,7 @@
       "hostUnavailable": "连接宿主设备后才可审批请求或更新对话状态。",
       "kinds": {
         "blocked_commitment": "受阻任务",
+        "delivery_unknown": "送达未知",
         "hitl_approval": "待审批",
         "outbound_draft": "外发草稿",
         "radar_suggestion": "雷达建议",
@@ -28237,7 +28241,7 @@
         "medium": "中风险"
       },
       "slaOverdueDetail": "回复时限已超时 {minutes} 分钟",
-      "subtitle": "汇总待审批请求、外发草稿、超时回复、受阻委托与雷达建议。",
+      "subtitle": "汇总待审批请求、外发草稿、送达未知的消息、超时回复、受阻委托与雷达建议。",
       "taskFailed": "上次运行失败",
       "taskNeedsApproval": "已停止：有步骤需要你审批",
       "title": "待我处理",
@@ -28627,6 +28631,24 @@
       "snooze": "稍后提醒",
       "status": "状态",
       "wakeNow": "立即唤醒"
+    },
+    "unknownDelivery": {
+      "abandoned": "放弃",
+      "alreadyDecided": "这条消息已经有结论了。",
+      "checked": "已在 {time} 查过平台的聊天记录，没有找到这条消息。",
+      "delivered": "已送达",
+      "done": {
+        "abandoned": "已放弃发送",
+        "delivered": "已标记为送达",
+        "resend": "已重新排队发送"
+      },
+      "failed": "没有保存成功，请重试。",
+      "partial": "{count, plural, =1 {已确认 1 段} other {已确认 # 段}}",
+      "resend": "再发一次",
+      "resendDescription": "上一次可能已经送达，只是没有收到回应。如果确实送达了，对方会看到两条相同的消息。",
+      "resendTitle": "再发一次这条消息？",
+      "sentAt": "最近一次发送：{time}",
+      "unchecked": "平台没有说明这条消息是否送达。"
     },
     "unreadPill": {
       "aria": "{count} 条未读"
@@ -56331,6 +56353,7 @@
           },
           "outbound": {
             "ai_run_enqueued": "AI 回复已入队",
+            "delivery_resolved": "已确认送达结果",
             "denied": "已拒绝（外发授权）",
             "drafted": "已转为草稿（外发授权）",
             "enqueued": "已入队待发",
@@ -57479,7 +57502,8 @@
         "quietHoursResume": "约 {minutes} 分钟后恢复",
         "retry": "重试",
         "retryAria": "重试 {id}",
-        "showMore": "显示更多（{shown} / {total}）"
+        "showMore": "显示更多（{shown} / {total}）",
+        "waitingToRun": "等待执行"
       },
       "outboundTuning": {
         "balanceHelp": "当此机器人的出站限流耗尽时，消息按顺序溢出到下方第一个仍有余量的可用机器人。已转移的消息不会再次转移。",
@@ -57495,9 +57519,12 @@
         "failoverOrder": "#{order}",
         "failoverToggleAria": "切换经 {name} 故障转移",
         "help": "按机器人配置的发送限流与熔断参数。留空使用运行器默认值（见占位符）；修改在下一次投递即生效，无需重启。",
+        "percentError": "请输入大于 0、不超过 100 的百分比，当前值未保存。",
+        "positiveError": "请输入大于 0 的数，当前值未保存。",
         "rateCapacityLabel": "限流突发容量",
         "rateRefillPerSecLabel": "限流补充速率（每秒）",
-        "title": "出站限流与故障转移"
+        "title": "出站限流与故障转移",
+        "wholeNumberError": "请输入不小于 1 的整数，当前值未保存。"
       },
       "overview": {
         "adapterCount": "已注册 {count} 个适配器",

@@ -411,6 +411,10 @@ export type AuditKind =
   // original error code in `fields.lastErrorCode`. Emitted from the replay
   // UI path (`lib/db/outbound-jobs.ts` replayDeadlettered callers).
   | "outbound.replayed"
+  // A message nobody knew the fate of (`delivery_unknown`) got an answer:
+  // `fields.verdict` is `delivered` or `abandoned`, `fields.by` says whether the
+  // platform's own history or a person gave it.
+  | "outbound.delivery_resolved"
   // Inbound OCR step failed (best-effort, never blocks delivery). Emitted
   // from `lib/connectors/inbound-ocr.ts` so a silently-dropped image's OCR
   // failure is traceable instead of invisible. Carries the error in `message`.

@@ -1,6 +1,6 @@
 "use client"
 
-import { useState } from "react"
+import { useState, useSyncExternalStore } from "react"
 import { useTranslations } from "next-intl"
 import { useLiveQuery } from "dexie-react-hooks"
 import {
@@ -38,10 +38,15 @@ import type {
 import {
   deleteOutboundJob,
   deleteOutboundJobs,
+  isLeftUnsentOnPurpose,
   listOutboundJobIds,
-  retryOutboundJob,
 } from "@/lib/db/outbound-jobs"
-import { appendAudit } from "@/lib/connectors/audit"
+import { resendOutboundJob } from "@/lib/connectors/outbound-decisions"
+import {
+  UnknownDeliveryActions,
+  UnknownDeliveryNote,
+} from "@/components/inbox/unknown-delivery-actions"
+import { nowTickerStore } from "@/lib/fleet/now-ticker-store"
 import { cn } from "@/lib/utils"
 import {
   deriveJobBadge,
@@ -64,6 +69,10 @@ type StatusFilter = OutboundJobStatus | "all"
 
 /** Rows drawn at first, and added by each "show more". */
 const PAGE_SIZE = 50
+
+/** The shared clock in steps: a long list need not redraw every second. */
+const CLOCK_STEP_MS = 5_000
+const steppedNow = () => Math.floor(nowTickerStore.getSnapshot() / CLOCK_STEP_MS) * CLOCK_STEP_MS
 
 const STATUS_VARIANT_MAP: Record<
   OutboundJobStatus,
@@ -97,32 +106,18 @@ function StatusBadge({ job }: { job: OutboundJobRow }) {
   )
 }
 
-async function retryJob(id: string, expected: "failed" | "deadlettered") {
-  const row = await getDb().outboundQueue.get(id)
-  if (!row || !(await retryOutboundJob(id, expected))) return
-  void appendAudit({
-    adapterId: row.adapterId,
-    kind: "outbound.replayed",
-    at: Date.now(),
-    conversationKey: row.conversationKey,
-    fields: { jobId: id, lastErrorCode: row.lastErrorCode },
-  })
-}
-
 async function cancelJob(id: string) {
   await deleteOutboundJob(id)
 }
 
 /**
- * Tier 5.2 — bulk re-enqueue every dead-letter row in the current scope.
- * Each row goes through `retryOutboundJob` so the error state is cleared,
- * attempts reset, and the runner is woken — and each is audited as
- * `outbound.replayed` with its original error code.
+ * Queue every given dead letter again, each with its own audit entry. What a
+ * person chose to leave unsent is not among them: that takes its own retry.
  */
 async function retryAllDeadlettered(ids: string[]) {
   if (ids.length === 0) return
   for (const id of ids) {
-    await retryJob(id, "deadlettered")
+    await resendOutboundJob(id, "deadlettered")
   }
 }
 
@@ -210,9 +205,8 @@ export function OutboundTab({ initialFilter = "all", adapterId }: OutboundTabPro
     setFilter(next)
     setShown(PAGE_SIZE)
   }
-  // Capture render time once so we don't call Date.now() during render on every re-render
-  // (satisfies react-hooks/purity). Jobs with nextAttemptAt in the future show a retry hint.
-  const [now] = useState(() => Date.now())
+  // Retry times, ages and quiet hours move on by themselves while the tab is open.
+  const now = useSyncExternalStore(nowTickerStore.subscribe, steppedNow, steppedNow)
   // Set of job ids currently expanded so the operator can drill into one row's
   // segments / lastError / idempotencyKey without leaving the tab. Local-only
   // state — collapses on remount, which is the intended "fresh start" semantic.
@@ -273,11 +267,12 @@ export function OutboundTab({ initialFilter = "all", adapterId }: OutboundTabPro
   // The previous view stays on screen until the chosen one is read, but its
   // rows are never what a bulk action works on.
   const jobs = read?.jobs ?? []
-  const deadletteredIds =
+  const deadlettered =
     filter === "deadlettered" && read?.view === view
-      ? jobs.filter((j) => !j.pendingReceipt && !j.syncedFromHost).map((j) => j.id)
+      ? jobs.filter((j) => !j.pendingReceipt && !j.syncedFromHost)
       : []
-  const showBulkRetry = deadletteredIds.length > 0
+  const deadletteredIds = deadlettered.map((j) => j.id)
+  const resendableIds = deadlettered.filter((j) => !isLeftUnsentOnPurpose(j)).map((j) => j.id)
 
   return (
     <div className="space-y-4">
@@ -305,7 +300,7 @@ export function OutboundTab({ initialFilter = "all", adapterId }: OutboundTabPro
             </Toggle>
           )
         })}
-        {showBulkRetry && (
+        {deadletteredIds.length > 0 && (
           <div className="ml-auto flex items-center gap-1.5">
             <Button
               size="sm"
@@ -355,31 +350,33 @@ export function OutboundTab({ initialFilter = "all", adapterId }: OutboundTabPro
                 </AlertDialogFooter>
               </AlertDialogContent>
             </AlertDialog>
-            <AlertDialog>
-              <AlertDialogTrigger asChild>
-                <Button size="sm" variant="outline" data-testid="outbound-bulk-retry-trigger">
-                  <RefreshCwIcon className="mr-1.5 h-3.5 w-3.5" />
-                  {t("bulkRetryDeadlettered", { count: deadletteredIds.length })}
-                </Button>
-              </AlertDialogTrigger>
-              <AlertDialogContent>
-                <AlertDialogHeader>
-                  <AlertDialogTitle>{t("bulkRetryConfirmTitle")}</AlertDialogTitle>
-                  <AlertDialogDescription>
-                    {t("bulkRetryConfirmDescription", { count: deadletteredIds.length })}
-                  </AlertDialogDescription>
-                </AlertDialogHeader>
-                <AlertDialogFooter>
-                  <AlertDialogCancel>{t("bulkRetryCancel")}</AlertDialogCancel>
-                  <AlertDialogAction
-                    onClick={() => retryAllDeadlettered(deadletteredIds)}
-                    data-testid="outbound-bulk-retry-confirm"
-                  >
-                    {t("bulkRetryConfirm")}
-                  </AlertDialogAction>
-                </AlertDialogFooter>
-              </AlertDialogContent>
-            </AlertDialog>
+            {resendableIds.length > 0 && (
+              <AlertDialog>
+                <AlertDialogTrigger asChild>
+                  <Button size="sm" variant="outline" data-testid="outbound-bulk-retry-trigger">
+                    <RefreshCwIcon className="mr-1.5 h-3.5 w-3.5" />
+                    {t("bulkRetryDeadlettered", { count: resendableIds.length })}
+                  </Button>
+                </AlertDialogTrigger>
+                <AlertDialogContent>
+                  <AlertDialogHeader>
+                    <AlertDialogTitle>{t("bulkRetryConfirmTitle")}</AlertDialogTitle>
+                    <AlertDialogDescription>
+                      {t("bulkRetryConfirmDescription", { count: resendableIds.length })}
+                    </AlertDialogDescription>
+                  </AlertDialogHeader>
+                  <AlertDialogFooter>
+                    <AlertDialogCancel>{t("bulkRetryCancel")}</AlertDialogCancel>
+                    <AlertDialogAction
+                      onClick={() => retryAllDeadlettered(resendableIds)}
+                      data-testid="outbound-bulk-retry-confirm"
+                    >
+                      {t("bulkRetryConfirm")}
+                    </AlertDialogAction>
+                  </AlertDialogFooter>
+                </AlertDialogContent>
+              </AlertDialog>
+            )}
           </div>
         )}
       </div>
@@ -411,7 +408,9 @@ export function OutboundTab({ initialFilter = "all", adapterId }: OutboundTabPro
                     : ""
             const expanded = expandedJobs.has(job.id)
             const isDead = job.status === "deadlettered"
-            const ageLabel = isDead ? formatCoarseAge(now - job.createdAt, t) : null
+            const ageLabel = isDead
+              ? formatCoarseAge(now - (job.updatedAt ?? job.createdAt), t)
+              : null
             return (
               <div
                 key={job.id}
@@ -446,13 +445,16 @@ export function OutboundTab({ initialFilter = "all", adapterId }: OutboundTabPro
                     <p className="text-xs text-muted-foreground">
                       {t("adapterLabel", { adapter: job.adapterId, attempts: job.attempts })}
                     </p>
-                    {job.status === "failed" && job.nextAttemptAt > now && (
+                    {job.status === "failed" && (
                       <p className="text-xs text-muted-foreground">
-                        {t("nextRetry", {
-                          time: new Date(job.nextAttemptAt).toLocaleTimeString(),
-                        })}
+                        {job.nextAttemptAt > now
+                          ? t("nextRetry", {
+                              time: new Date(job.nextAttemptAt).toLocaleTimeString(),
+                            })
+                          : t("waitingToRun")}
                       </p>
                     )}
+                    <UnknownDeliveryNote job={job} />
                     {isDead && ageLabel && (
                       <p
                         className="text-xs text-destructive"
@@ -470,6 +472,7 @@ export function OutboundTab({ initialFilter = "all", adapterId }: OutboundTabPro
                     )}
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
+                    <UnknownDeliveryActions job={job} />
                     {!job.pendingReceipt &&
                       !job.syncedFromHost &&
                       (job.status === "failed" || job.status === "deadlettered") && (
@@ -477,7 +480,10 @@ export function OutboundTab({ initialFilter = "all", adapterId }: OutboundTabPro
                           size="sm"
                           variant="outline"
                           onClick={() =>
-                            retryJob(job.id, job.status === "failed" ? "failed" : "deadlettered")
+                            void resendOutboundJob(
+                              job.id,
+                              job.status === "failed" ? "failed" : "deadlettered"
+                            )
                           }
                           aria-label={t("retryAria", { id: job.id })}
                         >

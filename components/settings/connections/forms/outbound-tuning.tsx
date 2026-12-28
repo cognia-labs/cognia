@@ -6,7 +6,8 @@
  *
  * Edits `AdapterInstanceRow.outboundTuning` (per-bot token-bucket +
  * circuit-breaker knobs; blank = runner default, see
- * `lib/connectors/outbound-runner.ts:DEFAULT_OUTBOUND_TUNING`) and
+ * `lib/connectors/outbound-tuning.ts`; a value that could never send is not
+ * saved) and
  * `AdapterInstanceRow.failoverAdapterIds` (ordered same-platform siblings the
  * runner re-routes a job through when this bot's circuit is open).
  *
@@ -15,6 +16,7 @@
  * `updateAdapterInstance`, and is mounted ONCE in `config-detail.tsx`.
  */
 
+import { useState } from "react"
 import { useTranslations } from "next-intl"
 import { useLiveQuery } from "dexie-react-hooks"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
@@ -23,19 +25,31 @@ import { Label } from "@/components/ui/label"
 import { Switch } from "@/components/ui/switch"
 import { getDb } from "@/lib/db/schema"
 import { updateAdapterInstance } from "@/lib/db/adapter-instances"
-import { DEFAULT_OUTBOUND_TUNING } from "@/lib/connectors/outbound-runner"
+import {
+  DEFAULT_OUTBOUND_TUNING,
+  outboundTuningSchema,
+  WHOLE_TUNING_KEYS,
+} from "@/lib/connectors/outbound-tuning"
 import type { AdapterInstanceRow, OutboundTuningConfig } from "@/lib/db/connector-types"
 
 type TuningKey = keyof OutboundTuningConfig
 
-const TUNING_FIELDS: Array<{ key: TuningKey; step?: string }> = [
-  { key: "rateCapacity" },
-  { key: "rateRefillPerSec", step: "0.1" },
-  { key: "breakerWindowMs" },
-  { key: "breakerMinEvents" },
-  { key: "breakerFailureThresholdPct" },
-  { key: "breakerCooldownMs" },
+const TUNING_KEYS: readonly TuningKey[] = [
+  "rateCapacity",
+  "rateRefillPerSec",
+  "breakerWindowMs",
+  "breakerMinEvents",
+  "breakerFailureThresholdPct",
+  "breakerCooldownMs",
 ]
+
+/** What a field asks for when it refuses a value. */
+const errorOf = (key: TuningKey) =>
+  WHOLE_TUNING_KEYS.has(key)
+    ? "wholeNumberError"
+    : key === "breakerFailureThresholdPct"
+      ? "percentError"
+      : "positiveError"
 
 export interface OutboundTuningProps {
   adapterId: string
@@ -66,14 +80,26 @@ export function OutboundTuning({ adapterId }: OutboundTuningProps) {
   const failoverIds = row?.failoverAdapterIds ?? []
   const balanceIds = row?.balanceAdapterIds ?? []
 
-  const patchTuning = (key: TuningKey, raw: string): void => {
-    const parsed = raw.trim() === "" ? undefined : Number(raw)
+  const [refused, setRefused] = useState<ReadonlySet<TuningKey>>(() => new Set())
+
+  const patchTuning = (key: TuningKey, input: HTMLInputElement): void => {
+    // A half-typed number reads as an empty value, and is not a cleared field.
+    const cleared = input.value.trim() === "" && !input.validity.badInput
+    const value = Number(input.value)
+    const valid =
+      cleared ||
+      (!input.validity.badInput && outboundTuningSchema.safeParse({ [key]: value }).success)
+    setRefused((before) => {
+      if (before.has(key) !== valid) return before
+      const after = new Set(before)
+      if (valid) after.delete(key)
+      else after.add(key)
+      return after
+    })
+    if (!valid) return
     const next: OutboundTuningConfig = { ...tuning }
-    if (parsed === undefined || !Number.isFinite(parsed)) {
-      delete next[key]
-    } else {
-      next[key] = parsed
-    }
+    if (cleared) delete next[key]
+    else next[key] = value
     void updateAdapterInstance(adapterId, {
       outboundTuning: Object.keys(next).length > 0 ? next : undefined,
     })
@@ -106,20 +132,31 @@ export function OutboundTuning({ adapterId }: OutboundTuningProps) {
         <p className="text-xs text-muted-foreground">{t("help")}</p>
 
         <div className="grid gap-3 sm:grid-cols-2">
-          {TUNING_FIELDS.map(({ key, step }) => (
+          {TUNING_KEYS.map((key) => (
             <div key={key} className="space-y-1">
               <Label htmlFor={`outbound-tuning-${key}`}>{t(`${key}Label`)}</Label>
               <Input
                 id={`outbound-tuning-${key}`}
                 className="h-8"
                 type="number"
-                step={step}
-                min={0}
+                step={WHOLE_TUNING_KEYS.has(key) ? 1 : "any"}
+                min={WHOLE_TUNING_KEYS.has(key) ? 1 : 0}
                 defaultValue={tuning[key] ?? ""}
                 placeholder={String(DEFAULT_OUTBOUND_TUNING[key])}
-                onChange={(e) => patchTuning(key, e.target.value)}
+                aria-invalid={refused.has(key) || undefined}
+                aria-describedby={refused.has(key) ? `outbound-tuning-${key}-error` : undefined}
+                onChange={(e) => patchTuning(key, e.target)}
                 data-testid={`outbound-tuning-${key}`}
               />
+              {refused.has(key) && (
+                <p
+                  id={`outbound-tuning-${key}-error`}
+                  role="alert"
+                  className="text-xs text-destructive"
+                >
+                  {t(errorOf(key))}
+                </p>
+              )}
             </div>
           ))}
         </div>

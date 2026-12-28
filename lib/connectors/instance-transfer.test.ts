@@ -208,6 +208,28 @@ describe("mutateAdapterInstanceOnHost", () => {
     ).rejects.toThrow(/plugin acme, which is not installed on this host/)
   })
 
+  it("refuses a throttle that could never send, on create and on configure (D08)", async () => {
+    const stuck = { outboundTuning: { rateCapacity: 0.5 } }
+    await expect(
+      mutateAdapterInstanceOnHost(
+        create({ instance: { ...portableAdapterInstance(localRow()), ...stuck } })
+      )
+    ).rejects.toThrow(/rateCapacity/)
+    await mutateAdapterInstanceOnHost(create())
+    const configure = (patch: Record<string, unknown>) =>
+      mutateAdapterInstanceOnHost({
+        operation: "configure",
+        operationId: OTHER_OPERATION,
+        id: "cai_laptop",
+        patch,
+        adminLease: "lease-token",
+      })
+    await expect(configure(stuck)).rejects.toThrow(/rateCapacity/)
+    const slow = { rateCapacity: 1, rateRefillPerSec: 0.05 }
+    await configure({ outboundTuning: slow })
+    expect((await getAdapterInstance("cai_laptop"))?.outboundTuning).toEqual(slow)
+  })
+
   it("rejects a malformed or partial request before writing anything", async () => {
     await expect(
       mutateAdapterInstanceOnHost(create({ instance: { type: "telegram" } }))

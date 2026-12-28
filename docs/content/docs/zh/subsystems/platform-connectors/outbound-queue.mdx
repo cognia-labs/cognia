@@ -60,7 +60,11 @@ export function subscribeOutboundEnqueued(handler: () => void): () => void {
 
 依赖方向得以保持：runner 导入此模块；此模块不从 `lib/connectors` 导入任何内容。三个读取辅助函数驱动循环的调度：`listDueNow()`（`lib/db/outbound-jobs.ts:199`）通过 `[status+nextAttemptAt]` 复合索引，按最旧优先返回每一个 `nextAttemptAt <= now` 的 `pending`/`failed` 行；`peekNextWakeAt()`（`lib/db/outbound-jobs.ts:224`）返回最早的*未来*截止时间，使循环恰好休眠到那一刻；以及生命周期变更器 `markSending`（`lib/db/outbound-jobs.ts:257`，递增 `attempts`）、`markSent`（`lib/db/outbound-jobs.ts:271`）、`markFailed`（`lib/db/outbound-jobs.ts:279`，其 `nextAttemptAt` 驱动每一次退避/延后）和 `markDeadlettered`（`lib/db/outbound-jobs.ts:294`）。
 
-当表越过 `OUTBOUND_QUEUE_SOFT_CAP=5000`（`lib/db/outbound-jobs.ts:38`）时，`enqueueOutbound` 调用 `enforceQueueSoftCap`（`lib/db/outbound-jobs.ts:142`），它将最旧的仍为 `pending` 的行以 `queue_capped` 代码老化为 `deadlettered`，并各自发出一行审计。只有 `pending` 行会被老化——`sending`/`failed` 仍在途中，终态行已经完成。
+每个连接最多可以有 `OUTBOUND_QUEUE_SOFT_CAP`（5000）条消息在等待（`pending`、`failed` 或 `sending`）。超出的消息在写入之前就被拒绝：`enqueueOutbound` 抛出 `OutboundQueueFullError`，拒绝会以 `outbound.queue_capped` 记入审计，收件箱会显示拒绝了多少条。已经接收的消息不会为了腾位置而被丢弃，一个连接堵住也不会影响其他连接。
+
+### 送达未知的消息
+
+平台始终没有回应、并且重发时平台无法识别为重复的消息，会以 `delivery_unknown` 结束。它不会自动重发，后面的消息照常发送。如果适配器提供 `fetchHistory`，runner 会读一次该会话自己的聊天记录（`lib/connectors/unknown-delivery.ts`）：找到这条消息就标记为 `sent`。找不到时，它会出现在**待我处理**、发件箱页面以及会话的投递状态旁边，由人确认已送达、放弃（`delivery_abandoned`），或者在知道可能重复的前提下再发一次。批量重试不会处理这类消息。
 
 ## 泵的关卡链
 

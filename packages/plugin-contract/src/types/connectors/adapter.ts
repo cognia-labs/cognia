@@ -86,6 +86,11 @@ export interface HistoryFetchOpts {
   before?: string
   after?: string
   max?: number
+  /**
+   * Include what this bot itself posted. An adapter whose history already does
+   * may ignore it; without it one may leave those messages out.
+   */
+  includeOwn?: boolean
 }
 
 export type PlatformHistoryCursor =

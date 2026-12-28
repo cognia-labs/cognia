@@ -60,7 +60,11 @@ export function subscribeOutboundEnqueued(handler: () => void): () => void {
 
 The dependency direction is preserved: the runner imports this module; this module imports nothing from `lib/connectors`. Three read helpers drive the loop's scheduling: `listDueNow()` (`lib/db/outbound-jobs.ts:199`) returns every `pending`/`failed` row with `nextAttemptAt <= now`, oldest-first, via the `[status+nextAttemptAt]` compound index; `peekNextWakeAt()` (`lib/db/outbound-jobs.ts:224`) returns the earliest *future* deadline so the loop sleeps exactly until then; and the lifecycle mutators `markSending` (`lib/db/outbound-jobs.ts:257`, increments `attempts`), `markSent` (`lib/db/outbound-jobs.ts:271`), `markFailed` (`lib/db/outbound-jobs.ts:279`, whose `nextAttemptAt` drives every backoff/defer), and `markDeadlettered` (`lib/db/outbound-jobs.ts:294`).
 
-When the table crosses `OUTBOUND_QUEUE_SOFT_CAP=5000` (`lib/db/outbound-jobs.ts:38`), `enqueueOutbound` calls `enforceQueueSoftCap` (`lib/db/outbound-jobs.ts:142`) which ages the oldest still-`pending` rows to `deadlettered` with code `queue_capped` and emits one audit row each. Only `pending` rows are aged — `sending`/`failed` are in flight, terminal rows are already done.
+Each connection may have `OUTBOUND_QUEUE_SOFT_CAP` (5000) messages waiting (`pending`, `failed` or `sending`). A message above that is refused before it is stored: `enqueueOutbound` throws `OutboundQueueFullError`, the refusal is audited as `outbound.queue_capped`, and the Inbox says how many were refused. A message that was accepted is never dropped to make room, and one jammed connection does not stop the others.
+
+### Messages with an unknown delivery
+
+A send whose platform never answered, and that the platform would not recognise as a repeat, ends as `delivery_unknown`. It is never sent again by itself and the messages after it go on. The runner reads the chat's own history once (`lib/connectors/unknown-delivery.ts`) where the adapter has `fetchHistory`: a copy of the message there marks it `sent`. Otherwise it waits under **Needs me**, on the outbox page and next to the conversation's delivery state, where a person confirms that it arrived, gives it up (`delivery_abandoned`) or sends it again knowing that it may arrive twice. Bulk retry leaves these messages alone.
 
 ## The Pump Gauntlet
 

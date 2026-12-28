@@ -268,6 +268,16 @@ describe("parseSlackEventCallback", () => {
       }
     }
 
+    it("keeps the bot's own posts, and only those, when a history reader asks for them", () => {
+      const read = (event: Parameters<typeof messageEnvelope>[0]) =>
+        parseSlackEventCallback(ADAPTER_ID, SELF_ID, messageEnvelope(event), {
+          includeOwn: true,
+        })
+      expect(read({ user: SELF_ID, bot_id: "B0BOT", text: "sent" })?.plainText).toBe("sent")
+      expect(read({ user: "U0OTHER", bot_id: "B0OTHER" })).toBeNull()
+      expect(read({ text: "hi" })?.plainText).toBe("hi")
+    })
+
     it("drops messages carrying bot_id (bot-authored, any subtype)", () => {
       const envelope = messageEnvelope({ bot_id: "B0BOT" })
       expect(parseSlackEventCallback(ADAPTER_ID, SELF_ID, envelope)).toBeNull()

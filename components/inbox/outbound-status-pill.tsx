@@ -12,7 +12,7 @@
  *     whether the last reply actually left the building.
  *
  * States: queued / sending / sent / failed (with retry button) /
- * delivery_unknown / deadlettered.
+ * delivery_unknown (with what a person can say about it) / deadlettered.
  */
 
 import Link from "next/link"
@@ -31,9 +31,11 @@ import { cn } from "@/lib/utils"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import { resolveOutboundJobFollowingReroutes, retryOutboundJob } from "@/lib/db/outbound-jobs"
+import { resendOutboundJob } from "@/lib/connectors/outbound-decisions"
+import { resolveOutboundJobFollowingReroutes } from "@/lib/db/outbound-jobs"
 import type { OutboundJobRow, OutboundJobStatus } from "@/lib/db/connector-types"
 import type { LatestOutbound } from "@/hooks/connectors/use-latest-outbound-job"
+import { UnknownDeliveryActions } from "./unknown-delivery-actions"
 
 export type OutboundStatusPillProps = { className?: string } & (
   { jobId: string; latest?: never } | { latest: LatestOutbound | null; jobId?: never }
@@ -93,7 +95,7 @@ export function OutboundStatusPill(props: OutboundStatusPillProps) {
   const canRetry = job.status === "failed" && job.syncedFromHost !== true
 
   return (
-    <span className="inline-flex items-center gap-1.5">
+    <span className="inline-flex flex-wrap items-center gap-1.5">
       <Tooltip>
         <TooltipTrigger asChild>
           <Badge
@@ -109,7 +111,7 @@ export function OutboundStatusPill(props: OutboundStatusPillProps) {
                 size="sm"
                 variant="ghost"
                 className="h-5 px-1 text-xs"
-                onClick={() => void retryOutboundJob(job.id, "failed")}
+                onClick={() => void resendOutboundJob(job.id, "failed")}
                 data-testid={`outbound-retry-btn-${job.id}`}
               >
                 <RefreshCwIcon className="h-3 w-3" />
@@ -125,6 +127,7 @@ export function OutboundStatusPill(props: OutboundStatusPillProps) {
         </TooltipContent>
       </Tooltip>
       <OutboundSourceBadge job={job} />
+      <UnknownDeliveryActions job={job} />
     </span>
   )
 }

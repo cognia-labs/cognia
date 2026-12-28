@@ -33,6 +33,14 @@ jest.mock("./voice", () => ({
     mimeType: "audio/mpeg",
   })),
 }))
+jest.mock("./outbound-deliverables", () => {
+  const real = jest.requireActual("./outbound-deliverables")
+  return {
+    ...real,
+    resolveOutboundAssetSegments: jest.fn(real.resolveOutboundAssetSegments),
+  }
+})
+import { resolveOutboundAssetSegments } from "./outbound-deliverables"
 import {
   LOCAL_PERSON_RUN,
   startToolExecutionRun,
@@ -60,6 +68,7 @@ import {
   enqueueOutbound,
   enqueueOutboundMany,
   markSending,
+  markDeliveryUnknown,
   markFailed,
   markDeadlettered,
   markSent,
@@ -70,6 +79,8 @@ import {
   retryOutboundJob,
   sendUnsentWhileOff,
   sweepTerminalOutboundRows,
+  deleteOutboundJob,
+  notifyOutboundEnqueued,
   STALE_SENDING_GRACE_MS,
   type EnqueueInput,
 } from "@/lib/db/outbound-jobs"
@@ -78,10 +89,9 @@ import { landedChatsOf, wasDeliveredByUs } from "./delivered-messages"
 import {
   __resetAdapterRuntimeStateForTesting,
   ConversationLane,
-  DEFAULT_OUTBOUND_TUNING,
   getAdapterRuntimeStateSnapshot,
   MAX_ACTIVE_PLATFORM_SENDS,
-  sanitizeOutboundTuning,
+  SHUTDOWN_HANDOFF_MS,
   startOutboundRunner,
   type OutboundRunnerOptions,
 } from "./outbound-runner"
@@ -89,7 +99,10 @@ import type {
   PlatformAdapter,
   OutboundResult,
 } from "@cognia/plugin-contract/types/connectors/index"
-import { builtInConnectorRuntimeCapabilities } from "@cognia/plugin-contract/types/connectors/runtime-capability"
+import {
+  builtInConnectorRuntimeCapabilities,
+  type AmbiguousDeliveryCapability,
+} from "@cognia/plugin-contract/types/connectors/runtime-capability"
 import type { OutboundJobAuthorizationProvenance } from "@cognia/plugin-contract/lib/db/connector-types"
 import type { AdapterInstanceRow, OutboundJobRow } from "@/lib/db/connector-types"
 import { planDelivery, type DeliveryPlanInput } from "@/lib/policy/action-review/plan-delivery"
@@ -532,9 +545,15 @@ it("blocks a later conversation job until its pending provider head settles", as
   }
 })
 
-function makeAdapter(id: string, send: PlatformAdapter["send"]): PlatformAdapter {
+/** A platform that takes a repeated message once unless `ambiguousDelivery` says otherwise. */
+function makeAdapter(
+  id: string,
+  send: PlatformAdapter["send"],
+  ambiguousDelivery: AmbiguousDeliveryCapability | undefined = "remote_idempotent"
+): PlatformAdapter {
   return {
     id,
+    runtimeCapabilities: { ambiguousDelivery },
     meta: {
       type: "telegram",
       displayName: `Adapter ${id}`,
@@ -655,6 +674,13 @@ it("persists a capable adapter's async receipt before send returns and never res
   })
 })
 
+/** A promise the test settles itself. */
+function gate<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>((settle) => (resolve = settle))
+  return { promise, resolve }
+}
+
 async function enqueue(adapterId: string, conversationKey: string, idempotencyKey?: string) {
   return enqueueOutbound({
     adapterId,
@@ -680,6 +706,8 @@ function createRunner(
     onSchedulerState?: OutboundRunnerOptions["onSchedulerState"]
     settings?: OutboundRunnerOptions["settings"]
     planDelivery?: OutboundRunnerOptions["planDelivery"]
+    deferAdapter?: OutboundRunnerOptions["deferAdapter"]
+    ownsAdapter?: OutboundRunnerOptions["ownsAdapter"]
   }
 ): { promise: Promise<void>; stop: () => void } {
   const controller = new AbortController()
@@ -697,6 +725,8 @@ function createRunner(
     settings:
       options?.settings ?? (() => ({ agentPermissions: { outboundAuthorization: "shadow" } })),
     planDelivery: options?.planDelivery,
+    deferAdapter: options?.deferAdapter,
+    ownsAdapter: options?.ownsAdapter,
     onSchedulerState: (state) => {
       laneCount = state.laneCount
       if (laneCount === 0) settleLanes?.()
@@ -2531,38 +2561,6 @@ describe("outbound-runner — structural scheduler budgets", () => {
   })
 })
 
-describe("sanitizeOutboundTuning", () => {
-  it("returns the runner defaults for an absent tuning block", () => {
-    expect(sanitizeOutboundTuning(undefined)).toEqual(DEFAULT_OUTBOUND_TUNING)
-    expect(sanitizeOutboundTuning({})).toEqual(DEFAULT_OUTBOUND_TUNING)
-  })
-
-  it("folds partial tuning over the defaults", () => {
-    const effective = sanitizeOutboundTuning({ rateCapacity: 3, breakerCooldownMs: 5_000 })
-    expect(effective.rateCapacity).toBe(3)
-    expect(effective.breakerCooldownMs).toBe(5_000)
-    expect(effective.rateRefillPerSec).toBe(DEFAULT_OUTBOUND_TUNING.rateRefillPerSec)
-    expect(effective.breakerWindowMs).toBe(DEFAULT_OUTBOUND_TUNING.breakerWindowMs)
-  })
-
-  it("degrades out-of-range knobs to their defaults individually", () => {
-    const effective = sanitizeOutboundTuning({
-      rateCapacity: 0,
-      rateRefillPerSec: -1,
-      breakerWindowMs: Number.NaN,
-      breakerFailureThresholdPct: 250, // > 100 — invalid percentage
-      breakerMinEvents: 2.6, // rounded, not rejected
-    })
-    expect(effective.rateCapacity).toBe(DEFAULT_OUTBOUND_TUNING.rateCapacity)
-    expect(effective.rateRefillPerSec).toBe(DEFAULT_OUTBOUND_TUNING.rateRefillPerSec)
-    expect(effective.breakerWindowMs).toBe(DEFAULT_OUTBOUND_TUNING.breakerWindowMs)
-    expect(effective.breakerFailureThresholdPct).toBe(
-      DEFAULT_OUTBOUND_TUNING.breakerFailureThresholdPct
-    )
-    expect(effective.breakerMinEvents).toBe(3)
-  })
-})
-
 describe("outbound-runner — per-bot outbound tuning", () => {
   it("honours a per-bot rate capacity (capacity 1 → second job rate_limited)", async () => {
     const adapterId = "a_tuned_rate"
@@ -4151,6 +4149,451 @@ describe("round 5: personal outbound producer identity", () => {
     const stored = await getDb().outboundQueue.get(job.id)
     expect(stored?.status).toBe("failed")
     expect(stored?.attempts).toBe(0)
+  })
+})
+
+describe("outbound-runner — asking the platform about a message nobody knows the fate of", () => {
+  const KEY = "telegram:ask:chat"
+
+  async function unknownJob(text: string) {
+    await seedInstance("ask")
+    const job = await enqueueOutbound({
+      adapterId: "ask",
+      conversationKey: KEY,
+      request: {
+        conversationRef: { platform: "telegram", adapterId: "ask" },
+        segments: [{ type: "text", text }],
+        metadata: { idempotencyKey: crypto.randomUUID() },
+      },
+      source: "manual",
+    })
+    const claimedAt = Date.now() - 60_000
+    await markSending(job.id, claimedAt)
+    await markDeliveryUnknown(job.id, claimedAt, "delivery_unknown", "no answer")
+    return job
+  }
+  function readable(id: string, history: () => { messageId: string; plainText: string }[]) {
+    const adapter = makeAdapter(id, async () => ({ ok: true, platformMessageId: "sent" }))
+    adapter.fetchHistory = jest.fn(async function* () {
+      for (const post of history())
+        yield {
+          ...post,
+          timestamp: Date.now() - 59_000,
+          selfId: "bot",
+          sender: { remoteUserId: "bot" },
+        } as never
+    })
+    return adapter
+  }
+  const TEXT = "Your order was cancelled and the money is on its way back."
+
+  it("marks it sent when the chat shows it, without sending it again", async () => {
+    const job = await unknownJob(TEXT)
+    const adapter = readable("ask", () => [{ messageId: "pm9", plainText: TEXT }])
+    const runner = createRunner(new Map([["ask", adapter]]))
+    try {
+      await waitForJobs((rows) => rows[0]?.status === "sent")
+    } finally {
+      runner.stop()
+      await runner.promise
+    }
+    expect(adapter.send).not.toHaveBeenCalled()
+    expect((await getDb().outboundQueue.get(job.id))?.platformMessageId).toBe("pm9")
+  })
+
+  it("leaves it to a person when the chat does not show it, and asks once", async () => {
+    const job = await unknownJob(TEXT)
+    const adapter = readable("ask", () => [])
+    const runner = createRunner(new Map([["ask", adapter]]))
+    try {
+      await waitForJobs((rows) => rows[0]?.platformCheckedAt !== undefined)
+      notifyOutboundEnqueued()
+      await new Promise((resolve) => setTimeout(resolve, 40))
+    } finally {
+      runner.stop()
+      await runner.promise
+    }
+    expect((await getDb().outboundQueue.get(job.id))?.status).toBe("delivery_unknown")
+    expect(adapter.fetchHistory).toHaveBeenCalledTimes(1)
+  })
+
+  it("keeps sending to other chats while a platform takes its time to answer", async () => {
+    await unknownJob(TEXT)
+    const answer = gate<void>()
+    const adapter = readable("ask", () => [])
+    adapter.fetchHistory = jest.fn(async function* () {
+      await answer.promise
+    }) as never
+    const other = await enqueue("ask", "telegram:ask:other", "k_other")
+    const runner = createRunner(new Map([["ask", adapter]]))
+    try {
+      await waitForJobs((rows) => rows.find((row) => row.id === other.id)?.status === "sent")
+      expect(adapter.fetchHistory).toHaveBeenCalledTimes(1)
+    } finally {
+      answer.resolve()
+      runner.stop()
+      await runner.promise
+    }
+  })
+})
+
+describe("outbound-runner — what a job may be told about its send", () => {
+  const chat = (adapterId: string, name = "chat") => `telegram:${adapterId}:${name}`
+  const row = (id: string) => getDb().outboundQueue.get(id)
+  const network = { code: "network", message: "socket closed", retryable: true } as const
+
+  it("B04: waits for a connection that is still starting before it judges its stale send", async () => {
+    await seedInstance("slow")
+    const job = await enqueue("slow", chat("slow"), "k_slow")
+    await markSending(job.id, Date.now() - 6 * 60_000)
+    const adapters = new Map<string, PlatformAdapter>()
+    const starting = new Set(["slow"])
+    const runner = createRunner(adapters, { deferAdapter: (id) => starting.has(id) })
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 60))
+      expect((await row(job.id))?.status).toBe("sending")
+      const adapter = makeAdapter("slow", async () => ({ ok: true, platformMessageId: "pm" }))
+      adapters.set("slow", adapter)
+      starting.clear()
+      notifyOutboundEnqueued()
+      await waitForJobs((rows) => rows[0]?.status === "sent")
+      expect(adapter.send).toHaveBeenCalledTimes(1)
+    } finally {
+      runner.stop()
+      await runner.promise
+    }
+  })
+
+  it("B04: does not send again what the platform no longer recognises as a repeat", async () => {
+    await seedInstance("old", { type: "lark" })
+    const job = await enqueue("old", "lark:old:chat", "k_old")
+    await markSending(job.id, Date.now() - 2 * 3_600_000)
+    const adapter = makeAdapter("old", async () => ({ ok: true }))
+    adapter.meta.type = "lark"
+    await runOnce(new Map([["old", adapter]]))
+    expect((await row(job.id))?.status).toBe("delivery_unknown")
+
+    // The same for a retry that was held up past that time.
+    const held = await enqueue("old", "lark:old:other", "k_held")
+    await getDb().outboundQueue.update(held.id, {
+      status: "failed",
+      unconfirmedSince: Date.now() - 2 * 3_600_000,
+    })
+    await runOnce(new Map([["old", adapter]]))
+    expect((await row(held.id))?.status).toBe("delivery_unknown")
+    expect(adapter.send).not.toHaveBeenCalled()
+  })
+
+  it("B05: a stop that comes while the files are read keeps the message here", async () => {
+    await seedInstance("files")
+    const job = await enqueue("files", chat("files"), "k_files")
+    const adapter = makeAdapter("files", async () => ({ ok: true }))
+    const read = gate<Awaited<ReturnType<typeof resolveOutboundAssetSegments>>>()
+    jest.mocked(resolveOutboundAssetSegments).mockReturnValueOnce(read.promise)
+    const runner = createRunner(new Map([["files", adapter]]))
+    await waitForJobs((rows) => rows[0]?.status === "sending")
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    runner.stop()
+    read.resolve({ ok: true, request: job.request })
+    await runner.promise
+    expect(adapter.send).not.toHaveBeenCalled()
+    expect(await row(job.id)).toMatchObject({
+      status: "failed",
+      attempts: 0,
+      lastErrorCode: "runner_stopped",
+    })
+  })
+
+  it("B07: a check that fails on this device is tried again, not left for a person to confirm", async () => {
+    await seedInstance("local")
+    const job = await enqueue("local", chat("local"), "k_local")
+    const adapter = makeAdapter("local", async () => ({ ok: true }), "reconciliation_required")
+    let failures = 1
+    const ownsAdapter = jest.fn(async () => {
+      if (failures-- > 0) throw new Error("disk")
+      return true
+    })
+    const errors = jest.spyOn(console, "error").mockImplementation(() => undefined)
+    const runner = createRunner(new Map([["local", adapter]]), { ownsAdapter, jitter: () => 0 })
+    try {
+      await waitForJobs((rows) => rows[0]?.lastErrorCode === "local_check_failed")
+      expect(await row(job.id)).toMatchObject({ status: "failed", attempts: 1 })
+      expect(getAdapterRuntimeStateSnapshot("local")?.breaker.eventCount).toBe(0)
+      await getDb().outboundQueue.update(job.id, { nextAttemptAt: Date.now() })
+      notifyOutboundEnqueued()
+      await waitForJobs((rows) => rows[0]?.status === "sent")
+      expect(adapter.send).toHaveBeenCalledTimes(1)
+    } finally {
+      runner.stop()
+      await runner.promise
+      errors.mockRestore()
+    }
+  })
+
+  it.each([
+    ["remote_idempotent", "failed"],
+    ["reconciliation_required", "delivery_unknown"],
+    [undefined, "delivery_unknown"],
+  ] as const)(
+    "B08: a lost connection ends the same whether thrown or returned (%s)",
+    async (capability, status) => {
+      for (const [name, send] of [
+        ["thrown", async () => Promise.reject(new Error("socket closed"))],
+        ["returned", async () => ({ ok: false, error: network })],
+      ] as const) {
+        const id = `b08-${name}`
+        await seedInstance(id)
+        const job = await enqueue(id, chat(id), `k_${name}`)
+        const adapter = makeAdapter(id, send)
+        Object.assign(adapter, {
+          runtimeCapabilities: capability && { ambiguousDelivery: capability },
+        })
+        await runOnce(new Map([[id, adapter]]))
+        const settled = await row(job.id)
+        expect(settled?.status).toBe(status)
+        expect(settled?.unconfirmedSince !== undefined).toBe(status === "failed")
+        expect(adapter.send).toHaveBeenCalledTimes(1)
+      }
+    }
+  )
+
+  it("B08: an edit is repeated on any platform, for it says the same twice", async () => {
+    await seedInstance("editing")
+    const job = await enqueue("editing", chat("editing"), "k_edit")
+    await getDb().outboundQueue.update(job.id, {
+      request: { ...job.request, editTargetMessageId: "m1" },
+    })
+    const adapter = makeAdapter("editing", async () => ({ ok: true }), "reconciliation_required")
+    adapter.edit = jest.fn(async () => ({ ok: false, error: network }))
+    await runOnce(new Map([["editing", adapter]]))
+    expect((await row(job.id))?.status).toBe("failed")
+  })
+
+  it("B09: what follows a message in its chat waits for the bot that took it over", async () => {
+    await seedInstance("main", {
+      outboundTuning: { rateCapacity: 1, rateRefillPerSec: 0.01 },
+      balanceAdapterIds: ["spare"],
+    })
+    await seedInstance("spare")
+    const release = gate<void>()
+    const order: string[] = []
+    const send = async (request: OutboundJobRow["request"]) => {
+      order.push(request.metadata.idempotencyKey)
+      return { ok: true }
+    }
+    const main = makeAdapter("main", send)
+    const spare = makeAdapter("spare", async (request) => {
+      if (request.metadata.idempotencyKey.startsWith("second")) await release.promise
+      return send(request)
+    })
+    for (const key of ["first", "second", "third"]) await enqueue("main", chat("main"), key)
+    const runner = createRunner(
+      new Map([
+        ["main", main],
+        ["spare", spare],
+      ])
+    )
+    try {
+      await waitForJobs((rows) =>
+        rows.some((r) => r.adapterId === "spare" && r.status === "sending")
+      )
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      expect(order).toEqual(["first"])
+      expect(
+        (await getDb().outboundQueue.toArray()).find((r) => r.idempotencyKey === "third")
+      ).toMatchObject({ status: "pending", attempts: 0 })
+      release.resolve()
+      await waitForJobs(() => order.length === 3)
+      expect(order).toEqual(["first", "second:lb:spare", "third:lb:spare"])
+    } finally {
+      runner.stop()
+      await runner.promise
+    }
+  })
+
+  it("B09: keeps the place over a restart", async () => {
+    await seedInstance("main")
+    await seedInstance("spare")
+    const carried = await enqueue("spare", chat("spare"), "second")
+    await getDb().outboundQueue.update(carried.id, {
+      reroutedFrom: { conversationKey: chat("main"), orderSeq: 2 },
+      nextAttemptAt: Date.now() + 60_000,
+    })
+    const third = await enqueue("main", chat("main"), "third")
+    const main = makeAdapter("main", async () => ({ ok: true }))
+    const runner = createRunner(new Map([["main", main]]))
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      expect(main.send).not.toHaveBeenCalled()
+      await deleteOutboundJob(carried.id)
+      notifyOutboundEnqueued()
+      await waitForJobs((rows) => rows.some((r) => r.id === third.id && r.status === "sent"))
+    } finally {
+      runner.stop()
+      await runner.promise
+    }
+  })
+
+  it.each(["starting", "gone", "elsewhere"])(
+    "B10: keeps a message whose spare bot is %s",
+    async (state) => {
+      await seedInstance("main", {
+        outboundTuning: { rateCapacity: 1, rateRefillPerSec: 0.01 },
+        balanceAdapterIds: ["spare"],
+      })
+      await seedInstance("spare")
+      const adapters = new Map([["main", makeAdapter("main", async () => ({ ok: true }))]])
+      const spare = makeAdapter("spare", async () => ({ ok: true }))
+      if (state !== "gone") adapters.set("spare", spare)
+      await enqueue("main", chat("main"), "first")
+      const second = await enqueue("main", chat("main", "other"), "second")
+      const runner = createRunner(adapters, {
+        deferAdapter: (id) => state === "starting" && id === "spare",
+        ownsAdapter: (id) => !(state === "elsewhere" && id === "spare"),
+      })
+      try {
+        await waitForJobs((rows) => rows.some((r) => r.lastErrorCode === "rate_limited"))
+        expect(await getDb().outboundQueue.count()).toBe(2)
+        const waiting = (await getDb().outboundQueue.toArray()).find((r) => r.status !== "sent")
+        expect(waiting).toMatchObject({ status: "failed", attempts: 0 })
+        expect(waiting?.reroutedToJobId).toBeUndefined()
+        expect(second.id).toBeDefined()
+        expect(spare.send).not.toHaveBeenCalled()
+      } finally {
+        runner.stop()
+        await runner.promise
+      }
+    }
+  )
+
+  it("B11: plugins rewrite a message once, however often it is held up", async () => {
+    await seedInstance("plug", { outboundTuning: { rateCapacity: 1, rateRefillPerSec: 0.01 } })
+    const asked: string[] = []
+    const shout = async (
+      _event: string,
+      { segments, idempotencyKey }: { segments: { text?: string }[]; idempotencyKey: string }
+    ) => {
+      asked.push(idempotencyKey)
+      return { action: "transform", segments: segments.map((s) => ({ ...s, text: `${s.text}!` })) }
+    }
+    mockConnectorDecision.mockImplementation(shout as never)
+    const sent: unknown[] = []
+    const send = async ({ segments }: OutboundJobRow["request"]) => {
+      sent.push(segments[0])
+      return { ok: true }
+    }
+    await enqueue("plug", chat("plug", "a"), "k_first")
+    const adapters = new Map([["plug", makeAdapter("plug", send)]])
+    const runner = createRunner(adapters)
+    await waitForJobs((rows) => rows[0]?.status === "sent")
+    const job = await enqueue("plug", chat("plug", "b"), "k_loud")
+    const limited = async () =>
+      waitForJobs((rows) =>
+        rows.some((r) => r.id === job.id && r.status === "failed" && r.nextAttemptAt > Date.now())
+      )
+    await limited()
+    await getDb().outboundQueue.update(job.id, { nextAttemptAt: Date.now() })
+    notifyOutboundEnqueued()
+    await limited()
+    runner.stop()
+    await runner.promise
+
+    // A runner of its own, with room to send.
+    await getDb().outboundQueue.update(job.id, { nextAttemptAt: Date.now() })
+    await runOnce(adapters)
+    // Sent again by a person, it is still the message the plugin made.
+    await getDb().outboundQueue.update(job.id, {
+      status: "deadlettered",
+      platformMessageId: undefined,
+    })
+    await retryOutboundJob(job.id, "deadlettered")
+    await runOnce(adapters)
+    const loud = expect.objectContaining({ text: "hello!" })
+    expect(sent).toEqual([loud, loud, loud])
+    expect(asked).toEqual(["k_first", "k_loud"])
+  })
+
+  it("D09: a send that waited for a slot heeds the pause its neighbours were given", async () => {
+    await seedInstance("busy", { outboundTuning: { rateCapacity: 100, rateRefillPerSec: 100 } })
+    const release = gate<void>()
+    const send = jest.fn(async () => {
+      await release.promise
+      return {
+        ok: false,
+        error: { code: "rate_limited", message: "429", retryable: true, retryAfterMs: 60_000 },
+      } as const
+    })
+    for (let i = 0; i <= MAX_ACTIVE_PLATFORM_SENDS; i++)
+      await enqueue("busy", chat("busy", `c${i}`), `k_${i}`)
+    const runner = createRunner(new Map([["busy", makeAdapter("busy", send)]]))
+    try {
+      await waitForJobs(
+        (rows) =>
+          send.mock.calls.length === MAX_ACTIVE_PLATFORM_SENDS &&
+          rows.every((r) => r.status === "sending")
+      )
+      release.resolve()
+      const rows = await waitForJobs((all) => all.every((r) => r.status === "failed"))
+      expect(send).toHaveBeenCalledTimes(MAX_ACTIVE_PLATFORM_SENDS)
+      const last = rows.filter((r) => r.attempts === 0)
+      expect(last).toHaveLength(1)
+      expect(last[0]).toMatchObject({ lastErrorCode: "rate_limited" })
+      expect(last[0].nextAttemptAt).toBeGreaterThan(Date.now() + 50_000)
+    } finally {
+      runner.stop()
+      await runner.promise
+    }
+  })
+
+  it("D10: stops in bounded time and lets the late answer settle its own send", async () => {
+    await seedInstance("deaf")
+    const job = await enqueue("deaf", chat("deaf"), "k_deaf")
+    const answer = gate<OutboundResult>()
+    const stop = new AbortController()
+    const send = jest.fn(() => answer.promise)
+    const runner = startOutboundRunner({
+      adapters: new Map([["deaf", makeAdapter("deaf", send)]]),
+      signal: stop.signal,
+      settings: () => ({ agentPermissions: { outboundAuthorization: "shadow" } }),
+    })
+    await waitForJobs(() => send.mock.calls.length === 1)
+    jest.useFakeTimers({ doNotFake: ["setImmediate", "queueMicrotask", "nextTick", "Date"] })
+    try {
+      let stopped = false
+      void runner.then(() => (stopped = true))
+      stop.abort()
+      await new Promise((resolve) => setImmediate(resolve))
+      await jest.advanceTimersByTimeAsync(SHUTDOWN_HANDOFF_MS - 1)
+      expect(stopped).toBe(false)
+      await jest.advanceTimersByTimeAsync(1)
+      expect(stopped).toBe(true)
+    } finally {
+      jest.useRealTimers()
+    }
+    expect((await row(job.id))?.status).toBe("sending")
+    answer.resolve({ ok: true, platformMessageId: "late" })
+    await waitForJobs((rows) => rows[0]?.status === "sent")
+  })
+
+  it("D11: does not take the jobs of a connection that runs elsewhere again and again", async () => {
+    await seedInstance("away")
+    await enqueue("away", chat("away"), "k_away")
+    const adapter = makeAdapter("away", async () => ({ ok: true }))
+    let mine = false
+    const ownsAdapter = jest.fn(() => mine)
+    const runner = createRunner(new Map([["away", adapter]]), { ownsAdapter })
+    try {
+      await waitForJobs((rows) => rows[0]?.lastErrorCode === "not_owned")
+      await new Promise((resolve) => setTimeout(resolve, 150))
+      expect(ownsAdapter).toHaveBeenCalledTimes(1)
+      mine = true
+      notifyOutboundEnqueued()
+      await waitForJobs((rows) => rows[0]?.status === "sent")
+      expect(adapter.send).toHaveBeenCalledTimes(1)
+    } finally {
+      runner.stop()
+      await runner.promise
+    }
   })
 })
 

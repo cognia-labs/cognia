@@ -35,6 +35,7 @@ import { resolveRouteLane } from "@/lib/chat/turn-route/resolve"
 import { snapshotRouteContext } from "@/lib/chat/turn-route/snapshot"
 import { type TurnRoute } from "@/lib/chat/turn-route/types"
 import { resolveWebAccess } from "@/lib/chat/web-access"
+import { OutboundQueueFullError } from "@/lib/db/outbound-jobs"
 import { isChatTurnQueued } from "@/lib/execution/chat-lease"
 import {
   UnsupportedPlatformAttachmentsError,
@@ -561,7 +562,7 @@ export async function runComposerTurn(
                 ? tPlatformName(error.platform)
                 : error.platform,
             })
-          : tPlatform("sendFailed")
+          : tPlatform(error instanceof OutboundQueueFullError ? "queueFull" : "sendFailed")
       )
       return false
     }

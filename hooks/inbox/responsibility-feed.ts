@@ -34,6 +34,7 @@ import { getRuntimeSnapshot, subscribeRuntimeSnapshot } from "@/lib/runtime/runt
 import { collectPages, isPage, type Page } from "@/lib/tauri/companion-paging"
 import { onTransportChange, transport } from "@/lib/tauri/transport-instance"
 import { subscribeActiveRemoteTransport } from "@/lib/tauri/transport-routing"
+import { listAwaitingDeliveryVerdict } from "@/lib/db/outbound-jobs"
 import { listHostHumanInputRequests } from "@/lib/db/workflow-human-input"
 import {
   listPendingApprovals,
@@ -65,6 +66,8 @@ export type ResponsibilitySource =
   | "goals"
   | "tasks"
   | "recoveries"
+  /** Messages this device sent without learning whether they arrived. */
+  | "unknownDeliveries"
   | "suggestions"
   /** What this device itself asks: chats, squads and runs. */
   | "attention"
@@ -103,6 +106,7 @@ const NO_COUNTS: Readonly<Record<ResponsibilityKind, number>> = Object.freeze({
   hitl_approval: 0,
   sla_overdue: 0,
   blocked_commitment: 0,
+  delivery_unknown: 0,
   radar_suggestion: 0,
 })
 
@@ -379,6 +383,9 @@ class ResponsibilityFeed {
         ).map(toInboundRecoveryJob),
       (rows) => this.settle("recoveries", rows)
     )
+    this.query("unknownDeliveries", listAwaitingDeliveryVerdict, (rows) =>
+      this.settle("unknownDeliveries", rows)
+    )
     this.query("suggestions", listOpenRadarSuggestions, (rows) => {
       if (!rows) return this.settle("suggestions", null)
       this.suggestions = rows
@@ -502,6 +509,7 @@ class ResponsibilityFeed {
       goals: reads.goals?.rows,
       tasks: reads.tasks?.rows,
       recoveries: reads.recoveries?.rows,
+      unknownDeliveries: reads.unknownDeliveries?.rows,
       suggestions: reads.suggestions?.rows,
       attention: getAttentionSnapshot(),
       approvals: reads.approvals?.rows,
@@ -515,7 +523,15 @@ class ResponsibilityFeed {
     const local: ReadSource[] = ["drafts", "conversations", "goals"]
     return this.remote
       ? [...local, ...HOST_SOURCE_IDS]
-      : [...local, "tasks", "recoveries", "suggestions", "workflowApprovals", "workflowForms"]
+      : [
+          ...local,
+          "tasks",
+          "recoveries",
+          "unknownDeliveries",
+          "suggestions",
+          "workflowApprovals",
+          "workflowForms",
+        ]
   }
 
   private rebuild(): void {
@@ -540,7 +556,9 @@ class ResponsibilityFeed {
     this.readTitlesOf([
       ...(inputs.drafts ?? []),
       ...(inputs.conversations ?? []),
-      ...(inputs.recoveries ?? []).map(({ conversationKey }) => ({ conversationKey })),
+      ...[...(inputs.recoveries ?? []), ...(inputs.unknownDeliveries ?? [])].map(
+        ({ conversationKey }) => ({ conversationKey })
+      ),
     ])
     clearTimeout(this.timer)
     const deadline = nextDeadline(inputs, this.nextDueAt)

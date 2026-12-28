@@ -2,5 +2,6 @@
   "destination": "Send to {platform} · {destination}",
   "reviewDrafts": "Review drafts ({count})",
   "sendFailed": "Could not send the message. Your input and attachments have been kept.",
-  "attachmentsUnsupported": "{platform} cannot upload these attachments through this connection. Remove them to send text; your draft has been kept."
+  "attachmentsUnsupported": "{platform} cannot upload these attachments through this connection. Remove them to send text; your draft has been kept.",
+  "queueFull": "Not sent: this connection already has too many messages waiting. Your input and attachments have been kept."
 }

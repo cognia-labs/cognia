@@ -74,7 +74,6 @@ import {
   markSending,
   markSent,
   markAwaitingDeliveryReceipt,
-  deferUnclaimed,
   holdOutboundForAuthorization,
   markFailed,
   markDeliveryUnknown,
@@ -82,10 +81,16 @@ import {
   OutboundSourceChangedError,
   unclaimSending,
   recoverStaleSendingJobs,
+  recordNotFoundOnPlatform,
+  resolveUnknownDelivery,
+  listAwaitingDeliveryVerdict,
   reconcileOutboundJobExecutions,
   findDeliveredByIdempotencyKey,
   findNextActiveOutboundSibling,
+  isActiveOutboundRow,
   isOutboundTerminal,
+  listActiveReroutes,
+  recordOutboundHookRan,
   OUTBOUND_DUE_BATCH_SIZE,
   updateOutboundAuthorization,
 } from "@/lib/db/outbound-jobs"
@@ -104,7 +109,6 @@ import type {
   AdapterInstanceRow,
   ConversationOverrideRow,
   OutboundJobRow,
-  OutboundTuningConfig,
 } from "@/lib/db/connector-types"
 import { readForResolution, wakeSnoozedConversations } from "@/lib/db/conversation-overrides"
 import { appendAudit } from "./audit"
@@ -124,7 +128,9 @@ import {
   type CircuitBreaker,
 } from "@cognia/plugin-contract/lib/connectors/circuit-breaker"
 import { createTokenBucket, type TokenBucket } from "./rate-limit"
+import { sanitizeOutboundTuning } from "./outbound-tuning"
 import { recordDeliveredMessage } from "./delivered-messages"
+import { askPlatform, canAskPlatform } from "./unknown-delivery"
 import { prepareDraftRow } from "@/lib/db/connector-drafts"
 import {
   CONVERSATION_TAKEN_OVER,
@@ -156,6 +162,13 @@ const IDEMPOTENCY_LRU_CAP = 1_000
  * defer loop from re-visiting each muted job every minute.
  */
 const MUTED_DEFER_MS = 5 * 60_000
+/** How often a connection this runner does not own is asked about again, short of a wake. */
+const NOT_OWNED_RECHECK_MS = 60_000
+/**
+ * How long a stopping runner waits for its sends. One that takes longer keeps
+ * its claim: its own late answer settles it, or the next runner's recovery does.
+ */
+export const SHUTDOWN_HANDOFF_MS = 10_000
 /** Throttle for drain-pass error audits — one audit row per minute at most. */
 const DRAIN_ERROR_AUDIT_THROTTLE_MS = 60_000
 /** Pseudo adapter id for runner-level (not adapter-attributable) audit rows. */
@@ -167,55 +180,14 @@ const RUNNER_AUDIT_ADAPTER_ID = "__outbound_runner__"
  * missed — it is NOT a poll interval. Overridable via `pollIntervalMs`.
  */
 const DEFAULT_IDLE_CAP_MS = 60_000
+
+/** How long after a send its platform is asked about it; by then the message shows, if it arrived. */
+const PLATFORM_ASK_DELAY_MS = 15_000
+/** Between two rounds of asking, and how many rounds a silent platform gets per message. */
+const PLATFORM_ASK_INTERVAL_MS = 5 * 60_000
+const PLATFORM_ASKS_MAX = 5
 export const MAX_ACTIVE_PLATFORM_SENDS = 16
 export const STALE_RECOVERY_INTERVAL_MS = 5 * 60_000
-
-// ── Per-bot outbound tuning ──────────────────────────────────────────────────
-
-/**
- * Runner defaults for the per-adapter token bucket + circuit breaker. Any
- * knob an operator leaves unset on `AdapterInstanceRow.outboundTuning`
- * falls back to these values (they match the pre-tuning hardcoded ones, so
- * rows without tuning behave exactly as before).
- */
-export const DEFAULT_OUTBOUND_TUNING: Required<OutboundTuningConfig> = {
-  rateCapacity: 20,
-  rateRefillPerSec: 5,
-  breakerWindowMs: 30_000,
-  breakerMinEvents: 5,
-  breakerFailureThresholdPct: 50,
-  breakerCooldownMs: 30_000,
-}
-
-/**
- * Fold an operator-supplied tuning block over the defaults, rejecting
- * non-finite / out-of-range knobs individually (a bad knob degrades to its
- * default rather than poisoning the whole block). Exported for the settings
- * UI so form placeholders and the runner agree on the effective values.
- */
-export function sanitizeOutboundTuning(
-  tuning: OutboundTuningConfig | undefined
-): Required<OutboundTuningConfig> {
-  const pick = (value: number | undefined, fallback: number, opts?: { max?: number }): number => {
-    if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return fallback
-    if (opts?.max !== undefined && value > opts.max) return fallback
-    return value
-  }
-  return {
-    rateCapacity: pick(tuning?.rateCapacity, DEFAULT_OUTBOUND_TUNING.rateCapacity),
-    rateRefillPerSec: pick(tuning?.rateRefillPerSec, DEFAULT_OUTBOUND_TUNING.rateRefillPerSec),
-    breakerWindowMs: pick(tuning?.breakerWindowMs, DEFAULT_OUTBOUND_TUNING.breakerWindowMs),
-    breakerMinEvents: Math.round(
-      pick(tuning?.breakerMinEvents, DEFAULT_OUTBOUND_TUNING.breakerMinEvents)
-    ),
-    breakerFailureThresholdPct: pick(
-      tuning?.breakerFailureThresholdPct,
-      DEFAULT_OUTBOUND_TUNING.breakerFailureThresholdPct,
-      { max: 100 }
-    ),
-    breakerCooldownMs: pick(tuning?.breakerCooldownMs, DEFAULT_OUTBOUND_TUNING.breakerCooldownMs),
-  }
-}
 
 // ── LRU map (insertion-order, capped) ────────────────────────────────────────
 
@@ -385,6 +357,27 @@ export interface OutboundRunnerOptions {
     laneCount: number
     dueBatchSize: number
   }) => void
+}
+
+/** How far one pass over a job got, for the error that ends it. */
+interface DeliveryPass {
+  attempts: number
+  /** The claim this pass holds on the row. */
+  claimedAt?: number
+  /** When the request was handed to the platform. */
+  wireStartedAt?: number
+}
+
+/** How long the platform takes the same message only once; 0 when it never does. */
+function dedupeWindow(
+  adapter: PlatformAdapter | undefined,
+  request: OutboundJobRow["request"]
+): number {
+  if (!adapter || request.metadata.larkEphemeral !== undefined) return 0
+  // Editing a message to the same content twice changes nothing.
+  if (request.editTargetMessageId && typeof adapter.edit === "function") return Infinity
+  if (adapter.runtimeCapabilities?.ambiguousDelivery !== "remote_idempotent") return 0
+  return connectorVendor(adapter.meta.type)?.dedupeWindowMs ?? Infinity
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -578,6 +571,33 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
   // -Infinity ⇒ the first error always audits, whatever the injected clock.
   let lastDrainErrorAuditAt = -Infinity
   let nextStaleRecoveryAt = -Infinity
+  /** When the platforms are next asked about messages nobody knows the fate of. */
+  let nextPlatformAskAt = -Infinity
+  let askingPlatforms = false
+  /** Times each such message was asked about without an answer; a restart asks again. */
+  const unansweredAsks = new Map<string, number>()
+  // Connections another Host runs, until they are asked about again.
+  const notOwnedUntil = new Map<string, number>()
+  const adapterHeld = (adapterId: string): boolean =>
+    opts.deferAdapter?.(adapterId) === true || (notOwnedUntil.get(adapterId) ?? 0) > clock()
+  // Chats a sibling bot took a message of, by the jobs that carry it now. What
+  // follows there waits for them, so the chat reads in the order it was written.
+  const reroutedLanes = new Map<string, Set<string>>()
+  const holdLaneFor = (conversationKey: string, jobId: string): void => {
+    const jobs = reroutedLanes.get(conversationKey) ?? new Set()
+    reroutedLanes.set(conversationKey, jobs.add(jobId))
+  }
+  const releaseSettledReroutes = async (): Promise<void> => {
+    for (const [conversationKey, jobs] of reroutedLanes) {
+      const ids = [...jobs]
+      const rows = await getDb().outboundQueue.bulkGet(ids)
+      ids.forEach((id, index) => {
+        const row = rows[index]
+        if (!row || !isActiveOutboundRow(row)) jobs.delete(id)
+      })
+      if (jobs.size === 0) reroutedLanes.delete(conversationKey)
+    }
+  }
 
   function getAdapterState(adapterId: string, row?: AdapterInstanceRow): AdapterState {
     const tuning = sanitizeOutboundTuning(row?.outboundTuning)
@@ -625,6 +645,8 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
       }),
       tuningFingerprint: fingerprint,
       reauthRecorded: existing?.reauthRecorded ?? false,
+      // The platform asked for the pause; changing our own limits does not end it.
+      retryAfterUntil: existing?.retryAfterUntil,
     }
     adapterState.set(adapterId, state)
     return state
@@ -657,6 +679,8 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
    *     qualifies when its breaker can pass AND its bucket still has send
    *     capacity (an untracked sibling counts as fresh = full bucket).
    *
+   * Either way the sibling has to be up and this Host's to run.
+   *
    * Returns true when handled (rerouted or held by authorization), false
    * when no sibling qualifies and the caller should defer normally.
    *
@@ -674,8 +698,15 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
     /** The `claimedAt` of the `sending` claim this runner already holds on `job`. */
     claimedAt?: number
   ): Promise<boolean> {
-    // A personal grant names the original adapter and conversation exactly.
-    if (job.personalDisclosureReceiptId || job.deliveredParts?.length) return false
+    // A personal grant names the original adapter and conversation exactly. What
+    // the chat may show already, in part or whole, would show twice through
+    // another bot: its platform cannot tell that the two are one message.
+    if (
+      job.personalDisclosureReceiptId ||
+      job.deliveredParts?.length ||
+      job.unconfirmedSince !== undefined
+    )
+      return false
     const candidates =
       (mechanism === "failover" ? fromRow.failoverAdapterIds : fromRow.balanceAdapterIds) ?? []
     if (candidates.length === 0) return false
@@ -703,6 +734,10 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
       }
       if (!targetRow || !targetRow.enabled || targetRow.muted === true) continue
       if (targetRow.type !== fromRow.type) continue
+      // Its settings do not say that it runs. Handed to a bot that is still
+      // starting, or gone, the message would end there and take its retries along.
+      if (adapterHeld(targetId) || !opts.adapters.get(targetId)) continue
+      if (opts.ownsAdapter && !(await opts.ownsAdapter(targetId))) continue
       // Skip a sibling whose own breaker is already open in this runner.
       const knownState = adapterState.get(targetId)
       if (knownState && !knownState.breaker.canPass()) continue
@@ -713,6 +748,15 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
       if (mechanism === "balanced" && knownState && knownState.bucket.snapshot().available < 1) {
         continue
       }
+      const newConversationKey = buildConversationKey(
+        persistedAddress?.platform ?? parsedKey!.platform,
+        targetId,
+        persistedAddress?.containerId ?? parsedKey!.remoteChatId,
+        persistedAddress?.topicId ?? parsedKey?.threadId
+      )
+      // A lane that itself waits for a rerouted message: two of them could wait
+      // for each other for good.
+      if (reroutedLanes.has(newConversationKey)) continue
 
       // A sibling is ready to take this work. Own the original first: another
       // runner may be sending it, and copying it now would send it twice.
@@ -722,9 +766,11 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
         if (!(await markSending(job.id, now))) return true
         claimStamp = now
       }
+      const heldSince = claimStamp
       const releaseClaim = () =>
         unclaimSending(
           job.id,
+          heldSince,
           mechanism === "failover" ? "circuit_open" : "rate_limited",
           "Reroute refused; the original is retried",
           now + 1_000
@@ -733,7 +779,7 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
       // enforce/unplanned provenance from the reroute wrapper and escape the
       // legacy recheck. A held job is handled, so callers must not defer/revive it.
       try {
-        if (!(await authorizeJob(job, request, true))) return true
+        if (!(await authorizeJob(job, request, heldSince))) return true
       } catch (error) {
         // A failed receipt or draft write rolled its own transaction back; the
         // claim must not outlive it, or the unsent job reads as in flight.
@@ -756,17 +802,11 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
         const code = cardLifecycle.pendingCardSettlement
           ? "card_settled_before_send"
           : "card_expired_before_send"
-        await markDeadlettered(job.id, code, "Card expired or settled before reroute")
+        await markDeadlettered(job.id, code, "Card expired or settled before reroute", heldSince)
         return true
       }
 
       const keySuffix = mechanism === "failover" ? "fo" : "lb"
-      const newConversationKey = buildConversationKey(
-        persistedAddress?.platform ?? parsedKey!.platform,
-        targetId,
-        persistedAddress?.containerId ?? parsedKey!.remoteChatId,
-        persistedAddress?.topicId ?? parsedKey?.threadId
-      )
       const reroutedRef = { ...job.request.conversationRef, adapterId: targetId }
       const reroutedTarget = job.request.deliveryTarget
         ? {
@@ -800,6 +840,7 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
             conversationKey: newConversationKey,
             request: {
               ...job.request,
+              segments: request.segments,
               conversationRef: reroutedRef,
               ...(reroutedTarget ? { deliveryTarget: reroutedTarget } : {}),
               metadata: {
@@ -830,7 +871,7 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
           {
             reroute: {
               oldJobId: job.id,
-              claimedAt: claimStamp,
+              claimedAt: heldSince,
               mechanism,
               message: `${mechanism === "failover" ? "Failed over" : "Balanced"} to ${targetId} (${reasonText})`,
             },
@@ -847,6 +888,7 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
         if (error instanceof ConnectorDeliveryDeniedError) return true
         throw error
       }
+      holdLaneFor(job.conversationKey, newJob.id)
       await appendAudit({
         adapterId: job.adapterId,
         kind: mechanism === "failover" ? "delivery.failover" : "delivery.balanced",
@@ -874,8 +916,8 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
   async function authorizeJob(
     job: OutboundJobRow,
     request: OutboundJobRow["request"],
-    /** This runner holds the job's `sending` claim (a reroute between claim and send). */
-    claimed = false
+    /** The `sending` claim this runner holds on the job (a reroute between claim and send). */
+    claimedAt?: number
   ): Promise<boolean> {
     if (job.source === "manual" || job.source === "draft-approved") return true
     const previous = job.authorizationProvenance
@@ -1002,7 +1044,7 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
         provenance,
         decision.authorizedBy,
         decision.receipt ? await toDeliveryReceiptRow(decision.receipt) : undefined,
-        { claimed }
+        { claimedAt }
       )
       if (updated) {
         job.authorizationProvenance = provenance
@@ -1022,7 +1064,8 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
         await markDeadlettered(
           job.id,
           "personal_withheld",
-          "Personal content cannot enter a Host draft"
+          "Personal content cannot enter a Host draft",
+          claimedAt
         )
         await sendPersonalDeliveryNotice(
           opts.adapters.get(job.adapterId),
@@ -1054,7 +1097,7 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
         ? `Delivery held as draft ${draft.id} for a person to approve`
         : `Delivery authorization denied: ${decision.action === "deny" ? decision.reason : "unapproved"}`,
       ...(draft ? { draft } : {}),
-      claimed,
+      claimedAt,
     })
     if (!held) return false
     // There is no send to pair with these observer writes, just as in the
@@ -1102,7 +1145,7 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
   async function keepAiReplyAsDraft(
     job: OutboundJobRow,
     request: OutboundJobRow["request"],
-    claimed: boolean
+    claimedAt?: number
   ): Promise<void> {
     const { conversationKey, sessionId } = job.aiReply!
     if (job.deliveredParts?.length) {
@@ -1111,7 +1154,7 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
       const held = await holdOutboundForAuthorization(job.id, {
         errorCode: reason,
         message,
-        claimed,
+        claimedAt,
       })
       if (held)
         await appendAudit({
@@ -1153,7 +1196,7 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
         ? `A person took over; the reply is kept as draft ${draft.id}`
         : "Personal content cannot enter a Host draft",
       ...(draft ? { draft } : {}),
-      claimed,
+      claimedAt,
     })
     if (!held) return
     if (request.metadata.streamKey)
@@ -1301,10 +1344,14 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
   const offHoldOf = (row: AdapterInstanceRow, job: OutboundJobRow): OffPeriodHold | undefined =>
     isOwnedElsewhere(row.owner) ? undefined : offPeriodHold(row, queuedAt(job))
 
-  async function leaveUnsentWhileOff(job: OutboundJobRow, hold: OffPeriodHold): Promise<void> {
+  async function leaveUnsentWhileOff(
+    job: OutboundJobRow,
+    hold: OffPeriodHold,
+    claimedAt?: number
+  ): Promise<void> {
     const reason = hold === "record" ? KEPT_AS_RECORD_ERROR : CONNECTION_OFF_ERROR
     const message = hold === "record" ? "The connection was off" : "The connection is off"
-    await markDeadlettered(job.id, reason, message)
+    if (!(await markDeadlettered(job.id, reason, message, claimedAt))) return
     await appendAudit({
       adapterId: job.adapterId,
       kind: "delivery.deadlettered",
@@ -1323,6 +1370,56 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
     overrideCache?: Map<string, ConversationOverrideRow | null>,
     onEnteredWire?: () => void
   ): Promise<void> {
+    const pass: DeliveryPass = { attempts: 0 }
+    try {
+      await deliverJob(jobId, adapterId, pass, adapterCache, overrideCache, onEnteredWire)
+    } catch (err) {
+      // Once the platform had the request, only it knows the outcome. The claim
+      // stays, for the recovery of stale claims to judge.
+      if (pass.wireStartedAt !== undefined) throw err
+      if (opts.signal.aborted) {
+        if (pass.claimedAt !== undefined)
+          await unclaimSending(
+            jobId,
+            pass.claimedAt,
+            "runner_stopped",
+            "Outbound runner stopped before send",
+            clock()
+          )
+        return
+      }
+      // Nothing left this device, so nothing has to be reconciled: try again.
+      const message = err instanceof Error ? err.message : String(err)
+      console.error("[outbound-runner] a check before the send failed:", err)
+      const retryAt =
+        clock() +
+        computeBackoffDelay(pass.attempts, {
+          baseDelayMs: BASE_BACKOFF_MS,
+          maxDelayMs: MAX_BACKOFF_MS,
+          jitter: { kind: "absolute", amountMs: jitter },
+        })
+      if (!(await markFailed(jobId, "local_check_failed", message, retryAt, pass.claimedAt))) return
+      const job = await getDb().outboundQueue.get(jobId)
+      await appendAudit({
+        adapterId,
+        kind: "delivery.error",
+        at: clock(),
+        conversationKey: job?.conversationKey,
+        idempotencyKey: job?.idempotencyKey,
+        reason: "local_check_failed",
+        message,
+      })
+    }
+  }
+
+  async function deliverJob(
+    jobId: string,
+    adapterId: string,
+    pass: DeliveryPass,
+    adapterCache?: Map<string, AdapterInstanceRow | undefined>,
+    overrideCache?: Map<string, ConversationOverrideRow | null>,
+    onEnteredWire?: () => void
+  ): Promise<void> {
     if (opts.signal.aborted) return
     const now = clock()
 
@@ -1332,6 +1429,7 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
     if (opts.signal.aborted) return
     if (!job) return // already processed or deleted
     if (job.status !== "pending" && job.status !== "failed") return
+    pass.attempts = job.attempts
 
     if (job.notificationOperationKey) {
       const live = await verifyNotificationJobLive(job, now)
@@ -1430,7 +1528,7 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
     // not when the job is next due. Asked again right before the wire; a read
     // that fails here is left to that check.
     if (!(await aiReplyAllowed(job).catch(() => true))) {
-      await keepAiReplyAsDraft(job, request, false)
+      await keepAiReplyAsDraft(job, request)
       return
     }
 
@@ -1577,12 +1675,13 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
     }
 
     // ── Plugin onConnectorOutbound (observe + veto + transform) ───────────
-    // Fires once per job (first attempt only) so a retry reuses the persisted
-    // transform without re-dispatching. A `block` drops the job entirely; a
+    // Fires once per job, whatever holds the send up afterwards: a rewrite made
+    // of a rewrite is a different message. A `block` drops the job entirely; a
     // `transform` rewrites the segments AFTER passing the fail-closed PII gate
     // (a leaking rewrite is rejected, the original kept). Plugin errors never
     // break delivery.
-    if (job.attempts === 0 && !job.personalDisclosureReceiptId) {
+    if (!job.outboundHookRan && !job.personalDisclosureReceiptId) {
+      let transformed = false
       try {
         let platform = ""
         try {
@@ -1625,7 +1724,7 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
               segments,
               request.metadata.provenance
             )
-            await getDb().outboundQueue.update(job.id, { request })
+            transformed = true
             await appendAudit({
               adapterId,
               kind: "plugin.outbound_transformed",
@@ -1648,11 +1747,20 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
         if (err instanceof RunnerAbortedError || opts.signal.aborted) return
         console.error("[outbound-runner] onConnectorOutbound dispatch failed", err)
       }
+      if (!(await recordOutboundHookRan(job.id, transformed ? request : undefined))) return
+      job.outboundHookRan = true
+    }
+
+    /** When the open breaker lets a send through again, spread out over the backlog. */
+    const breakerReopensAt = (): number => {
+      const cooldownMs = sanitizeOutboundTuning(adapterRow?.outboundTuning).breakerCooldownMs
+      const { openedAt } = getAdapterState(adapterId).breaker.snapshot()
+      return Math.max(clock() + 1_000, (openedAt ?? clock()) + cooldownMs) + jitter()
     }
 
     // ── Circuit breaker ───────────────────────────────────────────────────
     if (adapterRuntime.retryAfterUntil && adapterRuntime.retryAfterUntil > now) {
-      await deferUnclaimed(
+      await markFailed(
         job.id,
         "rate_limited",
         "Provider Retry-After",
@@ -1680,9 +1788,7 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
       // `markFailed` leaves `attempts` untouched, so breaker deferrals
       // don't consume the max-attempts budget; jobs that genuinely exceed
       // it still dead-letter via the max-attempts gate below.
-      const cooldownMs = sanitizeOutboundTuning(adapterRow?.outboundTuning).breakerCooldownMs
-      const openedAt = breaker.snapshot().openedAt
-      const nextAt = Math.max(now + 1_000, (openedAt ?? now) + cooldownMs) + jitter()
+      const nextAt = breakerReopensAt()
       await markFailed(job.id, "circuit_open", "Circuit breaker is open — deferred", nextAt)
       await appendAudit({
         adapterId,
@@ -1743,11 +1849,9 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
       // `unclaimSending` refunds the attempt `markSending` charged — a
       // rate-limit deferral is not a delivery attempt.
       const nextAt = now + 1_000
-      if (claimed) await unclaimSending(job.id, "rate_limited", "Token bucket exhausted", nextAt)
-      // Unclaimed, another runner may hold the row by now: defer it only while
-      // it is still waiting, never by rewriting that runner's `sending` claim.
-      else if (!(await deferUnclaimed(job.id, "rate_limited", "Token bucket exhausted", nextAt)))
-        return
+      if (claimed)
+        await unclaimSending(job.id, now, "rate_limited", "Token bucket exhausted", nextAt)
+      else if (!(await markFailed(job.id, "rate_limited", "Token bucket exhausted", nextAt))) return
       await appendAudit({
         adapterId,
         kind: "rate_limit.tripped",
@@ -1781,10 +1885,8 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
     if (!claimed) {
       return
     }
-    if (opts.signal.aborted) {
-      await unclaimSending(job.id, "runner_stopped", "Outbound runner stopped before send", clock())
-      return
-    }
+    pass.claimedAt = now
+    if (opts.signal.aborted) throw new RunnerAbortedError()
 
     // A different lane may consume capacity while authorization is awaited.
     if (!bucket.tryAcquire()) {
@@ -1814,7 +1916,8 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
             baseDelayMs: BASE_BACKOFF_MS,
             maxDelayMs: MAX_BACKOFF_MS,
             jitter: { kind: "absolute", amountMs: jitter },
-          })
+          }),
+        now
       )
       await appendAudit({
         adapterId,
@@ -1833,13 +1936,33 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
       })
     }
 
+    /** The platform may have the message, and only a person or its own word can tell. */
+    const recordUnknown = async (message: string): Promise<void> => {
+      await markDeliveryUnknown(job.id, now, "delivery_unknown", message)
+      nextPlatformAskAt = Math.min(nextPlatformAskAt, clock() + PLATFORM_ASK_DELAY_MS)
+      await appendAudit({
+        adapterId,
+        kind: "delivery.error",
+        at: now,
+        conversationKey,
+        idempotencyKey,
+        reason: "delivery_unknown",
+        message,
+      })
+    }
+
     const adapter = opts.adapters.get(adapterId)
     if (!adapter && pendingPlacement.length > 0) {
       await deferPlacement(pendingPlacement[0]!, "unknown")
       return
     }
     if (!adapter) {
-      await markDeadlettered(job.id, "adapter_not_found", `Adapter ${adapterId} not registered`)
+      await markDeadlettered(
+        job.id,
+        "adapter_not_found",
+        `Adapter ${adapterId} not registered`,
+        now
+      )
       await appendAudit({
         adapterId,
         kind: "delivery.deadlettered",
@@ -1857,36 +1980,23 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
       return
     }
 
+    // An earlier attempt may have arrived. The platform takes a repeat of it
+    // once, but not for ever: past that time sending again is a person's call.
+    const replayWindow = dedupeWindow(adapter, request)
+    if (job.unconfirmedSince !== undefined && now - job.unconfirmedSince > replayWindow) {
+      await recordUnknown(
+        "An earlier attempt got no answer, too long ago for the platform to recognise a repeat"
+      )
+      return
+    }
+
     for (const pointer of pendingPlacement) {
-      let placement: Awaited<ReturnType<typeof placeMessage>>
-      try {
-        placement = await raceRunnerSignal(
-          placeMessage(
-            { ...pointer, adapterId, conversationKey, conversationRef: request.conversationRef },
-            { getAdapter: () => opts.adapters.get(adapterId) ?? adapter }
-          )
+      const placement = await raceRunnerSignal(
+        placeMessage(
+          { ...pointer, adapterId, conversationKey, conversationRef: request.conversationRef },
+          { getAdapter: () => opts.adapters.get(adapterId) ?? adapter }
         )
-      } catch (err) {
-        if (err instanceof RunnerAbortedError || opts.signal.aborted) {
-          await unclaimSending(
-            job.id,
-            "runner_stopped",
-            "Outbound runner stopped before send",
-            clock()
-          )
-          return
-        }
-        throw err
-      }
-      if (opts.signal.aborted) {
-        await unclaimSending(
-          job.id,
-          "runner_stopped",
-          "Outbound runner stopped before send",
-          clock()
-        )
-        return
-      }
+      )
       if (placement === "within") continue
       if (placement === "unavailable") {
         await deferPlacement(pointer, adapter.meta.type)
@@ -1897,7 +2007,7 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
         placement === "elsewhere"
           ? `The ${pointer.use} target ${pointer.messageId} is in another chat than ${conversationKey}`
           : `The ${pointer.use} target ${pointer.messageId} cannot be placed in ${conversationKey}`
-      await markDeadlettered(job.id, reason, message)
+      await markDeadlettered(job.id, reason, message, now)
       await appendAudit({
         adapterId,
         kind: "delivery.deadlettered",
@@ -1928,7 +2038,8 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
       await markDeadlettered(
         job.id,
         unsupportedFeature.error.code,
-        unsupportedFeature.error.message
+        unsupportedFeature.error.message,
+        now
       )
       await appendAudit({
         adapterId,
@@ -2003,7 +2114,8 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
       await markDeadlettered(
         job.id,
         "personal_withheld",
-        "Personal content withheld: the person must disclose it before sharing"
+        "Personal content withheld: the person must disclose it before sharing",
+        now
       )
       await sendPersonalNotice(false)
       return
@@ -2069,7 +2181,7 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
     // platform can't do it".
     let result: Awaited<ReturnType<PlatformAdapter["send"]>>
     const editTargetId = request.editTargetMessageId
-    let wireStartedAt: number | undefined
+    let thrownAs: string | undefined
     let preWireAbort:
       | "stopped"
       | "connection_off"
@@ -2084,6 +2196,8 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
       | "quiet_hours"
       | "card_expired"
       | "card_settled"
+      | "rate_limited"
+      | "circuit_open"
       | null = null
     let preWireOffHold: OffPeriodHold | undefined
     let preWireMuteScope: "adapter" | "conversation" | undefined
@@ -2202,6 +2316,19 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
           return false
         }
       }
+      // The sends ahead of this one in the queue for a slot may have been told
+      // to pause, or may have failed. That holds for this one too.
+      const { retryAfterUntil, breaker: liveBreaker } = getAdapterState(adapterId)
+      if (retryAfterUntil !== undefined && retryAfterUntil > clock()) {
+        preWireAbort = "rate_limited"
+        preWireDeferUntil = retryAfterUntil
+        return false
+      }
+      if (!liveBreaker.canPass()) {
+        preWireAbort = "circuit_open"
+        preWireDeferUntil = breakerReopensAt()
+        return false
+      }
       // Last, so nothing stands between a person taking over and the wire.
       const allowed = await raceRunnerSignal(aiReplyAllowed(job).catch(() => undefined))
       if (!allowed) {
@@ -2228,7 +2355,7 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
             }
           }
           if (!(await verifyReadyForWire())) return abortedPlaceholderResult
-          wireStartedAt = clock()
+          pass.wireStartedAt = clock()
           onEnteredWire?.()
           return adapter.edit!(editTargetId, request)
         }, opts.signal)
@@ -2255,8 +2382,7 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
               },
             }
           }
-          if (!(await verifyReadyForWire())) return abortedPlaceholderResult
-          const resolvedAssets = await resolveOutboundAssetSegments(request)
+          const resolvedAssets = await raceRunnerSignal(resolveOutboundAssetSegments(request))
           if (!resolvedAssets.ok) {
             return {
               ok: false,
@@ -2268,7 +2394,10 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
             }
           }
           const wireRequest = resolvedAssets.request
-          wireStartedAt = clock()
+          // Reading the files takes time in which anything can change: ask after
+          // it, and hand the request over without waiting for anything else.
+          if (!(await verifyReadyForWire())) return abortedPlaceholderResult
+          pass.wireStartedAt = clock()
           onEnteredWire?.()
           if (connectorVendor(adapter.meta.type)?.resumesMultipart) {
             const deliveredParts = [...(job.deliveredParts ?? [])]
@@ -2300,62 +2429,17 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
         }, opts.signal)
       }
     } catch (err: unknown) {
-      if (
-        wireStartedAt === undefined &&
-        (err instanceof RunnerAbortedError || opts.signal.aborted)
-      ) {
-        await unclaimSending(
-          job.id,
-          "runner_stopped",
-          "Outbound runner stopped before send",
-          clock()
-        )
-        return
+      if (pass.wireStartedAt === undefined) throw err
+      thrownAs = err instanceof Error ? err.name : "Error"
+      // A send that throws and one that reports a lost connection say the same.
+      result = {
+        ok: false,
+        error: {
+          code: "network",
+          message: err instanceof Error ? err.message : String(err),
+          retryable: true,
+        },
       }
-      const msg = err instanceof Error ? err.message : String(err)
-      if (ephemeral || adapter.runtimeCapabilities?.ambiguousDelivery !== "remote_idempotent") {
-        await markDeliveryUnknown(job.id, "delivery_unknown", msg)
-        breaker.recordFailure()
-        await appendAudit({
-          adapterId,
-          kind: "delivery.error",
-          at: now,
-          conversationKey,
-          idempotencyKey,
-          reason: "delivery_unknown",
-          message: msg,
-        })
-        void trackEvent("connector.message.sent", {
-          adapterId,
-          platform: adapter.meta.type,
-          outcome: "failed",
-          errorCode: err instanceof Error ? err.name : "Error",
-        })
-        return
-      }
-      const backoff = computeBackoffDelay(job.attempts, {
-        baseDelayMs: BASE_BACKOFF_MS,
-        maxDelayMs: MAX_BACKOFF_MS,
-        jitter: { kind: "absolute", amountMs: jitter },
-      })
-      await markFailed(job.id, "network", msg, now + backoff)
-      breaker.recordFailure()
-      await appendAudit({
-        adapterId,
-        kind: "delivery.error",
-        at: now,
-        conversationKey,
-        idempotencyKey,
-        reason: "network",
-        message: msg,
-      })
-      void trackEvent("connector.message.sent", {
-        adapterId,
-        platform: adapter.meta.type,
-        outcome: "failed",
-        errorCode: err instanceof Error ? err.name : "Error",
-      })
-      return
     }
 
     if (preWireAbort !== null) {
@@ -2376,16 +2460,17 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
         return
       }
       if (preWireAbort === "connection_off") {
-        await leaveUnsentWhileOff(job, preWireOffHold!)
+        await leaveUnsentWhileOff(job, preWireOffHold!, now)
         return
       }
       if (preWireAbort === "taken_over") {
-        await keepAiReplyAsDraft(job, originalRequest, true)
+        await keepAiReplyAsDraft(job, originalRequest, now)
         return
       }
       if (preWireAbort === "reply_policy_unavailable") {
         await unclaimSending(
           job.id,
+          now,
           "reply_policy_unavailable",
           "The conversation's settings could not be read",
           clock() + BASE_BACKOFF_MS
@@ -2399,7 +2484,7 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
           preWireAbort === "card_settled"
             ? "Approval card settled before delivery"
             : "Approval card expired before delivery"
-        await markDeadlettered(job.id, reason, message)
+        await markDeadlettered(job.id, reason, message, now)
         await appendAudit({
           adapterId,
           kind: "delivery.deadlettered",
@@ -2419,6 +2504,7 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
             : "Adapter is globally muted"
         await unclaimSending(
           job.id,
+          now,
           "muted",
           reasonMsg,
           preWireDeferUntil ?? wireNow + MUTED_DEFER_MS
@@ -2442,6 +2528,7 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
         const deferMs = preWireQuietDeferMs ?? MUTED_DEFER_MS
         await unclaimSending(
           job.id,
+          now,
           "quiet_hours",
           "Within quiet hours window",
           preWireDeferUntil ?? wireNow + deferMs
@@ -2476,13 +2563,19 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
         if (ephemeral) {
           await unclaimSending(
             job.id,
+            now,
             "adapter_not_found",
             "Lark adapter is not registered yet",
             clock() + 1_000
           )
           return
         }
-        await markDeadlettered(job.id, "adapter_not_found", `Adapter ${adapterId} not registered`)
+        await markDeadlettered(
+          job.id,
+          "adapter_not_found",
+          `Adapter ${adapterId} not registered`,
+          now
+        )
         await appendAudit({
           adapterId,
           kind: "delivery.deadlettered",
@@ -2493,8 +2586,34 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
         })
         return
       }
+      if (preWireAbort === "rate_limited" || preWireAbort === "circuit_open") {
+        await unclaimSending(
+          job.id,
+          now,
+          preWireAbort,
+          preWireAbort === "rate_limited"
+            ? "Provider Retry-After"
+            : "Circuit breaker is open — deferred",
+          preWireDeferUntil!
+        )
+        return
+      }
+      if (preWireAbort === "not_owned") {
+        // Due as before, for whoever runs the connection. Here it is left alone
+        // until something changes, or this runner would claim it over and over.
+        notOwnedUntil.set(adapterId, clock() + NOT_OWNED_RECHECK_MS)
+        await unclaimSending(
+          job.id,
+          now,
+          "not_owned",
+          "The connection does not run on this device",
+          clock()
+        )
+        return
+      }
       await unclaimSending(
         job.id,
+        now,
         preWireAbort === "adapter_rotated" ? "adapter_reloaded" : "runner_stopped",
         preWireAbort === "adapter_rotated"
           ? "Adapter instance rotated before wire send"
@@ -2508,7 +2627,8 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
       await markDeadlettered(
         job.id,
         "personal_withheld",
-        "Personal content withheld before the wire send"
+        "Personal content withheld before the wire send",
+        now
       )
       await sendPersonalNotice(false)
       return
@@ -2580,8 +2700,8 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
           jobId: job.id,
           attempts: job.attempts + 1,
           platform: adapter.meta.type,
-          outboundQueueMs: wireStartedAt! - job.createdAt,
-          wireMs: deliveredAt - wireStartedAt!,
+          outboundQueueMs: pass.wireStartedAt! - job.createdAt,
+          wireMs: deliveredAt - pass.wireStartedAt!,
         },
         at: deliveredAt,
       })
@@ -2598,7 +2718,7 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
         adapterId,
         platform: adapter.meta.type,
         outcome: "failed",
-        errorCode: err.code,
+        errorCode: thrownAs ?? err.code,
       })
       // The credential (bot or user identity) was rejected after the
       // adapter's own refresh-and-retry-once. The breaker still counts it —
@@ -2630,7 +2750,8 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
             await markDeadlettered(
               job.id,
               "personal_withheld",
-              "Personal content cannot enter a Host draft"
+              "Personal content cannot enter a Host draft",
+              now
             )
             await sendPersonalNotice(false)
             return
@@ -2651,7 +2772,7 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
           errorCode: err.code,
           message: err.message,
           ...(draft ? { draft } : {}),
-          claimed: true,
+          claimedAt: now,
         })
         if (!held) return
         if (draft) {
@@ -2677,38 +2798,29 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
         })
         return
       }
-      const ambiguousRemoteFailure =
+      // The request left and no answer says what became of it. Only a platform
+      // that takes a repeat once can be asked again.
+      const unanswered = err.code === "network" || err.code === "platform_5xx"
+      if (
         err.code === "delivery_unknown" ||
         err.code === "reconciliation_required" ||
-        ((ephemeral ||
-          adapter.runtimeCapabilities?.ambiguousDelivery === "reconciliation_required") &&
-          (err.code === "network" || err.code === "platform_5xx"))
-      if (ambiguousRemoteFailure) {
-        await markDeliveryUnknown(job.id, "delivery_unknown", err.message)
+        (unanswered && replayWindow === 0)
+      ) {
+        await recordUnknown(err.message)
         breaker.recordFailure()
-        await appendAudit({
-          adapterId,
-          kind: "delivery.error",
-          at: now,
-          conversationKey,
-          idempotencyKey,
-          reason: "delivery_unknown",
-          message: err.message,
-        })
       } else if (err.retryable) {
         const retryAfter = err.retryAfterMs ?? 0
-        if (err.code === "rate_limited" && retryAfter > 0)
-          adapterRuntime.retryAfterUntil = Math.max(
-            adapterRuntime.retryAfterUntil ?? 0,
-            clock() + retryAfter
-          )
+        if (err.code === "rate_limited" && retryAfter > 0) {
+          const live = getAdapterState(adapterId)
+          live.retryAfterUntil = Math.max(live.retryAfterUntil ?? 0, clock() + retryAfter)
+        }
         const backoff =
           computeBackoffDelay(job.attempts, {
             baseDelayMs: BASE_BACKOFF_MS,
             maxDelayMs: MAX_BACKOFF_MS,
             jitter: { kind: "absolute", amountMs: jitter },
           }) + retryAfter
-        await markFailed(job.id, err.code, err.message, now + backoff)
+        await markFailed(job.id, err.code, err.message, now + backoff, now, unanswered)
         // Platform rate limiting (429) is back-pressure, not adapter
         // failure: feeding it to the breaker would let a transient 429
         // storm open the circuit and stall the whole backlog.
@@ -2732,7 +2844,7 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
         })
       } else {
         // Non-retryable — dead-letter immediately
-        await markDeadlettered(job.id, err.code, err.message)
+        await markDeadlettered(job.id, err.code, err.message, now)
         if (err.code !== "rate_limited") {
           breaker.recordFailure()
         }
@@ -2751,6 +2863,43 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
           fields: { code: err.code, retryable: false, attempts: job.attempts + 1 },
           at: now,
         })
+      }
+    }
+  }
+
+  /**
+   * Ask each chat's platform whether the messages nobody knows the fate of are
+   * there. A message found counts as sent; one the platform does not show is a
+   * person's to decide, and says when it was looked for. A platform that does
+   * not answer is asked again, a few times.
+   */
+  async function askPlatformsAboutUnknown(): Promise<void> {
+    const waiting = await listAwaitingDeliveryVerdict()
+    const open = new Set(waiting.map((job) => job.id))
+    for (const id of unansweredAsks.keys()) if (!open.has(id)) unansweredAsks.delete(id)
+    for (const job of waiting) {
+      if (opts.signal.aborted) return
+      const adapter = opts.adapters.get(job.adapterId)
+      if (job.platformCheckedAt !== undefined || !canAskPlatform(adapter, job)) continue
+      if (adapterHeld(job.adapterId)) continue
+      const asks = unansweredAsks.get(job.id) ?? 0
+      if (asks >= PLATFORM_ASKS_MAX) continue
+      if (clock() - job.claimedAt! < PLATFORM_ASK_DELAY_MS) continue
+      unansweredAsks.set(job.id, asks + 1)
+      try {
+        const answer = await raceRunnerSignal(askPlatform(adapter, job))
+        if (!answer.found) {
+          if (answer.searched) await recordNotFoundOnPlatform(job.id, clock())
+          continue
+        }
+        const messageId = answer.messageIds.at(-1)
+        if (!(await resolveUnknownDelivery(job.id, "delivered", messageId))) continue
+        for (const id of answer.messageIds)
+          await recordDeliveredMessage(job.adapterId, job.conversationKey, id)
+        opts.onDelivered?.(job.conversationKey)
+      } catch (err) {
+        if (opts.signal.aborted) return
+        console.warn("[outbound-runner] asking the platform about a message failed:", err)
       }
     }
   }
@@ -2795,7 +2944,11 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
 
   // Wake on every enqueue (any of the ai-run / manual / workflow / draft
   // paths). Unsubscribed in the `finally` below.
-  const unsubscribeEnqueue = subscribeOutboundEnqueued(wake)
+  const unsubscribeEnqueue = subscribeOutboundEnqueued(() => {
+    // Connections coming up announce themselves here too.
+    notOwnedUntil.clear()
+    wake()
+  })
   const unsubscribeCardSettlement = subscribePendingCardSettlement((jobId) => {
     void flushPendingCardSettlement(jobId)
   })
@@ -2809,7 +2962,7 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
   }).subscribe({
     next: (jobs) => {
       for (const job of jobs)
-        void keepAiReplyAsDraft(job, requestOf(job), false).then(wake, (err) =>
+        void keepAiReplyAsDraft(job, requestOf(job)).then(wake, (err) =>
           console.error("[outbound-runner] keeping a reply as a draft failed:", err)
         )
     },
@@ -2821,6 +2974,8 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
   // ── Wake-driven loop ──────────────────────────────────────────────────────
   try {
     await reconcileOutboundJobExecutions()
+    for (const row of await listActiveReroutes())
+      holdLaneFor(row.reroutedFrom!.conversationKey, row.id)
     while (!opts.signal.aborted) {
       // CRM (v83): reopen snoozed conversations whose snooze window has
       // elapsed, so a snooze wakes on schedule even when no inbound arrives.
@@ -2836,14 +2991,18 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
         try {
           await expirePendingReceipts(clock())
           for (const id of await listUnsettledCardIds()) await flushPendingCardSettlement(id)
+          let waitingForAdapter = false
           const recoveredRows = await recoverStaleSendingJobs(clock(), undefined, {
-            canRetry: (row) => {
-              const recoveredAdapter = opts.adapters.get(row.adapterId)
-              return (
-                row.request.metadata.larkEphemeral === undefined &&
-                recoveredAdapter?.runtimeCapabilities?.ambiguousDelivery === "remote_idempotent"
-              )
+            // A connection that is still starting says nothing yet about its
+            // platform. It wakes the runner once it is up.
+            defer: ({ adapterId }) => {
+              const starting = opts.deferAdapter?.(adapterId) === true
+              waitingForAdapter ||= starting
+              return starting
             },
+            canRetry: (row) =>
+              clock() - (row.unconfirmedSince ?? row.claimedAt ?? row.createdAt) <=
+              dedupeWindow(opts.adapters.get(row.adapterId), row.request),
           })
           for (const row of recoveredRows) {
             if (row.status === "delivery_unknown") {
@@ -2868,11 +3027,25 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
               message: "Recovered a stale sending claim — retrying now",
             }).catch(() => undefined)
           }
-          nextStaleRecoveryAt = clock() + STALE_RECOVERY_INTERVAL_MS
+          nextStaleRecoveryAt = waitingForAdapter ? clock() : clock() + STALE_RECOVERY_INTERVAL_MS
         } catch (err) {
           console.error("[outbound-runner] stale-sending recovery failed:", err)
           nextStaleRecoveryAt = clock() + STALE_RECOVERY_INTERVAL_MS
         }
+      }
+
+      // Beside the queue, never in its way: a history read can take a while.
+      if (clock() >= nextPlatformAskAt && !askingPlatforms) {
+        nextPlatformAskAt = clock() + PLATFORM_ASK_INTERVAL_MS
+        askingPlatforms = true
+        void askPlatformsAboutUnknown()
+          .catch((err) =>
+            console.error("[outbound-runner] reading unknown deliveries failed:", err)
+          )
+          .finally(() => {
+            askingPlatforms = false
+            wake()
+          })
       }
 
       // Drain everything currently due into per-conversation lanes in one
@@ -2881,7 +3054,8 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
       // `pending` while its lane spins up.
       try {
         const drainNow = clock()
-        const activeLaneKeys = new Set<string>()
+        await releaseSettledReroutes()
+        const activeLaneKeys = new Set<string>(reroutedLanes.keys())
         for (const [laneKey, lane] of lanes) {
           if (lane.pendingCount() > 0) activeLaneKeys.add(laneKey)
         }
@@ -2897,7 +3071,7 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
           now: drainNow,
           limit: OUTBOUND_DUE_BATCH_SIZE,
           excludeConversationKeys: activeLaneKeys,
-          deferAdapter: opts.deferAdapter,
+          deferAdapter: adapterHeld,
         })
         cursor = nextCursor
         lastDueBatchSize = resolvedHeads.length
@@ -2951,6 +3125,7 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
                   await getDb().outboundQueue.get(currentId)
                 if (opts.signal.aborted) break
                 if (!settled || !isOutboundTerminal(settled.status, settled.pendingReceipt)) break
+                if (reroutedLanes.has(conversationKey)) break
                 const next: OutboundJobRow | undefined = await findNextActiveOutboundSibling(
                   settled
                 ).catch(() => undefined)
@@ -2999,10 +3174,12 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
       // and rely on the enqueue/lane wake to fire sooner.
       let sleepMs = idleCapMs
       try {
-        const nextAt = await peekNextWakeAt(clock())
-        if (typeof nextAt === "number") {
-          sleepMs = Math.max(0, Math.min(idleCapMs, nextAt - clock()))
-        }
+        const nextAt = Math.min(
+          (await peekNextWakeAt(clock())) ?? Infinity,
+          // A round under way wakes the loop when it is done.
+          askingPlatforms ? Infinity : nextPlatformAskAt
+        )
+        sleepMs = Math.max(0, Math.min(idleCapMs, nextAt - clock()))
       } catch {
         // Fall back to the idle cap on a transient read error.
       }
@@ -3015,7 +3192,14 @@ export async function startOutboundRunner(opts: OutboundRunnerOptions): Promise<
     unsubscribeCardSettlement()
     takenOver.unsubscribe()
     if (preWireTasks.size > 0) {
-      await Promise.allSettled(Array.from(preWireTasks))
+      let giveUp: ReturnType<typeof setTimeout> | undefined
+      await Promise.race([
+        Promise.allSettled(preWireTasks),
+        new Promise((resolve) => {
+          giveUp = setTimeout(resolve, SHUTDOWN_HANDOFF_MS)
+        }),
+      ])
+      clearTimeout(giveUp)
     }
     // Surrender ownership of the runtime-state registry only if we still own
     // it. A second runner instance (test scenarios) may have replaced us

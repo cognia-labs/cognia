@@ -8,11 +8,16 @@
  *  3. `sla_overdue`        — conversations past `nextResponseDueAt`
  *  4. `blocked_commitment` — stalled inbound jobs (`recovery_required`),
  *                            stalled goals, and failed `scheduledTasks`
- *  5. `radar_suggestion`   — Radar suggestions to decide on, or whose task did not start
+ *  5. `delivery_unknown`   — sent messages nobody knows the fate of
+ *  6. `radar_suggestion`   — Radar suggestions to decide on, or whose task did not start
  */
 
 import type { InboundRecoveryJob } from "@/lib/connectors/inbound-recovery"
-import type { ConnectorDraftRow, ConversationOverrideRow } from "@/lib/db/connector-types"
+import type {
+  ConnectorDraftRow,
+  ConversationOverrideRow,
+  OutboundJobRow,
+} from "@/lib/db/connector-types"
 import type { DBScheduledTask } from "@/lib/db/scheduled-task-types"
 import { runApprovalOutbound } from "@/lib/execution/run-approval-outbound"
 import {
@@ -24,12 +29,18 @@ import type { OpenRadarSuggestion } from "@/lib/radar/suggestions"
 import type { PendingApproval } from "@/lib/workflow/runtime/approval-registry"
 import type { WorkflowHumanInputRequest } from "@/types/workflow/human-input"
 import type { ScheduledTask } from "@/types/scheduler"
+import { segmentsToPlainText } from "@cognia/plugin-contract/types/connectors/segment"
 import type { Goal } from "@cognia/plugin-contract/types/goal"
 import { awaitsApproval, taskUpdatedAt } from "@/lib/db/obligations"
 import type { AttentionItem } from "@/lib/attention/types"
 
 export type ResponsibilityKind =
-  "outbound_draft" | "hitl_approval" | "sla_overdue" | "blocked_commitment" | "radar_suggestion"
+  | "outbound_draft"
+  | "hitl_approval"
+  | "sla_overdue"
+  | "blocked_commitment"
+  | "delivery_unknown"
+  | "radar_suggestion"
 
 export type ResponsibilityPriority = "urgent" | "high" | "normal"
 
@@ -87,6 +98,12 @@ export type PersonalResponsibilityItem = ResponsibilityBase &
           | { kind: "goal"; goal: Goal }
           | { kind: "scheduled_task"; taskId: string; needsApproval: boolean; error?: string }
       }
+    | {
+        /** Nobody knows whether this message arrived. */
+        kind: "delivery_unknown"
+        conversationKey: string
+        job: OutboundJobRow
+      }
     | { kind: "radar_suggestion"; suggestion: OpenRadarSuggestion }
   )
 
@@ -121,6 +138,8 @@ export interface ResponsibilityInputs {
   goals?: readonly Goal[]
   tasks?: readonly FailedTask[]
   recoveries?: readonly InboundRecoveryJob[]
+  /** Messages nobody knows the fate of. */
+  unknownDeliveries?: readonly OutboundJobRow[]
   suggestions?: readonly OpenRadarSuggestion[]
   attention?: readonly AttentionItem[]
   /** The paired Host's run and bot approvals. */
@@ -316,6 +335,20 @@ export function buildPersonalResponsibilities(
       title: titles?.get(job.conversationKey) ?? job.conversationKey,
       createdAt: job.updatedAt,
       commitment: { kind: "inbound_recovery", job },
+    })
+  }
+
+  for (const job of input.unknownDeliveries ?? []) {
+    const text = segmentsToPlainText(job.request.segments).trim()
+    items.push({
+      id: `delivery:${job.id}`,
+      kind: "delivery_unknown",
+      priority: "high",
+      title: titles?.get(job.conversationKey) ?? job.conversationKey,
+      ...(text ? { subtitle: text.slice(0, 280) } : {}),
+      createdAt: job.claimedAt ?? job.createdAt,
+      conversationKey: job.conversationKey,
+      job,
     })
   }
 

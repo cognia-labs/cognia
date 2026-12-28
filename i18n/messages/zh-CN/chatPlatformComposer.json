@@ -2,5 +2,6 @@
   "destination": "发送到 {platform} · {destination}",
   "reviewDrafts": "审阅草稿（{count}）",
   "sendFailed": "发送失败，已保留输入内容和附件。",
-  "attachmentsUnsupported": "当前连接无法向 {platform} 上传这些附件。可移除附件后发送文字，草稿已保留。"
+  "attachmentsUnsupported": "当前连接无法向 {platform} 上传这些附件。可移除附件后发送文字，草稿已保留。",
+  "queueFull": "没有发送：这个连接排队的消息已满。输入内容和附件已保留。"
 }

@@ -401,6 +401,7 @@
       },
       "outbound": {
         "ai_run_enqueued": "AI 回复已入队",
+        "delivery_resolved": "已确认送达结果",
         "denied": "已拒绝（外发授权）",
         "drafted": "已转为草稿（外发授权）",
         "enqueued": "已入队待发",
@@ -1549,7 +1550,8 @@
     "quietHoursResume": "约 {minutes} 分钟后恢复",
     "retry": "重试",
     "retryAria": "重试 {id}",
-    "showMore": "显示更多（{shown} / {total}）"
+    "showMore": "显示更多（{shown} / {total}）",
+    "waitingToRun": "等待执行"
   },
   "outboundTuning": {
     "balanceHelp": "当此机器人的出站限流耗尽时，消息按顺序溢出到下方第一个仍有余量的可用机器人。已转移的消息不会再次转移。",
@@ -1565,9 +1567,12 @@
     "failoverOrder": "#{order}",
     "failoverToggleAria": "切换经 {name} 故障转移",
     "help": "按机器人配置的发送限流与熔断参数。留空使用运行器默认值（见占位符）；修改在下一次投递即生效，无需重启。",
+    "percentError": "请输入大于 0、不超过 100 的百分比，当前值未保存。",
+    "positiveError": "请输入大于 0 的数，当前值未保存。",
     "rateCapacityLabel": "限流突发容量",
     "rateRefillPerSecLabel": "限流补充速率（每秒）",
-    "title": "出站限流与故障转移"
+    "title": "出站限流与故障转移",
+    "wholeNumberError": "请输入不小于 1 的整数，当前值未保存。"
   },
   "overview": {
     "adapterCount": "已注册 {count} 个适配器",

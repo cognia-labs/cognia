@@ -14,4 +14,8 @@ describe("discordContribution", () => {
       })
     ).toEqual({ tier: "partial", members: [{ remoteUserId: "owner", role: "owner" }], readAt: 5 })
   })
+
+  it("counts on a repeated nonce for the past few minutes only", () => {
+    expect(discordContribution.dedupeWindowMs).toBeLessThanOrEqual(3 * 60_000)
+  })
 })

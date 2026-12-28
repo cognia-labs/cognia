@@ -8,6 +8,7 @@
  *  - Live & durable HITL approvals (`AttentionItem`s / `executionRunInterrupts`),
  *    and what workflows wait on
  *  - Overdue SLA conversations (`conversationOverrides`)
+ *  - Messages nobody knows the fate of (`outboundQueue`)
  *  - Blocked commitments (stalled inbound jobs, paused/limited Goals, failed tasks)
  *  - Undecided Attention Radar suggestions (`radarReports`)
  *
@@ -25,6 +26,7 @@ import {
   ClockIcon,
   ExternalLinkIcon,
   FileTextIcon,
+  HelpCircleIcon,
   InboxIcon,
   ShieldAlertIcon,
   SparklesIcon,
@@ -64,6 +66,7 @@ import { cn } from "@/lib/utils"
 import { DraftEditor } from "./draft-editor"
 import { PlatformBadge } from "./platform-badge"
 import { StateCard } from "./state/state-card"
+import { UnknownDeliveryActions, UnknownDeliveryNote } from "./unknown-delivery-actions"
 
 type FilterKind = "all" | ResponsibilityKind
 
@@ -72,6 +75,7 @@ const FILTER_ORDER: readonly FilterKind[] = [
   "hitl_approval",
   "sla_overdue",
   "outbound_draft",
+  "delivery_unknown",
   "blocked_commitment",
   "radar_suggestion",
 ]
@@ -541,6 +545,40 @@ function ResponsibilityCard({
           </Button>
         </div>
         <DraftEditor key={item.draft.id} draft={item.draft} />
+      </Surface>
+    )
+  }
+
+  if (item.kind === "delivery_unknown") {
+    const platform = safePlatform(item.conversationKey)
+    return (
+      <Surface
+        radius="panel"
+        className="space-y-2 border p-3"
+        data-testid={`needs-me-item-${item.id}`}
+      >
+        <div className="flex items-center gap-2 text-xs">
+          <HelpCircleIcon className="size-3.5 shrink-0 text-amber-500" aria-hidden />
+          <Badge variant="outline" className="text-[10px]">
+            {t("kinds.delivery_unknown")}
+          </Badge>
+          {platform ? <PlatformBadge platform={platform} /> : null}
+          <span className="min-w-0 flex-1 truncate font-medium">{item.title}</span>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="h-6 px-2 text-xs"
+            onClick={() => onOpenConversation(item.conversationKey)}
+          >
+            {t("actions.openConversation")}
+          </Button>
+        </div>
+        {item.subtitle ? (
+          <p className="line-clamp-3 text-sm break-words whitespace-pre-wrap">{item.subtitle}</p>
+        ) : null}
+        <UnknownDeliveryNote job={item.job} />
+        <UnknownDeliveryActions job={item.job} />
       </Surface>
     )
   }

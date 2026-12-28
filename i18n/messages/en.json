@@ -13100,6 +13100,7 @@
   "chatPlatformComposer": {
     "attachmentsUnsupported": "{platform} cannot upload these attachments through this connection. Remove them to send text; your draft has been kept.",
     "destination": "Send to {platform} · {destination}",
+    "queueFull": "Not sent: this connection already has too many messages waiting. Your input and attachments have been kept.",
     "reviewDrafts": "Review drafts ({count})",
     "sendFailed": "Could not send the message. Your input and attachments have been kept."
   },
@@ -27416,7 +27417,7 @@
     },
     "banner": {
       "outboundSaturated": {
-        "count": "{count, plural, =1 {1 message capped} other {# messages capped}}",
+        "count": "{count, plural, =1 {1 message refused} other {# messages refused}}",
         "dismiss": "Dismiss",
         "headline": "{count, plural, =1 {1 adapter's outbound queue is saturated} other {# adapters' outbound queues are saturated}}",
         "viewOutbound": "View outbound"
@@ -28197,6 +28198,7 @@
       "filters": {
         "all": "All",
         "blocked_commitment": "Blocked",
+        "delivery_unknown": "Delivery unknown",
         "hitl_approval": "Approvals",
         "outbound_draft": "Drafts",
         "radar_suggestion": "Radar",
@@ -28217,6 +28219,7 @@
           "recoveries": "Interrupted messages",
           "suggestions": "Radar suggestions",
           "tasks": "Scheduled tasks",
+          "unknownDeliveries": "Messages with an unknown delivery",
           "workflowApprovals": "Workflow approvals",
           "workflowForms": "Workflow forms"
         },
@@ -28225,6 +28228,7 @@
       "hostUnavailable": "Connect to a host to approve requests or update conversation status.",
       "kinds": {
         "blocked_commitment": "Blocked",
+        "delivery_unknown": "Delivery unknown",
         "hitl_approval": "Approval",
         "outbound_draft": "Draft",
         "radar_suggestion": "Radar",
@@ -28237,7 +28241,7 @@
         "medium": "Medium risk"
       },
       "slaOverdueDetail": "Response SLA overdue by {minutes} min",
-      "subtitle": "Pending approvals, drafts, overdue SLAs, blocked commitments, and Radar suggestions.",
+      "subtitle": "Pending approvals, drafts, unconfirmed messages, overdue SLAs, blocked commitments, and Radar suggestions.",
       "taskFailed": "The last run failed",
       "taskNeedsApproval": "Stopped because a step needs your approval",
       "title": "Needs my attention",
@@ -28627,6 +28631,24 @@
       "snooze": "Snooze",
       "status": "Status",
       "wakeNow": "Wake now"
+    },
+    "unknownDelivery": {
+      "abandoned": "Give up",
+      "alreadyDecided": "This message was already settled.",
+      "checked": "The platform was asked at {time}; its chat history does not show this message.",
+      "delivered": "It arrived",
+      "done": {
+        "abandoned": "Left unsent",
+        "delivered": "Marked as sent",
+        "resend": "Queued to send again"
+      },
+      "failed": "That could not be saved. Try again.",
+      "partial": "{count, plural, =1 {1 part is confirmed} other {# parts are confirmed}}",
+      "resend": "Send again",
+      "resendDescription": "The first attempt may have arrived without an answer. If it did, the chat gets the message twice.",
+      "resendTitle": "Send this message again?",
+      "sentAt": "Last attempt {time}",
+      "unchecked": "The platform did not say whether it arrived."
     },
     "unreadPill": {
       "aria": "{count} unread"
@@ -56331,6 +56353,7 @@
           },
           "outbound": {
             "ai_run_enqueued": "AI reply queued",
+            "delivery_resolved": "Delivery result settled",
             "denied": "Refused (outbound policy)",
             "drafted": "Held as a draft (outbound policy)",
             "enqueued": "Queued to send",
@@ -57479,7 +57502,8 @@
         "quietHoursResume": "Resumes in ~{minutes} min",
         "retry": "Retry",
         "retryAria": "Retry {id}",
-        "showMore": "Show more ({shown} / {total})"
+        "showMore": "Show more ({shown} / {total})",
+        "waitingToRun": "Waiting to run"
       },
       "outboundTuning": {
         "balanceHelp": "When this bot's outbound rate limit is exhausted, deliveries spill over to the first enabled bot below that still has capacity (in order). A re-routed message is never re-routed a second time.",
@@ -57495,9 +57519,12 @@
         "failoverOrder": "#{order}",
         "failoverToggleAria": "Toggle failover via {name}",
         "help": "Per-bot delivery throttle and circuit breaker. Blank fields use the runner defaults (shown as placeholders); changes apply on the next delivery without a restart.",
+        "percentError": "Enter a percentage above 0, up to 100. Not saved.",
+        "positiveError": "Enter a number above 0. Not saved.",
         "rateCapacityLabel": "Rate burst capacity",
         "rateRefillPerSecLabel": "Rate refill (per second)",
-        "title": "Outbound throttle & failover"
+        "title": "Outbound throttle & failover",
+        "wholeNumberError": "Enter a whole number, 1 or more. Not saved."
       },
       "overview": {
         "adapterCount": "{count} adapter registered",

@@ -110,6 +110,7 @@ export default defineHostModule({
     "lib/connectors/lifecycle.ts",
     "lib/connectors/media-model-gate.ts",
     "lib/connectors/mode-router.ts",
+    "lib/connectors/outbound-decisions.ts",
     "lib/connectors/platform-avatar.ts",
     "lib/connectors/policy-eval.ts",
     "lib/connectors/policy-resolve.ts",

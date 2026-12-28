@@ -101,7 +101,7 @@
   },
   "banner": {
     "outboundSaturated": {
-      "count": "{count, plural, =1 {1 条消息被限流} other {# 条消息被限流}}",
+      "count": "{count, plural, =1 {1 条消息未被接收} other {# 条消息未被接收}}",
       "dismiss": "关闭",
       "headline": "{count, plural, =1 {1 个适配器的出站队列已饱和} other {# 个适配器的出站队列已饱和}}",
       "viewOutbound": "查看出站队列"
@@ -937,7 +937,7 @@
   },
   "needsMe": {
     "title": "待我处理",
-    "subtitle": "汇总待审批请求、外发草稿、超时回复、受阻委托与雷达建议。",
+    "subtitle": "汇总待审批请求、外发草稿、送达未知的消息、超时回复、受阻委托与雷达建议。",
     "loading": "正在加载待处理事项…",
     "filterAria": "筛选待处理事项",
     "slaOverdueDetail": "回复时限已超时 {minutes} 分钟",
@@ -948,14 +948,16 @@
       "sla_overdue": "超时 SLA",
       "outbound_draft": "草稿",
       "blocked_commitment": "受阻任务",
-      "radar_suggestion": "雷达建议"
+      "radar_suggestion": "雷达建议",
+      "delivery_unknown": "送达未知"
     },
     "kinds": {
       "hitl_approval": "待审批",
       "sla_overdue": "超时 SLA",
       "outbound_draft": "外发草稿",
       "blocked_commitment": "受阻任务",
-      "radar_suggestion": "雷达建议"
+      "radar_suggestion": "雷达建议",
+      "delivery_unknown": "送达未知"
     },
     "actions": {
       "approve": "批准",
@@ -1017,7 +1019,8 @@
         "suggestions": "雷达建议",
         "tasks": "定时任务",
         "workflowApprovals": "工作流审批",
-        "workflowForms": "工作流表单"
+        "workflowForms": "工作流表单",
+        "unknownDeliveries": "送达未知的消息"
       }
     },
     "briefing": {
@@ -1325,5 +1328,23 @@
       "home": "Home",
       "end": "End"
     }
+  },
+  "unknownDelivery": {
+    "delivered": "已送达",
+    "abandoned": "放弃",
+    "resend": "再发一次",
+    "resendTitle": "再发一次这条消息？",
+    "resendDescription": "上一次可能已经送达，只是没有收到回应。如果确实送达了，对方会看到两条相同的消息。",
+    "done": {
+      "delivered": "已标记为送达",
+      "abandoned": "已放弃发送",
+      "resend": "已重新排队发送"
+    },
+    "alreadyDecided": "这条消息已经有结论了。",
+    "failed": "没有保存成功，请重试。",
+    "checked": "已在 {time} 查过平台的聊天记录，没有找到这条消息。",
+    "unchecked": "平台没有说明这条消息是否送达。",
+    "partial": "{count, plural, =1 {已确认 1 段} other {已确认 # 段}}",
+    "sentAt": "最近一次发送：{time}"
   }
 }

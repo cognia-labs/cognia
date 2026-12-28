@@ -33,6 +33,7 @@ import { recordedRunMetadata } from "@/lib/execution/acting-authority"
 import {
   inheritableRunAuthority,
   isOverdueOnlyInterrupt,
+  isTerminalRunStatus,
 } from "@cognia/plugin-contract/types/execution/run"
 
 export type AppendRunEventInput = Omit<RunEvent, "id" | "runId" | "seq" | "projectId"> & {
@@ -435,23 +436,94 @@ export function jobExecutionTables(db: ReturnType<typeof getDb>) {
   return [db.executionRuns, db.executionRunEvents, db.notificationProjectionWork]
 }
 
-/** Never leave a terminal/deleted job's execution live, even if its runner stops. */
+/** The last attempt of a job. Each one names the one after it in `retry`. */
+async function latestJobAttempt(
+  db: ReturnType<typeof getDb>,
+  jobKey: string
+): Promise<ExecutionRun | undefined> {
+  let run = await db.executionRuns.get(`execution:job:${jobKey}`)
+  while (run?.retry) {
+    const next = await db.executionRuns.get(run.retry.runId)
+    if (!next) break
+    run = next
+  }
+  return run
+}
+
+/**
+ * Whether this device wrote the job's journal. Paired clients sync summaries,
+ * never these private events, and a missing local job row must not settle a
+ * mirrored Host execution.
+ */
+async function ownsJobJournal(db: ReturnType<typeof getDb>, runId: string): Promise<boolean> {
+  const entry = await db.executionRunEvents.get(`execution-event:${runId}:tool-entry:${runId}`)
+  return entry?.type === "run.started"
+}
+
+/**
+ * A settled job runs once more. A settled journal takes no more events, so the
+ * attempt gets one of its own that continues it: the first result stays on
+ * record and the last one tells how the job ended. Nothing happens while the
+ * last attempt is still running.
+ */
+export async function reopenJobExecutionInsideTransaction(
+  db: ReturnType<typeof getDb>,
+  jobKey: string,
+  now: number = Date.now()
+): Promise<ExecutionRun | undefined> {
+  const previous = await latestJobAttempt(db, jobKey)
+  if (!previous || !isTerminalRunStatus(previous.status)) return previous
+  if (!(await ownsJobJournal(db, previous.id))) return undefined
+  const attempt = Number(/:attempt:(\d+)$/.exec(previous.id)?.[1] ?? 1) + 1
+  const sourceId = `${jobKey}:attempt:${attempt}`
+  const id = `execution:job:${sourceId}`
+  await db.executionRuns.add({
+    id,
+    sessionId: previous.sessionId,
+    kind: "job",
+    sourceId,
+    title: previous.title,
+    status: "running",
+    currentRevision: 0,
+    startedAt: now,
+    updatedAt: now,
+    parentRunId: previous.id,
+    ...(previous.projectId ? { projectId: previous.projectId } : {}),
+    ...recordedRunMetadata("child", {
+      runId: id,
+      parent: previous,
+      authority: previous.authority,
+    }),
+  })
+  await db.executionRuns.update(previous.id, { retry: { idempotencyKey: id, runId: id, at: now } })
+  await appendRunEventInsideTransaction(
+    db,
+    id,
+    semanticRunEvent("run.started", {}, { ts: now, sourceEventId: `tool-entry:${id}` })
+  )
+  return db.executionRuns.get(id)
+}
+
+/**
+ * Never leave a terminal/deleted job's execution live, even if its runner
+ * stops. A success that arrives after a failure was recorded is an attempt of
+ * its own, so the history ends the way the job did.
+ */
 export async function settleJobExecutionInsideTransaction(
   db: ReturnType<typeof getDb>,
   jobKey: string,
   status: "completed" | "failed" | "cancelled"
 ): Promise<void> {
-  const id = `execution:job:${jobKey}`
-  const run = await db.executionRuns.get(id)
-  if (!run || ["completed", "failed", "cancelled"].includes(run.status)) return
-  // Paired clients sync summaries, never these private journal events. A
-  // missing local job row must not cancel a mirrored Host execution.
-  const entry = await db.executionRunEvents.get(`execution-event:${id}:tool-entry:${id}`)
-  if (entry?.type !== "run.started") return
+  let run = await latestJobAttempt(db, jobKey)
+  if (run && isTerminalRunStatus(run.status)) {
+    if (status !== "completed" || run.status === "completed") return
+    run = await reopenJobExecutionInsideTransaction(db, jobKey)
+  }
+  if (!run || !(await ownsJobJournal(db, run.id))) return
   await appendRunEventInsideTransaction(
     db,
-    id,
-    semanticRunEvent(`run.${status}`, {}, { sourceEventId: `job-terminal:${id}` })
+    run.id,
+    semanticRunEvent(`run.${status}`, {}, { sourceEventId: `job-terminal:${run.id}` })
   )
 }
 

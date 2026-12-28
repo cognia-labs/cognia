@@ -198,7 +198,9 @@ function buildSegments(event: SlackMessageEvent): MessageSegment[] {
 export function parseSlackEventCallback(
   adapterId: string,
   selfId: string,
-  envelope: SlackEventEnvelope
+  envelope: SlackEventEnvelope,
+  /** `includeOwn`: a history reader wants what this bot posted too. */
+  parseOpts: { includeOwn?: boolean } = {}
 ): NormalizedInboundEvent | null {
   if (envelope.type !== "event_callback") return null
 
@@ -320,8 +322,8 @@ export function parseSlackEventCallback(
   // every bot-authored message regardless of subtype) and anything authored
   // by our own bot user. `selfId` can be "" when the auth.test probe failed —
   // guard so we don't drop user messages whose `user` is also missing/empty.
-  if (event.bot_id) return null
-  if (selfId && event.user === selfId) return null
+  const own = selfId !== "" && event.user === selfId
+  if (own ? !parseOpts.includeOwn : event.bot_id) return null
 
   const userId = event.user
   if (!userId) return null

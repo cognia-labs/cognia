@@ -1,17 +1,16 @@
 "use client"
 
 /**
- * Adapters whose outbound queue cap has tripped repeatedly in the last 24h.
+ * Adapters that refused messages in the last 24h because too many were waiting.
  *
- * The cap (`OUTBOUND_QUEUE_SOFT_CAP`, default 5000) fires in `enqueueOutbound`
- * when the table overflows; each aged pending row emits an
- * `outbound.queue_capped` audit entry. Past `SATURATION_THRESHOLD` entries for
- * one adapter, the operator needs to know the backlog is being dropped.
+ * `enqueueOutbound` refuses a message once its adapter has
+ * `OUTBOUND_QUEUE_SOFT_CAP` waiting, with one `outbound.queue_capped` audit entry
+ * each. A single one is already a message that never went out.
  *
  * Extracted from `outbound-saturation-banner.tsx`. Dismiss is the shared
  * `useDismissableNoticeSet` machine, pointed at `sessionStorage` rather than
  * `localStorage`: this failing set is short-lived and should reset on its own
- * once the cap stops firing.
+ * once messages are taken again.
  */
 
 import { useMemo } from "react"
@@ -21,7 +20,6 @@ import type { AuditEntry } from "@cognia/plugin-contract/types/connectors/audit"
 import { useDismissableNoticeSet } from "./use-dismissable-notice-set"
 
 const RECENT_WINDOW_MS = 24 * 60 * 60 * 1000
-const SATURATION_THRESHOLD = 100
 const DISMISS_KEY = "inbox.outboundSaturationBanner.dismiss"
 
 export interface SaturatedAdapter {
@@ -36,8 +34,8 @@ export interface OutboundSaturationResult {
 }
 
 export function useOutboundSaturation(): OutboundSaturationResult {
-  // The window is small (24h × N adapters), so a JS-side group + threshold
-  // beats a per-adapter live-query fan-out.
+  // The window is small (24h × N adapters), so grouping here beats a
+  // per-adapter live-query fan-out.
   const recent = useLiveQuery<AuditEntry[]>(() => {
     if (typeof window === "undefined") return Promise.resolve([])
     return getDb()
@@ -59,9 +57,7 @@ export function useOutboundSaturation(): OutboundSaturationResult {
         byAdapter.set(row.adapterId, { adapterId: row.adapterId, cappedCount: 1, lastAt: row.at })
       }
     }
-    return Array.from(byAdapter.values())
-      .filter((row) => row.cappedCount >= SATURATION_THRESHOLD)
-      .sort((a, b) => b.lastAt - a.lastAt)
+    return Array.from(byAdapter.values()).sort((a, b) => b.lastAt - a.lastAt)
   }, [recent])
 
   const affected = useMemo(() => saturated.map((s) => s.adapterId), [saturated])

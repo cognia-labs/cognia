@@ -512,6 +512,10 @@ describe("larkContribution", () => {
     })
   })
 
+  it("counts on a repeated uuid for the documented hour", () => {
+    expect(larkContribution.dedupeWindowMs).toBe(3_600_000)
+  })
+
   it("re-reads rosters from before revision 1 and shows them as partial without a count", () => {
     expect(larkContribution.roomRoster?.staleBefore).toBe(1)
     expect(

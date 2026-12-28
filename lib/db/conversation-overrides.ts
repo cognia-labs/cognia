@@ -1049,7 +1049,9 @@ export async function recordEscalatedStep(
 export async function markResponded(
   conversationKey: string,
   now: number = Date.now(),
-  inboundMessageId?: string
+  inboundMessageId?: string,
+  /** When the answer went out, for one only known about later. */
+  respondedAt: number = now
 ): Promise<void> {
   const db = getDb()
   const cleared = await db.transaction("rw", db.conversationOverrides, async () => {
@@ -1064,7 +1066,7 @@ export async function markResponded(
       escalatedAt: undefined,
       updatedAt: now,
     }
-    if (row.firstRespondedAt === undefined) patch.firstRespondedAt = now
+    if (row.firstRespondedAt === undefined) patch.firstRespondedAt = respondedAt
     await db.conversationOverrides.update(row.id, patch)
     return true
   })

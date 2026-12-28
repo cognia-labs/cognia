@@ -1,5 +1,9 @@
 /** @jest-environment jsdom */
-import type { ConnectorDraftRow, ConversationOverrideRow } from "@/lib/db/connector-types"
+import type {
+  ConnectorDraftRow,
+  ConversationOverrideRow,
+  OutboundJobRow,
+} from "@/lib/db/connector-types"
 import {
   __resetRunApprovalOutboundForTesting,
   rememberRunApprovalOutbound,
@@ -93,6 +97,30 @@ it("puts what is urgent first, then what is held up, then suggestions", () => {
     ["goal:g1", "Ship Q4 memo"],
     ["radar:r1:pending", "Consolidate weekly notes"],
   ])
+})
+
+it("lists a message nobody knows the fate of by its chat and what it said (G01)", () => {
+  const job = {
+    id: "j1",
+    conversationKey: "lark:b1:c1",
+    status: "delivery_unknown",
+    request: { segments: [{ type: "text", text: "Your order was cancelled." }] },
+    createdAt: 1,
+    claimedAt: 40,
+  } as unknown as OutboundJobRow
+  const [item] = buildPersonalResponsibilities({
+    now: NOW,
+    titles: new Map([["lark:b1:c1", "VIP Support"]]),
+    unknownDeliveries: [job],
+  })
+  expect(item).toMatchObject({
+    id: "delivery:j1",
+    kind: "delivery_unknown",
+    title: "VIP Support",
+    subtitle: "Your order was cancelled.",
+    createdAt: 40,
+    job,
+  })
 })
 
 it("drops what ran out and keeps what still can be answered (N01)", () => {

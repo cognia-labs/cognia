@@ -270,6 +270,12 @@ export interface ConnectorVendorContribution {
   readonly capabilities?: readonly Capability[]
   /** The adapter reports delivered parts and skips those checkpoints on retry. */
   readonly resumesMultipart?: boolean
+  /**
+   * How long the platform remembers a message's idempotency key, for a vendor
+   * whose adapter declares `remote_idempotent`. Sent again later, the message
+   * may arrive twice. No limit when absent.
+   */
+  readonly dedupeWindowMs?: number
   /** Build the live adapter for a persisted row. */
   buildAdapter?(row: AdapterInstanceRow): Promise<PlatformAdapter>
   /** Load the probe that confirms an adapter's own identity at start and on demand. */

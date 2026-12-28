@@ -401,6 +401,7 @@
       },
       "outbound": {
         "ai_run_enqueued": "AI reply queued",
+        "delivery_resolved": "Delivery result settled",
         "denied": "Refused (outbound policy)",
         "drafted": "Held as a draft (outbound policy)",
         "enqueued": "Queued to send",
@@ -1549,7 +1550,8 @@
     "quietHoursResume": "Resumes in ~{minutes} min",
     "retry": "Retry",
     "retryAria": "Retry {id}",
-    "showMore": "Show more ({shown} / {total})"
+    "showMore": "Show more ({shown} / {total})",
+    "waitingToRun": "Waiting to run"
   },
   "outboundTuning": {
     "balanceHelp": "When this bot's outbound rate limit is exhausted, deliveries spill over to the first enabled bot below that still has capacity (in order). A re-routed message is never re-routed a second time.",
@@ -1565,9 +1567,12 @@
     "failoverOrder": "#{order}",
     "failoverToggleAria": "Toggle failover via {name}",
     "help": "Per-bot delivery throttle and circuit breaker. Blank fields use the runner defaults (shown as placeholders); changes apply on the next delivery without a restart.",
+    "percentError": "Enter a percentage above 0, up to 100. Not saved.",
+    "positiveError": "Enter a number above 0. Not saved.",
     "rateCapacityLabel": "Rate burst capacity",
     "rateRefillPerSecLabel": "Rate refill (per second)",
-    "title": "Outbound throttle & failover"
+    "title": "Outbound throttle & failover",
+    "wholeNumberError": "Enter a whole number, 1 or more. Not saved."
   },
   "overview": {
     "adapterCount": "{count} adapter registered",

@@ -50,7 +50,7 @@ jest.mock("@/components/ui/switch", () => ({
 }))
 
 import { OutboundTuning } from "./outbound-tuning"
-import { DEFAULT_OUTBOUND_TUNING } from "@/lib/connectors/outbound-runner"
+import { DEFAULT_OUTBOUND_TUNING } from "@/lib/connectors/outbound-tuning"
 
 function makeRow(patch: Partial<AdapterInstanceRow> = {}): AdapterInstanceRow {
   return {
@@ -107,6 +107,26 @@ describe("OutboundTuning — tuning knobs", () => {
     })
     expect(mockUpdate).toHaveBeenCalledWith("a1", {
       outboundTuning: { rateCapacity: 3, breakerMinEvents: 1 },
+    })
+  })
+
+  it("does not save a value that could never send, and says what it takes (D08)", () => {
+    setup({ outboundTuning: { rateCapacity: 3 } })
+    const capacity = screen.getByTestId("outbound-tuning-rateCapacity")
+    fireEvent.change(capacity, { target: { value: "0.5" } })
+    expect(mockUpdate).not.toHaveBeenCalled()
+    expect(capacity).toHaveAccessibleDescription("Enter a whole number, 1 or more. Not saved.")
+    expect(capacity).toBeInvalid()
+
+    fireEvent.change(capacity, { target: { value: "1" } })
+    expect(mockUpdate).toHaveBeenCalledWith("a1", { outboundTuning: { rateCapacity: 1 } })
+    expect(capacity).toBeValid()
+
+    fireEvent.change(screen.getByTestId("outbound-tuning-rateRefillPerSec"), {
+      target: { value: "0.05" },
+    })
+    expect(mockUpdate).toHaveBeenLastCalledWith("a1", {
+      outboundTuning: { rateCapacity: 3, rateRefillPerSec: 0.05 },
     })
   })
 

@@ -7,6 +7,8 @@ import type { ConnectorVendorContribution } from "@/lib/connectors/vendor-contri
 
 export const matrixContribution: ConnectorVendorContribution = {
   platform: "matrix",
+  // Synapse forgets transaction ids after a day (`_cleanup_old_transaction_ids`).
+  dedupeWindowMs: 24 * 60 * 60_000,
   // Rosters read before revision 1 lack members' effective roles: read them
   // again. Their names are still right, so they show as stored meanwhile.
   roomRoster: { staleBefore: 1 },

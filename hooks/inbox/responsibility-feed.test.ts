@@ -2,6 +2,12 @@
 import "fake-indexeddb/auto"
 import { resolveRemoteRecovery } from "@/lib/connectors/inbound-recovery"
 import type { ConnectorDraftRow, ConversationOverrideRow } from "@/lib/db/connector-types"
+import {
+  enqueueOutbound,
+  markDeliveryUnknown,
+  markSending,
+  resolveUnknownDelivery,
+} from "@/lib/db/outbound-jobs"
 import { getDb } from "@/lib/db/schema"
 import { setTransport, transport } from "@/lib/tauri/transport-instance"
 import {
@@ -188,6 +194,28 @@ describe("this device's queues", () => {
     open(local)
     await until(() => expect(ids(local)).toEqual(["hitl:workflow-form:here"]))
     await localHumanInputSource.submit({ requestId: "here", actionId: "send", values: {} })
+    await until(() => expect(ids(local)).toEqual([]))
+  })
+
+  it("lists a sent message nobody knows the fate of until somebody says (G01)", async () => {
+    const job = await enqueueOutbound({
+      adapterId: "bot",
+      conversationKey: "lark:bot:c",
+      request: {
+        conversationRef: { platform: "lark", adapterId: "bot" },
+        segments: [{ type: "text", text: "hello" }],
+        metadata: { idempotencyKey: "k-unknown" },
+      },
+      source: "manual",
+    })
+    await markSending(job.id, 1_000)
+    open(local)
+    await settled(local)
+    expect(ids(local)).toEqual([])
+    await markDeliveryUnknown(job.id, 1_000, "network", "no answer")
+    await until(() => expect(ids(local)).toEqual([`delivery:${job.id}`]))
+    expect(getResponsibilities(local).countsByKind.delivery_unknown).toBe(1)
+    await resolveUnknownDelivery(job.id, "delivered")
     await until(() => expect(ids(local)).toEqual([]))
   })
 

@@ -21,6 +21,7 @@ import type {
   AdapterLogger,
   AdapterAttachmentRef,
   AttachmentDescriptor,
+  HistoryFetchOpts,
   ReactionRef,
 } from "@cognia/plugin-contract/types/connectors/adapter"
 import { createSlackRunPresentationDriver } from "@/lib/connectors/run-presentation/slack-driver"
@@ -899,7 +900,7 @@ export function createSlackAdapter(opts: SlackAdapterOptions): PlatformAdapter {
    */
   async function* fetchHistory(
     conversationKey: string,
-    historyOpts: { before?: string; after?: string; max?: number }
+    historyOpts: HistoryFetchOpts
   ): AsyncIterable<NormalizedInboundEvent> {
     const parsed = parseConversationKey(conversationKey)
     const channel = parsed.remoteChatId
@@ -938,7 +939,7 @@ export function createSlackAdapter(opts: SlackAdapterOptions): PlatformAdapter {
             ...(msg as Record<string, unknown>),
           } as SlackEventEnvelope["event"],
         } as SlackEventEnvelope
-        const event = parseSlackEventCallback(opts.id, opts.selfId, envelope)
+        const event = parseSlackEventCallback(opts.id, opts.selfId, envelope, historyOpts)
         if (!event) continue
         // Slack always returns the thread's root, which belongs to the channel
         // conversation and must not use up `max`.

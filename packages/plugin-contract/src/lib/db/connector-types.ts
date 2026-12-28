@@ -114,13 +114,12 @@ export interface DispatchRule {
  * Per-bot outbound throttle / circuit-breaker tuning. Every knob is
  * optional — omitted knobs keep the runner's built-in defaults (token
  * bucket 20 capacity / 5 refill per second; breaker 30 s window / 5 min
- * events / 50 % failure threshold / 30 s cooldown). Values are validated
- * at the consumption site (`sanitizeOutboundTuning`) so a hand-edited row
- * with a zero/negative/NaN knob degrades to the default instead of
- * stalling deliveries.
+ * events / 50 % failure threshold / 30 s cooldown). A value that could never
+ * send is refused where it is entered or imported (`outboundTuningSchema`) and
+ * replaced by its default where it is used (`sanitizeOutboundTuning`).
  */
 export interface OutboundTuningConfig {
-  /** Token-bucket capacity (max burst size). */
+  /** How many messages may go out at once: a whole number, at least one. */
   rateCapacity?: number
   /** Token-bucket refill rate, tokens per second (fractional allowed). */
   rateRefillPerSec?: number
@@ -751,6 +750,28 @@ export interface OutboundJobRow {
   reroutedToJobId?: string
   /** How the reroute happened, set alongside {@link reroutedToJobId}. */
   reroutedMechanism?: "failover" | "balanced"
+  /**
+   * On the job a sibling bot took over: the place the message has in the chat it
+   * was queued for. What follows it there waits until this job has settled.
+   * Non-indexed column.
+   */
+  reroutedFrom?: { conversationKey: string; orderSeq?: number }
+  /**
+   * Plugins already had their say on this message, and `request` holds what they
+   * made of it. A retry sends that and does not ask them again. Non-indexed column.
+   */
+  outboundHookRan?: true
+  /**
+   * When an attempt first left without an answer, on a platform that takes a
+   * repeated message once. It only remembers for a while, so past that time a
+   * retry may arrive twice. Non-indexed column.
+   */
+  unconfirmedSince?: number
+  /**
+   * When the platform was asked whether a `delivery_unknown` job had arrived and
+   * its history did not show it. A person decides from here. Non-indexed column.
+   */
+  platformCheckedAt?: number
   /**
    * Notification V2 operation-authority key (Dexie v227, unique index).
    *

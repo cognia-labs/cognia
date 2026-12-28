@@ -11,8 +11,8 @@ import { render, screen, fireEvent, waitFor } from "@testing-library/react"
 jest.mock("@/components/ui/tooltip")
 
 const mockRetry = jest.fn()
-jest.mock("@/lib/db/outbound-jobs", () => ({
-  retryOutboundJob: (...args: unknown[]) => mockRetry(...args),
+jest.mock("@/lib/connectors/outbound-decisions", () => ({
+  resendOutboundJob: (...args: unknown[]) => mockRetry(...args),
 }))
 
 import type { OutboundJobRow } from "@/lib/db/connector-types"
@@ -154,6 +154,8 @@ describe("OutboundStatusPill", () => {
       "delivery_unknown"
     )
     expect(screen.queryByTestId("outbound-retry-btn-j-unknown")).not.toBeInTheDocument()
+    // What a person can say about it is offered instead.
+    expect(screen.getByRole("button", { name: "It arrived" })).toBeVisible()
   })
 
   it("hides Retry on a host-mirrored projection row (ADR-0131)", () => {

@@ -41,6 +41,9 @@ function readManagedSlashCommandIds(raw: unknown): Record<string, string> | unde
 export const larkContribution: ConnectorVendorContribution = {
   platform: "lark",
   resumesMultipart: true,
+  // "Requests with the same uuid send at most one message within one hour"
+  // (https://open.feishu.cn/document/server-docs/im-v1/message/create).
+  dedupeWindowMs: 60 * 60_000,
   capabilities: LARK_CAPS,
   builtInSkills: {
     families: ["lark.base", "lark.calendar", "lark.doc", "lark.sheets", "lark.task", "lark.wiki"],

@@ -8,6 +8,9 @@ import type { ConnectorVendorContribution } from "@/lib/connectors/vendor-contri
 
 export const discordContribution: ConnectorVendorContribution = {
   platform: "discord",
+  // `enforce_nonce` compares with "the past few minutes"
+  // (https://docs.discord.com/developers/resources/message#create-message).
+  dedupeWindowMs: 2 * 60_000,
   // Rosters read before revision 1 counted the whole guild instead of the
   // channel, so the count overstates the room: show the list as partial
   // without that count until it is read again.

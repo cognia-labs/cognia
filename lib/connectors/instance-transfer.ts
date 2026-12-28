@@ -52,6 +52,7 @@ import {
   type ConnectorVendorInstanceMutationInput,
   type ConnectorVendorInstanceTransfer,
 } from "@/lib/connectors/vendor-contribution"
+import { outboundTuningSchema } from "@/lib/connectors/outbound-tuning"
 import { assertRunsHere } from "@/lib/placement/ownership"
 import { isPlatformKind } from "@cognia/plugin-contract/types/connectors/platform-kind"
 
@@ -229,9 +230,10 @@ const credentialsRef = z
   .strict()
 
 /**
- * The core every instance needs, checked; the other portable fields are
- * structured settings the host's own forms and runtime already validate, so
- * they pass through by name only (`pickPortable`).
+ * The core every instance needs, checked, and the throttle, which could stop
+ * every message; the other portable fields are structured settings the host's
+ * own forms and runtime already validate, so they pass through by name only
+ * (`pickPortable`).
  */
 const instanceSchema = z
   .object({
@@ -243,6 +245,7 @@ const instanceSchema = z
     credentialsRef,
     trigger: z.record(z.string(), z.unknown()),
     defaultMode: z.string().min(1),
+    outboundTuning: outboundTuningSchema.optional(),
   })
   .passthrough()
 
@@ -253,6 +256,7 @@ const patchSchema = z
     transportMode: z.enum(TRANSPORT_MODES).optional(),
     settings: z.record(z.string(), z.unknown()).optional(),
     credentialsRef: credentialsRef.optional(),
+    outboundTuning: outboundTuningSchema.optional(),
     /** The person's decision on what waits from when it was off; not a field of the row. */
     backlog: z.enum(["continue", "record"]).optional(),
   })

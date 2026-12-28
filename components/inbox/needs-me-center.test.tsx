@@ -104,6 +104,22 @@ const overdue = (id: string): PersonalResponsibilityItem => ({
   sessionId: "s1",
   override: { id, conversationKey: id, sessionId: "s1" } as never,
 })
+const unknownDelivery: PersonalResponsibilityItem = {
+  id: "delivery:j1",
+  kind: "delivery_unknown",
+  priority: "high",
+  title: "Support chat",
+  subtitle: "Your order was cancelled.",
+  createdAt: 15,
+  conversationKey: "slack:bot:C1",
+  job: {
+    id: "j1",
+    status: "delivery_unknown",
+    conversationKey: "slack:bot:C1",
+    request: { segments: [] },
+    createdAt: 15,
+  } as never,
+}
 const radar = (
   reportId: string,
   state: "pending" | "dispatch-failed" = "pending"
@@ -143,6 +159,7 @@ function show(
     hitl_approval: 0,
     sla_overdue: 0,
     blocked_commitment: 0,
+    delivery_unknown: 0,
     radar_suggestion: 0,
   }
   for (const item of items) countsByKind[item.kind] += 1
@@ -163,6 +180,19 @@ beforeEach(() => {
   mockSearch = ""
   mockNow = 0
   useRemoteHostStore.setState({ activeHostId: null, hosts: [] })
+})
+
+it("shows a message nobody knows the fate of, with what a person can say about it (G01)", () => {
+  show([unknownDelivery, overdue("a")])
+  fireEvent.click(screen.getByTestId("needs-me-filter-delivery_unknown"))
+  expect(screen.queryByText("Thread a")).toBeNull()
+  const card = within(screen.getByTestId("needs-me-item-delivery:j1"))
+  expect(card.getByText("Your order was cancelled.")).toBeVisible()
+  expect(card.getByText("The platform did not say whether it arrived.")).toBeVisible()
+  for (const name of ["It arrived", "Send again", "Give up"])
+    expect(card.getByRole("button", { name })).toBeEnabled()
+  fireEvent.click(card.getByRole("button", { name: "Open conversation" }))
+  expect(mockPush).toHaveBeenCalledWith(expect.stringContaining("slack%3Abot%3AC1"))
 })
 
 describe("what an empty list means (N09)", () => {

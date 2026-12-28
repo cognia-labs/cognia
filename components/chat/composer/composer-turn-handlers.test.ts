@@ -6,6 +6,7 @@ import type { ChatSession } from "@cognia/agent-config-types"
 import { useComposerTeamInputsStore } from "@/stores/chat/composer-team-inputs-store"
 import { useChatStore } from "@/stores/chat"
 import { desktopElementSelection } from "@/lib/chat/desktop-element-selection"
+import { OutboundQueueFullError } from "@/lib/db/outbound-jobs"
 
 import {
   runComposerMemorySubmit,
@@ -278,6 +279,14 @@ describe("runComposerTurn", () => {
     expect(sendManualMessageToConversation).toHaveBeenCalledWith(
       expect.objectContaining({ session, text: "hello there", files: [] })
     )
+  })
+
+  it("keeps the draft and says why when the connection takes no more messages (B12)", async () => {
+    const session = { id: "s1", platformBinding: { platform: "lark" } }
+    const ctx = turnContext({ session: session as unknown as ChatSession, tPlatform: t })
+    sendManualMessageToConversation.mockRejectedValueOnce(new OutboundQueueFullError("bot"))
+    await expect(runComposerTurn(ctx, "hello there", [])).resolves.toBe(false)
+    expect(toast.error).toHaveBeenCalledWith("queueFull")
   })
 
   it("sends nothing to an IM conversation for an empty submit", async () => {

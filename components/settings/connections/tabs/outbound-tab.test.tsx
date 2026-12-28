@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 
-import { render, screen, fireEvent, waitFor, within } from "@testing-library/react"
+import { act, render, screen, fireEvent, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import type { ComponentProps } from "react"
 import type {
@@ -17,14 +17,12 @@ import { countRowsRead, setupDbTestFixture } from "@/lib/db/test-fixture"
 // Mocks
 // ---------------------------------------------------------------------------
 
-const mockRetryOutboundJob = jest.fn()
+const mockResend = jest.fn()
 const mockDeleteOutboundJob = jest.fn()
 const mockDeleteOutboundJobs = jest.fn()
-const mockAppendAudit = jest.fn()
 
 jest.mock("@/lib/db/outbound-jobs", () => ({
   ...jest.requireActual("@/lib/db/outbound-jobs"),
-  retryOutboundJob: (...args: unknown[]) => mockRetryOutboundJob(...args),
   deleteOutboundJob: (...args: unknown[]) => mockDeleteOutboundJob(...args),
   deleteOutboundJobs: (...args: unknown[]) => mockDeleteOutboundJobs(...args),
 }))
@@ -37,10 +35,26 @@ jest.mock("@/lib/connectors/dlq-export", () => ({
   buildDlqDownload: (rows: OutboundJobRow[], format: string) => mockDownload(rows, format),
 }))
 
-jest.mock("@/lib/connectors/audit", () => ({
-  __esModule: true,
-  appendAudit: (...args: unknown[]) => mockAppendAudit(...args),
+jest.mock("@/lib/connectors/outbound-decisions", () => ({
+  resendOutboundJob: (...args: unknown[]) => mockResend(...args),
 }))
+let mockNow = 0
+const mockTicks = new Set<() => void>()
+jest.mock("@/lib/fleet/now-ticker-store", () => ({
+  nowTickerStore: {
+    subscribe: (tick: () => void) => {
+      mockTicks.add(tick)
+      return () => mockTicks.delete(tick)
+    },
+    getSnapshot: () => mockNow,
+  },
+}))
+/** Let the clock reach `now`, with nothing else happening on the page. */
+const passTimeTo = (now: number) =>
+  act(() => {
+    mockNow = now
+    for (const tick of mockTicks) tick()
+  })
 
 /** Put these rows in the queue, open the tab, and wait for its first read. */
 async function openTab(
@@ -160,7 +174,8 @@ const restoreDb = setupDbTestFixture({ seeded: false })
 beforeEach(async () => {
   await restoreDb()
   jest.clearAllMocks()
-  mockRetryOutboundJob.mockResolvedValue({ status: "pending" })
+  mockResend.mockResolvedValue(true)
+  mockNow = Date.now()
 })
 
 const ALL = [pendingJob, failedJob, sentJob]
@@ -214,16 +229,37 @@ describe("OutboundTab", () => {
   it.each([
     ["failed", failedJob],
     ["deadlettered", deadletteredJob],
-  ] as const)("clicking Retry re-arms a %s job and audits the replay", async (status, job) => {
+  ] as const)("clicking Retry sends a %s job again", async (status, job) => {
     await openTab([job])
     fireEvent.click(screen.getByRole("button", { name: new RegExp(`retry ${job.id}`, "i") }))
-    await waitFor(() =>
-      expect(mockAppendAudit).toHaveBeenCalledWith(
-        expect.objectContaining({ kind: "outbound.replayed", adapterId: "a1" })
-      )
-    )
-    // Through the helper: it resets the attempts, which a job at its limit needs.
-    expect(mockRetryOutboundJob).toHaveBeenCalledWith(job.id, status)
+    expect(mockResend).toHaveBeenCalledWith(job.id, status)
+  })
+
+  it("moves the times on while nothing else changes (G02)", async () => {
+    const start = Math.ceil(Date.now() / 60_000) * 60_000
+    mockNow = start
+    await openTab([
+      { ...failedJob, nextAttemptAt: start + 60_000 },
+      { ...deadletteredJob, createdAt: start - 9 * 86_400_000, updatedAt: start - 3_600_000 },
+    ])
+    const failed = screen.getByTestId(`outbound-row-${failedJob.id}`)
+    const age = screen.getByTestId(`outbound-deadletter-age-${deadletteredJob.id}`)
+    expect(failed).toHaveTextContent(/next retry/i)
+    // Counted from when it was given up, not from when it was written.
+    expect(age).toHaveTextContent("1h")
+
+    passTimeTo(start + 60_000)
+    expect(failed).toHaveTextContent("Waiting to run")
+    passTimeTo(start + 47 * 3_600_000)
+    expect(age).toHaveTextContent("2d")
+  })
+
+  it("asks what became of a message nobody knows the fate of (G01)", async () => {
+    await openTab([{ ...failedJob, id: "lost", status: "delivery_unknown", claimedAt: now }])
+    const row = within(screen.getByTestId("outbound-row-lost"))
+    expect(row.getByText("The platform did not say whether it arrived.")).toBeVisible()
+    expect(row.getByRole("button", { name: "It arrived" })).toBeVisible()
+    expect(row.queryByRole("button", { name: /^retry /i })).toBeNull()
   })
 
   it("clicking Cancel deletes the job through the helper that records its tombstone", async () => {
@@ -350,12 +386,25 @@ describe("OutboundTab — bulk actions on dead letters (Task 5.2)", () => {
     expect(mockDeleteOutboundJobs).toHaveBeenCalledWith(deadIds)
   })
 
-  it("replays every dead letter and audits each", async () => {
+  it("sends every dead letter again", async () => {
     await openDead()
     fireEvent.click(screen.getByTestId("outbound-bulk-retry-trigger"))
     fireEvent.click(await screen.findByTestId("outbound-bulk-retry-confirm"))
-    await waitFor(() => expect(mockAppendAudit).toHaveBeenCalledTimes(60))
-    expect(mockRetryOutboundJob.mock.calls).toEqual(deadIds.map((id) => [id, "deadlettered"]))
+    await waitFor(() => expect(mockResend).toHaveBeenCalledTimes(60))
+    expect(mockResend.mock.calls).toEqual(deadIds.map((id) => [id, "deadlettered"]))
+  })
+
+  it("leaves out what a person chose not to send, but clears it with the rest", async () => {
+    const kept = { ...deadletteredJob, id: "kept", lastErrorCode: "connection_off_kept_as_record" }
+    const givenUp = { ...deadletteredJob, id: "given-up", lastErrorCode: "delivery_abandoned" }
+    await openTab([deadletteredJob, kept, givenUp])
+    fireEvent.click(screen.getByRole("button", { name: /filter dead-lettered/i }))
+    expect(await screen.findByTestId("outbound-bulk-retry-trigger")).toHaveTextContent("1")
+    expect(screen.getByTestId("outbound-clear-trigger")).toHaveTextContent("3")
+    fireEvent.click(screen.getByTestId("outbound-bulk-retry-trigger"))
+    fireEvent.click(await screen.findByTestId("outbound-bulk-retry-confirm"))
+    await waitFor(() => expect(mockResend).toHaveBeenCalledTimes(1))
+    expect(mockResend).toHaveBeenCalledWith(deadletteredJob.id, "deadlettered")
   })
 
   it("exports the whole view", async () => {

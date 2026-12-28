@@ -6,4 +6,8 @@ describe("matrixContribution", () => {
     expect(matrixContribution.platform).toBe("matrix")
     expect(matrixContribution.roomRoster).toEqual({ staleBefore: 1 })
   })
+
+  it("counts on a repeated transaction id for the day a homeserver keeps it", () => {
+    expect(matrixContribution.dedupeWindowMs).toBe(86_400_000)
+  })
 })

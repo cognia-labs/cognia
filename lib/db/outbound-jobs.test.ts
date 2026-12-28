@@ -20,7 +20,6 @@ import {
   markSending,
   markSent,
   markFailed,
-  deferUnclaimed,
   holdOutboundForAuthorization,
   markDeliveryUnknown,
   markAwaitingDeliveryReceipt,
@@ -37,13 +36,20 @@ import {
   findDeliveredByIdempotencyKey,
   findOlderActiveOutboundSibling,
   findNextActiveOutboundSibling,
+  OutboundQueueFullError,
   OutboundSourceChangedError,
+  recordOutboundHookRan,
+  listActiveReroutes,
+  listAwaitingDeliveryVerdict,
+  recordNotFoundOnPlatform,
+  resolveUnknownDelivery,
   OUTBOUND_TERMINAL_RETENTION_MS,
   OUTBOUND_DUE_BATCH_SIZE,
   STALE_SENDING_GRACE_MS,
   __setOutboundQueueSoftCapForTesting,
   type EnqueueInput,
 } from "./outbound-jobs"
+import type { OutboundJobRow } from "./connector-types"
 import { getDb } from "./schema"
 import { saveSettings } from "./settings"
 import { countRowsRead, createDbTestFixture } from "./test-fixture"
@@ -112,7 +118,7 @@ describe("unclaimed runner transitions", () => {
 
   it("defers a waiting job but never rewrites another runner's sending claim", async () => {
     const waiting = await job()
-    expect(await deferUnclaimed(waiting.id, "rate_limited", "empty", 99)).toBe(true)
+    expect(await markFailed(waiting.id, "rate_limited", "empty", 99)).toBe(true)
     expect(await getDb().outboundQueue.get(waiting.id)).toMatchObject({
       status: "failed",
       lastErrorCode: "rate_limited",
@@ -121,14 +127,40 @@ describe("unclaimed runner transitions", () => {
     })
 
     const claimed = await job()
-    expect(await markSending(claimed.id)).toBe(true)
-    expect(await deferUnclaimed(claimed.id, "rate_limited", "empty", 99)).toBe(false)
+    expect(await markSending(claimed.id, 50)).toBe(true)
+    // Neither one that holds nothing, nor one whose claim was taken back since.
+    for (const claim of [undefined, 40]) {
+      expect(await markFailed(claimed.id, "rate_limited", "empty", 99, claim)).toBe(false)
+      expect(await markDeadlettered(claimed.id, "veto", "no", claim)).toBe(false)
+    }
     expect(await getDb().outboundQueue.get(claimed.id)).toMatchObject({
       status: "sending",
       attempts: 1,
     })
     // The lost race leaves the row with its claimant: nobody can claim it twice.
     expect(await markSending(claimed.id)).toBe(false)
+  })
+
+  it("remembers that plugins had their say, only on a job nobody is sending", async () => {
+    const waiting = await job()
+    const rewritten = makeRequest("rewritten")
+    expect(await recordOutboundHookRan(waiting.id, rewritten)).toBe(true)
+    expect(await getDb().outboundQueue.get(waiting.id)).toMatchObject({
+      outboundHookRan: true,
+      request: rewritten,
+    })
+    await markSending(waiting.id)
+    expect(await recordOutboundHookRan(waiting.id, makeRequest("late"))).toBe(false)
+    expect((await getDb().outboundQueue.get(waiting.id))?.request).toEqual(rewritten)
+  })
+
+  it("lists what a sibling bot still carries for another chat", async () => {
+    const [carried, settled, own] = [await job(), await job(), await job()]
+    const reroutedFrom = { conversationKey: "telegram:b:chat", orderSeq: 1 }
+    await getDb().outboundQueue.update(carried.id, { reroutedFrom })
+    await getDb().outboundQueue.update(settled.id, { reroutedFrom, status: "sent" })
+    expect((await listActiveReroutes()).map((row) => row.id)).toEqual([carried.id])
+    expect(own.id).not.toBe(carried.id)
   })
 
   it("holds a job with its draft once, atomically, and only while it waits", async () => {
@@ -202,7 +234,7 @@ describe("unclaimed runner transitions", () => {
 
   it("lets the runner that holds the claim decide its own sending row, and no one else", async () => {
     const claimed = await job()
-    await markSending(claimed.id)
+    await markSending(claimed.id, 50)
     const provenance = {
       schemaVersion: 1 as const,
       mode: "enforce" as const,
@@ -213,16 +245,12 @@ describe("unclaimed runner transitions", () => {
     expect(await updateOutboundAuthorization(claimed.id, provenance, undefined)).toBe(false)
     expect(
       await updateOutboundAuthorization(claimed.id, provenance, undefined, undefined, {
-        claimed: true,
+        claimedAt: 50,
       })
     ).toBe(true)
-    expect(
-      await holdOutboundForAuthorization(claimed.id, {
-        errorCode: "authorization_denied",
-        message: "denied",
-        claimed: true,
-      })
-    ).toBe(true)
+    const hold = { errorCode: "authorization_denied", message: "denied" }
+    expect(await holdOutboundForAuthorization(claimed.id, { ...hold, claimedAt: 40 })).toBe(false)
+    expect(await holdOutboundForAuthorization(claimed.id, { ...hold, claimedAt: 50 })).toBe(true)
     expect((await getDb().outboundQueue.get(claimed.id))?.status).toBe("deadlettered")
 
     const waiting = await job()
@@ -230,7 +258,7 @@ describe("unclaimed runner transitions", () => {
       await holdOutboundForAuthorization(waiting.id, {
         errorCode: "authorization_denied",
         message: "denied",
-        claimed: true,
+        claimedAt: 50,
       })
     ).toBe(false)
     expect((await getDb().outboundQueue.get(waiting.id))?.status).toBe("pending")
@@ -417,7 +445,10 @@ describe("outbound-jobs", () => {
         const row = await create()
         if (status === "sent") await markSent(row.id, "remote")
         else if (status === "deadlettered") await markDeadlettered(row.id, "veto", "blocked")
-        else await markDeliveryUnknown(row.id, "ambiguous", "unknown")
+        else {
+          await markSending(row.id, 50)
+          await markDeliveryUnknown(row.id, 50, "ambiguous", "unknown")
+        }
         expect(await execution(row.id)).toMatchObject({
           status: status === "sent" ? "completed" : "failed",
         })
@@ -447,15 +478,46 @@ describe("outbound-jobs", () => {
       }
     )
 
-    it("settles soft-cap victims", async () => {
-      const restore = __setOutboundQueueSoftCapForTesting(1)
-      try {
-        const first = await create()
-        await create()
-        expect(await execution(first.id)).toMatchObject({ status: "failed" })
-      } finally {
-        restore()
-      }
+    it("opens an attempt of its own for a retry, and ends the history as the message did", async () => {
+      const row = await create()
+      await markDeadlettered(row.id, "network", "gave up")
+      await retryOutboundJob(row.id, "deadlettered")
+      const second = `execution:job:outbound:${row.id}:attempt:2`
+      expect(await execution(row.id)).toMatchObject({
+        status: "failed",
+        retry: { runId: second },
+      })
+      expect(await getDb().executionRuns.get(second)).toMatchObject({
+        status: "running",
+        parentRunId: `execution:job:outbound:${row.id}`,
+      })
+      // A restart in between takes the attempt for what it is.
+      await reconcileOutboundJobExecutions()
+      expect(await getDb().executionRuns.get(second)).toMatchObject({ status: "running" })
+      await markSent(row.id, "remote")
+      expect(await getDb().executionRuns.get(second)).toMatchObject({ status: "completed" })
+      expect(await execution(row.id)).toMatchObject({ status: "failed" })
+    })
+
+    it("records a receipt that arrives after the wait was given up as its own attempt", async () => {
+      const row = await create()
+      await markSending(row.id)
+      await markAwaitingDeliveryReceipt(row.id, { id: "late" })
+      await getDb().outboundQueue.update(row.id, {
+        lastErrorCode: "receipt_timeout",
+        pendingReceipt: { id: "late", acceptedAt: Date.now(), resolvedAt: Date.now() },
+      })
+      await reconcileOutboundJobExecutions()
+      expect(await execution(row.id)).toMatchObject({ status: "failed" })
+      await recordOutboundDeliveryStatus({
+        adapterId: "a",
+        conversationKey: "c",
+        timestamp: Date.now(),
+        update: { receiptId: "late", status: "delivered", platformMessageId: "remote" },
+      })
+      expect(await getDb().outboundQueue.get(row.id)).toMatchObject({ status: "sent" })
+      const { retry } = (await execution(row.id))!
+      expect(await getDb().executionRuns.get(retry!.runId)).toMatchObject({ status: "completed" })
     })
 
     it("reconciles terminal/missing rows and preserves pending work on startup", async () => {
@@ -729,8 +791,9 @@ describe("outbound-jobs", () => {
         status: "sent",
         platformMessageId: "message",
       })
-      await markDeliveryUnknown(second.id, "network", "late network error")
-      await markDeadlettered(second.id, "network", "late network error")
+      const { claimedAt } = (await getDb().outboundQueue.get(second.id))!
+      await markDeliveryUnknown(second.id, claimedAt!, "network", "late network error")
+      await markDeadlettered(second.id, "network", "late network error", claimedAt)
       expect((await getDb().outboundQueue.get(second.id))?.status).toBe("sent")
     })
   })
@@ -1192,30 +1255,35 @@ describe("outbound-jobs", () => {
 
   // ── v49 — outboundQueue soft cap (inbox optimization plan) ──────────
   //
-  // `enqueueOutbound` checks `count()` post-insert and, when above the
-  // cap, ages the oldest pending rows to `deadlettered` with an audit
-  // row per victim. Sending / failed / already-deadlettered rows are
-  // preserved (in flight or terminal).
-  describe("v49 — outboundQueue soft cap", () => {
-    // Direct import inside the describe to keep test setup minimal and
-    // avoid touching the outer module — the cap is a module-level const
-    // so a single import is enough for the threshold assertions below.
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const { OUTBOUND_QUEUE_SOFT_CAP } = require("./outbound-jobs") as {
-      OUTBOUND_QUEUE_SOFT_CAP: number
-    }
-
+  // A connection takes no more once this many of its messages wait. It says so
+  // before it accepts one, and never drops one it accepted.
+  describe("the limit on waiting messages", () => {
     let restoreSoftCap: () => void
     beforeEach(() => {
       restoreSoftCap = __setOutboundQueueSoftCapForTesting(3)
     })
     afterEach(() => restoreSoftCap())
 
-    it("exports a 5000-row soft cap", () => {
-      expect(OUTBOUND_QUEUE_SOFT_CAP).toBe(5000)
-    })
+    const seed = (id: string, patch: Partial<OutboundJobRow> = {}) =>
+      getDb().outboundQueue.add({
+        id,
+        adapterId: "adp_full",
+        conversationKey: `c_${id}`,
+        request: makeRequest(id),
+        status: "pending",
+        attempts: 0,
+        createdAt: 1,
+        nextAttemptAt: 1,
+        idempotencyKey: id,
+        source: "manual",
+        ...patch,
+      })
+    const push = (adapterId: string) =>
+      enqueue({ adapterId, conversationKey: `c_${adapterId}`, request: makeRequest("k_new") })
+    const audits = () =>
+      getDb().connectorAudit.where("kind").equals("outbound.queue_capped").toArray()
 
-    it("restricts the soft-cap override to valid test values", () => {
+    it("restricts the override to valid test values", () => {
       expect(() => __setOutboundQueueSoftCapForTesting(0)).toThrow(/positive safe integer/)
 
       const mutableEnv = process.env as Record<string, string | undefined>
@@ -1236,185 +1304,44 @@ describe("outbound-jobs", () => {
       restore()
     })
 
-    it("no-ops the cap enforcement when count <= cap", async () => {
-      // Seed three rows; count is well under the cap, so no transitions
-      // happen. We use the audit table count as a proxy: if the cap had
-      // fired, the audit table would carry queue_capped rows.
-      const before = await getDb().connectorAudit.count()
-      for (let i = 0; i < 3; i++) {
-        await enqueue({
-          adapterId: "adp_under",
-          conversationKey: `c_${i}`,
-          request: makeRequest(`k_${i}`),
-        })
-      }
-      const after = await getDb().connectorAudit.count()
-      // No `outbound.queue_capped` rows should have been written.
-      const capped = await getDb()
-        .connectorAudit.where("kind")
-        .equals("outbound.queue_capped")
-        .count()
-      expect(capped).toBe(0)
-      // The audit table grew only via the cap enforcement; since no cap
-      // fired, count delta must be zero.
-      expect(after - before).toBe(0)
+    it("refuses one more, whatever the waiting ones wait for, and keeps them all", async () => {
+      await seed("waiting")
+      await seed("retrying", { status: "failed" })
+      await push("adp_full")
+      expect(await audits()).toEqual([])
+
+      await getDb().outboundQueue.update("waiting", { status: "sending" })
+      const refused = push("adp_full")
+      await expect(refused).rejects.toBeInstanceOf(OutboundQueueFullError)
+      await expect(refused).rejects.toMatchObject({ code: "queue_full", adapterId: "adp_full" })
+      const rows = await getDb().outboundQueue.toArray()
+      expect(rows.map((row) => row.status).sort()).toEqual(["failed", "pending", "sending"])
+      expect(await getDb().executionRuns.where("kind").equals("job").count()).toBe(1)
+      expect(await audits()).toEqual([
+        expect.objectContaining({ adapterId: "adp_full", conversationKey: "c_adp_full" }),
+      ])
     })
 
-    it("ages oldest pending row(s) to deadlettered + emits per-victim audit", async () => {
-      // The test-only cap is 3. Pre-seed exactly three active rows so the
-      // next enqueue crosses the boundary while preserving deterministic FIFO.
-      const db = getDb()
-      const baseAt = Date.now() - 10_000_000
-      const seedRows = Array.from({ length: 3 }, (_, idx) => ({
-        id: `seed-${idx}`,
-        adapterId: "adp_full",
-        conversationKey: `c_${idx}`,
-        request: makeRequest(`seed_${idx}`),
-        status: "pending" as const,
-        attempts: 0,
-        createdAt: baseAt + idx,
-        nextAttemptAt: baseAt + idx,
-        idempotencyKey: `seed_${idx}`,
-        source: "ai-run" as const,
+    it("counts a batch as a whole", async () => {
+      const batch = [1, 2, 3, 4].map((index) => ({
+        adapterId: "adp_batch",
+        conversationKey: "c_batch",
+        request: makeRequest(`batch_${index}`),
+        source: "workflow" as const,
       }))
-      await db.outboundQueue.bulkAdd(seedRows)
-      expect(await db.outboundQueue.count()).toBe(3)
+      await expect(enqueueOutboundMany(batch)).rejects.toBeInstanceOf(OutboundQueueFullError)
+      expect(await getDb().outboundQueue.count()).toBe(0)
+      expect(await enqueueOutboundMany(batch.slice(1))).toHaveLength(3)
+    })
 
-      // The next enqueue pushes the table to 4 → cap fires → the
-      // oldest pending row (`seed-0`) is aged to `deadlettered`.
-      await enqueue({
-        adapterId: "adp_new",
-        conversationKey: "c_new",
-        request: makeRequest("k_new"),
-      })
-
-      const victim = await db.outboundQueue.get("seed-0")
-      expect(victim?.status).toBe("deadlettered")
-      expect(victim?.lastErrorCode).toBe("queue_capped")
-      // Total count stays at 4 — aging changes status, not row count.
-      // The cap throttles pending growth; aged rows are preserved so the
-      // operator can inspect them via the Outbound tab. The pending
-      // count is the number to watch — it stayed at 3 (the test cap value).
-      expect(await db.outboundQueue.count()).toBe(4)
-      const pendingCount = await db.outboundQueue.filter((r) => r.status === "pending").count()
-      expect(pendingCount).toBe(3)
-
-      // Audit row was written for the aged victim.
-      const audit = await db.connectorAudit.where("kind").equals("outbound.queue_capped").toArray()
-      expect(audit).toHaveLength(1)
-      expect(audit[0].adapterId).toBe("adp_full")
-      expect(audit[0].fields?.jobId).toBe("seed-0")
-      expect(typeof audit[0].fields?.ageMs).toBe("number")
-    }, 120_000)
-
-    it("does not age sending or already-deadlettered rows", async () => {
-      // Pre-seed a row in `sending` status (in flight) and another in
-      // `deadlettered` (terminal). Both must survive the cap enforcement.
-      // Active rows = 2 pending + 1 sending (the deadlettered row is
-      // terminal and does NOT count), so the next enqueue crosses the cap.
-      const db = getDb()
-      const baseAt = Date.now() - 10_000_000
-      const seedRows = Array.from({ length: 2 }, (_, idx) => ({
-        id: `bulk-${idx}`,
-        adapterId: "adp_mix",
-        conversationKey: `c_${idx}`,
-        request: makeRequest(`bulk_${idx}`),
-        status: "pending" as const,
-        attempts: 0,
-        createdAt: baseAt + 1000 + idx,
-        nextAttemptAt: baseAt + 1000 + idx,
-        idempotencyKey: `bulk_${idx}`,
-        source: "ai-run" as const,
-      }))
-      // The "sending" + "deadlettered" rows have the OLDEST createdAt —
-      // if the FIFO logic naïvely picked the oldest createdAt without
-      // status filtering, these would be the first victims. They MUST
-      // be skipped.
-      await db.outboundQueue.bulkAdd([
-        {
-          id: "in-flight",
-          adapterId: "adp_mix",
-          conversationKey: "c_in_flight",
-          request: makeRequest("in_flight"),
-          status: "sending",
-          attempts: 1,
-          createdAt: baseAt,
-          nextAttemptAt: baseAt,
-          idempotencyKey: "in_flight",
-          source: "ai-run",
-        },
-        {
-          id: "already-dead",
-          adapterId: "adp_mix",
-          conversationKey: "c_dead",
-          request: makeRequest("dead"),
-          status: "deadlettered",
-          attempts: 5,
-          createdAt: baseAt + 1,
-          nextAttemptAt: baseAt + 1,
-          idempotencyKey: "dead",
-          source: "ai-run",
-          lastErrorCode: "max_retries",
-          lastError: "gave up",
-        },
-        ...seedRows,
-      ])
-      expect(await db.outboundQueue.count()).toBe(4)
-
-      // Trip the cap with one more enqueue.
-      await enqueue({
-        adapterId: "adp_overflow",
-        conversationKey: "c_overflow",
-        request: makeRequest("overflow"),
-      })
-
-      expect((await db.outboundQueue.get("in-flight"))?.status).toBe("sending")
-      expect((await db.outboundQueue.get("already-dead"))?.status).toBe("deadlettered")
-      // The actual victim is the oldest PENDING row — `bulk-0`.
-      expect((await db.outboundQueue.get("bulk-0"))?.status).toBe("deadlettered")
-      expect((await db.outboundQueue.get("bulk-0"))?.lastErrorCode).toBe("queue_capped")
-    }, 120_000)
-  })
-
-  // ── P0 — the cap counts BACKLOG, not history ─────────────────────────
-  describe("soft cap ignores terminal rows", () => {
-    it("terminal rows alone above the cap never dead-letter a fresh enqueue", async () => {
-      const restoreSoftCap = __setOutboundQueueSoftCapForTesting(3)
-      try {
-        // Four terminal rows (the pre-fix bug: these counted against the cap,
-        // so this seed alone would have dead-lettered EVERY new enqueue —
-        // total outbound outage). With the fix only active rows count.
-        const db = getDb()
-        const baseAt = Date.now() - 10_000_000
-        await db.outboundQueue.bulkAdd(
-          Array.from({ length: 4 }, (_, idx) => ({
-            id: `hist-${idx}`,
-            adapterId: "adp_hist",
-            conversationKey: `c_${idx}`,
-            request: makeRequest(`hist_${idx}`),
-            status: (idx % 2 === 0 ? "sent" : "deadlettered") as "sent" | "deadlettered",
-            attempts: 1,
-            createdAt: baseAt + idx,
-            nextAttemptAt: baseAt + idx,
-            idempotencyKey: `hist_${idx}`,
-            source: "ai-run" as const,
-          }))
-        )
-
-        const fresh = await enqueue({
-          adapterId: "adp_live",
-          conversationKey: "c_live",
-          request: makeRequest("k_live"),
-        })
-
-        const stored = await db.outboundQueue.get(fresh.id)
-        expect(stored?.status).toBe("pending")
-        const capped = await db.connectorAudit.where("kind").equals("outbound.queue_capped").count()
-        expect(capped).toBe(0)
-      } finally {
-        restoreSoftCap()
-      }
-    }, 30_000)
+    it("does not count history, another connection's messages, or a paired Host's", async () => {
+      for (const id of ["h1", "h2", "h3"]) await seed(id, { status: "sent" })
+      for (const id of ["m1", "m2", "m3"])
+        await seed(id, { status: "failed", syncedFromHost: true })
+      for (const id of ["o1", "o2", "o3"]) await seed(id, { adapterId: "adp_jammed" })
+      await expect(push("adp_full")).resolves.toMatchObject({ status: "pending" })
+      await expect(push("adp_jammed")).rejects.toBeInstanceOf(OutboundQueueFullError)
+    })
   })
 
   // ── P0 — terminal-row retention sweep ────────────────────────────────
@@ -1432,10 +1359,22 @@ describe("outbound-jobs", () => {
         status,
         attempts: 0,
         createdAt,
+        updatedAt: createdAt,
         nextAttemptAt: createdAt,
         idempotencyKey: `k_${id}`,
         source: "ai-run",
       })
+
+    it("keeps what settled just now, however old, and what nobody knows arrived", async () => {
+      const now = Date.now()
+      const old = now - OUTBOUND_TERMINAL_RETENTION_MS - 1_000
+      await seedRow("late", "sent", old)
+      await seedRow("unknown", "deadlettered", old)
+      await getDb().outboundQueue.update("late", { updatedAt: now })
+      await getDb().outboundQueue.update("unknown", { status: "delivery_unknown" })
+      expect(await sweepTerminalOutboundRows({ now })).toBe(0)
+      expect(await getDb().outboundQueue.count()).toBe(2)
+    })
 
     it("deletes only terminal rows older than the retention window", async () => {
       const now = Date.now()
@@ -1491,6 +1430,102 @@ describe("outbound-jobs", () => {
 
     it("returns 0 on an empty / all-young table", async () => {
       expect(await sweepTerminalOutboundRows()).toBe(0)
+    })
+  })
+
+  describe("a message nobody knows the fate of", () => {
+    const KEY = "telegram:adp_u:chat"
+
+    async function unknownJob(slaReply?: { conversationKey: string; messageId: string }) {
+      const row = await enqueueOutbound(
+        { adapterId: "adp_u", conversationKey: KEY, request: makeRequest(), source: "manual" },
+        { slaReply }
+      )
+      await markSending(row.id, 5_000)
+      await markDeliveryUnknown(row.id, 5_000, "delivery_unknown", "no answer")
+      return row
+    }
+    const stored = (id: string) => getDb().outboundQueue.get(id)
+    const runOf = async (id: string) =>
+      (await getDb().executionRuns.toArray())
+        .filter((run) => run.id.startsWith(`execution:job:outbound:${id}`))
+        .map((run) => run.status)
+
+    it("counts as sent from when it went out once somebody confirms it", async () => {
+      await getDb().conversationOverrides.put({
+        id: "o1",
+        conversationKey: KEY,
+        sessionId: "s1",
+        nextResponseDueAt: 9_000,
+        slaInboundMessageId: "in1",
+        createdAt: 1,
+        updatedAt: 1,
+      } as never)
+      const job = await unknownJob({ conversationKey: KEY, messageId: "in1" })
+      expect((await listAwaitingDeliveryVerdict()).map((row) => row.id)).toEqual([job.id])
+
+      await expect(resolveUnknownDelivery(job.id, "delivered")).resolves.toBe(true)
+
+      expect(await stored(job.id)).toMatchObject({ status: "sent" })
+      expect((await stored(job.id))?.lastErrorCode).toBeUndefined()
+      const sla = await getDb().conversationOverrides.get("o1")
+      expect(sla?.nextResponseDueAt).toBeUndefined()
+      expect(sla?.firstRespondedAt).toBe(5_000)
+      expect(await runOf(job.id)).toEqual(["failed", "completed"])
+      const audit = (await getDb().connectorAudit.toArray()).find(
+        (entry) => entry.kind === "outbound.delivery_resolved"
+      )
+      expect(audit?.fields).toEqual({ jobId: job.id, verdict: "delivered", by: "person" })
+    })
+
+    it("keeps the platform's own copy as the message's id", async () => {
+      const job = await unknownJob()
+      await resolveUnknownDelivery(job.id, "delivered", "pm_1")
+      expect(await stored(job.id)).toMatchObject({ status: "sent", platformMessageId: "pm_1" })
+    })
+
+    it("stays unsent under a code of its own once somebody gives it up", async () => {
+      const job = await unknownJob()
+      await expect(resolveUnknownDelivery(job.id, "abandoned")).resolves.toBe(true)
+      expect(await stored(job.id)).toMatchObject({
+        status: "deadlettered",
+        lastErrorCode: "delivery_abandoned",
+      })
+      expect(await runOf(job.id)).toEqual(["failed"])
+    })
+
+    it("takes one decision, whoever comes first", async () => {
+      const job = await unknownJob()
+      await resolveUnknownDelivery(job.id, "abandoned")
+      await expect(resolveUnknownDelivery(job.id, "delivered")).resolves.toBe(false)
+      expect((await stored(job.id))?.status).toBe("deadlettered")
+
+      const resent = await unknownJob()
+      await retryOutboundJob(resent.id, "delivery_unknown")
+      await expect(resolveUnknownDelivery(resent.id, "delivered")).resolves.toBe(false)
+      expect((await stored(resent.id))?.status).toBe("pending")
+    })
+
+    it("leaves alone what a provider still answers for, and a paired Host's copies", async () => {
+      const reviewed = await unknownJob()
+      await getDb().outboundQueue.update(reviewed.id, {
+        pendingReceipt: { id: "audit-1", acceptedAt: 5_000 },
+      })
+      const mirrored = await unknownJob()
+      await getDb().outboundQueue.update(mirrored.id, { syncedFromHost: true })
+      expect(await listAwaitingDeliveryVerdict()).toEqual([])
+      for (const { id } of [reviewed, mirrored])
+        await expect(resolveUnknownDelivery(id, "delivered")).resolves.toBe(false)
+    })
+
+    it("remembers that the platform was asked, until it is sent again", async () => {
+      const job = await unknownJob()
+      await recordNotFoundOnPlatform(job.id, 7_000)
+      expect((await stored(job.id))?.platformCheckedAt).toBe(7_000)
+      await retryOutboundJob(job.id, "delivery_unknown")
+      expect((await stored(job.id))?.platformCheckedAt).toBeUndefined()
+      await recordNotFoundOnPlatform(job.id, 8_000)
+      expect((await stored(job.id))?.platformCheckedAt).toBeUndefined()
     })
   })
 
@@ -1560,6 +1595,25 @@ describe("outbound-jobs", () => {
       expect((await pickNextDue())?.id).toBe("stale-1")
     })
 
+    it("leaves the claims of a connection that is still coming up", async () => {
+      const row = await enqueue({
+        adapterId: "adp_1",
+        conversationKey: "conv_starting",
+        request: makeRequest(),
+      })
+      await markSending(row.id, 1)
+      const now = STALE_SENDING_GRACE_MS + 2
+      const canRetry = () => false
+      const defer = ({ adapterId }: OutboundJobRow) => adapterId === "adp_1"
+      expect(await recoverStaleSendingJobs(now, undefined, { canRetry, defer })).toEqual([])
+      expect((await getDb().outboundQueue.get(row.id))?.status).toBe("sending")
+
+      const [recovered] = await recoverStaleSendingJobs(now, undefined, { canRetry: () => true })
+      // The platform has remembered it since then, and only for so long.
+      expect(recovered).toMatchObject({ status: "failed", unconfirmedSince: 1 })
+      expect(await getDb().outboundQueue.get(row.id)).toMatchObject({ unconfirmedSince: 1 })
+    })
+
     it("leaves a fresh sending row (inside the grace window) untouched", async () => {
       const row = await enqueue({
         adapterId: "adp_1",
@@ -1573,7 +1627,6 @@ describe("outbound-jobs", () => {
     })
 
     it("transitions non-retryable stale sending rows directly to delivery_unknown without an intermediate failed state, and guards terminal rows (F21)", async () => {
-      const { markDeliveryUnknown } = await import("./outbound-jobs")
       const now = Date.now()
       await getDb().outboundQueue.add({
         id: "stale-non-idem",
@@ -1605,9 +1658,11 @@ describe("outbound-jobs", () => {
         request: makeRequest("k_sent_guard"),
       })
       await markSent(sentRow.id, "pm_already_sent")
-      await markDeliveryUnknown(sentRow.id, "stale_sending_delivery_unknown", "late recovery")
-      await markFailed(sentRow.id, "network", "late failure", now + 1_000)
-      await markDeadlettered(sentRow.id, "fatal", "late deadletter")
+      await markDeliveryUnknown(sentRow.id, now, "stale_sending_delivery_unknown", "late recovery")
+      for (const claim of [undefined, now]) {
+        await markFailed(sentRow.id, "network", "late failure", now + 1_000, claim)
+        await markDeadlettered(sentRow.id, "fatal", "late deadletter", claim)
+      }
       expect(await getDb().outboundQueue.get(sentRow.id)).toMatchObject({
         status: "sent",
         platformMessageId: "pm_already_sent",
@@ -1623,9 +1678,11 @@ describe("outbound-jobs", () => {
         conversationKey: "conv_unclaim",
         request: makeRequest(),
       })
-      await markSending(row.id) // attempts 0 → 1
+      await markSending(row.id, 50) // attempts 0 → 1
       const nextAt = Date.now() + 1_000
-      await unclaimSending(row.id, "rate_limited", "Token bucket exhausted", nextAt)
+      await unclaimSending(row.id, 40, "rate_limited", "not this claim", nextAt)
+      expect((await getDb().outboundQueue.get(row.id))?.status).toBe("sending")
+      await unclaimSending(row.id, 50, "rate_limited", "Token bucket exhausted", nextAt)
       const stored = await getDb().outboundQueue.get(row.id)
       expect(stored?.status).toBe("failed")
       expect(stored?.attempts).toBe(0)
@@ -1639,7 +1696,7 @@ describe("outbound-jobs", () => {
         conversationKey: "conv_unclaim2",
         request: makeRequest(),
       })
-      await unclaimSending(row.id, "rate_limited", "x", Date.now())
+      await unclaimSending(row.id, 50, "rate_limited", "x", Date.now())
       const stored = await getDb().outboundQueue.get(row.id)
       expect(stored?.status).toBe("pending")
       expect(stored?.attempts).toBe(0)
@@ -1682,6 +1739,14 @@ describe("outbound-jobs", () => {
   })
 
   // ── P2 — cross-pass FIFO blocker lookup ──────────────────────────────
+  it("does not let a paired Host's row stand before this device's own", async () => {
+    const lane = { adapterId: "adp_1", conversationKey: "conv_mirror" }
+    const mirrored = await enqueue({ ...lane, request: makeRequest("mirror") })
+    await getDb().outboundQueue.update(mirrored.id, { syncedFromHost: true })
+    const own = await enqueue({ ...lane, request: makeRequest("own") })
+    expect((await listDueConversationHeads()).heads.map((row) => row.id)).toEqual([own.id])
+  })
+
   describe("findOlderActiveOutboundSibling", () => {
     it("returns the oldest active older sibling and skips terminal ones", async () => {
       const older = await enqueue({
@@ -2099,6 +2164,34 @@ describe("delivery feedback", () => {
     })
   })
 
+  it("tells whoever waits that the job was deleted, as it tells whoever asks after", async () => {
+    const job = await enqueue({
+      adapterId: "adp_1",
+      conversationKey: "wait-deleted",
+      request: makeRequest(),
+    })
+    const waiting = waitForOutboundTerminal(job.id, 5_000)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    await deleteOutboundJob(job.id)
+    await expect(waiting).resolves.toBeUndefined()
+    await expect(waitForOutboundTerminal(job.id, 5_000)).resolves.toBeUndefined()
+  })
+
+  it("does not show the error of an earlier attempt once the message is sent", async () => {
+    const job = await enqueue({
+      adapterId: "adp_1",
+      conversationKey: "wait-recovered",
+      request: makeRequest(),
+    })
+    await markFailed(job.id, "network", "boom", Date.now())
+    await markSending(job.id)
+    await markSent(job.id, "remote")
+    const row = await waitForOutboundTerminal(job.id, 25)
+    expect(row).toMatchObject({ status: "sent" })
+    expect(row?.lastError).toBeUndefined()
+    expect(row?.lastErrorCode).toBeUndefined()
+  })
+
   it("returns the latest pending status on timeout without retrying or changing the job", async () => {
     const job = await enqueue({
       adapterId: "adp_1",
@@ -2118,7 +2211,8 @@ describe("delivery feedback", () => {
       conversationKey: "ambiguous-ack",
       request: makeRequest(),
     })
-    await markDeliveryUnknown(job.id, "timeout_after_send", "acknowledgement lost")
+    await markSending(job.id, 50)
+    await markDeliveryUnknown(job.id, 50, "timeout_after_send", "acknowledgement lost")
     await expect(waitForOutboundTerminal(job.id, 25)).resolves.toMatchObject({
       id: job.id,
       status: "delivery_unknown",

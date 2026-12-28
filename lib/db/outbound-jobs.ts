@@ -48,7 +48,11 @@ import { recordTombstones } from "./tombstones"
 import { append as appendConnectorAudit } from "./connector-audit"
 import { resolveScopeProjectId } from "./project-scope"
 import { publishSyncInvalidate } from "@/lib/sync/host-invalidate"
-import { jobExecutionTables, settleJobExecutionInsideTransaction } from "./execution-runs"
+import {
+  jobExecutionTables,
+  reopenJobExecutionInsideTransaction,
+  settleJobExecutionInsideTransaction,
+} from "./execution-runs"
 import {
   consumePersonalDisclosureForEnqueue,
   hasPersonalDisclosureCapability,
@@ -76,24 +80,12 @@ function isLocallyDispatchable(row: OutboundJobRow): boolean {
 }
 
 /**
- * Soft cap on the ACTIVE (`pending` / `failed` / `sending`) rows in the
- * `outboundQueue` table. When `enqueueOutbound` brings the active count past
- * this watermark we age the oldest still-pending rows to `deadlettered` and
- * emit an audit row per aged job. The cap is intentionally permissive:
- * real-world backlogs rarely exceed a few hundred rows even during a
- * sustained adapter outage, so 5000 only trips on a cascading failure where
- * every adapter is jammed at once. The dead-letter transition preserves the
- * row so the operator can still inspect it via the Outbound tab; it just
- * stops the runner from re-trying.
- *
- * Terminal rows (`sent` / `deadlettered`) do NOT count against the cap —
- * they are history, not backlog. Counting them (the pre-fix behavior) meant
- * that once accumulated terminal rows alone exceeded the cap, every fresh
- * enqueue was immediately dead-lettered: a guaranteed total outbound outage.
- * Terminal history is bounded separately by {@link sweepTerminalOutboundRows}
- * (14-day retention, run from the connector runtime's daily schedule).
- *
- * Exported for the saturation banner threshold derivation + tests.
+ * How many messages one connection may have waiting (`pending` / `failed` /
+ * `sending`) before it takes no more. A message is refused before it is
+ * accepted, never dropped afterwards, and a jammed connection fills only its
+ * own queue: the others keep sending. Sent and dead-lettered rows are history,
+ * bounded by {@link sweepTerminalOutboundRows}, and rows mirrored from a
+ * paired Host are that Host's.
  */
 export const OUTBOUND_QUEUE_SOFT_CAP = 5000
 let outboundQueueSoftCap = OUTBOUND_QUEUE_SOFT_CAP
@@ -117,12 +109,33 @@ export function __setOutboundQueueSoftCapForTesting(softCap: number): () => void
   }
 }
 
+/** A connection has too many messages waiting to take another one. */
+export class OutboundQueueFullError extends Error {
+  readonly code = "queue_full"
+  constructor(readonly adapterId: string) {
+    super(`Connection ${adapterId} has ${outboundQueueSoftCap} messages waiting and takes no more`)
+    this.name = "OutboundQueueFullError"
+  }
+}
+
+/** The messages `adapterId` has waiting here. */
+async function countWaiting(db: ReturnType<typeof getDb>, adapterId: string): Promise<number> {
+  // One per read: a collection over several keys counts right only once.
+  const waiting = () =>
+    db.outboundQueue.where("[adapterId+status]").anyOf([
+      [adapterId, "pending"],
+      [adapterId, "failed"],
+      [adapterId, "sending"],
+    ])
+  // The index answers without a row; mirrored rows are told apart only near the cap.
+  const all = await waiting().count()
+  return all < outboundQueueSoftCap ? all : waiting().filter(isLocallyDispatchable).count()
+}
+
 /**
- * Retention window for terminal (`sent` / `deadlettered`) rows. Rows whose
- * `createdAt` is older than this are deleted by the daily retention sweep —
- * nothing else ever prunes them (a 5-minute presence card alone writes
- * ~288 terminal rows/day). 14 days keeps plenty of Outbound-tab / DLQ
- * inspection history while bounding the table.
+ * How long a settled row stays, counted from when it settled: nothing else
+ * prunes them (a 5-minute presence card alone writes ~288 a day), and a message
+ * that waited long before it ended keeps its evidence as long as any other.
  */
 export const OUTBOUND_TERMINAL_RETENTION_MS = 14 * 24 * 60 * 60 * 1000
 
@@ -417,6 +430,14 @@ export async function enqueueOutboundMany(
               .last()
           )
         )
+        // A reroute hands an accepted message to a sibling: it adds none.
+        if (!options.reroute) {
+          for (const adapterId of new Set(inputs.map((input) => input.adapterId))) {
+            const added = inputs.filter((input) => input.adapterId === adapterId).length
+            if ((await countWaiting(db, adapterId)) + added > outboundQueueSoftCap)
+              throw new OutboundQueueFullError(adapterId)
+          }
+        }
         options.signal?.throwIfAborted()
         const nextSequence = new Map(
           conversationKeys.map((conversationKey, index) => [
@@ -521,10 +542,15 @@ export async function enqueueOutboundMany(
         }
         return { kind: "queued", rows: created, draftConversationKey }
       })
-      .catch((error) => {
+      .catch(async (error) => {
         // An abort during IndexedDB request construction may surface as
         // InvalidStateError; preserve the host-owned cancellation reason.
         options.signal?.throwIfAborted()
+        if (error instanceof OutboundQueueFullError)
+          await auditQueueFull(
+            inputs.find((input) => input.adapterId === error.adapterId)!,
+            error
+          )
         throw error
       })
       .finally(() => {
@@ -552,7 +578,6 @@ export async function enqueueOutboundMany(
     for (const input of inputs) {
       if (input.receipt) await recordActionReviewReceiptGovernance(input.receipt)
     }
-    await enforceQueueSoftCap(options.now ?? Date.now())
     emitOutboundEnqueued()
     for (const conversationKey of conversationKeys) invalidate(conversationKey)
     return rows
@@ -560,12 +585,15 @@ export async function enqueueOutboundMany(
 }
 
 /**
- * Whether the runner may still decide `row`'s authorization: an unclaimed row
- * while it waits (`pending`/`failed`), or the row this runner itself claimed
- * (`sending`, a rerouted or rate-limited job between claim and send).
+ * Whether a caller may still decide about `row`: while it waits, or, with
+ * `claimedAt`, while the claim the caller took at that time is still the one
+ * that holds it. A runner that lost its claim must not touch the next one.
  */
-function waitingFor(row: OutboundJobRow, claimed = false): boolean {
-  return claimed ? row.status === "sending" : row.status === "pending" || row.status === "failed"
+function heldBy(row: OutboundJobRow | undefined, claimedAt?: number): row is OutboundJobRow {
+  if (!row || row.pendingReceipt || !isLocallyDispatchable(row)) return false
+  return claimedAt === undefined
+    ? row.status === "pending" || row.status === "failed"
+    : row.status === "sending" && row.claimedAt === claimedAt
 }
 
 /** Persist a runner's fresh authorization and its receipt before claiming work. */
@@ -574,14 +602,14 @@ export async function updateOutboundAuthorization(
   authorizationProvenance: OutboundJobAuthorizationProvenance,
   authorizedBy: OutboundJobAuthorization | undefined,
   receipt?: ActionReviewReceiptRow,
-  options: { claimed?: boolean } = {}
+  options: { claimedAt?: number } = {}
 ): Promise<boolean> {
   const db = getDb()
   const tables: Table[] = [db.outboundQueue]
   if (receipt) tables.push(db.actionReviewReceipts)
   const updated = await db.transaction("rw", tables, async () => {
     const row = await db.outboundQueue.get(jobId)
-    if (!row || !isLocallyDispatchable(row) || !waitingFor(row, options.claimed)) return false
+    if (!heldBy(row, options.claimedAt)) return false
     await db.outboundQueue.update(jobId, {
       authorizationProvenance,
       authorizedBy,
@@ -600,22 +628,21 @@ export async function updateOutboundAuthorization(
 /**
  * Hold a job its authorization no longer allows: dead-letter it and, when it
  * waits for a person, write its draft, in one transaction and only while the row
- * is still waiting (or, with `claimed`, still this runner's claim). Two runners that re-planned the same job leave one draft
- * (the second finds the row already held, and returns false so it records no
- * second receipt), and a crash cannot keep the draft without the hold or the
- * reverse.
+ * is still waiting (or, with `claimedAt`, still this runner's claim). Two
+ * runners that re-planned the same job leave one draft (the second finds the
+ * row already held, and returns false so it records no second receipt), and a
+ * crash cannot keep the draft without the hold or the reverse.
  */
 export async function holdOutboundForAuthorization(
   jobId: string,
-  hold: { errorCode: string; message: string; draft?: ConnectorDraftRow; claimed?: boolean }
+  hold: { errorCode: string; message: string; draft?: ConnectorDraftRow; claimedAt?: number }
 ): Promise<boolean> {
   const db = getDb()
   const tables: Table[] = [db.outboundQueue, ...jobExecutionTables(db)]
   if (hold.draft) tables.push(db.connectorDrafts)
   const held = await db.transaction("rw", tables, async () => {
     const row = await db.outboundQueue.get(jobId)
-    if (!row || !isLocallyDispatchable(row) || row.pendingReceipt || !waitingFor(row, hold.claimed))
-      return false
+    if (!heldBy(row, hold.claimedAt)) return false
     if (hold.draft) await db.connectorDrafts.add(hold.draft)
     await db.outboundQueue.update(jobId, {
       status: "deadlettered",
@@ -653,6 +680,11 @@ async function settleOutboundJobExecution(db: ReturnType<typeof getDb>, jobId: s
   )
 }
 
+/** The job an execution belongs to, whichever of its attempts it is. */
+function jobIdOfExecution(runId: string): string {
+  return runId.slice("execution:job:outbound:".length).replace(/:attempt:\d+$/, "")
+}
+
 /** Startup repair for executions left behind by older writers or interrupted upgrades. */
 export async function reconcileOutboundJobExecutions(): Promise<void> {
   const db = getDb()
@@ -666,8 +698,7 @@ export async function reconcileOutboundJobExecutions(): Promise<void> {
           !["completed", "failed", "cancelled"].includes(run.status)
       )
       .toArray()
-    for (const run of runs)
-      await settleOutboundJobExecution(db, run.id.slice("execution:job:outbound:".length))
+    for (const run of runs) await settleOutboundJobExecution(db, jobIdOfExecution(run.id))
   })
 }
 
@@ -682,7 +713,8 @@ const MAX_REROUTE_HOPS = 3
  * Resolve with the job row once it reaches a terminal state (`sent` /
  * `deadlettered`), or with the LATEST snapshot when `timeoutMs` elapses
  * first — callers distinguish "still retrying" from "failed terminally" by
- * inspecting `status`. Resolves `undefined` when the job id is unknown.
+ * inspecting `status`. Resolves `undefined` when the job id is unknown or the
+ * job is deleted while it is waited for.
  *
  * **Reroute-aware:** when a terminal row is `deadlettered` with a
  * `reroutedToJobId` (the runner moved the delivery to a sibling bot via
@@ -730,7 +762,7 @@ async function waitForTerminalRaw(
   const initial = await getDb().outboundQueue.get(jobId)
   if (!initial) return undefined
   if (isOutboundTerminal(initial.status, initial.pendingReceipt)) return initial
-  return new Promise<OutboundJobRow>((resolve) => {
+  return new Promise<OutboundJobRow | undefined>((resolve) => {
     let latest = initial
     // `Dexie.liveQuery`, not a named `liveQuery` import. Dexie's CJS build (what
     // Jest resolves) defines `liveQuery` as a NON-ENUMERABLE property of
@@ -745,12 +777,13 @@ async function waitForTerminalRaw(
     // correct through either path.
     const subscription = Dexie.liveQuery(() => getDb().outboundQueue.get(jobId)).subscribe({
       next: (row) => {
-        if (!row) return
-        latest = row
-        if (isOutboundTerminal(row.status, row.pendingReceipt)) {
+        // Deleted while waited for: what a caller asking now would hear.
+        if (!row || isOutboundTerminal(row.status, row.pendingReceipt)) {
           cleanup()
           resolve(row)
+          return
         }
+        latest = row
       },
       error: () => {
         cleanup()
@@ -772,74 +805,25 @@ async function waitForTerminalRaw(
   })
 }
 
-/**
- * If the ACTIVE (`pending` / `failed` / `sending`) row count exceeds
- * `OUTBOUND_QUEUE_SOFT_CAP`, transition the oldest still-pending rows to
- * `deadlettered` until the backlog is back under the cap. Each aged row
- * emits a `outbound.queue_capped` audit row carrying the job id and its age
- * in ms, so the operator can correlate the banner trip with the specific
- * jobs that were dropped. Sending / failed / already-deadlettered rows are
- * NOT aged — they're either in flight or already terminal.
- *
- * Terminal (`sent` / `deadlettered`) rows are excluded from the count: they
- * are bounded by the retention sweep, not the backlog cap, and counting them
- * here would eventually dead-letter every fresh enqueue once history alone
- * crossed the watermark.
- *
- * Best-effort: a failure to write the audit row must not block the
- * dead-letter transition.
- */
-async function enforceQueueSoftCap(now: number): Promise<void> {
-  const db = getDb()
-  const total = await db.outboundQueue.where("status").anyOf("pending", "failed", "sending").count()
-  if (total <= outboundQueueSoftCap) return
-  const overflow = total - outboundQueueSoftCap
-  const victims = await db.outboundQueue
-    .orderBy("createdAt")
-    .filter((row) => row.status === "pending")
-    .limit(overflow)
-    .toArray()
-  for (const job of victims) {
-    await db.transaction("rw", [db.outboundQueue, ...jobExecutionTables(db)], async () => {
-      const current = await db.outboundQueue.get(job.id)
-      if (current?.status !== "pending") return
-      await db.outboundQueue.update(job.id, {
-        status: "deadlettered",
-        lastErrorCode: "queue_capped",
-        lastError: `outboundQueue exceeded soft cap of ${outboundQueueSoftCap}`,
-        updatedAt: now,
-      })
-      await settleOutboundJobExecution(db, job.id)
-    })
-    invalidate(job.conversationKey)
-    try {
-      await appendConnectorAudit({
-        adapterId: job.adapterId,
-        kind: "outbound.queue_capped",
-        at: now,
-        conversationKey: job.conversationKey,
-        idempotencyKey: job.idempotencyKey,
-        message: `aged pending job to deadlettered (queue overflow)`,
-        fields: {
-          jobId: job.id,
-          ageMs: now - job.createdAt,
-          createdAt: job.createdAt,
-          source: job.source,
-        },
-      })
-    } catch {
-      // Best-effort — audit failure must not block the dead-letter transition.
-    }
-  }
+/** Best effort: the caller already learns of the refusal from the error. */
+async function auditQueueFull(input: EnqueueInput, error: OutboundQueueFullError): Promise<void> {
+  await appendConnectorAudit({
+    adapterId: input.adapterId,
+    kind: "outbound.queue_capped",
+    at: Date.now(),
+    conversationKey: input.conversationKey,
+    idempotencyKey: input.request.metadata.idempotencyKey,
+    message: error.message,
+    fields: { source: input.source },
+  }).catch(() => undefined)
 }
 
 /**
- * Delete terminal (`sent` / `deadlettered`) rows older than the retention
- * window, up to `batchLimit` per call. Runs from the connector runtime's
- * daily housekeeping schedule (`lib/connectors/daily-schedule.ts`) — nothing
- * else prunes terminal history, and without this sweep the table grows
- * without bound. Uses the indexed `createdAt` range so the scan cost tracks
- * the number of old rows, not the table size. Returns the deleted count.
+ * Delete rows that settled longer ago than the retention window, up to
+ * `batchLimit` per call. Runs from the connector runtime's daily housekeeping
+ * schedule; nothing else prunes them. `updatedAt` is when a settled row
+ * settled. What still waits for a person's decision stays: a message its
+ * connection did not send, and one nobody knows arrived.
  */
 export async function sweepTerminalOutboundRows(opts?: {
   now?: number
@@ -851,12 +835,11 @@ export async function sweepTerminalOutboundRows(opts?: {
   const batchLimit = opts?.batchLimit ?? OUTBOUND_RETENTION_SWEEP_BATCH
   const db = getDb()
   const victims = await db.outboundQueue
-    .where("createdAt")
+    .where("updatedAt")
     .below(now - retentionMs)
-    // A message its connection did not send still waits for a person's decision.
     .filter(
       (row) =>
-        isOutboundTerminal(row.status, row.pendingReceipt) &&
+        (row.status === "sent" || row.status === "deadlettered") &&
         row.lastErrorCode !== CONNECTION_OFF_ERROR
     )
     .limit(batchLimit)
@@ -910,12 +893,17 @@ export async function deleteOutboundJob(id: string): Promise<void> {
  *
  * The age signal is the `claimedAt` stamp written by {@link markSending}.
  * Rows inside the grace window (a legitimately in-flight send) are left
- * untouched. Returns the recovered rows so the caller can audit each one.
+ * untouched, and so are the ones `defer` names: a connection still coming up
+ * cannot yet say whether its platform would accept the message twice. Returns
+ * the recovered rows so the caller can audit each one.
  */
 export async function recoverStaleSendingJobs(
   now: number,
   graceMs: number = STALE_SENDING_GRACE_MS,
-  options?: { canRetry?: (row: OutboundJobRow) => boolean }
+  options?: {
+    canRetry?: (row: OutboundJobRow) => boolean
+    defer?: (row: OutboundJobRow) => boolean
+  }
 ): Promise<OutboundJobRow[]> {
   const canRetry = options?.canRetry ?? (() => true)
   const db = getDb()
@@ -926,7 +914,7 @@ export async function recoverStaleSendingJobs(
       .between(["sending", -Infinity], ["sending", cutoff], true, true)
       .limit(OUTBOUND_DUE_BATCH_SIZE)
       .toArray()
-  ).filter(isLocallyDispatchable)
+  ).filter((row) => isLocallyDispatchable(row) && !options?.defer?.(row))
   const recovered: OutboundJobRow[] = []
   for (const row of sending) {
     // Transactional re-check: the in-flight send may have settled or been
@@ -965,22 +953,16 @@ export async function recoverStaleSendingJobs(
             updatedAt: now,
           }
         }
-        const message = "Recovered from a stale sending claim (runner interrupted mid-send)"
-        await db.outboundQueue.update(row.id, {
-          status: "failed",
-          lastErrorCode: "stale_sending_recovered",
-          lastError: message,
-          nextAttemptAt: now,
-          updatedAt: now,
-        })
-        return {
-          ...fresh,
+        const recovery = {
           status: "failed" as const,
           lastErrorCode: "stale_sending_recovered",
-          lastError: message,
+          lastError: "Recovered from a stale sending claim (runner interrupted mid-send)",
           nextAttemptAt: now,
           updatedAt: now,
+          unconfirmedSince: fresh.unconfirmedSince ?? fresh.claimedAt,
         }
+        await db.outboundQueue.update(row.id, recovery)
+        return { ...fresh, ...recovery }
       }
     )
     if (nextRow) {
@@ -1005,15 +987,9 @@ export async function findDeliveredByIdempotencyKey(
   return rows.find((r) => r.id !== excludeJobId && r.status === "sent")
 }
 
-function isActiveOutboundRow(row: OutboundJobRow): boolean {
-  return (
-    row.status === "pending" ||
-    row.status === "failed" ||
-    row.status === "sending" ||
-    (row.status === "delivery_unknown" &&
-      Boolean(row.pendingReceipt) &&
-      row.pendingReceipt?.resolvedAt === undefined)
-  )
+/** Whether this Host still has `row` to deliver: a mirrored row is its own Host's work. */
+export function isActiveOutboundRow(row: OutboundJobRow): boolean {
+  return isLocallyDispatchable(row) && !isOutboundTerminal(row.status, row.pendingReceipt)
 }
 
 /** The statuses {@link isActiveOutboundRow} accepts; an unknown delivery only until its receipt settles. */
@@ -1559,10 +1535,11 @@ export async function markSending(jobId: string, now: number = Date.now()): Prom
  * attempt counter that `markSending` incremented. Used by the runner when a
  * post-claim gate (the token bucket) defers the job — a rate-limit deferral
  * is not a delivery attempt and must not eat into the max-attempts budget.
- * Only acts on rows still in `sending`.
+ * Only acts while the claim taken at `claimedAt` still holds the row.
  */
 export async function unclaimSending(
   jobId: string,
+  claimedAt: number,
   errorCode: string,
   message: string,
   nextAttemptAt: number
@@ -1570,7 +1547,7 @@ export async function unclaimSending(
   const db = getDb()
   await db.transaction("rw", db.outboundQueue, async () => {
     const row = await db.outboundQueue.get(jobId)
-    if (!row || row.status !== "sending") return
+    if (!heldBy(row, claimedAt)) return
     await db.outboundQueue.update(jobId, {
       status: "failed",
       attempts: Math.max(0, (row.attempts ?? 1) - 1),
@@ -1587,7 +1564,9 @@ export async function unclaimSending(
  * Transition a job to "sent" and persist the platform-side message id so
  * downstream consumers (the run-presentation runner's in-place edit, future
  * reaction routing) can recover the handle from the row without a second
- * adapter round-trip.
+ * adapter round-trip. No claim is asked for: that the platform took the message
+ * is true whoever holds the row by now, and the error of an earlier attempt no
+ * longer describes it.
  */
 export async function markSent(jobId: string, platformMessageId?: string): Promise<void> {
   const db = getDb()
@@ -1601,6 +1580,8 @@ export async function markSent(jobId: string, platformMessageId?: string): Promi
       await db.outboundQueue.update(jobId, {
         status: "sent",
         platformMessageId,
+        lastError: undefined,
+        lastErrorCode: undefined,
         updatedAt: Date.now(),
       })
       await settleOutboundJobExecution(db, jobId)
@@ -1609,49 +1590,31 @@ export async function markSent(jobId: string, platformMessageId?: string): Promi
   invalidate()
 }
 
-/** Transition a job to "failed" with error info and next retry time. */
+/**
+ * Put a job off until `nextAttemptAt`. Without `claimedAt` only while it still
+ * waits, with it only while that claim still holds the row: rewriting another
+ * runner's `sending` row would let a third pass send it again. Leaves
+ * `attempts` untouched. False when the row was somebody else's by then.
+ */
 export async function markFailed(
   jobId: string,
   errorCode: string,
   message: string,
-  nextAttemptAt: number
-): Promise<void> {
+  nextAttemptAt: number,
+  claimedAt?: number,
+  /** The claim went out and got no answer; see {@link OutboundJobRow.unconfirmedSince}. */
+  unconfirmed = false
+): Promise<boolean> {
   const db = getDb()
-  await db.transaction("rw", db.outboundQueue, async () => {
+  const deferred = await db.transaction("rw", db.outboundQueue, async () => {
     const row = await db.outboundQueue.get(jobId)
-    if (!row || row.pendingReceipt || isOutboundTerminal(row.status, row.pendingReceipt)) return
+    if (!heldBy(row, claimedAt)) return false
     await db.outboundQueue.update(jobId, {
       status: "failed",
       lastErrorCode: errorCode,
       lastError: message,
       nextAttemptAt,
-      updatedAt: Date.now(),
-    })
-  })
-  invalidate()
-}
-
-/**
- * Defer a job this runner has not claimed. Unlike {@link markFailed}, it only
- * moves a row that is still `pending`/`failed`: another runner may have claimed
- * it since it was read, and rewriting that `sending` row to `failed` would let
- * a third pass claim and send it again. Leaves `attempts` untouched.
- */
-export async function deferUnclaimed(
-  jobId: string,
-  errorCode: string,
-  message: string,
-  nextAttemptAt: number
-): Promise<boolean> {
-  const deferred = await getDb().transaction("rw", getDb().outboundQueue, async () => {
-    const row = await getDb().outboundQueue.get(jobId)
-    if (!row || row.pendingReceipt || (row.status !== "pending" && row.status !== "failed"))
-      return false
-    await getDb().outboundQueue.update(jobId, {
-      status: "failed",
-      lastErrorCode: errorCode,
-      lastError: message,
-      nextAttemptAt,
+      ...(unconfirmed ? { unconfirmedSince: row.unconfirmedSince ?? claimedAt } : {}),
       updatedAt: Date.now(),
     })
     return true
@@ -1660,16 +1623,42 @@ export async function deferUnclaimed(
   return deferred
 }
 
+/**
+ * Plugins had their say on a waiting job: `request` is what they made of it, or
+ * undefined when they left it as it was. False when another runner holds the
+ * job by now, whose word this no longer is.
+ */
+export async function recordOutboundHookRan(
+  jobId: string,
+  request?: OutboundRequest
+): Promise<boolean> {
+  const { outboundQueue } = getDb()
+  return getDb().transaction("rw", outboundQueue, async () => {
+    if (!heldBy(await outboundQueue.get(jobId))) return false
+    await outboundQueue.update(jobId, { outboundHookRan: true, ...(request ? { request } : {}) })
+    return true
+  })
+}
+
+/** The jobs a sibling bot still carries for another chat; see `reroutedFrom`. */
+export async function listActiveReroutes(): Promise<OutboundJobRow[]> {
+  return getDb()
+    .outboundQueue.where("status")
+    .anyOf([...LANE_STATUSES])
+    .filter((row) => row.reroutedFrom !== undefined && isActiveOutboundRow(row))
+    .toArray()
+}
+
 /** Ambiguous remote outcome: never retry without operator reconciliation. */
 export async function markDeliveryUnknown(
   jobId: string,
+  claimedAt: number,
   errorCode: string,
   message: string
 ): Promise<void> {
   const db = getDb()
   await db.transaction("rw", [db.outboundQueue, ...jobExecutionTables(db)], async () => {
-    const row = await db.outboundQueue.get(jobId)
-    if (!row || row.pendingReceipt || isOutboundTerminal(row.status, row.pendingReceipt)) return
+    if (!heldBy(await db.outboundQueue.get(jobId), claimedAt)) return
     await db.outboundQueue.update(jobId, {
       status: "delivery_unknown",
       lastErrorCode: errorCode,
@@ -1679,6 +1668,100 @@ export async function markDeliveryUnknown(
     await settleOutboundJobExecution(db, jobId)
   })
   invalidate()
+}
+
+/** Error code of a message a person gave up on without knowing whether it arrived. */
+export const DELIVERY_ABANDONED_ERROR = "delivery_abandoned"
+
+/**
+ * Whether `row` waits for somebody to say if it arrived. Not while a provider
+ * still owes its own answer (`pendingReceipt`), nor on a paired Host's copy.
+ */
+export function awaitsDeliveryVerdict(row: OutboundJobRow): boolean {
+  return (
+    row.status === "delivery_unknown" &&
+    isOutboundTerminal(row.status, row.pendingReceipt) &&
+    isLocallyDispatchable(row)
+  )
+}
+
+/** Every message nobody knows the fate of, oldest first. */
+export async function listAwaitingDeliveryVerdict(): Promise<OutboundJobRow[]> {
+  const rows = await getDb()
+    .outboundQueue.where("status")
+    .equals("delivery_unknown")
+    .filter(awaitsDeliveryVerdict)
+    .toArray()
+  return rows.sort((a, b) => a.createdAt - b.createdAt)
+}
+
+/** The platform's history was read and does not show the message. */
+export async function recordNotFoundOnPlatform(jobId: string, at: number): Promise<void> {
+  const { outboundQueue } = getDb()
+  await getDb().transaction("rw", outboundQueue, async () => {
+    const row = await outboundQueue.get(jobId)
+    if (row && awaitsDeliveryVerdict(row))
+      await outboundQueue.update(jobId, { platformCheckedAt: at, updatedAt: at })
+  })
+}
+
+/**
+ * Close a message nobody knew the fate of. `delivered`: it counts as sent from
+ * when it went out, so the customer has their answer and the run that wrote it
+ * succeeded. `abandoned`: it stays unsent for good, under a code of its own so
+ * no bulk retry picks it up. `platformMessageId` is the copy the platform showed;
+ * without one a person said so. False when somebody else decided first.
+ */
+export async function resolveUnknownDelivery(
+  jobId: string,
+  verdict: "delivered" | "abandoned",
+  platformMessageId?: string
+): Promise<boolean> {
+  const db = getDb()
+  const resolved = await db.transaction(
+    "rw",
+    [db.outboundQueue, db.conversationOverrides, ...jobExecutionTables(db)],
+    async () => {
+      const row = await db.outboundQueue.get(jobId)
+      if (!row || !awaitsDeliveryVerdict(row)) return
+      if (verdict === "delivered" && row.slaReply)
+        await markResponded(
+          row.slaReply.conversationKey,
+          Date.now(),
+          row.slaReply.messageId,
+          row.claimedAt ?? row.createdAt
+        )
+      await db.outboundQueue.update(jobId, {
+        updatedAt: Date.now(),
+        ...(verdict === "delivered"
+          ? {
+              status: "sent",
+              lastError: undefined,
+              lastErrorCode: undefined,
+              ...(platformMessageId ? { platformMessageId } : {}),
+            }
+          : {
+              status: "deadlettered",
+              lastErrorCode: DELIVERY_ABANDONED_ERROR,
+              lastError: "Given up without knowing whether it arrived",
+            }),
+      })
+      await settleOutboundJobExecution(db, jobId)
+      return row
+    }
+  )
+  if (!resolved) return false
+  invalidate(resolved.conversationKey)
+  if (verdict === "delivered") emitPendingCardSettlement(jobId)
+  await appendConnectorAudit({
+    adapterId: resolved.adapterId,
+    kind: "outbound.delivery_resolved",
+    at: Date.now(),
+    conversationKey: resolved.conversationKey,
+    idempotencyKey: resolved.idempotencyKey,
+    fields: { jobId, verdict, by: platformMessageId ? "platform" : "person" },
+  }).catch(() => undefined)
+  return true
 }
 
 const RECEIPT_CAPACITY = 10_000
@@ -1991,25 +2074,34 @@ export async function recordOutboundDeliveryStatus(
   return result
 }
 
-/** Permanently stop ordinary retries. Only transferReroute can change delivery ownership. */
+/**
+ * Permanently stop ordinary retries, under the same rule about the row's holder
+ * as {@link markFailed}. Only transferReroute can change delivery ownership.
+ */
 export async function markDeadlettered(
   jobId: string,
   errorCode: string,
-  message: string
-): Promise<void> {
+  message: string,
+  claimedAt?: number
+): Promise<boolean> {
   const db = getDb()
-  await db.transaction("rw", [db.outboundQueue, ...jobExecutionTables(db)], async () => {
-    const row = await db.outboundQueue.get(jobId)
-    if (!row || row.pendingReceipt || isOutboundTerminal(row.status, row.pendingReceipt)) return
-    await db.outboundQueue.update(jobId, {
-      status: "deadlettered",
-      lastErrorCode: errorCode,
-      lastError: message,
-      updatedAt: Date.now(),
-    })
-    await settleOutboundJobExecution(db, jobId)
-  })
-  invalidate()
+  const settled = await db.transaction(
+    "rw",
+    [db.outboundQueue, ...jobExecutionTables(db)],
+    async () => {
+      if (!heldBy(await db.outboundQueue.get(jobId), claimedAt)) return false
+      await db.outboundQueue.update(jobId, {
+        status: "deadlettered",
+        lastErrorCode: errorCode,
+        lastError: message,
+        updatedAt: Date.now(),
+      })
+      await settleOutboundJobExecution(db, jobId)
+      return true
+    }
+  )
+  if (settled) invalidate()
+  return settled
 }
 
 async function transferReroute(
@@ -2043,6 +2135,9 @@ async function transferReroute(
     pendingCardSettlement,
     expiresAt,
     slaReply: original.slaReply,
+    // The original's place in its own chat, held until this one has settled.
+    reroutedFrom: { conversationKey: original.conversationKey, orderSeq: original.orderSeq },
+    ...(original.outboundHookRan ? { outboundHookRan: true as const } : {}),
   })
   await queue.put(replacement)
   if (notificationOperationKey) {
@@ -2059,10 +2154,13 @@ async function transferReroute(
   await settleOutboundJobExecution(db, original.id)
 }
 
+/** The states a message can be sent again from. */
+export type RetryableOutboundStatus = "deadlettered" | "failed" | "delivery_unknown"
+
 /** A person has a message sent again. Compare and reset in a single transaction. */
 export async function retryOutboundJob(
   jobId: string,
-  expected: "deadlettered" | "failed" | "delivery_unknown",
+  expected: RetryableOutboundStatus,
   txDb?: ReturnType<typeof getDb>
 ): Promise<OutboundJobRow | undefined> {
   return requeueOutboundJob(jobId, expected, { resentAt: Date.now() }, txDb)
@@ -2070,7 +2168,7 @@ export async function retryOutboundJob(
 
 async function requeueOutboundJob(
   jobId: string,
-  expected: "deadlettered" | "failed" | "delivery_unknown",
+  expected: RetryableOutboundStatus,
   patch: Pick<OutboundJobRow, "resentAt">,
   txDb?: ReturnType<typeof getDb>
 ): Promise<OutboundJobRow | undefined> {
@@ -2089,15 +2187,22 @@ async function requeueOutboundJob(
       attempts: 0,
       lastError: undefined,
       lastErrorCode: undefined,
+      unconfirmedSince: undefined,
+      platformCheckedAt: undefined,
       nextAttemptAt: now,
       updatedAt: now,
       ...patch,
     }
     await db.outboundQueue.update(jobId, updated)
+    await reopenJobExecutionInsideTransaction(db, `outbound:${jobId}`, now)
     return { ...row, ...updated }
   }
   if (txDb) return reset()
-  const updatedRow = await db.transaction("rw", db.outboundQueue, reset)
+  const updatedRow = await db.transaction(
+    "rw",
+    [db.outboundQueue, ...jobExecutionTables(db)],
+    reset
+  )
   if (updatedRow) {
     emitOutboundEnqueued()
     invalidate(updatedRow.conversationKey)
@@ -2109,6 +2214,14 @@ async function requeueOutboundJob(
 export const CONNECTION_OFF_ERROR = "connection_off"
 /** The same message once a person chose to leave the time off as a record. */
 export const KEPT_AS_RECORD_ERROR = "connection_off_kept_as_record"
+
+/** Whether a person already chose not to send `row`: no bulk retry undoes that. */
+export function isLeftUnsentOnPurpose(row: OutboundJobRow): boolean {
+  return (
+    row.status === "deadlettered" &&
+    (row.lastErrorCode === KEPT_AS_RECORD_ERROR || row.lastErrorCode === DELIVERY_ABANDONED_ERROR)
+  )
+}
 
 /** The messages a connection did not send because it was off, oldest first. */
 export async function listUnsentWhileOff(adapterId: string): Promise<OutboundJobRow[]> {
