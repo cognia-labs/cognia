@@ -203,6 +203,7 @@ import {
   acquireChatLease,
   isChatTurnQueued,
   isQueuedChatTurnCancellation,
+  noteChatTurnOnHost,
 } from "@/lib/execution/chat-lease"
 import {
   ensureDirectChatExecutionRun,
@@ -5004,6 +5005,7 @@ export async function runChatSend(
             ...personOrigin,
           })
         }
+        if (paired) noteChatTurnOnHost(sessionId, "accepted")
       }
       if (shouldGateWorkbenchPayload)
         lastResourceContextRef.current.set(sessionId, {

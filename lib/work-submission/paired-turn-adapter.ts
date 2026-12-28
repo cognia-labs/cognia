@@ -75,7 +75,8 @@ import {
   prepareTeamFileInputs as defaultPrepareTeamFileInputs,
   teamFileInputsErrorCode,
 } from "@/lib/chat/team-file-inputs"
-import { claimWorkSubmission } from "@/lib/db/work-submissions"
+import { contextEnvironment } from "@/lib/db/project-environments"
+import { claimWorkSubmission, getWorkSubmission } from "@/lib/db/work-submissions"
 import { getActiveRuntimeTargetContext } from "@/lib/runtime/runtime-target-context"
 import type { PairedTurnSession } from "@/lib/sandbox/paired-turn-placement"
 import { HOST_ENVIRONMENT_SETUP_OPTION } from "@/lib/tauri/transport-types"
@@ -89,6 +90,7 @@ import {
   stopPairedTurnAdmissions,
   TURN_STOPPED,
 } from "./paired-turn-admissions"
+import { endShownPairedTurn, showPairedTurn } from "./paired-turn-presence"
 import {
   acceptWorkSubmission,
   markWorkSubmissionStarted,
@@ -159,6 +161,9 @@ export interface PairedTurnAdapterDeps extends WorkSubmissionServiceDeps {
   prepareTeamFileInputs?: typeof defaultPrepareTeamFileInputs
   /** Run the setup of this Host's own environment for the turn. */
   setUpEnvironment?: SetUpHostTurnEnvironment
+  /** Show a turn on every device while it is prepared; `paired-turn-presence.ts`. */
+  showTurn?: typeof showPairedTurn
+  endShownTurn?: typeof endShownPairedTurn
 }
 
 function refusal(code: string, message: string): PairedTurnAdmission {
@@ -299,10 +304,28 @@ export async function admitPairedChatTurn(
   }
   const admission = beginPairedTurnAdmission(runId, sessionId)
   try {
-    return await admitTurn({ sessionId, runId, prompt }, takeSetupRequest(payload), deps, admission)
+    const result = await admitTurn(
+      { sessionId, runId, prompt },
+      takeSetupRequest(payload),
+      deps,
+      admission
+    )
+    if ("refusal" in result) await endTurnOnDevices(sessionId, runId, result.refusal, deps)
+    return result
   } finally {
     admission.end()
   }
+}
+
+async function endTurnOnDevices(
+  sessionId: string,
+  runId: string,
+  reason: { code: string; message: string },
+  deps: PairedTurnAdapterDeps
+): Promise<void> {
+  const runtimeTargetId = getActiveRuntimeTargetContext()?.targetId
+  if (!runtimeTargetId) return
+  await (deps.endShownTurn ?? endShownPairedTurn)({ runtimeTargetId, sessionId, runId }, reason)
 }
 
 /** Read and drop the device's request for a setup; no runtime takes the option. */
@@ -610,6 +633,17 @@ async function admitTurn(
     const { enforceRunAuthorityOnSendOptions } = await import("@/lib/execution/run-authority")
     await enforceRunAuthorityOnSendOptions(runId, prepared)
     if (request.setUpEnvironment) {
+      // Only the owner's turn runs a setup; a member's is refused here at once.
+      if (
+        payload.pairedReader === "owner" &&
+        (await contextEnvironment(session.executionContext)).kind !== "none"
+      ) {
+        await (deps.showTurn ?? showPairedTurn)({
+          runtimeTargetId: active.targetId,
+          sessionId,
+          runId,
+        })
+      }
       const setup = await setUpEnvironment({
         session,
         executionRoot: prepared.cwd,
@@ -674,7 +708,7 @@ async function admitTurn(
  */
 export async function abandonPairedChatTurn(
   payload: Record<string, unknown>,
-  deps: WorkSubmissionServiceDeps = {}
+  deps: PairedTurnAdapterDeps = {}
 ): Promise<{ settled: boolean }> {
   const runId = stringField(payload, "runId")
   const submissionId =
@@ -682,14 +716,17 @@ export async function abandonPairedChatTurn(
   if (!submissionId) throw new Error("paired_turn_invalid_request")
   // An admission still at work seals the turn itself once it sees the stop.
   if (runId && stopPairedTurnAdmissions({ runId })) return { settled: false }
-  const settled = await settleWorkSubmission(
-    {
-      submissionId,
-      outcome: "failed",
-      errorCode: stringField(payload, "errorCode") ?? "dispatch_failed",
-    },
-    deps
-  )
+  const errorCode = stringField(payload, "errorCode") ?? "dispatch_failed"
+  const settled = await settleWorkSubmission({ submissionId, outcome: "failed", errorCode }, deps)
+  const abandoned = await getWorkSubmission(submissionId)
+  if (abandoned?.sessionId) {
+    await endTurnOnDevices(
+      abandoned.sessionId,
+      abandoned.runId,
+      { code: errorCode, message: "The Host could not start the turn." },
+      deps
+    )
+  }
   return { settled }
 }
 

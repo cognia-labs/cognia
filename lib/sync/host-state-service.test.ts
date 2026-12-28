@@ -8,6 +8,12 @@ jest.mock("@/lib/chat/transcript/revision-events", () => ({
   invalidateTranscriptRuntime: jest.fn(async () => undefined),
 }))
 import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
+import {
+  __resetChatLeasesForTesting,
+  acquireChatLease,
+  hasChatLease,
+  noteChatTurnOnHost,
+} from "@/lib/execution/chat-lease"
 
 jest.mock("@/lib/gateway/person-model-ticket", () => ({
   ...jest.requireActual("@/lib/gateway/person-model-ticket"),
@@ -4122,45 +4128,101 @@ describe("HostStateService", () => {
     useChatStore.getState().setSessionStatus("session-1", "idle")
   })
 
-  describe("a member's failed send shows why", () => {
-    async function install(state: ReturnType<typeof createEmptyHostStateSession>) {
-      let handler: ((event: HostStateAppliedAction) => void) | null = null
-      const snapshot: HostStateSnapshot = {
+  async function installWithState(state: ReturnType<typeof createEmptyHostStateSession>) {
+    let handler: ((event: HostStateAppliedAction) => void) | null = null
+    const snapshot: HostStateSnapshot = {
+      channel,
+      hostId,
+      hostGeneration: 4,
+      cutHostSeq: 8,
+      revision: state.revision,
+      digest: hostStateDigest(state),
+      state,
+    }
+    const transport: Transport = {
+      subscribe: (_topic, next) => {
+        handler = next as (event: HostStateAppliedAction) => void
+        return () => undefined
+      },
+      call: async (command) =>
+        (command === "host_state_status" ? writableStatus : snapshot) as never,
+    }
+    const sync = await installHostStateSync({
+      transport,
+      ...scope,
+      channels: async () => [channel],
+    })
+    let hostSeq = 9
+    const push = async (mutation: HostStateMutation) => {
+      handler!({
         channel,
         hostId,
         hostGeneration: 4,
-        cutHostSeq: 8,
-        revision: state.revision,
-        digest: hostStateDigest(state),
-        state,
-      }
-      const transport: Transport = {
-        subscribe: (_topic, next) => {
-          handler = next as (event: HostStateAppliedAction) => void
-          return () => undefined
-        },
-        call: async (command) =>
-          (command === "host_state_status" ? writableStatus : snapshot) as never,
-      }
-      const sync = await installHostStateSync({
-        transport,
-        ...scope,
-        channels: async () => [channel],
+        hostSeq: hostSeq++,
+        outcome: "applied",
+        mutation,
       })
-      let hostSeq = 9
-      const push = async (mutation: HostStateMutation) => {
-        handler!({
-          channel,
-          hostId,
-          hostGeneration: 4,
-          hostSeq: hostSeq++,
-          outcome: "applied",
-          mutation,
-        })
-        await flush()
-      }
-      return { sync, push }
+      await flush()
     }
+    return { sync, push }
+  }
+
+  describe("a send this device is still handing over", () => {
+    const slice = () => useChatStore.getState().sessions["session-1"]
+    const idle = () => createEmptyHostStateSession(channel, "session-1")
+    const draftCleared: HostStateMutation = {
+      kind: "draft.replaced",
+      text: "",
+      attachments: [],
+      draftRevision: 1,
+      revision: 1,
+    }
+
+    beforeEach(async () => {
+      await acquireChatLease({ sessionId: "session-1", label: "chat" })
+      useChatStore.getState().setSessionStatus("session-1", "streaming")
+    })
+    afterEach(() => {
+      __resetChatLeasesForTesting()
+      useChatStore.getState().setSessionStatus("session-1", "idle")
+    })
+
+    it.each(["idle", "completed", "fatal-error"] as const)(
+      "is not ended by a Host whose last word is %s",
+      async (turn) => {
+        const { sync, push } = await installWithState({ ...idle(), turn })
+        expect(slice()?.status).toBe("streaming")
+        await push(draftCleared)
+        expect(slice()?.status).toBe("streaming")
+        // Accepted, and not running yet: still the turn before.
+        noteChatTurnOnHost("session-1", "accepted")
+        await push({ ...draftCleared, draftRevision: 2, revision: 2 })
+        expect(slice()?.status).toBe("streaming")
+        expect(hasChatLease("session-1")).toBe(true)
+        sync.stop()
+      }
+    )
+
+    it("ends with the turn the Host then runs", async () => {
+      const { sync, push } = await installWithState(idle())
+      await push({ kind: "turn.started", turnId: "t1", startedAt: Date.now(), revision: 1 })
+      expect(slice()?.status).toBe("streaming")
+      await push({ kind: "turn.settled", turn: "completed", revision: 2 })
+      expect(slice()?.status).toBe("idle")
+      expect(hasChatLease("session-1")).toBe(false)
+      sync.stop()
+    })
+
+    it("ends when the Host accepted it and a later snapshot has no turn", async () => {
+      noteChatTurnOnHost("session-1", "accepted")
+      const { sync } = await installWithState({ ...idle(), turn: "completed" })
+      expect(slice()?.status).toBe("idle")
+      sync.stop()
+    })
+  })
+
+  describe("a member's failed send shows why", () => {
+    const install = installWithState
     const slice = () => useChatStore.getState().sessions["session-1"]
     const send = (actionId: string, overrides: Partial<HostStateOperation> = {}) =>
       ({
@@ -4371,6 +4433,45 @@ describe("HostStateService", () => {
       expect(slice()?.status).toBe("streaming")
       sync.stop()
       useChatStore.getState().setSessionStatus("session-1", "idle")
+    })
+
+    it("shows the next turn's failure though it left the same transcript", async () => {
+      const { sync, push } = await install(createEmptyHostStateSession(channel, "session-1"))
+      const fail = async (turnId: string, revision: number) => {
+        await push({ kind: "turn.started", turnId, startedAt: Date.now(), revision })
+        expect(slice()?.status).toBe("streaming")
+        await push({
+          kind: "turn.settled",
+          turn: "retryable-error",
+          errorCode: "environment_setup_failed",
+          revision: revision + 1,
+        })
+        expect(slice()?.status).toBe("error")
+        expect(slice()?.errorDiagnostic?.code).toBe("environmentSetupFailed")
+      }
+      await fail("t1", 1)
+      await fail("t2", 3)
+      sync.stop()
+    })
+
+    it("keeps the fuller answer the sending device already shows for the same failure", async () => {
+      const { sync, push } = await install(createEmptyHostStateSession(channel, "session-1"))
+      await push({ kind: "turn.started", turnId: "t1", startedAt: Date.now(), revision: 1 })
+      const own = createDiagnostic("environmentSetupFailed", {
+        source: "chat",
+        message: "Project environment setup exited with code 3",
+      })
+      useChatStore.getState().setSessionDiagnostic("session-1", own)
+      const failed: HostStateMutation = {
+        kind: "turn.settled",
+        turn: "retryable-error",
+        errorCode: "environment_setup_failed",
+        revision: 2,
+      }
+      await push(failed)
+      expect(slice()?.errorDiagnostic?.id).toBe(own.id)
+      expect(slice()?.status).toBe("error")
+      sync.stop()
     })
 
     it("a code the catalog does not know keeps the plain error, and leaves other banners alone", async () => {

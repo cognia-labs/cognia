@@ -1,10 +1,12 @@
 import {
   acquireChatLease,
   cancelQueuedChatTurn,
+  chatTurnHostPhase,
   hasChatLease,
   holdChatLeaseUntilStopped,
   isChatTurnQueued,
   isQueuedChatTurnCancellation,
+  noteChatTurnOnHost,
   releaseChatLease,
   switchChatLeaseProvider,
   __resetChatLeasesForTesting,
@@ -38,6 +40,31 @@ beforeEach(() => {
 afterEach(() => {
   __resetChatLeasesForTesting()
   __resetExecutionBrokerForTesting()
+})
+
+describe("chat-lease — a turn for a paired Host", () => {
+  it("follows the Host from no answer to running, and never back", async () => {
+    expect(chatTurnHostPhase("s")).toBeUndefined()
+    await acquireChatLease({ sessionId: "s", label: "chat" })
+    expect(chatTurnHostPhase("s")).toBe("none")
+    noteChatTurnOnHost("s", "accepted")
+    expect(chatTurnHostPhase("s")).toBe("accepted")
+    noteChatTurnOnHost("s", "running")
+    // The Host can start the turn before its answer arrives.
+    noteChatTurnOnHost("s", "accepted")
+    expect(chatTurnHostPhase("s")).toBe("running")
+  })
+
+  it("keeps the phase through a provider switch, not into the next turn", async () => {
+    await acquireChatLease({ sessionId: "s", label: "chat", providerId: "a" })
+    noteChatTurnOnHost("s", "running")
+    await switchChatLeaseProvider("s", "b", undefined)
+    expect(chatTurnHostPhase("s")).toBe("running")
+
+    releaseChatLease("s")
+    await acquireChatLease({ sessionId: "s", label: "chat" })
+    expect(chatTurnHostPhase("s")).toBe("none")
+  })
 })
 
 describe("chat-lease — hasChatLease", () => {

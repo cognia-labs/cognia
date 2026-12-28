@@ -790,8 +790,55 @@ describe("admitPairedChatTurn", () => {
 
     it("tells the setup when a member sent the turn", async () => {
       const setUpEnvironment = setUp()
-      await admitPairedChatTurn(asking({ pairedReader: "member" }), deps({ setUpEnvironment }))
+      const showTurn = jest.fn(async () => undefined)
+      await admitPairedChatTurn(
+        asking({ pairedReader: "member" }),
+        deps({ setUpEnvironment, showTurn })
+      )
       expect(setUpEnvironment).toHaveBeenCalledWith(expect.objectContaining({ owner: false }))
+      expect(showTurn).not.toHaveBeenCalled()
+    }, 30_000)
+
+    it("shows the turn on every device from the start of the setup until it is over", async () => {
+      const shown = {
+        runtimeTargetId: "target-1",
+        sessionId: "session-1",
+        runId: "paired:request-1",
+      }
+      const showTurn = jest.fn(async () => undefined)
+      const endShownTurn = jest.fn(async () => undefined)
+      const setUpEnvironment = setUp(async () => {
+        expect(showTurn).toHaveBeenCalledWith(shown)
+        return { ok: false, code: "environment_setup_failed", message: "exited with code 1" }
+      })
+      await admitPairedChatTurn(asking(), deps({ setUpEnvironment, showTurn, endShownTurn }))
+      expect(endShownTurn).toHaveBeenCalledWith(shown, {
+        code: "environment_setup_failed",
+        message: "exited with code 1",
+      })
+    }, 30_000)
+
+    it("ends a shown turn the server could not hand to the runtime", async () => {
+      const endShownTurn = jest.fn(async () => undefined)
+      const dependencies = deps({ setUpEnvironment: setUp(), endShownTurn })
+      await expect(admitPairedChatTurn(asking(), dependencies)).resolves.toMatchObject({
+        admitted: true,
+      })
+      expect(endShownTurn).not.toHaveBeenCalled()
+      await abandonPairedChatTurn({ runId: "paired:request-1" }, dependencies)
+      expect(endShownTurn).toHaveBeenCalledWith(
+        { runtimeTargetId: "target-1", sessionId: "session-1", runId: "paired:request-1" },
+        expect.objectContaining({ code: "dispatch_failed" })
+      )
+    }, 30_000)
+
+    it("does not announce a turn whose conversation has no environment", async () => {
+      await getDb().sessions.update("session-1", {
+        executionContext: { ...executionContext, environment: { kind: "none" } },
+      } as never)
+      const showTurn = jest.fn(async () => undefined)
+      await admitPairedChatTurn(asking(), deps({ setUpEnvironment: setUp(), showTurn }))
+      expect(showTurn).not.toHaveBeenCalled()
     }, 30_000)
 
     it.each([

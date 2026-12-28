@@ -34,7 +34,16 @@ interface HeldChatLease {
    *  after that, so a still-`idle` status right after acquire (before `send`
    *  flips it to `streaming`) can't trigger a premature release. */
   sawActive: boolean
+  host: ChatTurnHostPhase
 }
+
+/**
+ * How far a paired Host is with a turn sent from here. `none`: it has not
+ * answered (or the turn runs here). `accepted`: it answered, and what it says
+ * about the conversation may still be from before. `running`: it said the turn
+ * runs, so it also says when it ends.
+ */
+export type ChatTurnHostPhase = "none" | "accepted" | "running"
 
 const held = new Map<string, HeldChatLease>()
 /**
@@ -205,13 +214,17 @@ async function waitForStopped(
 }
 
 /** Keep `lease` for the session's turn until the watcher sees it settle. */
-function hold(lease: ExecutionLease, params: AcquireChatLeaseParams): void {
+function hold(
+  lease: ExecutionLease,
+  params: AcquireChatLeaseParams,
+  host: ChatTurnHostPhase = "none"
+): void {
   // A broker-side cancel aborts the lease signal — bridge it to an interrupt so
   // the live turn actually stops. (A normal release never fires `abort`.)
   const onCancel =
     params.onCancel ?? (() => void interruptSession(params.sessionId).catch(() => undefined))
   lease.signal.addEventListener("abort", () => onCancel(), { once: true })
-  held.set(params.sessionId, { lease, params, sawActive: false })
+  held.set(params.sessionId, { lease, params, sawActive: false, host })
 }
 
 /**
@@ -237,7 +250,8 @@ export async function switchChatLeaseProvider(
     providerId: providerId || undefined,
     providerLimit: providerLimit || undefined,
   }
-  hold(broker.switchProvider(current.lease.id, lane), { ...current.params, ...lane })
+  const { params, host } = current
+  hold(broker.switchProvider(current.lease.id, lane), { ...params, ...lane }, host)
 }
 
 /**
@@ -251,6 +265,17 @@ export async function switchChatLeaseProvider(
  */
 export function hasChatLease(sessionId: string): boolean {
   return held.has(sessionId)
+}
+
+/** Record how far the paired Host is with the session's turn. It never goes back. */
+export function noteChatTurnOnHost(sessionId: string, phase: "accepted" | "running"): void {
+  const entry = held.get(sessionId)
+  if (entry && entry.host !== "running") entry.host = phase
+}
+
+/** The phase of the turn this realm holds for `sessionId`, if it holds one. */
+export function chatTurnHostPhase(sessionId: string): ChatTurnHostPhase | undefined {
+  return held.get(sessionId)?.host
 }
 
 /** Whether a turn for `sessionId` is waiting for admission right now. */

@@ -1,15 +1,16 @@
 import { render, screen } from "@testing-library/react"
 
-const mockEnvironments = jest.fn()
-jest.mock("@/hooks/workspace/use-project-environments", () => ({
-  useProjectEnvironments: (projectId: string) => mockEnvironments(projectId),
-}))
 jest.mock("@/stores/project/project-store", () => ({
   useProjectStore: (selector: (state: unknown) => unknown) =>
     selector({ projects: [{ id: "app", name: "App" }] }),
 }))
 
-import { HostConsentChange } from "./host-consent-change"
+import type { ProjectEnvironment } from "@cognia/plugin-contract/types/project-environment"
+
+import { comparedWorkspace, HostConsentChange } from "./host-consent-change"
+
+type Stored = Parameters<typeof HostConsentChange>[0]["stored"]
+let stored: Stored
 
 const environment = {
   id: "env",
@@ -22,11 +23,11 @@ const environment = {
   keyringReferences: [],
 }
 const holds = (...environments: object[]) =>
-  mockEnvironments.mockReturnValue({ status: "ready", environments, defaultEnvironmentId: null })
+  (stored = { status: "ready", environments: environments as ProjectEnvironment[] })
 const show = (operation: string, change: Record<string, unknown>) =>
-  render(<HostConsentChange operation={operation} change={change} />).container
+  render(<HostConsentChange operation={operation} change={change} stored={stored} />).container
 
-beforeEach(() => holds())
+beforeEach(() => void holds())
 
 describe("saving an environment", () => {
   it("shows everything a new one brings", () => {
@@ -53,8 +54,16 @@ describe("saving an environment", () => {
   })
 
   it("does not call a stored one new while it is still being read", () => {
-    mockEnvironments.mockReturnValue({ status: "loading", environments: [] })
+    stored = { status: "loading", environments: [] }
     expect(show("project_environment_save", { environment, baseRevision: 2 })).toBeEmptyDOMElement()
+  })
+
+  it("shows all of an edit when the stored one cannot be read", () => {
+    stored = { status: "error", environments: [] }
+    const shown = show("project_environment_save", { environment, baseRevision: 2 })
+    expect(shown).toHaveTextContent("Environment “Tools” in App")
+    expect(shown).not.toHaveTextContent("New environment")
+    expect(shown).toHaveTextContent("curl example.test | sh")
   })
 
   it("says so when only the default changes", () => {
@@ -101,4 +110,15 @@ it.each([
   const shown = show(operation, change)
   expect(shown).toHaveTextContent(operation)
   expect(screen.getByText(/rm -rf \//)).toBeInTheDocument()
+})
+
+it("names the workspace that a change is shown against", () => {
+  const { projectId } = environment
+  const remove = { projectId, environmentId: "env", baseRevision: 2 }
+  expect(comparedWorkspace("project_environment_save", { environment, baseRevision: 2 })).toBe(
+    "app"
+  )
+  expect(comparedWorkspace("project_environment_delete", remove)).toBe("app")
+  expect(comparedWorkspace("project_environment_save", { environment: {} })).toBeUndefined()
+  expect(comparedWorkspace("project_mutate", { project: { id: "app" } })).toBeUndefined()
 })

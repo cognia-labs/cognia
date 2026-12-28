@@ -19,6 +19,11 @@ jest.mock("@/lib/db/paired-devices", () => ({
   getPairedDevice: (...args: unknown[]) => mockGetPairedDevice(...args),
 }))
 
+const mockEnvironments = jest.fn()
+jest.mock("@/hooks/workspace/use-project-environments", () => ({
+  useProjectEnvironments: (projectId?: string) => mockEnvironments(projectId),
+}))
+
 import { HostConsentPrompt } from "./host-consent-prompt"
 
 const REQUEST = {
@@ -38,6 +43,7 @@ beforeEach(() => {
   mockList.mockResolvedValue([])
   mockRespond.mockResolvedValue({ ...REQUEST, state: "approved" })
   mockGetPairedDevice.mockResolvedValue(undefined)
+  mockEnvironments.mockReturnValue({ status: "loading", environments: [] })
   mockSubscribe.mockImplementation((handler: () => void) => {
     notify = handler
     return () => undefined
@@ -94,6 +100,31 @@ describe("HostConsentPrompt", () => {
 
     expect(mockRespond).toHaveBeenCalledWith("req-1", true)
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+  })
+
+  it("cannot be approved before the change is on the screen", async () => {
+    const environment = {
+      id: "env",
+      projectId: "app",
+      name: "Tools",
+      isEnabled: true,
+      setupScript: { default: "pnpm install" },
+      actions: [],
+      variables: {},
+      keyringReferences: [],
+    }
+    const change = { environment, baseRevision: null }
+    mockList.mockResolvedValue([{ ...REQUEST, operations: ["project_environment_save"], change }])
+    const { rerender } = render(<HostConsentPrompt />)
+    await screen.findByRole("dialog")
+    expect(mockEnvironments).toHaveBeenLastCalledWith("app")
+    expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled()
+    expect(screen.getByRole("button", { name: "Deny" })).toBeEnabled()
+
+    mockEnvironments.mockReturnValue({ status: "ready", environments: [] })
+    rerender(<HostConsentPrompt />)
+    expect(screen.getByText("pnpm install")).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled()
   })
 
   it("carries a denial as explicitly as an approval", async () => {

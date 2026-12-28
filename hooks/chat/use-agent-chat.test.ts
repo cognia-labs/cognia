@@ -1083,8 +1083,11 @@ const isChatTurnQueuedMock = jest.fn((_sessionId: string) => false)
 const holdChatLeaseUntilStoppedMock = jest.fn(
   (_sessionId: string, _stopped: Promise<unknown>, _timeoutMs: number) => undefined
 )
+const noteChatTurnOnHostMock = jest.fn((_sessionId: string, _phase: string) => undefined)
 jest.mock("@/lib/execution/chat-lease", () => ({
   acquireChatLease: (...args: unknown[]) => acquireChatLeaseMock(...args),
+  noteChatTurnOnHost: (sessionId: string, phase: string) =>
+    noteChatTurnOnHostMock(sessionId, phase),
   holdChatLeaseUntilStopped: (sessionId: string, stopped: Promise<unknown>, timeoutMs: number) =>
     holdChatLeaseUntilStoppedMock(sessionId, stopped, timeoutMs),
   isChatTurnQueued: (sessionId: string) => isChatTurnQueuedMock(sessionId),
@@ -3544,13 +3547,15 @@ describe("useAgentChat — actions", () => {
   })
 
   describe("an environment this device does not hold", () => {
-    const pairWith = (platform: string, operations: string[]) =>
+    const pairWith = (platform: string, operations: string[]) => {
+      turnsRunOnPairedHostMock.mockReturnValue(true)
       setRuntimeSnapshot({
         target: { id: "host-1", kind: "companion", platform: "web", hostKind: "cloud" },
         vaultState: "unlocked",
         connectionState: "online",
         host: { compatible: true, platform, operations: ["agent_send", ...operations] },
       } as never)
+    }
     const send = async () => {
       const { result } = renderHook(() => useAgentChat())
       await flush()
@@ -3593,6 +3598,7 @@ describe("useAgentChat — actions", () => {
           expect.anything(),
           expect.objectContaining({ hostEnvironmentSetup: true })
         )
+        expect(noteChatTurnOnHostMock).toHaveBeenCalledWith("sess-1", "accepted")
       }
     )
 
@@ -3608,6 +3614,7 @@ describe("useAgentChat — actions", () => {
       sendPromptMock.mockRejectedValueOnce(hostAnswers("environment_setup_failed"))
       await send()
       expect(diagnosticCodes()).toEqual(["environmentSetupFailed"])
+      expect(noteChatTurnOnHostMock).not.toHaveBeenCalled()
     })
 
     it("ends quietly when the turn was stopped on another device meanwhile", async () => {

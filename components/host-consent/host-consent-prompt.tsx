@@ -45,6 +45,7 @@ import {
   DecisionPill,
   DecisionSurfaceBox,
 } from "@/components/shared/decision-dialog-shell"
+import { useProjectEnvironments } from "@/hooks/workspace/use-project-environments"
 import { cn } from "@/lib/utils"
 import {
   listPendingHostConsent,
@@ -54,7 +55,7 @@ import {
 } from "@/lib/host-consent/client"
 import { getPairedDevice } from "@/lib/db/paired-devices"
 
-import { HostConsentChange } from "./host-consent-change"
+import { comparedWorkspace, HostConsentChange } from "./host-consent-change"
 
 export function HostConsentPrompt() {
   const t = useTranslations("hostConsent")
@@ -103,6 +104,10 @@ export function HostConsentPrompt() {
   }, [refresh])
 
   const current = requests[0]
+  const compared = current?.change && comparedWorkspace(current.operations[0]!, current.change)
+  const stored = useProjectEnvironments(compared)
+  // Nobody approves a change that is not on the screen yet.
+  const unread = compared !== undefined && stored.status === "loading"
 
   const answer = useCallback(
     async (approve: boolean) => {
@@ -153,7 +158,7 @@ export function HostConsentPrompt() {
 
         <DecisionDialogBody>
           {change ? (
-            <HostConsentChange operation={current.operations[0]!} change={change} />
+            <HostConsentChange operation={current.operations[0]!} change={change} stored={stored} />
           ) : (
             <DecisionSurfaceBox label={t("operationsLabel")}>
               <ul className="flex flex-wrap gap-1.5 p-3">
@@ -193,7 +198,7 @@ export function HostConsentPrompt() {
           >
             {t("deny")}
           </Button>
-          <Button onClick={() => void answer(true)} disabled={busy}>
+          <Button onClick={() => void answer(true)} disabled={busy || unread}>
             {t("approve")}
           </Button>
         </DecisionDialogFooter>

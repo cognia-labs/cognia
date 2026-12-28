@@ -1,10 +1,11 @@
 import type { ProjectEnvironmentDefinition } from "@/lib/db/project-environments"
 import type { ProjectEnvironment } from "@cognia/plugin-contract/types/project-environment"
 
-const mockDb = { save: jest.fn(), remove: jest.fn(), mirror: jest.fn() }
+const mockDb = { save: jest.fn(), remove: jest.fn(), mirror: jest.fn(), known: jest.fn() }
 jest.mock("@/lib/db/project-environments", () => ({
   saveProjectEnvironment: (...args: unknown[]) => mockDb.save(...args),
   deleteProjectEnvironment: (...args: unknown[]) => mockDb.remove(...args),
+  getProjectEnvironment: (...args: unknown[]) => mockDb.known(...args),
   mirrorEnvironmentWrite: (...args: unknown[]) => mockDb.mirror(...args),
 }))
 const mockCall = jest.fn()
@@ -59,6 +60,21 @@ describe("a phone or a web page", () => {
     expect(mockDb.mirror).toHaveBeenCalledWith("app", "env", result)
   })
 
+  it("does not ask the owner about an edit of a version it knows is no longer the last", async () => {
+    const current = { ...stored("app"), revision: 3 }
+    mockDb.known.mockResolvedValue(current)
+    const stale = { ok: false, reason: "stale", current }
+    await expect(saveEnvironment(save)).resolves.toEqual(stale)
+    await expect(deleteEnvironment(remove)).resolves.toEqual(stale)
+    expect(mockDb.known).toHaveBeenCalledWith("env")
+    expect(mockCall).not.toHaveBeenCalled()
+
+    mockDb.known.mockResolvedValue({ ...current, revision: 2 })
+    mockCall.mockResolvedValue({ ok: true, environment: null, defaultEnvironmentId: null })
+    await deleteEnvironment(remove)
+    expect(mockCall).toHaveBeenCalledTimes(1)
+  })
+
   it("changes nothing while the owner has not approved", async () => {
     mockCall.mockRejectedValue(new Error("consent"))
     await expect(deleteEnvironment(remove)).rejects.toThrow("consent")
@@ -71,7 +87,7 @@ describe("a desktop that drives another Host", () => {
   beforeEach(() => mockPlace.driving.mockReturnValue(true))
 
   it("sends the Host's id for the workspace, shows its own, and keeps no copy", async () => {
-    mockPlace.host.mockResolvedValue({ hostProjectId: "theirs" })
+    mockPlace.host.mockResolvedValue({ hostProjectId: "theirs", environments: [] })
     mockCall.mockResolvedValue({
       ok: true,
       environment: stored("theirs"),
@@ -89,7 +105,7 @@ describe("a desktop that drives another Host", () => {
   })
 
   it("shows its own id also in what a newer save left there", async () => {
-    mockPlace.host.mockResolvedValue({ hostProjectId: "theirs" })
+    mockPlace.host.mockResolvedValue({ hostProjectId: "theirs", environments: [] })
     mockCall.mockResolvedValueOnce({ ok: false, reason: "stale", current: stored("theirs") })
     await expect(saveEnvironment(save)).resolves.toEqual({
       ok: false,
@@ -106,6 +122,13 @@ describe("a desktop that drives another Host", () => {
       ...remove,
       projectId: "theirs",
     })
+  })
+
+  it("does not ask that Host's owner about an outdated edit", async () => {
+    const current = { ...stored("app"), revision: 3 }
+    mockPlace.host.mockResolvedValue({ hostProjectId: "theirs", environments: [current] })
+    await expect(saveEnvironment(save)).resolves.toEqual({ ok: false, reason: "stale", current })
+    expect(mockCall).not.toHaveBeenCalled()
   })
 
   it("writes here while that Host does not have the workspace", async () => {

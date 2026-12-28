@@ -14,7 +14,7 @@ import {
   useEnvironmentFieldLabel,
 } from "@/components/project-environment/environment-field-value"
 import { DecisionSurfaceBox } from "@/components/shared/decision-dialog-shell"
-import { useProjectEnvironments } from "@/hooks/workspace/use-project-environments"
+import type { ProjectEnvironmentsState } from "@/hooks/workspace/use-project-environments"
 import {
   environmentDifferences,
   type EnvironmentContent,
@@ -93,17 +93,24 @@ function DefaultAfter({
   )
 }
 
-function SavedEnvironment({ request }: { request: SaveRequest }) {
+function SavedEnvironment({
+  request,
+  stored: { status, environments },
+}: {
+  request: SaveRequest
+  stored: StoredEnvironments
+}) {
   const t = useTranslations("hostConsent.change")
   const { environment, defaultEnvironmentId } = request
-  const { status, environments } = useProjectEnvironments(environment.projectId)
   const workspace = useWorkspaceName(environment.projectId)
   // Before the stored one is read, everything would look new.
   if (status === "loading") return null
   const before = environments.find((row) => row.id === environment.id)
   const names = { name: before?.name ?? environment.name, workspace }
   return (
-    <DecisionSurfaceBox label={before ? t("edit", names) : t("create", names)}>
+    <DecisionSurfaceBox
+      label={request.baseRevision === null ? t("create", names) : t("edit", names)}
+    >
       <EnvironmentParts before={before} after={environment} />
       <DefaultAfter
         environmentId={environment.id}
@@ -114,9 +121,14 @@ function SavedEnvironment({ request }: { request: SaveRequest }) {
   )
 }
 
-function DeletedEnvironment({ request }: { request: DeleteRequest }) {
+function DeletedEnvironment({
+  request,
+  stored: { environments },
+}: {
+  request: DeleteRequest
+  stored: StoredEnvironments
+}) {
   const t = useTranslations("hostConsent.change")
-  const { environments } = useProjectEnvironments(request.projectId)
   const workspace = useWorkspaceName(request.projectId)
   const name =
     environments.find((row) => row.id === request.environmentId)?.name ?? request.environmentId
@@ -134,22 +146,37 @@ function DeletedEnvironment({ request }: { request: DeleteRequest }) {
 
 type SaveRequest = ReturnType<typeof ENVIRONMENT_REQUESTS.save.parse>
 type DeleteRequest = ReturnType<typeof ENVIRONMENT_REQUESTS.delete.parse>
+type StoredEnvironments = Pick<ProjectEnvironmentsState, "status" | "environments">
+
+/** The workspace whose stored environments the change is shown against, if any. */
+export function comparedWorkspace(
+  operation: string,
+  change: Record<string, unknown>
+): string | undefined {
+  if (operation === "project_environment_save")
+    return ENVIRONMENT_REQUESTS.save.safeParse(change).data?.environment.projectId
+  if (operation === "project_environment_delete")
+    return ENVIRONMENT_REQUESTS.delete.safeParse(change).data?.projectId
+}
 
 export function HostConsentChange({
   operation,
   change,
+  stored,
 }: {
   operation: string
   change: Record<string, unknown>
+  /** What the {@link comparedWorkspace} has now. */
+  stored: StoredEnvironments
 }) {
   const t = useTranslations("hostConsent.change")
   if (operation === "project_environment_save") {
     const saved = ENVIRONMENT_REQUESTS.save.safeParse(change)
-    if (saved.success) return <SavedEnvironment request={saved.data} />
+    if (saved.success) return <SavedEnvironment request={saved.data} stored={stored} />
   }
   if (operation === "project_environment_delete") {
     const deleted = ENVIRONMENT_REQUESTS.delete.safeParse(change)
-    if (deleted.success) return <DeletedEnvironment request={deleted.data} />
+    if (deleted.success) return <DeletedEnvironment request={deleted.data} stored={stored} />
   }
   if (operation === "project_mutate") {
     const project = (change.project ?? {}) as { name?: unknown; environments?: unknown }

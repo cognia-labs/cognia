@@ -19,6 +19,7 @@ import {
   getActiveRuntimeTargetContext,
   subscribeRuntimeTargetContext,
 } from "@/lib/runtime/runtime-target-context"
+import { isHeadlessHost } from "@/lib/platform/detect"
 import { transport } from "@/lib/tauri"
 import { getCompanionConfigGeneration, loadCompanionConfig } from "@/lib/tauri/transport-companion"
 import { localTransport, onTransportChange } from "@/lib/tauri/transport-instance"
@@ -78,6 +79,8 @@ function safeCompanionGeneration(): number {
   return typeof getCompanionConfigGeneration === "function" ? getCompanionConfigGeneration() : 0
 }
 
+const LOCAL_HOST_IDENTITY = { hostKey: "local", cacheable: true }
+
 /**
  * Stable identity of the currently selected execution Host, suitable for
  * persisted setup reuse history, signatures, and per-Host flight locking.
@@ -101,6 +104,10 @@ export function currentEnvironmentHostIdentity(): { hostKey: string; cacheable: 
     return { hostKey: `remote-ephemeral:${remoteTransportId(remote)}`, cacheable: false }
   }
 
+  // An always-on Host holds a target and a loopback address of its own, which
+  // name itself and no Host it is paired with.
+  if (isHeadlessHost()) return LOCAL_HOST_IDENTITY
+
   const context = safeRuntimeTargetContext()
   if (context) {
     return { hostKey: `paired:${context.accountId}:${context.targetId}`, cacheable: true }
@@ -114,7 +121,7 @@ export function currentEnvironmentHostIdentity(): { hostKey: string; cacheable: 
     }
   }
 
-  return { hostKey: "local", cacheable: true }
+  return LOCAL_HOST_IDENTITY
 }
 
 /** Stable Host key for the currently active execution Host. */
@@ -133,6 +140,7 @@ export function currentEnvironmentHostScopeKey(): string {
     const { hostKey } = currentEnvironmentHostIdentity()
     return `${hostKey}#t${remoteTransportId(remote)}`
   }
+  if (isHeadlessHost()) return LOCAL_HOST_IDENTITY.hostKey
   const context = safeRuntimeTargetContext()
   if (context) {
     return `paired:${context.accountId}:${context.targetId}#g${context.routingGeneration}:c${safeCompanionGeneration()}`

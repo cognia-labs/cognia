@@ -130,6 +130,23 @@ describe("environment host identity and scope", () => {
     })
   })
 
+  it("an always-on Host is its own host, though it holds a target and an address of itself", () => {
+    setActiveRuntimeTargetContext("acct-01", "host-itself", 1)
+    mockLoadCompanionConfig.mockReturnValue({ baseUrl: "https://127.0.0.1:27890", deviceId: "" })
+    const host = globalThis as Record<string, unknown>
+    host.__COGNIA_HEADLESS__ = true
+    try {
+      expect(currentEnvironmentHostIdentity()).toEqual({ hostKey: "local", cacheable: true })
+      expect(currentEnvironmentHostScopeKey()).toBe("local")
+      const route = captureEnvironmentHostRoute()
+      expect(route.remote).toBe(false)
+      route.release()
+    } finally {
+      delete host.__COGNIA_HEADLESS__
+      clearActiveRuntimeTargetContext()
+    }
+  })
+
   it("notifies subscribers on remote transport, remote endpoint, target context, and transport swaps", () => {
     const listener = jest.fn()
     const stop = subscribeEnvironmentHostChange(listener)

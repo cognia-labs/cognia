@@ -1271,7 +1271,8 @@ export async function hydrateHostStateSession(options: {
     snapshot.hostId,
     snapshot.hostGeneration,
     snapshot.cutHostSeq,
-    check
+    check,
+    "snapshot"
   )
   check()
 }
@@ -1377,6 +1378,7 @@ export async function installHostStateSync(options: {
       event.hostGeneration,
       event.hostSeq,
       assertCurrent,
+      "event",
       event.mutation.kind === "session.upserted" ? event.mutation.session.sessionId : undefined
     )
     cuts.set(event.channel, event.hostSeq)
@@ -1406,7 +1408,8 @@ export async function installHostStateSync(options: {
       snapshot.hostId,
       snapshot.hostGeneration,
       snapshot.cutHostSeq,
-      assertCurrent
+      assertCurrent,
+      "snapshot"
     )
     assertCurrent()
     cuts.set(channel, snapshot.cutHostSeq)
@@ -1640,6 +1643,8 @@ async function persistConfirmedState(
   hostGeneration: number,
   hostSeq: number,
   assertCurrent: () => void,
+  /** A snapshot says how the Host is now, an event what one change did. */
+  source: "snapshot" | "event",
   changedSessionId?: string
 ): Promise<HostStateChannelState> {
   const { getDb } = await import("@/lib/db/schema")
@@ -1741,7 +1746,10 @@ async function persistConfirmedState(
   ])
   assertCurrent()
   await materializeOptimisticMessages(optimisticState, db)
-  const { useChatStore } = await import("@/stores/chat/chat-store")
+  const [{ useChatStore }, { chatTurnHostPhase, noteChatTurnOnHost }] = await Promise.all([
+    import("@/stores/chat/chat-store"),
+    import("@/lib/execution/chat-lease"),
+  ])
   assertCurrent()
   // A turn the Host has been running since before this client attached keeps
   // its real start: without it the run clock would count from the moment this
@@ -1756,19 +1764,34 @@ async function persistConfirmedState(
     // of the Host or of this client (ADR-0253 G17).
     if (!projectedFailures().has(failure.id)) {
       rememberProjectedFailure(failure.id)
-      chat.setSessionDiagnostic(state.sessionId, failure)
+      // The device that sent the turn already shows the Host's answer, which
+      // says more than the code the state carries.
+      if (shown?.code !== failure.code) chat.setSessionDiagnostic(state.sessionId, failure)
     }
   } else if (shown?.id.startsWith(HOST_STATE_FAILURE_DIAGNOSTIC_PREFIX)) {
     // Only the failure this projection put up; a send path's own diagnostic
     // is that path's to clear.
     chat.setSessionDiagnostic(state.sessionId, null)
   }
+  const status = chatStoreStatusForTurn(optimisticState)
+  const running = status === "streaming" || status === "awaiting_approval"
+  if (LINE_TURN_STATUSES.has(state.turn)) {
+    noteChatTurnOnHost(state.sessionId, "running")
+    forgetTurnFailures(state.sessionId)
+  }
+  // Until the Host runs a send of this device, a settled turn is the one
+  // before it: a cleared draft or a picked model must not end the send. Once
+  // the Host has accepted it, a snapshot without a turn is the end of one that
+  // ran while the connection was down.
+  const phase = chatTurnHostPhase(state.sessionId)
+  const aboutThisTurn =
+    phase === undefined || phase === "running" || (phase === "accepted" && source === "snapshot")
   // An error turn already carries its diagnostic, and setting a bare status
   // would wipe it.
-  if (!failure) {
+  if (!failure && (running || aboutThisTurn)) {
     chat.setSessionStatus(
       state.sessionId,
-      chatStoreStatusForTurn(optimisticState),
+      status,
       typeof activeTurnStartedAt === "number" ? { startedAt: activeTurnStartedAt } : undefined
     )
   }
@@ -1807,6 +1830,20 @@ function projectedFailures(): Set<string> {
   return projectedFailureIds
 }
 
+/**
+ * A turn runs again, so the next one to fail is another failure. Its id can be
+ * the same: a turn no queued send started is known by the transcript it failed
+ * on, which a failed turn leaves as it was.
+ */
+function forgetTurnFailures(sessionId: string): void {
+  const ids = projectedFailures()
+  const ofTurns = `${HOST_STATE_FAILURE_DIAGNOSTIC_PREFIX}${sessionId}:turn:`
+  const stale = [...ids].filter((id) => id.startsWith(ofTurns))
+  if (stale.length === 0) return
+  for (const id of stale) ids.delete(id)
+  storeProjectedFailures(ids)
+}
+
 function rememberProjectedFailure(id: string): void {
   const ids = projectedFailures()
   ids.add(id)
@@ -1815,6 +1852,10 @@ function rememberProjectedFailure(id: string): void {
     if (ids.size <= MAX_PROJECTED_FAILURES) break
     ids.delete(oldest)
   }
+  storeProjectedFailures(ids)
+}
+
+function storeProjectedFailures(ids: ReadonlySet<string>): void {
   try {
     failureStorage()?.setItem(PROJECTED_FAILURES_STORAGE_KEY, JSON.stringify([...ids]))
   } catch {
