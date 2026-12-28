@@ -23,8 +23,10 @@ description: Change Cognia's Dexie (IndexedDB) schema in lib/db/schema.ts safely
    `CORE_TABLE_NAMES` in `lib/data-governance/table-catalog.ts`, then run
    `pnpm db:governance:write`.
 4. **Data backfills:** ask the user before adding an `.upgrade()` step. Only the
-   v240–v242 versions carry one; later versions declare stores alone, so rows
-   written before the change must stay readable without the new field. A
+   v240–v242 and v298 versions carry one; the others declare stores alone, so
+   rows written before the change must stay readable without the new field.
+   Declare such a step with `.stores(CURRENT_SCHEMA)`: Dexie ends it by deleting
+   every store the step does not declare. A
    database whose `storageLayout` marker does not match is never upgraded:
    `lib/db/boot.ts` sends the user to an explicit reset. Keep that path.
 5. **Update `lib/db/schema.test.ts`** in the same change (the version

@@ -2002,7 +2002,9 @@ export class CogniaDB extends Dexie {
     this.version(240).stores(SCHEMA_V240).upgrade(backfillMessageSyncRevision)
     this.version(241).stores(SESSION_LIST_SCHEMA).upgrade(backfillSessionList)
     this.version(242).stores({}).upgrade(backfillSessionList)
-    this.version(298).stores(ENVIRONMENT_RUNS_SCHEMA).upgrade(upgradeEnvironmentOwnership)
+    // A step with an upgrade ends by deleting every store it does not declare,
+    // so it declares them all, not only its own.
+    this.version(298).stores(CURRENT_SCHEMA).upgrade(upgradeEnvironmentOwnership)
     this.version(CURRENT_SCHEMA_VERSION).stores(CURRENT_SCHEMA)
     this.on("ready", ensurePromptEvidenceIndex)
   }
