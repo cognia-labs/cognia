@@ -162,6 +162,24 @@ impl RemoteExecutionRegistry {
         context
     }
 
+    /// Start the lifetime of `context` over, for a turn that begins only now.
+    ///
+    /// A send registers its context first, because the admission needs its
+    /// `request_id`, and an admission that sets up the project's environment can
+    /// take longer than a context lives. Returned unchanged when a later send of
+    /// the session has retired it.
+    pub fn renew(&self, context: RemoteExecutionContext, now_ms: u64) -> RemoteExecutionContext {
+        let mut state = self.state.lock();
+        match state.latest.get_mut(&context.session_id) {
+            Some(latest) if *latest == context => {
+                latest.issued_at = now_ms;
+                latest.expires_at = now_ms.saturating_add(CONTEXT_TTL_MS);
+                latest.clone()
+            }
+            _ => context,
+        }
+    }
+
     pub fn register_pending(
         &self,
         context: &RemoteExecutionContext,
@@ -522,6 +540,43 @@ mod tests {
             registry.validate(&context, "device-a", "session-a", 100 + CONTEXT_TTL_MS + 1),
             Err("REMOTE_PROXY_DISCONNECTED")
         );
+    }
+
+    #[test]
+    fn a_renewed_context_lives_from_the_start_of_its_turn() {
+        let registry = RemoteExecutionRegistry::default();
+        let sent = registry.register("host-a", "device-a", "session-a", 100);
+        // The setup before the turn outlived the context.
+        let started_at = 100 + 2 * CONTEXT_TTL_MS;
+        let renewed = registry.renew(sent.clone(), started_at);
+        assert_eq!(renewed.request_id, sent.request_id);
+        assert_eq!(renewed.generation, sent.generation);
+        assert_eq!(renewed.expires_at, started_at + CONTEXT_TTL_MS);
+        registry.register_pending(&renewed, "tool-1").unwrap();
+        assert!(registry
+            .validate_and_consume(
+                &renewed,
+                "device-a",
+                "session-a",
+                "tool-1",
+                started_at + CONTEXT_TTL_MS
+            )
+            .is_ok());
+        assert_eq!(
+            registry.validate(&sent, "device-a", "session-a", 101),
+            Err("REMOTE_RESPONSE_STALE")
+        );
+    }
+
+    #[test]
+    fn a_context_a_later_send_retired_is_not_renewed() {
+        let registry = RemoteExecutionRegistry::default();
+        let first = registry.register("host-a", "device-a", "session-a", 100);
+        let second = registry.register("host-a", "device-a", "session-a", 200);
+        assert_eq!(registry.renew(first.clone(), 300), first);
+        assert!(registry
+            .validate(&second, "device-a", "session-a", 300)
+            .is_ok());
     }
 
     #[test]

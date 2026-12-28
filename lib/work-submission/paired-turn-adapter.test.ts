@@ -823,6 +823,29 @@ describe("admitPairedChatTurn", () => {
     )
   })
 
+  it("seals a turn stopped while its start was being recorded", async () => {
+    let stopped = false
+    const stopOnStart = (changes: object) => {
+      if ((changes as { dispatchState?: string }).dispatchState === "dispatched")
+        stopped = stopPairedTurnAdmissions({ sessionId: "session-1" })
+    }
+    getDb().workSubmissions.hook("updating", stopOnStart)
+    try {
+      await expect(admitPairedChatTurn(request(), deps())).resolves.toMatchObject({
+        admitted: false,
+        refusal: { code: "turn_stopped" },
+      })
+    } finally {
+      getDb().workSubmissions.hook("updating").unsubscribe(stopOnStart)
+    }
+    expect(stopped).toBe(true)
+    await expect(getWorkSubmission("work:paired:request-1")).resolves.toMatchObject({
+      dispatchState: "settled",
+      terminalOutcome: "cancelled",
+      errorCode: "turn_stopped",
+    })
+  }, 30_000)
+
   it("rejects a malformed bridge request outright", async () => {
     await expect(admitPairedChatTurn(request({ runId: "" }), deps())).rejects.toThrow(
       "paired_turn_invalid_request"

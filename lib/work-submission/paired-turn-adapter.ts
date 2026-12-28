@@ -85,6 +85,7 @@ import { chatSubmissionId } from "./chat-adapter"
 import { startWorkSubmissionLeaseHeartbeat } from "./lease-heartbeat"
 import {
   beginPairedTurnAdmission,
+  type PairedTurnTracking,
   stopPairedTurnAdmissions,
   TURN_STOPPED,
 } from "./paired-turn-admissions"
@@ -298,9 +299,7 @@ export async function admitPairedChatTurn(
   }
   const admission = beginPairedTurnAdmission(runId, sessionId)
   try {
-    return await admitTurn({ sessionId, runId, prompt }, takeSetupRequest(payload), deps, {
-      signal: admission.signal,
-    })
+    return await admitTurn({ sessionId, runId, prompt }, takeSetupRequest(payload), deps, admission)
   } finally {
     admission.end()
   }
@@ -324,8 +323,9 @@ async function admitTurn(
   turn: { sessionId: string; runId: string; prompt: SendContent },
   request: ReturnType<typeof takeSetupRequest>,
   deps: PairedTurnAdapterDeps,
-  { signal }: { signal: AbortSignal }
+  admission: PairedTurnTracking
 ): Promise<PairedTurnAdmission> {
+  const { signal } = admission
   const { sessionId, runId, prompt } = turn
   const { payload } = request
   const messageId = stringField(payload, "messageId") ?? `${runId}:user`
@@ -649,6 +649,10 @@ async function admitTurn(
     )
     if (signal.aborted) return await sealStopped()
     await markWorkSubmissionStarted(submissionId, now)
+    // A stop during that write still ends the turn here. The answer below is
+    // the handover: whoever stops it from now on asks the runtime.
+    if (signal.aborted) return await sealStopped()
+    admission.end()
     return { admitted: true, submissionId, options: dispatched }
   } catch (error) {
     await settleWorkSubmission(

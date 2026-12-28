@@ -863,7 +863,8 @@ async fn send_arm(
         .extra
         .insert(
             "remoteExecutionContext".to_string(),
-            serde_json::to_value(context).map_err(|error| RpcError::internal(error.to_string()))?,
+            serde_json::to_value(&context)
+                .map_err(|error| RpcError::internal(error.to_string()))?,
         );
     if let Some(send_options) = options.as_mut() {
         if let Some(envelope) = send_options.extra.remove("taskWorkspace") {
@@ -900,6 +901,14 @@ async fn send_arm(
         &mut options,
     )
     .await?;
+    // The turn starts now, however long the admission took to set it up.
+    let context = cognia_companion::remote_execution::global().renew(context, unix_time_ms());
+    if let Some(send_options) = options.as_mut() {
+        send_options.extra.insert(
+            "remoteExecutionContext".to_string(),
+            serde_json::json!(context),
+        );
+    }
     let sent = claude_commands::claude_send_with_host_and_id(
         host.sidecar_host(),
         host.sidecar_state(),

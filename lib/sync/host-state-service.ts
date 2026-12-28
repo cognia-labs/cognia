@@ -472,7 +472,10 @@ export function createAgentRpcHostStateDispatcher(
         // not run the chat controller, so this is the only point at which its
         // turn becomes recoverable. Non-fatal by construction: a ledger failure
         // must not swallow a message the user already sent.
-        const workSubmissionAdapter = await import("@/lib/work-submission/host-adapter")
+        const [workSubmissionAdapter, { startWorkSubmissionLeaseHeartbeat }] = await Promise.all([
+          import("@/lib/work-submission/host-adapter"),
+          import("@/lib/work-submission/lease-heartbeat"),
+        ])
         const receipt = await workSubmissionAdapter
           .acceptHostStateChatTurn(action)
           .catch((error) => {
@@ -481,34 +484,31 @@ export function createAgentRpcHostStateDispatcher(
             console.error("acceptHostStateChatTurn failed", error)
             return null
           })
-        let stopAssemblyHeartbeat = () => {}
+        const claim = receipt
+          ? await workSubmissionAdapter.claimHostStateChatTurnForDispatch(action.actionId)
+          : null
+        if (claim === "owned_elsewhere") return
+        if (claim === "recovery_required") {
+          // An earlier attempt may have run tools. The submission is parked
+          // for an explicit resume; sending it again here is the double
+          // side effect the recovery plan exists to prevent.
+          throw new HostStateDispatchAbandonedError("host_state_recovery_required")
+        }
+        // One signal from here until the turn is handed to a runtime: a Stop
+        // (`interruptSession`) and a lost lease both end it, so neither starts
+        // another step of it.
+        const admission = beginPairedTurnAdmission(action.actionId, sessionId)
         let durableLeaseLost = false
-        if (receipt) {
-          const claim = await workSubmissionAdapter.claimHostStateChatTurnForDispatch(
-            action.actionId
-          )
-          if (claim === "owned_elsewhere") return
-          if (claim === "recovery_required") {
-            // An earlier attempt may have run tools. The submission is parked
-            // for an explicit resume; sending it again here is the double
-            // side effect the recovery plan exists to prevent.
-            throw new HostStateDispatchAbandonedError("host_state_recovery_required")
-          }
-          if (claim === "claimed") {
-            const { startWorkSubmissionLeaseHeartbeat } =
-              await import("@/lib/work-submission/lease-heartbeat")
-            stopAssemblyHeartbeat = startWorkSubmissionLeaseHeartbeat(
-              receipt.submissionId,
-              "host-state",
-              {
+        const stopAssemblyHeartbeat =
+          receipt && claim === "claimed"
+            ? startWorkSubmissionLeaseHeartbeat(receipt.submissionId, "host-state", {
                 onError: (error) => console.error("HostState work lease renewal failed", error),
                 onLeaseLost: () => {
                   durableLeaseLost = true
+                  admission.abort(new HostStateDispatchAbandonedError("lease_lost"))
                 },
-              }
-            )
-          }
-        }
+              })
+            : () => {}
         let handedOff = false
         // Set when the turn waits behind a running one (tool-less member chat,
         // or any send on the owner's rail).
@@ -747,6 +747,7 @@ export function createAgentRpcHostStateDispatcher(
                   await sendPrompt(sessionId, prompt.content, prepared, {
                     commandId: refreshed ? `${action.actionId}:ticket-refresh` : action.actionId,
                     transcriptRuntime: "prepared",
+                    signal: admission.signal,
                   })
                 } catch (error) {
                   // A turn that never started must not leave its stamp armed.
@@ -761,6 +762,7 @@ export function createAgentRpcHostStateDispatcher(
                 throw Object.assign(new Error("execution_isolation_unavailable"), {
                   code: "execution_isolation_unavailable",
                 })
+              admission.signal.throwIfAborted()
               turnObserver.sending(action.actionId, { rail, turnId: action.actionId })
               await runner.startTurn({
                 session,
@@ -775,24 +777,23 @@ export function createAgentRpcHostStateDispatcher(
                 dependencies.projectRuntimeEnvelope ??
                 (await import("@/lib/companion/desktop-write-source")).projectBrainRuntimeEnvelope
               let queued = false
-              const admission = personChat.admitPersonChatTurn(sessionId, async () => {
-                if (queued) {
-                  // Another owner took the submission over while it waited.
-                  if (durableLeaseLost) throw new HostStateDispatchAbandonedError("lease_lost")
-                  await queueEvent(1, "delivered")
-                }
+              const line = personChat.admitPersonChatTurn(sessionId, async () => {
+                admission.setWaiting(false)
+                admission.signal.throwIfAborted()
+                if (queued) await queueEvent(1, "delivered")
                 await personChat.sendPersonChatTurn(session, dispatch)
               })
-              queued = admission.queued
+              queued = line.queued
               if (queued) {
+                admission.setWaiting(true)
                 // A turn of this conversation is running. The member's message
                 // waits for it on the Host, as an owner's waits in the sidecar,
                 // and the dispatcher is free again: the rest happens when it
                 // starts.
                 await queueEvent(0, "accepted")
-                deferred = admission.started
+                deferred = line.started
               } else {
-                await admission.started
+                await line.started
               }
             } else {
               // The owner's rail: one turn per conversation. The sidecar
@@ -814,35 +815,29 @@ export function createAgentRpcHostStateDispatcher(
                 options!.toolSurface !== "none" &&
                 !isHeadlessHost()
               const setUp = async () => {
-                // Until the send no runtime knows this turn, so a Stop reaches
-                // it here (`interruptSession`).
-                const admitting = beginPairedTurnAdmission(action.actionId, sessionId)
-                try {
-                  const setup = await (
-                    dependencies.setUpEnvironment ??
-                    (await import("@/lib/project-environment/host-turn-setup"))
-                      .setUpHostTurnEnvironment
-                  )({
-                    session,
-                    ...(options!.cwd ? { executionRoot: options!.cwd } : {}),
-                    ...(receipt ? { executionRunId: receipt.runId } : {}),
-                    // A member's send never gets here: it is refused on
-                    // arrival, or runs on one of the member rails above.
-                    owner: true,
-                    signal: admitting.signal,
+                const setup = await (
+                  dependencies.setUpEnvironment ??
+                  (await import("@/lib/project-environment/host-turn-setup"))
+                    .setUpHostTurnEnvironment
+                )({
+                  session,
+                  ...(options!.cwd ? { executionRoot: options!.cwd } : {}),
+                  ...(receipt ? { executionRunId: receipt.runId } : {}),
+                  // A member's send never gets here: it is refused on
+                  // arrival, or runs on one of the member rails above.
+                  owner: true,
+                  signal: admission.signal,
+                })
+                // A stopped setup reports its own failure, which is not why the
+                // turn does not start.
+                admission.signal.throwIfAborted()
+                if (!setup.ok) {
+                  hostStateLog.warn("the environment of a queued turn was not set up", {
+                    actionId: action.actionId,
+                    errorCode: setup.code,
+                    reason: setup.message,
                   })
-                  if (admitting.signal.aborted)
-                    throw new HostStateDispatchAbandonedError(TURN_STOPPED)
-                  if (!setup.ok) {
-                    hostStateLog.warn("the environment of a queued turn was not set up", {
-                      actionId: action.actionId,
-                      errorCode: setup.code,
-                      reason: setup.message,
-                    })
-                    throw new HostStateDispatchAbandonedError(setup.code)
-                  }
-                } finally {
-                  admitting.end()
+                  throw new HostStateDispatchAbandonedError(setup.code)
                 }
               }
               let announce: (announcement: Promise<void>) => void = () => {}
@@ -850,17 +845,17 @@ export function createAgentRpcHostStateDispatcher(
                 announce = resolve
               })
               const { admitOwnerTurn } = await import("./host-state-turn-line")
-              const admission = await admitOwnerTurn(
+              const line = await admitOwnerTurn(
                 sessionId,
                 async (waited) => {
-                  if (waited) {
-                    // Another owner took the submission over while it waited.
-                    if (durableLeaseLost) throw new HostStateDispatchAbandonedError("lease_lost")
-                    await queueEvent(1, "delivered")
-                  }
+                  if (waited) await queueEvent(1, "delivered")
                   await dispatch(options!)
                 },
-                (dependencies.ownerTurnLine ?? hostOwnerTurnLine)(action),
+                {
+                  ...(dependencies.ownerTurnLine ?? hostOwnerTurnLine)(action),
+                  signal: admission.signal,
+                  setWaiting: admission.setWaiting,
+                },
                 needsSetup
                   ? async () => {
                       // A quick setup must not have the send reported as
@@ -870,12 +865,12 @@ export function createAgentRpcHostStateDispatcher(
                     }
                   : undefined
               )
-              if (admission.queued) {
+              if (line.queued) {
                 announce(queueEvent(0, "accepted"))
                 await announced
-                deferred = admission.started
+                deferred = line.started
               } else {
-                await admission.started
+                await line.started
               }
             }
             // Only now: the runtime has the file, so the per-session staging
@@ -912,12 +907,15 @@ export function createAgentRpcHostStateDispatcher(
                 await queueEvent(2, "dropped", failure.code)
               }
             }
-            void deferred.then(started, failed).catch((error) =>
-              hostStateLog.warn("queued turn did not settle cleanly", {
-                actionId: action.actionId,
-                error: error instanceof Error ? error.message : String(error),
-              })
-            )
+            void deferred
+              .finally(admission.end)
+              .then(started, failed)
+              .catch((error) =>
+                hostStateLog.warn("queued turn did not settle cleanly", {
+                  actionId: action.actionId,
+                  error: error instanceof Error ? error.message : String(error),
+                })
+              )
             handedOff = true
             break
           }
@@ -926,20 +924,35 @@ export function createAgentRpcHostStateDispatcher(
           }
           handedOff = true
         } catch (error) {
+          // The submission's new owner sends it.
+          if (durableLeaseLost) return
           const partition = personChatCapability()
           if (partition.chat === "tool-less" || partition.execution === "sandboxed") {
             const { personChatFailure } = await import("@/lib/gateway/person-model-ticket")
             const failure = personChatFailure(error)
             const { settleChatTurnForSession } = await import("@/lib/work-submission/chat-adapter")
             await settleChatTurnForSession(sessionId, {
-              outcome: "failed",
+              outcome: failure.code === TURN_STOPPED ? "cancelled" : "failed",
               errorCode: failure.code,
               resetAt: failure.resetAt,
             })
             throw new HostStateDispatchAbandonedError(failure.code)
           }
+          if (admission.signal.aborted && error === admission.signal.reason) {
+            if (receipt) {
+              const { settleChatTurn } = await import("@/lib/work-submission/chat-adapter")
+              await settleChatTurn({
+                runId: receipt.runId,
+                outcome: "cancelled",
+                errorCode: TURN_STOPPED,
+              })
+            }
+            // Stopped, so not a failure to try again.
+            throw new HostStateDispatchAbandonedError(TURN_STOPPED)
+          }
           throw error
         } finally {
+          if (!deferred) admission.end()
           if (!handedOff) stopAssemblyHeartbeat()
         }
         break

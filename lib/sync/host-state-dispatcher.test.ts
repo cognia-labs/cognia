@@ -2,7 +2,10 @@ jest.mock("@/lib/execution/acting-authority", () => ({
   ...jest.requireActual("@/lib/execution/acting-authority"),
   bindToolCallRun: jest.fn(jest.requireActual("@/lib/execution/acting-authority").bindToolCallRun),
 }))
-import { acceptHostStateChatTurn } from "@/lib/work-submission/host-adapter"
+import {
+  acceptHostStateChatTurn,
+  claimHostStateChatTurnForDispatch,
+} from "@/lib/work-submission/host-adapter"
 import * as actingAuthority from "@/lib/execution/acting-authority"
 /**
  * The Agent RPC HostState dispatcher, in isolation from the ledger.
@@ -36,7 +39,12 @@ jest.mock("@/lib/chat/transcript/runtime-send", () => ({
     (prepareTranscriptRuntimeSendMock as (...a: unknown[]) => unknown)(...args),
 }))
 
-const sendPromptMock = jest.fn(async (..._args: unknown[]) => undefined)
+// Like the real one, it sends nothing for a turn that was ended before.
+const sendPromptMock = jest.fn(async (...args: unknown[]): Promise<void> => {
+  ;(args[3] as { signal?: AbortSignal } | undefined)?.signal?.throwIfAborted()
+  dispatched.push(args[0] as string)
+})
+const dispatched: string[] = []
 jest.mock("@/lib/ai/agent/execution/sidecar-client", () => ({
   sendPrompt: (...args: unknown[]) => (sendPromptMock as (...a: unknown[]) => unknown)(...args),
 }))
@@ -61,6 +69,18 @@ jest.mock("@/lib/db/schema", () => ({ getDb: () => ({}) }))
 const settleChatTurnMock = jest.fn(async (..._args: unknown[]) => true)
 jest.mock("@/lib/work-submission/chat-adapter", () => ({
   settleChatTurn: (...args: unknown[]) => settleChatTurnMock(...args),
+}))
+
+const leaseLost: Array<() => void> = []
+jest.mock("@/lib/work-submission/lease-heartbeat", () => ({
+  startWorkSubmissionLeaseHeartbeat: (
+    _submissionId: string,
+    _owner: string,
+    deps: { onLeaseLost: () => void }
+  ) => {
+    leaseLost.push(deps.onLeaseLost)
+    return () => undefined
+  },
 }))
 
 const headlessMock = jest.fn(() => false)
@@ -106,6 +126,8 @@ beforeEach(() => {
   prepareTranscriptRuntimeSendMock.mockClear()
   sendPromptMock.mockClear()
   settleChatTurnMock.mockClear()
+  dispatched.length = 0
+  leaseLost.length = 0
   runtimeRefMock.mockReturnValue({ kind: "builtin" })
 })
 
@@ -121,7 +143,7 @@ it("dispatches a built-in session through buildSendOptions and sendPrompt", asyn
     "s-builtin",
     "hi",
     { model: "sonnet" },
-    { commandId: "action-1", transcriptRuntime: "prepared" }
+    { commandId: "action-1", transcriptRuntime: "prepared", signal: expect.any(AbortSignal) }
   )
 })
 
@@ -213,7 +235,7 @@ describe("the owner's rail keeps one turn per conversation (F05)", () => {
       "s-busy",
       "hi",
       { model: "sonnet" },
-      { commandId: "action-1", transcriptRuntime: "prepared" }
+      { commandId: "action-1", transcriptRuntime: "prepared", signal: expect.any(AbortSignal) }
     )
     expect(projected.map((envelope) => envelope.event)).toEqual([
       expect.objectContaining({ phase: "accepted" }),
@@ -379,5 +401,151 @@ describe("the setup of the Host's own environment", () => {
     expect(host.setUpEnvironment).not.toHaveBeenCalled()
     expect(sendPromptMock).toHaveBeenCalledTimes(3)
     expect(host.projected).toEqual([])
+  })
+})
+
+describe("ending a turn before the runtime has it", () => {
+  const settled = () => new Promise((resolve) => setTimeout(resolve, 10))
+  const inEnvironment = (id: string) =>
+    getSessionMock.mockResolvedValueOnce({
+      id,
+      title: "t",
+      createdAt: 1,
+      updatedAt: 1,
+      executionContext: {
+        location: "local",
+        projectId: "p1",
+        projectRoot: "/repo",
+        environmentId: "env-1",
+        taskWorkspace: { taskId: "t", workspaceKey: "k" },
+      },
+    } as never)
+  /** The turn's submission is held by this dispatcher, whose lease can be lost. */
+  const claimed = () => {
+    jest.mocked(acceptHostStateChatTurn).mockResolvedValueOnce({
+      runId: "hoststate:action-1",
+      turnId: "hoststate:action-1",
+      submissionId: "work:1",
+    } as never)
+    jest.mocked(claimHostStateChatTurnForDispatch).mockResolvedValueOnce("claimed" as never)
+  }
+  /** A look for a running turn that answers when the test lets it. */
+  function heldLook(line: OwnerTurnLineDeps) {
+    let answer = () => {}
+    const looking = new Promise<void>((started) => {
+      jest.mocked(line.turnRunning).mockImplementationOnce(() => {
+        started()
+        return new Promise<boolean>((resolve) => (answer = () => resolve(false)))
+      })
+    })
+    return { looking, answer: () => answer() }
+  }
+  const line = (): OwnerTurnLineDeps => ({
+    ...idleLine(),
+    turnRunning: jest.fn(async () => false),
+    pollMs: 1,
+  })
+
+  it("holds after a setup, while the Host looks for a turn that runs", async () => {
+    const own = line()
+    let look!: ReturnType<typeof heldLook>
+    inEnvironment("s-1")
+    await dispatcher({
+      ownerTurnLine: () => own,
+      projectRuntimeEnvelope: async () => undefined,
+      setUpEnvironment: async () => {
+        look = heldLook(own)
+        return { ok: true }
+      },
+    })(enqueue("s-1"))
+    await settled()
+    await look.looking
+    expect(stopPairedTurnAdmissions({ sessionId: "s-1" })).toBe(true)
+    look.answer()
+    await settled()
+    expect(dispatched).toEqual([])
+    expect(settleChatTurnMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ outcome: "cancelled", errorCode: "turn_stopped" })
+    )
+  })
+
+  it("holds for a send with nothing to set up, while its history is prepared", async () => {
+    claimed()
+    let prepared = () => {}
+    prepareTranscriptRuntimeSendMock.mockImplementationOnce(async (_sessionId, options) => {
+      await new Promise<void>((resolve) => (prepared = resolve))
+      return options
+    })
+    const send = dispatcher()(enqueue("s-1"))
+    const refused = expect(send).rejects.toMatchObject({
+      name: "HostStateDispatchAbandonedError",
+      code: "turn_stopped",
+    })
+    await settled()
+    expect(stopPairedTurnAdmissions({ sessionId: "s-1" })).toBe(true)
+    prepared()
+    await refused
+    expect(dispatched).toEqual([])
+    expect(settleChatTurnMock).toHaveBeenCalledWith({
+      runId: "hoststate:action-1",
+      outcome: "cancelled",
+      errorCode: "turn_stopped",
+    })
+    expect(stopPairedTurnAdmissions({ sessionId: "s-1" })).toBe(false)
+  })
+
+  it("leaves a waiting message alone when the running turn is stopped", async () => {
+    const own = line()
+    jest.mocked(own.turnRunning).mockResolvedValue(true)
+    await dispatcher({
+      ownerTurnLine: () => own,
+      projectRuntimeEnvelope: async () => undefined,
+    })(enqueue("s-1"))
+    await settled()
+    expect(stopPairedTurnAdmissions({ sessionId: "s-1" })).toBe(false)
+    jest.mocked(own.turnRunning).mockResolvedValue(false)
+    await settled()
+    expect(dispatched).toEqual(["s-1"])
+  })
+
+  it("sets nothing up once another owner has the turn", async () => {
+    const own = line()
+    jest.mocked(own.turnRunning).mockResolvedValue(true)
+    const setUpEnvironment = jest.fn(async () => ({ ok: true as const }))
+    claimed()
+    inEnvironment("s-1")
+    await dispatcher({
+      ownerTurnLine: () => own,
+      projectRuntimeEnvelope: async () => undefined,
+      setUpEnvironment,
+    })(enqueue("s-1"))
+    await settled()
+    leaseLost[0]()
+    jest.mocked(own.turnRunning).mockResolvedValue(false)
+    await settled()
+    expect(setUpEnvironment).not.toHaveBeenCalled()
+    expect(dispatched).toEqual([])
+    // The new owner settles it.
+    expect(settleChatTurnMock).not.toHaveBeenCalled()
+  })
+
+  it("ends a setup under way when the lease is lost", async () => {
+    let signal: AbortSignal | undefined
+    claimed()
+    inEnvironment("s-1")
+    await dispatcher({
+      projectRuntimeEnvelope: async () => undefined,
+      setUpEnvironment: async (input) => {
+        signal = input.signal
+        await new Promise((resolve) => input.signal?.addEventListener("abort", resolve))
+        return { ok: false, code: "environment_setup_failed", message: "cancelled" }
+      },
+    })(enqueue("s-1"))
+    await settled()
+    leaseLost[0]()
+    await settled()
+    expect(signal?.aborted).toBe(true)
+    expect(dispatched).toEqual([])
+    expect(settleChatTurnMock).not.toHaveBeenCalled()
   })
 })

@@ -33,8 +33,10 @@ export interface OwnerTurnLineDeps {
   pollMs?: number
   /** Upper bound on waiting for an external turn to finish before failing cleanly (default 10 min). */
   maxWaitMs?: number
-  /** Optional cancellation signal (e.g., HostStateService shutdown). */
+  /** Ends the send while it waits, whatever it waits for. */
   signal?: AbortSignal
+  /** Told when the send starts and stops waiting behind another turn. */
+  setWaiting?: (waiting: boolean) => void
 }
 
 export interface OwnerTurnAdmission {
@@ -84,7 +86,11 @@ export async function admitOwnerTurn(
       throw error
     }
   }
-  const started = (ahead ?? Promise.resolve()).then(async () => {
+  const started = (async () => {
+    if (ahead) {
+      deps.setWaiting?.(true)
+      await orAborted(ahead, deps.signal)
+    }
     await untilNoTurnRuns(deps)
     if (prepare) {
       await prepare()
@@ -109,8 +115,9 @@ export async function admitOwnerTurn(
       end()
       throw error
     }
-  })
-  started.catch(() => release())
+  })()
+  // Behind the sends still ahead of it, so the next one does not pass them.
+  started.catch(() => (ahead ? ahead.then(release) : release()))
   return { queued, started }
 }
 
@@ -119,28 +126,30 @@ async function untilNoTurnRuns(deps: OwnerTurnLineDeps): Promise<void> {
   const maxWaitMs = deps.maxWaitMs ?? DEFAULT_MAX_WAIT_MS
   const deadline = Date.now() + maxWaitMs
   while (await deps.turnRunning()) {
-    if (deps.signal?.aborted) {
-      throw deps.signal.reason ?? new DOMException("Turn line wait aborted", "AbortError")
-    }
+    deps.setWaiting?.(true)
     if (Date.now() >= deadline) {
       throw new Error(`Owner turn line timed out waiting for running turn after ${maxWaitMs}ms`)
     }
     const waitMs = Math.min(pollMs, Math.max(1, deadline - Date.now()))
-    await new Promise<void>((resolve, reject) => {
-      if (deps.signal?.aborted) {
-        reject(deps.signal.reason ?? new DOMException("Turn line wait aborted", "AbortError"))
-        return
-      }
-      const onAbort = () => {
-        clearTimeout(tid)
-        reject(deps.signal?.reason ?? new DOMException("Turn line wait aborted", "AbortError"))
-      }
-      const tid = setTimeout(() => {
-        deps.signal?.removeEventListener("abort", onAbort)
-        resolve()
-      }, waitMs)
-      deps.signal?.addEventListener("abort", onAbort, { once: true })
-    })
+    await orAborted(new Promise<void>((resolve) => setTimeout(resolve, waitMs)), deps.signal)
+  }
+  deps.setWaiting?.(false)
+  deps.signal?.throwIfAborted()
+}
+
+/** `waiting`, or the abort's reason as soon as there is one. */
+async function orAborted(waiting: Promise<void>, signal?: AbortSignal): Promise<void> {
+  if (!signal) return waiting
+  signal.throwIfAborted()
+  let stop!: () => void
+  const aborted = new Promise<never>((_, reject) => {
+    stop = () => reject(signal.reason)
+    signal.addEventListener("abort", stop, { once: true })
+  })
+  try {
+    await Promise.race([waiting, aborted])
+  } finally {
+    signal.removeEventListener("abort", stop)
   }
 }
 

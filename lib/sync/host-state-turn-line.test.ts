@@ -205,3 +205,79 @@ it("frees the line when the preparation fails, and never starts that send", asyn
   ).started
   expect(next).toHaveBeenCalledTimes(1)
 })
+
+describe("a send ended while it waits", () => {
+  const stopped = new Error("stopped")
+
+  it("leaves the line at once, and the next send keeps its place behind the first", async () => {
+    const chat = conversation()
+    await (
+      await admitOwnerTurn("s1", async () => undefined, chat.deps)
+    ).started
+    const stop = new AbortController()
+    const start = jest.fn(async () => undefined)
+    const second = await admitOwnerTurn("s1", start, { ...chat.deps, signal: stop.signal })
+    const next = jest.fn(async () => undefined)
+    const third = await admitOwnerTurn("s1", next, chat.deps)
+
+    stop.abort(stopped)
+    await expect(second.started).rejects.toBe(stopped)
+    await settle()
+    expect(next).not.toHaveBeenCalled()
+
+    chat.endTurn()
+    await third.started
+    expect(next).toHaveBeenCalledTimes(1)
+    expect(start).not.toHaveBeenCalled()
+  })
+
+  it("prepares nothing once it was ended", async () => {
+    const chat = conversation()
+    chat.setRunning(true)
+    const stop = new AbortController()
+    const prepare = jest.fn(async () => undefined)
+    const start = jest.fn(async () => undefined)
+    const send = await admitOwnerTurn("s1", start, { ...chat.deps, signal: stop.signal }, prepare)
+    stop.abort(stopped)
+    chat.setRunning(false)
+    await expect(send.started).rejects.toBe(stopped)
+    expect(prepare).not.toHaveBeenCalled()
+    expect(start).not.toHaveBeenCalled()
+  })
+
+  it("does not start when it was ended during the last look for a running turn", async () => {
+    const chat = conversation()
+    const stop = new AbortController()
+    let look = () => {}
+    const start = jest.fn(async () => undefined)
+    const send = await admitOwnerTurn(
+      "s1",
+      start,
+      { ...chat.deps, signal: stop.signal },
+      async () => {
+        jest
+          .mocked(chat.deps.turnRunning)
+          .mockImplementationOnce(
+            () => new Promise<boolean>((resolve) => (look = () => resolve(false)))
+          )
+      }
+    )
+    await settle()
+    stop.abort(stopped)
+    look()
+    await expect(send.started).rejects.toBe(stopped)
+    expect(start).not.toHaveBeenCalled()
+  })
+
+  it("says when it waits behind another turn and when it does not", async () => {
+    const chat = conversation()
+    chat.setRunning(true)
+    const setWaiting = jest.fn()
+    const send = await admitOwnerTurn("s1", async () => undefined, { ...chat.deps, setWaiting })
+    await settle()
+    expect(setWaiting).toHaveBeenLastCalledWith(true)
+    chat.setRunning(false)
+    await send.started
+    expect(setWaiting).toHaveBeenLastCalledWith(false)
+  })
+})

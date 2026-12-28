@@ -6524,6 +6524,7 @@ describe("HostState Agent RPC dispatcher", () => {
       {
         commandId: "action-1",
         transcriptRuntime: "prepared",
+        signal: expect.any(AbortSignal),
       }
     )
     expect(markHostStateChatTurnStartedMock).toHaveBeenCalledWith("action-1")
