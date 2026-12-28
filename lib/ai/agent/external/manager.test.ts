@@ -200,6 +200,7 @@ import { parseGatewaySessionId } from "./config/gateway-task"
 import {
   __resetSpawnPlacementsForTests,
   clearSpawnPlacement,
+  recordSpawnPlacementDecision,
   registerSpawnPlacement,
   spawnPlacementFor,
   withSpawnPlacement,
@@ -4527,28 +4528,29 @@ describe("plugin lifecycle — teardown / restore / peekInstance", () => {
   })
 })
 
+const placement = (): SandboxPlacement => ({
+  kind: "container",
+  isolationMandatory: true,
+  spec: {
+    version: 1,
+    specDigest: "a".repeat(64),
+    projectId: "project-one",
+    source: { kind: "deployment-default", catalogEntryId: "default" },
+    image: { registry: "ghcr.io", repository: "test/dev", digest: `sha256:${"b".repeat(64)}` },
+    bundle: { digest: `sha256:${"c".repeat(64)}`, releaseTag: "fixture", pinned: true },
+    isolation: { minimum: "container" },
+    sizeClassId: "small",
+    lifecycle: "persistent",
+    user: {},
+    containerEnv: {},
+    lifecycleCommands: {},
+    forwardPorts: [],
+    egress: { tier: "allowlist", presetIds: [], approvedDomains: [] },
+  },
+})
+
 describe("Cognia gateway task lifecycle", () => {
   const binding = { providerId: "provider", modelId: "model", accountId: "account-one" }
-  const placement = (): SandboxPlacement => ({
-    kind: "container",
-    isolationMandatory: true,
-    spec: {
-      version: 1,
-      specDigest: "a".repeat(64),
-      projectId: "project-one",
-      source: { kind: "deployment-default", catalogEntryId: "default" },
-      image: { registry: "ghcr.io", repository: "test/dev", digest: `sha256:${"b".repeat(64)}` },
-      bundle: { digest: `sha256:${"c".repeat(64)}`, releaseTag: "fixture", pinned: true },
-      isolation: { minimum: "container" },
-      sizeClassId: "small",
-      lifecycle: "persistent",
-      user: {},
-      containerEnv: {},
-      lifecycleCommands: {},
-      forwardPorts: [],
-      egress: { tier: "allowlist", presetIds: [], approvedDomains: [] },
-    },
-  })
   afterEach(() => __resetSpawnPlacementsForTests())
   const managedConfig = () =>
     buildBaseConfig({
@@ -7163,6 +7165,45 @@ describe("isolated launches for runs that are not the owner's (ADR-0243 3C)", ()
     } finally {
       resumed.mockRestore()
     }
+  })
+
+  it("starts each directory's process where that directory's run was placed", async () => {
+    const launches = new Map<string, unknown>()
+    const manager = await prepare((adapter) => {
+      const connect = adapter.connect.bind(adapter)
+      adapter.connect = async (config) => {
+        const cwd = config.process?.cwd
+        const spawn = (id: string) =>
+          (withSpawnPlacement({ config: { id, cwd } }).config as { sandbox?: unknown }).sandbox
+        launches.set(cwd!, [spawn(config.id), spawn(`${config.id}:session-1`)])
+        await connect(config)
+      }
+    })
+    const inB = placement()
+    recordSpawnPlacementDecision("agent-1", "/wt/a", null)
+    recordSpawnPlacementDecision("agent-1", "/wt/b", inB)
+    await manager.execute("agent-1", "one", { workingDirectory: "/wt/a" })
+    await manager.execute("agent-1", "two", { workingDirectory: "/wt/b" })
+    expect(launches).toEqual(
+      new Map([
+        ["/wt/a", [undefined, undefined]],
+        ["/wt/b", [inB, inB]],
+      ])
+    )
+  })
+
+  it("starts a new process when the remote clone moves to another base branch", async () => {
+    const manager = await prepare()
+    for (const baseRef of ["main", "next", "main"]) {
+      recordSpawnPlacementDecision("agent-1", "/repo", {
+        ...placement(),
+        provider: "cloud",
+        workspace: { remoteUrl: "https://git.example/acme/app", baseRef, branch: "cognia/a" },
+      })
+      await manager.execute("agent-1", "task", { workingDirectory: "/repo" })
+    }
+    // The configured agent, and one process for each base branch.
+    expect(adapters).toHaveLength(3)
   })
 
   it("applies each inherited sandbox policy before connecting a workspace process", async () => {

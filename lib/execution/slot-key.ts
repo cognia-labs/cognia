@@ -23,25 +23,26 @@
  * queue work that never conflicts.
  */
 
-import type { SessionExecutionContext } from "@cognia/plugin-contract/types/execution-context"
+import type {
+  SessionExecutionContext,
+  SessionSshWorkspaceBinding,
+} from "@cognia/plugin-contract/types/execution-context"
 
 /** Prefix so a slot key can never collide with an id from another namespace. */
 const LOCAL_PREFIX = "dir:"
-const REMOTE_PREFIX = "env:"
 
 /**
- * A remote environment is the unit of exclusion, whatever path it reports: two
- * turns in one sandbox conflict exactly the way two turns in one directory do,
- * and the path they report is meaningless outside that sandbox.
+ * The slot of a folder worked in over SSH (ADR-0235). It has no directory on
+ * this machine, so its saved profile and path name it instead.
  */
-function remoteSlotKey(context: SessionExecutionContext | null | undefined): string | undefined {
-  const environmentId = context?.environmentId?.trim()
-  if (!environmentId || context?.location === "local") return undefined
-  return `${REMOTE_PREFIX}${environmentId}`
+export function slotKeyForSshFolder(
+  folder: Pick<SessionSshWorkspaceBinding, "profileId" | "remoteRoot">
+): string {
+  return `ssh:${folder.profileId}:${normalizeSlotPath(folder.remoteRoot)}`
 }
 
 export interface SlotKeyForTurnInput {
-  /** The conversation's durable binding, for the remote-environment case. */
+  /** The conversation's durable binding, for a folder on another machine. */
   executionContext?: SessionExecutionContext | null
   /**
    * The directory the turn will ACTUALLY run in — `resolveEffectiveCwd`, the
@@ -72,9 +73,13 @@ export interface SlotKeyForTurnInput {
  *
  * One chain for "where does this run" and "what does it exclude", or the two
  * answers drift and the exclusion guards the wrong directory.
+ *
+ * The conversation's project environment is not part of the answer: it says
+ * how a directory is set up, and two worktrees that share one do not conflict.
  */
 export function slotKeyForTurn(input: SlotKeyForTurnInput): string | undefined {
-  return remoteSlotKey(input.executionContext) ?? slotKeyForPath(input.effectiveCwd)
+  const binding = input.executionContext?.workspaceBinding
+  return binding?.kind === "ssh" ? slotKeyForSshFolder(binding) : slotKeyForPath(input.effectiveCwd)
 }
 
 /** The slot a bare directory occupies — for callers that have a path already. */
@@ -84,15 +89,16 @@ export function slotKeyForPath(path: string | null | undefined): string | undefi
 }
 
 /**
- * Trailing separators stripped and Windows paths lowercased, so `/repo` and
- * `/repo/` are one slot rather than two that fail to exclude each other.
+ * Trailing separators stripped, and Windows paths lowercased with one kind of
+ * separator, so `/repo` and `/repo/`, or `C:\Repo` and `c:/repo`, are one slot
+ * rather than two that fail to exclude each other.
  */
 function normalizeSlotPath(path: string): string {
   let normalized = path
   while (normalized.length > 1 && (normalized.endsWith("/") || normalized.endsWith("\\"))) {
     normalized = normalized.slice(0, -1)
   }
-  return /^[A-Za-z]:[\\/]/.test(normalized) || normalized.includes("\\")
-    ? normalized.toLowerCase()
+  return /^[A-Za-z]:[\\/]/.test(path) || path.includes("\\")
+    ? normalized.replace(/\\/g, "/").toLowerCase()
     : normalized
 }

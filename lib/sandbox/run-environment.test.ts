@@ -22,12 +22,12 @@ import {
   driverSupportsLocalContainers,
   agentNeedsRespawn,
   assertRunEnvironmentPlaced,
-  forgetRunEnvironmentOutcome,
   onRunEnvironmentOutcome,
   placeAgentRun,
   placeOnTarget,
   prepareRunEnvironment,
   readRepositoryCoordinates,
+  recordHostRun,
   recordRunEnvironmentOutcome,
   RunEnvironmentRefusedError,
   runEnvironmentOutcome,
@@ -51,6 +51,8 @@ import type { SandboxProviderView } from "@/types/sandbox/remote-sandboxes"
 import type { DriverStatus } from "@/lib/project-environment/environment-client"
 import type { SandboxTarget } from "@cognia/plugin-contract/types/project-environment"
 import { transport } from "@/lib/tauri/transport-instance"
+import { setActiveRemoteTransport } from "@/lib/tauri/transport-routing"
+import type { Transport } from "@/lib/tauri/transport-types"
 import { listProjectEnvironments } from "@/lib/db/project-environments"
 import { useProjectStore } from "@/stores/project/project-store"
 import { getWorkspaceApproval } from "@/lib/workspace/approvals"
@@ -119,7 +121,15 @@ function sources(over: Partial<RunEnvironmentSources> = {}): RunEnvironmentSourc
   }
 }
 
+const remoteHost = () =>
+  ({ kind: "http", call: jest.fn(), subscribe: () => () => undefined }) as unknown as Transport
+
+async function until(done: () => boolean): Promise<void> {
+  while (!done()) await new Promise((resolve) => setTimeout(resolve, 0))
+}
+
 beforeEach(() => {
+  setActiveRemoteTransport(null)
   __resetRunEnvironmentForTests()
   __resetSpawnPlacementsForTests()
 })
@@ -252,6 +262,18 @@ describe("the off path", () => {
 
     expect(await prepareRunEnvironment(request(), watched)).toEqual({ kind: "off" })
     expect(calls).toEqual(["selection"])
+  })
+
+  it("reads nothing of an untrusted checkout", async () => {
+    const declarationFiles = jest.fn(async () => ({ files: [], searched: [] }))
+    const workspaceConfig = jest.fn(async () => ({ kind: "absent" as const }))
+    const prepared = await prepareRunEnvironment(
+      request(),
+      sources({ restricted: async () => true, declarationFiles, workspaceConfig })
+    )
+    expect(declarationFiles).not.toHaveBeenCalled()
+    expect(workspaceConfig).not.toHaveBeenCalled()
+    expect(prepared.kind).not.toBe("off")
   })
 
   it("asks for the session's own environment", async () => {
@@ -904,18 +926,60 @@ describe("placeAgentRun", () => {
     expect(spawnPlacementFor("agent-1")).toBeUndefined()
   })
 
-  it("invalidates an outstanding preparation when its outcome is forgotten", async () => {
-    let finish!: (value: EnvironmentCatalogView) => void
-    const pendingCatalog = new Promise<EnvironmentCatalogView>((resolve) => {
-      finish = resolve
+  it("publishes nothing resolved for a Host that was switched away from", async () => {
+    let finish!: (status: DriverStatus) => void
+    const asked = new Promise<void>((started) => {
+      setActiveRemoteTransport(remoteHost())
+      void placeAgentRun(
+        request(),
+        sources({
+          driverStatus: () => {
+            started()
+            return new Promise<DriverStatus>((resolve) => {
+              finish = resolve
+            })
+          },
+        })
+      ).then(
+        (outcome) => settled.push(outcome),
+        (cause: unknown) => settled.push(cause)
+      )
     })
-    const pending = placeAgentRun(request(), sources({ catalog: () => pendingCatalog }))
-    const rejected = expect(pending).rejects.toMatchObject({ name: "AbortError" })
-    forgetRunEnvironmentOutcome("agent-1")
-    finish(catalog())
-    await rejected
+    const settled: unknown[] = []
+    await asked
+    setActiveRemoteTransport(remoteHost())
+    finish({ driver: "docker", reachable: true } as DriverStatus)
+    await until(() => settled.length === 1)
+    expect(settled[0]).toMatchObject({ name: "AbortError" })
     expect(runEnvironmentOutcome("agent-1")).toBeUndefined()
-    expect(spawnPlacementFor("agent-1")).toBeUndefined()
+    expect(spawnPlacementFor("agent-1", "/repo")).toBeUndefined()
+  })
+
+  it("keeps what each directory's run was given, whichever resolves last", async () => {
+    const host = sources({ selection: async () => ({ runtime: undefined, policy: undefined }) })
+    const [inA, inB] = await Promise.all([
+      placeAgentRun(request({ executionRoot: "/wt/a" }), host),
+      placeAgentRun(request({ executionRoot: "/wt/b" }), sources()),
+    ])
+    expect(inA.kind).toBe("off")
+    expect(inB.kind).toBe("placed")
+    expect(spawnPlacementFor("agent-1", "/wt/a")).toBeUndefined()
+    expect(spawnPlacementFor("agent-1", "/wt/b")).toBeDefined()
+    expect(runEnvironmentOutcome("agent-1", "/wt/a")).toBe(inA)
+    expect(runEnvironmentOutcome("agent-1", "/wt/b")).toBe(inB)
+
+    withSpawnPlacement({ config: { id: "agent-1", cwd: "/wt/a" } })
+    withSpawnPlacement({ config: { id: "agent-1", cwd: "/wt/b" } })
+    expect(agentNeedsRespawn("agent-1", inA, "/wt/a")).toBe(false)
+    expect(agentNeedsRespawn("agent-1", inB, "/wt/b")).toBe(false)
+    expect(agentNeedsRespawn("agent-1", inB, "/wt/a")).toBe(true)
+  })
+
+  it("keeps the decision for the directory the agent works in", async () => {
+    await placeAgentRun(request({ workingDirectory: "/repo/packages/app" }), sources())
+    recordHostRun("agent-1", "/elsewhere")
+    expect(spawnPlacementFor("agent-1", "/repo/packages/app")).toBeDefined()
+    expect(spawnPlacementFor("agent-1", "/elsewhere")).toBeUndefined()
   })
 
   it("keeps a newer placement when an older preparation fails", async () => {
@@ -993,18 +1057,15 @@ describe("the outcome record", () => {
     expect(seen).toEqual(["a1"])
   })
 
-  it("forgets an agent's outcome and its pending placement together", () => {
-    registerSpawnPlacement("a1", {
-      kind: "container",
-      spec: {} as never,
-      isolationMandatory: false,
-    } as SandboxPlacement)
-    recordRunEnvironmentOutcome("a1", { kind: "off" })
-
-    forgetRunEnvironmentOutcome("a1")
-
+  it("drops what the previous Host answered, and says so", () => {
+    recordRunEnvironmentOutcome("a1", { kind: "off" }, "/repo")
+    const seen: string[] = []
+    const stop = onRunEnvironmentOutcome((agentId) => seen.push(agentId))
+    setActiveRemoteTransport(remoteHost())
+    stop()
+    expect(seen).toEqual(["a1"])
     expect(runEnvironmentOutcome("a1")).toBeUndefined()
-    expect(pendingSpawnPlacementIds()).toEqual([])
+    expect(runEnvironmentOutcome("a1", "/repo")).toBeUndefined()
   })
 })
 
@@ -1025,6 +1086,18 @@ describe("assertRunEnvironmentPlaced", () => {
       if (outcome) recordRunEnvironmentOutcome("agent-1", outcome)
       await expect(assertRunEnvironmentPlaced("agent-1")).resolves.toBeUndefined()
     }
+  })
+
+  it("holds a refusal against the directory it was given for", async () => {
+    recordRunEnvironmentOutcome(
+      "agent-1",
+      { kind: "refused", code: "gpu_not_supported", notices: [] },
+      "/a"
+    )
+    await expect(assertRunEnvironmentPlaced("agent-1", "/b")).resolves.toBeUndefined()
+    await expect(assertRunEnvironmentPlaced("agent-1", "/a")).rejects.toMatchObject({
+      code: "gpu_not_supported",
+    })
   })
 
   it("throws a typed, localized refusal carrying the code and its detail", async () => {

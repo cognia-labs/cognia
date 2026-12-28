@@ -1,4 +1,4 @@
-import { slotKeyForPath, slotKeyForTurn } from "./slot-key"
+import { slotKeyForPath, slotKeyForSshFolder, slotKeyForTurn } from "./slot-key"
 import { resolveSessionWorkspaceRoot } from "@/lib/task-workspace/session-execution-context"
 import type { SessionExecutionContext } from "@cognia/plugin-contract/types/execution-context"
 
@@ -39,27 +39,39 @@ describe("slotKeyForTurn — the binding half of the chain", () => {
     expect(worktree(1)).toBe("dir:/repos/app/.cognia/wt/1")
   })
 
-  it("treats a remote environment as the unit of exclusion", () => {
-    // Two turns in one sandbox conflict the way two in one directory do, and
-    // the path a sandbox reports means nothing outside it.
-    expect(
-      slotKeyForBinding(
-        ctx({ environmentId: "env-7", location: "remote", projectRoot: "/workspace" })
-      )
-    ).toBe("env:env-7")
-  })
-
-  it("keys a local environment by its directory, not its id", () => {
-    expect(
+  it("tells worktrees apart whatever environment they share", () => {
+    const worktree = (n: number, environmentId: string) =>
       slotKeyForBinding(
         ctx({
-          environmentId: "env-7",
-          location: "local",
+          location: "managedWorktree",
+          environmentId,
           projectRoot: "/repos/app",
-          workspaceBinding: { kind: "project" },
+          workspaceBinding: { kind: "managed" },
+          execution: { roots: [{ role: "primary", aliasPath: `/wt/${n}/app` }] },
         })
       )
-    ).toBe("dir:/repos/app")
+    for (const environmentId of ["env-7", "__none__"]) {
+      expect(worktree(1, environmentId)).toBe("dir:/wt/1/app")
+      expect(worktree(2, environmentId)).toBe("dir:/wt/2/app")
+    }
+    // One directory is one slot, whichever environment each conversation picked.
+    expect(worktree(1, "env-7")).toBe(worktree(1, "__none__"))
+  })
+
+  it("keys a folder worked in over SSH by its machine and path", () => {
+    const ssh = (profileId: string, remoteRoot: string) =>
+      ctx({
+        location: "local",
+        projectRoot: "",
+        workspaceBinding: { kind: "ssh", profileId, remoteRoot },
+      })
+    expect(slotKeyForBinding(ssh("box", "/srv/app"))).toBe("ssh:box:/srv/app")
+    expect(slotKeyForBinding(ssh("box", "/srv/app/"))).toBe("ssh:box:/srv/app")
+    expect(slotKeyForBinding(ssh("other", "/srv/app"))).toBe("ssh:other:/srv/app")
+    // The folder is not on this machine, whatever a local default resolves to.
+    expect(
+      slotKeyForTurn({ executionContext: ssh("box", "/srv/app"), effectiveCwd: "/home/me" })
+    ).toBe(slotKeyForSshFolder({ profileId: "box", remoteRoot: "/srv/app" }))
   })
 
   it("gives no slot to a conversation that mutates nothing shared", () => {
@@ -85,16 +97,13 @@ describe("slotKeyForTurn — the binding half of the chain", () => {
     expect(slotKeyForPath("/repos/app/")).toBe(slotKeyForPath("/repos/app"))
   })
 
-  it("matches Windows paths case-insensitively", () => {
+  it("matches Windows paths whatever their case and separators", () => {
     expect(slotKeyForPath("C:\\Repos\\App")).toBe(slotKeyForPath("c:\\repos\\app"))
+    expect(slotKeyForPath("C:\\Repos\\App")).toBe(slotKeyForPath("c:/repos/app/"))
   })
 
   it("keeps POSIX paths case-sensitive", () => {
     expect(slotKeyForPath("/Repos/App")).not.toBe(slotKeyForPath("/repos/app"))
-  })
-
-  it("namespaces directories away from environments", () => {
-    expect(slotKeyForPath("env-7")).not.toBe("env:env-7")
   })
 
   it("has no slot for a blank path", () => {
@@ -125,15 +134,6 @@ describe("slotKeyForTurn", () => {
         effectiveCwd: "/repos/a",
       })
     ).toBe("dir:/repos/a")
-  })
-
-  it("still keys a remote environment by its id, whatever cwd it reports", () => {
-    expect(
-      slotKeyForTurn({
-        executionContext: ctx({ location: "remote", environmentId: "env-7" }),
-        effectiveCwd: "/sandbox/work",
-      })
-    ).toBe("env:env-7")
   })
 
   it("has no slot when nothing resolves a directory", () => {

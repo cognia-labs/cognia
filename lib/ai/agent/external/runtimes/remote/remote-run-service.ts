@@ -1216,25 +1216,19 @@ export async function defaultPrepareRemoteExecution(
 
   // Paired desktop Host: apply the project's configured runtime environment
   // (off-path is a cheap no-op when the project has no runtime selection).
-  // When `!projectId`, clear any stale spawn placement left by an earlier run
-  // on the same reused `agentId` and reconnect if it was running inside a
-  // container/remote environment.
+  // A run without a project goes on the host, whatever an earlier run of the
+  // same `agentId` resolved, and reconnects an agent that is in a sandbox.
   const [
     { getDb },
-    { agentNeedsRespawn, placeAgentRun, recordRunEnvironmentOutcome, RunEnvironmentRefusedError },
-    { clearSpawnPlacement },
-  ] = await Promise.all([
-    import("@/lib/db/schema"),
-    import("@/lib/sandbox/run-environment"),
-    import("@/lib/sandbox/spawn-placement-registry"),
-  ])
+    { agentNeedsRespawn, placeAgentRun, recordHostRun, RunEnvironmentRefusedError },
+  ] = await Promise.all([import("@/lib/db/schema"), import("@/lib/sandbox/run-environment")])
+  const executionRoot = workingDirectory ?? projectPath
   if (!projectId) {
-    clearSpawnPlacement(agentId)
-    recordRunEnvironmentOutcome(agentId, { kind: "off" })
+    recordHostRun(agentId, executionRoot)
     const agent = manager.getAgent(agentId) as { connectionStatus?: string } | undefined
     if (
       agent?.connectionStatus === "connected" &&
-      (overrides?.agentNeedsRespawn ?? agentNeedsRespawn)(agentId, { kind: "off" })
+      (overrides?.agentNeedsRespawn ?? agentNeedsRespawn)(agentId, { kind: "off" }, executionRoot)
     ) {
       if (!manager.reconnect) throw new Error("this agent manager cannot restart an agent")
       await manager.reconnect(agentId)
@@ -1247,7 +1241,7 @@ export async function defaultPrepareRemoteExecution(
     projectId,
     ...(environmentId ? { environmentId } : {}),
     project: project ?? null,
-    executionRoot: workingDirectory ?? projectPath ?? null,
+    executionRoot: executionRoot ?? null,
     surface: "interactive",
   })
   if (outcome.kind === "refused") {
@@ -1259,7 +1253,7 @@ export async function defaultPrepareRemoteExecution(
   const agent = manager.getAgent(agentId) as { connectionStatus?: string } | undefined
   if (
     agent?.connectionStatus === "connected" &&
-    (overrides?.agentNeedsRespawn ?? agentNeedsRespawn)(agentId, outcome)
+    (overrides?.agentNeedsRespawn ?? agentNeedsRespawn)(agentId, outcome, executionRoot)
   ) {
     if (!manager.reconnect) throw new Error("this agent manager cannot restart an agent")
     await manager.reconnect(agentId)

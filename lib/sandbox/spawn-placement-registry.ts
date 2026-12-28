@@ -56,13 +56,13 @@ import { subscribeActiveRemoteTransport } from "@/lib/tauri/transport-routing"
  */
 const current = new Map<string, SandboxPlacement>()
 /**
- * Workspace-scoped placements keyed by `${agentId}\0${normalizedCwd}` so two
- * concurrent sessions using the same external agent on different projects or
- * worktrees never clobber each other's placement or trigger cross-project
- * `reconnect()` kills (F04 / EXT01).
+ * What the last resolution for each `(agent, directory)` decided: its
+ * placement, or `null` when that run does not go in a sandbox. `null` is an
+ * answer, not a gap: without it a run that stays on the host would be read as
+ * undecided and take whatever another directory's run resolved last. The
+ * directory-less decision is kept under `""`.
  */
-const scopedCurrent = new Map<string, SandboxPlacement>()
-const scopedByPoolId = new Map<string, SandboxPlacement>()
+const decided = new Map<string, Map<string, SandboxPlacement | null>>()
 type ToolHostGroup = { base: SandboxPlacement; counts: Map<string, number> }
 let toolHostGroups = new WeakMap<SandboxPlacement, ToolHostGroup>()
 
@@ -72,8 +72,11 @@ let toolHostGroups = new WeakMap<SandboxPlacement, ToolHostGroup>()
  * this realm, so the off path records nothing.
  */
 const spawned = new Map<string, string | null>()
+/** The same, by configured agent and the directory its process works in. */
+const spawnedIn = new Map<string, Map<string, string | null>>()
 
-function normalizePoolCwd(cwd: string | undefined): string {
+/** The spelling a directory is recorded under, so `/repo` and `/repo/` are one. */
+export function placementDirectory(cwd: string | null | undefined): string {
   const trimmed = cwd?.trim() ?? ""
   if (!trimmed) return ""
   return trimmed.replace(/\\/g, "/").replace(/\/+$/, "") || "/"
@@ -88,6 +91,8 @@ function shortFnv1aHex(input: string): string {
   return (hash >>> 0).toString(16).padStart(8, "0")
 }
 
+const POOL_SEPARATOR = ":pool:"
+
 /**
  * Deterministic pooled instance id for `(agentId, workspaceRoot, placementDigest)`
  * (F04 / EXT01). Every distinct project/worktree + placement combination runs
@@ -99,77 +104,47 @@ export function pooledSpawnAgentId(
   cwd: string | undefined,
   placementDigest: string | null | undefined
 ): string {
-  const normCwd = normalizePoolCwd(cwd)
+  const normCwd = placementDirectory(cwd)
   const digest = placementDigest ?? "host"
-  return `${agentId}:pool:${shortFnv1aHex(`${normCwd}\0${digest}`)}`
+  return `${agentId}${POOL_SEPARATOR}${shortFnv1aHex(`${normCwd}\0${digest}`)}`
 }
 
-export function isPooledSpawnAgentId(agentId: string): boolean {
-  return agentId.includes(":pool:")
-}
-
-function scopedKey(agentId: string, cwd: string): string {
-  return `${agentId}\0${normalizePoolCwd(cwd)}`
-}
-
-/** Register a workspace-scoped placement for `(agentId, cwd)` without touching sibling projects. */
-export function registerScopedSpawnPlacement(
+/**
+ * Record where one run goes: `placement`, or `null` for the host. `cwd` is the
+ * directory the run works in, so runs of one agent in several directories each
+ * keep their own answer. The agent's own process follows the latest one.
+ */
+export function recordSpawnPlacementDecision(
   agentId: string,
   cwd: string | undefined,
-  placement: SandboxPlacement
+  placement: SandboxPlacement | null
 ): void {
-  const norm = normalizePoolCwd(cwd)
-  if (!norm) {
-    registerSpawnPlacement(agentId, placement)
-    return
-  }
-  scopedCurrent.set(scopedKey(agentId, norm), placement)
-  const poolId = pooledSpawnAgentId(agentId, norm, placementIdentity(placement))
-  scopedByPoolId.set(poolId, placement)
+  const byDirectory = decided.get(agentId) ?? new Map<string, SandboxPlacement | null>()
+  byDirectory.set(placementDirectory(cwd), placement)
+  decided.set(agentId, byDirectory)
+  if (placement) current.set(agentId, placement)
+  else current.delete(agentId)
 }
 
-/** Clear only `(agentId, cwd)`'s scoped placement so sibling projects keep their active placements. */
-export function clearScopedSpawnPlacement(agentId: string, cwd: string | undefined): void {
-  const norm = normalizePoolCwd(cwd)
-  if (!norm) {
-    clearSpawnPlacement(agentId)
-    return
-  }
-  const existing = scopedCurrent.get(scopedKey(agentId, norm))
-  if (existing) {
-    scopedByPoolId.delete(pooledSpawnAgentId(agentId, norm, placementIdentity(existing)))
-    scopedCurrent.delete(scopedKey(agentId, norm))
-  }
+/** Forget one directory's decision, for a resolution that ended without one. */
+export function forgetSpawnPlacementDecision(agentId: string, cwd: string | undefined): void {
+  decided.get(agentId)?.delete(placementDirectory(cwd))
+  current.delete(agentId)
 }
 
-/** Clear all workspace-scoped placements registered for `agentId`. */
-export function clearAllScopedSpawnPlacementsForAgent(agentId: string): void {
-  const prefix = `${agentId}\0`
-  for (const [key, existing] of [...scopedCurrent.entries()]) {
-    if (key.startsWith(prefix)) {
-      const norm = key.slice(prefix.length)
-      scopedByPoolId.delete(pooledSpawnAgentId(agentId, norm, placementIdentity(existing)))
-      scopedCurrent.delete(key)
-    }
-  }
-}
-
-/** Read the scoped placement for `(agentId, cwd)`, falling back to bare `agentId`. */
-export function scopedSpawnPlacementFor(
-  agentId: string,
-  cwd: string | undefined
-): SandboxPlacement | undefined {
-  const norm = normalizePoolCwd(cwd)
-  if (norm) {
-    const exact = scopedCurrent.get(scopedKey(agentId, norm))
-    if (exact) return exact
-  }
-  return current.get(agentId)
-}
-
-/** Read the placement registered for an exact pool id or bare agent id. */
-export function spawnPlacementFor(agentId: string): SandboxPlacement | undefined {
-  return current.get(agentId) ?? scopedByPoolId.get(agentId)
+/**
+ * The placement a process of `agentId` working in `cwd` runs under;
+ * `undefined` for the host. Without a decision for that directory, the
+ * agent's latest one.
+ */
+export function spawnPlacementFor(agentId: string, cwd?: string): SandboxPlacement | undefined {
+  const directory = placementDirectory(cwd)
+  const decision = directory ? decided.get(agentId)?.get(directory) : undefined
+  const latest = current.get(agentId)
+  if (decision === undefined) return latest
+  // The same placement, carrying the service leases of a turn that runs now.
+  if (latest && decision && toolHostGroups.get(latest)?.base === decision) return latest
+  return decision ?? undefined
 }
 
 /**
@@ -178,9 +153,9 @@ export function spawnPlacementFor(agentId: string): SandboxPlacement | undefined
  */
 export function clearAllSpawnPlacementsForHostSwitch(): void {
   current.clear()
-  scopedCurrent.clear()
-  scopedByPoolId.clear()
+  decided.clear()
   spawned.clear()
+  spawnedIn.clear()
   toolHostGroups = new WeakMap()
 }
 
@@ -189,25 +164,17 @@ subscribeActiveRemoteTransport(() => {
 })
 
 /**
- * Set the placement every later spawn of `agentId` carries.
- *
- * Idempotent and last-write-wins: a new run resolves the environment again,
- * and the newer resolution is the one that should run.
+ * Set the placement every later spawn of `agentId` carries, whatever directory
+ * it works in. Last write wins: the newer resolution is the one that should run.
  */
 export function registerSpawnPlacement(agentId: string, placement: SandboxPlacement): void {
-  current.set(agentId, placement)
+  recordSpawnPlacementDecision(agentId, undefined, placement)
 }
 
-/**
- * Stop placing `agentId`.
- *
- * Called when a resolution does not place — off, fallback or refused — so a
- * later spawn cannot inherit an earlier resolution's authority, possibly one
- * made for a different project.
- */
+/** Forget every placement and decision of `agentId`. */
 export function clearSpawnPlacement(agentId: string): void {
   current.delete(agentId)
-  scopedByPoolId.delete(agentId)
+  decided.delete(agentId)
 }
 
 /** Attach a turn's opaque service leases without changing its selected environment. */
@@ -251,14 +218,19 @@ export function acquireSpawnToolHostLeases(
 }
 
 /**
- * What makes two placements the same run: the sealed spec, and the provider
- * that runs it (ADR-0221). The bare spec digest for a local placement, so an
- * identity recorded before remote providers still matches.
+ * What makes two placements the same run: the sealed spec, the provider that
+ * runs it, and the clone a remote one works in (ADR-0221). The Host reuses a
+ * remote instance by the same parts (`remote_runtime_key` in
+ * `cognia-sandbox-pool`), so a run that moved to another repository or base
+ * branch must not continue in the process of the old one. The workspace
+ * credential is not part of it.
  */
 export function placementIdentity(placement: SandboxPlacement): string {
-  return placement.provider
-    ? `${placement.spec.specDigest}@${placement.provider}`
-    : placement.spec.specDigest
+  const { provider, spec, workspace } = placement
+  if (!provider) return spec.specDigest
+  const parts = [spec.specDigest, provider]
+  if (workspace) parts.push(workspace.remoteUrl, workspace.baseRef, workspace.branch)
+  return parts.join("\0")
 }
 
 /**
@@ -271,6 +243,14 @@ export function placementIdentity(placement: SandboxPlacement): string {
  */
 export function spawnedPlacementDigest(processId: string): string | null | undefined {
   return spawned.get(processId)
+}
+
+/**
+ * The placement identity `agentId`'s process for the directory `cwd` was last
+ * spawned with, read like {@link spawnedPlacementDigest}.
+ */
+export function spawnedPlacementDigestIn(agentId: string, cwd: string): string | null | undefined {
+  return spawnedIn.get(agentId)?.get(placementDirectory(cwd))
 }
 
 /** Agents with a current placement, for tests and diagnostics. */
@@ -383,33 +363,24 @@ export function withSpawnOrigin(args: Record<string, unknown>): Record<string, u
 /** Drop every placement, spawn record, person hold and run hold. Tests only. */
 export function __resetSpawnPlacementsForTests(): void {
   current.clear()
-  scopedCurrent.clear()
-  scopedByPoolId.clear()
+  decided.clear()
   spawned.clear()
+  spawnedIn.clear()
   personHolds.clear()
   runHolds.clear()
   toolHostGroups = new WeakMap()
 }
 
 /**
- * The placement a session-scoped process runs under, returning both the owning
- * registered id and its placement so per-session runtimes (e.g. Pi's
- * `<agentId>:<sessionId>`) also record their spawned digest against the owner
- * (fixing EXT06 where `agentNeedsRespawn(agentId)` always saw `undefined` and
- * forced a full reconnect on every single turn).
+ * The registered id a process belongs to: its own, else the longest
+ * `<agentId>:` prefix, which is how a runtime that starts one process per
+ * session names them (Pi's `<agentId>:<sessionId>`).
  */
-function sessionPlacementOwner(
-  processId: string
-): { owner: string; placement: SandboxPlacement } | undefined {
-  let owner: string | undefined
-  for (const agentId of current.keys()) {
-    if (processId.startsWith(`${agentId}:`) && (!owner || agentId.length > owner.length)) {
-      owner = agentId
-    }
+function placementOwner(processId: string): string | undefined {
+  for (let id = processId; id; id = id.slice(0, Math.max(0, id.lastIndexOf(":")))) {
+    if (decided.has(id)) return id
   }
-  if (owner === undefined) return undefined
-  const placement = current.get(owner)
-  return placement ? { owner, placement } : undefined
+  return undefined
 }
 
 /**
@@ -426,20 +397,26 @@ function sessionPlacementOwner(
  * wrong run.
  */
 export function withSpawnPlacement(args: Record<string, unknown>): Record<string, unknown> {
-  if (current.size === 0 && scopedByPoolId.size === 0 && spawned.size === 0) return args
+  if (decided.size === 0 && spawned.size === 0) return args
   const config = args.config
   if (typeof config !== "object" || config === null) return args
-  const id = (config as { id?: unknown }).id
+  const { id, cwd } = config as { id?: unknown; cwd?: unknown }
   if (typeof id !== "string" || id === "") return args
-  const exact = current.get(id) ?? scopedByPoolId.get(id)
-  const inherited = exact ? undefined : sessionPlacementOwner(id)
-  const placement = exact ?? inherited?.placement
+  const directory = typeof cwd === "string" ? cwd : undefined
+  const owner = placementOwner(id)
+  const placement = owner === undefined ? undefined : spawnPlacementFor(owner, directory)
   const digest = placement ? placementIdentity(placement) : null
   spawned.set(id, digest)
-  if (inherited) {
-    // Propagate the spawned digest to the owning agent/pool id so Pi's
-    // `<agentId>:<sessionId>` spawns match `spawnedPlacementDigest(agentId)`.
-    spawned.set(inherited.owner, digest)
+  if (owner !== undefined) {
+    // A session process counts for its agent, or the agent would look unspawned
+    // and be reconnected on every turn.
+    spawned.set(owner, digest)
+    if (directory?.trim()) {
+      const agentId = owner.split(POOL_SEPARATOR)[0]
+      const byDirectory = spawnedIn.get(agentId) ?? new Map<string, string | null>()
+      byDirectory.set(placementDirectory(directory), digest)
+      spawnedIn.set(agentId, byDirectory)
+    }
   }
   if (!placement) return args
   return { ...args, config: { ...(config as Record<string, unknown>), sandbox: placement } }

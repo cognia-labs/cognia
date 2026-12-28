@@ -699,7 +699,13 @@ export class ExternalAgentManager {
     })
     if (profile.kind === "owner") return undefined
     const childId = `${agentId}:iso:${profile.key}`
-    const child = await this.ensureIsolatedInstance(source.config, childId, profile, chatSessionId)
+    const child = await this.ensureIsolatedInstance(
+      source.config,
+      childId,
+      profile,
+      chatSessionId,
+      this.buildSessionOptions(source, options).cwd
+    )
     child.executions += 1
     // The key's own state holds every session it may resume; a session id
     // from another requester set's instance, or the owner's, starts fresh.
@@ -746,7 +752,8 @@ export class ExternalAgentManager {
     config: ExternalAgentConfig,
     childId: string,
     profile: Extract<EngineLaunchProfile, { kind: "isolated" }>,
-    chatSessionId: string | undefined
+    chatSessionId: string | undefined,
+    cwd: string | undefined
   ) {
     // A conversation keeps one isolated instance per configured agent.
     if (chatSessionId)
@@ -773,7 +780,7 @@ export class ExternalAgentManager {
           const { spawnPlacementFor, registerSpawnPlacement } =
             await import("@/lib/sandbox/spawn-placement-registry")
           if (this.disposed || this.isolatedInstances.get(childId) !== entry) return
-          const placement = spawnPlacementFor(config.id)
+          const placement = spawnPlacementFor(config.id, cwd)
           if (placement) registerSpawnPlacement(childId, placement)
           try {
             await this.addAgent(
@@ -841,11 +848,10 @@ export class ExternalAgentManager {
     const {
       placementIdentity,
       pooledSpawnAgentId,
-      registerSpawnPlacement,
-      clearSpawnPlacement,
-      scopedSpawnPlacementFor,
+      recordSpawnPlacementDecision,
+      spawnPlacementFor,
     } = await import("@/lib/sandbox/spawn-placement-registry")
-    const scopedPlacement = scopedSpawnPlacementFor(agentId, requestedCwd)
+    const scopedPlacement = spawnPlacementFor(agentId, requestedCwd)
     const placementDigest = scopedPlacement ? placementIdentity(scopedPlacement) : null
     const rawLayeredEnv = custom?.layeredEnv
     const layeredEnv: Record<string, string> | undefined =
@@ -926,8 +932,7 @@ export class ExternalAgentManager {
       scopedPlacement,
       layeredEnv,
       effectiveSandboxPolicy,
-      registerSpawnPlacement,
-      clearSpawnPlacement
+      recordSpawnPlacementDecision
     )
     entry.executions += 1
     entry.lastUsedAt = Date.now()
@@ -970,11 +975,7 @@ export class ExternalAgentManager {
       import("@cognia/plugin-contract/types/sandbox/environment-spec").SandboxPlacement | undefined,
     layeredEnv: Record<string, string> | undefined,
     sandboxPolicyOverride: ExternalAgentConfig["sandboxPolicy"] | undefined,
-    registerSpawnPlacement: (
-      id: string,
-      p: import("@cognia/plugin-contract/types/sandbox/environment-spec").SandboxPlacement
-    ) => void,
-    clearSpawnPlacement: (id: string) => void
+    recordSpawnPlacementDecision: typeof import("@/lib/sandbox/spawn-placement-registry").recordSpawnPlacementDecision
   ) {
     if (!this.workspacePoolInstances.has(poolId) && !this.workspacePoolPreparing.has(poolId)) {
       const siblings = [...this.workspacePoolInstances.entries()]
@@ -1001,8 +1002,9 @@ export class ExternalAgentManager {
         poolId,
         (async () => {
           if (this.disposed || this.workspacePoolInstances.get(poolId) !== entry) return
-          if (scopedPlacement) registerSpawnPlacement(poolId, scopedPlacement)
-          else clearSpawnPlacement(poolId)
+          // `null` too: the pool's session processes must not look past it to
+          // the configured agent's latest placement.
+          recordSpawnPlacementDecision(poolId, undefined, scopedPlacement ?? null)
           try {
             const mergedEnv = layeredEnv
               ? { ...(config.process?.env ?? {}), ...layeredEnv }
@@ -1102,7 +1104,8 @@ export class ExternalAgentManager {
     if (!plane.ok) throw new Error("Cognia gateway tasks require an available process host")
     const { spawnPlacementFor, registerSpawnPlacement, clearSpawnPlacement } =
       await import("@/lib/sandbox/spawn-placement-registry")
-    const placement = spawnPlacementFor(agentId)
+    const taskCwd = this.buildSessionOptions(source, options).cwd
+    const placement = spawnPlacementFor(agentId, taskCwd)
     if (options?.signal?.aborted) throw new Error("External agent execution was aborted")
     const custom = options?.context?.custom
     const childPlacement = placementWithToolHostLeases(placement, custom?.sandboxToolHostLeaseIds)
@@ -1155,7 +1158,6 @@ export class ExternalAgentManager {
       } else if (!explicitId) previous = undefined
       else throw new Error("This task is bound to a different model or account; start a new task")
     }
-    const taskCwd = this.buildSessionOptions(source, options).cwd
     const taskConfig = await prepareExternalAgentTaskConfig({
       ...source.config,
       process: {
@@ -1479,7 +1481,7 @@ export class ExternalAgentManager {
           }),
         }
       }
-      if (spawnPlacementFor(agentId) !== placement)
+      if (spawnPlacementFor(agentId, taskCwd) !== placement)
         throw new Error("Agent runtime environment changed during task preparation")
       if (childPlacement) registerSpawnPlacement(childId, childPlacement)
       await this.addAgent(prepared.config, { connect: false })
@@ -4133,7 +4135,11 @@ export class ExternalAgentManager {
         // a refusal there means running on the ordinary path would silently
         // do less than the project asked for, so the connect stops here
         // rather than starting an unsandboxed agent.
-        await assertRunEnvironmentPlaced(agentId)
+        const pool = this.workspacePoolInstances.get(agentId)
+        await assertRunEnvironmentPlaced(
+          pool?.parentId ?? agentId,
+          pool?.cwd ?? instance.config.process?.cwd
+        )
         const runtimePolicy = protocolAdapterRegistry.runtimePolicy(instance.config.protocol)
         const scopedConfig =
           runtimePolicy.connectionConfig?.(

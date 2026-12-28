@@ -106,7 +106,11 @@ async function run(
         const detail = (await outcomeMessage(outcome).catch(() => undefined)) ?? outcome.code
         return { ok: false, reason: "blocked", detail }
       }
-      respawn = agentNeedsRespawn(agentId, outcome)
+      respawn = agentNeedsRespawn(
+        agentId,
+        outcome,
+        environment.workingDirectory ?? environment.executionRoot
+      )
     } catch (error) {
       // Resolution itself failing is not "the environment is off": carrying on
       // would start an agent a mandatory project never allowed on the host.

@@ -32,9 +32,9 @@ import {
 } from "./run-environment"
 import {
   __resetSpawnPlacementsForTests,
-  registerScopedSpawnPlacement,
+  recordSpawnPlacementDecision,
   registerSpawnPlacement,
-  scopedSpawnPlacementFor,
+  spawnPlacementFor,
   withSpawnPlacement,
 } from "./spawn-placement-registry"
 
@@ -342,11 +342,11 @@ describe("placeDispatchedAgent", () => {
       runtime: { source: { kind: "auto" }, hostProcess: true, updatedAt: 1 },
       policy: undefined,
     }))
-    registerScopedSpawnPlacement("a", "/repo", placement)
-    registerScopedSpawnPlacement("a", "/other", placement)
+    recordSpawnPlacementDecision("a", "/repo", placement)
+    recordSpawnPlacementDecision("a", "/other", placement)
     await placeDispatchedAgent("a", "/repo", manager, { projectId: "repo" })
-    expect(scopedSpawnPlacementFor("a", "/repo")).toBeUndefined()
-    expect(scopedSpawnPlacementFor("a", "/other")).toBe(placement)
+    expect(spawnPlacementFor("a", "/repo")).toBeUndefined()
+    expect(spawnPlacementFor("a", "/other")).toBe(placement)
   })
 
   it("returns without touching anything off an always-on host", async () => {

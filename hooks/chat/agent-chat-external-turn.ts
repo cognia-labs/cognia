@@ -381,6 +381,7 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
                 .getState()
                 .projects.find((candidate) => candidate.id === runProjectId),
               executionRoot: boundWorkspaceRoot ?? executionContext?.projectRoot,
+              ...(sendOptions.cwd ? { workingDirectory: sendOptions.cwd } : {}),
               surface: "interactive" as const,
             },
           }

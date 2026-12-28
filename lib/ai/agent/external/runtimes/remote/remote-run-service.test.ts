@@ -2544,6 +2544,11 @@ describe("execution placement, handoff cwd, and paired desktop environment (F2, 
         }
       )
       expect(reconnect).toHaveBeenCalledWith("eac_1")
+      expect(agentNeedsRespawnMock).toHaveBeenCalledWith(
+        "eac_1",
+        expect.objectContaining({ kind: "placed" }),
+        "/host/env-repo"
+      )
       expect(outcome).toEqual({ captureAvailable: false })
     } finally {
       await fixture.dispose()

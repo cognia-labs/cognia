@@ -2,18 +2,17 @@ import {
   __resetSpawnPlacementsForTests,
   acquireSpawnToolHostLeases,
   clearAllSpawnPlacementsForHostSwitch,
-  clearScopedSpawnPlacement,
   clearSpawnPlacement,
   holdPersonSpawn,
   holdSpawnRun,
   pendingSpawnPlacementIds,
   placementIdentity,
   pooledSpawnAgentId,
-  registerScopedSpawnPlacement,
+  recordSpawnPlacementDecision,
   registerSpawnPlacement,
-  scopedSpawnPlacementFor,
   spawnOriginFor,
   spawnedPlacementDigest,
+  spawnedPlacementDigestIn,
   spawnPlacementFor,
   spawnRunFor,
   withSpawnOrigin,
@@ -21,6 +20,7 @@ import {
 } from "./spawn-placement-registry"
 import type {
   EnvironmentSpec,
+  RemoteWorkspaceSource,
   SandboxPlacement,
 } from "@cognia/plugin-contract/types/sandbox/environment-spec"
 
@@ -304,31 +304,78 @@ describe("spawn run (ADR-0269 C8)", () => {
   })
 })
 
-describe("pooled workspace placements and Pi digest propagation (F04 / EXT01 / EXT06 / FE05)", () => {
-  afterEach(() => __resetSpawnPlacementsForTests())
+describe("one agent working in several directories", () => {
+  const inA = placement("prj-a", "a".repeat(64))
+  const inB = placement("prj-b", "b".repeat(64))
 
-  it("isolates concurrent workspace placements per (agentId, cwd, placementDigest)", () => {
-    const pA = placement("prj-a", "a".repeat(64))
-    const pB = placement("prj-b", "b".repeat(64))
-    registerScopedSpawnPlacement("codex-1", "/proj/a", pA)
-    registerScopedSpawnPlacement("codex-1", "/proj/b", pB)
+  it("keeps each directory's placement, whatever order the runs resolve in", () => {
+    recordSpawnPlacementDecision("codex-1", "/proj/a", inA)
+    recordSpawnPlacementDecision("codex-1", "/proj/b", inB)
+    recordSpawnPlacementDecision("codex-1", "/proj/a", inA)
+    expect(spawnPlacementFor("codex-1", "/proj/a")).toBe(inA)
+    expect(spawnPlacementFor("codex-1", "/proj/a/")).toBe(inA)
+    expect(spawnPlacementFor("codex-1", "/proj/b")).toBe(inB)
+  })
 
-    expect(scopedSpawnPlacementFor("codex-1", "/proj/a")).toEqual(pA)
-    expect(scopedSpawnPlacementFor("codex-1", "/proj/b")).toEqual(pB)
+  it("keeps a run on the host there while another directory's run is placed", () => {
+    recordSpawnPlacementDecision("codex-1", "/proj/a", null)
+    recordSpawnPlacementDecision("codex-1", "/proj/b", inB)
+    expect(spawnPlacementFor("codex-1", "/proj/a")).toBeUndefined()
 
-    const poolA = pooledSpawnAgentId("codex-1", "/proj/a", placementIdentity(pA))
-    const poolB = pooledSpawnAgentId("codex-1", "/proj/b", placementIdentity(pB))
-    expect(poolA).not.toBe(poolB)
-    expect(spawnPlacementFor(poolA)).toEqual(pA)
-    expect(spawnPlacementFor(poolB)).toEqual(pB)
+    const onHost = { config: { id: "codex-1", cwd: "/proj/a" } }
+    expect(withSpawnPlacement(onHost)).toBe(onHost)
+    expect(sandboxOf(withSpawnPlacement({ config: { id: "codex-1", cwd: "/proj/b" } }))).toBe(inB)
+    expect(spawnedPlacementDigestIn("codex-1", "/proj/a")).toBeNull()
+    expect(spawnedPlacementDigestIn("codex-1", "/proj/b")).toBe("b".repeat(64))
+    expect(spawnedPlacementDigestIn("codex-1", "/proj/c")).toBeUndefined()
+  })
 
-    clearScopedSpawnPlacement("codex-1", "/proj/b")
-    expect(scopedSpawnPlacementFor("codex-1", "/proj/a")).toEqual(pA)
-    expect(spawnPlacementFor(poolA)).toEqual(pA)
-    expect(spawnPlacementFor(poolB)).toBeUndefined()
+  it("starts a session process where its own directory's run goes", () => {
+    recordSpawnPlacementDecision("pi-1", "/proj/a", null)
+    recordSpawnPlacementDecision("pi-1", "/proj/b", inB)
+    const session = (cwd: string) =>
+      sandboxOf(withSpawnPlacement({ config: { id: "pi-1:session-1", cwd } }))
+    expect(session("/proj/a")).toBeUndefined()
+    expect(session("/proj/b")).toBe(inB)
+  })
 
+  it("keeps a host pool's session process on the host", () => {
+    const pool = pooledSpawnAgentId("pi-1", "/proj/a", null)
+    recordSpawnPlacementDecision("pi-1", "/proj/a", null)
+    recordSpawnPlacementDecision(pool, undefined, null)
+    // The same directory resolves again while the pool's turn still runs.
+    recordSpawnPlacementDecision("pi-1", "/proj/a", inA)
+    const args = { config: { id: `${pool}:session-1`, cwd: "/proj/a" } }
+    expect(withSpawnPlacement(args)).toBe(args)
+    expect(spawnedPlacementDigestIn("pi-1", "/proj/a")).toBeNull()
+  })
+
+  it("answers with the latest placement only where nothing was decided", () => {
+    registerSpawnPlacement("codex-1", inB)
+    expect(spawnPlacementFor("codex-1", "/proj/a")).toBe(inB)
+    recordSpawnPlacementDecision("codex-1", "/proj/a", null)
+    expect(spawnPlacementFor("codex-1", "/proj/a")).toBeUndefined()
+  })
+
+  it("carries a turn's service leases to the directory it runs in", () => {
+    recordSpawnPlacementDecision("codex-1", "/proj/a", inA)
+    const release = acquireSpawnToolHostLeases("codex-1", ["lease"])
+    expect(spawnPlacementFor("codex-1", "/proj/a")?.hostedToolHostLeaseIds).toEqual(["lease"])
+    release()
+    expect(spawnPlacementFor("codex-1", "/proj/a")).toBe(inA)
+  })
+
+  it("forgets every directory with the agent, and every agent with the Host", () => {
+    recordSpawnPlacementDecision("codex-1", "/proj/a", inA)
+    recordSpawnPlacementDecision("codex-1", "/proj/a", inB)
+    clearSpawnPlacement("codex-1")
+    expect(spawnPlacementFor("codex-1", "/proj/a")).toBeUndefined()
+
+    recordSpawnPlacementDecision("codex-1", "/proj/a", inA)
+    withSpawnPlacement({ config: { id: "codex-1", cwd: "/proj/a" } })
     clearAllSpawnPlacementsForHostSwitch()
-    expect(scopedSpawnPlacementFor("codex-1", "/proj/a")).toBeUndefined()
+    expect(spawnPlacementFor("codex-1", "/proj/a")).toBeUndefined()
+    expect(spawnedPlacementDigestIn("codex-1", "/proj/a")).toBeUndefined()
     expect(pendingSpawnPlacementIds()).toEqual([])
   })
 
@@ -336,8 +383,39 @@ describe("pooled workspace placements and Pi digest propagation (F04 / EXT01 / E
     const p = placement("prj-pi", "c".repeat(64))
     registerSpawnPlacement("pi-1", p)
     const args = withSpawnPlacement({ config: { id: "pi-1:sess-42" } })
-    expect((args.config as { sandbox?: unknown }).sandbox).toEqual(p)
+    expect(sandboxOf(args)).toEqual(p)
     expect(spawnedPlacementDigest("pi-1:sess-42")).toBe("c".repeat(64))
     expect(spawnedPlacementDigest("pi-1")).toBe("c".repeat(64))
+  })
+})
+
+describe("placementIdentity", () => {
+  const remote = (workspace: Partial<RemoteWorkspaceSource> = {}) =>
+    placementIdentity({
+      ...placement(),
+      provider: "cloud",
+      workspace: {
+        remoteUrl: "https://git.example/acme/app",
+        baseRef: "main",
+        branch: "cognia/codex",
+        ...workspace,
+      },
+    })
+
+  it("tells remote clones apart by repository, base and work branch", () => {
+    const identities = [
+      remote(),
+      remote({ baseRef: "next" }),
+      remote({ remoteUrl: "https://git.example/acme/other" }),
+      remote({ branch: "cognia/pi" }),
+      placementIdentity({ ...placement(), provider: "cloud" }),
+      placementIdentity(placement()),
+    ]
+    expect(new Set(identities).size).toBe(identities.length)
+  })
+
+  it("is the same run again for the same clone, and never holds its credential", () => {
+    expect(remote({ credential: "secret-token" })).toBe(remote())
+    expect(remote({ credential: "secret-token" })).not.toContain("secret-token")
   })
 })

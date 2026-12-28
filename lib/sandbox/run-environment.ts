@@ -43,6 +43,7 @@ import {
   type DeclarationReadResult,
   type DriverStatus,
 } from "@/lib/project-environment/environment-client"
+import { captureEnvironmentHostRoute } from "@/lib/project-environment/host-route"
 import { readEnvironmentDeclaration } from "@/lib/project-environment/read-environment-declaration"
 import type { EnvironmentDeclarationVerdict } from "@/lib/project-environment/read-environment-declaration"
 import {
@@ -71,15 +72,14 @@ import {
   type SandboxStartDemand,
   type SandboxTargetChoice,
 } from "./sandbox-target"
+import { subscribeActiveRemoteTransport } from "@/lib/tauri/transport-routing"
 import {
-  clearAllScopedSpawnPlacementsForAgent,
-  clearScopedSpawnPlacement,
-  clearSpawnPlacement,
+  forgetSpawnPlacementDecision,
+  placementDirectory,
   placementIdentity,
-  pooledSpawnAgentId,
-  registerScopedSpawnPlacement,
-  registerSpawnPlacement,
+  recordSpawnPlacementDecision,
   spawnedPlacementDigest,
+  spawnedPlacementDigestIn,
   spawnOriginFor,
 } from "./spawn-placement-registry"
 
@@ -97,6 +97,8 @@ export interface RunEnvironmentRequest {
   project: Pick<Project, "roots"> | null | undefined
   /** The run's execution root — the branch the run is actually on. */
   executionRoot: string | null | undefined
+  /** The directory the agent works in, when it is not the execution root. */
+  workingDirectory?: string
   surface: ResolutionSurface
   /** The checkout's coordinates. Absent outside a repository. */
   repository?: { remote: string; commitSha: string }
@@ -299,15 +301,17 @@ export async function prepareRunEnvironment(
   const root = request.executionRoot?.trim()
   let declaration: EnvironmentDeclarationVerdict = { kind: "absent" }
   let approvedWorkspaceConfigDigest: string | undefined
-  if (root && catalog.poolEnabled) {
+  if (root && catalog.poolEnabled && (await sources.restricted(request))) {
+    // Nothing in an untrusted checkout is read, its declaration files included.
+    declaration = { kind: "restricted" }
+  } else if (root && catalog.poolEnabled) {
     // An unreadable checkout is not an empty declaration. Propagate the Host
     // error so readiness cannot silently start the deployment's default image.
     const files = await sources.declarationFiles(root)
     const readFile = declarationReader(files)
     const workspaceConfig = await sources.workspaceConfig(request, readFile)
-    const restricted = await sources.restricted(request)
     declaration = await readEnvironmentDeclaration(
-      { root, workspaceConfig, restricted },
+      { root, workspaceConfig, restricted: false },
       { readFile }
     )
     // Only an APPROVED workspace.json may name setup that runs in the sandbox.
@@ -475,42 +479,59 @@ export async function placeOnTarget(
 }
 
 /**
- * The last outcome per agent id.
+ * The last outcome per agent and directory; a run without one is under `""`.
  *
  * Separate from the placement registry because off, fallback and refused
  * outcomes also need to remain readable without granting a spawn placement.
  */
-const outcomes = new Map<string, SandboxPlacementOutcome>()
+const outcomes = new Map<string, Map<string, SandboxPlacementOutcome>>()
+/** Each agent's newest outcome, whatever its directory. */
+const latestOutcomes = new Map<string, SandboxPlacementOutcome>()
 const preparations = new Map<string, symbol>()
-const listeners = new Set<(agentId: string, outcome: SandboxPlacementOutcome) => void>()
+const listeners = new Set<(agentId: string) => void>()
 
 export function recordRunEnvironmentOutcome(
   agentId: string,
-  outcome: SandboxPlacementOutcome
+  outcome: SandboxPlacementOutcome,
+  directory?: string | null
 ): void {
-  outcomes.set(agentId, outcome)
-  for (const listener of listeners) listener(agentId, outcome)
+  const byDirectory = outcomes.get(agentId) ?? new Map<string, SandboxPlacementOutcome>()
+  byDirectory.set(placementDirectory(directory), outcome)
+  outcomes.set(agentId, byDirectory)
+  latestOutcomes.set(agentId, outcome)
+  for (const listener of listeners) listener(agentId)
 }
 
-export function runEnvironmentOutcome(agentId: string): SandboxPlacementOutcome | undefined {
-  return outcomes.get(agentId)
+/**
+ * The newest outcome of `agentId`, or with a `directory` the one of its run
+ * there (`null`: of its run without a directory).
+ */
+export function runEnvironmentOutcome(
+  agentId: string,
+  directory?: string | null
+): SandboxPlacementOutcome | undefined {
+  return directory === undefined
+    ? latestOutcomes.get(agentId)
+    : outcomes.get(agentId)?.get(placementDirectory(directory))
 }
 
-export function forgetRunEnvironmentOutcome(agentId: string): void {
-  preparations.delete(agentId)
-  const prefix = `${agentId}\0`
-  for (const key of [...preparations.keys()]) {
-    if (key.startsWith(prefix)) preparations.delete(key)
-  }
-  outcomes.delete(agentId)
-  clearAllScopedSpawnPlacementsForAgent(agentId)
-  clearSpawnPlacement(agentId)
+/** Record that `agentId`'s run in `directory` works on the host, with nothing to resolve. */
+export function recordHostRun(agentId: string, directory: string | undefined): void {
+  recordSpawnPlacementDecision(agentId, directory, null)
+  recordRunEnvironmentOutcome(agentId, { kind: "off" }, directory)
 }
 
-/** Be told when an agent's outcome is recorded. Returns an unsubscribe. */
-export function onRunEnvironmentOutcome(
-  listener: (agentId: string, outcome: SandboxPlacementOutcome) => void
-): () => void {
+// Another Host resolves its own environments: nothing the previous one
+// answered describes a run there.
+subscribeActiveRemoteTransport(() => {
+  const agentIds = [...latestOutcomes.keys()]
+  outcomes.clear()
+  latestOutcomes.clear()
+  for (const agentId of agentIds) for (const listener of listeners) listener(agentId)
+})
+
+/** Be told when an agent's outcome changes. Returns an unsubscribe. */
+export function onRunEnvironmentOutcome(listener: (agentId: string) => void): () => void {
   listeners.add(listener)
   return () => listeners.delete(listener)
 }
@@ -518,54 +539,58 @@ export function onRunEnvironmentOutcome(
 export function __resetRunEnvironmentForTests(): void {
   preparations.clear()
   outcomes.clear()
+  latestOutcomes.clear()
   listeners.clear()
 }
 
 /**
  * Resolve, park the placement, and remember the outcome.
  *
- * The one entry point for a surface about to start an agent. A `placed`
- * outcome leaves a placement for `withSpawnPlacement` to attach to the next
- * `spawn_external_agent` for this id; every other outcome clears any stale one
- * so a refused run cannot inherit an earlier resolution's authority.
+ * The one entry point for a surface about to start an agent. The decision is
+ * kept for the directory the agent works in: `withSpawnPlacement` attaches a
+ * `placed` one to every spawn there, and every other outcome is recorded as
+ * unplaced, so a refused run cannot inherit an earlier resolution's authority
+ * and a run on the host cannot inherit another directory's sandbox.
+ *
+ * Only the newest resolution of a directory counts, and only on the Host it
+ * was asked of: an older one, or one the Host was switched away from, rejects
+ * with an `AbortError` and records nothing.
  */
 export async function placeAgentRun(
   request: RunEnvironmentRequest,
   sources: RunEnvironmentSources = defaultRunEnvironmentSources()
 ): Promise<SandboxPlacementOutcome> {
-  const { agentId, executionRoot } = request
-  // Scope in-flight preparations by `(agentId, executionRoot)` so concurrent
-  // turns on two different projects/worktrees never cancel each other with
-  // AbortError or clobber each other's registered placement (F04).
-  const normRoot = executionRoot?.trim() ?? ""
-  const prepKey = normRoot ? `${agentId}\0${normRoot}` : agentId
+  const { agentId } = request
+  const directory = placementDirectory(request.workingDirectory ?? request.executionRoot)
+  const prepKey = `${agentId}\0${directory}`
   const preparation = Symbol(prepKey)
   preparations.set(prepKey, preparation)
+  const route = captureEnvironmentHostRoute()
+  const superseded = () => preparations.get(prepKey) !== preparation || !route.isCurrent()
   try {
     const outcome = await prepareRunEnvironment(request, sources)
-    if (preparations.get(prepKey) !== preparation) {
+    if (superseded()) {
       throw new DOMException("Environment preparation was superseded", "AbortError")
     }
-    if (outcome.kind === "placed") {
-      if (normRoot) registerScopedSpawnPlacement(agentId, normRoot, outcome.placement)
-      registerSpawnPlacement(agentId, outcome.placement)
-    } else {
-      if (normRoot) clearScopedSpawnPlacement(agentId, normRoot)
-      clearSpawnPlacement(agentId)
-    }
-    recordRunEnvironmentOutcome(agentId, outcome)
+    recordSpawnPlacementDecision(
+      agentId,
+      directory,
+      outcome.kind === "placed" ? outcome.placement : null
+    )
+    recordRunEnvironmentOutcome(agentId, outcome, directory)
     return outcome
   } catch (cause) {
     // An old failure must not remove a newer run's placement, and the caller
     // must not continue connecting with a superseded resolution.
-    if (preparations.get(prepKey) !== preparation) {
+    if (superseded()) {
       throw new DOMException("Environment preparation was superseded", "AbortError")
     }
-    outcomes.delete(agentId)
-    if (normRoot) clearScopedSpawnPlacement(agentId, normRoot)
-    clearSpawnPlacement(agentId)
+    outcomes.get(agentId)?.delete(directory)
+    latestOutcomes.delete(agentId)
+    forgetSpawnPlacementDecision(agentId, directory)
     throw cause
   } finally {
+    route.release()
     if (preparations.get(prepKey) === preparation) preparations.delete(prepKey)
   }
 }
@@ -665,21 +690,21 @@ export function placementDigestOf(outcome: SandboxPlacementOutcome): string | nu
  *
  * A project whose environment changed while its agent kept running would
  * otherwise go on running the old image — or on the host after the project
- * asked for a sandbox. A process with no spawn record was started before the
- * feature was used in this realm, which means on the host.
+ * asked for a sandbox. The process that works in `executionRoot` is the one
+ * compared, so runs of one agent in two directories do not restart each
+ * other's. A process with no spawn record was started before the feature was
+ * used in this realm, which means on the host.
  */
 export function agentNeedsRespawn(
   agentId: string,
   outcome: SandboxPlacementOutcome,
   executionRoot?: string | null
 ): boolean {
-  const targetDigest = placementDigestOf(outcome)
-  if (executionRoot?.trim()) {
-    const poolId = pooledSpawnAgentId(agentId, executionRoot, targetDigest)
-    const poolDigest = spawnedPlacementDigest(poolId)
-    if (poolDigest !== undefined) return poolDigest !== targetDigest
-  }
-  return (spawnedPlacementDigest(agentId) ?? null) !== targetDigest
+  const target = placementDigestOf(outcome)
+  const running = executionRoot?.trim()
+    ? spawnedPlacementDigestIn(agentId, executionRoot)
+    : undefined
+  return (running === undefined ? (spawnedPlacementDigest(agentId) ?? null) : running) !== target
 }
 
 /**
@@ -717,8 +742,11 @@ export class RunEnvironmentRefusedError extends Error {
  * `off`, `fallback` and `placed` all proceed: the first two by design, the
  * third because the placement is already parked for the spawn.
  */
-export async function assertRunEnvironmentPlaced(agentId: string): Promise<void> {
-  const outcome = runEnvironmentOutcome(agentId)
+export async function assertRunEnvironmentPlaced(
+  agentId: string,
+  directory?: string
+): Promise<void> {
+  const outcome = runEnvironmentOutcome(agentId, directory ?? null)
   if (outcome?.kind !== "refused") return
   // The refusal is raised whether or not it could be worded. A failure to
   // load the message bundle that escaped here would reach the manager as a

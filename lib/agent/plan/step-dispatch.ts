@@ -247,8 +247,9 @@ async function runStepWork(
       // Every step of a run shares one directory, so `maxConcurrency > 1` puts
       // two tool-enabled agents in the same checkout. The slot serializes the
       // ones that write; steps with no directory take none and stay parallel.
-      const { slotKeyForPath } = await import("@/lib/execution/slot-key")
-      const result = await runStepInSlot(runCtx, slotKeyForPath(cwd), signal, turn)
+      const { slotKeyForPath, slotKeyForSshFolder } = await import("@/lib/execution/slot-key")
+      const slotKey = remoteWorkspace ? slotKeyForSshFolder(remoteWorkspace) : slotKeyForPath(cwd)
+      const result = await runStepInSlot(runCtx, slotKey, signal, turn)
       return { value: { text: result.text, channel: result.channel }, summary: result.text }
     }
 

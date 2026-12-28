@@ -487,7 +487,7 @@ export function createRendererToolHost(
         assertTarget()
         const sandbox = Boolean(
           options.sendOptions.sandboxRuntimeRef ||
-          (options.agentId && spawnPlacementFor(options.agentId))
+          (options.agentId && spawnPlacementFor(options.agentId, options.sendOptions.cwd))
         )
         const deferredSandbox = sandbox && options.deferSandbox === true
         if (

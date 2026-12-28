@@ -3,7 +3,7 @@ import type { Transport } from "@/lib/tauri/transport-types"
 import { setActiveRemoteTransport } from "@/lib/tauri/transport-routing"
 import {
   __resetSpawnPlacementsForTests,
-  clearSpawnPlacement,
+  recordSpawnPlacementDecision,
   registerSpawnPlacement,
   spawnedPlacementDigest,
 } from "@/lib/sandbox/spawn-placement-registry"
@@ -221,7 +221,7 @@ describe("runtime-environment placement through the app process host", () => {
     ]) {
       call.mockClear()
       if (current) registerSpawnPlacement("agent-1", current)
-      else clearSpawnPlacement("agent-1")
+      else recordSpawnPlacementDecision("agent-1", undefined, null)
       await host.spawn({ id: "agent-1", command: "node" })
       const spawn = call.mock.calls.find(([name]) => name === "spawn_external_agent")![1]
       expect((spawn.config as { sandbox?: SandboxPlacement }).sandbox).toEqual(current)

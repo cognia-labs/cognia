@@ -1032,6 +1032,22 @@ describe("dispatchPlanStepNode — a plan of a conversation in an SSH workspace"
     expect(config).not.toHaveProperty("cwd")
   })
 
+  it("waits for the other turn in the same remote folder", async () => {
+    jest.mocked(getSession).mockResolvedValue(remoteRow as never)
+    const acquired: unknown[] = []
+    const broker = new ExecutionBroker()
+    const realAcquire = broker.acquire.bind(broker)
+    broker.acquire = (request) => {
+      acquired.push(request)
+      return realAcquire(request)
+    }
+    __resetExecutionBrokerForTesting(broker)
+    executeAgentMock.mockResolvedValue({ text: "remote", channel: "sidecar" })
+    const { ctx } = makeCtx(step(), { executionRoot: "/local/repo" })
+    await dispatchPlanStepNode(ctx, "s1", signal)
+    expect(acquired).toMatchObject([{ slotKey: "ssh:ssh-1:/srv/app" }])
+  })
+
   it("fails the step, running nothing, when the conversation cannot be read", async () => {
     // The run-sync read succeeds; the step's own read of the conversation fails.
     jest

@@ -229,6 +229,12 @@ describe("ensureExternalAgentReady — the run's environment (ADR-0182)", () => 
     })
     expect(managerReconnect).toHaveBeenCalledWith("pi-1")
     expect(managerConnect).not.toHaveBeenCalled()
+    // Compared in the directory this run works in, not wherever the agent last ran.
+    expect(agentNeedsRespawn).toHaveBeenCalledWith(
+      "pi-1",
+      expect.anything(),
+      environment.executionRoot
+    )
   })
 
   // A bare connect answering "connected" must not stand in for a project run

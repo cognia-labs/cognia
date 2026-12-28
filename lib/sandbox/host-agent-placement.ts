@@ -336,11 +336,8 @@ export function defaultHostAgentPlacementSources(): HostAgentPlacementSources {
       return placeAgentRun(request, runEnvironment)
     },
     runOnHost: async (agentId, cwd) => {
-      const [{ recordRunEnvironmentOutcome }, { clearScopedSpawnPlacement, clearSpawnPlacement }] =
-        await Promise.all([import("./run-environment"), import("./spawn-placement-registry")])
-      if (cwd) clearScopedSpawnPlacement(agentId, cwd)
-      clearSpawnPlacement(agentId)
-      recordRunEnvironmentOutcome(agentId, { kind: "off" })
+      const { recordHostRun } = await import("./run-environment")
+      recordHostRun(agentId, cwd)
     },
   }
 }
