@@ -7,6 +7,7 @@
  */
 
 import { computerUseTargetSchema } from "@/lib/automation/sandbox-target"
+import { requireSentAction } from "@/lib/automation/action-outcome"
 import { desktop, type CallContext } from "@/lib/automation/client"
 import type {
   ActionRequest,
@@ -15,10 +16,11 @@ import type {
   EventKind,
   GetAppStateOptions,
   Locator,
+  UiStateRevision,
 } from "@/lib/automation/types"
 import type { StepExecutionContext } from "@cognia/plugin-contract/types/workflow/visual"
 import { DESKTOP_SUBJECT, whileActingOn } from "@/lib/workflow/runtime/event-cause"
-import { registerNodeExecutor } from "../registry"
+import { registerNodeExecutor, type NodeObservation } from "../registry"
 
 function stringParam(params: Record<string, unknown>, key: string): string | undefined {
   const value = params[key]
@@ -54,9 +56,13 @@ function defaultSessionId(ctx: StepExecutionContext): string {
   return `workflow:${ctx.workflowId}:${ctx.runId}`
 }
 
+/** The desktop has moved on by the time a stopped run goes on: look again. */
+const observes: NodeObservation = { record: (output) => output }
+
 registerNodeExecutor({
   kind: "action.desktop.listApps",
   typeVersion: 1,
+  observes,
   execute: async (ctx) => ({
     output: { apps: await desktop.listApps(callContext(ctx)) },
   }),
@@ -65,6 +71,12 @@ registerNodeExecutor({
 registerNodeExecutor({
   kind: "action.desktop.getAppState",
   typeVersion: 1,
+  observes: {
+    record: (output) => {
+      const { turnToken: _expired, screenshot, ...state } = output as UiStateRevision
+      return { ...state, screenshot: screenshot && { ...screenshot, bytes: "" } }
+    },
+  },
   execute: async (ctx) => {
     const locator = objectParam<AppLocator>(ctx.params, "locator")
     const options = (ctx.params.options as GetAppStateOptions | undefined) ?? {}
@@ -77,6 +89,7 @@ registerNodeExecutor({
 registerNodeExecutor({
   kind: "action.desktop.queryElements",
   typeVersion: 1,
+  observes,
   // A failed revision-bound request needs a fresh observation, not replay.
   retryable: false,
   execute: async (ctx) => {
@@ -101,6 +114,7 @@ registerNodeExecutor({
 registerNodeExecutor({
   kind: "action.desktop.expandElement",
   typeVersion: 1,
+  observes,
   retryable: false,
   execute: async (ctx) => {
     const handle = objectParam<ElementHandle>(ctx.params, "handle")
@@ -125,9 +139,11 @@ registerNodeExecutor({
     const request = objectParam<ActionRequest>(ctx.params, "request")
     // What this moves on the desktop comes back as events that name nobody.
     const result = await whileActingOn(DESKTOP_SUBJECT, ctx.workflowId, () =>
-      desktop.performAction(request, callContext(ctx))
+      desktop.performAction(request, callContext(ctx), ctx.signal)
     )
-    return { output: result }
+    // What was not sent, or may not have been, fails the step: the node's
+    // onError and its error edge are where the author says how to go on.
+    return { output: { ...result, outcome: requireSentAction(result) } }
   },
 })
 

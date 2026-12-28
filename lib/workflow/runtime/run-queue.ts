@@ -119,7 +119,7 @@ export async function promoteNextQueuedRun(
       if (!next) return undefined
 
       const limit = Math.max(1, next.workflowSnapshot?.settings?.concurrency ?? 1)
-      const { active } = await countWorkflowRunCapacity(workflowId)
+      const { active } = await countWorkflowRunCapacity(workflowId, pending)
       if (active >= limit) return undefined
 
       const promoted: WorkflowRunRow = { ...next }

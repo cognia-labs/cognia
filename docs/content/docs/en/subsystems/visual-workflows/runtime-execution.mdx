@@ -252,7 +252,7 @@ The run row, its terminal event, the invocation and its open waits end in one tr
 
 ## Crash recovery via replay + idempotency
 
-`IdempotencyCache` (`idempotency.ts`, over the shared `lib/durable/idempotency.ts`) holds the results a run already has. The memo key is the `stepId`, and for a loop item a key that also names the loop and the item. `hydrate(runId)` reads the run's own log: each `step_completed`, each result reused from an earlier run, each loop item its loop settled as failed, and the route a routing step chose. A resumed run therefore does not repeat a finished step and takes the same branches.
+`IdempotencyCache` (`idempotency.ts`, over the shared `lib/durable/idempotency.ts`) holds the results a run already has. The memo key is the `stepId`, and for a loop item a key that also names the loop and the item. `hydrate(runId)` reads the run's own log: each `step_completed`, each result reused from an earlier run, each loop item its loop settled as failed, and the route a routing step chose. A resumed run therefore does not repeat a finished step and takes the same branches. The exception is a step that only observed something, such as reading an application: it is taken again when a remaining step still uses its output (`observations.ts`).
 
 ```mermaid
 flowchart LR

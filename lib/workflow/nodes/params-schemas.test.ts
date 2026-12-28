@@ -1033,6 +1033,17 @@ describe("ai schemas", () => {
     expect(s.safeParse({ input: "x", piiGate: "invalid" }).success).toBe(false)
   })
 
+  it("action.browser.fillForm tells an empty value from a missing one", () => {
+    const parse = (field: object) =>
+      PARAMS_SCHEMAS["action.browser.fillForm"]!.safeParse({ fields: [field] })
+    expect(parse({ ref: "a", value: "" }).success).toBe(true)
+    expect(parse({ ref: "a", credentialRef: "password" }).success).toBe(true)
+    const missing = parse({ ref: "a" })
+    expect(missing.error?.issues).toEqual([
+      expect.objectContaining({ message: "required", path: ["fields", 0, "value"] }),
+    ])
+  })
+
   it("ai.browserModel validates operation-specific requirements", () => {
     const schema = PARAMS_SCHEMAS["ai.browserModel"]
     expect(schema.safeParse({ operation: "status" }).success).toBe(true)

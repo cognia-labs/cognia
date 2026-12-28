@@ -1,4 +1,10 @@
-import { expressionHead, mapExpressions, mapStrings, remapNodeReferences } from "./node-references"
+import {
+  expressionHead,
+  mapExpressions,
+  mapStrings,
+  referencedSteps,
+  remapNodeReferences,
+} from "./node-references"
 
 const ids = new Map([
   ["n1", "m1"],
@@ -81,4 +87,15 @@ it("tells a string's place in the value", () => {
     (text, path) => (seen.push(`${path.join(".")}=${text}`), text)
   )
   expect(seen).toEqual(["a.0=x", "a.1.b=y"])
+})
+
+it("finds every step a value refers to", () => {
+  const params = {
+    request: "{{ $node['state'].turnToken }} for {{ $nodes['who'].name }}",
+    each: ["$node['item'].id", "plain text", "{{ $item.id }}"],
+    script: "return upstream['list'].length + upstream?.[`sum`]",
+    count: 3,
+  }
+  expect([...referencedSteps(params)].sort()).toEqual(["item", "list", "state", "sum", "who"])
+  expect(referencedSteps(undefined).size).toBe(0)
 })

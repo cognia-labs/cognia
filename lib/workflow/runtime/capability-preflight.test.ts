@@ -12,7 +12,13 @@ jest.mock("@/lib/plugin/messaging/hooks-system", () => ({
   getPluginEventHooks: jest.fn(() => mockHooksManager),
 }))
 
+const mockDesktopCapabilities = jest.fn()
+jest.mock("@/lib/automation/client", () => ({
+  desktop: { capabilities: () => mockDesktopCapabilities() },
+}))
+
 import {
+  preflightDesktopSessions,
   remoteCapabilityUnion,
   CAPABILITY_MISSING_CODE_PREFIX,
   formatPreflightFailures,
@@ -37,6 +43,51 @@ afterAll(dbFixture.dispose)
 function node(id: string, type: WorkflowNode["type"]): WorkflowNode {
   return { id, type, typeVersion: 1, position: { x: 0, y: 0 }, data: { label: id, params: {} } }
 }
+
+describe("preflightDesktopSessions", () => {
+  const linux = {
+    operations: { appSessions: false },
+    hasUia: false,
+    hasA11yTree: false,
+  }
+  const local = node("n_state", "action.desktop.getAppState")
+  const sandboxed: WorkflowNode = {
+    ...node("n_box", "action.desktop.performAction"),
+    data: { label: "n_box", params: { target: { connectionId: "c1" } } },
+  }
+
+  beforeEach(() => mockDesktopCapabilities.mockReset())
+
+  it("refuses the steps that would work application windows this computer cannot reach", async () => {
+    mockDesktopCapabilities.mockResolvedValue(linux)
+    const failures = await preflightDesktopSessions({ nodes: [local, sandboxed] })
+    expect(failures.map((failure) => failure.nodeId)).toEqual(["n_state"])
+    expect(formatPreflightFailures(failures)).toContain(
+      "cannot read or operate application windows"
+    )
+  })
+
+  it("asks nothing when no included step works the local desktop", async () => {
+    const off: WorkflowNode = { ...local, id: "n_off", data: { ...local.data, disabled: true } }
+    expect(
+      await preflightDesktopSessions(
+        { nodes: [node("n_t", "trigger.desktop.event"), sandboxed, off, local] },
+        { restrictToNodeIds: ["n_t", "n_box", "n_off"] }
+      )
+    ).toEqual([])
+    expect(
+      await preflightDesktopSessions({ nodes: [local] }, { seededNodeIds: ["n_state"] })
+    ).toEqual([])
+    expect(mockDesktopCapabilities).not.toHaveBeenCalled()
+  })
+
+  it("lets the run start where application sessions work, or nobody can tell", async () => {
+    mockDesktopCapabilities.mockResolvedValueOnce({ ...linux, operations: { appSessions: true } })
+    expect(await preflightDesktopSessions({ nodes: [local] })).toEqual([])
+    mockDesktopCapabilities.mockRejectedValueOnce(new Error("no shell"))
+    expect(await preflightDesktopSessions({ nodes: [local] })).toEqual([])
+  })
+})
 
 describe("preflightCapabilities", () => {
   it("passes when every node's requirements are locally available", () => {
@@ -194,6 +245,34 @@ describe("runWorkflow capability preflight integration", () => {
       undefined,
       { ...hookRun, outcome: "failed" }
     )
+  })
+
+  it("refuses a desktop step before any step runs on a computer without application sessions", async () => {
+    const { addPairedDevice, recordDeviceCapabilities } = await import("@/lib/db/paired-devices")
+    await addPairedDevice({
+      deviceId: "desktop-1",
+      label: "Desktop",
+      platform: "desktop",
+      pubkey: "k",
+      appVersion: "0.1.0",
+      nowMs: Date.now(),
+    })
+    await recordDeviceCapabilities("desktop-1", ["uia-automation"])
+    mockDesktopCapabilities.mockResolvedValue({ operations: { appSessions: false } })
+    try {
+      const wf = buildWorkflow([
+        node("n_t", "trigger.manual"),
+        node("n_state", "action.desktop.getAppState"),
+      ])
+      const result = await runWorkflow({ workflow: wf, trigger })
+      expect(result.status).toBe("failed")
+      expect(result.error?.code).toBe(CAPABILITY_MISSING_CODE_PREFIX + "uia-automation")
+      expect(result.error?.message).toContain("application windows")
+      const events = await listRunEvents(result.runId)
+      expect(events.some((e) => e.type === "step_started")).toBe(false)
+    } finally {
+      await getDb().pairedDevices.clear()
+    }
   })
 
   it("does not hold a run back for a step it will never reach", async () => {

@@ -36,6 +36,12 @@ import {
 import { CronBuilder } from "./shared/cron-builder"
 import { ListField, readStringList } from "./shared/list-field"
 import { useInspectorExpressionCtx } from "./shared/inspector-context"
+import { cn } from "@/lib/utils"
+import {
+  subscribeWorkflowTriggerHealth,
+  triggerRegistrationOf,
+} from "@/lib/workflow/runtime/trigger-registration-health"
+import { DesktopScopeField } from "./desktop-scope-field"
 import { OutputSchemaField } from "./output-schema-field"
 import {
   CONNECTOR_CHANNEL_KINDS,
@@ -742,15 +748,40 @@ export function TeamTriggerConfig({ params, onChange }: ConfigProps) {
   )
 }
 
+/** Whether this computer listens for the events of the published trigger. */
+function DesktopEventStatusNote() {
+  const t = useTranslations("workflows.forms.desktopEventTrigger.status")
+  const ctx = useInspectorExpressionCtx()
+  const triggerId = ctx?.currentNodeId ?? ""
+  const workflowId = ctx?.store.getState().baseWorkflow.id ?? ""
+  const registration = useSyncExternalStore(
+    subscribeWorkflowTriggerHealth,
+    () => triggerRegistrationOf(workflowId, triggerId),
+    () => undefined
+  )
+  const failed = registration?.status === "failed"
+  return (
+    <p
+      role="status"
+      className={cn(
+        "rounded-md border px-2.5 py-2 text-[11px] break-words",
+        failed
+          ? "border-wf-status-waiting/40 bg-wf-status-waiting/5 text-foreground"
+          : "border-wf-status-running/40 bg-wf-status-running/5 text-muted-foreground"
+      )}
+    >
+      {failed
+        ? t("failed", { error: registration.error ?? "" })
+        : registration?.status === "registered"
+          ? t("listening")
+          : t("notListening")}
+    </p>
+  )
+}
+
 export function DesktopEventTriggerConfig({ params, onChange }: ConfigProps) {
   const t = useTranslations("workflows.forms.desktopEventTrigger")
   const selected = Array.isArray(params.kinds) ? (params.kinds as string[]) : []
-  const scope =
-    typeof params.scope === "string"
-      ? params.scope
-      : Array.isArray(params.scope) && typeof params.scope[0] === "string"
-        ? params.scope[0]
-        : ""
   const cooldownMs = readNumber(params, "cooldownMs", 2000)
   const toggle = (kind: string) => {
     const next = selected.includes(kind) ? selected.filter((k) => k !== kind) : [...selected, kind]
@@ -776,15 +807,7 @@ export function DesktopEventTriggerConfig({ params, onChange }: ConfigProps) {
           ))}
         </div>
       </Field>
-      <Field label={t("scope.label")} htmlFor="det-scope" hint={t("scope.hint")} name="scope">
-        <Input
-          id="det-scope"
-          value={scope}
-          placeholder={t("scope.placeholder")}
-          data-testid="desktop-event-scope"
-          onChange={(e) => onChange(patchParam(params, "scope", e.target.value || undefined))}
-        />
-      </Field>
+      <DesktopScopeField params={params} onChange={onChange} />
       <Field
         label={t("cooldownMs.label")}
         htmlFor="det-cooldown"
@@ -802,6 +825,7 @@ export function DesktopEventTriggerConfig({ params, onChange }: ConfigProps) {
           }
         />
       </Field>
+      <DesktopEventStatusNote />
     </FieldGroup>
   )
 }

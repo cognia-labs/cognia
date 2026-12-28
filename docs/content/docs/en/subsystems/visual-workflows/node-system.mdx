@@ -212,7 +212,7 @@ execute: async (ctx) => {
 | `action.mcp.invokeTool` | L1700 | Call an MCP tool. |
 | `action.plugin.invoke` | L1777 | Call a plugin-exposed action. |
 
-> The 13 `action.github.*` kinds and `trigger.github.webhook` were provided by the bundled github-delivery plugin and were **removed in 0.2.0** along with it (ADR-0018); the editor marks saved nodes of those kinds as removed. The 12 desktop kinds + `trigger.desktop.event` live in `desktop.ts`; `action.system.terminal` lives in `terminal.ts`.
+> The 13 `action.github.*` kinds and `trigger.github.webhook` were provided by the bundled github-delivery plugin and were **removed in 0.2.0** along with it (ADR-0018); the editor marks saved nodes of those kinds as removed. The five desktop kinds + `trigger.desktop.event` live in `desktop.ts`; `action.system.terminal` lives in `terminal.ts`.
 
 ### AI primitives (summary — full detail on the sibling page)
 
@@ -227,18 +227,23 @@ See <a href="./ai-pattern-nodes">AI &amp; pattern nodes</a> for `ai.*` internals
 
 ## Desktop nodes (`lib/workflow/nodes/automation/desktop.ts`)
 
-Registers 12 desktop executors + `trigger.desktop.event`, each wrapping a desktop client method from `@/lib/automation/client` and tagging `surface: "workflow"` so the Rust gate evaluates **workflow** policy. The executor accepts both direct automation params (`locator`, `elementRef`, `target`, `rect`) and inspector convenience fields (`selector`, `clickCount`, `width`/`height`). `callCtx` routes to a cua sandbox (ADR-0020) when `target.connectionId` is present, else local.
+Five executors plus `trigger.desktop.event`. They use the same app session as the chat tools, with `surface: "workflow"`, so the Rust gate evaluates the **workflow** policy. A `target.connectionId` runs the step on a sandbox desktop (ADR-0020), otherwise it runs on this computer. The inspector edits their parameters as JSON and says above the editor what each step needs from the steps before it.
 
-| Kind | Line | Kind | Line |
-| --- | --- | --- | --- |
-| screenshot | L101 | type | L168 |
-| findElement | L126 | keys | L181 |
-| readTree | L136 | invokePattern | L194 |
-| click | L147 | windowFocus | L210 |
-| windowClose | L223 | windowResize | L236 |
-| wait (poll, abort-aware) | L262 | `trigger.desktop.event` (passthrough) | L285 |
+| Kind | What it does |
+| --- | --- |
+| `action.desktop.listApps` | Lists the running applications. |
+| `action.desktop.getAppState` | Reads one application: elements, screenshot, `revision` and a single-use `turnToken`. |
+| `action.desktop.queryElements` | Finds elements in a revision that was read before. |
+| `action.desktop.expandElement` | Reads more children of one element, page by page. |
+| `action.desktop.performAction` | Sends one action based on the latest revision. Never repeated automatically. |
 
-`trigger.desktop.event` is a runtime passthrough; the native listener hands its events to `desktop-event-trigger.ts`, which starts the published workflows that match (see [Triggers](./triggers-rust#trigger-taxonomy)). Its params schema still constrains `kinds` to the supported UIA event kinds. `invokePattern` values are aligned with the automation `PatternKind` wire values such as `invoke`, `toggle`, and `expandCollapse`.
+`performAction` succeeds when the input was sent. It fails when the action was refused, not delivered, or may not have been delivered, so the node's **On error** setting decides how the workflow goes on. The next `getAppState` shows what the action did.
+
+The first four are observations (`observes` in their registration). Their output describes a desktop that has moved on when a stopped run continues, so a resumed run, or a run from a chosen step, reads them again if a remaining step still uses them.
+
+On a computer whose desktop backend has no app sessions (Linux), the preflight refuses a run that has such a step without a sandbox target, before any step runs.
+
+`trigger.desktop.event` is a runtime passthrough; the native listener hands its events to `desktop-event-trigger.ts`, which starts the published workflows that match (see [Triggers](./triggers-rust#trigger-taxonomy)). Its params schema constrains `kinds` to the supported event kinds. A listener that the system refused is tried again after a pause, and the trigger's form shows whether this computer listens.
 
 ## Terminal node (`lib/terminal/workflow-nodes/dock.ts`)
 

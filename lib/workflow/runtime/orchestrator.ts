@@ -71,6 +71,7 @@ import {
   CAPABILITY_MISSING_CODE_PREFIX,
   formatPreflightFailures,
   preflightCapabilities,
+  preflightDesktopSessions,
   remoteCapabilityUnion,
 } from "./capability-preflight"
 import { IdempotencyCache } from "./idempotency"
@@ -87,8 +88,10 @@ import { applyNodeRiskGate } from "./risk-gate"
 import { runLoopContainer } from "./loop-container"
 import { withStartInputs } from "./start-inputs"
 import { completionFollowsEdge, handleNodeFailure, isErrorEdge } from "./node-failure"
+import { loadModuleWorkflowNodes } from "@/lib/workflow/nodes/module-nodes"
 import { isJoinCancel, JoinCancelError, losingBranchScope } from "./branch-scope"
 import { createEdgeFlow } from "./edge-flow"
+import { observationsToRepeat, outdatedObservations, type GraphLevel } from "./observations"
 import { createJoinWaits, joinTimeoutMs, JoinTimeoutError } from "./join-wait"
 import {
   createGraphScope,
@@ -961,31 +964,77 @@ async function driveWorkflowRun(
   // A run of the whole graph never enters steps no trigger leads to, so what
   // those would need cannot stop it.
   const graphScope = createGraphScope(validated.nodes as WorkflowNode[])
+  const topLevelIds = new Set(graphScope.topLevel.map((node) => node.id))
+  const workflowGraph = createWorkflowGraphIndex(validated as VisualWorkflow)
+  const topLevel: GraphLevel = {
+    steps: graphScope.topLevel,
+    graph: workflowGraph,
+    allNodes: validated.nodes as WorkflowNode[],
+  }
+  await loadModuleWorkflowNodes()
   const bounded = Boolean(scope.startStepId || scope.restrictToStepIds)
   const fullRunSteps = bounded ? undefined : stepsOfFullRun(validated as VisualWorkflow, graphScope)
+  // A workflow may expose multiple trigger roots. An event with an explicit
+  // triggerId must activate only that root; without an id, activate all roots
+  // of the matching kind for backward compatibility with older producers.
+  // When no root matches the event kind, preserve the legacy/manual behavior
+  // and do not prune the graph (external callers historically used a cron
+  // envelope to run manual-only workflows). A run bounded to part of the graph
+  // only considers the triggers inside it: "Run from here" below a cron trigger
+  // starts manually, and a manual trigger elsewhere must not empty it.
+  const activates = (node: Pick<WorkflowNode, "id" | "type">): boolean =>
+    trigger.triggerId ? node.id === trigger.triggerId : node.type === trigger.kind
+  const inactiveTriggers = (triggers: readonly WorkflowNode[]): WorkflowNode[] =>
+    triggers.some(activates) || (trigger.triggerId && !bounded)
+      ? triggers.filter((node) => !activates(node))
+      : []
+  const triggerNodes = graphScope.topLevel.filter((node) => node.type.startsWith("trigger."))
+  // "Run from here": the start step, everything after it, and the observations
+  // it uses. What they returned last time must not stand in for running them now.
+  const rerunSteps = scope.startStepId
+    ? reachableFrom([scope.startStepId], validated.edges)
+    : undefined
+  const repeatedObservations = rerunSteps
+    ? observationsToRepeat(topLevel, rerunSteps, (id) => !rerunSteps.has(id))
+    : new Map<string, Set<string>>()
+  for (const id of repeatedObservations.keys()) rerunSteps?.add(id)
+  // The branch of a trigger that did not start this run needs nothing either.
+  const otherTriggers = new Set(inactiveTriggers(triggerNodes).map((node) => node.id))
+  const enteredSteps =
+    rerunSteps ??
+    (fullRunSteps &&
+      stepsOfFullRun(
+        validated as VisualWorkflow,
+        graphScope,
+        (root) => !otherTriggers.has(root.id)
+      ))
   const outermostStepOf = (nodeId: string): string => {
     const loopId = graphScope.loopOf(nodeId)
     return loopId === undefined ? nodeId : outermostStepOf(loopId)
   }
   const includedSteps = scope.restrictToStepIds
     ? new Set(scope.restrictToStepIds)
-    : fullRunSteps
+    : enteredSteps
       ? new Set(
           validated.nodes
-            .filter((node) => fullRunSteps.has(outermostStepOf(node.id)))
+            .filter((node) => enteredSteps.has(outermostStepOf(node.id)))
             .map((node) => node.id)
         )
       : undefined
+  const seededSteps = Object.keys(scope.seedOutputs ?? {}).filter((id) => !rerunSteps?.has(id))
   const browserNode = validated.nodes.find(
     (node) =>
       node.type.startsWith("action.browser.") &&
       !node.data.disabled &&
       (!includedSteps || includedSteps.has(node.id)) &&
-      !Object.hasOwn(scope.seedOutputs ?? {}, node.id)
+      !seededSteps.includes(node.id)
   )
-  const preflightFailures = preflightCapabilities(validated, undefined, {
+  const preflightScope = {
     restrictToNodeIds: includedSteps && [...includedSteps],
-    seededNodeIds: scope.seedOutputs ? Object.keys(scope.seedOutputs) : undefined,
+    seededNodeIds: seededSteps,
+  }
+  const preflightFailures = preflightCapabilities(validated, undefined, {
+    ...preflightScope,
     // ADR 0061 P3 — requirements satisfiable via a paired device pass here;
     // the mobile proxy executors own run-time reachability failures.
     remoteCapabilities: await remoteCapabilityUnion(
@@ -994,6 +1043,9 @@ async function driveWorkflowRun(
       !!browserNode
     ),
   })
+  if (preflightFailures.length === 0) {
+    preflightFailures.push(...(await preflightDesktopSessions(validated, preflightScope)))
+  }
   let approvalError: string | undefined
   if (browserNode && !preflightFailures.length && !ac.signal.aborted) {
     const { prepareRunBrowserApproval } =
@@ -1056,12 +1108,6 @@ async function driveWorkflowRun(
     if (remainingMs > 0) timeoutHandle = setDeadlineTimer(Date.now() + remainingMs, expire)
     else expire()
   }
-  const workflowGraph = createWorkflowGraphIndex(validated as VisualWorkflow)
-  // "Run from here": the start step and everything after it. What they returned
-  // last time must not stand in for running them now.
-  const rerunSteps = scope.startStepId
-    ? reachableFrom([scope.startStepId], validated.edges)
-    : undefined
   const cache = await IdempotencyCache.hydrate(runId)
   // Pre-seed reused outputs so their steps cache-hit instead of re-executing,
   // and leave the way they did when they ran.
@@ -1111,7 +1157,6 @@ async function driveWorkflowRun(
 
   // Steps in a loop's body belong to the loop runtime and annotations never
   // run; neither is ever scheduled here.
-  const topLevelIds = new Set(graphScope.topLevel.map((node) => node.id))
 
   // 4. Topo-sort. If sort throws (cycles snuck past validation), fail loudly.
   let order: string[]
@@ -1160,6 +1205,11 @@ async function driveWorkflowRun(
   for (const edge of topLevelForwardEdges) {
     stepDeps.get(edge.target)?.add(edge.source)
   }
+  // The steps between a repeated observation and the one that uses it may be
+  // left out of this run, so no connection makes the user wait for it.
+  for (const [observation, users] of repeatedObservations) {
+    for (const user of users) stepDeps.get(user)?.add(observation)
+  }
 
   // flow.join fan-in policy. "any"/"race" joins become ready on their
   // FIRST completed dependency; "race" additionally cancels the losing
@@ -1206,26 +1256,11 @@ async function driveWorkflowRun(
     }
   }
 
-  // A workflow may expose multiple trigger roots. An event with an explicit
-  // triggerId must activate only that root; without an id, activate all roots
-  // of the matching kind for backward compatibility with older producers.
-  // When no root matches the event kind, preserve the legacy/manual behavior
-  // and do not prune the graph (external callers historically used a cron
-  // envelope to run manual-only workflows). A run bounded to part of the graph
-  // only considers the triggers inside it: "Run from here" below a cron trigger
-  // starts manually, and a manual trigger elsewhere must not empty it.
-  const triggerNodes = validated.nodes.filter(
-    (node) => topLevelIds.has(node.id) && !skipped.has(node.id) && node.type.startsWith("trigger.")
-  )
-  const activates = (node: WorkflowNode): boolean =>
-    trigger.triggerId ? node.id === trigger.triggerId : node.type === trigger.kind
-  if (triggerNodes.some(activates) || (trigger.triggerId && !bounded)) {
-    const inactiveTriggerIds = triggerNodes
-      .filter((node) => !activates(node))
-      .map((node) => node.id)
-    for (const id of inactiveTriggerIds) markSkipped(id)
-    edgeFlow.leave(inactiveTriggerIds)
-  }
+  const inactiveTriggerIds = inactiveTriggers(
+    triggerNodes.filter((node) => !skipped.has(node.id))
+  ).map((node) => node.id)
+  for (const id of inactiveTriggerIds) markSkipped(id)
+  edgeFlow.leave(inactiveTriggerIds)
 
   // Steps no trigger leads to never run, as the editor says of them. Neither
   // does a catch path: the failure phase starts it on its own.
@@ -1263,6 +1298,10 @@ async function driveWorkflowRun(
       edgeFlow.leave(cancelled)
     }
   }
+
+  // What a resumed run saw before it stopped may be gone: look again before a
+  // remaining step uses it.
+  for (const id of outdatedObservations(topLevel, cache, skipped)) cache.forget(id)
 
   // Flush only newly-skipped steps. Sorting the small dirty set by topological
   // position preserves deterministic logs, while Promise.all lets the event

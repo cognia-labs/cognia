@@ -202,6 +202,49 @@ describe("steps a run enters", () => {
     )
     expect(await run(wf)).toMatchObject({ status: "succeeded", completed: ["start", "linked"] })
   })
+
+  describe("with several triggers", () => {
+    const needy = (id: string) => node(id, "action.git.commit", {})
+    const cron = node("cron", "trigger.cron", { cron: "0 9 * * *" })
+    const fire = async (workflow: VisualWorkflow, triggerId?: string) => {
+      const result = await runWorkflow({
+        workflow,
+        trigger: { ...trigger, kind: "trigger.cron", ...(triggerId ? { triggerId } : {}) },
+      })
+      return { status: result.status, code: result.error?.code }
+    }
+
+    it("does not ask for what the branch of another trigger would need", async () => {
+      const wf = graph(
+        [start, cron, node("own"), needy("theirs")],
+        [edge("cron", "own"), edge("start", "theirs")]
+      )
+      expect(await fire(wf, "cron")).toEqual({ status: "succeeded", code: undefined })
+      expect(await fire(wf)).toEqual({ status: "succeeded", code: undefined })
+    })
+
+    it("still asks before the first step for what a shared step needs", async () => {
+      const wf = graph(
+        [start, cron, node("own"), needy("shared")],
+        [edge("cron", "own"), edge("own", "shared"), edge("start", "shared")]
+      )
+      expect(await fire(wf, "cron")).toMatchObject({
+        status: "failed",
+        code: expect.stringContaining("capability-missing:"),
+      })
+    })
+  })
+
+  it("asks only for what the steps it was told to start from need", async () => {
+    const wf = graph(
+      [start, node("before", "action.git.commit", {}), node("from")],
+      [edge("start", "before"), edge("before", "from")]
+    )
+    expect(await run(wf, { startStepId: "from" })).toMatchObject({
+      status: "succeeded",
+      completed: ["from"],
+    })
+  })
 })
 
 describe("the time a run may take", () => {

@@ -5,9 +5,10 @@
  * visual workflow through the app scheduler (executor:
  * `lib/scheduler/executors/workflow-executor.ts`).
  *
- * The workflow picker lists every workflow row from Dexie; a workflow still
- * needs an ACTIVE deployment in the chosen environment or the run is refused
- * at admission (`deployment-not-found`), which the execution row explains.
+ * The workflow picker lists every workflow row from Dexie. A workflow still
+ * needs an ACTIVE deployment in the chosen environment, and must not be pinned
+ * to another Host, or its runs are refused; the form says so for a workflow
+ * this device knows. A pasted id may belong to another Host and is not judged.
  */
 
 import { useMemo } from "react"
@@ -25,6 +26,7 @@ import {
 } from "@/components/ui/select"
 import { cn } from "@/lib/utils"
 import { getDb } from "@/lib/db/schema"
+import { workflowTaskReadiness } from "@/lib/workflow/runtime/local-host-ref"
 import type { WorkflowDraft } from "./types"
 
 export interface WorkflowOption {
@@ -63,6 +65,12 @@ export function WorkflowPayloadEditor({
   const workflows = useMemo(() => liveWorkflows ?? [], [liveWorkflows])
 
   const knownIds = useMemo(() => new Set(workflows.map((w) => w.id)), [workflows])
+  const picked = knownIds.has(draft.workflowId) ? draft.workflowId : undefined
+  const environment = draft.environment.trim() || undefined
+  const readiness = useLiveQuery(
+    async () => (picked ? await workflowTaskReadiness(picked, environment) : undefined),
+    [picked, environment]
+  )
   const showFreeText = draft.workflowId.length > 0 && !knownIds.has(draft.workflowId)
 
   function update<K extends keyof WorkflowDraft>(key: K, value: WorkflowDraft[K]) {
@@ -76,7 +84,7 @@ export function WorkflowPayloadEditor({
           {t("payload.workflow.workflowId")} <span className="text-destructive">*</span>
         </Label>
         <Select
-          value={knownIds.has(draft.workflowId) ? draft.workflowId : ""}
+          value={picked ?? ""}
           onValueChange={(value) => update("workflowId", value)}
           disabled={disabled}
         >
@@ -120,7 +128,15 @@ export function WorkflowPayloadEditor({
         {errors?.workflowId && (
           <p className="text-xs text-destructive">{t(`payload.errors.${errors.workflowId}`)}</p>
         )}
-        <p className="text-xs text-muted-foreground">{t("payload.workflow.deploymentHelp")}</p>
+        {readiness === "not-published" || readiness === "pinned-elsewhere" ? (
+          <p role="status" className="text-xs text-amber-600 dark:text-amber-400">
+            {readiness === "not-published"
+              ? t("payload.workflow.notPublished", { environment: environment ?? "production" })
+              : t("payload.workflow.pinnedElsewhere")}
+          </p>
+        ) : (
+          <p className="text-xs text-muted-foreground">{t("payload.workflow.deploymentHelp")}</p>
+        )}
       </div>
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -129,7 +145,7 @@ export function WorkflowPayloadEditor({
           <Input
             value={draft.environment}
             onChange={(e) => update("environment", e.target.value)}
-            placeholder="production"
+            placeholder={/* i18n-exempt: an environment name as it is typed */ "production"}
             disabled={disabled}
             className="h-10 font-mono text-xs"
             data-testid={`${testId}-environment-input`}
@@ -155,7 +171,7 @@ export function WorkflowPayloadEditor({
           value={draft.inputsJson}
           onChange={(e) => update("inputsJson", e.target.value)}
           rows={5}
-          placeholder={'{\n  "key": "value"\n}'}
+          placeholder={/* i18n-exempt: a JSON example */ '{\n  "key": "value"\n}'}
           disabled={disabled}
           className={cn(
             "font-mono text-xs",

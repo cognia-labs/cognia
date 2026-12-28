@@ -775,13 +775,15 @@
       "noWorkflows": "No workflows found — create one in the workflow editor first.",
       "retryHint": "A retry runs the whole workflow again, including anything its steps already sent or wrote. A workflow task is not retried unless you set a number here.",
       "triggerId": "Trigger node id",
-      "triggerIdHelp": "Enter through this cron trigger node instead of the manual trigger.",
+      "triggerIdHelp": "Enter through this cron trigger node instead of the manual trigger. Pausing that trigger does not pause this task.",
       "triggerIdPlaceholder": "Optional",
       "unknownWorkflowHint": "This id is not in the local workflow list; it must exist on the host that runs the task.",
       "workflowId": "Workflow",
       "workflowIdManual": "Workflow id",
       "workflowIdManualPlaceholder": "…or paste a workflow id",
-      "workflowPlaceholder": "Pick a workflow"
+      "workflowPlaceholder": "Pick a workflow",
+      "notPublished": "This workflow is not published to {environment} on this device. Its runs are refused until it is.",
+      "pinnedElsewhere": "This workflow is set to run on another Host, so a task on this device cannot run it. Schedule it there, or give the workflow a schedule trigger of its own."
     },
     "characterMissing": "Character {id} (no longer available)",
     "backgroundCommand": {

@@ -34,6 +34,20 @@ export const BUILTIN_PLUGIN_ID = "__builtin__"
 
 export type NodeExecuteFn = (ctx: StepExecutionContext) => Promise<StepExecutionResult>
 
+/**
+ * Set by a step that reads something outside the run which moves on without it,
+ * such as an app window. Its output is only good while it is current: a resumed
+ * run, or one started from a later step, runs it again when a step that still
+ * has to run uses it.
+ */
+export interface NodeObservation {
+  /**
+   * What the run's history keeps of the output, without image bytes and
+   * short-lived credentials. Later steps of the running run get all of it.
+   */
+  record: (output: unknown) => unknown
+}
+
 export interface NodeExecutorRegistration {
   kind: WorkflowNodeKind
   typeVersion: number
@@ -42,6 +56,7 @@ export interface NodeExecutorRegistration {
   retryable?: boolean
   /** Maximum runtime in ms; the orchestrator aborts after. Default uses workflow setting. */
   timeoutMs?: number
+  observes?: NodeObservation
   /**
    * Owning plugin id. Absent for host built-ins (treated as
    * `BUILTIN_PLUGIN_ID`). Set by `ctx.workflow.registerNode` so cross-plugin

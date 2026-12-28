@@ -148,6 +148,27 @@ describe("workflow overflow queue & run receipts (Gap 3)", () => {
     expect((await getDb().workflowRuns.get("run_q2"))?.queuedAt).toBeUndefined()
   })
 
+  it("reads the waiting runs, which carry their workflow, once per promotion", async () => {
+    const workflow = makeWorkflow(1, 10)
+    const db = getDb()
+    await db.workflowRuns.bulkPut(
+      Array.from({ length: 5 }, (_, i) =>
+        makeRun(`r${i}`, workflow, { status: "pending", queuedAt: i + 1 })
+      )
+    )
+    let read = 0
+    const count = (row: WorkflowRunRow) => ((read += 1), row)
+    db.workflowRuns.hook("reading", count)
+    try {
+      expect((await promoteNextQueuedRun(workflow.id))?.id).toBe("r0")
+      expect(read).toBe(5)
+      // The slot is taken: the next one waits.
+      expect(await promoteNextQueuedRun(workflow.id)).toBeUndefined()
+    } finally {
+      db.workflowRuns.hook("reading").unsubscribe(count)
+    }
+  })
+
   it("looks again when a slot opens while a drain is already running", async () => {
     const wf = makeWorkflow(1, 5)
     await getDb().workflowRuns.bulkPut([

@@ -22,6 +22,7 @@ import { retiredNodeKind } from "@/lib/workflow/nodes/retired-kinds"
 import { resolveDeep, type ExpressionScope } from "./expression"
 import { IdempotencyCache } from "./idempotency"
 import type { RunLogger, StepEventMeta } from "./event-log"
+import { recordedOutput } from "./observations"
 import { describeStepError, recordStepInputs } from "./step-event-payload"
 import type { SecretResolver } from "./secret-resolver"
 import { createStreamSink } from "./stream-sink"
@@ -315,7 +316,7 @@ export async function resultWithoutRunning(
   cache.set(cacheKey, output, routing)
   const stepKey = cache.keyFor(cacheKey)
   await recordCompletion(node, () =>
-    logger.stepCompleted(node.id, output, meta, {
+    logger.stepCompleted(node.id, recordedOutput(node, output), meta, {
       ...routing,
       ...(stepKey !== node.id ? { cacheKey: stepKey } : {}),
     })
@@ -539,7 +540,7 @@ export async function runStep(input: RunStepInput): Promise<StepExecution> {
           ),
           // The decision is written WITH the output: a resume that replays this
           // step must route exactly as this execution did.
-          logger.stepCompleted(node.id, result.output, executionMeta, {
+          logger.stepCompleted(node.id, recordedOutput(node, result.output), executionMeta, {
             // Work put off is recorded under a key no later pass looks up.
             ...(result.putOff ? { cacheKey: `${stepKey}#put-off` } : replayKey),
             ...(result.decision !== undefined ? { decision: result.decision } : {}),

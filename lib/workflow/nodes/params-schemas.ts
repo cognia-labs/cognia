@@ -1359,6 +1359,8 @@ const DesktopEventKind = z.enum([
 const DesktopEventTriggerParams = z.object({
   kinds: z.array(DesktopEventKind).optional(),
   scope: DesktopElementRef.optional(),
+  /** What the picked control was called, for the person editing the trigger. */
+  scopeLabel: optionalString,
   /** Minimum ms between two events this trigger node hands on. Default 2000, 0 is none. */
   cooldownMs: numberRange(0).optional(),
 })
@@ -2271,11 +2273,17 @@ export const PARAMS_SCHEMAS = {
   "action.browser.fillForm": z.object({
     fields: z
       .array(
-        z.object({
-          ref: requiredString("required"),
-          value: optionalString,
-          credentialRef: optionalString,
-        })
+        z
+          .object({
+            ref: requiredString("required"),
+            value: optionalString,
+            credentialRef: optionalString,
+          })
+          // An empty value clears the field, a missing one is a mistake.
+          .refine((field) => field.value !== undefined || field.credentialRef, {
+            message: "required",
+            path: ["value"],
+          })
       )
       .min(1, "required"),
   }),

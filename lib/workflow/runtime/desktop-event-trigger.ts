@@ -28,15 +28,25 @@
  *     moment after, never starts that workflow (`event-cause.ts`). Everything
  *     else is the shared fan-out's: a cooldown per node, then the admission.
  *
- * Best-effort and never throws into the provider — a bridge failure only
- * means desktop-event workflows don't fire (logged once).
+ * Best-effort and never throws into the provider. A filter the backend turns
+ * down is recorded on its trigger nodes (`trigger-registration-health.ts`),
+ * where the inspector shows it, and tried again after a growing delay unless it
+ * can never work on this computer.
  */
 
 import Dexie, { type Subscription } from "dexie"
 
 import { getDb } from "@/lib/db/schema"
 import { loadPort } from "@/lib/modules/ports"
-import { elementRef, type EventFilter, type EventKind } from "@/lib/automation/types"
+import {
+  automationErrorMessage,
+  elementRef,
+  elementRefValue,
+  parseAutomationError,
+  type EventFilter,
+  type EventKind,
+} from "@/lib/automation/types"
+import { isElementLocator } from "@/lib/automation/element-locator"
 import { loggers } from "@cognia/logging"
 import { DESKTOP_SUBJECT, workflowsActingOn } from "./event-cause"
 import {
@@ -47,6 +57,7 @@ import {
   type TriggerFanOutState,
 } from "./trigger-fan-out"
 import { pausedTriggerIdsOf } from "./trigger-pauses"
+import { recordTriggerRegistration } from "./trigger-registration-health"
 import {
   listSubscribedTriggers,
   onTriggerSubscriptionsChange,
@@ -54,6 +65,19 @@ import {
 } from "./trigger-subscriptions"
 
 const log = loggers.scheduler
+
+/** Waits before a refused filter is tried again; the last one repeats. */
+export const SUBSCRIBE_RETRY_DELAYS_MS = [1_000, 5_000, 30_000, 300_000] as const
+
+/**
+ * Refusals that say the filter itself cannot work here: only a new one can. A
+ * control that is not there is none of them, its application may not be open.
+ */
+const LASTING_REFUSALS: ReadonlySet<string> = new Set(["UNSUPPORTED_PLATFORM"])
+
+/** The number of a control in a host that has ended means nothing, or another control. */
+const SCOPE_NOT_STORED =
+  "the chosen control was saved in a form that cannot be found again; choose it once more"
 
 export interface DesktopEventTriggerDeps {
   /** Subscribe the backend watcher; resolves the subscription id. */
@@ -80,7 +104,7 @@ export interface DesktopUiaEvent {
 
 interface BackendSubscription {
   id: number
-  triggerKeys: Set<string>
+  triggers: Map<string, SubscribedTrigger>
   /** Events from this subscription are handed to the Bots. */
   bots: boolean
 }
@@ -100,7 +124,12 @@ interface RunnerState {
   uiaUnlisten?: (() => void) | null
   backendSubs: Map<string, BackendSubscription>
   subscriptionsById: Map<number, BackendSubscription>
+  /** The trigger nodes whose health was last reported, by `triggerKey`. */
+  reported: Map<string, SubscribedTrigger>
   reconcileChain: Promise<void>
+  /** Attempts in a row that left a filter unsubscribed, and the next one's timer. */
+  failedAttempts: number
+  retryTimer?: ReturnType<typeof setTimeout>
   deps: Required<Omit<DesktopEventTriggerDeps, "now">>
   active: boolean
 }
@@ -131,7 +160,7 @@ const ALL_EVENT_KINDS: EventKind[] = [...DEFAULT_EVENT_KINDS, "text-selection-ch
 
 interface DesiredBackendSubscription {
   filter: EventFilter
-  triggerKeys: Set<string>
+  triggers: Map<string, SubscribedTrigger>
   bots: boolean
 }
 
@@ -161,11 +190,11 @@ function desiredSubscriptions(
     const key = JSON.stringify({ kinds, scope: scopeValue ?? null })
     const existing = desired.get(key)
     if (existing) {
-      existing.triggerKeys.add(triggerKey(trigger))
+      existing.triggers.set(triggerKey(trigger), trigger)
     } else {
       desired.set(key, {
         filter: { kinds, ...(scopeValue ? { scope: elementRef(scopeValue) } : {}) },
-        triggerKeys: new Set([triggerKey(trigger)]),
+        triggers: new Map([[triggerKey(trigger), trigger]]),
         bots: false,
       })
     }
@@ -175,14 +204,53 @@ function desiredSubscriptions(
     const key = JSON.stringify({ kinds, scope: null })
     const shared = desired.get(key)
     if (shared) shared.bots = true
-    else desired.set(key, { filter: { kinds }, triggerKeys: new Set(), bots: true })
+    else desired.set(key, { filter: { kinds }, triggers: new Map(), bots: true })
   }
   return desired
 }
 
+/** Tell each trigger node of a group whether the backend listens for it. */
+function recordGroup(s: RunnerState, group: DesiredBackendSubscription, error?: string): void {
+  for (const [key, trigger] of group.triggers) {
+    const { workflowId, nodeId } = trigger
+    s.reported.set(key, trigger)
+    recordTriggerRegistration({
+      workflowId,
+      triggerId: nodeId,
+      ...(error === undefined ? { status: "registered" } : { status: "failed", error }),
+    })
+  }
+}
+
+/** Take back what was said of the trigger nodes nothing listens for any more. */
+function recordStopped(s: RunnerState, stopped: (key: string) => boolean): void {
+  for (const [key, { workflowId, nodeId }] of [...s.reported]) {
+    if (!stopped(key)) continue
+    s.reported.delete(key)
+    recordTriggerRegistration({ workflowId, triggerId: nodeId, status: "unregistered" })
+  }
+}
+
+function describeRefusal(error: unknown): { message: string; lasting: boolean } {
+  const known = parseAutomationError(error)
+  if (known) {
+    return { message: automationErrorMessage(known), lasting: LASTING_REFUSALS.has(known.code) }
+  }
+  return { message: error instanceof Error ? error.message : String(error), lasting: false }
+}
+
 async function reconcileNow(s: RunnerState): Promise<void> {
   if (!s.active || state !== s) return
+  clearTimeout(s.retryTimer)
+  s.retryTimer = undefined
   const desired = desiredSubscriptions(s.triggers, s.botKinds)
+  let tryAgain = false
+  const refused = (group: DesiredBackendSubscription, error: unknown) => {
+    const { message, lasting } = describeRefusal(error)
+    if (!lasting) tryAgain = true
+    recordGroup(s, group, message)
+    log.warn?.("desktop-event-trigger: subscribe failed", { filter: group.filter, error: message })
+  }
 
   for (const [key, current] of [...s.backendSubs]) {
     if (desired.has(key)) continue
@@ -190,23 +258,37 @@ async function reconcileNow(s: RunnerState): Promise<void> {
     s.subscriptionsById.delete(current.id)
     await s.deps.unsubscribe(current.id).catch(() => undefined)
   }
+  const wantedKeys = new Set(s.triggers.map(triggerKey))
+  recordStopped(s, (key) => !wantedKeys.has(key))
 
   if (desired.size > 0 && !s.uiaUnlisten) {
-    const unlisten = await s.deps.listen((payload) => void onUiaEvent(payload))
-    // Disposed (or replaced) while the listener was being attached: a listener
-    // kept now would feed every later event to the next runner a second time.
-    if (!s.active || state !== s) {
-      unlisten()
-      return
+    try {
+      const unlisten = await s.deps.listen((payload) => void onUiaEvent(payload))
+      // Disposed (or replaced) while the listener was being attached: a listener
+      // kept now would feed every later event to the next runner a second time.
+      if (!s.active || state !== s) {
+        unlisten()
+        return
+      }
+      s.uiaUnlisten = unlisten
+    } catch (error) {
+      // Nothing would arrive: what is subscribed already is subscribed in vain.
+      for (const group of desired.values()) refused(group, error)
+      desired.clear()
     }
-    s.uiaUnlisten = unlisten
   }
 
   for (const [key, wanted] of desired) {
     const current = s.backendSubs.get(key)
     if (current) {
-      current.triggerKeys = wanted.triggerKeys
+      current.triggers = wanted.triggers
       current.bots = wanted.bots
+      recordGroup(s, wanted)
+      continue
+    }
+    const { scope } = wanted.filter
+    if (scope !== undefined && !isElementLocator(elementRefValue(scope))) {
+      recordGroup(s, wanted, SCOPE_NOT_STORED)
       continue
     }
     try {
@@ -215,17 +297,17 @@ async function reconcileNow(s: RunnerState): Promise<void> {
         await s.deps.unsubscribe(id).catch(() => undefined)
         return
       }
-      const registered = { id, triggerKeys: wanted.triggerKeys, bots: wanted.bots }
+      const registered = { id, triggers: wanted.triggers, bots: wanted.bots }
       s.backendSubs.set(key, registered)
       s.subscriptionsById.set(id, registered)
+      recordGroup(s, wanted)
       log.info?.("desktop-event-trigger: backend subscription active", {
         id,
         filter: wanted.filter,
       })
-    } catch (err) {
-      log.warn?.("desktop-event-trigger: subscribe failed", {
-        error: err instanceof Error ? err.message : String(err),
-      })
+    } catch (error) {
+      if (!s.active || state !== s) return
+      refused(wanted, error)
     }
   }
 
@@ -233,6 +315,15 @@ async function reconcileNow(s: RunnerState): Promise<void> {
     s.uiaUnlisten()
     s.uiaUnlisten = null
   }
+
+  if (!tryAgain) {
+    s.failedAttempts = 0
+    return
+  }
+  const delay =
+    SUBSCRIBE_RETRY_DELAYS_MS[Math.min(s.failedAttempts, SUBSCRIBE_RETRY_DELAYS_MS.length - 1)]
+  s.failedAttempts += 1
+  s.retryTimer = setTimeout(() => queueReconcile(s), delay)
 }
 
 function queueReconcile(s: RunnerState): void {
@@ -323,7 +414,7 @@ async function onUiaEvent(payload: DesktopUiaEvent): Promise<void> {
       match: { desktopEventKind: payload.kind },
       accepts: (target) =>
         routed
-          ? routed.triggerKeys.has(triggerKey(target))
+          ? routed.triggers.has(triggerKey(target))
           : // Untagged events have no subscription id to isolate opt-in listeners.
             payload.kind !== "text-selection-changed" ||
             (Array.isArray(target.params.kinds) && target.params.kinds.includes(payload.kind)),
@@ -357,7 +448,9 @@ export function initDesktopEventTrigger(deps: DesktopEventTriggerDeps = {}): voi
     fanOut: createFanOutState(deps.now ?? Date.now),
     backendSubs: new Map(),
     subscriptionsById: new Map(),
+    reported: new Map(),
     reconcileChain: Promise.resolve(),
+    failedAttempts: 0,
     botKinds: [],
     triggers: [],
     active: true,
@@ -394,6 +487,8 @@ export function disposeDesktopEventTrigger(): void {
   if (!s) return
   s.active = false
   state = null
+  clearTimeout(s.retryTimer)
+  s.retryTimer = undefined
   disposeFanOut(s.fanOut)
   s.stopIndexWatch?.()
   s.stopIndexWatch = undefined
@@ -408,6 +503,7 @@ export function disposeDesktopEventTrigger(): void {
   }
   s.backendSubs.clear()
   s.subscriptionsById.clear()
+  recordStopped(s, () => true)
 }
 
 /** Test-only — drive one event through the runner without a Tauri bridge. */

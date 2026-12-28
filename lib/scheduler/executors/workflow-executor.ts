@@ -147,10 +147,12 @@ export async function executeWorkflowTask(
     { executeDeployedWorkflow, WorkflowAdmissionError },
     { scheduledOccurrenceIdempotencyKey },
     { isRunSettled, waitForRunEnd },
+    { workflowTaskReadiness },
   ] = await Promise.all([
     import("@/lib/workflow/runtime/execution-authority"),
     import("@/lib/workflow/runtime/trigger-idempotency"),
     import("@/lib/workflow/runtime/await-run"),
+    import("@/lib/workflow/runtime/local-host-ref"),
   ])
 
   const startedAt = execution.startedAt.getTime()
@@ -177,6 +179,13 @@ export async function executeWorkflowTask(
   try {
     let ended: ExecuteDeployedWorkflowResult["result"] | undefined
     if (!runId) {
+      const readiness = await workflowTaskReadiness(payload.workflowId, payload.environment)
+      if (readiness === "pinned-elsewhere") {
+        throw new WorkflowAdmissionError(
+          "workflow-pinned-elsewhere",
+          "The workflow is set to run on another Host. Schedule it there, or give it a schedule trigger of its own."
+        )
+      }
       const admitting = executeDeployedWorkflow({
         workflowId: payload.workflowId,
         environment: payload.environment,

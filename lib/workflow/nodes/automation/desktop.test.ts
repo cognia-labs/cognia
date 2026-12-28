@@ -108,6 +108,36 @@ describe("canonical desktop workflow executors", () => {
     expect(result.output).toBe(state)
   })
 
+  it("keeps the frame's size but neither its bytes nor the turn token in history", () => {
+    const observes = getExecutor("action.desktop.getAppState", 1)!.observes!
+    const tree = { nodes: [{ id: "n1" }] }
+    const state = {
+      sessionId: "s",
+      revision: 1,
+      turnToken: "turn-1",
+      tree,
+      screenshot: { bytes: "aGk=", width: 10, height: 5, capturedAt: 1, format: "png" },
+    }
+    expect(observes.record(state)).toEqual({
+      sessionId: "s",
+      revision: 1,
+      tree,
+      screenshot: { bytes: "", width: 10, height: 5, capturedAt: 1, format: "png" },
+    })
+    expect(observes.record({ ...state, screenshot: null })).toMatchObject({ screenshot: null })
+  })
+
+  it.each([
+    ["listApps", true],
+    ["getAppState", true],
+    ["queryElements", true],
+    ["expandElement", true],
+    ["performAction", false],
+  ])("%s is an observation a resumed run repeats: %s", (name, observed) => {
+    const registration = getExecutor(`action.desktop.${name}` as never, 1)!
+    expect(Boolean(registration.observes)).toBe(observed)
+  })
+
   it("honors an explicit session id for state reads", async () => {
     mocks.getAppState.mockResolvedValueOnce({})
 
@@ -186,7 +216,8 @@ describe("canonical desktop workflow executors", () => {
       strategy: "semantic",
     }
     const actionResult = {
-      status: "delivered",
+      status: "unknown",
+      delivery: { disposition: "deliveredUnverified" },
       beforeRevision: 2,
       afterRevision: 3,
     }
@@ -196,14 +227,29 @@ describe("canonical desktop workflow executors", () => {
       return actionResult as never
     })
 
-    const result = await getExecutor("action.desktop.performAction", 1)!.execute(
-      makeCtx({ request })
-    )
+    const ctx = makeCtx({ request })
+    const result = await getExecutor("action.desktop.performAction", 1)!.execute(ctx)
 
-    expect(mocks.performAction).toHaveBeenCalledWith(request, callContext)
-    expect(result.output).toBe(actionResult)
+    // The step's own signal goes along: stopping the step stops the action.
+    expect(mocks.performAction).toHaveBeenCalledWith(request, callContext, ctx.signal)
+    expect(result.output).toEqual({ ...actionResult, outcome: "sent" })
     // The desktop trigger learns whose doing the resulting events are.
     expect(actors).toEqual(["w1"])
+  })
+
+  it.each([
+    ["refused", "notDelivered", "desktop_action_not_sent"],
+    ["notDelivered", "notDelivered", "desktop_action_not_sent"],
+    ["unknown", "deliveryUncertain", "desktop_action_uncertain"],
+  ])("fails the step on %s with %s, once", async (status, disposition, code) => {
+    mocks.performAction.mockResolvedValue({ status, delivery: { disposition } })
+
+    await expect(
+      getExecutor("action.desktop.performAction", 1)!.execute(
+        makeCtx({ request: { action: { kind: "click" } } })
+      )
+    ).rejects.toMatchObject({ code, retryable: false })
+    expect(mocks.performAction).toHaveBeenCalledTimes(1)
   })
 })
 

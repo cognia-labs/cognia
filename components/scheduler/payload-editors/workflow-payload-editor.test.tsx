@@ -3,26 +3,36 @@
  *
  * Component tests for the `workflow` structured payload editor. The workflow
  * list is injected through `loadWorkflows` so no Dexie is touched;
- * `useLiveQuery` is stubbed to run the loader once. Converters are covered in
+ * `useLiveQuery` is stubbed to run each query once. Converters are covered in
  * `workflow-im-push-editors.test.tsx`.
  */
 
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import { useState } from "react"
 import { WorkflowPayloadEditor } from "./workflow-payload-editor"
 import { EMPTY_WORKFLOW_DRAFT, type WorkflowDraft } from "./types"
 
-const liveQueryState: { rows: unknown } = { rows: undefined }
-jest.mock("dexie-react-hooks", () => ({
-  useLiveQuery: (loader: () => Promise<unknown>) => {
-    // Resolve synchronously-ish for tests: kick the loader and expose the
-    // last resolved value through module state.
-    void Promise.resolve(loader()).then((rows) => {
-      liveQueryState.rows = rows
-    })
-    return liveQueryState.rows
-  },
+jest.mock("dexie-react-hooks", () => {
+  const { useEffect, useState } = jest.requireActual<typeof import("react")>("react")
+  return {
+    useLiveQuery: (query: () => Promise<unknown>, deps: unknown[]) => {
+      const [value, setValue] = useState<unknown>()
+      useEffect(() => {
+        let current = true
+        void query().then((next) => current && setValue(next))
+        return () => {
+          current = false
+        }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+      }, deps)
+      return value
+    },
+  }
+})
+const readinessMock = jest.fn(async (_id: string, _environment?: string) => "ready")
+jest.mock("@/lib/workflow/runtime/local-host-ref", () => ({
+  workflowTaskReadiness: (id: string, environment?: string) => readinessMock(id, environment),
 }))
 jest.mock("@/lib/db/schema", () => ({
   getDb: () => ({
@@ -83,9 +93,7 @@ function wrap(ui: React.ReactNode) {
   )
 }
 
-beforeEach(() => {
-  liveQueryState.rows = undefined
-})
+beforeEach(() => readinessMock.mockReset().mockResolvedValue("ready"))
 
 describe("WorkflowPayloadEditor", () => {
   it("lists workflows from the loader and accepts a pasted id with a hint", async () => {
@@ -100,7 +108,7 @@ describe("WorkflowPayloadEditor", () => {
       )
     }
     render(wrap(<Host />))
-    await waitFor(() => expect(liveQueryState.rows).toBeDefined())
+    await act(async () => {})
     const idInput = screen.getByTestId(
       "workflow-payload-editor-workflow-id-input"
     ) as HTMLInputElement
@@ -125,11 +133,11 @@ describe("WorkflowPayloadEditor", () => {
     ).toBe("key")
   })
 
-  it("renders field errors and the default Dexie loader", async () => {
+  it("renders field errors and lists the workflows of this device", async () => {
     render(
       wrap(
         <WorkflowPayloadEditor
-          draft={{ ...EMPTY_WORKFLOW_DRAFT, inputsJson: "{" }}
+          draft={{ ...EMPTY_WORKFLOW_DRAFT, workflowId: "wf-db", inputsJson: "{" }}
           onDraftChange={() => {}}
           errors={{ workflowId: "workflowIdRequired", inputsJson: "inputsInvalidJson" }}
         />
@@ -137,6 +145,46 @@ describe("WorkflowPayloadEditor", () => {
     )
     expect(screen.getByText(/Workflow is required/)).toBeInTheDocument()
     expect(screen.getByText(/Inputs must be valid JSON/)).toBeInTheDocument()
-    await waitFor(() => expect(liveQueryState.rows).toEqual([{ id: "wf-db", name: "From Dexie" }]))
+    // The local list knows this id, so there is no hint about an unknown one.
+    await act(async () => {})
+    expect(screen.queryByText(/not in the local workflow list/)).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ["not-published", undefined, "not published to production"],
+    ["not-published", "staging", "not published to staging"],
+    ["pinned-elsewhere", undefined, "set to run on another Host"],
+  ])("says that a known workflow is %s (%s)", async (readiness, environment, text) => {
+    readinessMock.mockResolvedValue(readiness)
+    render(
+      wrap(
+        <WorkflowPayloadEditor
+          draft={{
+            ...EMPTY_WORKFLOW_DRAFT,
+            workflowId: "wf-db",
+            environment: environment ?? "",
+          }}
+          onDraftChange={() => {}}
+        />
+      )
+    )
+    expect(await screen.findByRole("status")).toHaveTextContent(text)
+    expect(readinessMock).toHaveBeenLastCalledWith("wf-db", environment)
+  })
+
+  it("does not judge an id that may belong to another Host", async () => {
+    readinessMock.mockResolvedValue("not-published")
+    render(
+      wrap(
+        <WorkflowPayloadEditor
+          draft={{ ...EMPTY_WORKFLOW_DRAFT, workflowId: "wf-remote" }}
+          onDraftChange={() => {}}
+        />
+      )
+    )
+    await act(async () => {})
+    expect(readinessMock).not.toHaveBeenCalled()
+    expect(screen.queryByRole("status")).not.toBeInTheDocument()
+    expect(screen.getByText(/needs an active deployment/)).toBeInTheDocument()
   })
 })

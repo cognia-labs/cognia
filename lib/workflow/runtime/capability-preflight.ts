@@ -21,11 +21,15 @@ import type {
 } from "@cognia/plugin-contract/types/workflow/visual"
 import { detectLocalCapabilities, type CapabilityId } from "@/lib/platform/capabilities"
 import { missingCapabilities, nodeCatalogEntry } from "@/lib/workflow/nodes/catalog"
+import { supportsAppSessions } from "@/lib/automation/app-sessions"
+import { computerUseTargetSchema } from "@/lib/automation/sandbox-target"
 
 export interface CapabilityPreflightFailure {
   nodeId: string
   kind: WorkflowNodeKind
   missing: CapabilityId[]
+  /** Why, when the capability is there but does not cover what this node does. */
+  detail?: string
 }
 
 /** Error-code prefix stamped on the run row; suffix = first missing capability. */
@@ -79,6 +83,49 @@ export function preflightCapabilities(
     if (missing.length > 0) failures.push({ nodeId: node.id, kind: node.type, missing })
   }
   return failures
+}
+
+/**
+ * The first step that would work an application window on a computer whose
+ * desktop backend has no application sessions (Linux). `uia-automation` is a
+ * per-shell baseline, so the check above lets such a step through and the run
+ * would fail halfway. Steps pointed at a sandbox desktop do not depend on it.
+ */
+export async function preflightDesktopSessions(
+  workflow: Pick<VisualWorkflow, "nodes">,
+  opts: Pick<CapabilityPreflightOptions, "restrictToNodeIds" | "seededNodeIds"> = {}
+): Promise<CapabilityPreflightFailure[]> {
+  const restrict = opts.restrictToNodeIds ? new Set(opts.restrictToNodeIds) : undefined
+  const seeded = new Set(opts.seededNodeIds ?? [])
+  const nodes = workflow.nodes.filter(
+    (node) =>
+      worksLocalApplications(node.type, node.data?.params) &&
+      !node.data?.disabled &&
+      (!restrict || restrict.has(node.id)) &&
+      !seeded.has(node.id)
+  )
+  if (nodes.length === 0) return []
+  try {
+    const { desktop } = await import("@/lib/automation/client")
+    if (supportsAppSessions(await desktop.capabilities())) return []
+  } catch {
+    // A probe that fails says nothing about the computer: the step reports it.
+    return []
+  }
+  return nodes.map((node) => ({
+    nodeId: node.id,
+    kind: node.type,
+    missing: ["uia-automation"],
+    detail:
+      "this computer cannot read or operate application windows. Point the step at a sandbox desktop, or run the workflow on Windows or macOS",
+  }))
+}
+
+/** True for a desktop step whose target is this computer, not a sandbox desktop. */
+export function worksLocalApplications(kind: string, params: unknown): boolean {
+  if (!kind.startsWith("action.desktop.")) return false
+  const target = computerUseTargetSchema.safeParse((params as { target?: unknown })?.target)
+  return target.success && typeof target.data !== "object"
 }
 
 /**
@@ -155,6 +202,6 @@ async function probeRemoteBrowserCapability(workspaceId: string): Promise<Capabi
 
 /** One-line human summary used as the run failure message. */
 export function formatPreflightFailures(failures: CapabilityPreflightFailure[]): string {
-  const parts = failures.map((f) => `${f.nodeId} (${f.kind}): ${f.missing.join(", ")}`)
+  const parts = failures.map((f) => `${f.nodeId} (${f.kind}): ${f.detail ?? f.missing.join(", ")}`)
   return `Missing platform capabilities — ${parts.join("; ")}`
 }

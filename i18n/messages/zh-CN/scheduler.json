@@ -775,13 +775,15 @@
       "noWorkflows": "未找到工作流——请先在工作流编辑器中创建。",
       "retryHint": "重试会把整个工作流再运行一遍，步骤已经发送或写入的内容也会重复。不在这里填写次数，工作流任务就不会重试。",
       "triggerId": "触发节点 ID",
-      "triggerIdHelp": "通过该 cron 触发节点进入，而不是手动触发。",
+      "triggerIdHelp": "通过该 cron 触发节点进入，而不是手动触发。暂停该触发节点不会暂停这个任务。",
       "triggerIdPlaceholder": "可选",
       "unknownWorkflowHint": "该 ID 不在本地工作流列表中；它必须存在于运行该任务的宿主上。",
       "workflowId": "工作流",
       "workflowIdManual": "工作流 ID",
       "workflowIdManualPlaceholder": "……或粘贴工作流 ID",
-      "workflowPlaceholder": "选择一个工作流"
+      "workflowPlaceholder": "选择一个工作流",
+      "notPublished": "这个工作流还没有在本机发布到 {environment} 环境，发布之前每次运行都会被拒绝。",
+      "pinnedElsewhere": "这个工作流设置为在另一台 Host 上运行，本机的任务无法运行它。请在那台 Host 上创建任务，或给工作流添加自己的定时触发器。"
     },
     "characterMissing": "角色 {id}（已不存在）",
     "backgroundCommand": {

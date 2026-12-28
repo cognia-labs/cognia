@@ -116,6 +116,11 @@ export class StepMemoCache {
     this.cache.set(stepId, { output, ...(kept ? { routing: kept } : {}), order: this.nextOrder++ })
   }
 
+  /** Drop one result, so that the step runs again. */
+  forget(stepId: string): void {
+    this.cache.delete(stepId)
+  }
+
   clear(): void {
     this.cache.clear()
     this.nextOrder = 0

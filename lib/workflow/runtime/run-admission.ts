@@ -81,10 +81,13 @@ export async function listUnfinishedWorkflowRuns(): Promise<WorkflowRunRow[]> {
 /**
  * Count slot-holding active runs and queued pending runs for one workflow via
  * the `[workflowId+status]` compound index (R02-07). Finished history rows are
- * never read.
+ * never read. A caller that has read the pending rows in this transaction hands
+ * them in: each one carries its workflow's snapshot, so reading them is what
+ * counting costs.
  */
 export async function countWorkflowRunCapacity(
-  workflowId: string
+  workflowId: string,
+  pending?: readonly WorkflowRunRow[]
 ): Promise<{ active: number; queued: number }> {
   const table = getDb().workflowRuns
   const [slotCounts, pendingRows] = await Promise.all([
@@ -93,7 +96,7 @@ export async function countWorkflowRunCapacity(
         table.where("[workflowId+status]").equals([workflowId, status]).count()
       )
     ),
-    table.where("[workflowId+status]").equals([workflowId, "pending"]).toArray(),
+    pending ?? table.where("[workflowId+status]").equals([workflowId, "pending"]).toArray(),
   ])
   let activePending = 0
   let queued = 0

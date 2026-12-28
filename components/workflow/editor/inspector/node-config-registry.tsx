@@ -11,8 +11,6 @@
 
 import { memo, useMemo, type ComponentType } from "react"
 import { useTranslations } from "next-intl"
-import { ComputerUseTargetPicker } from "@/components/chat/composer/computer-use-target-picker"
-import { computerUseTargetSchema } from "@/lib/automation/sandbox-target"
 import type { WorkflowNodeKind } from "@cognia/plugin-contract/types/workflow/visual"
 import type { NodeCatalogEntry } from "@/lib/workflow/nodes/catalog"
 import { nodeSchemaMessages } from "@/lib/workflow/i18n/node-translate"
@@ -88,6 +86,11 @@ import {
   ConnectorWaitReplyConfig,
   CronConfig,
   DesktopEventTriggerConfig,
+  DesktopExpandElementConfig,
+  DesktopGetAppStateConfig,
+  DesktopListAppsConfig,
+  DesktopPerformActionConfig,
+  DesktopQueryElementsConfig,
   GenericJsonConfig,
   GoalAnalyticsConfig,
   GoalCompletedTriggerConfig,
@@ -191,26 +194,6 @@ interface NodeConfigProps {
 }
 
 export type NodeConfigComponent = ComponentType<NodeConfigProps>
-
-const DesktopConfig: NodeConfigComponent = ({ params, onChange }) => {
-  const target = computerUseTargetSchema.safeParse(params.target)
-  return (
-    <GenericJsonConfig
-      params={params}
-      onChange={onChange}
-      renderHeader={(invalid) =>
-        target.success && (
-          <ComputerUseTargetPicker
-            workflow
-            disabled={invalid}
-            value={target.data}
-            onChange={(next) => onChange({ ...params, target: next })}
-          />
-        )
-      }
-    />
-  )
-}
 
 const REGISTRY: Partial<Record<WorkflowNodeKind, NodeConfigComponent>> = {
   // Triggers
@@ -336,11 +319,11 @@ const REGISTRY: Partial<Record<WorkflowNodeKind, NodeConfigComponent>> = {
   // Actions: revision-bound desktop UI automation. These intentionally use the
   // canonical JSON envelope instead of maintaining a second set of form-only
   // coordinate and action types.
-  "action.desktop.listApps": DesktopConfig,
-  "action.desktop.getAppState": DesktopConfig,
-  "action.desktop.queryElements": DesktopConfig,
-  "action.desktop.expandElement": DesktopConfig,
-  "action.desktop.performAction": DesktopConfig,
+  "action.desktop.listApps": DesktopListAppsConfig,
+  "action.desktop.getAppState": DesktopGetAppStateConfig,
+  "action.desktop.queryElements": DesktopQueryElementsConfig,
+  "action.desktop.expandElement": DesktopExpandElementConfig,
+  "action.desktop.performAction": DesktopPerformActionConfig,
   // Actions: system (Wave 3 — integrated terminal)
   "action.system.terminal": SystemTerminalConfig,
   "action.terminal.session.open": TerminalSessionOpenConfig,

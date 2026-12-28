@@ -86,18 +86,20 @@ export function reachableFrom(
 
 /**
  * The top-level steps a run of the whole graph can reach: what its triggers
- * lead to. A graph without a trigger is only run by hand and starts at every
- * step nothing leads to, except `flow.catch`, which the failure phase starts.
+ * lead to, or only the ones `starts` accepts. A graph without a trigger is only
+ * run by hand and starts at every step nothing leads to, except `flow.catch`,
+ * which the failure phase starts.
  */
 export function stepsOfFullRun(
   workflow: Pick<VisualWorkflow, "nodes" | "edges">,
-  scope: GraphScope<ScopeNode> = createGraphScope(workflow.nodes)
+  scope: GraphScope<ScopeNode> = createGraphScope(workflow.nodes),
+  starts: (trigger: ScopeNode) => boolean = () => true
 ): Set<string> {
   const triggers = scope.topLevel.filter((node) => node.type.startsWith("trigger."))
   const entered = new Set(workflow.edges.map((edge) => edge.target))
   const roots =
     triggers.length > 0
-      ? triggers
+      ? triggers.filter(starts)
       : scope.topLevel.filter((node) => !entered.has(node.id) && node.type !== "flow.catch")
   return reachableFrom(
     roots.map((node) => node.id),

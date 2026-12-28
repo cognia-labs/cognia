@@ -17,6 +17,11 @@ jest.mock("@/lib/workflow/runtime/execution-authority", () => {
   }
 })
 
+const readinessMock = jest.fn(async (..._args: unknown[]) => "ready")
+jest.mock("@/lib/workflow/runtime/local-host-ref", () => ({
+  workflowTaskReadiness: (...args: unknown[]) => readinessMock(...args),
+}))
+
 const cancelWorkflowRunMock = jest.fn(async (..._args: unknown[]) => undefined)
 jest.mock("@/lib/workflow/runtime/cancel-run", () => ({
   cancelWorkflowRun: (...args: unknown[]) => cancelWorkflowRunMock(...args),
@@ -144,6 +149,22 @@ describe("executeWorkflowTask", () => {
       controller.signal
     )
     expect(r).toEqual({ success: false, error: "Workflow task aborted before start" })
+  })
+
+  it("refuses a workflow that is pinned to another Host, and does not try again", async () => {
+    readinessMock.mockResolvedValueOnce("pinned-elsewhere")
+    const result = await executeWorkflowTask(
+      makeTask({ workflowId: "wf1", environment: "staging" }),
+      makeExecution(),
+      new AbortController().signal
+    )
+    expect(readinessMock).toHaveBeenCalledWith("wf1", "staging")
+    expect(result).toMatchObject({
+      success: false,
+      retryable: false,
+      output: { admissionCode: "workflow-pinned-elsewhere" },
+    })
+    expect(executeDeployedWorkflowMock).not.toHaveBeenCalled()
   })
 
   it("admits the run through executeDeployedWorkflow with schedule provenance", async () => {

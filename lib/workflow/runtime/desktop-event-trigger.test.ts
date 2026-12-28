@@ -45,7 +45,9 @@ import {
   disposeDesktopEventTrigger,
   _injectUiaEventForTest,
   botEventKinds,
+  SUBSCRIBE_RETRY_DELAYS_MS,
 } from "./desktop-event-trigger"
+import { triggerRegistrationOf } from "./trigger-registration-health"
 import { __resetPortsForTesting, __setPortForTesting } from "@/lib/modules/ports"
 import type { BotDispatchPort } from "@/types/modules/ports/bot-dispatch"
 import { _resetEventCausesForTest, DESKTOP_SUBJECT, whileActingOn } from "./event-cause"
@@ -164,6 +166,149 @@ describe("initDesktopEventTrigger", () => {
   })
 })
 
+describe("a filter the backend refuses", () => {
+  const refusal = (code: string) => JSON.stringify({ code, message: "busy" })
+  const health = () => triggerRegistrationOf("wf1", "wf1-n1")
+
+  /** The retries waiting for their delay. Every other timer runs as usual. */
+  let waiting: { ms: number; run: () => void }[] = []
+  beforeEach(() => {
+    waiting = []
+    const realSetTimeout = globalThis.setTimeout
+    jest.spyOn(globalThis, "setTimeout").mockImplementation(((
+      run: () => void,
+      ms: number,
+      ...args: never[]
+    ) => {
+      if (!(SUBSCRIBE_RETRY_DELAYS_MS as readonly number[]).includes(ms))
+        return realSetTimeout(run, ms, ...args)
+      waiting.push({ ms, run })
+      return undefined
+    }) as unknown as typeof setTimeout)
+  })
+  afterEach(() => jest.restoreAllMocks())
+  const retry = async () => {
+    waiting.pop()!.run()
+    await flush()
+  }
+
+  it("is tried again after growing waits, and shown until it works", async () => {
+    publish(wf("wf1", { kinds: ["focus-changed"] }))
+    const deps = makeDeps()
+    deps.subscribe.mockRejectedValueOnce(refusal("BACKEND_ERROR"))
+    deps.subscribe.mockRejectedValueOnce(new Error("gone"))
+    initDesktopEventTrigger(deps)
+    await flush()
+    expect(health()).toMatchObject({ status: "failed", error: "Backend error: busy" })
+    expect(waiting.map(({ ms }) => ms)).toEqual([SUBSCRIBE_RETRY_DELAYS_MS[0]])
+
+    await retry()
+    expect(health()).toMatchObject({ status: "failed", error: "gone" })
+    expect(waiting.map(({ ms }) => ms)).toEqual([SUBSCRIBE_RETRY_DELAYS_MS[1]])
+
+    await retry()
+    expect(deps.subscribe).toHaveBeenCalledTimes(3)
+    expect(health()).toMatchObject({ status: "registered" })
+    expect(waiting).toEqual([])
+  })
+
+  it("is left alone where this computer has no such events", async () => {
+    publish(wf("wf1", {}))
+    const deps = makeDeps()
+    deps.subscribe.mockRejectedValue(refusal("UNSUPPORTED_PLATFORM") as never)
+    initDesktopEventTrigger(deps)
+    await flush()
+    expect(deps.subscribe).toHaveBeenCalledTimes(1)
+    expect(health()).toMatchObject({ status: "failed" })
+    expect(waiting).toEqual([])
+  })
+
+  it("waits for the picked control whose application is not open yet", async () => {
+    publish(wf("wf1", { scope: "ael1:save" }))
+    const deps = makeDeps()
+    deps.subscribe.mockRejectedValueOnce(refusal("STALE_ELEMENT") as never)
+    initDesktopEventTrigger(deps)
+    await flush()
+    expect(health()).toMatchObject({ status: "failed" })
+    await retry()
+    expect(deps.subscribe).toHaveBeenLastCalledWith(expect.objectContaining({ scope: "ael1:save" }))
+    expect(health()).toMatchObject({ status: "registered" })
+  })
+
+  it("never watches a control saved by its number in a host that has ended", async () => {
+    publish(wf("wf1", { scope: "42" }))
+    const deps = makeDeps()
+    initDesktopEventTrigger(deps)
+    await flush()
+    expect(deps.subscribe).not.toHaveBeenCalled()
+    expect(health()).toMatchObject({
+      status: "failed",
+      error: expect.stringContaining("choose it once more"),
+    })
+    expect(waiting).toEqual([])
+
+    publish(wf("wf1", { scope: "ael1:save" }))
+    await flush()
+    expect(health()).toMatchObject({ status: "registered" })
+  })
+
+  it("does not keep the scope it replaced", async () => {
+    publish(wf("wf1", { kinds: ["focus-changed"], scope: "ael1:a" }))
+    const deps = makeDeps()
+    initDesktopEventTrigger(deps)
+    await flush()
+    deps.subscribe.mockRejectedValueOnce(refusal("BACKEND_ERROR"))
+    publish(wf("wf1", { kinds: ["focus-changed"], scope: "ael1:b" }))
+    await flush()
+    expect(deps.unsubscribe).toHaveBeenCalledWith(7)
+    await _injectUiaEventForTest({ subscriptionId: 7, kind: "focus-changed", at: 5 })
+    expect(dispatchTriggerMock).not.toHaveBeenCalled()
+  })
+
+  it("attaches the event listener again when that failed", async () => {
+    publish(wf("wf1", {}))
+    const deps = makeDeps()
+    deps.listen.mockRejectedValueOnce(new Error("no channel"))
+    initDesktopEventTrigger(deps)
+    await flush()
+    expect(deps.subscribe).not.toHaveBeenCalled()
+    expect(health()).toMatchObject({ status: "failed", error: "no channel" })
+    await retry()
+    expect(deps.listen).toHaveBeenCalledTimes(2)
+    expect(health()).toMatchObject({ status: "registered" })
+  })
+
+  it("stops trying once disposed, and says nothing listens", async () => {
+    publish(wf("wf1", {}))
+    const deps = makeDeps()
+    deps.subscribe.mockRejectedValue(new Error("gone") as never)
+    initDesktopEventTrigger(deps)
+    await flush()
+    disposeDesktopEventTrigger()
+    await retry()
+    expect(deps.subscribe).toHaveBeenCalledTimes(1)
+    expect(health()).toMatchObject({ status: "unregistered" })
+  })
+})
+
+it("goes straight to the newest filter when many arrive while one is being installed", async () => {
+  publish(wf("wf1", { kinds: ["focus-changed"], scope: "ael1:s0" }))
+  const deps = makeDeps()
+  let install: (id: number) => void = () => {}
+  deps.subscribe.mockReturnValueOnce(new Promise<number>((resolve) => (install = resolve)))
+  initDesktopEventTrigger(deps)
+  await flush()
+  for (let edit = 1; edit <= 30; edit++) {
+    publish(wf("wf1", { kinds: ["focus-changed"], scope: `ael1:s${edit}` }))
+    await flush()
+  }
+  install(6)
+  await flush()
+  expect(deps.subscribe).toHaveBeenCalledTimes(2)
+  expect(deps.subscribe).toHaveBeenLastCalledWith({ kinds: ["focus-changed"], scope: "ael1:s30" })
+  expect(deps.unsubscribe).toHaveBeenCalledTimes(1)
+})
+
 describe("desktop-event fan-out", () => {
   function seedAndInit(params: Record<string, unknown>, deps = makeDeps()) {
     const row = wf("wf1", params)
@@ -217,8 +362,8 @@ describe("desktop-event fan-out", () => {
   })
 
   it("routes a duplicated node id to its own workflow scope", async () => {
-    const original = wf("original", { kinds: ["focus-changed"], scope: "a" })
-    const copy = wf("copy", { kinds: ["focus-changed"], scope: "b" })
+    const original = wf("original", { kinds: ["focus-changed"], scope: "ael1:a" })
+    const copy = wf("copy", { kinds: ["focus-changed"], scope: "ael1:b" })
     copy.nodes[0].id = original.nodes[0].id
     publish(original, copy)
     const deps = makeDeps()
@@ -234,13 +379,13 @@ describe("desktop-event fan-out", () => {
   })
 
   it("routes distinct kind/scope subscriptions back to only their owning trigger nodes", async () => {
-    // `["scope-a"]` is how a scope was persisted while `elementRef()` wrapped
+    // `["ael1:…"]` is how a scope was persisted while `elementRef()` wrapped
     // it in a tuple. Such a node still resolves, and the backend is sent the
     // bare string the Rust `ElementRef(String)` newtype actually deserializes.
-    const focus = wf("wf_focus", { kinds: ["focus-changed"], scope: ["scope-a"] })
+    const focus = wf("wf_focus", { kinds: ["focus-changed"], scope: ["ael1:scope-a"] })
     const structure = wf("wf_structure", {
       kinds: ["structure-changed"],
-      scope: "scope-b",
+      scope: "ael1:scope-b",
       cooldownMs: 0,
     })
     publish(focus, structure)
@@ -254,11 +399,11 @@ describe("desktop-event fan-out", () => {
     expect(deps.subscribe).toHaveBeenCalledTimes(2)
     expect(deps.subscribe).toHaveBeenNthCalledWith(1, {
       kinds: ["focus-changed"],
-      scope: "scope-a",
+      scope: "ael1:scope-a",
     })
     expect(deps.subscribe).toHaveBeenNthCalledWith(2, {
       kinds: ["structure-changed"],
-      scope: "scope-b",
+      scope: "ael1:scope-b",
     })
 
     await _injectUiaEventForTest({
@@ -448,7 +593,7 @@ describe("Bot desktop events", () => {
   })
 
   it("keeps a workflow's scoped events from the Bots", async () => {
-    const row = wf("wf1", { kinds: ["focus-changed"], scope: "scope-a" })
+    const row = wf("wf1", { kinds: ["focus-changed"], scope: "ael1:scope-a" })
     publish(row)
     const deps = makeDeps()
     let nextSubscriptionId = 10

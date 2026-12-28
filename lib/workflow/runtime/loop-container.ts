@@ -64,6 +64,7 @@ import {
 import { applyNodeRiskGate } from "./risk-gate"
 import { getGlobalRunGate } from "./run-concurrency-gate"
 import { createEdgeFlow } from "./edge-flow"
+import { outdatedObservations } from "./observations"
 import { createJoinWaits, joinTimeoutMs, JoinTimeoutError } from "./join-wait"
 import { describeStepError, recordStepInputs } from "./step-event-payload"
 import { createGraphScope } from "@/lib/workflow/definition/graph-scope"
@@ -525,6 +526,18 @@ async function runSubgraph(input: RunSubgraphInput): Promise<SubgraphResult> {
     iterations: [...(input.hookRun.iterations ?? []), { loopId, index: iterationIndex }],
   }
 
+  // A round a resumed run finishes looks again at what its remaining steps use.
+  const keyOf = (id: string) => iterationCacheKey(loopId, iterationIndex, id)
+  const recorded = {
+    has: (id: string) => input.cache.has(keyOf(id)),
+    routing: (id: string) => input.cache.routing(keyOf(id)),
+  }
+  const leftLoop = children.some((child) => loopSignalOf(input.cache.get(keyOf(child.id))))
+  if (!input.replayOnly && !leftLoop && children.some((child) => recorded.has(child.id))) {
+    const level = { steps: children, graph: bodyGraph, allNodes: input.workflow.nodes }
+    for (const id of outdatedObservations(level, recorded)) input.cache.forget(keyOf(id))
+  }
+
   /** Steps leading into `id` that have neither run nor been skipped yet. */
   const awaited = (id: string): string[] => [
     ...new Set(
@@ -687,10 +700,7 @@ async function runSubgraph(input: RunSubgraphInput): Promise<SubgraphResult> {
       }
 
       // Loop jump sentinels.
-      const sig = (result.output as { __loopSignal?: string } | undefined)?.__loopSignal
-      if (sig === "break" || sig === "continue") {
-        loopSignal = sig
-      }
+      loopSignal = loopSignalOf(result.output) ?? loopSignal
     } catch (err) {
       // A failure of the run waits for a person or stops everything: no
       // fallback may turn it into an item result.
@@ -784,6 +794,9 @@ class PrefixedCache extends IdempotencyCache {
   override set(key: string, output: unknown, routing?: StepRouting): void {
     this.inner.set(this.prefix + key, output, routing)
   }
+  override forget(key: string): void {
+    this.inner.forget(this.prefix + key)
+  }
   override routing(key: string): StepRouting | undefined {
     return this.inner.routing(this.prefix + key)
   }
@@ -793,6 +806,12 @@ class PrefixedCache extends IdempotencyCache {
   override keyFor(key: string): string {
     return this.inner.keyFor(this.prefix + key)
   }
+}
+
+/** The way a `flow.break` / `flow.continue` step ends its round. */
+function loopSignalOf(output: unknown): "break" | "continue" | undefined {
+  const signal = (output as { __loopSignal?: string } | null | undefined)?.__loopSignal
+  return signal === "break" || signal === "continue" ? signal : undefined
 }
 
 function isLoopTruthy(v: unknown): boolean {

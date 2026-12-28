@@ -252,7 +252,7 @@ run 状态写入：`running` 于 `orchestrator.ts:143` / `:155`；`succeeded` �
 
 ## 通过重放 + 幂等实现崩溃恢复
 
-`IdempotencyCache`（`idempotency.ts`，基于共享的 `lib/durable/idempotency.ts`）保存一次运行已有的结果。memo 键是 `stepId`；循环项的键还包含所属循环与项的序号。`hydrate(runId)` 读取该运行自身的日志：每个 `step_completed`、从更早的运行复用的结果、被循环记为失败的项，以及路由步骤选择的分支。因此恢复的运行不会重复已完成的步骤，并沿用相同的分支。
+`IdempotencyCache`（`idempotency.ts`，基于共享的 `lib/durable/idempotency.ts`）保存一次运行已有的结果。memo 键是 `stepId`；循环项的键还包含所属循环与项的序号。`hydrate(runId)` 读取该运行自身的日志：每个 `step_completed`、从更早的运行复用的结果、被循环记为失败的项，以及路由步骤选择的分支。因此恢复的运行不会重复已完成的步骤，并沿用相同的分支。只做观察的步骤例外，例如读取应用状态：如果剩余步骤仍会用到它的输出，就会重新执行（`observations.ts`）。
 
 ```mermaid
 flowchart LR

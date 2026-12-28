@@ -68,6 +68,21 @@ export function withStepId(expression: string, id: string): string {
   })
 }
 
+/** The ids of the steps `value` refers to. */
+export function referencedSteps(value: unknown): Set<string> {
+  const ids = new Set<string>()
+  const note = (head: ExpressionHead | undefined): undefined => {
+    if (head?.id !== undefined) ids.add(head.id)
+  }
+  mapStrings(value, (text) => {
+    if (text.includes("{{")) mapExpressions(text, (_expression, head) => note(head))
+    else note(expressionHead(text))
+    for (const read of text.matchAll(SCRIPT_READ)) ids.add(read[3])
+    return text
+  })
+  return ids
+}
+
 /** `value` with references to the steps in `ids` pointing at their new ids. */
 export function remapNodeReferences<T>(value: T, ids: ReadonlyMap<string, string>): T {
   if (ids.size === 0) return value

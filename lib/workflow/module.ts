@@ -106,6 +106,7 @@ export default defineHostModule({
     "lib/workflow/runtime/event-cause.ts",
     "lib/workflow/runtime/event-log.ts",
     "lib/workflow/runtime/execution-authority.ts",
+    "lib/workflow/runtime/local-host-ref.ts",
     "lib/workflow/runtime/model-preference-controller.ts",
     "lib/workflow/runtime/orchestrator.ts",
     "lib/workflow/runtime/resume-controller.ts",

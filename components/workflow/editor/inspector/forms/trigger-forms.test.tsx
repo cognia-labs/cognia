@@ -53,6 +53,43 @@ describe("trigger-forms export surface", () => {
   })
 })
 
+describe("DesktopEventTriggerConfig", () => {
+  beforeEach(() => resetWorkflowTriggerHealthForTest())
+
+  it("says whether this computer listens for the published trigger, and why not", () => {
+    const store = createEditorStore({
+      id: "wf_1",
+      name: "wf",
+      schemaVersion: 2,
+      createdAt: 0,
+      updatedAt: 0,
+      nodes: [
+        {
+          id: "ui",
+          type: "trigger.desktop.event",
+          typeVersion: 1,
+          position: { x: 0, y: 0 },
+          data: { label: "ui", params: {} },
+        },
+      ],
+      edges: [],
+      settings: DEFAULT_WORKFLOW_SETTINGS,
+    })
+    render(
+      <InspectorExpressionProvider store={store} currentNodeId="ui">
+        <DesktopEventTriggerConfig params={{}} onChange={jest.fn()} />
+      </InspectorExpressionProvider>
+    )
+    const note = screen.getByRole("status")
+    expect(note).toHaveTextContent(/nothing listens yet/i)
+    const trigger = { workflowId: "wf_1", triggerId: "ui" }
+    act(() => recordTriggerRegistration({ ...trigger, status: "failed", error: "no permission" }))
+    expect(note).toHaveTextContent("no permission")
+    act(() => recordTriggerRegistration({ ...trigger, status: "registered" }))
+    expect(note).toHaveTextContent(/this computer listens/i)
+  })
+})
+
 describe("WebhookTriggerConfig", () => {
   beforeEach(() => {
     resetWorkflowTriggerHealthForTest()

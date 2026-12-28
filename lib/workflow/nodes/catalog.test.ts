@@ -155,11 +155,11 @@ describe("nodeCatalogEntry", () => {
     expect(entry.keywords).toEqual(expect.arrayContaining(["integration", "marketplace"]))
   })
 
-  it("exposes the native desktop UIA-event trigger", () => {
+  it("says on which computers the desktop event trigger works", () => {
     const e = nodeCatalogEntry("trigger.desktop.event")
     expect(e.category).toBe("trigger")
     expect(e.desktopOnly).toBe(true)
-    expect(e.description).toMatch(/native Windows UI Automation/i)
+    expect(e.description).toMatch(/Windows and macOS/)
   })
 
   it("exposes goal lifecycle actions as user-placeable action entries", () => {

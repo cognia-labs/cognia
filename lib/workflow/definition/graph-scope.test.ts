@@ -62,6 +62,18 @@ describe("stepsOfFullRun", () => {
     expect([...stepsOfFullRun({ nodes, edges })]).toEqual(["t", "a"])
   })
 
+  it("follows only the triggers a run started from", () => {
+    const nodes = [
+      node("cron", "trigger.cron"),
+      node("hand", "trigger.manual"),
+      node("a"),
+      node("b"),
+    ]
+    const edges = [edge("cron", "a"), edge("hand", "b")]
+    const entered = stepsOfFullRun({ nodes, edges }, undefined, ({ id }) => id === "cron")
+    expect([...entered]).toEqual(["cron", "a"])
+  })
+
   it("starts a graph without a trigger from every step nothing leads to", () => {
     const nodes = [node("a"), node("b"), node("c"), node("rescue", "flow.catch"), node("tell")]
     const edges = [edge("a", "b"), edge("rescue", "tell")]

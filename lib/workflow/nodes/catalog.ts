@@ -2379,35 +2379,37 @@ const ENTRIES: Partial<Record<WorkflowNodeKind, Omit<NodeCatalogEntry, "kind" | 
   // ── Desktop UI automation ─────────────────────────────────────────────────
   "action.desktop.listApps": {
     label: "List desktop apps",
-    description: "List applications available to an app-scoped Computer Use session.",
+    description: "List the running applications a desktop step can work with.",
     iconName: "AppWindow",
     keywords: ["desktop", "applications", "computer use"],
     requires: ["uia-automation"],
   },
   "action.desktop.getAppState": {
     label: "Get app state",
-    description: "Capture a fresh AX revision and matching window screenshot.",
+    description:
+      "Read an application's current elements and take a screenshot of its window. The steps that follow work with what it returns.",
     iconName: "Camera",
     keywords: ["desktop", "state", "tree", "screenshot", "revision"],
     requires: ["uia-automation"],
   },
   "action.desktop.queryElements": {
     label: "Query app elements",
-    description: "Query elements in one captured app revision.",
+    description: "Find elements in an application state that was read before.",
     iconName: "Crosshair",
     keywords: ["desktop", "query", "element", "accessibility"],
     requires: ["uia-automation"],
   },
   "action.desktop.expandElement": {
     label: "Expand app element",
-    description: "Page through children of an element in the canonical AX tree.",
+    description: "Read more children of an element, page by page.",
     iconName: "ListTree",
     keywords: ["desktop", "expand", "children", "pagination"],
     requires: ["uia-automation"],
   },
   "action.desktop.performAction": {
     label: "Perform app action",
-    description: "Perform one revision- and turn-bound semantic or pixel action.",
+    description:
+      "Click, type, scroll or press a key in an application, based on its latest state. Fails when the action was not sent, or may not have been.",
     iconName: "MousePointerClick",
     keywords: ["desktop", "action", "semantic", "pixel", "computer use"],
     requires: ["uia-automation"],
@@ -2415,7 +2417,7 @@ const ENTRIES: Partial<Record<WorkflowNodeKind, Omit<NodeCatalogEntry, "kind" | 
   "trigger.desktop.event": {
     label: "On UIA event",
     description:
-      "Fire on native Windows UI Automation focus, structure, or property changes, optionally scoped to one element. A per-workflow cooldown guards against the workflow's own desktop actions re-triggering it.",
+      "Start when the focus or the text selection moves on this computer (Windows and macOS), or when a control's structure or properties change (Windows only), optionally within one picked control. The workflow's own desktop steps never start it again.",
     iconName: "Bell",
     keywords: ["desktop", "trigger", "event", "uia", "focus"],
     desktopOnly: true,
