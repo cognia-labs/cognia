@@ -10,19 +10,28 @@
  * run is audited as `sla.escalation_action_failed` and the chain continues.
  * Per-row try/catch so one poisoned row cannot stall the others.
  *
- * `markResponded` / `setStatus("resolved")` clear the chain so the next
- * breach restarts at step 0.
+ * Actions wait on notifications and deliveries, so the row and its bot are read
+ * again before each one and the chain stops as soon as the overdue wait it began
+ * for is no longer open (answered, resolved, snoozed, replaced by a newer
+ * inbound). `escalatedStep` is written under the same condition, so an overtaken
+ * chain leaves the next breach starting at step 0. A disabled bot's waits are
+ * swept too, for the internal notices only (see `runEscalationAction`).
  */
 
 import { getDb } from "@/lib/db/schema"
 import { getAdapterInstance as getAdapterInstanceDb } from "@/lib/db/adapter-instances"
-import { readForResolution } from "@/lib/db/conversation-overrides"
+import {
+  isSlaWaitOpen,
+  readForResolution,
+  recordEscalatedStep,
+  slaWaitOf,
+} from "@/lib/db/conversation-overrides"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
 import { appendAudit as appendAuditDefault } from "@/lib/connectors/audit"
 import { parseConversationKey } from "@cognia/plugin-contract/types/connectors/event"
 import { loggers } from "@cognia/logging"
 import { dueSteps, overdueMinutesAt, resolveEscalationPolicy } from "./policy"
-import { runEscalationAction as runEscalationActionDefault } from "./actions"
+import { runEscalationAction as runEscalationActionDefault, SLA_WAIT_ENDED } from "./actions"
 
 export interface SweepSlaEscalationsDeps {
   now?: () => number
@@ -67,53 +76,52 @@ export async function sweepSlaEscalations(
     .belowOrEqual(now)
     .toArray()
 
-  for (const initial of overdue) {
-    if (initial.status === "resolved" || initial.status === "snoozed") continue
-    if (initial.nextResponseDueAt === undefined) continue
-    result.scanned++
+  for (const listed of overdue) {
+    const { conversationKey } = listed
     try {
+      // Earlier rows may have taken a while: act on what this one says now.
+      const initial = await readForResolution(conversationKey)
+      if (!isSlaWaitOpen(initial, listed)) continue
+      result.scanned++
       let adapterId: string
       try {
-        adapterId = parseConversationKey(initial.conversationKey).adapterId
+        adapterId = parseConversationKey(conversationKey).adapterId
       } catch {
         continue
       }
-      const adapter = await getAdapterInstance(adapterId)
-      if (!adapter) continue
-      const { policy, source } = resolveEscalationPolicy(initial, adapter)
+      const configured = await getAdapterInstance(adapterId)
+      if (!configured) continue
+      const { policy, source } = resolveEscalationPolicy(initial, configured)
       if (!policy || policy.steps.length === 0) continue
 
-      const overdueMinutes = Math.floor(overdueMinutesAt(initial.nextResponseDueAt, now))
-      const due = dueSteps(policy, overdueMinutes, initial.escalatedStep)
+      let wait = slaWaitOf(initial)
+      const overdueMinutes = Math.floor(overdueMinutesAt(initial.nextResponseDueAt!, now))
+      const due = dueSteps(policy, overdueMinutes, wait.escalatedStep)
       if (due.length === 0) continue
 
-      let row = initial
-      for (const { index, step } of due) {
+      chain: for (const { index, step } of due) {
         const ran: string[] = []
         const failed: Array<{ action: string; reason: string }> = []
         for (const [actionIndex, action] of step.actions.entries()) {
-          result.actions++
+          const row = await readForResolution(conversationKey)
+          const adapter = await getAdapterInstance(adapterId)
+          if (!adapter || !isSlaWaitOpen(row, wait)) break chain
           const outcome = await runAction(
-            {
-              adapter,
-              row,
-              conversationKey: row.conversationKey,
-              stepIndex: index,
-              overdueMinutes,
-              now,
-            },
+            { adapter, row, conversationKey, stepIndex: index, overdueMinutes, now, wait },
             action
           )
+          if (!outcome.ok && outcome.reason === SLA_WAIT_ENDED) break chain
+          result.actions++
           ran.push(action.type)
           if (!outcome.ok) {
             result.failures++
             failed.push({ action: action.type, reason: outcome.reason })
             await appendAudit({
-              adapterId: adapter.id,
+              adapterId,
               projectId: row.projectId,
               kind: "sla.escalation_action_failed",
               at: now,
-              conversationKey: row.conversationKey,
+              conversationKey,
               reason: outcome.reason,
               message: outcome.message,
               fields: {
@@ -125,22 +133,16 @@ export async function sweepSlaEscalations(
               },
             }).catch(() => undefined)
           }
-          // Actions mutate the row (reassign / switchMode) — refresh so the
-          // next action / step sees the current assignee and mode.
-          row = (await readForResolution(row.conversationKey)) ?? row
         }
-        await db.conversationOverrides.update(row.id, {
-          escalatedStep: index,
-          escalatedAt: now,
-          updatedAt: now,
-        })
+        if (!(await recordEscalatedStep(conversationKey, wait, index, now))) break
+        wait = { ...wait, escalatedStep: index }
         result.escalated++
         await appendAudit({
-          adapterId: adapter.id,
-          projectId: row.projectId,
+          adapterId,
+          projectId: initial.projectId,
           kind: "sla.escalated",
           at: now,
-          conversationKey: row.conversationKey,
+          conversationKey,
           fields: {
             step: index,
             afterOverdueMinutes: step.afterOverdueMinutes,
@@ -154,7 +156,7 @@ export async function sweepSlaEscalations(
     } catch (err) {
       result.errors++
       loggers.network.warn("[sla-escalation] row sweep failed", {
-        conversationKey: initial.conversationKey,
+        conversationKey,
         error: err instanceof Error ? err.message : String(err),
       })
     }

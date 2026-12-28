@@ -23,6 +23,12 @@ import {
   markResponded,
   clearAssignmentRoutingMarker,
   ASSIGNMENT_ROUTING_MARKER_CLEAR,
+  ConversationStateConflictError,
+  deleteMirroredConversationOverrides,
+  putMirroredConversationOverrides,
+  recordEscalatedStep,
+  slaWaitOf,
+  type SlaWait,
 } from "./conversation-overrides"
 import { listAssignmentEvents } from "./conversation-assignment-events"
 import { getDb } from "./schema"
@@ -77,7 +83,7 @@ describe("conversation-overrides", () => {
     expect(await readForResolution("unknown:key")).toBeUndefined()
   })
 
-  it("deleteByConversationKey removes the row and tombstones its id for paired clients", async () => {
+  it("deleteByConversationKey removes the row and tombstones its id and key for paired clients", async () => {
     const row = await upsertByConversationKey(baseInput())
     const other = await upsertByConversationKey({
       ...baseInput(),
@@ -92,13 +98,10 @@ describe("conversation-overrides", () => {
       .syncTombstones.where("table")
       .equals("conversationOverrides")
       .toArray()
-    expect(tombstones).toEqual([
-      expect.objectContaining({
-        table: "conversationOverrides",
-        id: row.id,
-        deletedAt: expect.any(Number),
-      }),
-    ])
+    expect(tombstones.map((tombstone) => tombstone.id).sort()).toEqual(
+      [row.id, row.conversationKey].sort()
+    )
+    expect(new Set(tombstones.map((tombstone) => tombstone.deletedAt)).size).toBe(1)
   })
 
   it("deleteByConversationKey is a no-op without a tombstone for an unknown key", async () => {
@@ -527,6 +530,133 @@ describe("conversation-overrides — CRM (v83)", () => {
     await setSlaDue(KEY, { nextResponseDueAt: 300 }, "s1")
     await markResponded(KEY, 400)
     expect((await readForResolution(KEY))?.firstRespondedAt).toBe(150)
+  })
+
+  it("setSlaDue restarts the escalation chain for a new deadline only", async () => {
+    await upsertByConversationKey({
+      conversationKey: KEY,
+      sessionId: "s1",
+      nextResponseDueAt: 100,
+      slaInboundMessageId: "A",
+      escalatedStep: 1,
+      escalatedAt: 90,
+    })
+    await setSlaDue(KEY, { nextResponseDueAt: 100, slaInboundMessageId: "A" })
+    expect(await readForResolution(KEY)).toMatchObject({ escalatedStep: 1, escalatedAt: 90 })
+    await setSlaDue(KEY, { nextResponseDueAt: 200, slaInboundMessageId: "B" })
+    const row = await readForResolution(KEY)
+    expect(row).toMatchObject({ nextResponseDueAt: 200, slaInboundMessageId: "B" })
+    expect(row?.escalatedStep).toBeUndefined()
+    expect(row?.escalatedAt).toBeUndefined()
+  })
+
+  describe("writes bound to one overdue wait", () => {
+    const seed = () =>
+      upsertByConversationKey({
+        conversationKey: KEY,
+        sessionId: "s1",
+        mode: "auto",
+        nextResponseDueAt: 100,
+        slaInboundMessageId: "A",
+        escalatedStep: 0,
+      })
+    const writes: Array<[string, (wait: SlaWait) => Promise<unknown>]> = [
+      [
+        "setAssignee",
+        (expectedSlaWait) =>
+          setAssignee(KEY, { kind: "human" }, { sessionId: "s1", expectedSlaWait }),
+      ],
+      [
+        "updateConversationConfigSection",
+        (expectedSlaWait) =>
+          updateConversationConfigSection({
+            adapterId: "adp",
+            conversationKey: KEY,
+            sessionId: "s1",
+            section: "behavior",
+            patch: { mode: "manual" },
+            expectedSlaWait,
+          }),
+      ],
+    ]
+
+    it.each(writes)("%s applies while the wait is open", async (_name, write) => {
+      await write(slaWaitOf(await seed()))
+      expect(await readForResolution(KEY)).toMatchObject({ mode: "manual" })
+    })
+
+    it.each(writes)("%s writes nothing for a wait that ended", async (_name, write) => {
+      const wait = slaWaitOf(await seed())
+      const endings = [
+        () => markResponded(KEY, 150, "A"),
+        () => setSlaDue(KEY, { nextResponseDueAt: 300, slaInboundMessageId: "B" }),
+        () => setStatus(KEY, "resolved"),
+        () => setStatus(KEY, "snoozed"),
+        () => getDb().conversationOverrides.clear(),
+      ]
+      for (const end of endings) {
+        await getDb().conversationOverrides.clear()
+        await seed()
+        await end()
+        const before = await readForResolution(KEY)
+        await expect(write(wait)).rejects.toThrow(ConversationStateConflictError)
+        expect(await readForResolution(KEY)).toEqual(before)
+      }
+      expect(await getDb().connectorAudit.count()).toBe(0)
+    })
+
+    it("recordEscalatedStep counts a step once, and only for the open wait", async () => {
+      const wait = slaWaitOf(await seed())
+      expect(await recordEscalatedStep(KEY, wait, 1, 500)).toBe(true)
+      expect(await readForResolution(KEY)).toMatchObject({ escalatedStep: 1, escalatedAt: 500 })
+      // The same chain read before that step no longer matches.
+      expect(await recordEscalatedStep(KEY, wait, 1, 600)).toBe(false)
+      await markResponded(KEY, 700, "A")
+      expect(await recordEscalatedStep(KEY, { ...wait, escalatedStep: 1 }, 2, 800)).toBe(false)
+      expect((await readForResolution(KEY))?.escalatedStep).toBeUndefined()
+      expect(await recordEscalatedStep("absent:key", wait, 1)).toBe(false)
+    })
+  })
+
+  describe("a mirror of a paired Host's rows", () => {
+    it("lets the Host's row take the place of a local one under another id", async () => {
+      const local = await upsertByConversationKey({
+        conversationKey: KEY,
+        sessionId: "s1",
+        mode: "manual",
+      })
+      const other = await upsertByConversationKey({ conversationKey: "k:other", sessionId: "s2" })
+      const host = { ...local, id: "cov_host", mode: "draft" as const }
+      await putMirroredConversationOverrides([host])
+      await putMirroredConversationOverrides([host])
+      expect(await getDb().conversationOverrides.toArray()).toEqual(
+        expect.arrayContaining([host, other])
+      )
+      expect(await getDb().conversationOverrides.count()).toBe(2)
+    })
+
+    it("removes by id, and by key only a local row that is not kept", async () => {
+      const table = getDb().conversationOverrides
+      const row = (id: string, conversationKey: string, extra: object = {}) => ({
+        id,
+        conversationKey,
+        sessionId: "s1",
+        createdAt: 1,
+        updatedAt: 1,
+        ...extra,
+      })
+      await table.bulkAdd([
+        row("cov_gone", "k:gone", { syncedFromHostAt: 1 }),
+        row("cov_new", "k:remade", { syncedFromHostAt: 1 }),
+        row("cov_local", "k:local"),
+        row("cov_sending", "k:sending"),
+      ])
+      await deleteMirroredConversationOverrides(
+        ["cov_gone", "k:gone", "cov_old", "k:remade", "k:local", "cov_sending", "k:sending"],
+        new Set(["k:sending"])
+      )
+      expect(await table.toCollection().primaryKeys()).toEqual(["cov_new", "cov_sending"])
+    })
   })
 
   it("markResponded is a no-op when no override row exists", async () => {

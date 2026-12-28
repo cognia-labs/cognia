@@ -50,6 +50,36 @@ export function isOverdue(
 }
 
 /**
+ * One overdue wait as its row stores it. A reply clears the deadline, a newer
+ * inbound replaces it, and resolving restarts the chain (`escalatedStep`) under
+ * the same deadline, so all three have to match for the wait to be the same.
+ */
+export type SlaWait = Pick<
+  ConversationOverrideRow,
+  "nextResponseDueAt" | "slaInboundMessageId" | "escalatedStep"
+>
+
+export function slaWaitOf(row: SlaWait): SlaWait {
+  const { nextResponseDueAt, slaInboundMessageId, escalatedStep } = row
+  return { nextResponseDueAt, slaInboundMessageId, escalatedStep }
+}
+
+/** Whether `row` still waits for the reply `wait` was read from, and may be escalated for it. */
+export function isSlaWaitOpen(
+  row: ConversationOverrideRow | undefined,
+  wait: SlaWait
+): row is ConversationOverrideRow {
+  return (
+    row?.nextResponseDueAt !== undefined &&
+    row.status !== "resolved" &&
+    row.status !== "snoozed" &&
+    row.nextResponseDueAt === wait.nextResponseDueAt &&
+    row.slaInboundMessageId === wait.slaInboundMessageId &&
+    row.escalatedStep === wait.escalatedStep
+  )
+}
+
+/**
  * A write that sets `status` without naming the operation behind it ends the
  * previous triage operation's claim on the row: an Undo fenced on that
  * operation must then conflict instead of reverting the newer status.
@@ -141,12 +171,66 @@ export async function deleteByConversationKey(conversationKey: string): Promise<
   const db = getDb()
   await db.transaction("rw", db.conversationOverrides, db.syncTombstones, async () => {
     // Paired clients mirror `conversationOverrides` (pinned, archived, unread
-    // buckets) and hear about a delete only through this tombstone.
-    await recordTombstones("conversationOverrides", [row.id])
+    // buckets) and hear about a delete only through this tombstone. The key goes
+    // with the id: a client whose first change made its own row has never seen
+    // this id (see `deleteMirroredConversationOverrides`).
+    await recordTombstones("conversationOverrides", [row.id, conversationKey])
     await db.conversationOverrides.delete(row.id)
   })
   invalidate(conversationKey)
   return true
+}
+
+/**
+ * Write rows a paired Host sent into this client's mirror.
+ *
+ * A first change makes a row on both sides, each with its own random id, while
+ * `conversationKey` is unique. The Host's row is the conversation's row, so a
+ * local one under another id makes way in the same transaction.
+ */
+export async function putMirroredConversationOverrides(
+  rows: readonly ConversationOverrideRow[]
+): Promise<void> {
+  if (rows.length === 0) return
+  const db = getDb()
+  const idByKey = new Map(rows.map((row) => [row.conversationKey, row.id]))
+  await db.transaction("rw", db.conversationOverrides, async () => {
+    const local = await db.conversationOverrides
+      .where("conversationKey")
+      .anyOf([...idByKey.keys()])
+      .toArray()
+    await db.conversationOverrides.bulkDelete(
+      local.filter((row) => row.id !== idByKey.get(row.conversationKey)).map((row) => row.id)
+    )
+    await db.conversationOverrides.bulkPut([...rows])
+  })
+}
+
+/**
+ * Remove what a paired Host tombstoned: row ids, and the conversation keys that
+ * travel with them ({@link deleteByConversationKey}). An id settles the row the
+ * Host sent. A key settles only a row this client made and the Host never
+ * replaced. `keep` names the conversations whose own write is still on its way:
+ * neither settles those.
+ */
+export async function deleteMirroredConversationOverrides(
+  tombstones: readonly string[],
+  keep: ReadonlySet<string>
+): Promise<void> {
+  if (tombstones.length === 0) return
+  const db = getDb()
+  await db.transaction("rw", db.conversationOverrides, async () => {
+    await db.conversationOverrides
+      .where("id")
+      .anyOf([...tombstones])
+      .filter((row) => !keep.has(row.conversationKey))
+      .delete()
+    await db.conversationOverrides
+      .where("conversationKey")
+      .anyOf([...tombstones])
+      .filter((row) => !keep.has(row.conversationKey) && !("syncedFromHostAt" in row))
+      .delete()
+  })
 }
 
 /** Return the override row for a conversation key, or undefined. */
@@ -229,6 +313,8 @@ export async function updateConversationConfigSection(input: {
   section: ConversationConfigSection
   patch: Partial<Omit<ConversationOverrideRow, "id" | "conversationKey" | "createdAt">>
   source?: ConversationConfigSource
+  /** Reject with {@link ConversationStateConflictError} unless this wait is still open. */
+  expectedSlaWait?: SlaWait
 }): Promise<ConversationOverrideRow> {
   const db = getDb()
   const existing = await readForResolution(input.conversationKey)
@@ -254,11 +340,11 @@ export async function updateConversationConfigSection(input: {
     db.conversationOverrides,
     db.connectorAudit,
     async () => {
-      const latest =
-        (await db.conversationOverrides
-          .where("conversationKey")
-          .equals(input.conversationKey)
-          .first()) ?? existing
+      const current = await readForResolution(input.conversationKey)
+      if (input.expectedSlaWait) {
+        assertSlaWaitOpen(input.conversationKey, current, input.expectedSlaWait)
+      }
+      const latest = current ?? existing
       const row: ConversationOverrideRow = latest
         ? { ...latest, ...input.patch, updatedAt: now }
         : {
@@ -350,6 +436,21 @@ export class ConversationStateConflictError extends Error {
     super(`conversation ${conversationKey} changed (expected ${expected}, found ${actual})`)
     this.name = "ConversationStateConflictError"
   }
+}
+
+function assertSlaWaitOpen(
+  conversationKey: string,
+  row: ConversationOverrideRow | undefined,
+  wait: SlaWait
+): void {
+  if (isSlaWaitOpen(row, wait)) return
+  const describe = (state: SlaWait | undefined) =>
+    `sla-wait@${state?.nextResponseDueAt ?? "none"}#${state?.escalatedStep ?? "none"}`
+  throw new ConversationStateConflictError(
+    conversationKey,
+    describe(wait),
+    `${effectiveStatus(row)} ${describe(row)}`
+  )
 }
 
 export interface SetStatusOptions {
@@ -511,6 +612,8 @@ export interface SetAssigneeOptions {
    * resolves the routing sync still happens but no audit row is written.
    */
   adapterId?: string
+  /** Reject with {@link ConversationStateConflictError} unless this wait is still open. */
+  expectedSlaWait?: SlaWait
 }
 
 /**
@@ -631,7 +734,8 @@ export async function setAssignee(
   opts: SetAssigneeOptions = {}
 ): Promise<void> {
   const db = getDb()
-  const ensured = await ensureRow(conversationKey, opts.sessionId)
+  // A wait belongs to a stored row, so a fenced assignment never creates one.
+  if (!opts.expectedSlaWait) await ensureRow(conversationKey, opts.sessionId)
   const adapterId = resolveAuditAdapterId(conversationKey, opts.adapterId)
   const now = Date.now()
 
@@ -639,7 +743,9 @@ export async function setAssignee(
     "rw",
     [db.conversationOverrides, db.connectorAudit, db.conversationAssignmentEvents],
     async () => {
-      const row = (await db.conversationOverrides.get(ensured.id)) ?? ensured
+      const row = await readForResolution(conversationKey)
+      if (opts.expectedSlaWait) assertSlaWaitOpen(conversationKey, row, opts.expectedSlaWait)
+      if (!row) throw new Error(`conversationOverrides: no row for ${conversationKey}`)
       const had = row.assignee
       const patch: Partial<ConversationOverrideRow> = {
         assignee: assignee ?? undefined,
@@ -889,15 +995,51 @@ export async function setSlaDue(
   sessionId?: string
 ): Promise<void> {
   const db = getDb()
-  const row = await ensureRow(conversationKey, sessionId)
-  const patch: Partial<ConversationOverrideRow> = { updatedAt: Date.now() }
-  if (due.firstResponseDueAt !== undefined) patch.firstResponseDueAt = due.firstResponseDueAt
-  if (due.nextResponseDueAt !== undefined) {
-    patch.nextResponseDueAt = due.nextResponseDueAt
-    patch.slaInboundMessageId = due.slaInboundMessageId
-  }
-  await db.conversationOverrides.update(row.id, patch)
+  await ensureRow(conversationKey, sessionId)
+  await db.transaction("rw", db.conversationOverrides, async () => {
+    const row = await readForResolution(conversationKey)
+    if (!row) return
+    const patch: Partial<ConversationOverrideRow> = { updatedAt: Date.now() }
+    if (due.firstResponseDueAt !== undefined) patch.firstResponseDueAt = due.firstResponseDueAt
+    if (due.nextResponseDueAt !== undefined) {
+      patch.nextResponseDueAt = due.nextResponseDueAt
+      patch.slaInboundMessageId = due.slaInboundMessageId
+      // A new deadline is a new wait: its escalation starts at step 0, also when
+      // the last one was snoozed instead of answered.
+      if (due.nextResponseDueAt !== row.nextResponseDueAt) {
+        patch.escalatedStep = undefined
+        patch.escalatedAt = undefined
+      }
+    }
+    await db.conversationOverrides.update(row.id, patch)
+  })
   invalidate(conversationKey)
+}
+
+/**
+ * Record that the escalation sweep ran `step` of `wait`. Writes nothing and
+ * returns false when the wait is no longer the open one, so a chain overtaken
+ * by a reply cannot use up a step of the next breach.
+ */
+export async function recordEscalatedStep(
+  conversationKey: string,
+  wait: SlaWait,
+  step: number,
+  now: number = Date.now()
+): Promise<boolean> {
+  const db = getDb()
+  const recorded = await db.transaction("rw", db.conversationOverrides, async () => {
+    const row = await readForResolution(conversationKey)
+    if (!isSlaWaitOpen(row, wait)) return false
+    await db.conversationOverrides.update(row.id, {
+      escalatedStep: step,
+      escalatedAt: now,
+      updatedAt: now,
+    })
+    return true
+  })
+  if (recorded) invalidate(conversationKey)
+  return recorded
 }
 
 /**
@@ -909,18 +1051,22 @@ export async function markResponded(
   now: number = Date.now(),
   inboundMessageId?: string
 ): Promise<void> {
-  const row = await readForResolution(conversationKey)
-  if (!row || row.slaInboundMessageId !== inboundMessageId) return
-  const patch: Partial<ConversationOverrideRow> = {
-    nextResponseDueAt: undefined,
-    slaInboundMessageId: undefined,
-    // A reply ends the overdue window — reset the escalation chain so the
-    // next breach starts again at step 0.
-    escalatedStep: undefined,
-    escalatedAt: undefined,
-    updatedAt: now,
-  }
-  if (row.firstRespondedAt === undefined) patch.firstRespondedAt = now
-  await getDb().conversationOverrides.update(row.id, patch)
-  invalidate(conversationKey)
+  const db = getDb()
+  const cleared = await db.transaction("rw", db.conversationOverrides, async () => {
+    const row = await readForResolution(conversationKey)
+    if (!row || row.slaInboundMessageId !== inboundMessageId) return false
+    const patch: Partial<ConversationOverrideRow> = {
+      nextResponseDueAt: undefined,
+      slaInboundMessageId: undefined,
+      // A reply ends the overdue window — reset the escalation chain so the
+      // next breach starts again at step 0.
+      escalatedStep: undefined,
+      escalatedAt: undefined,
+      updatedAt: now,
+    }
+    if (row.firstRespondedAt === undefined) patch.firstRespondedAt = now
+    await db.conversationOverrides.update(row.id, patch)
+    return true
+  })
+  if (cleared) invalidate(conversationKey)
 }

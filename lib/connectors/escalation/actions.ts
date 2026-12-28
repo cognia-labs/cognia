@@ -19,6 +19,15 @@
  *                  doc in `types/connectors/escalation.ts`; the editor renders
  *                  the action disabled and its test pins that).
  *
+ * Every action acts for ONE overdue wait (`ctx.wait`). `reassign` and
+ * `switchMode` check it in the transaction that writes; `urgent` checks it
+ * before each of its two sends. A wait that ended meanwhile is the outcome
+ * `sla_wait_ended`, and nothing is written or sent for it.
+ *
+ * A disabled bot's waits still remind staff: only `notify` runs for it. The
+ * others change the conversation or leave through the bot, so they are refused
+ * as `adapter_disabled`.
+ *
  * Both sends of an urgent step are planned by the outbound policy (ADR-0239)
  * as unattended deliveries of the sweep. What a person configured in the
  * policy is their grant: the step's target conversation for the notice, and
@@ -38,9 +47,13 @@ import { isUrgentCapablePlatform } from "@cognia/plugin-contract/types/connector
 import type { NotificationInput } from "@/types/notifications"
 import { notify as notifyCenter } from "@/lib/notifications/runtime"
 import {
+  ConversationStateConflictError,
+  isSlaWaitOpen,
+  readForResolution,
   setAssignee as setAssigneeDb,
   updateConversationConfigSection as updateConfigSectionDb,
   type ConversationAssignee,
+  type SlaWait,
 } from "@/lib/db/conversation-overrides"
 import { waitForOutboundTerminal as waitForOutboundTerminalDb } from "@/lib/db/outbound-jobs"
 import {
@@ -87,7 +100,12 @@ export interface EscalationActionContext {
   /** Whole minutes past the deadline at execution time. */
   overdueMinutes: number
   now: number
+  /** The overdue wait this step escalates. */
+  wait: SlaWait
 }
+
+/** Outcome of an action whose wait was answered, resolved, snoozed or replaced first. */
+export const SLA_WAIT_ENDED = "sla_wait_ended"
 
 export type EscalationActionOutcome = { ok: true } | { ok: false; reason: string; message?: string }
 
@@ -101,6 +119,11 @@ export interface EscalationActionDeps {
   findSessionByConversationKey?: typeof findSessionDb
   urgentGoverned?: typeof urgentGovernedGateway
   getBus?: () => Pick<ReturnType<typeof getConnectorBus>, "getAdapter">
+  isWaitOpen?: (conversationKey: string, wait: SlaWait) => Promise<boolean>
+}
+
+async function isWaitOpenDb(conversationKey: string, wait: SlaWait): Promise<boolean> {
+  return isSlaWaitOpen(await readForResolution(conversationKey), wait)
 }
 
 function fail(reason: string, err?: unknown): EscalationActionOutcome {
@@ -151,8 +174,10 @@ async function runReassign(
       sessionId: ctx.row.sessionId,
       via: "sla-escalation",
       adapterId: ctx.adapter.id,
+      expectedSlaWait: ctx.wait,
     })
   } catch (err) {
+    if (err instanceof ConversationStateConflictError) return fail(SLA_WAIT_ENDED)
     return fail("reassign_failed", err)
   }
   await notifyAssignmentChanged({
@@ -198,9 +223,11 @@ async function runSwitchMode(
           : {}),
       },
       source: "sla-escalation",
+      expectedSlaWait: ctx.wait,
     })
     return { ok: true }
   } catch (err) {
+    if (err instanceof ConversationStateConflictError) return fail(SLA_WAIT_ENDED)
     return fail("switch_mode_failed", err)
   }
 }
@@ -262,7 +289,9 @@ async function runUrgent(
 
   const enqueue = deps.enqueueAuthorized ?? enqueueAuthorizedGateway
   const waitTerminal = deps.waitForOutboundTerminal ?? waitForOutboundTerminalDb
+  const isWaitOpen = deps.isWaitOpen ?? isWaitOpenDb
   const authorization = urgentAuthorization(ctx, targetKey, userIds)
+  if (!(await isWaitOpen(ctx.conversationKey, ctx.wait))) return fail(SLA_WAIT_ENDED)
   let jobId: string
   try {
     const result = await enqueue(
@@ -298,6 +327,8 @@ async function runUrgent(
   if (!terminal || terminal.status !== "sent" || !terminal.platformMessageId) {
     return fail("notice_not_delivered", terminal?.lastError ?? terminal?.status ?? "timeout")
   }
+  // Delivery can take the whole timeout, long enough for someone to answer.
+  if (!(await isWaitOpen(ctx.conversationKey, ctx.wait))) return fail(SLA_WAIT_ENDED)
   const result = await (deps.urgentGoverned ?? urgentGovernedGateway)({
     adapterId: ctx.adapter.id,
     messageId: terminal.platformMessageId,
@@ -320,6 +351,7 @@ export async function runEscalationAction(
   deps: EscalationActionDeps = {}
 ): Promise<EscalationActionOutcome> {
   try {
+    if (!ctx.adapter.enabled && action.type !== "notify") return fail("adapter_disabled")
     switch (action.type) {
       case "notify":
         return await runNotify(ctx, deps)

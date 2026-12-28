@@ -6,6 +6,8 @@
 
 jest.mock("@/lib/notifications/runtime", () => ({ notify: jest.fn() }))
 jest.mock("@/lib/db/conversation-overrides", () => ({
+  ...jest.requireActual("@/lib/db/conversation-overrides"),
+  readForResolution: jest.fn(),
   setAssignee: jest.fn(),
   updateConversationConfigSection: jest.fn(),
 }))
@@ -23,9 +25,11 @@ jest.mock("@/lib/connectors/assignment/notify-assignment", () => ({
 
 import type { AdapterInstanceRow, ConversationOverrideRow } from "@/lib/db/connector-types"
 import { outboundFingerprint } from "@/lib/policy/action-review/outbound-targets"
+import { ConversationStateConflictError } from "@/lib/db/conversation-overrides"
 import {
   runEscalationAction,
   SLA_ESCALATION_NOTICE,
+  SLA_WAIT_ENDED,
   URGENT_NOTICE_TIMEOUT_MS,
   urgentAuthorization,
   type EscalationActionContext,
@@ -33,7 +37,7 @@ import {
 } from "./actions"
 
 const adapter = (over: Partial<AdapterInstanceRow> = {}): AdapterInstanceRow =>
-  ({ id: "adp-1", type: "lark", ...over }) as AdapterInstanceRow
+  ({ id: "adp-1", type: "lark", enabled: true, ...over }) as AdapterInstanceRow
 
 const row = (over: Partial<ConversationOverrideRow> = {}): ConversationOverrideRow =>
   ({
@@ -45,6 +49,8 @@ const row = (over: Partial<ConversationOverrideRow> = {}): ConversationOverrideR
     ...over,
   }) as ConversationOverrideRow
 
+const WAIT = { nextResponseDueAt: 500, slaInboundMessageId: "om_wait", escalatedStep: 0 }
+
 function ctx(over: Partial<EscalationActionContext> = {}): EscalationActionContext {
   return {
     adapter: adapter(),
@@ -53,6 +59,7 @@ function ctx(over: Partial<EscalationActionContext> = {}): EscalationActionConte
     stepIndex: 1,
     overdueMinutes: 20,
     now: 1_000,
+    wait: WAIT,
     ...over,
   }
 }
@@ -81,6 +88,7 @@ function deps(over: Partial<EscalationActionDeps> = {}): EscalationActionDeps {
     })) as never,
     getBus: () => ({ getAdapter: () => ({ sendUrgent: jest.fn() }) as never }),
     urgentGoverned: jest.fn(async () => ({ ok: true })),
+    isWaitOpen: jest.fn(async () => true),
     ...over,
   }
 }
@@ -130,7 +138,7 @@ describe("runEscalationAction — reassign", () => {
     expect(d.setAssignee).toHaveBeenCalledWith(
       "lark:adp-1:oc_1",
       { kind: "team", id: "t1", label: "Ops" },
-      { sessionId: "s1", via: "sla-escalation", adapterId: "adp-1" }
+      { sessionId: "s1", via: "sla-escalation", adapterId: "adp-1", expectedSlaWait: WAIT }
     )
     expect(d.notifyAssignmentChanged).toHaveBeenCalledWith({
       conversationKey: "lark:adp-1:oc_1",
@@ -162,6 +170,7 @@ describe("runEscalationAction — switchMode", () => {
       section: "behavior",
       patch: { mode: "draft", autonomy: "suggest", modeForcedBy: "escalation" },
       source: "sla-escalation",
+      expectedSlaWait: WAIT,
     })
   })
 
@@ -437,7 +446,7 @@ describe("runEscalationAction — default collaborators", () => {
     const { notify } = jest.requireMock<typeof import("@/lib/notifications/runtime")>(
       "@/lib/notifications/runtime"
     )
-    const { setAssignee, updateConversationConfigSection } = jest.requireMock<
+    const { readForResolution, setAssignee, updateConversationConfigSection } = jest.requireMock<
       typeof import("@/lib/db/conversation-overrides")
     >("@/lib/db/conversation-overrides")
     const { notifyAssignmentChanged } = jest.requireMock<
@@ -455,6 +464,7 @@ describe("runEscalationAction — default collaborators", () => {
       jest.requireMock<typeof import("@/lib/db/outbound-jobs")>("@/lib/db/outbound-jobs")
     ;(notify as jest.Mock).mockResolvedValue("n")
     ;(setAssignee as jest.Mock).mockResolvedValue(undefined)
+    ;(readForResolution as jest.Mock).mockResolvedValue(row(WAIT))
     ;(notifyAssignmentChanged as jest.Mock).mockResolvedValue(undefined)
     ;(updateConversationConfigSection as jest.Mock).mockResolvedValue(row())
     ;(getBus as jest.Mock).mockReturnValue({ getAdapter: () => ({ sendUrgent: jest.fn() }) })
@@ -496,6 +506,76 @@ describe("runEscalationAction — default collaborators", () => {
       ok: false,
       reason: "no_bound_session",
     })
+    ;(enqueueAuthorized as jest.Mock).mockClear()
+    ;(readForResolution as jest.Mock).mockResolvedValue(row({ ...WAIT, status: "resolved" }))
+    expect(await runEscalationAction(ctx(), { type: "urgent", userIds: ["u"] })).toEqual({
+      ok: false,
+      reason: SLA_WAIT_ENDED,
+    })
+    expect(enqueueAuthorized).not.toHaveBeenCalled()
+  })
+})
+
+describe("runEscalationAction — a wait that ended", () => {
+  const ended = new ConversationStateConflictError("lark:adp-1:oc_1", "sla-wait@500#0", "open")
+
+  it("reports a refused reassign or mode change as ended and notifies nobody", async () => {
+    const d = deps({
+      setAssignee: jest.fn(async () => Promise.reject(ended)),
+      updateConversationConfigSection: jest.fn(async () => Promise.reject(ended)),
+    })
+    for (const action of [
+      { type: "reassign", assignee: { kind: "human" } },
+      { type: "switchMode", mode: "manual" },
+    ] as const) {
+      expect(await runEscalationAction(ctx(), action, d)).toEqual({
+        ok: false,
+        reason: SLA_WAIT_ENDED,
+      })
+    }
+    expect(d.notifyAssignmentChanged).not.toHaveBeenCalled()
+  })
+
+  it("does not push for a wait answered while its notice was being delivered", async () => {
+    const isWaitOpen = jest.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false)
+    const d = deps({ isWaitOpen })
+    expect(await runEscalationAction(ctx(), { type: "urgent", userIds: ["ou_a"] }, d)).toEqual({
+      ok: false,
+      reason: SLA_WAIT_ENDED,
+    })
+    expect(isWaitOpen).toHaveBeenCalledWith("lark:adp-1:oc_1", WAIT)
+    expect(d.waitForOutboundTerminal).toHaveBeenCalled()
+    expect(d.urgentGoverned).not.toHaveBeenCalled()
+  })
+})
+
+describe("runEscalationAction — a disabled bot", () => {
+  it("reminds staff but changes nothing and sends nothing", async () => {
+    const d = deps({ getBus: jest.fn() as never })
+    const disabled = ctx({ adapter: adapter({ enabled: false }) })
+    expect(await runEscalationAction(disabled, { type: "notify" }, d)).toEqual({ ok: true })
+    const refused: Parameters<typeof runEscalationAction>[1][] = [
+      { type: "reassign", assignee: { kind: "human" } },
+      { type: "switchMode", mode: "manual" },
+      { type: "urgent", userIds: ["ou_a"] },
+    ]
+    for (const action of refused) {
+      expect(await runEscalationAction(disabled, action, d)).toEqual({
+        ok: false,
+        reason: "adapter_disabled",
+      })
+    }
+    expect(d.notify).toHaveBeenCalledTimes(1)
+    for (const untouched of [
+      d.setAssignee,
+      d.notifyAssignmentChanged,
+      d.updateConversationConfigSection,
+      d.getBus,
+      d.enqueueAuthorized,
+      d.urgentGoverned,
+    ]) {
+      expect(untouched).not.toHaveBeenCalled()
+    }
   })
 })
 
