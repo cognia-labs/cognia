@@ -529,7 +529,9 @@ nativeOnly("production Rust connector bridge with real isolated encrypted persis
             payload: {
               ...JSON.parse(body),
               ...(needsAck ? { _cognia_ingest_ack_id: expect.any(String) } : {}),
-              ...(kind === "qq-official" ? { __cogniaIngressId: expect.any(String) } : {}),
+              ...(["discord", "qq-official"].includes(kind)
+                ? { __cogniaIngressId: expect.any(String) }
+                : {}),
             },
           },
         ])
