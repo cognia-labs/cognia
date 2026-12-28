@@ -51,7 +51,7 @@ const EXEMPT_RE = /\/\/\s*invoke-parity-exempt:(.*)$/
 export function listSourceFiles() {
   const cmd = `git -C "${REPO_ROOT}" ls-files ${SEARCH_DIRS.map((d) => `"${d}"`).join(" ")}`
   return (
-    execSync(cmd, { encoding: "utf8" })
+    execSync(cmd, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 })
       .split("\n")
       .filter((p) => p.endsWith(".ts") || p.endsWith(".tsx"))
       .filter(

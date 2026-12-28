@@ -21,6 +21,8 @@ jest.mock("@/lib/automation/client", () => {
       settingsGet: (...a: unknown[]) => settingsGet(...a),
       settingsSet: (...a: unknown[]) => settingsSet(...a),
       killSwitchEngaged: () => Promise.resolve(false),
+      haltStatus: () =>
+        Promise.resolve({ halts: 0, inputSettled: true, displayActive: false, recording: false }),
     },
   }
 })
@@ -34,7 +36,12 @@ jest.mock("sonner", () => ({
   toast: { success: jest.fn(), error: jest.fn(), warning: jest.fn() },
 }))
 
-import { defaultAutomationSettings, type AutomationSettings } from "@/lib/automation/client"
+import {
+  defaultAutomationSettings,
+  type AutomationSettings,
+  type AutomationSettingsPatch,
+} from "@/lib/automation/client"
+import { applySettingsPatch } from "@/lib/automation/settings-patch"
 import { AutomationSettingsProvider } from "./automation-settings-context"
 import { BehaviorCard as BehaviorBlocks } from "./behavior-card"
 
@@ -46,42 +53,37 @@ function BehaviorCard() {
   )
 }
 
-/**
- * The provider re-reads the host before every write, so a host that "keeps"
- * what was written is what makes consecutive edits build on each other.
- */
+/** A host that keeps what was written, merging it like the real one. */
 let stored: AutomationSettings
+
+async function store(patch: AutomationSettingsPatch) {
+  stored = applySettingsPatch(stored, patch)
+  return { settings: stored }
+}
 
 beforeEach(() => {
   stored = defaultAutomationSettings()
   settingsGet.mockReset().mockImplementation(async () => stored)
-  settingsSet.mockReset().mockImplementation(async (next: AutomationSettings) => {
-    stored = next
-  })
+  settingsSet.mockReset().mockImplementation(store)
   jest.mocked(toast.error).mockReset()
 })
 
 describe("BehaviorCard", () => {
-  it("renders defaults: scaling on, dedup on, threshold 200", async () => {
+  it("renders defaults: scaling on, dedup on", async () => {
     render(<BehaviorCard />)
     const scaling = await screen.findByRole("switch", { name: /downscale screenshots/i })
     expect(scaling).toBeChecked()
     expect(screen.getByRole("switch", { name: /skip unchanged screenshots/i })).toBeChecked()
-    expect(screen.getByLabelText(/paste threshold/i)).toHaveValue(200)
     expect(screen.getByLabelText(/max width/i)).toHaveValue(1280)
     expect(screen.getByLabelText(/max height/i)).toHaveValue(800)
   })
 
-  it("disabling scaling persists the full settings blob and hides dimensions", async () => {
+  it("disabling scaling sends only that field and hides dimensions", async () => {
     render(<BehaviorCard />)
     const scaling = await screen.findByRole("switch", { name: /downscale screenshots/i })
     fireEvent.click(scaling)
     await waitFor(() =>
-      expect(settingsSet).toHaveBeenCalledWith(
-        expect.objectContaining({
-          screenshotScaling: { enabled: false, maxWidth: 1280, maxHeight: 800 },
-        })
-      )
+      expect(settingsSet).toHaveBeenCalledWith({ screenshotScaling: { enabled: false } })
     )
     await waitFor(() => expect(screen.queryByLabelText(/max width/i)).not.toBeInTheDocument())
     expect(screen.queryByLabelText(/max height/i)).not.toBeInTheDocument()
@@ -96,20 +98,12 @@ describe("BehaviorCard", () => {
     const width = await screen.findByLabelText(/max width/i)
     fireEvent.change(width, { target: { value: "9999" } })
     await waitFor(() =>
-      expect(settingsSet).toHaveBeenCalledWith(
-        expect.objectContaining({
-          screenshotScaling: expect.objectContaining({ maxWidth: 3840 }),
-        })
-      )
+      expect(settingsSet).toHaveBeenCalledWith({ screenshotScaling: { maxWidth: 3840 } })
     )
     const height = await screen.findByLabelText(/max height/i)
     fireEvent.change(height, { target: { value: "100" } })
     await waitFor(() =>
-      expect(settingsSet).toHaveBeenCalledWith(
-        expect.objectContaining({
-          screenshotScaling: expect.objectContaining({ maxHeight: 240 }),
-        })
-      )
+      expect(settingsSet).toHaveBeenCalledWith({ screenshotScaling: { maxHeight: 240 } })
     )
   })
 
@@ -117,9 +111,7 @@ describe("BehaviorCard", () => {
     render(<BehaviorCard />)
     const dedup = await screen.findByRole("switch", { name: /skip unchanged screenshots/i })
     fireEvent.click(dedup)
-    await waitFor(() =>
-      expect(settingsSet).toHaveBeenCalledWith(expect.objectContaining({ screenshotDedup: false }))
-    )
+    await waitFor(() => expect(settingsSet).toHaveBeenCalledWith({ screenshotDedup: false }))
   })
 
   it("persists the global picture-in-picture visibility preference", async () => {
@@ -130,18 +122,7 @@ describe("BehaviorCard", () => {
     expect(toggle).not.toBeChecked()
     fireEvent.click(toggle)
     await waitFor(() =>
-      expect(settingsSet).toHaveBeenCalledWith(
-        expect.objectContaining({ alwaysHidePictureInPicture: true })
-      )
-    )
-  })
-
-  it("changing the paste threshold clamps to >= 0 and persists", async () => {
-    render(<BehaviorCard />)
-    const input = await screen.findByLabelText(/paste threshold/i)
-    fireEvent.change(input, { target: { value: "-5" } })
-    await waitFor(() =>
-      expect(settingsSet).toHaveBeenCalledWith(expect.objectContaining({ pasteThresholdChars: 0 }))
+      expect(settingsSet).toHaveBeenCalledWith({ alwaysHidePictureInPicture: true })
     )
   })
 
@@ -157,20 +138,14 @@ describe("BehaviorCard", () => {
     // 600s would outlive the plugin tool call it is gating, so the answer
     // would land on a request the sidecar already abandoned.
     fireEvent.change(input, { target: { value: "600" } })
-    await waitFor(() =>
-      expect(settingsSet).toHaveBeenCalledWith(
-        expect.objectContaining({ consentTimeoutMs: 115_000 })
-      )
-    )
+    await waitFor(() => expect(settingsSet).toHaveBeenCalledWith({ consentTimeoutMs: 115_000 }))
   })
 
   it("floors an unanswerably short consent wait", async () => {
     render(<BehaviorCard />)
     const input = await screen.findByLabelText(/consent wait/i)
     fireEvent.change(input, { target: { value: "1" } })
-    await waitFor(() =>
-      expect(settingsSet).toHaveBeenCalledWith(expect.objectContaining({ consentTimeoutMs: 5_000 }))
-    )
+    await waitFor(() => expect(settingsSet).toHaveBeenCalledWith({ consentTimeoutMs: 5_000 }))
   })
 
   it("shows the load error inline when settingsGet rejects", async () => {
@@ -194,16 +169,7 @@ describe("BehaviorCard", () => {
     const width = await screen.findByLabelText(/max width/i)
     fireEvent.change(width, { target: { value: "" } })
     await waitFor(() =>
-      expect(settingsSet).toHaveBeenCalledWith(
-        expect.objectContaining({
-          screenshotScaling: expect.objectContaining({ maxWidth: 1280 }),
-        })
-      )
-    )
-    const threshold = screen.getByLabelText(/paste threshold/i)
-    fireEvent.change(threshold, { target: { value: "" } })
-    await waitFor(() =>
-      expect(settingsSet).toHaveBeenCalledWith(expect.objectContaining({ pasteThresholdChars: 0 }))
+      expect(settingsSet).toHaveBeenCalledWith({ screenshotScaling: { maxWidth: 1280 } })
     )
   })
 
@@ -232,16 +198,16 @@ describe("BehaviorCard", () => {
     await waitFor(() => expect(toggle).not.toBeChecked())
   })
 
-  it("serializes rapid saves so the second builds on the first", async () => {
+  it("serializes rapid saves and keeps both", async () => {
     const first = Promise.withResolvers<void>()
     render(<BehaviorCard />)
     const pip = await screen.findByRole("switch", {
       name: /always hide picture in picture/i,
     })
     const dedup = screen.getByRole("switch", { name: /skip unchanged screenshots/i })
-    settingsSet.mockImplementationOnce(async (next: AutomationSettings) => {
+    settingsSet.mockImplementationOnce(async (patch: AutomationSettingsPatch) => {
       await first.promise
-      stored = next
+      return store(patch)
     })
 
     fireEvent.click(pip)
@@ -252,8 +218,7 @@ describe("BehaviorCard", () => {
 
     await act(async () => first.resolve())
     await waitFor(() => expect(settingsSet).toHaveBeenCalledTimes(2))
-    expect(settingsSet).toHaveBeenLastCalledWith(
-      expect.objectContaining({ alwaysHidePictureInPicture: true, screenshotDedup: false })
-    )
+    expect(settingsSet).toHaveBeenLastCalledWith({ screenshotDedup: false })
+    expect(stored).toMatchObject({ alwaysHidePictureInPicture: true, screenshotDedup: false })
   })
 })

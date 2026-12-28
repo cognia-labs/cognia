@@ -31,6 +31,9 @@ jest.mock("@/lib/automation/client", () => {
     desktop: {
       settingsGet: jest.fn(() => Promise.resolve(actual.defaultAutomationSettings())),
       killSwitchEngaged: jest.fn(() => Promise.resolve(false)),
+      haltStatus: jest.fn(() =>
+        Promise.resolve({ halts: 0, inputSettled: true, displayActive: false, recording: false })
+      ),
       capabilities: jest.fn(() => Promise.resolve({ platform: "macos" })),
     },
   }
@@ -149,7 +152,11 @@ describe("AutomationSection", () => {
       )
     )
     expect(transport.subscribe).toHaveBeenCalledWith("automation:kill-switch", expect.any(Function))
+    expect(transport.subscribe).toHaveBeenCalledWith(
+      "automation:execution-settled",
+      expect.any(Function)
+    )
     unmount()
-    expect(stop).toHaveBeenCalledTimes(2)
+    expect(stop).toHaveBeenCalledTimes(3)
   })
 })

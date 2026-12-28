@@ -37,6 +37,7 @@ use objc2_core_foundation::{
     CGPoint, CGRect, CGSize, CFURL,
 };
 
+use crate::automation::platform::shared::tree_shape::ChildPage;
 use crate::automation::selection::MAX_SELECTION_UTF16_UNITS;
 use crate::automation::types::Rect;
 
@@ -53,7 +54,7 @@ impl std::fmt::Debug for AxElement {
     /// could print a secure field's contents into a log).
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_tuple("AxElement")
-            .field(&format_args!("{:#x}", self.identity()))
+            .field(&format_args!("{:p}", CFRetained::as_ptr(&self.0)))
             .finish()
     }
 }
@@ -92,12 +93,6 @@ impl AxElement {
     /// The underlying CF object, for the observer's registration calls.
     pub(super) fn as_ax(&self) -> &AXUIElement {
         &self.0
-    }
-
-    /// Pointer identity — two handles are the same element exactly when they
-    /// wrap the same `AXUIElementRef`.
-    pub fn identity(&self) -> usize {
-        CFRetained::as_ptr(&self.0).as_ptr() as usize
     }
 
     /// Copy an attribute value. `None` for any AX error (absent, unsupported,
@@ -207,7 +202,7 @@ impl AxElement {
         if count > remaining {
             return None;
         }
-        let children = read_children_page(self, 0, count);
+        let children = read_children_page(self, count).nodes;
         (children.len() == count).then_some(children)
     }
 
@@ -259,10 +254,6 @@ fn elements_of(array: &CFArray) -> Vec<AxElement> {
         .collect()
 }
 
-pub fn element_identity(el: &AxElement) -> usize {
-    el.identity()
-}
-
 /// The element's `AXParent`, or `None` at the top of the hierarchy.
 ///
 /// Needed to build a locator recipe for an element we were handed rather than
@@ -272,39 +263,50 @@ pub fn parent(el: &AxElement) -> Option<AxElement> {
     el.element_attribute("AXParent")
 }
 
-/// Read only the requested AXChildren slice. Copying the whole `AXChildren`
-/// array before the traversal can apply its node budget is unsafe for 10k+
-/// node WebView/Electron trees.
-pub fn read_children_page(el: &AxElement, offset: usize, limit: usize) -> Vec<AxElement> {
-    if limit == 0 {
-        return Vec::new();
-    }
-    let Some(count) = el.attribute_count("AXChildren") else {
-        return Vec::new();
-    };
-    if count == 0 || offset >= count {
-        return Vec::new();
-    }
-    let page_size = limit.min(count - offset);
+/// Read the first `limit` AXChildren. Copying the whole `AXChildren` array
+/// before the traversal can apply its node budget is unsafe for 10k+ node
+/// WebView/Electron trees.
+pub fn read_children_page(el: &AxElement, limit: usize) -> ChildPage<AxElement> {
     let attribute = CFString::from_str("AXChildren");
+    let mut count: CFIndex = 0;
+    // SAFETY: `count` is a valid out-parameter.
+    let error = unsafe {
+        el.0.attribute_value_count(&attribute, NonNull::from(&mut count))
+    };
+    let count = match error {
+        AXError::Success => usize::try_from(count).unwrap_or_default(),
+        // How a leaf answers. Every other error says nothing about children.
+        AXError::NoValue | AXError::AttributeUnsupported => 0,
+        _ => return ChildPage::failed(),
+    };
+    let page_size = limit.min(count);
+    if page_size == 0 {
+        return ChildPage {
+            nodes: Vec::new(),
+            more: count > 0,
+            failed: false,
+        };
+    }
     let mut values: *const CFArray = std::ptr::null();
     // SAFETY: `values` is a valid out-parameter; on success it holds a +1 array.
     let error = unsafe {
         el.0.copy_attribute_values(
             &attribute,
-            offset as CFIndex,
+            0,
             page_size as CFIndex,
             NonNull::from(&mut values),
         )
     };
-    if error != AXError::Success {
-        return Vec::new();
-    }
-    let Some(values) = NonNull::new(values.cast_mut()) else {
-        return Vec::new();
+    let Some(values) = NonNull::new(values.cast_mut()).filter(|_| error == AXError::Success) else {
+        return ChildPage::failed();
     };
+    // SAFETY: a successful copy hands over a +1 array.
     let values = unsafe { CFRetained::from_raw(values) };
-    elements_of(&values)
+    ChildPage {
+        nodes: elements_of(&values),
+        more: count > page_size,
+        failed: false,
+    }
 }
 
 fn ax_result(error: AXError) -> Result<(), i32> {
@@ -858,14 +860,17 @@ mod tests {
         let array = CFArray::<CFType>::from_objects(&[app.as_ax().as_ref(), text.as_ref()]);
         let elements = elements_of(array.as_opaque());
         assert_eq!(elements.len(), 1);
-        assert_eq!(elements[0].identity(), app.identity());
+        assert!(same_element(&elements[0], &app));
     }
 
     #[test]
-    fn identity_is_stable_across_clones_and_distinct_between_elements() {
+    fn two_reads_of_one_element_are_the_same_element() {
+        // Every read hands back a new object, so comparing pointers would tell
+        // an element apart from itself.
         let app = AxElement::application(std::process::id());
-        assert_eq!(app.clone().identity(), app.identity());
-        assert_ne!(AxElement::system_wide().identity(), app.identity());
+        let again = AxElement::application(std::process::id());
+        assert_ne!(CFRetained::as_ptr(&app.0), CFRetained::as_ptr(&again.0));
+        assert!(same_element(&app, &again));
         assert!(same_element(&app, &app.clone()));
         assert!(!same_element(&app, &AxElement::system_wide()));
         assert!(is_descendant_or_same(&app, &app));
@@ -879,14 +884,15 @@ mod tests {
         assert_eq!(app.role(), None);
         assert!(app.windows().is_none());
         assert!(!app.has_children());
-        assert!(read_children_page(&app, 0, 10).is_empty());
+        let page = read_children_page(&app, 10);
+        assert!(page.nodes.is_empty() && page.failed);
         assert_eq!(element_pid(&app), Some(999_999));
         assert_eq!(read_rect(&app), None);
         assert_eq!(read_bool(&app, "AXEnabled"), None);
         assert_eq!(insertion_point(&app), None);
         assert!(app.selected_text_writable().is_err());
         assert!(top_level_of(&app).is_none());
-        assert_eq!(resolve_window_root(&app).identity(), app.identity());
+        assert!(same_element(&resolve_window_root(&app), &app));
         assert!(focus_element(&app).is_err());
         assert!(activate_application(&app).is_err());
     }

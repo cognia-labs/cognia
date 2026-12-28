@@ -180,7 +180,7 @@ export const uiActionSchema = z
     z.object({ kind: z.literal("pressKey"), chord: keyChordSchema }),
     z.object({
       kind: z.literal("typeText"),
-      text: z.string().describe("Typed as keystrokes; long text may be pasted instead."),
+      text: z.string().describe("Typed as keystrokes."),
     }),
     z.object({
       kind: z.literal("setValue"),

@@ -19,8 +19,8 @@ description: 让 Agent 操作宿主桌面。模型驱动的 revision-bound app s
 <StatGrid>
   <Stat label="防御层数" value="5" hint="权限 · 同意 · 审计 · 角色过滤 · 策略" />
   <Stat label="模型工具" value="9" hint="plugins/computer-use · app session + zoom + wait + OCR 兜底" />
-  <Stat label="Rust 模块" value="91" hint="crates/cognia-automation/src · automation + sandbox + cua_sandbox" />
-  <Stat label="前端模块" value="14" hint="lib/automation · 非测试 .ts" />
+  <Stat label="Rust 模块" value="160" hint="crates/cognia-automation/src · automation + sandbox + cua_sandbox" />
+  <Stat label="前端模块" value="37" hint="lib/automation · 非测试 .ts" />
   <Stat label="授权时长" value="15 / 30 / 60" hint="分钟；默认 30，上限 60" />
   <Stat label="同意超时" value="90s" hint="默认值；夹在 5s–115s" />
   <Stat label="审计上限" value="5000" hint="AUTOMATION_AUDIT_CAP" />
@@ -35,7 +35,7 @@ description: 让 Agent 操作宿主桌面。模型驱动的 revision-bound app s
 | 1 | **权限层级** | `automation/permission.rs` | `Off` / `Whitelist` / `PerCall`，按 `Surface` 取键 |
 | 2 | **同意代理** | `automation/consent.rs` | `PerCall` 层级下的人在环审批 |
 | 3 | **审计日志** | `automation/audit.rs` | 只追加地记录实际执行了什么 |
-| 4 | **角色过滤** | `Character.computerUseSettings.allowedToolIds` | 该角色究竟能用哪些工具 |
+| 4 | **角色过滤** | `Character.computerUseSettings.allowedToolIds` | 该角色究竟能用哪些工具：未设置表示全部，空列表表示一个都不给 |
 | 5 | **按动作策略** | `automation/policy.rs` | 对动作本身的约束 |
 
 第 5 层在同意解析完成后**紧接着**运行，返回 Allow / Deny。一条策略是一组约束 ——「只能操作 Chrome」「永不点击密码管理器所在的屏幕区域」「目标 URL 必须匹配 `^https://`」——存放在 `AppSettings.automationPolicy`，因此高级用户可从「设置 → 沙箱 → 按动作策略」卡片编辑。空策略即表示不附加额外约束。
@@ -46,11 +46,16 @@ description: 让 Agent 操作宿主桌面。模型驱动的 revision-bound app s
 
 1. 某个 Tauri 命令解析出 `Decision::RequireConsent { prompt }`。
 2. `ConsentBroker::request` 先在 `session_grants` 中查找匹配 `(session_key, surface, command, plugin_id, process_name)` 元组且未过期的「始终允许」——命中则立即解析为 `Allow`。
-3. 否则生成一个 UUID、注册 oneshot sender、发出携带 `{ id, prompt, timeoutMs }` 的 `automation:consent-request` 事件，并等待响应直至超时。
-4. `components/automation/consent-overlay.tsx`（桌面）与 `components/mobile/automation/mobile-consent-sheet.tsx`（移动端）渲染**允许一次 / N 分钟内不再询问 / 拒绝**，随后调用 `automation_consent_respond(id, allow, persist, grantDurationMs)`。
+3. 否则生成一个 UUID、注册 oneshot sender、发出携带 `{ id, prompt, timeoutMs, action }` 的 `automation:consent-request` 事件，并等待响应直至超时。`action` 说明这次桌面操作要做什么、作用在哪个控件上；其中要输入的文字只会以长度出现。
+4. `components/automation/consent-overlay.tsx`（桌面）与 `components/mobile/automation/mobile-consent-sheet.tsx`（移动端）渲染**允许一次 / N 分钟内不再询问 / 拒绝**，随后调用 `automation_consent_respond(id, allow, persist, grantDurationMs)`。主机收到答复之前，提示会一直保留。接替上一条出现的提示，要等用户转向它之后才接受答复（`useDecisionHold`），因此双击的后半下不会批准一条没人看过的请求。
 5. `ConsentBroker::resolve` 兑现该 oneshot。若 `persist === true`，还会在 `session_grants` 写入一条带过期时间的记录，使后续匹配的调用在其失效前跳过 UI。
+6. 无论请求如何结束（已答复、已过期，或因停止而撤回），`automation:consent-settled` 都会在每台设备上关闭对应的提示。
 
-时长是一个封闭集合 —— 15、30 或 60 分钟（`CONSENT_GRANT_DURATIONS_MS`），默认 30、上限 60。请求超时默认 90 秒，限制在 5–115 秒之间。授权永不写入文件 —— 持久授权是 `Whitelist` 层级的职责。
+时长是一个封闭集合 —— 15、30 或 60 分钟（`CONSENT_GRANT_DURATIONS_MS`），默认 30、上限 60。每次都必须单独批准的调用（`oneShot`）不提供这些时长。请求超时默认 90 秒，限制在 5–115 秒之间。依赖精确屏幕坐标的请求会更早结束，赶在它所依据的画面过期之前。授权永不写入文件 —— 持久授权是 `Whitelist` 层级的职责。
+
+## 设置按补丁保存，开关不是设置
+
+`automation_settings_set` 接收一个合并补丁（RFC 7396），只包含要修改的字段，因此两个面板或两台设备同时保存时，双方的修改都会保留。它拒绝 `enabled`。开启自动化是操作者在紧急停止之后主动恢复，要走 `automation_set_enabled`；如果期间又发生了一次停止，自动化会保持关闭。已经生效但没能写入磁盘的修改会带着 `saveError` 返回。`automation_halt_status` 说明一次停止还有什么没有放开：正在进行的输入、熄屏模式或录制。
 
 ## 模型真正驱动的：revision-bound app session
 
@@ -65,7 +70,19 @@ description: 让 Agent 操作宿主桌面。模型驱动的 revision-bound app s
 | `perform_action` | 八种动作词汇，作用于句柄或像素 |
 | `zoom` | 裁剪当前 revision 那一帧的一个区域 |
 | `wait` | 等 UI 稳定后再读 |
-| `find_text` / `click_text` | 主显示器上的 OCR 兜底，用于树看不见的东西 |
+| `find_text` / `click_text` | 对所观察窗口的 OCR 兜底，用于树看不见的东西 |
+
+### 一次动作如何说明自己的结果
+
+`perform_action` 只回答已知的事实，读取它的唯一位置是 `lib/automation/action-outcome.ts` 的 `actionOutcome`：
+
+- **已验证**：看到了效果。
+- **已发送**：系统接受了动作，但没有人看到效果。这是点击的正常结果，下一个 revision 会显示之后的状态。
+- **不确定**：可能到达了应用，也可能没有，例如中途被停止。
+- **未发送**：没有任何内容到达应用，并说明原因。
+
+对「不确定」和「未发送」，工作流步骤会失败，由它的错误分支决定怎么做，且绝不自动重复。较早的元素句柄，只有在给出之后的每个完整 revision 里都恰好对应一个控件时才会被接受，否则调用方必须重新观察。
+
 
 动作契约只写一次，以 zod 形式落在 `lib/automation/action-schemas.ts`，同时服务于工具发布的 JSON Schema、TypeScript 类型，以及一个从 `session.rs` 读取 Rust `UiAction` 枚举的 parity 测试，两侧因此不会各走各的。
 
@@ -81,7 +98,11 @@ description: 让 Agent 操作宿主桌面。模型驱动的 revision-bound app s
 
 ## 限流
 
-`PermissionGate::check_rate` 把驱动类调用限制在每分钟 150 次，并拒绝连续 20 次同签名（命令、进程、窗口、点击坐标）的调用。读永不限流：饿死 `get_app_state` 恰好会拿走 agent 发现自己卡住所需的那份反馈。kill switch 会重置这个窗口，新一轮运行不会被上一轮的预算拒掉。
+`PermissionGate::check_rate` 把驱动类调用限制在每分钟 150 次，并拒绝同一调用方连续 20 次同签名（命令、进程、窗口、点击坐标）的调用，期间一旦有进展就重新计数。读永不限流：饿死 `get_app_state` 恰好会拿走 agent 发现自己卡住所需的那份反馈。kill switch 会重置这个窗口，新一轮运行不会被上一轮的预算拒掉。
+
+## 熄屏角色
+
+`Character.computerUseSettings.screenOffMode` 把角色在本机上的操作移到虚拟显示器上（[ADR-0242](../adr/0242-macos-screen-off-virtual-display)）。`automation-api.ts` 在该会话自己的本机调用上写入这个标记。每次调用时，`virtual_display/screen_use.rs` 负责启用显示器，确认截图和输入都在它上面，并且不让任何使用主屏的调用同时执行。显示器无法使用时，调用会失败并说明原因，绝不退回主屏。显示器会为同一次运行的下一个调用保留，并在别人使用主屏之前撤除。目标在沙箱或托管桌面时不受影响。
 
 ## 代码位置
 
@@ -89,20 +110,20 @@ description: 让 Agent 操作宿主桌面。模型驱动的 revision-bound app s
 crates/cognia-automation/src/
   automation/
     permission.rs  consent.rs  policy.rs  audit.rs     # 关卡
-    backend.rs  dispatcher.rs  worker.rs  tool_exec.rs # 执行
+    backend.rs  dispatcher.rs  worker.rs  execution.rs # 执行
     cua_route.rs  model_view.rs  events.rs  persist.rs
     platform/  record/  virtual_display/
-  sandbox/
-    seccomp.rs  net_proxy.rs  protected.rs  limits.rs  # 限制原语
-    macos.rs  linux.rs  windows.rs  launcher.rs  env.rs
+  sandbox.rs                # crates/cognia-exec-sandbox 的命令外壳
   cua_sandbox/
-    lifecycle.rs  protocol.rs  registry.rs  remote_client.rs
+    lifecycle.rs  protocol.rs  registry.rs  remote_client.rs  desktop_session.rs
+    managed/                # 托管云桌面
 
 lib/automation/
   types.ts                  # Platform, Capabilities, ElementRef, Screenshot, UiStateRevision
   action-schemas.ts         # 动作词汇的 zod 契约，渲染成 JSON Schema
   model-frame.ts            # revision 到 MCP image + JSON 块（与 External Bridge 共用）
   client.ts                 # desktop_* 命令面
+  action-outcome.ts         # 已验证 / 已发送 / 不确定 / 未发送
   policy.ts
   ocr-screen.ts  ocr-click.ts        # 按屏幕文字点击
   audit.ts  audit-retention.ts       # 镜像 + 保留策略

@@ -1,4 +1,5 @@
 import { useCallback, useSyncExternalStore } from "react"
+import { actionOutcome, actionReason } from "./action-outcome"
 import { screenshotMimeType } from "./model-frame"
 import type { ActionResult, ImageFormat } from "./types"
 
@@ -870,17 +871,13 @@ export async function withComputerUsePipActivity<T>(
       result && typeof result === "object" && "status" in result
         ? (result as Partial<ActionResult>)
         : null
-    const failed = outcome && ["refused", "notDelivered", "unknown"].includes(outcome.status ?? "")
+    const failed = outcome && ["notSent", "uncertain"].includes(actionOutcome(outcome))
     publishComputerUseActivity(
       sessionId,
       action,
       {
         ok: !failed,
-        error: failed
-          ? (outcome.policyDecision?.reason ??
-              outcome.evidence?.map((item) => item.message).join("; ")) ||
-            undefined
-          : undefined,
+        error: failed ? actionReason(outcome) : undefined,
       },
       activityId
     )

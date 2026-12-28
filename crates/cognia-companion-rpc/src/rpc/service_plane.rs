@@ -2923,7 +2923,13 @@ pub(super) async fn dispatch(
             if host.headless().is_some() {
                 return Err(RpcError::headless_unsupported(name));
             }
-            to_json(host_automation(host, name)?.state.audit.snapshot())
+            // Without a limit an older client still gets the whole ring.
+            let limit = args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .and_then(|limit| usize::try_from(limit).ok())
+                .unwrap_or(cognia_automation::automation::audit::AUDIT_CAP);
+            to_json(host_automation(host, name)?.state.audit.recent(limit))
         }
 
         "automation_kill_switch" => {

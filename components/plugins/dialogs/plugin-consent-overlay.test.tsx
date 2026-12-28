@@ -1,4 +1,4 @@
-import { act, render, screen } from "@testing-library/react"
+import { act, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { NextIntlClientProvider } from "next-intl"
 import enMessages from "@/i18n/messages/en.json"
@@ -147,6 +147,27 @@ describe("PluginConsentOverlay", () => {
     expect(screen.getByText(/1 more pending/i)).toBeInTheDocument()
   })
 
+  it("answers one request with a double-click, not the one behind it too", async () => {
+    const user = userEvent.setup()
+    renderOverlay()
+    const broker = getPluginConsentBroker()
+    const first = broker.request({ pluginId: "p1", permission: "shell:execute" })
+    const secondAnswer = jest.fn()
+    void broker.request({ pluginId: "p2", permission: "filesystem:write" }).then(secondAnswer)
+
+    await user.dblClick(await screen.findByRole("button", { name: /Allow once/i }))
+    await expect(first).resolves.toBe(true)
+    // The second click landed on the prompt that took the first one's place.
+    expect(screen.getByText("p2")).toBeInTheDocument()
+    for (const name of [/Allow once/i, /Always allow this session/i, /^Reject$/i, /Close/i])
+      expect(screen.getByRole("button", { name })).toBeDisabled()
+    expect(secondAnswer).not.toHaveBeenCalled()
+
+    await user.click(screen.getByRole("button", { name: /Review this request/i }))
+    await user.click(screen.getByRole("button", { name: /^Reject$/i }))
+    await waitFor(() => expect(secondAnswer).toHaveBeenCalledWith(false))
+  })
+
   it("deduplicates duplicate events with the same requestId", () => {
     renderOverlay()
     const ev: PluginConsentRequestEvent = {
@@ -273,6 +294,7 @@ describe("PluginConsentOverlay — remember this binary", () => {
     // Second prompt is now current — its box must be fresh.
     await screen.findByText("bin/x")
     expect(screen.getByRole("checkbox", { name: /Remember this binary/i })).not.toBeChecked()
+    await user.click(screen.getByRole("button", { name: /Review this request/i }))
     await user.click(screen.getByRole("button", { name: /Allow once/i }))
     await expect(second).resolves.toEqual({ granted: true, remember: false })
   })

@@ -7165,7 +7165,6 @@ describe("resolveSendOptions — Computer Use plugin-tool gating", () => {
       monitors: [],
       operations: {
         appSessions: false,
-        windowOp: false,
         elementClick: false,
         elementScroll: false,
         invokePatterns: [],
@@ -7235,6 +7234,40 @@ describe("resolveSendOptions — Computer Use plugin-tool gating", () => {
       tauri.mockReturnValue(false)
     }
   })
+
+  // The stored tier of a source reads `off` for "follow the default tier".
+  it.each([
+    { defaultTier: "perCall", surface: "off", chatAsks: false },
+    { defaultTier: "whitelist", surface: "off", chatAsks: true },
+    { defaultTier: "off", surface: "perCall", chatAsks: false },
+    { defaultTier: "perCall", surface: "whitelist", chatAsks: true },
+  ] as const)(
+    "auto consent follows the tier the gate applies: default $defaultTier, source $surface",
+    async ({ defaultTier, surface, chatAsks }) => {
+      const tauri = jest.mocked((await import("@/lib/tauri")).isTauri)
+      const { desktop, defaultAutomationSettings } = await import("@/lib/automation/client")
+      const base = defaultAutomationSettings()
+      const settings = jest.spyOn(desktop, "settingsGet").mockResolvedValue({
+        ...base,
+        defaultTier,
+        perSurface: { ...base.perSurface, computerUse: { tier: surface } },
+      })
+      tauri.mockReturnValue(true)
+      try {
+        const opts = await resolveSendOptions({
+          session: makeSession({ id: "gate-tier" }),
+          character: makeChar({
+            enableComputerUse: true,
+            computerUseSettings: { chatConsentMode: "auto" },
+          }),
+        })
+        expect(opts.suppressApprovalForTools?.includes("perform_action") ?? false).toBe(!chatAsks)
+      } finally {
+        settings.mockRestore()
+        tauri.mockReturnValue(false)
+      }
+    }
+  )
 
   it("filters computer-use plugin tools when character.enableComputerUse !== true", async () => {
     const opts = await resolveSendOptions({
@@ -8213,7 +8246,8 @@ describe("resolveSendOptions — ADR-0028 sandbox builtin replacement", () => {
     expect(opts.disallowedTools ?? []).not.toContain("Bash")
   })
 
-  it("stamps the resolved writable and readable ceiling onto Computer Use confine", async () => {
+  it("binds the resolved writable and readable ceiling with the session", async () => {
+    const bindSpy = jest.spyOn(sandboxSessionRuntime, "bindSession")
     mGetCharacter.mockResolvedValue(
       makeChar({
         id: "c1",
@@ -8233,16 +8267,17 @@ describe("resolveSendOptions — ADR-0028 sandbox builtin replacement", () => {
     })
 
     expect(opts.sandboxRuntimeRef).toBeDefined()
-    await expect(
-      sandboxSessionRuntime.decorateComputerUseContext(opts.sandboxRuntimeRef!, {})
-    ).resolves.toMatchObject({
-      sandboxConfine: {
-        writable: ["/workspace"],
-        readable: ["/vendor/include"],
-        network: "allowlist",
-        networkHosts: ["api.github.com"],
-      },
-    })
+    expect(bindSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        confine: {
+          writable: ["/workspace"],
+          readable: ["/vendor/include"],
+          network: "allowlist",
+          networkHosts: ["api.github.com"],
+        },
+      })
+    )
+    bindSpy.mockRestore()
   })
 
   it("binds confinement for a remote GUI even when sandboxed shell tools are disabled", async () => {

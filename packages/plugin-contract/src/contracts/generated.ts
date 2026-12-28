@@ -393,19 +393,10 @@ export const PLUGIN_API_RESOURCE_EFFECTS = {
   "ctx.automation.captureDisplay": {
     kind: "none",
   },
-  "ctx.automation.click": {
-    kind: "none",
-  },
   "ctx.automation.clickText": {
     kind: "none",
   },
   "ctx.automation.cursorPosition": {
-    kind: "none",
-  },
-  "ctx.automation.drag": {
-    kind: "none",
-  },
-  "ctx.automation.find": {
     kind: "none",
   },
   "ctx.automation.findText": {
@@ -420,25 +411,7 @@ export const PLUGIN_API_RESOURCE_EFFECTS = {
   "ctx.automation.getFocus": {
     kind: "none",
   },
-  "ctx.automation.holdKey": {
-    kind: "none",
-  },
-  "ctx.automation.keys": {
-    kind: "none",
-  },
-  "ctx.automation.launchApp": {
-    kind: "none",
-  },
   "ctx.automation.listApps": {
-    kind: "none",
-  },
-  "ctx.automation.mouseButton": {
-    kind: "none",
-  },
-  "ctx.automation.mouseMove": {
-    kind: "none",
-  },
-  "ctx.automation.paste": {
     kind: "none",
   },
   "ctx.automation.performAction": {
@@ -454,15 +427,6 @@ export const PLUGIN_API_RESOURCE_EFFECTS = {
     kind: "none",
   },
   "ctx.automation.screenshot": {
-    kind: "none",
-  },
-  "ctx.automation.scroll": {
-    kind: "none",
-  },
-  "ctx.automation.type": {
-    kind: "none",
-  },
-  "ctx.automation.windowOp": {
     kind: "none",
   },
   "ctx.automation.zoom": {

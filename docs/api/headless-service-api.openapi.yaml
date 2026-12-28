@@ -5112,7 +5112,11 @@ paths:
           application/json:
             schema:
               type: object
-              properties: {}
+              properties:
+                limit:
+                  type: integer
+                  minimum: 0
+                  description: Return only the newest rows. All of them without it.
               additionalProperties: false
       responses:
         "200":
@@ -5124,8 +5128,8 @@ paths:
                 items:
                   type: object
                   x-cognia-wire-source: crates/cognia-automation/src/automation/audit.rs AuditEntry (rename_all = camelCase). Every Option
-                    is serialised, so the nullable fields are present rather than absent. `decision` is rename_all =
-                    lowercase.
+                    but `action` is serialised, so the nullable fields are present rather than absent. `decision` is
+                    rename_all = lowercase.
                   required:
                     - id
                     - ts
@@ -5185,6 +5189,36 @@ paths:
                       type:
                         - string
                         - "null"
+                    action:
+                      type: object
+                      x-cognia-wire-source: crates/cognia-automation/src/automation/audit.rs AuditAction (rename_all = camelCase). Present on
+                        desktop actions. A field that is not known is absent.
+                      properties:
+                        verb:
+                          type: string
+                          enum:
+                            - focus
+                            - click
+                            - doubleClick
+                            - rightClick
+                            - middleClick
+                            - drag
+                            - scroll
+                            - pressKey
+                            - typeText
+                            - setValue
+                            - selectText
+                            - secondaryAction
+                        outcome:
+                          type: string
+                          enum:
+                            - verified
+                            - sent
+                            - uncertain
+                            - notSent
+                        detail:
+                          type: string
+                      additionalProperties: false
                   additionalProperties: false
         "202":
           description: Command is still running under the durable operation ledger. The body is the Operation document.
@@ -6047,7 +6081,6 @@ paths:
                   - screenshotScaling
                   - screenshotDedup
                   - alwaysHidePictureInPicture
-                  - pasteThresholdChars
                   - consentTimeoutMs
                 properties:
                   enabled:
@@ -6329,9 +6362,6 @@ paths:
                     type: boolean
                   alwaysHidePictureInPicture:
                     type: boolean
-                  pasteThresholdChars:
-                    type: integer
-                    minimum: 0
                   consentTimeoutMs:
                     type: integer
                     minimum: 0
@@ -17779,6 +17809,9 @@ paths:
                     - resume
                     - stop
                     - drain
+                pageId:
+                  type: string
+                  minLength: 1
               required:
                 - browserSessionId
                 - action
@@ -17982,6 +18015,16 @@ paths:
                   type: string
                   minLength: 1
                   maxLength: 4096
+                role:
+                  anyOf:
+                    - type: string
+                      maxLength: 4096
+                    - type: "null"
+                name:
+                  anyOf:
+                    - type: string
+                      maxLength: 4096
+                    - type: "null"
               required:
                 - browserSessionId
                 - selector

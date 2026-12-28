@@ -954,16 +954,15 @@
       "hint": "单次恢复最多补跑的槽位数上限（0–100）。"
     }
   },
-  "desktopClick": {
-    "button": {
-      "label": "按钮"
+  "desktopAction": {
+    "hint": {
+      "listApps": "不需要参数。apps 中的每一项都可以作为“获取应用状态”的 locator，例如 '{ \"kind\": \"displayName\", \"displayName\": \"备忘录\" }'。",
+      "getAppState": "需要 locator，例如 '{ \"kind\": \"displayName\", \"displayName\": \"备忘录\" }'。返回 sessionId、lineageId、revision、turnToken、tree.nodes 中的元素和截图。后面的步骤都要引用它们，所以每次操作前都要重新读取一次应用。",
+      "queryElements": "需要“获取应用状态”步骤的 sessionId、lineageId 和 revision，例如 '{{ $node[''id''].revision }}'，以及 locator，例如 '{ \"nameContains\": \"保存\" }'。返回节点中的 handle 就是“执行应用操作”的目标。",
+      "expandElement": "需要 handle，取自“获取应用状态”或“查询应用元素”返回的节点。返回 nodes 和 continuationToken，把它传回来可以读取下一页。",
+      "performAction": "需要 request，包含 turnToken（取自“获取应用状态”，只能用一次）、target、action 和 strategy，例如 '{ \"target\": { \"kind\": \"element\", \"handle\": \"…\" }, \"action\": { \"kind\": \"click\" }, \"strategy\": \"auto\" }'。操作被拒绝、没有发出或不确定是否发出时，这个步骤会失败，也不会自动重复。可以在“出错时”中选择错误分支来处理。步骤成功只表示输入已经发出，结果需要重新读取应用来确认。"
     },
-    "clickCount": {
-      "label": "点击次数"
-    },
-    "selector": {
-      "hint": "目标元素的 UIA 选择器，必填。"
-    }
+    "unavailable": "这台电脑无法读取或操作应用窗口，因此运行这个工作流会被拒绝。请选择沙箱桌面，或在 Windows、macOS 上运行。"
   },
   "desktopEventTrigger": {
     "cooldownMs": {
@@ -982,151 +981,24 @@
       }
     },
     "scope": {
-      "hint": "可选的 UIA 元素引用。事件将限定在该元素及其后代范围内。",
-      "label": "UIA 元素作用域",
-      "placeholder": "粘贴元素引用"
-    }
-  },
-  "desktopFindElement": {
-    "selector": {
-      "hint": "UIA 选择器，必填 — 节点会返回元素的边界与句柄供下游节点使用。"
-    }
-  },
-  "desktopInvokePattern": {
-    "pattern": {
-      "label": "模式",
-      "options": {
-        "expandCollapse": "展开/折叠",
-        "invoke": "调用",
-        "rangeValue": "范围值",
-        "scrollItem": "滚动到项目",
-        "selectionItem": "选择项",
-        "text": "文本",
-        "toggle": "切换",
-        "transform": "变换",
-        "value": "值",
-        "window": "窗口"
-      }
+      "cancel": "取消",
+      "cannotKeep": "这个控件没有可供再次查找的特征。请指向更大的部分，例如它所在的窗口。",
+      "clear": "改为监听整个桌面",
+      "counting": "请把鼠标移到控件上，{seconds} 秒后读取…",
+      "desktopApp": "请在运行此工作流的电脑上，用桌面应用选择控件。",
+      "failed": "无法读取该控件：{error}",
+      "hint": "可选。只有该控件及其内部的事件会启动工作流。",
+      "label": "监听的控件",
+      "notStored": "已保存的控件无法再次找到，请重新拾取。",
+      "pick": "拾取控件",
+      "pickAgain": "重新拾取",
+      "unnamed": "未命名的控件",
+      "whole": "整个桌面"
     },
-    "selector": {
-      "hint": "支持所选模式的元素的 UIA 选择器。"
-    },
-    "value": {
-      "hint": "`Value` / `RangeValue` 必填；其余模式可选。",
-      "label": "值"
-    }
-  },
-  "desktopKeys": {
-    "chord": {
-      "hint": "修饰键之间用「+」分隔，例如 `ctrl+shift+t`。组合键会派发到焦点窗口。",
-      "label": "组合键",
-      "placeholder": "ctrl+shift+p"
-    }
-  },
-  "desktopLaunchApp": {
-    "action": {
-      "focus": "聚焦已有窗口",
-      "label": "操作",
-      "launch": "启动"
-    },
-    "app": {
-      "hint": "可执行文件路径或应用名称。聚焦按进程名匹配。",
-      "label": "应用程序",
-      "placeholder": "notepad.exe"
-    }
-  },
-  "desktopPaste": {
-    "text": {
-      "hint": "通过剪贴板粘贴（之后会恢复原剪贴板内容）。长文本远快于逐字输入。",
-      "label": "文本",
-      "placeholder": "要粘贴到焦点元素的文本"
-    }
-  },
-  "desktopReadTree": {
-    "maxDepth": {
-      "hint": "遍历多少层。值越大越慢；默认值能让典型桌面在 1 秒内响应。",
-      "label": "最大深度"
-    },
-    "selector": {
-      "hint": "可选。设置后控件树以匹配元素为根；否则从前台窗口开始。"
-    }
-  },
-  "desktopScreenshot": {
-    "format": {
-      "label": "格式"
-    },
-    "fullScreen": {
-      "label": "全屏"
-    },
-    "outputPath": {
-      "hint": "可选。设置后会同时把截图写入磁盘的此路径。",
-      "label": "输出路径",
-      "placeholder": "C:/temp/cap.png"
-    },
-    "selector": {
-      "hint": "可选。设置后会截取到元素边界；否则截取整个窗口（开启 fullScreen 时截取整个屏幕）。"
-    }
-  },
-  "desktopShared": {
-    "retries": {
-      "label": "重试次数"
-    },
-    "selector": {
-      "defaultHint": "UIA 选择器（role / name / automationId）。留空时作用于前台窗口。",
-      "defaultPlaceholder": "role=\"Button\" name~=\"Submit\"",
-      "label": "选择器"
-    },
-    "timeout": {
-      "label": "超时（毫秒）"
-    }
-  },
-  "desktopType": {
-    "delayMs": {
-      "hint": "按键之间的小延迟，适用于在快速输入时会漏键的应用。",
-      "label": "按键间延迟（毫秒）"
-    },
-    "selector": {
-      "hint": "目标输入框的 UIA 选择器。可选 — 默认作用于焦点元素。"
-    },
-    "text": {
-      "label": "文本",
-      "placeholder": "Hello, world!"
-    }
-  },
-  "desktopWait": {
-    "eventKind": {
-      "hint": "什么状态变化结束等待。",
-      "label": "事件",
-      "options": {
-        "elementHidden": "元素隐藏",
-        "elementVisible": "元素可见",
-        "propertyChanged": "属性变化",
-        "windowReady": "窗口就绪"
-      }
-    },
-    "selector": {
-      "hint": "要等待的元素 / 模式的 UIA 选择器。"
-    }
-  },
-  "desktopWindowClose": {
-    "selector": {
-      "hint": "UIA 窗口选择器。留空时关闭前台窗口。"
-    }
-  },
-  "desktopWindowFocus": {
-    "selector": {
-      "hint": "UIA 窗口选择器（例如 `name~='记事本'`）。留空时使用前台窗口。"
-    }
-  },
-  "desktopWindowResize": {
-    "height": {
-      "label": "高度（像素）"
-    },
-    "selector": {
-      "hint": "UIA 窗口选择器。留空时回退到前台窗口。"
-    },
-    "width": {
-      "label": "宽度（像素）"
+    "status": {
+      "failed": "本机没有监听这些事件：{error}",
+      "listening": "本机正在监听已发布版本的事件。",
+      "notListening": "尚未开始监听。工作流已发布、触发器没有暂停并且桌面应用打开时才会监听。"
     }
   },
   "editor": {

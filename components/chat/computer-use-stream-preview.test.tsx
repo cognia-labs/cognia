@@ -28,8 +28,10 @@ it("requests an authenticated observer only when active and keeps screenshot fal
     status: "open",
     attachFrame: jest.fn(),
   })
-  rerender(<ComputerUseStreamPreview connectionId="sandbox" active />)
+  const live = jest.fn()
+  rerender(<ComputerUseStreamPreview connectionId="sandbox" active onLiveChange={live} />)
   expect(frame).toHaveClass("opacity-100")
+  expect(live).toHaveBeenLastCalledWith(true)
   expect(screen.getByText("Live")).toBeInTheDocument()
 })
 
@@ -44,22 +46,25 @@ it("does not embed an elevated control grant", () => {
 })
 
 it("keeps legacy streams behind the screenshot until load and reports unavailable preview without a frame", () => {
-  const ready = jest.fn()
+  const live = jest.fn()
   stream.mockReturnValue({
     grant: { url: "http://127.0.0.1/view", role: "viewer" },
     status: "unmonitored",
     attachFrame: jest.fn(),
   })
   const { rerender } = render(
-    <ComputerUseStreamPreview connectionId="sandbox" active onReadyChange={ready} />
+    <ComputerUseStreamPreview connectionId="sandbox" active onLiveChange={live} />
   )
   const frame = screen.getByTitle("Live Computer Use preview")
   expect(frame).toHaveClass("opacity-0")
   fireEvent.load(frame)
+  // A loaded page without a media signal can be shown, not called live.
   expect(frame).toHaveClass("opacity-100")
-  expect(ready).toHaveBeenLastCalledWith(true)
+  expect(screen.queryByText("Live")).toBeNull()
+  expect(screen.getByText("Stream state unknown")).toBeInTheDocument()
+  expect(live).not.toHaveBeenCalledWith(true)
   stream.mockReturnValue({ grant: null, status: "unavailable", attachFrame: jest.fn() })
-  rerender(<ComputerUseStreamPreview connectionId="sandbox" active onReadyChange={ready} />)
+  rerender(<ComputerUseStreamPreview connectionId="sandbox" active onLiveChange={live} />)
   expect(screen.getByText("Preview unavailable")).toBeInTheDocument()
-  expect(ready).toHaveBeenLastCalledWith(false)
+  expect(live).not.toHaveBeenCalledWith(true)
 })

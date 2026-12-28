@@ -4,9 +4,7 @@
     "biometricDescription": "Allowing lets the connected desktop run this action.",
     "biometricReason": "Approve the desktop computer-use action",
     "biometricTitle": "Confirm remote action",
-    "sheetDescription": "The connected desktop wants to run an action. Review it, then allow or reject.",
-    "thumbnailAlt": "Desktop screen at the moment of the request",
-    "thumbnailRedacted": "Screen hidden: the desktop is focused on a password or credential prompt."
+    "sheetDescription": "The connected desktop wants to run an action. Review it, then allow or reject."
   },
   "host": {
     "countsAllow": "Allowed",
@@ -19,12 +17,10 @@
     "halt": "Stop all automation",
     "haltConfirm": "Stop every automation call on the host? In-flight calls are rejected and remembered approvals are cleared.",
     "haltDone": "Automation halted on the host.",
-    "haltFailed": "Could not halt automation",
     "haltForbidden": "This device can watch the host but cannot control it. Grant it remote control from the host to stop automation from here.",
     "halted": "Halted",
     "loading": "Reading the host…",
     "pairAction": "Pair a desktop",
-    "readFailed": "Could not read the host automation state",
     "recentEmpty": "The host has not decided on any automation call yet.",
     "recentTitle": "Recent decisions",
     "refresh": "Refresh",
@@ -34,6 +30,9 @@
     "tierWhitelist": "whitelist",
     "title": "Host automation",
     "unreachableDescription": "Pair this device with a desktop running Cognia to see and stop its automation from here.",
-    "unreachableTitle": "No host to watch"
+    "unreachableTitle": "No host to watch",
+    "countsScope": "Last {count, plural, one {# call} other {# calls}}",
+    "historyFailed": "The host did not return its recent decisions. Stopping still works.",
+    "haltNotDone": "Automation was not stopped: {error}"
   }
 }

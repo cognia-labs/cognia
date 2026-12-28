@@ -38,17 +38,17 @@ describe("ChatCopilotCaptureCard", () => {
     expect(screen.getByRole("radio", { name: "Ask every time" })).toBeChecked()
   })
 
-  it("switching to the allow-list writes the whitelist tier on the copilot surface only", () => {
+  it("switching to the allow-list changes the tier and nothing else", () => {
     const onChange = jest.fn()
-    const settings = defaultAutomationSettings()
-    render(<ChatCopilotCaptureCard settings={settings} onChange={onChange} saving={false} />)
+    render(
+      <ChatCopilotCaptureCard
+        settings={defaultAutomationSettings()}
+        onChange={onChange}
+        saving={false}
+      />
+    )
     fireEvent.click(screen.getByRole("radio", { name: "Allow listed chat apps" }))
-    expect(onChange).toHaveBeenCalledWith({
-      ...settings,
-      perSurface: { ...settings.perSurface, chatCopilot: { tier: "whitelist" } },
-    })
-    // The agent-facing whitelist is untouched.
-    expect(onChange.mock.calls[0][0].whitelist).toEqual(settings.whitelist)
+    expect(onChange).toHaveBeenCalledWith({ tier: "whitelist" })
   })
 
   it("adds trimmed, de-duplicated process names to the surface's own list", () => {
@@ -66,16 +66,9 @@ describe("ChatCopilotCaptureCard", () => {
     const input = screen.getByLabelText("Chat apps captured without asking")
     fireEvent.change(input, { target: { value: "  WeChat " } })
     fireEvent.keyDown(input, { key: "Enter" })
-    expect(onChange).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        perSurface: expect.objectContaining({
-          chatCopilot: {
-            tier: "whitelist",
-            whitelist: { processNames: ["QQ", "WeChat"], windowTitlePatterns: ["^Chat"] },
-          },
-        }),
-      })
-    )
+    expect(onChange).toHaveBeenLastCalledWith({
+      whitelist: { processNames: ["QQ", "WeChat"], windowTitlePatterns: ["^Chat"] },
+    })
     expect(input).toHaveValue("")
 
     onChange.mockClear()
@@ -95,16 +88,9 @@ describe("ChatCopilotCaptureCard", () => {
       />
     )
     fireEvent.click(screen.getByRole("button", { name: "Remove QQ" }))
-    expect(onChange).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        perSurface: expect.objectContaining({
-          chatCopilot: {
-            tier: "whitelist",
-            whitelist: { processNames: ["WeChat"], windowTitlePatterns: [] },
-          },
-        }),
-      })
-    )
+    expect(onChange).toHaveBeenLastCalledWith({
+      whitelist: { processNames: ["WeChat"], windowTitlePatterns: [] },
+    })
 
     rerender(
       <ChatCopilotCaptureCard
@@ -114,13 +100,7 @@ describe("ChatCopilotCaptureCard", () => {
       />
     )
     fireEvent.click(screen.getByRole("radio", { name: "Ask every time" }))
-    expect(onChange).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        perSurface: expect.objectContaining({
-          chatCopilot: { tier: "off", whitelist: list },
-        }),
-      })
-    )
+    expect(onChange).toHaveBeenLastCalledWith({ tier: "off" })
   })
 
   it("disables the mode choice while saving", () => {

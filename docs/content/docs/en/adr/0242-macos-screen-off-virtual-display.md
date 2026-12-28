@@ -71,3 +71,14 @@ Test separately:
 ## Consequences
 
 Private API compatibility can regress with a macOS update. The beta deliberately fails closed on ambiguous targets and unsupported layouts/windows. Desktop layout changes are visible while armed. Automated pure/fake-driver tests establish contracts and compilation; fresh-frame/input correctness, physical darkness and recovery need the hardware runs above before claiming parity with Windows.
+
+## Addendum (2026-12-29): the character switch puts the display up
+
+The switch on a character had no caller: `virtual_display_arm` was never invoked, so the mode only changed the settings. The host now decides per call instead of being armed beforehand.
+
+- A call that carries `screenOffMode` enters `virtual_display/screen_use.rs`. It acquires the display, verifies that capture and input are both on it, and holds the screen until the call has ended. Without a usable display the call is refused before anything is captured, asked or sent. There is no fallback to the physical screen.
+- A call for the physical screen and a screen-off call never overlap. The display stays up for later calls of the same run. Once that run has ended, the next call for the physical screen takes it down first. A call that would take the screen from a run still using it is refused.
+- `virtual_display_arm` is removed. `virtual_display_release` takes the conversation that was deleted and only releases a display held for it.
+- **Windows follows the same rules as macOS.** The Parsec display becomes the primary one, an explicitly targeted window is moved onto it and moved back on release, and a point or window outside it is refused.
+
+This is covered by unit tests with a fake driver and by type checks for both systems. The hardware acceptance above is still open, on Windows too.

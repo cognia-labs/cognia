@@ -38,6 +38,15 @@ jest.mock("@/lib/automation/policy", () => ({
   saveAutomationPolicy: (...a: unknown[]) => saveAutomationPolicy(...a),
 }))
 
+const refreshSettings = jest.fn().mockResolvedValue(undefined)
+jest.mock("./automation-settings-context", () => ({
+  useAutomationSettings: () => ({ refresh: refreshSettings }),
+}))
+
+jest.mock("sonner", () => ({ toast: { error: jest.fn(), info: jest.fn() } }))
+
+import { toast } from "sonner"
+
 import { AccessRulesTab } from "./access-rules-tab"
 
 const EMPTY_RESTRICT = {
@@ -70,7 +79,8 @@ beforeEach(() => {
   jest.clearAllMocks()
   tauri = true
   settingsGet.mockResolvedValue(hostSettings())
-  settingsSet.mockResolvedValue(undefined)
+  settingsSet.mockResolvedValue({ settings: hostSettings() })
+  refreshSettings.mockResolvedValue(undefined)
   getAutomationPolicy.mockResolvedValue({ ...EMPTY_RESTRICT })
   saveAutomationPolicy.mockResolvedValue(undefined)
 })
@@ -152,12 +162,117 @@ describe("AccessRulesTab", () => {
     await tripDebounce()
 
     await waitFor(() =>
-      expect(settingsSet).toHaveBeenCalledWith(
-        expect.objectContaining({
-          whitelist: expect.objectContaining({ processNames: ["code.exe"] }),
-        })
+      expect(settingsSet).toHaveBeenCalledWith({
+        whitelist: { processNames: ["code.exe"], windowTitlePatterns: [] },
+      })
+    )
+    // The Permissions panel reads the same list from the shared copy.
+    await waitFor(() => expect(refreshSettings).toHaveBeenCalled())
+  })
+
+  it("offers no form over rules it could not read, and reads them again on request", async () => {
+    settingsGet.mockRejectedValueOnce(new Error("HOST_BUSY"))
+    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
+    renderTab()
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("HOST_BUSY")
+    expect(screen.queryByTestId("admit-process-names")).not.toBeInTheDocument()
+
+    settingsGet.mockResolvedValue(
+      hostSettings({ processNames: ["notepad.exe"], windowTitlePatterns: [] })
+    )
+    await user.click(screen.getByRole("button", { name: en.automation.accessRules.retry }))
+    await settle()
+    expect(screen.getByText("notepad.exe")).toBeInTheDocument()
+    expect(settingsSet).not.toHaveBeenCalled()
+  })
+
+  it("keeps an edit made while the previous save is on its way", async () => {
+    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
+    renderTab()
+    await settle()
+    const slow = Promise.withResolvers<undefined>()
+    saveAutomationPolicy.mockReturnValueOnce(slow.promise)
+
+    await user.click(screen.getByTestId("restrict-process-names-add"))
+    const row = within(screen.getByTestId("restrict-process-names")).getByRole("textbox")
+    await user.type(row, "Chrome")
+    await tripDebounce()
+    expect(saveAutomationPolicy).toHaveBeenCalledTimes(1)
+
+    await user.type(row, "s")
+    await tripDebounce()
+    // The second save waits for the first, so it is also the last write.
+    expect(saveAutomationPolicy).toHaveBeenCalledTimes(1)
+    await act(async () => slow.resolve(undefined))
+    await waitFor(() =>
+      expect(saveAutomationPolicy).toHaveBeenLastCalledWith(
+        expect.objectContaining({ allowedProcessNames: ["Chromes"] })
       )
     )
+    await waitFor(() => expect(screen.queryByTestId("access-rules-saving")).not.toBeInTheDocument())
+  })
+
+  it("saves an edit when the panel is left before the quiet period is over", async () => {
+    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
+    const { unmount } = renderTab()
+    await settle()
+    await user.click(screen.getByTestId("restrict-process-names-add"))
+    await user.type(
+      within(screen.getByTestId("restrict-process-names")).getByRole("textbox"),
+      "Chrome"
+    )
+    expect(saveAutomationPolicy).not.toHaveBeenCalled()
+
+    saveAutomationPolicy.mockRejectedValueOnce(new Error("policy rejected"))
+    unmount()
+    await waitFor(() =>
+      expect(saveAutomationPolicy).toHaveBeenCalledWith(
+        expect.objectContaining({ allowedProcessNames: ["Chrome"] })
+      )
+    )
+    // Nothing is on screen any more to show the failure in.
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("policy rejected"))
+    )
+  })
+
+  it("says that rules in force could not be stored", async () => {
+    settingsSet.mockResolvedValue({ settings: hostSettings(), saveError: "disk full" })
+    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
+    renderTab()
+    await settle()
+    const group = screen.getByTestId("admit-process-names")
+    await user.type(within(group).getByRole("textbox"), "code.exe{Enter}")
+    await tripDebounce()
+    expect(await screen.findByTestId("access-rules-save-error")).toHaveTextContent(
+      en.automation.accessRules.notStored.replace("{error}", "disk full")
+    )
+    expect(within(group).getByText("code.exe")).toBeInTheDocument()
+  })
+
+  it("shows the remaining region's numbers after one is removed", async () => {
+    getAutomationPolicy.mockResolvedValue({
+      ...EMPTY_RESTRICT,
+      forbiddenScreenRegions: [
+        { x: 1, y: 2, width: 3, height: 4 },
+        { x: 5, y: 6, width: 7, height: 8 },
+      ],
+    })
+    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
+    renderTab()
+    await settle()
+    const group = screen.getByTestId("restrict-screen-regions")
+    await user.click(
+      within(group).getAllByRole("button", {
+        name: en.automation.accessRules.restrict.remove,
+      })[0]
+    )
+    expect(
+      within(group)
+        .getAllByRole("spinbutton")
+        .map((input) => (input as HTMLInputElement).value)
+    ).toEqual(["5", "6", "7", "8"])
   })
 
   it("refuses a duplicate admit entry instead of writing it twice", async () => {

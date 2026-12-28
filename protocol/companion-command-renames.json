@@ -146,8 +146,8 @@
     "automation_drain_init_failure": {
       "to": "automation.init_failure.drain"
     },
-    "automation_execute": {
-      "to": "automation.exec"
+    "automation_halt_status": {
+      "to": "automation.halt.get"
     },
     "automation_kill_switch": {
       "to": "automation.kill_switch.engage"
@@ -1232,32 +1232,23 @@
     "default_export_dir": {
       "to": "fs.export_dir.get"
     },
+    "desktop_cancel_operation": {
+      "to": "desktop.operation.cancel"
+    },
     "desktop_capabilities": {
       "to": "desktop.capabilities.get"
-    },
-    "desktop_click": {
-      "to": "desktop.click"
     },
     "desktop_cursor_position": {
       "to": "desktop.cursor_position.get"
     },
-    "desktop_drag": {
-      "to": "desktop.drag"
-    },
     "desktop_expand_element": {
       "to": "desktop.element.expand"
-    },
-    "desktop_find": {
-      "to": "desktop.find"
     },
     "desktop_get_app_state": {
       "to": "desktop.app_state.get"
     },
     "desktop_get_focus": {
       "to": "desktop.focus.get"
-    },
-    "desktop_hold_key": {
-      "to": "desktop.key.hold"
     },
     "desktop_hot_backup_create": {
       "to": "backup.desktop.create"
@@ -1268,38 +1259,14 @@
     "desktop_hot_backup_verify": {
       "to": "backup.desktop.verify"
     },
-    "desktop_invoke_pattern": {
-      "to": "desktop.pattern.invoke"
-    },
-    "desktop_keys": {
-      "to": "desktop.key.press"
-    },
-    "desktop_launch_app": {
-      "to": "desktop.app.launch"
-    },
     "desktop_list_apps": {
       "to": "desktop.app.list"
-    },
-    "desktop_mouse_button": {
-      "to": "desktop.mouse.press"
-    },
-    "desktop_mouse_move": {
-      "to": "desktop.mouse.move"
-    },
-    "desktop_paste": {
-      "to": "desktop.paste"
     },
     "desktop_perform_action": {
       "to": "desktop.action.perform"
     },
     "desktop_pick_at_point": {
       "to": "desktop.pick_at_point"
-    },
-    "desktop_pick_session_cancel": {
-      "to": "desktop.pick_session.cancel"
-    },
-    "desktop_pick_session_start": {
-      "to": "desktop.pick_session.start"
     },
     "desktop_query_elements": {
       "to": "desktop.element.query"
@@ -1310,20 +1277,11 @@
     "desktop_screenshot": {
       "to": "desktop.screenshot"
     },
-    "desktop_scroll": {
-      "to": "desktop.scroll"
-    },
     "desktop_subscribe_events": {
       "to": "desktop.event.subscribe"
     },
-    "desktop_type": {
-      "to": "desktop.type"
-    },
     "desktop_unsubscribe": {
       "to": "desktop.event.unsubscribe"
-    },
-    "desktop_window_op": {
-      "to": "desktop.window.control"
     },
     "desktop_zoom": {
       "to": "desktop.zoom"
@@ -4294,9 +4252,6 @@
     },
     "video_trim": {
       "to": "media.video.trim"
-    },
-    "virtual_display_arm": {
-      "to": "desktop.virtual_display.arm"
     },
     "virtual_display_health_probe": {
       "to": "desktop.virtual_display.health.probe"

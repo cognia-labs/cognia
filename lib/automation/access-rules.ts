@@ -82,17 +82,22 @@ export async function getAutomationAccessRules(): Promise<AutomationAccessRules>
  * because it is the cheaper rollback: if `restrict` fails, the previous
  * `admit` is put back and the error is rethrown, so the editor can report a
  * failure over state that still matches what Rust holds.
+ *
+ * Resolves with why the host could not store the rules it now applies, or
+ * nothing: such rules end with the next restart.
  */
-export async function saveAutomationAccessRules(next: AutomationAccessRules): Promise<void> {
-  if (!isTauri()) return
-  const settings = await desktop.settingsGet()
-  const previousAdmit = settings.whitelist
-  await desktop.settingsSet({ ...settings, whitelist: next.admit })
+export async function saveAutomationAccessRules(
+  next: AutomationAccessRules
+): Promise<string | undefined> {
+  if (!isTauri()) return undefined
+  const previousAdmit = (await desktop.settingsGet()).whitelist
+  const admitted = await desktop.settingsSet({ whitelist: next.admit })
   try {
-    await saveAutomationPolicy(next.restrict)
+    const restrictSaveError = await saveAutomationPolicy(next.restrict)
+    return admitted.saveError ?? restrictSaveError
   } catch (error) {
     await desktop
-      .settingsSet({ ...settings, whitelist: previousAdmit })
+      .settingsSet({ whitelist: previousAdmit })
       // A failed rollback must not mask the error that caused it.
       .catch(() => {})
     throw error

@@ -6,6 +6,7 @@
 //! takes care of marshalling requests onto a stable OS thread (which, on
 //! Windows, owns the COM apartment).
 
+use super::platform::shared::tree_shape::CollectedTree;
 use super::selection::TextSelectionSnapshot;
 use super::session::{AppLocator, ResolvedApplication, UiAction, UiSurface};
 use super::types::*;
@@ -17,6 +18,23 @@ pub struct ApplicationScreenshot {
     pub display_id: Option<String>,
     pub logical_bounds: Rect,
     pub scale_factor: f64,
+}
+
+/// Which window of an application to capture.
+#[derive(Clone, Copy)]
+pub enum WindowHint<'a> {
+    /// The window an observation described.
+    Element(&'a ElementInfo),
+    /// A window id from [`AutomationBackend::front_window`].
+    Native(u64),
+}
+
+/// The window of one application that lies in front of its others.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FrontWindow {
+    pub id: u64,
+    /// `None` when the platform does not say.
+    pub title: Option<String>,
 }
 
 /// Capture candidates contain metadata only; selection never borrows focus
@@ -50,6 +68,36 @@ impl From<AutomationError> for NativeDeliveryError {
             may_have_delivered: false,
         }
     }
+}
+
+/// What happened to one native input. An error says whether anything was sent.
+pub type NativeDelivery = std::result::Result<(), NativeDeliveryError>;
+
+impl NativeDeliveryError {
+    /// The control was asked and answered with an error, which does not prove
+    /// that nothing happened.
+    pub fn after_dispatch(error: AutomationError) -> Self {
+        Self {
+            error,
+            may_have_delivered: true,
+        }
+    }
+}
+
+/// An operation a control performs itself, without the pointer or the keyboard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SemanticAction<'a> {
+    Invoke,
+    Toggle,
+    Select,
+    ExpandCollapse,
+    ScrollIntoView,
+    SetValue(&'a str),
+    /// Character offsets, start before or at end.
+    SelectText {
+        start: usize,
+        end: usize,
+    },
 }
 
 /// Host-held observation to validate immediately before native delivery.
@@ -152,8 +200,25 @@ pub trait AutomationBackend {
     ) -> std::result::Result<(), NativeDeliveryError> {
         Err(AutomationError::UnsupportedPlatform.into())
     }
-    fn semantic_scroll(&self, _element: ElementRef, _opts: ScrollOpts) -> Result<()> {
-        Err(AutomationError::UnsupportedPlatform)
+    /// The control's own click action. `UnsupportedPlatform` means that nothing
+    /// was sent, so the caller may use the pointer instead.
+    fn semantic_click(
+        &self,
+        _element: &ElementRef,
+        _button: Option<MouseButton>,
+        _count: Option<u32>,
+    ) -> NativeDelivery {
+        Err(AutomationError::UnsupportedPlatform.into())
+    }
+    fn semantic_scroll(&self, _element: &ElementRef, _opts: ScrollOpts) -> NativeDelivery {
+        Err(AutomationError::UnsupportedPlatform.into())
+    }
+    fn semantic_action(
+        &self,
+        _element: &ElementRef,
+        _action: &SemanticAction<'_>,
+    ) -> NativeDelivery {
+        Err(AutomationError::UnsupportedPlatform.into())
     }
     fn list_applications(&self) -> Result<Vec<ResolvedApplication>> {
         let focus = self.get_focus()?;
@@ -164,20 +229,31 @@ pub trait AutomationBackend {
             process_id: focus.process_id.unwrap_or_default(),
         }])
     }
-    fn read_tree(&self, root: Option<ElementRef>, opts: TreeOpts) -> Result<Vec<ElementInfo>>;
+    /// Read the subtree of `root`, or of the front window without one. A root
+    /// that no longer resolves is an error, never a reason to read elsewhere.
+    fn read_tree(&self, _root: Option<ElementRef>, _opts: TreeOpts) -> Result<Vec<ElementInfo>> {
+        Err(AutomationError::UnsupportedPlatform)
+    }
     fn read_application_tree(
         &self,
         app: &ResolvedApplication,
         opts: TreeOpts,
-    ) -> Result<Vec<ElementInfo>> {
+    ) -> Result<CollectedTree> {
         let _ = (app, opts);
         Err(AutomationError::UnsupportedPlatform)
     }
 
-    /// Refresh an existing session after dispatch. A backend that waits for
-    /// application startup must skip that wait for this observation.
-    fn read_post_action_tree(&self, app: &ResolvedApplication) -> Result<Vec<ElementInfo>> {
-        self.read_application_tree(app, TreeOpts::default())
+    /// Read the window `root` describes again, right after an action on it. The
+    /// caller waits, so this never waits for the application to start, and a
+    /// window that is gone is an error rather than a reason to read another.
+    fn read_post_action_tree(
+        &self,
+        app: &ResolvedApplication,
+        root: &ElementRef,
+        opts: TreeOpts,
+    ) -> Result<CollectedTree> {
+        let _ = (app, root, opts);
+        Err(AutomationError::UnsupportedPlatform)
     }
 
     /// Capture only the Native window identity, without renderer activation or a tree walk.
@@ -185,17 +261,31 @@ pub trait AutomationBackend {
         Err(AutomationError::UnsupportedPlatform)
     }
 
-    fn find(&self, locator: &Locator) -> Result<Option<ElementRef>>;
-    fn screenshot(&self, opts: ScreenshotOpts) -> Result<Screenshot>;
+    fn screenshot(&self, _opts: ScreenshotOpts) -> Result<Screenshot> {
+        Err(AutomationError::UnsupportedPlatform)
+    }
     fn screenshot_application(
         &self,
         app: &ResolvedApplication,
-        window_hint: Option<&ElementInfo>,
+        window: Option<WindowHint<'_>>,
         opts: ScreenshotOpts,
     ) -> Result<ApplicationScreenshot> {
-        let _ = (app, window_hint, opts);
+        let _ = (app, window, opts);
         // An app-scoped capture must never widen to the whole monitor.
         Err(AutomationError::UnsupportedPlatform)
+    }
+
+    /// The front window of a process, read now.
+    fn front_window(&self, _process_id: u32) -> Result<FrontWindow> {
+        Err(AutomationError::UnsupportedPlatform)
+    }
+
+    /// The process that has the keyboard, read now. `get_focus` may answer from
+    /// a short cache, which cannot show a change between two calls.
+    fn foreground_process(&self) -> Result<u32> {
+        self.get_focus()?
+            .process_id
+            .ok_or(AutomationError::ElementNotFound)
     }
 
     /// Resolve and, when explicitly allowed, prepare the application whose
@@ -240,60 +330,22 @@ pub trait AutomationBackend {
         }
     }
 
-    fn click(&self, target: ClickTarget, opts: ClickOpts) -> Result<()>;
-    fn type_text(&self, text: &str, opts: TypeOpts) -> Result<()>;
-    fn send_keys(&self, chord: &KeyChord) -> Result<()>;
-    fn invoke_pattern(
-        &self,
-        target: ElementRef,
-        pattern: PatternKind,
-        args: serde_json::Value,
-    ) -> Result<serde_json::Value>;
-    fn window_op(&self, target: ElementRef, op: WindowOp) -> Result<()>;
-    fn subscribe_events(&self, filter: EventFilter) -> Result<SubscriptionId>;
-    fn unsubscribe(&self, sub: SubscriptionId) -> Result<()>;
+    fn subscribe_events(&self, _filter: EventFilter) -> Result<SubscriptionId> {
+        Err(AutomationError::UnsupportedPlatform)
+    }
+    fn unsubscribe(&self, _sub: SubscriptionId) -> Result<()> {
+        Err(AutomationError::UnsupportedPlatform)
+    }
 
-    // ── M5 completion: pointer + key primitives required by Anthropic
-    // `computer_20251124`. The trait owns these so workflow nodes and MCP
-    // tools share one implementation across platforms.
+    /// The current cursor position in screen coordinates.
+    fn cursor_position(&self) -> Result<Point> {
+        Err(AutomationError::UnsupportedPlatform)
+    }
 
-    /// Move the cursor to absolute screen coordinates without pressing any
-    /// button. Used by `computer_use({ action: "mouse_move", ... })`.
-    fn mouse_move(&self, point: Point) -> Result<()>;
-
-    /// Press a mouse button, drag to a destination, release. The backend is
-    /// expected to interpolate intermediate moves so apps that look at the
-    /// move trace (e.g., drag-and-drop sources) see a real-looking gesture.
-    fn drag(&self, from: Point, to: Point, opts: DragOpts) -> Result<()>;
-
-    /// Scroll by `(dx, dy)` deltas at the given target. Positive `dy`
-    /// scrolls down. For `ScrollTarget::Element`, the backend should try the
-    /// element's `ScrollPattern` / `ScrollItemPattern` first, then fall back
-    /// to wheel events at the element's bounding-rect center.
-    fn scroll(&self, target: ScrollTarget, opts: ScrollOpts) -> Result<()>;
-
-    /// Press a key chord, hold for `duration_ms`, release. Used to drive
-    /// holdable hotkeys (e.g., a 1-second `LeftShift` to enable sticky-keys).
-    fn hold_key(&self, chord: &KeyChord, duration_ms: u32) -> Result<()>;
-
-    /// Press or release a mouse button without moving the cursor. Combined
-    /// with `mouse_move`, this lets the caller compose custom gestures.
-    fn mouse_button(&self, button: MouseButton, transition: ButtonTransition) -> Result<()>;
-
-    /// Read the current cursor position in screen coordinates. Read-only —
-    /// driving-call classification does not apply. Used by
-    /// `computer_use({ action: "cursor_position" })`.
-    fn cursor_position(&self) -> Result<Point>;
-
-    /// Resolve the topmost UI element at screen coordinates. Read-only.
-    /// Backs the Inspector "Pick" affordance: the renderer overlay
-    /// captures a point and calls this to materialise an `ElementInfo`.
-    ///
-    /// Windows hit-tests through UIA. Linux resolves the window under
-    /// the cursor via xdotool (falling back to the focused window).
-    /// macOS resolves the frontmost window via osascript metadata —
-    /// true AXUIElement hit-testing is still Phase 6.b.
-    fn pick_at_point(&self, point: Point) -> Result<ElementInfo>;
+    /// The topmost element at a screen point. Backs the Inspector's "Pick".
+    fn pick_at_point(&self, _point: Point) -> Result<ElementInfo> {
+        Err(AutomationError::UnsupportedPlatform)
+    }
 
     /// Read the currently focused text selection without changing application
     /// state. Backends that cannot expose native text ranges return
@@ -339,8 +391,7 @@ pub struct SelectionPreflight {
     pub trusted: bool,
 }
 
-/// A back-end that fails every call with `UnsupportedPlatform`. macOS and
-/// Linux ship with this in M1; M3 swaps in real implementations.
+/// A back-end that fails every call with `UnsupportedPlatform`.
 pub struct StubBackend {
     pub platform: Platform,
 }
@@ -355,66 +406,12 @@ impl AutomationBackend for StubBackend {
             has_screenshot: false,
             has_events: false,
             has_a11y_tree: false,
+            has_window_info: false,
+            linux_session: None,
             monitors: vec![],
         }
     }
     fn get_focus(&self) -> Result<ElementInfo> {
-        Err(AutomationError::UnsupportedPlatform)
-    }
-    fn read_tree(&self, _r: Option<ElementRef>, _o: TreeOpts) -> Result<Vec<ElementInfo>> {
-        Err(AutomationError::UnsupportedPlatform)
-    }
-    fn find(&self, _l: &Locator) -> Result<Option<ElementRef>> {
-        Err(AutomationError::UnsupportedPlatform)
-    }
-    fn screenshot(&self, _o: ScreenshotOpts) -> Result<Screenshot> {
-        Err(AutomationError::UnsupportedPlatform)
-    }
-    fn click(&self, _t: ClickTarget, _o: ClickOpts) -> Result<()> {
-        Err(AutomationError::UnsupportedPlatform)
-    }
-    fn type_text(&self, _text: &str, _o: TypeOpts) -> Result<()> {
-        Err(AutomationError::UnsupportedPlatform)
-    }
-    fn send_keys(&self, _c: &KeyChord) -> Result<()> {
-        Err(AutomationError::UnsupportedPlatform)
-    }
-    fn invoke_pattern(
-        &self,
-        _t: ElementRef,
-        _p: PatternKind,
-        _a: serde_json::Value,
-    ) -> Result<serde_json::Value> {
-        Err(AutomationError::UnsupportedPlatform)
-    }
-    fn window_op(&self, _t: ElementRef, _o: WindowOp) -> Result<()> {
-        Err(AutomationError::UnsupportedPlatform)
-    }
-    fn subscribe_events(&self, _f: EventFilter) -> Result<SubscriptionId> {
-        Err(AutomationError::UnsupportedPlatform)
-    }
-    fn unsubscribe(&self, _s: SubscriptionId) -> Result<()> {
-        Err(AutomationError::UnsupportedPlatform)
-    }
-    fn mouse_move(&self, _p: Point) -> Result<()> {
-        Err(AutomationError::UnsupportedPlatform)
-    }
-    fn drag(&self, _f: Point, _t: Point, _o: DragOpts) -> Result<()> {
-        Err(AutomationError::UnsupportedPlatform)
-    }
-    fn scroll(&self, _t: ScrollTarget, _o: ScrollOpts) -> Result<()> {
-        Err(AutomationError::UnsupportedPlatform)
-    }
-    fn hold_key(&self, _c: &KeyChord, _d: u32) -> Result<()> {
-        Err(AutomationError::UnsupportedPlatform)
-    }
-    fn mouse_button(&self, _b: MouseButton, _t: ButtonTransition) -> Result<()> {
-        Err(AutomationError::UnsupportedPlatform)
-    }
-    fn cursor_position(&self) -> Result<Point> {
-        Err(AutomationError::UnsupportedPlatform)
-    }
-    fn pick_at_point(&self, _p: Point) -> Result<ElementInfo> {
         Err(AutomationError::UnsupportedPlatform)
     }
 }
@@ -468,6 +465,8 @@ mod tests {
                 has_screenshot: true,
                 has_events: true,
                 has_a11y_tree: true,
+                has_window_info: true,
+                linux_session: None,
                 monitors: vec![MonitorInfo {
                     id: "monitor-1".into(),
                     name: "Primary".into(),
@@ -493,59 +492,6 @@ mod tests {
                 source_width: None,
                 source_height: None,
             })
-        }
-        fn read_tree(&self, _r: Option<ElementRef>, _o: TreeOpts) -> Result<Vec<ElementInfo>> {
-            Err(AutomationError::UnsupportedPlatform)
-        }
-        fn find(&self, _l: &Locator) -> Result<Option<ElementRef>> {
-            Err(AutomationError::UnsupportedPlatform)
-        }
-        fn click(&self, _t: ClickTarget, _o: ClickOpts) -> Result<()> {
-            Err(AutomationError::UnsupportedPlatform)
-        }
-        fn type_text(&self, _t: &str, _o: TypeOpts) -> Result<()> {
-            Err(AutomationError::UnsupportedPlatform)
-        }
-        fn send_keys(&self, _c: &KeyChord) -> Result<()> {
-            Err(AutomationError::UnsupportedPlatform)
-        }
-        fn invoke_pattern(
-            &self,
-            _t: ElementRef,
-            _p: PatternKind,
-            _a: serde_json::Value,
-        ) -> Result<serde_json::Value> {
-            Err(AutomationError::UnsupportedPlatform)
-        }
-        fn window_op(&self, _t: ElementRef, _o: WindowOp) -> Result<()> {
-            Err(AutomationError::UnsupportedPlatform)
-        }
-        fn subscribe_events(&self, _f: EventFilter) -> Result<SubscriptionId> {
-            Err(AutomationError::UnsupportedPlatform)
-        }
-        fn unsubscribe(&self, _s: SubscriptionId) -> Result<()> {
-            Err(AutomationError::UnsupportedPlatform)
-        }
-        fn mouse_move(&self, _p: Point) -> Result<()> {
-            Err(AutomationError::UnsupportedPlatform)
-        }
-        fn drag(&self, _f: Point, _t: Point, _o: DragOpts) -> Result<()> {
-            Err(AutomationError::UnsupportedPlatform)
-        }
-        fn scroll(&self, _t: ScrollTarget, _o: ScrollOpts) -> Result<()> {
-            Err(AutomationError::UnsupportedPlatform)
-        }
-        fn hold_key(&self, _c: &KeyChord, _d: u32) -> Result<()> {
-            Err(AutomationError::UnsupportedPlatform)
-        }
-        fn mouse_button(&self, _b: MouseButton, _t: ButtonTransition) -> Result<()> {
-            Err(AutomationError::UnsupportedPlatform)
-        }
-        fn cursor_position(&self) -> Result<Point> {
-            Err(AutomationError::UnsupportedPlatform)
-        }
-        fn pick_at_point(&self, _p: Point) -> Result<ElementInfo> {
-            Err(AutomationError::UnsupportedPlatform)
         }
     }
 
@@ -679,9 +625,14 @@ mod tests {
                 height: 300,
             },
         };
-        for hint in [None, Some(element_info(Some(42), Some(backend.window)))] {
+        let observed = element_info(Some(42), Some(backend.window));
+        for hint in [
+            None,
+            Some(WindowHint::Element(&observed)),
+            Some(WindowHint::Native(7)),
+        ] {
             assert!(matches!(
-                backend.screenshot_application(&app(), hint.as_ref(), ScreenshotOpts::default()),
+                backend.screenshot_application(&app(), hint, ScreenshotOpts::default()),
                 Err(AutomationError::UnsupportedPlatform)
             ));
         }
@@ -690,7 +641,7 @@ mod tests {
             Err(AutomationError::UnsupportedPlatform)
         ));
         assert!(matches!(
-            backend.read_post_action_tree(&app()),
+            backend.read_post_action_tree(&app(), &observed.element_ref, TreeOpts::default()),
             Err(AutomationError::UnsupportedPlatform)
         ));
         assert_eq!(
@@ -712,10 +663,6 @@ mod tests {
             Err(AutomationError::UnsupportedPlatform)
         ));
         assert!(matches!(
-            b.find(&Locator::default()),
-            Err(AutomationError::UnsupportedPlatform)
-        ));
-        assert!(matches!(
             b.screenshot(ScreenshotOpts::default()),
             Err(AutomationError::UnsupportedPlatform)
         ));
@@ -730,44 +677,25 @@ mod tests {
     }
 
     #[test]
-    fn stub_backend_new_methods_are_unsupported() {
-        let b = StubBackend {
+    fn a_backend_without_input_refuses_every_delivery_as_not_sent() {
+        let backend = StubBackend {
             platform: Platform::Linux,
         };
-        assert!(matches!(
-            b.mouse_move(Point { x: 0, y: 0 }),
-            Err(AutomationError::UnsupportedPlatform)
-        ));
-        assert!(matches!(
-            b.drag(
-                Point { x: 0, y: 0 },
-                Point { x: 10, y: 10 },
-                DragOpts::default()
-            ),
-            Err(AutomationError::UnsupportedPlatform)
-        ));
-        assert!(matches!(
-            b.scroll(
-                ScrollTarget::Point { x: 0, y: 0 },
-                ScrollOpts { dx: 0, dy: 120 }
-            ),
-            Err(AutomationError::UnsupportedPlatform)
-        ));
-        assert!(matches!(
-            b.hold_key(&KeyChord("shift".into()), 100),
-            Err(AutomationError::UnsupportedPlatform)
-        ));
-        assert!(matches!(
-            b.mouse_button(MouseButton::Left, ButtonTransition::Down),
-            Err(AutomationError::UnsupportedPlatform)
-        ));
-        assert!(matches!(
-            b.cursor_position(),
-            Err(AutomationError::UnsupportedPlatform)
-        ));
-        assert!(matches!(
-            b.pick_at_point(Point { x: 0, y: 0 }),
-            Err(AutomationError::UnsupportedPlatform)
-        ));
+        let element = ElementRef("fake".into());
+        for refused in [
+            backend.semantic_click(&element, None, None),
+            backend.semantic_scroll(&element, ScrollOpts { dx: 0, dy: 120 }),
+            backend.semantic_action(&element, &SemanticAction::Invoke),
+        ] {
+            let refused = refused.unwrap_err();
+            assert!(!refused.may_have_delivered);
+            assert!(matches!(
+                refused.error,
+                AutomationError::UnsupportedPlatform
+            ));
+        }
+        assert!(backend.cursor_position().is_err());
+        assert!(backend.pick_at_point(Point { x: 0, y: 0 }).is_err());
+        assert!(backend.read_tree(None, TreeOpts::default()).is_err());
     }
 }

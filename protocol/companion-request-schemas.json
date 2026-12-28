@@ -1234,7 +1234,13 @@
     },
     "automation_audit_snapshot": {
       "type": "object",
-      "properties": {},
+      "properties": {
+        "limit": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Return only the newest rows. All of them without it."
+        }
+      },
       "additionalProperties": false
     },
     "automation_consent_pending": {

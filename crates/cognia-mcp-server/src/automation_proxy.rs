@@ -47,10 +47,13 @@ use tokio::task::JoinHandle;
 // The socket-auth + rate-limit shell is shared with `orchestration_proxy`.
 use super::proxy_common::{generate_token, token_matches, RateLimitOutcome, RateLimiter};
 
-use cognia_automation::automation::dispatcher::{run_gated_enf, Enforcement, GateContext};
-use cognia_automation::automation::permission::{ScreenshotScalingSettings, Surface};
+use cognia_automation::automation::dispatcher::{
+    run_gated_enf, DeliveryReport, Enforcement, GateContext,
+};
+use cognia_automation::automation::permission::{AutomationSettings, Surface};
+use cognia_automation::automation::screenshot_dedup::ScreenshotDedup;
 use cognia_automation::automation::session::{
-    ActionRequest, AppLocator, ElementHandle, GetAppStateOptions,
+    ActionRequest, AppLocator, ElementHandle, GetAppStateOptions, UiStateRevision,
 };
 use cognia_automation::automation::types::{AutomationError, Locator, Rect};
 use cognia_automation::automation::worker::AutomationHandle;
@@ -148,6 +151,33 @@ impl Drop for AutomationProxy {
 // Connection state machine — one task per accepted TCP connection.
 // ---------------------------------------------------------------------------
 
+/// What belongs to one MCP client. Every client session has a sidecar process
+/// of its own, and each sidecar keeps one connection, so this lives exactly as
+/// long as the client whose model has seen the frames.
+struct Client {
+    /// Keeps one client's repeated actions apart from another's.
+    id: String,
+    /// A client that connects always gets a real first image, also when it
+    /// picks an app-session name that another client already uses.
+    frames: ScreenshotDedup,
+}
+
+impl Client {
+    fn new() -> Self {
+        Self {
+            id: format!("mcp:{}", generate_token()),
+            frames: ScreenshotDedup::default(),
+        }
+    }
+
+    /// The same "skip unchanged screenshots" setting the desktop path honours.
+    fn show(&self, mut state: UiStateRevision, settings: &AutomationSettings) -> UiStateRevision {
+        self.frames
+            .apply(&mut state, settings.screenshot_dedup, Surface::Mcp);
+        state
+    }
+}
+
 async fn serve_connection(
     stream: tokio::net::TcpStream,
     handle: Arc<AutomationHandle>,
@@ -159,6 +189,7 @@ async fn serve_connection(
     let (read_half, write_half) = stream.into_split();
     let writer = Arc::new(Mutex::new(write_half));
     let mut reader = BufReader::new(read_half).lines();
+    let client = Arc::new(Client::new());
 
     while let Some(line) = reader.next_line().await? {
         if line.is_empty() {
@@ -238,8 +269,9 @@ async fn serve_connection(
         let handle = Arc::clone(&handle);
         let enforcement = Arc::clone(&enforcement);
         let writer = Arc::clone(&writer);
+        let client = Arc::clone(&client);
         tokio::spawn(async move {
-            let resp = dispatch(req, &handle, &enforcement).await;
+            let resp = dispatch(req, &handle, &enforcement, &client).await;
             if let Err(err) = write_response(&writer, &resp).await {
                 log::warn!(target: "mcp_server::automation_proxy", "write failed: {err}");
             }
@@ -298,22 +330,22 @@ async fn dispatch(
     req: ProxyRequest,
     handle: &AutomationHandle,
     enforcement: &Enforcement,
+    client: &Client,
 ) -> ProxyResponse {
     let id = req.id.clone();
-    // ADR-0020 W1. The renderer path reads this same setting in
+    // ADR-0020 W1. The renderer path reads these same settings in
     // `desktop_get_app_state`; the MCP proxy is a second entry into the very
     // same worker, so it has to hand the capture the same decision or an MCP
     // client would receive credential pixels the desktop path blacks out.
     // Sampled before the ungated probe below so no future addition to that
     // early-return list can silently skip it.
-    let redact_credential_windows = enforcement.gate.settings().redact_screenshots;
-    let scaling = enforcement.gate.settings().screenshot_scaling;
+    let settings = enforcement.gate.settings();
 
     // `desktop_capabilities` is a harmless probe (mirrors the ungated
     // `desktop_capabilities` Tauri command) — let it through without a gate so
     // an MCP client can always discover what the backend supports.
     if req.command == "desktop_capabilities" {
-        return match run(req, handle, redact_credential_windows, scaling).await {
+        return match run(req, handle, &settings, client, &DeliveryReport::default()).await {
             Ok(value) => ProxyResponse {
                 id,
                 ok: true,
@@ -341,22 +373,18 @@ async fn dispatch(
         .unwrap_or(&req.command)
         .to_string();
     let gctx = GateContext {
-        surface: Surface::Mcp,
-        plugin_id: None,
-        process_name: None,
-        window_title: None,
-        target_url: None,
-        click_x: None,
-        click_y: None,
-        force_tier: None,
-        command_detail: None,
-        // The External Bridge proxy has no chat context, and with no
-        // `AppHandle` a `RequireConsent` decision here can only deny — so
-        // there is no grant for a session tag to scope.
-        session_key: None,
+        // There is no chat, and without an `AppHandle` a `RequireConsent`
+        // decision here can only deny, so this scopes the loop check only.
+        session_key: Some(client.id.clone()),
+        // Arguments that do not parse are refused by `run` with the reason.
+        action: (req.command == "desktop_perform_action")
+            .then(|| ActionRequest::deserialize(req.args.get("request")?).ok())
+            .flatten(),
+        ..GateContext::new(Surface::Mcp)
     };
+    let delivery = gctx.delivery.clone();
     let result = run_gated_enf(None, enforcement, gctx, &gate_command, move || async move {
-        run(req, handle, redact_credential_windows, scaling)
+        run(req, handle, &settings, client, &delivery)
             .await
             .map_err(|message| AutomationError::Internal { message })
     })
@@ -380,8 +408,9 @@ async fn dispatch(
 async fn run(
     req: ProxyRequest,
     handle: &AutomationHandle,
-    redact_credential_windows: bool,
-    scaling: ScreenshotScalingSettings,
+    settings: &AutomationSettings,
+    client: &Client,
+    delivery: &DeliveryReport,
 ) -> Result<serde_json::Value, String> {
     match req.command.as_str() {
         "desktop_capabilities" => {
@@ -400,12 +429,12 @@ async fn run(
                     args.turn_key,
                     args.locator,
                     args.options,
-                    redact_credential_windows,
-                    scaling,
+                    settings.redact_screenshots,
+                    settings.screenshot_scaling,
                 )
                 .await
                 .map_err(stringify_err)?;
-            Ok(serde_json::to_value(state).map_err(|e| e.to_string())?)
+            Ok(serde_json::to_value(client.show(state, settings)).map_err(|e| e.to_string())?)
         }
         "desktop_query_elements" => {
             let args: QueryElementsArgs = from_value(req.args)?;
@@ -435,6 +464,7 @@ async fn run(
                 .perform_action(args.request, args.turn_key)
                 .await
                 .map_err(stringify_err)?;
+            delivery.set(&result);
             Ok(serde_json::to_value(result).map_err(|e| e.to_string())?)
         }
         "desktop_zoom" => {
@@ -533,6 +563,41 @@ mod tests {
     use cognia_automation::automation::worker::Worker;
     use tokio::io::AsyncWriteExt;
     use tokio::net::TcpStream;
+
+    #[test]
+    fn an_unchanged_frame_is_withheld_per_client_and_only_when_asked() {
+        let seen = |revision: u64, bytes: &str| -> UiStateRevision {
+            serde_json::from_value(serde_json::json!({
+                "sessionId": "main", "lineageId": "lineage", "revision": revision,
+                "turnToken": "token",
+                "app": { "bundleId": null, "path": null, "displayName": "Notes", "processId": 1 },
+                "surface": {
+                    "windowId": null, "displayId": null,
+                    "logicalBounds": { "x": 0, "y": 0, "width": 10, "height": 10 },
+                    "pixelWidth": 10, "pixelHeight": 10, "scaleFactor": 1.0,
+                    "coordinateSpace": "screenshotPixels"
+                },
+                "screenshot": {
+                    "bytes": bytes, "width": 10, "height": 10, "capturedAt": 0, "format": "png"
+                },
+                "projection": "model",
+                "tree": { "nodes": [], "totalNodes": 0, "truncated": false },
+                "diff": null, "truncation": [], "instructionPack": null, "capturedAt": 0
+            }))
+            .unwrap()
+        };
+        let mut settings = AutomationSettings::default();
+        let image = |state: UiStateRevision| state.screenshot.unwrap().bytes;
+        let (one, two) = (Client::new(), Client::new());
+        assert_eq!(image(one.show(seen(1, "a"), &settings)), "a");
+        let repeat = one.show(seen(2, "a"), &settings);
+        assert!(repeat.screenshot_unchanged && image(repeat).is_empty());
+        assert_eq!(image(one.show(seen(3, "b"), &settings)), "b");
+        // Another client's model has not seen anything yet.
+        assert_eq!(image(two.show(seen(4, "b"), &settings)), "b");
+        settings.screenshot_dedup = false;
+        assert_eq!(image(one.show(seen(5, "b"), &settings)), "b");
+    }
 
     fn stub_handle() -> AutomationHandle {
         Worker::spawn(|| {

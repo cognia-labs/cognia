@@ -38,7 +38,6 @@ describe("PlatformCapabilitiesCard", () => {
           platform: "macos",
           operations: {
             appSessions: true,
-            windowOp: false,
             elementClick: true,
             elementScroll: false,
             invokePatterns: [],
@@ -47,9 +46,28 @@ describe("PlatformCapabilitiesCard", () => {
       />
     )
     expect(badgeValue("App sessions")).toBe("Yes")
-    expect(badgeValue("Window control")).toBe("No")
     expect(badgeValue("Element click")).toBe("Yes")
     expect(badgeValue("Element scroll")).toBe("No")
+  })
+
+  it("says which Linux session this is and whether windows can be named", () => {
+    const { rerender } = render(<PlatformCapabilitiesCard caps={base} />)
+    expect(screen.queryByText("Window names")).toBeNull()
+    expect(screen.queryByText("Session")).toBeNull()
+    rerender(
+      <PlatformCapabilitiesCard
+        caps={{ ...base, platform: "linux", linuxSession: "xwayland", hasWindowInfo: true }}
+      />
+    )
+    expect(badgeValue("Session")).toBe("Wayland, X11 apps only")
+    expect(badgeValue("Window names")).toBe("Yes")
+    rerender(
+      <PlatformCapabilitiesCard
+        caps={{ ...base, platform: "linux", linuxSession: "wayland", hasWindowInfo: false }}
+      />
+    )
+    expect(badgeValue("Session")).toBe("Wayland")
+    expect(badgeValue("Window names")).toBe("No")
   })
 
   it("renders a11y-tree = Yes and UIA = No for a macOS back-end", () => {

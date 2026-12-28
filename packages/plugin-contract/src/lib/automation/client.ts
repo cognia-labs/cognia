@@ -46,12 +46,10 @@ export interface CallContext {
    */
   forceTier?: "off" | "whitelist" | "perCall"
   /**
-   * Screen-off mode opt-in for this call. Stamped by the computer-use plugin
-   * from the active character's `computerUseSettings.screenOffMode`. When
-   * true, the Rust plugin command ensures the bundled virtual display is
-   * active + primary before dispatching the action so capture stays
-   * non-black with the physical monitor off. Deserialized into
-   * `automation::commands::CallContext.screen_off_mode`.
+   * The character works in screen-off mode
+   * (`computerUseSettings.screenOffMode`): the host looks and acts on its
+   * virtual display, and refuses the call if it cannot. It never falls back to
+   * the main screen. Stamped by the host, ignored for a sandbox.
    */
   screenOffMode?: boolean
   /**
@@ -65,18 +63,6 @@ export interface CallContext {
    */
   sandboxConnectionId?: string
   /**
-   * ADR-0028 — when set, the native `bash` / `text_editor` Computer Use tools
-   * run OS-sandboxed / path-confined instead of unconfined. Deserialized into
-   * `CallContext.sandbox_confine`. Populated by the computer-use plugin from
-   * the immutable `SandboxRuntimeRef` resolved before the prompt is sent.
-   */
-  sandboxConfine?: {
-    writable?: string[]
-    readable?: string[]
-    network?: "off" | "on" | "allowlist"
-    networkHosts?: string[]
-  }
-  /**
    * Originating chat session. The Rust gate stores it in
    * `GateContext.session_key` and
    * from there in the consent prompt, so a time-boxed "don't ask again"
@@ -87,4 +73,6 @@ export interface CallContext {
   characterId?: string
   /** Authenticated model message or workflow-step id for revision tokens. */
   turnKey?: string
+  /** Names this one call, so `desktop_cancel_operation` can stop it. */
+  operationId?: string
 }

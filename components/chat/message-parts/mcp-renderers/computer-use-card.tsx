@@ -15,10 +15,18 @@
  */
 
 import { useMemo } from "react"
-import { MousePointerClickIcon, ScanSearchIcon, ScreenShareIcon, TypeIcon } from "lucide-react"
+import {
+  CircleHelpIcon,
+  CircleXIcon,
+  MousePointerClickIcon,
+  ScanSearchIcon,
+  ScreenShareIcon,
+} from "lucide-react"
 import { useTranslations } from "next-intl"
 import type { ToolUIPart } from "ai"
 
+import { actionOutcome, actionReason, type ActionOutcome } from "@/lib/automation/action-outcome"
+import type { ActionResult } from "@/lib/automation/types"
 import { hasMcpContent } from "@/lib/chat/parts-extensions"
 import { ImageBlock } from "@/components/chat/renderers/image-block"
 import { Badge } from "@/components/ui/badge"
@@ -35,18 +43,11 @@ interface RevisionOutput {
   tree?: { nodes?: unknown[] }
 }
 
-/** `perform_action` returns an ActionResult. */
-interface ActionOutput {
-  status?: "delivered" | "notDelivered" | "refused" | "unknown"
-  method?: "ax" | "synthetic"
-  beforeRevision?: number
-  afterRevision?: number | null
-}
-
 interface OcrOutput {
   ok?: boolean
   matches?: { text: string }[]
   clicked?: { text: string }
+  outcome?: ActionOutcome
 }
 
 interface ActionInput {
@@ -57,6 +58,20 @@ interface ActionInput {
   }
   query?: string
   durationMs?: number
+}
+
+/** Whether the desktop took the action. What it did shows in the next observation. */
+function isSettled(outcome: ActionOutcome): boolean {
+  return outcome === "verified" || outcome === "sent"
+}
+
+function OutcomeIcon({ outcome }: { outcome: ActionOutcome }) {
+  if (isSettled(outcome)) return <MousePointerClickIcon className="size-3 text-muted-foreground" />
+  return outcome === "uncertain" ? (
+    <CircleHelpIcon className="size-3 text-amber-600 dark:text-amber-400" />
+  ) : (
+    <CircleXIcon className="size-3 text-destructive" />
+  )
 }
 
 /** Short tool name regardless of which rail the call arrived on. */
@@ -70,7 +85,7 @@ export function ComputerUseCard({ part }: { part: ToolUIPart }) {
   const t = useTranslations("chat.mcp.computerUse")
   const tool = bareName(part)
   const input = (part.input ?? {}) as ActionInput
-  const parsed = useParsedOutput<RevisionOutput & ActionOutput & OcrOutput>(part.output)
+  const parsed = useParsedOutput<RevisionOutput & Partial<ActionResult> & OcrOutput>(part.output)
 
   const images = useMemo(() => {
     if (!hasMcpContent(part)) return []
@@ -130,16 +145,13 @@ export function ComputerUseCard({ part }: { part: ToolUIPart }) {
 
   // perform_action.
   if (parsed?.status) {
-    const delivered = parsed.status === "delivered"
+    const outcome = actionOutcome(parsed)
+    const reason = isSettled(outcome) ? undefined : actionReason(parsed)
     return (
       <div data-testid="computer-use-card-action" className="my-1 text-xs">
         <div className="flex flex-wrap items-center gap-2">
-          {delivered ? (
-            <MousePointerClickIcon className="size-3 text-muted-foreground" />
-          ) : (
-            <TypeIcon className="text-destructive size-3" />
-          )}
-          <span className="font-medium">{parsed.status}</span>
+          <OutcomeIcon outcome={outcome} />
+          <span className="font-medium">{t(`outcome.${outcome}`)}</span>
           {input.request?.target?.kind && (
             <Badge variant="secondary" className="text-2xs">
               {input.request.target.kind}
@@ -156,6 +168,7 @@ export function ComputerUseCard({ part }: { part: ToolUIPart }) {
             </Badge>
           )}
         </div>
+        {reason && <p className="mt-0.5 break-words text-muted-foreground">{reason}</p>}
       </div>
     )
   }
@@ -170,6 +183,7 @@ export function ComputerUseCard({ part }: { part: ToolUIPart }) {
         <div className="flex items-center gap-2">
           <ScanSearchIcon className="size-3 text-muted-foreground" />
           <code className="max-w-[40ch] truncate font-mono text-2xs">{label}</code>
+          {parsed.outcome && <span>{t(`outcome.${parsed.outcome}`)}</span>}
         </div>
       </div>
     )

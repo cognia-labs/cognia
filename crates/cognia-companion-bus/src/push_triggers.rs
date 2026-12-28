@@ -41,24 +41,17 @@ pub fn push_body_for_channel(
 ) -> String {
     let say = |english: &str, chinese: &str| language.pick(english, chinese).to_string();
     if channel == AUTOMATION_CONSENT_CHANNEL {
-        let command = data
-            .get("command")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.is_empty())
-            .unwrap_or("a desktop action");
-        let process = data
-            .get("processName")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.is_empty());
-        return match (language, process) {
-            (PushLanguage::English, Some(process)) => format!("Confirm {command} in {process}"),
-            (PushLanguage::English, None) => format!("Confirm {command}"),
-            (PushLanguage::Chinese, Some(process)) => {
-                format!("请确认：{}（{process}）", chinese_desktop_action(command))
-            }
-            (PushLanguage::Chinese, None) => {
-                format!("请确认：{}", chinese_desktop_action(command))
-            }
+        let text = |key: &str| {
+            data.get(key)
+                .and_then(|value| value.as_str())
+                .filter(|value| !value.is_empty())
+        };
+        let action = desktop_action(language, text("command").unwrap_or_default());
+        return match (language, text("processName")) {
+            (PushLanguage::English, Some(process)) => format!("Confirm: {action} ({process})"),
+            (PushLanguage::English, None) => format!("Confirm: {action}"),
+            (PushLanguage::Chinese, Some(process)) => format!("请确认：{action}（{process}）"),
+            (PushLanguage::Chinese, None) => format!("请确认：{action}"),
         };
     }
     if channel == NEEDS_INPUT_CHANNEL {
@@ -152,28 +145,115 @@ pub fn push_body_for_channel(
     }
 }
 
-/// A computer-use action in the words of the phone's own consent sheet
-/// (`automation.consent.commands` in the zh-CN messages), so the notification
-/// and the sheet it opens name the same thing.
-fn chinese_desktop_action(command: &str) -> &'static str {
-    match command {
-        "capture_frontmost_window" => "截取最前方的聊天窗口",
-        "click" => "点击屏幕",
-        "drag" => "拖拽",
-        "find" => "查找元素",
-        "holdKey" => "长按按键",
-        "invokePattern" => "调用自动化模式",
-        "keys" => "发送按键",
-        "mouseMove" => "移动鼠标",
-        "pickAtPoint" => "拾取指定坐标元素",
-        "readTree" => "读取无障碍树",
-        "screenshot" => "截屏",
-        "scroll" => "滚动",
-        "settingsSet" => "写入自动化设置",
-        "type" => "输入文本",
-        "windowOp" => "窗口操作",
-        _ => "操作电脑",
-    }
+/// Every computer-use action a person is asked about, in the words of the
+/// phone's own consent sheet (`automation.consent.commands` in both locales),
+/// so the notification and the sheet it opens name the same thing.
+const DESKTOP_ACTIONS: &[(&str, &str, &str)] = &[
+    (
+        "bind_window",
+        "Attach to a background window",
+        "关联后台窗口",
+    ),
+    (
+        "capture_frontmost_window",
+        "Capture the frontmost chat window",
+        "截取最前方的聊天窗口",
+    ),
+    ("click", "Click on a cloud desktop", "在云桌面上点击"),
+    (
+        "cursor_position",
+        "Read the pointer position",
+        "读取光标位置",
+    ),
+    ("drag", "Drag on a cloud desktop", "在云桌面上拖拽"),
+    (
+        "expand_element",
+        "Read more of a control",
+        "读取控件的更多内容",
+    ),
+    ("get_app_state", "Look at an app's window", "查看应用窗口"),
+    ("get_focus", "Read the focused control", "读取当前焦点控件"),
+    ("keys", "Press keys on a cloud desktop", "在云桌面上按键"),
+    ("list_apps", "List running apps", "列出正在运行的应用"),
+    ("list_windows", "List an app's windows", "列出应用的窗口"),
+    (
+        "managed_desktop_clipboard_get",
+        "Read the clipboard of a cloud desktop",
+        "读取云桌面的剪贴板",
+    ),
+    (
+        "managed_desktop_clipboard_set",
+        "Set the clipboard of a cloud desktop",
+        "设置云桌面的剪贴板",
+    ),
+    (
+        "managed_desktop_files_read",
+        "Read files on a cloud desktop",
+        "读取云桌面上的文件",
+    ),
+    (
+        "managed_desktop_files_write",
+        "Write files on a cloud desktop",
+        "写入云桌面上的文件",
+    ),
+    ("perform_action", "Operate an app", "操作应用"),
+    (
+        "perform_window_action",
+        "Operate a background window",
+        "操作后台窗口",
+    ),
+    (
+        "pick_at_point",
+        "Read the control at a point",
+        "读取指定位置的控件",
+    ),
+    (
+        "query_elements",
+        "Search an app's controls",
+        "查找应用中的控件",
+    ),
+    ("read_tree", "Read what an app shows", "读取应用界面内容"),
+    ("read_window", "Look at a background window", "查看后台窗口"),
+    (
+        "record_start",
+        "Record what you do on the desktop",
+        "录制你在桌面上的操作",
+    ),
+    ("screenshot", "Take screenshot", "截屏"),
+    ("scroll", "Scroll on a cloud desktop", "在云桌面上滚动"),
+    (
+        "subscribe_events",
+        "Watch what happens on the desktop",
+        "监听桌面事件",
+    ),
+    ("type", "Type text on a cloud desktop", "在云桌面上输入文本"),
+    (
+        "unbind_window",
+        "Detach from a background window",
+        "取消关联后台窗口",
+    ),
+    (
+        "unsubscribe",
+        "Stop watching the desktop",
+        "停止监听桌面事件",
+    ),
+    (
+        "wait_for_condition",
+        "Wait for a background window to change",
+        "等待后台窗口变化",
+    ),
+    ("zoom", "Take a close-up of the screen", "截取屏幕局部"),
+];
+
+fn desktop_action(language: PushLanguage, command: &str) -> &'static str {
+    let (english, chinese) = DESKTOP_ACTIONS
+        .iter()
+        .find(|(name, ..)| *name == command)
+        .map_or(
+            ("Use the computer", "操作电脑"),
+            |(_, english, chinese)| (*english, *chinese),
+        );
+    language.pick(english, chinese)
 }
 
 /// Project an event payload into the `data` map that rides the push.
@@ -544,7 +624,7 @@ mod tests {
     fn consent_payload() -> serde_json::Map<String, serde_json::Value> {
         let mut m = serde_json::Map::new();
         m.insert("id".into(), serde_json::json!("consent-123"));
-        m.insert("command".into(), serde_json::json!("click"));
+        m.insert("command".into(), serde_json::json!("perform_action"));
         m.insert("surface".into(), serde_json::json!("computerUse"));
         m.insert("processName".into(), serde_json::json!("Xcode"));
         m.insert(
@@ -591,12 +671,36 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_consent_push_and_the_sheet_it_opens_name_the_action_alike() {
+        for (language, locale) in [
+            (PushLanguage::English, "en"),
+            (PushLanguage::Chinese, "zh-CN"),
+        ] {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../i18n/messages")
+                .join(locale)
+                .join("automation.json");
+            let messages: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+            let named: std::collections::BTreeMap<_, _> = DESKTOP_ACTIONS
+                .iter()
+                .map(|(command, ..)| (*command, desktop_action(language, command)))
+                .collect();
+            assert_eq!(
+                serde_json::json!(named),
+                messages["consent"]["commands"],
+                "{locale}"
+            );
+        }
+    }
+
     /// Same rules as the English text: who and where, never what.
     #[test]
     fn chinese_push_bodies_name_no_more_than_the_english_ones() {
         assert_eq!(
             body_in_chinese(AUTOMATION_CONSENT_CHANNEL, &consent_payload()),
-            "请确认：点击屏幕（Xcode）"
+            "请确认：操作应用（Xcode）"
         );
         let mut unknown = consent_payload();
         unknown.insert("command".into(), serde_json::json!("some_new_action"));
@@ -604,6 +708,10 @@ mod tests {
         assert_eq!(
             body_in_chinese(AUTOMATION_CONSENT_CHANNEL, &unknown),
             "请确认：操作电脑"
+        );
+        assert_eq!(
+            body_in_english(AUTOMATION_CONSENT_CHANNEL, &unknown),
+            "Confirm: Use the computer"
         );
 
         let mut message = serde_json::Map::new();
@@ -900,7 +1008,7 @@ mod tests {
     fn consent_push_body_names_action_and_process() {
         assert_eq!(
             body_in_english(AUTOMATION_CONSENT_CHANNEL, &consent_payload()),
-            "Confirm click in Xcode"
+            "Confirm: Operate an app (Xcode)"
         );
     }
 
@@ -923,7 +1031,7 @@ mod tests {
         payload.remove("processName");
         assert_eq!(
             body_in_english(AUTOMATION_CONSENT_CHANNEL, &payload),
-            "Confirm click"
+            "Confirm: Operate an app"
         );
     }
 

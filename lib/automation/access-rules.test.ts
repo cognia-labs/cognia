@@ -51,7 +51,7 @@ const hostSettings = (processNames: string[] = []) =>
 beforeEach(() => {
   jest.clearAllMocks()
   tauri = true
-  settingsSet.mockResolvedValue(undefined)
+  settingsSet.mockResolvedValue({ settings: hostSettings() })
   saveAutomationPolicy.mockResolvedValue(undefined)
 })
 
@@ -91,7 +91,7 @@ describe("getAutomationAccessRules", () => {
 })
 
 describe("saveAutomationAccessRules", () => {
-  it("writes both stages", async () => {
+  it("writes both stages and no other setting", async () => {
     settingsGet.mockResolvedValue(hostSettings([]))
     const next = {
       admit: { processNames: ["code.exe"], windowTitlePatterns: [] },
@@ -100,7 +100,7 @@ describe("saveAutomationAccessRules", () => {
 
     await saveAutomationAccessRules(next)
 
-    expect(settingsSet).toHaveBeenCalledWith(expect.objectContaining({ whitelist: next.admit }))
+    expect(settingsSet).toHaveBeenCalledWith({ whitelist: next.admit })
     expect(saveAutomationPolicy).toHaveBeenCalledWith(next.restrict)
   })
 
@@ -120,20 +120,32 @@ describe("saveAutomationAccessRules", () => {
       })
     ).rejects.toThrow("policy rejected")
 
-    expect(settingsSet).toHaveBeenNthCalledWith(
-      1,
-      expect.objectContaining({ whitelist: { processNames: ["new.exe"], windowTitlePatterns: [] } })
-    )
-    expect(settingsSet).toHaveBeenNthCalledWith(
-      2,
-      expect.objectContaining({ whitelist: { processNames: ["old.exe"], windowTitlePatterns: [] } })
-    )
+    expect(settingsSet).toHaveBeenNthCalledWith(1, {
+      whitelist: { processNames: ["new.exe"], windowTitlePatterns: [] },
+    })
+    expect(settingsSet).toHaveBeenNthCalledWith(2, {
+      whitelist: { processNames: ["old.exe"], windowTitlePatterns: [] },
+    })
+  })
+
+  it("passes on that rules in force could not be stored", async () => {
+    settingsGet.mockResolvedValue(hostSettings([]))
+    const next = defaultAutomationAccessRules()
+    await expect(saveAutomationAccessRules(next)).resolves.toBeUndefined()
+
+    saveAutomationPolicy.mockResolvedValueOnce("policy.json: disk full")
+    await expect(saveAutomationAccessRules(next)).resolves.toBe("policy.json: disk full")
+
+    settingsSet.mockResolvedValueOnce({ settings: hostSettings(), saveError: "disk full" })
+    await expect(saveAutomationAccessRules(next)).resolves.toBe("disk full")
   })
 
   it("reports the original failure even when the rollback also fails", async () => {
     settingsGet.mockResolvedValue(hostSettings(["old.exe"]))
     saveAutomationPolicy.mockRejectedValue(new Error("policy rejected"))
-    settingsSet.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("rollback failed"))
+    settingsSet
+      .mockResolvedValueOnce({ settings: hostSettings() })
+      .mockRejectedValueOnce(new Error("rollback failed"))
 
     await expect(
       saveAutomationAccessRules({

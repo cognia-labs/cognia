@@ -244,23 +244,23 @@
     },
     "desktop": {
       "expandElement": {
-        "description": "Page through children of an element in the canonical AX tree.",
+        "description": "Read more children of an element, page by page.",
         "label": "Expand app element"
       },
       "getAppState": {
-        "description": "Capture a fresh AX revision and matching window screenshot.",
+        "description": "Read an application's current elements and take a screenshot of its window. The steps that follow work with what it returns.",
         "label": "Get app state"
       },
       "listApps": {
-        "description": "List applications available to an app-scoped Computer Use session.",
+        "description": "List the running applications a desktop step can work with.",
         "label": "List desktop apps"
       },
       "performAction": {
-        "description": "Perform one revision- and turn-bound semantic or pixel action.",
+        "description": "Click, type, scroll or press a key in an application, based on its latest state. Fails when the action was not sent, or may not have been.",
         "label": "Perform app action"
       },
       "queryElements": {
-        "description": "Query elements in one captured app revision.",
+        "description": "Find elements in an application state that was read before.",
         "label": "Query app elements"
       }
     },
@@ -1904,7 +1904,7 @@
     },
     "desktop": {
       "event": {
-        "description": "Fire when a UIA focus / structure / property event matches.",
+        "description": "Starts the workflow when the focus or the text selection moves on this computer, or, on Windows, when a control changes. Can watch a single control.",
         "label": "On UIA event"
       }
     },

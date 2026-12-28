@@ -1,4 +1,9 @@
-import { AUDIT_SUMMARY_WINDOW_MS, relativeAge, summarizeAuditWindow } from "./audit-summary"
+import {
+  AUDIT_SUMMARY_WINDOW_MS,
+  auditCommandLabel,
+  relativeAge,
+  summarizeAuditWindow,
+} from "./audit-summary"
 
 const NOW = 1_800_000_000_000
 
@@ -60,5 +65,14 @@ describe("relativeAge", () => {
 
   it("never reports a negative age for a clock skewed into the future", () => {
     expect(relativeAge(NOW + 10_000, NOW)).toEqual({ unit: "seconds", value: 0 })
+  })
+})
+
+describe("auditCommandLabel", () => {
+  it("tells the actions behind one command apart", () => {
+    expect(auditCommandLabel({ command: "screenshot" })).toBe("screenshot")
+    expect(auditCommandLabel({ command: "perform_action", action: { verb: "click" } })).toBe(
+      "perform_action · click"
+    )
   })
 })

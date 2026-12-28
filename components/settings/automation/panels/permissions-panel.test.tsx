@@ -5,7 +5,12 @@ import { act, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
 import en from "@/i18n/messages/en.json"
-import { defaultAutomationSettings, type AutomationSettings } from "@/lib/automation/client"
+import {
+  defaultAutomationSettings,
+  type AutomationSettings,
+  type AutomationSettingsPatch,
+} from "@/lib/automation/client"
+import { applySettingsPatch } from "@/lib/automation/settings-patch"
 import type { AutomationSettingsValue } from "../automation-settings-context"
 
 const ctx: { current: Partial<AutomationSettingsValue> } = { current: {} }
@@ -18,7 +23,7 @@ jest.mock("@/stores/plugin-runtime/plugin-store", () => ({
   usePluginStore: { getState: () => ({ plugins }) },
 }))
 
-import { PermissionsPanel, effectiveTier } from "./permissions-panel"
+import { PermissionsPanel } from "./permissions-panel"
 
 const update = jest.fn()
 
@@ -29,10 +34,9 @@ function mount(settings: AutomationSettings) {
   return { onNavigate }
 }
 
-/** Run the mutator the panel handed to `update` against `base`. */
-function applied(base: AutomationSettings, call = 0): AutomationSettings {
-  const mutate = update.mock.calls[call][0] as (s: AutomationSettings) => AutomationSettings
-  return mutate(base)
+/** What the panel sent: the changed fields only. */
+function sent(): AutomationSettingsPatch {
+  return update.mock.calls[0][0] as AutomationSettingsPatch
 }
 
 beforeEach(() => {
@@ -57,14 +61,6 @@ function withComputerUsePlugin() {
   }
 }
 
-describe("effectiveTier", () => {
-  it("reads a source's off as the default tier, as the Rust gate does", () => {
-    const settings = { ...defaultAutomationSettings(), defaultTier: "whitelist" as const }
-    expect(effectiveTier(settings, "off")).toBe("whitelist")
-    expect(effectiveTier(settings, "perCall")).toBe("perCall")
-  })
-})
-
 describe("PermissionsPanel", () => {
   it("labels a source's off as following the default, never as Off", () => {
     mount({ ...defaultAutomationSettings(), defaultTier: "whitelist" })
@@ -73,19 +69,16 @@ describe("PermissionsPanel", () => {
     expect(control).not.toHaveTextContent(/^Off/)
   })
 
-  it("writes the default tier onto the host's current settings", async () => {
+  it("sends the default tier and no other setting", async () => {
     mount(defaultAutomationSettings())
     await userEvent.click(screen.getByTestId("automation-default-tier-perCall"))
-    const base = { ...defaultAutomationSettings(), enabled: true }
-    expect(applied(base)).toEqual({ ...base, defaultTier: "perCall" })
+    expect(sent()).toEqual({ defaultTier: "perCall" })
   })
 
   it("writes one source's tier without touching the others", async () => {
     mount(defaultAutomationSettings())
     await userEvent.click(screen.getByTestId("automation-surface-mcp-tier-perCall"))
-    const next = applied(defaultAutomationSettings())
-    expect(next.perSurface.mcp.tier).toBe("perCall")
-    expect(next.perSurface.workflow.tier).toBe("off")
+    expect(sent()).toEqual({ perSurface: { mcp: { tier: "perCall" } } })
   })
 
   it("warns when a Whitelist tier admits everything for want of rules", async () => {
@@ -110,17 +103,12 @@ describe("PermissionsPanel", () => {
   it("keeps only the copilot surface from the copilot block's write", async () => {
     mount(defaultAutomationSettings())
     await userEvent.click(screen.getByRole("radio", { name: "Allow listed chat apps" }))
-    const base = { ...defaultAutomationSettings(), enabled: true, defaultTier: "perCall" as const }
-    const next = applied(base)
-    expect(next.enabled).toBe(true)
-    expect(next.defaultTier).toBe("perCall")
-    expect(next.perSurface.chatCopilot.tier).toBe("whitelist")
+    expect(sent()).toEqual({ perSurface: { chatCopilot: { tier: "whitelist" } } })
   })
 
   it("gives an automation plugin its own tier", async () => {
     withComputerUsePlugin()
-    const base = defaultAutomationSettings()
-    mount(base)
+    mount(defaultAutomationSettings())
     await userEvent.click(screen.getByText(en.automation.permissions.perPlugin.title))
     await waitFor(() =>
       expect(screen.getByTestId("automation-plugin-cognia-computer-use")).toBeInTheDocument()
@@ -128,8 +116,10 @@ describe("PermissionsPanel", () => {
     expect(screen.queryByTestId("automation-plugin-notes")).not.toBeInTheDocument()
 
     await userEvent.click(screen.getByTestId("automation-plugin-cognia-computer-use-tier-perCall"))
-    expect(applied(base).perSurface.plugin.perPluginOverrides).toEqual({
-      "cognia-computer-use": { tier: "perCall" },
+    expect(sent()).toEqual({
+      perSurface: {
+        plugin: { perPluginOverrides: { "cognia-computer-use": { tier: "perCall" } } },
+      },
     })
   })
 
@@ -152,6 +142,6 @@ describe("PermissionsPanel", () => {
       expect(screen.getByTestId("automation-plugin-cognia-computer-use")).toBeInTheDocument()
     )
     await userEvent.click(screen.getByTestId("automation-plugin-cognia-computer-use-tier-inherit"))
-    expect(applied(overridden).perSurface.plugin.perPluginOverrides).toEqual({})
+    expect(applySettingsPatch(overridden, sent()).perSurface.plugin.perPluginOverrides).toEqual({})
   })
 })

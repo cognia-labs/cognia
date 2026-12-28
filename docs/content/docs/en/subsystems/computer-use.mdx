@@ -20,8 +20,8 @@ description: Letting an agent drive the host desktop. The revision-bound app ses
 <StatGrid>
   <Stat label="Defence layers" value="5" hint="permission · consent · audit · character filter · policy" />
   <Stat label="Model tools" value="9" hint="plugins/computer-use · app session + zoom + wait + OCR fallbacks" />
-  <Stat label="Rust modules" value="91" hint="crates/cognia-automation/src · automation + sandbox + cua_sandbox" />
-  <Stat label="Frontend modules" value="14" hint="lib/automation · non-test .ts" />
+  <Stat label="Rust modules" value="160" hint="crates/cognia-automation/src · automation + sandbox + cua_sandbox" />
+  <Stat label="Frontend modules" value="37" hint="lib/automation · non-test .ts" />
   <Stat label="Grant durations" value="15 / 30 / 60" hint="minutes; default 30, max 60" />
   <Stat label="Consent timeout" value="90s" hint="default; clamped to 5s–115s" />
   <Stat label="Audit cap" value="5000" hint="AUTOMATION_AUDIT_CAP" />
@@ -37,7 +37,7 @@ later, with ADR-0028 Phase 5.
 | 1 | **Permission tier** | `automation/permission.rs` | `Off` / `Whitelist` / `PerCall`, keyed by `Surface` |
 | 2 | **Consent broker** | `automation/consent.rs` | human-in-the-loop approval for the `PerCall` tier |
 | 3 | **Audit log** | `automation/audit.rs` | append-only record of what actually ran |
-| 4 | **Character filter** | `Character.computerUseSettings.allowedToolIds` | which tools this character may use at all |
+| 4 | **Character filter** | `Character.computerUseSettings.allowedToolIds` | which tools this character may use at all: unset is every tool, an empty list is none |
 | 5 | **Per-action policy** | `automation/policy.rs` | constraints on the action itself |
 
 Layer 5 runs immediately **after** consent resolves, and returns Allow / Deny. A policy is a set of
@@ -53,17 +53,33 @@ The `PerCall` flow is a oneshot round-trip between Rust and the renderer:
 2. `ConsentBroker::request` first checks `session_grants` for an unexpired "always-allow" matching the
    `(session_key, surface, command, plugin_id, process_name)` tuple — a hit resolves to `Allow` immediately.
 3. Otherwise it generates a UUID, registers a oneshot sender, emits `automation:consent-request` with
-   `{ id, prompt, timeoutMs }`, and awaits the response until the timeout elapses.
+   `{ id, prompt, timeoutMs, action }`, and awaits the response until the timeout elapses. `action`
+   says what a desktop action does and to which control. Text to be entered is only ever a length in it.
 4. `components/automation/consent-overlay.tsx` (desktop) and
    `components/mobile/automation/mobile-consent-sheet.tsx` (mobile) render **Allow once / Don't ask again
    for N minutes / Reject**, then invoke
-   `automation_consent_respond(id, allow, persist, grantDurationMs)`.
+   `automation_consent_respond(id, allow, persist, grantDurationMs)`. The prompt stays until the host
+   has the answer. One that takes the place of another accepts no answer until the user has turned to
+   it (`useDecisionHold`), so the rest of a double-click never approves a request nobody has read.
 5. `ConsentBroker::resolve` fulfils the oneshot. With `persist === true` it records a `session_grants`
    entry with an expiry, so matching calls skip the UI until it lapses.
+6. However a request ends (answered, expired, or withdrawn by a stop), `automation:consent-settled`
+   closes its prompt on every device.
 
 Durations are a closed set — 15, 30 or 60 minutes (`CONSENT_GRANT_DURATIONS_MS`), defaulting to 30 and
-capped at 60. The request timeout defaults to 90s and is clamped to 5s–115s. Grants never reach disk;
-that is what the `Whitelist` tier is for.
+capped at 60. A call that is only ever approved once (`oneShot`) does not offer them. The request
+timeout defaults to 90s and is clamped to 5s–115s. A request that depends on exact screen coordinates
+ends sooner, before the frame it was measured on expires. Grants never reach disk; that is what the
+`Whitelist` tier is for.
+
+## Settings are patched, the switch is not a setting
+
+`automation_settings_set` takes a merge patch (RFC 7396) with the fields to change, so two panels or
+devices that save at once both keep their change. It refuses `enabled`. Turning automation on is the
+operator's deliberate resume from an emergency stop and goes through `automation_set_enabled`, which
+stays off if another stop came in the meantime. A change that is in force but could not be written to
+disk comes back with `saveError`. `automation_halt_status` says what a stop still has to let go of:
+input under way, screen-off mode, or a recording.
 
 ## What the model actually drives: a revision-bound app session
 
@@ -85,7 +101,23 @@ between `semantic`, `pixel` and `auto`.
 | `perform_action` | The eight-verb action vocabulary, against a handle or a pixel |
 | `zoom` | Crop one region of the current revision's frame |
 | `wait` | Let the UI settle before re-reading |
-| `find_text` / `click_text` | OCR fallback on the primary monitor, for what the tree cannot see |
+| `find_text` / `click_text` | OCR fallback on the observed window, for what the tree cannot see |
+
+### What an action says about itself
+
+`perform_action` answers with what is known, and `actionOutcome` in `lib/automation/action-outcome.ts`
+is the one place that reads it:
+
+- **verified**: the effect was seen.
+- **sent**: the system took the action and nobody saw the effect. This is the normal answer for a
+  click. The next revision shows what became of it.
+- **uncertain**: it may or may not have reached the application, for example after a stop halfway.
+- **not sent**: nothing reached the application, and the reason says why.
+
+A workflow step fails for *uncertain* and *not sent*, so its error branch decides, and it is never
+repeated by itself. An older element handle is only accepted if its description fitted exactly one
+control in every complete revision since it was given out. Otherwise the caller has to look again.
+
 
 The action contract is written once as zod in `lib/automation/action-schemas.ts`, which serves the JSON
 Schema the tools publish, the TypeScript types, and a parity test that reads the Rust `UiAction` enum
@@ -117,9 +149,20 @@ revision.
 ## Rate limiting
 
 `PermissionGate::check_rate` bounds driving calls at 150 per minute and refuses 20 consecutive
-identical signatures (command, process, window, click coordinates). Reads are never limited: starving
+identical signatures (command, process, window, click coordinates) from the same caller. Progress
+between them starts the count again. Reads are never limited: starving
 `get_app_state` would remove exactly the feedback an agent needs to notice it is stuck. The kill switch
 resets the window, so a fresh run is not refused by the previous run's budget.
+
+## Screen-off characters
+
+`Character.computerUseSettings.screenOffMode` moves a character's work on this computer to a virtual
+display ([ADR-0242](../adr/0242-macos-screen-off-virtual-display)). `automation-api.ts` stamps it on
+the conversation's own local calls. Per call, `virtual_display/screen_use.rs` puts the display up,
+checks that capture and input are both on it, and lets no call for the main screen run at the same
+time. If the display cannot be used, the call fails with the reason. It never falls back to the main
+screen. The display stays for the next call of the same run and is taken down before anybody else uses
+the main screen. A target in a sandbox or on a managed desktop is not affected.
 
 ## Where it lives
 
@@ -127,20 +170,20 @@ resets the window, so a fresh run is not refused by the previous run's budget.
 crates/cognia-automation/src/
   automation/
     permission.rs  consent.rs  policy.rs  audit.rs     # the gates
-    backend.rs  dispatcher.rs  worker.rs  tool_exec.rs # execution
+    backend.rs  dispatcher.rs  worker.rs  execution.rs # execution
     cua_route.rs  model_view.rs  events.rs  persist.rs
     platform/  record/  virtual_display/
-  sandbox/
-    seccomp.rs  net_proxy.rs  protected.rs  limits.rs  # confinement primitives
-    macos.rs  linux.rs  windows.rs  launcher.rs  env.rs
+  sandbox.rs                # the shell of crates/cognia-exec-sandbox
   cua_sandbox/
-    lifecycle.rs  protocol.rs  registry.rs  remote_client.rs
+    lifecycle.rs  protocol.rs  registry.rs  remote_client.rs  desktop_session.rs
+    managed/                # managed cloud desktops
 
 lib/automation/
   types.ts                  # Platform, Capabilities, ElementRef, Screenshot, UiStateRevision
   action-schemas.ts         # zod contract for the action vocabulary, rendered to JSON Schema
   model-frame.ts            # revision to MCP image + JSON blocks (shared with the External Bridge)
   client.ts                 # the desktop_* command surface
+  action-outcome.ts         # verified / sent / uncertain / not sent
   policy.ts
   ocr-screen.ts  ocr-click.ts        # click by on-screen text
   audit.ts  audit-retention.ts       # mirror + retention

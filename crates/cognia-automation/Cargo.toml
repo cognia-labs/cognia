@@ -19,7 +19,7 @@ path = "src/lib.rs"
 
 [features]
 # ADR-0196 — the Tauri surface: the renderer `#[tauri::command]` shells, the
-# clipboard-backed paste, the recorder's Tauri event sink, and the
+# recorder's Tauri event sink, and the
 # `AutomationEventSink` implementation for Tauri's `AppHandle`. Off by default,
 # so the automation stack builds and tests Tauri-free; only `src-tauri`
 # enables it.
@@ -50,7 +50,7 @@ sysinfo = { workspace = true, features = ["system"] }
 # plugin-grant admission check stay in `src/sandbox.rs`.
 cognia-exec-sandbox = { path = "../cognia-exec-sandbox" }
 tauri = { workspace = true, features = ["image-png"], optional = true }
-# `desktop_paste` writes to the clipboard via ClipboardExt before pasting.
+# Lume setup clears the Host clipboard before it opens the native window.
 tauri-plugin-clipboard-manager = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "process", "fs", "io-util", "sync", "time", "net", "signal"] }
 serde = { workspace = true, features = ["derive"] }

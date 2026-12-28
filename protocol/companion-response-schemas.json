@@ -2253,9 +2253,40 @@
       "x-cognia-wire-source": "crates/cognia-automation/src/automation/permission.rs Tier (rename_all = camelCase).",
       "enum": ["off", "whitelist", "perCall"]
     },
+    "AutomationAuditAction": {
+      "type": "object",
+      "x-cognia-wire-source": "crates/cognia-automation/src/automation/audit.rs AuditAction (rename_all = camelCase). Present on desktop actions. A field that is not known is absent.",
+      "properties": {
+        "verb": {
+          "type": "string",
+          "enum": [
+            "focus",
+            "click",
+            "doubleClick",
+            "rightClick",
+            "middleClick",
+            "drag",
+            "scroll",
+            "pressKey",
+            "typeText",
+            "setValue",
+            "selectText",
+            "secondaryAction"
+          ]
+        },
+        "outcome": {
+          "type": "string",
+          "enum": ["verified", "sent", "uncertain", "notSent"]
+        },
+        "detail": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
     "AutomationAuditEntry": {
       "type": "object",
-      "x-cognia-wire-source": "crates/cognia-automation/src/automation/audit.rs AuditEntry (rename_all = camelCase). Every Option is serialised, so the nullable fields are present rather than absent. `decision` is rename_all = lowercase.",
+      "x-cognia-wire-source": "crates/cognia-automation/src/automation/audit.rs AuditEntry (rename_all = camelCase). Every Option but `action` is serialised, so the nullable fields are present rather than absent. `decision` is rename_all = lowercase.",
       "required": [
         "id",
         "ts",
@@ -2304,6 +2335,9 @@
         },
         "error": {
           "type": ["string", "null"]
+        },
+        "action": {
+          "$ref": "#/$defs/AutomationAuditAction"
         }
       },
       "additionalProperties": false
@@ -2452,7 +2486,6 @@
         "screenshotScaling",
         "screenshotDedup",
         "alwaysHidePictureInPicture",
-        "pasteThresholdChars",
         "consentTimeoutMs"
       ],
       "properties": {
@@ -2482,10 +2515,6 @@
         },
         "alwaysHidePictureInPicture": {
           "type": "boolean"
-        },
-        "pasteThresholdChars": {
-          "type": "integer",
-          "minimum": 0
         },
         "consentTimeoutMs": {
           "type": "integer",

@@ -12,19 +12,16 @@ const test = automationTest.extend<{ desktopWorkflow: string }>({
   desktopWorkflow: async ({ page, automationSettings }, provide) => {
     await page.goto("/workflows")
     await expect(page.getByRole("heading", { name: /^(Workflows|工作流)$/ })).toBeVisible()
-    await page.evaluate(async (settings) => {
+    // The fixture restores the settings it handed out.
+    void automationSettings
+    await page.evaluate(async () => {
       const api = window.__cogniaE2EAutomation!
-      await api.setEnabled(true)
+      await api.setEnabled(false)
       await api.settingsSet({
-        ...settings,
-        enabled: false,
         consentTimeoutMs: 30_000,
-        perSurface: {
-          ...settings.perSurface,
-          workflow: { ...settings.perSurface.workflow, tier: "perCall" },
-        },
+        perSurface: { workflow: { tier: "perCall" } },
       })
-    }, automationSettings)
+    })
     const id = await page.evaluate(async () => {
       if (!window.__cogniaSeedRawWorkflow) throw new Error("Workflow seed bridge unavailable")
       return window.__cogniaSeedRawWorkflow({
@@ -106,15 +103,10 @@ test("@critical inherited off policy fails even when automation is enabled", asy
   await page.evaluate(async () => {
     const api = window.__cogniaE2EAutomation!
     await api.setEnabled(true)
-    const settings = await api.settingsGet()
     await api.settingsSet({
-      ...settings,
       // Surface off inherits defaultTier; both must be off to deny.
       defaultTier: "off",
-      perSurface: {
-        ...settings.perSurface,
-        workflow: { ...settings.perSurface.workflow, tier: "off" },
-      },
+      perSurface: { workflow: { tier: "off" } },
     })
   })
   await page.getByTestId("workflow-run").click()

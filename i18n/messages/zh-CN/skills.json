@@ -440,8 +440,6 @@
       "toolbarButton": "录制技能"
     },
     "generate": {
-      "blockedByVariables": "仍有 {count} 个变量待确认，确认后才能生成技能。",
-      "blockedByVariablesHint": "打开审阅步骤，逐个确认或排除。",
       "failed": "技能生成失败。",
       "manualFallback": "改为根据时间线撰写",
       "manualFallbackHint": "完全不经过模型，直接用你审阅过的步骤生成一份完整技能。",
@@ -467,7 +465,10 @@
         "title": "该技能可使用的工具",
         "unknown": "模型给出了 {count} 个不存在的工具，已略去。"
       },
-      "truncated": "为控制长度，另有 {count} 步未包含在内。"
+      "truncated": "为控制长度，另有 {count} 步未包含在内。",
+      "blocked": "时间线中还有内容需要处理，处理后才能据此撰写技能。",
+      "continue": "继续",
+      "confirmToolsFirst": "请先确认工具。"
     },
     "generateFailed": "无法根据这段录制生成技能。",
     "generating": "正在生成技能…",
@@ -483,8 +484,10 @@
         "userInterrupt": "你停止了录制。"
       },
       "recoverable": "此前捕获的内容都已保留。",
-      "retry": "从中断处继续",
-      "title": "录制已中断"
+      "title": "录制已中断",
+      "review": "审阅已捕获的内容",
+      "startOver": "重新开始",
+      "nothingCaptured": "中断前还没有捕获到任何内容。"
     },
     "openAria": "技能录制器",
     "pluginDisabled": "技能录制器插件已关闭。请在「设置 → 插件」中启用后再录制。",
@@ -502,7 +505,9 @@
         "screenRecordingMissing": "请授予「屏幕录制」权限，录制器才能截图。",
         "storageExhausted": "没有空间再录制了。请先删除旧的录制。",
         "uiAutomationUnavailable": "UI Automation 不可用，无法描述操作步骤。",
-        "unknown": "本机上有条件不满足，暂时无法录制。"
+        "unknown": "本机上有条件不满足，暂时无法录制。",
+        "startFailed": "录制未能开始。",
+        "preflightFailed": "录制器未能完成对本机的检查。"
       },
       "checking": "正在检查权限…",
       "ocrUnavailable": "本机没有可用的离线文字识别。没有可读标签的步骤需要你补一句说明。",
@@ -519,30 +524,36 @@
       "hideSheetHint": "录制会继续。用悬浮控制条来停止。",
       "ignored": "有 {count} 个操作在录制范围之外，已忽略",
       "lastStep": "最近：{description}",
-      "limitWarning": "{kind} 已达到上限的 {percent}%。",
+      "limitWarning": "{kind, select, duration {录制时长} steps {步骤数量} bundleBytes {本次录制占用的空间} other {全部录制占用的空间}}已达到上限的 {percent}%。",
       "live": "录制中——已捕获 {count} 步",
       "moveController": "移动控制条",
       "pause": "暂停",
       "paused": "已暂停——已捕获 {count} 步",
       "resume": "继续",
       "scope": "正在录制 {scope}",
-      "shortcuts": "暂停 {pause} · 撤销 {undo} · 完成 {finish}",
-      "undo": "撤销上一步"
+      "undo": "撤销上一步",
+      "controlFailed": "操作没有生效。录制器可能还在保存最后几步。",
+      "stopping": "正在保存最后几步…"
     },
     "recovery": {
       "discard": "删除",
-      "foundBody": "中断前已捕获 {count} 步。",
-      "foundTitle": "有一段未完成的录制",
-      "resume": "去审阅"
+      "foundBody": "{count} 步",
+      "foundTitle": "未完成的录制",
+      "resume": "去审阅",
+      "hasDraft": "已有草稿",
+      "confirmTitle": "删除这段录制？",
+      "confirmBody": "其中的步骤和截图会从本机移除，无法恢复。",
+      "deleteFailed": "这段录制没有完全删除。它仍在列表中，可以再试一次。",
+      "openFailed": "无法打开这段录制。",
+      "cutOff": "Cognia 退出时有 {count} 段录制被中断，已捕获的内容仍然保留。",
+      "openRecorder": "打开录制器"
     },
     "redacted": "发送给模型前，敏感文本已被脱敏处理。",
     "review": {
-      "blockedByVariables": "{count} 个未确认变量",
       "blockers": {
         "noIncludedSteps": "至少保留一个步骤。",
-        "sensitiveVariableHasValue": "「{name}」标为机密，但仍带着具体值。",
-        "stepNeedsIntent": "第 {seq} 步需要补充说明。",
-        "unconfirmedVariable": "请确定「{name}」应该是什么。"
+        "stepNeedsIntent": "第 {position} 步需要补充说明。",
+        "unconfirmedVariable": "{name, select, none {请为第 {position} 步的输入项命名。} other {请确定第 {position} 步输入的「{name}」应该是什么。}}"
       },
       "continue": "继续",
       "description": "排除不该进入技能的步骤，并补充录制器无法识别的内容。",
@@ -591,7 +602,14 @@
       "verify": "之后应确认",
       "verifyPlaceholder": "怎样才算这一步成功了？",
       "viewDetail": "详情",
-      "viewTimeline": "时间线"
+      "viewTimeline": "时间线",
+      "blocked": "还有 {count} 处需要处理",
+      "action": {
+        "click": "{held, select, no {} other {{held} + }}{gesture, select, double {双击} right {右键点击} middle {中键点击} drag {拖动} other {点击}}",
+        "submit": "然后按{key, select, enter {回车键} other { Tab 键}}"
+      },
+      "place": "位于 {place}",
+      "display": "显示器：{display}"
     },
     "save": {
       "assetsPromoted": "已附上 {count} 张截图",
@@ -600,6 +618,8 @@
       "failed": "技能保存失败。没有写入任何内容，可以重试。",
       "run": "保存技能",
       "saved": "已保存「{name}」",
+      "savedWithSkipped": "已保存「{name}」，有 {count} 张截图未附上。请检查所选截图和附件数量上限。",
+      "screenshotAlt": "第 {step} 步截图",
       "saving": "正在保存…",
       "title": "保存并试用",
       "trial": {
@@ -625,7 +645,7 @@
       "scope": "录制范围",
       "scopeApplication": "某个应用",
       "scopeDesktop": "整个桌面",
-      "scopeDesktopHint": "会记录跨应用的操作。Cognia 自身的录制窗口始终排除在外。",
+      "scopeDesktopHint": "会记录跨应用的操作。Cognia 自己的窗口始终不会被录制。",
       "scopeHint": "范围之外的操作会被忽略——不截图、不记录元素，只留一个计数。",
       "scopeWindow": "单个窗口",
       "start": "开始录制",
@@ -637,7 +657,9 @@
       "targetMinimized": "已最小化",
       "targetRefresh": "刷新",
       "targetRequired": "请选择要录制的目标。",
-      "targetWindow": "要录制的窗口"
+      "targetWindow": "要录制的窗口",
+      "targetWindowHint": "只录制这个窗口，它弹出的对话框也算在内。",
+      "targetApplicationHint": "会录制该应用的所有窗口。"
     },
     "srStatus": "录制阶段 {stage}，第 {current} 步，共 {total} 步。",
     "stages": {
@@ -659,7 +681,7 @@
     },
     "stop": "停止并生成",
     "template": {
-      "click": "点击「{target}」。",
+      "click": "{held, select, no {} other {按住 {held} 并}}{gesture, select, double {双击} right {右键点击} middle {中键点击} drag {拖动} other {点击}}「{target}」。",
       "defaultDescription": "用技能录制器捕获的一段流程。",
       "defaultName": "录制的技能",
       "inputs": "输入项",
@@ -668,14 +690,15 @@
       "noVerify": "确认流程按预期完成。",
       "scrollDown": "向下滚动。",
       "scrollUp": "向上滚动。",
-      "secret": "为「{target}」输入机密内容。",
+      "secret": "为「{target}」输入机密内容{submit, select, enter {，然后按回车键} tab {，然后按 Tab 键} other {}}。",
       "secretSuffix": "运行时提供；不会被记录",
       "steps": "步骤",
-      "type": "在「{target}」中输入 {value}。",
+      "type": "{into, select, no {} other {在「{into}」中}}输入 {value}{submit, select, enter {，然后按回车键} tab {，然后按 Tab 键} other {}}。",
       "unnamedStep": "继续执行流程中的下一步。",
       "verify": "验证",
       "whenToUse": "何时使用",
-      "whenToUseBody": "当你需要重复在 {scope} 上录制的这段流程时使用。"
+      "whenToUseBody": "{scope, select, none {当你需要重复这段录制的流程时使用。} other {当你需要重复在 {scope} 上录制的这段流程时使用。}}",
+      "inPlace": "在「{place}」中：{step}"
     },
     "title": "录制技能",
     "versions": {
@@ -699,7 +722,6 @@
       "saveAsNew": "另存为新技能",
       "status": {
         "captured": "已捕获",
-        "discarded": "已丢弃",
         "drafting": "草稿",
         "interrupted": "已中断",
         "recording": "录制中",
@@ -710,6 +732,10 @@
       "tabLabel": "录制记录",
       "title": "录制版本",
       "versionLabel": "第 {n} 版"
+    },
+    "unsaved": {
+      "title": "最近的修改没有保存成功。",
+      "closeAnyway": "放弃修改并关闭"
     }
   },
   "refresh": "刷新",

@@ -305,5 +305,12 @@ describe("useTrayStateSnapshot", () => {
 
     act(() => listenHandlers["automation:kill-switch"]?.({ payload: null }))
     expect(result.current.automation).toEqual({ running: false, armed: false })
+
+    // Refused calls keep arriving from an agent that has not noticed the stop.
+    act(() => listenHandlers["automation:event"]?.({ payload: { decision: "deny" } }))
+    expect(result.current.automation).toEqual({ running: false, armed: false })
+    // One that is let through means that automation was turned on again.
+    act(() => listenHandlers["automation:event"]?.({ payload: { decision: "allow" } }))
+    expect(result.current.automation).toEqual({ running: true, armed: true })
   })
 })

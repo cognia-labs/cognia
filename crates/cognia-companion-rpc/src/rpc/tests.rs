@@ -670,22 +670,9 @@ fn automation_supervision_is_reachable_but_driving_the_desktop_is_not() {
 
     // Driving the desktop never crosses the wire, whatever the capability.
     for driver in [
-        "desktop_click",
-        "desktop_type",
-        "desktop_keys",
-        "desktop_paste",
-        "desktop_drag",
-        "desktop_scroll",
-        "desktop_mouse_move",
-        "desktop_mouse_button",
-        "desktop_hold_key",
-        "desktop_window_op",
-        "desktop_launch_app",
         "desktop_perform_action",
-        "desktop_invoke_pattern",
         "desktop_screenshot",
         "desktop_get_app_state",
-        "automation_execute",
         // Editing the rules is a desktop-local act too: the Access rules
         // editor runs where the engine runs.
         "automation_settings_set",

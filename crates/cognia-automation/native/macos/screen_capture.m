@@ -383,7 +383,11 @@ static bool cognia_capture_filter(SCContentFilter *filter,
     return stored;
 }
 
+// `window_id` names the window when the caller could match its accessibility
+// element to one. Without it the best match for the title and frame is taken,
+// and a tie is refused.
 void *cognia_sc_stream_start_window(int32_t process_id,
+                                    uint32_t window_id,
                                     const char *preferred_title,
                                     bool has_bounds,
                                     double logical_x,
@@ -436,7 +440,8 @@ void *cognia_sc_stream_start_window(int32_t process_id,
         NSMutableArray<SCWindow *> *owned_windows = [NSMutableArray array];
         for (SCWindow *window in shareable_content.windows) {
             if (window.owningApplication.processID == process_id &&
-                window.windowLayer == 0 &&
+                (window_id == 0 || window.windowID == window_id) &&
+                (window_id != 0 || window.windowLayer == 0) &&
                 window.frame.size.width > 0.0 &&
                 window.frame.size.height > 0.0) {
                 [owned_windows addObject:window];
@@ -458,7 +463,7 @@ void *cognia_sc_stream_start_window(int32_t process_id,
                 [window.title isEqualToString:title_hint];
             bool bounds_match = has_bounds &&
                                 cognia_rect_matches(window.frame, bounds_hint);
-            if ((title_hint != nil || has_bounds) &&
+            if (window_id == 0 && (title_hint != nil || has_bounds) &&
                 !title_matches && !bounds_match) {
                 continue;
             }

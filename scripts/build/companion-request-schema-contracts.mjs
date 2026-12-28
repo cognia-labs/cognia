@@ -796,8 +796,15 @@ const schemas = {
     amount: z.number().optional(),
   }),
   browser_evaluate: browserSession.extend({ expression: z.string().min(1) }),
-  browser_recording_control: browserSession.extend({ action: z.enum(["start", "resume", "stop", "drain"]) }),
-  browser_recording_ref: browserSession.extend({ selector: z.string().min(1).max(4096) }),
+  browser_recording_control: browserSession.extend({
+    action: z.enum(["start", "resume", "stop", "drain"]),
+    pageId: z.string().min(1).optional(),
+  }),
+  browser_recording_ref: browserSession.extend({
+    selector: z.string().min(1).max(4096),
+    role: z.string().max(4096).nullable().optional(),
+    name: z.string().max(4096).nullable().optional(),
+  }),
   browser_read_console: browserDiagnostics,
   browser_read_network: browserDiagnostics,
   browser_back: browserToolbar,

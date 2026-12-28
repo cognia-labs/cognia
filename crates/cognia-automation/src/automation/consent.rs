@@ -3,9 +3,9 @@
 //! Flow:
 //!
 //! 1. Tauri command resolves to `Decision::RequireConsent { prompt }`.
-//! 2. The command body calls `ConsentBroker::request` with the prompt, an
-//!    event sink (the desktop's `AppHandle`), and the caller's timeout
-//!    budget. The broker:
+//! 2. The dispatcher calls `ConsentBroker::request_with_details` with the
+//!    prompt, an event sink (the desktop's `AppHandle`), and the caller's
+//!    timeout budget. The broker:
 //!    - Checks `session_grants` for an unexpired "always-allow" matching the
 //!      `(session_key, surface, command, plugin_id, process_name)` tuple. If
 //!      found, resolves to `Allow` immediately.
@@ -21,9 +21,13 @@
 //!    fulfills the oneshot. If `persist == true`, it also records an entry in
 //!    `session_grants` with an expiry so future calls matching the same tuple
 //!    skip the UI until it lapses.
+//! 5. However a request ends — answered on any device, timed out, or withdrawn
+//!    because the call behind it stopped waiting — the broker emits
+//!    `automation:consent-settled` once, and every surface closes its prompt.
 //!
-//! Grants are in-memory only and additionally die on app shutdown and on the
-//! kill switch. They are NOT persisted to disk — that is what
+//! Grants are in-memory only and additionally die on app shutdown, on the kill
+//! switch and when automation is turned off. They are NOT persisted to disk —
+//! that is what
 //! `PermissionGate::Tier::Whitelist` is for. The time-boxed grant exists so a
 //! remote operator can hand the agent a working window without leaving a
 //! standing authorization behind.
@@ -38,6 +42,9 @@ use tokio::sync::oneshot;
 
 use super::host::{self, AutomationEventSink};
 use super::permission::{ConsentPrompt, Surface};
+
+pub mod action;
+pub use action::ConsentAction;
 
 #[cfg(all(target_os = "macos", feature = "tauri-host"))]
 pub(crate) mod window;
@@ -113,6 +120,37 @@ pub struct ConsentThumbnail {
     pub redacted: bool,
 }
 
+/// What the person needs to judge a request. Display-only: none of it is part
+/// of the grant key or the audit row.
+#[derive(Debug, Clone, Default)]
+pub struct ConsentDetails {
+    pub action: Option<ConsentAction>,
+    /// The action runs in a sandbox desktop, not on this computer.
+    pub remote: bool,
+    pub thumbnail: Option<ConsentThumbnail>,
+}
+
+pub const CONSENT_REQUEST_EVENT: &str = "automation:consent-request";
+pub const CONSENT_SETTLED_EVENT: &str = "automation:consent-settled";
+
+/// Why a request no longer needs an answer.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ConsentOutcome {
+    Answered,
+    Expired,
+    /// The call behind it was stopped, cancelled or abandoned.
+    Withdrawn,
+}
+
+/// Payload emitted as `automation:consent-settled`, once per request.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ConsentSettledEvent {
+    pub id: String,
+    pub outcome: ConsentOutcome,
+}
+
 /// Payload emitted as `automation:consent-request`. Carries the prompt the
 /// renderer needs to render the overlay plus the broker id the renderer must
 /// pass back via `automation_consent_respond`.
@@ -123,11 +161,21 @@ pub struct ConsentRequestEvent {
     #[serde(flatten)]
     pub prompt: ConsentPrompt,
     pub timeout_ms: u64,
+    /// An approval covers this call only. A surface must not offer
+    /// "don't ask again" for it, because the broker would not honour it.
+    #[serde(default)]
+    pub one_shot: bool,
+    #[serde(default)]
+    pub remote: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<ConsentAction>,
     /// Absent on the local-only paths and whenever capture failed — the
     /// consent surfaces degrade to the text-only rendering they had before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thumbnail: Option<ConsentThumbnail>,
 }
+
+type SettledSink = Box<dyn FnOnce(&ConsentSettledEvent) + Send>;
 
 #[derive(Default)]
 struct Inner {
@@ -140,6 +188,33 @@ struct PendingConsent {
     sender: oneshot::Sender<bool>,
     event: ConsentRequestEvent,
     deadline: Instant,
+    settled: Option<SettledSink>,
+}
+
+impl PendingConsent {
+    /// Whoever takes the entry out of the map calls this, so a request settles
+    /// exactly once however many ways to end it race.
+    fn settle(self, outcome: ConsentOutcome) -> oneshot::Sender<bool> {
+        if let Some(settled) = self.settled {
+            settled(&ConsentSettledEvent {
+                id: self.event.id,
+                outcome,
+            });
+        }
+        self.sender
+    }
+}
+
+/// Takes the request back when the call that asked stops waiting for it.
+struct Withdrawal<'a> {
+    broker: &'a ConsentBroker,
+    id: String,
+}
+
+impl Drop for Withdrawal<'_> {
+    fn drop(&mut self) {
+        self.broker.close(&self.id, ConsentOutcome::Withdrawn);
+    }
 }
 
 #[derive(Clone, Default)]
@@ -182,28 +257,35 @@ impl ConsentBroker {
     /// countdown that matches what the broker actually honors.
     pub async fn request(
         &self,
-        sink: impl AutomationEventSink,
+        sink: impl AutomationEventSink + 'static,
         prompt: ConsentPrompt,
         timeout_ms: u64,
     ) -> bool {
-        self.request_with_thumbnail(sink, prompt, timeout_ms, None)
+        self.request_with_details(sink, prompt, timeout_ms, ConsentDetails::default())
             .await
     }
 
-    /// Same as [`request`](Self::request) but carries a pre-captured screen
-    /// thumbnail so a remote approver can see what they are authorizing. The
-    /// dispatcher supplies it; the thumbnail is display-only and never
-    /// influences the decision, the grant key, or the audit row.
-    pub async fn request_with_thumbnail(
+    /// Same as [`request`](Self::request) but describes the action and carries
+    /// a pre-captured screen thumbnail, so a remote approver can see what they
+    /// are authorizing.
+    pub async fn request_with_details(
         &self,
-        sink: impl AutomationEventSink,
+        sink: impl AutomationEventSink + 'static,
         prompt: ConsentPrompt,
         timeout_ms: u64,
-        thumbnail: Option<ConsentThumbnail>,
+        details: ConsentDetails,
     ) -> bool {
-        self.request_with_emitter(prompt, timeout_ms, thumbnail, move |event| {
-            host::emit(&sink, "automation:consent-request", event)
-        })
+        let sink = Arc::new(sink);
+        let settled_sink = sink.clone();
+        self.ask(
+            prompt,
+            timeout_ms,
+            details,
+            move |event| host::emit(&*sink, CONSENT_REQUEST_EVENT, event),
+            Some(Box::new(move |event| {
+                let _ = host::emit(&*settled_sink, CONSENT_SETTLED_EVENT, event);
+            })),
+        )
         .await
     }
 
@@ -214,8 +296,23 @@ impl ConsentBroker {
         &self,
         prompt: ConsentPrompt,
         timeout_ms: u64,
-        thumbnail: Option<ConsentThumbnail>,
+        details: Option<ConsentDetails>,
         emit: F,
+    ) -> bool
+    where
+        F: FnOnce(&ConsentRequestEvent) -> Result<(), String>,
+    {
+        self.ask(prompt, timeout_ms, details.unwrap_or_default(), emit, None)
+            .await
+    }
+
+    async fn ask<F>(
+        &self,
+        prompt: ConsentPrompt,
+        timeout_ms: u64,
+        details: ConsentDetails,
+        emit: F,
+        settled: Option<SettledSink>,
     ) -> bool
     where
         F: FnOnce(&ConsentRequestEvent) -> Result<(), String>,
@@ -224,25 +321,53 @@ impl ConsentBroker {
             return true;
         }
         let id = generate_id();
-        let (tx, rx) = oneshot::channel::<bool>();
+        let (sender, answer) = oneshot::channel::<bool>();
         let event = ConsentRequestEvent {
             id: id.clone(),
+            one_shot: prompt.is_one_shot(),
             prompt,
             timeout_ms,
-            thumbnail,
+            remote: details.remote,
+            action: details.action,
+            thumbnail: details.thumbnail,
         };
-        {
-            let mut g = self.inner.lock();
-            g.pending.insert(
-                id.clone(),
-                PendingConsent {
-                    sender: tx,
-                    event: event.clone(),
-                    deadline: Instant::now() + Duration::from_millis(timeout_ms),
-                },
-            );
+        let timeout = Duration::from_millis(timeout_ms);
+        self.inner.lock().pending.insert(
+            id.clone(),
+            PendingConsent {
+                sender,
+                event: event.clone(),
+                deadline: Instant::now() + timeout,
+                settled,
+            },
+        );
+        let withdrawal = Withdrawal { broker: self, id };
+        // If emit fails, no consent surface can appear — treat as decline.
+        if emit(&event).is_err() {
+            return false;
         }
-        self.emit_and_wait(id, event, rx, timeout_ms, emit).await
+        match tokio::time::timeout(timeout, answer).await {
+            Ok(answer) => answer.unwrap_or(false),
+            Err(_) => {
+                self.close(&withdrawal.id, ConsentOutcome::Expired);
+                false
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn allow_for_test(&self, prompt: &ConsentPrompt) {
+        self.inner.lock().session_grants.insert(
+            GrantKey::from_prompt(prompt),
+            Instant::now() + Duration::from_secs(60),
+        );
+    }
+
+    fn close(&self, id: &str, outcome: ConsentOutcome) {
+        let pending = self.inner.lock().pending.remove(id);
+        if let Some(pending) = pending {
+            pending.settle(outcome);
+        }
     }
 
     /// Snapshot requests that still await a response. This is the reconnect
@@ -251,11 +376,11 @@ impl ConsentBroker {
     /// broker budget so a reconnected client cannot display a stale countdown.
     pub fn pending_requests(&self) -> Vec<ConsentRequestEvent> {
         let now = Instant::now();
-        let mut inner = self.inner.lock();
-        inner.pending.retain(|_, pending| pending.deadline > now);
-        inner
+        self.inner
+            .lock()
             .pending
             .values()
+            .filter(|pending| pending.deadline > now)
             .map(|pending| {
                 let mut event = pending.event.clone();
                 event.timeout_ms = pending
@@ -266,32 +391,6 @@ impl ConsentBroker {
                 event
             })
             .collect()
-    }
-
-    async fn emit_and_wait<F>(
-        &self,
-        id: String,
-        event: ConsentRequestEvent,
-        rx: oneshot::Receiver<bool>,
-        timeout_ms: u64,
-        emit: F,
-    ) -> bool
-    where
-        F: FnOnce(&ConsentRequestEvent) -> Result<(), String>,
-    {
-        // If emit fails, no consent surface can appear — treat as decline.
-        if emit(&event).is_err() {
-            self.inner.lock().pending.remove(&id);
-            return false;
-        }
-        match tokio::time::timeout(Duration::from_millis(timeout_ms), rx).await {
-            Ok(Ok(allow)) => allow,
-            _ => {
-                // Timeout or channel dropped — clean up + decline.
-                self.inner.lock().pending.remove(&id);
-                false
-            }
-        }
     }
 
     /// Renderer-side response. `persist == true` means "don't ask again for
@@ -308,22 +407,24 @@ impl ConsentBroker {
         persist: bool,
         grant_duration_ms: Option<u64>,
     ) {
-        let pending = self.inner.lock().pending.remove(id);
-        let Some(pending) = pending else {
-            return;
+        let pending = {
+            let mut inner = self.inner.lock();
+            let Some(pending) = inner.pending.remove(id) else {
+                return;
+            };
+            // The grant is written under the same lock that takes the request,
+            // so `revoke_all` sees either both or neither. `is_one_shot` is
+            // checked here as well as in `has_session_grant`, so a grant for
+            // such a prompt is never even written.
+            let prompt = &pending.event.prompt;
+            if allow && persist && !prompt.is_one_shot() {
+                let expiry = Instant::now() + clamp_grant_duration(grant_duration_ms);
+                let key = GrantKey::from_prompt(prompt);
+                inner.session_grants.insert(key, expiry);
+            }
+            pending
         };
-        let prompt = pending.event.prompt;
-        let _ = pending.sender.send(allow);
-        // `is_one_shot` is checked here as well as in `has_session_grant`, so a
-        // grant for such a prompt is never even written — a stale entry could
-        // otherwise outlive a future change to the read path.
-        if allow && persist && !prompt.is_one_shot() {
-            let expiry = Instant::now() + clamp_grant_duration(grant_duration_ms);
-            self.inner
-                .lock()
-                .session_grants
-                .insert(GrantKey::from_prompt(&prompt), expiry);
-        }
+        let _ = pending.settle(ConsentOutcome::Answered).send(allow);
     }
 
     /// Compatibility wrapper for older in-process callers that supplied the
@@ -340,9 +441,17 @@ impl ConsentBroker {
         self.resolve_registered(id, allow, persist, grant_duration_ms);
     }
 
-    /// Drop every session grant. Wired into the kill switch.
-    pub fn clear_session_grants(&self) {
-        self.inner.lock().session_grants.clear();
+    /// Drop every session grant and take back every open request. Automation
+    /// was stopped or turned off, so neither may let a later call through.
+    pub fn revoke_all(&self) {
+        let pending = {
+            let mut inner = self.inner.lock();
+            inner.session_grants.clear();
+            std::mem::take(&mut inner.pending)
+        };
+        for (_, pending) in pending {
+            pending.settle(ConsentOutcome::Withdrawn);
+        }
     }
 }
 
@@ -383,8 +492,11 @@ mod tests {
         let (sender, receiver) = oneshot::channel();
         let event = ConsentRequestEvent {
             id: id.to_string(),
+            one_shot: prompt.is_one_shot(),
             prompt,
             timeout_ms: 1_000,
+            remote: false,
+            action: None,
             thumbnail: None,
         };
         broker.inner.lock().pending.insert(
@@ -393,6 +505,7 @@ mod tests {
                 sender,
                 event,
                 deadline: Instant::now() + Duration::from_secs(1),
+                settled: None,
             },
         );
         receiver
@@ -403,7 +516,7 @@ mod tests {
     #[test]
     fn record_start_ignores_a_pre_existing_grant() {
         // Even a live grant must not cover it. Without the `is_one_shot` check
-        // in `has_session_grant`, `request_with_thumbnail` would short-circuit
+        // in `has_session_grant`, the request would short-circuit
         // and arm a global input hook with no prompt at all.
         let b = ConsentBroker::new();
         let p = prompt("record_start", Surface::ComputerUse);
@@ -436,10 +549,10 @@ mod tests {
         // The one-shot rule must be narrow — every other prompt keeps its
         // "don't ask again" behaviour.
         let b = ConsentBroker::new();
-        let p = prompt("click", Surface::ComputerUse);
-        let _receiver = register_pending(&b, "click", p.clone());
+        let p = prompt("perform_action", Surface::ComputerUse);
+        let _receiver = register_pending(&b, "call", p.clone());
         b.resolve(
-            "click",
+            "call",
             true,
             true,
             Some(MINUTE.as_millis() as u64),
@@ -451,7 +564,7 @@ mod tests {
     #[test]
     fn session_grant_matches_same_tuple() {
         let b = ConsentBroker::new();
-        let p = prompt("click", Surface::Workflow);
+        let p = prompt("perform_action", Surface::Workflow);
         assert!(!b.has_session_grant(&p));
         // Simulate the user choosing "don't ask again" for a matching prompt
         // without going through the channel.
@@ -462,7 +575,7 @@ mod tests {
     #[test]
     fn expired_session_grant_stops_short_circuiting() {
         let b = ConsentBroker::new();
-        let p = prompt("click", Surface::ComputerUse);
+        let p = prompt("perform_action", Surface::ComputerUse);
         // Zero-length grant: already lapsed by the time we look it up, since
         // Instant only moves forward.
         grant(&b, &p, Duration::ZERO);
@@ -475,7 +588,7 @@ mod tests {
     #[test]
     fn expired_session_grant_is_evicted_on_lookup() {
         let b = ConsentBroker::new();
-        let p = prompt("click", Surface::ComputerUse);
+        let p = prompt("perform_action", Surface::ComputerUse);
         grant(&b, &p, Duration::ZERO);
         assert!(!b.has_session_grant(&p));
         assert!(
@@ -487,18 +600,18 @@ mod tests {
     #[test]
     fn session_grant_does_not_leak_across_chat_sessions() {
         let b = ConsentBroker::new();
-        let mut in_session_a = prompt("click", Surface::ComputerUse);
+        let mut in_session_a = prompt("perform_action", Surface::ComputerUse);
         in_session_a.session_key = Some("session-a".into());
         grant(&b, &in_session_a, MINUTE);
 
-        let mut in_session_b = prompt("click", Surface::ComputerUse);
+        let mut in_session_b = prompt("perform_action", Surface::ComputerUse);
         in_session_b.session_key = Some("session-b".into());
         assert!(
             !b.has_session_grant(&in_session_b),
             "a grant from one conversation must not cover another"
         );
         // And a call with no session tag must not inherit it either.
-        assert!(!b.has_session_grant(&prompt("click", Surface::ComputerUse)));
+        assert!(!b.has_session_grant(&prompt("perform_action", Surface::ComputerUse)));
     }
 
     #[test]
@@ -526,7 +639,7 @@ mod tests {
     #[test]
     fn resolve_persists_a_bounded_grant() {
         let b = ConsentBroker::new();
-        let p = prompt("click", Surface::ComputerUse);
+        let p = prompt("perform_action", Surface::ComputerUse);
         let _receiver = register_pending(&b, "bounded", p.clone());
         b.resolve("bounded", true, true, Some(15 * 60 * 1000), Some(&p));
         assert!(b.has_session_grant(&p));
@@ -535,7 +648,7 @@ mod tests {
     #[test]
     fn resolve_never_persists_a_rejection() {
         let b = ConsentBroker::new();
-        let p = prompt("click", Surface::ComputerUse);
+        let p = prompt("perform_action", Surface::ComputerUse);
         let _receiver = register_pending(&b, "rejected", p.clone());
         b.resolve("rejected", false, true, Some(15 * 60 * 1000), Some(&p));
         assert!(
@@ -548,40 +661,129 @@ mod tests {
     fn session_grant_ignores_command_detail() {
         // command_detail is display-only — a session grant must match the same
         // (surface, command, plugin, process) tuple regardless of the detail,
-        // else every distinct bash command would defeat the grant.
+        // else every distinct action would defeat the grant.
         let b = ConsentBroker::new();
-        let mut bash_a = prompt("bash", Surface::ComputerUse);
-        bash_a.command_detail = Some("ls".into());
-        grant(&b, &bash_a, MINUTE);
-        let mut bash_b = prompt("bash", Surface::ComputerUse);
-        bash_b.command_detail = Some("rm -rf /".into());
-        assert!(b.has_session_grant(&bash_b));
+        let mut first = prompt("get_app_state", Surface::ComputerUse);
+        first.command_detail = Some("click Save".into());
+        grant(&b, &first, MINUTE);
+        let mut second = prompt("get_app_state", Surface::ComputerUse);
+        second.command_detail = Some("type hello".into());
+        assert!(b.has_session_grant(&second));
     }
 
     #[test]
     fn session_grant_does_not_leak_across_command_or_surface() {
         let b = ConsentBroker::new();
-        let click = prompt("click", Surface::Workflow);
-        grant(&b, &click, MINUTE);
+        let act = prompt("perform_action", Surface::Workflow);
+        grant(&b, &act, MINUTE);
         // Different command, same surface — should NOT match.
-        assert!(!b.has_session_grant(&prompt("type", Surface::Workflow)));
+        assert!(!b.has_session_grant(&prompt("get_app_state", Surface::Workflow)));
         // Same command, different surface — should NOT match.
-        assert!(!b.has_session_grant(&prompt("click", Surface::Mcp)));
+        assert!(!b.has_session_grant(&prompt("perform_action", Surface::Mcp)));
+    }
+
+    /// Records what a consent surface would receive.
+    #[derive(Clone, Default)]
+    struct Surfaces(Arc<Mutex<Vec<(String, serde_json::Value)>>>);
+
+    impl AutomationEventSink for Surfaces {
+        fn emit_json(&self, event: &str, payload: String) -> Result<(), String> {
+            let payload = serde_json::from_str(&payload).unwrap();
+            self.0.lock().push((event.to_owned(), payload));
+            Ok(())
+        }
+    }
+
+    impl Surfaces {
+        fn settled(&self) -> Vec<(String, String)> {
+            self.0
+                .lock()
+                .iter()
+                .filter(|(event, _)| event == CONSENT_SETTLED_EVENT)
+                .map(|(_, payload)| {
+                    (
+                        payload["id"].as_str().unwrap().to_owned(),
+                        payload["outcome"].as_str().unwrap().to_owned(),
+                    )
+                })
+                .collect()
+        }
+    }
+
+    #[tokio::test]
+    async fn every_ending_closes_the_prompt_on_all_surfaces_exactly_once() {
+        let broker = ConsentBroker::new();
+        let surfaces = Surfaces::default();
+        let ask = |timeout_ms: u64| {
+            let (broker, surfaces) = (broker.clone(), surfaces.clone());
+            tokio::spawn(async move {
+                broker
+                    .request(
+                        surfaces,
+                        prompt("perform_action", Surface::Workflow),
+                        timeout_ms,
+                    )
+                    .await
+            })
+        };
+        let only_pending = || async {
+            loop {
+                if let [event] = broker.pending_requests().as_slice() {
+                    return event.id.clone();
+                }
+                tokio::task::yield_now().await;
+            }
+        };
+
+        let answered = ask(60_000);
+        let answered_id = only_pending().await;
+        broker.resolve_registered(&answered_id, true, false, None);
+        broker.resolve_registered(&answered_id, false, false, None);
+        assert!(answered.await.unwrap());
+
+        // The call behind the prompt goes away while the prompt is open.
+        let abandoned = ask(60_000);
+        let abandoned_id = only_pending().await;
+        abandoned.abort();
+        assert!(abandoned.await.is_err());
+        assert!(broker.pending_requests().is_empty());
+
+        // Automation is stopped. The standing grant goes with the request.
+        grant(&broker, &prompt("get_app_state", Surface::Workflow), MINUTE);
+        let stopped = ask(60_000);
+        let stopped_id = only_pending().await;
+        broker.revoke_all();
+        assert!(!stopped.await.unwrap());
+        assert!(!broker.has_session_grant(&prompt("get_app_state", Surface::Workflow)));
+
+        assert!(!ask(1).await.unwrap());
+
+        let settled = surfaces.settled();
+        assert_eq!(
+            settled[..3],
+            [
+                (answered_id, "answered".to_owned()),
+                (abandoned_id, "withdrawn".to_owned()),
+                (stopped_id, "withdrawn".to_owned()),
+            ]
+        );
+        assert_eq!(settled[3].1, "expired");
+        assert_eq!(settled.len(), 4);
     }
 
     #[test]
-    fn clear_session_grants_drops_every_entry() {
-        let b = ConsentBroker::new();
-        grant(&b, &prompt("click", Surface::Workflow), MINUTE);
-        assert!(b.has_session_grant(&prompt("click", Surface::Workflow)));
-        b.clear_session_grants();
-        assert!(!b.has_session_grant(&prompt("click", Surface::Workflow)));
+    fn a_surface_is_told_when_dont_ask_again_would_not_be_honoured() {
+        let one_shot = |command: &str, surface| prompt(command, surface).is_one_shot();
+        assert!(one_shot("record_start", Surface::ComputerUse));
+        // Lume approvals name one operation on one machine.
+        assert!(one_shot("lume_bind_0191", Surface::Sandbox));
+        assert!(!one_shot("perform_action", Surface::ComputerUse));
     }
 
     #[test]
     fn resolve_unknown_id_is_silent_noop() {
         let b = ConsentBroker::new();
-        let p = prompt("click", Surface::ComputerUse);
+        let p = prompt("perform_action", Surface::ComputerUse);
         b.resolve("nonexistent", true, true, None, Some(&p));
         assert!(!b.has_session_grant(&p));
     }
@@ -589,7 +791,7 @@ mod tests {
     #[tokio::test]
     async fn host_neutral_request_emits_lists_and_resolves() {
         let broker = ConsentBroker::new();
-        let expected = prompt("click", Surface::Mcp);
+        let expected = prompt("perform_action", Surface::Mcp);
         let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel();
         let request_broker = broker.clone();
         let task = tokio::spawn(async move {
@@ -616,16 +818,19 @@ mod tests {
         let broker = ConsentBroker::new();
         assert!(
             !broker
-                .request_with_emitter(prompt("click", Surface::Mcp), 1_000, None, |_| Err(
-                    "offline".into()
-                ),)
+                .request_with_emitter(
+                    prompt("perform_action", Surface::Mcp),
+                    1_000,
+                    None,
+                    |_| Err("offline".into()),
+                )
                 .await
         );
         assert!(broker.pending_requests().is_empty());
 
         assert!(
             !broker
-                .request_with_emitter(prompt("click", Surface::Mcp), 1, None, |_| Ok(()),)
+                .request_with_emitter(prompt("perform_action", Surface::Mcp), 1, None, |_| Ok(()),)
                 .await
         );
         assert!(broker.pending_requests().is_empty());
@@ -634,8 +839,8 @@ mod tests {
     #[tokio::test]
     async fn persisted_grant_uses_registered_prompt_not_client_prompt() {
         let broker = ConsentBroker::new();
-        let registered = prompt("click", Surface::Mcp);
-        let supplied = prompt("bash", Surface::ComputerUse);
+        let registered = prompt("perform_action", Surface::Mcp);
+        let supplied = prompt("get_app_state", Surface::ComputerUse);
         let receiver = register_pending(&broker, "secure-grant", registered.clone());
         broker.resolve("secure-grant", true, true, Some(1_000), Some(&supplied));
         assert!(receiver.await.unwrap());

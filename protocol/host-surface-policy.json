@@ -15,7 +15,6 @@
     "agent_task_resume",
     "agent_task_start",
     "agent_tool_host_control",
-    "automation_execute",
     "background_job_spawn_bridge",
     "background_job_spawn_scheduled",
     "background_job_spawn_session",
@@ -90,19 +89,8 @@
     "control_managed_process",
     "cua_sandbox_exec",
     "cua_sandbox_start",
-    "desktop_click",
-    "desktop_drag",
     "desktop_expand_element",
-    "desktop_hold_key",
-    "desktop_invoke_pattern",
-    "desktop_keys",
-    "desktop_launch_app",
-    "desktop_mouse_button",
-    "desktop_paste",
     "desktop_perform_action",
-    "desktop_scroll",
-    "desktop_type",
-    "desktop_window_op",
     "desktop_zoom",
     "discovery_mutate",
     "discovery_read",
@@ -584,8 +572,8 @@
       "reason": "Durable webhook inbox bookkeeping (connectors/webhook_ingress.rs): lists pending and admitted deliveries; the hook substring in webhook does not denote code execution."
     },
     {
-      "arm": "desktop_pick_session_start",
-      "reason": "Starts an observation/listener/controller task, not a user process, agent, PTY, workflow or plugin code."
+      "arm": "desktop_cancel_operation",
+      "reason": "Stops, removes or cancels existing work/artifacts; does not start execution (cleanup remains available)."
     },
     {
       "arm": "dsh_runtime_facts",

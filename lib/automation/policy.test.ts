@@ -71,6 +71,11 @@ describe("setAutomationPolicy", () => {
     expect(mockCall).toHaveBeenCalledWith("automation_policy_set", { policy })
   })
 
+  it("passes on that a policy in force could not be stored", async () => {
+    mockCall.mockResolvedValueOnce({ saveError: "disk full" })
+    await expect(setAutomationPolicy(policy)).resolves.toBe("disk full")
+  })
+
   it("is a no-op outside Tauri", async () => {
     mockIsTauri.mockReturnValue(false)
     await setAutomationPolicy(policy)

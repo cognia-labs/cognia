@@ -12,15 +12,16 @@
  * does not exist on a phone. The ring is the only history a remote supervisor
  * can see, and it is capped host-side.
  *
+ * The engine's state and the history are two reads on purpose: a history that is
+ * slow or refused must not keep a supervisor from seeing the state, or from
+ * stopping the engine.
+ *
  * Deliberately absent: anything that drives the machine, and anything that
  * reconfigures the gate. Those keep their desktop-local commands. A supervisor
  * watches and halts.
  */
 
 import { desktop, type AuditDecision, type AuditEntry, type Tier } from "@/lib/automation/client"
-
-/** How many recent rows a supervision view asks for by default. */
-export const DEFAULT_RECENT_LIMIT = 25
 
 export interface AutomationActivityCounts {
   total: number
@@ -29,18 +30,19 @@ export interface AutomationActivityCounts {
   consent: number
 }
 
-export interface AutomationSupervisionSnapshot {
+export interface AutomationEngineState {
   /** The operator's master switch. False means the gate refuses everything. */
   enabled: boolean
   /** Engaged means a halt is in force and in-flight calls were rejected. */
   killSwitchEngaged: boolean
   defaultTier: Tier
-  /** Newest first, capped at the requested limit. */
-  recent: AuditEntry[]
-  /** Counts over the whole ring the host returned, not just `recent`. */
+}
+
+export interface AutomationHistory {
+  /** Newest first. */
+  entries: AuditEntry[]
+  /** Counts over `entries`, so the two never speak about different calls. */
   counts: AutomationActivityCounts
-  /** When this snapshot was taken, so a view can age it without calling Date.now() during render. */
-  readAt: number
 }
 
 export function countDecisions(entries: readonly AuditEntry[]): AutomationActivityCounts {
@@ -54,32 +56,19 @@ export function countDecisions(entries: readonly AuditEntry[]): AutomationActivi
   return counts
 }
 
-/**
- * Read the host's automation state in one round trip set.
- *
- * The three reads run together: a supervision view that showed the engine as
- * running while its audit list was still loading would be reporting two
- * different moments as one.
- */
-export async function readAutomationSupervision(
-  limit = DEFAULT_RECENT_LIMIT
-): Promise<AutomationSupervisionSnapshot> {
-  const [settings, killSwitchEngaged, entries] = await Promise.all([
+export async function readAutomationEngine(): Promise<AutomationEngineState> {
+  const [settings, killSwitchEngaged] = await Promise.all([
     desktop.settingsGet(),
     desktop.killSwitchEngaged(),
-    desktop.auditSnapshot(),
   ])
-  // The ring arrives oldest-first from the host. A supervisor reads it the
-  // other way round, so the newest decision is the one at the top.
-  const newestFirst = [...entries].sort((a, b) => b.ts - a.ts)
-  return {
-    enabled: settings.enabled,
-    killSwitchEngaged,
-    defaultTier: settings.defaultTier,
-    recent: newestFirst.slice(0, limit),
-    counts: countDecisions(entries),
-    readAt: Date.now(),
-  }
+  return { enabled: settings.enabled, killSwitchEngaged, defaultTier: settings.defaultTier }
+}
+
+/** The host's latest `limit` calls. */
+export async function readAutomationHistory(limit: number): Promise<AutomationHistory> {
+  // Oldest first from the host.
+  const entries = [...(await desktop.auditSnapshot(limit))].sort((a, b) => b.ts - a.ts)
+  return { entries, counts: countDecisions(entries) }
 }
 
 /**

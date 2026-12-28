@@ -96,8 +96,9 @@ export interface ApplyComputerUseInput {
    */
   sessionId?: string
   /**
-   * ADR-0020 — live Rust gate tier for the `computerUse` surface
-   * (`"off"` / `"whitelist"` / `"perCall"`). Required for
+   * ADR-0020 — the tier the Rust gate applies to the `computerUse` surface
+   * (`effectiveTier`, not the stored value: there `off` means "follow the
+   * default"). Required for
    * `chatConsentMode: "auto"` to make a decision: when the Rust gate
    * is at `perCall`, the chat-side modal is suppressed so only the
    * floating overlay fires (the user-confirmed "Rust overlay wins"
@@ -155,8 +156,9 @@ export function applyComputerUseTools(input: ApplyComputerUseInput): ApplyComput
   //     approved this specific tool earlier in the session. The chat
   //     store's `respondToApproval` writes grants on the first allow;
   //     subsequent turns inside the same session skip the modal.
-  //   - `auto`: defer to the Rust gate. When the live `computerUse`
-  //     surface tier is `perCall`, the floating overlay alone gates the
+  //   - `auto`: defer to the Rust gate. When it asks per call, because of
+  //     its settings or of the character's own `requireConsent` (which every
+  //     call carries as `forceTier`), the floating overlay alone gates the
   //     call (Round-2 user-confirmed "Rust overlay wins"); we add every
   //     computer-use plugin tool to the suppress list so the chat modal
   //     stays out of the way. Other tiers (`off` / `whitelist`) leave
@@ -173,7 +175,7 @@ export function applyComputerUseTools(input: ApplyComputerUseInput): ApplyComput
         )
       : []
   const autoSuppressions =
-    consentMode === "auto" && input.computerUseGateTier === "perCall"
+    consentMode === "auto" && (forceTier ?? input.computerUseGateTier) === "perCall"
       ? [...COMPUTER_USE_PLUGIN_TOOL_NAMES]
       : []
   if (grantSuppressions.length > 0 || autoSuppressions.length > 0) {
@@ -188,7 +190,8 @@ export function applyComputerUseTools(input: ApplyComputerUseInput): ApplyComput
   }
 
   const allowedIds = character.computerUseSettings?.allowedToolIds
-  const allowedSet = allowedIds && allowedIds.length > 0 ? new Set(allowedIds) : null
+  // Unset lets every tool through, also one registered later; empty is none.
+  const allowedSet = allowedIds ? new Set(allowedIds) : null
   const filtered = allowedSet ? entries.filter((e) => allowedSet.has(e.id)) : entries
 
   if (filtered.length === 0) {

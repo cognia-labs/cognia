@@ -1,64 +1,27 @@
-//! Keyboard / mouse input via `uiautomation::inputs`. The crate wraps
-//! `SendInput` under the hood, so we don't need to pair with `enigo`.
-//!
-//! Functions deliberately return `crate::automation::types::Result<T>` so
-//! callers can `?` through them without an extra error-map step. The
-//! `uiautomation` crate's own error type is surfaced as
-//! `AutomationError::BackendError`.
+//! Keyboard and mouse input through `SendInput`, one event at a time. What may
+//! be sent, and when, is decided in `shared::pointer` and `shared::keyboard`.
 
-use std::thread;
 use std::time::Duration;
 
-use uiautomation::inputs::{Keyboard, Mouse};
-use uiautomation::types::Point as UiaPoint;
 use windows::Win32::Foundation::POINT;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetDoubleClickTime, INPUT, INPUT_0, INPUT_MOUSE, MOUSE_EVENT_FLAGS, MOUSEEVENTF_ABSOLUTE,
-    MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN,
-    MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
-    MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT, SendInput,
+    SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL,
+    MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP,
+    MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK,
+    MOUSEEVENTF_WHEEL, MOUSEINPUT, MOUSE_EVENT_FLAGS,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
     SM_YVIRTUALSCREEN,
 };
 
+use crate::automation::backend::NativeDelivery;
+use crate::automation::platform::shared::keyboard;
+use crate::automation::platform::shared::pointer::{windows_wheel_delta, PointerDevice};
 use crate::automation::types::*;
 
-pub fn click_point(x: i32, y: i32) -> Result<()> {
-    let mouse = Mouse::new();
-    mouse
-        .click(&UiaPoint::new(x, y))
-        .map_err(|e| AutomationError::BackendError {
-            message: format!("mouse click failed: {e}"),
-        })
-}
-
-/// Click at `(x, y)` `count` times in a row. Consecutive clicks are spaced
-/// to fall within `GetDoubleClickTime` so the OS recognises the sequence as
-/// a real double / triple click instead of independent single clicks. A
-/// `count` of 0 or 1 is treated as a single click.
-pub fn click_point_multi(x: i32, y: i32, count: u32, selected: MouseButton) -> Result<()> {
-    let n = count.max(1);
-    if n == 1 && selected == MouseButton::Left {
-        return click_point(x, y);
-    }
-    // GetDoubleClickTime is the *maximum* gap that still registers as a
-    // multi-click. Use half of it so we stay comfortably under the threshold
-    // even when the system call returns a generous value.
-    let dct = unsafe { GetDoubleClickTime() };
-    let gap_ms = u64::from(dct).max(1) / 2;
-    let gap = Duration::from_millis(gap_ms);
-    for i in 0..n {
-        move_to(x, y)?;
-        button(selected, ButtonTransition::Down)?;
-        button(selected, ButtonTransition::Up)?;
-        if i + 1 < n {
-            thread::sleep(gap);
-        }
-    }
-    Ok(())
-}
+/// Applications drop synthetic characters that arrive faster than they read them.
+const CHARACTER_INTERVAL: Duration = Duration::from_millis(5);
 
 /// Read the current cursor position via `GetCursorPos`. Read-only — no
 /// gating side effects.
@@ -72,23 +35,36 @@ pub fn cursor_position() -> Result<Point> {
     Ok(Point { x: p.x, y: p.y })
 }
 
-pub fn type_text(text: &str, delay_ms: Option<u32>) -> Result<()> {
-    let mut kb = Keyboard::new();
-    if let Some(ms) = delay_ms {
-        kb = kb.interval(u64::from(ms));
-    }
-    kb.send_text(text)
-        .map_err(|e| AutomationError::BackendError {
-            message: format!("keyboard send_text failed: {e}"),
-        })
+/// Characters are sent as Unicode, not as keys, so neither the keyboard layout
+/// nor an input method editor can turn them into something else.
+pub fn type_text(text: &str, guard: impl FnMut() -> Result<()>) -> NativeDelivery {
+    keyboard::type_text(
+        &text.replace("\r\n", "\n"),
+        CHARACTER_INTERVAL,
+        guard,
+        send_character,
+        std::thread::sleep,
+    )
 }
 
-pub fn send_chord(chord: &KeyChord) -> Result<()> {
-    let kb = Keyboard::new();
-    kb.send_keys(&chord.0)
-        .map_err(|e| AutomationError::BackendError {
-            message: format!("keyboard send_keys failed: {e}"),
-        })
+fn send_character(character: char) -> Result<()> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{VK_RETURN, VK_TAB};
+    let mut units = [0; 2];
+    let keys: Vec<_> = match character {
+        '\n' | '\r' => vec![GuardedKey::Virtual(VK_RETURN)],
+        '\t' => vec![GuardedKey::Virtual(VK_TAB)],
+        _ => character
+            .encode_utf16(&mut units)
+            .iter()
+            .copied()
+            .map(GuardedKey::Unicode)
+            .collect(),
+    };
+    let events: Vec<_> = keys
+        .into_iter()
+        .flat_map(|key| [key_event(key, true), key_event(key, false)])
+        .collect();
+    send_inputs(&events)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -97,10 +73,8 @@ enum GuardedKey {
     Unicode(u16),
 }
 
-pub fn send_guarded_chord(chord: &KeyChord, guard: impl FnMut() -> Result<()>) -> Result<()> {
-    use crate::automation::platform::shared::keymap::{
-        KeyToken, Modifier, NamedKey, parse_chord, with_held_inputs,
-    };
+pub fn press_chord(chord: &KeyChord, guard: impl FnMut() -> Result<()>) -> NativeDelivery {
+    use crate::automation::platform::shared::keymap::{parse_chord, KeyToken, Modifier, NamedKey};
     use windows::Win32::UI::Input::KeyboardAndMouse::*;
     let tokens = parse_chord(&chord.0).map_err(|error| AutomationError::BackendError {
         message: error.to_string(),
@@ -143,7 +117,7 @@ pub fn send_guarded_chord(chord: &KeyChord, guard: impl FnMut() -> Result<()>) -
                     })?;
                     let mapped = unsafe { VkKeyScanW(unit) };
                     if mapped == -1 {
-                        return Err(AutomationError::UnsupportedPlatform);
+                        return Err(AutomationError::UnsupportedPlatform.into());
                     }
                     for (flag, modifier) in [(1, VK_SHIFT), (2, VK_CONTROL), (4, VK_MENU)] {
                         let key = GuardedKey::Virtual(modifier);
@@ -169,17 +143,16 @@ pub fn send_guarded_chord(chord: &KeyChord, guard: impl FnMut() -> Result<()>) -
             keys.push(GuardedKey::Virtual(key));
         }
     }
-    with_held_inputs(
+    keyboard::press_chord(
         &mut (),
         &keys,
         guard,
-        |_, key| guarded_key_event(*key, true),
-        |_, key| guarded_key_event(*key, false),
-        |_| Ok(()),
+        |_, key| send_inputs(&[key_event(*key, true)]),
+        |_, key| send_inputs(&[key_event(*key, false)]),
     )
 }
 
-fn guarded_key_event(key: GuardedKey, down: bool) -> Result<()> {
+fn key_event(key: GuardedKey, down: bool) -> INPUT {
     use windows::Win32::UI::Input::KeyboardAndMouse::*;
     let (virtual_key, scan, mut flags) = match key {
         GuardedKey::Virtual(key) => (key, 0, KEYBD_EVENT_FLAGS(0)),
@@ -192,7 +165,7 @@ fn guarded_key_event(key: GuardedKey, down: bool) -> Result<()> {
     {
         flags |= KEYEVENTF_EXTENDEDKEY;
     }
-    send_input_one(INPUT {
+    INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
@@ -203,17 +176,27 @@ fn guarded_key_event(key: GuardedKey, down: bool) -> Result<()> {
                 dwExtraInfo: 0,
             },
         },
-    })
+    }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// New M5 primitives. The `uiautomation` crate's `Mouse` API doesn't expose
-// raw button-down / button-up or scroll wheel — those go through `SendInput`
-// directly. We keep `Mouse::click` for the simple case to preserve existing
-// behavior bit-for-bit.
-// ─────────────────────────────────────────────────────────────────────────────
+pub struct SystemPointer;
 
-pub fn move_to(x: i32, y: i32) -> Result<()> {
+impl PointerDevice for SystemPointer {
+    fn position(&mut self) -> Result<Point> {
+        cursor_position()
+    }
+    fn move_to(&mut self, point: Point) -> Result<()> {
+        move_to(point.x, point.y)
+    }
+    fn button(&mut self, selected: MouseButton, transition: ButtonTransition) -> Result<()> {
+        button(selected, transition)
+    }
+    fn wheel(&mut self, delta: i32, horizontal: bool) -> Result<()> {
+        send_wheel(windows_wheel_delta(delta, horizontal), horizontal)
+    }
+}
+
+fn move_to(x: i32, y: i32) -> Result<()> {
     let (mx, my) = to_absolute_coords(x, y);
     let input = INPUT {
         r#type: INPUT_MOUSE,
@@ -228,10 +211,10 @@ pub fn move_to(x: i32, y: i32) -> Result<()> {
             },
         },
     };
-    send_input_one(input)
+    send_inputs(&[input])
 }
 
-pub fn button(button: MouseButton, transition: ButtonTransition) -> Result<()> {
+fn button(button: MouseButton, transition: ButtonTransition) -> Result<()> {
     let flag = match (button, transition) {
         (MouseButton::Left, ButtonTransition::Down) => MOUSEEVENTF_LEFTDOWN,
         (MouseButton::Left, ButtonTransition::Up) => MOUSEEVENTF_LEFTUP,
@@ -253,56 +236,14 @@ pub fn button(button: MouseButton, transition: ButtonTransition) -> Result<()> {
             },
         },
     };
-    send_input_one(input)
-}
-
-pub fn drag(from: Point, to: Point, opts: DragOpts) -> Result<()> {
-    crate::automation::platform::shared::pointer::drag(
-        &mut (),
-        from,
-        to,
-        opts,
-        |_, point| move_to(point.x, point.y),
-        |_, selected, transition| button(selected, transition),
-        thread::sleep,
-    )
-}
-
-pub fn scroll_at(point: Point, opts: ScrollOpts) -> Result<()> {
-    move_to(point.x, point.y)?;
-    if opts.dy != 0 {
-        send_wheel(opts.dy, false)?;
-    }
-    if opts.dx != 0 {
-        send_wheel(opts.dx, true)?;
-    }
-    Ok(())
-}
-
-pub fn hold_key(chord: &KeyChord, duration_ms: u32) -> Result<()> {
-    // `uiautomation::inputs::Keyboard::begin_hold_keys` requires `&mut self`,
-    // which is why we bind `kb` as mutable here. The crate parses the same
-    // chord syntax `send_keys` accepts ("{Shift}", "{Ctrl}{Alt}", etc.).
-    let mut kb = Keyboard::new();
-    kb.begin_hold_keys(&chord.0)
-        .map_err(|e| AutomationError::BackendError {
-            message: format!("begin_hold_keys failed: {e}"),
-        })?;
-    if duration_ms > 0 {
-        thread::sleep(Duration::from_millis(u64::from(duration_ms)));
-    }
-    kb.end_hold_keys()
-        .map_err(|e| AutomationError::BackendError {
-            message: format!("end_hold_keys failed: {e}"),
-        })?;
-    Ok(())
+    send_inputs(&[input])
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Internal helpers.
 // ─────────────────────────────────────────────────────────────────────────────
 
-pub(super) fn send_wheel(delta: i32, horizontal: bool) -> Result<()> {
+fn send_wheel(delta: i32, horizontal: bool) -> Result<()> {
     let flag: MOUSE_EVENT_FLAGS = if horizontal {
         MOUSEEVENTF_HWHEEL
     } else {
@@ -323,13 +264,12 @@ pub(super) fn send_wheel(delta: i32, horizontal: bool) -> Result<()> {
             },
         },
     };
-    send_input_one(input)
+    send_inputs(&[input])
 }
 
-fn send_input_one(input: INPUT) -> Result<()> {
-    let inputs = [input];
-    let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
-    if sent == 0 {
+fn send_inputs(inputs: &[INPUT]) -> Result<()> {
+    let sent = unsafe { SendInput(inputs, std::mem::size_of::<INPUT>() as i32) };
+    if sent as usize != inputs.len() {
         let err = unsafe { windows::Win32::Foundation::GetLastError() };
         return Err(AutomationError::BackendError {
             message: format!("SendInput failed: {err:?}"),

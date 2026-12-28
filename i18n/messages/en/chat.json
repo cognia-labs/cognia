@@ -2284,7 +2284,13 @@
       "matches": "{count, plural, =1 {1 match} other {# matches}}",
       "nodes": "{count, plural, =1 {1 node} other {# nodes}}",
       "region": "region ({x}, {y}) {width}×{height}",
-      "screenUnchanged": "Screen unchanged since the previous revision."
+      "screenUnchanged": "Screen unchanged since the previous revision.",
+      "outcome": {
+        "verified": "Done and confirmed",
+        "sent": "Sent",
+        "uncertain": "May have been sent",
+        "notSent": "Not sent"
+      }
     },
     "edit": {
       "editCount": "{count} edits",

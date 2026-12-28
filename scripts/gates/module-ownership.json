@@ -131,6 +131,7 @@
         "hooks/browser/use-recent-pages.ts",
         "hooks/browser/use-region-visibility.ts",
         "hooks/browser/use-selection-to-chat.ts",
+        "lib/browser/action-outcome.ts",
         "lib/browser/agent-engine.ts",
         "lib/browser/backend-availability.ts",
         "lib/browser/client.ts",
@@ -828,7 +829,13 @@
     },
     "remote-desktop": {
       "class": "module",
-      "api": ["lib/remote-desktop/native-stream.ts", "lib/remote-desktop/types.ts"]
+      "api": [
+        "lib/remote-desktop/frames.ts",
+        "lib/remote-desktop/host-clock.ts",
+        "lib/remote-desktop/native-stream.ts",
+        "lib/remote-desktop/pointer.ts",
+        "lib/remote-desktop/types.ts"
+      ]
     },
     "remote-host": {
       "class": "kernel",
@@ -974,11 +981,13 @@
       "class": "module",
       "api": [
         "components/skills/recorder/recorder-root.tsx",
+        "lib/skills/recording/controller.ts",
         "lib/skills/recording/recorder-availability.ts",
         "lib/skills/recording/recorder-client.ts",
         "lib/skills/recording/state-machine.ts",
         "lib/skills/recording/step-model.ts",
-        "lib/skills/recording/types.ts"
+        "lib/skills/recording/types.ts",
+        "lib/skills/session-suggestion.ts"
       ]
     },
     "source-control": {
@@ -1573,6 +1582,11 @@
       "prefix": "lib/skills/recording/",
       "owner": "skill-recorder",
       "why": "Split out of `skills` (analysis §11.1 skills)."
+    },
+    {
+      "prefix": "lib/skills/session-suggestion.ts",
+      "owner": "skill-recorder",
+      "why": "Turns a conversation into a recording and opens the recorder on it; only the chat card calls it."
     },
     {
       "prefix": "components/skills/recorder/",

@@ -160,6 +160,31 @@ pub fn locator_for_element_in_window(
     Some(locator)
 }
 
+/// `recipe` in the process that runs its application now.
+pub fn in_current_process(
+    automation: &UIAutomation,
+    recipe: ElementLocator,
+) -> Option<ElementLocator> {
+    let condition = automation.create_true_condition().ok()?;
+    let windows = automation
+        .get_root_element()
+        .and_then(|root| root.find_all(TreeScope::Children, &condition))
+        .ok()?;
+    let processes: std::collections::BTreeSet<u32> = windows
+        .iter()
+        .filter_map(|window| window.get_process_id().ok())
+        .collect();
+    let running: Vec<_> = processes
+        .into_iter()
+        .map(|pid| AppIdentity {
+            pid,
+            bundle_id: None,
+            process_name: super::process_name(pid),
+        })
+        .collect();
+    recipe.in_current_process(&running)
+}
+
 /// Replay a UIA locator: the process's top-level windows (children of the
 /// desktop root), the one the title singles out, then the path. Every failure
 /// is `StaleElement`, as on macOS; ambiguity refuses rather than guesses.

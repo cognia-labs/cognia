@@ -16,11 +16,14 @@
  * - Allowing lets the host execute a click / type / etc., so it is gated behind
  *   the biometric guard (mirrors `remote-sessions/approval-card.tsx`); rejecting
  *   applies immediately. Dismissing the sheet rejects the current prompt.
+ * - A prompt that takes the place of another is held until the user turns to it
+ *   (`useDecisionHold`). Dismissing a held one only ends the hold: the gesture
+ *   may have been meant for the prompt before it.
  *
  * Mounted once from `MobileShellWrapper` (mobile branch only).
  */
 
-import { useCallback } from "react"
+import { useCallback, useState } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import { ShieldAlertIcon } from "lucide-react"
@@ -35,12 +38,15 @@ import {
 import { Button } from "@/components/ui/button"
 import {
   DecisionIconBadge,
-  DecisionKeyValueList,
-  DecisionKeyValueRow,
   DecisionPill,
-  DecisionSurfaceBox,
 } from "@/components/shared/decision-dialog-shell"
+import {
+  ConsentAnswerState,
+  ConsentDetails,
+  ConsentHoldNotice,
+} from "@/components/automation/consent-details"
 import { useBackDismiss } from "@/hooks/ui/use-back-dismiss"
+import { useDecisionHold } from "@/hooks/ui/use-decision-hold"
 import { useBiometricBlockReason } from "@/hooks/use-biometric-block-reason"
 import { useBiometricGuard } from "@/hooks/use-biometric-guard"
 import { useCanControl } from "@/hooks/data/use-can-control"
@@ -62,42 +68,52 @@ export function MobileConsentSheet() {
   const { queue, now, respond } = useAutomationConsent({ enabled: canControl === true })
 
   const current: PendingConsent | undefined = queue[0]
+  const sending = current?.answer?.state === "sending"
+  const { held, release, cardRef } = useDecisionHold(
+    current?.id,
+    sending ? current.id : undefined
+  )
+  /** The request the phone's own unlock prompt is open for. */
+  const [unlocking, setUnlocking] = useState<string | null>(null)
+  const locked = held || sending || unlocking !== null
 
   const onAllow = useCallback(
     async (event: PendingConsent, persist: boolean, grantDurationMs?: number) => {
-      const result = await guard(
-        {
-          reason: tm("biometricReason"),
-          title: tm("biometricTitle"),
-          description: tm("biometricDescription"),
-        },
-        async () => {
-          await respond(event, true, persist, grantDurationMs)
+      setUnlocking(event.id)
+      try {
+        const result = await guard(
+          {
+            reason: tm("biometricReason"),
+            title: tm("biometricTitle"),
+            description: tm("biometricDescription"),
+          },
+          async () => {
+            await respond(event, true, persist, grantDurationMs)
+          }
+        )
+        if (result.kind === "blocked" && result.reason !== "cancelled") {
+          toast.error(tm("biometricBlocked", { reason: blockReason(result.reason) }))
         }
-      )
-      if (result.kind === "blocked" && result.reason !== "cancelled") {
-        toast.error(tm("biometricBlocked", { reason: blockReason(result.reason) }))
+      } finally {
+        setUnlocking(null)
       }
     },
     [blockReason, guard, respond, tm]
   )
 
-  // Android hardware back rejects the current prompt (same as swipe-down).
+  // Hardware back, swipe-down, a tap beside the sheet and Esc.
+  const dismiss = () => {
+    if (held) release()
+    else if (current && !locked) void respond(current, false, false)
+  }
   // Must be armed before the early return below so the hook order is stable.
-  useBackDismiss(canControl === true && current !== undefined, () => {
-    if (current) void respond(current, false, false)
-  })
+  useBackDismiss(canControl === true && current !== undefined, dismiss)
 
   if (canControl !== true || !current) return null
 
   const remaining = queue.length - 1
   const secondsLeft = Math.max(0, Math.ceil((current.expiresAt - now) / 1000))
 
-  // Translate the verb / surface tags. Unknown verbs fall through to the raw
-  // command so an unrecognized future action still renders something usable.
-  const commandLabel = t.has(`commands.${current.command}`)
-    ? t(`commands.${current.command}` as Parameters<typeof t>[0])
-    : current.command
   const surfaceLabel = t(`surfaces.${current.surface}` as Parameters<typeof t>[0])
 
   const totalSeconds = Math.max(1, Math.ceil((current.timeoutMs || 60_000) / 1000))
@@ -107,22 +123,28 @@ export function MobileConsentSheet() {
     <Sheet
       open
       onOpenChange={(open) => {
-        // Swipe-down / overlay tap / Esc = reject the current prompt.
-        if (!open) void respond(current, false, false)
+        if (!open) dismiss()
       }}
     >
       <SheetContent
+        ref={cardRef}
         side="bottom"
-        className="gap-0 overflow-hidden p-0"
+        className="max-h-[calc(100dvh-env(safe-area-inset-top,0px)-1rem)] gap-0 overflow-hidden p-0 outline-none"
         data-testid="mobile-consent-sheet"
+        // Radix would focus the first control, and a key already on its way
+        // would then answer a prompt nobody has read.
+        onOpenAutoFocus={(event) => {
+          event.preventDefault()
+          cardRef.current?.focus()
+        }}
       >
-        <div className="h-[3px] w-full bg-muted" aria-hidden="true">
+        <div className="h-[3px] w-full shrink-0 bg-muted" aria-hidden="true">
           <div
             className="h-full bg-warning transition-[width] duration-300 ease-linear"
             style={{ width: `${progressPct}%` }}
           />
         </div>
-        <SheetHeader className="px-4 pt-3.5 pb-2.5 text-left">
+        <SheetHeader className="shrink-0 py-3 pr-12 pl-4 text-left">
           <div className="flex items-start gap-2.5">
             <DecisionIconBadge tone="warning" size="sm">
               <ShieldAlertIcon />
@@ -143,81 +165,62 @@ export function MobileConsentSheet() {
           </div>
         </SheetHeader>
 
-        <div className="space-y-3 px-4 pb-3">
-          {current.thumbnail && (
-            <figure className="space-y-1" data-testid="mobile-consent-thumbnail">
-              {/* eslint-disable-next-line @next/next/no-img-element -- base64 frame
-                  straight off the WS event; there is no URL for next/image to
-                  optimize, and it must never be uploaded anywhere. */}
-              <img
-                src={`data:image/png;base64,${current.thumbnail.bytes}`}
-                width={current.thumbnail.width}
-                height={current.thumbnail.height}
-                alt={tm("thumbnailAlt")}
-                className="w-full rounded-lg bg-muted object-contain"
-              />
-              {current.thumbnail.redacted && (
-                <figcaption className="text-[11px] text-warning-ink">
-                  {tm("thumbnailRedacted")}
-                </figcaption>
-              )}
-            </figure>
-          )}
-
-          <DecisionSurfaceBox>
-            <DecisionKeyValueList>
-              <DecisionKeyValueRow label={t("fields.action")} value={commandLabel} mono={false} />
-              {current.pluginId && (
-                <DecisionKeyValueRow label={t("fields.plugin")} value={current.pluginId} />
-              )}
-              {current.windowTitle && (
-                <DecisionKeyValueRow
-                  label={t("fields.window")}
-                  value={current.windowTitle}
-                  mono={false}
-                />
-              )}
-              {current.processName && (
-                <DecisionKeyValueRow label={t("fields.process")} value={current.processName} />
-              )}
-            </DecisionKeyValueList>
-          </DecisionSurfaceBox>
-
-          <div className="space-y-1.5">
-            <span className="text-[11px] text-muted-foreground">{t("actions.allowForLabel")}</span>
-            <div className="grid grid-cols-3 gap-1.5">
-              {CONSENT_GRANT_DURATIONS_MS.map((ms) => (
-                <Button
-                  key={ms}
-                  size="sm"
-                  variant="outline"
-                  className="text-xs"
-                  onClick={() => void onAllow(current, true, ms)}
-                  data-testid={`mobile-consent-allow-for-${grantDurationMinutes(ms)}`}
-                >
-                  {t("actions.allowForMinutes", { minutes: grantDurationMinutes(ms) })}
-                </Button>
-              ))}
-            </div>
-          </div>
+        <div
+          key={current.id}
+          className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 pb-3"
+          data-testid="mobile-consent-body"
+        >
+          {held && <ConsentHoldNotice onReview={release} />}
+          <ConsentDetails request={current} place="host" />
         </div>
 
-        <div className="flex flex-col-reverse gap-2 bg-muted/65 px-4 py-3">
-          <Button
-            variant="outline"
-            className="w-full text-destructive hover:text-destructive"
-            onClick={() => void respond(current, false, false)}
-            data-testid="mobile-consent-reject"
-          >
-            {t("actions.reject")}
-          </Button>
-          <Button
-            className="w-full"
-            onClick={() => void onAllow(current, false)}
-            data-testid="mobile-consent-allow"
-          >
-            {t("actions.allowOnce")}
-          </Button>
+        <div
+          className="flex shrink-0 flex-col gap-2 bg-muted/65 px-4 py-3"
+          data-testid="mobile-consent-decisions"
+        >
+          <ConsentAnswerState answer={current.answer} />
+          {!current.oneShot && (
+            <div className="space-y-1.5 sm:flex sm:items-center sm:gap-3 sm:space-y-0">
+              <span className="text-[11px] text-muted-foreground sm:shrink-0">
+                {t("actions.allowForLabel")}
+              </span>
+              <div className="grid grid-cols-3 gap-1.5 sm:flex-1">
+                {CONSENT_GRANT_DURATIONS_MS.map((ms) => (
+                  <Button
+                    key={ms}
+                    size="sm"
+                    variant="outline"
+                    className="text-xs"
+                    disabled={locked}
+                    onClick={() => void onAllow(current, true, ms)}
+                    data-testid={`mobile-consent-allow-for-${grantDurationMinutes(ms)}`}
+                  >
+                    {t("actions.allowForMinutes", { minutes: grantDurationMinutes(ms) })}
+                  </Button>
+                ))}
+              </div>
+            </div>
+          )}
+          {/* A phone on its side has the width for one row, not the height for two. */}
+          <div className="flex flex-col-reverse gap-2 sm:flex-row">
+            <Button
+              variant="outline"
+              className="w-full text-destructive hover:text-destructive sm:flex-1"
+              disabled={locked}
+              onClick={() => void respond(current, false, false)}
+              data-testid="mobile-consent-reject"
+            >
+              {t("actions.reject")}
+            </Button>
+            <Button
+              className="w-full sm:flex-1"
+              disabled={locked}
+              onClick={() => void onAllow(current, false)}
+              data-testid="mobile-consent-allow"
+            >
+              {t("actions.allowOnce")}
+            </Button>
+          </div>
         </div>
       </SheetContent>
     </Sheet>

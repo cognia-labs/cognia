@@ -13,6 +13,8 @@
 //      when the global shortcut (Ctrl+Shift+Alt+K or whatever they
 //      bound) fires. Without this, a chord press would be silent and
 //      operators wouldn't know whether their key combo actually landed.
+//   3. Say when a stop is in force but could not be stored, because
+//      automation may then be on again after a restart.
 //
 // Mounted once at the root layout; the listener auto-unsubscribes on
 // unmount. No-op in web mode (Tauri events never fire).
@@ -43,8 +45,19 @@ export function ComputerUseKillSwitchInitializer() {
       let latestEpoch = -1
       let latestSettled = false
       const subscribe = async (name: string, clear: boolean) => {
-        const unlisten = await listen<{ epoch?: number; settled?: boolean }>(name, (event) => {
+        const unlisten = await listen<{
+          epoch?: number
+          settled?: boolean
+          saveError?: string
+        }>(name, (event) => {
           if (clear) clearAllSessionGrants()
+          if (event?.payload?.saveError) {
+            toast.error(t("notSaved"), {
+              id: "automation-stop-not-saved",
+              description: t("notSavedHelp", { error: event.payload.saveError }),
+              duration: Infinity,
+            })
+          }
           const epoch = event?.payload?.epoch
           if (epoch !== undefined) {
             if (epoch < latestEpoch) return

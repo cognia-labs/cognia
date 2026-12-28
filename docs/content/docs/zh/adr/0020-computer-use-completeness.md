@@ -333,3 +333,15 @@ Docker/computer-server 连接现在只被视为**远程 GUI** 提供方。它不
 macOS 的元素树、动作、命中测试和选区 `AXObserver` 原先经由 `accessibility` 0.2 + `accessibility-sys` 绑定，高层 crate 做不到的部分再直接调用 `core-foundation-sys`。`accessibility` 会带入 `cocoa` → `objc` → `block` 这条已无人维护的依赖链，其中 `block` 0.1.6 会触发一条未来不兼容 lint（无人居类型的 `static`），后续某个 Rust 版本会把它变成硬错误。这个 crate 的 AppKit 部分本来就用 `objc2`，于是同时存在两套 Objective-C 绑定。
 
 `crates/cognia-automation` 现在通过 `objc2-application-services`（基于 `objc2-core-foundation`）绑定 AX。所有元素都经过同一个包装 `ax/raw.rs::AxElement`（一个 `CFRetained<AXUIElement>`），其他模块不再接触裸指针或 `AXError`；所有权按 Create/Copy 规则由 `CFRetained` 管理，不再手写 `CFRelease`。属性不保证类型的值（`AXValue`、`AXURL`、数组元素）先 `downcast` 校验再使用，不再强行重解释；宿主以 CFNumber 报告的布尔属性现在读出它的真实值，而不是一律当作 `false`。观察者回调采用绑定的 `C-unwind` ABI，并捕获 panic，不让它展开进 run loop。AX 通知名是 C 的 `#define`，没有任何绑定导出，因此改为本地常量，并由测试钉住与头文件一致的拼写。`accessibility`、`accessibility-sys`、`cocoa`、`cocoa-foundation`、`objc`、`block` 和 `malloc_buf` 从依赖图中移除。
+
+## 附录（2026-12-29）：只有一个入口，结果说到做到
+
+**底层输入接口已删除。** `desktop_click`、`_type`、`_keys`、`_paste`、`_drag`、`_scroll`、`_mouse_move`、`_mouse_button`、`_hold_key`、`_find`、`_launch_app`、`_invoke_pattern`、`_window_op`、`automation_execute` 以及拾取会话标记命令，连同插件 API、权限声明和后端代码一并删除。它们直接作用于屏幕坐标，背后没有观察，上文的任何保证都不适用。先读取应用，再对读到的内容操作，是唯一的入口。
+
+**动作的结果必须站得住。** 已投递但没有人看到效果的动作是 `deliveredUnverified`，这不是失败。被拒绝、未投递和不确定是三种不同的结果；工作流步骤对三者都会失败，且都不会自动重试。之后被继续执行的工作流，会在使用某次观察的步骤之前重新观察。
+
+**句柄绝不移到相邻控件。** 较早的元素句柄，只有在此后每个完整 revision 里都恰好对应一个控件时才会被接受。
+
+**停止能到达已经开始的操作。** 取消步骤、紧急停止和关闭自动化，都会在两个字符或两次指针移动之间结束正在进行的输入，并放开按住的按键、屏幕和录制。
+
+**Linux 如实说明它只能看。** 没有 AT-SPI 输入后端。`linuxSession` 和 `hasWindowInfo` 说明能读到什么，需要更多能力的工作流在开始前就会被拒绝。

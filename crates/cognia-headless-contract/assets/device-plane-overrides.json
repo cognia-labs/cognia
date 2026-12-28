@@ -1841,6 +1841,10 @@
               "drain"
             ]
           },
+          "pageId": {
+            "type": "string",
+            "minLength": 1
+          },
           "adminLease": {
             "type": "string",
             "minLength": 1
@@ -1867,6 +1871,28 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 4096
+          },
+          "role": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 4096
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 4096
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "adminLease": {
             "type": "string",

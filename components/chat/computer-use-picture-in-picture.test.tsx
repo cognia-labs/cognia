@@ -655,6 +655,32 @@ describe("ComputerUsePictureInPicture", () => {
     expect(screen.queryByRole("button", { name: /open sandbox desktop/i })).toBeNull()
   })
 
+  it("keeps the screenshot's age when the stream cannot say that it is live", async () => {
+    ;(useSandboxDesktopStream as jest.Mock).mockReturnValue({
+      grant: { url: "http://127.0.0.1/view", role: "viewer" },
+      status: "unmonitored",
+      attachFrame: jest.fn(),
+    })
+    mockSandboxDesktop = { connectionId: "c1", enabled: true }
+    seedStatus(SID, "streaming")
+    publishComputerUseActivity(
+      SID,
+      "screenshot",
+      { ok: true, output: "FRAME", display_width_px: 800, display_height_px: 600 },
+      undefined,
+      "c1"
+    )
+    render(
+      <div data-computer-use-pip-host>
+        <ComputerUsePictureInPicture sessionId={SID} />
+      </div>
+    )
+    fireEvent.load(await screen.findByTitle("Live Computer Use preview"))
+    expect(screen.getByRole("status")).toHaveTextContent("Activity: Capture screen")
+    expect(screen.getByText("Just now")).toBeInTheDocument()
+    expect(screen.queryByText("Live")).toBeNull()
+  })
+
   it("shows a translated decode failure and recovers when the image loads", async () => {
     publishComputerUseActivity(SID, "screenshot", {
       ok: true,

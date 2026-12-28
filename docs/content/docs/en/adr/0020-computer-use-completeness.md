@@ -702,3 +702,26 @@ instead of unwinding into the run loop. The AX notification names are C
 `#define`s that no binding exports, so they are local constants pinned to the
 header spelling by a test. `accessibility`, `accessibility-sys`, `cocoa`,
 `cocoa-foundation`, `objc`, `block` and `malloc_buf` leave the dependency graph.
+
+## Addendum (2026-12-29): one way in, and answers that hold
+
+**The low-level input surface is gone.** `desktop_click`, `_type`, `_keys`, `_paste`, `_drag`, `_scroll`,
+`_mouse_move`, `_mouse_button`, `_hold_key`, `_find`, `_launch_app`, `_invoke_pattern`, `_window_op`,
+`automation_execute` and the pick-session markers are deleted with their plugin API, permission entries
+and backend code. They acted on raw screen points without an observation behind them, so none of the
+guarantees above applied to them. Reading an application and acting on what was read is the only way in.
+
+**An action's answer is a claim that can be kept.** A delivered action whose effect nobody saw is
+`deliveredUnverified`, which is not a failure. Refused, not delivered and uncertain are three different
+answers, a workflow step fails for each of them, and none is retried by itself. A workflow that is taken
+up again later repeats an observation before a step that uses it.
+
+**A handle never moves to a neighbour.** An older element handle is accepted only if its description
+fitted exactly one control in every complete revision since.
+
+**A stop reaches what has begun.** Cancelling a step, the emergency stop and turning automation off all
+end input under way between two characters or two pointer movements, and let go of held buttons, the
+screen and a recording.
+
+**Linux says that it only looks.** There is no AT-SPI input back-end. `linuxSession` and `hasWindowInfo`
+say what can be read, and a workflow that needs more is refused before it starts.

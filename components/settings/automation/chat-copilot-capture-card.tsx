@@ -33,7 +33,8 @@ export function ChatCopilotCaptureCard({
   saving,
 }: {
   settings: AutomationSettings
-  onChange: (next: AutomationSettings) => void | Promise<void>
+  /** The changed fields of this surface's policy, not the whole policy. */
+  onChange: (change: Partial<SurfacePolicy>) => void | Promise<void>
   saving: boolean
 }) {
   const t = useTranslations("automation.permissions.chatCopilot")
@@ -44,27 +45,16 @@ export function ChatCopilotCaptureCard({
   const mode = modeOf(policy)
   const list = ownList(policy)
 
-  function write(next: SurfacePolicy) {
-    void onChange({
-      ...settings,
-      perSurface: { ...settings.perSurface, chatCopilot: next },
-    })
-  }
-
   function addEntry() {
     const value = draft.trim()
     if (!value) return
     setDraft("")
     if (list.processNames.includes(value)) return
-    write({
-      tier: policy?.tier ?? "off",
-      whitelist: { ...list, processNames: [...list.processNames, value] },
-    })
+    void onChange({ whitelist: { ...list, processNames: [...list.processNames, value] } })
   }
 
   function removeEntry(entry: string) {
-    write({
-      tier: policy?.tier ?? "off",
+    void onChange({
       whitelist: { ...list, processNames: list.processNames.filter((name) => name !== entry) },
     })
   }
@@ -83,10 +73,7 @@ export function ChatCopilotCaptureCard({
         <RadioGroup
           value={mode}
           onValueChange={(value) =>
-            write({
-              ...(policy?.whitelist ? { whitelist: policy.whitelist } : {}),
-              tier: value === "allowListed" ? "whitelist" : "off",
-            })
+            void onChange({ tier: value === "allowListed" ? "whitelist" : "off" })
           }
         >
           <div className="flex items-start gap-2">

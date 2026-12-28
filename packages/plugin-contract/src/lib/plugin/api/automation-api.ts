@@ -4,37 +4,32 @@
 import type {
   ActionRequest,
   AppLocator,
-  DragOpts,
   ElementHandle,
   GetAppStateOptions,
   Locator,
   MouseButton,
   Point,
-  ScrollOpts,
 } from "../../automation/action-schemas"
 import type {
   ActionResult,
-  ButtonTransition,
   Capabilities,
-  ClickOpts,
-  ClickTarget,
   ElementInfo,
   ElementRef,
   ExpandedElements,
-  KeyChord,
   Rect,
   ResolvedApplication,
   Screenshot,
   ScreenshotOpts,
-  ScrollTarget,
   TreeOpts,
-  TypeOpts,
   UiStateRevision,
   UiTreeNode,
-  WindowOp,
   ZoomedRegion,
 } from "../../automation/types"
-import type { AppOcrState, FindScreenTextResult, ScreenTextMatch } from "../../automation/ocr-click"
+import type {
+  AppOcrState,
+  ClickScreenTextResult,
+  FindScreenTextResult,
+} from "../../automation/ocr-click"
 
 /** Desktop automation surface exposed to plugins (ADR-0020). */
 export interface PluginAutomationAPI {
@@ -45,8 +40,6 @@ export interface PluginAutomationAPI {
   getFocus(): Promise<ElementInfo>
   /** Read the accessibility tree under `root` (whole desktop when null). */
   readTree(root?: ElementRef | null, opts?: TreeOpts): Promise<ElementInfo[]>
-  /** Resolve the first element matching `locator`, or null. */
-  find(locator: Locator): Promise<ElementRef | null>
   /** Current cursor position in screen coordinates. */
   cursorPosition(): Promise<Point>
   /** Topmost UI element at the given screen point. */
@@ -92,8 +85,14 @@ export interface PluginAutomationAPI {
     limit?: number,
     origin?: PluginComputerUseOrigin
   ): Promise<ExpandedElements>
-  /** Execute one revision-bound native UI action. */
-  performAction(request: ActionRequest, origin?: PluginComputerUseOrigin): Promise<ActionResult>
+  /**
+   * Execute one revision-bound native UI action. Aborting `signal` stops an
+   * action that has not been sent yet; the result says what went out.
+   */
+  performAction(
+    request: ActionRequest,
+    origin?: PluginComputerUseOrigin & { signal?: AbortSignal }
+  ): Promise<ActionResult>
 
   /**
    * Locate on-screen text by OCR and report screen-space coordinates.
@@ -113,53 +112,24 @@ export interface PluginAutomationAPI {
     },
     origin?: PluginComputerUseOrigin
   ): Promise<FindScreenTextResult>
-  /** Locate on-screen text by OCR and click the best match. */
+  /**
+   * Click the block of an app revision's frame that reads exactly `query`
+   * (case-insensitive, whitespace-collapsed). Several such blocks need
+   * `occurrence`, 1-based in reading order; a block that only contains the text
+   * is never clicked. Rejects when the click did not go out or may not have.
+   */
   clickText(
     args: {
       query: string
+      state: AppOcrState
       occurrence?: number
       signal?: AbortSignal
-      state?: AppOcrState
       button?: MouseButton
       doubleClick?: boolean
       languages?: string[]
-      opts?: ScreenshotOpts
     },
     origin?: PluginComputerUseOrigin
-  ): Promise<{ ok: true; clicked: ScreenTextMatch }>
-
-  // ---------------------------------------------------- click (automation:click)
-  /** Mouse click on a target (point or element). */
-  click(target: ClickTarget, opts?: ClickOpts): Promise<void>
-  /** Press or release a mouse button (low-level down/up). */
-  mouseButton(button: MouseButton, transition: ButtonTransition): Promise<void>
-
-  // ----------------------------------------------------- type (automation:type)
-  /** Type literal text into the focused element. */
-  type(text: string, opts?: TypeOpts): Promise<void>
-  /**
-   * Clipboard-paste fast path: the host saves the clipboard, writes `text`,
-   * sends Ctrl/Cmd+V, then restores. Prefer over `type` for long text.
-   */
-  paste(text: string): Promise<void>
-  /** Send a keyboard chord (e.g. Ctrl+C). */
-  keys(chord: KeyChord): Promise<void>
-  /** Hold a key chord down for `durationMs`. */
-  holdKey(chord: KeyChord, durationMs: number): Promise<void>
-
-  // ------------------------------------------------- pointer (automation:pointer)
-  /** Move the mouse to a point (no click). */
-  mouseMove(point: Point): Promise<void>
-  /** Drag from one point to another. */
-  drag(from: Point, to: Point, opts?: DragOpts): Promise<void>
-  /** Scroll a target by the given deltas. */
-  scroll(target: ScrollTarget, opts?: ScrollOpts): Promise<void>
-
-  // -------------------------------------------------- window (automation:window)
-  /** Focus / close / minimize / maximize / resize a window. */
-  windowOp(target: ElementRef, op: WindowOp): Promise<void>
-  /** Launch an app by path/name, or focus an existing window by process name. */
-  launchApp(app: string, action: "launch" | "focus"): Promise<void>
+  ): Promise<ClickScreenTextResult>
 }
 
 /** Chat/runtime provenance used to scope consent and remote-desktop placement. */

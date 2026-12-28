@@ -10,6 +10,8 @@
  * `register_tauri_event`). Each prompt is queued (dedupe by broker id, since a
  * WS reconnect can replay a frame) with a renderer-side countdown, and
  * resolved through `desktop.consentRespond` → `automation_consent_respond`.
+ * The host says when a prompt is over (`automation:consent-settled`), so one
+ * that another device answered or a stop withdrew closes here too.
  *
  * `transport.subscribe` / `transport.call` route over Tauri IPC on desktop and
  * the companion WS / `/api/_rpc/*` on mobile, so this hook is platform
@@ -30,9 +32,14 @@ import {
   getActiveRemoteTransport,
   subscribeActiveRemoteTransport,
 } from "@/lib/tauri/transport-routing"
-import { desktop, type ConsentRequestEvent } from "@/lib/automation/client"
+import {
+  desktop,
+  type ConsentRequestEvent,
+  type ConsentSettledEvent,
+} from "@/lib/automation/client"
 import {
   CONSENT_REQUEST_EVENT,
+  CONSENT_SETTLED_EVENT,
   consentPromptOf,
   getConsentRoutingVersion,
   isConsentRoutedElsewhere,
@@ -57,6 +64,8 @@ function subscribeConsentSource(listener: () => void) {
 export interface PendingConsent extends ConsentRequestEvent {
   /** Wall-clock deadline for the renderer-side countdown. */
   expiresAt: number
+  /** Where this device's own answer stands. Absent until one is given. */
+  answer?: { state: "sending" } | { state: "failed"; error: string }
 }
 
 export interface AutomationConsentStream {
@@ -64,8 +73,11 @@ export interface AutomationConsentStream {
   queue: PendingConsent[]
   /** Monotonic clock (ms) so a consumer can render the auto-reject countdown. */
   now: number
+  /** The prompts come from another computer than the one this window runs on. */
+  remoteHost: boolean
   /**
-   * Resolve a prompt. `persist` = "don't ask again for this tuple", bounded by
+   * Resolve a prompt. It stays in the queue until the host has the answer, and
+   * stays answerable if the answer did not arrive. `persist` = "don't ask again for this tuple", bounded by
    * `grantDurationMs` (the broker defaults and clamps it — see
    * `lib/automation/consent-durations.ts`).
    */
@@ -92,6 +104,7 @@ export function useAutomationConsent({
   const source = useSyncExternalStore(subscribeConsentSource, consentSource, consentSource)
   const binding = useMemo(() => ({ source, enabled }), [source, enabled])
   const activeBinding = useRef<typeof binding | null>(null)
+  const sending = useRef(new Set<string>())
   const [state, setState] = useState<{ binding: typeof binding | null; queue: PendingConsent[] }>({
     binding: null,
     queue: [],
@@ -135,9 +148,16 @@ export function useAutomationConsent({
     }
     // Subscribe before reading the snapshot: neither side of the async listen
     // boundary can lose the first request. This reads; it never retries actions.
-    const unsub = source.subscribe<ConsentRequestEvent>(CONSENT_REQUEST_EVENT, (payload) =>
+    const unsubRequest = source.subscribe<ConsentRequestEvent>(CONSENT_REQUEST_EVENT, (payload) =>
       receive([payload], Date.now())
     )
+    const unsubSettled = source.subscribe<ConsentSettledEvent>(CONSENT_SETTLED_EVENT, ({ id }) => {
+      if (!current()) return
+      markConsentSettled(id)
+      setState((prev) =>
+        prev.binding === binding ? { binding, queue: prev.queue.filter((p) => p.id !== id) } : prev
+      )
+    })
     void (async () => {
       try {
         await source.whenSubscribed?.([CONSENT_REQUEST_EVENT])
@@ -154,7 +174,8 @@ export function useAutomationConsent({
     return () => {
       disposed = true
       if (activeBinding.current === binding) activeBinding.current = null
-      unsub()
+      unsubRequest()
+      unsubSettled()
     }
   }, [enabled, source, binding])
 
@@ -182,16 +203,26 @@ export function useAutomationConsent({
         activeBinding.current !== binding ||
         consentSource() !== source ||
         isConsentSettled(event.id) ||
+        sending.current.has(event.id) ||
         event.expiresAt <= Date.now()
       )
         return
-      // Optimistically dequeue so the user can't double-tap a decision.
-      markConsentSettled(event.id)
-      setState((prev) =>
-        prev.binding === binding
-          ? { binding, queue: prev.queue.filter((p) => p.id !== event.id) }
-          : prev
-      )
+      const settle = () => {
+        markConsentSettled(event.id)
+        setState((prev) =>
+          prev.binding === binding
+            ? { binding, queue: prev.queue.filter((p) => p.id !== event.id) }
+            : prev
+        )
+      }
+      const show = (answer: PendingConsent["answer"]) =>
+        setState((prev) =>
+          prev.binding === binding
+            ? { binding, queue: prev.queue.map((p) => (p.id === event.id ? { ...p, answer } : p)) }
+            : prev
+        )
+      sending.current.add(event.id)
+      show({ state: "sending" })
       try {
         await desktop.consentRespond({
           id: event.id,
@@ -200,9 +231,19 @@ export function useAutomationConsent({
           prompt: persist ? consentPromptOf(event) : undefined,
           grantDurationMs: persist ? grantDurationMs : undefined,
         })
+        settle()
       } catch (err) {
-        // Best-effort — if this never lands, the Rust broker's timeout fires.
-        console.warn("automation_consent_respond failed", err)
+        // The answer may still have arrived and only its receipt been lost. The
+        // host knows: a request it no longer lists needs no second answer.
+        const waiting = await desktop
+          .consentPending()
+          .then((pending) => pending.some((prompt) => prompt.id === event.id))
+          .catch(() => true)
+        if (waiting) {
+          show({ state: "failed", error: err instanceof Error ? err.message : String(err) })
+        } else settle()
+      } finally {
+        sending.current.delete(event.id)
       }
     },
     [enabled, binding, source]
@@ -216,5 +257,5 @@ export function useAutomationConsent({
     [honorRouting, queue, routingVersion]
   )
 
-  return { queue: visible, now, respond }
+  return { queue: visible, now, remoteHost: source !== transport, respond }
 }

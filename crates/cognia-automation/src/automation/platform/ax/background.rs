@@ -59,6 +59,20 @@ pub(crate) struct Window {
     pub number: u32,
 }
 
+#[cfg(test)]
+impl Window {
+    /// For tests of what is observed inside a window, which never touch it.
+    pub(crate) fn detached() -> Self {
+        Self {
+            root: AxElement::application(1),
+            pid: 1,
+            birth: String::new(),
+            generation: 0,
+            number: 1,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct Control {
     pub element: AxElement,
@@ -206,7 +220,7 @@ impl Window {
         {
             return false;
         }
-        let Some(child) = raw::read_children_page(&self.root, 0, 1).pop() else {
+        let Some(child) = raw::read_children_page(&self.root, 1).nodes.pop() else {
             return false;
         };
         raw::set_messaging_timeout(&child, 0.2);

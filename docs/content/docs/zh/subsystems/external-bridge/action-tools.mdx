@@ -8,8 +8,8 @@ description: 按需启用的动作面 —— computer_use 经 automation_proxy �
 <Status variant="stable">稳定 · `lib/external-bridge/handlers/{computer-use,connectors}.ts`</Status>
 
 <TLDR>
-  两个 handler 构成动作面，二者默认关闭。`computer_use`（`computer-use.ts:95`）通过打开到 Rust
-  `automation_proxy` 的 TCP socket 来驱动宿主桌面，执行截屏 / 点击 / 输入 / 拖拽 / 滚动 / 按键。代理强制每次调用走
+  两个 handler 构成动作面，二者默认关闭。`computer_use`（`computer-use.ts`）通过连接 Rust
+  `automation_proxy` 的 TCP socket，每次读取和操作宿主桌面上的一个应用。代理强制每次调用走
   与应用内 Computer Use 相同的自动化权限门（`Surface::Mcp`），因此 `mcp:computer-use` scope 必要但不充分。
   六个 `connectors_*` 工具（`connectors.ts`）提供收件箱查询功能——列举适配器、会话、审计、草稿——和一个写工具
   `connectors_send_message`，它经 `runConnectorDigestTurn` 入队一条 AI 回复，使 PII 门、策略解析器、幂等缓存
@@ -18,42 +18,44 @@ description: 按需启用的动作面 —— computer_use 经 automation_proxy �
 
 ## `computer_use` —— 驱动桌面
 
-handler 有两条执行路径，由 `isTauri()` 选择（`computer-use.ts:95`）：
+handler 有两条执行路径，由 `isTauri()` 选择：
 
 ```mermaid
 flowchart TB
-  CU["computer_use(action, coordinate, …)"] --> Q{"isTauri()?"}
-  Q -->|"是（测试 / 渲染端）"| RP["rendererPath<br/>直接用 desktop.* 客户端"]
+  CU["computer_use(operation, …)"] --> Q{"isTauri()?"}
+  Q -->|"是（渲染端）"| RP["rendererPath<br/>直接用 desktop.* 客户端"]
   Q -->|"否（Node sidecar）"| SP["sidecarPath"]
   SP --> ENV{"COGNIA_AUTOMATION_PROXY<br/>+ _TOKEN 已设置?"}
   ENV -->|否| Err["结构化错误：<br/>'requires the Cognia desktop runtime'"]
-  ENV -->|是| SOCK["openProxyClient → TCP 127.0.0.1:port"]
-  SOCK --> DISP["dispatchOverSocket<br/>{id, token, command:'desktop_*', args:{…, ctx:{surface:'mcp'}}}"]
-  DISP --> PROXY["Rust automation_proxy<br/>token 校验 → 限流 → run_gated_enf(Surface::Mcp)"]
+  ENV -->|是| SOCK["createSharedTcpProxyClient → TCP 127.0.0.1:port"]
+  SOCK --> PROXY["Rust automation_proxy<br/>token 校验 → 限流 → run_gated (Surface::Mcp)"]
   PROXY --> WORKER["自动化 worker"]
 
   classDef n fill:#1e293b,stroke:#475569,color:#e2e8f0
-  class CU,Q,RP,SP,ENV,Err,SOCK,DISP,PROXY,WORKER n
+  class CU,Q,RP,SP,ENV,Err,SOCK,PROXY,WORKER n
 ```
 
-- **渲染端路径**（`computer-use.ts:107`）—— 测试和任何渲染端挂载使用；以 `ctx = { surface: "mcp" }` 直接调用 `lib/automation/client` 的 `desktop.*` API。
-- **Sidecar 路径**（`computer-use.ts:193`）—— 生产路径。从环境读取 `COGNIA_AUTOMATION_PROXY` +`COGNIA_AUTOMATION_PROXY_TOKEN`；若任一缺失则返回清晰的结构化错误而非静默失败（独立 npm 模式尚不支持）。
+- **渲染端路径**（`computer-use.ts`）以 `ctx = { surface: "mcp" }` 直接调用 `lib/automation/client` 的 `desktop.*` API。
+- **Sidecar 路径**（`computer-use-proxy.ts`）是生产路径。它从环境变量读取 `COGNIA_AUTOMATION_PROXY` 和 `COGNIA_AUTOMATION_PROXY_TOKEN`，任一缺失时返回结构化错误（独立 npm 模式没有可驱动的桌面）。
 
-### 代理 envelope
+### 操作
 
-`openProxyClient`（`computer-use.ts:243`）懒导入 `node:net`，开一条连接，并在其上多路复用并发调用——每次调用得到一个 UUID `id` 和自己的待定回调，从换行分帧的响应中解复用（`computer-use.ts:261-283`）。每个 envelope 携带共享密钥 token 和一个 `desktop_<name>` 命令：
+两条路径发送相同的请求，都绑定到一个应用会话，中途不转换坐标，也不翻译动作。
 
-```ts title="lib/external-bridge/handlers/computer-use.ts:322"
-function envelope(command: string, args: Record<string, unknown>): ProxyEnvelope {
-  return { id: cryptoRandomId(), token, command, args: { ...args, ctx } }   // ctx = { surface: "mcp" }
-}
-```
+| 操作 | 命令 | 返回内容或作用 |
+| --- | --- | --- |
+| `listApps` | `desktop_list_apps` | 正在运行的应用 |
+| `getAppState` | `desktop_get_app_state` | 某个应用的新 revision：元素、截图和只能用一次的 `turnToken` |
+| `queryElements` | `desktop_query_elements` | 已读取 revision 中的元素 |
+| `expandElement` | `desktop_expand_element` | 分页读取某个元素的更多子元素 |
+| `performAction` | `desktop_perform_action` | 对最新 revision 中的元素或坐标执行一次操作 |
+| `zoom` | `desktop_zoom` | revision 截图的局部原始分辨率画面 |
 
-九个 MCP `action` 值映射到 `desktop_*` 命令：`screenshot → desktop_screenshot`、`click → desktop_click`、`type → desktop_type`、`keys → desktop_keys`、`mouse_move → desktop_mouse_move`、`drag → desktop_drag`、`scroll → desktop_scroll`、`hold_key → desktop_hold_key`、`mouse_button → desktop_mouse_button`，外加 `cursor_position → desktop_cursor_position`。出错时把缓存的客户端置 `null`，使下次调用重连（例如 sidecar 重启后）。
+`performAction` 会说明投递情况。`unknown` 加 `deliveredUnverified` 是正常的成功结果：输入已经发出，效果要靠下一次 `getAppState` 确认。`deliveryUncertain` 表示输入可能没有发出，此时应先重新读取应用，不要直接重复操作。
 
 <Callout type="warn" title="两道门，而非一道">
   `mcp:computer-use` MCP scope 只让调用离开桥。在 Rust 侧，`automation_proxy` 把每个非探针命令通过
-  `dispatcher::run_gated_enf` 走 `Surface::Mcp`——即治理应用内 Computer Use 的同一道门——外加按 IP 限流和
+  dispatcher 走 `Surface::Mcp`——即治理应用内 Computer Use 的同一道门——外加按 IP 限流和
   坏 token 锁定。在没有浮层的无头场景下，`PerCall` 同意层级解析为拒绝。见
   [传输 → automation_proxy](./transports#automation-proxy)。
 </Callout>

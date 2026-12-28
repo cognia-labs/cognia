@@ -38,9 +38,7 @@ use super::session::{
     UiStateRevision, UiTreeNode,
 };
 use super::types::*;
-use super::virtual_display::{
-    self, ArmOutcome, ReleaseReason, VirtualDisplayController, VirtualDisplayHealth,
-};
+use super::virtual_display::{self, VirtualDisplayController, VirtualDisplayHealth};
 use super::worker::AutomationHandle;
 
 #[cfg(feature = "tauri-host")]
@@ -102,6 +100,13 @@ pub struct AutomationState {
     /// withhold a byte-identical repeat when the operator asked it to
     /// (Settings → Automation → Behavior → "Skip unchanged screenshots").
     pub screenshot_dedup: super::screenshot_dedup::ScreenshotDedup,
+    /// Held while the engine is switched on, off or stopped, so that the gate
+    /// and the execution fence never end up on different sides.
+    pub(crate) switch: parking_lot::Mutex<()>,
+    /// How often automation was stopped or turned off since the app started.
+    pub(crate) halts: std::sync::atomic::AtomicU64,
+    pub(crate) settings_file: super::persist::StateFile,
+    pub(crate) policy_file: super::persist::StateFile,
 }
 
 impl AutomationState {
@@ -129,6 +134,10 @@ impl AutomationState {
                 super::record::plugin_facts::NoPluginFacts,
             ))),
             screenshot_dedup: super::screenshot_dedup::ScreenshotDedup::default(),
+            switch: parking_lot::Mutex::new(()),
+            halts: std::sync::atomic::AtomicU64::new(0),
+            settings_file: super::persist::StateFile::settings(),
+            policy_file: super::persist::StateFile::policy(),
         }
     }
 
@@ -183,34 +192,7 @@ pub(crate) fn record_deny(
         reason: Some(format!("{err}")),
         duration_ms: started.elapsed().as_millis() as u64,
         error: Some(err_to_string(err)),
-    })
-}
-
-pub(crate) fn record_allow<T>(
-    audit: &AuditRing,
-    command: &str,
-    surface: Surface,
-    plugin_id: Option<&str>,
-    target: &TargetMeta,
-    started: Instant,
-    result: &Result<T>,
-) -> AuditEntry {
-    let (decision, error) = match result {
-        Ok(_) => (AuditDecision::Allow, None),
-        Err(e) => (AuditDecision::Allow, Some(err_to_string(e))),
-    };
-    audit.record(AuditEntry {
-        id: String::new(),
-        ts: now_ms(),
-        surface,
-        plugin_id: plugin_id.map(|s| s.to_string()),
-        command: command.to_string(),
-        process_name: target.process_name.clone(),
-        window_title: target.window_title.clone(),
-        decision,
-        reason: None,
-        duration_ms: started.elapsed().as_millis() as u64,
-        error,
+        action: None,
     })
 }
 
@@ -261,11 +243,6 @@ pub struct CallContext {
     /// (`lib/automation/sandbox-target.ts`).
     #[serde(default)]
     pub sandbox_connection_id: Option<String>,
-    /// ADR-0028 — when set, the native `bash` / `text_editor` tools run
-    /// OS-sandboxed / path-confined instead of unconfined. Stamped by the
-    /// computer-use plugin when the session has the sandbox enabled.
-    #[serde(default)]
-    pub sandbox_confine: Option<super::types::SandboxConfine>,
     /// Renderer-supplied chat session tag. The TS client has always sent this
     /// (`lib/automation/client.ts` `CallContext.sessionKey`); it used to be
     /// dropped on the floor here. Forwarded into `GateContext` so a
@@ -281,6 +258,15 @@ pub struct CallContext {
     /// session and AX revision.
     #[serde(default)]
     pub turn_key: Option<String>,
+    /// The character works in screen-off mode (`computerUseSettings
+    /// .screenOffMode`): look and act on the virtual display, never on the
+    /// physical screen.
+    #[serde(default)]
+    pub screen_off_mode: bool,
+    /// Name the caller gives this one call, so that `desktop_cancel_operation`
+    /// can stop it without ending the run it belongs to.
+    #[serde(default)]
+    pub operation_id: Option<String>,
 }
 
 impl CallContext {
@@ -294,6 +280,22 @@ impl CallContext {
     }
     fn surface(&self) -> Surface {
         self.surface.unwrap_or(Surface::Workflow)
+    }
+
+    fn gate_context(&self) -> dispatcher::GateContext {
+        dispatcher::GateContext {
+            plugin_id: self.plugin_id.clone(),
+            process_name: self.process_name.clone(),
+            window_title: self.window_title.clone(),
+            target_url: self.target_url.clone(),
+            click_x: self.click_x,
+            click_y: self.click_y,
+            force_tier: self.force_tier,
+            session_key: self.session_key.clone(),
+            remote: self.remote_connection_id().map(str::to_owned),
+            screen_off: self.screen_off_mode,
+            ..dispatcher::GateContext::new(self.surface())
+        }
     }
 
     /// The remote sandbox connection id, if this call targets one. `None`
@@ -318,36 +320,6 @@ impl CallContext {
             click_y: self.click_y,
         }
     }
-}
-
-/// Record a T5 policy-deny audit row and emit it. Returns the typed
-/// `AutomationError` so the caller can stringify for the Tauri Result.
-pub(crate) fn record_policy_deny(
-    audit: &AuditRing,
-    command: &str,
-    surface: Surface,
-    plugin_id: Option<&str>,
-    target: &TargetMeta,
-    reason: &str,
-    started: Instant,
-) -> (AuditEntry, AutomationError) {
-    let err = AutomationError::PermissionDenied {
-        reason: format!("policy_deny: {reason}"),
-    };
-    let entry = audit.record(AuditEntry {
-        id: String::new(),
-        ts: now_ms(),
-        surface,
-        plugin_id: plugin_id.map(|s| s.to_string()),
-        command: command.to_string(),
-        process_name: target.process_name.clone(),
-        window_title: target.window_title.clone(),
-        decision: AuditDecision::Deny,
-        reason: Some(format!("policy_deny: {reason}")),
-        duration_ms: started.elapsed().as_millis() as u64,
-        error: Some(err_to_string(&err)),
-    });
-    (entry, err)
 }
 
 /// Refuse a repeated delivery before it can create another prompt or action.
@@ -391,6 +363,13 @@ where
         ctx.turn_key.as_deref(),
         ctx.surface() == Surface::ComputerUse && ctx.remote_connection_id().is_none(),
     )?;
+    let (admission, _operation) = match ctx.operation_id.as_deref() {
+        Some(id) => {
+            let (admission, operation) = admission.named(id)?;
+            (admission, Some(operation))
+        }
+        None => (admission, None),
+    };
     run_with_admission(&admission, app, state, ctx, gctx, command, do_call).await
 }
 
@@ -424,30 +403,18 @@ where
 /// so each `desktop_*` command can pass its `state.handle.METHOD(..).await`
 /// expression inline (the args are `.clone()`d, so the wrapping closure borrows
 /// rather than moves). The gate → consent → T5 policy → audit logic lives once
-/// in `dispatcher::run_gated`; this just adapts the renderer `CallContext` into
-/// a `GateContext` and stringifies the typed error for the Tauri boundary.
+/// in `dispatcher::run_gated`; this just stringifies the typed error for the
+/// Tauri boundary.
 macro_rules! command_body {
     (
         $app:ident, $state:ident, $ctx:ident, $cmd_name:expr,
         $do_call:expr
     ) => {{
-        let gctx = $crate::automation::dispatcher::GateContext {
-            surface: $ctx.surface(),
-            plugin_id: $ctx.plugin_id.clone(),
-            process_name: $ctx.process_name.clone(),
-            window_title: $ctx.window_title.clone(),
-            target_url: $ctx.target_url.clone(),
-            click_x: $ctx.click_x,
-            click_y: $ctx.click_y,
-            force_tier: $ctx.force_tier,
-            command_detail: None,
-            session_key: $ctx.session_key.clone(),
-        };
         $crate::automation::commands::run_context_gated(
             Some(&$app),
             $state.inner(),
             &$ctx,
-            gctx,
+            $ctx.gate_context(),
             $cmd_name,
             || async { $do_call },
         )
@@ -477,29 +444,17 @@ pub async fn desktop_capture_frontmost_window(
             reason: super::worker::CHAT_COPILOT_SCREEN_RECORDING_REQUIRED.into(),
         }));
     }
-    let focus = state
-        .handle
-        .get_focus()
-        .await
-        .map_err(|e| err_to_string(&e))?;
     // Pin the target (and its credential state) now: answering the consent
     // prompt can move focus to Cognia before the capture runs.
-    let credential_focused = state.gate.settings().redact_screenshots
-        && super::platform::shared::credential_window::is_credential_window_focused();
-    let target =
-        super::worker::resolve_chat_copilot_target(&focus, std::process::id(), credential_focused)
-            .map_err(|e| err_to_string(&e))?;
+    let target = state
+        .handle
+        .pin_chat_copilot_window(state.gate.settings().redact_screenshots)
+        .await
+        .map_err(|e| err_to_string(&e))?;
     let gctx = super::dispatcher::GateContext {
-        surface: Surface::ChatCopilot,
-        plugin_id: None,
         process_name: target.process_name.clone(),
         window_title: target.window_title.clone(),
-        target_url: None,
-        click_x: None,
-        click_y: None,
-        force_tier: None,
-        command_detail: None,
-        session_key: None,
+        ..super::dispatcher::GateContext::new(Surface::ChatCopilot)
     };
     super::dispatcher::run_gated(
         Some(&app),
@@ -894,24 +849,52 @@ pub async fn desktop_perform_action(
     let ctx = args.ctx;
     let request = args.request;
     let turn_binding = ctx.turn_key.clone().unwrap_or_default();
-    command_body!(
-        app,
-        state,
-        ctx,
+    let gctx = dispatcher::GateContext {
+        action: Some(request.clone()),
+        ..ctx.gate_context()
+    };
+    let delivery = gctx.delivery.clone();
+    run_context_gated(
+        Some(&app),
+        state.inner(),
+        &ctx,
+        gctx,
         "perform_action",
-        match ctx.remote_connection_id() {
-            Some(id) =>
-                state
-                    .cua
-                    .remote_perform_action(id, request.clone(), &turn_binding)
-                    .await,
-            None =>
-                state
-                    .handle
-                    .perform_action(request.clone(), turn_binding.clone())
-                    .await,
-        }
+        || async {
+            let result = match ctx.remote_connection_id() {
+                Some(id) => {
+                    // The local worker checks again before it sends input. A
+                    // sandbox does not know this call can be stopped.
+                    super::execution::check_call()?;
+                    state
+                        .cua
+                        .remote_perform_action(id, request, &turn_binding)
+                        .await?
+                }
+                None => state.handle.perform_action(request, turn_binding).await?,
+            };
+            delivery.set(&result);
+            Ok(result)
+        },
     )
+    .await
+    .map_err(|e| err_to_string(&e))
+}
+
+/// Stop one named call: close its prompt, keep it from starting, or end it
+/// between two inputs. Nothing else is touched, so it needs no permission. A
+/// call that already sent part of its input still answers with its own result.
+#[cfg(feature = "tauri-host")]
+#[tauri::command]
+pub async fn desktop_cancel_operation(
+    state: State<'_, AutomationState>,
+    operation_id: String,
+) -> std::result::Result<(), String> {
+    state
+        .handle
+        .execution_control()
+        .cancel_operation(&operation_id);
+    Ok(())
 }
 
 #[cfg(feature = "tauri-host")]
@@ -937,40 +920,6 @@ pub async fn desktop_read_tree(
             ctx.remote_connection_id(),
             root.clone(),
             opts.clone()
-        )
-        .await
-    )
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct FindArgs {
-    pub locator: Locator,
-    #[serde(default)]
-    pub ctx: CallContext,
-}
-
-#[cfg(feature = "tauri-host")]
-#[tauri::command]
-pub async fn desktop_find(
-    request: tauri::ipc::Request<'_>,
-    app: tauri::AppHandle,
-    state: State<'_, AutomationState>,
-    args: FindArgs,
-) -> std::result::Result<Option<ElementRef>, String> {
-    let _invocation = reserve_local_invocation(state.inner(), &request)?;
-    let ctx = args.ctx;
-    let locator = args.locator;
-    command_body!(
-        app,
-        state,
-        ctx,
-        "find",
-        super::cua_route::find(
-            &state.handle,
-            &state.cua,
-            ctx.remote_connection_id(),
-            locator.clone()
         )
         .await
     )
@@ -1042,453 +991,13 @@ pub async fn desktop_screenshot(
     )
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ClickArgs {
-    pub target: ClickTarget,
-    #[serde(default)]
-    pub opts: ClickOpts,
-    #[serde(default)]
-    pub ctx: CallContext,
-}
-
-#[cfg(feature = "tauri-host")]
-#[tauri::command]
-pub async fn desktop_click(
-    request: tauri::ipc::Request<'_>,
-    app: tauri::AppHandle,
-    state: State<'_, AutomationState>,
-    args: ClickArgs,
-) -> std::result::Result<(), String> {
-    let _invocation = reserve_local_invocation(state.inner(), &request)?;
-    let ctx = args.ctx;
-    let target = args.target;
-    let opts = args.opts;
-    command_body!(
-        app,
-        state,
-        ctx,
-        "click",
-        super::cua_route::click(
-            &state.handle,
-            &state.cua,
-            ctx.remote_connection_id(),
-            target.clone(),
-            opts.clone()
-        )
-        .await
-    )
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TypeArgs {
-    pub text: String,
-    #[serde(default)]
-    pub opts: TypeOpts,
-    #[serde(default)]
-    pub ctx: CallContext,
-}
-
-#[cfg(feature = "tauri-host")]
-#[tauri::command]
-pub async fn desktop_type(
-    request: tauri::ipc::Request<'_>,
-    app: tauri::AppHandle,
-    state: State<'_, AutomationState>,
-    args: TypeArgs,
-) -> std::result::Result<(), String> {
-    let _invocation = reserve_local_invocation(state.inner(), &request)?;
-    let ctx = args.ctx;
-    let text = args.text;
-    let opts = args.opts;
-    // Transparent clipboard fast path: long text pastes instead of typing
-    // char-by-char (faster, and keystrokes never hit per-key hooks). Only
-    // for the local host — remote (cua) targets have no host clipboard.
-    // The audit row keeps the caller-facing command name "type".
-    let threshold = state.gate.settings().paste_threshold_chars;
-    let use_paste = threshold > 0
-        && text.chars().count() as u32 > threshold
-        && ctx.remote_connection_id().is_none();
-    if use_paste {
-        let app2 = app.clone();
-        command_body!(
-            app,
-            state,
-            ctx,
-            "type",
-            paste_via_clipboard(&app2, &state.handle, &text).await
-        )
-    } else {
-        command_body!(
-            app,
-            state,
-            ctx,
-            "type",
-            super::cua_route::type_text(
-                &state.handle,
-                &state.cua,
-                ctx.remote_connection_id(),
-                text.clone(),
-                opts.clone()
-            )
-            .await
-        )
-    }
-}
-
-/// Clipboard-paste fast path: snapshot current clipboard text/image → write
-/// `text` → send the platform paste chord → restore the previous clipboard. Far
-/// faster than char-by-char `type` for long text and avoids leaking
-/// keystrokes to per-key hooks. Restore is best-effort — a non-text
-/// clipboard reads as `Err`, in which case we clear our temporary text after
-/// the target consumed it rather than leaving generated content behind.
-#[cfg(feature = "tauri-host")]
-static CLIPBOARD_PASTE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
-#[cfg(feature = "tauri-host")]
-fn clipboard_value_is_still_temporary(
-    current: tauri_plugin_clipboard_manager::Result<String>,
-    temporary: &str,
-) -> bool {
-    current.is_ok_and(|value| value == temporary)
-}
-
-#[cfg(feature = "tauri-host")]
-pub async fn paste_via_clipboard(
-    app: &tauri::AppHandle,
-    handle: &AutomationHandle,
-    text: &str,
-) -> Result<()> {
-    use tauri_plugin_clipboard_manager::ClipboardExt;
-
-    let _transaction = CLIPBOARD_PASTE_LOCK.lock().await;
-    enum ClipboardSnapshot {
-        Text(String),
-        Image(tauri::image::Image<'static>),
-        Empty,
-    }
-    let previous = app
-        .clipboard()
-        .read_text()
-        .map(ClipboardSnapshot::Text)
-        .or_else(|_| {
-            app.clipboard()
-                .read_image()
-                .map(|image| ClipboardSnapshot::Image(image.to_owned()))
-        })
-        .unwrap_or(ClipboardSnapshot::Empty);
-    app.clipboard()
-        .write_text(text.to_string())
-        .map_err(|e| AutomationError::BackendError {
-            message: format!("clipboard write failed: {e}"),
-        })?;
-    let chord = if cfg!(target_os = "macos") {
-        "meta+v"
-    } else {
-        "ctrl+v"
-    };
-    let sent = handle.send_keys(KeyChord(chord.into())).await;
-    // Give the target app time to consume the clipboard before restore.
-    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
-    if !clipboard_value_is_still_temporary(app.clipboard().read_text(), text) {
-        return Err(AutomationError::BackendError {
-            message: "clipboard changed during paste; refusing to overwrite the newer value".into(),
-        });
-    }
-    let restored = match previous {
-        ClipboardSnapshot::Text(previous) => app.clipboard().write_text(previous),
-        ClipboardSnapshot::Image(previous) => app.clipboard().write_image(&previous),
-        ClipboardSnapshot::Empty => app.clipboard().clear(),
-    }
-    .map_err(|error| AutomationError::BackendError {
-        message: format!("clipboard restore failed: {error}"),
-    });
-    restored?;
-    sent
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PasteArgs {
-    pub text: String,
-    #[serde(default)]
-    pub ctx: CallContext,
-}
-
-/// Explicit clipboard-paste command ("paste" on the gate — driving call,
-/// audited). Remote targets fall back to a plain `type` through the cua
-/// route since the host clipboard doesn't exist there.
-#[cfg(feature = "tauri-host")]
-#[tauri::command]
-pub async fn desktop_paste(
-    request: tauri::ipc::Request<'_>,
-    app: tauri::AppHandle,
-    state: State<'_, AutomationState>,
-    args: PasteArgs,
-) -> std::result::Result<(), String> {
-    let _invocation = reserve_local_invocation(state.inner(), &request)?;
-    let ctx = args.ctx;
-    let text = args.text;
-    if ctx.remote_connection_id().is_some() {
-        return command_body!(
-            app,
-            state,
-            ctx,
-            "paste",
-            super::cua_route::type_text(
-                &state.handle,
-                &state.cua,
-                ctx.remote_connection_id(),
-                text.clone(),
-                TypeOpts::default()
-            )
-            .await
-        );
-    }
-    let app2 = app.clone();
-    command_body!(
-        app,
-        state,
-        ctx,
-        "paste",
-        paste_via_clipboard(&app2, &state.handle, &text).await
-    )
-}
-
-#[derive(Debug, Clone, Copy, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum LaunchAction {
-    Launch,
-    Focus,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LaunchAppArgs {
-    /// Executable path or app name ("notepad.exe", "C:\\...\\app.exe",
-    /// "Safari", "firefox").
-    pub app: String,
-    pub action: LaunchAction,
-    #[serde(default)]
-    pub ctx: CallContext,
-}
-
-/// Spawn the app via the platform shell. Detached — we don't track the
-/// child; "did it open" is observable through the next screenshot/find.
-fn spawn_app(app: &str) -> Result<()> {
-    let result = if cfg!(target_os = "windows") {
-        // Pass the application as data. Start-Process also handles registered
-        // document types without reparsing the name as a cmd.exe command.
-        std::process::Command::new("powershell")
-            .env("COGNIA_LAUNCH_TARGET", app)
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                "Start-Process -FilePath $env:COGNIA_LAUNCH_TARGET -ErrorAction Stop",
-            ])
-            .spawn()
-    } else if cfg!(target_os = "macos") {
-        std::process::Command::new("open").args(["-a", app]).spawn()
-    } else {
-        std::process::Command::new("sh")
-            .args([
-                "-c",
-                &format!(
-                    "gtk-launch {a} 2>/dev/null || xdg-open {a}",
-                    a = shell_escape(app)
-                ),
-            ])
-            .spawn()
-    };
-    result
-        .map(|_| ())
-        .map_err(|e| AutomationError::BackendError {
-            message: format!("launch '{app}' failed: {e}"),
-        })
-}
-
-fn shell_escape(s: &str) -> String {
-    format!("'{}'", s.replace('\'', r"'\''"))
-}
-
-/// Launch an application or focus an existing window by process name.
-/// Driving call ("launch_app") — gated + audited like click/type.
-#[cfg(feature = "tauri-host")]
-#[tauri::command]
-pub async fn desktop_launch_app(
-    request: tauri::ipc::Request<'_>,
-    app: tauri::AppHandle,
-    state: State<'_, AutomationState>,
-    args: LaunchAppArgs,
-) -> std::result::Result<(), String> {
-    let _invocation = reserve_local_invocation(state.inner(), &request)?;
-    let ctx = args.ctx;
-    let target_app = args.app;
-    let action = args.action;
-    command_body!(
-        app,
-        state,
-        ctx,
-        "launch_app",
-        async {
-            ctx.require_local_target()?;
-            match action {
-                LaunchAction::Launch => spawn_app(&target_app),
-                LaunchAction::Focus => {
-                    // Reuse the backend: find by process name → window_op(focus).
-                    let locator = Locator {
-                        process_name: Some(target_app.clone()),
-                        ..Default::default()
-                    };
-                    match state.handle.find(locator).await? {
-                        Some(el) => state.handle.window_op(el, WindowOp::Focus).await,
-                        None => Err(AutomationError::BackendError {
-                            message: format!("no window found for process '{target_app}'"),
-                        }),
-                    }
-                }
-            }
-        }
-        .await
-    )
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct KeysArgs {
-    pub chord: KeyChord,
-    #[serde(default)]
-    pub ctx: CallContext,
-}
-
-#[cfg(feature = "tauri-host")]
-#[tauri::command]
-pub async fn desktop_keys(
-    request: tauri::ipc::Request<'_>,
-    app: tauri::AppHandle,
-    state: State<'_, AutomationState>,
-    args: KeysArgs,
-) -> std::result::Result<(), String> {
-    let _invocation = reserve_local_invocation(state.inner(), &request)?;
-    let ctx = args.ctx;
-    let chord = args.chord;
-    command_body!(
-        app,
-        state,
-        ctx,
-        "keys",
-        super::cua_route::send_keys(
-            &state.handle,
-            &state.cua,
-            ctx.remote_connection_id(),
-            chord.clone()
-        )
-        .await
-    )
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct InvokePatternArgs {
-    pub target: ElementRef,
-    pub pattern: PatternKind,
-    #[serde(default)]
-    pub args: serde_json::Value,
-    #[serde(default)]
-    pub ctx: CallContext,
-}
-
-#[cfg(feature = "tauri-host")]
-#[tauri::command]
-pub async fn desktop_invoke_pattern(
-    request: tauri::ipc::Request<'_>,
-    app: tauri::AppHandle,
-    state: State<'_, AutomationState>,
-    args: InvokePatternArgs,
-) -> std::result::Result<serde_json::Value, String> {
-    let _invocation = reserve_local_invocation(state.inner(), &request)?;
-    let ctx = args.ctx;
-    let target = args.target;
-    let pattern = args.pattern;
-    let pargs = args.args;
-    command_body!(
-        app,
-        state,
-        ctx,
-        "invoke_pattern",
-        super::cua_route::invoke_pattern(
-            &state.handle,
-            &state.cua,
-            ctx.remote_connection_id(),
-            target.clone(),
-            pattern,
-            pargs.clone()
-        )
-        .await
-    )
-}
-
-/// Canonical single-envelope entry point. Every wire format that carries a
-/// serialized [`Action`] — the External Bridge MCP proxy and the renderer's
-/// `desktop.*` client — routes through here so the gate / consent / policy /
-/// audit pipeline and the backend dispatch live in exactly one place. The
-/// granular `desktop_*` commands remain for the inspector/workflow callers
-/// that build typed args; both ultimately reach `dispatcher::execute_action`.
-#[cfg(feature = "tauri-host")]
-#[tauri::command]
-pub async fn automation_execute(
-    request: tauri::ipc::Request<'_>,
-    app: tauri::AppHandle,
-    state: State<'_, AutomationState>,
-    action: Action,
-    ctx: Option<CallContext>,
-) -> std::result::Result<ActionOutput, String> {
-    let _invocation = reserve_local_invocation(state.inner(), &request)?;
-    let ctx = ctx.unwrap_or_default();
-    // Derive click coords from the action's target so the T5 policy's
-    // forbidden-region check fires without the renderer passing them; fall
-    // back to any explicit ctx coords for element-targeted actions.
-    let point = action.point();
-    let command = action.command();
-    let handle = state.handle.clone();
-    let cua = state.cua.clone();
-    let remote = ctx.sandbox_connection_id.clone();
-    let confine = ctx.sandbox_confine.clone();
-    let gctx = dispatcher::GateContext {
-        surface: ctx.surface(),
-        plugin_id: ctx.plugin_id.clone(),
-        process_name: ctx.process_name.clone(),
-        window_title: ctx.window_title.clone(),
-        target_url: ctx.target_url.clone(),
-        click_x: point.map(|p| p.x).or(ctx.click_x),
-        click_y: point.map(|p| p.y).or(ctx.click_y),
-        force_tier: ctx.force_tier,
-        command_detail: action.consent_detail(),
-        session_key: ctx.session_key.clone(),
-    };
-    run_context_gated(
-        Some(&app),
-        state.inner(),
-        &ctx,
-        gctx,
-        command,
-        move || async move {
-            let remote = remote.as_deref().filter(|s| !s.is_empty());
-            dispatcher::execute_action(&handle, &cua, remote, confine.as_ref(), action).await
-        },
-    )
-    .await
-    .map_err(|e| err_to_string(&e))
-}
-
 #[cfg(feature = "tauri-host")]
 #[tauri::command]
 pub async fn automation_audit_snapshot(
     state: State<'_, AutomationState>,
+    limit: Option<usize>,
 ) -> std::result::Result<Vec<AuditEntry>, String> {
-    Ok(state.audit.snapshot())
+    Ok(state.audit.recent(limit.unwrap_or(super::audit::AUDIT_CAP)))
 }
 
 #[cfg(feature = "tauri-host")]
@@ -1553,39 +1062,70 @@ pub async fn automation_session_engine_probe(
     .map_err(|_| "probeUnavailable".to_string())?
 }
 
+/// What a settings change left in force. `save_error` means it is in force now
+/// but will be gone after a restart.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsChange {
+    pub settings: super::permission::AutomationSettings,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub save_error: Option<String>,
+}
+
+/// Save what the gate holds, off the async runtime.
+async fn save_settings(state: &AutomationState) -> SettingsChange {
+    let gate = state.gate.clone();
+    let file = state.settings_file.clone();
+    let saved = tokio::task::spawn_blocking(move || file.save(|| gate.settings()))
+        .await
+        .unwrap_or_else(|error| Err(error.to_string()));
+    SettingsChange {
+        settings: state.gate.settings(),
+        save_error: saved.err(),
+    }
+}
+
+/// Change the fields in `patch` and leave the rest alone (RFC 7396). The
+/// on/off switch is not one of them: see `automation_set_enabled`.
 #[cfg(feature = "tauri-host")]
 #[tauri::command]
 pub async fn automation_settings_set(
     state: State<'_, AutomationState>,
-    settings: super::permission::AutomationSettings,
-) -> std::result::Result<(), String> {
-    // Persist before mutating the in-memory gate so a configured tier survives
-    // a restart (ADR-0020). Best-effort: a disk failure is logged, not fatal.
-    // NOTE: `update` intentionally never touches the kill switch — a bulk save
-    // must not resume automation after an emergency stop. Toggling the master
-    // enable flag goes through `automation_set_enabled` instead.
-    super::persist::save_settings(&settings);
-    state.gate.update(|s| *s = settings);
-    Ok(())
+    patch: serde_json::Value,
+) -> std::result::Result<SettingsChange, String> {
+    state.gate.patch(&patch)?;
+    Ok(save_settings(&state).await)
 }
 
-/// Explicit operator toggle of the master enable flag. Enabling releases an
-/// engaged emergency kill switch (the deliberate "resume" action); a bulk
-/// `automation_settings_set` never does. Persists the merged settings.
+/// The operator's on/off switch. On is the deliberate "resume" that ends an
+/// emergency stop. Off releases everything the emergency stop releases.
+///
+/// `halts_seen` is `HaltStatus::halts` as the operator's screen last had it. If
+/// automation was stopped since, by the shortcut or another device, the stop is
+/// the newer decision: it stays, and the answer says `enabled: false`.
 #[cfg(feature = "tauri-host")]
 #[tauri::command]
 pub async fn automation_set_enabled(
     state: State<'_, AutomationState>,
     enabled: bool,
-) -> std::result::Result<(), String> {
-    state.gate.set_enabled(enabled);
+    halts_seen: Option<u64>,
+) -> std::result::Result<SettingsChange, String> {
     if enabled {
-        state.handle.execution_control().resume();
+        super::kill_switch::turn_on(&state, halts_seen);
     } else {
-        state.handle.execution_control().stop();
+        super::kill_switch::turn_off(&state);
     }
-    super::persist::save_settings(&state.gate.settings());
-    Ok(())
+    Ok(save_settings(&state).await)
+}
+
+/// What has been let go of since automation was stopped or turned off. The
+/// parts end separately: input first, then the display and the recorder.
+#[cfg(feature = "tauri-host")]
+#[tauri::command]
+pub async fn automation_halt_status(
+    state: State<'_, AutomationState>,
+) -> std::result::Result<super::kill_switch::HaltStatus, String> {
+    Ok(super::kill_switch::halt_status(&state))
 }
 
 /// Whether the runtime emergency kill switch is currently engaged. Lets the
@@ -1752,298 +1292,22 @@ pub async fn virtual_display_probe(
     })
 }
 
-/// Outcome of arming the virtual display before a screen-off action.
-#[derive(Debug, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct VirtualDisplayArmResult {
-    /// `"acquired"` | `"alreadyActive"` | `"unavailable"`.
-    pub status: String,
-    pub monitor: String,
-    pub error: String,
-}
-
-/// Ensure the virtual display is active and primary before screen-off capture.
-/// Idempotent — re-arms the idle timer when already active. Returns
-/// `status: "unavailable"` (with a reason) so the renderer fails strictly
-/// rather than capturing a black frame.
-#[cfg(feature = "tauri-host")]
-#[tauri::command]
-pub async fn virtual_display_arm(
-    state: State<'_, AutomationState>,
-) -> std::result::Result<VirtualDisplayArmResult, String> {
-    let controller = state.virtual_display.clone();
-    let outcome = tokio::task::spawn_blocking(move || controller.arm())
-        .await
-        .map_err(|e| format!("arm task join failed: {e}"))?;
-    Ok(match outcome {
-        ArmOutcome::Acquired { monitor } => VirtualDisplayArmResult {
-            status: "acquired".into(),
-            monitor,
-            error: String::new(),
-        },
-        ArmOutcome::AlreadyActive => VirtualDisplayArmResult {
-            status: "alreadyActive".into(),
-            monitor: state
-                .virtual_display
-                .status()
-                .active_monitor
-                .unwrap_or_default(),
-            error: String::new(),
-        },
-        ArmOutcome::Unavailable(reason) => VirtualDisplayArmResult {
-            status: "unavailable".into(),
-            monitor: String::new(),
-            error: reason,
-        },
-    })
-}
-
-/// Release args — `session_id` is accepted for forward-compatibility with
-/// per-session displays (Phase 2); the controller is process-global today.
 #[derive(Debug, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VirtualDisplayReleaseArgs {
-    #[serde(default)]
-    pub session_id: Option<String>,
+    pub session_id: String,
 }
 
-/// Release the virtual display when a chat session closes — the EXIT signal
-/// piggybacked on the renderer's session-close path.
+/// A chat session was deleted: take down the virtual display if that session
+/// was the one using it.
 #[cfg(feature = "tauri-host")]
 #[tauri::command]
 pub async fn virtual_display_release(
     state: State<'_, AutomationState>,
     args: VirtualDisplayReleaseArgs,
 ) -> std::result::Result<(), String> {
-    let _ = args.session_id;
-    state
-        .virtual_display
-        .force_release(ReleaseReason::SessionClosed);
+    state.virtual_display.release_for_session(&args.session_id);
     Ok(())
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// M5 completion: new desktop_* commands. Each goes through the same
-// `command_body!` macro so permission/consent/audit are uniform.
-// ─────────────────────────────────────────────────────────────────────────────
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MouseMoveArgs {
-    pub point: Point,
-    #[serde(default)]
-    pub ctx: CallContext,
-}
-
-#[cfg(feature = "tauri-host")]
-#[tauri::command]
-pub async fn desktop_mouse_move(
-    request: tauri::ipc::Request<'_>,
-    app: tauri::AppHandle,
-    state: State<'_, AutomationState>,
-    args: MouseMoveArgs,
-) -> std::result::Result<(), String> {
-    let _invocation = reserve_local_invocation(state.inner(), &request)?;
-    let ctx = args.ctx;
-    let point = args.point;
-    command_body!(
-        app,
-        state,
-        ctx,
-        "mouse_move",
-        super::cua_route::mouse_move(&state.handle, &state.cua, ctx.remote_connection_id(), point)
-            .await
-    )
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DragArgs {
-    pub from: Point,
-    pub to: Point,
-    #[serde(default)]
-    pub opts: DragOpts,
-    #[serde(default)]
-    pub ctx: CallContext,
-}
-
-#[cfg(feature = "tauri-host")]
-#[tauri::command]
-pub async fn desktop_drag(
-    request: tauri::ipc::Request<'_>,
-    app: tauri::AppHandle,
-    state: State<'_, AutomationState>,
-    args: DragArgs,
-) -> std::result::Result<(), String> {
-    let _invocation = reserve_local_invocation(state.inner(), &request)?;
-    let ctx = args.ctx;
-    let from = args.from;
-    let to = args.to;
-    let opts = args.opts;
-    command_body!(
-        app,
-        state,
-        ctx,
-        "drag",
-        super::cua_route::drag(
-            &state.handle,
-            &state.cua,
-            ctx.remote_connection_id(),
-            from,
-            to,
-            opts.clone()
-        )
-        .await
-    )
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ScrollArgs {
-    pub target: ScrollTarget,
-    #[serde(default)]
-    pub opts: ScrollOpts,
-    #[serde(default)]
-    pub ctx: CallContext,
-}
-
-#[cfg(feature = "tauri-host")]
-#[tauri::command]
-pub async fn desktop_scroll(
-    request: tauri::ipc::Request<'_>,
-    app: tauri::AppHandle,
-    state: State<'_, AutomationState>,
-    args: ScrollArgs,
-) -> std::result::Result<(), String> {
-    let _invocation = reserve_local_invocation(state.inner(), &request)?;
-    let ctx = args.ctx;
-    let target = args.target;
-    let opts = args.opts;
-    command_body!(
-        app,
-        state,
-        ctx,
-        "scroll",
-        super::cua_route::scroll(
-            &state.handle,
-            &state.cua,
-            ctx.remote_connection_id(),
-            target.clone(),
-            opts
-        )
-        .await
-    )
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct HoldKeyArgs {
-    pub chord: KeyChord,
-    pub duration_ms: u32,
-    #[serde(default)]
-    pub ctx: CallContext,
-}
-
-#[cfg(feature = "tauri-host")]
-#[tauri::command]
-pub async fn desktop_hold_key(
-    request: tauri::ipc::Request<'_>,
-    app: tauri::AppHandle,
-    state: State<'_, AutomationState>,
-    args: HoldKeyArgs,
-) -> std::result::Result<(), String> {
-    let _invocation = reserve_local_invocation(state.inner(), &request)?;
-    let ctx = args.ctx;
-    let chord = args.chord;
-    let duration_ms = args.duration_ms;
-    command_body!(
-        app,
-        state,
-        ctx,
-        "hold_key",
-        super::cua_route::hold_key(
-            &state.handle,
-            &state.cua,
-            ctx.remote_connection_id(),
-            chord.clone(),
-            duration_ms
-        )
-        .await
-    )
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MouseButtonArgs {
-    pub button: MouseButton,
-    pub transition: ButtonTransition,
-    #[serde(default)]
-    pub ctx: CallContext,
-}
-
-#[cfg(feature = "tauri-host")]
-#[tauri::command]
-pub async fn desktop_mouse_button(
-    request: tauri::ipc::Request<'_>,
-    app: tauri::AppHandle,
-    state: State<'_, AutomationState>,
-    args: MouseButtonArgs,
-) -> std::result::Result<(), String> {
-    let _invocation = reserve_local_invocation(state.inner(), &request)?;
-    let ctx = args.ctx;
-    let button = args.button;
-    let transition = args.transition;
-    command_body!(
-        app,
-        state,
-        ctx,
-        "mouse_button",
-        super::cua_route::mouse_button(
-            &state.handle,
-            &state.cua,
-            ctx.remote_connection_id(),
-            button,
-            transition
-        )
-        .await
-    )
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WindowOpArgs {
-    pub target: ElementRef,
-    pub op: WindowOp,
-    #[serde(default)]
-    pub ctx: CallContext,
-}
-
-#[cfg(feature = "tauri-host")]
-#[tauri::command]
-pub async fn desktop_window_op(
-    request: tauri::ipc::Request<'_>,
-    app: tauri::AppHandle,
-    state: State<'_, AutomationState>,
-    args: WindowOpArgs,
-) -> std::result::Result<(), String> {
-    let _invocation = reserve_local_invocation(state.inner(), &request)?;
-    let ctx = args.ctx;
-    let target = args.target;
-    let op = args.op;
-    command_body!(
-        app,
-        state,
-        ctx,
-        "window_op",
-        super::cua_route::window_op(
-            &state.handle,
-            &state.cua,
-            ctx.remote_connection_id(),
-            target.clone(),
-            op.clone()
-        )
-        .await
-    )
 }
 
 #[cfg(feature = "tauri-host")]
@@ -2179,103 +1443,31 @@ pub async fn automation_policy_get(
 pub async fn automation_policy_set(
     state: State<'_, AutomationState>,
     policy: Policy,
-) -> std::result::Result<(), String> {
+) -> std::result::Result<PolicyChange, String> {
     // ADR-0020 W1 — `PolicyState::set` now compiles regex up-front; map
     // a compile failure to the same JSON-error shape used elsewhere
     // (the renderer's policy editor displays it inline so the operator
     // can correct the offending row instead of every action silently
     // failing later). Only persist once the in-memory set succeeds, so a
     // bad regex never lands on disk to brick the next boot.
-    state
-        .policy
-        .set(policy.clone())
-        .map_err(|e| e.to_string())?;
-    super::persist::save_policy(&policy);
-    Ok(())
-}
-
-/// ADR-0020 W1 — pick-session lifecycle commands.
-///
-/// The Inspector's "Pick" affordance used to race a 3-second countdown:
-/// the user had to position the cursor on the target before T-0 expired,
-/// then `pick_at_point` resolved an `ElementInfo` from the cursor's
-/// position. Two issues:
-///
-///   1. **No audit trail.** Operators couldn't tell from the audit log
-///      that a pick was attempted; only the resulting `pick_at_point`
-///      call showed up, indistinguishable from a workflow-driven pick.
-///   2. **Countdown race.** A 3-second wait was awkward when the user
-///      was already ready, and panic-inducing when the cursor needed
-///      careful placement.
-///
-/// W1 ships `desktop_pick_session_start` (records intent, the renderer
-/// then enables an "Instant Capture" button + still runs the countdown
-/// as a fallback) and `desktop_pick_session_cancel` (clears the
-/// in-progress flag, records the cancel). Both go through `command_body!`
-/// so audit captures the pick lifecycle. The full WH_MOUSE_LL overlay
-/// rewrite (where the user clicks anywhere to capture without racing a
-/// timer) is tracked separately in the Wave 3 follow-up — it requires a
-/// transparent webview window with cross-process click handling that
-/// outweighs W1's "state-honest" scope.
-///
-/// macOS / Linux land at the same audit row but the underlying
-/// `pick_at_point` returns `UnsupportedPlatform` until the Wave 2
-/// shell-out backend ships (osascript / xdotool).
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PickSessionStartArgs {
-    #[serde(default)]
-    pub ctx: CallContext,
-}
-
-#[cfg(feature = "tauri-host")]
-#[tauri::command]
-pub async fn desktop_pick_session_start(
-    request: tauri::ipc::Request<'_>,
-    app: tauri::AppHandle,
-    state: State<'_, AutomationState>,
-    args: PickSessionStartArgs,
-) -> std::result::Result<(), String> {
-    let _invocation = reserve_local_invocation(state.inner(), &request)?;
-    let ctx = args.ctx;
-    command_body!(
-        app,
-        state,
-        ctx,
-        "pick_session_start",
-        async {
-            // No backend dispatch — this is an audit-only marker so the
-            // operator can see that a pick was initiated. The actual
-            // `pick_at_point` call follows once the renderer captures the
-            // cursor coordinate.
-            Ok::<(), AutomationError>(())
-        }
+    state.policy.set(policy).map_err(|e| e.to_string())?;
+    let current = state.policy.clone();
+    let file = state.policy_file.clone();
+    let saved = tokio::task::spawn_blocking(move || file.save(|| current.get()))
         .await
-    )
+        .unwrap_or_else(|error| Err(error.to_string()));
+    Ok(PolicyChange {
+        save_error: saved.err(),
+    })
 }
 
-#[derive(Debug, Deserialize, Default)]
+/// A policy that was accepted is in force. `save_error` means it will be gone
+/// after a restart.
+#[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct PickSessionCancelArgs {
-    #[serde(default)]
-    pub ctx: CallContext,
-}
-
-#[cfg(feature = "tauri-host")]
-#[tauri::command]
-pub async fn desktop_pick_session_cancel(
-    app: tauri::AppHandle,
-    state: State<'_, AutomationState>,
-    args: Option<PickSessionCancelArgs>,
-) -> std::result::Result<(), String> {
-    let ctx = args.unwrap_or_default().ctx;
-    command_body!(
-        app,
-        state,
-        ctx,
-        "pick_session_cancel",
-        async { Ok::<(), AutomationError>(()) }.await
-    )
+pub struct PolicyChange {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub save_error: Option<String>,
 }
 
 /// ADR-0020 W1 — pull (and clear) the most recent backend init failure.
@@ -2315,7 +1507,7 @@ mod tests {
     async fn managed_identity_survives_the_command_permission_pipeline_and_typed_dispatch() {
         use crate::cua_sandbox::managed::service::delegation::tests::identity_fixture;
         let (_directory, service, row, calls) = identity_fixture().await;
-        crate::cua_sandbox::registry::install_managed_agent_service(Some(&service));
+        let installed = crate::cua_sandbox::registry::install_for_test(&service).await;
         let handle = super::super::worker::Worker::spawn(|| {
             Box::new(super::super::backend::StubBackend {
                 platform: Platform::Unsupported,
@@ -2350,24 +1542,14 @@ mod tests {
                 ..Default::default()
             };
             let gctx = dispatcher::GateContext {
-                surface: Surface::ComputerUse,
-                plugin_id: None,
-                process_name: None,
-                window_title: None,
-                target_url: None,
-                click_x: None,
-                click_y: None,
-                force_tier: None,
-                command_detail: None,
                 session_key: ctx.session_key.clone(),
+                ..dispatcher::GateContext::new(Surface::ComputerUse)
             };
             let result = run_context_gated(None, &state, &ctx, gctx, "cursor_position", || {
-                dispatcher::execute_action(
+                super::super::cua_route::cursor_position(
                     &state.handle,
                     &state.cua,
                     ctx.remote_connection_id(),
-                    None,
-                    Action::CursorPosition,
                 )
             })
             .await;
@@ -2378,17 +1560,15 @@ mod tests {
             sandbox_connection_id: Some("managed:unknown:1".into()),
             ..Default::default()
         };
-        assert!(dispatcher::execute_action(
+        assert!(super::super::cua_route::cursor_position(
             &state.handle,
             &state.cua,
             ctx.remote_connection_id(),
-            None,
-            Action::CursorPosition,
         )
         .await
         .is_err());
         handle.shutdown().await;
-        crate::cua_sandbox::registry::install_managed_agent_service(None);
+        drop(installed);
     }
 
     #[test]
@@ -2442,91 +1622,6 @@ mod tests {
         assert!(automation_consent_pending_for_broker(&broker).is_empty());
     }
 
-    fn ring() -> AuditRing {
-        AuditRing::new()
-    }
-
-    fn target(proc: &str) -> TargetMeta {
-        TargetMeta {
-            process_name: Some(proc.into()),
-            window_title: Some("test window".into()),
-        }
-    }
-
-    #[test]
-    fn launch_app_args_deserialize() {
-        let v: LaunchAppArgs =
-            serde_json::from_str(r#"{"app":"notepad.exe","action":"launch"}"#).unwrap();
-        assert_eq!(v.app, "notepad.exe");
-        assert!(matches!(v.action, LaunchAction::Launch));
-        let v: LaunchAppArgs =
-            serde_json::from_str(r#"{"app":"notepad.exe","action":"focus"}"#).unwrap();
-        assert!(matches!(v.action, LaunchAction::Focus));
-    }
-
-    #[test]
-    fn paste_args_deserialize_with_default_ctx() {
-        let v: PasteArgs = serde_json::from_str(r#"{"text":"hello"}"#).unwrap();
-        assert_eq!(v.text, "hello");
-        assert!(v.ctx.surface.is_none());
-    }
-
-    #[test]
-    fn shell_escape_quotes_single_quotes() {
-        assert_eq!(shell_escape("fire'fox"), r"'fire'\''fox'");
-        assert_eq!(shell_escape("plain"), "'plain'");
-    }
-
-    #[test]
-    fn record_policy_deny_writes_policy_deny_reason() {
-        let ring = ring();
-        let started = Instant::now();
-        let (entry, err) = record_policy_deny(
-            &ring,
-            "click",
-            Surface::ComputerUse,
-            None,
-            &target("Notepad"),
-            "process name not in allowlist",
-            started,
-        );
-        assert_eq!(entry.decision, AuditDecision::Deny);
-        assert_eq!(entry.surface, Surface::ComputerUse);
-        assert_eq!(
-            entry.reason.as_deref(),
-            Some("policy_deny: process name not in allowlist")
-        );
-        // The error string the renderer sees is a JSON-serialized
-        // PermissionDenied with the policy_deny prefix.
-        let err_json = err_to_string(&err);
-        assert!(
-            err_json.contains("policy_deny"),
-            "expected policy_deny tag in: {err_json}"
-        );
-        // The audit ring grew by one row.
-        assert_eq!(ring.len(), 1);
-    }
-
-    #[test]
-    fn record_policy_deny_emits_into_audit_ring() {
-        let ring = ring();
-        let started = Instant::now();
-        record_policy_deny(
-            &ring,
-            "type",
-            Surface::ComputerUse,
-            Some("plugin-x"),
-            &target("Chrome"),
-            "url did not match allowlist",
-            started,
-        );
-        let snap = ring.snapshot();
-        assert_eq!(snap.len(), 1);
-        assert_eq!(snap[0].plugin_id.as_deref(), Some("plugin-x"));
-        assert_eq!(snap[0].command, "type");
-        assert!(snap[0].error.is_some());
-    }
-
     #[test]
     fn call_context_builds_facts_from_optional_fields() {
         let ctx = CallContext {
@@ -2539,10 +1634,11 @@ mod tests {
             click_y: Some(456),
             force_tier: None,
             sandbox_connection_id: None,
-            sandbox_confine: None,
             session_key: None,
             character_id: None,
             turn_key: None,
+            screen_off_mode: false,
+            operation_id: None,
         };
         let facts = ctx.facts();
         assert_eq!(facts.process_name, Some("Chrome"));
@@ -2574,6 +1670,16 @@ mod tests {
     }
 
     #[test]
+    fn a_context_field_of_another_version_is_ignored() {
+        let ctx: CallContext = serde_json::from_value(serde_json::json!({
+            "surface": "computerUse",
+            "sandboxConfine": { "writable": ["/tmp"], "network": "off" },
+        }))
+        .unwrap();
+        assert_eq!(ctx.surface(), Surface::ComputerUse);
+    }
+
+    #[test]
     fn call_context_defaults_surface_to_workflow() {
         let ctx = CallContext::default();
         assert_eq!(ctx.surface(), Surface::Workflow);
@@ -2583,18 +1689,5 @@ mod tests {
         assert!(facts.target_url.is_none());
         assert!(facts.click_x.is_none());
         assert!(facts.click_y.is_none());
-    }
-
-    #[cfg(feature = "tauri-host")]
-    #[test]
-    fn clipboard_restore_only_runs_while_the_temporary_value_is_still_owned() {
-        assert!(clipboard_value_is_still_temporary(
-            Ok("generated".into()),
-            "generated"
-        ));
-        assert!(!clipboard_value_is_still_temporary(
-            Ok("user copied something else".into()),
-            "generated"
-        ));
     }
 }

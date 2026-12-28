@@ -15,10 +15,6 @@
 
 use std::collections::{HashMap, HashSet};
 
-use core_foundation::base::{CFType, TCFType};
-use core_foundation::dictionary::CFDictionary;
-use core_foundation::number::CFNumber;
-use core_foundation::string::{CFString, CFStringRef};
 use core_graphics::display::CGDisplay;
 use core_graphics::event::CGEvent;
 use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
@@ -48,6 +44,9 @@ use crate::automation::platform::ax::locator::{
 use crate::automation::platform::ax::raw::{self, AxElement};
 use crate::automation::platform::ax::running_application_index;
 use crate::automation::platform::ax::screen_capture::capture_user_display;
+use crate::automation::platform::ax::window_server::{
+    dict_number, dict_rect, dict_string, WindowDescription,
+};
 use crate::automation::platform::shared::element_locator::{ElementLocator, LocatorBackend};
 use crate::automation::platform::shared::screen_capture::screen_capture_permitted;
 use crate::automation::session::ResolvedApplication;
@@ -157,30 +156,10 @@ fn map_capture_error(error: AutomationError) -> PickError {
     PickError::capture_failed(message)
 }
 
-fn cf_key(raw: CFStringRef) -> CFString {
-    // SAFETY: the `kCGWindow*` statics are process-lifetime CFStrings owned by
-    // CoreGraphics; the get rule retains rather than adopts them.
-    unsafe { CFString::wrap_under_get_rule(raw) }
-}
-
-fn dict_number(dict: &CFDictionary<CFString, CFType>, key: CFStringRef) -> Option<CFNumber> {
-    dict.find(cf_key(key))?.downcast::<CFNumber>()
-}
-
-fn dict_string(dict: &CFDictionary<CFString, CFType>, key: CFStringRef) -> Option<String> {
-    let value = dict.find(cf_key(key))?.downcast::<CFString>()?.to_string();
-    (!value.is_empty()).then_some(value)
-}
-
-fn dict_rect(dict: &CFDictionary<CFString, CFType>, key: CFStringRef) -> Option<CGRect> {
-    let bounds = dict.find(cf_key(key))?.downcast::<CFDictionary>()?;
-    CGRect::from_dict_representation(&bounds)
-}
-
 /// One window description → a snapshot entry, or `None` when it is not a
 /// target at all (transparent, degenerate, off this display).
 fn snapshot_from_dict(
-    dict: &CFDictionary<CFString, CFType>,
+    dict: &WindowDescription,
     display: Rect,
     own_pid: u32,
     apps: &HashMap<u32, ResolvedApplication>,
@@ -203,13 +182,7 @@ fn snapshot_from_dict(
     if alpha <= 0.0 {
         return None;
     }
-    let rect = dict_rect(dict, bounds_key)?;
-    let bounds = Rect {
-        x: rect.origin.x.round() as i32,
-        y: rect.origin.y.round() as i32,
-        width: rect.size.width.round() as i32,
-        height: rect.size.height.round() as i32,
-    };
+    let bounds = dict_rect(dict, bounds_key)?;
     if bounds.width < MIN_WINDOW_SIDE || bounds.height < MIN_WINDOW_SIDE {
         return None;
     }
@@ -346,7 +319,7 @@ fn reference_identity(element: &AxElement) -> ReferenceIdentity {
 /// during `get_app_state`, with the same AX reads the picker used.
 pub fn describe_pin(locator: &str) -> Result<LivePin, PinLookupFailure> {
     let decoded = ElementLocator::decode(locator).ok_or(PinLookupFailure::Unsupported)?;
-    if decoded.backend != LocatorBackend::Macos || decoded.capture_id.is_some() {
+    if decoded.backend != LocatorBackend::Macos {
         return Err(PinLookupFailure::Unsupported);
     }
     let element = resolve_locator(&decoded).map_err(|_| PinLookupFailure::NotFound)?;
@@ -398,20 +371,9 @@ impl ElementProbe for AxProbe {
             .map(|app| app.display_name.clone())
             .or_else(|| window.app_name.clone());
         let locator = if want_window {
-            Some(window_locator(
-                &ax_window,
-                window.pid,
-                app_name.as_deref(),
-                bundle_id.as_deref(),
-            ))
+            Some(window_locator(&ax_window, window.pid, app_name.as_deref()))
         } else {
-            locator_for_element_in_window(
-                &target,
-                &ax_window,
-                window.pid,
-                app_name.as_deref(),
-                bundle_id.as_deref(),
-            )
+            locator_for_element_in_window(&target, &ax_window, window.pid, app_name.as_deref())
         }
         .ok_or(PickError::TargetChanged)?;
 
@@ -463,6 +425,11 @@ pub fn new_probe() -> Box<dyn ElementProbe> {
 
 #[cfg(test)]
 mod tests {
+    use core_foundation::base::{CFType, TCFType};
+    use core_foundation::dictionary::CFDictionary;
+    use core_foundation::number::CFNumber;
+    use core_foundation::string::CFString;
+
     use super::*;
 
     fn bounds_dict(x: f64, y: f64, w: f64, h: f64) -> CFDictionary<CFString, CFType> {

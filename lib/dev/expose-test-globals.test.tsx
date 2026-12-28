@@ -125,7 +125,7 @@ describe("ExposeTestGlobals", () => {
     expect(typeof window.__cogniaReadSessions).toBe("function")
     expect(typeof window.__cogniaReadExecutionRuns).toBe("function")
     expect(typeof window.__cogniaE2EAutomation?.settingsGet).toBe("function")
-    expect(typeof window.__cogniaE2EAutomation?.click).toBe("function")
+    expect(typeof window.__cogniaE2EAutomation?.performAction).toBe("function")
     expect(typeof window.__cogniaE2ERegionPicker?.deliver).toBe("function")
     expect(typeof window.__cogniaE2ERegionPicker?.capabilities).toBe("function")
     expect(typeof window.__cogniaE2ERegionPicker?.setPreferences).toBe("function")

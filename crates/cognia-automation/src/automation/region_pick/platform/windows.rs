@@ -301,7 +301,7 @@ thread_local! {
 /// during `get_app_state`.
 pub fn describe_pin(locator: &str) -> Result<LivePin, PinLookupFailure> {
     let decoded = ElementLocator::decode(locator).ok_or(PinLookupFailure::Unsupported)?;
-    if decoded.backend != LocatorBackend::Uia || decoded.capture_id.is_some() {
+    if decoded.backend != LocatorBackend::Uia {
         return Err(PinLookupFailure::Unsupported);
     }
     PIN_AUTOMATION.with(|slot| {

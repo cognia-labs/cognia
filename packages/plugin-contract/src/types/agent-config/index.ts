@@ -7476,10 +7476,10 @@ export interface Character {
    */
   computerUseSettings?: {
     /**
-     * Subset of registered native-anthropic-tool ids to expose. When
-     * `undefined` or empty, every registered tool is exposed. Use this to
-     * restrict a character to just `computer` without `bash` / `text_editor`,
-     * for example.
+     * Subset of registered native-anthropic-tool ids to expose. `undefined`
+     * exposes every registered tool, also one registered later; an empty list
+     * exposes none. The Computer Use plugin's own MCP tools are not in this
+     * registry and are not affected.
      */
     allowedToolIds?: string[]
     /**

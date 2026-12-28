@@ -499,16 +499,11 @@ async fn dispatch(
         #[cfg(not(target_os = "macos"))]
         let zh = false;
         let gctx = dispatcher::GateContext {
-            surface,
-            plugin_id: None,
             process_name: Some(facts.process_name.clone()),
             window_title: facts.window_title.clone(),
             target_url: facts.target_url.clone(),
-            click_x: None,
-            click_y: None,
-            force_tier: None,
             command_detail: Some(detail(&req.op, &facts, &req.scope, zh)?),
-            session_key: None,
+            ..dispatcher::GateContext::new(surface)
         };
         let gate = state.gate.clone();
         let policy = state.policy.clone();

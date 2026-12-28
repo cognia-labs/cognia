@@ -4,13 +4,10 @@
 //   - picture-in-picture visibility
 //   - screenshot down-scaling (on by default; 1280×800 WXGA)
 //   - screenshot dedup ("screen unchanged" text instead of duplicate frames)
-//   - clipboard-paste threshold for long `type` actions (0 disables)
 //   - how long a per-call consent prompt waits
 //
-// Reads and writes through the section's `AutomationSettingsProvider`, whose
-// queue serializes every save and re-reads the host first, so a toggle here
-// can never write back a stale `enabled` flag from before the status strip
-// resumed the engine.
+// Reads and writes through the section's `AutomationSettingsProvider`, sending
+// only the field that was changed.
 
 "use client"
 
@@ -24,7 +21,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
-import type { AutomationSettings } from "@/lib/automation/client"
+import type { AutomationSettingsPatch } from "@/lib/automation/client"
 import {
   MAX_CONSENT_TIMEOUT_MS,
   MIN_CONSENT_TIMEOUT_MS,
@@ -56,8 +53,7 @@ export function BehaviorCard() {
     )
   }
 
-  const save = (patch: (current: AutomationSettings) => Partial<AutomationSettings>) =>
-    void update((current) => ({ ...current, ...patch(current) }))
+  const save = (patch: AutomationSettingsPatch) => void update(patch)
 
   const scaling = settings.screenshotScaling
 
@@ -80,7 +76,7 @@ export function BehaviorCard() {
           <Switch
             id="behavior-hide-pip"
             checked={settings.alwaysHidePictureInPicture}
-            onCheckedChange={(v) => save(() => ({ alwaysHidePictureInPicture: Boolean(v) }))}
+            onCheckedChange={(v) => save({ alwaysHidePictureInPicture: Boolean(v) })}
           />
         </SettingsField>
 
@@ -92,7 +88,7 @@ export function BehaviorCard() {
           <Switch
             id="behavior-dedup"
             checked={settings.screenshotDedup}
-            onCheckedChange={(v) => save(() => ({ screenshotDedup: Boolean(v) }))}
+            onCheckedChange={(v) => save({ screenshotDedup: Boolean(v) })}
           />
         </SettingsField>
 
@@ -104,11 +100,7 @@ export function BehaviorCard() {
           <Switch
             id="behavior-scaling"
             checked={scaling.enabled}
-            onCheckedChange={(v) =>
-              save((current) => ({
-                screenshotScaling: { ...current.screenshotScaling, enabled: Boolean(v) },
-              }))
-            }
+            onCheckedChange={(v) => save({ screenshotScaling: { enabled: Boolean(v) } })}
           />
         </SettingsField>
         {scaling.enabled && (
@@ -125,9 +117,7 @@ export function BehaviorCard() {
                 value={scaling.maxWidth}
                 onChange={(e) => {
                   const maxWidth = Math.min(3840, Math.max(320, Number(e.target.value) || 1280))
-                  save((current) => ({
-                    screenshotScaling: { ...current.screenshotScaling, maxWidth },
-                  }))
+                  save({ screenshotScaling: { maxWidth } })
                 }}
               />
             </div>
@@ -143,9 +133,7 @@ export function BehaviorCard() {
                 value={scaling.maxHeight}
                 onChange={(e) => {
                   const maxHeight = Math.min(2400, Math.max(240, Number(e.target.value) || 800))
-                  save((current) => ({
-                    screenshotScaling: { ...current.screenshotScaling, maxHeight },
-                  }))
+                  save({ screenshotScaling: { maxHeight } })
                 }}
               />
             </div>
@@ -160,25 +148,6 @@ export function BehaviorCard() {
         headingLevel={4}
         settingId="automation-input"
       >
-        <SettingsField
-          htmlFor="behavior-paste-threshold"
-          label={t("pasteThreshold.label")}
-          description={t("pasteThreshold.help")}
-        >
-          <Input
-            id="behavior-paste-threshold"
-            type="number"
-            min={0}
-            max={100000}
-            className="w-28"
-            value={settings.pasteThresholdChars}
-            onChange={(e) => {
-              const pasteThresholdChars = Math.max(0, Number(e.target.value) || 0)
-              save(() => ({ pasteThresholdChars }))
-            }}
-          />
-        </SettingsField>
-
         {/* Consent wait. Seconds in the UI, ms on the wire. The ceiling keeps
             the window inside the sidecar's plugin-tool budget so an answer
             never lands on a call that already timed out. */}
@@ -196,7 +165,7 @@ export function BehaviorCard() {
             value={Math.round(clampConsentTimeoutMs(settings.consentTimeoutMs) / 1000)}
             onChange={(e) => {
               const consentTimeoutMs = clampConsentTimeoutMs(Number(e.target.value) * 1000)
-              save(() => ({ consentTimeoutMs }))
+              save({ consentTimeoutMs })
             }}
           />
         </SettingsField>

@@ -10,7 +10,7 @@ describe("isCommandTool", () => {
   it("rejects non-shell tools", () => {
     expect(isCommandTool("Read")).toBe(false)
     expect(isCommandTool("Edit")).toBe(false)
-    expect(isCommandTool("desktop_click")).toBe(false)
+    expect(isCommandTool("desktop_perform_action")).toBe(false)
   })
 })
 

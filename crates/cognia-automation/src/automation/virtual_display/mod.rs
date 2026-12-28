@@ -13,7 +13,7 @@
 //! consistent coordinates), and restore the prior topology on exit.
 //!
 //! ```text
-//!   plugin computer action ──► VirtualDisplayController.arm()
+//!   call for a screen-off character ──► VirtualDisplayController.enter()
 //!                                      │ (dedicated thread)
 //!                                      ▼
 //!     acquire: snapshot topology ─► add virtual display ─► set primary
@@ -37,6 +37,7 @@
 pub mod controller;
 pub mod driver_macos;
 pub mod parsec_vdd;
+pub(crate) mod screen_use;
 pub mod topology;
 
 #[cfg(target_os = "windows")]
@@ -92,6 +93,8 @@ pub enum ReleaseReason {
     KillSwitch,
     /// The owning chat session closed.
     SessionClosed,
+    /// The run it was put up for has ended and a call needs the main screen.
+    MainScreenNeeded,
     /// App teardown.
     Shutdown,
     /// The virtual display driver stopped responding while active.
@@ -107,6 +110,7 @@ impl ReleaseReason {
             ReleaseReason::Idle => "idle timeout",
             ReleaseReason::KillSwitch => "kill switch",
             ReleaseReason::SessionClosed => "session closed",
+            ReleaseReason::MainScreenNeeded => "main screen needed",
             ReleaseReason::Shutdown => "shutdown",
             ReleaseReason::DriverLost => "driver lost",
             ReleaseReason::Manual => "manual",
@@ -250,6 +254,16 @@ pub fn probe_health() -> VirtualDisplayHealth {
     }
 }
 
+/// Whether capture and input go to a virtual display right now.
+pub(crate) fn display_is_up() -> bool {
+    #[cfg(target_os = "macos")]
+    return matches!(driver_macos::target(), Ok(Some(_)));
+    #[cfg(target_os = "windows")]
+    return driver_windows::is_up();
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    return false;
+}
+
 /// Build the platform-appropriate driver. Runs *on* the controller thread, so
 /// the returned `Box<dyn VddDriver>` may hold `!Send` OS handles. Falls back
 /// to [`NoopDriver`] (strict mode) when unsupported / not installed.
@@ -285,6 +299,10 @@ mod tests {
         assert_eq!(ReleaseReason::Idle.as_reason(), "idle timeout");
         assert_eq!(ReleaseReason::KillSwitch.as_reason(), "kill switch");
         assert_eq!(ReleaseReason::SessionClosed.as_reason(), "session closed");
+        assert_eq!(
+            ReleaseReason::MainScreenNeeded.as_reason(),
+            "main screen needed"
+        );
         assert_eq!(ReleaseReason::Shutdown.as_reason(), "shutdown");
         assert_eq!(ReleaseReason::DriverLost.as_reason(), "driver lost");
         assert_eq!(ReleaseReason::Manual.as_reason(), "manual");

@@ -51,6 +51,18 @@ describe("applyComputerUseTools — IM conversation authorization", () => {
     expect(result.attachedCount).toBe(1)
   })
 
+  it.each([
+    [undefined, 1],
+    [["anthropic.computer"], 1],
+    [["some.other"], 0],
+    // An empty choice is a choice: no native tool at all.
+    [[], 0],
+  ])("attaches what the character's tool choice %j leaves", (allowedToolIds, count) => {
+    const character = { ...baseChar, computerUseSettings: { allowedToolIds } }
+    const result = applyComputerUseTools({ character, opts: emptyOpts() })
+    expect(result.attachedCount).toBe(count)
+  })
+
   it("short-circuits for IM session without explicit per-conversation opt-in", () => {
     const result = applyComputerUseTools({
       character: baseChar,
@@ -206,6 +218,23 @@ describe("applyComputerUseTools — auto chatConsentMode (audit fix)", () => {
     // Whitelist means the Rust gate pre-approves silently; the chat
     // modal is the only prompt the operator can see, so don't suppress.
     expect(result.opts.suppressApprovalForTools).toBeUndefined()
+  })
+
+  it("auto asks once when the character itself demands consent for every call", () => {
+    // The call carries `forceTier`, so the overlay asks whatever the gate's
+    // settings say. A chat modal in front of it would be the second question.
+    for (const computerUseGateTier of ["whitelist", undefined] as const) {
+      const { opts } = applyComputerUseTools({
+        character: {
+          ...baseChar,
+          computerUseSettings: { chatConsentMode: "auto", requireConsent: true },
+        } as Character,
+        opts: emptyOpts(),
+        sessionId: "sess-auto-force",
+        computerUseGateTier,
+      })
+      expect(opts.suppressApprovalForTools).toContain("perform_action")
+    }
   })
 
   it("auto without a known computerUseGateTier degrades safely to always-ask", () => {

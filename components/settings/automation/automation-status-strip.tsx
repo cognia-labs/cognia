@@ -25,7 +25,7 @@ import {
 } from "@/hooks/automation/use-automation-host-status"
 import { cn } from "@/lib/utils"
 
-import { useAutomationSettings } from "./automation-settings-context"
+import { isHaltSettled, useAutomationSettings } from "./automation-settings-context"
 import type { AutomationPanelId } from "./nav-config"
 
 export type EngineState = "running" | "off" | "stopped"
@@ -49,15 +49,53 @@ export interface AutomationStatusStripProps {
 
 export function AutomationStatusStrip({ host, onNavigate }: AutomationStatusStripProps) {
   const t = useTranslations("automation.status")
-  const { settings, loading, saving, killSwitchEngaged, setEnabled, engageKillSwitch } =
-    useAutomationSettings()
+  const {
+    settings,
+    loadError,
+    saving,
+    killSwitchEngaged,
+    halt,
+    setEnabled,
+    engageKillSwitch,
+    refresh,
+  } = useAutomationSettings()
 
-  if (loading || !settings) {
+  // Stopping must not depend on being able to read the state first.
+  if (!settings && loadError) {
+    return (
+      <Surface
+        className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg border border-transparent bg-muted/60 px-3 py-2"
+        data-testid="automation-status-unreadable"
+      >
+        <p className="min-w-0 flex-1 text-sm text-pretty break-words text-destructive" role="alert">
+          {t("readFailed", { error: loadError })}
+        </p>
+        <div className="flex shrink-0 flex-wrap items-center gap-3">
+          <Button variant="outline" size="sm" onClick={() => void refresh()}>
+            {t("retry")}
+          </Button>
+          <EmergencyStopButton onStop={() => void engageKillSwitch()} />
+        </div>
+      </Surface>
+    )
+  }
+
+  if (!settings) {
     return <Skeleton className="h-12 w-full" data-testid="automation-status-loading" />
   }
 
   const engine = engineStateOf(settings.enabled, killSwitchEngaged)
   const missing = missingOsPermissions(host.permissions)
+  const stopping = halt !== null && !isHaltSettled(halt)
+  // Input, screen and recorder end one after the other. Say which are left,
+  // because "stopped" with a dark screen looks like a crash.
+  const pending = halt
+    ? [
+        !halt.inputSettled && t("halt.input"),
+        halt.displayActive && t("halt.display"),
+        halt.recording && t("halt.recording"),
+      ].filter((line): line is string => Boolean(line))
+    : []
 
   return (
     <Surface
@@ -72,7 +110,24 @@ export function AutomationStatusStrip({ host, onNavigate }: AutomationStatusStri
             <p className="text-sm font-medium" data-testid="automation-engine-state">
               {t(`engine.${engine}`)}
             </p>
-            <p className="text-xs text-pretty text-muted-foreground">{t(`engineHint.${engine}`)}</p>
+            {pending.length > 0 ? (
+              <p
+                className="text-xs text-pretty text-muted-foreground"
+                role="status"
+                data-testid="automation-halt-pending"
+              >
+                {pending.join(" ")}
+              </p>
+            ) : (
+              <p className="text-xs text-pretty text-muted-foreground">
+                {t(`engineHint.${engine}`)}
+              </p>
+            )}
+            {halt?.displayError ? (
+              <p className="text-xs text-pretty text-destructive" role="alert">
+                {t("halt.displayFailed", { error: halt.displayError })}
+              </p>
+            ) : null}
           </div>
         </div>
 
@@ -115,18 +170,29 @@ export function AutomationStatusStrip({ host, onNavigate }: AutomationStatusStri
             disabled={saving}
           />
         </div>
-        <Button
-          variant="destructive"
-          size="sm"
-          onClick={() => void engageKillSwitch()}
-          disabled={engine !== "running"}
-          title={t("killSwitchHint")}
-          data-testid="automation-kill-switch"
-        >
-          <OctagonXIcon aria-hidden className="size-4" />
-          {t("killSwitch")}
-        </Button>
+        <EmergencyStopButton
+          onStop={() => void engageKillSwitch()}
+          // Available for as long as there is something left to stop.
+          disabled={engine !== "running" && !stopping}
+        />
       </div>
     </Surface>
+  )
+}
+
+function EmergencyStopButton({ onStop, disabled }: { onStop: () => void; disabled?: boolean }) {
+  const t = useTranslations("automation.status")
+  return (
+    <Button
+      variant="destructive"
+      size="sm"
+      onClick={onStop}
+      disabled={disabled}
+      title={t("killSwitchHint")}
+      data-testid="automation-kill-switch"
+    >
+      <OctagonXIcon aria-hidden className="size-4" />
+      {t("killSwitch")}
+    </Button>
   )
 }

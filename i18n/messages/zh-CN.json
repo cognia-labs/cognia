@@ -6053,6 +6053,8 @@
       },
       "description": "自动化在这台机器上可以操作哪些目标。下面两个阶段同时生效，一次调用必须同时满足。",
       "hardBoundaryNote": "Cognia 自身、终端模拟器、macOS 认证窗口和浏览器安全页面始终被拒绝，这里的任何规则都无法放行。",
+      "loadFailed": "读取访问规则失败：{error}",
+      "notStored": "规则已经生效，但没有保存成功，重启 Cognia 后可能会丢失：{error}",
       "restrict": {
         "add": "添加一行",
         "allowedProcessNames": {
@@ -6086,6 +6088,7 @@
         "saveError": "无法保存策略：{error}",
         "title": "动作级策略"
       },
+      "retry": "重试",
       "saving": "保存中…",
       "stageAdmitDescription": "在「白名单」层级下生效。两个列表都为空时，任何目标都可准入；一旦有条目，目标只要命中其中任意一条即可准入。",
       "stageAdmitTitle": "第 1 阶段 · 准入",
@@ -6097,7 +6100,7 @@
       "clear": "清除日志",
       "clearConfirm": {
         "action": "清空日志",
-        "description": "将删除此设备上的全部自动化审计记录，且无法撤销。",
+        "description": "将删除此设备上的全部自动化记录，包括当前筛选没有显示的记录，且无法撤销。应用自己保留的近期调用列表会显示在已连接的手机上，它会保留到 Cognia 重启。",
         "title": "清空审计日志？"
       },
       "clearFailed": "清空审计日志失败",
@@ -6106,14 +6109,15 @@
         "command": "命令",
         "decision": "裁决",
         "duration": "耗时",
+        "result": "结果",
         "surface": "界面",
         "target": "目标",
         "time": "时间"
       },
       "countTotal": "共 {count} 条",
-      "description": "自动化调用记录，最新在前。",
+      "description": "此设备上记录的自动化调用，最新在前。“已放行”表示调用通过了检查，执行情况见“结果”。",
       "empty": "当前筛选条件下无审计记录。",
-      "exportCsv": "导出 CSV",
+      "exportCsv": "导出 CSV（{count, number} 条）",
       "filters": {
         "allDecisions": "全部裁决",
         "allSurfaces": "全部界面",
@@ -6128,7 +6132,20 @@
         "surfaceWorkflow": "工作流"
       },
       "loadFailed": "加载审计日志失败",
-      "loading": "正在加载审计日志……"
+      "loading": "正在加载审计日志……",
+      "outcomes": {
+        "failed": "失败",
+        "notSent": "未发出",
+        "sent": "已发出",
+        "uncertain": "可能已发出",
+        "verified": "已执行并确认"
+      },
+      "pages": {
+        "newer": "较新",
+        "older": "较早",
+        "range": "第 {from, number} 到 {to, number} 条，共 {total, number} 条"
+      },
+      "retry": "重试"
     },
     "backgroundWindow": {
       "absent": "不存在",
@@ -6233,7 +6250,7 @@
     },
     "behavior": {
       "consentTimeout": {
-        "help": "逐次确认弹窗在自动拒绝前等待多久。窗口越长，手机越有时间收到通知、解锁并作答。上限 115 秒，确保作答不会晚于工具调用本身的放弃时间。",
+        "help": "逐次确认弹窗在自动拒绝前等待多久。窗口越长，手机越有时间收到通知、解锁并作答。上限 115 秒，确保作答不会晚于工具调用本身的放弃时间。依赖屏幕具体位置的请求最多等待半分钟，因为之后画面可能已经变化。",
         "label": "确认等待时长（秒）"
       },
       "dedup": {
@@ -6241,12 +6258,8 @@
         "label": "跳过未变化的截图"
       },
       "description": "屏幕画面以什么形式交给模型。",
-      "inputDescription": "长文本如何输入，以及确认弹窗等待多久。",
-      "inputTitle": "输入与确认",
-      "pasteThreshold": {
-        "help": "超过该字符数的输入操作改走剪贴板粘贴，而不是逐键输入。0 表示禁用。",
-        "label": "粘贴阈值（字符数）"
-      },
+      "inputDescription": "确认弹窗等待多久。",
+      "inputTitle": "确认",
       "pictureInPicture": {
         "help": "阻止桌面自动化活动浮层显示在当前对话上方。",
         "label": "始终隐藏画中画"
@@ -6267,29 +6280,62 @@
         "close": "关闭",
         "reject": "拒绝"
       },
+      "answer": {
+        "failed": "你的选择没有送达，请求仍在等待。请重新选择。",
+        "sending": "正在发送你的选择…"
+      },
       "ariaLabel": "自动化操作确认",
       "commands": {
-        "auditSnapshot": "读取审计快照",
-        "capabilities": "读取能力清单",
+        "bind_window": "关联后台窗口",
         "capture_frontmost_window": "截取最前方的聊天窗口",
-        "click": "点击屏幕",
-        "cursorPosition": "读取光标位置",
-        "drag": "拖拽",
-        "find": "查找元素",
-        "getFocus": "读取焦点元素",
-        "holdKey": "长按按键",
-        "invokePattern": "调用自动化模式",
-        "keys": "发送按键",
-        "killSwitch": "触发紧急停止",
-        "mouseMove": "移动鼠标",
-        "pickAtPoint": "拾取指定坐标元素",
-        "readTree": "读取无障碍树",
+        "click": "在云桌面上点击",
+        "cursor_position": "读取光标位置",
+        "drag": "在云桌面上拖拽",
+        "expand_element": "读取控件的更多内容",
+        "get_app_state": "查看应用窗口",
+        "get_focus": "读取当前焦点控件",
+        "keys": "在云桌面上按键",
+        "list_apps": "列出正在运行的应用",
+        "list_windows": "列出应用的窗口",
+        "managed_desktop_clipboard_get": "读取云桌面的剪贴板",
+        "managed_desktop_clipboard_set": "设置云桌面的剪贴板",
+        "managed_desktop_files_read": "读取云桌面上的文件",
+        "managed_desktop_files_write": "写入云桌面上的文件",
+        "perform_action": "操作应用",
+        "perform_window_action": "操作后台窗口",
+        "pick_at_point": "读取指定位置的控件",
+        "query_elements": "查找应用中的控件",
+        "read_tree": "读取应用界面内容",
+        "read_window": "查看后台窗口",
+        "record_start": "录制你在桌面上的操作",
         "screenshot": "截屏",
-        "scroll": "滚动",
-        "settingsGet": "读取自动化设置",
-        "settingsSet": "写入自动化设置",
-        "type": "输入文本",
-        "windowOp": "窗口操作"
+        "scroll": "在云桌面上滚动",
+        "subscribe_events": "监听桌面事件",
+        "type": "在云桌面上输入文本",
+        "unbind_window": "取消关联后台窗口",
+        "unsubscribe": "停止监听桌面事件",
+        "wait_for_condition": "等待后台窗口变化",
+        "zoom": "截取屏幕局部"
+      },
+      "details": {
+        "app": "应用：",
+        "named": "{name}（{role}）",
+        "places": {
+          "here": "这台电脑",
+          "host": "已连接的电脑",
+          "sandbox": "沙盒桌面"
+        },
+        "point": "位置：",
+        "pointValue": "{x}，{y}",
+        "position": "同名控件共 {total, number} 个，这是第 {index, number} 个",
+        "preview": "请求发生时的画面",
+        "previewMissing": "这个请求没有可用的屏幕画面。",
+        "previewRedacted": "画面已隐藏：当前焦点在密码或凭据输入框上。",
+        "runsOn": "运行位置：",
+        "target": "目标：",
+        "unnamed": "没有名称的{role}",
+        "unnamedText": "{role}（不显示其中的内容）",
+        "within": "所在区域："
       },
       "fields": {
         "action": "操作：",
@@ -6301,6 +6347,32 @@
         "surface": "界面：",
         "window": "窗口："
       },
+      "hold": {
+        "message": "这是另一个请求，和刚才那个不同。",
+        "review": "查看这个请求"
+      },
+      "roles": {
+        "area": "区域",
+        "button": "按钮",
+        "cell": "单元格",
+        "checkbox": "复选框",
+        "comboBox": "下拉框",
+        "control": "控件",
+        "document": "文档",
+        "image": "图片",
+        "link": "链接",
+        "list": "列表",
+        "listItem": "列表项",
+        "menu": "菜单",
+        "menuItem": "菜单项",
+        "radio": "单选按钮",
+        "slider": "滑块",
+        "tab": "标签页",
+        "table": "表格",
+        "text": "文字",
+        "textField": "文本框",
+        "window": "窗口"
+      },
       "surfaces": {
         "chatCopilot": "聊天副驾",
         "computerUse": "桌面自动化",
@@ -6308,7 +6380,23 @@
         "plugin": "插件",
         "workflow": "工作流"
       },
-      "title": "自动化操作请求授权"
+      "title": "自动化操作请求授权",
+      "verbs": {
+        "click": "点击",
+        "doubleClick": "双击",
+        "drag": "拖动",
+        "focus": "移动键盘焦点",
+        "middleClick": "中键点击",
+        "pressKey": "按下按键",
+        "pressKeys": "按下 {keys}",
+        "rightClick": "右键点击",
+        "scroll": "滚动",
+        "secondaryAction": "执行控件自带的操作",
+        "secondaryActionNamed": "执行控件自带的操作“{action}”",
+        "selectText": "选择文本",
+        "setValue": "把内容替换为 {count, number} 个字符（不显示内容）",
+        "typeText": "输入 {count, number} 个字符（不显示内容）"
+      }
     },
     "diagnostics": {
       "backend": {
@@ -6347,6 +6435,8 @@
       }
     },
     "executionStop": {
+      "notSaved": "停止状态没有保存成功",
+      "notSavedHelp": "自动化现在已经停止，但重启 Cognia 后可能会重新开启。请在设置中再关闭一次，或在重启后检查。{error}",
       "stopped": "本机自动化已停止",
       "stoppedHelp": "不会启动新的本机操作，会话授权已清除。可从设置中重新启用自动化。",
       "stopping": "正在停止本机自动化",
@@ -6357,7 +6447,9 @@
       "engineEnabled": "自动化引擎已开启",
       "killSwitchEngaged": "已紧急停止，正在进行的调用已全部拒绝。",
       "killSwitchFailed": "紧急停止失败",
-      "saveFailed": "自动化设置保存失败"
+      "notSaved": "更改已经生效，但没有保存成功。重启 Cognia 后可能会丢失。",
+      "saveFailed": "自动化设置保存失败",
+      "stoppedMeanwhile": "在你开启自动化的同时，它又被停止了。请先确认原因，再重新开启。"
     },
     "header": {
       "description": "让 Agent 查看并操作这台电脑的屏幕、键盘和鼠标，并决定谁可以这样做、能做到什么程度。",
@@ -6388,6 +6480,7 @@
         "sourcePixels": "源像素",
         "windowId": "窗口 ID"
       },
+      "diffNotComparable": "最近两次捕获无法比较。其中一次不完整，或者窗口已经不同。",
       "elementDetails": "元素详情",
       "elementDetailsDescription": "查看 canonical handle、属性、展开结果与操作验证。",
       "emptyResult": "未返回任何元素。",
@@ -6446,7 +6539,17 @@
       "stateFailed": "捕获应用状态失败",
       "tree": "无障碍树",
       "treeSummary": "Revision {revision}：已投影 {count} / 已采集 {total} 个元素。",
-      "truncation": "树因 {reason} 截断：已物化 {materialized}，省略 {omitted}。",
+      "truncation": "当前显示 {materialized} 个元素，另有 {omitted} 个已读取但没有显示。",
+      "truncationReasons": {
+        "agentDesktopPartial": "agent-desktop 引擎报告这次捕获不完整，缺少的元素数量未知。",
+        "byteBudget": "窗口内容超过了一次捕获能读取的大小，缺少的元素数量未知。",
+        "depthLimit": "捕获在指定的深度停止，更深的元素没有读取。",
+        "nodeBudget": "窗口的元素超过了一次捕获能读取的数量，缺少的元素数量未知。",
+        "other": "这次捕获不完整（{reason}）。",
+        "readFailed": "应用没有返回窗口的一部分内容，缺少的元素数量未知。",
+        "textClipped": "有一段很长的文字只显示了开头。",
+        "timeBudget": "捕获时间已用完，缺少的元素数量未知。"
+      },
       "unavailable": "本机 {platform} 后端不支持应用会话。聊天或工作流自动化可以选择支持应用会话的远程桌面。",
       "unnamed": "（未命名）",
       "views": {
@@ -6595,12 +6698,19 @@
         "elementScroll": "元素滚动",
         "events": "事件",
         "inputSimulation": "输入模拟",
+        "linuxSession": "会话类型",
         "platform": "平台",
         "screenshot": "截屏",
         "uia": "UI 自动化",
-        "windowOp": "窗口控制"
+        "windowInfo": "窗口名称"
       },
       "capabilityProbeFailed": "读取平台能力失败。",
+      "linuxSession": {
+        "headless": "无显示器",
+        "wayland": "Wayland",
+        "x11": "X11",
+        "xwayland": "Wayland（仅 X11 应用）"
+      },
       "metrics": {
         "allow": "允许",
         "consent": "同意",
@@ -6765,6 +6875,7 @@
       "selectPreview": "显示预览：{target}",
       "show": "显示画中画",
       "streamTitle": "电脑操作实时预览",
+      "streamUnverified": "串流状态未知",
       "title": "桌面自动化",
       "viewLarger": "查看大图",
       "waiting": {
@@ -6793,7 +6904,7 @@
       "desktopOnly": "仅在桌面应用中可用",
       "desktopViewer": {
         "acquiring": "正在接管…",
-        "agentDormant": "任务与 agent 控制保持 dormant，直到交接功能完成。",
+        "agentDormant": "Agent 不能使用这个桌面，因为它的配置里没有开启 Agent 控制。",
         "cadence": "此视图可见时，桌面截图约每秒刷新一次。",
         "clipboardFailed": "剪贴板传输失败，请检查资格验证和控制权限。",
         "clipboardGet": "读取桌面剪贴板",
@@ -6810,11 +6921,13 @@
           "capture": "无法获取桌面画面，控制权已释放。",
           "captureStreaming": "辅助截图暂时无法刷新。串流控制将在现有控制权有效期间继续。",
           "control": "无法获取或续期控制权，请重新接管。",
+          "delayed": "桌面画面晚到了好几秒，不能用来控制。请检查与 Host 的连接，或者刷新画面。",
           "input": "无法确认输入是否成功，控制权已释放；请检查画面后再重试。",
+          "open": "无法打开这个桌面。请点击“刷新画面”重试。",
           "release": "无法确认控制权是否已释放；控制权将在 15 秒内自动过期。",
           "session": "账户或 Host 连接已变化。请关闭并重新打开桌面以继续查看，准备好后再明确接管。"
         },
-        "inputSkipped": "上一帧正在刷新，该次输入未发送。请稍候重试，或使用下方文本框一次发送多字。",
+        "inputSkipped": "画面正在变化，这次输入没有发送。请看清画面后重试，较长的文字可以用下方文本框一次发送。",
         "keys": {
           "alt": "Alt",
           "barLabel": "特殊按键",
@@ -6832,6 +6945,7 @@
         },
         "loading": "正在连接桌面…",
         "mobileObservation": "此查看器仅支持观察。",
+        "notConnected": "尚未连接到桌面。",
         "operationsDormant": "此配置在此 Host 上通过桌面发布配方 8 的验证后，即可使用文件、剪贴板和 Shell。",
         "otherController": "其他用户正在控制",
         "qualificationRequired": "云桌面查看与控制需要另行授权并通过 GUI smoke 验证。",
@@ -6851,6 +6965,7 @@
         "takeControl": "接管控制",
         "textLabel": "发送到沙箱的文字",
         "textPlaceholder": "在此输入或粘贴文字，支持中文输入法。",
+        "textTooLong": "这段文字有 {size, number} 字节，一次最多发送 {max, number} 字节，请分几次发送。",
         "title": "桌面",
         "touch": {
           "direct": "触摸",
@@ -6858,6 +6973,10 @@
           "switchToDirect": "当前为触控板模式，切换为直接触摸",
           "switchToTrackpad": "当前为直接触摸模式，切换为触控板",
           "trackpad": "触控板"
+        },
+        "typing": {
+          "held": "为避免输入到错误的位置，已暂停键盘输入。请点击要输入的位置，或者在当前光标处继续。",
+          "resume": "继续输入"
         },
         "unavailable": "在桌面应用中启动此沙箱后即可查看画面。"
       },
@@ -6959,7 +7078,7 @@
         "label": "后端版本"
       },
       "enabledHint": "在角色的 Computer Use 设置中按角色开启（熄屏模式）。",
-      "howItWorks": "熄屏模式创建一个虚拟显示器供截图和输入使用。闲置 5 分钟、触发紧急停止、会话关闭或应用退出时释放。",
+      "howItWorks": "熄屏模式会创建一个虚拟显示器供截图和输入使用，并把要操作的应用移过去。闲置 5 分钟、触发紧急停止、删除对话、退出应用，或任务结束后有其他任务要用主屏幕时，虚拟显示器会关闭。",
       "ipcError": {
         "label": "错误"
       },
@@ -7024,10 +7143,18 @@
         "stopped": "所有调用都会被拒绝。重新开启引擎即可恢复。"
       },
       "engineToggle": "引擎",
+      "halt": {
+        "display": "屏幕仍处于熄屏模式。",
+        "displayFailed": "屏幕没有恢复成功：{error}",
+        "input": "已经开始的输入还在收尾。",
+        "recording": "录制还在结束中。"
+      },
       "killSwitch": "紧急停止",
       "killSwitchHint": "立即拒绝所有正在进行和之后的自动化调用，直到你重新开启引擎。",
       "permissionsMissing": "缺少 {count} 项系统权限",
-      "permissionsReady": "系统权限已就绪"
+      "permissionsReady": "系统权限已就绪",
+      "readFailed": "无法读取自动化是否开启：{error}",
+      "retry": "重试"
     },
     "unavailable": {
       "description": "控制屏幕、键盘和鼠标是被操作那台机器本身的能力，因此引擎只在那台机器上的 Cognia 桌面端里运行。请到那台机器的「设置 → 自动化」查看或修改这些设置。",
@@ -7712,8 +7839,13 @@
       "renamed": "流程已重命名",
       "replay": "回放",
       "replayFailed": "第 {index} 步失败：{error}",
+      "replayFirst": "请先停止回放",
       "replayNothing": "该流程没有可重放的操作",
+      "replayStopped": "回放已停止，第 {index} 步没有执行。",
       "replaySucceeded": "已回放 {count} 步",
+      "replayUnconfirmed": "第 {index} 步已经发出，但结果未知。再次回放前，请先查看页面。",
+      "replayUnsupported": "这个浏览器不支持回放录制的流程",
+      "replayWaiting": "第 {index} 步执行后，页面在等待回答，回放到此结束。请在页面上处理对话框。",
       "replaying": "回放中…",
       "save": "保存流程",
       "saved": "流程已保存",
@@ -7743,7 +7875,8 @@
       },
       "stop": "停止",
       "stopReplay": "停止回放",
-      "title": "录制操作"
+      "title": "录制操作",
+      "unsupported": "这个浏览器不支持录制操作。已保存的流程仍可查看和导出。"
     },
     "remote": {
       "approval": {
@@ -11236,6 +11369,12 @@
         "frameAlt": "{tool} 画面",
         "matches": "{count} 处匹配",
         "nodes": "{count} 个节点",
+        "outcome": {
+          "notSent": "未发出",
+          "sent": "已发出",
+          "uncertain": "可能已发出",
+          "verified": "已执行并确认"
+        },
         "region": "区域（{x}, {y}）{width}×{height}",
         "screenUnchanged": "画面与上一修订版本相比没有变化。"
       },
@@ -33580,14 +33719,13 @@
         "biometricDescription": "允许后，已连接的桌面将执行此操作。",
         "biometricReason": "批准桌面的 computer-use 操作",
         "biometricTitle": "确认远程操作",
-        "sheetDescription": "已连接的桌面请求执行一个操作。请确认后选择允许或拒绝。",
-        "thumbnailAlt": "请求发生时的桌面画面",
-        "thumbnailRedacted": "画面已隐藏：桌面端当前聚焦在密码或凭据输入框上。"
+        "sheetDescription": "已连接的桌面请求执行一个操作。请确认后选择允许或拒绝。"
       },
       "host": {
         "countsAllow": "放行",
         "countsConsent": "询问",
         "countsDeny": "拒绝",
+        "countsScope": "最近 {count, number} 次调用",
         "countsTotal": "决策",
         "description": "已连接桌面端此刻在做什么，以及如何叫停。",
         "engineOff": "引擎已关闭",
@@ -33595,12 +33733,12 @@
         "halt": "停止全部自动化",
         "haltConfirm": "停止主机上的所有自动化调用？进行中的调用会被拒绝，已记住的授权也会清空。",
         "haltDone": "已在主机上停止自动化。",
-        "haltFailed": "无法停止自动化",
         "haltForbidden": "此设备可以查看主机，但没有控制权限。请在主机上授予远程控制后，才能从这里停止自动化。",
+        "haltNotDone": "自动化没有停止：{error}",
         "halted": "已急停",
+        "historyFailed": "主机没有返回最近的决策。停止功能不受影响。",
         "loading": "正在读取主机…",
         "pairAction": "配对桌面端",
-        "readFailed": "无法读取主机的自动化状态",
         "recentEmpty": "主机还没有对任何自动化调用做出决策。",
         "recentTitle": "最近的决策",
         "refresh": "刷新",
@@ -48153,6 +48291,7 @@
       "consoleUrlInsecure": "位于互联网的控制台必须使用 HTTPS。",
       "consoleUrlInvalid": "这不是控制台打开机器的链接。请复制控制台中该机器页面的地址。",
       "controlBusy": "其他会话正在控制。",
+      "controlExpired": "你对这个桌面的控制已经结束。准备好后可以重新接管。",
       "credentialInvalid": "密码长度须为 1–256 个字符。",
       "credentialMissing": "该连接没有保存密码。请编辑并输入密码。",
       "credentialRequired": "服务器要求密码。请编辑连接并输入密码。",
@@ -48162,6 +48301,7 @@
       "endpointInvalid": "请输入有效的主机名或 IP 地址和端口。",
       "endpointUnconfirmed": "保存前请确认地址。",
       "forbidden": "此设备无权在主机上执行该操作。所有者可在“设备”中授予权限。",
+      "frameInvalid": "桌面传来的画面无法读取。",
       "handshakeTimeout": "服务器未及时完成握手。",
       "hostConsentRequired": "主机正在等待批准。请在主机上批准代码 {detail}，然后重试。",
       "hostOutdated": "此主机的版本不支持远程桌面中转，请更新主机。",
@@ -48176,6 +48316,9 @@
       "launchUriInvalid": "Host 返回了 Cognia 不会打开的 RustDesk 链接。",
       "launcherUnknown": "此提供方要求的应用 Cognia 无法启动。",
       "leaseLost": "控制权已被其他会话取得。",
+      "nativeBusy": "桌面正在处理另一个操作，请稍后重试。",
+      "nativeTimeout": "桌面没有及时传来画面。",
+      "nativeUnavailable": "暂时无法获取桌面画面，请确认桌面正在运行。",
       "pageTokenInvalid": "无法继续加载列表，请重新加载。",
       "protocolInvalid": "服务器发送的不是 VNC 数据。",
       "protocolUnsupported": "服务器使用的 VNC 版本 Cognia 不支持。{detail}",
@@ -48207,6 +48350,7 @@
       "viewerRequiresWebview": "只有内置提供方可以在应用内渲染查看器；该提供方必须使用沙箱视图。"
     },
     "native": {
+      "cancel": "取消",
       "close": "关闭桌面",
       "docker": "Docker 沙箱",
       "e2b": "E2B 托管桌面",
@@ -48238,9 +48382,11 @@
       "open": "打开桌面",
       "readOnly": "由所属服务管理",
       "release": "释放控制",
+      "retry": "重试",
       "screen": "原生桌面屏幕",
       "selkies": "Selkies（仅限本机桌面）",
       "takeControl": "接管控制",
+      "takingControl": "正在接管，等待第一帧画面…",
       "title": "原生桌面",
       "touch": {
         "direct": "触摸",
@@ -48248,6 +48394,11 @@
         "switchToDirect": "当前为触控板模式，切换为直接触摸",
         "switchToTrackpad": "当前为直接触摸模式，切换为触控板",
         "trackpad": "触控板"
+      },
+      "typing": {
+        "dropped": "有 {count} 次按键或文字没有发送。",
+        "held": "为避免输入到错误的位置，已暂停键盘输入。请点击要输入的位置，或者在当前光标处继续。",
+        "resume": "继续输入"
       }
     },
     "section": {
@@ -50998,9 +51149,11 @@
         "inputs": "输入（JSON）",
         "inputsHelp": "作为触发负载传给本次运行，并按工作流输入 schema 校验。",
         "noWorkflows": "未找到工作流——请先在工作流编辑器中创建。",
+        "notPublished": "这个工作流还没有在本机发布到 {environment} 环境，发布之前每次运行都会被拒绝。",
+        "pinnedElsewhere": "这个工作流设置为在另一台 Host 上运行，本机的任务无法运行它。请在那台 Host 上创建任务，或给工作流添加自己的定时触发器。",
         "retryHint": "重试会把整个工作流再运行一遍，步骤已经发送或写入的内容也会重复。不在这里填写次数，工作流任务就不会重试。",
         "triggerId": "触发节点 ID",
-        "triggerIdHelp": "通过该 cron 触发节点进入，而不是手动触发。",
+        "triggerIdHelp": "通过该 cron 触发节点进入，而不是手动触发。暂停该触发节点不会暂停这个任务。",
         "triggerIdPlaceholder": "可选",
         "unknownWorkflowHint": "该 ID 不在本地工作流列表中；它必须存在于运行该任务的宿主上。",
         "workflowId": "工作流",
@@ -55424,9 +55577,12 @@
         },
         "computerUseSubSettings": {
           "allowedToolIds": {
-            "description": "限制该角色可使用的已注册原生 Anthropic 工具。全部取消勾选 = 不限制。",
+            "all": "全部可用，包括以后注册的工具。",
+            "description": "该角色可以使用哪些由插件注册的原生 Anthropic 工具。Computer Use 插件自带的工具不在此列，始终可用。",
             "empty": "尚未注册任何原生 Anthropic 工具 —— 安装 Computer Use 插件即可暴露 computer / bash / text_editor。",
-            "label": "允许的原生工具"
+            "label": "允许的原生工具",
+            "none": "全部不可用。",
+            "some": "已选 {chosen}/{total}，以后注册的工具默认不可用。"
           },
           "chatConsentMode": {
             "description": "对话内 canUseTool 弹窗的行为。与 Rust 网关相互独立，两端都可能弹。",
@@ -55442,8 +55598,11 @@
             "label": "每次调用前都征求同意"
           },
           "screenOffMode": {
-            "description": "在显示器关闭或休眠（会话需保持解锁）时，通过捆绑的虚拟显示器路由截图，让 Computer Use 持续可用。需要先在「设置 → 自动化」中安装虚拟显示器驱动。默认关闭。",
-            "label": "熄屏模式（Windows）"
+            "description": "在专用的虚拟显示器上查看和操作，这样显示器关闭或休眠时也能继续工作，会话需保持解锁。虚拟显示器不可用时，桌面操作会直接失败，不会改到主屏幕上执行。它工作期间，其他桌面任务需要等待。不适用于沙箱。",
+            "label": "熄屏模式",
+            "notReady": "这台电脑上还不能用：{reason}",
+            "setUpFirst": "这台电脑还没有安装虚拟显示器。请到「设置 → UI 自动化 → 模型行为」安装。",
+            "unsupported": "这台电脑没有可用的虚拟显示器，该角色的桌面操作会在这里失败。"
           }
         },
         "computerUseTarget": {
@@ -62488,7 +62647,7 @@
       "authorizing": "等待 Host 授权…",
       "closeDesktop": "关闭桌面",
       "configForm": {
-        "agentControlDormant": "对话中的 Agent 暂时还无法使用托管桌面；此开关目前只记录授权。",
+        "agentControlHint": "开启后，你可以在本机的对话中选择这些桌面，让 Agent 用它们执行电脑操作。",
         "cancel": "取消",
         "confirmationHint": "保存即表示以当前时间确认账户计划和费率。每次确认最多有效 30 天，过期后需重新确认才能创建桌面。",
         "copyKey": "复制密钥",
@@ -70020,8 +70179,9 @@
         "toolbarButton": "录制技能"
       },
       "generate": {
-        "blockedByVariables": "仍有 {count} 个变量待确认，确认后才能生成技能。",
-        "blockedByVariablesHint": "打开审阅步骤，逐个确认或排除。",
+        "blocked": "时间线中还有内容需要处理，处理后才能据此撰写技能。",
+        "confirmToolsFirst": "请先确认工具。",
+        "continue": "继续",
         "failed": "技能生成失败。",
         "manualFallback": "改为根据时间线撰写",
         "manualFallbackHint": "完全不经过模型，直接用你审阅过的步骤生成一份完整技能。",
@@ -70053,6 +70213,7 @@
       "generating": "正在生成技能…",
       "interrupt": {
         "discard": "丢弃",
+        "nothingCaptured": "中断前还没有捕获到任何内容。",
         "reason": {
           "appShutdown": "录制过程中 Cognia 退出了。",
           "killSwitch": "自动化被紧急停止。",
@@ -70063,7 +70224,8 @@
           "userInterrupt": "你停止了录制。"
         },
         "recoverable": "此前捕获的内容都已保留。",
-        "retry": "从中断处继续",
+        "review": "审阅已捕获的内容",
+        "startOver": "重新开始",
         "title": "录制已中断"
       },
       "openAria": "技能录制器",
@@ -70079,7 +70241,9 @@
           "platformUnsupported": "录制仅支持 macOS 与 Windows。",
           "pluginDisabled": "技能录制器插件已关闭。",
           "pluginNotInstalled": "未安装技能录制器插件。",
+          "preflightFailed": "录制器未能完成对本机的检查。",
           "screenRecordingMissing": "请授予「屏幕录制」权限，录制器才能截图。",
+          "startFailed": "录制未能开始。",
           "storageExhausted": "没有空间再录制了。请先删除旧的录制。",
           "uiAutomationUnavailable": "UI Automation 不可用，无法描述操作步骤。",
           "unknown": "本机上有条件不满足，暂时无法录制。"
@@ -70092,6 +70256,7 @@
       },
       "recording": {
         "collapse": "收起控制条",
+        "controlFailed": "操作没有生效。录制器可能还在保存最后几步。",
         "elapsed": "已录 {time}",
         "expand": "展开控制条",
         "finish": "完成",
@@ -70099,33 +70264,44 @@
         "hideSheetHint": "录制会继续。用悬浮控制条来停止。",
         "ignored": "有 {count} 个操作在录制范围之外，已忽略",
         "lastStep": "最近：{description}",
-        "limitWarning": "{kind} 已达到上限的 {percent}%。",
+        "limitWarning": "{kind, select, duration {录制时长} steps {步骤数量} bundleBytes {本次录制占用的空间} other {全部录制占用的空间}}已达到上限的 {percent}%。",
         "live": "录制中——已捕获 {count} 步",
         "moveController": "移动控制条",
         "pause": "暂停",
         "paused": "已暂停——已捕获 {count} 步",
         "resume": "继续",
         "scope": "正在录制 {scope}",
-        "shortcuts": "暂停 {pause} · 撤销 {undo} · 完成 {finish}",
+        "stopping": "正在保存最后几步…",
         "undo": "撤销上一步"
       },
       "recovery": {
+        "confirmBody": "其中的步骤和截图会从本机移除，无法恢复。",
+        "confirmTitle": "删除这段录制？",
+        "cutOff": "Cognia 退出时有 {count} 段录制被中断，已捕获的内容仍然保留。",
+        "deleteFailed": "这段录制没有完全删除。它仍在列表中，可以再试一次。",
         "discard": "删除",
-        "foundBody": "中断前已捕获 {count} 步。",
-        "foundTitle": "有一段未完成的录制",
+        "foundBody": "{count} 步",
+        "foundTitle": "未完成的录制",
+        "hasDraft": "已有草稿",
+        "openFailed": "无法打开这段录制。",
+        "openRecorder": "打开录制器",
         "resume": "去审阅"
       },
       "redacted": "发送给模型前，敏感文本已被脱敏处理。",
       "review": {
-        "blockedByVariables": "{count} 个未确认变量",
+        "action": {
+          "click": "{held, select, no {} other {{held} + }}{gesture, select, double {双击} right {右键点击} middle {中键点击} drag {拖动} other {点击}}",
+          "submit": "然后按{key, select, enter {回车键} other { Tab 键}}"
+        },
+        "blocked": "还有 {count} 处需要处理",
         "blockers": {
           "noIncludedSteps": "至少保留一个步骤。",
-          "sensitiveVariableHasValue": "「{name}」标为机密，但仍带着具体值。",
-          "stepNeedsIntent": "第 {seq} 步需要补充说明。",
-          "unconfirmedVariable": "请确定「{name}」应该是什么。"
+          "stepNeedsIntent": "第 {position} 步需要补充说明。",
+          "unconfirmedVariable": "{name, select, none {请为第 {position} 步的输入项命名。} other {请确定第 {position} 步输入的「{name}」应该是什么。}}"
         },
         "continue": "继续",
         "description": "排除不该进入技能的步骤，并补充录制器无法识别的内容。",
+        "display": "显示器：{display}",
         "emptyHint": "重新录制，或手动添加步骤。",
         "emptyTitle": "没有捕获到任何内容",
         "exclude": "排除",
@@ -70144,6 +70320,7 @@
         "moveUp": "上移",
         "needsIntent": "需要补充说明",
         "needsIntentHint": "这里没有读到可用的标签，Agent 将无从下手。",
+        "place": "位于 {place}",
         "reorderAria": "调整第 {seq} 步的顺序",
         "restore": "恢复",
         "screenshotCapReached": "只会附上前 {max} 张截图。",
@@ -70180,7 +70357,9 @@
         "failed": "技能保存失败。没有写入任何内容，可以重试。",
         "run": "保存技能",
         "saved": "已保存「{name}」",
+        "savedWithSkipped": "已保存「{name}」，有 {count} 张截图未附上。请检查所选截图和附件数量上限。",
         "saving": "正在保存…",
+        "screenshotAlt": "第 {step} 步截图",
         "title": "保存并试用",
         "trial": {
           "description": "会新建一个只启用这一个技能的对话，结果不会被其它技能干扰。",
@@ -70205,19 +70384,21 @@
         "scope": "录制范围",
         "scopeApplication": "某个应用",
         "scopeDesktop": "整个桌面",
-        "scopeDesktopHint": "会记录跨应用的操作。Cognia 自身的录制窗口始终排除在外。",
+        "scopeDesktopHint": "会记录跨应用的操作。Cognia 自己的窗口始终不会被录制。",
         "scopeHint": "范围之外的操作会被忽略——不截图、不记录元素，只留一个计数。",
         "scopeWindow": "单个窗口",
         "start": "开始录制",
         "storage": "录制已占用 {used}，上限 {limit}",
         "targetApplication": "要录制的应用",
+        "targetApplicationHint": "会录制该应用的所有窗口。",
         "targetEmpty": "没有可录制的窗口。",
         "targetFailed": "无法列出已打开的窗口。请刷新后重试。",
         "targetLoading": "正在查找已打开的窗口…",
         "targetMinimized": "已最小化",
         "targetRefresh": "刷新",
         "targetRequired": "请选择要录制的目标。",
-        "targetWindow": "要录制的窗口"
+        "targetWindow": "要录制的窗口",
+        "targetWindowHint": "只录制这个窗口，它弹出的对话框也算在内。"
       },
       "srStatus": "录制阶段 {stage}，第 {current} 步，共 {total} 步。",
       "stages": {
@@ -70239,25 +70420,30 @@
       },
       "stop": "停止并生成",
       "template": {
-        "click": "点击「{target}」。",
+        "click": "{held, select, no {} other {按住 {held} 并}}{gesture, select, double {双击} right {右键点击} middle {中键点击} drag {拖动} other {点击}}「{target}」。",
         "defaultDescription": "用技能录制器捕获的一段流程。",
         "defaultName": "录制的技能",
+        "inPlace": "在「{place}」中：{step}",
         "inputs": "输入项",
         "keys": "按下 {chord}。",
         "noInputs": "该技能不需要输入项。",
         "noVerify": "确认流程按预期完成。",
         "scrollDown": "向下滚动。",
         "scrollUp": "向上滚动。",
-        "secret": "为「{target}」输入机密内容。",
+        "secret": "为「{target}」输入机密内容{submit, select, enter {，然后按回车键} tab {，然后按 Tab 键} other {}}。",
         "secretSuffix": "运行时提供；不会被记录",
         "steps": "步骤",
-        "type": "在「{target}」中输入 {value}。",
+        "type": "{into, select, no {} other {在「{into}」中}}输入 {value}{submit, select, enter {，然后按回车键} tab {，然后按 Tab 键} other {}}。",
         "unnamedStep": "继续执行流程中的下一步。",
         "verify": "验证",
         "whenToUse": "何时使用",
-        "whenToUseBody": "当你需要重复在 {scope} 上录制的这段流程时使用。"
+        "whenToUseBody": "{scope, select, none {当你需要重复这段录制的流程时使用。} other {当你需要重复在 {scope} 上录制的这段流程时使用。}}"
       },
       "title": "录制技能",
+      "unsaved": {
+        "closeAnyway": "放弃修改并关闭",
+        "title": "最近的修改没有保存成功。"
+      },
       "versions": {
         "bundleMissing": "本机已无此录制",
         "bundleSize": "占用 {size}",
@@ -70279,7 +70465,6 @@
         "saveAsNew": "另存为新技能",
         "status": {
           "captured": "已捕获",
-          "discarded": "已丢弃",
           "drafting": "草稿",
           "interrupted": "已中断",
           "recording": "录制中",
@@ -77529,16 +77714,15 @@
           "placeholder": "Asia/Shanghai"
         }
       },
-      "desktopClick": {
-        "button": {
-          "label": "按钮"
+      "desktopAction": {
+        "hint": {
+          "expandElement": "需要 handle，取自“获取应用状态”或“查询应用元素”返回的节点。返回 nodes 和 continuationToken，把它传回来可以读取下一页。",
+          "getAppState": "需要 locator，例如 '{ \"kind\": \"displayName\", \"displayName\": \"备忘录\" }'。返回 sessionId、lineageId、revision、turnToken、tree.nodes 中的元素和截图。后面的步骤都要引用它们，所以每次操作前都要重新读取一次应用。",
+          "listApps": "不需要参数。apps 中的每一项都可以作为“获取应用状态”的 locator，例如 '{ \"kind\": \"displayName\", \"displayName\": \"备忘录\" }'。",
+          "performAction": "需要 request，包含 turnToken（取自“获取应用状态”，只能用一次）、target、action 和 strategy，例如 '{ \"target\": { \"kind\": \"element\", \"handle\": \"…\" }, \"action\": { \"kind\": \"click\" }, \"strategy\": \"auto\" }'。操作被拒绝、没有发出或不确定是否发出时，这个步骤会失败，也不会自动重复。可以在“出错时”中选择错误分支来处理。步骤成功只表示输入已经发出，结果需要重新读取应用来确认。",
+          "queryElements": "需要“获取应用状态”步骤的 sessionId、lineageId 和 revision，例如 '{{ $node[''id''].revision }}'，以及 locator，例如 '{ \"nameContains\": \"保存\" }'。返回节点中的 handle 就是“执行应用操作”的目标。"
         },
-        "clickCount": {
-          "label": "点击次数"
-        },
-        "selector": {
-          "hint": "目标元素的 UIA 选择器，必填。"
-        }
+        "unavailable": "这台电脑无法读取或操作应用窗口，因此运行这个工作流会被拒绝。请选择沙箱桌面，或在 Windows、macOS 上运行。"
       },
       "desktopEventTrigger": {
         "cooldownMs": {
@@ -77557,151 +77741,24 @@
           }
         },
         "scope": {
-          "hint": "可选的 UIA 元素引用。事件将限定在该元素及其后代范围内。",
-          "label": "UIA 元素作用域",
-          "placeholder": "粘贴元素引用"
-        }
-      },
-      "desktopFindElement": {
-        "selector": {
-          "hint": "UIA 选择器，必填 — 节点会返回元素的边界与句柄供下游节点使用。"
-        }
-      },
-      "desktopInvokePattern": {
-        "pattern": {
-          "label": "模式",
-          "options": {
-            "expandCollapse": "展开/折叠",
-            "invoke": "调用",
-            "rangeValue": "范围值",
-            "scrollItem": "滚动到项目",
-            "selectionItem": "选择项",
-            "text": "文本",
-            "toggle": "切换",
-            "transform": "变换",
-            "value": "值",
-            "window": "窗口"
-          }
+          "cancel": "取消",
+          "cannotKeep": "这个控件没有可供再次查找的特征。请指向更大的部分，例如它所在的窗口。",
+          "clear": "改为监听整个桌面",
+          "counting": "请把鼠标移到控件上，{seconds} 秒后读取…",
+          "desktopApp": "请在运行此工作流的电脑上，用桌面应用选择控件。",
+          "failed": "无法读取该控件：{error}",
+          "hint": "可选。只有该控件及其内部的事件会启动工作流。",
+          "label": "监听的控件",
+          "notStored": "已保存的控件无法再次找到，请重新拾取。",
+          "pick": "拾取控件",
+          "pickAgain": "重新拾取",
+          "unnamed": "未命名的控件",
+          "whole": "整个桌面"
         },
-        "selector": {
-          "hint": "支持所选模式的元素的 UIA 选择器。"
-        },
-        "value": {
-          "hint": "`Value` / `RangeValue` 必填；其余模式可选。",
-          "label": "值"
-        }
-      },
-      "desktopKeys": {
-        "chord": {
-          "hint": "修饰键之间用「+」分隔，例如 `ctrl+shift+t`。组合键会派发到焦点窗口。",
-          "label": "组合键",
-          "placeholder": "ctrl+shift+p"
-        }
-      },
-      "desktopLaunchApp": {
-        "action": {
-          "focus": "聚焦已有窗口",
-          "label": "操作",
-          "launch": "启动"
-        },
-        "app": {
-          "hint": "可执行文件路径或应用名称。聚焦按进程名匹配。",
-          "label": "应用程序",
-          "placeholder": "notepad.exe"
-        }
-      },
-      "desktopPaste": {
-        "text": {
-          "hint": "通过剪贴板粘贴（之后会恢复原剪贴板内容）。长文本远快于逐字输入。",
-          "label": "文本",
-          "placeholder": "要粘贴到焦点元素的文本"
-        }
-      },
-      "desktopReadTree": {
-        "maxDepth": {
-          "hint": "遍历多少层。值越大越慢；默认值能让典型桌面在 1 秒内响应。",
-          "label": "最大深度"
-        },
-        "selector": {
-          "hint": "可选。设置后控件树以匹配元素为根；否则从前台窗口开始。"
-        }
-      },
-      "desktopScreenshot": {
-        "format": {
-          "label": "格式"
-        },
-        "fullScreen": {
-          "label": "全屏"
-        },
-        "outputPath": {
-          "hint": "可选。设置后会同时把截图写入磁盘的此路径。",
-          "label": "输出路径",
-          "placeholder": "C:/temp/cap.png"
-        },
-        "selector": {
-          "hint": "可选。设置后会截取到元素边界；否则截取整个窗口（开启 fullScreen 时截取整个屏幕）。"
-        }
-      },
-      "desktopShared": {
-        "retries": {
-          "label": "重试次数"
-        },
-        "selector": {
-          "defaultHint": "UIA 选择器（role / name / automationId）。留空时作用于前台窗口。",
-          "defaultPlaceholder": "role=\"Button\" name~=\"Submit\"",
-          "label": "选择器"
-        },
-        "timeout": {
-          "label": "超时（毫秒）"
-        }
-      },
-      "desktopType": {
-        "delayMs": {
-          "hint": "按键之间的小延迟，适用于在快速输入时会漏键的应用。",
-          "label": "按键间延迟（毫秒）"
-        },
-        "selector": {
-          "hint": "目标输入框的 UIA 选择器。可选 — 默认作用于焦点元素。"
-        },
-        "text": {
-          "label": "文本",
-          "placeholder": "Hello, world!"
-        }
-      },
-      "desktopWait": {
-        "eventKind": {
-          "hint": "什么状态变化结束等待。",
-          "label": "事件",
-          "options": {
-            "elementHidden": "元素隐藏",
-            "elementVisible": "元素可见",
-            "propertyChanged": "属性变化",
-            "windowReady": "窗口就绪"
-          }
-        },
-        "selector": {
-          "hint": "要等待的元素 / 模式的 UIA 选择器。"
-        }
-      },
-      "desktopWindowClose": {
-        "selector": {
-          "hint": "UIA 窗口选择器。留空时关闭前台窗口。"
-        }
-      },
-      "desktopWindowFocus": {
-        "selector": {
-          "hint": "UIA 窗口选择器（例如 `name~='记事本'`）。留空时使用前台窗口。"
-        }
-      },
-      "desktopWindowResize": {
-        "height": {
-          "label": "高度（像素）"
-        },
-        "selector": {
-          "hint": "UIA 窗口选择器。留空时回退到前台窗口。"
-        },
-        "width": {
-          "label": "宽度（像素）"
+        "status": {
+          "failed": "本机没有监听这些事件：{error}",
+          "listening": "本机正在监听已发布版本的事件。",
+          "notListening": "尚未开始监听。工作流已发布、触发器没有暂停并且桌面应用打开时才会监听。"
         }
       },
       "editor": {
@@ -80938,23 +80995,23 @@
         },
         "desktop": {
           "expandElement": {
-            "description": "分页展开 canonical AX 树中某个元素的子节点。",
+            "description": "分页读取某个元素的更多子元素。",
             "label": "展开应用元素"
           },
           "getAppState": {
-            "description": "捕获最新 AX revision 及与之匹配的窗口截图。",
+            "description": "读取应用当前的元素并截取窗口画面，后面的步骤都基于它返回的内容。",
             "label": "获取应用状态"
           },
           "listApps": {
-            "description": "列出可用于应用级 Computer Use session 的应用。",
+            "description": "列出桌面步骤可以操作的正在运行的应用。",
             "label": "列出桌面应用"
           },
           "performAction": {
-            "description": "执行一个绑定 revision 和 turn 的语义或像素操作。",
+            "description": "根据应用的最新状态执行点击、输入、滚动或按键。操作没有发出或不确定是否发出时，步骤会失败。",
             "label": "执行应用操作"
           },
           "queryElements": {
-            "description": "查询某个已捕获应用 revision 中的元素。",
+            "description": "在已读取的应用状态中查找元素。",
             "label": "查询应用元素"
           }
         },
@@ -82627,7 +82684,7 @@
         },
         "desktop": {
           "event": {
-            "description": "当 UIA 焦点 / 结构 / 属性事件匹配时触发。",
+            "description": "当本机的焦点或所选文字变化时启动工作流；在 Windows 上，控件变化时也会启动。可以只监听某一个控件。",
             "label": "UIA 事件触发"
           }
         },

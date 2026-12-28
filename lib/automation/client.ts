@@ -15,6 +15,8 @@
 import { safeUnlisten } from "@/lib/tauri/safe-unlisten"
 import { transport } from "@/lib/tauri"
 import { DEFAULT_CONSENT_TIMEOUT_MS } from "./consent-durations"
+import type { ActionOutcome } from "./action-outcome"
+import { supportsAppSessions } from "./app-sessions"
 import { supportsBackgroundWindow } from "./background-window"
 export * from "./background-window"
 
@@ -22,33 +24,22 @@ import type {
   ActionRequest,
   ActionResult,
   AppLocator,
-  ButtonTransition,
   Capabilities,
-  ClickOpts,
-  ClickTarget,
-  DragOpts,
   ElementInfo,
   ElementHandle,
   ElementRef,
   ExpandedElements,
   EventFilter,
   HostGetAppStateOptions,
-  KeyChord,
   Locator,
-  MouseButton,
-  PatternKind,
   Point,
   Rect,
   ResolvedApplication,
   Screenshot,
   ScreenshotOpts,
-  ScrollOpts,
-  ScrollTarget,
   TreeOpts,
-  TypeOpts,
   UiStateRevision,
   UiTreeNode,
-  WindowOp,
   ZoomedRegion,
 } from "./types"
 import type {
@@ -144,13 +135,6 @@ export const CHAT_COPILOT_CAPTURE_REASONS = {
   noFrontmostApp: "chat_copilot_no_frontmost_app",
 } as const
 
-/** Outcome of arming the virtual display before a screen-off action. */
-export interface VirtualDisplayArmResult {
-  status: "acquired" | "alreadyActive" | "unavailable"
-  monitor: string
-  error: string
-}
-
 // Backend operations are fixed for this Host process. Keep live monitor data
 // out of the cache and let a failed startup probe be tried again next turn.
 const appSessionTools = new Set([
@@ -166,8 +150,8 @@ let localToolSupport: Promise<(name: string) => boolean> | undefined
 export function localComputerUseToolSupport(): Promise<(name: string) => boolean> {
   return (localToolSupport ??= desktop.capabilities().then(
     (caps) => {
-      const { operations, hasUia, hasA11yTree, hasScreenshot, hasInputSim } = caps
-      const sessions = operations?.appSessions ?? (hasUia || hasA11yTree)
+      const { hasScreenshot, hasInputSim } = caps
+      const sessions = supportsAppSessions(caps)
       return (name: string) => {
         if (name.startsWith("desktop_window_")) return supportsBackgroundWindow(caps)
         if (appSessionTools.has(name)) return sessions
@@ -251,10 +235,29 @@ export const desktop = {
     })
   },
 
-  performAction(request: ActionRequest, ctx: CallContext = {}): Promise<ActionResult> {
-    return transport.call<ActionResult>("desktop_perform_action", {
-      args: { request, ctx },
-    })
+  /**
+   * Aborting `signal` asks the Host to stop the action: one that still waits for
+   * consent or its turn is not sent, one that is under way stops at its next
+   * step. The returned promise then settles with what really happened.
+   */
+  async performAction(
+    request: ActionRequest,
+    ctx: CallContext = {},
+    signal?: AbortSignal
+  ): Promise<ActionResult> {
+    const perform = (context: CallContext) =>
+      transport.call<ActionResult>("desktop_perform_action", { args: { request, ctx: context } })
+    if (!signal) return perform(ctx)
+    signal.throwIfAborted()
+    const operationId = crypto.randomUUID()
+    const cancel = () =>
+      void transport.call<void>("desktop_cancel_operation", { operationId }).catch(() => undefined)
+    signal.addEventListener("abort", cancel, { once: true })
+    try {
+      return await perform({ ...ctx, operationId })
+    } finally {
+      signal.removeEventListener("abort", cancel)
+    }
   },
 
   readTree(
@@ -264,12 +267,6 @@ export const desktop = {
   ): Promise<ElementInfo[]> {
     return transport.call<ElementInfo[]>("desktop_read_tree", {
       args: { root, opts, ctx },
-    })
-  },
-
-  find(locator: Locator, ctx: CallContext = {}): Promise<ElementRef | null> {
-    return transport.call<ElementRef | null>("desktop_find", {
-      args: { locator, ctx },
     })
   },
 
@@ -289,103 +286,6 @@ export const desktop = {
    */
   captureFrontmostWindow(): Promise<FrontmostWindowCapture> {
     return transport.call<FrontmostWindowCapture>("desktop_capture_frontmost_window", {})
-  },
-
-  click(target: ClickTarget, opts: ClickOpts = {}, ctx: CallContext = {}): Promise<void> {
-    return transport.call<void>("desktop_click", {
-      args: { target, opts, ctx },
-    })
-  },
-
-  type(text: string, opts: TypeOpts = {}, ctx: CallContext = {}): Promise<void> {
-    return transport.call<void>("desktop_type", {
-      args: { text, opts, ctx },
-    })
-  },
-
-  /**
-   * Clipboard-paste fast path: Rust saves the current clipboard, writes
-   * `text`, sends Ctrl/Cmd+V, then restores the clipboard. Gated +
-   * audited as a driving call ("paste"). Prefer over `type` for long or
-   * sensitive text — keystrokes never hit per-key hooks. (Plain `type`
-   * also upgrades to this path automatically past the configurable
-   * `pasteThresholdChars` setting.)
-   */
-  paste(text: string, ctx: CallContext = {}): Promise<void> {
-    return transport.call<void>("desktop_paste", { args: { text, ctx } })
-  },
-
-  /**
-   * Launch an application (executable path or app name) or focus an
-   * existing window by process name. Driving call ("launch_app") — gated
-   * + audited.
-   */
-  launchApp(app: string, action: "launch" | "focus", ctx: CallContext = {}): Promise<void> {
-    return transport.call<void>("desktop_launch_app", { args: { app, action, ctx } })
-  },
-
-  keys(chord: KeyChord, ctx: CallContext = {}): Promise<void> {
-    return transport.call<void>("desktop_keys", {
-      args: { chord, ctx },
-    })
-  },
-
-  invokePattern(
-    target: ElementRef,
-    pattern: PatternKind,
-    patternArgs: unknown = {},
-    ctx: CallContext = {}
-  ): Promise<unknown> {
-    return transport.call<unknown>("desktop_invoke_pattern", {
-      args: { target, pattern, args: patternArgs, ctx },
-    })
-  },
-
-  // ── M5 completion: direct primitives that match Anthropic computer_20251124 ──
-
-  mouseMove(point: Point, ctx: CallContext = {}): Promise<void> {
-    return transport.call<void>("desktop_mouse_move", { args: { point, ctx } })
-  },
-
-  drag(from: Point, to: Point, opts: DragOpts = {}, ctx: CallContext = {}): Promise<void> {
-    return transport.call<void>("desktop_drag", {
-      args: { from, to, opts, ctx },
-    })
-  },
-
-  scroll(target: ScrollTarget, opts: ScrollOpts = {}, ctx: CallContext = {}): Promise<void> {
-    return transport.call<void>("desktop_scroll", {
-      args: { target, opts, ctx },
-    })
-  },
-
-  holdKey(chord: KeyChord, durationMs: number, ctx: CallContext = {}): Promise<void> {
-    return transport.call<void>("desktop_hold_key", {
-      args: { chord, durationMs, ctx },
-    })
-  },
-
-  mouseButton(
-    button: MouseButton,
-    transition: ButtonTransition,
-    ctx: CallContext = {}
-  ): Promise<void> {
-    return transport.call<void>("desktop_mouse_button", {
-      args: { button, transition, ctx },
-    })
-  },
-
-  /**
-   * Direct WindowOp dispatch — replaces the workflow executor's previous
-   * `invokePattern("window", { op: "focus" })` hack. The backend uses
-   * `UIWindowPattern.set_window_visual_state` for minimize/maximize/restore
-   * and `UITransformPattern` for resize; focus/close use UIElement.set_focus
-   * + Alt+F4.
-   */
-  windowOp(target: ElementRef, op: WindowOp, ctx: CallContext = {}): Promise<void> {
-    return transport.call<void>("desktop_window_op", {
-      args: { target, op, ctx },
-    })
   },
 
   /**
@@ -413,35 +313,12 @@ export const desktop = {
 
   /**
    * Resolve the topmost UI element at the given screen coordinates.
-   * Read-only — used by Inspector's "Pick" affordance after the overlay
-   * captures the user's intended target.
+   * Read-only. Its reference is a locator, which may be saved and used later.
    */
   pickAtPoint(point: Point, ctx: CallContext = {}): Promise<ElementInfo> {
     return transport.call<ElementInfo>("desktop_pick_at_point", {
       args: { point, ctx },
     })
-  },
-
-  /**
-   * ADR-0020 W1 — start a pick session. Records an audit row so the
-   * operator can see "user initiated pick at <ts>" alongside the
-   * resulting `pick_at_point` call that follows when the cursor lands
-   * on the target. The renderer-side affordance uses this in place of
-   * the prior bare 3-second countdown so audit captures the pick
-   * lifecycle. macOS / Linux land at the same audit row but the
-   * follow-up `pickAtPoint` returns UnsupportedPlatform until Wave 2.
-   */
-  pickSessionStart(ctx: CallContext = {}): Promise<void> {
-    return transport.call<void>("desktop_pick_session_start", { args: { ctx } })
-  },
-
-  /**
-   * ADR-0020 W1 — companion of `pickSessionStart`. Records an audit row
-   * tagging the session as cancelled. Safe to call without a matching
-   * `start` — the audit row stands on its own.
-   */
-  pickSessionCancel(ctx: CallContext = {}): Promise<void> {
-    return transport.call<void>("desktop_pick_session_cancel", { args: { ctx } })
   },
 
   /** Pending broker prompts with their remaining time; does not answer them. */
@@ -472,9 +349,15 @@ export const desktop = {
     return transport.call<void>("automation_consent_respond", { args })
   },
 
-  /** Snapshot the current in-memory audit ring (capped at 5000). */
-  auditSnapshot(): Promise<AuditEntry[]> {
-    return transport.call<AuditEntry[]>("automation_audit_snapshot", {})
+  /**
+   * The host's in-memory audit ring, oldest first: the newest `limit` rows, or
+   * all of them without it.
+   */
+  auditSnapshot(limit?: number): Promise<AuditEntry[]> {
+    return transport.call<AuditEntry[]>(
+      "automation_audit_snapshot",
+      limit === undefined ? {} : { limit }
+    )
   },
 
   /** Read the persisted permission settings. */
@@ -504,18 +387,33 @@ export const desktop = {
     return transport.call<SessionEngineStatus>("automation_session_engine_probe", {})
   },
 
-  /** Replace the permission settings. Never resumes an engaged kill switch. */
-  settingsSet(settings: AutomationSettings): Promise<void> {
-    return transport.call<void>("automation_settings_set", { settings })
+  /**
+   * Change the fields in `patch` and nothing else, so two panels that save at
+   * the same time both keep their change. The on/off switch is not a setting:
+   * see `setEnabled`.
+   */
+  settingsSet(patch: AutomationSettingsPatch): Promise<AutomationSettingsChange> {
+    return transport.call<AutomationSettingsChange>("automation_settings_set", { patch })
   },
 
   /**
-   * Explicit operator toggle of the master enable flag. Enabling is the
-   * deliberate "resume" action that releases an engaged kill switch — unlike a
-   * bulk `settingsSet`, which never does.
+   * The operator's on/off switch. On is the deliberate resume that ends an
+   * emergency stop.
+   *
+   * Pass `haltsSeen` (`haltStatus().halts` as the operator's screen had it) and
+   * a stop that happened since keeps automation off: the answer then says
+   * `enabled: false`.
    */
-  setEnabled(enabled: boolean): Promise<void> {
-    return transport.call<void>("automation_set_enabled", { enabled })
+  setEnabled(enabled: boolean, haltsSeen?: number): Promise<AutomationSettingsChange> {
+    return transport.call<AutomationSettingsChange>(
+      "automation_set_enabled",
+      haltsSeen === undefined ? { enabled } : { enabled, haltsSeen }
+    )
+  },
+
+  /** What automation has let go of since it was stopped or turned off. */
+  haltStatus(): Promise<AutomationHaltStatus> {
+    return transport.call<AutomationHaltStatus>("automation_halt_status", {})
   },
 
   /** Whether the runtime emergency kill switch is currently engaged. */
@@ -551,21 +449,11 @@ export const desktop = {
   },
 
   /**
-   * Release the virtual display for a closed chat session (the EXIT signal
-   * piggybacked on the session-close path). No-op when nothing is active.
+   * A chat session was deleted: take down the virtual display if that session
+   * was the one using it.
    */
-  virtualDisplayRelease(sessionId?: string): Promise<void> {
+  virtualDisplayRelease(sessionId: string): Promise<void> {
     return transport.call<void>("virtual_display_release", { args: { sessionId } })
-  },
-
-  /**
-   * ENTER hook for the live chat path: ensure the virtual display is active +
-   * primary before a screen-off computer action. Idempotent (re-arms the idle
-   * timer when already active). `status: "unavailable"` means the driver is
-   * missing — the caller fails strictly instead of capturing a black frame.
-   */
-  virtualDisplayArm(): Promise<VirtualDisplayArmResult> {
-    return transport.call<VirtualDisplayArmResult>("virtual_display_arm", {})
   },
 }
 
@@ -627,10 +515,58 @@ export interface ConsentRequestEvent extends ConsentPromptPayload {
   id: string
   timeoutMs: number
   /**
+   * An approval covers this call only, so "don't ask again" is not offered.
+   * Absent from hosts that do not say; they still refuse to store the grant.
+   */
+  oneShot?: boolean
+  /** The action runs in a sandbox desktop, not on the host computer. */
+  remote?: boolean
+  /** What would be done, to which control. Absent for calls that say it all. */
+  action?: ConsentAction | null
+  /**
    * Absent when capture failed or nothing fit the transport's frame budget —
    * consumers degrade to the text-only rendering.
    */
   thumbnail?: ConsentThumbnail | null
+}
+
+export type ActionVerb =
+  | "focus"
+  | "click"
+  | "doubleClick"
+  | "rightClick"
+  | "middleClick"
+  | "drag"
+  | "scroll"
+  | "pressKey"
+  | "typeText"
+  | "setValue"
+  | "selectText"
+  | "secondaryAction"
+
+/** Mirrors `consent/action.rs`. Text to be entered is only ever a length here. */
+export interface ConsentAction {
+  verb: ActionVerb
+  app: string
+  windowTitle?: string
+  target?: {
+    /** The platform's own role name, such as `AXButton`. */
+    role?: string
+    name?: string
+    within?: string
+    /** Set when several controls share this role and name. */
+    position?: { index: number; total: number }
+  }
+  point?: Point
+  textLength?: number
+  keys?: string
+  controlAction?: string
+}
+
+/** Payload of `automation:consent-settled`: the prompt can be closed everywhere. */
+export interface ConsentSettledEvent {
+  id: string
+  outcome: "answered" | "expired" | "withdrawn"
 }
 
 export type AuditDecision = "allow" | "deny" | "consent"
@@ -647,6 +583,16 @@ export interface AuditEntry {
   reason: string | null
   durationMs: number
   error: string | null
+  /**
+   * The desktop action behind a `perform_action` row. `decision` says whether
+   * the call was let through; `outcome` says whether anything was sent.
+   */
+  action?: {
+    verb?: ActionVerb
+    /** Absent when the call was refused or failed before it had a result. */
+    outcome?: ActionOutcome
+    detail?: string
+  }
 }
 
 export type Tier = "off" | "whitelist" | "perCall"
@@ -719,11 +665,6 @@ export interface AutomationSettings {
   /** Suppress the thread-scoped Computer Use picture-in-picture surface. */
   alwaysHidePictureInPicture: boolean
   /**
-   * `type` calls longer than this many chars transparently use the
-   * clipboard-paste fast path. 0 disables. Default 200.
-   */
-  pasteThresholdChars: number
-  /**
    * How long a Per-Call consent prompt waits for an answer before
    * fail-closing (rejecting). Default 90s — long enough for a push to reach a
    * backgrounded phone, be unlocked, and answered. The host clamps this to
@@ -731,6 +672,33 @@ export interface AutomationSettings {
    * (`lib/automation/consent-durations.ts`).
    */
   consentTimeoutMs: number
+}
+
+type DeepPatch<T> = T extends readonly unknown[]
+  ? T
+  : T extends object
+    ? { [K in keyof T]?: DeepPatch<T[K]> | (string extends K ? null : never) }
+    : T
+
+/** Only the fields to change. `null` removes an entry from a keyed map. */
+export type AutomationSettingsPatch = DeepPatch<Omit<AutomationSettings, "enabled">>
+
+export interface AutomationSettingsChange {
+  /** What the host holds after the change. */
+  settings: AutomationSettings
+  /** The change is in force, but could not be saved and ends with a restart. */
+  saveError?: string
+}
+
+/** Mirrors `kill_switch.rs` `HaltStatus`. The parts end one after the other. */
+export interface AutomationHaltStatus {
+  /** How often automation was stopped or turned off since the app started. */
+  halts: number
+  inputSettled: boolean
+  /** The private display is still up, so the physical screen may be dark. */
+  displayActive: boolean
+  displayError?: string
+  recording: boolean
 }
 
 export function defaultAutomationSettings(): AutomationSettings {
@@ -757,7 +725,6 @@ export function defaultAutomationSettings(): AutomationSettings {
     screenshotScaling: { enabled: true, maxWidth: 1280, maxHeight: 800 },
     screenshotDedup: true,
     alwaysHidePictureInPicture: false,
-    pasteThresholdChars: 200,
     consentTimeoutMs: DEFAULT_CONSENT_TIMEOUT_MS,
   }
 }

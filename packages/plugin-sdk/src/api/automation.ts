@@ -10,10 +10,7 @@ export type {
   ActionResult,
   AppLocator,
   AutomationError,
-  ButtonTransition,
   Capabilities,
-  ClickOpts,
-  ClickTarget,
   DragOpts,
   ElementHandle,
   ElementInfo,
@@ -27,7 +24,6 @@ export type {
   Locator,
   MonitorInfo,
   MouseButton,
-  PatternKind,
   Platform,
   Point,
   Rect,
@@ -35,16 +31,15 @@ export type {
   Screenshot,
   ScreenshotOpts,
   ScrollOpts,
-  ScrollTarget,
   TreeOpts,
-  TypeOpts,
   UiStateRevision,
   UiTreeNode,
-  WindowOp,
   ZoomedRegion,
 } from "@cognia/plugin-contract/lib/automation/types"
 
 export type {
+  AppOcrState,
+  ClickScreenTextResult,
   FindScreenTextResult,
   ScreenTextMatch,
 } from "@cognia/plugin-contract/lib/automation/ocr-click"

@@ -31,7 +31,7 @@ import {
   UIA_EVENT_NAME,
   type UiaEventPayload,
 } from "./client"
-import { elementRef, keyChord } from "./types"
+import { elementRef } from "./types"
 
 const mockCall = transport.call as unknown as jest.Mock
 
@@ -207,6 +207,36 @@ describe("desktop client", () => {
     })
   })
 
+  it("stops the very action whose signal aborts, and still reports how it ended", async () => {
+    const stop = new AbortController()
+    let finish!: (value: unknown) => void
+    mockCall.mockImplementation((command: string) =>
+      command === "desktop_perform_action"
+        ? new Promise((resolve) => (finish = resolve))
+        : Promise.resolve(undefined)
+    )
+    const pending = desktop.performAction({} as never, { surface: "workflow" }, stop.signal)
+    const { operationId } = mockCall.mock.calls.at(-1)![1].args.ctx
+    expect(operationId).toEqual(expect.any(String))
+    expect(mockCall).toHaveBeenCalledTimes(1)
+    stop.abort()
+    expect(mockCall).toHaveBeenLastCalledWith("desktop_cancel_operation", { operationId })
+    finish({ status: "unknown" })
+    await expect(pending).resolves.toEqual({ status: "unknown" })
+  })
+
+  it("does not send an action whose signal is already aborted, nor cancel a finished one", async () => {
+    await expect(desktop.performAction({} as never, {}, AbortSignal.abort())).rejects.toMatchObject(
+      { name: "AbortError" }
+    )
+    expect(mockCall).not.toHaveBeenCalled()
+    const stop = new AbortController()
+    mockCall.mockResolvedValueOnce({ status: "unknown" })
+    await desktop.performAction({} as never, {}, stop.signal)
+    stop.abort()
+    expect(mockCall).toHaveBeenCalledTimes(1)
+  })
+
   it("desktop.readTree marshals root + opts + ctx", async () => {
     mockCall.mockResolvedValueOnce([])
     const r = elementRef("abc")
@@ -217,14 +247,6 @@ describe("desktop client", () => {
         opts: { maxDepth: 3 },
         ctx: { surface: "workflow" },
       },
-    })
-  })
-
-  it("desktop.find marshals locator + ctx", async () => {
-    mockCall.mockResolvedValueOnce(null)
-    await desktop.find({ name: "OK" }, { surface: "computerUse" })
-    expect(mockCall).toHaveBeenCalledWith("desktop_find", {
-      args: { locator: { name: "OK" }, ctx: { surface: "computerUse" } },
     })
   })
 
@@ -242,49 +264,10 @@ describe("desktop client", () => {
     })
   })
 
-  it("desktop.click marshals target + opts + ctx", async () => {
-    mockCall.mockResolvedValueOnce(undefined)
-    const target = { kind: "point" as const, x: 10, y: 20 }
-    await desktop.click(target, { button: "left" }, { surface: "workflow" })
-    expect(mockCall).toHaveBeenCalledWith("desktop_click", {
-      args: { target, opts: { button: "left" }, ctx: { surface: "workflow" } },
-    })
-  })
-
   it("desktop.captureFrontmostWindow sends no caller context", async () => {
     mockCall.mockResolvedValueOnce({ appName: "WeChat" })
     await expect(desktop.captureFrontmostWindow()).resolves.toEqual({ appName: "WeChat" })
     expect(mockCall).toHaveBeenCalledWith("desktop_capture_frontmost_window", {})
-  })
-
-  it("desktop.type marshals text + opts + ctx", async () => {
-    mockCall.mockResolvedValueOnce(undefined)
-    await desktop.type("hello", { delayMs: 5 }, { surface: "plugin", pluginId: "p1" })
-    expect(mockCall).toHaveBeenCalledWith("desktop_type", {
-      args: { text: "hello", opts: { delayMs: 5 }, ctx: { surface: "plugin", pluginId: "p1" } },
-    })
-  })
-
-  it("desktop.keys marshals chord + ctx", async () => {
-    mockCall.mockResolvedValueOnce(undefined)
-    await desktop.keys(keyChord("ctrl+shift+t"))
-    expect(mockCall).toHaveBeenCalledWith("desktop_keys", {
-      args: { chord: keyChord("ctrl+shift+t"), ctx: {} },
-    })
-  })
-
-  it("desktop.invokePattern marshals target + pattern + args + ctx", async () => {
-    mockCall.mockResolvedValueOnce({})
-    const target = elementRef("xyz")
-    await desktop.invokePattern(target, "invoke", { value: "x" }, { surface: "workflow" })
-    expect(mockCall).toHaveBeenCalledWith("desktop_invoke_pattern", {
-      args: {
-        target,
-        pattern: "invoke",
-        args: { value: "x" },
-        ctx: { surface: "workflow" },
-      },
-    })
   })
 
   it("desktop.auditSnapshot returns the array", async () => {
@@ -292,21 +275,39 @@ describe("desktop client", () => {
     const snap = await desktop.auditSnapshot()
     expect(snap).toEqual([])
     expect(mockCall).toHaveBeenCalledWith("automation_audit_snapshot", {})
+    await desktop.auditSnapshot(50)
+    expect(mockCall).toHaveBeenLastCalledWith("automation_audit_snapshot", { limit: 50 })
   })
 
-  it("desktop.settingsGet / settingsSet round-trip", async () => {
+  it("desktop.settingsSet sends the changed fields and returns what the host holds", async () => {
     const s = defaultAutomationSettings()
-    mockCall.mockResolvedValueOnce(s).mockResolvedValueOnce(undefined)
-    const got = await desktop.settingsGet()
-    expect(got).toEqual(s)
-    await desktop.settingsSet(s)
-    expect(mockCall).toHaveBeenCalledWith("automation_settings_set", { settings: s })
+    mockCall.mockResolvedValueOnce(s).mockResolvedValueOnce({ settings: s, saveError: "disk full" })
+    expect(await desktop.settingsGet()).toEqual(s)
+    await expect(desktop.settingsSet({ defaultTier: "perCall" })).resolves.toEqual({
+      settings: s,
+      saveError: "disk full",
+    })
+    expect(mockCall).toHaveBeenLastCalledWith("automation_settings_set", {
+      patch: { defaultTier: "perCall" },
+    })
   })
 
-  it("desktop.setEnabled invokes the dedicated enable command", async () => {
-    mockCall.mockResolvedValueOnce(undefined)
-    await desktop.setEnabled(true)
-    expect(mockCall).toHaveBeenCalledWith("automation_set_enabled", { enabled: true })
+  it("desktop.setEnabled names the stops the operator has seen", async () => {
+    mockCall.mockResolvedValue({ settings: defaultAutomationSettings() })
+    await desktop.setEnabled(false)
+    expect(mockCall).toHaveBeenLastCalledWith("automation_set_enabled", { enabled: false })
+    await desktop.setEnabled(true, 3)
+    expect(mockCall).toHaveBeenLastCalledWith("automation_set_enabled", {
+      enabled: true,
+      haltsSeen: 3,
+    })
+  })
+
+  it("desktop.haltStatus reads what a stop still holds", async () => {
+    const status = { halts: 1, inputSettled: true, displayActive: false, recording: false }
+    mockCall.mockResolvedValueOnce(status)
+    await expect(desktop.haltStatus()).resolves.toEqual(status)
+    expect(mockCall).toHaveBeenCalledWith("automation_halt_status", {})
   })
 
   it("desktop.killSwitchEngaged reads the engaged flag", async () => {
@@ -336,53 +337,12 @@ describe("desktop client", () => {
     expect(mockCall).toHaveBeenCalledWith("desktop_cursor_position", { ctx: undefined })
   })
 
-  it("desktop.click marshals count for triple-click", async () => {
-    mockCall.mockResolvedValueOnce(undefined)
-    const target = { kind: "point" as const, x: 5, y: 6 }
-    await desktop.click(target, { count: 3 }, { surface: "computerUse" })
-    expect(mockCall).toHaveBeenCalledWith("desktop_click", {
-      args: { target, opts: { count: 3 }, ctx: { surface: "computerUse" } },
-    })
-  })
-
-  it("M5 pointer/key primitives marshal their commands", async () => {
-    mockCall.mockResolvedValue(undefined)
-    await desktop.mouseMove({ x: 1, y: 2 }, { surface: "computerUse" })
-    expect(mockCall).toHaveBeenCalledWith("desktop_mouse_move", {
-      args: { point: { x: 1, y: 2 }, ctx: { surface: "computerUse" } },
-    })
-    await desktop.drag({ x: 0, y: 0 }, { x: 5, y: 5 })
-    expect(mockCall).toHaveBeenCalledWith("desktop_drag", {
-      args: { from: { x: 0, y: 0 }, to: { x: 5, y: 5 }, opts: {}, ctx: {} },
-    })
-    await desktop.scroll({ kind: "point", x: 3, y: 4 }, { dy: 120 })
-    expect(mockCall).toHaveBeenCalledWith("desktop_scroll", {
-      args: { target: { kind: "point", x: 3, y: 4 }, opts: { dy: 120 }, ctx: {} },
-    })
-    await desktop.holdKey(keyChord("shift"), 500)
-    expect(mockCall).toHaveBeenCalledWith("desktop_hold_key", {
-      args: { chord: keyChord("shift"), durationMs: 500, ctx: {} },
-    })
-    await desktop.mouseButton("left", "down")
-    expect(mockCall).toHaveBeenCalledWith("desktop_mouse_button", {
-      args: { button: "left", transition: "down", ctx: {} },
-    })
-    await desktop.windowOp(elementRef("w1"), { kind: "focus" })
-    expect(mockCall).toHaveBeenCalledWith("desktop_window_op", {
-      args: { target: elementRef("w1"), op: { kind: "focus" }, ctx: {} },
-    })
-  })
-
-  it("pick affordance commands marshal point + session lifecycle", async () => {
+  it("reads the control at a point with the caller's context", async () => {
     mockCall.mockResolvedValue(undefined)
     await desktop.pickAtPoint({ x: 9, y: 9 }, { surface: "computerUse" })
     expect(mockCall).toHaveBeenCalledWith("desktop_pick_at_point", {
       args: { point: { x: 9, y: 9 }, ctx: { surface: "computerUse" } },
     })
-    await desktop.pickSessionStart()
-    expect(mockCall).toHaveBeenCalledWith("desktop_pick_session_start", { args: { ctx: {} } })
-    await desktop.pickSessionCancel()
-    expect(mockCall).toHaveBeenCalledWith("desktop_pick_session_cancel", { args: { ctx: {} } })
   })
 
   it("consentPending reads the broker snapshot without sending a response", async () => {
@@ -419,35 +379,9 @@ describe("desktop client", () => {
     expect(mockCall).toHaveBeenCalledWith("virtual_display_setup", {})
     await desktop.virtualDisplayProbe()
     expect(mockCall).toHaveBeenCalledWith("virtual_display_probe", {})
-    await desktop.virtualDisplayArm()
-    expect(mockCall).toHaveBeenCalledWith("virtual_display_arm", {})
     await desktop.virtualDisplayRelease("sess-9")
     expect(mockCall).toHaveBeenCalledWith("virtual_display_release", {
       args: { sessionId: "sess-9" },
-    })
-  })
-
-  it("desktop.paste posts text through desktop_paste", async () => {
-    mockCall.mockResolvedValueOnce(undefined)
-    await desktop.paste("hello", { surface: "workflow" })
-    expect(mockCall).toHaveBeenCalledWith("desktop_paste", {
-      args: { text: "hello", ctx: { surface: "workflow" } },
-    })
-  })
-
-  it("desktop.launchApp posts app + action", async () => {
-    mockCall.mockResolvedValueOnce(undefined)
-    await desktop.launchApp("notepad.exe", "launch", { surface: "workflow" })
-    expect(mockCall).toHaveBeenCalledWith("desktop_launch_app", {
-      args: { app: "notepad.exe", action: "launch", ctx: { surface: "workflow" } },
-    })
-  })
-
-  it("desktop.launchApp focus variant", async () => {
-    mockCall.mockResolvedValueOnce(undefined)
-    await desktop.launchApp("notepad.exe", "focus")
-    expect(mockCall).toHaveBeenCalledWith("desktop_launch_app", {
-      args: { app: "notepad.exe", action: "focus", ctx: {} },
     })
   })
 })
@@ -467,14 +401,13 @@ describe("defaultAutomationSettings", () => {
     expect(defaultAutomationSettings().perSurface.chatCopilot).toEqual({ tier: "off" })
   })
 
-  it("includes behavior defaults (scaling on, dedup on, paste 200)", () => {
+  it("includes behavior defaults (scaling on, dedup on)", () => {
     const s = defaultAutomationSettings()
     // Mirrors `ScreenshotScalingSettings::default()` in cognia-automation —
     // the two defaults must not disagree.
     expect(s.screenshotScaling).toEqual({ enabled: true, maxWidth: 1280, maxHeight: 800 })
     expect(s.screenshotDedup).toBe(true)
     expect(s.alwaysHidePictureInPicture).toBe(false)
-    expect(s.pasteThresholdChars).toBe(200)
     expect(s.consentTimeoutMs).toBe(90_000)
   })
 })

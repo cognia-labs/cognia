@@ -17,6 +17,8 @@
 import type { ConsentPromptPayload, ConsentRequestEvent, Surface } from "./client"
 
 export const CONSENT_REQUEST_EVENT = "automation:consent-request"
+/** A prompt was answered, ran out or was withdrawn, by whichever device or cause. */
+export const CONSENT_SETTLED_EVENT = "automation:consent-settled"
 
 /** Settled ids kept to hide late duplicates; far above any real queue. */
 const MAX_SETTLED = 256

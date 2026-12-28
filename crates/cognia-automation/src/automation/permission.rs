@@ -239,9 +239,6 @@ pub struct AutomationSettings {
     pub screenshot_dedup: bool,
     /// Prevent the renderer from showing Computer Use activity in PiP.
     pub always_hide_picture_in_picture: bool,
-    /// `type` calls longer than this many chars transparently use the
-    /// clipboard-paste fast path. 0 disables. Default 200.
-    pub paste_threshold_chars: u32,
     /// How long a `PerCall` consent prompt waits for an answer before
     /// fail-closing. Raised from the original hard-coded 30 s so a remote
     /// approver has time to receive the push, unlock, and open the app.
@@ -291,7 +288,6 @@ impl Default for AutomationSettings {
             screenshot_scaling: ScreenshotScalingSettings::default(),
             screenshot_dedup: true,
             always_hide_picture_in_picture: false,
-            paste_threshold_chars: 200,
             consent_timeout_ms: DEFAULT_CONSENT_TIMEOUT_MS,
         }
     }
@@ -334,47 +330,28 @@ pub(crate) fn strict_window_command(command: &str) -> bool {
 }
 
 impl<'a> Call<'a> {
-    /// Shell-class commands run arbitrary host code (or, when a sandbox tier is
-    /// active, sandboxed code). They must always face an informed consent
-    /// prompt: a whitelist match is meaningless for an untargeted shell call,
-    /// and the operator needs to see the command text. See `forces_per_call`.
-    pub fn is_shell_class(&self) -> bool {
-        matches!(self.command, "bash" | "text_editor" | "bash:restart")
-    }
-
     /// Commands that must face an informed prompt regardless of the effective
     /// tier, once the surface itself is enabled.
     ///
-    /// Shell-class calls (arbitrary code), plus `record_start`: arming a global
-    /// input hook and continuous screen capture is categorically more invasive
-    /// than any single action, and a `Whitelist` tier would otherwise auto-allow
-    /// it with no review at all.
+    /// `record_start`: arming a global input hook and continuous screen capture
+    /// is categorically more invasive than any single action, and a `Whitelist`
+    /// tier would otherwise auto-allow it with no review at all.
     pub fn forces_per_call(&self) -> bool {
-        self.is_shell_class()
-            || matches!(self.command, "record_start")
-            || strict_window_command(self.command)
+        self.command == "record_start" || strict_window_command(self.command)
     }
 
     pub fn kind(&self) -> CallKind {
         match self.command {
-            "click"
-            | "type"
-            | "keys"
-            | "invoke_pattern"
-            | "window_op"
-            | "mouse_move"
-            | "drag"
-            | "scroll"
-            | "hold_key"
-            | "mouse_button"
-            | "paste"
-            | "launch_app"
-            | "computer_use"
+            "computer_use"
             | "perform_action"
             | "perform_window_action"
-            | "bash"
-            | "text_editor"
-            | "record_start" => CallKind::Driving,
+            | "record_start"
+            // One input on a managed desktop, by whoever controls it.
+            | "click"
+            | "drag"
+            | "keys"
+            | "scroll"
+            | "type" => CallKind::Driving,
             _ => CallKind::ReadOnly,
         }
     }
@@ -393,14 +370,7 @@ impl<'a> Call<'a> {
     pub fn is_passive_inspection(&self) -> bool {
         matches!(
             self.command,
-            "get_focus"
-                | "list_apps"
-                | "read_tree"
-                | "find"
-                | "cursor_position"
-                | "pick_at_point"
-                | "pick_session_start"
-                | "pick_session_cancel"
+            "get_focus" | "list_apps" | "read_tree" | "cursor_position" | "pick_at_point"
         )
     }
 }
@@ -420,11 +390,10 @@ pub struct ConsentPrompt {
     pub plugin_id: Option<String>,
     pub process_name: Option<String>,
     pub window_title: Option<String>,
-    /// Human-readable detail of *what* the call will do — the shell command
-    /// string for `bash`, a `create <path>` summary for `text_editor`. The gate
+    /// Human-readable detail of *what* the call will do. The gate
     /// constructs the prompt without it (it doesn't see the action payload);
     /// the dispatcher fills it from `GateContext` so the consent overlay can
-    /// show the operator the actual command instead of a bare verb. Display-only
+    /// show the operator the actual action instead of a bare verb. Display-only
     /// — never part of the session-grant key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command_detail: Option<String>,
@@ -449,8 +418,12 @@ impl ConsentPrompt {
     /// Note that `session_key: None` does **not** achieve this on its own —
     /// `GrantKey::from_prompt` keys happily on `None`, so a grant would still
     /// form and still match.
+    ///
+    /// A `Sandbox` prompt authorizes one operation on one sandbox machine.
     pub fn is_one_shot(&self) -> bool {
-        self.command == "record_start" || strict_window_command(&self.command)
+        self.command == "record_start"
+            || self.surface == Surface::Sandbox
+            || strict_window_command(&self.command)
     }
 }
 
@@ -480,23 +453,50 @@ fn consent_prompt(call: &Call<'_>) -> ConsentPrompt {
 /// tuned to "reasonable" automation. This is a backstop against a loop, not a
 /// pacing mechanism, and a false positive here would break a legitimate flow
 /// (holding a key to scroll a long list is genuinely dozens of identical
-/// calls). Reads are never limited: throttling `get_app_state` would starve
-/// the agent of exactly the feedback it needs to break out of a loop.
+/// calls), which is why a repeat that was seen to change something starts the
+/// count again. Reads are never limited: throttling `get_app_state` would
+/// starve the agent of exactly the feedback it needs to break out of a loop.
 const DRIVING_CALLS_PER_MINUTE: usize = 150;
 const MAX_IDENTICAL_REPEATS: usize = 20;
 const RATE_WINDOW: Duration = Duration::from_secs(60);
 const IDENTICAL_WINDOW: Duration = Duration::from_secs(30);
 
+/// What a driving call does, and for whom. Two callers that happen to do the
+/// same thing are not one loop, so repeats are only counted within a caller.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RateKey {
+    pub surface: Surface,
+    pub plugin_id: Option<String>,
+    pub session_key: Option<String>,
+    /// Equal only for calls that would have the same effect.
+    pub signature: String,
+}
+
+impl RateKey {
+    fn same_caller(&self, other: &Self) -> bool {
+        (self.surface, &self.plugin_id, &self.session_key)
+            == (other.surface, &other.plugin_id, &other.session_key)
+    }
+}
+
+#[derive(Debug)]
+struct RateEntry {
+    at: Instant,
+    key: RateKey,
+    /// The application was seen to change after this call.
+    progressed: bool,
+}
+
 #[derive(Debug, Default)]
 struct RateState {
-    /// (when, signature) for driving calls inside the rolling window.
-    recent: VecDeque<(Instant, String)>,
+    /// Driving calls inside the rolling window, oldest first.
+    recent: VecDeque<RateEntry>,
 }
 
 impl RateState {
     fn prune(&mut self, now: Instant) {
-        while let Some((at, _)) = self.recent.front() {
-            if now.duration_since(*at) > RATE_WINDOW {
+        while let Some(entry) = self.recent.front() {
+            if now.duration_since(entry.at) > RATE_WINDOW {
                 self.recent.pop_front();
             } else {
                 break;
@@ -504,13 +504,37 @@ impl RateState {
         }
     }
 
-    /// Consecutive tail entries matching `signature` within `IDENTICAL_WINDOW`.
-    fn trailing_repeats(&self, signature: &str, now: Instant) -> usize {
+    /// The caller's latest calls that equal `key` and changed nothing.
+    fn trailing_repeats(&self, key: &RateKey, now: Instant) -> usize {
         self.recent
             .iter()
             .rev()
-            .take_while(|(at, sig)| sig == signature && now.duration_since(*at) <= IDENTICAL_WINDOW)
+            .filter(|entry| entry.key.same_caller(key))
+            .take_while(|entry| {
+                entry.key == *key
+                    && !entry.progressed
+                    && now.duration_since(entry.at) <= IDENTICAL_WINDOW
+            })
             .count()
+    }
+
+    fn refusal(&mut self, key: &RateKey, now: Instant) -> Option<AutomationError> {
+        self.prune(now);
+        let repeats = self.trailing_repeats(key, now);
+        if repeats >= MAX_IDENTICAL_REPEATS {
+            return Some(AutomationError::PermissionDenied {
+                reason: format!(
+                    "the same action was repeated {repeats} times with no variation — \
+                     stopping a likely loop. Re-read the screen before retrying."
+                ),
+            });
+        }
+        (self.recent.len() >= DRIVING_CALLS_PER_MINUTE).then(|| AutomationError::PermissionDenied {
+            reason: format!(
+                "automation rate limit reached ({DRIVING_CALLS_PER_MINUTE} actions per \
+                     minute). This usually means a stuck loop rather than real work."
+            ),
+        })
     }
 }
 
@@ -544,54 +568,43 @@ impl PermissionGate {
     /// Report whether a driving call should be refused as a runaway loop.
     /// Read-only calls are never limited. Returns `None` to proceed.
     ///
-    /// PURE: this does not spend budget. Call it after the tier decision (a
-    /// call the tier already denied should not be measured at all), and pair
-    /// it with `record_rate` at the point the call actually runs. A denial
-    /// here must still travel the normal audit path so the operator can see
-    /// why the run stopped.
-    pub fn check_rate(&self, call: &Call, signature: &str) -> Option<AutomationError> {
-        if call.kind() != CallKind::Driving {
+    /// Spends nothing, so a call the operator then declines does not count:
+    /// use it before asking, and [`spend_rate`](Self::spend_rate) where the
+    /// call runs. A denial here must still travel the normal audit path so the
+    /// operator can see why the run stopped.
+    pub fn check_rate(&self, kind: CallKind, key: &RateKey) -> Option<AutomationError> {
+        if kind != CallKind::Driving {
             return None;
         }
-        let now = Instant::now();
-        let mut state = self.rate.lock();
-        state.prune(now);
-
-        let repeats = state.trailing_repeats(signature, now);
-        if repeats >= MAX_IDENTICAL_REPEATS {
-            return Some(AutomationError::PermissionDenied {
-                reason: format!(
-                    "the same action was repeated {repeats} times with no variation — \
-                     stopping a likely loop. Re-read the screen before retrying."
-                ),
-            });
-        }
-        if state.recent.len() >= DRIVING_CALLS_PER_MINUTE {
-            return Some(AutomationError::PermissionDenied {
-                reason: format!(
-                    "automation rate limit reached ({DRIVING_CALLS_PER_MINUTE} actions per \
-                     minute). This usually means a stuck loop rather than real work."
-                ),
-            });
-        }
-
-        None
+        self.rate.lock().refusal(key, Instant::now())
     }
 
-    /// Spend one driving-call permit, immediately before the call executes.
-    ///
-    /// Separate from `check_rate` because consent sits between the two: an
-    /// action the operator refuses at the overlay never touched the machine,
-    /// so counting it would let twenty declined prompts trip the "likely loop"
-    /// cap and refuse the twenty-first before anything had ever run.
-    pub fn record_rate(&self, call: &Call, signature: &str) {
-        if call.kind() != CallKind::Driving {
-            return;
+    /// Check again and count the call, in one step, immediately before it runs.
+    /// Several calls can wait for consent at the same time after passing
+    /// `check_rate`; without this the last of them would run uncounted.
+    pub fn spend_rate(&self, kind: CallKind, key: &RateKey) -> Result<(), AutomationError> {
+        if kind != CallKind::Driving {
+            return Ok(());
         }
         let now = Instant::now();
         let mut state = self.rate.lock();
-        state.prune(now);
-        state.recent.push_back((now, signature.to_string()));
+        if let Some(refusal) = state.refusal(key, now) {
+            return Err(refusal);
+        }
+        state.recent.push_back(RateEntry {
+            at: now,
+            key: key.clone(),
+            progressed: false,
+        });
+        Ok(())
+    }
+
+    /// The application changed after this call, so repeating it is not a loop.
+    pub fn note_progress(&self, key: &RateKey) {
+        let mut state = self.rate.lock();
+        if let Some(entry) = state.recent.iter_mut().rev().find(|e| e.key == *key) {
+            entry.progressed = true;
+        }
     }
 
     /// Drop the recorded history. The kill switch calls this so a fresh run
@@ -600,11 +613,28 @@ impl PermissionGate {
         self.rate.lock().recent.clear();
     }
 
-    /// Mutate the persisted settings. Deliberately does NOT touch the kill
-    /// switch: a bulk settings save (from any settings sub-panel) that happens
-    /// to carry `enabled == true` must never silently resume automation after an
-    /// emergency stop. Resuming is an explicit operator action via
-    /// `set_enabled(true)`.
+    /// Change only the fields a settings panel edited (RFC 7396 merge patch:
+    /// nested objects merge, `null` removes a key). Panels, devices and the
+    /// emergency stop write at the same time, so a whole-settings write would
+    /// bring back whatever another of them had just changed.
+    ///
+    /// `enabled` is refused: it belongs to the on/off switch and the emergency
+    /// stop, and a settings save must never resume a stopped engine.
+    pub fn patch(&self, patch: &serde_json::Value) -> Result<AutomationSettings, String> {
+        let fields = patch
+            .as_object()
+            .ok_or("automation settings patch must be an object")?;
+        if fields.contains_key("enabled") {
+            return Err("automation is switched on and off through its own command".into());
+        }
+        let mut guard = self.inner.write();
+        let mut merged = serde_json::to_value(&*guard).map_err(|error| error.to_string())?;
+        merge_patch(&mut merged, patch);
+        *guard = serde_json::from_value(merged).map_err(|error| error.to_string())?;
+        Ok(guard.clone())
+    }
+
+    /// Mutate the settings in memory. Never touches the kill switch.
     pub fn update<F: FnOnce(&mut AutomationSettings)>(&self, f: F) {
         let mut guard = self.inner.write();
         f(&mut guard);
@@ -614,7 +644,8 @@ impl PermissionGate {
     /// operator's deliberate "resume" action, so it releases the emergency stop;
     /// disabling leaves the switch untouched (a disabled engine denies anyway).
     pub fn set_enabled(&self, enabled: bool) {
-        self.inner.write().enabled = enabled;
+        let mut settings = self.inner.write();
+        settings.enabled = enabled;
         if enabled {
             self.kill_switch.store(false, Ordering::SeqCst);
         }
@@ -626,8 +657,9 @@ impl PermissionGate {
     }
 
     pub fn engage_kill_switch(&self) {
+        let mut settings = self.inner.write();
         self.kill_switch.store(true, Ordering::SeqCst);
-        self.inner.write().enabled = false;
+        settings.enabled = false;
     }
 
     #[cfg(any(feature = "tauri-host", test))]
@@ -737,9 +769,9 @@ impl PermissionGate {
         }
 
         // Always-consent calls, regardless of tier (once the surface is
-        // enabled): a Whitelist tier would otherwise auto-allow an untargeted
-        // `bash` — or a whole recording session — with zero per-command review
-        // (the whitelist gate is skipped when there is no target window).
+        // enabled): a Whitelist tier would otherwise auto-allow a whole
+        // recording session, because the whitelist gate is skipped when there
+        // is no target window.
         if call.forces_per_call() {
             return Decision::RequireConsent {
                 prompt: consent_prompt(call),
@@ -794,6 +826,25 @@ fn evaluate_chat_copilot(s: &AutomationSettings, call: &Call<'_>) -> Decision {
     }
 }
 
+/// RFC 7396: `null` removes, objects merge, everything else replaces.
+fn merge_patch(target: &mut serde_json::Value, patch: &serde_json::Value) {
+    let Some(fields) = patch.as_object() else {
+        *target = patch.clone();
+        return;
+    };
+    if !target.is_object() {
+        *target = serde_json::json!({});
+    }
+    let target = target.as_object_mut().expect("made an object above");
+    for (name, value) in fields {
+        if value.is_null() {
+            target.remove(name);
+        } else {
+            merge_patch(target.entry(name).or_insert(serde_json::Value::Null), value);
+        }
+    }
+}
+
 fn effective_tier(s: &AutomationSettings, surface_tier: Tier) -> Tier {
     // ADR-0020 W1 — surface tier `Off` means "inherit from the global
     // `default_tier`". Anything else wins (so an explicit per-surface
@@ -838,7 +889,7 @@ pub fn maybe_upgrade_to_consent(
 mod tests {
     fn rate_driving_call() -> Call<'static> {
         Call {
-            command: "click",
+            command: "perform_action",
             surface: Surface::ComputerUse,
             plugin_id: None,
             target: TargetMeta::default(),
@@ -854,15 +905,20 @@ mod tests {
         }
     }
 
+    fn rate_key(signature: &str) -> RateKey {
+        RateKey {
+            surface: Surface::ComputerUse,
+            plugin_id: None,
+            session_key: Some("chat".into()),
+            signature: signature.into(),
+        }
+    }
+
     /// The dispatcher's shape: check, then spend only if the call runs.
     fn admit(gate: &PermissionGate, call: &Call<'_>, signature: &str) -> Option<AutomationError> {
-        match gate.check_rate(call, signature) {
-            Some(err) => Some(err),
-            None => {
-                gate.record_rate(call, signature);
-                None
-            }
-        }
+        let key = rate_key(signature);
+        gate.check_rate(call.kind(), &key)
+            .or_else(|| gate.spend_rate(call.kind(), &key).err())
     }
 
     #[test]
@@ -883,9 +939,65 @@ mod tests {
         let gate = PermissionGate::new(AutomationSettings::default());
         for _ in 0..(MAX_IDENTICAL_REPEATS * 2) {
             assert!(gate
-                .check_rate(&rate_driving_call(), "click|Notes||100|200|")
+                .check_rate(rate_driving_call().kind(), &rate_key("click|100|200"))
                 .is_none());
         }
+    }
+
+    #[test]
+    fn calls_that_waited_for_consent_together_are_still_counted_one_by_one() {
+        let gate = PermissionGate::new(AutomationSettings::default());
+        let key = rate_key("click|100|200");
+        let waiting = MAX_IDENTICAL_REPEATS + 3;
+        for _ in 0..waiting {
+            assert!(gate.check_rate(CallKind::Driving, &key).is_none());
+        }
+        let ran = (0..waiting)
+            .filter(|_| gate.spend_rate(CallKind::Driving, &key).is_ok())
+            .count();
+        assert_eq!(ran, MAX_IDENTICAL_REPEATS);
+    }
+
+    #[test]
+    fn a_loop_in_one_session_does_not_refuse_another() {
+        let gate = PermissionGate::new(AutomationSettings::default());
+        let looping = rate_key("click|100|200");
+        let mut other_chat = looping.clone();
+        other_chat.session_key = Some("other".into());
+        let mut plugin = looping.clone();
+        plugin.plugin_id = Some("plugin".into());
+        for _ in 0..MAX_IDENTICAL_REPEATS {
+            gate.spend_rate(CallKind::Driving, &looping).unwrap();
+            // Calls in between do not hide the loop either.
+            gate.spend_rate(CallKind::Driving, &rate_key_for("busy", "move"))
+                .unwrap();
+        }
+        assert!(gate.spend_rate(CallKind::Driving, &looping).is_err());
+        for key in [other_chat, plugin, rate_key("click|100|201")] {
+            assert!(gate.spend_rate(CallKind::Driving, &key).is_ok(), "{key:?}");
+        }
+    }
+
+    fn rate_key_for(session: &str, signature: &str) -> RateKey {
+        RateKey {
+            session_key: Some(session.into()),
+            ..rate_key(&format!("{signature}|{}", uuid::Uuid::new_v4()))
+        }
+    }
+
+    #[test]
+    fn a_repeat_that_changes_the_application_is_not_a_loop() {
+        let gate = PermissionGate::new(AutomationSettings::default());
+        let key = rate_key("scroll|down");
+        for _ in 0..(MAX_IDENTICAL_REPEATS * 3) {
+            gate.spend_rate(CallKind::Driving, &key).unwrap();
+            gate.note_progress(&key);
+        }
+        // The end of the list: nothing moves any more.
+        for _ in 0..MAX_IDENTICAL_REPEATS {
+            gate.spend_rate(CallKind::Driving, &key).unwrap();
+        }
+        assert!(gate.spend_rate(CallKind::Driving, &key).is_err());
     }
 
     #[test]
@@ -1018,9 +1130,9 @@ mod tests {
         }
     }
 
-    fn click_call(surface: Surface) -> Call<'static> {
+    fn action_call(surface: Surface) -> Call<'static> {
         Call {
-            command: "click",
+            command: "perform_action",
             surface,
             plugin_id: None,
             target: TargetMeta::default(),
@@ -1046,7 +1158,6 @@ mod tests {
         assert_eq!(s.screenshot_scaling.max_height, 800);
         assert!(s.screenshot_dedup);
         assert!(!s.always_hide_picture_in_picture);
-        assert_eq!(s.paste_threshold_chars, 200);
     }
 
     #[test]
@@ -1058,7 +1169,6 @@ mod tests {
         assert!(s.enabled);
         assert!(s.screenshot_dedup);
         assert!(!s.always_hide_picture_in_picture);
-        assert_eq!(s.paste_threshold_chars, 200);
         // A payload that predates the field adopts the new default rather than
         // staying off: not having chosen is what "default" means here. An
         // operator who explicitly turned scaling off has `enabled: false`
@@ -1129,7 +1239,7 @@ mod tests {
             enabled: true,
             ..Default::default()
         });
-        for command in ["click", "screenshot", "type", "bash", "read_tree"] {
+        for command in ["perform_action", "screenshot", "record_start", "read_tree"] {
             let d = g.evaluate(&copilot_call(command, Some("WeChat")));
             assert!(matches!(d, Decision::Deny(_)), "{command} must be denied");
         }
@@ -1198,25 +1308,6 @@ mod tests {
             serde_json::to_string(&Surface::ChatCopilot).unwrap(),
             "\"chatCopilot\""
         );
-    }
-
-    #[test]
-    fn forces_per_call_still_covers_shell_class() {
-        let bash = Call {
-            command: "bash",
-            surface: Surface::ComputerUse,
-            plugin_id: None,
-            target: TargetMeta::default(),
-        };
-        assert!(bash.forces_per_call());
-        assert!(record_start_call().forces_per_call());
-        let click = Call {
-            command: "click",
-            surface: Surface::ComputerUse,
-            plugin_id: None,
-            target: TargetMeta::default(),
-        };
-        assert!(!click.forces_per_call());
     }
 
     #[test]
@@ -1329,7 +1420,7 @@ mod tests {
     #[test]
     fn ordinary_prompts_are_not_one_shot() {
         let prompt = ConsentPrompt {
-            command: "click".into(),
+            command: "perform_action".into(),
             surface: Surface::ComputerUse,
             plugin_id: None,
             process_name: None,
@@ -1342,20 +1433,6 @@ mod tests {
 
     #[test]
     fn mutating_automation_commands_are_driving_calls() {
-        let paste = Call {
-            command: "paste",
-            surface: Surface::Workflow,
-            plugin_id: None,
-            target: TargetMeta::default(),
-        };
-        assert!(matches!(paste.kind(), CallKind::Driving));
-        let launch = Call {
-            command: "launch_app",
-            surface: Surface::Workflow,
-            plugin_id: None,
-            target: TargetMeta::default(),
-        };
-        assert!(matches!(launch.kind(), CallKind::Driving));
         let perform_action = Call {
             command: "perform_action",
             surface: Surface::Plugin,
@@ -1379,7 +1456,7 @@ mod tests {
             Decision::Deny(AutomationError::PermissionDenied { .. })
         ));
         assert!(matches!(
-            g.evaluate(&click_call(Surface::Workflow)),
+            g.evaluate(&action_call(Surface::Workflow)),
             Decision::Deny(AutomationError::PermissionDenied { .. })
         ));
         // Passive inspection (the Settings → Inspector diagnostic) still works
@@ -1448,7 +1525,7 @@ mod tests {
             Decision::Deny(AutomationError::KillSwitchActive)
         ));
         assert!(matches!(
-            g.evaluate(&click_call(Surface::Workflow)),
+            g.evaluate(&action_call(Surface::Workflow)),
             Decision::Deny(AutomationError::KillSwitchActive)
         ));
         // A bulk settings save carrying `enabled == true` must NOT release the
@@ -1464,6 +1541,63 @@ mod tests {
             g.evaluate(&inspect_call(Surface::Workflow)),
             Decision::Allow
         ));
+    }
+
+    #[test]
+    fn two_panels_changing_different_settings_both_keep_their_change() {
+        let gate = PermissionGate::new(AutomationSettings {
+            enabled: true,
+            ..Default::default()
+        });
+        // Both panels read the settings before either of them saved.
+        gate.patch(&serde_json::json!({ "redactScreenshots": true }))
+            .unwrap();
+        gate.patch(&serde_json::json!({
+            "perSurface": { "plugin": { "perPluginOverrides": { "one": { "tier": "perCall" } } } }
+        }))
+        .unwrap();
+        gate.patch(&serde_json::json!({
+            "perSurface": { "mcp": { "tier": "whitelist" } },
+            "whitelist": { "processNames": ["Notes"] }
+        }))
+        .unwrap();
+        let settings = gate.settings();
+        assert!(settings.enabled && settings.redact_screenshots);
+        assert_eq!(settings.per_surface.mcp.tier, Tier::Whitelist);
+        assert_eq!(settings.whitelist.process_names, vec!["Notes".to_string()]);
+        assert_eq!(
+            settings.per_surface.plugin.per_plugin_overrides["one"].tier,
+            Tier::PerCall
+        );
+
+        let settings = gate
+            .patch(&serde_json::json!({
+                "perSurface": { "plugin": { "perPluginOverrides": { "one": null } } }
+            }))
+            .unwrap();
+        assert!(settings.per_surface.plugin.per_plugin_overrides.is_empty());
+        assert_eq!(settings.per_surface.mcp.tier, Tier::Whitelist);
+    }
+
+    #[test]
+    fn a_settings_save_cannot_switch_the_engine_or_leave_it_half_changed() {
+        let gate = PermissionGate::new(AutomationSettings {
+            enabled: true,
+            ..Default::default()
+        });
+        gate.engage_kill_switch();
+        for refused in [
+            serde_json::json!({ "enabled": true, "redactScreenshots": true }),
+            serde_json::json!({ "redactScreenshots": true, "consentTimeoutMs": "soon" }),
+            serde_json::json!(["enabled"]),
+        ] {
+            assert!(gate.patch(&refused).is_err(), "{refused}");
+        }
+        gate.patch(&serde_json::json!({ "screenshotDedup": false }))
+            .unwrap();
+        assert!(gate.kill_switch_engaged());
+        assert!(!gate.settings().enabled);
+        assert!(!gate.settings().redact_screenshots);
     }
 
     #[test]
@@ -1530,7 +1664,7 @@ mod tests {
         };
         s.per_surface.workflow.tier = Tier::PerCall;
         let g = PermissionGate::new(s);
-        let d = g.evaluate(&click_call(Surface::Workflow));
+        let d = g.evaluate(&action_call(Surface::Workflow));
         assert!(matches!(d, Decision::RequireConsent { .. }));
     }
 
@@ -1547,7 +1681,7 @@ mod tests {
         });
         let g = PermissionGate::new(s);
         let call = Call {
-            command: "type",
+            command: "perform_action",
             surface: Surface::Workflow,
             plugin_id: None,
             target: target("notepad.exe"),
@@ -1568,7 +1702,7 @@ mod tests {
         });
         let g = PermissionGate::new(s);
         let call = Call {
-            command: "type",
+            command: "perform_action",
             surface: Surface::Workflow,
             plugin_id: None,
             target: target("malicious.exe"),
@@ -1587,59 +1721,8 @@ mod tests {
         };
         s.per_surface.workflow.tier = Tier::PerCall;
         let g = PermissionGate::new(s);
-        let d = g.evaluate(&click_call(Surface::Workflow));
+        let d = g.evaluate(&action_call(Surface::Workflow));
         assert!(matches!(d, Decision::RequireConsent { .. }));
-    }
-
-    fn bash_call(surface: Surface) -> Call<'static> {
-        Call {
-            command: "bash",
-            surface,
-            plugin_id: None,
-            target: TargetMeta::default(),
-        }
-    }
-
-    #[test]
-    fn shell_class_bash_under_whitelist_requires_consent_not_allow() {
-        // Regression: an untargeted bash call under Whitelist used to skip the
-        // whitelist gate and auto-allow. It must now require consent.
-        let mut s = AutomationSettings {
-            enabled: true,
-            ..Default::default()
-        };
-        s.per_surface.computer_use.tier = Tier::Whitelist;
-        let g = PermissionGate::new(s);
-        let d = g.evaluate(&bash_call(Surface::ComputerUse));
-        assert!(matches!(d, Decision::RequireConsent { .. }));
-    }
-
-    #[test]
-    fn shell_class_bash_under_per_call_requires_consent() {
-        let mut s = AutomationSettings {
-            enabled: true,
-            ..Default::default()
-        };
-        s.per_surface.computer_use.tier = Tier::PerCall;
-        let g = PermissionGate::new(s);
-        assert!(matches!(
-            g.evaluate(&bash_call(Surface::ComputerUse)),
-            Decision::RequireConsent { .. }
-        ));
-    }
-
-    #[test]
-    fn shell_class_still_denied_when_surface_off() {
-        // Off tier must still hard-deny shell-class (the consent upgrade only
-        // fires once the surface is enabled).
-        let g = PermissionGate::new(AutomationSettings {
-            enabled: true,
-            ..Default::default()
-        });
-        assert!(matches!(
-            g.evaluate(&bash_call(Surface::ComputerUse)),
-            Decision::Deny(_)
-        ));
     }
 
     #[test]
@@ -1651,9 +1734,9 @@ mod tests {
         };
         s.per_surface.computer_use.tier = Tier::PerCall;
         let g = PermissionGate::new(s);
-        match g.evaluate(&bash_call(Surface::ComputerUse)) {
+        match g.evaluate(&action_call(Surface::ComputerUse)) {
             Decision::RequireConsent { prompt } => {
-                assert_eq!(prompt.command, "bash");
+                assert_eq!(prompt.command, "perform_action");
                 assert!(prompt.command_detail.is_none());
             }
             other => panic!("expected consent, got {other:?}"),
@@ -1692,7 +1775,7 @@ mod tests {
         let g = PermissionGate::new(s);
 
         let trusted = Call {
-            command: "type",
+            command: "perform_action",
             surface: Surface::Plugin,
             plugin_id: Some("trusted-plugin"),
             target: target("notepad.exe"),
@@ -1700,7 +1783,7 @@ mod tests {
         assert!(matches!(g.evaluate(&trusted), Decision::Allow));
 
         let untrusted = Call {
-            command: "type",
+            command: "perform_action",
             surface: Surface::Plugin,
             plugin_id: Some("other-plugin"),
             target: target("notepad.exe"),
@@ -1773,7 +1856,7 @@ mod tests {
         };
         let g = PermissionGate::new(s);
         let call = Call {
-            command: "bash",
+            command: "perform_action",
             surface: Surface::Sandbox,
             plugin_id: None,
             target: TargetMeta::default(),
@@ -1789,7 +1872,7 @@ mod tests {
             ..Default::default()
         };
         let g = PermissionGate::new(s);
-        let call = click_call(Surface::ComputerUse);
+        let call = action_call(Surface::ComputerUse);
         let allowed = g.evaluate(&call);
         assert!(matches!(allowed, Decision::Allow));
         let upgraded = maybe_upgrade_to_consent(allowed, Some(Tier::PerCall), &call);
@@ -1818,7 +1901,7 @@ mod tests {
             ..Default::default()
         };
         let g = PermissionGate::new(s);
-        let call = click_call(Surface::ComputerUse);
+        let call = action_call(Surface::ComputerUse);
         let allowed = g.evaluate(&call);
         let unchanged = maybe_upgrade_to_consent(allowed, None, &call);
         assert!(matches!(unchanged, Decision::Allow));
@@ -1833,7 +1916,7 @@ mod tests {
         let g = PermissionGate::new(s);
         // ComputerUse surface stays at default Off; default_tier Off too,
         // so the call denies. force_tier=PerCall must not reverse this.
-        let call = click_call(Surface::ComputerUse);
+        let call = action_call(Surface::ComputerUse);
         let denied = g.evaluate(&call);
         assert!(matches!(denied, Decision::Deny(_)));
         let still_denied = maybe_upgrade_to_consent(denied, Some(Tier::PerCall), &call);
@@ -1855,7 +1938,7 @@ mod tests {
         };
         let g = PermissionGate::new(s);
         let call = Call {
-            command: "bash",
+            command: "perform_action",
             surface: Surface::Sandbox,
             plugin_id: None,
             target: TargetMeta::default(),

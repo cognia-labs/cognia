@@ -178,9 +178,12 @@
     },
     "computerUseSubSettings": {
       "allowedToolIds": {
-        "description": "限制该角色可使用的已注册原生 Anthropic 工具。全部取消勾选 = 不限制。",
+        "description": "该角色可以使用哪些由插件注册的原生 Anthropic 工具。Computer Use 插件自带的工具不在此列，始终可用。",
         "empty": "尚未注册任何原生 Anthropic 工具 —— 安装 Computer Use 插件即可暴露 computer / bash / text_editor。",
-        "label": "允许的原生工具"
+        "label": "允许的原生工具",
+        "all": "全部可用，包括以后注册的工具。",
+        "none": "全部不可用。",
+        "some": "已选 {chosen}/{total}，以后注册的工具默认不可用。"
       },
       "chatConsentMode": {
         "description": "对话内 canUseTool 弹窗的行为。与 Rust 网关相互独立，两端都可能弹。",
@@ -196,8 +199,11 @@
         "label": "每次调用前都征求同意"
       },
       "screenOffMode": {
-        "description": "在显示器关闭或休眠（会话需保持解锁）时，通过捆绑的虚拟显示器路由截图，让 Computer Use 持续可用。需要先在「设置 → 自动化」中安装虚拟显示器驱动。默认关闭。",
-        "label": "熄屏模式（Windows）"
+        "description": "在专用的虚拟显示器上查看和操作，这样显示器关闭或休眠时也能继续工作，会话需保持解锁。虚拟显示器不可用时，桌面操作会直接失败，不会改到主屏幕上执行。它工作期间，其他桌面任务需要等待。不适用于沙箱。",
+        "label": "熄屏模式",
+        "notReady": "这台电脑上还不能用：{reason}",
+        "setUpFirst": "这台电脑还没有安装虚拟显示器。请到「设置 → UI 自动化 → 模型行为」安装。",
+        "unsupported": "这台电脑没有可用的虚拟显示器，该角色的桌面操作会在这里失败。"
       }
     },
     "computerUseTarget": {

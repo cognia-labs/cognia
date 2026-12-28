@@ -5,7 +5,7 @@
 import { act, renderHook, waitFor } from "@testing-library/react"
 
 import { useAutomationConsent } from "./use-automation-consent"
-import type { ConsentRequestEvent } from "@/lib/automation/client"
+import type { ConsentRequestEvent, ConsentSettledEvent } from "@/lib/automation/client"
 import { desktop } from "@/lib/automation/client"
 import { transport } from "@/lib/tauri"
 import {
@@ -19,11 +19,13 @@ import {
 } from "@/lib/automation/consent-routing"
 
 let handler: ((payload: ConsentRequestEvent) => void) | null = null
+let settledHandler: ((payload: ConsentSettledEvent) => void) | null = null
 const unsubMock = jest.fn()
 jest.mock("@/lib/tauri", () => ({
   transport: {
-    subscribe: (event: string, h: (p: ConsentRequestEvent) => void) => {
+    subscribe: (event: string, h: (p: unknown) => void) => {
       if (event === "automation:consent-request") handler = h
+      if (event === "automation:consent-settled") settledHandler = h
       return unsubMock
     },
     whenSubscribed: jest.fn().mockResolvedValue(undefined),
@@ -312,6 +314,73 @@ describe("useAutomationConsent", () => {
     )
   })
 
+  it("keeps a prompt until the host has the answer, and sends one answer", async () => {
+    const receipt = Promise.withResolvers<void>()
+    consentRespondMock.mockReturnValueOnce(receipt.promise)
+    const { result } = renderHook(() => useAutomationConsent({ enabled: true }))
+    await act(async () => {})
+    act(() => handler!(evt()))
+    const { queue, respond } = result.current
+    let answered!: Promise<void>
+    act(() => {
+      answered = respond(queue[0], true, false)
+      void respond(queue[0], false, false)
+    })
+    expect(consentRespondMock).toHaveBeenCalledTimes(1)
+    expect(result.current.queue[0].answer).toEqual({ state: "sending" })
+    await act(async () => {
+      receipt.resolve()
+      await answered
+    })
+    expect(result.current.queue).toEqual([])
+  })
+
+  it("keeps a prompt whose answer did not arrive, and sends the next answer", async () => {
+    consentRespondMock.mockRejectedValueOnce(new Error("connection closed"))
+    const { result } = renderHook(() => useAutomationConsent({ enabled: true }))
+    await act(async () => {})
+    act(() => handler!(evt()))
+    pendingMock.mockResolvedValue([evt()])
+    await act(() => result.current.respond(result.current.queue[0], true, false))
+    expect(result.current.queue[0].answer).toEqual({ state: "failed", error: "connection closed" })
+
+    await act(() => result.current.respond(result.current.queue[0], false, false))
+    expect(consentRespondMock).toHaveBeenLastCalledWith(expect.objectContaining({ allow: false }))
+    expect(result.current.queue).toEqual([])
+  })
+
+  it("closes a prompt whose answer arrived although its receipt was lost", async () => {
+    consentRespondMock.mockRejectedValueOnce(new Error("timeout"))
+    const { result } = renderHook(() => useAutomationConsent({ enabled: true }))
+    await act(async () => {})
+    act(() => handler!(evt()))
+    await act(() => result.current.respond(result.current.queue[0], true, false))
+    expect(result.current.queue).toEqual([])
+  })
+
+  it("asks again when neither the answer nor the question got through", async () => {
+    consentRespondMock.mockRejectedValueOnce(new Error("offline"))
+    const { result } = renderHook(() => useAutomationConsent({ enabled: true }))
+    await act(async () => {})
+    act(() => handler!(evt()))
+    pendingMock.mockRejectedValue(new Error("offline"))
+    await act(() => result.current.respond(result.current.queue[0], true, false))
+    expect(result.current.queue[0].answer).toEqual({ state: "failed", error: "offline" })
+  })
+
+  it("closes a prompt that was settled elsewhere and does not bring it back", async () => {
+    const { result } = renderHook(() => useAutomationConsent({ enabled: true }))
+    await act(async () => {})
+    act(() => {
+      handler!(evt())
+      handler!(evt({ id: "evt-2" }))
+    })
+    act(() => settledHandler!({ id: "evt-1", outcome: "withdrawn" }))
+    expect(result.current.queue.map((p) => p.id)).toEqual(["evt-2"])
+    act(() => handler!(evt()))
+    expect(result.current.queue.map((p) => p.id)).toEqual(["evt-2"])
+  })
+
   it("normalizes a missing session key to null in a persisted prompt", async () => {
     const { result } = renderHook(() => useAutomationConsent({ enabled: true }))
     await waitFor(() => expect(handler).toBeTruthy())
@@ -365,6 +434,6 @@ describe("useAutomationConsent", () => {
     const { unmount } = renderHook(() => useAutomationConsent({ enabled: true }))
     await waitFor(() => expect(handler).toBeTruthy())
     unmount()
-    expect(unsubMock).toHaveBeenCalled()
+    expect(unsubMock).toHaveBeenCalledTimes(2)
   })
 })

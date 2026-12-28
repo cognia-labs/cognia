@@ -37,6 +37,15 @@ export function PlatformCapabilitiesCard({ caps }: { caps: Capabilities | null }
       {caps ? (
         <div className="flex flex-wrap gap-2">
           <CapBadge label={t("capabilities.platform")} value={caps.platform} />
+          {caps.linuxSession && (
+            <CapBadge
+              label={t("capabilities.linuxSession")}
+              value={t(`linuxSession.${caps.linuxSession}`)}
+            />
+          )}
+          {caps.hasWindowInfo !== undefined && (
+            <CapBadge label={t("capabilities.windowInfo")} value={caps.hasWindowInfo ? yes : no} />
+          )}
           <CapBadge label={t("capabilities.uia")} value={caps.hasUia ? yes : no} />
           <CapBadge label={t("capabilities.a11yTree")} value={caps.hasA11yTree ? yes : no} />
           {caps.operations && (
@@ -44,10 +53,6 @@ export function PlatformCapabilitiesCard({ caps }: { caps: Capabilities | null }
               <CapBadge
                 label={t("capabilities.appSessions")}
                 value={caps.operations.appSessions ? yes : no}
-              />
-              <CapBadge
-                label={t("capabilities.windowOp")}
-                value={caps.operations.windowOp ? yes : no}
               />
               <CapBadge
                 label={t("capabilities.elementClick")}

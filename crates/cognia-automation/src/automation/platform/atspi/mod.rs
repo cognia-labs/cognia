@@ -1,33 +1,20 @@
-//! Linux AT-SPI back-end.
+//! Linux back-end. It looks and never acts.
 //!
-//! ADR-0020 W2 closed the parity gap with the Windows UIA backend for the
-//! Anthropic `computer_20251124` action surface:
-//!
-//!   - **Input primitives**: `click` / `mouse_move` / `drag` / `scroll`
-//!     / `mouse_button` / `hold_key` / `cursor_position` are all
-//!     implemented via `enigo`. `send_keys` walks the shared keymap IR
-//!     so modifier chords work — pre-W2 the backend hard-failed
-//!     anything more elaborate than a single Enter / Tab / Space.
-//!   - **Read-only metadata**: `get_focus` / `find` / `pick_at_point`
-//!     shell out to `xdotool` (active window pid + title) plus
-//!     `/proc/<pid>/comm` for the process name. Results are cached for
-//!     250ms.
-//!   - **Wayland honesty**: `capabilities()` checks
-//!     `$XDG_SESSION_TYPE == "wayland"` AND the absence of `xdotool` on
-//!     PATH; when both hold, `hasInputSim` + `hasScreenshot` flip
-//!     `false` so the Overview tab shows the operator what their
-//!     session actually supports, instead of "all green" while every
-//!     call lands `BackendError`.
+//!   - Screenshots go through xcap, which finds the monitors over X11.
+//!   - `get_focus` / `pick_at_point` ask `xdotool` for the window's pid and
+//!     title and `/proc/<pid>/comm` for the process name, cached for 250ms.
+//!   - Every kind of input goes through an application session with an element
+//!     tree, and there is no AT-SPI reader to build one from. `capabilities`
+//!     says so, and says which of the two reads this session allows.
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use enigo::{Direction, Enigo, Keyboard, Mouse, Settings};
+use enigo::{Enigo, Mouse, Settings};
 use once_cell::sync::Lazy;
 
 use crate::automation::backend::AutomationBackend;
-use crate::automation::platform::shared::keymap::{parse_chord, KeyToken, Modifier, NamedKey};
-use crate::automation::platform::shared::screenshot;
+use crate::automation::platform::shared::{linux_session, screenshot};
 use crate::automation::types::*;
 
 pub struct AtspiBackend;
@@ -40,25 +27,24 @@ impl AtspiBackend {
 
 impl AutomationBackend for AtspiBackend {
     fn capabilities(&self) -> Capabilities {
-        let wayland_only = is_pure_wayland_without_xtools();
+        let env = |name| std::env::var(name).unwrap_or_default();
+        let session = linux_session::detect(
+            &env("XDG_SESSION_TYPE"),
+            &env("WAYLAND_DISPLAY"),
+            &env("DISPLAY"),
+        );
+        let monitors = screenshot::list_monitors();
         Capabilities {
-            operations: OperationCapabilities {
-                strict_background_window: None,
-                strict_background_window_slots: None,
-                strict_background_window_find: None,
-                app_sessions: false,
-                window_op: false,
-                element_click: false,
-                element_scroll: false,
-                invoke_patterns: vec![],
-            },
+            operations: OperationCapabilities::default(),
             platform: Platform::Linux,
             has_uia: false,
-            has_input_sim: !wayland_only,
-            has_screenshot: !wayland_only,
+            has_input_sim: false,
+            has_screenshot: !monitors.is_empty(),
             has_events: false,
-            has_a11y_tree: false, // minimum-viable enigo backend: input only, no AT-SPI tree.
-            monitors: screenshot::list_monitors(),
+            has_a11y_tree: false,
+            has_window_info: linux_session::has_x11(session) && command_on_path("xdotool"),
+            linux_session: Some(session),
+            monitors,
         }
     }
 
@@ -67,177 +53,16 @@ impl AutomationBackend for AtspiBackend {
         Ok(focused_to_element_info(&snap))
     }
 
-    fn read_tree(&self, _root: Option<ElementRef>, _opts: TreeOpts) -> Result<Vec<ElementInfo>> {
-        Err(AutomationError::UnsupportedPlatform)
-    }
-
-    fn find(&self, locator: &Locator) -> Result<Option<ElementRef>> {
-        let snap = read_focused_window()?;
-        if let Some(want_proc) = locator.process_name.as_deref() {
-            let have = snap.process_name.as_deref().unwrap_or("");
-            if !have.eq_ignore_ascii_case(want_proc) {
-                return Ok(None);
-            }
-        }
-        if let Some(want_title) = locator.window_title_contains.as_deref() {
-            let have = snap.window_title.as_deref().unwrap_or("");
-            if !have.contains(want_title) {
-                return Ok(None);
-            }
-        }
-        if locator.name.is_some()
-            || locator.name_contains.is_some()
-            || locator.automation_id.is_some()
-            || locator.control_type.is_some()
-            || locator.class_name.is_some()
-        {
-            return Ok(None);
-        }
-        Ok(Some(snap_to_element_ref(&snap)))
-    }
-
     fn screenshot(&self, opts: ScreenshotOpts) -> Result<Screenshot> {
         screenshot::capture_primary(&opts)
     }
 
-    fn click(&self, target: ClickTarget, opts: ClickOpts) -> Result<()> {
-        if opts.modifier.is_some() {
-            return Err(AutomationError::UnsupportedPlatform);
-        }
-        match target {
-            ClickTarget::Element { .. } => Err(AutomationError::UnsupportedPlatform),
-            ClickTarget::Point { x, y } => {
-                let mut e = enigo_new()?;
-                e.move_mouse(x, y, enigo::Coordinate::Abs)
-                    .map_err(input_err("mouse move"))?;
-                let button = to_enigo_button(opts.button);
-                let count = opts
-                    .count
-                    .unwrap_or(if opts.double.unwrap_or(false) { 2 } else { 1 });
-                for i in 0..count.max(1) {
-                    e.button(button, Direction::Click)
-                        .map_err(input_err("click"))?;
-                    if i + 1 < count {
-                        std::thread::sleep(Duration::from_millis(50));
-                    }
-                }
-                Ok(())
-            }
-        }
-    }
-
-    fn type_text(&self, text: &str, _opts: TypeOpts) -> Result<()> {
-        let mut e = enigo_new()?;
-        e.text(text).map_err(input_err("type_text"))
-    }
-
-    fn send_keys(&self, chord: &KeyChord) -> Result<()> {
-        let tokens = parse_chord(&chord.0).map_err(|e| AutomationError::BackendError {
-            message: format!("send_keys: {e}"),
-        })?;
-        let mut e = enigo_new()?;
-        send_chord(&mut e, &tokens, Duration::ZERO)
-    }
-
-    fn invoke_pattern(
-        &self,
-        _t: ElementRef,
-        _p: PatternKind,
-        _a: serde_json::Value,
-    ) -> Result<serde_json::Value> {
-        Err(AutomationError::UnsupportedPlatform)
-    }
-
-    fn window_op(&self, _t: ElementRef, _op: WindowOp) -> Result<()> {
-        Err(AutomationError::UnsupportedPlatform)
-    }
-
-    fn subscribe_events(&self, _f: EventFilter) -> Result<SubscriptionId> {
-        Err(AutomationError::UnsupportedPlatform)
-    }
-
-    fn unsubscribe(&self, _s: SubscriptionId) -> Result<()> {
-        Err(AutomationError::UnsupportedPlatform)
-    }
-
-    fn mouse_move(&self, point: Point) -> Result<()> {
-        let mut e = enigo_new()?;
-        e.move_mouse(point.x, point.y, enigo::Coordinate::Abs)
-            .map_err(input_err("mouse_move"))
-    }
-
-    fn drag(&self, from: Point, to: Point, opts: DragOpts) -> Result<()> {
-        let mut e = enigo_new()?;
-        crate::automation::platform::shared::pointer::drag(
-            &mut e,
-            from,
-            to,
-            opts,
-            |e, point| {
-                e.move_mouse(point.x, point.y, enigo::Coordinate::Abs)
-                    .map_err(input_err("drag.move"))
-            },
-            |e, button, transition| {
-                e.button(
-                    to_enigo_button(Some(button)),
-                    match transition {
-                        ButtonTransition::Down => Direction::Press,
-                        ButtonTransition::Up => Direction::Release,
-                    },
-                )
-                .map_err(input_err("drag.button"))
-            },
-            std::thread::sleep,
-        )
-    }
-
-    fn scroll(&self, target: ScrollTarget, opts: ScrollOpts) -> Result<()> {
-        if matches!(target, ScrollTarget::Element { .. }) {
-            return Err(AutomationError::UnsupportedPlatform);
-        }
-        let mut e = enigo_new()?;
-        if let ScrollTarget::Point { x, y } = target {
-            e.move_mouse(x, y, enigo::Coordinate::Abs)
-                .map_err(input_err("scroll.move"))?;
-        }
-        let notches_y = crate::automation::platform::shared::pointer::wheel_notches(opts.dy);
-        let notches_x = crate::automation::platform::shared::pointer::wheel_notches(opts.dx);
-        if notches_y != 0 {
-            e.scroll(notches_y, enigo::Axis::Vertical)
-                .map_err(input_err("scroll.vertical"))?;
-        }
-        if notches_x != 0 {
-            e.scroll(notches_x, enigo::Axis::Horizontal)
-                .map_err(input_err("scroll.horizontal"))?;
-        }
-        Ok(())
-    }
-
-    fn hold_key(&self, chord: &KeyChord, duration_ms: u32) -> Result<()> {
-        let tokens = parse_chord(&chord.0).map_err(|e| AutomationError::BackendError {
-            message: format!("hold_key: {e}"),
-        })?;
-        let mut e = enigo_new()?;
-        send_chord(
-            &mut e,
-            &tokens,
-            Duration::from_millis(u64::from(duration_ms)),
-        )
-    }
-
-    fn mouse_button(&self, button: MouseButton, transition: ButtonTransition) -> Result<()> {
-        let mut e = enigo_new()?;
-        let b = to_enigo_button(Some(button));
-        let dir = match transition {
-            ButtonTransition::Down => Direction::Press,
-            ButtonTransition::Up => Direction::Release,
-        };
-        e.button(b, dir).map_err(input_err("mouse_button"))
-    }
-
     fn cursor_position(&self) -> Result<Point> {
-        let e = enigo_new()?;
-        let (x, y) = e.location().map_err(input_err("cursor_position"))?;
+        let failed = |message: String| AutomationError::BackendError { message };
+        let (x, y) = Enigo::new(&Settings::default())
+            .map_err(|e| failed(format!("enigo init failed: {e}")))?
+            .location()
+            .map_err(|e| failed(format!("cursor_position: {e}")))?;
         Ok(Point { x, y })
     }
 
@@ -256,141 +81,6 @@ impl AutomationBackend for AtspiBackend {
             }
         }
     }
-}
-
-fn enigo_new() -> Result<Enigo> {
-    Enigo::new(&Settings::default()).map_err(|e| AutomationError::BackendError {
-        message: format!("enigo init failed: {e}"),
-    })
-}
-
-fn to_enigo_button(b: Option<MouseButton>) -> enigo::Button {
-    match b.unwrap_or(MouseButton::Left) {
-        MouseButton::Left => enigo::Button::Left,
-        MouseButton::Right => enigo::Button::Right,
-        MouseButton::Middle => enigo::Button::Middle,
-    }
-}
-
-fn input_err(label: &'static str) -> impl Fn(enigo::InputError) -> AutomationError {
-    move |e| AutomationError::BackendError {
-        message: format!("{label}: {e}"),
-    }
-}
-
-fn send_chord(e: &mut Enigo, tokens: &[KeyToken], hold: Duration) -> Result<()> {
-    let mut modifiers: Vec<enigo::Key> = Vec::new();
-    let mut main: Option<enigo::Key> = None;
-    for tok in tokens {
-        match tok {
-            KeyToken::Modifier(m) => modifiers.push(modifier_to_enigo(*m)),
-            KeyToken::Named(n) => main = Some(named_to_enigo(*n)),
-            KeyToken::Char(c) => main = Some(enigo::Key::Unicode(*c)),
-        }
-    }
-    let Some(main_key) = main else {
-        return Err(AutomationError::BackendError {
-            message: "chord has no main key".into(),
-        });
-    };
-    for m in &modifiers {
-        e.key(*m, Direction::Press)
-            .map_err(input_err("chord.mod_press"))?;
-    }
-    if hold.is_zero() {
-        e.key(main_key, Direction::Click)
-            .map_err(input_err("chord.main_click"))?;
-    } else {
-        e.key(main_key, Direction::Press)
-            .map_err(input_err("chord.main_press"))?;
-        std::thread::sleep(hold);
-        e.key(main_key, Direction::Release)
-            .map_err(input_err("chord.main_release"))?;
-    }
-    for m in modifiers.iter().rev() {
-        e.key(*m, Direction::Release)
-            .map_err(input_err("chord.mod_release"))?;
-    }
-    Ok(())
-}
-
-fn modifier_to_enigo(m: Modifier) -> enigo::Key {
-    match m {
-        Modifier::Shift => enigo::Key::Shift,
-        Modifier::Control => enigo::Key::Control,
-        Modifier::Alt => enigo::Key::Alt,
-        Modifier::Meta => enigo::Key::Meta,
-    }
-}
-
-fn named_to_enigo(n: NamedKey) -> enigo::Key {
-    match n {
-        NamedKey::Enter => enigo::Key::Return,
-        NamedKey::Tab => enigo::Key::Tab,
-        NamedKey::Escape => enigo::Key::Escape,
-        NamedKey::Backspace => enigo::Key::Backspace,
-        NamedKey::Delete => enigo::Key::Delete,
-        NamedKey::Space => enigo::Key::Space,
-        NamedKey::Home => enigo::Key::Home,
-        NamedKey::End => enigo::Key::End,
-        NamedKey::PageUp => enigo::Key::PageUp,
-        NamedKey::PageDown => enigo::Key::PageDown,
-        NamedKey::ArrowUp => enigo::Key::UpArrow,
-        NamedKey::ArrowDown => enigo::Key::DownArrow,
-        NamedKey::ArrowLeft => enigo::Key::LeftArrow,
-        NamedKey::ArrowRight => enigo::Key::RightArrow,
-        NamedKey::F(n) => function_key_to_enigo(n),
-    }
-}
-
-/// Map a function-key number (`F1`–`F24`, the range accepted by
-/// `parse_function_key`) onto enigo's discrete `Key::F1`…`Key::F24` variants.
-/// enigo 0.6 has no `Key::F(n)` tuple variant — each function key is its own
-/// enum variant. Out-of-range values fall back to `F1`; this is unreachable in
-/// practice because `parse_function_key` rejects anything outside `1..=24`
-/// before a `NamedKey::F` is ever constructed.
-fn function_key_to_enigo(n: u8) -> enigo::Key {
-    match n {
-        1 => enigo::Key::F1,
-        2 => enigo::Key::F2,
-        3 => enigo::Key::F3,
-        4 => enigo::Key::F4,
-        5 => enigo::Key::F5,
-        6 => enigo::Key::F6,
-        7 => enigo::Key::F7,
-        8 => enigo::Key::F8,
-        9 => enigo::Key::F9,
-        10 => enigo::Key::F10,
-        11 => enigo::Key::F11,
-        12 => enigo::Key::F12,
-        13 => enigo::Key::F13,
-        14 => enigo::Key::F14,
-        15 => enigo::Key::F15,
-        16 => enigo::Key::F16,
-        17 => enigo::Key::F17,
-        18 => enigo::Key::F18,
-        19 => enigo::Key::F19,
-        20 => enigo::Key::F20,
-        21 => enigo::Key::F21,
-        22 => enigo::Key::F22,
-        23 => enigo::Key::F23,
-        24 => enigo::Key::F24,
-        _ => enigo::Key::F1,
-    }
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Wayland detection
-// ─────────────────────────────────────────────────────────────────────────────
-
-fn is_pure_wayland_without_xtools() -> bool {
-    let session = std::env::var("XDG_SESSION_TYPE").unwrap_or_default();
-    if !session.eq_ignore_ascii_case("wayland") {
-        return false;
-    }
-    // X11 binaries can still work under XWayland, so the session-type
-    // alone isn't enough — check that xdotool actually resolves on PATH.
-    !command_on_path("xdotool")
 }
 
 fn command_on_path(name: &str) -> bool {
@@ -609,26 +299,10 @@ mod tests {
     }
 
     #[test]
-    fn wayland_detection_reports_unsupported_without_xtools() {
-        // The detection function reads `$XDG_SESSION_TYPE` + PATH. We
-        // can't reliably stub PATH without poisoning the test process,
-        // so verify the API exists and returns *a* bool (the real
-        // detection is exercised in CI on a Wayland host).
-        let _: bool = is_pure_wayland_without_xtools();
-    }
-
-    #[test]
-    fn function_keys_map_to_discrete_enigo_variants() {
-        assert_eq!(function_key_to_enigo(1), enigo::Key::F1);
-        assert_eq!(function_key_to_enigo(12), enigo::Key::F12);
-        assert_eq!(function_key_to_enigo(24), enigo::Key::F24);
-        // Out-of-range is unreachable via the parser but must stay total.
-        assert_eq!(function_key_to_enigo(0), enigo::Key::F1);
-        assert_eq!(function_key_to_enigo(99), enigo::Key::F1);
-    }
-
-    #[test]
-    fn named_f_key_routes_through_function_key_map() {
-        assert_eq!(named_to_enigo(NamedKey::F(5)), enigo::Key::F5);
+    fn no_input_is_ever_claimed() {
+        let capabilities = AtspiBackend.capabilities();
+        assert!(!capabilities.has_input_sim);
+        assert!(!capabilities.operations.element_click);
+        assert!(capabilities.linux_session.is_some());
     }
 }

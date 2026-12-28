@@ -2284,7 +2284,13 @@
       "matches": "{count} 处匹配",
       "nodes": "{count} 个节点",
       "region": "区域（{x}, {y}）{width}×{height}",
-      "screenUnchanged": "画面与上一修订版本相比没有变化。"
+      "screenUnchanged": "画面与上一修订版本相比没有变化。",
+      "outcome": {
+        "verified": "已执行并确认",
+        "sent": "已发出",
+        "uncertain": "可能已发出",
+        "notSent": "未发出"
+      }
     },
     "edit": {
       "editCount": "{count} 处修改",

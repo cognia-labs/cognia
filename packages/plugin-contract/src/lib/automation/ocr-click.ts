@@ -17,7 +17,7 @@ export interface ScreenTextMatch {
   text: string
   /** Screen-space bounding box (physical px). */
   bbox: { x: number; y: number; width: number; height: number }
-  /** Center of the box — pass straight to `desktop.click`. */
+  /** The pixel at the center of the box. */
   center: Point
   /** Host-frame-derived desktop coordinate for permission policy, when app-bound. */
   desktopCenter?: Point
@@ -32,4 +32,15 @@ export interface FindScreenTextResult {
   matches: ScreenTextMatch[]
   /** Physical capture dimensions, for context. */
   capture: { width: number; height: number; coordinateSpace?: "screenshotPixels" | "desktop" }
+}
+
+export interface ClickScreenTextResult {
+  ok: true
+  clicked: ScreenTextMatch
+  /**
+   * `sent`: the desktop took the click; read the app's state again to see what
+   * it did. `verified`: its effect was observed as well. A click that did not go
+   * out, or may not have, rejects instead.
+   */
+  outcome: "sent" | "verified"
 }

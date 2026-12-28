@@ -18,7 +18,7 @@
  *   must match, and the patterns are regular expressions rather than globs.
  */
 
-import { useCallback, useEffect, useId, useState } from "react"
+import { useCallback, useEffect, useId, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
 import { CrosshairIcon, PlusIcon, Trash2Icon, TrashIcon } from "lucide-react"
 import { toast } from "sonner"
@@ -35,13 +35,13 @@ import { isTauri } from "@/lib/tauri"
 import type { ScreenRect } from "@cognia/agent-config-types"
 import {
   captureFocusedTarget,
-  defaultAutomationAccessRules,
   getAutomationAccessRules,
   isAdmitEmpty,
   saveAutomationAccessRules,
   type AutomationAccessRules,
 } from "@/lib/automation/access-rules"
 
+import { useAutomationSettings } from "./automation-settings-context"
 import { AutomationUnavailableNotice } from "./automation-unavailable-notice"
 
 /** Edits land in Rust after this much quiet, so typing is not one IPC per key. */
@@ -59,8 +59,13 @@ function isValidRegex(pattern: string): boolean {
 
 export function AccessRulesTab() {
   const t = useTranslations("automation.accessRules")
-  const [rules, setRules] = useState<AutomationAccessRules>(defaultAutomationAccessRules)
-  const [loaded, setLoaded] = useState(() => !isTauri())
+  const { refresh: refreshSettings } = useAutomationSettings()
+  /**
+   * `null` until the host's rules have been read. There is nothing to edit
+   * before that: an edit on top of assumed rules would replace the real ones.
+   */
+  const [rules, setRules] = useState<AutomationAccessRules | null>(null)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [saveError, setSaveError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const [focus, setFocus] = useState<{
@@ -69,52 +74,83 @@ export function AccessRulesTab() {
   } | null>(null)
   const [processInput, setProcessInput] = useState("")
   const [titleInput, setTitleInput] = useState("")
+  /** The document on screen, readable by a save that runs after an unmount. */
+  const rulesRef = useRef<AutomationAccessRules | null>(null)
+  const unsentRef = useRef(false)
+  const timerRef = useRef<number | undefined>(undefined)
+  const queueRef = useRef<Promise<void>>(Promise.resolve())
+  const mountedRef = useRef(true)
 
-  useEffect(() => {
-    if (!isTauri()) return
-    let cancelled = false
-    getAutomationAccessRules()
-      .then((next) => {
-        if (cancelled) return
-        setRules(next)
-      })
-      .catch((err) => {
-        if (cancelled) return
-        setSaveError(err instanceof Error ? err.message : String(err))
-      })
-      .finally(() => {
-        if (!cancelled) setLoaded(true)
-      })
-    return () => {
-      cancelled = true
+  const load = useCallback(async () => {
+    try {
+      const next = await getAutomationAccessRules()
+      if (!mountedRef.current) return
+      rulesRef.current = next
+      setRules(next)
+      setLoadError(null)
+    } catch (err) {
+      if (mountedRef.current) setLoadError(err instanceof Error ? err.message : String(err))
     }
   }, [])
 
-  /**
-   * Every edit goes through here so the "saving" flag is raised in the event
-   * that caused it. Raising it inside the persist effect instead would be a
-   * synchronous setState in an effect body, which cascades a render.
-   */
+  /** One save at a time, so the last edit is also the last write. */
+  const flush = useCallback(() => {
+    window.clearTimeout(timerRef.current)
+    const next = rulesRef.current
+    if (!unsentRef.current || !next) return
+    unsentRef.current = false
+    queueRef.current = queueRef.current.then(async () => {
+      let problem: string | null
+      try {
+        const notStored = await saveAutomationAccessRules(next)
+        problem = notStored ? t("notStored", { error: notStored }) : null
+      } catch (err) {
+        problem = t("restrict.saveError", {
+          error: err instanceof Error ? err.message : String(err),
+        })
+      }
+      if (mountedRef.current) {
+        setSaveError(problem)
+        if (rulesRef.current === next) setSaving(false)
+      } else if (problem) {
+        toast.error(problem)
+      }
+      // The Permissions panel warns about an empty list from the shared copy.
+      await refreshSettings()
+    })
+  }, [refreshSettings, t])
+
+  const flushRef = useRef(flush)
+  useEffect(() => {
+    flushRef.current = flush
+  }, [flush])
+
+  useEffect(() => {
+    if (!isTauri()) return
+    mountedRef.current = true
+    // Deferred so that no state is set while the effect itself runs.
+    const initial = window.setTimeout(() => void load(), 0)
+    return () => {
+      mountedRef.current = false
+      window.clearTimeout(initial)
+      // Leaving the panel inside the quiet period must not drop the edit.
+      flushRef.current()
+    }
+  }, [load])
+
   const updateRules = useCallback(
-    (next: (prev: AutomationAccessRules) => AutomationAccessRules) => {
+    (change: (prev: AutomationAccessRules) => AutomationAccessRules) => {
+      if (!rulesRef.current) return
+      const next = change(rulesRef.current)
+      rulesRef.current = next
+      unsentRef.current = true
       setRules(next)
       setSaving(true)
+      window.clearTimeout(timerRef.current)
+      timerRef.current = window.setTimeout(() => flushRef.current(), SAVE_DEBOUNCE_MS)
     },
     []
   )
-
-  // Persist on a trailing debounce. Skipped until the first read lands so the
-  // defaults this component starts with never overwrite what the host holds.
-  useEffect(() => {
-    if (!loaded || !saving || !isTauri()) return
-    const handle = window.setTimeout(() => {
-      saveAutomationAccessRules(rules)
-        .then(() => setSaveError(null))
-        .catch((err) => setSaveError(err instanceof Error ? err.message : String(err)))
-        .finally(() => setSaving(false))
-    }, SAVE_DEBOUNCE_MS)
-    return () => window.clearTimeout(handle)
-  }, [rules, loaded, saving])
 
   const captureFocus = useCallback(async () => {
     try {
@@ -130,7 +166,20 @@ export function AccessRulesTab() {
   }, [t])
 
   if (!isTauri()) return <AutomationUnavailableNotice />
-  if (!loaded) return <Skeleton className="h-96 w-full" />
+  if (!rules) {
+    return loadError ? (
+      <div className="space-y-3" data-testid="access-rules-load-error">
+        <p className="text-xs text-rose-500" role="alert">
+          {t("loadFailed", { error: loadError })}
+        </p>
+        <Button variant="outline" size="sm" onClick={() => void load()}>
+          {t("retry")}
+        </Button>
+      </div>
+    ) : (
+      <Skeleton className="h-96 w-full" />
+    )
+  }
 
   const addAdmitProcess = () => {
     const value = processInput.trim()
@@ -201,7 +250,7 @@ export function AccessRulesTab() {
         </Alert>
         {saveError && (
           <p className="text-xs text-rose-500" role="alert" data-testid="access-rules-save-error">
-            {t("restrict.saveError", { error: saveError })}
+            {saveError}
           </p>
         )}
       </div>
@@ -534,7 +583,9 @@ function ScreenRegionEditor({
           <li key={idx} className="flex flex-wrap items-end gap-2 rounded-md border p-2">
             {(["x", "y", "width", "height"] as const).map((axis) => (
               <ScreenCoordInput
-                key={axis}
+                // The field is uncontrolled: without the value in its key it
+                // would keep a removed region's numbers.
+                key={`${axis}:${rect[axis]}`}
                 label={axisLabels[axis]}
                 value={rect[axis]}
                 onChange={(value) =>

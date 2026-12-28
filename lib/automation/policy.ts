@@ -29,10 +29,16 @@ export async function getAutomationPolicy(): Promise<AutomationPolicy> {
   return policy
 }
 
-/** Push a policy into Rust state. Persisted to AppSettings by `saveAutomationPolicy`. */
-export async function setAutomationPolicy(policy: AutomationPolicy): Promise<void> {
-  if (!isTauri()) return
-  await transport.call<void>("automation_policy_set", { policy })
+/**
+ * Push a policy into Rust state. Persisted to AppSettings by `saveAutomationPolicy`.
+ * Resolves with why the host could not store the policy it now applies, or nothing.
+ */
+export async function setAutomationPolicy(policy: AutomationPolicy): Promise<string | undefined> {
+  if (!isTauri()) return undefined
+  const change = await transport.call<{ saveError?: string } | null>("automation_policy_set", {
+    policy,
+  })
+  return change?.saveError
 }
 
 /**
@@ -40,11 +46,11 @@ export async function setAutomationPolicy(policy: AutomationPolicy): Promise<voi
  * Rust state (takes effect on next call). Both writes happen — if the IPC
  * fails the settings write is rolled back so we don't show stale state.
  */
-export async function saveAutomationPolicy(policy: AutomationPolicy): Promise<void> {
+export async function saveAutomationPolicy(policy: AutomationPolicy): Promise<string | undefined> {
   const previous = (await getSettings()).automationPolicy
   await saveSettings({ automationPolicy: policy })
   try {
-    await setAutomationPolicy(policy)
+    return await setAutomationPolicy(policy)
   } catch (err) {
     // Roll back the settings write so the next boot doesn't hydrate a
     // policy Rust never accepted.

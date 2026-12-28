@@ -17,7 +17,7 @@ mod tests {
                 assert!(raw::belongs_to_window(&node, root));
                 matches.push(node.clone());
             }
-            stack.extend(raw::read_children_page(&node, 0, 32));
+            stack.extend(raw::read_children_page(&node, 32).nodes);
         }
         assert!(stack.is_empty());
         assert_eq!(matches.len(), 1, "expected one {id}");

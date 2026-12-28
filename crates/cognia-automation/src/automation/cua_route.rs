@@ -1,17 +1,12 @@
-//! R3 routing layer (ADR-0020 remote-target). Both backend-dispatch surfaces —
-//! `dispatcher::execute_action` (the canonical renderer `desktop.*` client +
-//! chat Plugin-MCP path) and the granular `desktop_*` typed commands — run each
-//! action through these helpers *inside* the `run_gated` `do_call` closure, so
-//! the permission gate / consent / audit pipeline wraps both local and remote
-//! paths identically. When the `CallContext` carries a remote sandbox
-//! connection id the action is translated to a `computer-server` WS command via
-//! the `CuaRemoteClient`; otherwise it falls through to the local synchronous
-//! worker (`AutomationHandle`).
+//! Remote routing for the desktop reads that do not belong to an app session
+//! (ADR-0020 remote-target). Each `desktop_*` command runs through these helpers
+//! *inside* the gated call, so permission, consent and audit wrap the local and
+//! the remote path identically. When the `CallContext` carries a remote sandbox
+//! connection id the read is translated to a `computer-server` WS command via
+//! the `CuaRemoteClient`; otherwise it goes to the local worker.
 //!
-//! Critical invariant: EVERY driving / reading action is routed here. An action
-//! that isn't would silently execute on the local host even for a remote
-//! session. Actions with no remote equivalent return `UnsupportedPlatform` when
-//! the target is remote — they never fall through to the host.
+//! Critical invariant: a read with no remote equivalent returns
+//! `UnsupportedPlatform` for a remote target. It never falls through to the host.
 
 use std::sync::Arc;
 
@@ -51,26 +46,13 @@ macro_rules! managed {
             };
         }
     };
-    ($cua:ident, $remote:ident, $action:expr) => {
-        if let Some(id) = $remote.filter(|id| id.starts_with("managed:")) {
-            return $cua.managed_operation(id, $action).await.map(|_| ());
-        }
-    };
 }
 
 async fn client(cua: &CuaSandboxRegistry, id: &str) -> Result<Arc<CuaRemoteClient>> {
     cua.client(id).await
 }
 
-fn button_name(button: MouseButton) -> &'static str {
-    match button {
-        MouseButton::Left => "left",
-        MouseButton::Right => "right",
-        MouseButton::Middle => "middle",
-    }
-}
-
-// ---- driving / read actions with a remote equivalent ----------------------
+// ---- reads with a remote equivalent --------------------------------------
 
 pub async fn screenshot(
     handle: &AutomationHandle,
@@ -89,237 +71,6 @@ pub async fn screenshot(
         Some(id) => {
             let _desktop = cua.agent_guard(id).await?;
             crate::cua_sandbox::desktop_session::capture(client(cua, id).await?.as_ref()).await
-        }
-    }
-}
-
-pub async fn click(
-    handle: &AutomationHandle,
-    cua: &CuaSandboxRegistry,
-    remote: Option<&str>,
-    target: ClickTarget,
-    opts: ClickOpts,
-) -> Result<()> {
-    managed!(
-        cua,
-        remote,
-        Action::Click {
-            target: target.clone(),
-            opts: opts.clone()
-        }
-    );
-    match remote {
-        None => handle.click(target, opts).await,
-        Some(id) => {
-            let mut desktop = cua.agent_guard(id).await?;
-            desktop.sessions = super::session::UiSessionManager::default();
-            let point = match target {
-                ClickTarget::Point { x, y } => Point { x, y },
-                // Element-target clicks are UIA-only; the remote backend has no
-                // element refs to resolve.
-                ClickTarget::Element { .. } => return Err(AutomationError::UnsupportedPlatform),
-            };
-            let button = opts.button.unwrap_or(MouseButton::Left);
-            let count = opts
-                .count
-                .unwrap_or(if opts.double == Some(true) { 2 } else { 1 });
-            let action = super::session::UiAction::Click {
-                button: Some(button),
-                count: Some(count),
-            };
-            crate::cua_sandbox::desktop_session::validate_action(Some(point), &action)?;
-            let c = desktop.agent_client(client(cua, id).await?.as_ref());
-            crate::cua_sandbox::desktop_session::preflight(&c, &action)?;
-            desktop
-                .run_mutation(crate::cua_sandbox::desktop_session::deliver(
-                    &c,
-                    Some(point),
-                    &action,
-                ))
-                .await
-        }
-    }
-}
-
-pub async fn type_text(
-    handle: &AutomationHandle,
-    cua: &CuaSandboxRegistry,
-    remote: Option<&str>,
-    text: String,
-    opts: TypeOpts,
-) -> Result<()> {
-    managed!(
-        cua,
-        remote,
-        Action::Type {
-            text: text.clone(),
-            opts: opts.clone()
-        }
-    );
-    match remote {
-        None => handle.type_text(text, opts).await,
-        Some(id) => {
-            if opts.target.is_some() || opts.delay_ms.is_some_and(|delay| delay > 0) {
-                return Err(AutomationError::UnsupportedPlatform);
-            }
-            let mut desktop = cua.agent_guard(id).await?;
-            desktop.sessions = super::session::UiSessionManager::default();
-            let c = desktop.agent_client(client(cua, id).await?.as_ref());
-            desktop
-                .run_mutation(c.call(protocol::type_text_request(&text)))
-                .await
-                .map(|_| ())
-        }
-    }
-}
-
-pub async fn send_keys(
-    handle: &AutomationHandle,
-    cua: &CuaSandboxRegistry,
-    remote: Option<&str>,
-    chord: KeyChord,
-) -> Result<()> {
-    managed!(
-        cua,
-        remote,
-        Action::Keys {
-            chord: chord.clone()
-        }
-    );
-    match remote {
-        None => handle.send_keys(chord).await,
-        Some(id) => {
-            let mut desktop = cua.agent_guard(id).await?;
-            desktop.sessions = super::session::UiSessionManager::default();
-            crate::cua_sandbox::desktop_session::validate_action(
-                None,
-                &super::session::UiAction::PressKey {
-                    chord: chord.clone(),
-                },
-            )?;
-            let c = desktop.agent_client(client(cua, id).await?.as_ref());
-            desktop
-                .run_mutation(c.call(protocol::keys_request(&chord)))
-                .await
-                .map(|_| ())
-        }
-    }
-}
-
-pub async fn mouse_move(
-    handle: &AutomationHandle,
-    cua: &CuaSandboxRegistry,
-    remote: Option<&str>,
-    point: Point,
-) -> Result<()> {
-    managed!(cua, remote, Action::MouseMove { point });
-    match remote {
-        None => handle.mouse_move(point).await,
-        Some(id) => {
-            let mut desktop = cua.agent_guard(id).await?;
-            desktop.sessions = super::session::UiSessionManager::default();
-            let c = desktop.agent_client(client(cua, id).await?.as_ref());
-            desktop
-                .run_mutation(c.call(protocol::move_request(point)))
-                .await
-                .map(|_| ())
-        }
-    }
-}
-
-pub async fn drag(
-    handle: &AutomationHandle,
-    cua: &CuaSandboxRegistry,
-    remote: Option<&str>,
-    from: Point,
-    to: Point,
-    opts: DragOpts,
-) -> Result<()> {
-    managed!(
-        cua,
-        remote,
-        Action::Drag {
-            from,
-            to,
-            opts: opts.clone()
-        }
-    );
-    match remote {
-        None => handle.drag(from, to, opts).await,
-        Some(id) => {
-            let mut desktop = cua.agent_guard(id).await?;
-            desktop.sessions = super::session::UiSessionManager::default();
-            let button = opts.button.unwrap_or(MouseButton::Left);
-            let duration_secs = opts.duration_ms.unwrap_or(150) as f64 / 1000.0;
-            let c = desktop.agent_client(client(cua, id).await?.as_ref());
-            desktop
-                .run_mutation(c.call(protocol::drag_request(from, to, button, duration_secs)))
-                .await
-                .map(|_| ())
-        }
-    }
-}
-
-pub async fn scroll(
-    handle: &AutomationHandle,
-    cua: &CuaSandboxRegistry,
-    remote: Option<&str>,
-    target: ScrollTarget,
-    opts: ScrollOpts,
-) -> Result<()> {
-    managed!(
-        cua,
-        remote,
-        Action::Scroll {
-            target: target.clone(),
-            opts: opts.clone()
-        }
-    );
-    match remote {
-        None => handle.scroll(target, opts).await,
-        Some(id) => {
-            let mut desktop = cua.agent_guard(id).await?;
-            desktop.sessions = super::session::UiSessionManager::default();
-            let c = desktop.agent_client(client(cua, id).await?.as_ref());
-            let point = match target {
-                ScrollTarget::Point { x, y } => Point { x, y },
-                ScrollTarget::Element { .. } => return Err(AutomationError::UnsupportedPlatform),
-            };
-            let action = super::session::UiAction::Scroll { opts };
-            crate::cua_sandbox::desktop_session::preflight(&c, &action)?;
-            desktop
-                .run_mutation(crate::cua_sandbox::desktop_session::deliver(
-                    &c,
-                    Some(point),
-                    &action,
-                ))
-                .await
-        }
-    }
-}
-
-pub async fn hold_key(
-    handle: &AutomationHandle,
-    cua: &CuaSandboxRegistry,
-    remote: Option<&str>,
-    chord: KeyChord,
-    duration_ms: u32,
-) -> Result<()> {
-    managed!(
-        cua,
-        remote,
-        Action::HoldKey {
-            chord: chord.clone(),
-            duration_ms
-        }
-    );
-    match remote {
-        None => handle.hold_key(chord, duration_ms).await,
-        Some(id) => {
-            let mut desktop = cua.agent_guard(id).await?;
-            desktop.sessions = super::session::UiSessionManager::default();
-            let c = client(cua, id).await?;
-            hold_remote_keys(&mut desktop, &c, chord, duration_ms, None).await
         }
     }
 }
@@ -417,48 +168,6 @@ pub(crate) async fn hold_remote_keys(
     result
 }
 
-pub async fn mouse_button(
-    handle: &AutomationHandle,
-    cua: &CuaSandboxRegistry,
-    remote: Option<&str>,
-    button: MouseButton,
-    transition: ButtonTransition,
-) -> Result<()> {
-    managed!(
-        cua,
-        remote,
-        Action::MouseButton { button, transition }
-    );
-    match remote {
-        None => handle.mouse_button(button, transition).await,
-        Some(id) => {
-            let mut desktop = cua.agent_guard(id).await?;
-            desktop.sessions = super::session::UiSessionManager::default();
-            // cua x/y are optional; omitting them acts at the current cursor.
-            let command = match transition {
-                ButtonTransition::Down => "mouse_down",
-                ButtonTransition::Up => "mouse_up",
-            };
-            let c = desktop.agent_client(client(cua, id).await?.as_ref());
-            c.preflight(|| protocol::WsRequest {
-                command: command.into(),
-                params: json!({"button": button_name(button)}),
-            })?;
-            desktop
-                .run_mutation(c.call_simple(command, json!({ "button": button_name(button) })))
-                .await?;
-            match transition {
-                ButtonTransition::Down if !desktop.held_mouse_buttons.contains(&button) => {
-                    desktop.held_mouse_buttons.push(button)
-                }
-                ButtonTransition::Up => desktop.held_mouse_buttons.retain(|held| *held != button),
-                _ => {}
-            }
-            Ok(())
-        }
-    }
-}
-
 pub async fn cursor_position(
     handle: &AutomationHandle,
     cua: &CuaSandboxRegistry,
@@ -519,7 +228,7 @@ pub async fn read_tree(
     }
 }
 
-// ---- actions with no remote equivalent: never fall through to the host -----
+// ---- reads with no remote equivalent: never fall through to the host -------
 
 pub async fn get_focus(
     handle: &AutomationHandle,
@@ -528,45 +237,6 @@ pub async fn get_focus(
 ) -> Result<ElementInfo> {
     match remote {
         None => handle.get_focus().await,
-        Some(_) => Err(AutomationError::UnsupportedPlatform),
-    }
-}
-
-pub async fn find(
-    handle: &AutomationHandle,
-    _cua: &CuaSandboxRegistry,
-    remote: Option<&str>,
-    locator: Locator,
-) -> Result<Option<ElementRef>> {
-    match remote {
-        None => handle.find(locator).await,
-        Some(_) => Err(AutomationError::UnsupportedPlatform),
-    }
-}
-
-pub async fn invoke_pattern(
-    handle: &AutomationHandle,
-    _cua: &CuaSandboxRegistry,
-    remote: Option<&str>,
-    target: ElementRef,
-    pattern: PatternKind,
-    args: Value,
-) -> Result<Value> {
-    match remote {
-        None => handle.invoke_pattern(target, pattern, args).await,
-        Some(_) => Err(AutomationError::UnsupportedPlatform),
-    }
-}
-
-pub async fn window_op(
-    handle: &AutomationHandle,
-    _cua: &CuaSandboxRegistry,
-    remote: Option<&str>,
-    target: ElementRef,
-    op: WindowOp,
-) -> Result<()> {
-    match remote {
-        None => handle.window_op(target, op).await,
         Some(_) => Err(AutomationError::UnsupportedPlatform),
     }
 }
@@ -586,7 +256,7 @@ pub async fn pick_at_point(
 /// Best-effort recursive map of a cua `AccessibilityNode` (`role` / `title` /
 /// `bounds{x,y,width,height}` / `children`) into cognia `ElementInfo`. Synthetic
 /// element refs (`cua:<depth>:<index>`) keep the renderer's tree happy; remote
-/// refs aren't re-resolvable (find/invoke_pattern return UnsupportedPlatform).
+/// refs aren't re-resolvable.
 fn json_coord(value: Option<i64>) -> i32 {
     value
         .unwrap_or(0)

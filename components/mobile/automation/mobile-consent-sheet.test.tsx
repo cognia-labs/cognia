@@ -2,7 +2,8 @@
  * @jest-environment jsdom
  */
 
-import { render, screen, fireEvent, waitFor } from "@testing-library/react"
+import { act, render, screen, fireEvent, waitFor } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 
 import { MobileConsentSheet } from "./mobile-consent-sheet"
 import type {
@@ -36,7 +37,7 @@ jest.mock("sonner", () => ({ toast: { error: (...a: unknown[]) => toastErrorMock
 function prompt(overrides: Partial<PendingConsent> = {}): PendingConsent {
   return {
     id: "evt-1",
-    command: "click",
+    command: "screenshot",
     surface: "computerUse",
     pluginId: "cognia-computer-use",
     processName: "notepad.exe",
@@ -48,7 +49,7 @@ function prompt(overrides: Partial<PendingConsent> = {}): PendingConsent {
 }
 
 function baseStream(queue: PendingConsent[]): AutomationConsentStream {
-  return { queue, now: Date.now(), respond: respondMock }
+  return { queue, now: Date.now(), remoteHost: false, respond: respondMock }
 }
 
 beforeEach(() => {
@@ -78,7 +79,7 @@ describe("<MobileConsentSheet />", () => {
     stream = baseStream([prompt()])
     render(<MobileConsentSheet />)
     expect(screen.getByTestId("mobile-consent-sheet")).toBeInTheDocument()
-    expect(screen.getByText("Click on screen")).toBeInTheDocument()
+    expect(screen.getByText("Take screenshot")).toBeInTheDocument()
     expect(screen.getByText("Computer Use")).toBeInTheDocument()
     expect(screen.getByText("cognia-computer-use")).toBeInTheDocument()
   })
@@ -96,7 +97,7 @@ describe("<MobileConsentSheet />", () => {
       }),
     ])
     render(<MobileConsentSheet />)
-    const img = screen.getByAltText("Desktop screen at the moment of the request")
+    const img = screen.getByAltText("Screen at the moment of the request")
     expect(img).toHaveAttribute("src", "data:image/png;base64,aGVsbG8=")
     expect(screen.queryByText(/Screen hidden/)).not.toBeInTheDocument()
   })
@@ -111,10 +112,11 @@ describe("<MobileConsentSheet />", () => {
     expect(screen.getByText(/credential prompt/)).toBeInTheDocument()
   })
 
-  it("degrades to the text-only prompt when capture produced nothing", () => {
+  it("says so when capture produced nothing", () => {
     stream = baseStream([prompt()])
     render(<MobileConsentSheet />)
-    expect(screen.queryByTestId("mobile-consent-thumbnail")).not.toBeInTheDocument()
+    expect(screen.queryByTestId("consent-preview")).not.toBeInTheDocument()
+    expect(screen.getByTestId("consent-preview-missing")).toBeInTheDocument()
     // …and the decision is still actionable.
     expect(screen.getByTestId("mobile-consent-allow")).toBeInTheDocument()
   })
@@ -181,6 +183,86 @@ describe("<MobileConsentSheet />", () => {
         false
       )
     )
+  })
+
+  it("focuses the sheet itself, so a key already on its way answers nothing", async () => {
+    stream = baseStream([prompt()])
+    render(<MobileConsentSheet />)
+    expect(screen.getByTestId("mobile-consent-sheet")).toHaveFocus()
+    await userEvent.keyboard("{Enter} ")
+    expect(respondMock).not.toHaveBeenCalled()
+  })
+
+  it("holds a request that follows another until it is looked at", async () => {
+    stream = baseStream([prompt(), prompt({ id: "evt-2", windowTitle: "Second" })])
+    const { rerender } = render(<MobileConsentSheet />)
+    expect(screen.getByTestId("mobile-consent-allow")).toBeEnabled()
+    stream = baseStream([prompt({ id: "evt-2", windowTitle: "Second" })])
+    rerender(<MobileConsentSheet />)
+
+    expect(screen.getByTestId("mobile-consent-allow")).toBeDisabled()
+    expect(screen.getByTestId("mobile-consent-reject")).toBeDisabled()
+    fireEvent.click(screen.getByTestId("consent-review"))
+    fireEvent.click(screen.getByTestId("mobile-consent-reject"))
+    await waitFor(() =>
+      expect(respondMock).toHaveBeenCalledWith(
+        expect.objectContaining({ id: "evt-2" }),
+        false,
+        false
+      )
+    )
+  })
+
+  it("does not reject a held request with a dismissal meant for the one before", () => {
+    stream = baseStream([prompt()])
+    const { rerender } = render(<MobileConsentSheet />)
+    stream = baseStream([prompt({ id: "evt-2" })])
+    rerender(<MobileConsentSheet />)
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" })
+    expect(respondMock).not.toHaveBeenCalled()
+    expect(screen.getByTestId("mobile-consent-allow")).toBeEnabled()
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" })
+    expect(respondMock).toHaveBeenCalledWith(expect.objectContaining({ id: "evt-2" }), false, false)
+  })
+
+  it("opens one unlock prompt per answer", async () => {
+    const unlock = Promise.withResolvers<void>()
+    const guard = jest.fn()
+    guardImpl = async (_gate, action) => {
+      guard()
+      await unlock.promise
+      return { kind: "ok", value: await action() }
+    }
+    stream = baseStream([prompt()])
+    render(<MobileConsentSheet />)
+    fireEvent.click(screen.getByTestId("mobile-consent-allow"))
+    expect(screen.getByTestId("mobile-consent-allow")).toBeDisabled()
+    fireEvent.click(screen.getByTestId("mobile-consent-allow-for-15"))
+    expect(guard).toHaveBeenCalledTimes(1)
+    await act(async () => unlock.resolve())
+    await waitFor(() => expect(screen.getByTestId("mobile-consent-allow")).toBeEnabled())
+  })
+
+  it("keeps a request whose answer did not arrive, with a way to answer again", () => {
+    stream = baseStream([prompt({ answer: { state: "failed", error: "offline" } })])
+    render(<MobileConsentSheet />)
+    expect(screen.getByTestId("consent-answer-failed")).toHaveTextContent("offline")
+    expect(screen.getByTestId("mobile-consent-allow")).toBeEnabled()
+  })
+
+  it("offers no lasting permission for a call that is only approved once", () => {
+    stream = baseStream([prompt({ oneShot: true })])
+    render(<MobileConsentSheet />)
+    expect(screen.queryByTestId("mobile-consent-allow-for-15")).not.toBeInTheDocument()
+    expect(screen.getByTestId("mobile-consent-allow")).toBeInTheDocument()
+  })
+
+  it("fits a phone on its side: the details scroll, the decisions stay", () => {
+    stream = baseStream([prompt()])
+    render(<MobileConsentSheet />)
+    expect(screen.getByTestId("mobile-consent-sheet").className).toContain("max-h-[calc(100dvh")
+    expect(screen.getByTestId("mobile-consent-body")).toHaveClass("min-h-0", "overflow-y-auto")
+    expect(screen.getByTestId("mobile-consent-decisions")).toHaveClass("shrink-0")
   })
 
   it("surfaces a toast and does not respond when the guard blocks (non-cancel)", async () => {

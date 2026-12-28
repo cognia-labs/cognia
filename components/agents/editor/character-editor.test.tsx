@@ -72,8 +72,9 @@ jest.mock("@/components/settings/speech/test-tts-button", () => ({
   TestTtsButton: () => null,
 }))
 
+let mockNativeTools: string[] = []
 jest.mock("@/lib/plugin/registries/native-anthropic-tool-registry", () => ({
-  listNativeAnthropicToolEntries: () => [],
+  listNativeAnthropicToolEntries: () => mockNativeTools.map((id) => ({ id, entry: { name: id } })),
   listNativeAnthropicToolIds: () => [],
 }))
 
@@ -166,6 +167,7 @@ afterEach(() => {
 // Narrow view of the EditorOutput payload the assertions read.
 type SavePayload = {
   model?: string
+  computerUseSettings?: Character["computerUseSettings"]
   modelRouting?: Character["modelRouting"]
   executionPolicy?: Character["executionPolicy"]
   persona?: unknown
@@ -260,6 +262,53 @@ function renderEditor(
 }
 
 mountWindowedRows()
+
+describe("CharacterEditor — native tool selection", () => {
+  beforeEach(() => {
+    mockNativeTools = ["computer", "bash"]
+  })
+  afterEach(() => {
+    mockNativeTools = []
+  })
+  const box = (name: string) => screen.getByRole("checkbox", { name })
+  const savedTools = async (onSave: jest.Mock) => {
+    fireEvent.click(screen.getByRole("button", { name: "Save" }))
+    await waitFor(() => expect(onSave).toHaveBeenCalled())
+    return (onSave.mock.lastCall![0] as SavePayload).computerUseSettings?.allowedToolIds
+  }
+
+  it("goes from all to one to none and back, and says which it is", async () => {
+    const { onSave } = renderEditor(baseInitial({ enableComputerUse: true }))
+    expect(screen.getByText("allowedToolIds.all")).toBeInTheDocument()
+
+    fireEvent.click(box("bash"))
+    expect(box("computer")).toBeChecked()
+    expect(box("bash")).not.toBeChecked()
+    expect(screen.getByText("allowedToolIds.some")).toBeInTheDocument()
+
+    fireEvent.click(box("computer"))
+    expect(box("computer")).not.toBeChecked()
+    expect(screen.getByText("allowedToolIds.none")).toBeInTheDocument()
+    expect(await savedTools(onSave)).toEqual([])
+
+    fireEvent.click(box("computer"))
+    fireEvent.click(box("bash"))
+    expect(screen.getByText("allowedToolIds.all")).toBeInTheDocument()
+    expect(await savedTools(onSave)).toBeUndefined()
+  })
+
+  it("leaves a tool registered after the choice off", () => {
+    mockNativeTools = ["computer", "bash", "later"]
+    renderEditor(
+      baseInitial({
+        enableComputerUse: true,
+        computerUseSettings: { allowedToolIds: ["computer", "bash"] },
+      })
+    )
+    expect(box("later")).not.toBeChecked()
+    expect(screen.getByText("allowedToolIds.some")).toBeInTheDocument()
+  })
+})
 
 describe("CharacterEditor — v2 fields", () => {
   it("delegates to the saved character before changing the target", async () => {

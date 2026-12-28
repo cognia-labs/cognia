@@ -539,6 +539,108 @@ mod tests {
         assert!(click_result(Some("AXStaticText"), "valueContains"));
     }
 
+    /// Any two processes give two elements that are not the same.
+    fn label(element: u32, value: &str) -> Control {
+        Control {
+            element: raw::AxElement::application(element),
+            role: "AXStaticText".into(),
+            name: None,
+            value: Some(value.into()),
+            enabled: true,
+            action: None,
+            state: None,
+        }
+    }
+
+    /// A binding that has seen `controls`, and the alias each of them got.
+    fn seen(controls: Vec<Control>) -> (Binding, Vec<String>) {
+        let run = execution::ExecutionControl::default()
+            .admit(None, None, false)
+            .unwrap();
+        let mut binding = Binding {
+            candidate: Candidate {
+                window: Window::detached(),
+                issued: Instant::now(),
+                owner: WindowScope {
+                    session_id: "s".into(),
+                    source: "test".into(),
+                    turn_id: None,
+                    slot: 1,
+                    owner: String::new(),
+                },
+                admission: run.clone(),
+            },
+            revision: 0,
+            current: None,
+            last: None,
+            operations: HashSet::new(),
+        };
+        let revision = binding.publish(&run, None, controls);
+        let aliases = revision["controls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["alias"].as_str().unwrap().to_owned())
+            .collect();
+        (binding, aliases)
+    }
+
+    fn reads(alias: &str, text: &str) -> WindowGoal {
+        WindowGoal {
+            kind: "valueContains".into(),
+            alias: alias.into(),
+            text: Some(text.into()),
+        }
+    }
+
+    fn click_with(before: Option<bool>, goal: &WindowGoal) -> Evidence {
+        Evidence {
+            id: "click".into(),
+            goal: Some(goal.clone()),
+            expected: None,
+            before,
+            revision: 1,
+            disposition: DeliveryDisposition::Unverified,
+        }
+    }
+
+    #[test]
+    fn a_result_in_another_label_does_not_count_for_the_one_that_was_named() {
+        let (binding, aliases) = seen(vec![label(1, "Idle"), label(2, "Ready")]);
+        assert_ne!(aliases[0], aliases[1]);
+        let after = vec![label(1, "Idle"), label(2, "3 results")];
+        assert_eq!(
+            binding.evaluate(&after, &reads(&aliases[0], "results")),
+            Some(false)
+        );
+        assert_eq!(
+            binding.evaluate(&after, &reads(&aliases[1], "results")),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn a_label_the_application_rebuilt_is_not_taken_for_the_old_one() {
+        let (binding, aliases) = seen(vec![label(1, "Idle")]);
+        let rebuilt = vec![label(3, "3 results")];
+        // Neither met nor not met, so a wait on it ends as inconclusive.
+        assert_eq!(
+            binding.evaluate(&rebuilt, &reads(&aliases[0], "results")),
+            None
+        );
+    }
+
+    #[test]
+    fn a_goal_that_was_met_before_the_click_verifies_nothing() {
+        let (binding, aliases) = seen(vec![label(1, "3 results")]);
+        let goal = reads(&aliases[0], "results");
+        let unchanged = vec![label(1, "3 results")];
+        let before = binding.evaluate(&unchanged, &goal);
+        assert_eq!(before, Some(true));
+        assert!(!click_with(before, &goal).verifies(Some("click"), &goal, 1));
+        assert!(click_with(Some(false), &goal).verifies(Some("click"), &goal, 1));
+    }
+
     #[test]
     fn strict_window_find_returns_only_status_and_confirmed_count() {
         for (count, status) in [

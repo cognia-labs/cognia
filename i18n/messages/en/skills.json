@@ -440,8 +440,6 @@
       "toolbarButton": "Record a skill"
     },
     "generate": {
-      "blockedByVariables": "{count, plural, one {# variable still needs confirming} other {# variables still need confirming}} before a skill can be generated.",
-      "blockedByVariablesHint": "Open the review step and confirm or exclude each one.",
       "failed": "The skill could not be generated.",
       "manualFallback": "Write it from the timeline instead",
       "manualFallbackHint": "Produces a complete skill from the steps you reviewed, with no model involved.",
@@ -467,7 +465,10 @@
         "title": "Tools this skill may use",
         "unknown": "The model suggested {count} tools that do not exist. They were left out."
       },
-      "truncated": "{count} further steps were left out for length."
+      "truncated": "{count} further steps were left out for length.",
+      "blocked": "The timeline needs your attention before a skill can be written from it.",
+      "continue": "Continue",
+      "confirmToolsFirst": "Confirm the tools first."
     },
     "generateFailed": "Couldn't generate a skill from this recording.",
     "generating": "Generating skill…",
@@ -483,8 +484,10 @@
         "userInterrupt": "You stopped it."
       },
       "recoverable": "Everything captured so far was kept.",
-      "retry": "Pick up where it stopped",
-      "title": "The recording stopped"
+      "title": "The recording stopped",
+      "review": "Review what was captured",
+      "startOver": "Start again",
+      "nothingCaptured": "Nothing had been captured yet."
     },
     "openAria": "Skill recorder",
     "pluginDisabled": "The Skill Recorder plugin is turned off. Enable it in Settings → Plugins to record.",
@@ -502,7 +505,9 @@
         "screenRecordingMissing": "Grant Screen Recording so the recorder can capture screenshots.",
         "storageExhausted": "There is no space left for another recording. Delete an old one first.",
         "uiAutomationUnavailable": "UI Automation is unavailable, so steps cannot be described.",
-        "unknown": "Something is preventing recording on this machine."
+        "unknown": "Something is preventing recording on this machine.",
+        "startFailed": "The recording could not be started.",
+        "preflightFailed": "The recorder could not check this machine."
       },
       "checking": "Checking permissions…",
       "ocrUnavailable": "No on-device text recognition is available. Steps without a readable label will need a short description from you.",
@@ -519,30 +524,36 @@
       "hideSheetHint": "Recording continues. Use the floating controller to stop.",
       "ignored": "{count} actions outside the recording's scope were ignored",
       "lastStep": "Last: {description}",
-      "limitWarning": "{kind} is at {percent}% of its limit.",
+      "limitWarning": "{kind, select, duration {Recording time} steps {The number of steps} bundleBytes {Storage for this recording} other {Storage for all recordings}} is at {percent}% of its limit.",
       "live": "Recording — {count} steps",
       "moveController": "Move controller",
       "pause": "Pause",
       "paused": "Paused — {count} steps",
       "resume": "Resume",
       "scope": "Recording {scope}",
-      "shortcuts": "Pause {pause} · Undo {undo} · Finish {finish}",
-      "undo": "Undo last step"
+      "undo": "Undo last step",
+      "controlFailed": "That did not go through. The recorder may still be saving the last steps.",
+      "stopping": "Saving the last steps…"
     },
     "recovery": {
       "discard": "Delete it",
-      "foundBody": "{count} steps were captured before it stopped.",
-      "foundTitle": "An unfinished recording",
-      "resume": "Review it"
+      "foundBody": "{count, plural, one {# step} other {# steps}}",
+      "foundTitle": "Unfinished recordings",
+      "resume": "Review it",
+      "hasDraft": "Draft written",
+      "confirmTitle": "Delete this recording?",
+      "confirmBody": "Its steps and screenshots are removed from this device and cannot be recovered.",
+      "deleteFailed": "The recording could not be deleted completely. It is still listed, so you can try again.",
+      "openFailed": "That recording could not be opened.",
+      "cutOff": "{count, plural, one {A recording was} other {# recordings were}} cut off when Cognia quit. What was captured is still there.",
+      "openRecorder": "Open the recorder"
     },
     "redacted": "Sensitive text was redacted before sending to the model.",
     "review": {
-      "blockedByVariables": "{count, plural, one {# unconfirmed variable} other {# unconfirmed variables}}",
       "blockers": {
         "noIncludedSteps": "Include at least one step.",
-        "sensitiveVariableHasValue": "\"{name}\" is marked secret but still holds a value.",
-        "stepNeedsIntent": "Step {seq} needs a description.",
-        "unconfirmedVariable": "Decide what \"{name}\" should be."
+        "stepNeedsIntent": "Step {position} needs a description.",
+        "unconfirmedVariable": "{name, select, none {Give the input typed in step {position} a name.} other {Decide what \"{name}\", typed in step {position}, should be.}}"
       },
       "continue": "Continue",
       "description": "Exclude what should not be part of the skill, and describe anything the recorder could not.",
@@ -591,7 +602,14 @@
       "verify": "Check afterwards",
       "verifyPlaceholder": "How would you know this step worked?",
       "viewDetail": "Details",
-      "viewTimeline": "Timeline"
+      "viewTimeline": "Timeline",
+      "blocked": "{count, plural, one {# point is} other {# points are}} still open",
+      "action": {
+        "click": "{held, select, no {} other {{held} + }}{gesture, select, double {double-click} right {right-click} middle {middle-click} drag {drag} other {click}}",
+        "submit": "then {key, select, enter {Enter} other {Tab}}"
+      },
+      "place": "In {place}",
+      "display": "On {display}"
     },
     "save": {
       "assetsPromoted": "{count} screenshots attached",
@@ -600,6 +618,8 @@
       "failed": "The skill could not be saved. Nothing was written; try again.",
       "run": "Save skill",
       "saved": "Saved \"{name}\"",
+      "savedWithSkipped": "Saved “{name}” with {count, plural, one {# screenshot omitted} other {# screenshots omitted}}. Check the selected frames and the attachment limit.",
+      "screenshotAlt": "Screenshot of step {step}",
       "saving": "Saving…",
       "title": "Save and test",
       "trial": {
@@ -625,7 +645,7 @@
       "scope": "What should be recorded",
       "scopeApplication": "One application",
       "scopeDesktop": "The whole desktop",
-      "scopeDesktopHint": "Captures actions across applications. Cognia's own recorder windows are always excluded.",
+      "scopeDesktopHint": "Captures actions across applications. Cognia's own windows are never recorded.",
       "scopeHint": "Anything outside this is ignored — no screenshot, no element, just a count.",
       "scopeWindow": "A single window",
       "start": "Start recording",
@@ -637,7 +657,9 @@
       "targetMinimized": "Minimized",
       "targetRefresh": "Refresh",
       "targetRequired": "Pick a target to record.",
-      "targetWindow": "Window to record"
+      "targetWindow": "Window to record",
+      "targetWindowHint": "Only this window is recorded. Its dialogs count as part of it.",
+      "targetApplicationHint": "Every window of this application is recorded."
     },
     "srStatus": "Recorder stage {stage}, step {current} of {total}.",
     "stages": {
@@ -659,7 +681,7 @@
     },
     "stop": "Stop & generate",
     "template": {
-      "click": "Click \"{target}\".",
+      "click": "{gesture, select, double {Double-click} right {Right-click} middle {Middle-click} drag {Drag} other {Click}} \"{target}\"{held, select, no {} other { while holding {held}}}.",
       "defaultDescription": "A workflow captured with the skill recorder.",
       "defaultName": "Recorded skill",
       "inputs": "Inputs",
@@ -668,14 +690,15 @@
       "noVerify": "Confirm the workflow finished as expected.",
       "scrollDown": "Scroll down.",
       "scrollUp": "Scroll up.",
-      "secret": "Enter the secret value for \"{target}\".",
+      "secret": "Enter the secret value for \"{target}\"{submit, select, enter {, then press Enter} tab {, then press Tab} other {}}.",
       "secretSuffix": "provided at run time; never recorded",
       "steps": "Steps",
-      "type": "Type {value} into \"{target}\".",
+      "type": "Type {value}{into, select, no {} other { into \"{into}\"}}{submit, select, enter {, then press Enter} tab {, then press Tab} other {}}.",
       "unnamedStep": "Perform the next step in the workflow.",
       "verify": "Verify",
       "whenToUse": "When to use",
-      "whenToUseBody": "Use this when you need to repeat the workflow recorded on {scope}."
+      "whenToUseBody": "{scope, select, none {Use this when you need to repeat the recorded workflow.} other {Use this when you need to repeat the workflow recorded on {scope}.}}",
+      "inPlace": "In {place}: {step}"
     },
     "title": "Record a skill",
     "versions": {
@@ -699,7 +722,6 @@
       "saveAsNew": "Save as another skill",
       "status": {
         "captured": "Captured",
-        "discarded": "Discarded",
         "drafting": "Draft",
         "interrupted": "Interrupted",
         "recording": "Recording",
@@ -710,6 +732,10 @@
       "tabLabel": "Recordings",
       "title": "Recording versions",
       "versionLabel": "Version {n}"
+    },
+    "unsaved": {
+      "title": "Your last changes could not be saved.",
+      "closeAnyway": "Close without them"
     }
   },
   "refresh": "Refresh",

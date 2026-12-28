@@ -32,7 +32,6 @@ const desktop = {
   capabilities: jest.fn(async () => ({ screenshot: true })),
   getFocus: jest.fn(async () => ({ name: "btn" })),
   readTree: jest.fn(async () => [{ name: "root" }]),
-  find: jest.fn(async () => ({ id: "el-1" })),
   cursorPosition: jest.fn(async () => ({ x: 1, y: 2 })),
   pickAtPoint: jest.fn(async () => ({ name: "picked" })),
   screenshot: jest.fn(async () => ({ width: 10, height: 10, dataB64: "" })),
@@ -48,17 +47,6 @@ const desktop = {
     region: { x: 0, y: 0, width: 10, height: 10 },
     screenshot: { bytes: "WlZa", width: 10, height: 10, capturedAt: 1, format: "png" },
   })),
-  click: jest.fn(async () => undefined),
-  mouseButton: jest.fn(async () => undefined),
-  type: jest.fn(async () => undefined),
-  keys: jest.fn(async () => undefined),
-  holdKey: jest.fn(async () => undefined),
-  mouseMove: jest.fn(async () => undefined),
-  drag: jest.fn(async () => undefined),
-  scroll: jest.fn(async () => undefined),
-  windowOp: jest.fn(async () => undefined),
-  paste: jest.fn(async () => undefined),
-  launchApp: jest.fn(async () => undefined),
 }
 jest.mock("@/lib/automation/client", () => ({
   backgroundWindow: { reserved: jest.fn(() => false) },
@@ -93,12 +81,8 @@ describe("createAutomationAPI", () => {
     expect(() => api.captureDisplay()).toThrow(PermissionError)
     expect(() => api.listApps()).toThrow(PermissionError)
     expect(() => api.getFocus()).toThrow(PermissionError)
-    expect(() => api.click({ x: 0, y: 0 } as never)).toThrow(PermissionError)
-    expect(() => api.type("hi")).toThrow(PermissionError)
-    expect(() => api.paste("hi")).toThrow(PermissionError)
-    expect(() => api.mouseMove({ x: 0, y: 0 })).toThrow(PermissionError)
-    expect(() => api.windowOp({ id: "w" } as never, "focus" as never)).toThrow(PermissionError)
-    expect(() => api.launchApp("notepad.exe", "launch")).toThrow(PermissionError)
+    expect(() => api.performAction({} as never)).toThrow(PermissionError)
+    expect(() => api.clickText({} as never)).toThrow(PermissionError)
   })
 
   it("does not let an unrelated permission unlock another group", () => {
@@ -106,8 +90,8 @@ describe("createAutomationAPI", () => {
     const api = createAutomationAPI(PLUGIN)
     // read is granted...
     expect(() => api.getFocus()).not.toThrow()
-    // ...but click / type / screenshot are still denied
-    expect(() => api.click({ x: 0, y: 0 } as never)).toThrow(PermissionError)
+    // ...but acting and capturing are still denied
+    expect(() => api.performAction({} as never)).toThrow(PermissionError)
     expect(() => api.screenshot()).toThrow(PermissionError)
   })
 
@@ -155,10 +139,6 @@ describe("createAutomationAPI", () => {
         "WINDOW_HOST_ONLY"
       )
       await expect(api.zoom(only as never, {} as never, origin)).rejects.toThrow("WINDOW_HOST_ONLY")
-      await expect(api.click({ kind: "point", x: 1, y: 1, ...only } as never)).rejects.toThrow(
-        "WINDOW_HOST_ONLY"
-      )
-      expect(desktop.click).not.toHaveBeenCalled()
       for (const operation of [
         desktop.getAppState,
         desktop.performAction,
@@ -190,13 +170,11 @@ describe("createAutomationAPI", () => {
       await expect(api.performAction({ kind: "click" } as never, origin)).rejects.toThrow(
         "WINDOW_HOST_ONLY"
       )
-      await expect(api.type("example")).rejects.toThrow("WINDOW_HOST_ONLY")
       await expect(api.screenshot()).rejects.toThrow("WINDOW_HOST_ONLY")
       await expect(api.captureDisplay()).rejects.toThrow("WINDOW_HOST_ONLY")
       for (const operation of [
         desktop.listApps,
         desktop.performAction,
-        desktop.type,
         desktop.screenshot,
         runtime.captureDisplay,
       ])
@@ -212,29 +190,19 @@ describe("createAutomationAPI", () => {
       expect(desktop.getFocus).toHaveBeenCalledWith(PLUGIN_CTX)
       await api.readTree()
       expect(desktop.readTree).toHaveBeenCalledWith(null, {}, PLUGIN_CTX)
-      await api.find({ role: "button" } as never)
-      expect(desktop.find).toHaveBeenCalledWith({ role: "button" }, PLUGIN_CTX)
       await api.cursorPosition()
       expect(desktop.cursorPosition).toHaveBeenCalledWith(PLUGIN_CTX)
+      await api.pickAtPoint({ x: 7, y: 8 })
+      expect(desktop.pickAtPoint).toHaveBeenCalledWith({ x: 7, y: 8 }, PLUGIN_CTX)
     })
 
-    it("forwards action calls with the plugin surface stamped", async () => {
+    it("captures the screen with the plugin surface stamped", async () => {
       const api = createAutomationAPI(PLUGIN)
       await api.screenshot({ region: { x: 0, y: 0, width: 5, height: 5 } } as never)
       expect(desktop.screenshot).toHaveBeenCalledWith(
         { region: { x: 0, y: 0, width: 5, height: 5 } },
         PLUGIN_CTX
       )
-      await api.click({ x: 3, y: 4 } as never)
-      expect(desktop.click).toHaveBeenCalledWith({ x: 3, y: 4 }, {}, PLUGIN_CTX)
-      await api.type("hello")
-      expect(desktop.type).toHaveBeenCalledWith("hello", {}, PLUGIN_CTX)
-      await api.keys({ key: "c", modifiers: ["ctrl"] } as never)
-      expect(desktop.keys).toHaveBeenCalledWith({ key: "c", modifiers: ["ctrl"] }, PLUGIN_CTX)
-      await api.drag({ x: 0, y: 0 }, { x: 9, y: 9 })
-      expect(desktop.drag).toHaveBeenCalledWith({ x: 0, y: 0 }, { x: 9, y: 9 }, {}, PLUGIN_CTX)
-      await api.windowOp({ id: "w" } as never, "maximize" as never)
-      expect(desktop.windowOp).toHaveBeenCalledWith({ id: "w" }, "maximize", PLUGIN_CTX)
     })
 
     it("owns display capture and revision-bound Computer Use provenance", async () => {
@@ -305,7 +273,18 @@ describe("createAutomationAPI", () => {
         expectedContext
       )
       await api.performAction({ kind: "click" } as never, origin)
-      expect(desktop.performAction).toHaveBeenCalledWith({ kind: "click" }, expectedContext)
+      expect(desktop.performAction).toHaveBeenCalledWith(
+        { kind: "click" },
+        expectedContext,
+        undefined
+      )
+      const { signal } = new AbortController()
+      await api.performAction({ kind: "click" } as never, { ...origin, signal })
+      expect(desktop.performAction).toHaveBeenLastCalledWith(
+        { kind: "click" },
+        expectedContext,
+        signal
+      )
     })
 
     it("places the call on the send's own runtime ref, not the session's current binding", async () => {
@@ -328,6 +307,39 @@ describe("createAutomationAPI", () => {
 
       expect(decorateComputerUseContext).toHaveBeenCalledWith("send-ref", expect.anything())
       expect(activeRefForSession).not.toHaveBeenCalled()
+    })
+
+    it("asks for the virtual display only for a screen-off character's own local calls", async () => {
+      const sandbox: { id?: string } = {}
+      const runtime = {
+        desktop,
+        captureDisplay: jest.fn(),
+        getComputerUseSettings: jest.fn((sessionId?: string) =>
+          sessionId === "night" ? { screenOffMode: true } : undefined
+        ),
+        focusedSessionId: jest.fn(() => "night"),
+        pinnedElements: jest.fn(async () => []),
+        sandbox: {
+          hostFallbackRuntimeRef: "host-fallback",
+          activeRefForSession: jest.fn(() => undefined),
+          decorateComputerUseContext: jest.fn(async (_ref, context) => ({
+            ...context,
+            sandboxConnectionId: sandbox.id,
+          })),
+        },
+      }
+      const api = createAutomationAPI(PLUGIN, runtime as never)
+      const asked = async (origin?: { sessionId: string }) => {
+        await api.listApps(origin)
+        return (desktop.listApps as jest.Mock).mock.lastCall![0].screenOffMode
+      }
+
+      expect(await asked({ sessionId: "night" })).toBe(true)
+      expect(await asked({ sessionId: "day" })).toBeUndefined()
+      // The conversation in front does not lend its screen to another caller.
+      expect(await asked()).toBeUndefined()
+      sandbox.id = "sandbox"
+      expect(await asked({ sessionId: "night" })).toBeUndefined()
     })
 
     it("still upgrades consent from the focused session when the caller has no sessionId", async () => {
@@ -359,28 +371,6 @@ describe("createAutomationAPI", () => {
         "host-fallback",
         expect.anything()
       )
-    })
-
-    it("forwards paste + launchApp tagged with the plugin surface", async () => {
-      const api = createAutomationAPI(PLUGIN)
-      await api.paste("long text")
-      expect(desktop.paste).toHaveBeenCalledWith("long text", PLUGIN_CTX)
-      await api.launchApp("notepad.exe", "launch")
-      expect(desktop.launchApp).toHaveBeenCalledWith("notepad.exe", "launch", PLUGIN_CTX)
-    })
-
-    it("forwards the remaining read + pointer + low-level primitives", async () => {
-      const api = createAutomationAPI(PLUGIN)
-      await api.pickAtPoint({ x: 7, y: 8 })
-      expect(desktop.pickAtPoint).toHaveBeenCalledWith({ x: 7, y: 8 }, PLUGIN_CTX)
-      await api.mouseButton("left" as never, "down" as never)
-      expect(desktop.mouseButton).toHaveBeenCalledWith("left", "down", PLUGIN_CTX)
-      await api.holdKey({ key: "a" } as never, 250)
-      expect(desktop.holdKey).toHaveBeenCalledWith({ key: "a" }, 250, PLUGIN_CTX)
-      await api.mouseMove({ x: 2, y: 2 })
-      expect(desktop.mouseMove).toHaveBeenCalledWith({ x: 2, y: 2 }, PLUGIN_CTX)
-      await api.scroll({ x: 1, y: 1 } as never, { dy: -3 } as never)
-      expect(desktop.scroll).toHaveBeenCalledWith({ x: 1, y: 1 }, { dy: -3 }, PLUGIN_CTX)
     })
   })
 })
@@ -575,6 +565,21 @@ describe("picture-in-picture live view", () => {
     })
   })
 
+  it("does not report input the desktop took as a failure", async () => {
+    const sent = (disposition: string) =>
+      ({ status: "unknown", delivery: { disposition }, evidence: [{ message: "seen" }] }) as never
+    const phase = async (disposition: string) => {
+      desktop.performAction.mockResolvedValueOnce(sent(disposition))
+      await createAutomationAPI(PLUGIN).performAction(
+        {} as never,
+        { sessionId: "sent-chat" } as never
+      )
+      return getComputerUsePipSnapshot("sent-chat")
+    }
+    expect(await phase("deliveredUnverified")).toMatchObject({ phase: "complete" })
+    expect(await phase("deliveryUncertain")).toMatchObject({ phase: "error", error: "seen" })
+  })
+
   it("keeps a delayed context resolver owned by the run that invoked it", async () => {
     let finishContext!: (value: unknown) => void
     const api = createAutomationAPI(PLUGIN, {
@@ -688,14 +693,14 @@ it("S2 refuses marked automation callbacks before the desktop action", async () 
   const { withPluginExecutionContext } = await import("@/lib/plugin/core/invocation-identity")
   resetPermissionGuard()
   getPermissionGuard({ confirmDangerousByDefault: false }).registerPlugin(PLUGIN, [
-    "automation:type",
+    "automation:screenshot",
   ])
-  desktop.type.mockClear()
+  desktop.screenshot.mockClear()
   await withPluginExecutionContext(PLUGIN, { personalEgressBlocked: true }, async () => {
-    await expect(createAutomationAPI(PLUGIN).type("private")).rejects.toMatchObject({
+    await expect(createAutomationAPI(PLUGIN).screenshot()).rejects.toMatchObject({
       code: "personal-egress-denied",
     })
-    expect(desktop.type).not.toHaveBeenCalled()
+    expect(desktop.screenshot).not.toHaveBeenCalled()
   })
 })
 

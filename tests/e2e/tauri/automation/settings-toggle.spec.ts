@@ -1,27 +1,35 @@
 /** Real settings IPC round-trip; preserves the operator's policy and kill state. */
+import type { Tier } from "@/lib/automation/client"
 import { test, expect } from "./fixtures"
 
-test("enabled and perSurface round-trip without resuming the kill switch", async ({
+test("a settings change keeps the other fields and never ends an emergency stop", async ({
   page,
   automationSettings,
 }) => {
-  const next = {
+  const tier: Tier =
+    automationSettings.perSurface.workflow.tier === "perCall" ? "whitelist" : "perCall"
+  await page.evaluate(async (next) => {
+    await window.__cogniaE2EAutomation!.settingsSet({ perSurface: { workflow: { tier: next } } })
+  }, tier)
+  expect(await page.evaluate(() => window.__cogniaE2EAutomation!.settingsGet())).toEqual({
     ...automationSettings,
-    enabled: !automationSettings.enabled,
     perSurface: {
       ...automationSettings.perSurface,
-      workflow: { ...automationSettings.perSurface.workflow, tier: "perCall" as const },
+      workflow: { ...automationSettings.perSurface.workflow, tier },
     },
-  }
-  await page.evaluate(async (settings) => {
-    await window.__cogniaE2EAutomation!.settingsSet(settings)
-  }, next)
-  expect(await page.evaluate(() => window.__cogniaE2EAutomation!.settingsGet())).toEqual(next)
+  })
 
   await page.evaluate(() => window.__cogniaE2EAutomation!.killSwitch())
-  await page.evaluate(async (settings) => {
-    await window.__cogniaE2EAutomation!.settingsSet({ ...settings, enabled: true })
-  }, next)
+  // A whole settings document from an older view, as the switch would be in it.
+  const refused = await page.evaluate(async () => {
+    const api = window.__cogniaE2EAutomation!
+    const patch = { enabled: true } as Parameters<typeof api.settingsSet>[0]
+    return api.settingsSet(patch).then(
+      () => false,
+      () => true
+    )
+  })
+  expect(refused).toBe(true)
   expect(await page.evaluate(() => window.__cogniaE2EAutomation!.killSwitchEngaged())).toBe(true)
   await page.evaluate(() => window.__cogniaE2EAutomation!.setEnabled(true))
   expect(await page.evaluate(() => window.__cogniaE2EAutomation!.killSwitchEngaged())).toBe(false)

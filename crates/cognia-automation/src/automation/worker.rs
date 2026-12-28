@@ -1,11 +1,5 @@
 //! Worker thread that owns the active back-end.
 //!
-//! Some Request variants and AutomationHandle methods (window_op /
-//! subscribe_events / unsubscribe / shutdown) are part of the M1.6 / M2
-//! surface and not yet wired through Tauri commands — silenced here rather
-//! than gating each one individually.
-#![allow(dead_code)]
-//!
 //! Why a dedicated OS thread rather than `spawn_blocking` per call:
 //!
 //! - Windows UIA initializes COM on `UIAutomation::new()`. Holding a single
@@ -30,23 +24,26 @@ use serde_json::json;
 use tokio::sync::oneshot;
 
 use super::backend::{
-    ActionTargetContext, AutomationBackend, NativeDeliveryError, TargetActionKind,
+    ActionTargetContext, AutomationBackend, NativeDelivery, NativeDeliveryError, SemanticAction,
+    TargetActionKind, WindowHint,
 };
 use super::background::{
     denied, Reply, WindowFacts, WindowOp as StrictWindowOp, WindowRequest, WindowScope,
 };
 use super::host::{self, AppHandle};
 use super::permission::ScreenshotScalingSettings;
+use super::platform::shared::tree_shape::{self, CollectedTree, TreeCut};
 use super::policy::{self, Decision, HardTargetFacts};
 use super::selection::TextSelectionSnapshot;
 use super::session::{
     ActionDelivery, ActionEvidence, ActionMethod, ActionPolicyDecision, ActionRequest,
-    ActionResult, ActionStatus, ActionStrategy, ActionTarget, AppLocator, CapturedUiState,
-    CoordinateSpace, DeliveryDisposition, DeliveryEngine, ElementHandle, ExpandedElements,
-    GetAppStateOptions, PreparedAction, SessionError, UiAction, UiSessionManager, UiStateRevision,
-    UiSurface, UiTreeNode, UiTreeProjectionKind, ZoomedRegion,
+    ActionResult, ActionStatus, ActionStrategy, ActionTarget, AfterAction, AppLocator,
+    CapturedUiState, CoordinateSpace, DeliveryDisposition, DeliveryEngine, ElementHandle,
+    ExpandedElements, GetAppStateOptions, PreparedAction, SessionError, UiAction, UiSessionManager,
+    UiStateRevision, UiSurface, UiTreeNode, ZoomedRegion,
 };
 use super::types::*;
+use super::virtual_display::screen_use::check_screen;
 
 /// Max panic restarts allowed inside `RESTART_WINDOW`. Hitting the cap
 /// emits `automation:worker-dead` and exits the loop — subsequent IPCs
@@ -107,42 +104,17 @@ enum Request {
         opts: TreeOpts,
         reply: oneshot::Sender<Result<Vec<ElementInfo>>>,
     },
-    Find {
-        locator: Locator,
-        reply: oneshot::Sender<Result<Option<ElementRef>>>,
-    },
     Screenshot {
         opts: ScreenshotOpts,
         reply: oneshot::Sender<Result<Screenshot>>,
     },
+    PinChatCopilotWindow {
+        redact_credential_windows: bool,
+        reply: oneshot::Sender<Result<ChatCopilotTarget>>,
+    },
     CaptureChatCopilotWindow {
         target: ChatCopilotTarget,
         reply: oneshot::Sender<Result<FrontmostWindowCapture>>,
-    },
-    Click {
-        target: ClickTarget,
-        opts: ClickOpts,
-        reply: oneshot::Sender<Result<()>>,
-    },
-    TypeText {
-        text: String,
-        opts: TypeOpts,
-        reply: oneshot::Sender<Result<()>>,
-    },
-    SendKeys {
-        chord: KeyChord,
-        reply: oneshot::Sender<Result<()>>,
-    },
-    InvokePattern {
-        target: ElementRef,
-        pattern: PatternKind,
-        args: serde_json::Value,
-        reply: oneshot::Sender<Result<serde_json::Value>>,
-    },
-    WindowOp {
-        target: ElementRef,
-        op: WindowOp,
-        reply: oneshot::Sender<Result<()>>,
     },
     SubscribeEvents {
         filter: EventFilter,
@@ -150,31 +122,6 @@ enum Request {
     },
     Unsubscribe {
         sub: SubscriptionId,
-        reply: oneshot::Sender<Result<()>>,
-    },
-    MouseMove {
-        point: Point,
-        reply: oneshot::Sender<Result<()>>,
-    },
-    Drag {
-        from: Point,
-        to: Point,
-        opts: DragOpts,
-        reply: oneshot::Sender<Result<()>>,
-    },
-    Scroll {
-        target: ScrollTarget,
-        opts: ScrollOpts,
-        reply: oneshot::Sender<Result<()>>,
-    },
-    HoldKey {
-        chord: KeyChord,
-        duration_ms: u32,
-        reply: oneshot::Sender<Result<()>>,
-    },
-    MouseButton {
-        button: MouseButton,
-        transition: ButtonTransition,
         reply: oneshot::Sender<Result<()>>,
     },
     CursorPosition {
@@ -208,6 +155,10 @@ enum Request {
         limit: usize,
         reply: oneshot::Sender<Result<ExpandedElements>>,
     },
+    PreviewAction {
+        request: ActionRequest,
+        reply: oneshot::Sender<Result<super::session::ActionPreview>>,
+    },
     PerformAction {
         request: ActionRequest,
         turn_binding: String,
@@ -228,20 +179,7 @@ impl Request {
         if let Self::Strict { req, approved, .. } = self {
             return approved.is_some() && matches!(req.op, StrictWindowOp::Act { .. });
         }
-        matches!(
-            self,
-            Self::Click { .. }
-                | Self::TypeText { .. }
-                | Self::SendKeys { .. }
-                | Self::InvokePattern { .. }
-                | Self::WindowOp { .. }
-                | Self::MouseMove { .. }
-                | Self::Drag { .. }
-                | Self::Scroll { .. }
-                | Self::HoldKey { .. }
-                | Self::MouseButton { .. }
-                | Self::PerformAction { .. }
-        )
+        matches!(self, Self::PerformAction { .. })
     }
     fn refuse(self, error: AutomationError) {
         match self {
@@ -258,28 +196,16 @@ impl Request {
             Self::ReadTree { reply, .. } => {
                 let _ = reply.send(Err(error));
             }
-            Self::Find { reply, .. } => {
+            Self::Screenshot { reply, .. } => {
                 let _ = reply.send(Err(error));
             }
-            Self::Screenshot { reply, .. } => {
+            Self::PinChatCopilotWindow { reply, .. } => {
                 let _ = reply.send(Err(error));
             }
             Self::CaptureChatCopilotWindow { reply, .. } => {
                 let _ = reply.send(Err(error));
             }
-            Self::Click { reply, .. }
-            | Self::TypeText { reply, .. }
-            | Self::SendKeys { reply, .. }
-            | Self::WindowOp { reply, .. }
-            | Self::Unsubscribe { reply, .. }
-            | Self::MouseMove { reply, .. }
-            | Self::Drag { reply, .. }
-            | Self::Scroll { reply, .. }
-            | Self::HoldKey { reply, .. }
-            | Self::MouseButton { reply, .. } => {
-                let _ = reply.send(Err(error));
-            }
-            Self::InvokePattern { reply, .. } => {
+            Self::Unsubscribe { reply, .. } => {
                 let _ = reply.send(Err(error));
             }
             Self::SubscribeEvents { reply, .. } => {
@@ -301,6 +227,9 @@ impl Request {
                 let _ = reply.send(Err(error));
             }
             Self::ExpandElement { reply, .. } => {
+                let _ = reply.send(Err(error));
+            }
+            Self::PreviewAction { reply, .. } => {
                 let _ = reply.send(Err(error));
             }
             Self::PerformAction { reply, .. } => {
@@ -416,10 +345,10 @@ impl Worker {
                 // Drain the channel synchronously. We're not in async land here;
                 // `blocking_recv` is exactly what we want.
                 while let Some(req) = rx.blocking_recv() {
-                    release_revoked_inputs(&*backend, &worker_execution);
                     #[cfg(target_os = "macos")]
                     session_engine.windows.prune();
-                    sessions.forget_sessions(&session_engine.prune_revoked());
+                    sessions.prune();
+                    session_engine.retain_sessions(|session| sessions.holds(session));
                     let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
                         dispatch(&*backend, &mut sessions, &mut session_engine, req)
                     }));
@@ -483,7 +412,6 @@ impl Worker {
                     }
                 }
                 worker_execution.revoke_all();
-                release_revoked_inputs(&*backend, &worker_execution);
             })
             .expect("spawn automation worker thread");
 
@@ -559,7 +487,10 @@ fn dispatch(
             _queued,
         } => {
             drop(_queued);
-            let _delivery = match admission.enter_delivery() {
+            let _delivery = match admission
+                .enter_delivery()
+                .and_then(|delivery| check_screen(&admission).map(|()| delivery))
+            {
                 Ok(delivery) => delivery,
                 Err(error) => {
                     request.refuse(error);
@@ -618,11 +549,20 @@ fn dispatch(
         Request::ReadTree { root, opts, reply } => {
             let _ = reply.send(backend.read_tree(root, opts));
         }
-        Request::Find { locator, reply } => {
-            let _ = reply.send(backend.find(&locator));
-        }
         Request::Screenshot { opts, reply } => {
             let _ = reply.send(backend.screenshot(opts));
+        }
+        Request::PinChatCopilotWindow {
+            redact_credential_windows,
+            reply,
+        } => {
+            let credential_focused = redact_credential_windows
+                && super::platform::shared::credential_window::is_credential_window_focused();
+            let _ = reply.send(pin_chat_copilot_window(
+                backend,
+                std::process::id(),
+                credential_focused,
+            ));
         }
         Request::CaptureChatCopilotWindow { target, reply } => {
             let _ = reply.send(capture_chat_copilot_window(
@@ -630,30 +570,6 @@ fn dispatch(
                 std::process::id(),
                 target,
             ));
-        }
-        Request::Click {
-            target,
-            opts,
-            reply,
-        } => {
-            let _ = reply.send(backend.click(target, opts));
-        }
-        Request::TypeText { text, opts, reply } => {
-            let _ = reply.send(backend.type_text(&text, opts));
-        }
-        Request::SendKeys { chord, reply } => {
-            let _ = reply.send(backend.send_keys(&chord));
-        }
-        Request::InvokePattern {
-            target,
-            pattern,
-            args,
-            reply,
-        } => {
-            let _ = reply.send(backend.invoke_pattern(target, pattern, args));
-        }
-        Request::WindowOp { target, op, reply } => {
-            let _ = reply.send(backend.window_op(target, op));
         }
         Request::SubscribeEvents { filter, reply } => {
             // Nobody left to hold the id means nobody will ever release it.
@@ -663,52 +579,6 @@ fn dispatch(
         }
         Request::Unsubscribe { sub, reply } => {
             let _ = reply.send(backend.unsubscribe(sub));
-        }
-        Request::MouseMove { point, reply } => {
-            let _ = reply.send(backend.mouse_move(point));
-        }
-        Request::Drag {
-            from,
-            to,
-            opts,
-            reply,
-        } => {
-            let _ = reply.send(backend.drag(from, to, opts));
-        }
-        Request::Scroll {
-            target,
-            opts,
-            reply,
-        } => {
-            let _ = reply.send(backend.scroll(target, opts));
-        }
-        Request::HoldKey {
-            chord,
-            duration_ms,
-            reply,
-        } => {
-            let _ = reply.send(backend.hold_key(&chord, duration_ms));
-        }
-        Request::MouseButton {
-            button,
-            transition,
-            reply,
-        } => {
-            let result = super::execution::checkpoint()
-                .and_then(|_| backend.mouse_button(button, transition));
-            if let Ok(admission) = super::execution::current() {
-                if result.is_ok() {
-                    admission
-                        .button_delivered(button, matches!(transition, ButtonTransition::Down));
-                } else if result
-                    .as_ref()
-                    .err()
-                    .is_some_and(|error| semantic_delivery_error(error.clone()).may_have_delivered)
-                {
-                    admission.quarantine();
-                }
-            }
-            let _ = reply.send(result);
         }
         // A caller that stopped waiting no longer wants the user's screen
         // looked at, and these reads can each block on another application. One
@@ -768,6 +638,9 @@ fn dispatch(
                 .expand_element(&handle, continuation_token.as_deref(), limit)
                 .map_err(map_session_error);
             let _ = reply.send(result);
+        }
+        Request::PreviewAction { request, reply } => {
+            let _ = reply.send(sessions.preview_action(&request).map_err(map_session_error));
         }
         Request::PerformAction {
             request,
@@ -830,25 +703,6 @@ fn dispatch(
     DispatchControl::Continue
 }
 
-fn release_revoked_inputs(
-    backend: &dyn AutomationBackend,
-    control: &super::execution::ExecutionControl,
-) {
-    let buttons = control.cleanup_buttons();
-    if buttons.is_empty() {
-        return;
-    }
-    let success = std::panic::catch_unwind(AssertUnwindSafe(|| {
-        let mut success = true;
-        for button in buttons {
-            success &= backend.mouse_button(button, ButtonTransition::Up).is_ok();
-        }
-        success
-    }))
-    .unwrap_or(false);
-    control.finish_cleanup(success);
-}
-
 /// Stable `PermissionDenied` reasons the renderer maps to copy (ADR-0194).
 pub const CHAT_COPILOT_SELF_WINDOW: &str = "chat_copilot_self_window";
 pub const CHAT_COPILOT_SCREEN_RECORDING_REQUIRED: &str = "chat_copilot_screen_recording_required";
@@ -862,6 +716,9 @@ pub const CHAT_COPILOT_NO_FRONTMOST_APP: &str = "chat_copilot_no_frontmost_app";
 #[derive(Debug, Clone)]
 pub struct ChatCopilotTarget {
     pub process_id: u32,
+    /// The window itself. An application can show another document before the
+    /// capture runs. `None` where the platform cannot name a window.
+    pub window: Option<u64>,
     pub process_name: Option<String>,
     pub window_title: Option<String>,
     pub focus_bounds: Option<Rect>,
@@ -871,11 +728,12 @@ pub struct ChatCopilotTarget {
 
 /// Pin the frontmost window as the chat copilot's target. Refuses Cognia's
 /// own windows here so the user is never asked to approve capturing Cognia.
-pub fn resolve_chat_copilot_target(
-    focus: &ElementInfo,
+fn pin_chat_copilot_window(
+    backend: &dyn AutomationBackend,
     self_pid: u32,
     credential_focused: bool,
 ) -> Result<ChatCopilotTarget> {
+    let focus = backend.get_focus()?;
     let process_id = focus
         .process_id
         .ok_or_else(|| AutomationError::PermissionDenied {
@@ -886,12 +744,18 @@ pub fn resolve_chat_copilot_target(
             reason: CHAT_COPILOT_SELF_WINDOW.into(),
         });
     }
+    let (window, title) = match backend.front_window(process_id) {
+        Ok(front) => (Some(front.id), front.title),
+        Err(AutomationError::UnsupportedPlatform) => (None, None),
+        Err(error) => return Err(error),
+    };
     Ok(ChatCopilotTarget {
         process_id,
-        process_name: focus.process_name.clone(),
-        window_title: focus.window_title.clone(),
+        window,
+        process_name: focus.process_name,
+        window_title: title.or(focus.window_title),
         focus_bounds: focus.bounding_rect,
-        focus_role: focus.control_type.clone(),
+        focus_role: focus.control_type,
         credential_focused,
     })
 }
@@ -933,7 +797,11 @@ pub(crate) fn capture_chat_copilot_window(
     }) {
         return Err(AutomationError::PermissionDenied { reason });
     }
-    let capture = backend.screenshot_application(&app, None, ScreenshotOpts::default())?;
+    let capture = backend.screenshot_application(
+        &app,
+        target.window.map(WindowHint::Native),
+        ScreenshotOpts::default(),
+    )?;
     Ok(FrontmostWindowCapture {
         screenshot: redact_captured_frame(capture.screenshot, target.credential_focused)?,
         app_name: app.display_name,
@@ -1033,9 +901,19 @@ fn capture_app_state_with_engine(
     if engine.uses_candidate() && options.allow_launch {
         return Err(AutomationError::UnsupportedPlatform);
     }
-    let app = backend.resolve_application(&locator, options.allow_launch)?;
-    let mut roots = if engine.uses_candidate() {
-        vec![backend.application_window_binding(&app)?]
+    let app = match options.process_id {
+        None => backend.resolve_application(&locator, options.allow_launch)?,
+        // The caller chose this instance. No other one may stand in for it.
+        Some(process_id) => backend
+            .list_applications()?
+            .into_iter()
+            .find(|app| app.process_id == process_id && locator.names(app))
+            .ok_or(AutomationError::ElementNotFound)?,
+    };
+    // The name the caller gave need not be the one the application has.
+    refuse_hard_target(&app, None)?;
+    let CollectedTree { mut roots, mut cut } = if engine.uses_candidate() {
+        CollectedTree::complete(vec![backend.application_window_binding(&app)?])
     } else {
         backend.read_application_tree(
             &app,
@@ -1049,23 +927,13 @@ fn capture_app_state_with_engine(
         .first()
         .and_then(|root| root.window_title.as_deref())
         .or_else(|| roots.first().and_then(|root| root.name.as_deref()));
-    match policy::evaluate_hard_target(HardTargetFacts {
-        bundle_id: app.bundle_id.as_deref(),
-        process_name: Some(app.display_name.as_str()),
-        window_title,
-        // A URL observed from the globally focused app is not evidence about
-        // this app-scoped session. Target-app URL extraction is performed by
-        // the AX tree collector when it can prove ownership.
-        target_url: None,
-    }) {
-        Decision::Allow => {}
-        Decision::Deny { reason } => {
-            return Err(AutomationError::PermissionDenied { reason });
-        }
-    }
+    refuse_hard_target(&app, window_title)?;
 
-    let application_screenshot =
-        Some(backend.screenshot_application(&app, roots.first(), ScreenshotOpts::default())?);
+    let application_screenshot = Some(backend.screenshot_application(
+        &app,
+        roots.first().map(WindowHint::Element),
+        ScreenshotOpts::default(),
+    )?);
     // ADR-0020 W1 redaction happens HERE, at the capture, and not at the
     // command boundary where the operator setting is read. See
     // `redact_captured_frame` for why the distinction is load-bearing.
@@ -1149,7 +1017,6 @@ fn capture_app_state_with_engine(
     } else {
         None
     };
-    let mut complete = true;
     if engine.uses_candidate() {
         let window = application_screenshot
             .as_ref()
@@ -1158,7 +1025,7 @@ fn capture_app_state_with_engine(
         let observed =
             engine.observe(&session_id, &app, window, options.max_depth.unwrap_or(10))?;
         roots = observed.0;
-        complete = observed.1;
+        cut = (!observed.1).then_some(TreeCut::AgentDesktopPartial);
     }
     let mut state = sessions
         .record_state(CapturedUiState {
@@ -1183,6 +1050,8 @@ fn capture_app_state_with_engine(
             },
             screenshot,
             roots,
+            cut,
+            max_depth: options.max_depth,
             captured_at,
             max_nodes: options.max_nodes,
             projection: options.projection,
@@ -1209,10 +1078,32 @@ fn capture_app_state_with_engine(
             &state,
             native_root.ok_or(AutomationError::StaleElement)?,
             input_focus,
-        )?;
-        sessions.publish_engine_metadata(&mut state, complete);
+        );
+        sessions.publish_engine_metadata(&mut state, cut.is_none());
+    }
+    if options.one_shot {
+        sessions.forget_sessions(std::slice::from_ref(&state.session_id));
     }
     Ok(state)
+}
+
+/// Refuse an application or window that automation never looks at.
+fn refuse_hard_target(
+    app: &super::session::ResolvedApplication,
+    window_title: Option<&str>,
+) -> Result<()> {
+    match policy::evaluate_hard_target(HardTargetFacts {
+        bundle_id: app.bundle_id.as_deref(),
+        process_name: Some(app.display_name.as_str()),
+        window_title,
+        // A URL observed from the globally focused app is not evidence about
+        // this app-scoped session. Target-app URL extraction is performed by
+        // the AX tree collector when it can prove ownership.
+        target_url: None,
+    }) {
+        Decision::Allow => Ok(()),
+        Decision::Deny { reason } => Err(AutomationError::PermissionDenied { reason }),
+    }
 }
 
 fn logical_coordinate(value: i32, scale_factor: f64) -> i32 {
@@ -1234,7 +1125,7 @@ fn unix_time_millis() -> i64 {
         .unwrap_or_default()
 }
 
-fn map_session_error(error: SessionError) -> AutomationError {
+pub(crate) fn map_session_error(error: SessionError) -> AutomationError {
     match error {
         SessionError::TurnTokenUnknown
         | SessionError::TurnTokenConsumed
@@ -1261,6 +1152,16 @@ fn perform_session_action_with_engine(
     engine: &mut super::session_engine::SessionEngine,
 ) -> Result<ActionResult> {
     let started = Instant::now();
+    // Both engines would have to read this pair as something it does not say.
+    // Refused before the turn token is spent, so the caller can ask again.
+    if matches!(request.strategy, ActionStrategy::Semantic)
+        && matches!(request.target, ActionTarget::Pixel { .. })
+        && !matches!(request.action, UiAction::Focus)
+    {
+        return Err(AutomationError::PermissionDenied {
+            reason: "a semantic action needs an element target; use the pixel or auto strategy for a point".into(),
+        });
+    }
     let prepared = sessions
         .prepare_action(&request, turn_binding)
         .map_err(map_session_error)?;
@@ -1312,6 +1213,7 @@ fn perform_session_action_with_engine(
     if engine.uses_candidate() {
         return perform_candidate_action(backend, engine, prepared, &request, started);
     }
+    let front_before = front_window(backend, &prepared);
     let delivery = deliver_action(backend, &prepared, &request);
     let (method, delivery_error) = match delivery {
         Ok(method) => (Some(method), None),
@@ -1357,36 +1259,25 @@ fn perform_session_action_with_engine(
 
     // One observation advances the revision. Waiting for unrelated animations to
     // settle would block every subsequent request on this native worker.
-    let verification = backend.read_post_action_tree(&prepared.state.app);
-    let (status, after_revision, mut evidence) = match verification {
-        Ok(roots) => {
-            let state = sessions
-                .record_state(CapturedUiState {
-                    session_id: prepared.state.session_id.clone(),
-                    turn_binding: prepared.turn_binding.clone(),
-                    app: prepared.state.app.clone(),
-                    input_focus: None,
-                    surface: prepared.state.surface.clone(),
-                    // The post-action revision carries no frame, so there is
-                    // nothing for `zoom` to crop until the caller re-reads.
-                    screenshot: None,
-                    zoom_source: None,
-                    roots,
-                    captured_at: unix_time_millis(),
-                    max_nodes: match prepared.state.projection {
-                        UiTreeProjectionKind::Model => super::session::MODEL_TREE_MAX_NODES,
-                        UiTreeProjectionKind::Inspector => super::session::INSPECTOR_TREE_MAX_NODES,
-                    },
-                    projection: prepared.state.projection,
-                })
-                .map_err(map_session_error)?;
-            let changed = state.diff.as_ref().is_some_and(|diff| {
-                !diff.added.is_empty() || !diff.removed.is_empty() || !diff.updated.is_empty()
-            });
+    let verification = observe_after_action(backend, sessions, &prepared);
+    let (after_revision, mut evidence) = match verification {
+        Ok(after) => {
+            let (kind, message) = match after.changed {
+                Some(true) => (
+                    "treeChanged",
+                    "observed application state once after dispatch",
+                ),
+                Some(false) => (
+                    "treeUnchanged",
+                    "observed application state once after dispatch",
+                ),
+                None => (
+                    "treeNotCompared",
+                    "the window could not be read far enough after dispatch to compare it",
+                ),
+            };
             (
-                // A tree change establishes observation, not the action's effect.
-                ActionStatus::Unknown,
-                Some(state.revision),
+                Some(after.revision),
                 vec![
                     ActionEvidence {
                         kind: "backendAccepted".into(),
@@ -1394,19 +1285,14 @@ fn perform_session_action_with_engine(
                         revision: Some(before_revision),
                     },
                     ActionEvidence {
-                        kind: if changed {
-                            "treeChanged".into()
-                        } else {
-                            "treeUnchanged".into()
-                        },
-                        message: "observed application state once after dispatch".into(),
-                        revision: Some(state.revision),
+                        kind: kind.into(),
+                        message: message.into(),
+                        revision: Some(after.revision),
                     },
                 ],
             )
         }
         Err(error) => (
-            ActionStatus::Unknown,
             None,
             vec![ActionEvidence {
                 kind: "verificationError".into(),
@@ -1415,6 +1301,18 @@ fn perform_session_action_with_engine(
             }],
         ),
     };
+    let front_after = front_window(backend, &prepared);
+    if front_after.is_some()
+        && front_after != front_before
+        && front_after != prepared.state.surface.window_id
+    {
+        evidence.push(ActionEvidence {
+            kind: "windowChanged".into(),
+            message: "another window of the application came to the front; observe again to see it"
+                .into(),
+            revision: Some(before_revision),
+        });
+    }
     evidence.push(ActionEvidence {
         kind: "strategy".into(),
         message: format!("{:?}", request.strategy).to_ascii_lowercase(),
@@ -1429,7 +1327,8 @@ fn perform_session_action_with_engine(
             verification_scope: None,
             replay_allowed: false,
         }),
-        status,
+        // A tree change establishes observation, not the action's effect.
+        status: ActionStatus::Unknown,
         method,
         before_revision,
         after_revision,
@@ -1442,6 +1341,50 @@ fn perform_session_action_with_engine(
     })
 }
 
+fn front_window(backend: &dyn AutomationBackend, prepared: &PreparedAction) -> Option<u64> {
+    backend
+        .front_window(prepared.state.app.process_id)
+        .ok()
+        .map(|front| front.id)
+}
+
+/// Read the window the action was sent to once more, as deep as it was read for
+/// the caller.
+fn observe_after_action(
+    backend: &dyn AutomationBackend,
+    sessions: &mut UiSessionManager,
+    prepared: &PreparedAction,
+) -> Result<AfterAction> {
+    let before = &prepared.state;
+    let root = action_target_context(prepared)?.root;
+    let tree = backend.read_post_action_tree(
+        &before.app,
+        &root.element_ref,
+        TreeOpts {
+            max_depth: prepared.max_depth,
+            cache_props: None,
+        },
+    )?;
+    Ok(sessions.record_after_action(CapturedUiState {
+        session_id: before.session_id.clone(),
+        turn_binding: prepared.turn_binding.clone(),
+        app: before.app.clone(),
+        input_focus: None,
+        surface: before.surface.clone(),
+        // The post-action revision carries no frame, so there is nothing for
+        // `zoom` to crop until the caller re-reads.
+        screenshot: None,
+        zoom_source: None,
+        roots: tree.roots,
+        cut: tree.cut,
+        max_depth: prepared.max_depth,
+        captured_at: unix_time_millis(),
+        // Nobody is shown these nodes. Every one that was read is compared.
+        max_nodes: 1,
+        projection: before.projection,
+    }))
+}
+
 fn append_refetch_evidence(prepared: &PreparedAction, evidence: &mut Vec<ActionEvidence>) {
     if let Some(from_revision) = prepared.refetched_from_revision {
         evidence.push(ActionEvidence {
@@ -1452,6 +1395,37 @@ fn append_refetch_evidence(prepared: &PreparedAction, evidence: &mut Vec<ActionE
             revision: Some(prepared.state.revision),
         });
     }
+}
+
+const BACKGROUND_TARGET_ACTIVATED: &str = "backgroundTargetActivated";
+
+/// Who has the keyboard, and which window of the target process is in front.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Foreground {
+    process_id: u32,
+    target_window: u64,
+}
+
+fn foreground(backend: &dyn AutomationBackend, target_pid: u32) -> Result<Foreground> {
+    Ok(Foreground {
+        process_id: backend.foreground_process()?,
+        target_window: backend.front_window(target_pid)?.id,
+    })
+}
+
+/// Why a background action cannot be trusted to have stayed in the background.
+fn activation(
+    before: Foreground,
+    after: Option<Foreground>,
+    target_pid: u32,
+    window: Option<u64>,
+) -> Option<&'static str> {
+    let Some(after) = after else {
+        return Some("foregroundUnreadable");
+    };
+    let raised = before.target_window != after.target_window && window == Some(after.target_window);
+    (after.process_id == target_pid && (before.process_id != target_pid || raised))
+        .then_some(BACKGROUND_TARGET_ACTIVATED)
 }
 
 fn perform_candidate_action(
@@ -1514,23 +1488,23 @@ fn perform_candidate_action(
             &engine.native_target(&prepared, &request.target)?,
             TargetActionKind::Semantic,
         )?;
-        let focus_before = backend
-            .get_focus()?
-            .process_id
-            .ok_or(AutomationError::StaleElement)?;
+        let window = prepared.state.surface.window_id;
+        let before = foreground(backend, target_pid)?;
         super::execution::checkpoint()?;
         let (delivery, reason) = engine.perform(&prepared, &request.action);
-        let activated_background_target = focus_before != target_pid
-            && backend.get_focus().ok().and_then(|focus| focus.process_id) == Some(target_pid);
-        if activated_background_target {
-            super::execution::current()?.quarantine();
-            (
-                Delivery::Uncertain,
-                Some("backgroundTargetActivated"),
-                Some(ActionMethod::Ax),
-            )
-        } else {
-            (delivery, reason, Some(ActionMethod::Ax))
+        match activation(
+            before,
+            foreground(backend, target_pid).ok(),
+            target_pid,
+            window,
+        ) {
+            None => (delivery, reason, Some(ActionMethod::Ax)),
+            Some(reason) => {
+                if reason == BACKGROUND_TARGET_ACTIVATED {
+                    super::execution::current()?.quarantine();
+                }
+                (Delivery::Uncertain, Some(reason), Some(ActionMethod::Ax))
+            }
         }
     };
     let method = if delivery == Delivery::NotDelivered {
@@ -1579,31 +1553,6 @@ fn perform_candidate_action(
     })
 }
 
-#[cfg(test)]
-fn capture_app_state(
-    backend: &dyn AutomationBackend,
-    sessions: &mut UiSessionManager,
-    request: AppStateRequest,
-) -> Result<UiStateRevision> {
-    let mut engine = super::session_engine::SessionEngine::new(Arc::new(
-        super::session_engine::EngineHost::new(None, false),
-    ));
-    capture_app_state_with_engine(backend, sessions, request, &mut engine)
-}
-
-#[cfg(test)]
-fn perform_session_action(
-    backend: &dyn AutomationBackend,
-    sessions: &mut UiSessionManager,
-    request: ActionRequest,
-    turn_binding: &str,
-) -> Result<ActionResult> {
-    let mut engine = super::session_engine::SessionEngine::new(Arc::new(
-        super::session_engine::EngineHost::new(None, false),
-    ));
-    perform_session_action_with_engine(backend, sessions, request, turn_binding, &mut engine)
-}
-
 fn deliver_action(
     backend: &dyn AutomationBackend,
     prepared: &PreparedAction,
@@ -1623,27 +1572,20 @@ fn deliver_action(
     }
     match request.strategy {
         ActionStrategy::Semantic => {
-            deliver_semantic(backend, prepared, &request.action).map_err(semantic_delivery_error)
+            deliver_semantic(backend, prepared, &request.action)?;
+            Ok(ActionMethod::Ax)
         }
         ActionStrategy::Pixel => deliver_synthetic(backend, prepared, request),
         ActionStrategy::Auto => match deliver_semantic(backend, prepared, &request.action) {
-            Ok(method) => Ok(method),
-            Err(AutomationError::UnsupportedPlatform) if pixel_fallback_is_fresh(prepared) => {
+            Ok(()) => Ok(ActionMethod::Ax),
+            Err(NativeDeliveryError {
+                error: AutomationError::UnsupportedPlatform,
+                may_have_delivered: false,
+            }) if pixel_fallback_is_fresh(prepared) => {
                 deliver_synthetic(backend, prepared, request)
             }
-            Err(error) => Err(semantic_delivery_error(error)),
+            Err(error) => Err(error),
         },
-    }
-}
-
-fn semantic_delivery_error(error: AutomationError) -> NativeDeliveryError {
-    let may_have_delivered = matches!(
-        error,
-        AutomationError::BackendError { .. } | AutomationError::Internal { .. }
-    );
-    NativeDeliveryError {
-        error,
-        may_have_delivered,
     }
 }
 
@@ -1665,7 +1607,7 @@ fn action_target_context(prepared: &PreparedAction) -> Result<ActionTargetContex
                 .element
                 .as_ref()
                 .and_then(|e| e.bounding_rect)
-                .map(rect_center)
+                .map(tree_shape::rect_center)
         }),
     })
 }
@@ -1674,62 +1616,44 @@ fn deliver_semantic(
     backend: &dyn AutomationBackend,
     prepared: &PreparedAction,
     action: &UiAction,
-) -> Result<ActionMethod> {
-    if matches!(
-        action,
-        UiAction::TypeText { .. } | UiAction::PressKey { .. } | UiAction::Drag { .. }
-    ) {
-        return Err(AutomationError::UnsupportedPlatform);
-    }
-    let element = prepared
+) -> NativeDelivery {
+    // Settled before the control is asked anything.
+    let operation = match action {
+        UiAction::Click { .. } | UiAction::Scroll { .. } => None,
+        UiAction::SetValue { value } => Some(SemanticAction::SetValue(value)),
+        UiAction::SelectText { start, end } if start > end => {
+            return Err(AutomationError::BackendError {
+                message: "selection start must not exceed end".into(),
+            }
+            .into());
+        }
+        UiAction::SelectText { start, end } => Some(SemanticAction::SelectText {
+            start: *start,
+            end: *end,
+        }),
+        UiAction::SecondaryAction { name } => Some(secondary_action(name)?),
+        UiAction::Focus
+        | UiAction::TypeText { .. }
+        | UiAction::PressKey { .. }
+        | UiAction::Drag { .. } => return Err(AutomationError::UnsupportedPlatform.into()),
+    };
+    let element = &prepared
         .element
         .as_ref()
-        .ok_or(AutomationError::UnsupportedPlatform)?;
-    let element_ref = element.element_ref.clone();
+        .ok_or(AutomationError::UnsupportedPlatform)?
+        .element_ref;
     backend.validate_action_target(
         &action_target_context(prepared)?,
         TargetActionKind::Semantic,
     )?;
-    match action {
-        UiAction::Focus => return Err(AutomationError::UnsupportedPlatform),
-        UiAction::Click { button, count } => backend.click(
-            ClickTarget::Element { element_ref },
-            ClickOpts {
-                button: *button,
-                count: *count,
-                use_native: Some(true),
-                native_only: true,
-                ..ClickOpts::default()
-            },
-        )?,
-        UiAction::Scroll { opts } => backend.semantic_scroll(element_ref, *opts)?,
-        UiAction::SetValue { value } => {
-            backend.invoke_pattern(element_ref, PatternKind::Value, json!({ "value": value }))?;
+    match (operation, action) {
+        (Some(operation), _) => backend.semantic_action(element, &operation),
+        (None, UiAction::Click { button, count }) => {
+            backend.semantic_click(element, *button, *count)
         }
-        UiAction::SelectText { start, end } => {
-            if start > end {
-                return Err(AutomationError::BackendError {
-                    message: "selection start must not exceed end".into(),
-                });
-            }
-            backend.invoke_pattern(
-                element_ref,
-                PatternKind::Text,
-                json!({ "start": start, "end": end }),
-            )?;
-        }
-        UiAction::SecondaryAction { name } => {
-            let pattern =
-                secondary_pattern(name).ok_or_else(|| AutomationError::PermissionDenied {
-                    reason: format!("secondary action {name:?} was not exposed by the contract"),
-                })?;
-            backend.invoke_pattern(element_ref, pattern, serde_json::Value::Null)?;
-        }
-        UiAction::Drag { .. } | UiAction::PressKey { .. } | UiAction::TypeText { .. } => {
-            return Err(AutomationError::UnsupportedPlatform);
-        }
+        (None, UiAction::Scroll { opts }) => backend.semantic_scroll(element, *opts),
+        (None, _) => Err(AutomationError::UnsupportedPlatform.into()),
     }
-    Ok(ActionMethod::Ax)
 }
 
 fn deliver_synthetic(
@@ -1757,21 +1681,16 @@ fn deliver_synthetic(
     Ok(ActionMethod::Synthetic)
 }
 
-fn secondary_pattern(name: &str) -> Option<PatternKind> {
+fn secondary_action(name: &str) -> Result<SemanticAction<'static>> {
     match name {
-        "invoke" => Some(PatternKind::Invoke),
-        "toggle" => Some(PatternKind::Toggle),
-        "selectionItem" => Some(PatternKind::SelectionItem),
-        "expandCollapse" => Some(PatternKind::ExpandCollapse),
-        "scrollItem" => Some(PatternKind::ScrollItem),
-        _ => None,
-    }
-}
-
-fn rect_center(rect: Rect) -> Point {
-    Point {
-        x: rect.x.saturating_add(rect.width / 2),
-        y: rect.y.saturating_add(rect.height / 2),
+        "invoke" => Ok(SemanticAction::Invoke),
+        "toggle" => Ok(SemanticAction::Toggle),
+        "selectionItem" => Ok(SemanticAction::Select),
+        "expandCollapse" => Ok(SemanticAction::ExpandCollapse),
+        "scrollItem" => Ok(SemanticAction::ScrollIntoView),
+        _ => Err(AutomationError::PermissionDenied {
+            reason: format!("secondary action {name:?} was not exposed by the contract"),
+        }),
     }
 }
 
@@ -2009,12 +1928,20 @@ impl AutomationHandle {
         round_trip(self, |reply| Request::ReadTree { root, opts, reply }).await
     }
 
-    pub async fn find(&self, locator: Locator) -> Result<Option<ElementRef>> {
-        round_trip(self, |reply| Request::Find { locator, reply }).await
-    }
-
     pub async fn screenshot(&self, opts: ScreenshotOpts) -> Result<Screenshot> {
         round_trip(self, |reply| Request::Screenshot { opts, reply }).await
+    }
+
+    /// ADR-0194 — remember which window the chat copilot is asked about.
+    pub async fn pin_chat_copilot_window(
+        &self,
+        redact_credential_windows: bool,
+    ) -> Result<ChatCopilotTarget> {
+        round_trip(self, |reply| Request::PinChatCopilotWindow {
+            redact_credential_windows,
+            reply,
+        })
+        .await
     }
 
     /// ADR-0194 — capture the pinned target's window for the chat copilot.
@@ -2029,93 +1956,12 @@ impl AutomationHandle {
         .await
     }
 
-    pub async fn click(&self, target: ClickTarget, opts: ClickOpts) -> Result<()> {
-        round_trip(self, |reply| Request::Click {
-            target,
-            opts,
-            reply,
-        })
-        .await
-    }
-
-    pub async fn type_text(&self, text: String, opts: TypeOpts) -> Result<()> {
-        round_trip(self, |reply| Request::TypeText { text, opts, reply }).await
-    }
-
-    pub async fn send_keys(&self, chord: KeyChord) -> Result<()> {
-        round_trip(self, |reply| Request::SendKeys { chord, reply }).await
-    }
-
-    pub async fn invoke_pattern(
-        &self,
-        target: ElementRef,
-        pattern: PatternKind,
-        args: serde_json::Value,
-    ) -> Result<serde_json::Value> {
-        round_trip(self, |reply| Request::InvokePattern {
-            target,
-            pattern,
-            args,
-            reply,
-        })
-        .await
-    }
-
-    pub async fn window_op(&self, target: ElementRef, op: WindowOp) -> Result<()> {
-        round_trip(self, |reply| Request::WindowOp { target, op, reply }).await
-    }
-
     pub async fn subscribe_events(&self, filter: EventFilter) -> Result<SubscriptionId> {
         round_trip(self, |reply| Request::SubscribeEvents { filter, reply }).await
     }
 
     pub async fn unsubscribe(&self, sub: SubscriptionId) -> Result<()> {
         round_trip(self, |reply| Request::Unsubscribe { sub, reply }).await
-    }
-
-    pub async fn mouse_move(&self, point: Point) -> Result<()> {
-        round_trip(self, |reply| Request::MouseMove { point, reply }).await
-    }
-
-    pub async fn drag(&self, from: Point, to: Point, opts: DragOpts) -> Result<()> {
-        round_trip(self, |reply| Request::Drag {
-            from,
-            to,
-            opts,
-            reply,
-        })
-        .await
-    }
-
-    pub async fn scroll(&self, target: ScrollTarget, opts: ScrollOpts) -> Result<()> {
-        round_trip(self, |reply| Request::Scroll {
-            target,
-            opts,
-            reply,
-        })
-        .await
-    }
-
-    pub async fn hold_key(&self, chord: KeyChord, duration_ms: u32) -> Result<()> {
-        round_trip(self, |reply| Request::HoldKey {
-            chord,
-            duration_ms,
-            reply,
-        })
-        .await
-    }
-
-    pub async fn mouse_button(
-        &self,
-        button: MouseButton,
-        transition: ButtonTransition,
-    ) -> Result<()> {
-        round_trip(self, |reply| Request::MouseButton {
-            button,
-            transition,
-            reply,
-        })
-        .await
     }
 
     pub async fn cursor_position(&self) -> Result<Point> {
@@ -2265,6 +2111,14 @@ impl AutomationHandle {
         .await
     }
 
+    /// Describe the target of an action without preparing or consuming it.
+    pub(crate) async fn preview_action(
+        &self,
+        request: ActionRequest,
+    ) -> Result<super::session::ActionPreview> {
+        round_trip(self, |reply| Request::PreviewAction { request, reply }).await
+    }
+
     pub async fn perform_action(
         &self,
         request: ActionRequest,
@@ -2380,7 +2234,7 @@ mod tests {
         subscribed: Vec<u64>,
         released: Vec<u64>,
         reads: usize,
-        typed: usize,
+        acted: usize,
         /// Held by a read until the test lets it go.
         gate: Option<std::sync::mpsc::Receiver<()>>,
     }
@@ -2397,35 +2251,13 @@ mod tests {
         fn get_focus(&self) -> Result<ElementInfo> {
             panic!("replace this backend");
         }
-        fn read_tree(&self, _r: Option<ElementRef>, _o: TreeOpts) -> Result<Vec<ElementInfo>> {
-            Err(AutomationError::UnsupportedPlatform)
-        }
-        fn find(&self, _l: &Locator) -> Result<Option<ElementRef>> {
-            Err(AutomationError::UnsupportedPlatform)
-        }
-        fn screenshot(&self, _o: ScreenshotOpts) -> Result<Screenshot> {
-            Err(AutomationError::UnsupportedPlatform)
-        }
-        fn click(&self, _t: ClickTarget, _o: ClickOpts) -> Result<()> {
-            Err(AutomationError::UnsupportedPlatform)
-        }
-        fn type_text(&self, _text: &str, _o: TypeOpts) -> Result<()> {
-            self.0.lock().typed += 1;
-            Ok(())
-        }
-        fn send_keys(&self, _c: &KeyChord) -> Result<()> {
-            Err(AutomationError::UnsupportedPlatform)
-        }
-        fn invoke_pattern(
+        fn deliver_synthetic(
             &self,
-            _t: ElementRef,
-            _p: PatternKind,
-            _a: serde_json::Value,
-        ) -> Result<serde_json::Value> {
-            Err(AutomationError::UnsupportedPlatform)
-        }
-        fn window_op(&self, _t: ElementRef, _o: WindowOp) -> Result<()> {
-            Err(AutomationError::UnsupportedPlatform)
+            _target: &ActionTargetContext<'_>,
+            _action: &UiAction,
+        ) -> NativeDelivery {
+            self.0.lock().acted += 1;
+            Ok(())
         }
         fn subscribe_events(&self, _f: EventFilter) -> Result<SubscriptionId> {
             let mut log = self.0.lock();
@@ -2437,26 +2269,8 @@ mod tests {
             self.0.lock().released.push(s.0);
             Ok(())
         }
-        fn mouse_move(&self, _p: Point) -> Result<()> {
-            Err(AutomationError::UnsupportedPlatform)
-        }
-        fn drag(&self, _f: Point, _t: Point, _o: DragOpts) -> Result<()> {
-            Err(AutomationError::UnsupportedPlatform)
-        }
-        fn scroll(&self, _t: ScrollTarget, _o: ScrollOpts) -> Result<()> {
-            Err(AutomationError::UnsupportedPlatform)
-        }
-        fn hold_key(&self, _c: &KeyChord, _d: u32) -> Result<()> {
-            Err(AutomationError::UnsupportedPlatform)
-        }
-        fn mouse_button(&self, _b: MouseButton, _t: ButtonTransition) -> Result<()> {
-            Err(AutomationError::UnsupportedPlatform)
-        }
         fn cursor_position(&self) -> Result<Point> {
             Ok(Point { x: 3, y: 4 })
-        }
-        fn pick_at_point(&self, _p: Point) -> Result<ElementInfo> {
-            Err(AutomationError::UnsupportedPlatform)
         }
         fn read_text_selection(&self) -> Result<Option<TextSelectionSnapshot>> {
             let gate = {
@@ -2499,24 +2313,39 @@ mod tests {
 
         assert!(h.cursor_position().await.is_err());
         assert!(h.subscribe_events(EventFilter::default()).await.is_err());
-        assert!(h.type_text("x".into(), TypeOpts::default()).await.is_err());
         // Even a request carrying the observer's own admission cannot type.
-        let typed = observe(&h, |reply| Request::TypeText {
-            text: "x".into(),
-            opts: TypeOpts::default(),
+        let point = super::super::session::PixelTarget {
+            session_id: "s".into(),
+            lineage_id: "l".into(),
+            revision: 1,
+            point: Point { x: 1, y: 1 },
+            screenshot_width: 10,
+            screenshot_height: 10,
+        };
+        let request = ActionRequest {
+            turn_token: "t".into(),
+            target: ActionTarget::Pixel { target: point },
+            action: UiAction::TypeText { text: "x".into() },
+            strategy: ActionStrategy::Auto,
+        };
+        assert!(h.perform_action(request.clone(), "t".into()).await.is_err());
+        let typed = observe(&h, |reply| Request::PerformAction {
+            request,
+            turn_binding: "t".into(),
             reply,
         })
         .await;
-        assert!(matches!(
-            typed,
-            Err(AutomationError::PermissionDenied { .. })
-        ));
+        assert!(
+            matches!(&typed, Err(AutomationError::PermissionDenied { reason })
+                if reason.contains("read-only observer")),
+            "{typed:?}"
+        );
 
         // Release needs no admission either, and is done once it is queued.
         h.release_selection_events(subscription);
         h.capabilities().await.unwrap();
         let log = log.lock();
-        assert_eq!((log.typed, log.subscribed.len()), (0, 1));
+        assert_eq!((log.acted, log.subscribed.len()), (0, 1));
         assert_eq!(log.released, vec![1]);
     }
 
@@ -2583,6 +2412,9 @@ mod tests {
         pid: u32,
         name: String,
         bundle: String,
+        /// The front window of the application, with its title.
+        front: parking_lot::Mutex<Option<(u64, &'static str)>>,
+        captured: parking_lot::Mutex<Vec<Option<u64>>>,
     }
 
     impl AutomationBackend for ChatAppBackend {
@@ -2595,6 +2427,8 @@ mod tests {
                 has_screenshot: false,
                 has_events: false,
                 has_a11y_tree: false,
+                has_window_info: true,
+                linux_session: None,
                 monitors: vec![],
             }
         }
@@ -2631,13 +2465,16 @@ mod tests {
         }
         fn screenshot_application(
             &self,
-            app: &crate::automation::session::ResolvedApplication,
-            _hint: Option<&ElementInfo>,
+            _app: &crate::automation::session::ResolvedApplication,
+            window: Option<WindowHint<'_>>,
             _opts: ScreenshotOpts,
         ) -> Result<crate::automation::backend::ApplicationScreenshot> {
             // The capture targets the pinned app, which need not be the one
             // this fake reports as focused.
-            let _ = app;
+            self.captured.lock().push(match window {
+                Some(WindowHint::Native(id)) => Some(id),
+                _ => None,
+            });
             Ok(crate::automation::backend::ApplicationScreenshot {
                 screenshot: tiny_png_screenshot(),
                 window_id: Some(7),
@@ -2651,61 +2488,15 @@ mod tests {
                 scale_factor: 2.0,
             })
         }
-        fn read_tree(&self, _r: Option<ElementRef>, _o: TreeOpts) -> Result<Vec<ElementInfo>> {
-            Err(AutomationError::UnsupportedPlatform)
-        }
-        fn find(&self, _l: &Locator) -> Result<Option<ElementRef>> {
-            Err(AutomationError::UnsupportedPlatform)
-        }
-        fn screenshot(&self, _o: ScreenshotOpts) -> Result<Screenshot> {
-            Err(AutomationError::UnsupportedPlatform)
-        }
-        fn click(&self, _t: ClickTarget, _o: ClickOpts) -> Result<()> {
-            Err(AutomationError::UnsupportedPlatform)
-        }
-        fn type_text(&self, _text: &str, _o: TypeOpts) -> Result<()> {
-            Err(AutomationError::UnsupportedPlatform)
-        }
-        fn send_keys(&self, _c: &KeyChord) -> Result<()> {
-            Err(AutomationError::UnsupportedPlatform)
-        }
-        fn invoke_pattern(
-            &self,
-            _t: ElementRef,
-            _p: PatternKind,
-            _a: serde_json::Value,
-        ) -> Result<serde_json::Value> {
-            Err(AutomationError::UnsupportedPlatform)
-        }
-        fn window_op(&self, _t: ElementRef, _o: WindowOp) -> Result<()> {
-            Err(AutomationError::UnsupportedPlatform)
-        }
-        fn subscribe_events(&self, _f: EventFilter) -> Result<SubscriptionId> {
-            Err(AutomationError::UnsupportedPlatform)
-        }
-        fn unsubscribe(&self, _s: SubscriptionId) -> Result<()> {
-            Err(AutomationError::UnsupportedPlatform)
-        }
-        fn mouse_move(&self, _p: Point) -> Result<()> {
-            Err(AutomationError::UnsupportedPlatform)
-        }
-        fn drag(&self, _f: Point, _t: Point, _o: DragOpts) -> Result<()> {
-            Err(AutomationError::UnsupportedPlatform)
-        }
-        fn scroll(&self, _t: ScrollTarget, _o: ScrollOpts) -> Result<()> {
-            Err(AutomationError::UnsupportedPlatform)
-        }
-        fn hold_key(&self, _c: &KeyChord, _d: u32) -> Result<()> {
-            Err(AutomationError::UnsupportedPlatform)
-        }
-        fn mouse_button(&self, _b: MouseButton, _t: ButtonTransition) -> Result<()> {
-            Err(AutomationError::UnsupportedPlatform)
-        }
-        fn cursor_position(&self) -> Result<Point> {
-            Err(AutomationError::UnsupportedPlatform)
-        }
-        fn pick_at_point(&self, _p: Point) -> Result<ElementInfo> {
-            Err(AutomationError::UnsupportedPlatform)
+        fn front_window(&self, _process_id: u32) -> Result<super::super::backend::FrontWindow> {
+            let (id, title) = self
+                .front
+                .lock()
+                .ok_or(AutomationError::UnsupportedPlatform)?;
+            Ok(super::super::backend::FrontWindow {
+                id,
+                title: Some(title.into()),
+            })
         }
     }
 
@@ -2728,6 +2519,8 @@ mod tests {
             pid,
             name: name.into(),
             bundle: bundle.into(),
+            front: Default::default(),
+            captured: Default::default(),
         }
     }
 
@@ -2736,7 +2529,19 @@ mod tests {
         self_pid: u32,
         credential: bool,
     ) -> Result<ChatCopilotTarget> {
-        resolve_chat_copilot_target(&backend.get_focus().unwrap(), self_pid, credential)
+        pin_chat_copilot_window(backend, self_pid, credential)
+    }
+
+    #[test]
+    fn chat_copilot_captures_the_document_that_was_in_front_when_it_was_asked() {
+        let backend = chat_app(4242, "WeChat", "com.tencent.xinWeChat");
+        *backend.front.lock() = Some((11, "Chat with Ann"));
+        let target = pinned(&backend, 1, false).unwrap();
+        // The same application shows another conversation by capture time.
+        *backend.front.lock() = Some((12, "Chat with Ben"));
+        let capture = capture_chat_copilot_window(&backend, 1, target).unwrap();
+        assert_eq!(*backend.captured.lock(), vec![Some(11)]);
+        assert_eq!(capture.window_title.as_deref(), Some("Chat with Ann"));
     }
 
     #[test]
@@ -2761,11 +2566,7 @@ mod tests {
         // click has moved focus to Cognia (pid 7).
         let wechat = chat_app(4242, "WeChat", "com.tencent.xinWeChat");
         let target = pinned(&wechat, 7, false).unwrap();
-        let now_focused_on_cognia = ChatAppBackend {
-            pid: 7,
-            name: "Cognia".into(),
-            bundle: "com.cognia.desktop".into(),
-        };
+        let now_focused_on_cognia = chat_app(7, "Cognia", "com.cognia.desktop");
         // The fake only lists its own pid, so the pinned app resolves from its
         // pinned name, never from the focused Cognia window.
         let capture = capture_chat_copilot_window(&now_focused_on_cognia, 7, target).unwrap();
@@ -2792,11 +2593,20 @@ mod tests {
 
     #[test]
     fn chat_copilot_reports_a_missing_frontmost_app() {
-        let backend = chat_app(4242, "WeChat", "com.tencent.xinWeChat");
-        let mut focus = backend.get_focus().unwrap();
-        focus.process_id = None;
+        struct NothingFocused(ChatAppBackend);
+        impl AutomationBackend for NothingFocused {
+            fn capabilities(&self) -> Capabilities {
+                self.0.capabilities()
+            }
+            fn get_focus(&self) -> Result<ElementInfo> {
+                let mut focus = self.0.get_focus()?;
+                focus.process_id = None;
+                Ok(focus)
+            }
+        }
+        let backend = NothingFocused(chat_app(4242, "WeChat", "com.tencent.xinWeChat"));
         assert!(matches!(
-            resolve_chat_copilot_target(&focus, 1, false).unwrap_err(),
+            pin_chat_copilot_window(&backend, 1, false).unwrap_err(),
             AutomationError::PermissionDenied { ref reason } if reason == CHAT_COPILOT_NO_FRONTMOST_APP
         ));
     }
@@ -2831,87 +2641,55 @@ mod tests {
                 has_screenshot: false,
                 has_events: false,
                 has_a11y_tree: false,
+                has_window_info: true,
+                linux_session: None,
                 monitors: vec![],
             }
         }
         fn get_focus(&self) -> Result<ElementInfo> {
             panic!("intentional backend panic for restart test");
         }
-        fn read_tree(&self, _r: Option<ElementRef>, _o: TreeOpts) -> Result<Vec<ElementInfo>> {
-            Err(AutomationError::UnsupportedPlatform)
-        }
-        fn find(&self, _l: &Locator) -> Result<Option<ElementRef>> {
-            Err(AutomationError::UnsupportedPlatform)
-        }
-        fn screenshot(&self, _o: ScreenshotOpts) -> Result<Screenshot> {
-            Err(AutomationError::UnsupportedPlatform)
-        }
-        fn click(&self, _t: ClickTarget, _o: ClickOpts) -> Result<()> {
-            Err(AutomationError::UnsupportedPlatform)
-        }
-        fn type_text(&self, _text: &str, _o: TypeOpts) -> Result<()> {
-            Err(AutomationError::UnsupportedPlatform)
-        }
-        fn send_keys(&self, _c: &KeyChord) -> Result<()> {
-            Err(AutomationError::UnsupportedPlatform)
-        }
-        fn invoke_pattern(
-            &self,
-            _t: ElementRef,
-            _p: PatternKind,
-            _a: serde_json::Value,
-        ) -> Result<serde_json::Value> {
-            Err(AutomationError::UnsupportedPlatform)
-        }
-        fn window_op(&self, _t: ElementRef, _o: WindowOp) -> Result<()> {
-            Err(AutomationError::UnsupportedPlatform)
-        }
-        fn subscribe_events(&self, _f: EventFilter) -> Result<SubscriptionId> {
-            Err(AutomationError::UnsupportedPlatform)
-        }
-        fn unsubscribe(&self, _s: SubscriptionId) -> Result<()> {
-            Err(AutomationError::UnsupportedPlatform)
-        }
-        fn mouse_move(&self, _p: Point) -> Result<()> {
-            Err(AutomationError::UnsupportedPlatform)
-        }
-        fn drag(&self, _f: Point, _t: Point, _o: DragOpts) -> Result<()> {
-            Err(AutomationError::UnsupportedPlatform)
-        }
-        fn scroll(&self, _t: ScrollTarget, _o: ScrollOpts) -> Result<()> {
-            Err(AutomationError::UnsupportedPlatform)
-        }
-        fn hold_key(&self, _c: &KeyChord, _d: u32) -> Result<()> {
-            Err(AutomationError::UnsupportedPlatform)
-        }
-        fn mouse_button(&self, _b: MouseButton, _t: ButtonTransition) -> Result<()> {
-            Err(AutomationError::UnsupportedPlatform)
-        }
-        fn cursor_position(&self) -> Result<Point> {
-            Err(AutomationError::UnsupportedPlatform)
-        }
-        fn pick_at_point(&self, _p: Point) -> Result<ElementInfo> {
-            Err(AutomationError::UnsupportedPlatform)
-        }
     }
 
     struct FixtureControl {
+        /// Nodes below the window.
+        below: Vec<ElementInfo>,
+        cut: Option<TreeCut>,
+        /// How the application is found when it runs more than once.
+        instances: Vec<u32>,
         tree_reads: usize,
-        post_action_reads: usize,
+        post_action_reads: Vec<(String, Option<u32>)>,
+        front_window: Option<u64>,
+        front_after_input: Option<u64>,
+        semantic_error: Option<(AutomationError, bool)>,
         bounds: Rect,
         focused_window: u64,
         focused_element: String,
-        deny_semantic: bool,
         interrupt_after_first: bool,
         panic_after_first: bool,
         inputs: Vec<String>,
     }
 
+    impl FixtureControl {
+        fn accept(&mut self, input: String) {
+            self.inputs.push(input);
+            if self.front_after_input.is_some() {
+                self.front_window = self.front_after_input;
+            }
+        }
+    }
+
     impl Default for FixtureControl {
         fn default() -> Self {
             Self {
+                below: Vec::new(),
+                cut: None,
+                instances: vec![42],
                 tree_reads: 0,
-                post_action_reads: 0,
+                post_action_reads: Vec::new(),
+                front_window: None,
+                front_after_input: None,
+                semantic_error: None,
                 bounds: Rect {
                     x: 0,
                     y: 0,
@@ -2920,7 +2698,6 @@ mod tests {
                 },
                 focused_window: 1,
                 focused_element: "notes-window".into(),
-                deny_semantic: false,
                 interrupt_after_first: false,
                 panic_after_first: false,
                 inputs: Vec::new(),
@@ -2951,24 +2728,17 @@ mod tests {
             let mut emitted = false;
             let result = (|| -> Result<()> {
                 match action {
-                    UiAction::TypeText { text } => self.type_text(text, TypeOpts::default()),
-                    UiAction::PressKey { chord } => self.send_keys(chord),
+                    UiAction::TypeText { text } => {
+                        self.control.lock().accept(format!("type:{text}"));
+                        Ok(())
+                    }
                     UiAction::Click { button, count } => {
                         let point = target.point.ok_or(AutomationError::StaleElement)?;
                         for _ in 0..count.unwrap_or(1) {
                             self.validate_action_target(target, kind)?;
                             emitted = true;
-                            self.click(
-                                ClickTarget::Point {
-                                    x: point.x,
-                                    y: point.y,
-                                },
-                                ClickOpts {
-                                    button: *button,
-                                    ..Default::default()
-                                },
-                            )?;
                             let mut live = self.control.lock();
+                            live.accept(format!("click:{button:?}:{},{}", point.x, point.y));
                             if live.interrupt_after_first {
                                 live.focused_window = 2;
                             }
@@ -3047,6 +2817,8 @@ mod tests {
                 has_screenshot: true,
                 has_events: true,
                 has_a11y_tree: true,
+                has_window_info: true,
+                linux_session: None,
                 monitors: vec![MonitorInfo {
                     id: "main".into(),
                     name: "Main".into(),
@@ -3090,25 +2862,92 @@ mod tests {
             &self,
             app: &crate::automation::session::ResolvedApplication,
             opts: TreeOpts,
-        ) -> Result<Vec<ElementInfo>> {
-            assert_eq!(app.process_id, 42);
-            self.control.lock().tree_reads += 1;
-            self.read_tree(None, opts)
+        ) -> Result<CollectedTree> {
+            let mut root = self.get_focus()?;
+            root.process_id = Some(app.process_id);
+            let mut control = self.control.lock();
+            control.tree_reads += 1;
+            let whole = opts.max_depth.is_none_or(|depth| depth > 1);
+            root.children = (whole && !control.below.is_empty()).then(|| control.below.clone());
+            Ok(CollectedTree {
+                roots: vec![root],
+                cut: control
+                    .cut
+                    .or((!whole && !control.below.is_empty()).then_some(TreeCut::DepthLimit)),
+            })
         }
         fn read_post_action_tree(
             &self,
             app: &crate::automation::session::ResolvedApplication,
-        ) -> Result<Vec<ElementInfo>> {
-            self.control.lock().post_action_reads += 1;
-            self.read_application_tree(app, TreeOpts::default())
+            root: &ElementRef,
+            opts: TreeOpts,
+        ) -> Result<CollectedTree> {
+            self.control
+                .lock()
+                .post_action_reads
+                .push((root.0.clone(), opts.max_depth));
+            self.read_application_tree(app, opts)
+        }
+        fn list_applications(
+            &self,
+        ) -> Result<Vec<crate::automation::session::ResolvedApplication>> {
+            let instances = self.control.lock().instances.clone();
+            Ok(instances
+                .into_iter()
+                .map(
+                    |process_id| crate::automation::session::ResolvedApplication {
+                        bundle_id: None,
+                        path: None,
+                        display_name: "Notes".into(),
+                        process_id,
+                    },
+                )
+                .collect())
+        }
+        fn front_window(&self, _process_id: u32) -> Result<super::super::backend::FrontWindow> {
+            let id = self
+                .control
+                .lock()
+                .front_window
+                .ok_or(AutomationError::UnsupportedPlatform)?;
+            Ok(super::super::backend::FrontWindow { id, title: None })
+        }
+        fn semantic_click(
+            &self,
+            element: &ElementRef,
+            button: Option<MouseButton>,
+            count: Option<u32>,
+        ) -> NativeDelivery {
+            let mut control = self.control.lock();
+            if let Some((error, may_have_delivered)) = control.semantic_error.clone() {
+                return Err(NativeDeliveryError {
+                    error,
+                    may_have_delivered,
+                });
+            }
+            if !super::super::platform::shared::pointer::native_click_eligible(button, count) {
+                return Err(AutomationError::UnsupportedPlatform.into());
+            }
+            control.accept(format!("press:{}", element.0));
+            Ok(())
+        }
+        fn semantic_action(
+            &self,
+            element: &ElementRef,
+            action: &SemanticAction<'_>,
+        ) -> NativeDelivery {
+            self.control
+                .lock()
+                .accept(format!("{action:?}:{}", element.0));
+            Ok(())
         }
         fn screenshot_application(
             &self,
             app: &crate::automation::session::ResolvedApplication,
-            _hint: Option<&ElementInfo>,
+            _window: Option<WindowHint<'_>>,
             opts: ScreenshotOpts,
         ) -> Result<crate::automation::backend::ApplicationScreenshot> {
-            assert_eq!(app.process_id, 42);
+            assert!(self.control.lock().instances.contains(&app.process_id));
             Ok(crate::automation::backend::ApplicationScreenshot {
                 screenshot: self.screenshot(opts)?,
                 window_id: Some(1),
@@ -3116,9 +2955,6 @@ mod tests {
                 logical_bounds: self.get_focus()?.bounding_rect.unwrap(),
                 scale_factor: 2.0,
             })
-        }
-        fn find(&self, _l: &Locator) -> Result<Option<ElementRef>> {
-            Ok(None)
         }
         fn screenshot(&self, _o: ScreenshotOpts) -> Result<Screenshot> {
             Ok(Screenshot {
@@ -3130,62 +2966,6 @@ mod tests {
                 source_width: None,
                 source_height: None,
             })
-        }
-        fn click(&self, target: ClickTarget, opts: ClickOpts) -> Result<()> {
-            let mut control = self.control.lock();
-            if matches!(target, ClickTarget::Element { .. }) && control.deny_semantic {
-                return Err(AutomationError::PermissionDenied {
-                    reason: "target window changed".into(),
-                });
-            }
-            if matches!(target, ClickTarget::Element { .. })
-                && opts.native_only
-                && !super::super::platform::shared::pointer::native_click_eligible(&opts)
-            {
-                return Err(AutomationError::UnsupportedPlatform);
-            }
-            control.inputs.push(format!("click:{target:?}"));
-            Ok(())
-        }
-        fn type_text(&self, text: &str, _o: TypeOpts) -> Result<()> {
-            self.control.lock().inputs.push(format!("type:{text}"));
-            Ok(())
-        }
-        fn send_keys(&self, _c: &KeyChord) -> Result<()> {
-            self.control.lock().inputs.push("keys".into());
-            Ok(())
-        }
-        fn invoke_pattern(
-            &self,
-            _t: ElementRef,
-            _p: PatternKind,
-            _a: serde_json::Value,
-        ) -> Result<serde_json::Value> {
-            Err(AutomationError::UnsupportedPlatform)
-        }
-        fn window_op(&self, _t: ElementRef, _o: WindowOp) -> Result<()> {
-            Err(AutomationError::UnsupportedPlatform)
-        }
-        fn subscribe_events(&self, _f: EventFilter) -> Result<SubscriptionId> {
-            Err(AutomationError::UnsupportedPlatform)
-        }
-        fn unsubscribe(&self, _s: SubscriptionId) -> Result<()> {
-            Err(AutomationError::UnsupportedPlatform)
-        }
-        fn mouse_move(&self, _p: Point) -> Result<()> {
-            Ok(())
-        }
-        fn drag(&self, _f: Point, _t: Point, _o: DragOpts) -> Result<()> {
-            Ok(())
-        }
-        fn scroll(&self, _t: ScrollTarget, _o: ScrollOpts) -> Result<()> {
-            Ok(())
-        }
-        fn hold_key(&self, _c: &KeyChord, _d: u32) -> Result<()> {
-            Ok(())
-        }
-        fn mouse_button(&self, _b: MouseButton, _t: ButtonTransition) -> Result<()> {
-            Ok(())
         }
         fn cursor_position(&self) -> Result<Point> {
             Ok(Point { x: 0, y: 0 })
@@ -3267,7 +3047,11 @@ mod tests {
             .await
             .expect("action result");
         assert_eq!(control.lock().tree_reads - before, 1);
-        assert_eq!(control.lock().post_action_reads, 1);
+        // The window that was observed, as deep as it was observed.
+        assert_eq!(
+            control.lock().post_action_reads,
+            vec![("notes-window".to_string(), None)]
+        );
         assert_eq!(result.status, ActionStatus::Unknown);
         assert_eq!(result.before_revision, 1);
         assert_eq!(result.after_revision, Some(2));
@@ -3279,6 +3063,383 @@ mod tests {
             .expect_err("turn token must be single-use");
         assert!(matches!(error, AutomationError::PermissionDenied { .. }));
         h.shutdown().await;
+    }
+
+    fn notes() -> AppLocator {
+        AppLocator::DisplayName {
+            display_name: "Notes".into(),
+        }
+    }
+
+    fn unscaled() -> ScreenshotScalingSettings {
+        ScreenshotScalingSettings {
+            enabled: false,
+            ..Default::default()
+        }
+    }
+
+    fn fixture_worker() -> (AutomationHandle, Arc<parking_lot::Mutex<FixtureControl>>) {
+        let backend = StateFixtureBackend::default();
+        let control = backend.control.clone();
+        (Worker::spawn(move || Box::new(backend.clone())), control)
+    }
+
+    async fn look(
+        worker: &AutomationHandle,
+        session: &str,
+        options: GetAppStateOptions,
+    ) -> Result<UiStateRevision> {
+        worker
+            .get_app_state(
+                session.into(),
+                "turn".into(),
+                notes(),
+                options,
+                false,
+                unscaled(),
+            )
+            .await
+    }
+
+    fn on_root(
+        state: &UiStateRevision,
+        action: UiAction,
+        strategy: ActionStrategy,
+    ) -> ActionRequest {
+        ActionRequest {
+            turn_token: state.turn_token.clone(),
+            target: ActionTarget::Element {
+                handle: state.tree.nodes[0].handle.clone(),
+            },
+            action,
+            strategy,
+        }
+    }
+
+    fn row(name: &str) -> ElementInfo {
+        ElementInfo {
+            element_ref: ElementRef(format!("ref:{name}")),
+            name: Some(name.into()),
+            automation_id: None,
+            control_type: Some("row".into()),
+            class_name: None,
+            bounding_rect: None,
+            is_enabled: true,
+            is_focused: false,
+            process_id: Some(42),
+            process_name: None,
+            window_title: None,
+            children: None,
+        }
+    }
+
+    fn kinds(result: &ActionResult) -> Vec<&str> {
+        result
+            .evidence
+            .iter()
+            .map(|one| one.kind.as_str())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_chosen_instance_is_observed_or_nothing_is() {
+        let (h, control) = fixture_worker();
+        control.lock().instances = vec![100, 200];
+        let chosen = |process_id| GetAppStateOptions {
+            process_id: Some(process_id),
+            ..Default::default()
+        };
+        let state = look(&h, "s", chosen(200)).await.unwrap();
+        assert_eq!(state.app.process_id, 200);
+        assert_eq!(state.tree.nodes[0].element.process_id, Some(200));
+
+        let reads = control.lock().tree_reads;
+        let gone = look(&h, "s", chosen(300)).await.unwrap_err();
+        assert!(matches!(gone, AutomationError::ElementNotFound));
+        // The process id alone does not make it the application asked for.
+        let other = h
+            .get_app_state(
+                "s".into(),
+                "turn".into(),
+                AppLocator::DisplayName {
+                    display_name: "Mail".into(),
+                },
+                chosen(200),
+                false,
+                unscaled(),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(other, AutomationError::ElementNotFound));
+        assert_eq!(control.lock().tree_reads, reads);
+        h.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn nothing_is_kept_of_a_one_shot_session() {
+        let (h, _) = fixture_worker();
+        let once = GetAppStateOptions {
+            one_shot: true,
+            ..Default::default()
+        };
+        let state = look(&h, "once", once).await.unwrap();
+        assert_eq!(state.tree.nodes.len(), 1);
+        let asked_again = h
+            .query_elements(
+                state.session_id.clone(),
+                state.lineage_id.clone(),
+                state.revision,
+                Locator::default(),
+                10,
+            )
+            .await;
+        assert!(matches!(asked_again, Err(AutomationError::StaleElement)));
+        let action = on_root(&state, UiAction::Focus, ActionStrategy::Semantic);
+        assert!(h.perform_action(action, "turn".into()).await.is_err());
+        h.shutdown().await;
+    }
+
+    /// The caller asked for one node and one level. What happens after the
+    /// action has to be judged by the same measure, or an untouched window
+    /// looks changed.
+    #[tokio::test]
+    async fn an_untouched_window_is_unchanged_whatever_the_caller_asked_to_see() {
+        for options in [
+            GetAppStateOptions {
+                max_nodes: 1,
+                ..Default::default()
+            },
+            GetAppStateOptions {
+                max_depth: Some(1),
+                ..Default::default()
+            },
+        ] {
+            let (h, control) = fixture_worker();
+            control.lock().below = (0..5).map(|index| row(&format!("row {index}"))).collect();
+            let state = look(&h, "s", options.clone()).await.unwrap();
+            assert_eq!(state.tree.nodes.len(), 1);
+            assert!(state.tree.truncated);
+            let result = h
+                .perform_action(
+                    on_root(
+                        &state,
+                        UiAction::Click {
+                            button: None,
+                            count: None,
+                        },
+                        ActionStrategy::Semantic,
+                    ),
+                    "turn".into(),
+                )
+                .await
+                .unwrap();
+            assert!(kinds(&result).contains(&"treeUnchanged"), "{result:?}");
+            assert_eq!(
+                control.lock().post_action_reads,
+                vec![("notes-window".to_string(), options.max_depth)]
+            );
+            h.shutdown().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn the_next_snapshot_tells_what_changed_since_the_last_one_shown() {
+        let (h, control) = fixture_worker();
+        control.lock().below = vec![row("first")];
+        let before = look(&h, "s", Default::default()).await.unwrap();
+        // The action adds a row, which the observation after it already sees.
+        let click = on_root(
+            &before,
+            UiAction::Click {
+                button: None,
+                count: None,
+            },
+            ActionStrategy::Semantic,
+        );
+        control.lock().below.push(row("second"));
+        let result = h.perform_action(click, "turn".into()).await.unwrap();
+        assert!(kinds(&result).contains(&"treeChanged"));
+        let after = look(&h, "s", Default::default()).await.unwrap();
+        let diff = after.diff.expect("compared with the last snapshot");
+        assert_eq!(diff.from_revision, before.revision);
+        assert_eq!(
+            diff.added
+                .iter()
+                .map(|one| one.name.as_deref())
+                .collect::<Vec<_>>(),
+            vec![Some("second")]
+        );
+        h.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn an_action_says_when_it_cannot_compare_and_when_another_window_came_up() {
+        let (h, control) = fixture_worker();
+        control.lock().front_window = Some(1);
+        let click = UiAction::Click {
+            button: None,
+            count: None,
+        };
+        let state = look(&h, "s", Default::default()).await.unwrap();
+        control.lock().cut = Some(TreeCut::TimeBudget);
+        let result = h
+            .perform_action(
+                on_root(&state, click.clone(), ActionStrategy::Semantic),
+                "turn".into(),
+            )
+            .await
+            .unwrap();
+        assert!(kinds(&result).contains(&"treeNotCompared"), "{result:?}");
+        assert!(!kinds(&result).contains(&"windowChanged"));
+
+        control.lock().cut = None;
+        control.lock().front_after_input = Some(2);
+        let state = look(&h, "s", Default::default()).await.unwrap();
+        let result = h
+            .perform_action(
+                on_root(&state, click, ActionStrategy::Semantic),
+                "turn".into(),
+            )
+            .await
+            .unwrap();
+        assert!(kinds(&result).contains(&"windowChanged"), "{result:?}");
+        h.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_reversed_selection_is_refused_before_the_control_is_asked() {
+        let (h, control) = fixture_worker();
+        let state = look(&h, "s", Default::default()).await.unwrap();
+        let result = h
+            .perform_action(
+                on_root(
+                    &state,
+                    UiAction::SelectText { start: 5, end: 2 },
+                    ActionStrategy::Semantic,
+                ),
+                "turn".into(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.status, ActionStatus::NotDelivered);
+        assert_eq!(
+            result.delivery.unwrap().disposition,
+            DeliveryDisposition::NotDelivered
+        );
+        assert!(control.lock().inputs.is_empty());
+        h.shutdown().await;
+    }
+
+    /// The control may have done it before it answered with an error.
+    #[tokio::test]
+    async fn auto_does_not_click_again_after_an_uncertain_press() {
+        let (h, control) = fixture_worker();
+        let state = look(&h, "s", Default::default()).await.unwrap();
+        control.lock().semantic_error = Some((
+            AutomationError::BackendError {
+                message: "the application answered with an error".into(),
+            },
+            true,
+        ));
+        let result = h
+            .perform_action(
+                on_root(
+                    &state,
+                    UiAction::Click {
+                        button: None,
+                        count: None,
+                    },
+                    ActionStrategy::Auto,
+                ),
+                "turn".into(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.status, ActionStatus::Unknown);
+        assert_eq!(
+            result.delivery.unwrap().disposition,
+            DeliveryDisposition::Uncertain
+        );
+        assert!(control.lock().inputs.is_empty());
+        h.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_strategy_and_a_target_that_contradict_each_other_cost_nothing() {
+        let (h, control) = fixture_worker();
+        let state = look(&h, "s", Default::default()).await.unwrap();
+        let at_point = |action, strategy| ActionRequest {
+            turn_token: state.turn_token.clone(),
+            target: ActionTarget::Pixel {
+                target: super::super::session::PixelTarget {
+                    session_id: state.session_id.clone(),
+                    lineage_id: state.lineage_id.clone(),
+                    revision: state.revision,
+                    point: Point { x: 100, y: 100 },
+                    screenshot_width: state.surface.pixel_width,
+                    screenshot_height: state.surface.pixel_height,
+                },
+            },
+            action,
+            strategy,
+        };
+        let click = UiAction::Click {
+            button: None,
+            count: None,
+        };
+        let error = h
+            .perform_action(
+                at_point(click.clone(), ActionStrategy::Semantic),
+                "turn".into(),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(error, AutomationError::PermissionDenied { .. }));
+        assert!(control.lock().inputs.is_empty());
+        // The observation is still good for the corrected request.
+        let result = h
+            .perform_action(at_point(click, ActionStrategy::Pixel), "turn".into())
+            .await
+            .unwrap();
+        assert_eq!(result.method, Some(ActionMethod::Synthetic));
+        let state = look(&h, "s", Default::default()).await.unwrap();
+        let focus = ActionRequest {
+            turn_token: state.turn_token.clone(),
+            target: ActionTarget::Pixel {
+                target: super::super::session::PixelTarget {
+                    session_id: state.session_id.clone(),
+                    lineage_id: state.lineage_id.clone(),
+                    revision: state.revision,
+                    point: Point { x: 100, y: 100 },
+                    screenshot_width: state.surface.pixel_width,
+                    screenshot_height: state.surface.pixel_height,
+                },
+            },
+            action: UiAction::Focus,
+            strategy: ActionStrategy::Semantic,
+        };
+        assert!(h.perform_action(focus, "turn".into()).await.is_ok());
+        h.shutdown().await;
+    }
+
+    #[test]
+    fn a_background_target_that_got_the_keyboard_is_noticed_by_window_too() {
+        let at = |process_id, target_window| Foreground {
+            process_id,
+            target_window,
+        };
+        let judge = |before, after| activation(before, after, 42, Some(7));
+        // Nothing moved, and the user switched to a third application.
+        assert_eq!(judge(at(1, 9), Some(at(1, 9))), None);
+        assert_eq!(judge(at(1, 9), Some(at(5, 9))), None);
+        // The target was in use already.
+        assert_eq!(judge(at(42, 7), Some(at(42, 7))), None);
+        assert_eq!(judge(at(42, 7), Some(at(42, 9))), None);
+        // The application came up, or its other document gave way to the target.
+        let raised = Some(BACKGROUND_TARGET_ACTIVATED);
+        assert_eq!(judge(at(1, 7), Some(at(42, 7))), raised);
+        assert_eq!(judge(at(42, 9), Some(at(42, 7))), raised);
+        assert_eq!(judge(at(1, 9), None), Some("foregroundUnreadable"));
     }
 
     #[tokio::test]
@@ -3302,7 +3463,12 @@ mod tests {
             )
             .await
             .unwrap();
-        control.lock().deny_semantic = true;
+        control.lock().semantic_error = Some((
+            AutomationError::PermissionDenied {
+                reason: "target window changed".into(),
+            },
+            false,
+        ));
         let result = h
             .perform_action(
                 ActionRequest {

@@ -244,23 +244,23 @@
     },
     "desktop": {
       "expandElement": {
-        "description": "分页展开 canonical AX 树中某个元素的子节点。",
+        "description": "分页读取某个元素的更多子元素。",
         "label": "展开应用元素"
       },
       "getAppState": {
-        "description": "捕获最新 AX revision 及与之匹配的窗口截图。",
+        "description": "读取应用当前的元素并截取窗口画面，后面的步骤都基于它返回的内容。",
         "label": "获取应用状态"
       },
       "listApps": {
-        "description": "列出可用于应用级 Computer Use session 的应用。",
+        "description": "列出桌面步骤可以操作的正在运行的应用。",
         "label": "列出桌面应用"
       },
       "performAction": {
-        "description": "执行一个绑定 revision 和 turn 的语义或像素操作。",
+        "description": "根据应用的最新状态执行点击、输入、滚动或按键。操作没有发出或不确定是否发出时，步骤会失败。",
         "label": "执行应用操作"
       },
       "queryElements": {
-        "description": "查询某个已捕获应用 revision 中的元素。",
+        "description": "在已读取的应用状态中查找元素。",
         "label": "查询应用元素"
       }
     },
@@ -1904,7 +1904,7 @@
     },
     "desktop": {
       "event": {
-        "description": "当 UIA 焦点 / 结构 / 属性事件匹配时触发。",
+        "description": "当本机的焦点或所选文字变化时启动工作流；在 Windows 上，控件变化时也会启动。可以只监听某一个控件。",
         "label": "UIA 事件触发"
       }
     },

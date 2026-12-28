@@ -168,6 +168,8 @@ describe("smart snapshot attachments", () => {
         maxDepth: 12,
         maxNodes: 600,
         projection: "model",
+        oneShot: true,
+        processId: 10,
       },
       { surface: "workflow" }
     )
@@ -193,6 +195,8 @@ describe("smart snapshot attachments", () => {
       expect.any(Object),
       { surface: "workflow" }
     )
+    // The name came from elsewhere, so the focused process need not have it.
+    expect(desktopMock.getAppState.mock.calls[0][2]).not.toHaveProperty("processId")
   })
 
   it("fails before app-state capture when no focused application can be resolved", async () => {

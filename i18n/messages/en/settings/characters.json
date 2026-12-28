@@ -178,9 +178,12 @@
     },
     "computerUseSubSettings": {
       "allowedToolIds": {
-        "description": "Restrict which registered native Anthropic tools this character can use. Uncheck all to let every registered tool through.",
+        "description": "Which native Anthropic tools registered by plugins this character can use. The Computer Use plugin's own tools are not listed here and stay available.",
         "empty": "No native Anthropic tools registered yet — install the Computer Use plugin to expose computer / bash / text_editor.",
-        "label": "Allowed native tools"
+        "label": "Allowed native tools",
+        "all": "All of them, including tools registered later.",
+        "none": "None of them.",
+        "some": "{chosen} of {total}. Tools registered later stay off."
       },
       "chatConsentMode": {
         "description": "How the in-conversation canUseTool modal behaves. Independent of the Rust gate — both can prompt.",
@@ -196,8 +199,11 @@
         "label": "Always ask before each call"
       },
       "screenOffMode": {
-        "description": "Keep Computer Use working when the monitor is off or asleep (the session must stay unlocked) by routing capture through a bundled virtual display. Requires the virtual-display driver — set it up under Settings → Automation. Off by default.",
-        "label": "Screen-off mode (Windows)"
+        "description": "Looks and acts on a private virtual display, so the character keeps working while the monitor is off or asleep and the session is unlocked. If that display cannot be used, its desktop actions fail; they never move to the main screen. While it works, other desktop tasks have to wait. Does not apply to sandboxes.",
+        "label": "Screen-off mode",
+        "notReady": "Not ready on this computer: {reason}",
+        "setUpFirst": "The virtual display is not installed on this computer. Set it up under Settings → UI Automation → Behavior.",
+        "unsupported": "This computer has no virtual display for this. The character's desktop actions will fail here."
       }
     },
     "computerUseTarget": {

@@ -16,7 +16,9 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use uuid::Uuid;
 
+use super::consent::action::ActionVerb;
 use super::permission::Surface;
+use super::session::{ActionResult, ActionStatus, DeliveryDisposition};
 
 pub const AUDIT_CAP: usize = 5000;
 
@@ -26,6 +28,87 @@ pub enum Decision {
     Allow,
     Deny,
     Consent,
+}
+
+/// What is known about an action once its call returned. The same words the
+/// renderer uses for an action result (`lib/automation/action-outcome.ts`).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ActionOutcome {
+    Verified,
+    /// The desktop took the input. Only a new observation can tell its effect.
+    Sent,
+    Uncertain,
+    NotSent,
+}
+
+impl ActionOutcome {
+    fn of(result: &ActionResult) -> Self {
+        match result
+            .delivery
+            .as_ref()
+            .map(|delivery| delivery.disposition)
+        {
+            Some(DeliveryDisposition::Verified) => Self::Verified,
+            Some(DeliveryDisposition::Unverified) => Self::Sent,
+            Some(DeliveryDisposition::Uncertain) => Self::Uncertain,
+            Some(DeliveryDisposition::NotDelivered) => Self::NotSent,
+            None => match result.status {
+                ActionStatus::Delivered => Self::Verified,
+                ActionStatus::Refused | ActionStatus::NotDelivered => Self::NotSent,
+                _ => Self::Uncertain,
+            },
+        }
+    }
+}
+
+/// The desktop action behind a row. `decision` says whether the call was let
+/// through, which is a separate fact from whether anything reached the desktop.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditAction {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verb: Option<ActionVerb>,
+    /// Absent when the call was refused or failed before it had a result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<ActionOutcome>,
+    /// Why nothing, or nothing certain, was sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+const MAX_DETAIL_CHARS: usize = 300;
+
+impl AuditAction {
+    pub fn requested(verb: ActionVerb) -> Self {
+        Self {
+            verb: Some(verb),
+            outcome: None,
+            detail: None,
+        }
+    }
+
+    pub fn delivered(requested: Option<Self>, result: &ActionResult) -> Self {
+        let outcome = ActionOutcome::of(result);
+        let detail = matches!(outcome, ActionOutcome::NotSent | ActionOutcome::Uncertain)
+            .then(|| {
+                result.policy_decision.reason.clone().unwrap_or_else(|| {
+                    let messages: Vec<&str> = result
+                        .evidence
+                        .iter()
+                        .map(|evidence| evidence.message.as_str())
+                        .collect();
+                    messages.join("; ")
+                })
+            })
+            .filter(|detail| !detail.is_empty())
+            .map(|detail| detail.chars().take(MAX_DETAIL_CHARS).collect());
+        Self {
+            verb: requested.and_then(|action| action.verb),
+            outcome: Some(outcome),
+            detail,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -42,6 +125,8 @@ pub struct AuditEntry {
     pub reason: Option<String>,
     pub duration_ms: u64,
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<AuditAction>,
 }
 
 #[derive(Clone)]
@@ -78,6 +163,13 @@ impl AuditRing {
         self.inner.lock().iter().cloned().collect()
     }
 
+    /// The newest `limit` rows, oldest first.
+    pub fn recent(&self, limit: usize) -> Vec<AuditEntry> {
+        let rows = self.inner.lock();
+        let skip = rows.len().saturating_sub(limit);
+        rows.iter().skip(skip).cloned().collect()
+    }
+
     pub fn len(&self) -> usize {
         self.inner.lock().len()
     }
@@ -108,7 +200,103 @@ mod tests {
             reason: None,
             duration_ms: 0,
             error: None,
+            action: None,
         }
+    }
+
+    fn result(
+        disposition: Option<DeliveryDisposition>,
+        status: ActionStatus,
+        reason: Option<&str>,
+    ) -> ActionResult {
+        use crate::automation::session::*;
+        ActionResult {
+            delivery: disposition.map(|disposition| ActionDelivery {
+                engine: DeliveryEngine::Native,
+                disposition,
+                mechanism: None,
+                verification_scope: None,
+                replay_allowed: false,
+            }),
+            status,
+            method: None,
+            before_revision: 1,
+            after_revision: None,
+            evidence: vec![ActionEvidence {
+                kind: "strategy".into(),
+                message: "seen".into(),
+                revision: None,
+            }],
+            policy_decision: ActionPolicyDecision {
+                allowed: reason.is_none(),
+                reason: reason.map(str::to_owned),
+            },
+            duration_ms: 1,
+        }
+    }
+
+    #[test]
+    fn an_admitted_action_records_what_became_of_it() {
+        let row = |disposition, status, reason| {
+            AuditAction::delivered(
+                Some(AuditAction::requested(ActionVerb::Click)),
+                &result(disposition, status, reason),
+            )
+        };
+        let refused = row(
+            Some(DeliveryDisposition::NotDelivered),
+            ActionStatus::Refused,
+            Some("password managers are off limits"),
+        );
+        assert_eq!(refused.outcome, Some(ActionOutcome::NotSent));
+        assert_eq!(
+            refused.detail.as_deref(),
+            Some("password managers are off limits")
+        );
+        let uncertain = row(
+            Some(DeliveryDisposition::Uncertain),
+            ActionStatus::Unknown,
+            None,
+        );
+        assert_eq!(uncertain.outcome, Some(ActionOutcome::Uncertain));
+        assert_eq!(uncertain.detail.as_deref(), Some("seen"));
+        // `Unknown` is also the status of an ordinary delivered action.
+        let sent = row(
+            Some(DeliveryDisposition::Unverified),
+            ActionStatus::Unknown,
+            None,
+        );
+        assert_eq!(
+            (sent.outcome, sent.detail),
+            (Some(ActionOutcome::Sent), None)
+        );
+        let verified = row(
+            Some(DeliveryDisposition::Verified),
+            ActionStatus::Delivered,
+            None,
+        );
+        assert_eq!(
+            serde_json::to_value(verified).unwrap(),
+            serde_json::json!({ "verb": "click", "outcome": "verified" })
+        );
+    }
+
+    #[test]
+    fn recent_returns_the_newest_rows_in_order() {
+        let ring = AuditRing::new();
+        for index in 0..5 {
+            let mut row = entry(Decision::Allow);
+            row.command = index.to_string();
+            ring.record(row);
+        }
+        let commands = |limit| -> Vec<String> {
+            ring.recent(limit)
+                .into_iter()
+                .map(|row| row.command)
+                .collect()
+        };
+        assert_eq!(commands(2), ["3", "4"]);
+        assert_eq!(commands(50).len(), 5);
     }
 
     #[test]

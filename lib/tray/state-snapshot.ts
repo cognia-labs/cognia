@@ -6,9 +6,10 @@
 //                              pause/resume/stop paths in
 //                              `lib/goal/runtime.ts` write to IndexedDB and
 //                              automatically wake us up)
-//   - `automation:event` /  → automation.running (true while events arrive
-//     `automation:kill-switch`  within ACTIVITY_WINDOW_MS), automation.armed
-//                              (flips false once the kill switch fires)
+//   - `automation:event` /  → automation.running (true while calls are let
+//     `automation:kill-switch`  through within ACTIVITY_WINDOW_MS),
+//                              automation.armed (false from a stop until a
+//                              call is let through again)
 //   - navigator             → platform.os
 //
 // Anything that observably changes drives the sync hook to push a fresh DTO
@@ -24,6 +25,7 @@ import { useChatStore } from "@/stores/chat"
 import { aggregateRunState } from "@/lib/chat/aggregate-run-state"
 import { getOpenGoalForSession } from "@/lib/db/goals"
 import { APP_VERSION } from "@/lib/app-version"
+import type { AuditDecision } from "@/lib/automation/client"
 import { isAutostartEnabled } from "@/lib/tauri/autostart"
 import { isTauri } from "@/lib/tauri"
 import { safeUnlisten } from "@/lib/tauri/safe-unlisten"
@@ -160,7 +162,7 @@ export function useTrayStateSnapshot(): TrayStateSnapshot {
 
     function markRunning() {
       if (cancelled) return
-      setAutomation((prev) => (prev.running ? prev : { ...prev, running: true }))
+      setAutomation((prev) => (prev.running && prev.armed ? prev : { running: true, armed: true }))
       if (activityTimer) clearTimeout(activityTimer)
       activityTimer = setTimeout(() => {
         if (cancelled) return
@@ -168,7 +170,10 @@ export function useTrayStateSnapshot(): TrayStateSnapshot {
       }, ACTIVITY_WINDOW_MS)
     }
 
-    void listen("automation:event", markRunning).then((off) => {
+    void listen<{ decision?: AuditDecision } | null>("automation:event", (event) => {
+      // A stopped engine keeps reporting the calls it refuses.
+      if (event.payload?.decision !== "deny") markRunning()
+    }).then((off) => {
       if (cancelled) safeUnlisten(off)
       else offHandles.push(off)
     })

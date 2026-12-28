@@ -22,9 +22,12 @@ export const test = base.extend<{ automationSettings: AutomationSettings }>({
         // Clear only this test's temporary grants, then restore both policy
         // and emergency state, including an initially disabled master flag.
         await api.killSwitch()
-        await api.setEnabled(true)
-        await api.settingsSet(snapshot.settings)
-        if (snapshot.killed) await api.killSwitch()
+        const { enabled, ...policy } = snapshot.settings
+        await api.settingsSet(policy)
+        if (!snapshot.killed) {
+          await api.setEnabled(true)
+          if (!enabled) await api.setEnabled(false)
+        }
       }, original)
     }
   },

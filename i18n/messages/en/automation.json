@@ -247,7 +247,10 @@
     "stageAdmitTitle": "Stage 1 — admission",
     "stageRestrictDescription": "Applied to Computer Use calls after you approve them. Every list you fill in has to match, so these narrow what an already-admitted call may do. Patterns here are regular expressions, not the wildcards used above.",
     "stageRestrictTitle": "Stage 2 — restrictions",
-    "title": "Access rules"
+    "title": "Access rules",
+    "loadFailed": "Couldn't read the access rules: {error}",
+    "retry": "Try again",
+    "notStored": "The rules are in force now, but they could not be saved and may be lost when Cognia restarts: {error}"
   },
   "audit": {
     "clear": "Clear Log",
@@ -257,11 +260,12 @@
       "duration": "Duration",
       "surface": "Surface",
       "target": "Target",
-      "time": "Time"
+      "time": "Time",
+      "result": "Result"
     },
-    "description": "Automation call records, newest first.",
+    "description": "Automation calls recorded on this device, newest first. \"Allowed\" means the call was let through; the result says what became of it.",
     "empty": "No audit records match the current filters.",
-    "exportCsv": "Export CSV",
+    "exportCsv": "Export CSV ({count, number})",
     "filters": {
       "allDecisions": "All decisions",
       "allSurfaces": "All surfaces",
@@ -278,17 +282,30 @@
     "loading": "Loading audit log…",
     "clearConfirm": {
       "title": "Clear the audit log?",
-      "description": "Every automation audit record on this device will be deleted. This cannot be undone.",
+      "description": "Every automation record on this device is deleted, including those the filters hide. This cannot be undone. The app's own short list of recent calls, which a connected phone shows, stays until Cognia restarts.",
       "action": "Clear log"
     },
     "loadFailed": "Failed to load the audit log",
     "cleared": "Audit log cleared",
     "clearFailed": "Failed to clear the audit log",
-    "countTotal": "{count, plural, one {# record} other {# records}}"
+    "countTotal": "{count, plural, one {# record} other {# records}}",
+    "outcomes": {
+      "verified": "Done and confirmed",
+      "sent": "Sent",
+      "uncertain": "May have been sent",
+      "notSent": "Not sent",
+      "failed": "Failed"
+    },
+    "pages": {
+      "range": "{from, number}–{to, number} of {total, number}",
+      "newer": "Newer",
+      "older": "Older"
+    },
+    "retry": "Try again"
   },
   "behavior": {
     "consentTimeout": {
-      "help": "How long a per-call consent prompt waits before rejecting on its own. Longer windows give a phone time to receive the notification, unlock, and answer. Capped at 115s so the answer never arrives after the tool call has already given up.",
+      "help": "How long a per-call consent prompt waits before rejecting on its own. Longer windows give a phone time to receive the notification, unlock, and answer. Capped at 115s so the answer never arrives after the tool call has already given up. A request that depends on an exact screen position waits at most half a minute, because the screen may have changed by then.",
       "label": "Consent wait (seconds)"
     },
     "dedup": {
@@ -296,10 +313,6 @@
       "label": "Skip unchanged screenshots"
     },
     "description": "How the screen is shown to the model.",
-    "pasteThreshold": {
-      "help": "Type actions longer than this many characters paste via the clipboard instead of typing key-by-key. 0 disables.",
-      "label": "Paste threshold (characters)"
-    },
     "pictureInPicture": {
       "help": "Prevent Computer Use activity from appearing over the active conversation.",
       "label": "Always hide picture in picture"
@@ -311,8 +324,8 @@
       "maxWidth": "Max width"
     },
     "title": "Screenshots",
-    "inputTitle": "Typing and consent",
-    "inputDescription": "How long text is entered, and how long a consent prompt waits."
+    "inputTitle": "Consent",
+    "inputDescription": "How long a consent prompt waits."
   },
   "consent": {
     "actions": {
@@ -324,27 +337,36 @@
     },
     "ariaLabel": "Automation consent prompt",
     "commands": {
-      "auditSnapshot": "Read audit snapshot",
-      "capabilities": "Read capabilities",
       "capture_frontmost_window": "Capture the frontmost chat window",
-      "click": "Click on screen",
-      "cursorPosition": "Read cursor position",
-      "drag": "Drag",
-      "find": "Find element",
-      "getFocus": "Read focused element",
-      "holdKey": "Hold key",
-      "invokePattern": "Invoke automation pattern",
-      "keys": "Send keys",
-      "killSwitch": "Trigger kill switch",
-      "mouseMove": "Move mouse",
-      "pickAtPoint": "Pick element at point",
-      "readTree": "Read accessibility tree",
       "screenshot": "Take screenshot",
-      "scroll": "Scroll",
-      "settingsGet": "Read automation settings",
-      "settingsSet": "Write automation settings",
-      "type": "Type text",
-      "windowOp": "Window operation"
+      "perform_action": "Operate an app",
+      "perform_window_action": "Operate a background window",
+      "zoom": "Take a close-up of the screen",
+      "read_tree": "Read what an app shows",
+      "get_app_state": "Look at an app's window",
+      "list_apps": "List running apps",
+      "query_elements": "Search an app's controls",
+      "expand_element": "Read more of a control",
+      "get_focus": "Read the focused control",
+      "cursor_position": "Read the pointer position",
+      "pick_at_point": "Read the control at a point",
+      "subscribe_events": "Watch what happens on the desktop",
+      "unsubscribe": "Stop watching the desktop",
+      "list_windows": "List an app's windows",
+      "bind_window": "Attach to a background window",
+      "unbind_window": "Detach from a background window",
+      "read_window": "Look at a background window",
+      "wait_for_condition": "Wait for a background window to change",
+      "record_start": "Record what you do on the desktop",
+      "click": "Click on a cloud desktop",
+      "drag": "Drag on a cloud desktop",
+      "keys": "Press keys on a cloud desktop",
+      "scroll": "Scroll on a cloud desktop",
+      "type": "Type text on a cloud desktop",
+      "managed_desktop_files_read": "Read files on a cloud desktop",
+      "managed_desktop_files_write": "Write files on a cloud desktop",
+      "managed_desktop_clipboard_get": "Read the clipboard of a cloud desktop",
+      "managed_desktop_clipboard_set": "Set the clipboard of a cloud desktop"
     },
     "fields": {
       "action": "Action:",
@@ -363,7 +385,73 @@
       "plugin": "Plugin",
       "workflow": "Workflow"
     },
-    "title": "Automation requests your consent"
+    "title": "Automation requests your consent",
+    "hold": {
+      "message": "This is a different request from the one before.",
+      "review": "Review this request"
+    },
+    "answer": {
+      "sending": "Sending your answer…",
+      "failed": "Your answer did not arrive, and the request is still waiting. Choose again."
+    },
+    "details": {
+      "runsOn": "Runs on:",
+      "places": {
+        "here": "This computer",
+        "host": "The connected computer",
+        "sandbox": "A sandbox desktop"
+      },
+      "target": "Target:",
+      "within": "Inside:",
+      "point": "Position:",
+      "app": "App:",
+      "named": "{name} ({role})",
+      "unnamed": "{role} without a name",
+      "unnamedText": "{role} (its content is not shown here)",
+      "position": "{index, number} of {total, number} with this name",
+      "pointValue": "{x}, {y}",
+      "preview": "Screen at the moment of the request",
+      "previewRedacted": "Screen hidden: a password or credential prompt is in focus.",
+      "previewMissing": "No picture of the screen is available for this request."
+    },
+    "verbs": {
+      "focus": "Move the keyboard focus",
+      "click": "Click",
+      "doubleClick": "Double-click",
+      "rightClick": "Right-click",
+      "middleClick": "Middle-click",
+      "drag": "Drag",
+      "scroll": "Scroll",
+      "pressKey": "Press a key",
+      "pressKeys": "Press {keys}",
+      "typeText": "Type {count, plural, one {# character} other {# characters}} (the text is not shown here)",
+      "setValue": "Replace the content with {count, plural, one {# character} other {# characters}} (the text is not shown here)",
+      "selectText": "Select text",
+      "secondaryAction": "Run an action of the control",
+      "secondaryActionNamed": "Run the control's action \"{action}\""
+    },
+    "roles": {
+      "button": "button",
+      "checkbox": "checkbox",
+      "radio": "radio button",
+      "textField": "text field",
+      "comboBox": "selection box",
+      "menu": "menu",
+      "menuItem": "menu item",
+      "link": "link",
+      "image": "image",
+      "text": "text",
+      "slider": "slider",
+      "tab": "tab",
+      "list": "list",
+      "listItem": "list item",
+      "table": "table",
+      "cell": "cell",
+      "window": "window",
+      "document": "document",
+      "area": "area",
+      "control": "control"
+    }
   },
   "header": {
     "description": "Let agents see and drive this computer's screen, keyboard and mouse, and decide who may and how freely.",
@@ -394,6 +482,7 @@
       "sourcePixels": "Source pixels",
       "windowId": "Window ID"
     },
+    "diffNotComparable": "The last two captures cannot be compared. One of them is incomplete, or the window is a different one.",
     "elementDetails": "Element Details",
     "elementDetailsDescription": "Canonical handle, properties, expansion, and action verification.",
     "emptyResult": "No elements returned.",
@@ -452,7 +541,17 @@
     "stateFailed": "Failed to capture app state",
     "tree": "Accessibility Tree",
     "treeSummary": "Revision {revision}: {count} projected of {total} collected elements.",
-    "truncation": "Tree truncated by {reason}: materialized {materialized}, omitted {omitted}.",
+    "truncation": "{materialized} elements are shown. {omitted} more were read but left out.",
+    "truncationReasons": {
+      "agentDesktopPartial": "The agent-desktop engine reported an incomplete capture. The number of missing elements is unknown.",
+      "byteBudget": "The window holds more content than one capture can read. The number of missing elements is unknown.",
+      "depthLimit": "The capture stopped at the requested depth. Elements below it were not read.",
+      "nodeBudget": "The window holds more elements than one capture can read. The number of missing elements is unknown.",
+      "other": "The capture is incomplete ({reason}).",
+      "readFailed": "The application did not answer for part of the window. The number of missing elements is unknown.",
+      "textClipped": "A very long text is shown shortened.",
+      "timeBudget": "The capture ran out of time. The number of missing elements is unknown."
+    },
     "unavailable": "The local {platform} backend cannot open app sessions. For chat or workflow automation, select a remote desktop that supports app sessions.",
     "unnamed": "(unnamed)",
     "views": {
@@ -466,7 +565,8 @@
   "overview": {
     "capabilities": {
       "appSessions": "App sessions",
-      "windowOp": "Window control",
+      "windowInfo": "Window names",
+      "linuxSession": "Session",
       "elementClick": "Element click",
       "elementScroll": "Element scroll",
       "a11yTree": "Accessibility Tree",
@@ -475,6 +575,12 @@
       "platform": "Platform",
       "screenshot": "Screenshot",
       "uia": "UI Automation"
+    },
+    "linuxSession": {
+      "x11": "X11",
+      "xwayland": "Wayland, X11 apps only",
+      "wayland": "Wayland",
+      "headless": "No display"
     },
     "capabilityProbeFailed": "Failed to read platform capabilities.",
     "metrics": {
@@ -647,6 +753,7 @@
     },
     "waitingForFrame": "Waiting for the first screenshot…",
     "live": "Live",
+    "streamUnverified": "Stream state unknown",
     "previewUnavailable": "Preview unavailable",
     "streamTitle": "Live Computer Use preview",
     "liveActivity": "Live · {action}"
@@ -742,6 +849,7 @@
       "screen": "Sandbox desktop screenshot",
       "loading": "Connecting to the desktop…",
       "disconnected": "Desktop disconnected. Retrying automatically…",
+      "notConnected": "Not connected to the desktop.",
       "unavailable": "Start this sandbox in the desktop app to view its screen.",
       "refresh": "Refresh screen",
       "acquiring": "Taking control…",
@@ -751,21 +859,28 @@
       "streamControlHelp": "Click into the stream and use your keyboard and mouse there. Release control to give the desktop back; leaving the app also releases it. Agent input is paused while you have control.",
       "textLabel": "Text to type in the sandbox",
       "textPlaceholder": "Compose or paste text here, including Chinese input.",
+      "textTooLong": "This text is {size, number} bytes long. At most {max, number} bytes can be sent at once, so send it in parts.",
       "sendText": "Send text",
       "sendEscape": "Send Escape",
-      "inputSkipped": "Input was skipped while waiting for the next frame. Wait a moment or use the text box below for multi-character typing.",
+      "inputSkipped": "That input was not sent because the picture was changing. Check the screen and try again, or use the text box below for longer text.",
+      "typing": {
+        "held": "Typing is paused so that it does not reach the wrong place. Click where you want to type, or continue where the cursor is now.",
+        "resume": "Continue typing"
+      },
       "error": {
         "captureStreaming": "The auxiliary screenshot could not be refreshed. Live-stream control continues while its lease remains valid.",
         "capture": "Unable to capture the desktop. Control has been released.",
         "control": "Unable to acquire or renew control. Try taking control again.",
         "input": "The input could not be confirmed. Control has been released; check the screen before retrying.",
         "release": "The release could not be confirmed. Control expires automatically within 15 seconds.",
-        "session": "The account or Host connection changed. Close and reopen the desktop to observe again; take control explicitly when ready."
+        "session": "The account or Host connection changed. Close and reopen the desktop to observe again; take control explicitly when ready.",
+        "open": "Could not open this desktop. Refresh the screen to try again.",
+        "delayed": "The desktop picture arrives several seconds late, so it cannot be used for control. Check the connection to the Host, or refresh the screen."
       },
       "doubleClick": "Double-click mode",
       "quarantined": "Input cleanup uncertain; control unavailable",
       "otherController": "Another user has control",
-      "agentDormant": "Task and agent control remain dormant until delivery handoff is implemented.",
+      "agentDormant": "Agents cannot use this desktop: agent control is turned off in its configuration.",
       "mobileObservation": "This viewer is observation only.",
       "qualificationRequired": "Cloud desktop viewing and control require a separately authorized GUI smoke test.",
       "dockTitle": "Sandbox desktop",
@@ -837,7 +952,7 @@
       "label": "Backend version"
     },
     "enabledHint": "Enable per character under Computer Use settings (screen-off mode).",
-    "howItWorks": "Screen-off mode creates one virtual display for capture and input. It releases it after 5 minutes idle, on the kill switch, when the session closes, or when the app exits.",
+    "howItWorks": "Screen-off mode creates a virtual display for screenshots and input and moves the application it works on there. It is taken down after five idle minutes, by the emergency stop, when the conversation is deleted, when Cognia quits, or when its task has ended and another one needs the main screen.",
     "ipcError": {
       "label": "Error"
     },
@@ -918,14 +1033,24 @@
     "permissionsReady": "System permissions granted",
     "engineToggle": "Engine",
     "killSwitch": "Emergency stop",
-    "killSwitchHint": "Immediately rejects every in-flight and future automation call until you turn the engine back on."
+    "killSwitchHint": "Immediately rejects every in-flight and future automation call until you turn the engine back on.",
+    "halt": {
+      "input": "Input that had already started is still finishing.",
+      "display": "The screen is still switched to screen-off mode.",
+      "displayFailed": "The screen could not be restored: {error}",
+      "recording": "A recording is still being closed."
+    },
+    "readFailed": "Could not read whether automation is on: {error}",
+    "retry": "Try again"
   },
   "feedback": {
     "saveFailed": "Couldn't save the automation settings",
     "engineEnabled": "Automation engine on",
     "engineDisabled": "Automation engine off",
     "killSwitchEngaged": "Emergency stop engaged. All in-flight calls were rejected.",
-    "killSwitchFailed": "Emergency stop failed"
+    "killSwitchFailed": "Emergency stop failed",
+    "notSaved": "The change is in force now, but it could not be saved. It may be lost when Cognia restarts.",
+    "stoppedMeanwhile": "Automation was stopped again while you were turning it on. Check why, then turn it on again."
   },
   "osPermissions": {
     "accessibility": "Accessibility",
@@ -1002,6 +1127,8 @@
     "stopping": "Stopping local automation",
     "stopped": "Local automation stopped",
     "stoppingHelp": "A running operation may still take effect until cleanup finishes. Session grants have been cleared.",
-    "stoppedHelp": "No new local actions can start. Session grants have been cleared. Re-enable automation from Settings."
+    "stoppedHelp": "No new local actions can start. Session grants have been cleared. Re-enable automation from Settings.",
+    "notSaved": "The stop could not be saved",
+    "notSavedHelp": "Automation is stopped now, but it may be on again after Cognia restarts. Turn it off again in Settings, or check it after the restart. {error}"
   }
 }

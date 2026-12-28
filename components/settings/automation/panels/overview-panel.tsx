@@ -44,6 +44,7 @@ import {
   type AuditWindowSummary,
 } from "@/lib/automation/audit-summary"
 import type { AutomationSettings, Tier } from "@/lib/automation/client"
+import { effectiveTier } from "@/lib/automation/settings-patch"
 import { deviceConsoleHref } from "@/lib/devices/device-console-href"
 import { repairSelectionToolbarPermission } from "@/lib/tauri/selection-toolbar"
 import { cn } from "@/lib/utils"
@@ -51,7 +52,6 @@ import { cn } from "@/lib/utils"
 import { useAutomationSettings } from "../automation-settings-context"
 import { engineStateOf } from "../automation-status-strip"
 import type { AutomationPanelId } from "../nav-config"
-import { effectiveTier } from "./permissions-panel"
 
 const METRICS_REFRESH_MS = 60_000
 

@@ -35,6 +35,7 @@ import {
   windowError,
 } from "@/components/automation/background-window-picker"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
+import { supportsAppSessions } from "@/lib/automation/app-sessions"
 import {
   backgroundWindow,
   desktop,
@@ -57,6 +58,7 @@ import {
   type Capabilities,
   type ExpandedElements,
   type ResolvedApplication,
+  type TruncationDescriptor,
   type UiStateRevision,
   type UiTreeNode,
 } from "@/lib/automation/types"
@@ -94,6 +96,51 @@ function appLocator(app: ResolvedApplication): AppLocator {
   if (app.bundleId) return { kind: "bundleId", bundleId: app.bundleId }
   if (app.path) return { kind: "path", path: app.path }
   return { kind: "displayName", displayName: app.displayName }
+}
+
+/** Why a tree is incomplete, for the reasons that come without a count. */
+const TRUNCATION_REASONS = [
+  "nodeBudget",
+  "byteBudget",
+  "textClipped",
+  "depthLimit",
+  "timeBudget",
+  "readFailed",
+  "agentDesktopPartial",
+] as const
+
+type RequestKind = "capture" | "query" | "expand" | "action"
+
+/**
+ * Tells the answer to the newest request of each kind from one that arrives
+ * after the person moved on. Only the newest may change what is on screen.
+ */
+function useLatestRequests() {
+  const latest = useRef<Record<RequestKind, number>>({ capture: 0, query: 0, expand: 0, action: 0 })
+  const [pending, setPending] = useState<Partial<Record<RequestKind, boolean>>>({})
+
+  const begin = useCallback((kind: RequestKind) => {
+    const id = ++latest.current[kind]
+    const isLatest = () => latest.current[kind] === id
+    setPending((current) => ({ ...current, [kind]: true }))
+    return {
+      isLatest,
+      end: () => {
+        if (isLatest()) setPending((current) => ({ ...current, [kind]: false }))
+      },
+    }
+  }, [])
+
+  /** What the person did makes the answers still on their way pointless. */
+  const supersede = useCallback((...kinds: RequestKind[]) => {
+    for (const kind of kinds) latest.current[kind] += 1
+    setPending((current) => ({
+      ...current,
+      ...Object.fromEntries(kinds.map((kind) => [kind, false])),
+    }))
+  }, [])
+
+  return { pending, begin, supersede }
 }
 
 function nodeLabel(node: UiTreeNode, unnamed: string): string {
@@ -179,8 +226,7 @@ function AppInspector({ onOpenPermissions }: InspectorTabProps) {
   const [events, setEvents] = useState<InspectorEvent[]>([])
   const [actionResult, setActionResult] = useState<ActionResult | null>(null)
   const [loadingApps, setLoadingApps] = useState(true)
-  const [loadingState, setLoadingState] = useState(false)
-  const [busy, setBusy] = useState<"query" | "expand" | "action" | null>(null)
+  const { pending, begin, supersede } = useLatestRequests()
   // A capture carries a window frame, so unlike the app list it goes through
   // the full permission gate (`Call::is_passive_inspection`). A refusal there
   // is a settings state to explain in place, not a transient failure to toast.
@@ -248,12 +294,7 @@ function AppInspector({ onOpenPermissions }: InspectorTabProps) {
       (capabilities) => {
         if (!active) return
         setCaps(capabilities)
-        if (
-          capabilities.operations?.appSessions ??
-          (capabilities.hasUia || capabilities.hasA11yTree)
-        ) {
-          void loadApps()
-        }
+        if (supportsAppSessions(capabilities)) void loadApps()
       },
       () => {
         if (active) setCaps(null)
@@ -272,7 +313,7 @@ function AppInspector({ onOpenPermissions }: InspectorTabProps) {
 
   const captureState = useCallback(async () => {
     if (!selectedApp) return null
-    setLoadingState(true)
+    const request = begin("capture")
     try {
       const next = await desktop.getAppState(
         INSPECTOR_SESSION_ID,
@@ -280,10 +321,17 @@ function AppInspector({ onOpenPermissions }: InspectorTabProps) {
         {
           projection: "inspector",
           maxNodes: 25_000,
+          processId: selectedApp.processId,
         },
         INSPECTOR_CONTEXT
       )
+      if (!request.isLatest()) return null
       setCaptureDenied(false)
+      if (next.app.processId !== selectedApp.processId) {
+        toast.error(t("stateFailed"), { description: t("errors.elementNotFound") })
+        return null
+      }
+      supersede("query", "expand")
       setHistory((current) => ({
         initial: current.initial ?? next,
         previous: current.current,
@@ -295,6 +343,7 @@ function AppInspector({ onOpenPermissions }: InspectorTabProps) {
       pushEvent("capture", t("events.capture", { revision: next.revision }), next.revision)
       return next
     } catch (error) {
+      if (!request.isLatest()) return null
       if (parseAutomationError(error)?.code === "PERMISSION_DENIED") {
         setCaptureDenied(true)
       } else {
@@ -302,16 +351,16 @@ function AppInspector({ onOpenPermissions }: InspectorTabProps) {
       }
       return null
     } finally {
-      setLoadingState(false)
+      request.end()
     }
-  }, [describeError, pushEvent, selectedApp, t])
+  }, [begin, describeError, pushEvent, selectedApp, supersede, t])
 
   const currentState = history.current
 
   const runQuery = useCallback(async () => {
     const state = currentState
     if (!state || !query.trim()) return
-    setBusy("query")
+    const request = begin("query")
     try {
       const nodes = await desktop.queryElements(
         {
@@ -323,20 +372,22 @@ function AppInspector({ onOpenPermissions }: InspectorTabProps) {
         1_000,
         INSPECTOR_CONTEXT
       )
+      if (!request.isLatest()) return
+      supersede("expand")
       setQueryResults(nodes)
       setExpanded(null)
       setPage(0)
       pushEvent("query", t("events.query", { count: nodes.length }), state.revision)
     } catch (error) {
-      toast.error(t("queryFailed"), { description: describeError(error) })
+      if (request.isLatest()) toast.error(t("queryFailed"), { description: describeError(error) })
     } finally {
-      setBusy(null)
+      request.end()
     }
-  }, [currentState, describeError, pushEvent, query, t])
+  }, [begin, currentState, describeError, pushEvent, query, supersede, t])
 
   const expandSelected = useCallback(async () => {
     if (!selected) return
-    setBusy("expand")
+    const request = begin("expand")
     try {
       const result = await desktop.expandElement(
         selected.handle,
@@ -344,6 +395,7 @@ function AppInspector({ onOpenPermissions }: InspectorTabProps) {
         PAGE_SIZE,
         INSPECTOR_CONTEXT
       )
+      if (!request.isLatest()) return
       setExpanded((current) => ({
         nodes: [...(current?.nodes ?? []), ...result.nodes],
         continuationToken: result.continuationToken,
@@ -354,16 +406,16 @@ function AppInspector({ onOpenPermissions }: InspectorTabProps) {
         selected.handle.revision
       )
     } catch (error) {
-      toast.error(t("expandFailed"), { description: describeError(error) })
+      if (request.isLatest()) toast.error(t("expandFailed"), { description: describeError(error) })
     } finally {
-      setBusy(null)
+      request.end()
     }
-  }, [describeError, expanded, pushEvent, selected, t])
+  }, [begin, describeError, expanded, pushEvent, selected, t])
 
   const performSemanticClick = useCallback(async () => {
     const state = currentState
     if (!state || !selected || selected.handle.revision !== state.revision) return
-    setBusy("action")
+    const request = begin("action")
     try {
       const result = await desktop.performAction(
         {
@@ -374,16 +426,18 @@ function AppInspector({ onOpenPermissions }: InspectorTabProps) {
         },
         INSPECTOR_CONTEXT
       )
-      if (!appActive.current) return
+      if (!appActive.current || !request.isLatest()) return
       setActionResult(result)
       pushEvent("action", t("events.action", { status: result.status }), state.revision)
       await captureState()
     } catch (error) {
-      if (appActive.current) toast.error(t("actionFailed"), { description: describeError(error) })
+      if (appActive.current && request.isLatest()) {
+        toast.error(t("actionFailed"), { description: describeError(error) })
+      }
     } finally {
-      setBusy(null)
+      request.end()
     }
-  }, [captureState, currentState, describeError, pushEvent, selected, t])
+  }, [begin, captureState, currentState, describeError, pushEvent, selected, t])
 
   if (!isTauri()) return <AutomationUnavailableNotice />
 
@@ -395,12 +449,25 @@ function AppInspector({ onOpenPermissions }: InspectorTabProps) {
       </Alert>
     )
 
-  if (!(caps.operations?.appSessions ?? (caps.hasUia || caps.hasA11yTree))) {
+  if (!supportsAppSessions(caps)) {
     return (
       <Alert>
         <AlertDescription>{t("unavailable", { platform: caps.platform })}</AlertDescription>
       </Alert>
     )
+  }
+
+  const describeTruncation = (item: TruncationDescriptor): string => {
+    if (item.omittedNodes > 0) {
+      return t("truncation", {
+        materialized: item.materializedNodes,
+        omitted: item.omittedNodes,
+      })
+    }
+    const reason = TRUNCATION_REASONS.find((known) => known === item.reason)
+    return reason
+      ? t(`truncationReasons.${reason}`)
+      : t("truncationReasons.other", { reason: item.reason })
   }
 
   const state = history.current
@@ -443,9 +510,15 @@ function AppInspector({ onOpenPermissions }: InspectorTabProps) {
             <Select
               value={selectedAppKey}
               onValueChange={(value) => {
+                supersede("capture", "query", "expand", "action")
                 setSelectedAppKey(value)
                 setHistory({ initial: null, previous: null, current: null })
                 setSelected(null)
+                setQueryResults(null)
+                setExpanded(null)
+                setActionResult(null)
+                setCaptureDenied(false)
+                setPage(0)
               }}
             >
               <SelectTrigger aria-label={t("app")}>
@@ -464,9 +537,9 @@ function AppInspector({ onOpenPermissions }: InspectorTabProps) {
             <RefreshCwIcon className="mr-1 size-4" />
             {t("refreshApps")}
           </Button>
-          <Button onClick={() => void captureState()} disabled={!selectedApp || loadingState}>
+          <Button onClick={() => void captureState()} disabled={!selectedApp || pending.capture}>
             <RefreshCwIcon className="mr-1 size-4" />
-            {loadingState ? t("reading") : t("captureState")}
+            {pending.capture ? t("reading") : t("captureState")}
           </Button>
         </CardContent>
       </Card>
@@ -529,7 +602,7 @@ function AppInspector({ onOpenPermissions }: InspectorTabProps) {
                       <Button
                         variant="secondary"
                         onClick={() => void runQuery()}
-                        disabled={!query.trim() || busy === "query"}
+                        disabled={!query.trim() || pending.query}
                         aria-label={t("query")}
                       >
                         <SearchIcon className="size-4" />
@@ -551,6 +624,7 @@ function AppInspector({ onOpenPermissions }: InspectorTabProps) {
                               type="button"
                               variant="ghost"
                               onClick={() => {
+                                supersede("expand")
                                 setSelected(node)
                                 setExpanded(null)
                               }}
@@ -609,7 +683,12 @@ function AppInspector({ onOpenPermissions }: InspectorTabProps) {
                   </>
                 )}
 
-                {view === "diff" && <RevisionDiff history={history} empty={t("noDiff")} />}
+                {view === "diff" && (
+                  <RevisionDiff
+                    history={history}
+                    empty={history.previous ? t("diffNotComparable") : t("noDiff")}
+                  />
+                )}
 
                 {view === "events" && <EventList events={events} empty={t("noEvents")} />}
 
@@ -667,7 +746,7 @@ function AppInspector({ onOpenPermissions }: InspectorTabProps) {
                         <Button
                           size="sm"
                           variant="outline"
-                          disabled={busy === "expand" || !selectedIsFresh}
+                          disabled={pending.expand || !selectedIsFresh}
                           onClick={() => void expandSelected()}
                         >
                           <ChevronRightIcon className="mr-1 size-4" />
@@ -675,7 +754,7 @@ function AppInspector({ onOpenPermissions }: InspectorTabProps) {
                         </Button>
                         <Button
                           size="sm"
-                          disabled={busy === "action" || !selectedIsFresh}
+                          disabled={pending.action || !selectedIsFresh}
                           onClick={() => void performSemanticClick()}
                         >
                           <MousePointerClickIcon className="mr-1 size-4" />
@@ -768,15 +847,9 @@ function AppInspector({ onOpenPermissions }: InspectorTabProps) {
               {state.truncation.length > 0 && (
                 <Alert>
                   <AlertDescription>
-                    {state.truncation
-                      .map((item) =>
-                        t("truncation", {
-                          reason: item.reason,
-                          materialized: item.materializedNodes,
-                          omitted: item.omittedNodes,
-                        })
-                      )
-                      .join(" ")}
+                    {state.truncation.map((item) => (
+                      <p key={`${item.reason}:${item.omittedNodes}`}>{describeTruncation(item)}</p>
+                    ))}
                   </AlertDescription>
                 </Alert>
               )}

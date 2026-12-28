@@ -66,7 +66,7 @@ export interface Character {
   // Computer Use (ADR-0020)
   enableComputerUse?: boolean
   computerUseSettings?: {
-    allowedToolIds?: string[]
+    allowedToolIds?: string[] // unset: every registered tool; empty: none
     requireConsent?: boolean
     chatConsentMode?: "always-ask" | "session-grant" | "auto"
     screenOffMode?: boolean

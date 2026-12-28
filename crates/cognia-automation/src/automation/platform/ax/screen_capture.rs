@@ -6,7 +6,7 @@ use base64::Engine;
 
 use crate::automation::backend::ApplicationScreenshot;
 use crate::automation::types::{
-    AutomationError, ElementInfo, ImageFormat, Rect, Result, Screenshot, ScreenshotOpts,
+    AutomationError, ImageFormat, Rect, Result, Screenshot, ScreenshotOpts,
 };
 
 #[repr(C)]
@@ -47,6 +47,7 @@ impl Default for NativeCaptureResult {
 unsafe extern "C" {
     fn cognia_sc_stream_start_window(
         process_id: i32,
+        window_id: u32,
         preferred_title: *const c_char,
         has_bounds: bool,
         logical_x: f64,
@@ -83,26 +84,36 @@ impl Drop for NativeResultGuard {
     }
 }
 
+/// The window to capture, as its accessibility element described it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct WindowTarget {
+    /// `None` when no element of the application is a window the window server
+    /// knows. The title and frame then pick one, for this capture only.
+    pub number: Option<u32>,
+    pub title: Option<String>,
+    pub bounds: Option<Rect>,
+}
+
+/// What a running stream was started for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct WindowCaptureKey {
-    process_id: u32,
-    title: Option<String>,
+    window: u32,
+    /// A stream keeps its frame size, so a resized window needs a new one.
     bounds: Option<Rect>,
     display_id: Option<u32>,
     generation: u64,
 }
 
 impl WindowCaptureKey {
-    fn from_hint(process_id: u32, window_hint: Option<&ElementInfo>) -> Self {
-        Self {
-            process_id,
-            display_id: None,
-            generation: 0,
-            title: window_hint
-                .and_then(|hint| hint.window_title.as_deref().or(hint.name.as_deref()))
-                .map(str::to_owned),
-            bounds: window_hint.and_then(|hint| hint.bounding_rect),
-        }
+    /// `None` without a window number: a title and a frame can describe another
+    /// window by the next capture, so such a stream is never used twice.
+    fn new(target: &WindowTarget, display_id: Option<u32>, generation: u64) -> Option<Self> {
+        Some(Self {
+            window: target.number?,
+            bounds: target.bounds,
+            display_id,
+            generation,
+        })
     }
 }
 
@@ -125,7 +136,7 @@ impl Drop for ActiveWindowCapture {
 pub(super) fn capture_application_window(
     active: &Mutex<Option<ActiveWindowCapture>>,
     process_id: u32,
-    window_hint: Option<&ElementInfo>,
+    mut target: WindowTarget,
     opts: &ScreenshotOpts,
 ) -> Result<ApplicationScreenshot> {
     if opts.region.is_some() || opts.monitor_id.is_some() {
@@ -141,29 +152,36 @@ pub(super) fn capture_application_window(
     }
 
     driver_macos::prepare_application(process_id).map_err(screen_off_error)?;
-    let mut key = WindowCaptureKey::from_hint(process_id, window_hint);
-    key.generation = driver_macos::generation();
-    key.display_id = driver_macos::target()
+    let generation = driver_macos::generation();
+    let display_id = driver_macos::target()
         .map_err(screen_off_error)?
         .map(|g| g.display_id);
-    if key.display_id.is_some() {
-        key.bounds = None;
+    if display_id.is_some() {
+        target.bounds = None;
     } // the AX hint predates moving the window
+    let key = WindowCaptureKey::new(&target, display_id, generation);
+    let finish = |native: &NativeCaptureResult| {
+        verify_owned_capture(display_id, generation, native)
+            .and_then(|_| verify_window(target.number, native))
+            .and_then(|_| verify_window_geometry(target.bounds, native))
+            .and_then(|_| driver_macos::validate_session().map_err(screen_off_error))
+            .and_then(|_| finish_capture(native, true))
+    };
 
     let mut slot = active.lock().map_err(|_| AutomationError::Internal {
         message: "ScreenCaptureKit stream cache lock poisoned".into(),
     })?;
-    if slot.as_ref().is_some_and(|stream| stream.key != key) {
+    if slot
+        .as_ref()
+        .is_some_and(|stream| Some(&stream.key) != key.as_ref())
+    {
         slot.take();
     }
     if let Some(stream) = slot.as_ref() {
         let mut native = NativeResultGuard(NativeCaptureResult::default());
         let success = unsafe { cognia_sc_stream_capture_latest(stream.native, &mut native.0) };
         if success {
-            let capture = verify_owned_capture(key.display_id, key.generation, &native.0)
-                .and_then(|_| verify_window_geometry(key.bounds, &native.0))
-                .and_then(|_| driver_macos::validate_session().map_err(screen_off_error))
-                .and_then(|_| finish_capture(&native.0, true));
+            let capture = finish(&native.0);
             if capture.is_err() {
                 slot.take();
             }
@@ -172,17 +190,18 @@ pub(super) fn capture_application_window(
         slot.take();
     }
 
-    let title = key
+    let title = target
         .title
         .as_deref()
         .and_then(|title| CString::new(title).ok());
-    let bounds = key.bounds;
+    let bounds = target.bounds;
     let mut native = NativeResultGuard(NativeCaptureResult::default());
     let stream = unsafe {
         cognia_sc_stream_start_window(
             i32::try_from(process_id).map_err(|_| AutomationError::BackendError {
                 message: "application process id exceeds macOS pid range".into(),
             })?,
+            target.number.unwrap_or_default(),
             title
                 .as_ref()
                 .map_or(std::ptr::null(), |value| value.as_ptr()),
@@ -197,23 +216,24 @@ pub(super) fn capture_application_window(
     if stream.is_null() {
         return Err(native_error(&native.0));
     }
-    let capture = match verify_owned_capture(key.display_id, key.generation, &native.0)
-        .and_then(|_| verify_window_geometry(key.bounds, &native.0))
-        .and_then(|_| finish_capture(&native.0, true))
-    {
-        Ok(capture) => capture,
-        Err(error) => {
-            unsafe {
-                cognia_sc_stream_stop(stream);
-            }
-            return Err(error);
+    let capture = finish(&native.0);
+    match key {
+        Some(key) if capture.is_ok() => {
+            *slot = Some(ActiveWindowCapture {
+                key,
+                native: stream,
+            });
         }
-    };
-    *slot = Some(ActiveWindowCapture {
-        key,
-        native: stream,
-    });
-    Ok(capture)
+        _ => unsafe { cognia_sc_stream_stop(stream) },
+    }
+    capture
+}
+
+fn verify_window(expected: Option<u32>, native: &NativeCaptureResult) -> Result<()> {
+    if expected.is_some_and(|number| number != native.window_id) {
+        return Err(AutomationError::StaleElement);
+    }
+    Ok(())
 }
 
 /// AX exposes the destination rectangle while WindowServer can still be animating.
@@ -534,34 +554,55 @@ mod tests {
     }
 
     #[test]
-    fn active_stream_key_is_bound_to_the_exact_ax_window_surface() {
-        let hint = ElementInfo {
-            element_ref: crate::automation::types::ElementRef("window".into()),
-            name: Some("Document".into()),
-            automation_id: None,
-            control_type: Some("AXWindow".into()),
-            class_name: None,
-            bounding_rect: Some(Rect {
+    fn a_stream_is_only_used_again_for_the_window_it_was_started_for() {
+        let target = WindowTarget {
+            number: Some(7),
+            title: Some("Document".into()),
+            bounds: Some(Rect {
                 x: -100,
                 y: 20,
                 width: 800,
                 height: 600,
             }),
-            is_enabled: true,
-            is_focused: true,
-            process_id: Some(42),
-            process_name: Some("TextEdit".into()),
-            window_title: Some("Document".into()),
-            children: None,
         };
-        let key = WindowCaptureKey::from_hint(42, Some(&hint));
+        let key = |target: &WindowTarget| WindowCaptureKey::new(target, None, 0);
+        // Same title, same frame, another document window behind it.
+        let twin = WindowTarget {
+            number: Some(8),
+            ..target.clone()
+        };
+        assert_ne!(key(&target), key(&twin));
 
-        assert_eq!(key, WindowCaptureKey::from_hint(42, Some(&hint)));
-        assert_ne!(key, WindowCaptureKey::from_hint(43, Some(&hint)));
+        let renamed = WindowTarget {
+            title: Some("Document, edited".into()),
+            ..target.clone()
+        };
+        assert_eq!(key(&target), key(&renamed));
 
-        let mut moved = hint.clone();
-        moved.bounding_rect.as_mut().unwrap().x = -99;
-        assert_ne!(key, WindowCaptureKey::from_hint(42, Some(&moved)));
+        let mut moved = target.clone();
+        moved.bounds.as_mut().unwrap().x = -99;
+        assert_ne!(key(&target), key(&moved));
+        assert_ne!(key(&target), WindowCaptureKey::new(&target, Some(3), 0));
+
+        let unknown = WindowTarget {
+            number: None,
+            ..target
+        };
+        assert_eq!(key(&unknown), None);
+    }
+
+    #[test]
+    fn a_frame_of_another_window_is_refused() {
+        let native = NativeCaptureResult {
+            window_id: 8,
+            ..NativeCaptureResult::default()
+        };
+        assert!(verify_window(Some(8), &native).is_ok());
+        assert!(verify_window(None, &native).is_ok());
+        assert!(matches!(
+            verify_window(Some(7), &native),
+            Err(AutomationError::StaleElement)
+        ));
     }
 
     #[test]
@@ -572,7 +613,8 @@ mod tests {
             ..ScreenshotOpts::default()
         };
 
-        let error = capture_application_window(&active, 42, None, &opts).unwrap_err();
+        let error =
+            capture_application_window(&active, 42, WindowTarget::default(), &opts).unwrap_err();
 
         assert!(
             error
@@ -584,7 +626,7 @@ mod tests {
     #[test]
     #[ignore = "requires a signed macOS process with Screen Recording permission"]
     fn captures_a_live_application_window() {
-        use crate::automation::backend::AutomationBackend;
+        use crate::automation::backend::{AutomationBackend, WindowHint};
         use crate::automation::session::ResolvedApplication;
         use crate::automation::types::TreeOpts;
 
@@ -599,11 +641,15 @@ mod tests {
             display_name: "ScreenCaptureKit fixture".into(),
             process_id,
         };
-        let roots = backend
+        let tree = backend
             .read_application_tree(&application, TreeOpts::default())
             .unwrap();
         let capture = backend
-            .screenshot_application(&application, roots.first(), ScreenshotOpts::default())
+            .screenshot_application(
+                &application,
+                tree.roots.first().map(WindowHint::Element),
+                ScreenshotOpts::default(),
+            )
             .unwrap();
         assert!(capture.window_id.is_some());
         assert!(capture.screenshot.width > 0);

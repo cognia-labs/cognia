@@ -26,16 +26,19 @@
  * bare id and the bare permission key. It is an `alertdialog`: focus moves to
  * it when a prompt arrives, and a polite live region announces who is asking
  * for what, since the prompt appears unbidden over whatever the user is doing.
+ * A prompt that takes the place of another waits until the user has turned to
+ * it (`useDecisionHold`), so a double-click answers one request and not two.
  *
  * Placement: a full-width sheet above the phone's tab bar and home indicator,
  * a bottom-right card from `sm` up. The old `fixed right-6 max-w-sm` card sat
  * partly off-screen on a 375px phone.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useState } from "react"
 import { useTranslations } from "next-intl"
 import { ShieldAlertIcon, XIcon } from "lucide-react"
 
+import { ConsentHoldNotice } from "@/components/automation/consent-details"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -49,6 +52,7 @@ import {
 } from "@/components/shared/decision-dialog-shell"
 import { usePermissionDescription } from "@/hooks/plugins/use-permission-description"
 import { usePluginDisplayName } from "@/hooks/plugins/use-plugin-display-name"
+import { useDecisionHold } from "@/hooks/ui/use-decision-hold"
 import { cn } from "@/lib/utils"
 import {
   PLUGIN_CONSENT_REQUEST_EVENT,
@@ -73,10 +77,11 @@ export function PluginConsentOverlay() {
   const [rememberFor, setRememberFor] = useState<{ requestId: string; value: boolean } | null>(null)
   const broker = useMemo(() => getPluginConsentBroker(), [])
   const describePermission = usePermissionDescription()
-  const cardRef = useRef<HTMLDivElement>(null)
   const current = queue[0] as PendingPrompt | undefined
   const pluginName = usePluginDisplayName(current?.pluginId)
   const currentRequestId = current?.requestId
+  const [answeredId, setAnsweredId] = useState<string>()
+  const { held, release, cardRef } = useDecisionHold(currentRequestId, answeredId)
 
   // A prompt appears over whatever the user was doing; move focus to it so a
   // keyboard or screen-reader user is not left answering it blind. Keyed on
@@ -84,7 +89,7 @@ export function PluginConsentOverlay() {
   useEffect(() => {
     if (!currentRequestId) return
     cardRef.current?.focus()
-  }, [currentRequestId])
+  }, [currentRequestId, cardRef])
 
   useEffect(() => {
     if (typeof window === "undefined") return
@@ -113,7 +118,7 @@ export function PluginConsentOverlay() {
 
   const respond = useCallback(
     (prompt: PendingPrompt, allow: boolean, persist: boolean, remember = false) => {
-      // Pop the prompt immediately so the user can't double-click.
+      setAnsweredId(prompt.requestId)
       setQueue((prev) => prev.filter((p) => p.requestId !== prompt.requestId))
       setRememberFor(null)
       broker.respond(prompt.requestId, { allow, persist, remember })
@@ -178,6 +183,7 @@ export function PluginConsentOverlay() {
                 size="icon"
                 variant="ghost"
                 className="-mt-1 -mr-1 size-7 shrink-0 pointer-coarse:size-9"
+                disabled={held}
                 onClick={() => respond(current, false, false)}
                 aria-label={t("actions.close")}
               >
@@ -197,6 +203,7 @@ export function PluginConsentOverlay() {
         </div>
 
         <div id={bodyId} className="min-h-0 flex-1 space-y-2.5 overflow-y-auto px-4 pb-3">
+          {held && <ConsentHoldNotice onReview={release} />}
           <DecisionSurfaceBox>
             <DecisionKeyValueList>
               <DecisionKeyValueRow
@@ -236,6 +243,7 @@ export function PluginConsentOverlay() {
                 <Checkbox
                   id={`remember-${current.requestId}`}
                   checked={remember}
+                  disabled={held}
                   onCheckedChange={(checked) =>
                     setRememberFor({ requestId: current.requestId, value: checked === true })
                   }
@@ -262,6 +270,7 @@ export function PluginConsentOverlay() {
             size="sm"
             variant="ghost"
             className="text-destructive hover:text-destructive"
+            disabled={held}
             onClick={() => respond(current, false, false)}
           >
             {t("actions.reject")}
@@ -269,11 +278,16 @@ export function PluginConsentOverlay() {
           <Button
             size="sm"
             variant="outline"
+            disabled={held}
             onClick={() => respond(current, true, true, remember)}
           >
             {t("actions.allowSession")}
           </Button>
-          <Button size="sm" onClick={() => respond(current, true, false, remember)}>
+          <Button
+            size="sm"
+            disabled={held}
+            onClick={() => respond(current, true, false, remember)}
+          >
             {t("actions.allowOnce")}
           </Button>
         </div>

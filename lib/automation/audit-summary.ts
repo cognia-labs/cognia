@@ -69,3 +69,8 @@ export function relativeAge(ts: number, now: number): RelativeAge {
   if (seconds < 3600) return { unit: "minutes", value: Math.floor(seconds / 60) }
   return { unit: "hours", value: Math.floor(seconds / 3600) }
 }
+
+/** One command carries every desktop action. The verb tells them apart. */
+export function auditCommandLabel(row: Pick<AutomationAuditLogRow, "command" | "action">): string {
+  return row.action?.verb ? `${row.command} · ${row.action.verb}` : row.command
+}

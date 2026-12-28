@@ -1241,7 +1241,7 @@ plugin_wasm_renderer_response, plugin_wasm_unload
 <summary>Host provisioning/session launch (rpc/host_admin.rs, remote-desktop/session.rs, siwc/app_server.rs)</summary>
 
 ```text
-automation_execute, browser_cdp_execute, browser_credential_fill, browser_embed_act,
+browser_cdp_execute, browser_credential_fill, browser_embed_act,
 browser_embed_back, browser_embed_create, browser_embed_evaluate, browser_embed_forward,
 browser_embed_navigate, browser_embed_reload, browser_extension_install_confirm,
 browser_extension_install_crx, browser_extension_install_unpacked,
@@ -1373,9 +1373,8 @@ github_runner_cancel, github_runner_pairing, github_runner_preflight, github_run
 <summary>Input/continuation targets drive existing executable sessions (automation dispatcher, hook response and workflow waitpoint decision).</summary>
 
 ```text
-claude_plugin_hook_response, desktop_click, desktop_drag, desktop_expand_element, desktop_hold_key,
-desktop_invoke_pattern, desktop_keys, desktop_mouse_button, desktop_paste, desktop_perform_action,
-desktop_scroll, desktop_type, desktop_window_op, desktop_zoom, workflow_waitpoint_decide
+claude_plugin_hook_response, desktop_expand_element, desktop_perform_action, desktop_zoom,
+workflow_waitpoint_decide
 ```
 
 </details>
@@ -1405,7 +1404,7 @@ desktop_scroll, desktop_type, desktop_window_op, desktop_zoom, workflow_waitpoin
 
 - Starts an observation/listener/controller task, not a user process, agent, PTY, workflow or plugin code.
 
-  `ccswitch_watch_start`, `companion_mdns_start`, `companion_server_start`, `connectors_start_server`, `desktop_pick_session_start`, `fleet_monitor_start`, `gateway_start`, `git_watch_start`, `perf_start_sampling`, `selection_toolbar_start`, `session_import_watch_start`
+  `ccswitch_watch_start`, `companion_mdns_start`, `companion_server_start`, `connectors_start_server`, `fleet_monitor_start`, `gateway_start`, `git_watch_start`, `perf_start_sampling`, `selection_toolbar_start`, `session_import_watch_start`
 
 - Reads/writes runtime argument configuration files without starting or restarting code-server (rpc/plugins.rs).
 

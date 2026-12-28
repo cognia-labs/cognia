@@ -954,16 +954,15 @@
       "hint": "Upper bound on missed slots replayed per catch-up reconciliation (0–100)."
     }
   },
-  "desktopClick": {
-    "button": {
-      "label": "Button"
+  "desktopAction": {
+    "hint": {
+      "listApps": "Takes no parameters. Each entry in apps can become the locator of a Get app state step, for example '{ \"kind\": \"displayName\", \"displayName\": \"Notes\" }'.",
+      "getAppState": "Needs locator, for example '{ \"kind\": \"displayName\", \"displayName\": \"Notes\" }'. Returns sessionId, lineageId, revision, a turnToken, the elements in tree.nodes and a screenshot. The steps below refer to them, so read the app again before every action.",
+      "queryElements": "Needs sessionId, lineageId and revision of a Get app state step, for example '{{ $node[''id''].revision }}', and a locator such as '{ \"nameContains\": \"Save\" }'. The handle of a returned node is the target of Perform app action.",
+      "expandElement": "Needs handle, taken from a node of Get app state or Query app elements. Returns nodes and a continuationToken; pass the token on to read the next page.",
+      "performAction": "Needs request with turnToken (from Get app state, valid once), target, action and strategy, for example '{ \"target\": { \"kind\": \"element\", \"handle\": \"…\" }, \"action\": { \"kind\": \"click\" }, \"strategy\": \"auto\" }'. The step fails when the action was refused, not sent, or may not have been sent, and it is never repeated on its own. Under On error, choose the error branch to handle that. A step that succeeds means the input was sent: read the app again to see what it did."
     },
-    "clickCount": {
-      "label": "Click count"
-    },
-    "selector": {
-      "hint": "UIA selector for the target. Required."
-    }
+    "unavailable": "This computer cannot read or operate application windows, so a run of this workflow is refused. Choose a sandbox desktop, or run it on Windows or macOS."
   },
   "desktopEventTrigger": {
     "cooldownMs": {
@@ -982,151 +981,24 @@
       }
     },
     "scope": {
-      "hint": "Optional UIA element reference. Events are limited to this element and its descendants.",
-      "label": "UIA element scope",
-      "placeholder": "Paste an element reference"
-    }
-  },
-  "desktopFindElement": {
-    "selector": {
-      "hint": "UIA selector. Required — the node returns the element's bounds + handle for downstream nodes."
-    }
-  },
-  "desktopInvokePattern": {
-    "pattern": {
-      "label": "Pattern",
-      "options": {
-        "expandCollapse": "Expand/collapse",
-        "invoke": "Invoke",
-        "rangeValue": "Range value",
-        "scrollItem": "Scroll item",
-        "selectionItem": "Selection item",
-        "text": "Text",
-        "toggle": "Toggle",
-        "transform": "Transform",
-        "value": "Value",
-        "window": "Window"
-      }
+      "cancel": "Cancel",
+      "cannotKeep": "This control has nothing to find it again by. Point at a larger part, such as its window.",
+      "clear": "Listen to the whole desktop",
+      "counting": "Point at the control. Reading it in {seconds}…",
+      "desktopApp": "Choose the control in the desktop app on the computer that runs this workflow.",
+      "failed": "The control could not be read: {error}",
+      "hint": "Optional. Only events of this control and what is inside it start the workflow.",
+      "label": "Control to watch",
+      "notStored": "The saved control cannot be found again. Pick it once more.",
+      "pick": "Pick a control",
+      "pickAgain": "Pick again",
+      "unnamed": "A control without a name",
+      "whole": "The whole desktop"
     },
-    "selector": {
-      "hint": "UIA selector for the element supporting the chosen pattern."
-    },
-    "value": {
-      "hint": "Required for `Value`, `RangeValue`; optional for the rest.",
-      "label": "Value"
-    }
-  },
-  "desktopKeys": {
-    "chord": {
-      "hint": "Use \"+\" between modifiers, e.g. `ctrl+shift+t`. The chord is dispatched against the focused window.",
-      "label": "Key chord",
-      "placeholder": "ctrl+shift+p"
-    }
-  },
-  "desktopLaunchApp": {
-    "action": {
-      "focus": "Focus existing window",
-      "label": "Action",
-      "launch": "Launch"
-    },
-    "app": {
-      "hint": "Executable path or app name. Focus matches by process name.",
-      "label": "Application",
-      "placeholder": "notepad.exe"
-    }
-  },
-  "desktopPaste": {
-    "text": {
-      "hint": "Pasted via the clipboard (the previous clipboard content is restored afterwards). Much faster than typing for long text.",
-      "label": "Text",
-      "placeholder": "Text to paste into the focused element"
-    }
-  },
-  "desktopReadTree": {
-    "maxDepth": {
-      "hint": "How many levels to traverse. Larger values are slow; the default keeps response under a second on a typical desktop.",
-      "label": "Max depth"
-    },
-    "selector": {
-      "hint": "Optional. When set, the tree is rooted at the matched element; otherwise it starts at the foreground window."
-    }
-  },
-  "desktopScreenshot": {
-    "format": {
-      "label": "Format"
-    },
-    "fullScreen": {
-      "label": "Full screen"
-    },
-    "outputPath": {
-      "hint": "Optional. When set, the screenshot is also written to disk at this path.",
-      "label": "Output path",
-      "placeholder": "C:/temp/cap.png"
-    },
-    "selector": {
-      "hint": "Optional. When set, the screenshot is cropped to the element bounds; otherwise the whole window (or whole screen with `fullScreen`) is captured."
-    }
-  },
-  "desktopShared": {
-    "retries": {
-      "label": "Retries"
-    },
-    "selector": {
-      "defaultHint": "UIA selector (role / name / automationId). Leave blank to act on the foreground window.",
-      "defaultPlaceholder": "role=\"Button\" name~=\"Submit\"",
-      "label": "Selector"
-    },
-    "timeout": {
-      "label": "Timeout (ms)"
-    }
-  },
-  "desktopType": {
-    "delayMs": {
-      "hint": "Small delay between keys, useful for apps that miss keystrokes when typed too quickly.",
-      "label": "Per-key delay (ms)"
-    },
-    "selector": {
-      "hint": "UIA selector for the target input. Optional — defaults to the focused element."
-    },
-    "text": {
-      "label": "Text",
-      "placeholder": "Hello, world!"
-    }
-  },
-  "desktopWait": {
-    "eventKind": {
-      "hint": "What state change ends the wait.",
-      "label": "Event",
-      "options": {
-        "elementHidden": "element hidden",
-        "elementVisible": "element visible",
-        "propertyChanged": "property changed",
-        "windowReady": "window ready"
-      }
-    },
-    "selector": {
-      "hint": "UIA selector for the element / pattern to wait on."
-    }
-  },
-  "desktopWindowClose": {
-    "selector": {
-      "hint": "UIA window selector. When omitted, the foreground window is closed."
-    }
-  },
-  "desktopWindowFocus": {
-    "selector": {
-      "hint": "UIA window selector (e.g. `name~='Notepad'`). When omitted, the foreground window is used."
-    }
-  },
-  "desktopWindowResize": {
-    "height": {
-      "label": "Height (px)"
-    },
-    "selector": {
-      "hint": "UIA window selector. Falls back to the foreground window."
-    },
-    "width": {
-      "label": "Width (px)"
+    "status": {
+      "failed": "This computer does not listen for these events: {error}",
+      "listening": "This computer listens for the published version's events.",
+      "notListening": "Nothing listens yet. Listening starts when the workflow is published, this trigger is not paused and the desktop app is open."
     }
   },
   "editor": {

@@ -1,46 +1,26 @@
 //! macOS AXAPI back-end.
 //!
-//! ADR-0020 W2 closed the parity gap with the Windows UIA backend for the
-//! Anthropic `computer_20251124` action surface:
+//! Reads go through `raw::AxElement`; the tree walk, the locator recipes, the
+//! pointer gestures and the store of native handles are the shared,
+//! platform-neutral modules. Input is sent with `enigo`, one event at a time,
+//! and every event is checked first.
 //!
-//!   - **Input primitives**: every method on `AutomationBackend` that the
-//!     model can reach (`click` / `mouse_move` / `drag` / `scroll` /
-//!     `mouse_button` / `hold_key` / `cursor_position`) is implemented
-//!     via `enigo`. `send_keys` walks the shared keymap IR so modifier
-//!     chords (`ctrl+shift+t`) work — pre-W2 they hard-failed.
-//!   - **Read-only metadata**: `get_focus` / `find` / `pick_at_point`
-//!     shell out to `osascript` (frontmost app + window title via System
-//!     Events). Results are cached for 250ms so a flurry of
-//!     `Whitelist::matches` calls during a single tool turn doesn't
-//!     re-fork the shell. Locator support is restricted to
-//!     `processName` / `windowTitleContains`; deeper AXUIElement tree
-//!     walking is out of scope for the minimum-viable surface.
-//!
-//! ADR-0020 cross-platform bounded subset (macOS): `read_tree` / `find` walk the
-//! frontmost application's AX element subtree through `raw::AxElement` (over
-//! `objc2-application-services`), capped through the shared `tree_shape` helper
-//! (depth + node budget).
-//! `capabilities()` therefore reports `hasA11yTree: true`.
-//!
-//! The macOS follow-up (see `ax/raw.rs`) closed the "only window name" gap that
-//! made the tree useless in practice:
+//! What a useful element tree needs on macOS:
 //!
 //!   - **AX trust gate** — an untrusted process gets `kAXErrorAPIDisabled` on
-//!     every read, i.e. an empty tree. `read_tree` now fails loudly with an
-//!     actionable message (and pops the system prompt) instead.
+//!     every read, i.e. an empty tree, so reads fail loudly with an actionable
+//!     message (and pop the system prompt) instead.
 //!   - **Web-a11y activation** — Chromium / WebKit / Electron apps (Cognia's own
 //!     WKWebView included) don't publish their web-content tree until an AT
 //!     client sets `AXManualAccessibility` / `AXEnhancedUserInterface`.
 //!   - **Focused-window root** — `AXWindows[0]` is often an empty helper window;
-//!     the walk now roots at `AXFocusedWindow` / `AXMainWindow`.
+//!     the walk roots at `AXFocusedWindow` / `AXMainWindow`.
 //!   - **Rich nodes** — role, subrole (→ `class_name`), identifier (→
 //!     `automation_id`), enabled/focused, a name fallback chain, and geometry
 //!     (`AXPosition`/`AXSize` → `bounding_rect`).
 //!
-//! Coordinate hit-testing (`pick_at_point`) still resolves to the focused window
-//! via osascript, and element-targeted actions (`invoke_pattern` / `window_op`
-//! by ref) remain unsupported: a stable, re-resolvable element ref is the harder
-//! follow-on.
+//! `get_focus` asks System Events through `osascript`, cached for 250ms, because
+//! it also has to answer without the Accessibility grant.
 
 pub(crate) mod background;
 #[cfg(feature = "tauri-host")]
@@ -49,29 +29,33 @@ pub(crate) mod locator;
 mod observer;
 pub(crate) mod raw;
 pub(crate) mod screen_capture;
+pub(crate) mod window_server;
 
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use enigo::{Direction, Enigo, Keyboard, Mouse, Settings};
 use objc2::rc::autoreleasepool;
-use objc2_app_kit::NSWorkspace;
+use objc2_app_kit::{NSRunningApplication, NSWorkspace};
 use once_cell::sync::Lazy;
 
 use crate::automation::backend::{
-    validate_live_element, validate_live_surface, ActionTargetContext, TargetActionKind,
+    validate_live_element, validate_live_surface, ActionTargetContext, ApplicationScreenshot,
+    AutomationBackend, FrontWindow, NativeDelivery, NativeDeliveryError, SelectionPreflight,
+    SemanticAction, TargetActionKind, WindowHint,
 };
-use crate::automation::backend::{ApplicationScreenshot, AutomationBackend, SelectionPreflight};
 use crate::automation::background::{denied, WindowFacts};
 use crate::automation::platform::shared::element_locator;
+use crate::automation::platform::shared::keyboard;
 use crate::automation::platform::shared::keymap::{parse_chord, KeyToken, Modifier, NamedKey};
+use crate::automation::platform::shared::pointer::{self, PointerDevice};
+use crate::automation::platform::shared::retained::{LastMatch, RetainedElements};
 use crate::automation::platform::shared::screenshot;
-use crate::automation::platform::shared::tree_shape::{self, TreeBudget};
+use crate::automation::platform::shared::tree_shape::{self, CollectedTree, TreeBudget};
 use crate::automation::policy::{evaluate_hard_target, Decision, HardTargetFacts};
 use crate::automation::selection::{build_text_selection, TextSelectionSnapshot};
-use crate::automation::session::{AppLocator, ResolvedApplication, UiSurface};
+use crate::automation::session::{AppLocator, ResolvedApplication, UiAction, UiSurface};
 use crate::automation::types::*;
 
 use raw::AxElement;
@@ -83,198 +67,121 @@ pub struct AxBackend {
     /// `&self`; nothing here awaits, so no guard ever crosses a suspend point.
     events: Mutex<Option<observer::AxObserverHandle>>,
     subscriptions: observer::Subscriptions,
-    elements: Mutex<HashMap<String, AxElement>>,
+    elements: Mutex<RetainedElements<AxElement>>,
+    /// The window server's number for a window element.
+    numbered_window: Mutex<LastMatch<AxElement, u32>>,
     capture_stream: Mutex<Option<screen_capture::ActiveWindowCapture>>,
     next_subscription: AtomicU64,
 }
 
 impl AxBackend {
+    /// The window server's number for the window `element` is.
+    fn window_number(&self, process_id: u32, element: &AxElement) -> Result<u32> {
+        self.numbered_window.lock().map_err(poisoned)?.get_or_find(
+            |window, _| raw::same_element(window, element),
+            || {
+                let frame = raw::read_rect(element).ok_or(AutomationError::StaleElement)?;
+                let title = element.title();
+                let number = window_server::number_of(process_id, title.as_deref(), frame)?;
+                Ok((element.clone(), number))
+            },
+        )
+    }
+
+    /// The observed window, if it is still there, and where it is now.
     fn bound_window(&self, target: &ActionTargetContext<'_>) -> Result<(AxElement, UiSurface)> {
         let id = target
             .surface
             .window_id
+            .and_then(|id| u32::try_from(id).ok())
             .ok_or(AutomationError::StaleElement)?;
-        let window = xcap::Window::all()
-            .map_err(|e| AutomationError::BackendError {
-                message: e.to_string(),
-            })?
-            .into_iter()
-            .find(|window| {
-                window.id().ok().map(u64::from) == Some(id)
-                    && window.pid().ok() == Some(target.app.process_id)
-                    && window.is_minimized().ok() == Some(false)
-            })
+        let window = window_server::window(id)
+            .filter(|window| window.process_id == target.app.process_id && window.on_screen)
             .ok_or(AutomationError::StaleElement)?;
-        let bounds = Rect {
-            x: window.x().map_err(capture_error)?,
-            y: window.y().map_err(capture_error)?,
-            width: i32::try_from(window.width().map_err(capture_error)?).map_err(capture_error)?,
-            height: i32::try_from(window.height().map_err(capture_error)?)
-                .map_err(capture_error)?,
-        };
-        let title = window.title().map_err(capture_error)?;
-        let app = AxElement::application(target.app.process_id);
-        let mut matches = app
-            .windows()
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|candidate| {
-                raw::read_rect(candidate) == Some(bounds)
-                    && candidate.title().as_deref() == Some(title.as_str())
-            });
-        let root = matches.next().ok_or(AutomationError::StaleElement)?;
-        if matches.next().is_some() {
+        let root = self.resolve_element(&target.root.element_ref)?;
+        if self.window_number(target.app.process_id, &root)? != id
+            || raw::read_rect(&root) != Some(window.bounds)
+        {
             return Err(AutomationError::StaleElement);
         }
-        let observed_root = self.resolve_element(&target.root.element_ref)?;
-        if !raw::same_element(&root, &observed_root) {
-            return Err(AutomationError::StaleElement);
-        }
-        let monitor = window.current_monitor().map_err(capture_error)?;
+        let (display_id, scale_factor) = window_server::display_for(window.bounds)?;
         let surface = UiSurface {
-            window_id: Some(id),
-            display_id: Some(monitor.id().map_err(capture_error)?.to_string()),
-            logical_bounds: bounds,
-            scale_factor: f64::from(monitor.scale_factor().map_err(capture_error)?),
+            window_id: target.surface.window_id,
+            display_id: Some(display_id),
+            logical_bounds: window.bounds,
+            scale_factor,
             ..target.surface.clone()
         };
         Ok((root, surface))
-    }
-
-    fn foreground_element_center(&self, element: &AxElement) -> Result<Point> {
-        let pid = raw::element_pid(element).ok_or(AutomationError::StaleElement)?;
-        let target = raw::read_rect(element).ok_or(AutomationError::StaleElement)?;
-        let focused = raw::focused_window(&AxElement::application(pid))
-            .and_then(|window| raw::read_rect(&window));
-        crate::automation::platform::shared::pointer::foreground_center(
-            pid,
-            raw::system_wide_focused_pid(),
-            raw::belongs_to_focused_window(element, pid),
-            target,
-            focused,
-        )
     }
 
     pub fn new() -> std::result::Result<Self, String> {
         Ok(Self::default())
     }
 
+    /// Read `root`, or the application's current window without one.
     fn read_tree_for_application(
         &self,
         pid: u32,
         process_name: Option<&str>,
-        mut budget: TreeBudget,
-        observation_deadline: Option<Instant>,
-    ) -> Result<Vec<ElementInfo>> {
+        root: Option<AxElement>,
+        budget: TreeBudget,
+        startup_wait: Duration,
+    ) -> Result<CollectedTree> {
         screen_off_prepare(pid)?;
         let app = AxElement::application(pid);
         raw::set_messaging_timeout(&app, 0.25);
         raw::activate_web_a11y(&app);
-        if observation_deadline.is_none() {
-            let deadline = Instant::now() + Duration::from_secs(1);
-            while !raw::has_visible_windows(&app) && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(25));
-            }
-        } else if !raw::has_visible_windows(&app) {
-            return Err(AutomationError::StaleElement);
+        let deadline = Instant::now() + startup_wait;
+        while !raw::has_visible_windows(&app) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(25));
         }
-        let root = raw::resolve_window_root(&app);
-        // Keep native identities across app observations. Expired bindings
-        // refuse rather than replaying onto a replacement native control.
-        {
-            let mut elements = self.elements.lock().map_err(poisoned)?;
-            if elements.len() > 50_000 {
-                elements.clear();
-            }
-        }
-        // The live-handle map stays as a same-process fast path (a ref acted on
-        // right after the tree read skips the replay), but it is no longer the
-        // ONLY way to resolve a ref: `resolve_element` falls back to replaying
-        // the locator recipe, so a ref survives the next `read_tree` clearing
-        // this map.
-        let to_info = |element: &AxElement| {
-            let mut info = ax_element_to_info(element, Some(pid), process_name);
-            let handle_key = format!(
-                "macos|pid={pid}|element={:x}",
-                raw::element_identity(element)
-            );
-            if let Ok(mut elements) = self.elements.lock() {
-                elements.insert(handle_key.clone(), element.clone());
-            }
-            info.element_ref = ElementRef(handle_key);
-            info
+        let root = root.unwrap_or_else(|| raw::resolve_window_root(&app));
+        let mut read = Vec::new();
+        let tree = {
+            let read = std::cell::RefCell::new(&mut read);
+            let elements = std::cell::RefCell::new(self.elements.lock().map_err(poisoned)?);
+            tree_shape::walk_tree(
+                &root,
+                budget,
+                &|element| {
+                    let mut info = ax_element_to_info(element, Some(pid), process_name);
+                    let reference = elements.borrow_mut().mint();
+                    info.element_ref = ElementRef(reference.clone());
+                    read.borrow_mut().push((reference, element.clone()));
+                    info
+                },
+                &raw::read_children_page,
+            )
         };
-        let children = |element: &AxElement, limit: usize| -> Vec<AxElement> {
-            raw::read_children_page(element, 0, limit)
-        };
-        if let Some(deadline) = observation_deadline {
-            budget.max_duration = deadline
-                .checked_duration_since(Instant::now())
-                .ok_or(AutomationError::StaleElement)?;
-        }
-        let mut tree = tree_shape::walk_tree(&root, budget, &to_info, &children);
-        // A partial post-action tree would report every unvisited node as
-        // removed. Let the worker report unknown until the next snapshot.
-        if observation_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-            return Err(AutomationError::BackendError {
-                message: "post-action observation exceeded its time budget".into(),
-            });
-        }
-
-        // Stamp re-resolvable locators over the materialized tree. Derived from
-        // the already-read fields, so this costs zero extra AX round-trips —
-        // building each locator by walking up `AXParent` would be
-        // O(nodes x depth) cross-process messages on a 25 000-node budget.
-        // The live handles keep their old keys in `self.elements`, keyed by the
-        // pointer identity, so both resolution paths stay available.
-        let mut base = locator::locator_for_window_root(pid, process_name, None);
-        base.capture_id = Some(uuid::Uuid::new_v4().to_string());
-        let old_refs = tree_element_refs(&tree);
-        element_locator::assign_locators(&mut tree, &base);
-        let new_refs = tree_element_refs(&tree);
-        let mut elements = self.elements.lock().map_err(poisoned)?;
-        for (old, new) in old_refs.into_iter().zip(new_refs) {
-            if let Some(element) = elements.get(&old.0).cloned() {
-                elements.insert(new.0, element);
-            }
-        }
-        Ok(vec![tree])
-    }
-
-    /// Resolve a ref to a live element.
-    ///
-    /// Two paths, in order:
-    ///   1. **Live-handle cache** — a pointer-keyed handle from the most recent
-    ///      `read_tree`. Free, but only valid until the next tree read clears
-    ///      the map.
-    ///   2. **Locator replay** — decode the ancestry recipe and walk it against
-    ///      the live tree. This is what makes a ref outlive the cache, and what
-    ///      makes refs from `find` / `pick_at_point` / `get_focus` actionable at
-    ///      all; before Epic 5 those minted strings that were never cached and
-    ///      so could only ever return `StaleElement`.
-    ///
-    /// A ref that is neither cached nor a decodable locator is stale — legacy
-    /// `macos|pid=…` strings from a previous build land here and are refused
-    /// rather than guessed at.
-    fn resolve_element(&self, element_ref: &ElementRef) -> Result<AxElement> {
-        if let Some(cached) = self
-            .elements
+        self.elements
             .lock()
             .map_err(poisoned)?
-            .get(&element_ref.0)
-            .cloned()
-        {
-            screen_off_element(&cached)?;
-            return Ok(cached);
-        }
-        match element_locator::ElementLocator::decode(&element_ref.0) {
-            Some(loc) if loc.capture_id.is_none() => {
-                let element = locator::resolve_locator(&loc)?;
-                screen_off_element(&element)?;
-                Ok(element)
-            }
-            _ => Err(AutomationError::StaleElement),
-        }
+            .insert_snapshot(read);
+        Ok(tree)
+    }
+
+    /// Resolve a ref to a live element: the retained handle it was handed out
+    /// with, or the control its locator recipe still describes. The recipe is
+    /// what makes a picked element usable after the handle is gone and after a
+    /// restart. A ref from a tree read has none, so once its handle is gone it is
+    /// stale and never means a replacement control.
+    fn resolve_element(&self, element_ref: &ElementRef) -> Result<AxElement> {
+        let retained = self.elements.lock().map_err(poisoned)?.get(&element_ref.0);
+        let element = match retained {
+            Some(element) => element,
+            None => element_locator::ElementLocator::decode(&element_ref.0)
+                .and_then(locator::in_current_process)
+                .ok_or(AutomationError::StaleElement)
+                .and_then(|recipe| locator::resolve_locator(&recipe))?,
+        };
+        screen_off_element(&element)?;
+        Ok(element)
+    }
+
+    fn retain(&self, element: AxElement) -> Result<ElementRef> {
+        let mut elements = self.elements.lock().map_err(poisoned)?;
+        Ok(ElementRef(elements.insert_loose(element)))
     }
 }
 
@@ -288,24 +195,9 @@ impl Drop for AxBackend {
 
 impl AutomationBackend for AxBackend {
     fn input_focus(&self, app: &ResolvedApplication) -> Result<Option<ElementRef>> {
-        let Some(element) = raw::focused_ui_element(&AxElement::application(app.process_id)) else {
-            return Ok(None);
-        };
-        let Some(locator) = locator::locator_for_element(
-            &element,
-            app.process_id,
-            Some(&app.display_name),
-            app.bundle_id.as_deref(),
-        ) else {
-            return Ok(None);
-        };
-        let _ = locator;
-        let reference = ElementRef(format!("macos-focus:{}", uuid::Uuid::new_v4()));
-        self.elements
-            .lock()
-            .map_err(poisoned)?
-            .insert(reference.0.clone(), element);
-        Ok(Some(reference))
+        raw::focused_ui_element(&AxElement::application(app.process_id))
+            .map(|element| self.retain(element))
+            .transpose()
     }
 
     fn validate_action_target(
@@ -354,16 +246,12 @@ impl AutomationBackend for AxBackend {
         };
         let policy_element = hit.as_ref().or(element.as_ref()).or(focused.as_ref());
         let live_title = window.title();
-        if let crate::automation::policy::Decision::Deny { reason } =
-            crate::automation::policy::evaluate_hard_target(
-                crate::automation::policy::HardTargetFacts {
-                    bundle_id: target.app.bundle_id.as_deref(),
-                    process_name: Some(&target.app.display_name),
-                    window_title: live_title.as_deref(),
-                    target_url: policy_element.and_then(raw::web_area_url).as_deref(),
-                },
-            )
-        {
+        if let Decision::Deny { reason } = evaluate_hard_target(HardTargetFacts {
+            bundle_id: target.app.bundle_id.as_deref(),
+            process_name: Some(&target.app.display_name),
+            window_title: live_title.as_deref(),
+            target_url: policy_element.and_then(raw::web_area_url).as_deref(),
+        }) {
             return Err(AutomationError::PermissionDenied { reason });
         }
         if matches!(kind, TargetActionKind::Pointer | TargetActionKind::Keyboard) {
@@ -422,149 +310,107 @@ impl AutomationBackend for AxBackend {
     fn deliver_synthetic(
         &self,
         target: &ActionTargetContext<'_>,
-        action: &crate::automation::session::UiAction,
-    ) -> std::result::Result<(), crate::automation::backend::NativeDeliveryError> {
-        use crate::automation::session::UiAction;
+        action: &UiAction,
+    ) -> NativeDelivery {
         let generation = screen_off_input_generation()?;
         let guard = |context: &ActionTargetContext<'_>, kind| {
             screen_off_input_continues(generation)?;
             self.validate_action_target(context, kind)
         };
-        let mut e = enigo_new()?;
-        let emitted = std::cell::Cell::new(false);
-        let result = (|| -> Result<()> {
-            match action {
-                UiAction::TypeText { text } => {
-                    for character in text.chars() {
-                        guard(target, TargetActionKind::Keyboard)?;
-                        emitted.set(true);
-                        e.text(&character.to_string())
-                            .map_err(input_err("type_text"))?;
-                    }
-                    Ok(())
-                }
-                UiAction::PressKey { chord } => {
-                    let tokens = parse_chord(&chord.0).map_err(capture_error)?;
-                    let keys = tokens
-                        .iter()
-                        .map(|token| match token {
-                            KeyToken::Modifier(modifier) => modifier_to_enigo(*modifier),
-                            KeyToken::Named(named) => named_to_enigo(*named),
-                            KeyToken::Char(character) => enigo::Key::Unicode(*character),
-                        })
-                        .collect::<Vec<_>>();
-                    crate::automation::platform::shared::keymap::with_held_inputs(
-                        &mut e,
-                        &keys,
-                        || guard(target, TargetActionKind::Keyboard),
-                        |e, key| {
-                            emitted.set(true);
-                            e.key(*key, Direction::Press)
-                                .map_err(input_err("key press"))
-                        },
-                        |e, key| {
-                            e.key(*key, Direction::Release)
-                                .map_err(input_err("key release"))
-                        },
-                        |_| Ok(()),
-                    )
-                }
-                UiAction::Click { button, count } => {
-                    let point =
-                        screen_off_point(target.point.ok_or(AutomationError::StaleElement)?)?;
-                    let count = count.unwrap_or(1);
-                    if !(1..=3).contains(&count) {
-                        return Err(AutomationError::BackendError {
-                            message: "click count must be between 1 and 3".into(),
-                        });
-                    }
-                    guard(target, TargetActionKind::Pointer)?;
-                    emitted.set(true);
-                    e.move_mouse(point.x, point.y, enigo::Coordinate::Abs)
-                        .map_err(input_err("mouse move"))?;
-                    for index in 0..count {
-                        crate::automation::platform::shared::keymap::with_held_inputs(
-                            &mut e,
-                            &[to_enigo_button(*button)],
-                            || guard(target, TargetActionKind::Pointer),
-                            |e, selected| {
-                                e.button(*selected, Direction::Press)
-                                    .map_err(input_err("mouse press"))
-                            },
-                            |e, selected| {
-                                e.button(*selected, Direction::Release)
-                                    .map_err(input_err("mouse release"))
-                            },
-                            |_| Ok(()),
-                        )?;
-                        if index + 1 < count {
-                            std::thread::sleep(Duration::from_millis(50));
-                        }
-                    }
-                    Ok(())
-                }
-                UiAction::Scroll { opts } => {
-                    let point =
-                        screen_off_point(target.point.ok_or(AutomationError::StaleElement)?)?;
-                    guard(target, TargetActionKind::Pointer)?;
-                    emitted.set(true);
-                    e.move_mouse(point.x, point.y, enigo::Coordinate::Abs)
-                        .map_err(input_err("mouse move"))?;
-                    send_scroll(&mut e, opts.clone(), || {
-                        guard(target, TargetActionKind::Pointer)
+        let guard_pointer = |point: Point, held: bool| {
+            screen_off_point(point)?;
+            guard(
+                &ActionTargetContext {
+                    point: Some(point),
+                    // A dragged control travels with the pointer.
+                    element: if held { None } else { target.element },
+                    ..*target
+                },
+                TargetActionKind::Pointer,
+            )
+        };
+        let at = || target.point.ok_or(AutomationError::StaleElement);
+        let mut enigo = enigo_new()?;
+        match action {
+            UiAction::TypeText { text } => keyboard::type_text(
+                text,
+                Duration::ZERO,
+                || guard(target, TargetActionKind::Keyboard),
+                |character| {
+                    enigo
+                        .text(character.encode_utf8(&mut [0; 4]))
+                        .map_err(input_err("type_text"))
+                },
+                sleep,
+            ),
+            UiAction::PressKey { chord } => {
+                let keys = parse_chord(&chord.0)
+                    .map_err(backend_error)?
+                    .iter()
+                    .map(|token| match token {
+                        KeyToken::Modifier(modifier) => modifier_to_enigo(*modifier),
+                        KeyToken::Named(named) => named_to_enigo(*named),
+                        KeyToken::Char(character) => enigo::Key::Unicode(*character),
                     })
-                }
-                UiAction::Drag { to, opts } => {
-                    let from = target.point.ok_or(AutomationError::StaleElement)?;
-                    crate::automation::platform::shared::pointer::drag(
-                        &mut (e, false),
-                        from,
-                        *to,
-                        opts.clone(),
-                        |(e, held), point| {
-                            let context = ActionTargetContext {
-                                point: Some(point),
-                                element: if *held { None } else { target.element },
-                                ..*target
-                            };
-                            guard(&context, TargetActionKind::Pointer)?;
-                            emitted.set(true);
-                            let point = screen_off_point(point)?;
-                            e.move_mouse(point.x, point.y, enigo::Coordinate::Abs)
-                                .map_err(input_err("drag move"))
-                        },
-                        |(e, held), selected, transition| {
-                            if transition == ButtonTransition::Down {
-                                guard(target, TargetActionKind::Pointer)?;
-                                *held = true;
-                            } else if !*held {
-                                return Ok(());
-                            }
-                            let result = e
-                                .button(
-                                    to_enigo_button(Some(selected)),
-                                    if transition == ButtonTransition::Down {
-                                        Direction::Press
-                                    } else {
-                                        Direction::Release
-                                    },
-                                )
-                                .map_err(input_err("drag button"));
-                            if transition == ButtonTransition::Up && result.is_ok() {
-                                *held = false;
-                            }
-                            result
-                        },
-                        std::thread::sleep,
-                    )
-                }
-                _ => Err(AutomationError::UnsupportedPlatform),
+                    .collect::<Vec<_>>();
+                keyboard::press_chord(
+                    &mut enigo,
+                    &keys,
+                    || guard(target, TargetActionKind::Keyboard),
+                    |enigo, key| {
+                        enigo
+                            .key(*key, Direction::Press)
+                            .map_err(input_err("key press"))
+                    },
+                    |enigo, key| {
+                        enigo
+                            .key(*key, Direction::Release)
+                            .map_err(input_err("key release"))
+                    },
+                )
             }
-        })();
-        result.map_err(|error| crate::automation::backend::NativeDeliveryError {
-            error,
-            may_have_delivered: emitted.get(),
-        })
+            UiAction::Click { button, count } => {
+                let device = EnigoPointer(enigo);
+                pointer::click(device, at()?, *button, *count, guard_pointer, sleep)
+            }
+            UiAction::Scroll { opts } => {
+                pointer::scroll(EnigoPointer(enigo), at()?, *opts, guard_pointer, sleep)
+            }
+            UiAction::Drag { to, opts } => {
+                pointer::drag(EnigoPointer(enigo), at()?, *to, opts, guard_pointer, sleep)
+            }
+            _ => Err(AutomationError::UnsupportedPlatform.into()),
+        }
+    }
+
+    fn semantic_click(
+        &self,
+        element: &ElementRef,
+        button: Option<MouseButton>,
+        count: Option<u32>,
+    ) -> NativeDelivery {
+        if !pointer::native_click_eligible(button, count) {
+            return Err(AutomationError::UnsupportedPlatform.into());
+        }
+        self.semantic_action(element, &SemanticAction::Invoke)
+    }
+
+    fn semantic_action(&self, element: &ElementRef, action: &SemanticAction<'_>) -> NativeDelivery {
+        let element = self.resolve_element(element)?;
+        // The calls below also check this, but report it as an AX error.
+        crate::automation::execution::checkpoint()?;
+        match action {
+            SemanticAction::Invoke
+            | SemanticAction::Toggle
+            | SemanticAction::Select
+            | SemanticAction::ExpandCollapse => raw::perform_action(&element, "AXPress"),
+            SemanticAction::ScrollIntoView => raw::perform_action(&element, "AXScrollToVisible"),
+            SemanticAction::SetValue(value) => raw::set_string_value(&element, "AXValue", value),
+            SemanticAction::SelectText { start, end } => {
+                raw::set_selected_text_range(&element, *start, *end)
+            }
+        }
+        .map_err(semantic_error)
     }
 
     fn capabilities(&self) -> Capabilities {
@@ -599,7 +445,9 @@ impl AutomationBackend for AxBackend {
             has_screenshot: true,
             // AXObserver-backed selection/focus notifications (see `observer.rs`).
             has_events: true,
-            has_a11y_tree: true, // bounded AX subtree via read_tree/find (ADR-0020 subset).
+            has_a11y_tree: true,
+            has_window_info: true,
+            linux_session: None,
             monitors: screenshot::list_monitors(),
         }
     }
@@ -666,93 +514,116 @@ impl AutomationBackend for AxBackend {
         })
     }
 
-    fn read_tree(&self, _root: Option<ElementRef>, opts: TreeOpts) -> Result<Vec<ElementInfo>> {
-        // Reading another process's AX tree requires this process to be trusted
-        // for the Accessibility API. Untrusted, every attribute read returns
-        // kAXErrorAPIDisabled and the walk would silently yield an empty tree —
-        // fail loudly with an actionable message (and pop the system prompt once).
-        if !raw::is_trusted() {
-            raw::prompt_trust();
-            return Err(AutomationError::PermissionDenied {
-                reason: "macOS Accessibility permission not granted — enable Cognia in \
-                         System Settings › Privacy & Security › Accessibility, then retry"
-                    .into(),
-            });
-        }
-        // Walk the frontmost application's focused-window subtree, depth- and
-        // node-capped via the shared budget. We resolve the pid from the same
-        // osascript snapshot the metadata path uses, then drive the AX accessors.
-        // Element refs are observability-only (role/title) — they aren't
-        // re-resolvable to a live AXUIElement, hence no element-targeted actions.
-        let snap = read_focused_window()?;
-        let Some(pid) = snap.pid else {
-            return Err(AutomationError::BackendError {
-                message: "no frontmost application pid".into(),
-            });
+    fn read_tree(&self, root: Option<ElementRef>, opts: TreeOpts) -> Result<Vec<ElementInfo>> {
+        require_trust()?;
+        let (pid, name, root) = match root {
+            Some(root) => {
+                let element = self.resolve_element(&root)?;
+                let pid = raw::element_pid(&element).ok_or(AutomationError::StaleElement)?;
+                (pid, AxElement::application(pid).title(), Some(element))
+            }
+            None => {
+                let front = read_focused_window()?;
+                let pid = front.pid.ok_or_else(|| AutomationError::BackendError {
+                    message: "no frontmost application pid".into(),
+                })?;
+                (pid, front.process_name, None)
+            }
         };
         self.read_tree_for_application(
             pid,
-            snap.process_name.as_deref(),
+            name.as_deref(),
+            root,
             TreeBudget::from_opts(opts.max_depth),
-            None,
+            WINDOW_STARTUP_WAIT,
         )
+        .map(|tree| tree.roots)
     }
 
     fn read_application_tree(
         &self,
         app: &ResolvedApplication,
         opts: TreeOpts,
-    ) -> Result<Vec<ElementInfo>> {
-        if !raw::is_trusted() {
-            raw::prompt_trust();
-            return Err(AutomationError::PermissionDenied {
-                reason: "macOS Accessibility permission not granted".into(),
-            });
-        }
+    ) -> Result<CollectedTree> {
+        require_trust()?;
         self.read_tree_for_application(
             app.process_id,
             Some(app.display_name.as_str()),
-            TreeBudget::from_opts(opts.max_depth),
             None,
+            TreeBudget::from_opts(opts.max_depth),
+            WINDOW_STARTUP_WAIT,
         )
     }
 
-    fn read_post_action_tree(&self, app: &ResolvedApplication) -> Result<Vec<ElementInfo>> {
-        if !raw::is_trusted() {
-            return Err(AutomationError::PermissionDenied {
-                reason: "macOS Accessibility permission not granted".into(),
-            });
+    fn read_post_action_tree(
+        &self,
+        app: &ResolvedApplication,
+        root: &ElementRef,
+        opts: TreeOpts,
+    ) -> Result<CollectedTree> {
+        require_trust()?;
+        let root = self.resolve_element(root)?;
+        if root.role().is_none() {
+            return Err(AutomationError::StaleElement);
         }
-        // Spend at most one AX messaging timeout on the walk. An individual
-        // native call already in progress can still finish after the budget.
         self.read_tree_for_application(
             app.process_id,
             Some(&app.display_name),
-            TreeBudget::DEFAULT,
-            Some(Instant::now() + Duration::from_millis(250)),
+            Some(root),
+            // At most one AX messaging timeout. A native call already in
+            // progress can still finish after the budget.
+            TreeBudget {
+                max_duration: Duration::from_millis(250),
+                ..TreeBudget::from_opts(opts.max_depth)
+            },
+            Duration::ZERO,
         )
     }
 
     fn screenshot_application(
         &self,
         app: &ResolvedApplication,
-        window_hint: Option<&ElementInfo>,
+        window: Option<WindowHint<'_>>,
         opts: ScreenshotOpts,
     ) -> Result<ApplicationScreenshot> {
+        let target = match window {
+            None => screen_capture::WindowTarget::default(),
+            Some(WindowHint::Native(id)) => screen_capture::WindowTarget {
+                number: Some(u32::try_from(id).map_err(|_| AutomationError::StaleElement)?),
+                ..Default::default()
+            },
+            Some(WindowHint::Element(observed)) => {
+                let element = self.resolve_element(&observed.element_ref)?;
+                // An application that publishes no window has itself as the
+                // root of its tree, and only a title to go by.
+                let number = (element.role().as_deref() == Some("AXWindow"))
+                    .then(|| self.window_number(app.process_id, &element))
+                    .transpose()?;
+                screen_capture::WindowTarget {
+                    number,
+                    title: observed.window_title.clone().or(observed.name.clone()),
+                    bounds: observed.bounding_rect,
+                }
+            }
+        };
         screen_capture::capture_application_window(
             &self.capture_stream,
             app.process_id,
-            window_hint,
+            target,
             &opts,
         )
     }
 
+    fn front_window(&self, process_id: u32) -> Result<FrontWindow> {
+        window_server::front_window(process_id)
+    }
+
+    fn foreground_process(&self) -> Result<u32> {
+        raw::system_wide_focused_pid().ok_or(AutomationError::ElementNotFound)
+    }
+
     fn application_window_binding(&self, app: &ResolvedApplication) -> Result<ElementInfo> {
-        if !raw::is_trusted() {
-            return Err(AutomationError::PermissionDenied {
-                reason: "macOS Accessibility permission not granted".into(),
-            });
-        }
+        require_trust()?;
         let application = AxElement::application(app.process_id);
         raw::set_messaging_timeout(&application, 0.25);
         let root = raw::resolve_window_root(&application);
@@ -760,184 +631,12 @@ impl AutomationBackend for AxBackend {
             return Err(AutomationError::StaleElement);
         }
         let mut info = ax_element_to_info(&root, Some(app.process_id), Some(&app.display_name));
-        let key = format!("native-session-window:{}", uuid::Uuid::new_v4());
-        let mut elements = self.elements.lock().map_err(poisoned)?;
-        if elements.len() > 50_000 {
-            elements.clear();
-        }
-        elements.insert(key.clone(), root);
-        info.element_ref = ElementRef(key);
+        info.element_ref = self.retain(root)?;
         Ok(info)
-    }
-
-    fn find(&self, locator: &Locator) -> Result<Option<ElementRef>> {
-        // Materialize the bounded frontmost-window subtree, then delegate the
-        // (cross-platform) matching to tree_shape. This now satisfies
-        // name / name_contains / control_type constraints — not just
-        // processName / windowTitleContains as the pre-subset metadata path did.
-        let trees = self.read_tree(None, TreeOpts::default())?;
-        for tree in &trees {
-            if let Some(found) = tree_shape::find_in_tree(tree, locator) {
-                return Ok(Some(found));
-            }
-        }
-        Ok(None)
     }
 
     fn screenshot(&self, opts: ScreenshotOpts) -> Result<Screenshot> {
         screen_capture::capture_display(&opts)
-    }
-
-    fn click(&self, target: ClickTarget, opts: ClickOpts) -> Result<()> {
-        if opts.modifier.is_some() {
-            return Err(AutomationError::UnsupportedPlatform);
-        }
-        match target {
-            ClickTarget::Element { element_ref } => {
-                let element = self.resolve_element(&element_ref)?;
-                if crate::automation::platform::shared::pointer::native_click_eligible(&opts) {
-                    match raw::perform_action(&element, "AXPress") {
-                        Ok(()) => return Ok(()),
-                        Err(error)
-                            if opts.native_only
-                                && error
-                                    != objc2_application_services::AXError::ActionUnsupported.0 =>
-                        {
-                            return Err(AutomationError::BackendError {
-                                message: format!("AXPress failed: {error}"),
-                            });
-                        }
-                        _ => {}
-                    }
-                }
-                if opts.native_only {
-                    return Err(AutomationError::UnsupportedPlatform);
-                }
-                let center = self.foreground_element_center(&element)?;
-                self.click(
-                    ClickTarget::Point {
-                        x: center.x,
-                        y: center.y,
-                    },
-                    opts,
-                )
-            }
-            ClickTarget::Point { x, y } => {
-                let Point { x, y } = screen_off_point(Point { x, y })?;
-                let generation = screen_off_input_generation()?;
-                let mut e = enigo_new()?;
-                e.move_mouse(x, y, enigo::Coordinate::Abs)
-                    .map_err(input_err("mouse move"))?;
-                let button = to_enigo_button(opts.button);
-                let count = opts
-                    .count
-                    .unwrap_or(if opts.double.unwrap_or(false) { 2 } else { 1 });
-                for i in 0..count.max(1) {
-                    screen_off_input_continues(generation)?;
-                    crate::automation::platform::shared::keymap::with_held_inputs(
-                        &mut e,
-                        &[button],
-                        || screen_off_input_continues(generation),
-                        |e, button| {
-                            e.button(*button, Direction::Press)
-                                .map_err(input_err("click.press"))
-                        },
-                        |e, button| {
-                            e.button(*button, Direction::Release)
-                                .map_err(input_err("click.release"))
-                        },
-                        |_| Ok(()),
-                    )?;
-                    if i + 1 < count {
-                        std::thread::sleep(Duration::from_millis(50));
-                    }
-                }
-                Ok(())
-            }
-        }
-    }
-
-    fn type_text(&self, text: &str, opts: TypeOpts) -> Result<()> {
-        if let Some(target) = opts.target {
-            let element = self.resolve_element(&target)?;
-            raw::perform_action(&element, "AXRaise").ok();
-        }
-        let generation = screen_off_input_generation()?;
-        let mut e = enigo_new()?;
-        if crate::automation::virtual_display::driver_macos::target()
-            .map_err(|e| AutomationError::BackendError {
-                message: e.to_string(),
-            })?
-            .is_some()
-        {
-            for character in text.chars() {
-                screen_off_input_continues(generation)?;
-                e.text(&character.to_string())
-                    .map_err(input_err("type_text"))?;
-            }
-            Ok(())
-        } else {
-            e.text(text).map_err(input_err("type_text"))
-        }
-    }
-
-    fn send_keys(&self, chord: &KeyChord) -> Result<()> {
-        let tokens = parse_chord(&chord.0).map_err(|e| AutomationError::BackendError {
-            message: format!("send_keys: {e}"),
-        })?;
-        let mut e = enigo_new()?;
-        send_chord(&mut e, &tokens, Duration::ZERO)
-    }
-
-    fn invoke_pattern(
-        &self,
-        target: ElementRef,
-        pattern: PatternKind,
-        args: serde_json::Value,
-    ) -> Result<serde_json::Value> {
-        let element = self.resolve_element(&target)?;
-        match pattern {
-            PatternKind::Invoke | PatternKind::Toggle | PatternKind::SelectionItem => {
-                raw::perform_action(&element, "AXPress")
-            }
-            PatternKind::Value => {
-                let value = args
-                    .get("value")
-                    .and_then(|value| value.as_str())
-                    .ok_or_else(|| AutomationError::BackendError {
-                        message: "AX value action requires a string `value`".into(),
-                    })?;
-                raw::set_string_value(&element, "AXValue", value)
-            }
-            PatternKind::Text => {
-                let start = args
-                    .get("start")
-                    .and_then(|value| value.as_u64())
-                    .ok_or_else(|| AutomationError::BackendError {
-                        message: "AX text selection requires `start`".into(),
-                    })? as usize;
-                let end = args
-                    .get("end")
-                    .and_then(|value| value.as_u64())
-                    .ok_or_else(|| AutomationError::BackendError {
-                        message: "AX text selection requires `end`".into(),
-                    })? as usize;
-                raw::set_selected_text_range(&element, start, end)
-            }
-            PatternKind::ExpandCollapse => raw::perform_action(&element, "AXPress"),
-            PatternKind::ScrollItem => raw::perform_action(&element, "AXScrollToVisible"),
-            PatternKind::RangeValue | PatternKind::Window | PatternKind::Transform => {
-                return Err(AutomationError::UnsupportedPlatform);
-            }
-        }
-        .map_err(|error| AutomationError::BackendError {
-            message: format!("AX semantic action failed with AXError {error}"),
-        })?;
-        Ok(serde_json::Value::Null)
-    }
-
-    fn window_op(&self, _t: ElementRef, _op: WindowOp) -> Result<()> {
-        Err(AutomationError::UnsupportedPlatform)
     }
 
     fn subscribe_events(&self, f: EventFilter) -> Result<SubscriptionId> {
@@ -967,8 +666,8 @@ impl AutomationBackend for AxBackend {
                 let element = self.resolve_element(reference)?;
                 let pid = raw::element_pid(&element).ok_or(AutomationError::StaleElement)?;
                 let locator = element_locator::ElementLocator::decode(&reference.0)
-                    .filter(|locator| locator.capture_id.is_none())
-                    .or_else(|| locator::locator_for_element(&element, pid, None, None))
+                    .and_then(locator::in_current_process)
+                    .or_else(|| locator::locator_for_element(&element, pid, None))
                     .ok_or(AutomationError::StaleElement)?;
                 Ok::<_, AutomationError>(std::sync::Arc::new(locator))
             })
@@ -1009,92 +708,9 @@ impl AutomationBackend for AxBackend {
         Ok(())
     }
 
-    fn mouse_move(&self, point: Point) -> Result<()> {
-        let point = screen_off_point(point)?;
-        let mut e = enigo_new()?;
-        e.move_mouse(point.x, point.y, enigo::Coordinate::Abs)
-            .map_err(input_err("mouse_move"))
-    }
-
-    fn drag(&self, from: Point, to: Point, opts: DragOpts) -> Result<()> {
-        let from = screen_off_point(from)?;
-        let to = screen_off_point(to)?;
-        let generation = screen_off_input_generation()?;
-        let mut e = enigo_new()?;
-        crate::automation::platform::shared::pointer::drag(
-            &mut e,
-            from,
-            to,
-            opts,
-            |e, point| {
-                screen_off_input_continues(generation)?;
-                e.move_mouse(point.x, point.y, enigo::Coordinate::Abs)
-                    .map_err(input_err("drag.move"))
-            },
-            |e, button, transition| {
-                if transition == ButtonTransition::Down {
-                    screen_off_input_continues(generation)?;
-                }
-                e.button(
-                    to_enigo_button(Some(button)),
-                    match transition {
-                        ButtonTransition::Down => Direction::Press,
-                        ButtonTransition::Up => Direction::Release,
-                    },
-                )
-                .map_err(input_err("drag.button"))
-            },
-            std::thread::sleep,
-        )
-    }
-
-    fn scroll(&self, target: ScrollTarget, opts: ScrollOpts) -> Result<()> {
-        let generation = screen_off_input_generation()?;
-        let mut e = enigo_new()?;
-        let point = match target {
-            ScrollTarget::Point { x, y } => Point { x, y },
-            ScrollTarget::Element { element_ref } => {
-                let element = self.resolve_element(&element_ref)?;
-                self.foreground_element_center(&element)?
-            }
-        };
-        let point = screen_off_point(point)?;
-        e.move_mouse(point.x, point.y, enigo::Coordinate::Abs)
-            .map_err(input_err("scroll.move"))?;
-        send_scroll(&mut e, opts, || screen_off_input_continues(generation))
-    }
-
-    fn hold_key(&self, chord: &KeyChord, duration_ms: u32) -> Result<()> {
-        let tokens = parse_chord(&chord.0).map_err(|e| AutomationError::BackendError {
-            message: format!("hold_key: {e}"),
-        })?;
-        let mut e = enigo_new()?;
-        send_chord(
-            &mut e,
-            &tokens,
-            Duration::from_millis(u64::from(duration_ms)),
-        )
-    }
-
-    fn mouse_button(&self, button: MouseButton, transition: ButtonTransition) -> Result<()> {
-        let mut e = if transition_is_gated(transition) {
-            enigo_new()?
-        } else {
-            enigo_ungated()?
-        };
-        let b = to_enigo_button(Some(button));
-        let dir = match transition {
-            ButtonTransition::Down => Direction::Press,
-            ButtonTransition::Up => Direction::Release,
-        };
-        e.button(b, dir).map_err(input_err("mouse_button"))
-    }
-
     fn cursor_position(&self) -> Result<Point> {
         // A read posts nothing, so the screen-off input gate does not apply.
-        let e = enigo_ungated()?;
-        let (x, y) = e.location().map_err(input_err("cursor_position"))?;
-        Ok(Point { x, y })
+        EnigoPointer(enigo_ungated()?).position()
     }
 
     /// True coordinate hit-test via `AXUIElementCopyElementAtPosition`.
@@ -1125,11 +741,10 @@ impl AutomationBackend for AxBackend {
             .filter(|snap| pid.is_some() && snap.pid == pid)
             .and_then(|snap| snap.process_name.as_deref());
         let mut info = ax_element_to_info(&element, pid, process_name);
-        // Before Epic 5 this handed back `macos|role=…|title=…`, which was never
-        // in the handle cache and so could not be clicked, typed into, or
-        // measured — picking an element produced a ref you could only look at.
+        // A picked reference is written down and used later, so it is a recipe
+        // rather than a handle.
         if let Some(pid) = pid {
-            if let Some(loc) = locator::locator_for_element(&element, pid, process_name, None) {
+            if let Some(loc) = locator::locator_for_element(&element, pid, process_name) {
                 info.element_ref = ElementRef(loc.encode());
             }
         }
@@ -1250,6 +865,41 @@ const PREFLIGHT_TIMEOUT_SECONDS: f32 = 0.25;
 /// The read copies text, so it gets longer than the preflight.
 const SELECTION_READ_TIMEOUT_SECONDS: f32 = 1.0;
 
+/// How long a tree read waits for an application that was just started.
+const WINDOW_STARTUP_WAIT: Duration = Duration::from_secs(1);
+
+/// Untrusted, every attribute read of another process fails and a walk would
+/// quietly find nothing, so ask for the grant instead.
+fn require_trust() -> Result<()> {
+    if raw::is_trusted() {
+        return Ok(());
+    }
+    raw::prompt_trust();
+    Err(AutomationError::PermissionDenied {
+        reason: "macOS Accessibility permission not granted — enable Cognia in \
+                 System Settings › Privacy & Security › Accessibility, then retry"
+            .into(),
+    })
+}
+
+/// What an AX error says about whether the control did anything.
+fn semantic_error(code: i32) -> NativeDeliveryError {
+    use objc2_application_services::AXError;
+    let error = AutomationError::BackendError {
+        message: format!("AX semantic action failed with AXError {code}"),
+    };
+    match AXError(code) {
+        // The control has no such action, so the pointer may be used instead.
+        AXError::ActionUnsupported | AXError::AttributeUnsupported => {
+            AutomationError::UnsupportedPlatform.into()
+        }
+        AXError::InvalidUIElement => AutomationError::StaleElement.into(),
+        // The request was turned down before it reached the control.
+        AXError::IllegalArgument | AXError::APIDisabled => error.into(),
+        _ => NativeDeliveryError::after_dispatch(error),
+    }
+}
+
 fn has_focus(pid: u32, window: &AxElement, element: &AxElement) -> bool {
     let application = AxElement::application(pid);
     raw::set_messaging_timeout(&application, PREFLIGHT_TIMEOUT_SECONDS);
@@ -1368,22 +1018,10 @@ fn insert_at_caret(
     })
 }
 
-fn capture_error(error: impl std::fmt::Display) -> AutomationError {
+fn backend_error(error: impl std::fmt::Display) -> AutomationError {
     AutomationError::BackendError {
         message: error.to_string(),
     }
-}
-
-fn tree_element_refs(tree: &ElementInfo) -> Vec<ElementRef> {
-    let mut refs = Vec::new();
-    let mut stack = vec![tree];
-    while let Some(node) = stack.pop() {
-        refs.push(node.element_ref.clone());
-        if let Some(children) = &node.children {
-            stack.extend(children.iter().rev());
-        }
-    }
-    refs
 }
 
 fn screen_off_point(point: Point) -> Result<Point> {
@@ -1457,98 +1095,60 @@ fn enigo_new() -> Result<Enigo> {
     enigo_ungated()
 }
 
-/// Only for events that must reach the OS whatever the screen-off state:
-/// reads, and releasing a button pressed earlier. A refused mouse-up would
-/// leave the button held on the physical display after a kill switch or
-/// idle release (`drag` and `send_chord` already release unconditionally).
+/// Only for reads, which must work whatever the screen-off state.
 fn enigo_ungated() -> Result<Enigo> {
     Enigo::new(&Settings::default()).map_err(|e| AutomationError::BackendError {
         message: format!("enigo init failed: {e}"),
     })
 }
 
-fn transition_is_gated(transition: ButtonTransition) -> bool {
-    transition == ButtonTransition::Down
+struct EnigoPointer<M>(M);
+
+impl<M: Mouse> PointerDevice for EnigoPointer<M> {
+    fn position(&mut self) -> Result<Point> {
+        let (x, y) = self.0.location().map_err(input_err("pointer position"))?;
+        Ok(Point { x, y })
+    }
+    fn move_to(&mut self, point: Point) -> Result<()> {
+        self.0
+            .move_mouse(point.x, point.y, enigo::Coordinate::Abs)
+            .map_err(input_err("pointer move"))
+    }
+    fn button(&mut self, button: MouseButton, transition: ButtonTransition) -> Result<()> {
+        let button = match button {
+            MouseButton::Left => enigo::Button::Left,
+            MouseButton::Right => enigo::Button::Right,
+            MouseButton::Middle => enigo::Button::Middle,
+        };
+        let direction = match transition {
+            ButtonTransition::Down => Direction::Press,
+            ButtonTransition::Up => Direction::Release,
+        };
+        self.0
+            .button(button, direction)
+            .map_err(input_err("pointer button"))
+    }
+    fn wheel(&mut self, delta: i32, horizontal: bool) -> Result<()> {
+        let axis = if horizontal {
+            enigo::Axis::Horizontal
+        } else {
+            enigo::Axis::Vertical
+        };
+        // Enigo counts notches, the wire counts wheel units.
+        self.0
+            .scroll(pointer::wheel_notches(delta), axis)
+            .map_err(input_err("pointer wheel"))
+    }
 }
 
-fn to_enigo_button(b: Option<MouseButton>) -> enigo::Button {
-    match b.unwrap_or(MouseButton::Left) {
-        MouseButton::Left => enigo::Button::Left,
-        MouseButton::Right => enigo::Button::Right,
-        MouseButton::Middle => enigo::Button::Middle,
-    }
+fn sleep(duration: Duration) {
+    std::thread::sleep(duration);
 }
 
 fn input_err(label: &'static str) -> impl Fn(enigo::InputError) -> AutomationError {
     move |e| AutomationError::BackendError {
         message: format!("{label}: {e}"),
     }
-}
-
-// The wire contract uses wheel units (120 per notch); Enigo takes notches.
-fn send_scroll(e: &mut impl Mouse, opts: ScrollOpts, guard: impl Fn() -> Result<()>) -> Result<()> {
-    for (delta, axis) in [
-        (opts.dy, enigo::Axis::Vertical),
-        (opts.dx, enigo::Axis::Horizontal),
-    ] {
-        if delta != 0 {
-            guard()?;
-            e.scroll(
-                crate::automation::platform::shared::pointer::wheel_notches(delta),
-                axis,
-            )
-            .map_err(input_err("scroll"))?;
-        }
-    }
-    Ok(())
-}
-
-/// Press modifiers, fire / hold the main key, release modifiers. When
-/// `hold` is `Duration::ZERO` the main key fires once (W2 `send_keys`);
-/// otherwise the main key is pressed-and-held for `hold` then released
-/// (W2 `hold_key`). All errors propagate through the same
-/// `BackendError` channel.
-fn send_chord(e: &mut Enigo, tokens: &[KeyToken], hold: Duration) -> Result<()> {
-    let generation = screen_off_input_generation()?;
-    let mut modifiers: Vec<enigo::Key> = Vec::new();
-    let mut main: Option<enigo::Key> = None;
-    for tok in tokens {
-        match tok {
-            KeyToken::Modifier(m) => modifiers.push(modifier_to_enigo(*m)),
-            KeyToken::Named(n) => main = Some(named_to_enigo(*n)),
-            KeyToken::Char(c) => main = Some(enigo::Key::Unicode(*c)),
-        }
-    }
-    let Some(main_key) = main else {
-        return Err(AutomationError::BackendError {
-            message: "chord has no main key".into(),
-        });
-    };
-    modifiers.push(main_key);
-    crate::automation::platform::shared::keymap::with_held_inputs(
-        e,
-        &modifiers,
-        || screen_off_input_continues(generation),
-        |e, key| {
-            e.key(*key, Direction::Press)
-                .map_err(input_err("chord.press"))
-        },
-        |e, key| {
-            e.key(*key, Direction::Release)
-                .map_err(input_err("chord.release"))
-        },
-        |_| {
-            let deadline = Instant::now() + hold;
-            while Instant::now() < deadline {
-                std::thread::sleep(
-                    Duration::from_millis(25)
-                        .min(deadline.saturating_duration_since(Instant::now())),
-                );
-                screen_off_input_continues(generation)?;
-            }
-            Ok(())
-        },
-    )
 }
 
 fn modifier_to_enigo(m: Modifier) -> enigo::Key {
@@ -1665,19 +1265,19 @@ pub(crate) fn running_application_index() -> std::collections::HashMap<u32, Reso
         .collect()
 }
 
+/// The bundle id of one running application, without listing all of them.
+pub(crate) fn bundle_id_of(process_id: u32) -> Option<String> {
+    autoreleasepool(|_| {
+        let process_id = i32::try_from(process_id).ok()?;
+        let app = NSRunningApplication::runningApplicationWithProcessIdentifier(process_id)?;
+        Some(app.bundleIdentifier()?.to_string())
+    })
+}
+
 fn find_running_application(locator: &AppLocator) -> Option<ResolvedApplication> {
     running_applications()
         .into_iter()
-        .find(|application| match locator {
-            AppLocator::BundleId { bundle_id } => application
-                .bundle_id
-                .as_deref()
-                .is_some_and(|candidate| candidate.eq_ignore_ascii_case(bundle_id)),
-            AppLocator::Path { path } => application.path.as_deref() == Some(path.as_str()),
-            AppLocator::DisplayName { display_name } => {
-                application.display_name.eq_ignore_ascii_case(display_name)
-            }
-        })
+        .find(|application| locator.names(application))
 }
 
 #[derive(Debug, Clone)]
@@ -1791,9 +1391,9 @@ return procName & "\n" & procPid & "\n" & winName"#;
 /// focused-window probe failed), where any ref would be unresolvable anyway.
 fn focused_element_ref(snap: &FocusedSnapshot) -> ElementRef {
     match snap.pid {
-        Some(pid) => ElementRef(
-            locator::locator_for_window_root(pid, snap.process_name.as_deref(), None).encode(),
-        ),
+        Some(pid) => {
+            ElementRef(locator::locator_for_window_root(pid, snap.process_name.as_deref()).encode())
+        }
         None => snap_to_element_ref(snap),
     }
 }
@@ -1996,7 +1596,7 @@ mod tests {
     }
 
     #[test]
-    fn scroll_adapter_receives_notches_and_stops_on_guard_denial() {
+    fn the_pointer_adapter_turns_wheel_units_into_notches() {
         use super::*;
         #[derive(Default)]
         struct Recorder(Vec<(i32, enigo::Axis)>);
@@ -2020,35 +1620,60 @@ mod tests {
                 unreachable!()
             }
             fn location(&self) -> enigo::InputResult<(i32, i32)> {
-                unreachable!()
+                Ok((3, 4))
             }
         }
-        let mut recorder = Recorder::default();
-        for dy in [120, 1, -120] {
-            send_scroll(&mut recorder, ScrollOpts { dx: 0, dy }, || Ok(())).unwrap();
+        let mut pointer = EnigoPointer(Recorder::default());
+        for (delta, horizontal) in [(120, false), (1, false), (-240, true)] {
+            pointer.wheel(delta, horizontal).unwrap();
         }
         assert_eq!(
-            recorder.0,
+            pointer.0 .0,
             vec![
                 (1, enigo::Axis::Vertical),
                 (1, enigo::Axis::Vertical),
-                (-1, enigo::Axis::Vertical)
+                (-2, enigo::Axis::Horizontal)
             ]
         );
-        let before = recorder.0.len();
-        assert!(
-            send_scroll(&mut recorder, ScrollOpts { dx: 120, dy: 120 }, || Err(
-                AutomationError::StaleElement
-            ))
-            .is_err()
-        );
-        assert_eq!(recorder.0.len(), before);
+        assert_eq!(pointer.position().unwrap(), Point { x: 3, y: 4 });
     }
 
     #[test]
-    fn evicted_native_capture_binding_is_never_replayed() {
+    fn only_an_action_the_control_may_have_seen_counts_as_sent() {
+        use super::*;
+        use objc2_application_services::AXError;
+        for (code, sent, fallback) in [
+            (AXError::ActionUnsupported, false, true),
+            (AXError::AttributeUnsupported, false, true),
+            (AXError::InvalidUIElement, false, false),
+            (AXError::IllegalArgument, false, false),
+            (AXError::CannotComplete, true, false),
+            (AXError::Failure, true, false),
+        ] {
+            let outcome = semantic_error(code.0);
+            assert_eq!(outcome.may_have_delivered, sent, "{code:?}");
+            assert_eq!(
+                matches!(outcome.error, AutomationError::UnsupportedPlatform),
+                fallback,
+                "{code:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_reference_of_a_tree_that_is_gone_is_never_replayed() {
         let backend = AxBackend::default();
-        let mut locator = element_locator::ElementLocator::new(
+        let forgotten = AxBackend::default().elements.lock().unwrap().mint();
+        assert!(matches!(
+            backend.resolve_element(&ElementRef(forgotten)),
+            Err(AutomationError::StaleElement)
+        ));
+    }
+
+    #[test]
+    fn a_recipe_for_a_process_that_is_gone_is_stale() {
+        let backend = AxBackend::default();
+        let locator = element_locator::ElementLocator::new(
             element_locator::LocatorBackend::Macos,
             element_locator::AppIdentity {
                 pid: 999_999,
@@ -2056,16 +1681,10 @@ mod tests {
                 process_name: None,
             },
         );
-        locator.capture_id = Some("expired-capture".into());
         assert!(matches!(
             backend.resolve_element(&ElementRef(locator.encode())),
             Err(AutomationError::StaleElement)
         ));
-    }
-    #[test]
-    fn virtual_display_releasing_a_button_is_never_gated() {
-        assert!(super::transition_is_gated(ButtonTransition::Down));
-        assert!(!super::transition_is_gated(ButtonTransition::Up));
     }
     #[test]
     fn virtual_display_global_coordinate_contract() {
@@ -2221,15 +1840,13 @@ mod tests {
             process_id: pid,
         };
 
-        let roots = backend
+        let tree = backend
             .read_application_tree(&application, TreeOpts::default())
             .unwrap();
-        let root = roots.first().expect("one window root");
+        let root = tree.roots.first().expect("one window root");
         assert!(root.control_type.is_some(), "the root has an AXRole");
         assert_eq!(root.process_id, Some(pid));
 
-        // Tree refs are locator recipes (the handle cache is keyed by pointer
-        // identity), so resolving one replays its path against the live tree.
         let child = root
             .children
             .as_ref()
@@ -2238,6 +1855,12 @@ mod tests {
         let replayed = backend.resolve_element(&child.element_ref).unwrap();
         assert_eq!(raw::element_pid(&replayed), Some(pid));
         assert_eq!(replayed.role(), child.control_type);
+        // What a pick hands out must still name the control in another process.
+        let recipe = locator::locator_for_element(&replayed, pid, None)
+            .expect("a control in a window has a recipe");
+        // It may refuse a control with a twin, but never name another one.
+        assert!(locator::resolve_locator(&recipe)
+            .map_or(true, |again| raw::same_element(&again, &replayed)));
         if let Some(rect) = &child.bounding_rect {
             let center_x = (rect.x + rect.width / 2) as f32;
             let center_y = (rect.y + rect.height / 2) as f32;

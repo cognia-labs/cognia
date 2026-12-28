@@ -93,28 +93,49 @@ describe("ComputerUseCard", () => {
         type: "tool-perform_action",
         input: { request: { action: { kind: "click" }, target: { kind: "element" } } },
         output: JSON.stringify({
-          status: "delivered",
+          status: "unknown",
           method: "ax",
+          delivery: { disposition: "deliveredUnverified", mechanism: "ax", steps: [] },
           beforeRevision: 4,
           afterRevision: 5,
         }),
       } as Partial<ToolUIPart>)
     )
     expect(screen.getByTestId("computer-use-card-action")).toBeInTheDocument()
-    expect(screen.getByText("delivered")).toBeInTheDocument()
+    // An ordinary good answer: its bare status reads "unknown".
+    expect(screen.getByText("Sent")).toBeInTheDocument()
     expect(screen.getByText("element")).toBeInTheDocument()
     expect(screen.getByText("r4 → r5")).toBeInTheDocument()
   })
 
-  it("renders a refused action with its status", () => {
+  it.each([
+    [{ status: "delivered", delivery: { disposition: "deliveredVerified" } }, "Done and confirmed"],
+    [{ status: "unknown", delivery: { disposition: "deliveryUncertain" } }, "May have been sent"],
+    [{ status: "notDelivered", delivery: { disposition: "notDelivered" } }, "Not sent"],
+    [{ status: "refused" }, "Not sent"],
+  ])("says what is known of an action: %j", (result, label) => {
     renderCard(
       part({
         type: "tool-perform_action",
         input: { request: { action: { kind: "typeText" } } },
-        output: JSON.stringify({ status: "refused", beforeRevision: 1 }),
+        output: JSON.stringify({ ...result, beforeRevision: 1 }),
       } as Partial<ToolUIPart>)
     )
-    expect(screen.getByText("refused")).toBeInTheDocument()
+    expect(screen.getByText(label)).toBeInTheDocument()
+  })
+
+  it("gives the reason of an action that did not go out", () => {
+    renderCard(
+      part({
+        type: "tool-perform_action",
+        output: JSON.stringify({
+          status: "refused",
+          beforeRevision: 1,
+          policyDecision: { allowed: false, reason: "The window is gone" },
+        }),
+      } as Partial<ToolUIPart>)
+    )
+    expect(screen.getByText("The window is gone")).toBeInTheDocument()
   })
 
   it("summarises an OCR match count", () => {
@@ -134,10 +155,11 @@ describe("ComputerUseCard", () => {
       part({
         type: "tool-click_text",
         input: { query: "Save" },
-        output: JSON.stringify({ ok: true, clicked: { text: "Save As" } }),
+        output: JSON.stringify({ ok: true, clicked: { text: "Save As" }, outcome: "sent" }),
       } as Partial<ToolUIPart>)
     )
     expect(screen.getByText("Save As")).toBeInTheDocument()
+    expect(screen.getByText("Sent")).toBeInTheDocument()
   })
 
   it("falls back to a node count for tree reads", () => {

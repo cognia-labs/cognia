@@ -28,12 +28,7 @@ export type {
   UiAction,
   UiTreeProjectionKind,
 } from "./action-schemas"
-import type {
-  ElementHandle,
-  GetAppStateOptions,
-  MouseButton,
-  UiTreeProjectionKind,
-} from "./action-schemas"
+import type { ElementHandle, GetAppStateOptions, UiTreeProjectionKind } from "./action-schemas"
 
 /**
  * TypeScript mirror of `src-tauri/src/automation/types.rs`.
@@ -54,7 +49,6 @@ export interface Capabilities {
   /** Explicit support. Missing on an older host is unknown, not supported. */
   operations?: {
     appSessions: boolean
-    windowOp: boolean
     elementClick: boolean
     elementScroll: boolean
     invokePatterns: string[]
@@ -71,6 +65,17 @@ export interface Capabilities {
    * `has_a11y_tree` on the Rust `Capabilities` struct.
    */
   hasA11yTree: boolean
+  /**
+   * The application and title of a window can be read. Without it the person
+   * cannot be told which window a request is about. Missing on an older host.
+   */
+  hasWindowInfo?: boolean
+  /**
+   * Only on Linux, where the session decides what can be read at all. On
+   * `xwayland` only the applications that still use X11 are visible, and on
+   * `wayland` none is.
+   */
+  linuxSession?: "x11" | "xwayland" | "wayland" | "headless"
   /** Monitors visible to the capture backend (empty for stub/remote). */
   monitors: MonitorInfo[]
 }
@@ -227,6 +232,13 @@ export interface PinnedElementStatus {
 export interface HostGetAppStateOptions extends GetAppStateOptions {
   /** The conversation's pins, newest last; the automation worker reads at most eight. */
   pinnedElements?: readonly PinnedElementRequest[]
+  /**
+   * The running instance the person chose. A locator alone cannot tell two
+   * instances of one application apart. Without a match nothing is captured.
+   */
+  processId?: number
+  /** Keep nothing of the session once it is answered. No action or query can follow. */
+  oneShot?: boolean
 }
 
 export interface UiTreeProjection {
@@ -247,6 +259,8 @@ export interface TruncationDescriptor {
   reason: string
   materializedNodes: number
   omittedNodes: number
+  /** More is missing than `omittedNodes` counts, and nobody knows how much. */
+  omittedUnknown?: boolean
 }
 
 export interface PreferredLocator {
@@ -341,6 +355,11 @@ export interface ExpandedElements {
   continuationToken: string | null
 }
 
+/**
+ * `unknown` is also the status of an ordinary action whose input went out: only
+ * a new observation tells what it did. `delivery.disposition` keeps that apart
+ * from input that may never have gone out (`deliveryUncertain`).
+ */
 export type ActionStatus = "delivered" | "notDelivered" | "refused" | "unknown"
 
 export type ActionMethod = "ax" | "synthetic"
@@ -373,9 +392,6 @@ export interface ActionResult {
   durationMs: number
 }
 
-export type ClickTarget =
-  { kind: "element"; elementRef: ElementRef } | { kind: "point"; x: number; y: number }
-
 /**
  * Key chord, e.g. `"ctrl+shift+t"`, `"alt+F4"`, `"Enter"`.
  *
@@ -383,68 +399,6 @@ export type ClickTarget =
  * JSON string on the wire, not a one-element tuple. See {@link ElementRef}.
  */
 export type KeyChord = string
-
-export interface ClickOpts {
-  button?: MouseButton
-  double?: boolean
-  modifier?: KeyChord
-  /**
-   * When true (default), clicking an `Element`-target tries UIA patterns
-   * (`Invoke` → `Toggle` → `SelectionItem`) before falling back to a
-   * coordinate click at the element's bounding-rect center. Pass `false`
-   * to force a coordinate click — useful for games / custom-drawn surfaces
-   * UIA can't see, or to drive an exact pixel-level interaction.
-   */
-  useNative?: boolean
-  /**
-   * Number of consecutive clicks (1 = single, 2 = double, 3 = triple). When
-   * unset, falls back to `double` (true → 2). The Rust backend repeats
-   * clicks at the OS double-click cadence so applications see a real
-   * native triple-click rather than three independent presses.
-   */
-  count?: 1 | 2 | 3
-}
-
-/**
- * Scroll target — either a point on the screen or an element. For
- * elements, the backend prefers UIA `ScrollPattern` / `ScrollItemPattern`
- * over wheel events when available.
- */
-export type ScrollTarget =
-  { kind: "point"; x: number; y: number } | { kind: "element"; elementRef: ElementRef }
-
-/**
- * Scroll deltas. Positive `dy` scrolls down; positive `dx` scrolls right.
- * Magnitude is in OS-native wheel units (typically 120 per notch).
- */
-
-/** Mouse button transition for `mouse_button` direct down/up control. */
-export type ButtonTransition = "down" | "up"
-
-export interface TypeOpts {
-  delayMs?: number
-  target?: ElementRef
-}
-
-export type PatternKind =
-  | "invoke"
-  | "toggle"
-  | "selectionItem"
-  | "value"
-  | "text"
-  | "rangeValue"
-  | "window"
-  | "transform"
-  | "expandCollapse"
-  | "scrollItem"
-
-export type WindowOp =
-  | { kind: "focus" }
-  | { kind: "close" }
-  | { kind: "minimize" }
-  | { kind: "maximize" }
-  | { kind: "restore" }
-  | { kind: "resize"; rect: Rect }
 
 /**
  * Mirrors the Rust `EventKind` in

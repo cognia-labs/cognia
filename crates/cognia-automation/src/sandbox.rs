@@ -219,6 +219,7 @@ pub async fn sandbox_exec(
             )),
             duration_ms: started.elapsed().as_millis() as u64,
             error: Some(msg.clone()),
+            action: None,
         });
         let _ = app.emit("automation:event", &entry);
         return Err(msg);
@@ -243,6 +244,7 @@ pub async fn sandbox_exec(
                 )),
                 duration_ms: started.elapsed().as_millis() as u64,
                 error: Some(msg.clone()),
+                action: None,
             });
             let _ = app.emit("automation:event", &entry);
             return Err(msg);
@@ -283,6 +285,7 @@ pub async fn sandbox_exec(
             } else {
                 Some(format!("exit_code={}", result.exit_code))
             },
+            action: None,
         },
         Err(err) => AuditEntry {
             id: String::new(),
@@ -304,6 +307,7 @@ pub async fn sandbox_exec(
             )),
             duration_ms: started.elapsed().as_millis() as u64,
             error: Some(err.to_string()),
+            action: None,
         },
     };
     let recorded = state.audit.record(entry);

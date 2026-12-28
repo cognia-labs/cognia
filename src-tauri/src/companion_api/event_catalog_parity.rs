@@ -28,6 +28,10 @@ mod tests {
                 super::super::push_triggers::AUTOMATION_CONSENT_CHANNEL,
             ),
             (
+                "automation:consent-settled",
+                crate::automation::consent::CONSENT_SETTLED_EVENT,
+            ),
+            (
                 "host-consent://requested",
                 super::super::host_consent::CONSENT_CHANNEL,
             ),

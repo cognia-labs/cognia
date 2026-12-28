@@ -4,7 +4,6 @@ import type { Capabilities as PluginCapabilities } from "@cognia/plugin-contract
 it("allows old hosts to omit the strict capability and keeps the plugin contract frozen", () => {
   const operations: NonNullable<PluginCapabilities["operations"]> = {
     appSessions: true,
-    windowOp: false,
     elementClick: true,
     elementScroll: false,
     invokePatterns: [],

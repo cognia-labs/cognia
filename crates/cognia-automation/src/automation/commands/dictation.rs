@@ -92,7 +92,7 @@ fn with_delivery(control: &ExecutionControl, epoch: u64, insert: impl FnOnce() -
     let Ok(_delivery) = admission.enter_delivery() else {
         return false;
     };
-    admission.check_input().is_ok() && insert() && admission.check().is_ok()
+    admission.check().is_ok() && insert() && admission.check().is_ok()
 }
 
 fn take_target<T>(active: &mut Option<(String, T)>, token: &str) -> Option<T> {

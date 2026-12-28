@@ -10,6 +10,9 @@ import type { AutomationSettingsValue } from "./automation-settings-context"
 
 const ctx: { current: Partial<AutomationSettingsValue> } = { current: {} }
 jest.mock("./automation-settings-context", () => ({
+  ...jest.requireActual<typeof import("./automation-settings-context")>(
+    "./automation-settings-context"
+  ),
   useAutomationSettings: () => ctx.current,
 }))
 
@@ -17,24 +20,32 @@ import { AutomationStatusStrip, engineStateOf } from "./automation-status-strip"
 
 const setEnabled = jest.fn()
 const engageKillSwitch = jest.fn()
+const refresh = jest.fn()
 
 function mount(
   settings: AutomationSettings | null,
   {
     killSwitchEngaged = false,
+    halt = null,
+    loadError = null,
     permissions,
   }: {
     killSwitchEngaged?: boolean
+    halt?: AutomationSettingsValue["halt"]
+    loadError?: string | null
     permissions?: Parameters<typeof AutomationStatusStrip>[0]["host"]["permissions"]
   } = {}
 ) {
   ctx.current = {
     settings,
     loading: false,
+    loadError,
     saving: false,
     killSwitchEngaged,
+    halt,
     setEnabled,
     engageKillSwitch,
+    refresh,
   }
   const onNavigate = jest.fn()
   render(<AutomationStatusStrip host={{ permissions }} onNavigate={onNavigate} />)
@@ -50,6 +61,7 @@ const OK_PERMISSIONS = {
 beforeEach(() => {
   setEnabled.mockReset()
   engageKillSwitch.mockReset()
+  refresh.mockReset()
 })
 
 describe("engineStateOf", () => {
@@ -65,6 +77,15 @@ describe("AutomationStatusStrip", () => {
   it("shows a skeleton until settings arrive", () => {
     mount(null)
     expect(screen.getByTestId("automation-status-loading")).toBeInTheDocument()
+  })
+
+  it("keeps the emergency stop when the state cannot be read", async () => {
+    mount(null, { loadError: "host busy" })
+    expect(screen.getByRole("alert")).toHaveTextContent("host busy")
+    await userEvent.click(screen.getByTestId("automation-kill-switch"))
+    expect(engageKillSwitch).toHaveBeenCalledTimes(1)
+    await userEvent.click(screen.getByRole("button", { name: en.automation.status.retry }))
+    expect(refresh).toHaveBeenCalledTimes(1)
   })
 
   it("offers a one-click emergency stop while running, without a confirmation", async () => {
@@ -89,6 +110,26 @@ describe("AutomationStatusStrip", () => {
     expect(toggle).not.toBeChecked()
     await userEvent.click(toggle)
     expect(setEnabled).toHaveBeenCalledWith(true)
+  })
+
+  it("says what a stop still holds and lets it be stopped again", async () => {
+    mount(defaultAutomationSettings(), {
+      killSwitchEngaged: true,
+      halt: {
+        halts: 1,
+        inputSettled: false,
+        displayActive: true,
+        displayError: "CGDisplay 1001",
+        recording: false,
+      },
+    })
+    const pending = screen.getByTestId("automation-halt-pending")
+    expect(pending).toHaveTextContent(en.automation.status.halt.input)
+    expect(pending).toHaveTextContent(en.automation.status.halt.display)
+    expect(pending).not.toHaveTextContent(en.automation.status.halt.recording)
+    expect(screen.getByRole("alert")).toHaveTextContent("CGDisplay 1001")
+    await userEvent.click(screen.getByTestId("automation-kill-switch"))
+    expect(engageKillSwitch).toHaveBeenCalledTimes(1)
   })
 
   it("points at the overview when an OS permission is missing", async () => {

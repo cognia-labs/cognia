@@ -25,16 +25,12 @@ struct Binding {
     process_birth: String,
 }
 
-struct StateDirectory {
-    path: PathBuf,
-    admission: Admission,
-}
-
 pub(crate) struct AgentDesktop {
     client: Client,
     boot: String,
     bindings: HashMap<String, Binding>,
-    directories: HashMap<String, StateDirectory>,
+    /// Where the executor keeps the state of each session.
+    directories: HashMap<String, PathBuf>,
     root: PathBuf,
     probed: bool,
 }
@@ -48,15 +44,15 @@ impl Drop for AgentDesktop {
 }
 
 impl AgentDesktop {
-    pub fn prune_revoked(&mut self) -> Vec<String> {
-        let expired: HashSet<_> = self
+    /// Release the state of every session the session manager let go.
+    pub fn retain_sessions(&mut self, kept: impl Fn(&str) -> bool) {
+        let released: HashSet<_> = self
             .directories
-            .iter()
-            .filter(|(_, state)| state.admission.check().is_err())
-            .map(|(session, _)| session.clone())
+            .keys()
+            .filter(|session| !kept(session))
+            .cloned()
             .collect();
-        self.remove_sessions(&expired);
-        expired.into_iter().collect()
+        self.remove_sessions(&released);
     }
 
     fn remove_sessions(&mut self, sessions: &HashSet<String>) {
@@ -64,9 +60,9 @@ impl AgentDesktop {
             return;
         }
         for session in sessions {
-            if let Some(state) = self.directories.remove(session) {
+            if let Some(directory) = self.directories.remove(session) {
                 if !self.is_quarantined() {
-                    let _ = std::fs::remove_dir_all(state.path);
+                    let _ = std::fs::remove_dir_all(directory);
                 }
             }
         }
@@ -130,7 +126,6 @@ impl AgentDesktop {
         depth: u32,
         admission: &Admission,
     ) -> Result<(Vec<ElementInfo>, bool)> {
-        self.prune_revoked();
         let existed = self.directories.contains_key(session);
         let result = self.snapshot_inner(session, app, window, depth, admission);
         if result.is_err() && !existed {
@@ -160,12 +155,8 @@ impl AgentDesktop {
         let directory = self
             .directories
             .entry(session.to_owned())
-            .or_insert_with(|| StateDirectory {
-                path: self.root.join(Uuid::new_v4().to_string()),
-                admission: admission.clone(),
-            });
-        directory.admission = admission.clone();
-        let directory = directory.path.clone();
+            .or_insert_with(|| self.root.join(Uuid::new_v4().to_string()))
+            .clone();
         let filter = app
             .bundle_id
             .as_ref()

@@ -62,11 +62,7 @@ export class TauriTransport implements Transport {
     _options?: TransportCallOptions
   ): Promise<T> {
     const local = localInvocation(name, args)
-    if (
-      name.startsWith("desktop_") ||
-      name.startsWith("record_") ||
-      name === "automation_execute"
-    ) {
+    if (name.startsWith("desktop_") || name.startsWith("record_")) {
       // The SDK retains options when retrying custom-protocol IPC through
       // postMessage. A new API call gets a new id even for identical actions.
       return invoke<T>(local.command, local.args, {

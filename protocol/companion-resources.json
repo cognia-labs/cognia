@@ -98,6 +98,7 @@
         "audit": {},
         "consent": {},
         "enabled": {},
+        "halt": {},
         "init_failure": {},
         "kill_switch": {},
         "policy": {},
@@ -493,6 +494,7 @@
           }
         },
         "mouse": {},
+        "operation": {},
         "pattern": {},
         "pet": {
           "children": {
@@ -514,7 +516,6 @@
             }
           }
         },
-        "pick_session": {},
         "region_picker": {
           "children": {
             "capabilities": {},

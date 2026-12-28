@@ -13,11 +13,11 @@ declare global {
 async function beginProbe(page: Page, sessionKey: string): Promise<void> {
   await page.evaluate((key) => {
     window.__automationProbeResult = null
-    // The invalid ref can reach the backend only after consent; it can never
-    // generate OS input, even if the operator approves this test's prompt.
+    // The invalid ref can reach the backend only after consent, and reading
+    // below it never generates OS input, even if the operator approves.
     void window
-      .__cogniaE2EAutomation!.click(
-        { kind: "element", elementRef: "__e2e_missing_element__" },
+      .__cogniaE2EAutomation!.readTree(
+        "__e2e_missing_element__",
         {},
         {
           surface: "workflow",
@@ -50,21 +50,24 @@ async function expectResult(page: Page, error: RegExp): Promise<void> {
 const overlay = (page: Page) =>
   page.getByRole("dialog", { name: /automation consent|自动化操作确认/i })
 
+/** A prompt that follows another takes no answer until it has been turned to. */
+const review = (page: Page) =>
+  overlay(page)
+    .getByRole("button", { name: /^(Review this request|查看这个请求)$/ })
+    .click()
+
 test.describe("real automation consent", () => {
   test.beforeEach(async ({ page, automationSettings }) => {
-    await page.evaluate(async (settings) => {
+    // The fixture restores the settings it handed out.
+    void automationSettings
+    await page.evaluate(async () => {
       const api = window.__cogniaE2EAutomation!
       await api.setEnabled(true)
       await api.settingsSet({
-        ...settings,
-        enabled: true,
         consentTimeoutMs: 5_000,
-        perSurface: {
-          ...settings.perSurface,
-          workflow: { ...settings.perSurface.workflow, tier: "perCall" },
-        },
+        perSurface: { workflow: { tier: "perCall" } },
       })
-    }, automationSettings)
+    })
   })
 
   test("recovers an emitted request after delayed listener registration without reloading", async ({
@@ -72,7 +75,7 @@ test.describe("real automation consent", () => {
   }) => {
     await page.evaluate(async () => {
       const api = window.__cogniaE2EAutomation!
-      await api.settingsSet({ ...(await api.settingsGet()), consentTimeoutMs: 30_000 })
+      await api.settingsSet({ consentTimeoutMs: 30_000 })
     })
     try {
       expect(
@@ -107,7 +110,7 @@ test.describe("real automation consent", () => {
   test("recovers a pending broker request on the first mount after reload", async ({ page }) => {
     const auditIds = await page.evaluate(async () => {
       const api = window.__cogniaE2EAutomation!
-      await api.settingsSet({ ...(await api.settingsGet()), consentTimeoutMs: 60_000 })
+      await api.settingsSet({ consentTimeoutMs: 60_000 })
       return (await api.auditSnapshot()).map((entry) => entry.id)
     })
     try {
@@ -149,7 +152,7 @@ test.describe("real automation consent", () => {
               (await window.__cogniaE2EAutomation!.auditSnapshot()).some(
                 (entry) =>
                   !before.includes(entry.id) &&
-                  entry.command === "click" &&
+                  entry.command === "read_tree" &&
                   entry.surface === "workflow" &&
                   /stale[_ ]?element/i.test(entry.error ?? "")
               ),
@@ -173,8 +176,8 @@ test.describe("real automation consent", () => {
       const api = window.__cogniaE2EAutomation!
       void Promise.allSettled(
         Array.from({ length: 2 }, () =>
-          api.click(
-            { kind: "element", elementRef: "__e2e_missing_element__" },
+          api.readTree(
+            "__e2e_missing_element__",
             {},
             { surface: "workflow", sessionKey: "e2e-concurrent-identical", forceTier: "perCall" }
           )
@@ -191,6 +194,12 @@ test.describe("real automation consent", () => {
       )
       .toBe(2)
     for (const remaining of [1, 0]) {
+      if (remaining === 0) {
+        await expect(
+          overlay(page).getByRole("button", { name: /^(Allow once|本次允许)$/ })
+        ).toBeDisabled()
+        await review(page)
+      }
       await overlay(page)
         .getByRole("button", { name: /^(Reject|拒绝)$/ })
         .click()
@@ -217,6 +226,7 @@ test.describe("real automation consent", () => {
     await expectResult(page, /stale[_ ]?element/i)
     await beginProbe(page, "e2e-allow-once")
     await expect(overlay(page)).toBeVisible()
+    await review(page)
     await overlay(page)
       .getByRole("button", { name: /^(Reject|拒绝)$/ })
       .click()
@@ -245,6 +255,7 @@ test.describe("real automation consent", () => {
     await expect(overlay(page)).toBeHidden()
     await beginProbe(page, "e2e-different-session")
     await expect(overlay(page)).toBeVisible()
+    await review(page)
     await overlay(page)
       .getByRole("button", { name: /^(Reject|拒绝)$/ })
       .click()
@@ -262,14 +273,12 @@ test.describe("real automation consent", () => {
     await expect(overlay(page)).toBeHidden()
   })
 
-  test("kill switch refuses approval while a prompt is pending", async ({ page }) => {
+  test("the kill switch withdraws a pending prompt", async ({ page }) => {
     await beginProbe(page, "e2e-kill")
     await expect(overlay(page)).toBeVisible()
     await page.evaluate(() => window.__cogniaE2EAutomation!.killSwitch())
-    // Responding after emergency stop must never reach the backend.
-    await overlay(page)
-      .getByRole("button", { name: /^(Allow once|本次允许)$/ })
-      .click()
+    // Nothing is left to approve: the call ends and its prompt closes.
+    await expect(overlay(page)).toBeHidden()
     await expect
       .poll(() => page.evaluate(() => window.__automationProbeResult?.error), {
         timeout: MIN_CONSENT_TIMEOUT_MS + 5_000,

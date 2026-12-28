@@ -197,6 +197,14 @@ async function buildComputerUseCallContext(
   // focused session scopes consent only and cannot supply delegation identity.
   const resolved = await runtime.sandbox.decorateComputerUseContext(runtimeRef, context)
   requireUnboundSession(consentSessionId)
+  // Which screen a call uses is placement too: only the conversation that
+  // makes it decides, and a sandbox has its own screen.
+  if (
+    !resolved.sandboxConnectionId &&
+    runtime.getComputerUseSettings(origin?.sessionId)?.screenOffMode === true
+  ) {
+    return { ...resolved, screenOffMode: true }
+  }
   return resolved
 }
 
@@ -236,11 +244,6 @@ export function createAutomationAPI(
   // The plugin never supplies the call context — we always stamp the plugin
   // surface + id so it can neither impersonate another surface nor drop its id.
   const ctx = { surface: "plugin", pluginId } as const
-  const legacyActivity = async <T>(action: string, run: () => Promise<T>) => {
-    const sessionId = runtime.focusedSessionId()
-    requireUnboundSession(sessionId)
-    return withPipActivity(sessionId, action, run, null)
-  }
   const legacyRead = async <T>(run: () => Promise<T>) => {
     requireUnboundSession(runtime.focusedSessionId())
     return run()
@@ -282,7 +285,6 @@ export function createAutomationAPI(
     getFocus: () => legacyRead(() => runtime.desktop.getFocus(ctx)),
     readTree: (root = null, opts = {}) =>
       legacyRead(() => runtime.desktop.readTree(appOnly(root), appOnly(opts), ctx)),
-    find: (locator) => legacyRead(() => runtime.desktop.find(appOnly(locator), ctx)),
     cursorPosition: () => legacyRead(() => runtime.desktop.cursorPosition(ctx)),
     pickAtPoint: (point) => legacyRead(() => runtime.desktop.pickAtPoint(appOnly(point), ctx)),
     // screenshot
@@ -398,45 +400,13 @@ export function createAutomationAPI(
       appActivity(
         "perform_action",
         origin,
-        (ctx) => runtime.desktop.performAction(appOnly(request), ctx),
+        (ctx) => runtime.desktop.performAction(appOnly(request), ctx, origin?.signal),
         request.target?.kind === "element"
           ? request.target.handle.sessionId
           : request.target?.kind === "pixel"
             ? request.target.target.sessionId
             : undefined
       ),
-    // click
-    click: (target, opts = {}) =>
-      legacyActivity("left_click", () =>
-        runtime.desktop.click(appOnly(target), appOnly(opts), ctx)
-      ),
-    mouseButton: (button, transition) =>
-      legacyActivity(transition === "down" ? "left_mouse_down" : "left_mouse_up", () =>
-        runtime.desktop.mouseButton(button, transition, ctx)
-      ),
-    // type
-    type: (text, opts = {}) =>
-      legacyActivity("type", () => runtime.desktop.type(appOnly(text), appOnly(opts), ctx)),
-    paste: (text) => legacyActivity("type", () => runtime.desktop.paste(text, ctx)),
-    keys: (chord) => legacyActivity("key", () => runtime.desktop.keys(chord, ctx)),
-    holdKey: (chord, durationMs) =>
-      legacyActivity("hold_key", () => runtime.desktop.holdKey(chord, durationMs, ctx)),
-    // pointer
-    mouseMove: (point) =>
-      legacyActivity("mouse_move", () => runtime.desktop.mouseMove(appOnly(point), ctx)),
-    drag: (from, to, opts = {}) =>
-      legacyActivity("left_click_drag", () =>
-        runtime.desktop.drag(appOnly(from), appOnly(to), appOnly(opts), ctx)
-      ),
-    scroll: (target, opts = {}) =>
-      legacyActivity("scroll", () => runtime.desktop.scroll(appOnly(target), appOnly(opts), ctx)),
-    // window
-    windowOp: (target, op) =>
-      legacyActivity("perform_action", () =>
-        runtime.desktop.windowOp(appOnly(target), appOnly(op), ctx)
-      ),
-    launchApp: (app, action) =>
-      legacyActivity("perform_action", () => runtime.desktop.launchApp(app, action, ctx)),
   }
 
   return createGuardedAPI(
@@ -446,7 +416,6 @@ export function createAutomationAPI(
       capabilities: "automation:read",
       getFocus: "automation:read",
       readTree: "automation:read",
-      find: "automation:read",
       cursorPosition: "automation:read",
       pickAtPoint: "automation:read",
       screenshot: "automation:screenshot",
@@ -466,24 +435,12 @@ export function createAutomationAPI(
         "automation:pointer",
         "automation:window",
       ],
-      click: "automation:click",
-      mouseButton: "automation:click",
-      type: "automation:type",
-      paste: "automation:type",
-      keys: "automation:type",
-      holdKey: "automation:type",
-      mouseMove: "automation:pointer",
-      drag: "automation:pointer",
-      scroll: "automation:pointer",
-      windowOp: "automation:window",
-      launchApp: "automation:window",
     },
     {
       egressMethods: [
         "capabilities",
         "getFocus",
         "readTree",
-        "find",
         "cursorPosition",
         "pickAtPoint",
         "screenshot",
@@ -496,17 +453,6 @@ export function createAutomationAPI(
         "clickText",
         "expandElement",
         "performAction",
-        "click",
-        "mouseButton",
-        "type",
-        "paste",
-        "keys",
-        "holdKey",
-        "mouseMove",
-        "drag",
-        "scroll",
-        "windowOp",
-        "launchApp",
       ],
     }
   )

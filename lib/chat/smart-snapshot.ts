@@ -179,7 +179,8 @@ export function buildSmartSnapshotFiles(
 export async function captureSmartSnapshotFiles(): Promise<SmartSnapshotResult> {
   try {
     const focus = await desktop.getFocus({ surface: "workflow" })
-    const displayName = focus.processName?.trim() || (await detectSourceApp())?.trim()
+    const focusedName = focus.processName?.trim()
+    const displayName = focusedName || (await detectSourceApp())?.trim()
     if (!displayName) {
       throw new SmartSnapshotError("no-focused-app", "No focused desktop application was detected")
     }
@@ -192,6 +193,10 @@ export async function captureSmartSnapshotFiles(): Promise<SmartSnapshotResult> 
         maxDepth: TREE_MAX_DEPTH,
         maxNodes: TREE_MAX_NODES,
         projection: "model",
+        // The snapshot is read once and never acted on.
+        oneShot: true,
+        // Another running instance with the same name is not what was focused.
+        ...(focusedName && focus.processId !== null ? { processId: focus.processId } : {}),
       },
       { surface: "workflow" }
     )

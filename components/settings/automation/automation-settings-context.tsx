@@ -1,20 +1,16 @@
 "use client"
 
 /**
- * One copy of `AutomationSettings` for the whole Settings → UI Automation
- * section.
+ * One copy of the engine's state for the whole Settings → UI Automation
+ * section: the status strip stays mounted above whichever panel is open, and
+ * both have to show the same thing.
  *
- * The status strip (engine switch, kill switch) stays mounted above whichever
- * panel is open, and `automation_settings_set` replaces the WHOLE blob
- * including `enabled`. With one copy per panel, as the tab strip had, a panel
- * holding a snapshot from before the strip resumed the engine would write
- * `enabled: false` straight back on its next edit. So every write here is a
- * read-modify-write against what Rust holds, serialized through one queue, and
- * the strip and the panels read the same state.
+ * A panel sends only the fields it changed. The host merges them, so a save
+ * from an older view cannot bring back what another panel, another device or
+ * the emergency stop has changed since.
  *
- * The master switch never goes through `update`: enabling is the operator's
- * deliberate resume and releases an engaged kill switch, which a bulk save must
- * never do (`automation_set_enabled` vs `automation_settings_set`).
+ * The master switch is not a setting: enabling is the operator's deliberate
+ * resume and ends an emergency stop, which a settings save must never do.
  */
 
 import {
@@ -30,11 +26,21 @@ import {
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 
-import { desktop, type AutomationSettings } from "@/lib/automation/client"
+import {
+  desktop,
+  type AutomationHaltStatus,
+  type AutomationSettings,
+  type AutomationSettingsPatch,
+} from "@/lib/automation/client"
+import { applySettingsPatch } from "@/lib/automation/settings-patch"
 import { isTauri, transport } from "@/lib/tauri"
 
 /** Rust's `kill_switch::KILL_SWITCH_EVENT`: the tray, hotkey and IPC triggers all emit it. */
 export const KILL_SWITCH_EVENT = "automation:kill-switch"
+/** Input that was still being delivered at the stop has ended. */
+const EXECUTION_SETTLED_EVENT = "automation:execution-settled"
+/** The display and the recorder end without an event of their own. */
+const HALT_POLL_MS = 500
 
 export interface AutomationSettingsValue {
   /** `null` until the first read lands, and always off the desktop shell. */
@@ -44,8 +50,10 @@ export interface AutomationSettingsValue {
   loadError: string | null
   saving: boolean
   killSwitchEngaged: boolean
-  /** Apply `mutate` to the host's current settings and persist the result. */
-  update: (mutate: (current: AutomationSettings) => AutomationSettings) => Promise<void>
+  /** What a stopped engine still holds. `null` while it runs or is unknown. */
+  halt: AutomationHaltStatus | null
+  /** Change the named fields. Resolves once the host's answer is on screen. */
+  update: (patch: AutomationSettingsPatch) => Promise<void>
   setEnabled: (enabled: boolean) => Promise<void>
   engageKillSwitch: () => Promise<void>
   refresh: () => Promise<void>
@@ -53,34 +61,60 @@ export interface AutomationSettingsValue {
 
 const AutomationSettingsContext = createContext<AutomationSettingsValue | null>(null)
 
+interface HostState {
+  settings: AutomationSettings
+  killSwitchEngaged: boolean
+  halt: AutomationHaltStatus
+}
+
+/** Still holding input, the screen or a recording after being switched off. */
+export function isHaltSettled(halt: AutomationHaltStatus): boolean {
+  return halt.inputSettled && !halt.displayActive && !halt.recording
+}
+
 export function AutomationSettingsProvider({ children }: { children: ReactNode }) {
   const t = useTranslations("automation.feedback")
   const desktopShell = isTauri()
-  const [settings, setSettings] = useState<AutomationSettings | null>(null)
+  const [host, setHost] = useState<HostState | null>(null)
+  /** Changes the host has not confirmed yet, oldest first. */
+  const [patches, setPatches] = useState<AutomationSettingsPatch[]>([])
   const [loading, setLoading] = useState(desktopShell)
   const [loadError, setLoadError] = useState<string | null>(null)
-  const [pending, setPending] = useState(0)
-  const [killSwitchEngaged, setKillSwitchEngaged] = useState(false)
-  const queueRef = useRef<Promise<void>>(Promise.resolve())
+  const [switching, setSwitching] = useState(false)
+  const queueRef = useRef<Promise<unknown>>(Promise.resolve())
+  const latestReadRef = useRef<{ done: Promise<void> } | null>(null)
   const mountedRef = useRef(true)
 
-  const refresh = useCallback(async () => {
-    if (!isTauri()) return
-    try {
-      const [next, engaged] = await Promise.all([
-        desktop.settingsGet(),
-        desktop.killSwitchEngaged(),
-      ])
+  /**
+   * Only the read that started last is shown. An answer that was on its way
+   * while automation was stopped would otherwise put "running" back. A read
+   * that was overtaken resolves with the one that overtook it.
+   */
+  const refresh = useCallback((): Promise<void> => {
+    if (!isTauri()) return Promise.resolve()
+    const read = { done: Promise.resolve() }
+    latestReadRef.current = read
+    read.done = (async () => {
+      let apply: () => void
+      try {
+        const [settings, killSwitchEngaged, halt] = await Promise.all([
+          desktop.settingsGet(),
+          desktop.killSwitchEngaged(),
+          desktop.haltStatus(),
+        ])
+        apply = () => {
+          setHost({ settings, killSwitchEngaged, halt })
+          setLoadError(null)
+        }
+      } catch (err) {
+        apply = () => setLoadError(err instanceof Error ? err.message : String(err))
+      }
+      if (latestReadRef.current !== read) return latestReadRef.current?.done
       if (!mountedRef.current) return
-      setSettings(next)
-      setKillSwitchEngaged(engaged)
-      setLoadError(null)
-    } catch (err) {
-      if (!mountedRef.current) return
-      setLoadError(err instanceof Error ? err.message : String(err))
-    } finally {
-      if (mountedRef.current) setLoading(false)
-    }
+      apply()
+      setLoading(false)
+    })()
+    return read.done
   }, [])
 
   useEffect(() => {
@@ -89,66 +123,78 @@ export function AutomationSettingsProvider({ children }: { children: ReactNode }
     // Deferred like the audit counters: a synchronous refresh() in the effect
     // body sets state during the commit and trips react-hooks/set-state-in-effect.
     const initial = window.setTimeout(() => void refresh(), 0)
-    // The tray item and the global hotkey engage the kill switch without this
-    // window knowing; the event is how the strip stops claiming "running".
-    const unlisten = transport.subscribe(KILL_SWITCH_EVENT, () => void refresh())
+    // The tray item, the global hotkey and a paired device stop automation
+    // without this window knowing.
+    const unlisten = [KILL_SWITCH_EVENT, EXECUTION_SETTLED_EVENT].map((event) =>
+      transport.subscribe(event, () => void refresh())
+    )
     return () => {
       mountedRef.current = false
       window.clearTimeout(initial)
-      unlisten()
+      for (const stop of unlisten) stop()
     }
   }, [refresh])
 
-  const enqueue = useCallback((job: () => Promise<void>): Promise<void> => {
-    setPending((n) => n + 1)
-    const run = queueRef.current.then(job)
-    queueRef.current = run.catch(() => {})
-    return run.finally(() => {
-      if (mountedRef.current) setPending((n) => n - 1)
-    })
-  }, [])
+  const stopping =
+    host !== null && (!host.settings.enabled || host.killSwitchEngaged) && !isHaltSettled(host.halt)
+  useEffect(() => {
+    if (!stopping) return
+    const timer = window.setInterval(() => void refresh(), HALT_POLL_MS)
+    return () => window.clearInterval(timer)
+  }, [stopping, refresh])
+
+  /** A change that is in force but not on disk ends with the next restart. */
+  const reportUnsaved = useCallback(
+    (saveError: string | undefined) => {
+      if (saveError) toast.warning(t("notSaved"), { description: saveError })
+    },
+    [t]
+  )
 
   const update = useCallback(
-    async (mutate: (current: AutomationSettings) => AutomationSettings) => {
-      // Optimistic, so a segmented control does not lag a round trip behind the click.
-      setSettings((current) => (current ? mutate(current) : current))
+    async (patch: AutomationSettingsPatch) => {
+      // Shown at once, so a segmented control does not lag a round trip behind
+      // the click, and until a read that started after the save has landed.
+      setPatches((pending) => [...pending, patch])
+      const send = queueRef.current.then(() => desktop.settingsSet(patch))
+      // One at a time, so the last click on one control is also the last write.
+      queueRef.current = send.catch(() => {})
       try {
-        await enqueue(async () => {
-          const fresh = await desktop.settingsGet()
-          const next = mutate(fresh)
-          await desktop.settingsSet(next)
-          if (mountedRef.current) setSettings(next)
-        })
+        reportUnsaved((await send).saveError)
       } catch (err) {
         toast.error(t("saveFailed"), {
           description: err instanceof Error ? err.message : String(err),
         })
-        // Put back whatever the host actually holds rather than the optimistic guess.
-        await refresh()
       }
+      await refresh()
+      if (mountedRef.current) setPatches((pending) => pending.filter((entry) => entry !== patch))
     },
-    [enqueue, refresh, t]
+    [refresh, reportUnsaved, t]
   )
 
+  const haltsSeen = host?.halt.halts
   const setEnabled = useCallback(
     async (enabled: boolean) => {
+      setSwitching(true)
       try {
-        await enqueue(() => desktop.setEnabled(enabled))
-        toast.success(enabled ? t("engineEnabled") : t("engineDisabled"))
+        const change = await desktop.setEnabled(enabled, enabled ? haltsSeen : undefined)
+        if (change.settings.enabled !== enabled) toast.warning(t("stoppedMeanwhile"))
+        else toast.success(enabled ? t("engineEnabled") : t("engineDisabled"))
+        reportUnsaved(change.saveError)
       } catch (err) {
         toast.error(t("saveFailed"), {
           description: err instanceof Error ? err.message : String(err),
         })
       } finally {
         await refresh()
+        if (mountedRef.current) setSwitching(false)
       }
     },
-    [enqueue, refresh, t]
+    [haltsSeen, refresh, reportUnsaved, t]
   )
 
   const engageKillSwitch = useCallback(async () => {
     try {
-      // Not queued: an emergency stop must not wait behind a pending save.
       await desktop.killSwitch()
       toast.warning(t("killSwitchEngaged"))
     } catch (err) {
@@ -162,27 +208,18 @@ export function AutomationSettingsProvider({ children }: { children: ReactNode }
 
   const value = useMemo<AutomationSettingsValue>(
     () => ({
-      settings,
+      settings: host && patches.reduce(applySettingsPatch, host.settings),
       loading,
       loadError,
-      saving: pending > 0,
-      killSwitchEngaged,
+      saving: patches.length > 0 || switching,
+      killSwitchEngaged: host?.killSwitchEngaged ?? false,
+      halt: host && (!host.settings.enabled || host.killSwitchEngaged) ? host.halt : null,
       update,
       setEnabled,
       engageKillSwitch,
       refresh,
     }),
-    [
-      settings,
-      loading,
-      loadError,
-      pending,
-      killSwitchEngaged,
-      update,
-      setEnabled,
-      engageKillSwitch,
-      refresh,
-    ]
+    [host, patches, loading, loadError, switching, update, setEnabled, engageKillSwitch, refresh]
   )
 
   return (

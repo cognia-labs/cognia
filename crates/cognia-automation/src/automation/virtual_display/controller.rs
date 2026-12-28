@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 
-use super::{ArmOutcome, ReleaseReason, VddDriver};
+use super::{screen_use, ArmOutcome, ReleaseReason, VddDriver};
 use crate::automation::audit::{AuditEntry, AuditRing, Decision};
 use crate::automation::host::{self, AppHandle};
 use crate::automation::permission::Surface;
@@ -46,6 +46,8 @@ enum Msg {
     },
     Release {
         reason: ReleaseReason,
+        /// Answered once the screen is back.
+        done: Option<mpsc::Sender<()>>,
     },
 }
 
@@ -56,13 +58,23 @@ pub struct Status {
     pub active: bool,
     pub active_monitor: Option<String>,
     pub last_error: Option<String>,
+    /// Why the screen could not be put back after the last release.
+    pub release_error: Option<String>,
     probe_owner: Option<u64>,
+}
+
+impl Status {
+    /// The settings page is testing the display.
+    pub(super) fn is_probe(&self) -> bool {
+        self.probe_owner.is_some()
+    }
 }
 
 #[derive(Clone)]
 pub struct VirtualDisplayController {
     tx: mpsc::Sender<Msg>,
     status: Arc<Mutex<Status>>,
+    pub(super) users: Arc<screen_use::Users>,
     _thread: Arc<ThreadJoiner>,
 }
 
@@ -145,6 +157,7 @@ impl VirtualDisplayController {
         Self {
             tx,
             status,
+            users: Default::default(),
             _thread: Arc::new(ThreadJoiner(Some(thread))),
         }
     }
@@ -196,7 +209,20 @@ impl VirtualDisplayController {
     /// Tear down the virtual display now (kill switch / session close / app
     /// teardown). Best-effort and non-blocking.
     pub fn force_release(&self, reason: ReleaseReason) {
-        let _ = self.tx.send(Msg::Release { reason });
+        let _ = self.tx.send(Msg::Release { reason, done: None });
+    }
+
+    /// Like [`force_release`](Self::force_release), but returns once the screen
+    /// is back or after `ARM_TIMEOUT`. Blocks like [`arm`](Self::arm).
+    pub(super) fn release_and_wait(&self, reason: ReleaseReason) {
+        let (done, released) = mpsc::channel();
+        let message = Msg::Release {
+            reason,
+            done: Some(done),
+        };
+        if self.tx.send(message).is_ok() {
+            let _ = released.recv_timeout(ARM_TIMEOUT);
+        }
     }
 
     /// Current status (active flag, monitor label, last error) for the health
@@ -216,6 +242,12 @@ fn set_active(status: &Arc<Mutex<Status>>, monitor: Option<String>, probe_owner:
     g.active_monitor = monitor;
     g.probe_owner = probe_owner;
     g.last_error = None;
+    g.release_error = None;
+}
+
+fn set_released(status: &Arc<Mutex<Status>>, error: Option<String>) {
+    status.lock().release_error = error.clone();
+    set_inactive(status, error);
 }
 
 fn set_inactive(status: &Arc<Mutex<Status>>, error: Option<String>) {
@@ -253,7 +285,7 @@ fn run(
                     driver.release(ReleaseReason::Manual);
                     probe_lease = None;
                     idle_deadline = None;
-                    set_inactive(&status, driver.release_error());
+                    set_released(&status, driver.release_error());
                 }
             }
             Ok(Msg::Arm { reply, probe_owner }) => {
@@ -291,7 +323,7 @@ fn run(
                             driver.release(ReleaseReason::Manual);
                             probe_lease = None;
                             idle_deadline = None;
-                            set_inactive(&status, driver.release_error());
+                            set_released(&status, driver.release_error());
                         }
                     }
                     Err(err) => {
@@ -310,11 +342,11 @@ fn run(
                     }
                 }
             }
-            Ok(Msg::Release { reason }) => {
+            Ok(Msg::Release { reason, done }) => {
                 if driver.is_acquired() {
                     driver.release(reason);
                     idle_deadline = None;
-                    set_inactive(&status, driver.release_error());
+                    set_released(&status, driver.release_error());
                     probe_lease = None;
                     emit(
                         &audit,
@@ -325,6 +357,9 @@ fn run(
                         None,
                         Duration::ZERO,
                     );
+                }
+                if let Some(done) = done {
+                    let _ = done.send(());
                 }
             }
             Err(RecvTimeoutError::Timeout) => {
@@ -337,11 +372,13 @@ fn run(
                     let msg = err.to_string();
                     driver.release(ReleaseReason::DriverLost);
                     idle_deadline = None;
-                    let msg = match driver.release_error() {
+                    let restore = driver.release_error();
+                    let msg = match &restore {
                         Some(restore) => format!("{msg}; {restore}"),
                         None => msg,
                     };
                     set_inactive(&status, Some(msg.clone()));
+                    status.lock().release_error = restore;
                     probe_lease = None;
                     emit(
                         &audit,
@@ -358,7 +395,7 @@ fn run(
                     if Instant::now() >= dl {
                         driver.release(ReleaseReason::Idle);
                         idle_deadline = None;
-                        set_inactive(&status, driver.release_error());
+                        set_released(&status, driver.release_error());
                         probe_lease = None;
                         emit(
                             &audit,
@@ -407,6 +444,7 @@ fn emit(
         reason,
         duration_ms: duration.as_millis() as u64,
         error,
+        action: None,
     });
     if let Some(handle) = app {
         let _ = host::emit(handle, "automation:event", &entry);
@@ -414,27 +452,27 @@ fn emit(
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::automation) mod tests {
     use super::*;
     use crate::automation::virtual_display::{AcquiredDisplay, VddError};
 
     #[derive(Default)]
-    pub(super) struct MockState {
-        acquire_calls: u32,
+    pub(in crate::automation) struct MockState {
+        pub(in crate::automation) acquire_calls: u32,
         ping_calls: u32,
-        pub(super) release_calls: u32,
-        acquired: bool,
-        fail_acquire: bool,
+        pub(in crate::automation) release_calls: u32,
+        pub(in crate::automation) acquired: bool,
+        pub(in crate::automation) fail_acquire: bool,
         fail_release: bool,
         fail_ping_after: Option<u32>,
-        pub(super) last_release_reason: Option<ReleaseReason>,
+        pub(in crate::automation) last_release_reason: Option<ReleaseReason>,
     }
 
     #[derive(Clone)]
-    pub(super) struct MockHandle(pub(super) Arc<Mutex<MockState>>);
+    pub(in crate::automation) struct MockHandle(pub(in crate::automation) Arc<Mutex<MockState>>);
 
     impl MockHandle {
-        pub(super) fn new() -> Self {
+        pub(in crate::automation) fn new() -> Self {
             Self(Arc::new(Mutex::new(MockState::default())))
         }
         fn with_fail_acquire() -> Self {
@@ -442,7 +480,7 @@ mod tests {
             h.0.lock().fail_acquire = true;
             h
         }
-        pub(super) fn driver(&self) -> Box<dyn VddDriver> {
+        pub(in crate::automation) fn driver(&self) -> Box<dyn VddDriver> {
             Box::new(MockDriver(self.0.clone()))
         }
     }
@@ -532,7 +570,10 @@ mod tests {
         assert_eq!(mock.0.lock().release_calls, 1);
     }
 
-    pub(super) fn wait_until(mut pred: impl FnMut() -> bool, timeout: Duration) -> bool {
+    pub(in crate::automation) fn wait_until(
+        mut pred: impl FnMut() -> bool,
+        timeout: Duration,
+    ) -> bool {
         let deadline = Instant::now() + timeout;
         while Instant::now() < deadline {
             if pred() {

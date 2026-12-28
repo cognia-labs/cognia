@@ -6509,7 +6509,11 @@ paths:
           application/json:
             schema:
               type: object
-              properties: {}
+              properties:
+                limit:
+                  type: integer
+                  minimum: 0
+                  description: Return only the newest rows. All of them without it.
               additionalProperties: false
       responses:
         "200":
@@ -18002,6 +18006,9 @@ paths:
                     - resume
                     - stop
                     - drain
+                pageId:
+                  type: string
+                  minLength: 1
                 adminLease:
                   type: string
                   minLength: 1
@@ -18195,6 +18202,16 @@ paths:
                   type: string
                   minLength: 1
                   maxLength: 4096
+                role:
+                  anyOf:
+                    - type: string
+                      maxLength: 4096
+                    - type: "null"
+                name:
+                  anyOf:
+                    - type: string
+                      maxLength: 4096
+                    - type: "null"
                 adminLease:
                   type: string
                   minLength: 1

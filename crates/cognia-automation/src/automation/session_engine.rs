@@ -86,6 +86,10 @@ impl EngineHost {
         }
     }
 
+    pub(crate) fn is_agent_desktop(&self) -> bool {
+        self.effective == SessionEngineId::AgentDesktop
+    }
+
     pub fn attach_execution(&self, execution: super::execution::ExecutionControl) {
         let _ = self.execution.set(execution);
     }
@@ -184,7 +188,6 @@ impl EngineHost {
 }
 
 struct NativeBinding {
-    admission: Admission,
     lineage: String,
     revision: u64,
     root: ElementInfo,
@@ -200,24 +203,13 @@ pub(crate) struct SessionEngine {
 }
 
 impl SessionEngine {
-    pub fn prune_revoked(&mut self) -> Vec<String> {
-        let mut expired = self
-            .candidate
-            .as_mut()
-            .map_or_else(Vec::new, AgentDesktop::prune_revoked);
-        expired.extend(
-            self.native
-                .iter()
-                .filter(|(_, binding)| binding.admission.check().is_err())
-                .map(|(session, _)| session.clone()),
-        );
-        if expired.is_empty() {
-            return expired;
+    /// The session manager decides how long a session lives. What the engines
+    /// hold for one ends with it.
+    pub fn retain_sessions(&mut self, kept: impl Fn(&str) -> bool) {
+        if let Some(candidate) = self.candidate.as_mut() {
+            candidate.retain_sessions(&kept);
         }
-        expired.sort();
-        expired.dedup();
-        self.native.retain(|session, _| !expired.contains(session));
-        expired
+        self.native.retain(|session, _| kept(session));
     }
     pub fn check_native(&self) -> Result<()> {
         self.host.check_native()
@@ -279,19 +271,17 @@ impl SessionEngine {
         state: &UiStateRevision,
         mut root: ElementInfo,
         input_focus: Option<ElementRef>,
-    ) -> Result<()> {
+    ) {
         root.children = None;
         self.native.insert(
             state.session_id.clone(),
             NativeBinding {
-                admission: super::execution::current()?,
                 lineage: state.lineage_id.clone(),
                 revision: state.revision,
                 root,
                 input_focus,
             },
         );
-        Ok(())
     }
     fn native_binding(&self, prepared: &PreparedAction) -> Result<&NativeBinding> {
         let binding = self

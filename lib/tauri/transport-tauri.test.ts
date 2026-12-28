@@ -46,11 +46,10 @@ describe("TauriTransport", () => {
     })
 
     it("stamps a distinct IPC identity per automation call without changing its payload", async () => {
-      const args = { args: { ctx: { sessionKey: "same-session" }, text: "same action" } }
+      const args = { args: { ctx: { sessionKey: "same-session" }, request: "same action" } }
       mockedInvoke.mockResolvedValue(undefined)
-      await transport.call("desktop_type", args)
-      await transport.call("desktop_type", args)
-      await transport.call("automation_execute", { action: { action: "keys" }, ctx: {} })
+      await transport.call("desktop_perform_action", args)
+      await transport.call("desktop_perform_action", args)
       await transport.call("record_start", { args: { recordingId: "one-recording" } })
       await transport.call("record_undo_last")
       const calls = mockedInvoke.mock.calls
@@ -60,8 +59,10 @@ describe("TauriTransport", () => {
         new Headers(call[2]?.headers).get("x-cognia-automation-invocation")
       )
       for (const id of ids) expect(id).toMatch(/^[0-9a-f-]{36}$/)
-      expect(new Set(ids).size).toBe(5)
-      expect(args).toEqual({ args: { ctx: { sessionKey: "same-session" }, text: "same action" } })
+      expect(new Set(ids).size).toBe(4)
+      expect(args).toEqual({
+        args: { ctx: { sessionKey: "same-session" }, request: "same action" },
+      })
     })
   })
 

@@ -1,7 +1,7 @@
 //! Host-owned admission and cancellation, independent of the worker FIFO.
-use super::types::{AutomationError, MouseButton, Result};
+use super::types::{AutomationError, Result};
 use parking_lot::Mutex;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -12,8 +12,6 @@ use std::time::{Duration, Instant};
 #[derive(Default)]
 struct Registry {
     wake: Option<Arc<dyn Fn() + Send + Sync>>,
-    held: Vec<HeldButton>,
-    cleanup_active: bool,
     stopped: bool,
     quarantined: bool,
     active: usize,
@@ -21,6 +19,22 @@ struct Registry {
     queued: HashMap<String, usize>,
     epoch: u64,
     runs: HashMap<(String, String), Arc<Run>>,
+    /// Calls the caller named, for as long as they are admitted.
+    operations: HashMap<String, Arc<Operation>>,
+    /// Cancels that overtook the call they name.
+    early_cancels: VecDeque<(String, Instant)>,
+    changed: Arc<tokio::sync::Notify>,
+}
+
+/// How long, and how many, cancels may wait for a call that is still on its way.
+const EARLY_CANCEL_TTL: Duration = Duration::from_secs(60);
+const MAX_EARLY_CANCELS: usize = 64;
+const MAX_OPERATION_ID_BYTES: usize = 128;
+
+/// One call that can be cancelled by name without ending the run it belongs to.
+#[derive(Default)]
+struct Operation {
+    cancelled: AtomicBool,
 }
 
 impl Registry {
@@ -33,46 +47,15 @@ impl Registry {
     }
     fn settled(&self, session: Option<&str>) -> bool {
         !self.quarantined
-            && !self.cleanup_active
-            && !self
-                .held
-                .iter()
-                .any(|held| session.is_none_or(|session| held.session.as_deref() == Some(session)))
             && session.map_or(self.active == 0, |session| {
                 self.active_sessions.get(session).copied().unwrap_or(0) == 0
             })
     }
 }
 
-struct HeldButton {
-    button: MouseButton,
-    epoch: u64,
-    run: Option<std::sync::Weak<Run>>,
-    session: Option<String>,
-}
-
-impl HeldButton {
-    fn revoked(&self, state: &Registry) -> bool {
-        state.stopped
-            || state.quarantined
-            || self.epoch != state.epoch
-            || self.run.as_ref().is_some_and(|run| {
-                run.upgrade()
-                    .is_none_or(|run| run.cancelled.load(Ordering::SeqCst))
-            })
-    }
-    fn belongs_to(&self, admission: &Admission) -> bool {
-        self.epoch == admission.epoch
-            && match (&self.run, &admission.run) {
-                (Some(left), Some(right)) => left.ptr_eq(&Arc::downgrade(right)),
-                (None, None) => true,
-                _ => false,
-            }
-    }
-}
-
 fn notify(state: parking_lot::MutexGuard<'_, Registry>) {
     let wake = state.wake.clone();
+    state.changed.notify_waiters();
     drop(state);
     if let Some(wake) = wake {
         wake();
@@ -97,6 +80,27 @@ pub struct Admission {
     read_only_probe: bool,
     /// Queue budget for calls that belong to no run.
     queue: &'static str,
+    operation: Option<Arc<Operation>>,
+    /// Time this call spent in the Host's own consent prompt.
+    consent_wait: Duration,
+    /// The call belongs to the virtual display and must never touch the
+    /// physical screen.
+    screen_off: bool,
+}
+
+/// The time a call has once it is admitted, and again once it is approved.
+const EXECUTION_BUDGET: Duration = Duration::from_secs(60);
+
+/// Keeps a named call cancellable. Dropping it forgets the name.
+pub(crate) struct OperationGuard {
+    control: ExecutionControl,
+    id: String,
+}
+
+impl Drop for OperationGuard {
+    fn drop(&mut self) {
+        self.control.0.lock().operations.remove(&self.id);
+    }
 }
 
 /// Default queue budget for calls that belong to no run.
@@ -178,29 +182,6 @@ impl ExecutionControl {
         self.0.lock().wake = Some(wake);
     }
 
-    pub(crate) fn cleanup_buttons(&self) -> Vec<MouseButton> {
-        let mut state = self.0.lock();
-        let mut buttons = Vec::new();
-        let mut keep = Vec::new();
-        for button in std::mem::take(&mut state.held) {
-            if button.revoked(&state) {
-                buttons.push(button.button);
-            } else {
-                keep.push(button);
-            }
-        }
-        state.held = keep;
-        state.cleanup_active = !buttons.is_empty();
-        buttons
-    }
-
-    pub(crate) fn finish_cleanup(&self, success: bool) {
-        let mut state = self.0.lock();
-        state.cleanup_active = false;
-        if !success {
-            state.quarantined = true;
-        }
-    }
     pub fn quarantined(&self) -> bool {
         self.0.lock().quarantined
     }
@@ -307,9 +288,12 @@ impl ExecutionControl {
             control: self.clone(),
             epoch: state.epoch,
             run,
-            deadline: Instant::now() + Duration::from_secs(60),
+            deadline: Instant::now() + EXECUTION_BUDGET,
             read_only_probe: false,
             queue: UNBOUND_QUEUE,
+            operation: None,
+            consent_wait: Duration::ZERO,
+            screen_off: false,
         })
     }
 
@@ -325,6 +309,9 @@ impl ExecutionControl {
             deadline: Instant::now() + Duration::from_secs(30),
             read_only_probe: true,
             queue: UNBOUND_QUEUE,
+            operation: None,
+            consent_wait: Duration::ZERO,
+            screen_off: false,
         })
     }
 
@@ -347,6 +334,28 @@ impl ExecutionControl {
         })
     }
 
+    /// Stop one named call and nothing else. It can arrive before the call it
+    /// names, because the two travel as separate requests.
+    pub fn cancel_operation(&self, id: &str) {
+        if id.len() > MAX_OPERATION_ID_BYTES {
+            return;
+        }
+        let mut state = self.0.lock();
+        if let Some(operation) = state.operations.get(id) {
+            operation.cancelled.store(true, Ordering::SeqCst);
+            notify(state);
+            return;
+        }
+        let now = Instant::now();
+        state
+            .early_cancels
+            .retain(|(known, at)| known != id && now.duration_since(*at) < EARLY_CANCEL_TTL);
+        if state.early_cancels.len() >= MAX_EARLY_CANCELS {
+            state.early_cancels.pop_front();
+        }
+        state.early_cancels.push_back((id.to_owned(), now));
+    }
+
     pub fn capture(&self) -> Result<Admission> {
         match CALL_ADMISSION.try_with(Clone::clone) {
             Ok(admission) if Arc::ptr_eq(&admission.control.0, &self.0) => {
@@ -360,6 +369,106 @@ impl ExecutionControl {
 }
 
 impl Admission {
+    /// Let the caller cancel this call by name until the guard is dropped.
+    pub(crate) fn named(&self, id: &str) -> Result<(Self, OperationGuard)> {
+        if id.len() > MAX_OPERATION_ID_BYTES {
+            return Err(refused());
+        }
+        let mut state = self.control.0.lock();
+        let now = Instant::now();
+        let cancelled = state
+            .early_cancels
+            .iter()
+            .any(|(known, at)| known == id && now.duration_since(*at) < EARLY_CANCEL_TTL);
+        state.early_cancels.retain(|(known, _)| known != id);
+        if cancelled || state.operations.contains_key(id) {
+            return Err(refused());
+        }
+        let operation = Arc::new(Operation::default());
+        state.operations.insert(id.to_owned(), operation.clone());
+        drop(state);
+        Ok((
+            Self {
+                operation: Some(operation),
+                ..self.clone()
+            },
+            OperationGuard {
+                control: self.control.clone(),
+                id: id.to_owned(),
+            },
+        ))
+    }
+
+    /// The same run and epoch with a fresh execution budget, for a call that a
+    /// person just approved. Their thinking time is bounded by the prompt, so it
+    /// must not use up the time the action needs. A stopped, cancelled or
+    /// superseded call is refused.
+    pub(crate) fn renewed(&self, consent_wait: Duration) -> Result<Self> {
+        self.check_live(&self.control.0.lock())?;
+        Ok(Self {
+            deadline: Instant::now() + EXECUTION_BUDGET,
+            consent_wait,
+            ..self.clone()
+        })
+    }
+
+    pub(crate) fn consent_wait(&self) -> Duration {
+        self.consent_wait
+    }
+
+    /// The same call, bound to the virtual display.
+    pub(crate) fn on_screen_off_display(&self) -> Self {
+        Self {
+            screen_off: true,
+            ..self.clone()
+        }
+    }
+
+    pub(crate) fn is_screen_off(&self) -> bool {
+        self.screen_off
+    }
+
+    /// Whether the run this call belongs to can still make another call. A call
+    /// without a run has nothing that outlives it.
+    pub(crate) fn run_is_live(&self) -> bool {
+        let state = self.control.0.lock();
+        !state.stopped
+            && !state.quarantined
+            && state.epoch == self.epoch
+            && self
+                .run
+                .as_ref()
+                .is_some_and(|run| !run.cancelled.load(Ordering::SeqCst))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn control(&self) -> ExecutionControl {
+        self.control.clone()
+    }
+
+    pub(crate) fn session(&self) -> Option<&str> {
+        self.run.as_ref().map(|run| run.session.as_str())
+    }
+
+    /// Whether the run this call belongs to is still allowed to act. Unlike
+    /// [`check`](Self::check) this ignores the call's own time budget.
+    pub(crate) fn live(&self) -> Result<()> {
+        self.check_live(&self.control.0.lock())
+    }
+
+    /// Resolves when the call may no longer act: an emergency stop, the end of
+    /// its run, or a cancel that names it.
+    pub(crate) async fn revoked(&self) {
+        let changed = self.control.0.lock().changed.clone();
+        loop {
+            let notified = changed.notified();
+            if self.live().is_err() {
+                return;
+            }
+            notified.await;
+        }
+    }
+
     pub(crate) fn reserve_queue(&self) -> Result<QueueSlot> {
         self.check()?;
         let owner = self
@@ -382,27 +491,6 @@ impl Admission {
     /// Whether this admission may only look, never deliver input.
     pub(crate) fn is_read_only(&self) -> bool {
         self.read_only_probe
-    }
-    pub(crate) fn check_input(&self) -> Result<()> {
-        self.check()?;
-        let state = self.control.0.lock();
-        if state.held.iter().any(|held| !held.belongs_to(self)) {
-            return Err(refused());
-        }
-        Ok(())
-    }
-
-    pub(crate) fn button_delivered(&self, button: MouseButton, down: bool) {
-        let mut state = self.control.0.lock();
-        state.held.retain(|held| held.button != button);
-        if down {
-            state.held.push(HeldButton {
-                button,
-                epoch: self.epoch,
-                run: self.run.as_ref().map(Arc::downgrade),
-                session: self.run.as_ref().map(|run| run.session.clone()),
-            });
-        }
     }
     pub(crate) fn quarantine(&self) {
         let mut state = self.control.0.lock();
@@ -430,14 +518,24 @@ impl Admission {
     }
 
     fn check_state(&self, state: &Registry) -> Result<()> {
-        if self.deadline <= Instant::now()
-            || state.quarantined
+        if self.deadline <= Instant::now() {
+            return Err(refused());
+        }
+        self.check_live(state)
+    }
+
+    fn check_live(&self, state: &Registry) -> Result<()> {
+        if state.quarantined
             || (state.stopped && !self.read_only_probe)
             || state.epoch != self.epoch
             || self
                 .run
                 .as_ref()
                 .is_some_and(|run| run.cancelled.load(Ordering::SeqCst))
+            || self
+                .operation
+                .as_ref()
+                .is_some_and(|operation| operation.cancelled.load(Ordering::SeqCst))
         {
             return Err(refused());
         }
@@ -480,6 +578,14 @@ impl Admission {
     }
 
     #[cfg(test)]
+    pub(crate) fn without_budget(self) -> Self {
+        Self {
+            deadline: Instant::now(),
+            ..self
+        }
+    }
+
+    #[cfg(test)]
     pub(crate) fn deliver<T>(&self, operation: impl FnOnce() -> T) -> T {
         let _delivery = self.enter_delivery().expect("live test delivery");
         operation()
@@ -493,15 +599,16 @@ pub(crate) fn current() -> Result<Admission> {
 }
 
 pub(crate) fn checkpoint() -> Result<()> {
-    DELIVERY_ADMISSION.with(|current| {
-        current
-            .borrow()
-            .as_ref()
-            .map_or(Ok(()), Admission::check_input)
-    })
+    DELIVERY_ADMISSION.with(|current| current.borrow().as_ref().map_or(Ok(()), Admission::check))
 }
 
-fn refused() -> AutomationError {
+/// Check the call this task runs for, right before a step that leaves this
+/// process and cannot be called back.
+pub(crate) fn check_call() -> Result<()> {
+    CALL_ADMISSION.try_with(Admission::check).unwrap_or(Ok(()))
+}
+
+pub(crate) fn refused() -> AutomationError {
     AutomationError::PermissionDenied {
         reason: "automation execution scope expired or was revoked".into(),
     }
@@ -554,8 +661,8 @@ mod tests {
         assert!(observer.check().is_err());
         assert!(control.admit_observer().is_ok());
 
-        // A worker whose cleanup failed refuses the observer too.
-        control.finish_cleanup(false);
+        // A worker that could not release an input refuses the observer too.
+        observer.quarantine();
         assert!(control.admit_observer().is_err());
     }
 
@@ -595,24 +702,94 @@ mod tests {
     }
 
     #[test]
-    fn held_input_cleanup_is_owned_and_must_be_acknowledged() {
+    fn a_named_call_can_be_cancelled_without_ending_its_run() {
         let control = ExecutionControl::default();
         control.begin_run("owner".into(), "chat".into(), "turn".into());
-        let admission = control.admit(Some("chat"), Some("turn"), true).unwrap();
-        admission.button_delivered(MouseButton::Left, true);
-        control.revoke_run("owner");
-        assert!(!control.settled(Some("chat")));
-        assert_eq!(control.cleanup_buttons(), vec![MouseButton::Left]);
-        assert!(!control.settled(Some("chat")));
-        control.finish_cleanup(true);
-        assert!(control.settled(Some("chat")));
-        assert!(admission.check().is_err());
+        let run = control.admit(Some("chat"), Some("turn"), true).unwrap();
+        let (one, one_guard) = run.named("one").unwrap();
+        let (two, _two_guard) = run.named("two").unwrap();
+        assert!(run.named("one").is_err(), "a name belongs to one call");
+
+        control.cancel_operation("one");
+        assert!(one.check().is_err());
+        assert!(one.renewed(Duration::ZERO).is_err());
+        assert!(two.check().is_ok());
+        assert!(run.check().is_ok());
+
+        // The name is free again once the call has ended.
+        drop(one_guard);
+        assert!(run.named("one").is_ok());
+        assert_eq!(control.0.lock().operations.len(), 1);
     }
 
     #[test]
-    fn failed_cleanup_cannot_be_resumed_by_toggling_enabled() {
+    fn a_cancel_that_arrives_first_still_stops_its_call_and_only_once() {
         let control = ExecutionControl::default();
-        control.finish_cleanup(false);
+        let call = control.admit(None, None, false).unwrap();
+        control.cancel_operation("late");
+        assert!(call.named("late").is_err());
+        assert!(call.named("late").is_ok());
+
+        control.cancel_operation("expired");
+        control.0.lock().early_cancels[0].1 = Instant::now()
+            .checked_sub(EARLY_CANCEL_TTL)
+            .expect("the clock is older than a minute");
+        assert!(call.named("expired").is_ok());
+
+        for index in 0..MAX_EARLY_CANCELS * 2 {
+            control.cancel_operation(&index.to_string());
+        }
+        assert_eq!(control.0.lock().early_cancels.len(), MAX_EARLY_CANCELS);
+    }
+
+    #[test]
+    fn an_approved_call_gets_a_fresh_budget_but_never_outlives_its_run() {
+        let control = ExecutionControl::default();
+        control.begin_run("owner".into(), "chat".into(), "turn".into());
+        let mut call = control.admit(Some("chat"), Some("turn"), true).unwrap();
+        call.deadline = Instant::now();
+        assert!(call.check().is_err());
+        assert!(call.live().is_ok());
+        let approved = call.renewed(Duration::from_secs(75)).unwrap();
+        assert!(approved.check().is_ok());
+        assert_eq!(approved.consent_wait(), Duration::from_secs(75));
+
+        control.revoke_run("owner");
+        assert!(call.renewed(Duration::ZERO).is_err());
+        assert!(approved.check().is_err());
+
+        let unbound = control.admit(None, None, false).unwrap();
+        control.stop();
+        control.resume();
+        assert!(unbound.renewed(Duration::ZERO).is_err());
+    }
+
+    #[tokio::test]
+    async fn waiting_for_revocation_ends_with_the_call_that_was_cancelled() {
+        let control = ExecutionControl::default();
+        let call = control.admit(None, None, false).unwrap();
+        let (one, _one) = call.named("one").unwrap();
+        let (two, _two) = call.named("two").unwrap();
+        let waiting = tokio::spawn(async move { one.revoked().await });
+        tokio::task::yield_now().await;
+        control.cancel_operation("one");
+        tokio::time::timeout(Duration::from_secs(5), waiting)
+            .await
+            .expect("the cancelled call stops waiting")
+            .unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), two.revoked())
+                .await
+                .is_err()
+        );
+        control.stop();
+        two.revoked().await;
+    }
+
+    #[test]
+    fn a_stuck_input_cannot_be_resumed_by_toggling_enabled() {
+        let control = ExecutionControl::default();
+        control.admit(None, None, false).unwrap().quarantine();
         control.resume();
         assert!(!control.settled(None));
         assert!(control.admit(None, None, false).is_err());

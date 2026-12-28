@@ -1,26 +1,16 @@
 //! Versioned, re-resolvable element locators (Epic 5 — ADR-0020).
 //!
-//! ## What this replaces
+//! ## What it is for
 //!
-//! The macOS backend minted `ElementRef`s two different ways, and neither
-//! survived:
+//! A reference from a tree read names a native handle the backend retains, and
+//! ends with it. A control the user picked has to be found again later, also
+//! after a restart of Cognia or of the application.
 //!
-//!   - `read_tree` inserted live `AXUIElement` handles into a `HashMap` keyed
-//!     by `macos|pid=N|element=<ptr>`, and **cleared that map on every
-//!     `read_tree` call**. Any ref handed out before the next tree read
-//!     resolved to `StaleElement`.
-//!   - `find` / `get_focus` / `pick_at_point` minted
-//!     `macos|pid=N|title=…` / `macos|role=…|title=…` strings that were never
-//!     inserted into the map at all, so they could not be acted on — the ref
-//!     was, in the old comment's words, "an observability string, not a
-//!     re-resolvable handle".
-//!
-//! An {@link ElementLocator} is a *recipe* instead of a pointer: process and
+//! An {@link ElementLocator} is a *recipe* instead of a handle: process and
 //! window identity plus the ancestry path from the window root to the node.
-//! Re-resolution replays the recipe against the live tree, so a ref stays
-//! valid across cache resets, across `read_tree` calls, and across the app
-//! rebuilding part of its view — and fails loudly (`StaleElement`) when the
-//! recipe no longer picks out exactly one node.
+//! Re-resolution replays the recipe against the live tree, so it survives the
+//! app rebuilding part of its view, and it fails loudly (`StaleElement`) when
+//! the recipe no longer picks out exactly one node.
 //!
 //! ## Why the matching is here and not in the AX module
 //!
@@ -54,9 +44,8 @@ const LOCATOR_PREFIX: &str = "ael1:";
 pub enum LocatorBackend {
     Macos,
     Atspi,
-    /// Windows UI Automation. Minted for references the region picker pins
-    /// (`platform::uia::locator`); the UIA backend's own element refs are
-    /// still cache ids.
+    /// Windows UI Automation, for picked references. The ones a tree read hands
+    /// out name a retained handle instead.
     Uia,
 }
 
@@ -71,6 +60,20 @@ pub struct AppIdentity {
     pub bundle_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub process_name: Option<String>,
+}
+
+impl AppIdentity {
+    /// Whether `other` runs the same application. Without a name both have,
+    /// only the process itself does.
+    fn same_application(&self, other: &Self) -> bool {
+        if self.bundle_id.is_some() {
+            return self.bundle_id == other.bundle_id;
+        }
+        match (&self.process_name, &other.process_name) {
+            (Some(own), Some(name)) => own == name,
+            _ => self.pid == other.pid,
+        }
+    }
 }
 
 /// Identity of the window the path is rooted at.
@@ -110,9 +113,6 @@ pub struct AncestryStep {
 /// A re-resolvable element locator.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ElementLocator {
-    /// Native capture identities cannot be replayed after their retained handle expires.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub capture_id: Option<String>,
     pub version: u8,
     pub backend: LocatorBackend,
     pub app: AppIdentity,
@@ -126,7 +126,6 @@ pub struct ElementLocator {
 impl ElementLocator {
     pub fn new(backend: LocatorBackend, app: AppIdentity) -> Self {
         Self {
-            capture_id: None,
             version: LOCATOR_VERSION,
             backend,
             app,
@@ -156,6 +155,25 @@ impl ElementLocator {
             return None;
         }
         Some(locator)
+    }
+
+    /// This recipe in the process that runs its application now, or `None` when
+    /// `running` does not tell which one that is: several instances run, or the
+    /// process id belongs to another application.
+    pub fn in_current_process(mut self, running: &[AppIdentity]) -> Option<Self> {
+        let owners: Vec<u32> = running
+            .iter()
+            .filter(|app| self.app.same_application(app))
+            .map(|app| app.pid)
+            .collect();
+        match owners[..] {
+            _ if owners.contains(&self.app.pid) => {}
+            [restarted] => self.app.pid = restarted,
+            // A process the system does not list as an application.
+            [] if running.iter().all(|app| app.pid != self.app.pid) => {}
+            _ => return None,
+        }
+        Some(self)
     }
 
     /// Is this string a locator this build can decode?
@@ -373,92 +391,6 @@ pub fn describe_step<N: LocatorNode>(parent: &N, child_index: usize) -> Option<A
     })
 }
 
-/// Stamp re-resolvable locators onto a materialized `ElementInfo` tree.
-///
-/// This is the cheap path for `read_tree`: the walk has already read every
-/// node's role/subrole/name/identifier, so the whole recipe can be derived from
-/// the returned tree with **zero further accessibility round-trips**. Building
-/// each node's locator by walking up through `AXParent` instead would be
-/// O(nodes × depth) cross-process messages on a tree the budget allows to reach
-/// 25 000 nodes.
-///
-/// Ordinals are computed among same-role/subrole siblings, matching
-/// {@link resolve_step}. Budget truncation is safe here because the walk pages
-/// children from offset 0 — it drops a suffix, so a kept sibling's ordinal is
-/// the same as it is live.
-///
-/// One known weakening: `ElementInfo.name` may have been projected from
-/// `AXValue` (a text field's contents) when the node had no title or
-/// description, while re-resolution reads title/description only. Such a step
-/// falls through to the ordinal, which is still validated against role and
-/// subrole — so it degrades to "positional but type-checked", never to
-/// "resolves to the wrong node".
-pub fn assign_locators<N: ElementInfoLike>(root: &mut N, base: &ElementLocator) {
-    // Accessibility trees can be deep even with a node/time budget. Keep the
-    // traversal off the native worker stack while preserving preorder paths.
-    let mut pending = vec![(root, Vec::<AncestryStep>::new())];
-    while let Some((node, path)) = pending.pop() {
-        let mut locator = base.clone();
-        locator.path = path.to_vec();
-        node.set_element_ref(locator.encode());
-
-        let children = node.children_mut();
-        // Ordinal bookkeeping per (role, subrole) and per (role, subrole, name),
-        // mirroring `describe_step`.
-        let shapes: Vec<(Option<String>, Option<String>, Option<String>)> = children
-            .iter()
-            .map(|c| (c.role(), c.subrole(), c.name()))
-            .collect();
-
-        for (index, child) in children.iter_mut().enumerate().rev() {
-            let (role, subrole, name) = shapes[index].clone();
-            let same_shape: Vec<usize> = shapes
-                .iter()
-                .enumerate()
-                .filter(|(_, (r, s, _))| *r == role && *s == subrole)
-                .map(|(i, _)| i)
-                .collect();
-            let ordinal = match name.as_deref().filter(|s| !s.is_empty()) {
-                Some(want) => {
-                    let named: Vec<usize> = same_shape
-                        .iter()
-                        .copied()
-                        .filter(|&i| shapes[i].2.as_deref() == Some(want))
-                        .collect();
-                    if named.len() > 1 {
-                        named.iter().position(|&i| i == index).unwrap_or(0)
-                    } else {
-                        same_shape.iter().position(|&i| i == index).unwrap_or(0)
-                    }
-                }
-                None => same_shape.iter().position(|&i| i == index).unwrap_or(0),
-            };
-
-            let mut child_path = path.to_vec();
-            child_path.push(AncestryStep {
-                identifier: child.identifier().filter(|s| !s.is_empty()),
-                role,
-                subrole,
-                name,
-                ordinal: ordinal as u32,
-            });
-            pending.push((child, child_path));
-        }
-    }
-}
-
-/// The slice of `ElementInfo` {@link assign_locators} needs. Declared as a
-/// trait so this module stays free of the `types` module's serialization
-/// concerns and stays testable against a fake node.
-pub trait ElementInfoLike: Sized {
-    fn identifier(&self) -> Option<String>;
-    fn role(&self) -> Option<String>;
-    fn subrole(&self) -> Option<String>;
-    fn name(&self) -> Option<String>;
-    fn children_mut(&mut self) -> &mut [Self];
-    fn set_element_ref(&mut self, encoded: String);
-}
-
 /// `None` in the recipe means "was not recorded" and matches anything; a
 /// recorded value must be present and equal.
 fn matches_opt(want: Option<&str>, have: Option<String>) -> bool {
@@ -520,35 +452,6 @@ fn base64_url_decode(input: &str) -> Option<Vec<u8>> {
         return None;
     }
     Some(out)
-}
-
-/// Projection of the backend-facing `ElementInfo` onto the recipe fields.
-///
-/// The field names differ because `ElementInfo` is the cross-platform
-/// inspector shape (UIA vocabulary) while a recipe speaks the accessibility
-/// tree's: `control_type` is the role, `class_name` is the subrole, and
-/// `automation_id` is the identifier.
-impl ElementInfoLike for crate::automation::types::ElementInfo {
-    fn identifier(&self) -> Option<String> {
-        self.automation_id.clone()
-    }
-    fn role(&self) -> Option<String> {
-        self.control_type.clone()
-    }
-    fn subrole(&self) -> Option<String> {
-        self.class_name.clone()
-    }
-    fn name(&self) -> Option<String> {
-        self.name.clone()
-    }
-    fn children_mut(&mut self) -> &mut [Self] {
-        // A leaf carries `None`, not an empty vec — hand back an empty slice
-        // so the caller does not have to distinguish the two.
-        self.children.as_deref_mut().unwrap_or(&mut [])
-    }
-    fn set_element_ref(&mut self, encoded: String) {
-        self.element_ref = crate::automation::types::ElementRef(encoded);
-    }
 }
 
 #[cfg(test)]
@@ -669,6 +572,67 @@ mod tests {
         assert_eq!(
             resolve_action_window(windows, &WindowIdentity::default()),
             Err(ResolveFailure::Ambiguous)
+        );
+    }
+
+    // ── the owning process ──────────────────────────────────────────────────
+
+    fn process(pid: u32, bundle_id: Option<&str>, process_name: Option<&str>) -> AppIdentity {
+        AppIdentity {
+            pid,
+            bundle_id: bundle_id.map(str::to_owned),
+            process_name: process_name.map(str::to_owned),
+        }
+    }
+
+    fn owner(recipe: AppIdentity, running: &[AppIdentity]) -> Option<u32> {
+        ElementLocator::new(LocatorBackend::Macos, recipe)
+            .in_current_process(running)
+            .map(|recipe| recipe.app.pid)
+    }
+
+    #[test]
+    fn a_recipe_follows_its_application_to_a_new_process() {
+        let mail = || process(42, Some("com.example.mail"), Some("Mail"));
+        let other = process(7, Some("com.example.notes"), Some("Mail"));
+        let restarted = process(900, Some("com.example.mail"), None);
+        assert_eq!(
+            owner(mail(), &[other.clone(), restarted.clone()]),
+            Some(900)
+        );
+        // While its own process runs, a second instance changes nothing.
+        assert_eq!(owner(mail(), &[restarted, mail()]), Some(42));
+
+        // Windows names an application by its executable.
+        let notepad = || process(42, None, Some("notepad"));
+        let running = [process(8, None, None), process(900, None, Some("notepad"))];
+        assert_eq!(owner(notepad(), &running), Some(900));
+    }
+
+    #[test]
+    fn a_recipe_never_moves_to_a_process_that_may_be_another_one() {
+        let mail = || process(42, Some("com.example.mail"), None);
+        let twins = [
+            process(900, Some("com.example.mail"), None),
+            process(901, Some("com.example.mail"), None),
+        ];
+        assert_eq!(owner(mail(), &twins), None);
+        // The id was given to another application after this one ended.
+        let reused = process(42, Some("com.example.notes"), None);
+        assert_eq!(owner(mail(), &[reused]), None);
+        let unnamed = process(42, None, None);
+        assert_eq!(owner(mail(), &[unnamed]), None);
+    }
+
+    #[test]
+    fn a_recipe_without_an_application_name_stays_with_its_process() {
+        let bare = || process(42, None, Some("Mail"));
+        let listed = process(42, Some("com.example.mail"), None);
+        assert_eq!(owner(bare(), &[listed]), Some(42));
+        // Gone, or never listed: there is nothing to follow it by.
+        assert_eq!(
+            owner(bare(), &[process(900, Some("com.example.mail"), None)]),
+            Some(42)
         );
     }
 
@@ -1075,240 +1039,4 @@ mod tests {
         assert!(describe_step(&Fake::new("AXWindow"), 0).is_none());
     }
 
-    // ── assign_locators over a materialized tree ────────────────────────────
-
-    /// Stand-in for `ElementInfo`: same fields, plus the ref slot to fill.
-    #[derive(Debug, Clone, Default)]
-    struct FakeInfo {
-        identifier: Option<String>,
-        role: Option<String>,
-        subrole: Option<String>,
-        name: Option<String>,
-        element_ref: String,
-        children: Vec<FakeInfo>,
-    }
-
-    impl FakeInfo {
-        fn new(role: &str) -> Self {
-            FakeInfo {
-                role: Some(role.into()),
-                ..Default::default()
-            }
-        }
-        fn name(mut self, v: &str) -> Self {
-            self.name = Some(v.into());
-            self
-        }
-        fn id(mut self, v: &str) -> Self {
-            self.identifier = Some(v.into());
-            self
-        }
-        fn kids(mut self, v: Vec<FakeInfo>) -> Self {
-            self.children = v;
-            self
-        }
-        /// Mirror of the info tree as a live tree, so a stamped locator can be
-        /// replayed against it.
-        fn as_live(&self) -> Fake {
-            Fake {
-                identifier: self.identifier.clone(),
-                role: self.role.clone(),
-                subrole: self.subrole.clone(),
-                name: self.name.clone(),
-                children: self.children.iter().map(FakeInfo::as_live).collect(),
-            }
-        }
-        fn find_ref(&self, name: &str) -> Option<&str> {
-            if self.name.as_deref() == Some(name) {
-                return Some(&self.element_ref);
-            }
-            self.children.iter().find_map(|c| c.find_ref(name))
-        }
-    }
-
-    impl ElementInfoLike for FakeInfo {
-        fn identifier(&self) -> Option<String> {
-            self.identifier.clone()
-        }
-        fn role(&self) -> Option<String> {
-            self.role.clone()
-        }
-        fn subrole(&self) -> Option<String> {
-            self.subrole.clone()
-        }
-        fn name(&self) -> Option<String> {
-            self.name.clone()
-        }
-        fn children_mut(&mut self) -> &mut [Self] {
-            &mut self.children
-        }
-        fn set_element_ref(&mut self, encoded: String) {
-            self.element_ref = encoded;
-        }
-    }
-
-    fn info_tree() -> FakeInfo {
-        FakeInfo::new("AXWindow").kids(vec![
-            FakeInfo::new("AXGroup").name("toolbar").kids(vec![
-                FakeInfo::new("AXButton").name("New"),
-                FakeInfo::new("AXButton").id("save-button").name("Save"),
-            ]),
-            FakeInfo::new("AXSplitter"),
-            FakeInfo::new("AXGroup").name("content").kids(vec![
-                FakeInfo::new("AXButton").name("Delete"),
-                FakeInfo::new("AXButton").name("Delete"),
-            ]),
-        ])
-    }
-
-    #[test]
-    fn assign_locators_stamps_every_node_with_a_decodable_ref() {
-        let mut tree = info_tree();
-        let base = ElementLocator::new(LocatorBackend::Macos, app());
-        assign_locators(&mut tree, &base);
-
-        fn walk(node: &FakeInfo, seen: &mut Vec<String>) {
-            assert!(
-                ElementLocator::decode(&node.element_ref).is_some(),
-                "undecodable ref on {:?}",
-                node.role
-            );
-            seen.push(node.element_ref.clone());
-            for c in &node.children {
-                walk(c, seen);
-            }
-        }
-        let mut refs = Vec::new();
-        walk(&tree, &mut refs);
-        // root + 3 children + toolbar's 2 + content's 2
-        assert_eq!(refs.len(), 8);
-        let unique: std::collections::HashSet<_> = refs.iter().collect();
-        assert_eq!(unique.len(), refs.len(), "refs must be distinct per node");
-    }
-
-    #[test]
-    fn assign_locators_handles_deep_tree_on_small_worker_stack() {
-        std::thread::Builder::new()
-            .stack_size(256 * 1024)
-            .spawn(|| {
-                const DEPTH: usize = 256;
-                let mut tree = FakeInfo::new("AXButton").name("leaf");
-                for _ in 0..DEPTH {
-                    tree = FakeInfo::new("AXGroup").kids(vec![tree]);
-                }
-                let base = ElementLocator::new(LocatorBackend::Macos, app());
-                assign_locators(&mut tree, &base);
-                let mut current = tree;
-                for depth in 0..=DEPTH {
-                    let locator = ElementLocator::decode(&current.element_ref).expect("decodes");
-                    assert_eq!(locator.path.len(), depth);
-                    assert_eq!(locator.app, base.app);
-                    if depth < DEPTH {
-                        current = current.children.pop().expect("next level");
-                    }
-                }
-            })
-            .expect("spawn worker-sized thread")
-            .join()
-            .expect("locator assignment must not exhaust the stack");
-    }
-
-    #[test]
-    fn the_root_gets_an_empty_path() {
-        let mut tree = info_tree();
-        assign_locators(
-            &mut tree,
-            &ElementLocator::new(LocatorBackend::Macos, app()),
-        );
-        let decoded = ElementLocator::decode(&tree.element_ref).expect("decodes");
-        assert!(decoded.path.is_empty());
-        assert_eq!(decoded.app.pid, 4242);
-    }
-
-    #[test]
-    fn every_stamped_ref_resolves_back_to_its_own_node() {
-        let mut tree = info_tree();
-        assign_locators(
-            &mut tree,
-            &ElementLocator::new(LocatorBackend::Macos, app()),
-        );
-        let live = tree.as_live();
-
-        for (name, expect_role) in [
-            ("toolbar", "AXGroup"),
-            ("New", "AXButton"),
-            ("Save", "AXButton"),
-            ("content", "AXGroup"),
-        ] {
-            let raw = tree.find_ref(name).expect("stamped");
-            let loc = ElementLocator::decode(raw).expect("decodes");
-            let found = resolve_path(live.clone(), &loc.path)
-                .unwrap_or_else(|e| panic!("{name} did not resolve: {e:?}"));
-            assert_eq!(found.name.as_deref(), Some(name));
-            assert_eq!(found.role.as_deref(), Some(expect_role));
-        }
-    }
-
-    #[test]
-    fn identically_named_siblings_get_distinct_resolvable_refs() {
-        let mut tree = info_tree();
-        assign_locators(
-            &mut tree,
-            &ElementLocator::new(LocatorBackend::Macos, app()),
-        );
-        let live = tree.as_live();
-
-        let deletes = &tree.children[2].children;
-        let a = ElementLocator::decode(&deletes[0].element_ref).expect("decodes");
-        let b = ElementLocator::decode(&deletes[1].element_ref).expect("decodes");
-        assert_ne!(a.path, b.path, "the two Delete buttons must differ");
-        assert_eq!(a.path.last().map(|s| s.ordinal), Some(0));
-        assert_eq!(b.path.last().map(|s| s.ordinal), Some(1));
-        assert!(resolve_path(live.clone(), &a.path).is_ok());
-        assert!(resolve_path(live, &b.path).is_ok());
-    }
-
-    #[test]
-    fn ordinals_skip_unrelated_siblings() {
-        let mut tree = info_tree();
-        assign_locators(
-            &mut tree,
-            &ElementLocator::new(LocatorBackend::Macos, app()),
-        );
-        // "content" is the 3rd raw child but the 2nd AXGroup — the splitter in
-        // between must not shift it.
-        let raw = tree.find_ref("content").expect("stamped");
-        let loc = ElementLocator::decode(raw).expect("decodes");
-        assert_eq!(loc.path.last().map(|s| s.ordinal), Some(1));
-    }
-
-    #[test]
-    fn a_stamped_ref_survives_an_unrelated_sibling_being_inserted() {
-        let mut tree = info_tree();
-        assign_locators(
-            &mut tree,
-            &ElementLocator::new(LocatorBackend::Macos, app()),
-        );
-        let raw = tree.find_ref("Save").expect("stamped");
-        let loc = ElementLocator::decode(raw).expect("decodes");
-
-        // The app inserts a separator into the toolbar after we captured.
-        let mut drifted = tree.as_live();
-        drifted.children[0]
-            .children
-            .insert(0, Fake::new("AXSplitter"));
-
-        let found = resolve_path(drifted, &loc.path).expect("still resolves");
-        assert_eq!(found.name.as_deref(), Some("Save"));
-    }
-
-    #[test]
-    fn a_leaf_with_no_children_is_still_stamped() {
-        let mut leaf = FakeInfo::new("AXButton").name("Solo");
-        assign_locators(
-            &mut leaf,
-            &ElementLocator::new(LocatorBackend::Macos, app()),
-        );
-        assert!(ElementLocator::decode(&leaf.element_ref).is_some());
-    }
 }

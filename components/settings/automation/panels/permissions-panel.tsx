@@ -29,6 +29,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import type { AutomationSettings, Surface, Tier } from "@/lib/automation/client"
+import { effectiveTier } from "@/lib/automation/settings-patch"
 
 import { useAutomationSettings } from "../automation-settings-context"
 import { ChatCopilotCaptureCard } from "../chat-copilot-capture-card"
@@ -48,11 +49,6 @@ const SURFACE_LABEL_KEY: Record<ConfigurableSurface, string> = {
   computerUse: "surfaceComputerUse",
   mcp: "surfaceMcp",
   plugin: "surfacePlugin",
-}
-
-/** The tier a source actually runs at, as `effective_tier` resolves it. */
-export function effectiveTier(settings: AutomationSettings, surfaceTier: Tier): Tier {
-  return surfaceTier === "off" ? settings.defaultTier : surfaceTier
 }
 
 export interface PermissionsPanelProps {
@@ -88,13 +84,7 @@ export function PermissionsPanel({ onNavigate }: PermissionsPanelProps) {
   )
 
   const setSurfaceTier = (surface: ConfigurableSurface, tier: Tier) =>
-    void update((current) => ({
-      ...current,
-      perSurface: {
-        ...current.perSurface,
-        [surface]: { ...current.perSurface[surface], tier },
-      },
-    }))
+    void update({ perSurface: { [surface]: { tier } } })
 
   return (
     <SettingsStack>
@@ -110,7 +100,7 @@ export function PermissionsPanel({ onNavigate }: PermissionsPanelProps) {
           ariaLabel={t("defaultTier")}
           disabled={saving}
           testid="automation-default-tier"
-          onChange={(tier) => void update((current) => ({ ...current, defaultTier: tier }))}
+          onChange={(tier) => void update({ defaultTier: tier })}
         />
         <dl className="grid grid-cols-1 gap-x-4 gap-y-1.5 text-xs @md/settings-stack:grid-cols-[max-content_1fr]">
           {tierOptions.map((option) => (
@@ -168,12 +158,7 @@ export function PermissionsPanel({ onNavigate }: PermissionsPanelProps) {
       <ChatCopilotCaptureCard
         settings={settings}
         saving={saving}
-        onChange={(next) =>
-          update((current) => ({
-            ...current,
-            perSurface: { ...current.perSurface, chatCopilot: next.perSurface.chatCopilot },
-          }))
-        }
+        onChange={(chatCopilot) => update({ perSurface: { chatCopilot } })}
       />
     </SettingsStack>
   )
@@ -244,17 +229,12 @@ function PerPluginOverrides({
   ]
 
   const writeOverride = (pluginId: string, choice: OverrideChoice) =>
-    void update((current) => {
-      const nextOverrides = { ...(current.perSurface.plugin.perPluginOverrides ?? {}) }
-      if (choice === "inherit") delete nextOverrides[pluginId]
-      else nextOverrides[pluginId] = { ...nextOverrides[pluginId], tier: choice }
-      return {
-        ...current,
-        perSurface: {
-          ...current.perSurface,
-          plugin: { ...current.perSurface.plugin, perPluginOverrides: nextOverrides },
+    void update({
+      perSurface: {
+        plugin: {
+          perPluginOverrides: { [pluginId]: choice === "inherit" ? null : { tier: choice } },
         },
-      }
+      },
     })
 
   return (

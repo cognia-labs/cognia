@@ -18,7 +18,13 @@ jest.mock("@/lib/plugin/security/computer-use-session-grants", () => ({
 }))
 
 const toastWarning = jest.fn()
-jest.mock("sonner", () => ({ toast: { warning: (...a: unknown[]) => toastWarning(...a) } }))
+const toastError = jest.fn()
+jest.mock("sonner", () => ({
+  toast: {
+    warning: (...a: unknown[]) => toastWarning(...a),
+    error: (...a: unknown[]) => toastError(...a),
+  },
+}))
 
 // Route the real safeUnlisten so we assert the crash-prone unlisten is swallowed.
 const safeUnlisten = jest.fn()
@@ -66,6 +72,24 @@ describe("ComputerUseKillSwitchInitializer", () => {
     handler!()
     expect(clearAllSessionGrants).toHaveBeenCalledTimes(1)
     expect(toastWarning).toHaveBeenCalledWith("Stopping local automation", expect.any(Object))
+  })
+
+  it("says when a stop that is in force could not be stored", async () => {
+    let handler: ((event: { payload: object }) => void) | undefined
+    listenMock.mockImplementation(async (event: string, cb: typeof handler) => {
+      if (event === "automation:kill-switch") handler = cb
+      return () => {}
+    })
+    render(<ComputerUseKillSwitchInitializer />)
+    await waitFor(() => expect(handler).toBeDefined())
+    handler!({ payload: { epoch: 1, settled: false } })
+    expect(toastError).not.toHaveBeenCalled()
+    handler!({ payload: { epoch: 1, settled: false, saveError: "disk full" } })
+    expect(toastError).toHaveBeenCalledWith(
+      "The stop could not be saved",
+      expect.objectContaining({ description: expect.stringContaining("disk full") })
+    )
+    expect(toastWarning).toHaveBeenLastCalledWith("Stopping local automation", expect.any(Object))
   })
 
   it("routes the unlisten through safeUnlisten on unmount", async () => {

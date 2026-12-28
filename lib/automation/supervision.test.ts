@@ -14,12 +14,17 @@ jest.mock("@/lib/automation/client", () => ({
   },
 }))
 
-import { countDecisions, haltAutomation, readAutomationSupervision } from "./supervision"
+import {
+  countDecisions,
+  haltAutomation,
+  readAutomationEngine,
+  readAutomationHistory,
+} from "./supervision"
 
 const entry = (over: Partial<AuditEntry> & { id: string; ts: number }): AuditEntry => ({
   surface: "computerUse",
   pluginId: null,
-  command: "desktop_click",
+  command: "desktop_perform_action",
   processName: null,
   windowTitle: null,
   decision: "allow",
@@ -54,20 +59,25 @@ describe("countDecisions", () => {
   })
 })
 
-describe("readAutomationSupervision", () => {
-  it("reports the engine state alongside the decisions", async () => {
+describe("readAutomationEngine", () => {
+  it("reports the engine's state without touching the history", async () => {
     settingsGet.mockResolvedValue({ enabled: false, defaultTier: "perCall" })
     killSwitchEngaged.mockResolvedValue(true)
-    auditSnapshot.mockResolvedValue([entry({ id: "a", ts: 1, decision: "deny" })])
-
-    const snapshot = await readAutomationSupervision()
-
-    expect(snapshot.enabled).toBe(false)
-    expect(snapshot.killSwitchEngaged).toBe(true)
-    expect(snapshot.defaultTier).toBe("perCall")
-    expect(snapshot.counts).toEqual({ total: 1, allow: 0, deny: 1, consent: 0 })
+    await expect(readAutomationEngine()).resolves.toEqual({
+      enabled: false,
+      killSwitchEngaged: true,
+      defaultTier: "perCall",
+    })
+    expect(auditSnapshot).not.toHaveBeenCalled()
   })
 
+  it("does not swallow a host that refuses the read", async () => {
+    killSwitchEngaged.mockRejectedValue(new Error("remote_control_forbidden"))
+    await expect(readAutomationEngine()).rejects.toThrow("remote_control_forbidden")
+  })
+})
+
+describe("readAutomationHistory", () => {
   /** The host ring is oldest-first. A supervisor wants the latest decision first. */
   it("turns the ring newest-first", async () => {
     auditSnapshot.mockResolvedValue([
@@ -75,54 +85,18 @@ describe("readAutomationSupervision", () => {
       entry({ id: "mid", ts: 200 }),
       entry({ id: "new", ts: 300 }),
     ])
-
-    const snapshot = await readAutomationSupervision()
-
-    expect(snapshot.recent.map((r) => r.id)).toEqual(["new", "mid", "old"])
+    const { entries } = await readAutomationHistory(10)
+    expect(entries.map((r) => r.id)).toEqual(["new", "mid", "old"])
   })
 
-  it("caps the recent rows without narrowing the counts", async () => {
-    auditSnapshot.mockResolvedValue(
-      Array.from({ length: 40 }, (_, i) => entry({ id: `e${i}`, ts: i, decision: "deny" }))
-    )
-
-    const snapshot = await readAutomationSupervision(5)
-
-    expect(snapshot.recent).toHaveLength(5)
-    expect(snapshot.counts.total).toBe(40)
-    expect(snapshot.counts.deny).toBe(40)
-  })
-
-  /**
-   * One moment, not three. Reading these serially would let the view show a
-   * running engine beside an audit list taken after it was halted.
-   */
-  it("reads state and history together", async () => {
-    const order: string[] = []
-    settingsGet.mockImplementation(async () => {
-      order.push("settings")
-      return { enabled: true, defaultTier: "off" }
-    })
-    killSwitchEngaged.mockImplementation(async () => {
-      order.push("kill")
-      return false
-    })
-    auditSnapshot.mockImplementation(async () => {
-      order.push("audit")
-      return []
-    })
-
-    await readAutomationSupervision()
-
-    expect(order).toHaveLength(3)
-    expect(settingsGet).toHaveBeenCalledTimes(1)
-    expect(killSwitchEngaged).toHaveBeenCalledTimes(1)
-    expect(auditSnapshot).toHaveBeenCalledTimes(1)
-  })
-
-  it("does not swallow a host that refuses the read", async () => {
-    killSwitchEngaged.mockRejectedValue(new Error("remote_control_forbidden"))
-    await expect(readAutomationSupervision()).rejects.toThrow("remote_control_forbidden")
+  it("asks for a bounded history, and counts what it shows", async () => {
+    auditSnapshot.mockResolvedValue([
+      entry({ id: "a", ts: 1 }),
+      entry({ id: "b", ts: 2, decision: "deny" }),
+    ])
+    const { counts } = await readAutomationHistory(5)
+    expect(auditSnapshot).toHaveBeenCalledWith(5)
+    expect(counts).toEqual({ total: 2, allow: 1, deny: 1, consent: 0 })
   })
 })
 

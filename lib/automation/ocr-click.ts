@@ -1,27 +1,22 @@
 /**
  * `find_text` / `click_text` — OCR-assisted screen interaction (ADR-0020 ⇄
- * ADR-0024 bridge). Capture the screen via the gated automation pipeline, run
- * it through OCR (which returns per-block bounding boxes), then either report
- * the matching blocks with screen-space coordinates (`findScreenText`) or click
- * the best match's center (`clickScreenText`).
+ * ADR-0024 bridge). Read a frame through the gated automation pipeline, run it
+ * through OCR (which returns per-block bounding boxes), then either report the
+ * matching blocks with their coordinates (`findScreenText`) or click the one
+ * block the caller named (`clickScreenText`).
  *
- * This bridges the pixel surface (Computer Use) with the OCR subsystem: the
- * model no longer has to eyeball a screenshot and guess pixel coordinates — it
- * names the on-screen text and we resolve the coordinate. Both capture and
- * click ride the same `CallContext` permission/consent/audit gate as every
- * other computer-use action.
- *
- * Coordinate mapping: OCR returns `bbox` in the captured image's pixel space.
- * We map it back to physical screen coordinates by (a) the OCR provider's own
- * rasterization dims (`OcrPage.width/height`) and (b) the Rust screenshot
- * downscale factor (`Screenshot.sourceWidth/Height`). The capture is the primary monitor — see the
- * single/primary-monitor caveat shared with `browser_embed_capture`.
+ * Finding is generous and lists every candidate. Clicking is not: a block has
+ * to read exactly the text asked for, and several such blocks need an explicit
+ * `occurrence`. A partial match can be the opposite of what was meant ("Send"
+ * in "Don't Send"), and a line that contains the word among others gives no
+ * position for the word itself.
  */
 
 import { OcrError } from "@cognia/ocr/errors"
+import { requireSentAction } from "./action-outcome"
 import { desktop, type CallContext } from "./client"
 import { extractWithOcrPort } from "./ocr-screen"
-import type { Point, Screenshot, ScreenshotOpts } from "./types"
+import type { Screenshot, ScreenshotOpts } from "./types"
 import type { OcrInput, OcrResult } from "@cognia/plugin-contract/types/ocr/index"
 import {
   publishComputerUseActivity,
@@ -30,11 +25,13 @@ import {
 } from "./computer-use-pip"
 import type {
   AppOcrState,
+  ClickScreenTextResult,
   FindScreenTextResult,
   ScreenTextMatch,
 } from "@cognia/plugin-contract/lib/automation/ocr-click"
 export type {
   AppOcrState,
+  ClickScreenTextResult,
   FindScreenTextResult,
   ScreenTextMatch,
 } from "@cognia/plugin-contract/lib/automation/ocr-click"
@@ -42,7 +39,6 @@ export type {
 export interface OcrClickDeps {
   screenshot: (opts: ScreenshotOpts, ctx: CallContext) => Promise<Screenshot>
   extract: (input: OcrInput) => Promise<OcrResult>
-  click: (point: Point, ctx: CallContext) => Promise<void>
   zoom?: typeof desktop.zoom
   performAction?: typeof desktop.performAction
 }
@@ -58,13 +54,18 @@ export interface FindScreenTextArgs {
   opts?: ScreenshotOpts
 }
 
-export interface ClickScreenTextArgs extends FindScreenTextArgs {
+export interface ClickScreenTextArgs {
+  /** The revision whose host-held frame is read, and that the click is bound to. */
+  state: AppOcrState
+  /** The text one block reads exactly (case-insensitive, whitespace-collapsed). */
   query: string
-  /** 1-based match to click when several blocks match (default 1). */
+  /** 1-based match in reading order; required when several blocks read the same. */
   occurrence?: number
-  /** Mouse button + click count forwarded to `desktop.click`. */
   button?: "left" | "right" | "middle"
   doubleClick?: boolean
+  ctx?: CallContext
+  signal?: AbortSignal
+  languages?: string[]
 }
 
 function checkCancelled(signal?: AbortSignal) {
@@ -81,24 +82,17 @@ function norm(value: string): string {
 }
 
 /**
- * Map the first OCR page's blocks into screen-space matches. `factor` accounts
- * for both provider-side rasterization and the Rust screenshot downscale.
+ * The first page's blocks, scaled by `fx` and `fy`. The center names the pixel
+ * that contains it, so a block at the right or bottom edge stays inside.
  */
-export function blocksToScreenMatches(result: OcrResult, shot: Screenshot): ScreenTextMatch[] {
-  const page = result.pages[0]
-  if (!page) return []
-  const pageW = page.width || shot.width
-  const pageH = page.height || shot.height
-  const fx = (shot.sourceWidth ?? shot.width) / (pageW || 1)
-  const fy = (shot.sourceHeight ?? shot.height) / (pageH || 1)
-  const out: ScreenTextMatch[] = []
-  for (const block of page.blocks ?? []) {
-    if (!block.bbox) continue
+function scaleBlocks(result: OcrResult, fx: number, fy: number): ScreenTextMatch[] {
+  return (result.pages[0]?.blocks ?? []).flatMap((block) => {
+    if (!block.bbox) return []
     const x = block.bbox.x * fx
     const y = block.bbox.y * fy
     const width = block.bbox.width * fx
     const height = block.bbox.height * fy
-    out.push({
+    return {
       text: block.text,
       bbox: {
         x: Math.round(x),
@@ -106,16 +100,29 @@ export function blocksToScreenMatches(result: OcrResult, shot: Screenshot): Scre
         width: Math.round(width),
         height: Math.round(height),
       },
-      center: { x: Math.round(x + width / 2), y: Math.round(y + height / 2) },
+      center: { x: Math.floor(x + width / 2), y: Math.floor(y + height / 2) },
       confidence: block.confidence,
-    })
-  }
-  return out
+    }
+  })
 }
 
 /**
- * Rank matches for `query`: exact > prefix > substring, then by confidence,
- * then reading order (top-to-bottom, left-to-right). Non-matching blocks drop.
+ * Map the first OCR page's blocks into screen-space matches. The scale accounts
+ * for both provider-side rasterization and the Rust screenshot downscale.
+ */
+export function blocksToScreenMatches(result: OcrResult, shot: Screenshot): ScreenTextMatch[] {
+  const page = result.pages[0]
+  return scaleBlocks(
+    result,
+    (shot.sourceWidth ?? shot.width) / (page?.width || shot.width || 1),
+    (shot.sourceHeight ?? shot.height) / (page?.height || shot.height || 1)
+  )
+}
+
+/**
+ * Rank matches for `query`: exact > prefix > substring, then reading order
+ * (top-to-bottom, left-to-right). Non-matching blocks drop. How sure the OCR is
+ * of a text says nothing about which of two equal texts is meant.
  */
 export function rankMatches(blocks: ScreenTextMatch[], query: string): ScreenTextMatch[] {
   const q = norm(query)
@@ -133,19 +140,26 @@ export function rankMatches(blocks: ScreenTextMatch[], query: string): ScreenTex
   scored.sort(
     (a, b) =>
       b.score - a.score ||
-      (b.block.confidence ?? 0) - (a.block.confidence ?? 0) ||
       a.block.center.y - b.block.center.y ||
       a.block.center.x - b.block.center.x
   )
   return scored.map((s) => s.block)
 }
 
-/** DI core — capture, OCR, map (and rank when a query is given). */
-export async function findScreenTextWith(
+interface ScreenTextRead {
+  providerId: string
+  blocks: ScreenTextMatch[]
+  /** Blocks whose center lies outside the app's frame: readable, not usable. */
+  offFrame: ScreenTextMatch[]
+  capture: FindScreenTextResult["capture"]
+}
+
+/** Capture (or take the revision's frame), OCR, and map every block. */
+async function readScreenText(
   deps: OcrClickDeps,
-  args: FindScreenTextArgs = {}
-): Promise<FindScreenTextResult> {
-  const ctx = args.ctx ?? { surface: "computerUse" as const }
+  args: FindScreenTextArgs,
+  ctx: CallContext
+): Promise<ScreenTextRead> {
   checkCancelled(args.signal)
   let shot: Screenshot
   let frame: Awaited<ReturnType<typeof desktop.zoom>> | undefined
@@ -206,59 +220,56 @@ export async function findScreenTextWith(
     ...(args.signal ? { signal: args.signal } : {}),
   })
   checkCancelled(args.signal)
-  const all = blocksToScreenMatches(result, shot).map((match) => {
-    if (!frame?.surface) return match
-    const surface = frame.surface
-    // Axes can have slightly different scale after aspect-ratio rounding.
-    const sx = surface.pixelWidth / shot.width
-    const sy = surface.pixelHeight / shot.height
-    const center = { x: Math.round(match.center.x * sx), y: Math.round(match.center.y * sy) }
-    if (
-      center.x < 0 ||
-      center.y < 0 ||
-      center.x >= surface.pixelWidth ||
-      center.y >= surface.pixelHeight
-    ) {
-      throw new OcrError("invalid_input", "ocr-click", "OCR match is outside the app frame")
-    }
-    // Match session::pixel_to_global_point exactly, including negative display
-    // origins, ties-away-from-zero rounding and Rust's saturating i32 cast.
-    const desktopCoordinate = (value: number) =>
-      Math.min(
-        2147483647,
-        Math.max(-2147483648, value < 0 ? -Math.round(-value) : Math.round(value))
+  const surface = frame?.surface
+  const page = result.pages[0]
+  const located = surface
+    ? scaleBlocks(
+        result,
+        surface.pixelWidth / (page?.width || shot.width || 1),
+        surface.pixelHeight / (page?.height || shot.height || 1)
       )
-    return {
-      ...match,
-      bbox: {
-        x: Math.round(match.bbox.x * sx),
-        y: Math.round(match.bbox.y * sy),
-        width: Math.round(match.bbox.width * sx),
-        height: Math.round(match.bbox.height * sy),
-      },
-      center,
-      desktopCenter: {
-        x: desktopCoordinate(
-          surface.logicalBounds.x + (center.x * surface.logicalBounds.width) / surface.pixelWidth
-        ),
-        y: desktopCoordinate(
-          surface.logicalBounds.y + (center.y * surface.logicalBounds.height) / surface.pixelHeight
-        ),
-      },
-    }
-  })
-  if (all.length === 0) {
+    : blocksToScreenMatches(result, shot)
+  if (located.length === 0) {
     throw new OcrError(
       "provider_failed",
       "ocr-click",
       "the OCR provider returned no block geometry — pick a provider with bounding boxes (e.g. tesseract / windows-ocr) under Settings → OCR to use find_text/click_text"
     )
   }
-  const matches = args.query ? rankMatches(all, args.query) : all
+  const inFrame = ({ center }: ScreenTextMatch) =>
+    !surface ||
+    (center.x >= 0 &&
+      center.y >= 0 &&
+      center.x < surface.pixelWidth &&
+      center.y < surface.pixelHeight)
+  // The point the host clicks for this pixel (`session::pixel_to_global_point`):
+  // the one under the pixel's centre.
+  const along = (origin: number, length: number, pixel: number, pixels: number) =>
+    origin + Math.floor(((2 * pixel + 1) * length) / (2 * pixels))
   return {
-    ok: true,
     providerId: result.providerId,
-    matches,
+    blocks: located.filter(inFrame).map((match) =>
+      surface
+        ? {
+            ...match,
+            desktopCenter: {
+              x: along(
+                surface.logicalBounds.x,
+                surface.logicalBounds.width,
+                match.center.x,
+                surface.pixelWidth
+              ),
+              y: along(
+                surface.logicalBounds.y,
+                surface.logicalBounds.height,
+                match.center.y,
+                surface.pixelHeight
+              ),
+            },
+          }
+        : match
+    ),
+    offFrame: located.filter((match) => !inFrame(match)),
     capture: {
       width: args.state?.surface.pixelWidth ?? shot.width,
       height: args.state?.surface.pixelHeight ?? shot.height,
@@ -267,69 +278,102 @@ export async function findScreenTextWith(
   }
 }
 
-/** DI core — find the Nth match for `query` and click its center. */
+/** DI core — list the blocks, ranked when a query is given. */
+export async function findScreenTextWith(
+  deps: OcrClickDeps,
+  args: FindScreenTextArgs = {}
+): Promise<FindScreenTextResult> {
+  const read = await readScreenText(deps, args, args.ctx ?? { surface: "computerUse" })
+  return {
+    ok: true,
+    providerId: read.providerId,
+    matches: args.query ? rankMatches(read.blocks, args.query) : read.blocks,
+    capture: read.capture,
+  }
+}
+
+/** Candidates as the caller can tell them apart: by their text and position. */
+function describeMatches(matches: readonly ScreenTextMatch[]): string {
+  const shown = matches
+    .slice(0, 8)
+    .map(({ text, center }) => `${JSON.stringify(text)} at (${center.x}, ${center.y})`)
+  return `${shown.join(", ")}${matches.length > shown.length ? ", …" : ""}`
+}
+
+/** The one block a click may go to. Anything less certain is an error, never a guess. */
+function clickTarget(read: ScreenTextRead, query: string, occurrence?: number): ScreenTextMatch {
+  const invalid = (message: string) => new OcrError("invalid_input", "ocr-click", message)
+  const wanted = JSON.stringify(query)
+  const readsExactly = (match: ScreenTextMatch) => norm(match.text) === norm(query)
+  const ranked = rankMatches(read.blocks, query)
+  const exact = ranked.filter(readsExactly)
+  if (exact.length === 0) {
+    if (read.offFrame.some(readsExactly))
+      throw invalid(`OCR match for ${wanted} is outside the app frame`)
+    throw invalid(
+      ranked.length === 0
+        ? `no on-screen text matched ${wanted}`
+        : `no text block reads exactly ${wanted}. Blocks that contain it: ${describeMatches(ranked)}. ` +
+            "Give the whole text of the block to click, or click a point with perform_action."
+    )
+  }
+  if (occurrence === undefined && exact.length > 1)
+    throw invalid(
+      `${exact.length} blocks read ${wanted}: ${describeMatches(exact)}. ` +
+        "Say which one with occurrence (1-based, in this order)."
+    )
+  const target = exact[(occurrence ?? 1) - 1]
+  if (!target)
+    throw invalid(
+      `there is no match #${occurrence} for ${wanted} (${exact.length} found: ${describeMatches(exact)})`
+    )
+  return target
+}
+
+/** DI core — find the block that reads `query` and click its center. */
 export async function clickScreenTextWith(
   deps: OcrClickDeps,
   args: ClickScreenTextArgs
-): Promise<{ ok: true; clicked: ScreenTextMatch }> {
+): Promise<ClickScreenTextResult> {
   const ctx = args.ctx ?? { surface: "computerUse" as const }
-  const found = await findScreenTextWith(deps, {
-    query: args.query,
-    state: args.state,
-    ctx,
-    languages: args.languages,
-    opts: args.opts,
-    signal: args.signal,
-  })
+  if (!norm(args.query))
+    throw new OcrError("invalid_input", "ocr-click", "click_text requires a non-empty target")
+  if (!deps.performAction)
+    throw new OcrError("invalid_input", "ocr-click", "App OCR requires canonical action delivery")
+  const { state } = args
+  const read = await readScreenText(deps, args, ctx)
   checkCancelled(args.signal)
-  const index = Math.max(1, Math.floor(args.occurrence ?? 1)) - 1
-  const target = found.matches[index]
-  if (!target) {
-    throw new OcrError(
-      "invalid_input",
-      "ocr-click",
-      `no on-screen text ${args.occurrence && args.occurrence > 1 ? `#${args.occurrence} ` : ""}matched ${JSON.stringify(args.query)} (${found.matches.length} match${found.matches.length === 1 ? "" : "es"} found)`
-    )
-  }
+  const target = clickTarget(read, args.query, args.occurrence)
   // Stamp the resolved coordinate into the CallContext so the per-action policy
   // (ADR-0028 / T5 `clickX`/`clickY`) and audit can see where the click landed.
-  if (args.state) {
-    if (!deps.performAction)
-      throw new OcrError("invalid_input", "ocr-click", "App OCR requires canonical action delivery")
-    const state = args.state
-    const result = await deps.performAction(
-      {
-        turnToken: state.turnToken,
-        strategy: "pixel",
+  const result = await deps.performAction(
+    {
+      turnToken: state.turnToken,
+      strategy: "pixel",
+      target: {
+        kind: "pixel",
         target: {
-          kind: "pixel",
-          target: {
-            sessionId: state.sessionId,
-            lineageId: state.lineageId,
-            revision: state.revision,
-            point: target.center,
-            screenshotWidth: state.surface.pixelWidth,
-            screenshotHeight: state.surface.pixelHeight,
-          },
+          sessionId: state.sessionId,
+          lineageId: state.lineageId,
+          revision: state.revision,
+          point: target.center,
+          screenshotWidth: state.surface.pixelWidth,
+          screenshotHeight: state.surface.pixelHeight,
         },
-        action: { kind: "click", button: args.button, count: args.doubleClick ? 2 : 1 },
       },
-      { ...ctx, clickX: target.desktopCenter!.x, clickY: target.desktopCenter!.y }
-    )
-    if (result.status !== "delivered")
-      throw new OcrError("provider_failed", "ocr-click", `App OCR click ${result.status}`)
-  } else {
-    await deps.click(target.center, { ...ctx, clickX: target.center.x, clickY: target.center.y })
-  }
-  return { ok: true, clicked: target }
+      action: { kind: "click", button: args.button, count: args.doubleClick ? 2 : 1 },
+    },
+    { ...ctx, clickX: target.desktopCenter!.x, clickY: target.desktopCenter!.y },
+    args.signal
+  )
+  return { ok: true, clicked: target, outcome: requireSentAction(result) }
 }
 
 const productionDeps = (): OcrClickDeps => ({
   screenshot: (opts, ctx) => desktop.screenshot(opts, ctx),
   extract: extractWithOcrPort,
-  click: (point, ctx) => desktop.click({ kind: "point", x: point.x, y: point.y }, {}, ctx),
   zoom: (state, region, ctx) => desktop.zoom(state, region, ctx),
-  performAction: (request, ctx) => desktop.performAction(request, ctx),
+  performAction: (request, ctx, signal) => desktop.performAction(request, ctx, signal),
 })
 
 function errorMessage(error: unknown): string {
@@ -339,7 +383,6 @@ function errorMessage(error: unknown): string {
 function pipAwareProductionDeps(
   action: "find_text" | "click_text",
   ctx: CallContext,
-  click?: OcrClickDeps["click"],
   sourceActivityId?: number | null
 ): { deps: OcrClickDeps; activityId: number | null } {
   const activityId =
@@ -381,18 +424,17 @@ function pipAwareProductionDeps(
           release()
         }
       },
-      ...(click ? { click } : {}),
     },
   }
 }
 
-/** Production entry: real gated screenshot + keyring-backed OCR + gated click. */
+/** Production entry: real gated frame + keyring-backed OCR. */
 export async function findScreenText(
   args: FindScreenTextArgs = {},
   sourceActivityId?: number | null
 ): Promise<FindScreenTextResult> {
   const ctx = args.ctx ?? { surface: "computerUse" as const }
-  const { deps, activityId } = pipAwareProductionDeps("find_text", ctx, undefined, sourceActivityId)
+  const { deps, activityId } = pipAwareProductionDeps("find_text", ctx, sourceActivityId)
   try {
     const result = await findScreenTextWith(deps, { ...args, ctx })
     publishComputerUseActivity(ctx.sessionKey, "find_text", { ok: true }, activityId)
@@ -411,20 +453,9 @@ export async function findScreenText(
 export async function clickScreenText(
   args: ClickScreenTextArgs,
   sourceActivityId?: number | null
-): Promise<{ ok: true; clicked: ScreenTextMatch }> {
+): Promise<ClickScreenTextResult> {
   const ctx = args.ctx ?? { surface: "computerUse" as const }
-  const { deps, activityId } = pipAwareProductionDeps(
-    "click_text",
-    ctx,
-    // Honor per-call button/double via desktop.click opts.
-    (point, callCtx) =>
-      desktop.click(
-        { kind: "point", x: point.x, y: point.y },
-        { button: args.button, double: args.doubleClick },
-        callCtx
-      ),
-    sourceActivityId
-  )
+  const { deps, activityId } = pipAwareProductionDeps("click_text", ctx, sourceActivityId)
   try {
     const result = await clickScreenTextWith(deps, { ...args, ctx })
     publishComputerUseActivity(ctx.sessionKey, "click_text", { ok: true }, activityId)

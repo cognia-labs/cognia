@@ -322,15 +322,19 @@ try {
     fixtures.some((fixture) => fixture.child.pid === app.processId)
   )
   assert.equal(owned.length, 2)
-  const settings = structuredClone(previous)
-  settings.enabled = true
-  settings.perSurface.workflow = {
-    tier: "whitelist",
-    whitelist: { processNames: owned.map((app) => app.displayName), windowTitlePatterns: [] },
-  }
-  settings.screenshotDedup = false
-  settings.alwaysHidePictureInPicture = true
-  await invoke("automation_settings_set", { settings })
+  await invoke("automation_settings_set", {
+    patch: {
+      perSurface: {
+        workflow: {
+          tier: "whitelist",
+          whitelist: { processNames: owned.map((app) => app.displayName), windowTitlePatterns: [] },
+        },
+      },
+      screenshotDedup: false,
+      alwaysHidePictureInPicture: true,
+    },
+  })
+  await invoke("automation_set_enabled", { enabled: true })
   const screens = (await read(a)).screens
   assert.ok(screens.length >= 2, "two online physical displays required")
   result.screens = screens
@@ -508,7 +512,16 @@ try {
 } finally {
   try {
     if (previous) {
-      await invoke("automation_settings_set", { settings: previous })
+      const { enabled, ...policy } = previous
+      const { workflow } = previous.perSurface
+      await invoke("automation_settings_set", {
+        // `null` takes the list away again if there was none before.
+        patch: {
+          ...policy,
+          perSurface: { ...policy.perSurface, workflow: { whitelist: null, ...workflow } },
+        },
+      })
+      await invoke("automation_set_enabled", { enabled })
       assert.deepEqual(await invoke("automation_settings_get"), previous)
       assert.equal(await invoke("automation_kill_switch_engaged"), killed)
       result.restored = true

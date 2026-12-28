@@ -108,23 +108,11 @@
       "platforms": ["desktop"],
       "methods": [
         "automation.capabilities",
-        "automation.click",
         "automation.cursorPosition",
-        "automation.drag",
-        "automation.find",
         "automation.getFocus",
-        "automation.holdKey",
-        "automation.keys",
-        "automation.launchApp",
-        "automation.mouseButton",
-        "automation.mouseMove",
-        "automation.paste",
         "automation.pickAtPoint",
         "automation.readTree",
-        "automation.screenshot",
-        "automation.scroll",
-        "automation.type",
-        "automation.windowOp"
+        "automation.screenshot"
       ]
     },
     {

@@ -18,7 +18,7 @@ Contract `1.7.0`; protocol `2.0.0`. The public author surface is `ctx.*`. Runtim
 | `ctx.ai` | 7 | `ai:chat`, `ai:embed` | frontend, hybrid, python | sensitive |
 | `ctx.artifact` | 12 | `artifact:write`, `artifact:read` | frontend, hybrid | internal |
 | `ctx.auth` | 10 | `auth:provide`, `network:fetch`, `auth:consume` | frontend, hybrid | secret |
-| `ctx.automation` | 27 | `automation:read`, `automation:screenshot`, `automation:click`, `automation:pointer`, `automation:type`, `automation:window` | frontend, hybrid | internal |
+| `ctx.automation` | 15 | `automation:read`, `automation:screenshot`, `automation:click`, `automation:type`, `automation:pointer`, `automation:window` | frontend, hybrid | internal |
 | `ctx.backup` | 7 | `backup:destination`, `backup:read`, `backup:write` | frontend, hybrid | internal |
 | `ctx.bots` | 22 | `agent:control` | frontend, hybrid, python | sensitive |
 | `ctx.browser` | 9 | `agent:control`, `session:read` | frontend, hybrid | sensitive |
@@ -243,30 +243,18 @@ Canonical error-code taxonomy raised by adapter runtimes (CLI tools, OpenAPI int
 | --- | --- | --- | --- | --- |
 | `automation.capabilities` | `automation:read` | medium | Yes | frontend, hybrid |
 | `automation.captureDisplay` | `automation:screenshot` | medium | No | frontend, hybrid |
-| `automation.click` | `automation:click` | high | No | frontend, hybrid |
 | `automation.clickText` | `automation:read`, `automation:screenshot`, `automation:click` | high | No | frontend, hybrid |
 | `automation.cursorPosition` | `automation:read` | high | Yes | frontend, hybrid |
-| `automation.drag` | `automation:pointer` | high | No | frontend, hybrid |
-| `automation.find` | `automation:read` | medium | Yes | frontend, hybrid |
 | `automation.findText` | `automation:read`, `automation:screenshot` | medium | Yes | frontend, hybrid |
 | `automation.expandElement` | `automation:read` | medium | Yes | frontend, hybrid |
 | `automation.getAppState` | `automation:read`, `automation:screenshot` | medium | No | frontend, hybrid |
 | `automation.getFocus` | `automation:read` | high | Yes | frontend, hybrid |
-| `automation.holdKey` | `automation:type` | high | No | frontend, hybrid |
-| `automation.keys` | `automation:type` | high | Yes | frontend, hybrid |
-| `automation.launchApp` | `automation:window` | medium | No | frontend, hybrid |
 | `automation.listApps` | `automation:read` | medium | Yes | frontend, hybrid |
-| `automation.mouseButton` | `automation:click` | medium | No | frontend, hybrid |
-| `automation.mouseMove` | `automation:pointer` | high | No | frontend, hybrid |
-| `automation.paste` | `automation:type` | medium | No | frontend, hybrid |
 | `automation.performAction` | `automation:click`, `automation:type`, `automation:pointer`, `automation:window` | high | No | frontend, hybrid |
 | `automation.pickAtPoint` | `automation:read` | medium | No | frontend, hybrid |
 | `automation.queryElements` | `automation:read` | medium | Yes | frontend, hybrid |
 | `automation.readTree` | `automation:read` | medium | Yes | frontend, hybrid |
 | `automation.screenshot` | `automation:screenshot` | medium | No | frontend, hybrid |
-| `automation.scroll` | `automation:pointer` | high | No | frontend, hybrid |
-| `automation.type` | `automation:type` | high | No | frontend, hybrid |
-| `automation.windowOp` | `automation:window` | high | No | frontend, hybrid |
 | `automation.zoom` | `automation:read`, `automation:screenshot` | medium | Yes | frontend, hybrid |
 
 ## `ctx.backup`

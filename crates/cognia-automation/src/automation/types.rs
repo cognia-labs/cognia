@@ -27,13 +27,18 @@ pub struct Capabilities {
     pub has_input_sim: bool,
     pub has_screenshot: bool,
     pub has_events: bool,
-    /// The back-end exposes a cross-platform accessibility tree
-    /// (`read_tree` / `find`) independent of Windows UIA. True for the remote
-    /// cua sandbox backend (`get_accessibility_tree`); false for the
-    /// input-only local enigo back-ends. `#[serde(default)]` keeps older
-    /// persisted/round-tripped payloads deserializing.
+    /// The back-end exposes a cross-platform accessibility tree independent of
+    /// Windows UIA. `#[serde(default)]` keeps older persisted/round-tripped
+    /// payloads deserializing.
     #[serde(default)]
     pub has_a11y_tree: bool,
+    /// The application and title of a window can be read. Without it the user
+    /// cannot be told which window a request is about.
+    #[serde(default)]
+    pub has_window_info: bool,
+    /// Only on Linux, where it decides what can be read at all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linux_session: Option<LinuxSession>,
     /// Monitors visible to the capture backend. Empty when the backend
     /// can't enumerate (stub / remote). `#[serde(default)]` keeps older
     /// persisted/round-tripped payloads deserializing.
@@ -41,6 +46,17 @@ pub struct Capabilities {
     pub monitors: Vec<MonitorInfo>,
     #[serde(default)]
     pub operations: OperationCapabilities,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LinuxSession {
+    X11,
+    /// Wayland with an X server for the applications that still need one.
+    Xwayland,
+    Wayland,
+    /// No display server at all.
+    Headless,
 }
 
 /// Operation-specific support; coarse tree/input flags do not imply these.
@@ -229,19 +245,8 @@ pub enum ClickTarget {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ClickOpts {
-    /// Internal canonical delivery must not synthesize inside a semantic call.
-    #[serde(skip)]
-    pub native_only: bool,
     pub button: Option<MouseButton>,
     pub double: Option<bool>,
-    pub modifier: Option<KeyChord>,
-    /// When `Some(true)` or `None` (default) and `target` is an
-    /// `Element { .. }`, the backend tries the appropriate UIA pattern
-    /// (Invoke → Toggle → SelectionItem) before falling back to a coordinate
-    /// click at the element's bounding-rect center. Set to `Some(false)` to
-    /// force coordinate input — useful for games / custom-drawn surfaces UIA
-    /// can't see.
-    pub use_native: Option<bool>,
     /// Number of consecutive clicks (1 = single, 2 = double, 3 = triple).
     /// When unset, falls back to `double` (true → 2, false/None → 1).
     /// Backends repeat the click using the OS double-click cadence so
@@ -327,34 +332,6 @@ pub struct TypeOpts {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct KeyChord(pub String);
 
-/// Discriminated union of UIA-style patterns. The `args` payload is pattern-
-/// specific; see each pattern's docs for the expected shape.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub enum PatternKind {
-    Invoke,
-    Toggle,
-    SelectionItem,
-    Value,
-    Text,
-    RangeValue,
-    Window,
-    Transform,
-    ExpandCollapse,
-    ScrollItem,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
-pub enum WindowOp {
-    Focus,
-    Close,
-    Minimize,
-    Maximize,
-    Restore,
-    Resize { rect: Rect },
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct EventFilter {
@@ -417,116 +394,12 @@ pub enum AutomationError {
 
 pub type Result<T> = std::result::Result<T, AutomationError>;
 
-// =============================================================================
-// Bash / text-editor payloads (canonical home)
-//
-// These moved down from `plugins/computer-use/rust/src/types.rs` so the
-// canonical `Action` below can fold the `bash_20250124` and
-// `text_editor_20250728` tools into the same enum the dispatcher matches on.
-// The plugin re-exports them, so its `use super::types::*` keeps compiling.
-// =============================================================================
-
-/// Input for the `bash_20250124` tool. Field names already match the wire
-/// shape Anthropic emits (`command` / `timeout` / `restart`).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct BashAction {
-    pub command: String,
-    #[serde(default)]
-    pub timeout: Option<u64>,
-    #[serde(default)]
-    pub restart: bool,
-}
-
-/// ADR-0028 — confinement config carried on a Computer Use `CallContext` when
-/// the session has the sandbox enabled. When present, the native
-/// `bash_20250124` / `text_editor_20250728` tools run through the OS sandbox
-/// (`crate::sandbox::run_confined`) / a path-confinement guard instead of
-/// unsandboxed. An absent value keeps today's behaviour. Populated by the
-/// renderer (computer-use plugin) from the session's sandbox settings.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct SandboxConfine {
-    /// Writable roots for the confined shell. Empty → defaults to the user's
-    /// home directory (the sandbox re-denies credential / VCS paths under it).
-    #[serde(default)]
-    pub writable: Vec<String>,
-    /// Extra read-only roots beyond the standard system paths.
-    #[serde(default)]
-    pub readable: Vec<String>,
-    /// `"off"` (default) | `"on"` | `"allowlist"`.
-    #[serde(default)]
-    pub network: Option<String>,
-    /// Hosts allowed when `network` is `"allowlist"`.
-    #[serde(default)]
-    pub network_hosts: Vec<String>,
-}
-
-/// Field names stay snake_case (`exit_code` / `duration_ms`) to preserve the
-/// exact wire shape the model + sidecar already consume — do not camelCase.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct BashResult {
-    pub stdout: String,
-    pub stderr: String,
-    pub exit_code: i32,
-    pub duration_ms: u64,
-}
-
-/// Input for the `text_editor_20250728` tool. Retains Anthropic's
-/// `action`-tagged snake_case wire shape; nesting it inside the canonical
-/// `Action::TextEditor` variant yields `{ "kind": "textEditor", "action":
-/// "view", .. }` which deserializes cleanly (serde flattens the newtype
-/// content of an internally-tagged enum).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-#[serde(tag = "action")]
-pub enum TextEditorAction {
-    View {
-        path: String,
-    },
-    Create {
-        path: String,
-        file_text: String,
-    },
-    StrReplace {
-        path: String,
-        old_str: String,
-        new_str: String,
-    },
-    Insert {
-        path: String,
-        insert_line: usize,
-        new_str: String,
-    },
-    UndoEdit {
-        path: String,
-    },
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TextEditorResult {
-    pub ok: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub content: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-}
-
-// =============================================================================
-// Canonical Action
-//
-// The single internal representation used by workflow, plugin, and native
-// callers. Model-facing Computer Use actions now use the revision-bound
-// envelope in `session.rs` and are converted here only inside the core.
-//
-// The unified dispatcher matches on this enum exactly once. Payloads reuse the
-// existing structs above — no duplicate shapes.
-// =============================================================================
-
+/// One operation on a Host-managed desktop (ADR-0233 A5). Local desktops and
+/// Docker sandboxes take their input through the revision-bound envelope in
+/// `session.rs` instead.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Action {
-    // --- screenshot / pointer / keyboard (computer-tool family) ---
     Screenshot {
         #[serde(default)]
         opts: ScreenshotOpts,
@@ -570,135 +443,23 @@ pub enum Action {
         duration_ms: u32,
     },
     CursorPosition,
-    // --- accessibility tree / element / window ---
     Capabilities,
-    GetFocus,
     ReadTree {
         #[serde(default)]
         root: Option<ElementRef>,
         #[serde(default)]
         opts: TreeOpts,
     },
-    Find {
-        locator: Locator,
-    },
-    InvokePattern {
-        target: ElementRef,
-        pattern: PatternKind,
-        #[serde(default)]
-        args: serde_json::Value,
-    },
-    WindowOp {
-        target: ElementRef,
-        op: WindowOp,
-    },
-    PickAtPoint {
-        point: Point,
-    },
-    PickSessionStart,
-    PickSessionCancel,
-    // --- other native tools ---
-    Bash(BashAction),
-    TextEditor(TextEditorAction),
 }
 
-impl Action {
-    /// Stable command string used for permission gating + audit rows. Matches
-    /// the legacy per-command strings so audit history stays consistent.
-    pub fn command(&self) -> &'static str {
-        match self {
-            Action::Screenshot { .. } => "screenshot",
-            Action::Click { .. } => "click",
-            Action::MouseMove { .. } => "mouse_move",
-            Action::Drag { .. } => "drag",
-            Action::MouseButton { .. } => "mouse_button",
-            Action::Scroll { .. } => "scroll",
-            Action::Type { .. } => "type",
-            Action::Keys { .. } => "keys",
-            Action::HoldKey { .. } => "hold_key",
-            Action::Wait { .. } => "wait",
-            Action::CursorPosition => "cursor_position",
-            Action::Capabilities => "capabilities",
-            Action::GetFocus => "get_focus",
-            Action::ReadTree { .. } => "read_tree",
-            Action::Find { .. } => "find",
-            Action::InvokePattern { .. } => "invoke_pattern",
-            Action::WindowOp { .. } => "window_op",
-            Action::PickAtPoint { .. } => "pick_at_point",
-            Action::PickSessionStart => "pick_session_start",
-            Action::PickSessionCancel => "pick_session_cancel",
-            Action::Bash(_) => "bash",
-            Action::TextEditor(_) => "text_editor",
-        }
-    }
-
-    /// Human-readable detail for the consent overlay — the actual shell command
-    /// for `bash`, a `<verb> <path>` summary for `text_editor`. `None` for
-    /// actions whose verb already says everything. Truncated so a huge command
-    /// can't bloat the IPC payload / overlay.
-    pub fn consent_detail(&self) -> Option<String> {
-        const MAX: usize = 2000;
-        let truncate = |s: &str| -> String {
-            if s.chars().count() > MAX {
-                let head: String = s.chars().take(MAX).collect();
-                format!("{head}… (truncated)")
-            } else {
-                s.to_string()
-            }
-        };
-        match self {
-            Action::Bash(b) if b.restart => Some("restart".to_string()),
-            Action::Bash(b) => Some(truncate(&b.command)),
-            Action::TextEditor(te) => Some(match te {
-                TextEditorAction::View { path } => format!("view {path}"),
-                TextEditorAction::Create { path, .. } => format!("create {path}"),
-                TextEditorAction::StrReplace { path, .. } => format!("str_replace {path}"),
-                TextEditorAction::Insert { path, .. } => format!("insert {path}"),
-                TextEditorAction::UndoEdit { path } => format!("undo_edit {path}"),
-            }),
-            _ => None,
-        }
-    }
-
-    /// The target coordinate of a pointer action, if any. The dispatcher uses
-    /// this to stamp `clickX`/`clickY` on policy facts without the renderer
-    /// having to pass them separately.
-    pub fn point(&self) -> Option<Point> {
-        match self {
-            Action::MouseMove { point } | Action::PickAtPoint { point } => Some(*point),
-            Action::Click {
-                target: ClickTarget::Point { x, y },
-                ..
-            } => Some(Point { x: *x, y: *y }),
-            Action::Scroll {
-                target: ScrollTarget::Point { x, y },
-                ..
-            } => Some(Point { x: *x, y: *y }),
-            Action::Drag { from, .. } => Some(*from),
-            _ => None,
-        }
-    }
-}
-
-/// Canonical output union. Each edge adapter projects this back into its own
-/// wire result (`ComputerResult` / `BashResult` / `TextEditorResult` / the
-/// `desktop.*` typed returns).
+/// What a managed desktop answers to an [`Action`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum ActionOutput {
     Void,
     Screenshot(Screenshot),
     Cursor(Point),
-    Capabilities(Capabilities),
-    Element(ElementInfo),
     Tree(Vec<ElementInfo>),
-    Found {
-        #[serde(default)]
-        element_ref: Option<ElementRef>,
-    },
-    Pattern(serde_json::Value),
-    Bash(BashResult),
-    TextEditor(TextEditorResult),
 }
 
 #[cfg(test)]
@@ -788,6 +549,8 @@ mod tests {
             has_screenshot: true,
             has_events: true,
             has_a11y_tree: true,
+            has_window_info: true,
+            linux_session: None,
             monitors: vec![MonitorInfo {
                 id: "1".into(),
                 name: "Primary".into(),
@@ -851,22 +614,6 @@ mod tests {
         let scroll: ScrollTarget = serde_json::from_value(legacy).unwrap();
         assert_eq!(serde_json::to_value(click).unwrap(), wire);
         assert_eq!(serde_json::to_value(scroll).unwrap(), wire);
-    }
-
-    #[test]
-    fn window_op_tagged_union() {
-        let op = WindowOp::Resize {
-            rect: Rect {
-                x: 0,
-                y: 0,
-                width: 100,
-                height: 200,
-            },
-        };
-        let json = serde_json::to_string(&op).unwrap();
-        assert!(json.contains("\"kind\":\"resize\""));
-        let back: WindowOp = serde_json::from_str(&json).unwrap();
-        matches!(back, WindowOp::Resize { .. });
     }
 
     #[test]
@@ -953,17 +700,6 @@ mod tests {
     }
 
     #[test]
-    fn click_opts_use_native_default_omitted() {
-        let opts = ClickOpts::default();
-        let json = serde_json::to_string(&opts).unwrap();
-        // Default is None; serde writes null but the field is still present.
-        // What matters is that deserialization of a json without the field works.
-        let _back: ClickOpts = serde_json::from_str("{}").unwrap();
-        assert!(opts.use_native.is_none());
-        let _ = json;
-    }
-
-    #[test]
     fn click_opts_count_roundtrips() {
         let opts = ClickOpts {
             count: Some(3),
@@ -977,25 +713,6 @@ mod tests {
         // Missing field deserializes to None for backward compatibility.
         let legacy: ClickOpts = serde_json::from_str(r#"{"button":"left"}"#).unwrap();
         assert!(legacy.count.is_none());
-    }
-
-    #[test]
-    fn pattern_kind_roundtrips() {
-        for k in [
-            PatternKind::Invoke,
-            PatternKind::Toggle,
-            PatternKind::SelectionItem,
-            PatternKind::Value,
-            PatternKind::Text,
-            PatternKind::RangeValue,
-            PatternKind::Window,
-            PatternKind::Transform,
-            PatternKind::ExpandCollapse,
-            PatternKind::ScrollItem,
-        ] {
-            let v = roundtrip(&k);
-            assert_eq!(v, k);
-        }
     }
 
     #[test]
@@ -1031,102 +748,10 @@ mod tests {
     }
 
     #[test]
-    fn action_bash_newtype_flattens_under_kind_tag() {
-        let a = Action::Bash(BashAction {
-            command: "echo hi".into(),
-            timeout: Some(5000),
-            restart: false,
-        });
-        let json = serde_json::to_string(&a).unwrap();
-        assert!(json.contains("\"kind\":\"bash\""));
-        assert!(json.contains("\"command\":\"echo hi\""));
-        let back: Action = serde_json::from_str(&json).unwrap();
-        match back {
-            Action::Bash(b) => {
-                assert_eq!(b.command, "echo hi");
-                assert_eq!(b.timeout, Some(5000));
-                assert!(!b.restart);
-            }
-            _ => panic!("wrong variant"),
-        }
-    }
-
-    #[test]
-    fn action_text_editor_double_tag_roundtrips() {
-        let a = Action::TextEditor(TextEditorAction::StrReplace {
-            path: "/tmp/a.txt".into(),
-            old_str: "x".into(),
-            new_str: "y".into(),
-        });
-        let json = serde_json::to_string(&a).unwrap();
-        assert!(json.contains("\"kind\":\"textEditor\""));
-        assert!(json.contains("\"action\":\"str_replace\""));
-        let back: Action = serde_json::from_str(&json).unwrap();
-        assert!(matches!(
-            back,
-            Action::TextEditor(TextEditorAction::StrReplace { .. })
-        ));
-    }
-
-    #[test]
-    fn action_command_strings_match_legacy() {
-        assert_eq!(
-            Action::Click {
-                target: ClickTarget::Point { x: 0, y: 0 },
-                opts: ClickOpts::default(),
-            }
-            .command(),
-            "click"
-        );
-        assert_eq!(
-            Action::Bash(BashAction {
-                command: "x".into(),
-                timeout: None,
-                restart: false,
-            })
-            .command(),
-            "bash"
-        );
-        assert_eq!(Action::CursorPosition.command(), "cursor_position");
-        assert_eq!(Action::GetFocus.command(), "get_focus");
-    }
-
-    #[test]
-    fn action_point_derivation() {
-        let click = Action::Click {
-            target: ClickTarget::Point { x: 7, y: 9 },
-            opts: ClickOpts::default(),
-        };
-        assert_eq!(click.point(), Some(Point { x: 7, y: 9 }));
-        // Element-targeted clicks have no coordinate.
-        let elt_click = Action::Click {
-            target: ClickTarget::Element {
-                element_ref: ElementRef("ff".into()),
-            },
-            opts: ClickOpts::default(),
-        };
-        assert_eq!(elt_click.point(), None);
-        assert_eq!(
-            Action::Screenshot {
-                opts: ScreenshotOpts::default()
-            }
-            .point(),
-            None
-        );
-    }
-
-    #[test]
     fn action_output_variants_roundtrip() {
         let out = ActionOutput::Cursor(Point { x: 1, y: 2 });
         let json = serde_json::to_string(&out).unwrap();
         assert!(json.contains("\"kind\":\"cursor\""));
-        let _back: ActionOutput = serde_json::from_str(&json).unwrap();
-
-        let found = ActionOutput::Found {
-            element_ref: Some(ElementRef("abc".into())),
-        };
-        let json = serde_json::to_string(&found).unwrap();
-        assert!(json.contains("\"kind\":\"found\""));
         let _back: ActionOutput = serde_json::from_str(&json).unwrap();
     }
 }

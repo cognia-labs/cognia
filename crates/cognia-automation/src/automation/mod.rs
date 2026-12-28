@@ -42,7 +42,6 @@ pub mod selection;
 pub mod selection_events;
 pub mod session;
 pub mod session_engine;
-pub mod tool_exec;
 pub mod types;
 pub mod virtual_display;
 pub(crate) mod wait;

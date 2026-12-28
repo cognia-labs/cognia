@@ -161,7 +161,7 @@ export default definition
 
 ## 按角色过滤 —— `allowedToolIds`
 
-`Character.computerUseSettings.allowedToolIds` 在发送时过滤注册表。角色编辑器（Settings → Characters → Edit）从 `listNativeAnthropicToolEntries()` 渲染一组复选框，用户像勾选内置 `computer` / `bash` / `text_editor` 一样勾选你的工具。插件无需额外工作 —— 注册表过滤器会做正确的事。
+`Character.computerUseSettings.allowedToolIds` 在发送时过滤注册表。角色编辑器（Settings → Characters → Edit）从 `listNativeAnthropicToolEntries()` 渲染一组复选框，用户像勾选内置 `computer` / `bash` / `text_editor` 一样勾选你的工具。未设置列表表示允许全部已注册的工具，空列表表示一个都不允许。插件无需额外工作 —— 注册表过滤器会做正确的事。
 
 操作员希望工具也走渲染器的浮层 consent 时，会把 `Character.computerUseSettings.requireConsent: true` 打开 —— 这会给本轮所有工具定义打上 `forceTier: "perCall"`，你的 Tauri 命令收到 `ctx.forceTier === "perCall"`。
 

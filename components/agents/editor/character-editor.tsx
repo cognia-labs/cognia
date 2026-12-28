@@ -68,6 +68,7 @@ import {
 } from "@/components/settings/character/twin-binding-section"
 import { AdvancedOverridesSection } from "@/components/settings/character/advanced-overrides-section"
 import { AgentRuntimeField } from "@/components/agents/editor/agent-runtime-field"
+import { ScreenOffModeField } from "@/components/agents/editor/screen-off-mode-field"
 import { resolveCharacterVoice } from "@/lib/plugin/character-pack/character-voice"
 import { buildVoiceProfile } from "@/lib/plugin/character-pack/editor-projection"
 import { PERMISSION_MODE_VALUES } from "@/lib/ai/agent/execution/permissions/mode-options"
@@ -1299,8 +1300,8 @@ async function settleManagedCharacterTargets(
 //    `session-grant` remembers the operator's first decision for the
 //    session; `always-ask` keeps both gates prompting independently.
 //  - `allowedToolIds` — narrows which registered native tools the
-//    character actually exposes. Empty set = "all", matching the
-//    fast-path in `applyComputerUseTools`.
+//    character actually exposes. Unset = "all", also those registered
+//    later; an empty list = "none", as `applyComputerUseTools` reads it.
 interface ComputerUseSubSettingsProps {
   value: Character["computerUseSettings"]
   onChange: (next: Character["computerUseSettings"]) => void
@@ -1311,7 +1312,7 @@ function ComputerUseSubSettings({ value, onChange }: ComputerUseSubSettingsProps
   const v = value ?? {}
   const requireConsent = Boolean(v.requireConsent)
   const consentMode = v.chatConsentMode ?? "always-ask"
-  const allowed = v.allowedToolIds ?? []
+  const allowed = v.allowedToolIds
 
   // Read the live registry once on mount. The registry doesn't change
   // at runtime within a single render pass, so a useState seed is fine
@@ -1329,14 +1330,13 @@ function ComputerUseSubSettings({ value, onChange }: ComputerUseSubSettingsProps
   }
 
   function toggleTool(id: string, on: boolean): void {
-    const next = new Set(allowed)
+    const next = new Set(allowed ?? registeredTools.map((tool) => tool.id))
     if (on) next.add(id)
     else next.delete(id)
-    // Treat "empty set" as "all" by storing `undefined` rather than
-    // `[]` — the runtime fast-path in `applyComputerUseTools` reads
-    // `undefined` as "no filter" and we keep the stored shape minimal.
-    update({ allowedToolIds: next.size === 0 ? undefined : Array.from(next) })
+    const all = registeredTools.every((tool) => next.has(tool.id))
+    update({ allowedToolIds: all ? undefined : Array.from(next) })
   }
+  const chosen = registeredTools.filter((tool) => allowed?.includes(tool.id) ?? true).length
 
   return (
     <Surface className="space-y-3 rounded-md border border-transparent bg-muted/40 p-3 pl-4">
@@ -1352,17 +1352,10 @@ function ComputerUseSubSettings({ value, onChange }: ComputerUseSubSettingsProps
         />
       </div>
 
-      <div className="flex items-center justify-between gap-3">
-        <div className="space-y-0.5">
-          <Label className="cursor-pointer text-xs">{t("screenOffMode.label")}</Label>
-          <p className="text-[10px] text-muted-foreground">{t("screenOffMode.description")}</p>
-        </div>
-        <Switch
-          checked={Boolean(v.screenOffMode)}
-          onCheckedChange={(b) => update({ screenOffMode: b })}
-          aria-label={t("screenOffMode.label")}
-        />
-      </div>
+      <ScreenOffModeField
+        checked={Boolean(v.screenOffMode)}
+        onChange={(b) => update({ screenOffMode: b })}
+      />
 
       <div className="space-y-1">
         <Label className="text-xs">{t("chatConsentMode.label")}</Label>
@@ -1390,7 +1383,7 @@ function ComputerUseSubSettings({ value, onChange }: ComputerUseSubSettingsProps
         ) : (
           <div className="flex flex-wrap gap-2 pt-1">
             {registeredTools.map((tool) => {
-              const checked = allowed.length === 0 || allowed.includes(tool.id)
+              const checked = allowed?.includes(tool.id) ?? true
               return (
                 <label
                   key={tool.id}
@@ -1407,6 +1400,13 @@ function ComputerUseSubSettings({ value, onChange }: ComputerUseSubSettingsProps
                 </label>
               )
             })}
+            <p role="status" className="w-full text-[10px] text-muted-foreground">
+              {allowed === undefined
+                ? t("allowedToolIds.all")
+                : chosen === 0
+                  ? t("allowedToolIds.none")
+                  : t("allowedToolIds.some", { chosen, total: registeredTools.length })}
+            </p>
           </div>
         )}
       </div>

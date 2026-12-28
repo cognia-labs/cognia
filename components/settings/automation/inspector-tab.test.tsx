@@ -176,7 +176,6 @@ describe("InspectorTab canonical app sessions", () => {
       monitors: [],
       operations: {
         appSessions: false,
-        windowOp: false,
         elementClick: false,
         elementScroll: false,
         invokePatterns: [],
@@ -198,7 +197,7 @@ describe("InspectorTab canonical app sessions", () => {
     expect(mockedDesktop.getAppState).toHaveBeenCalledWith(
       "settings:automation-inspector",
       { kind: "bundleId", bundleId: "com.apple.TextEdit" },
-      { projection: "inspector", maxNodes: 25_000 },
+      { projection: "inspector", maxNodes: 25_000, processId: 42 },
       expect.objectContaining({
         surface: "workflow",
         sessionKey: "settings:automation-inspector",
@@ -209,6 +208,136 @@ describe("InspectorTab canonical app sessions", () => {
       "src",
       "data:image/png;base64,AA=="
     )
+  })
+
+  describe("with two running instances of one application", () => {
+    const first = { ...app, processId: 100 }
+    const second = { ...app, processId: 200 }
+    const captured = (instance: typeof app, name: string): UiStateRevision => ({
+      ...state(),
+      app: instance,
+      tree: {
+        nodes: [{ ...node, element: { ...node.element, name } }],
+        totalNodes: 1,
+        truncated: false,
+      },
+    })
+
+    async function choose(user: ReturnType<typeof userEvent.setup>, pid: number) {
+      await user.click(await screen.findByRole("combobox", { name: /application/i }))
+      await user.click(await screen.findByRole("option", { name: new RegExp(`PID ${pid}`) }))
+    }
+
+    beforeEach(() => {
+      mockedDesktop.listApps.mockResolvedValue([first, second])
+    })
+
+    it("captures the one that was chosen", async () => {
+      mockedDesktop.getAppState.mockResolvedValue(captured(second, "Second window"))
+      mount()
+      const user = userEvent.setup()
+      await choose(user, 200)
+      await user.click(screen.getByRole("button", { name: /capture state/i }))
+      expect(await screen.findByText("Second window")).toBeInTheDocument()
+      expect(mockedDesktop.getAppState.mock.calls[0][2]).toMatchObject({ processId: 200 })
+    })
+
+    it("does not show another instance in its place", async () => {
+      mockedDesktop.getAppState.mockResolvedValue(captured(first, "First window"))
+      mount()
+      const user = userEvent.setup()
+      await choose(user, 200)
+      await user.click(screen.getByRole("button", { name: /capture state/i }))
+      await waitFor(() => expect(toastError).toHaveBeenCalledTimes(1))
+      expect(screen.queryByText("First window")).toBeNull()
+    })
+
+    it("ignores the answer for the one that is no longer chosen", async () => {
+      const answers: Array<(value: UiStateRevision) => void> = []
+      mockedDesktop.getAppState.mockImplementation(
+        () => new Promise<UiStateRevision>((resolve) => answers.push(resolve))
+      )
+      mount()
+      const user = userEvent.setup()
+      const capture = () => screen.getByRole("button", { name: /capture state|capturing/i })
+      await choose(user, 100)
+      await user.click(capture())
+      await choose(user, 200)
+      // Choosing another instance gives the button back at once.
+      expect(capture()).toBeEnabled()
+      await user.click(capture())
+      await act(async () => answers[0](captured(first, "First window")))
+      expect(screen.queryByText("First window")).toBeNull()
+      expect(capture()).toBeDisabled()
+      await act(async () => answers[1](captured(second, "Second window")))
+      expect(screen.getByText("Second window")).toBeInTheDocument()
+      expect(capture()).toBeEnabled()
+    })
+  })
+
+  it("does not list the children of one element under another", async () => {
+    const other: UiTreeNode = {
+      ...node,
+      handle: { ...node.handle, index: 1, fingerprint: "button:close" },
+      element: { ...node.element, name: "Close", automationId: "close" },
+    }
+    const child: UiTreeNode = {
+      ...node,
+      handle: { ...node.handle, index: 2, fingerprint: "text:child" },
+      parentIndex: 0,
+      element: { ...node.element, name: "Child of Save", automationId: "child" },
+    }
+    mockedDesktop.getAppState.mockResolvedValue({
+      ...state(),
+      tree: { nodes: [node, other], totalNodes: 3, truncated: false },
+    })
+    let answer: (value: {
+      nodes: UiTreeNode[]
+      continuationToken: string | null
+    }) => void = () => {}
+    mockedDesktop.expandElement.mockImplementation(
+      () => new Promise((resolve) => (answer = resolve))
+    )
+    mount()
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole("button", { name: /capture state/i }))
+    await user.click(await screen.findByRole("button", { name: /#0.*Save/ }))
+    await user.click(screen.getByRole("button", { name: /expand children/i }))
+    await user.click(screen.getByRole("button", { name: /#1.*Close/ }))
+    await act(async () => answer({ nodes: [child], continuationToken: "more" }))
+    expect(screen.queryByText("Child of Save")).toBeNull()
+    expect(screen.getByRole("button", { name: /expand children/i })).toBeEnabled()
+  })
+
+  it("says why a tree is incomplete, and when the missing part has no count", async () => {
+    mockedDesktop.getAppState.mockResolvedValue({
+      ...state(),
+      truncation: [
+        { reason: "nodeBudget", materializedNodes: 1, omittedNodes: 7 },
+        { reason: "timeBudget", materializedNodes: 1, omittedNodes: 0, omittedUnknown: true },
+        { reason: "somethingNew", materializedNodes: 1, omittedNodes: 0, omittedUnknown: true },
+      ],
+    })
+    mount()
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole("button", { name: /capture state/i }))
+    expect(await screen.findByText(/7 more were read but left out/i)).toBeInTheDocument()
+    expect(screen.getByText(/ran out of time.*unknown/i)).toBeInTheDocument()
+    expect(screen.getByText(/incomplete \(somethingNew\)/i)).toBeInTheDocument()
+  })
+
+  it("does not call two captures without a comparison the first one", async () => {
+    mockedDesktop.getAppState
+      .mockResolvedValueOnce(state(1))
+      .mockResolvedValueOnce({ ...state(2), diff: null })
+    mount()
+    const user = userEvent.setup()
+    const capture = await screen.findByRole("button", { name: /capture state/i })
+    await user.click(capture)
+    await user.click(await screen.findByRole("button", { name: /revision diff/i }))
+    expect(screen.getByText(/capture another revision/i)).toBeInTheDocument()
+    await user.click(capture)
+    expect(await screen.findByText(/cannot be compared/i)).toBeInTheDocument()
   })
 
   it("queries the current revision through the canonical query API", async () => {

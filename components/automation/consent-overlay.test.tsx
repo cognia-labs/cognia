@@ -1,7 +1,9 @@
 /** @jest-environment jsdom */
 
 import { act, render, screen, fireEvent, waitFor } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 import { ConsentOverlay } from "./consent-overlay"
+import { __resetConsentRouting } from "@/lib/automation/consent-routing"
 import { isTauri } from "@/lib/tauri"
 import { desktop } from "@/lib/automation/client"
 // Use the real event shape rather than a local copy — a hand-maintained
@@ -30,24 +32,56 @@ jest.mock("@/lib/automation/client", () => ({
 }))
 
 const mockedConsentRespond = (desktop as unknown as { consentRespond: jest.Mock }).consentRespond
+const mockedConsentPending = (desktop as unknown as { consentPending: jest.Mock }).consentPending
 
 beforeEach(() => {
   jest.clearAllMocks()
+  __resetConsentRouting()
+  mockedConsentRespond.mockResolvedValue(undefined)
+  mockedConsentPending.mockResolvedValue([])
 })
 
 function setupListener() {
-  let onEvent: ((payload: ConsentRequestEvent) => void) | null = null
-  mockSubscribe.mockImplementation(
-    (_eventName: string, handler: (payload: ConsentRequestEvent) => void) => {
-      onEvent = handler
-      return jest.fn()
-    }
-  )
-  const fire = (payload: ConsentRequestEvent) => {
-    if (!onEvent) throw new Error("listener not registered yet")
-    act(() => onEvent!(payload))
+  const handlers = new Map<string, (payload: unknown) => void>()
+  mockSubscribe.mockImplementation((event: string, handler: (payload: unknown) => void) => {
+    handlers.set(event, handler)
+    return jest.fn()
+  })
+  const emit = (event: string, payload: unknown) => {
+    const handler = handlers.get(event)
+    if (!handler) throw new Error(`no listener for ${event}`)
+    act(() => handler(payload))
   }
-  return { fire }
+  return {
+    fire: (payload: ConsentRequestEvent) => emit("automation:consent-request", payload),
+    settle: (id: string) => emit("automation:consent-settled", { id, outcome: "answered" }),
+  }
+}
+
+function request(over: Partial<ConsentRequestEvent> & { id: string }): ConsentRequestEvent {
+  return {
+    command: "perform_action",
+    surface: "computerUse",
+    pluginId: null,
+    processName: null,
+    windowTitle: null,
+    timeoutMs: 30_000,
+    ...over,
+  }
+}
+
+const allowOnce = () => screen.getByRole("button", { name: "Allow once" })
+const answeredIds = () =>
+  mockedConsentRespond.mock.calls.map(([args]) => (args as { id: string }).id)
+
+/** Two requests are waiting. The overlay shows the first. */
+function mountWithTwo() {
+  mockedIsTauri.mockReturnValue(true)
+  const listener = setupListener()
+  render(<ConsentOverlay />)
+  listener.fire(request({ id: "first", windowTitle: "First window" }))
+  listener.fire(request({ id: "second", windowTitle: "Second window" }))
+  return listener
 }
 
 describe("ConsentOverlay", () => {
@@ -70,11 +104,11 @@ describe("ConsentOverlay", () => {
     mockedIsTauri.mockReturnValue(true)
     const { fire } = setupListener()
     render(<ConsentOverlay />)
-    await waitFor(() => expect(mockSubscribe).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(mockSubscribe).toHaveBeenCalled())
 
     fire({
       id: "evt-1",
-      command: "click",
+      command: "screenshot",
       surface: "computerUse",
       pluginId: "cognia-computer-use",
       processName: "notepad.exe",
@@ -83,7 +117,7 @@ describe("ConsentOverlay", () => {
     })
 
     expect(screen.getByText("Automation requests your consent")).toBeInTheDocument()
-    expect(screen.getByText("Click on screen")).toBeInTheDocument()
+    expect(screen.getByText("Take screenshot")).toBeInTheDocument()
     expect(screen.getByText("Computer Use")).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Allow once" })).toBeInTheDocument()
     expect(screen.getByText("Stop asking for:")).toBeInTheDocument()
@@ -96,7 +130,7 @@ describe("ConsentOverlay", () => {
     mockedIsTauri.mockReturnValue(true)
     const { fire } = setupListener()
     render(<ConsentOverlay />)
-    await waitFor(() => expect(mockSubscribe).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(mockSubscribe).toHaveBeenCalled())
 
     fire({
       id: "evt-bash",
@@ -117,7 +151,7 @@ describe("ConsentOverlay", () => {
     mockedIsTauri.mockReturnValue(true)
     const { fire } = setupListener()
     render(<ConsentOverlay />)
-    await waitFor(() => expect(mockSubscribe).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(mockSubscribe).toHaveBeenCalled())
 
     fire({
       id: "evt-click2",
@@ -136,7 +170,7 @@ describe("ConsentOverlay", () => {
     mockedIsTauri.mockReturnValue(true)
     const { fire } = setupListener()
     render(<ConsentOverlay />)
-    await waitFor(() => expect(mockSubscribe).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(mockSubscribe).toHaveBeenCalled())
 
     fire({
       id: "evt-unknown",
@@ -155,7 +189,7 @@ describe("ConsentOverlay", () => {
     mockedIsTauri.mockReturnValue(true)
     const { fire } = setupListener()
     render(<ConsentOverlay />)
-    await waitFor(() => expect(mockSubscribe).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(mockSubscribe).toHaveBeenCalled())
 
     fire({
       id: "evt-allow",
@@ -179,7 +213,7 @@ describe("ConsentOverlay", () => {
     mockedIsTauri.mockReturnValue(true)
     const { fire } = setupListener()
     render(<ConsentOverlay />)
-    await waitFor(() => expect(mockSubscribe).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(mockSubscribe).toHaveBeenCalled())
 
     fire({
       id: "evt-session",
@@ -217,7 +251,7 @@ describe("ConsentOverlay", () => {
     mockedIsTauri.mockReturnValue(true)
     const { fire } = setupListener()
     render(<ConsentOverlay />)
-    await waitFor(() => expect(mockSubscribe).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(mockSubscribe).toHaveBeenCalled())
 
     fire({
       id: "evt-15",
@@ -241,7 +275,7 @@ describe("ConsentOverlay", () => {
     mockedIsTauri.mockReturnValue(true)
     const { fire } = setupListener()
     render(<ConsentOverlay />)
-    await waitFor(() => expect(mockSubscribe).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(mockSubscribe).toHaveBeenCalled())
 
     fire({
       id: "evt-once-nogrant",
@@ -265,11 +299,116 @@ describe("ConsentOverlay", () => {
     )
   })
 
+  describe("a prompt that takes the place of another", () => {
+    it("is not answered by the second click of a double-click", async () => {
+      mountWithTwo()
+      const user = userEvent.setup()
+      await user.dblClick(allowOnce())
+      await waitFor(() => expect(screen.getByText("Second window")).toBeInTheDocument())
+      expect(allowOnce()).toBeDisabled()
+      expect(screen.getByRole("button", { name: "Reject" })).toBeDisabled()
+      expect(screen.getByRole("button", { name: "Close" })).toBeDisabled()
+      expect(screen.getByRole("button", { name: "15 min" })).toBeDisabled()
+      await user.click(allowOnce())
+      expect(answeredIds()).toEqual(["first"])
+
+      await user.click(screen.getByTestId("consent-review"))
+      await user.click(allowOnce())
+      await waitFor(() => expect(answeredIds()).toEqual(["first", "second"]))
+    })
+
+    it("is not answered by a key that is still down or pressed twice", async () => {
+      mountWithTwo()
+      const user = userEvent.setup()
+      act(() => allowOnce().focus())
+      await user.keyboard("{Enter}")
+      await waitFor(() => expect(screen.getByText("Second window")).toBeInTheDocument())
+      expect(screen.getByTestId("consent-card")).toHaveFocus()
+      await user.keyboard("{Enter}{Enter} ")
+      expect(answeredIds()).toEqual(["first"])
+
+      // One Tab reaches the way on, which leaves the focus on no decision.
+      await user.tab()
+      expect(screen.getByTestId("consent-review")).toHaveFocus()
+      await user.keyboard("{Enter}{Enter}")
+      expect(answeredIds()).toEqual(["first"])
+      expect(allowOnce()).toBeEnabled()
+    })
+
+    it("is not answered by a click meant for one that another device answered", async () => {
+      const { settle } = mountWithTwo()
+      settle("first")
+      expect(screen.getByText("Second window")).toBeInTheDocument()
+      await userEvent.click(allowOnce())
+      expect(mockedConsentRespond).not.toHaveBeenCalled()
+    })
+  })
+
+  it("keeps the prompt until the host has the answer, and takes one answer", async () => {
+    mockedIsTauri.mockReturnValue(true)
+    const { fire } = setupListener()
+    render(<ConsentOverlay />)
+    const receipt = Promise.withResolvers<void>()
+    mockedConsentRespond.mockReturnValueOnce(receipt.promise)
+    fire(request({ id: "slow" }))
+
+    fireEvent.click(allowOnce())
+    expect(await screen.findByText("Sending your answer…")).toBeInTheDocument()
+    expect(allowOnce()).toBeDisabled()
+    fireEvent.click(screen.getByRole("button", { name: "Reject" }))
+    expect(mockedConsentRespond).toHaveBeenCalledTimes(1)
+
+    await act(async () => receipt.resolve())
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
+  })
+
+  it("says when the answer did not arrive, and takes it again", async () => {
+    mockedIsTauri.mockReturnValue(true)
+    const { fire } = setupListener()
+    render(<ConsentOverlay />)
+    fire(request({ id: "lost" }))
+    mockedConsentRespond.mockRejectedValueOnce(new Error("connection closed"))
+    mockedConsentPending.mockResolvedValue([request({ id: "lost" })])
+
+    fireEvent.click(allowOnce())
+    expect(await screen.findByTestId("consent-answer-failed")).toHaveTextContent(
+      "connection closed"
+    )
+    fireEvent.click(allowOnce())
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+    expect(mockedConsentRespond).toHaveBeenCalledTimes(2)
+  })
+
+  it("offers no lasting permission for a call that is only approved once", async () => {
+    mockedIsTauri.mockReturnValue(true)
+    const { fire } = setupListener()
+    render(<ConsentOverlay />)
+    fire(request({ id: "once", oneShot: true }))
+    expect(screen.queryByText("Stop asking for:")).not.toBeInTheDocument()
+    expect(screen.queryByTestId("consent-allow-for-15")).not.toBeInTheDocument()
+    expect(allowOnce()).toBeEnabled()
+  })
+
+  it("fits small windows: the details scroll, the decisions stay", async () => {
+    mockedIsTauri.mockReturnValue(true)
+    const { fire } = setupListener()
+    render(<ConsentOverlay />)
+    fire(request({ id: "long", commandDetail: "x".repeat(4_000) }))
+    expect(screen.getByRole("dialog")).toHaveClass("w-[calc(100vw-2rem)]", "max-w-sm")
+    expect(screen.getByTestId("consent-card")).toHaveClass(
+      "max-h-[calc(100dvh-2rem)]",
+      "overflow-hidden"
+    )
+    expect(screen.getByTestId("consent-body")).toHaveClass("min-h-0", "overflow-y-auto")
+    expect(screen.getByTestId("consent-decisions")).toHaveClass("shrink-0")
+    expect(screen.getByTestId("consent-decisions")).toContainElement(allowOnce())
+  })
+
   it("Reject sends allow=false", async () => {
     mockedIsTauri.mockReturnValue(true)
     const { fire } = setupListener()
     render(<ConsentOverlay />)
-    await waitFor(() => expect(mockSubscribe).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(mockSubscribe).toHaveBeenCalled())
 
     fire({
       id: "evt-reject",

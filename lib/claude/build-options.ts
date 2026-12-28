@@ -4474,8 +4474,8 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
   // the native-anthropic-tool registry.
   try {
     const { applyComputerUseTools } = await import("@/lib/claude/computer-use-tools")
-    // ADR-0020 W3 — read the live Rust gate tier ahead of the call so
-    // `chatConsentMode: "auto"` can decide whether to suppress the
+    // ADR-0020 W3 — read the tier the Rust gate applies ahead of the call
+    // so `chatConsentMode: "auto"` can decide whether to suppress the
     // chat modal in favour of the Rust overlay. Best-effort: any
     // failure (web mode, IPC hiccup, gate misread) falls through to
     // an undefined tier, in which case `applyComputerUseTools` treats
@@ -4483,13 +4483,14 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
     let computerUseGateTier: "off" | "whitelist" | "perCall" | undefined
     if (computerUseAllowedForChat && character?.computerUseSettings?.chatConsentMode === "auto") {
       try {
-        const [{ desktop }, { isTauri }] = await Promise.all([
+        const [{ desktop }, { effectiveTier }, { isTauri }] = await Promise.all([
           import("@/lib/automation/client"),
+          import("@/lib/automation/settings-patch"),
           import("@/lib/tauri"),
         ])
         if (isTauri()) {
           const settings = await timeDispatchSegment("settings-get", () => desktop.settingsGet())
-          computerUseGateTier = settings.perSurface?.computerUse?.tier
+          computerUseGateTier = effectiveTier(settings, settings.perSurface.computerUse.tier)
         }
       } catch {
         // Silent fallthrough — undefined tier short-circuits to safe default.

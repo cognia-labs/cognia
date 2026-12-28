@@ -688,6 +688,15 @@ pub static EVENT_CHANNELS: &[EventChannelSpec] = &[
         note: "automation emergency stop; a remote supervisor needs to see it fire",
     },
     EventChannelSpec {
+        pattern: "automation:consent-settled",
+        audience: ChannelAudience::Any,
+        default_on: false,
+        tauri_forwarded: true,
+        note: "a computer-use prompt was answered on some device, timed out or was \
+               withdrawn; request id and which of the three, so every other device \
+               can close it",
+    },
+    EventChannelSpec {
         pattern: "automation:uia-event",
         audience: ChannelAudience::Any,
         default_on: false,

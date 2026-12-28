@@ -5402,20 +5402,6 @@ API_NAMESPACE_CONTRACTS = [
                 },
             },
             {
-                "id": "automation.click",
-                "name": "click",
-                "requiredPermissions": [
-                    "automation:click",
-                ],
-                "consentTier": "policy",
-                "risk": "high",
-                "idempotent": False,
-                "cancellable": False,
-                "resourceEffect": {
-                    "kind": "none",
-                },
-            },
-            {
                 "id": "automation.clickText",
                 "name": "clickText",
                 "requiredPermissions": [
@@ -5426,7 +5412,7 @@ API_NAMESPACE_CONTRACTS = [
                 "consentTier": "policy",
                 "risk": "high",
                 "idempotent": False,
-                "cancellable": False,
+                "cancellable": True,
                 "resourceEffect": {
                     "kind": "none",
                 },
@@ -5439,34 +5425,6 @@ API_NAMESPACE_CONTRACTS = [
                 ],
                 "consentTier": "policy",
                 "risk": "high",
-                "idempotent": True,
-                "cancellable": False,
-                "resourceEffect": {
-                    "kind": "none",
-                },
-            },
-            {
-                "id": "automation.drag",
-                "name": "drag",
-                "requiredPermissions": [
-                    "automation:pointer",
-                ],
-                "consentTier": "policy",
-                "risk": "high",
-                "idempotent": False,
-                "cancellable": False,
-                "resourceEffect": {
-                    "kind": "none",
-                },
-            },
-            {
-                "id": "automation.find",
-                "name": "find",
-                "requiredPermissions": [
-                    "automation:read",
-                ],
-                "consentTier": "policy",
-                "risk": "medium",
                 "idempotent": True,
                 "cancellable": False,
                 "resourceEffect": {
@@ -5532,48 +5490,6 @@ API_NAMESPACE_CONTRACTS = [
                 },
             },
             {
-                "id": "automation.holdKey",
-                "name": "holdKey",
-                "requiredPermissions": [
-                    "automation:type",
-                ],
-                "consentTier": "policy",
-                "risk": "high",
-                "idempotent": False,
-                "cancellable": False,
-                "resourceEffect": {
-                    "kind": "none",
-                },
-            },
-            {
-                "id": "automation.keys",
-                "name": "keys",
-                "requiredPermissions": [
-                    "automation:type",
-                ],
-                "consentTier": "policy",
-                "risk": "high",
-                "idempotent": True,
-                "cancellable": False,
-                "resourceEffect": {
-                    "kind": "none",
-                },
-            },
-            {
-                "id": "automation.launchApp",
-                "name": "launchApp",
-                "requiredPermissions": [
-                    "automation:window",
-                ],
-                "consentTier": "policy",
-                "risk": "medium",
-                "idempotent": False,
-                "cancellable": False,
-                "resourceEffect": {
-                    "kind": "none",
-                },
-            },
-            {
                 "id": "automation.listApps",
                 "name": "listApps",
                 "requiredPermissions": [
@@ -5582,48 +5498,6 @@ API_NAMESPACE_CONTRACTS = [
                 "consentTier": "policy",
                 "risk": "medium",
                 "idempotent": True,
-                "cancellable": False,
-                "resourceEffect": {
-                    "kind": "none",
-                },
-            },
-            {
-                "id": "automation.mouseButton",
-                "name": "mouseButton",
-                "requiredPermissions": [
-                    "automation:click",
-                ],
-                "consentTier": "policy",
-                "risk": "medium",
-                "idempotent": False,
-                "cancellable": False,
-                "resourceEffect": {
-                    "kind": "none",
-                },
-            },
-            {
-                "id": "automation.mouseMove",
-                "name": "mouseMove",
-                "requiredPermissions": [
-                    "automation:pointer",
-                ],
-                "consentTier": "policy",
-                "risk": "high",
-                "idempotent": False,
-                "cancellable": False,
-                "resourceEffect": {
-                    "kind": "none",
-                },
-            },
-            {
-                "id": "automation.paste",
-                "name": "paste",
-                "requiredPermissions": [
-                    "automation:type",
-                ],
-                "consentTier": "policy",
-                "risk": "medium",
-                "idempotent": False,
                 "cancellable": False,
                 "resourceEffect": {
                     "kind": "none",
@@ -5641,7 +5515,7 @@ API_NAMESPACE_CONTRACTS = [
                 "consentTier": "policy",
                 "risk": "high",
                 "idempotent": False,
-                "cancellable": False,
+                "cancellable": True,
                 "resourceEffect": {
                     "kind": "none",
                 },
@@ -5696,48 +5570,6 @@ API_NAMESPACE_CONTRACTS = [
                 ],
                 "consentTier": "policy",
                 "risk": "medium",
-                "idempotent": False,
-                "cancellable": False,
-                "resourceEffect": {
-                    "kind": "none",
-                },
-            },
-            {
-                "id": "automation.scroll",
-                "name": "scroll",
-                "requiredPermissions": [
-                    "automation:pointer",
-                ],
-                "consentTier": "policy",
-                "risk": "high",
-                "idempotent": False,
-                "cancellable": False,
-                "resourceEffect": {
-                    "kind": "none",
-                },
-            },
-            {
-                "id": "automation.type",
-                "name": "type",
-                "requiredPermissions": [
-                    "automation:type",
-                ],
-                "consentTier": "policy",
-                "risk": "high",
-                "idempotent": False,
-                "cancellable": False,
-                "resourceEffect": {
-                    "kind": "none",
-                },
-            },
-            {
-                "id": "automation.windowOp",
-                "name": "windowOp",
-                "requiredPermissions": [
-                    "automation:window",
-                ],
-                "consentTier": "policy",
-                "risk": "high",
                 "idempotent": False,
                 "cancellable": False,
                 "resourceEffect": {

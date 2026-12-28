@@ -11,6 +11,9 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use parking_lot::Mutex;
 
 use super::permission::AutomationSettings;
 use super::policy::{Policy, PolicyState};
@@ -23,6 +26,49 @@ pub(crate) fn dir() -> Option<PathBuf> {
 
 fn settings_path() -> Option<PathBuf> {
     dir().map(|d| d.join("settings.json"))
+}
+
+/// One automation state file. What is written is read inside the lock, so of
+/// two overlapping saves the later one always ends up on disk, and a slow save
+/// can never put an older state back.
+#[derive(Clone)]
+pub struct StateFile {
+    path: Option<PathBuf>,
+    writing: Arc<Mutex<()>>,
+}
+
+impl StateFile {
+    pub(crate) fn settings() -> Self {
+        Self::at(settings_path())
+    }
+
+    pub(crate) fn policy() -> Self {
+        Self::at(policy_path())
+    }
+
+    pub(crate) fn at(path: Option<PathBuf>) -> Self {
+        Self {
+            path,
+            writing: Arc::default(),
+        }
+    }
+
+    /// Write what `current` returns. The change itself is already in force, so
+    /// the error is for the person: it will not survive a restart.
+    pub(crate) fn save<T: serde::Serialize>(
+        &self,
+        current: impl FnOnce() -> T,
+    ) -> Result<(), String> {
+        let path = self
+            .path
+            .as_ref()
+            .ok_or("this system has no application data folder")?;
+        let _writing = self.writing.lock();
+        write_json(path, &current()).map_err(|error| {
+            log::warn!("automation: failed to save {}: {error}", path.display());
+            error.to_string()
+        })
+    }
 }
 
 fn policy_path() -> Option<PathBuf> {
@@ -40,18 +86,6 @@ pub fn load_settings() -> AutomationSettings {
     match fs::read_to_string(&path) {
         Ok(json) => serde_json::from_str(&json).unwrap_or_default(),
         Err(_) => AutomationSettings::default(),
-    }
-}
-
-/// Best-effort persist. Logs and swallows IO errors — a write failure must not
-/// break the in-memory update that already succeeded.
-pub fn save_settings(settings: &AutomationSettings) {
-    let Some(path) = settings_path() else {
-        log::warn!("automation: no data dir; settings not persisted");
-        return;
-    };
-    if let Err(e) = write_json(&path, settings) {
-        log::warn!("automation: failed to persist settings: {e}");
     }
 }
 
@@ -88,17 +122,6 @@ fn load_policy_path_strict(path: &Path) -> Result<PolicyState, String> {
     let policy =
         serde_json::from_str(&json).map_err(|_| "automation_policy_invalid".to_string())?;
     PolicyState::try_new(policy).map_err(|_| "automation_policy_invalid".into())
-}
-
-/// Best-effort persist of the per-action policy.
-pub fn save_policy(policy: &Policy) {
-    let Some(path) = policy_path() else {
-        log::warn!("automation: no data dir; policy not persisted");
-        return;
-    };
-    if let Err(e) = write_json(&path, policy) {
-        log::warn!("automation: failed to persist policy: {e}");
-    }
 }
 
 pub(crate) fn write_json<T: serde::Serialize>(path: &Path, value: &T) -> std::io::Result<()> {
@@ -158,6 +181,50 @@ mod tests {
         let back: AutomationSettings = serde_json::from_str(&json).unwrap();
         assert!(back.enabled);
         assert_eq!(back.per_surface.mcp.tier, Tier::Whitelist);
+    }
+
+    #[test]
+    fn a_slow_save_cannot_put_an_older_state_back() {
+        let dir = tmpdir();
+        let path = dir.join("settings.json");
+        let file = StateFile::at(Some(path.clone()));
+        let state = Arc::new(Mutex::new("allowed"));
+        let (started, entered) = std::sync::mpsc::channel();
+        let (release, blocked) = std::sync::mpsc::channel::<()>();
+        // A save that has begun and then waits, as on a busy disk.
+        let slow = std::thread::spawn({
+            let (file, state) = (file.clone(), state.clone());
+            move || {
+                file.save(|| {
+                    let value = *state.lock();
+                    started.send(()).unwrap();
+                    let _ = blocked.recv();
+                    value
+                })
+            }
+        });
+        entered.recv().unwrap();
+        *state.lock() = "stopped";
+        let stop = std::thread::spawn({
+            let (file, state) = (file.clone(), state.clone());
+            move || file.save(|| *state.lock())
+        });
+        release.send(()).unwrap();
+        slow.join().unwrap().unwrap();
+        stop.join().unwrap().unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "\"stopped\"");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_save_that_fails_says_so() {
+        let dir = tmpdir();
+        // The parent of the target is a file, so it can never be written.
+        fs::write(dir.join("blocked"), "").unwrap();
+        let file = StateFile::at(Some(dir.join("blocked").join("settings.json")));
+        assert!(file.save(|| 1).is_err());
+        assert!(StateFile::at(None).save(|| 1).is_err());
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

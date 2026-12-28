@@ -415,10 +415,10 @@ function ComputerUsePipSurface({
   const streamKey = `${sessionId}:${presentationId}:${runId}:${previewSandbox?.connectionId ?? "host"}`
   const [streamPresentation, setStreamPresentation] = useState<{
     key: string
-    ready: boolean
+    live: boolean
   } | null>(null)
-  const onStreamReady = useCallback(
-    (ready: boolean) => setStreamPresentation({ key: streamKey, ready }),
+  const onStreamLive = useCallback(
+    (live: boolean) => setStreamPresentation({ key: streamKey, live }),
     [streamKey]
   )
   const busy = status === "streaming" || status === "awaiting_approval"
@@ -453,7 +453,7 @@ function ComputerUsePipSurface({
     pageVisible &&
     !snapshot.ended &&
     streamPresentation?.key === streamKey &&
-    streamPresentation.ready
+    streamPresentation.live
   useEffect(() => {
     if (expanded && pageVisible) return retainComputerUsePipPresentation(sessionId, presentationId)
   }, [expanded, pageVisible, sessionId, presentationId])
@@ -916,7 +916,7 @@ function ComputerUsePipSurface({
                         connectionId={previewSandbox.connectionId}
                         active={busy && !snapshot.ended && pageVisible}
                         priority={focused}
-                        onReadyChange={onStreamReady}
+                        onLiveChange={onStreamLive}
                         hasFrame={hasFrame}
                       />
                     )}

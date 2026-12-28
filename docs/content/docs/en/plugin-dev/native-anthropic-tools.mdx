@@ -196,8 +196,9 @@ matching `unregisterNativeAnthropicToolById` call in `deactivate()`.
 `Character.computerUseSettings.allowedToolIds` filters the registry at
 send time. The character editor (Settings → Characters → Edit) renders
 a checkbox group sourced from `listNativeAnthropicToolEntries()`, so
-the user can opt in to your tool the same way they opt in to the
-built-in `computer` / `bash` / `text_editor`. No extra work from your
+the user can choose your tool the same way they choose the
+built-in `computer` / `bash` / `text_editor`. An unset list allows every
+registered tool, and an empty list allows none. No extra work from your
 plugin — the registry filter does the right thing.
 
 When the operator wants your tool gated through the renderer's

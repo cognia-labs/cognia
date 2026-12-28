@@ -459,6 +459,15 @@ describe("computer-use PiP state", () => {
     }
   )
 
+  it("completes an action whose input went out, although its effect is unknown", async () => {
+    const result = { status: "unknown", delivery: { disposition: "deliveredUnverified" } }
+    expect(await withComputerUsePipActivity("s", "perform_action", async () => result, null)).toBe(
+      result
+    )
+    expect(getComputerUsePipSnapshot("s")).toMatchObject({ phase: "complete" })
+    expect(getComputerUsePipSnapshot("s").error).toBeFalsy()
+  })
+
   it("preserves thrown errors and allows unowned calls without creating session state", async () => {
     const error = new Error("failure")
     await expect(

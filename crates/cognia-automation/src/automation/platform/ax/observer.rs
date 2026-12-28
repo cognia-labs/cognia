@@ -353,9 +353,9 @@ fn handle_notification(context: &ObserverContext, name: &str, element: &AxElemen
         SelectionSignalKind::FocusChanged => (EventKind::FocusChanged, "focus-changed"),
     };
     let recipients = context.recipients(event_kind, |scope| {
-        pid == Some(scope.app.pid)
-            && super::locator::resolve_locator(scope)
-                .is_ok_and(|root| raw::is_descendant_or_same(element, &root))
+        pid.and_then(|pid| super::locator::in_process(scope, pid))
+            .and_then(|scope| super::locator::resolve_locator(&scope).ok())
+            .is_some_and(|root| raw::is_descendant_or_same(element, &root))
     });
     if recipients.is_empty() {
         return;
