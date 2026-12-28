@@ -211,6 +211,12 @@ pub fn contained_asset_path(
     Ok(real_dir.join(format!("{}.{}", asset.as_str(), extension_for(format))))
 }
 
+/// Bytes [`write_asset`] will put on disk for this frame.
+pub fn encoded_len(shot: &Screenshot) -> u64 {
+    let padding = shot.bytes.bytes().rev().take_while(|b| *b == b'=').count();
+    (shot.bytes.len() / 4 * 3).saturating_sub(padding) as u64
+}
+
 /// Persist a captured frame under the bundle and hand back its opaque handle.
 ///
 /// The screenshot arrives base64-encoded from the capture layer; we decode once
@@ -302,11 +308,6 @@ pub fn delete_bundle(root: &Path, id: &RecordingId) -> Result<(), AssetError> {
     std::fs::remove_dir_all(&real_dir).map_err(|e| AssetError::Io {
         message: e.to_string(),
     })
-}
-
-/// Total bytes a bundle occupies (journal + manifest + every frame).
-pub fn bundle_bytes(root: &Path, id: &RecordingId) -> u64 {
-    dir_bytes(&bundle_dir(root, id))
 }
 
 pub(crate) fn dir_bytes(dir: &Path) -> u64 {
@@ -426,6 +427,16 @@ mod tests {
     }
 
     #[test]
+    fn the_size_of_a_frame_is_known_before_it_is_written() {
+        let tmp = tempfile::tempdir().unwrap();
+        for content in ["", "a", "ab", "abc", "hello-frame"] {
+            let shot = shot(content);
+            let (_, meta) = write_asset(tmp.path(), &RecordingId::new(), &shot).unwrap();
+            assert_eq!(encoded_len(&shot), meta.byte_len);
+        }
+    }
+
+    #[test]
     fn read_asset_of_unknown_id_errors() {
         let tmp = tempfile::tempdir().unwrap();
         let id = RecordingId::new();
@@ -504,10 +515,9 @@ mod tests {
         let id = RecordingId::new();
         write_asset(tmp.path(), &id, &shot("a")).unwrap();
         write_asset(tmp.path(), &id, &shot("bb")).unwrap();
-        assert!(bundle_bytes(tmp.path(), &id) >= 3);
+        assert_eq!(dir_bytes(&bundle_dir(tmp.path(), &id)), 3);
         delete_bundle(tmp.path(), &id).unwrap();
         assert!(!bundle_dir(tmp.path(), &id).exists());
-        assert_eq!(bundle_bytes(tmp.path(), &id), 0);
     }
 
     #[test]

@@ -23,23 +23,11 @@
  */
 
 import { getDb } from "./schema"
-import type { InputVariable } from "@/lib/skills/recording/input-variables"
+import type { GeneratedDraft, GenerationProvenance } from "@/lib/skills/recording/state-machine"
 import type { StepEdits } from "@/lib/skills/recording/step-model"
 import type { AssetId, InterruptReason, RecordingId } from "@/lib/skills/recording/types"
 
-export type SkillRecordingStatus =
-  "recording" | "captured" | "drafting" | "saved" | "interrupted" | "discarded"
-
-export interface SkillRecordingGeneration {
-  provider: string
-  /** Model *reference*, never a key or an endpoint. */
-  model: string
-  locale: string
-  redacted: boolean
-  generatedAt: number
-  /** Ties this draft to the exact payload that produced it. */
-  promptHash: string
-}
+export type SkillRecordingStatus = "recording" | "captured" | "drafting" | "saved" | "interrupted"
 
 export type SkillRecordingSource =
   { kind: "session"; sessionId: string } | { kind: "run"; runId: string; sessionId?: string }
@@ -55,23 +43,17 @@ export interface SkillRecordingRow {
   source?: SkillRecordingSource
   /** The user's review edits, replayable over the bundle's captured steps. */
   edits: StepEdits
-  inputVariables: InputVariable[]
+  /** Counts the changes to the timeline. `generation.revision` is compared with it. */
+  revision?: number
   /** Frames the user chose to attach, by opaque asset id. */
   selectedAssetIds: AssetId[]
-  draft?: {
-    name: string
-    description: string
-    content: string
-    tags: string[]
-    category: string
-    allowedTools: string[]
-  }
-  generation?: SkillRecordingGeneration
+  draft?: GeneratedDraft
+  generation?: GenerationProvenance
   /** Counts, so the versions list renders without loading the bundle. */
   stepCount: number
   includedCount: number
   bundleBytes: number
-  interrupt?: { reason: InterruptReason; from: string; at: number }
+  interrupt?: { reason: InterruptReason; at: number }
   /** Monotonic per skill. Drives "Version 3" in the versions list. */
   versionNumber: number
   createdAt: number
@@ -88,7 +70,6 @@ export interface SkillRecordingDraftInput {
   skillId?: string
   status?: SkillRecordingStatus
   edits?: StepEdits
-  inputVariables?: InputVariable[]
   selectedAssetIds?: AssetId[]
   versionNumber?: number
   source?: SkillRecordingSource
@@ -102,7 +83,6 @@ export async function createRecording(input: SkillRecordingDraftInput): Promise<
     skillId: input.skillId,
     status: input.status ?? "recording",
     edits: input.edits ?? { bySeq: {}, manual: [] },
-    inputVariables: input.inputVariables ?? [],
     selectedAssetIds: input.selectedAssetIds ?? [],
     stepCount: 0,
     includedCount: 0,
@@ -129,38 +109,24 @@ export async function listRecordingsForSkill(skillId: string): Promise<SkillReco
   return rows.reverse()
 }
 
-/** Recordings not yet promoted to a skill — what startup recovery offers. */
-export async function listUnfinishedRecordings(): Promise<SkillRecordingRow[]> {
-  const rows = await getDb()
-    .skillRecordings.where("status")
-    .anyOf("recording", "captured", "drafting", "interrupted")
-    .toArray()
-  return rows.sort((a, b) => b.updatedAt - a.updatedAt)
+/** Every recording on this device, whatever became of it. */
+export async function listRecordings(): Promise<SkillRecordingRow[]> {
+  return getDb().skillRecordings.toArray()
 }
 
 /**
  * Merge a patch into a row.
  *
- * `updatedAt` is stamped here rather than by callers so the recovery ordering
- * ("most recently touched first") cannot drift depending on which code path
- * wrote last.
+ * `updatedAt` is stamped here rather than by callers so it cannot depend on
+ * which code path wrote last.
  */
 export async function checkpointRecording(
   id: RecordingId,
-  patch: Partial<Omit<SkillRecordingRow, "id" | "createdAt">>
+  patch: Partial<Omit<SkillRecordingRow, "id" | "createdAt">>,
+  db = getDb()
 ): Promise<void> {
-  await getDb().skillRecordings.update(id, { ...patch, updatedAt: now() })
-}
-
-export async function setRecordingStatus(
-  id: RecordingId,
-  status: SkillRecordingStatus
-): Promise<void> {
-  await checkpointRecording(id, { status })
-}
-
-export async function linkRecordingToSkill(id: RecordingId, skillId: string): Promise<void> {
-  await checkpointRecording(id, { skillId, status: "saved" })
+  const updated = await db.skillRecordings.update(id, { ...patch, updatedAt: now() })
+  if (updated !== 1) throw new Error("Recording not found")
 }
 
 /**
@@ -169,6 +135,9 @@ export async function linkRecordingToSkill(id: RecordingId, skillId: string): Pr
  * Two separate decisions on purpose: a user removing a skill may well want to
  * keep the recording to make another one from, and destroying the only copy of
  * a capture is not something to infer.
+ *
+ * The row goes first. If the bundle then cannot be deleted this rejects, and the
+ * recorder still lists the bundle, so the user can try again there.
  */
 export async function deleteRecording(
   id: RecordingId,
@@ -176,16 +145,17 @@ export async function deleteRecording(
 ): Promise<void> {
   const row = await getRecording(id)
   await getDb().skillRecordings.delete(id)
-  if (!options.deleteBundle || !row) return
-  if (row.source) return
+  if (!options.deleteBundle || row?.source) return
+  // A crash can leave a bundle nobody wrote a row for. It has its own id.
+  const bundleId = row?.bundleId ?? id
   // Other rows may reference the same bundle (a duplicated version). Only the
   // last reference may destroy it.
   const remaining = await getDb()
-    .skillRecordings.filter((other) => other.bundleId === row.bundleId)
+    .skillRecordings.filter((other) => other.bundleId === bundleId)
     .count()
   if (remaining > 0) return
   const { recordDeleteBundle } = await import("@/lib/skills/recording/recorder-client")
-  await recordDeleteBundle(row.bundleId).catch(() => undefined)
+  await recordDeleteBundle(bundleId)
 }
 
 /**
@@ -212,15 +182,6 @@ export async function duplicateRecording(id: RecordingId): Promise<SkillRecordin
   }
   await getDb().skillRecordings.put(row)
   return row
-}
-
-/** Rows whose bundle has vanished — only good for tidying up. */
-export async function listRecordingsMissingBundles(
-  presentBundleIds: readonly RecordingId[]
-): Promise<SkillRecordingRow[]> {
-  const present = new Set(presentBundleIds)
-  const rows = await getDb().skillRecordings.toArray()
-  return rows.filter((row) => !row.source && row.status !== "saved" && !present.has(row.bundleId))
 }
 
 /**

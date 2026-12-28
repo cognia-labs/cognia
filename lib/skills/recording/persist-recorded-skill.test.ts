@@ -26,7 +26,7 @@ function input(patch: Partial<SaveRecordedSkillInput> = {}): SaveRecordedSkillIn
     draft: DRAFT,
     resources: [],
     edits: { bySeq: {}, manual: [] },
-    inputVariables: [],
+    revision: 7,
     selectedAssetIds: [],
     generation: null,
     stepCount: 4,
@@ -54,6 +54,20 @@ beforeEach(async () => {
 })
 
 describe("saveRecordedSkill", () => {
+  it("rolls back the skill and resources if the recording row vanished, preserving the input for retry", async () => {
+    const db = getDb()
+    const request = input({ resources: [IMAGE] })
+    await db.skillRecordings.delete(RECORDING_ID)
+    await expect(saveRecordedSkill(request)).rejects.toThrow(/recording.*not found/i)
+    expect(await db.skills.count()).toBe(0)
+    expect(await db.skillResources.count()).toBe(0)
+    expect(request.draft).toEqual(DRAFT)
+    await createRecording({ id: RECORDING_ID })
+    const { skillId } = await saveRecordedSkill(request)
+    expect(await db.skillRecordings.get(RECORDING_ID)).toMatchObject({ skillId, status: "saved" })
+    expect(await db.skillResources.count()).toBe(1)
+    expect(await db.skills.count()).toBe(1)
+  })
   it("saves the skill switched off", async () => {
     const { skillId } = await saveRecordedSkill(input())
     const skill = await getDb().skills.get(skillId)
@@ -104,6 +118,9 @@ describe("saveRecordedSkill", () => {
           redacted: true,
           generatedAt: 42,
           promptHash: "abc",
+          revision: 0,
+          stepSeqs: [],
+          unknownTools: [],
         },
       })
     )

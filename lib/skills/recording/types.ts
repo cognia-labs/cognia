@@ -33,6 +33,8 @@ export type {
   InterruptReason,
   LimitKind,
   LimitUsage,
+  ModifierKey,
+  PointerButton,
   ProbeState,
   RecordEvent,
   RecordLimits,
@@ -47,6 +49,7 @@ export type {
   SafeElement,
   StepKind,
   StorageHeadroom,
+  SubmitKey,
   TextCapture,
 } from "@cognia/plugin-contract/lib/skills/recording/types"
 
@@ -127,11 +130,14 @@ export function scopeSummary(scope: CaptureScope): string {
 }
 
 /**
- * Whether this step has anything an LLM could describe. Drives both the OCR
- * fallback's usefulness and the "needs a manual intent" review blocker.
+ * Whether this step has nothing an LLM could describe. Drives the "needs a
+ * description" review blocker.
  */
 export function stepIsSemanticallyEmpty(step: RecordedStep): boolean {
   if (step.kind === "outOfScope") return true
+  // A scroll says what it does by itself. A drag does not say where to.
+  if (step.kind === "scroll") return false
+  if (step.dragTo) return true
   const blank = (value?: string) => !value || value.trim().length === 0
   return (
     blank(step.element?.name) &&

@@ -1,13 +1,12 @@
 import {
   applyVariableMapping,
-  confirmVariable,
+  decideVariable,
   deriveInputVariables,
   inputsForSkillBody,
-  mergeInputVariables,
   slugifyVariableName,
   type InputVariable,
 } from "./input-variables"
-import { applyStepEdits } from "./step-model"
+import { applyStepEdits, EMPTY_STEP_EDITS, excludeStep, restoreStep } from "./step-model"
 import type { RecordedStep, TextCapture } from "./types"
 
 function typed(seq: number, text: TextCapture, label = `Field ${seq}`): RecordedStep {
@@ -80,93 +79,75 @@ describe("deriveInputVariables", () => {
   })
 })
 
-describe("mergeInputVariables", () => {
-  it("keeps a confirmation through a re-derivation", () => {
-    // Editing one step re-derives everything; un-answering questions the user
-    // already answered would make the review pass feel adversarial.
-    const existing: InputVariable[] = [
-      { name: "my_name", kind: "literal", seq: 1, sample: "old", confirmed: true },
-    ]
-    const derived = deriveInputVariables(views([typed(1, { kind: "text", value: "new" })]))
-    const merged = mergeInputVariables(derived, existing)
-    expect(merged[0].confirmed).toBe(true)
-    expect(merged[0].name).toBe("my_name")
-    expect(merged[0].kind).toBe("literal")
-    // The sample follows the fresh capture.
-    expect(merged[0].sample).toBe("new")
-  })
-
-  it("keeps a sensitive variable sample-free after a merge", () => {
-    const existing: InputVariable[] = [
-      { name: "password", kind: "sensitive", seq: 1, confirmed: true },
-    ]
-    const derived = deriveInputVariables(views([typed(1, { kind: "text", value: "leaked" })]))
-    expect(mergeInputVariables(derived, existing)[0].sample).toBeUndefined()
-  })
-
-  it("passes a brand-new suggestion straight through", () => {
-    const derived = deriveInputVariables(views([typed(1, { kind: "text", value: "x" })]))
-    expect(mergeInputVariables(derived, [])[0].confirmed).toBe(false)
-  })
-})
-
-describe("confirmVariable", () => {
-  const base: InputVariable[] = [
-    { name: "term", kind: "variable", seq: 1, sample: "hunter2", confirmed: false },
+describe("decideVariable", () => {
+  const captured = [
+    typed(1, { kind: "text", value: "March invoices" }, "Search"),
+    typed(2, { kind: "text", value: "x" }, "Search"),
   ]
+  const derive = (edits: Parameters<typeof decideVariable>[0]) =>
+    deriveInputVariables(applyStepEdits(captured, edits))
+  const [first] = derive(EMPTY_STEP_EDITS)
 
-  it("confirms and can rename in one step", () => {
-    const [variable] = confirmVariable(base, 1, { name: "query" })
-    expect(variable.confirmed).toBe(true)
-    expect(variable.name).toBe("query")
+  it("confirms, renames and changes the kind, and leaves the others undecided", () => {
+    const edits = decideVariable(EMPTY_STEP_EDITS, first, { name: "month", kind: "literal" })
+    expect(derive(edits)).toEqual([
+      { name: "month", kind: "literal", seq: 1, sample: "March invoices", confirmed: true },
+      { name: "search", kind: "variable", seq: 2, sample: "x", confirmed: false },
+    ])
   })
 
-  it("drops the sample when switching to secret", () => {
-    // The point of "secret" is that the value must not exist here at all.
-    const [variable] = confirmVariable(base, 1, { kind: "sensitive" })
+  it("is gone with an excluded step and back with a restored one", () => {
+    const decided = decideVariable(EMPTY_STEP_EDITS, first, { name: "month" })
+    const excluded = excludeStep(decided, 1)
+    expect(derive(excluded).map((v) => v.seq)).toEqual([2])
+    expect(derive(restoreStep(excluded, 1))[0]).toMatchObject({ name: "month", confirmed: true })
+  })
+
+  it("shows no sample once the user says it is a secret", () => {
+    const [variable] = derive(decideVariable(EMPTY_STEP_EDITS, first, { kind: "sensitive" }))
+    expect(variable.kind).toBe("sensitive")
     expect(variable.sample).toBeUndefined()
   })
 
-  it("leaves other variables alone", () => {
-    const two = [...base, { name: "other", kind: "variable" as const, seq: 2, confirmed: false }]
-    expect(confirmVariable(two, 1, {})[1].confirmed).toBe(false)
+  it("does not accept a placeholder without a name", () => {
+    const [variable] = derive(decideVariable(EMPTY_STEP_EDITS, first, { name: "  " }))
+    expect(variable.confirmed).toBe(false)
+    // A fixed value has no placeholder, so it needs no name.
+    const [literal] = derive(decideVariable(EMPTY_STEP_EDITS, first, { name: "", kind: "literal" }))
+    expect(literal.confirmed).toBe(true)
+  })
+
+  it("never suggests a name the user already gave away", () => {
+    const [, second] = derive(EMPTY_STEP_EDITS)
+    const edits = decideVariable(EMPTY_STEP_EDITS, second, { name: "search" })
+    expect(derive(edits).map((v) => v.name)).toEqual(["search_2", "search"])
   })
 })
 
 describe("applyVariableMapping", () => {
-  it("replaces the recorded value with the placeholder", () => {
-    const variables: InputVariable[] = [
-      { name: "term", kind: "variable", seq: 1, sample: "March", confirmed: true },
-    ]
-    expect(applyVariableMapping("March invoices", variables, 1)).toBe("{{term}} invoices")
-  })
+  const variable = (patch: Partial<InputVariable>): InputVariable[] => [
+    { name: "term", kind: "variable", seq: 1, sample: "March", confirmed: true, ...patch },
+  ]
 
-  it("substitutes wholesale when the sample is not present verbatim", () => {
-    const variables: InputVariable[] = [
-      { name: "term", kind: "variable", seq: 1, sample: "March", confirmed: true },
-    ]
-    expect(applyVariableMapping("something else", variables, 1)).toBe("{{term}}")
+  it("replaces everything that was typed, not only the part the sample shows", () => {
+    // The sample is cut to 120 characters; the rest must not stay behind it.
+    const text = "x".repeat(500)
+    expect(applyVariableMapping(text, variable({ sample: text.slice(0, 120) }), 1)).toBe("{{term}}")
   })
 
   it("leaves a literal untouched", () => {
-    const variables: InputVariable[] = [
-      { name: "menu", kind: "literal", seq: 1, sample: "File", confirmed: true },
-    ]
-    expect(applyVariableMapping("File", variables, 1)).toBe("File")
+    expect(applyVariableMapping("File", variable({ kind: "literal" }), 1)).toBe("File")
   })
 
   it("emits only a placeholder for a secret", () => {
-    const variables: InputVariable[] = [
-      { name: "password", kind: "sensitive", seq: 1, confirmed: true },
-    ]
-    expect(applyVariableMapping("anything", variables, 1)).toBe("{{password}}")
+    expect(
+      applyVariableMapping("anything", variable({ name: "password", kind: "sensitive" }), 1)
+    ).toBe("{{password}}")
   })
 
-  it("ignores an unconfirmed variable", () => {
-    const variables: InputVariable[] = [
-      { name: "term", kind: "variable", seq: 1, sample: "March", confirmed: false },
-    ]
-    expect(applyVariableMapping("March", variables, 1)).toBe("March")
+  it("ignores an unconfirmed variable, and one typed elsewhere", () => {
+    expect(applyVariableMapping("March", variable({ confirmed: false }), 1)).toBe("March")
+    expect(applyVariableMapping("March", variable({ seq: 2 }), 1)).toBe("March")
   })
 })
 
@@ -181,6 +162,18 @@ describe("inputsForSkillBody", () => {
     expect(inputsForSkillBody(variables)).toEqual([
       { name: "term", sensitive: false },
       { name: "password", sensitive: true },
+    ])
+  })
+
+  it("lists fields that share a name once, as a secret if any of them is", () => {
+    const shared = (seq: number, kind: InputVariable["kind"]): InputVariable => ({
+      name: "account",
+      kind,
+      seq,
+      confirmed: true,
+    })
+    expect(inputsForSkillBody([shared(1, "variable"), shared(2, "sensitive")])).toEqual([
+      { name: "account", sensitive: true },
     ])
   })
 })

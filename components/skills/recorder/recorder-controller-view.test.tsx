@@ -113,6 +113,22 @@ describe("RecorderControllerView", () => {
     expect(setCollapsed).toHaveBeenCalledWith(false)
   })
 
+  it("says that a control did nothing, until one works again", async () => {
+    // The panel is usually hidden while this strip is up, so a Pause that was
+    // refused would otherwise look exactly like one that worked.
+    const user = userEvent.setup()
+    recordPause.mockRejectedValueOnce(new Error("disk full"))
+    render(<RecorderControllerView />)
+    await screen.findByText("1:05")
+
+    await user.click(screen.getByLabelText("Pause"))
+    expect(await screen.findByRole("alert")).toHaveTextContent("That did not go through")
+    expect(screen.getByLabelText("Pause")).toBeEnabled()
+
+    await user.click(screen.getByLabelText("Pause"))
+    await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument())
+  })
+
   it("keeps the last known status when a poll fails", async () => {
     render(<RecorderControllerView />)
     await waitFor(() => expect(screen.getByText("1:05")).toBeInTheDocument())

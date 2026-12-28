@@ -30,6 +30,11 @@ jest.mock("@/lib/skills/recording/recorder-client", () => ({
   recordListRecoverable: () => recordListRecoverable(),
 }))
 
+const openRecording = jest.fn(async () => true)
+jest.mock("@/lib/skills/recording/controller", () => ({
+  openRecording: (...a: unknown[]) => openRecording(...(a as [])),
+}))
+
 const toastError = jest.fn()
 const toastSuccess = jest.fn()
 jest.mock("sonner", () => ({
@@ -52,7 +57,6 @@ function row(patch: Partial<SkillRecordingRow> = {}): SkillRecordingRow {
     status: "saved",
     bundleId: BUNDLE,
     edits: { bySeq: {}, manual: [] },
-    inputVariables: [],
     selectedAssetIds: [],
     stepCount: 4,
     includedCount: 4,
@@ -73,6 +77,7 @@ beforeEach(() => {
   recordListRecoverable.mockResolvedValue([])
   db.duplicateRecording.mockResolvedValue(null)
   db.deleteRecording.mockResolvedValue(undefined)
+  openRecording.mockResolvedValue(true)
 })
 
 describe("SkillRecordingsSection", () => {
@@ -133,7 +138,7 @@ describe("SkillRecordingsSection", () => {
     expect(screen.queryByText("bundleMissing")).not.toBeInTheDocument()
   })
 
-  it("forks a version — the live query brings the new one in", async () => {
+  it("forks a version and opens the new one, which is what the user asked to edit", async () => {
     liveRows = [row()]
     recordListRecoverable.mockResolvedValue([{ recordingId: BUNDLE }] as never)
     db.duplicateRecording.mockResolvedValue(row({ id: "fork", versionNumber: 2 }) as never)
@@ -142,6 +147,20 @@ describe("SkillRecordingsSection", () => {
     await userEvent.click(screen.getByRole("button", { name: /duplicate/ }))
     expect(db.duplicateRecording).toHaveBeenCalledWith(BUNDLE)
     await waitFor(() => expect(toastSuccess).toHaveBeenCalledWith('duplicated:{"n":2}'))
+    expect(openRecording).toHaveBeenCalledWith("fork")
+  })
+
+  it("says so when the new version is there but could not be opened", async () => {
+    // Another recording may have the recorder.
+    liveRows = [row()]
+    recordListRecoverable.mockResolvedValue([{ recordingId: BUNDLE }] as never)
+    db.duplicateRecording.mockResolvedValue(row({ id: "fork", versionNumber: 2 }) as never)
+    openRecording.mockResolvedValue(false)
+    render(<SkillRecordingsSection skillId="skill-1" />)
+
+    await userEvent.click(screen.getByRole("button", { name: /duplicate/ }))
+    await waitFor(() => expect(toastError).toHaveBeenCalledWith("openFailed"))
+    expect(toastSuccess).not.toHaveBeenCalled()
   })
 
   it("reports a fork that could not be made", async () => {

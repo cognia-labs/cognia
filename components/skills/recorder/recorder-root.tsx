@@ -11,15 +11,17 @@
  * It renders `null` until the store says otherwise, so the cost on every other
  * route is one selector per render.
  *
- * It also owns the two things that must happen once per app lifetime: startup
- * recovery (reconciling with a native session that outlived a reload) and the
- * `skills.record` shortcut registration.
+ * It also owns the things that must happen once per app lifetime: startup
+ * recovery (reconciling with a native session that outlived a reload), writing
+ * review changes to the database, and the `skills.record` shortcut registration.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react"
 import { useLocale, useTranslations } from "next-intl"
 import { toast } from "sonner"
+import { useShallow } from "zustand/react/shallow"
 
+import { useConfirmDialog } from "@/components/shared/confirm-dialog"
 import { Button } from "@/components/ui/button"
 import {
   Sheet,
@@ -32,9 +34,12 @@ import { isTauri } from "@/lib/tauri"
 import type { buildUtilityLlmClient as BuildUtilityLlmClientFn } from "@/lib/ai/generation/utility-client"
 import { buildManualSkillDraft } from "@/lib/skills/recording/manual-template"
 import {
-  buildEnvelope,
+  adoptManualDraft,
+  closeRecorder,
   confirmTrialAndEnable,
+  discardRecording,
   generate,
+  keepReviewSaved,
   pauseRecording,
   recoverOnStartup,
   resumeRecording,
@@ -44,10 +49,13 @@ import {
   startRecording,
   stopRecording,
   undoLastStep,
-  adoptManualDraft,
+  type PreparedGeneration,
 } from "@/lib/skills/recording/controller"
-import { collectRegisteredToolNames } from "@/lib/skills/recording/tool-catalog"
-import { hasLiveCapture, stageForPhase, STAGES } from "@/lib/skills/recording/state-machine"
+import {
+  stageForPhase,
+  toolsNeedConfirmation,
+  viewableStages,
+} from "@/lib/skills/recording/state-machine"
 import {
   scopeForSelection,
   scopeSummary,
@@ -56,15 +64,15 @@ import {
 } from "@/lib/skills/recording/types"
 import { useSettingsStore } from "@/stores/settings/settings-store"
 import { useSkillsStore } from "@/stores/skills"
-import { useRecorderStore } from "@/stores/skills/recorder-store"
+import { openRecorder, useRecorderStore } from "@/stores/skills/recorder-store"
 import { useAppShortcut } from "@/hooks/shortcuts/use-app-shortcut"
 import {
   useRecorderAvailable,
+  useRecorderBlockers,
   useRecorderInterrupt,
   useRecorderPhase,
   useRecorderSheetOpen,
   useRecorderStage,
-  useRecorderUnconfirmedVariables,
 } from "@/hooks/skills/use-skill-recorder"
 
 import { RecorderInterruptBanner } from "./recorder-interrupt-banner"
@@ -91,11 +99,13 @@ export function SkillRecorderRoot() {
   const savedSkillId = useRecorderStore((state) => state.savedSkillId)
   const settings = useSettingsStore((state) => state.settings)
 
-  const unconfirmedVariables = useRecorderUnconfirmedVariables()
+  const blockers = useRecorderBlockers()
+  const selectableStages = useRecorderStore(useShallow(viewableStages))
+  const confirmToolsFirst = useRecorderStore(toolsNeedConfirmation)
+  const { confirm, dialog } = useConfirmDialog()
 
   const [scopeKind, setScopeKind] = useState<CaptureScope["kind"]>("desktop")
   const [scopeTarget, setScopeTarget] = useState<CaptureTarget | null>(null)
-  const [toolCatalog, setToolCatalog] = useState<string[]>([])
   const [containerWidth, setContainerWidth] = useState(0)
   const contentRef = useRef<HTMLDivElement | null>(null)
   const observerRef = useRef<ResizeObserver | null>(null)
@@ -128,15 +138,20 @@ export function SkillRecorderRoot() {
   // Reconcile with the native side once. A recording can outlive a renderer
   // reload — the hook and the journal are both native — so the first thing the
   // app does is ask whether one is still running.
+  const announceCutOff = useEffectEvent((count: number) => {
+    if (count === 0) return
+    toast.info(t("recovery.cutOff", { count }), {
+      action: { label: t("recovery.openRecorder"), onClick: () => openRecorder("recovery") },
+    })
+  })
   useEffect(() => {
-    if (!isTauri()) return
-    void recoverOnStartup()
+    if (isTauri()) void recoverOnStartup().then(announceCutOff)
   }, [])
 
+  useEffect(() => keepReviewSaved(), [])
+
   useEffect(() => {
-    if (!open) return
-    openerRef.current = document.activeElement
-    void collectRegisteredToolNames().then(setToolCatalog)
+    if (open) openerRef.current = document.activeElement
   }, [open])
 
   /**
@@ -172,30 +187,48 @@ export function SkillRecorderRoot() {
     { enabled: available }
   )
 
-  const reached = useMemo(() => STAGES.slice(0, STAGES.indexOf(stageForPhase(phase)) + 1), [phase])
-
   /** `null` until the chosen kind actually has everything the scope needs. */
   const resolvedScope = useMemo(
     () => scopeForSelection(scopeKind, scopeTarget),
     [scopeKind, scopeTarget]
   )
 
-  const handleClose = useCallback(
-    (next: boolean) => {
-      if (next) return
-      // Dismissing mid-capture hides the panel; it never stops the recording.
-      // The floating controller is the surface while it runs.
-      if (hasLiveCapture(phase)) {
-        setUi({ sheetOpen: false })
-      } else {
-        dispatch({ type: "CLOSE" })
-      }
+  const close = async (options?: { losingChanges: boolean }) => {
+    if (await closeRecorder(options)) {
       if (openerRef.current instanceof HTMLElement) openerRef.current.focus()
-    },
-    [dispatch, phase, setUi]
-  )
+      return
+    }
+    toast.error(t("unsaved.title"), {
+      action: {
+        label: t("unsaved.closeAnyway"),
+        onClick: () => void close({ losingChanges: true }),
+      },
+    })
+  }
+
+  /** The strip and the panel both show what happened; this is for when nothing did. */
+  const control = async (command: () => Promise<boolean>) => {
+    if (!(await command())) toast.error(t("recording.controlFailed"))
+  }
+
+  const discard = async () => {
+    const { recordingId } = useRecorderStore.getState()
+    if (!recordingId) return
+    await discardRecording(recordingId).catch(() => toast.error(t("recovery.deleteFailed")))
+  }
+
+  const confirmDiscard = async () => {
+    const agreed = await confirm({
+      title: t("recovery.confirmTitle"),
+      description: t("recovery.confirmBody"),
+      confirmLabel: t("recovery.discard"),
+      destructive: true,
+    })
+    if (agreed) await discard()
+  }
 
   const manualTemplate = useCallback(() => {
+    const { scope } = useRecorderStore.getState()
     const draft = buildManualSkillDraft({
       views: steps,
       variables,
@@ -207,9 +240,7 @@ export function SkillRecorderRoot() {
         stepsHeading: t("template.steps"),
         verifyHeading: t("template.verify"),
         whenToUseBody: t("template.whenToUseBody", {
-          scope: useRecorderStore.getState().scope
-            ? scopeSummary(useRecorderStore.getState().scope!)
-            : "",
+          scope: (scope && scopeSummary(scope)) || "none",
         }),
         noInputs: t("template.noInputs"),
         noVerify: t("template.noVerify"),
@@ -217,9 +248,13 @@ export function SkillRecorderRoot() {
         defaultName: t("template.defaultName"),
         defaultDescription: t("template.defaultDescription"),
         unnamedStep: t("template.unnamedStep"),
-        clickStep: (target) => t("template.click", { target }),
-        typeStep: (target, value) => t("template.type", { target, value }),
-        secretStep: (target) => t("template.secret", { target }),
+        clickStep: ({ target, gesture, held }) =>
+          t("template.click", { target, gesture, held: held ?? "no" }),
+        typeStep: ({ target, value, submit }) =>
+          t("template.type", { into: target || "no", value, submit: submit ?? "no" }),
+        secretStep: ({ target, submit }) =>
+          t("template.secret", { target, submit: submit ?? "no" }),
+        inPlace: (place, step) => t("template.inPlace", { place, step }),
         keysStep: (chord) => t("template.keys", { chord }),
         scrollStep: (direction) =>
           direction === "down" ? t("template.scrollDown") : t("template.scrollUp"),
@@ -229,7 +264,7 @@ export function SkillRecorderRoot() {
   }, [locale, options.localeOverride, steps, t, variables])
 
   const runGenerate = useCallback(
-    (asCandidate: boolean) => {
+    (prepared: PreparedGeneration) => {
       void (async () => {
         const client =
           utilityClient ??
@@ -238,21 +273,21 @@ export function SkillRecorderRoot() {
             appSettings: settings,
             featureId: "skills.recorder",
           })
-        await generate({
-          locale,
-          client,
-          fallbackName: t("template.defaultName"),
-          asCandidate,
-        })
+        await generate(prepared, { client, fallbackName: t("template.defaultName") })
       })()
     },
-    [locale, settings, t, utilityClient]
+    [settings, t, utilityClient]
   )
 
   if (!available && !open) return null
 
   return (
-    <Sheet open={open} onOpenChange={handleClose}>
+    <Sheet
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) void close()
+      }}
+    >
       <SheetContent
         side="right"
         className="flex w-full flex-col gap-0 p-0 sm:max-w-none"
@@ -264,20 +299,21 @@ export function SkillRecorderRoot() {
           <SheetDescription>{t("description")}</SheetDescription>
           <RecorderStageHeader
             current={stage}
-            reached={reached}
-            onSelect={(next) => setUi({ stageOverride: next })}
+            furthest={stageForPhase(phase)}
+            selectable={selectableStages}
+            onSelect={(next) => dispatch({ type: "SHOW_STAGE", stage: next })}
           />
         </SheetHeader>
 
         <div ref={measureRef} className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
           {interrupt ? (
-            <div className="mb-4">
-              <RecorderInterruptBanner
-                interrupt={interrupt}
-                onRetry={() => dispatch({ type: "RETRY" })}
-                onDiscard={() => dispatch({ type: "CLOSE" })}
-              />
-            </div>
+            <RecorderInterruptBanner
+              reason={interrupt}
+              stepCount={steps.length}
+              onReview={() => dispatch({ type: "REVIEW_INTERRUPTED" })}
+              onStartOver={() => void discard().then(() => openRecorder("recovery"))}
+              onDiscard={() => void confirmDiscard()}
+            />
           ) : null}
 
           {stage === "setup" ? (
@@ -300,11 +336,11 @@ export function SkillRecorderRoot() {
             />
           ) : null}
 
-          {stage === "recording" ? (
+          {stage === "recording" && !interrupt ? (
             <StageRecording
-              onPause={() => void pauseRecording()}
-              onResume={() => void resumeRecording()}
-              onUndo={() => void undoLastStep()}
+              onPause={() => void control(pauseRecording)}
+              onResume={() => void control(resumeRecording)}
+              onUndo={() => void control(undoLastStep)}
               onFinish={() => void stopRecording()}
               onHide={() => setUi({ sheetOpen: false })}
             />
@@ -314,23 +350,29 @@ export function SkillRecorderRoot() {
 
           {stage === "generate" ? (
             <StageGenerate
-              buildEnvelope={() => buildEnvelope(locale)}
-              onGenerate={() => runGenerate(false)}
-              onRegenerate={() => runGenerate(true)}
+              onGenerate={runGenerate}
               onManualTemplate={manualTemplate}
               hasModel={Boolean(utilityClient)}
-              unconfirmedVariables={unconfirmedVariables}
-              toolCatalog={toolCatalog}
             />
           ) : null}
 
           {stage === "save" ? (
             <StageSave
-              onSave={() =>
-                void saveSkill((index) => t("stepKind.click") + ` ${index + 1}`).then((id) => {
-                  if (id) toast.success(t("save.saved", { name: "" }))
-                })
-              }
+              onSave={() => {
+                const name = useRecorderStore.getState().draft?.name ?? ""
+                void saveSkill((index) => t("save.screenshotAlt", { step: index + 1 })).then(
+                  (result) => {
+                    if (!result) return
+                    if (result.skippedScreenshots) {
+                      toast.warning(
+                        t("save.savedWithSkipped", { name, count: result.skippedScreenshots })
+                      )
+                    } else {
+                      toast.success(t("save.saved", { name }))
+                    }
+                  }
+                )
+              }}
               onStartTrial={() => {
                 if (savedSkillId) void startControlledTrial(savedSkillId)
               }}
@@ -341,7 +383,7 @@ export function SkillRecorderRoot() {
                 const draft = useRecorderStore.getState().draft
                 if (savedSkillId && draft) {
                   useSkillsStore.getState().openSkillInEditor(savedSkillId, draft.content)
-                  dispatch({ type: "CLOSE" })
+                  void close()
                 }
               }}
             />
@@ -349,7 +391,7 @@ export function SkillRecorderRoot() {
         </div>
 
         <div className="flex items-center justify-between gap-2 border-t px-4 py-3">
-          <Button variant="ghost" size="sm" onClick={() => handleClose(false)}>
+          <Button variant="ghost" size="sm" onClick={() => void close()}>
             {t("close")}
           </Button>
           {stage === "setup" ? (
@@ -362,7 +404,7 @@ export function SkillRecorderRoot() {
                 // No fallback: a scoped choice with no target is not a scope,
                 // and starting at desktop scope instead would record more than
                 // the user asked for.
-                disabled={!resolvedScope}
+                disabled={!resolvedScope || phase !== "setup"}
                 onClick={() => {
                   if (resolvedScope) void startRecording(resolvedScope)
                 }}
@@ -373,24 +415,38 @@ export function SkillRecorderRoot() {
           ) : null}
           {stage === "review" ? (
             <div className="flex items-center gap-2">
-              {unconfirmedVariables > 0 ? (
+              {blockers.length > 0 ? (
                 <span className="text-xs text-destructive">
-                  {t("review.blockedByVariables", { count: unconfirmedVariables })}
+                  {t("review.blocked", { count: blockers.length })}
                 </span>
               ) : null}
               <Button
                 size="sm"
-                // The same gate the reducer enforces. Surfacing it here means
-                // the user sees why rather than pressing a button that silently
-                // does nothing.
-                disabled={unconfirmedVariables > 0}
-                onClick={() => setUi({ stageOverride: "generate" })}
+                disabled={!selectableStages.includes("generate")}
+                onClick={() => dispatch({ type: "SHOW_STAGE", stage: "generate" })}
               >
                 {t("review.continue")}
               </Button>
             </div>
           ) : null}
+          {stage === "generate" && phase === "draft" ? (
+            <div className="flex items-center gap-2">
+              {confirmToolsFirst ? (
+                <span className="text-xs text-muted-foreground">
+                  {t("generate.confirmToolsFirst")}
+                </span>
+              ) : null}
+              <Button
+                size="sm"
+                disabled={confirmToolsFirst}
+                onClick={() => dispatch({ type: "SHOW_STAGE", stage: "save" })}
+              >
+                {t("generate.continue")}
+              </Button>
+            </div>
+          ) : null}
         </div>
+        {dialog}
       </SheetContent>
     </Sheet>
   )

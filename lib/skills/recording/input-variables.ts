@@ -19,7 +19,12 @@
  *   skill can ask for it at run time.
  */
 
-import type { RecordedStepView } from "./step-model"
+import {
+  setStepEdit,
+  type InputDecision,
+  type RecordedStepView,
+  type StepEdits,
+} from "./step-model"
 
 export type InputVariableKind = "variable" | "literal" | "sensitive"
 
@@ -30,8 +35,7 @@ export interface InputVariable {
   /** The step this was derived from. */
   seq: number
   /**
-   * What the user actually typed. Local-only: excluded from the model payload
-   * and from the saved skill unless the user converts it to a `literal`.
+   * What the user actually typed, cut to a length worth showing. Local-only.
    * Absent for `sensitive`, always.
    */
   sample?: string
@@ -53,99 +57,62 @@ export function slugifyVariableName(source: string, index: number): string {
 }
 
 /**
- * Propose one variable per typed step.
+ * One variable per included step that typed something.
  *
  * Named from the field the text went into rather than from the text itself: the
- * field label is stable across runs, the value is exactly what varies.
+ * field label is stable across runs, the value is exactly what varies. What the
+ * user decided is kept with the step (`StepEdit.input`), so it is still there
+ * when an excluded step comes back.
  */
 export function deriveInputVariables(views: readonly RecordedStepView[]): InputVariable[] {
-  const out: InputVariable[] = []
-  const used = new Set<string>()
-
-  for (const view of views) {
-    if (view.excluded) continue
+  const typed = views.filter((view) => {
     const text = view.captured?.text
-    if (!text) continue
+    return !view.excluded && text && text.kind !== "keys"
+  })
+  const used = new Set(typed.map((view) => view.input?.name))
 
-    const label =
-      view.captured?.element?.name ?? view.captured?.element?.automationId ?? view.intent ?? "input"
-
-    let name = slugifyVariableName(label, out.length)
-    // Two fields with the same label in one recording is common (a from/to date
-    // pair). Suffixing keeps the placeholders distinguishable.
-    if (used.has(name)) {
-      let suffix = 2
-      while (used.has(`${name}_${suffix}`)) suffix += 1
-      name = `${name}_${suffix}`
+  return typed.map((view, index) => {
+    const text = view.captured!.text!
+    let name = view.input?.name
+    if (name === undefined) {
+      const { element } = view.captured!
+      const base = slugifyVariableName(
+        element?.name ?? element?.automationId ?? view.intent ?? "input",
+        index
+      )
+      // Two fields with the same label in one recording is common (a from/to
+      // date pair). Suffixing keeps the placeholders distinguishable.
+      name = base
+      for (let suffix = 2; used.has(name); suffix += 1) name = `${base}_${suffix}`
+      used.add(name)
     }
-    used.add(name)
-
-    if (text.kind === "sensitive") {
-      out.push({ name, kind: "sensitive", seq: view.seq, confirmed: false })
-      continue
-    }
-    if (text.kind === "keys") continue // a shortcut is not an input
-
-    out.push({
-      name,
-      kind: "variable",
-      seq: view.seq,
-      sample: text.value.slice(0, MAX_SAMPLE_CHARS),
-      confirmed: false,
-    })
-  }
-  return out
-}
-
-/**
- * Merge freshly derived suggestions with what the user already decided.
- *
- * Confirmations survive a re-derivation (which happens whenever the timeline
- * changes); otherwise editing one step would silently un-answer every question
- * the user had already answered.
- */
-export function mergeInputVariables(
-  derived: readonly InputVariable[],
-  existing: readonly InputVariable[]
-): InputVariable[] {
-  const bySeq = new Map(existing.map((v) => [v.seq, v]))
-  return derived.map((next) => {
-    const prior = bySeq.get(next.seq)
-    if (!prior) return next
+    const kind = view.input?.kind ?? (text.kind === "sensitive" ? "sensitive" : "variable")
     return {
-      ...next,
-      name: prior.name,
-      kind: prior.kind,
-      confirmed: prior.confirmed,
-      sample: prior.kind === "sensitive" ? undefined : next.sample,
+      name,
+      kind,
+      seq: view.seq,
+      ...(text.kind === "text" && kind !== "sensitive"
+        ? { sample: text.value.slice(0, MAX_SAMPLE_CHARS) }
+        : {}),
+      confirmed: view.input !== null && (kind === "literal" || name.trim().length > 0),
     }
   })
 }
 
-export function confirmVariable(
-  variables: readonly InputVariable[],
-  seq: number,
-  patch: Partial<Pick<InputVariable, "name" | "kind">>
-): InputVariable[] {
-  return variables.map((variable) =>
-    variable.seq === seq
-      ? {
-          ...variable,
-          ...patch,
-          // Converting to sensitive drops the sample rather than hiding it: the
-          // point is that the value must not exist here at all.
-          sample: (patch.kind ?? variable.kind) === "sensitive" ? undefined : variable.sample,
-          confirmed: true,
-        }
-      : variable
-  )
+/** Record the user's answer for one variable. */
+export function decideVariable(
+  edits: StepEdits,
+  variable: InputVariable,
+  patch: Partial<InputDecision> = {}
+): StepEdits {
+  return setStepEdit(edits, variable.seq, {
+    input: { name: variable.name, kind: variable.kind, ...patch },
+  })
 }
 
 /**
- * Substitute confirmed variables into a step's rendered text.
- *
- * `literal` deliberately passes through unchanged — the user said the recorded
- * value *is* the procedure.
+ * The typed text as the skill should show it: a placeholder, or the text itself
+ * when the user said it is part of the procedure.
  */
 export function applyVariableMapping(
   text: string,
@@ -153,24 +120,20 @@ export function applyVariableMapping(
   seq: number
 ): string {
   const variable = variables.find((v) => v.seq === seq && v.confirmed)
-  if (!variable) return text
-  switch (variable.kind) {
-    case "variable":
-      return variable.sample && text.includes(variable.sample)
-        ? text.split(variable.sample).join(`{{${variable.name}}}`)
-        : `{{${variable.name}}}`
-    case "sensitive":
-      return `{{${variable.name}}}`
-    case "literal":
-      return text
-  }
+  return variable && variable.kind !== "literal" ? `{{${variable.name}}}` : text
 }
 
-/** The `## Inputs` rows: name, kind, and nothing the user typed. */
+/**
+ * The `## Inputs` rows: name, kind, and nothing the user typed. Fields the user
+ * gave the same name are one input.
+ */
 export function inputsForSkillBody(
   variables: readonly InputVariable[]
 ): { name: string; sensitive: boolean }[] {
-  return variables
-    .filter((v) => v.confirmed && v.kind !== "literal")
-    .map((v) => ({ name: v.name, sensitive: v.kind === "sensitive" }))
+  const inputs = new Map<string, boolean>()
+  for (const { confirmed, kind, name } of variables) {
+    if (!confirmed || kind === "literal") continue
+    inputs.set(name, inputs.get(name) || kind === "sensitive")
+  }
+  return [...inputs].map(([name, sensitive]) => ({ name, sensitive }))
 }

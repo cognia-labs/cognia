@@ -11,31 +11,31 @@
  * A module, not a hook, because most of its callers are not components: the
  * slash-command handler, the command palette, the app shortcut, the plugin's
  * own command, and startup recovery.
+ *
+ * Nothing here decides whether an answer still matters. It is dispatched with
+ * the recording it is about, and the state machine takes it or leaves it.
  */
 
-import { toast } from "sonner"
 import type { LlmClient } from "@/lib/ai/llm-client-contract"
 import { prepareOwnerDerivedHistory } from "@/lib/execution/personal-visibility"
+import { loggers } from "@cognia/logging"
 
 import {
   checkpointRecording,
   createRecording,
   deleteRecording,
   getRecording,
-  listUnfinishedRecordings,
-  setRecordingStatus,
+  listRecordings,
+  type SkillRecordingRow,
 } from "@/lib/db/skill-recordings"
-import { SKILL_CATEGORIES } from "@/lib/skills/categories"
-import { useRecorderStore } from "@/stores/skills/recorder-store"
+import { useRecorderStore, type RecorderStoreState } from "@/stores/skills/recorder-store"
 
-import { buildResourceDrafts, planPromotion } from "./asset-promotion"
+import { buildResourceDrafts, injectImageLinks, planPromotion } from "./asset-promotion"
 import { buildGenerationEnvelope, type GenerationEnvelope } from "./generation-envelope"
 import { CATEGORY_IDS, generateSkillFromEnvelope } from "./generate-skill"
-import { deriveInputVariables, mergeInputVariables } from "./input-variables"
 import { saveRecordedSkill } from "./persist-recorded-skill"
 import {
   onRecordEvent,
-  recordDeleteBundle,
   recordListRecoverable,
   recordLoadBundle,
   recordPause,
@@ -47,11 +47,26 @@ import {
   recordStop,
   recordUndoLast,
 } from "./recorder-client"
-import { reconcileOnStartup, type RecoveryPlan } from "./recovery"
-import { hasLiveCapture } from "./state-machine"
+import { unfinishedRecordings, type UnfinishedRecording } from "./recovery"
+import {
+  INITIAL_SNAPSHOT,
+  sheetDismissKeepsSession,
+  withTimeline,
+  type GeneratedDraft,
+  type RecorderError,
+  type RecorderSnapshot,
+} from "./state-machine"
 import { includedSteps, selectedScreenshotIds } from "./step-model"
 import { collectRegisteredToolNames } from "./tool-catalog"
-import type { CaptureScope, InterruptReason, RecordedStep, RecordingId } from "./types"
+import type {
+  CaptureScope,
+  InterruptReason,
+  RecordStatus,
+  RecordingBundle,
+  RecordingId,
+} from "./types"
+
+const log = loggers.skills.child("recorder")
 
 /**
  * How many frames to keep decoded in memory.
@@ -66,7 +81,6 @@ const ASSET_CACHE_LIMIT = 64
 const CHECKPOINT_DEBOUNCE_MS = 750
 
 let unsubscribe: (() => void) | null = null
-let checkpointTimer: ReturnType<typeof setTimeout> | null = null
 const assetCache = new Map<string, string>()
 
 function cacheAsset(assetId: string, bytes: string): void {
@@ -83,37 +97,112 @@ function store() {
   return useRecorderStore.getState()
 }
 
-function scheduleCheckpoint(): void {
-  if (checkpointTimer) clearTimeout(checkpointTimer)
-  checkpointTimer = setTimeout(() => {
-    checkpointTimer = null
-    void flushCheckpoint()
+function failure(code: string, error: unknown): RecorderError {
+  return { code, detail: error instanceof Error ? error.message : String(error) }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Keeping the review
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** What a recording's row holds, apart from how it ended. */
+const KEPT = ["capturedSteps", "edits", "draft", "generation"] as const
+
+/** The recording as it was after a change that is not written yet. */
+let unsaved: RecorderStoreState | null = null
+let saveTimer: ReturnType<typeof setTimeout> | null = null
+
+function stopSaveTimer(): void {
+  if (saveTimer) clearTimeout(saveTimer)
+  saveTimer = null
+}
+
+function forgetUnsaved(): void {
+  stopSaveTimer()
+  unsaved = null
+}
+
+function saveLater(): void {
+  stopSaveTimer()
+  saveTimer = setTimeout(() => {
+    // Still in `unsaved`, so the next change or closing the panel tries again.
+    saveReview().catch((error: unknown) => log.warn("could not save the review", { error }))
   }, CHECKPOINT_DEBOUNCE_MS)
 }
 
 /**
- * Persist the review state.
+ * Write what the user has done to the recording's row.
  *
  * Note what is *not* written: the captured steps. Those live in the native
  * bundle and are replayed from it — this row only holds the user's edits over
  * them, which is what keeps a saved source version immutable.
  */
-async function flushCheckpoint(): Promise<void> {
-  const state = store()
-  if (!state.recordingId) return
+async function saveReview(): Promise<void> {
+  stopSaveTimer()
+  const state = unsaved
+  if (!state?.recordingId) return
   await checkpointRecording(state.recordingId, {
     edits: state.edits,
-    inputVariables: state.inputVariables,
+    revision: state.revision,
     selectedAssetIds: selectedScreenshotIds(state.steps),
-    stepCount: state.capturedSteps.length,
+    stepCount: state.steps.length,
     includedCount: includedSteps(state.steps).length,
     draft: state.draft ?? undefined,
     generation: state.generation ?? undefined,
-  }).catch(() => undefined)
+  })
+  if (unsaved === state) unsaved = null
+}
+
+/**
+ * Write every change to the open recording, whoever makes it, until the
+ * returned function is called.
+ */
+export function keepReviewSaved(): () => void {
+  return useRecorderStore.subscribe((state, prev) => {
+    if (state.recordingId !== prev.recordingId) {
+      // Another recording took the panel. This is the last chance for this one.
+      saveReview().catch((error: unknown) => log.warn("could not save the review", { error }))
+      return
+    }
+    if (state.phase === "saved") {
+      forgetUnsaved()
+      return
+    }
+    const changed = KEPT.some((key) => state[key] !== prev[key])
+    if (changed) unsaved = state
+    // Saving the skill writes the same row, all of it, in one transaction.
+    if (state.phase === "saving") stopSaveTimer()
+    else if (unsaved && (changed || prev.phase === "saving")) saveLater()
+  })
+}
+
+/**
+ * Put the panel away. A session, a generation or a save in progress goes on
+ * behind it; anything else is closed.
+ *
+ * `false` means the last changes could not be written and the panel is still
+ * open. `losingChanges` closes it all the same.
+ */
+export async function closeRecorder(options: { losingChanges?: boolean } = {}): Promise<boolean> {
+  if (sheetDismissKeepsSession(store().phase)) {
+    store().setUi({ sheetOpen: false })
+    return true
+  }
+  if (options.losingChanges) forgetUnsaved()
+  if (unsaved) {
+    try {
+      await saveReview()
+    } catch (error) {
+      log.warn("could not save the review", { error })
+      return false
+    }
+  }
+  store().dispatch({ type: "CLOSE" })
+  return true
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Native event plumbing
+// Native events
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**
@@ -127,72 +216,48 @@ async function flushCheckpoint(): Promise<void> {
 export function attachNativeEvents(): void {
   if (unsubscribe) return
   unsubscribe = onRecordEvent((event) => {
-    const state = store()
+    const { recordingId } = event
+    const { dispatch } = store()
     switch (event.type) {
       case "started":
-        state.dispatch({
+        dispatch({
           type: "NATIVE_STARTED",
-          recordingId: event.recordingId,
+          recordingId,
           startedAt: event.startedAt,
           scope: event.scope,
           limits: event.limits,
         })
         break
       case "step":
-        state.appendStep(event.step)
-        state.dispatch({ type: "STEP", step: event.step })
-        scheduleCheckpoint()
+        dispatch({ type: "STEP", recordingId, step: event.step })
         break
       case "paused":
-        state.dispatch({ type: "PAUSE" })
+        dispatch({ type: "PAUSE", recordingId })
         break
       case "resumed":
-        state.dispatch({ type: "RESUME" })
+        dispatch({ type: "RESUME", recordingId })
         break
       case "undone":
-        state.dropStep(event.seq)
-        state.dispatch({ type: "UNDONE", seq: event.seq })
-        scheduleCheckpoint()
+        dispatch({ type: "UNDONE", recordingId, seq: event.seq })
+        // Undoing gives storage back, and no warning event says so.
+        void recordStatus()
+          .then((status) => store().dispatch({ type: "USAGE", recordingId, usage: status.usage }))
+          .catch(() => undefined)
         break
       case "limitWarning":
-        state.dispatch({ type: "USAGE", usage: [event.usage] })
+        dispatch({ type: "USAGE", recordingId, usage: [event.usage] })
         break
       case "stopped":
-        // The bundle is authoritative; `finishFromBundle` reads it rather than
-        // trusting the step list the renderer accumulated.
-        void finishFromBundle(event.recordingId)
+        void settle(recordingId)
         break
       case "interrupted":
-        void handleInterrupt(event.recordingId, event.reason)
+        void settle(recordingId, { reason: event.reason })
         break
       case "error":
-        // Where a native error lands depends on what was in flight. `error` is
-        // emitted from the session as well as from arming, and `PREFLIGHT_FAIL`
-        // is legal only from `preflight` — routing every one of them there would
-        // drop a mid-capture hook failure on the floor with a dev warning.
-        if (state.phase === "preflight") {
-          state.dispatch({
-            type: "PREFLIGHT_FAIL",
-            error: { code: "nativeError", detail: event.message, retriable: true },
-          })
-        } else if (hasLiveCapture(state.phase)) {
-          // Interrupt rather than stop: the journal is preserved and everything
-          // captured so far stays recoverable.
-          state.dispatch({ type: "INTERRUPT", reason: "nativeFailure" })
-          toast.error(event.message)
-        } else {
-          // Review, draft and save are not sessions — a late native complaint
-          // must not throw away work the user is in the middle of.
-          toast.error(event.message)
-        }
+        // Only a failed start emits this, and `recordStart` rejects with it.
         break
     }
   })
-}
-
-export function detachNativeEvents(): void {
-  unsubscribe?.()
-  unsubscribe = null
 }
 
 /**
@@ -205,111 +270,86 @@ export function detachNativeEvents(): void {
  * sign the capture even stopped.
  */
 function resurfaceSheet(): void {
-  const state = store()
-  if (state.sheetOpen || state.phase === "idle") return
-  state.dispatch({ type: "OPEN", source: "recovery" })
+  if (!store().sheetOpen) store().dispatch({ type: "OPEN", source: "recovery" })
 }
 
-async function finishFromBundle(recordingId: RecordingId): Promise<void> {
-  const bundle = await recordLoadBundle(recordingId).catch(() => null)
-  const state = store()
-  if (!bundle) {
-    state.dispatch({ type: "INTERRUPT", reason: "nativeFailure" })
-    resurfaceSheet()
-    return
-  }
-  applyBundle(bundle.steps, bundle.ignoredCount, recordingId, bundle.totalBytes)
-  resurfaceSheet()
-}
+/**
+ * A recording is over: show what it caught, and write down how it ended.
+ *
+ * The bundle is authoritative. It has what the last flush wrote, which the
+ * steps seen so far may not, and it knows whether the recording was finished.
+ */
+async function settle(
+  recordingId: RecordingId,
+  known: { bundle?: RecordingBundle; reason?: InterruptReason } = {}
+): Promise<void> {
+  const bundle = known.bundle ?? (await recordLoadBundle(recordingId).catch(() => null))
+  const capture = bundle
+    ? {
+        steps: bundle.steps,
+        monitors: bundle.manifest.monitors,
+        ignoredCount: bundle.ignoredCount,
+        bundleBytes: bundle.totalBytes,
+      }
+    : undefined
+  const reason =
+    known.reason ??
+    (bundle?.outcome === "completed" ? undefined : (bundle?.interruptReason ?? "nativeFailure"))
 
-function applyBundle(
-  steps: RecordedStep[],
-  ignoredCount: number,
-  bundleId: RecordingId,
-  bundleBytes: number
-): void {
-  const state = store()
-  state.setCapturedSteps(steps)
-  // `stopped` reaches us twice on the Sheet path — as the event and as
-  // `record_stop`'s return — and an interrupt can beat a stop that was already
-  // in flight. Dispatch only where the transition exists; the steps above are
-  // in place either way, and a second `STOPPED` would only warn.
-  if (state.phase === "stopping" || state.phase === "recording" || state.phase === "paused") {
-    state.dispatch({ type: "STOPPED", steps, ignoredCount, bundleId, bundleBytes })
-  }
+  const { dispatch } = store()
+  const accepted =
+    capture && !reason
+      ? dispatch({ type: "STOPPED", recordingId, capture })
+      : dispatch({
+          type: "INTERRUPT",
+          recordingId,
+          reason: reason ?? "nativeFailure",
+          capture,
+        })
+  // Told twice: a stop is answered and announced.
+  if (!accepted && store().recordingId === recordingId) return
 
-  // Variable suggestions are re-derived whenever the timeline changes, but a
-  // confirmation the user already gave survives — otherwise editing one step
-  // would silently un-answer every question they had already answered.
-  const derived = deriveInputVariables(store().steps)
-  const merged = mergeInputVariables(derived, store().inputVariables)
-  const after = store()
-  // `SET_VARIABLES` exists only on the review side of the line — not while a
-  // capture or an interrupt still owns the surface.
-  if (after.phase === "review" || after.phase === "generating" || after.phase === "draft") {
-    after.dispatch({ type: "SET_VARIABLES", variables: merged })
-  }
-
-  if (state.recordingId) {
-    void checkpointRecording(state.recordingId, {
-      status: "captured",
-      bundleId,
-      bundleBytes,
-      stepCount: steps.length,
-    }).catch(() => undefined)
-  }
-}
-
-async function handleInterrupt(recordingId: RecordingId, reason: InterruptReason): Promise<void> {
-  // Read the phase BEFORE dispatching — afterwards it reads "interrupted",
-  // which is what the row would otherwise persist as `from`.
-  const from = store().phase
-  if (from !== "interrupted") {
-    store().dispatch({ type: "INTERRUPT", reason })
-  }
   await checkpointRecording(recordingId, {
-    status: "interrupted",
-    interrupt: { reason, from, at: Date.now() },
-  }).catch(() => undefined)
-  // `appShutdown` is exempt: the process is leaving, and the next launch's
-  // startup recovery is the surface.
-  if (reason !== "appShutdown") resurfaceSheet()
+    status: reason ? "interrupted" : "captured",
+    ...(reason ? { interrupt: { reason, at: Date.now() } } : {}),
+    ...(capture
+      ? {
+          bundleBytes: capture.bundleBytes,
+          stepCount: capture.steps.filter((step) => step.kind !== "outOfScope").length,
+        }
+      : {}),
+  }).catch((error: unknown) => log.warn("could not record how it ended", { error }))
+  // On the way out of the app the next launch is the one to tell the user.
+  if (accepted && reason !== "appShutdown") resurfaceSheet()
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Flow
 // ─────────────────────────────────────────────────────────────────────────────
 
-export async function runPreflight(): Promise<boolean> {
-  const state = store()
-  if (!state.dispatch({ type: "PREFLIGHT_START" })) return false
+async function preflight(recordingId: RecordingId | null): Promise<boolean> {
   try {
     const report = await recordPreflight()
-    state.setPreflight(report)
-    if (!report.ready) {
-      state.dispatch({
-        type: "PREFLIGHT_FAIL",
-        error: {
-          code: report.blockers[0] ?? "unknown",
-          retriable: true,
-        },
-      })
-      return false
-    }
-    state.dispatch({ type: "PREFLIGHT_OK" })
-    return true
-  } catch (error) {
-    state.setPreflight(null)
-    state.dispatch({
+    if (report.ready) return store().dispatch({ type: "PREFLIGHT_OK", recordingId, report })
+    store().dispatch({
       type: "PREFLIGHT_FAIL",
-      error: {
-        code: "preflightFailed",
-        detail: error instanceof Error ? error.message : String(error),
-        retriable: true,
-      },
+      recordingId,
+      report,
+      error: { code: report.blockers[0] ?? "unknown" },
     })
-    return false
+  } catch (error) {
+    store().dispatch({
+      type: "PREFLIGHT_FAIL",
+      recordingId,
+      error: failure("preflightFailed", error),
+    })
   }
+  return false
+}
+
+/** Check whether this machine can record. Starts nothing. */
+export async function runPreflight(): Promise<boolean> {
+  return store().dispatch({ type: "PREFLIGHT_START" }) && preflight(null)
 }
 
 /**
@@ -320,36 +360,28 @@ export async function runPreflight(): Promise<boolean> {
  * recovered without a lookup table.
  */
 export async function startRecording(scope: CaptureScope): Promise<boolean> {
-  const state = store()
-  const ok = await runPreflight()
-  if (!ok) return false
-
   const recordingId = crypto.randomUUID()
-  attachNativeEvents()
-  await createRecording({ id: recordingId }).catch(() => undefined)
+  if (!store().dispatch({ type: "PREFLIGHT_START", startAs: recordingId })) return false
+  // Refused if the panel was closed meanwhile, and then nothing is started.
+  if (!(await preflight(recordingId))) return false
 
+  let created = false
   try {
+    await createRecording({ id: recordingId })
+    created = true
+    attachNativeEvents()
     const status = await recordStart({
       recordingId,
       scope,
-      captureScreenshots: state.options.captureScreenshots,
+      captureScreenshots: store().options.captureScreenshots,
     })
-    // `record_start` returns the session's own status — if the `started` event
-    // never reached this window (the listener was still registering), rebuild
-    // the same snapshot from it rather than sitting in "preflight" while the
-    // native session runs.
-    const after = store()
-    if (
-      after.phase === "preflight" &&
-      status.recording &&
-      status.recordingId &&
-      status.startedAt !== undefined &&
-      status.scope &&
-      status.limits
-    ) {
-      after.dispatch({
+    // The `started` event never reaches a listener that was still registering.
+    // `record_start` returns the same facts; if the event did arrive, this is
+    // refused.
+    if (status.startedAt !== undefined && status.scope && status.limits) {
+      store().dispatch({
         type: "NATIVE_STARTED",
-        recordingId: status.recordingId,
+        recordingId,
         startedAt: status.startedAt,
         scope: status.scope,
         limits: status.limits,
@@ -357,55 +389,68 @@ export async function startRecording(scope: CaptureScope): Promise<boolean> {
     }
     return true
   } catch (error) {
-    await setRecordingStatus(recordingId, "discarded").catch(() => undefined)
-    store().dispatch({
-      type: "PREFLIGHT_FAIL",
-      error: {
-        code: "startFailed",
-        detail: error instanceof Error ? error.message : String(error),
-        retriable: true,
-      },
-    })
+    if (created) await deleteRecording(recordingId).catch(() => undefined)
+    if (
+      store().dispatch({
+        type: "PREFLIGHT_FAIL",
+        recordingId,
+        error: failure("startFailed", error),
+      })
+    ) {
+      resurfaceSheet()
+    }
     return false
   }
 }
 
-export async function pauseRecording(): Promise<void> {
-  await recordPause().catch(() => undefined)
+/**
+ * Whether the native side took the command. What it did about it arrives as an
+ * event, so the panel and the floating strip show the same thing.
+ */
+async function command(run: () => Promise<unknown>): Promise<boolean> {
+  return run().then(
+    () => true,
+    () => false
+  )
 }
 
-export async function resumeRecording(): Promise<void> {
-  await recordResume().catch(() => undefined)
+export function pauseRecording(): Promise<boolean> {
+  return command(recordPause)
 }
 
-export async function undoLastStep(): Promise<void> {
-  await recordUndoLast().catch(() => undefined)
+export function resumeRecording(): Promise<boolean> {
+  return command(recordResume)
+}
+
+export function undoLastStep(): Promise<boolean> {
+  return command(recordUndoLast)
 }
 
 export async function stopRecording(): Promise<void> {
-  const state = store()
-  if (!state.dispatch({ type: "STOP_REQUESTED" })) return
+  const { recordingId, dispatch } = store()
+  if (!dispatch({ type: "STOP_REQUESTED" }) || !recordingId) return
   try {
-    const bundle = await recordStop()
-    applyBundle(bundle.steps, bundle.ignoredCount, bundle.manifest.recordingId, bundle.totalBytes)
-  } catch (error) {
-    store().dispatch({ type: "INTERRUPT", reason: "nativeFailure" })
-    toast.error(error instanceof Error ? error.message : String(error))
+    await settle(recordingId, { bundle: await recordStop() })
+  } catch {
+    // Either it is still saving what came before the stop, and will announce
+    // its end, or it had already ended by itself.
+    const status = await recordStatus().catch(() => null)
+    if (status?.recordingId !== recordingId) await settle(recordingId)
   }
-  // The Sheet path has it open already; the no-op case is exactly the point —
-  // this also fires when the stop was asked for from a hidden Sheet.
-  resurfaceSheet()
 }
 
 /** Read a frame, through the cache. */
-export async function loadAssetBytes(assetId: string): Promise<string | null> {
-  const cached = assetCache.get(assetId)
-  if (cached) return cached
-  const bundleId = store().bundleId
+export async function loadAssetBytes(
+  assetId: string,
+  bundleId = store().bundleId
+): Promise<string | null> {
   if (!bundleId) return null
+  const key = JSON.stringify([bundleId, assetId])
+  const cached = assetCache.get(key)
+  if (cached) return cached
   const payload = await recordReadAsset(bundleId, assetId).catch(() => null)
   if (!payload) return null
-  cacheAsset(assetId, payload.bytes)
+  cacheAsset(key, payload.bytes)
   return payload.bytes
 }
 
@@ -413,105 +458,97 @@ export async function loadAssetBytes(assetId: string): Promise<string | null> {
 // Generation
 // ─────────────────────────────────────────────────────────────────────────────
 
+/** What would be sent, and which timeline it was made from. */
+export interface PreparedGeneration {
+  recordingId: RecordingId | null
+  revision: number
+  stepSeqs: number[]
+  locale: string
+  toolCatalog: string[]
+  envelope: GenerationEnvelope
+}
+
 /**
- * Assemble the outbound payload for preview.
+ * Assemble the outbound payload for the timeline as it is now.
  *
- * The same object is handed to `generate` — the preview is not a rendering of
- * what will be sent, it *is* what will be sent.
+ * The preview shows this object and `generate` sends it. The preview is not a
+ * rendering of what will be sent, it *is* what will be sent.
  */
-export async function buildEnvelope(locale: string): Promise<GenerationEnvelope> {
-  const state = store()
+export async function prepareGeneration(appLocale: string): Promise<PreparedGeneration> {
+  const { steps, inputVariables, recordingId, revision, options } = store()
+  const locale = options.localeOverride ?? appLocale
   const toolCatalog = await collectRegisteredToolNames()
   const envelope = buildGenerationEnvelope(
-    state.steps,
-    {
-      variables: state.inputVariables,
-      locale: state.options.localeOverride ?? locale,
-      toolCatalog,
-    },
+    steps,
+    { variables: inputVariables, locale, toolCatalog },
     CATEGORY_IDS
   )
+  const prepared = {
+    recordingId,
+    revision,
+    stepSeqs: includedSteps(steps)
+      .slice(0, envelope.describedSteps)
+      .map((view) => view.seq),
+    locale,
+    toolCatalog,
+    envelope,
+  }
   // Restored recordings may predate source filtering. Keep their original
   // provenance attached until the model boundary, including reviewed edits.
-  const recording = state.recordingId ? await getRecording(state.recordingId) : undefined
-  if (recording?.source) {
-    const source = recording.source
-    const visible = await prepareOwnerDerivedHistory(
-      [{ id: recording.id, text: envelope.userPrompt }],
-      { sessionId: source.sessionId, ...(source.kind === "run" ? { runIds: [source.runId] } : {}) }
-    )
-    return { ...envelope, userPrompt: visible.messages[0].text }
-  }
-  return envelope
+  const recording = recordingId ? await getRecording(recordingId) : undefined
+  if (!recording?.source) return prepared
+  const { source } = recording
+  const visible = await prepareOwnerDerivedHistory(
+    [{ id: recording.id, text: envelope.userPrompt }],
+    { sessionId: source.sessionId, ...(source.kind === "run" ? { runIds: [source.runId] } : {}) }
+  )
+  return { ...prepared, envelope: { ...envelope, userPrompt: visible.messages[0].text } }
 }
 
 export interface GenerateOptions {
-  locale: string
   /** `null` when no utility model resolves; the caller falls back to a template. */
   client: Pick<LlmClient, "complete" | "provider" | "model"> | null
   fallbackName: string
-  asCandidate?: boolean
 }
 
-export async function generate(options: GenerateOptions): Promise<boolean> {
-  const state = store()
-  if (!state.dispatch({ type: "GENERATE_REQUESTED" })) return false
-
-  // The envelope build sits between GENERATE_REQUESTED and the try — a throw
-  // there would leave the phase parked in "generating" with no legal way back.
-  let envelope: GenerationEnvelope
-  try {
-    envelope = await buildEnvelope(options.locale)
-  } catch (error) {
-    store().dispatch({
-      type: "GENERATE_FAILED",
-      error: {
-        code: "generationFailed",
-        detail: error instanceof Error ? error.message : String(error),
-        retriable: true,
-      },
-    })
+/** Send what was prepared. Refused once the timeline has moved on from it. */
+export async function generate(
+  prepared: PreparedGeneration,
+  { client, fallbackName }: GenerateOptions
+): Promise<boolean> {
+  const { recordingId, revision, stepSeqs, envelope } = prepared
+  if (!store().dispatch({ type: "GENERATE_REQUESTED", recordingId, revision })) return false
+  if (!client) {
+    store().dispatch({ type: "GENERATE_FAILED", recordingId, error: { code: "noModel" } })
     return false
   }
-  if (!options.client) {
-    store().dispatch({
-      type: "GENERATE_FAILED",
-      error: { code: "noModel", retriable: false },
-    })
-    return false
-  }
-
   try {
-    const toolCatalog = await collectRegisteredToolNames()
-    const result = await generateSkillFromEnvelope(envelope, options.client, {
-      toolCatalog,
-      fallbackName: options.fallbackName,
+    const result = await generateSkillFromEnvelope(envelope, client, {
+      toolCatalog: prepared.toolCatalog,
+      fallbackName,
     })
-    store().setToolsConfirmed(false)
-    store().dispatch({
+    return store().dispatch({
       type: "GENERATED",
+      recordingId,
       draft: result.draft,
       provenance: {
         // What the client ran on, which is not always the app default.
-        provider: options.client.provider ?? "",
-        model: options.client.model ?? "",
-        locale: store().options.localeOverride ?? options.locale,
+        provider: client.provider ?? "",
+        model: client.model ?? "",
+        locale: prepared.locale,
         redacted: result.redacted,
         generatedAt: Date.now(),
         promptHash: hashPrompt(envelope.userPrompt),
+        revision,
+        stepSeqs,
+        unknownTools: result.tools.unknown,
       },
-      asCandidate: options.asCandidate ?? false,
     })
-    void flushCheckpoint()
-    return true
   } catch (error) {
     store().dispatch({
       type: "GENERATE_FAILED",
-      error: {
-        code: "generationFailed",
-        detail: error instanceof Error ? error.message : String(error),
-        retriable: true,
-      },
+      recordingId,
+      error: failure("generationFailed", error),
     })
     return false
   }
@@ -527,15 +564,13 @@ export function hashPrompt(text: string): string {
   return (hash >>> 0).toString(16)
 }
 
-/** Adopt a fully-formed draft the caller built without a model. */
-export function adoptManualDraft(
-  draft: import("./state-machine").GeneratedDraft,
-  locale: string
-): void {
-  const state = store()
-  if (!state.dispatch({ type: "GENERATE_REQUESTED" })) return
-  store().dispatch({
+/** Adopt a fully-formed draft the caller built from the timeline without a model. */
+export function adoptManualDraft(draft: GeneratedDraft, locale: string): boolean {
+  const { recordingId, revision, steps, dispatch } = store()
+  if (!dispatch({ type: "GENERATE_REQUESTED", recordingId, revision })) return false
+  return dispatch({
     type: "GENERATED",
+    recordingId,
     draft,
     provenance: {
       provider: "none",
@@ -544,58 +579,57 @@ export function adoptManualDraft(
       redacted: false,
       generatedAt: Date.now(),
       promptHash: "",
+      revision,
+      stepSeqs: includedSteps(steps).map((view) => view.seq),
+      unknownTools: [],
     },
-    asCandidate: false,
   })
-  void flushCheckpoint()
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Save
 // ─────────────────────────────────────────────────────────────────────────────
 
-export async function saveSkill(altFor: (index: number) => string): Promise<string | null> {
+export async function saveSkill(
+  altFor: (index: number) => string
+): Promise<{ skillId: string; skippedScreenshots: number } | null> {
   const state = store()
-  if (!state.draft || !state.recordingId || !state.bundleId) return null
+  const { draft, recordingId, bundleId, generation } = state
+  if (!draft || !recordingId || !bundleId) return null
   if (!state.dispatch({ type: "SAVE_REQUESTED" })) return null
 
   try {
-    const { assets } = planPromotion(state.steps)
+    const { assets, skipped } = planPromotion(state.steps, undefined, generation?.stepSeqs)
     const bytesById = new Map<string, string>()
     for (const asset of assets) {
-      const bytes = await loadAssetBytes(asset.assetId)
+      const bytes = await loadAssetBytes(asset.assetId, bundleId)
       if (bytes) bytesById.set(asset.assetId, bytes)
     }
-    const resources = buildResourceDrafts(assets, bytesById)
-
-    const { injectImageLinks } = await import("./asset-promotion")
-    const content = injectImageLinks(state.draft.content, assets, altFor)
+    const readable = buildResourceDrafts(assets, bytesById)
+    const resources: typeof readable = []
+    const content = injectImageLinks(draft.content, readable, altFor, (asset) => {
+      resources.push(asset)
+    })
+    const linked = { ...draft, content }
 
     const { skillId } = await saveRecordedSkill({
-      recordingId: state.recordingId,
-      bundleId: state.bundleId,
-      draft: { ...state.draft, content },
+      recordingId,
+      bundleId,
+      draft: linked,
       resources,
       edits: state.edits,
-      inputVariables: state.inputVariables,
-      selectedAssetIds: selectedScreenshotIds(state.steps),
-      generation: state.generation,
-      stepCount: state.capturedSteps.length,
+      revision: state.revision,
+      selectedAssetIds: resources.map((resource) => resource.assetId),
+      generation,
+      stepCount: state.steps.length,
       includedCount: includedSteps(state.steps).length,
       bundleBytes: state.bundleBytes ?? 0,
     })
-    store().dispatch({ type: "SAVED", skillId })
-    return skillId
+    store().dispatch({ type: "SAVED", recordingId, skillId, draft: linked })
+    return { skillId, skippedScreenshots: skipped + assets.length - resources.length }
   } catch (error) {
     // The transaction rolled back, so nothing the user wrote is gone.
-    store().dispatch({
-      type: "SAVE_FAILED",
-      error: {
-        code: "saveFailed",
-        detail: error instanceof Error ? error.message : String(error),
-        retriable: true,
-      },
-    })
+    store().dispatch({ type: "SAVE_FAILED", recordingId, error: failure("saveFailed", error) })
     return null
   }
 }
@@ -615,6 +649,7 @@ export async function saveSkill(altFor: (index: number) => string): Promise<stri
  *   it the UI would advertise a skill mix the send does not use.
  */
 export async function startControlledTrial(skillId: string): Promise<string | null> {
+  const { recordingId } = store()
   const { createSession } = await import("@/lib/db/sessions")
   const { getDb } = await import("@/lib/db/schema")
 
@@ -629,240 +664,139 @@ export async function startControlledTrial(skillId: string): Promise<string | nu
     trialSkillId: skillId,
   } as never).catch(() => null)
   if (!session) return null
-  store().dispatch({ type: "TRIAL_STARTED", sessionId: session.id })
+  store().dispatch({ type: "TRIAL_STARTED", recordingId, sessionId: session.id })
   return session.id
 }
 
 /** Enable the skill. Reachable only after the user confirms the trial worked. */
 export async function confirmTrialAndEnable(skillId: string): Promise<void> {
+  const { recordingId } = store()
   const { setSkillStatus } = await import("@/lib/db/skills")
   await setSkillStatus(skillId, "enabled")
-  store().dispatch({ type: "TRIAL_CONFIRMED" })
+  store().dispatch({ type: "TRIAL_CONFIRMED", recordingId })
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Recovery
+// Recordings from before
 // ─────────────────────────────────────────────────────────────────────────────
 
-/**
- * Reconcile with the native side at startup, or when the Sheet reopens.
- *
- * Nothing is auto-deleted and nothing is auto-resumed: a recording the user has
- * not seen is not ours to discard, and silently rejoining one they thought had
- * ended would be worse.
- *
- * Returns the plan so the caller can surface the offer — the reattach itself
- * does not open the Sheet (startup must not pop a panel), and without a
- * user-visible nudge the "offer" would exist only in the store.
- */
-export async function recoverOnStartup(): Promise<RecoveryPlan | null> {
-  const [native, rows, bundles] = await Promise.all([
-    recordStatus().catch(() => null),
-    listUnfinishedRecordings().catch(() => []),
-    recordListRecoverable().catch(() => []),
-  ])
-  if (!native) return null
-
-  const plan = reconcileOnStartup(native, rows, bundles)
-  const state = store()
-  switch (plan.action) {
-    case "reattach":
-    case "adopt": {
-      attachNativeEvents()
-      if (plan.action === "adopt") {
-        await createRecording({ id: plan.recordingId, status: "recording" }).catch(() => undefined)
-      }
-      const row = await getRecording(plan.recordingId)
-      state.dispatch({
-        type: "REATTACH",
-        snapshot: {
-          ...state,
-          phase: native.phase === "paused" ? "paused" : "recording",
-          recordingId: plan.recordingId,
-          bundleId: plan.recordingId,
-          startedAt: native.startedAt ?? null,
-          scope: native.scope ?? null,
-          usage: native.usage,
-          inputVariables: row?.inputVariables ?? [],
-        },
-      })
-      if (row?.edits) state.setEdits(row.edits)
-      break
-    }
-    case "offerInterrupted":
-    case "offerResume": {
-      const row = await getRecording(plan.recordingId)
-      if (row?.source) {
-        state.setCapturedSteps([])
-        state.setEdits(row.edits)
-        state.dispatch({
-          type: "REATTACH",
-          snapshot: {
-            ...store(),
-            phase: row.draft ? "draft" : "review",
-            recordingId: row.id,
-            bundleId: row.bundleId,
-            bundleBytes: row.bundleBytes || null,
-            startedAt: row.createdAt,
-            scope: null,
-            inputVariables: row.inputVariables,
-            draft: row.draft ?? null,
-          },
-        })
-        break
-      }
-      const bundle = await recordLoadBundle(plan.recordingId).catch(() => null)
-      if (!bundle) break
-      state.setCapturedSteps(bundle.steps)
-      if (row?.edits) state.setEdits(row.edits)
-      state.dispatch({
-        type: "REATTACH",
-        snapshot: {
-          ...store(),
-          phase: row?.draft ? "draft" : "review",
-          recordingId: plan.recordingId,
-          bundleId: bundle.manifest.recordingId,
-          bundleBytes: bundle.totalBytes,
-          startedAt: bundle.manifest.startedAt,
-          scope: bundle.manifest.scope,
-          ignoredCount: bundle.ignoredCount,
-          inputVariables: row?.inputVariables ?? [],
-          draft: row?.draft ?? null,
-        },
-      })
-      break
-    }
-    case "none":
-      break
+/** A recording's row and bundle, as the panel would have them open. */
+function openedFrom(row: SkillRecordingRow, bundle: RecordingBundle | null): RecorderSnapshot {
+  return {
+    ...withTimeline(INITIAL_SNAPSHOT, bundle?.steps ?? [], row.edits),
+    revision: row.revision ?? 0,
+    phase: row.draft ? "draft" : "review",
+    recordingId: row.id,
+    bundleId: row.bundleId,
+    bundleBytes: bundle?.totalBytes ?? null,
+    startedAt: bundle?.manifest.startedAt ?? row.createdAt,
+    scope: bundle?.manifest.scope ?? null,
+    monitors: bundle?.manifest.monitors ?? [],
+    ignoredCount: bundle?.ignoredCount ?? 0,
+    draft: row.draft ?? null,
+    generation: row.generation ?? null,
   }
-  return plan
 }
 
-/**
- * Pick a recoverable recording back up — the one decision the recoverable list
- * and the startup offer both land on.
- *
- * Refuses while a session is in flight: `REATTACH` replaces the snapshot
- * wholesale, and clobbering a live capture's state to show an old bundle would
- * strand the running session behind the strip alone.
- */
-export async function resumeRecoverable(recordingId: RecordingId): Promise<boolean> {
-  const phase = store().phase
-  if (phase !== "idle" && phase !== "setup") return false
-
-  const row = await getRecording(recordingId).catch(() => undefined)
-
-  // Session/run-sourced rows carry no bundle; the row itself is the resume.
-  if (row?.source) {
-    const state = store()
-    state.setCapturedSteps([])
-    state.setEdits(row.edits)
-    state.dispatch({
-      type: "REATTACH",
-      snapshot: {
-        ...state,
-        phase: row.draft ? "draft" : "review",
-        recordingId: row.id,
-        bundleId: row.bundleId,
-        bundleBytes: row.bundleBytes || null,
-        startedAt: row.createdAt,
-        scope: null,
-        inputVariables: row.inputVariables,
-        draft: row.draft ?? null,
-      },
-    })
-    state.dispatch({ type: "OPEN", source: "recovery" })
-    return true
-  }
-
+/** Rejoin a recording that kept running while this renderer was not there. */
+async function rejoin(recordingId: RecordingId, native: RecordStatus): Promise<void> {
+  attachNativeEvents()
+  const row = (await getRecording(recordingId)) ?? (await createRecording({ id: recordingId }))
   const bundle = await recordLoadBundle(recordingId).catch(() => null)
-  if (!bundle) return false
-
-  // A bundle with no row (a crash can outrun the Dexie write) gets one now —
-  // the same "adopt" rule startup applies to a live session.
-  const ensured =
-    row ??
-    (await createRecording({
-      id: bundle.manifest.recordingId,
-      bundleId: bundle.manifest.recordingId,
-      status: "captured",
-    })
-      .then(async (created) => {
-        await checkpointRecording(created.id, {
-          stepCount: bundle.steps.length + bundle.ignoredCount,
-          includedCount: bundle.steps.length,
-          bundleBytes: bundle.totalBytes,
-          ...(bundle.outcome === "interrupted"
-            ? {
-                interrupt: {
-                  reason: bundle.interruptReason ?? "nativeFailure",
-                  from: "recording",
-                  at: Date.now(),
-                },
-              }
-            : {}),
-        }).catch(() => undefined)
-        return created
-      })
-      .catch(() => undefined))
-
-  const state = store()
-  state.setCapturedSteps(bundle.steps)
-  if (ensured?.edits) state.setEdits(ensured.edits)
-  state.dispatch({
+  store().dispatch({
     type: "REATTACH",
     snapshot: {
-      ...state,
-      phase: ensured?.draft ? "draft" : "review",
-      recordingId,
-      bundleId: bundle.manifest.recordingId,
-      bundleBytes: bundle.totalBytes,
-      startedAt: bundle.manifest.startedAt,
-      scope: bundle.manifest.scope,
-      ignoredCount: bundle.ignoredCount,
-      inputVariables: ensured?.inputVariables ?? [],
-      draft: ensured?.draft ?? null,
+      ...openedFrom(row, bundle),
+      phase: native.phase === "paused" ? "paused" : "recording",
+      startedAt: native.startedAt ?? null,
+      scope: native.scope ?? null,
+      limits: native.limits ?? null,
+      usage: native.usage,
     },
   })
-  state.dispatch({ type: "OPEN", source: "recovery" })
-  return true
 }
 
 /**
- * Throw a recoverable recording away — the row goes with it. "Discard" is the
- * user's explicit deletion act, the one place a bundle is destroyed on request.
+ * Find out, once per launch, what became of the last recording.
+ *
+ * One that is still running is rejoined. One the database believes is running
+ * and is not, ended with the app: that is written down, and the number of those
+ * is returned so the user can be told. The panel is never opened, and no
+ * recording is put into it, before the user asks.
  */
-export async function discardRecoverable(recordingId: RecordingId): Promise<void> {
-  const row = await getRecording(recordingId).catch(() => undefined)
-  if (row) {
-    await deleteRecording(recordingId, { deleteBundle: true }).catch(() => undefined)
-    return
+export async function recoverOnStartup(): Promise<number> {
+  const native = await recordStatus().catch(() => null)
+  if (!native) return 0
+  if (native.recordingId) await rejoin(native.recordingId, native)
+
+  const cutOff = (await listRecordings()).filter(
+    (row) => row.status === "recording" && row.id !== native.recordingId
+  )
+  for (const row of cutOff) {
+    await checkpointRecording(row.id, {
+      status: "interrupted",
+      interrupt: { reason: "appShutdown", at: row.updatedAt },
+    })
   }
-  // No row — just the bundle.
-  await recordDeleteBundle(recordingId).catch(() => undefined)
+  return cutOff.length
+}
+
+/** Every recording the user can still pick up or throw away, newest first. */
+export async function listUnfinishedRecordings(): Promise<UnfinishedRecording[]> {
+  const [rows, bundles, native] = await Promise.all([
+    listRecordings(),
+    // Off the desktop there are no bundles, only what came from conversations.
+    recordListRecoverable().catch(() => []),
+    recordStatus().catch(() => null),
+  ])
+  return unfinishedRecordings(rows, bundles, native?.recordingId)
 }
 
 /**
- * The interrupt banner's "discard": close the flow, mark the row, and delete
- * the bundle — otherwise a "discarded" recording would still occupy disk and
- * resurface in the recoverable list forever.
+ * Open a recording for review: one that was cut off, one put away half done, or
+ * a new version of a saved one. `false` if it could not be read, or if another
+ * recording has the panel.
  */
-export async function discardInterrupted(): Promise<void> {
-  const state = store()
-  const id = state.recordingId
-  const bundleId = state.bundleId
-  state.dispatch({ type: "CLOSE" })
-  if (id) await setRecordingStatus(id, "discarded").catch(() => undefined)
-  if (bundleId) await recordDeleteBundle(bundleId).catch(() => undefined)
+export async function openRecording(id: RecordingId): Promise<boolean> {
+  const { phase } = store()
+  if (phase !== "idle" && phase !== "setup") return false
+
+  const row = await getRecording(id)
+  const bundle = row?.source ? null : await recordLoadBundle(row?.bundleId ?? id).catch(() => null)
+  if (!bundle && !row?.source) return false
+
+  // A crash can outrun the row. It gets one now.
+  const recording =
+    row ??
+    (await createRecording({
+      id,
+      status: bundle?.outcome === "completed" ? "captured" : "interrupted",
+    }))
+  const { dispatch } = store()
+  return (
+    dispatch({ type: "REATTACH", snapshot: openedFrom(recording, bundle) }) &&
+    dispatch({ type: "OPEN", source: "recovery" })
+  )
 }
 
-/** Category ids, for the setup and draft pickers. */
-export const RECORDER_CATEGORY_IDS = SKILL_CATEGORIES.map((c) => c.id)
+/**
+ * Delete a recording: its row, its steps and its frames. The one place a bundle
+ * is destroyed on request. Rejects if something is left behind; the recording
+ * is then still in `listUnfinishedRecordings`.
+ */
+export async function discardRecording(id: RecordingId): Promise<void> {
+  if (unsaved?.recordingId === id) forgetUnsaved()
+  try {
+    await deleteRecording(id, { deleteBundle: true })
+  } finally {
+    if (store().recordingId === id) store().dispatch({ type: "CLOSE" })
+  }
+}
 
 /** Test seam. */
 export function __resetControllerForTesting(): void {
-  detachNativeEvents()
-  if (checkpointTimer) clearTimeout(checkpointTimer)
-  checkpointTimer = null
+  unsubscribe?.()
+  unsubscribe = null
+  forgetUnsaved()
   assetCache.clear()
 }

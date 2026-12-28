@@ -6,7 +6,7 @@
  * The Sheet is *not* the primary surface here; the floating controller is,
  * because the user is about to go and use another application. So this stage's
  * job is mostly to make that fact obvious: it says recording continues if the
- * panel is hidden, and it repeats the shortcuts that work from anywhere.
+ * panel is hidden.
  *
  * The live region is polite rather than assertive — a screen-reader user
  * performing a workflow does not want every click read back over what they are
@@ -19,6 +19,7 @@ import { Circle, Pause, Play, Square, Undo2 } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { Progress } from "@/components/ui/progress"
+import { Spinner } from "@/components/ui/spinner"
 import { cn } from "@/lib/utils"
 import { scopeSummary } from "@/lib/skills/recording/types"
 import { useRecorderStore } from "@/stores/skills/recorder-store"
@@ -49,6 +50,8 @@ export function StageRecording({ onPause, onResume, onUndo, onFinish, onHide }: 
   const scope = useRecorderStore((state) => state.scope)
 
   const paused = phase === "paused"
+  // What the user did before finishing is still being written.
+  const stopping = phase === "stopping"
   const [elapsed, setElapsed] = useState(0)
 
   useEffect(() => {
@@ -82,7 +85,11 @@ export function StageRecording({ onPause, onResume, onUndo, onFinish, onHide }: 
               : t("recording.live", { count: stepCount })}
           </p>
           <p className="truncate text-xs text-muted-foreground">
-            {scope ? t("recording.scope", { scope: scopeSummary(scope) }) : null}
+            {scope
+              ? scopeSummary(scope)
+                ? t("recording.scope", { scope: scopeSummary(scope) })
+                : t("setup.scopeDesktop")
+              : null}
             {startedAt ? ` · ${t("recording.elapsed", { time: formatElapsed(elapsed) })}` : null}
           </p>
         </div>
@@ -111,23 +118,23 @@ export function StageRecording({ onPause, onResume, onUndo, onFinish, onHide }: 
 
       <div className="flex flex-wrap gap-2">
         {paused ? (
-          <Button size="sm" onClick={onResume}>
+          <Button size="sm" onClick={onResume} disabled={stopping}>
             <Play className="size-4" aria-hidden />
             {t("recording.resume")}
           </Button>
         ) : (
-          <Button size="sm" variant="outline" onClick={onPause}>
+          <Button size="sm" variant="outline" onClick={onPause} disabled={stopping}>
             <Pause className="size-4" aria-hidden />
             {t("recording.pause")}
           </Button>
         )}
-        <Button size="sm" variant="outline" onClick={onUndo} disabled={stepCount === 0}>
+        <Button size="sm" variant="outline" onClick={onUndo} disabled={stopping || stepCount === 0}>
           <Undo2 className="size-4" aria-hidden />
           {t("recording.undo")}
         </Button>
-        <Button size="sm" variant="destructive" onClick={onFinish}>
-          <Square className="size-4" aria-hidden />
-          {t("recording.finish")}
+        <Button size="sm" variant="destructive" onClick={onFinish} disabled={stopping}>
+          {stopping ? <Spinner className="size-4" /> : <Square className="size-4" aria-hidden />}
+          {stopping ? t("recording.stopping") : t("recording.finish")}
         </Button>
       </div>
 
@@ -137,14 +144,6 @@ export function StageRecording({ onPause, onResume, onUndo, onFinish, onHide }: 
         </Button>
         <p className="px-2 text-xs text-muted-foreground">{t("recording.hideSheetHint")}</p>
       </div>
-
-      <p className="text-xs text-muted-foreground">
-        {t("recording.shortcuts", {
-          pause: "Ctrl+Alt+Space",
-          undo: "Ctrl+Alt+Backspace",
-          finish: "Ctrl+Alt+Enter",
-        })}
-      </p>
     </div>
   )
 }

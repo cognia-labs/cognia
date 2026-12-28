@@ -14,8 +14,9 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
 
 use super::assets::{self, AssetId, AssetMeta, AssetPayload, RecordingId};
+use super::desktop::{snapshot_windows, Desktop, LiveDesktop};
 use super::events::EventSink;
-use super::journal::{self, InterruptReason, RecordingBundle, RecoverableBundle};
+use super::journal::{self, InterruptReason, RecordingBundle, RecoverableBundle, StoredRecordings};
 use super::limits::{RecordLimits, StorageHeadroom};
 use super::plugin_facts::missing_grants;
 use super::preflight;
@@ -71,6 +72,22 @@ fn default_true() -> bool {
     true
 }
 
+/// One pass over everything recorded so far, off the async threads.
+async fn scan(root: std::path::PathBuf) -> Result<StoredRecordings, String> {
+    tokio::task::spawn_blocking(move || journal::scan_recordings(&root))
+        .await
+        .map_err(|e| backend_err(e.to_string()))
+}
+
+fn headroom(stored: &StoredRecordings, limits: RecordLimits) -> StorageHeadroom {
+    StorageHeadroom {
+        used_bytes: stored.used_bytes,
+        global_limit_bytes: limits.max_global_bytes,
+        bundle_limit_bytes: limits.max_bundle_bytes,
+        free_disk_bytes: None,
+    }
+}
+
 /// Collect everything the setup screen needs to explain a blocker.
 #[cfg(feature = "tauri-host")]
 #[tauri::command]
@@ -78,20 +95,11 @@ pub async fn record_preflight(
     state: State<'_, AutomationState>,
 ) -> Result<preflight::RecordPreflight, String> {
     let limits = RecordLimits::default();
-    let root = assets::recordings_root();
-    let storage = root
-        .as_deref()
-        .map(|r| super::limits::storage_headroom(r, limits))
-        .unwrap_or(StorageHeadroom {
-            used_bytes: 0,
-            global_limit_bytes: limits.max_global_bytes,
-            bundle_limit_bytes: limits.max_bundle_bytes,
-            free_disk_bytes: None,
-        });
-    let open_bundles = root
-        .as_deref()
-        .map(|r| journal::scan_recoverable(r).len() as u32)
-        .unwrap_or(0);
+    // Nowhere to record to reads as an empty store, not as a failed preflight.
+    let stored = match assets::recordings_root() {
+        Some(root) => scan(root).await?,
+        None => StoredRecordings::default(),
+    };
 
     let facts = state.plugin_facts().facts(RECORDER_PLUGIN_ID);
     let missing = missing_grants(&facts);
@@ -119,8 +127,8 @@ pub async fn record_preflight(
         ui_automation: ui_automation_state(&state).await,
         ocr_available: !ocr_backends.is_empty(),
         ocr_backends,
-        storage,
-        open_bundles,
+        storage: headroom(&stored, limits),
+        open_bundles: stored.bundles.len() as u32,
     };
     let admission = preflight::AdmissionFacts {
         kill_switch: report.kill_switch_engaged,
@@ -230,6 +238,7 @@ pub async fn record_start(
     // itself; this adds the recorder-specific blockers (plugin disabled, a
     // missing manifest grant, no disk headroom) to the same "never prompt for
     // something that cannot proceed" rule.
+    let stored = scan(root.clone()).await?;
     let facts = state.plugin_facts().facts(RECORDER_PLUGIN_ID);
     let admission = preflight::AdmissionFacts {
         kill_switch: state.gate.kill_switch_engaged(),
@@ -239,8 +248,7 @@ pub async fn record_start(
         plugin_enabled: facts.enabled,
         missing_grants: missing_grants(&facts),
         already_recording: state.recorder.is_recording(),
-        storage_exhausted: super::limits::storage_headroom(&root, RecordLimits::default())
-            .is_exhausted(),
+        storage_exhausted: headroom(&stored, RecordLimits::default()).is_exhausted(),
     };
     if let Err(err) = preflight::admission_check(&admission) {
         let entry = record_deny(
@@ -256,8 +264,11 @@ pub async fn record_start(
         return Err(err_to_string(&err));
     }
 
-    let binding = super::scope::ScopeBinding::resolve(args.scope.clone(), None)
-        .map_err(|e| backend_err(e.to_string()))?;
+    let desktop = LiveDesktop::new(state.handle.clone());
+    let binding =
+        super::scope::ScopeBinding::bind(args.scope.clone(), None, &desktop.windows().await)
+            .map_err(|e| backend_err(e.to_string()))?;
+    let monitors = desktop.monitors().await;
 
     let sink = EventSink::tauri(app.clone());
     let settings = CaptureSettings {
@@ -283,24 +294,20 @@ pub async fn record_start(
     // policy applies; and the call lands in the audit ring either way.
     let scope_summary = args.scope.summary();
     let gctx = GateContext {
-        surface: Surface::ComputerUse,
         plugin_id: Some(RECORDER_PLUGIN_ID.into()),
         // Derived from the scope, which is what makes the operator's whitelist
         // actually apply to the recording target. The bypassed path passed
         // `None` for both and so skipped the whitelist check entirely.
         process_name: scope_process_name(&args.scope),
         window_title: scope_window_title(&args.scope),
-        target_url: None,
-        click_x: None,
-        click_y: None,
-        force_tier: None,
         command_detail: Some(format!("Record desktop actions: {scope_summary}")),
         // Deliberately no chat-session tag: `ConsentPrompt::is_one_shot` makes
         // this prompt ungrantable, so there is no grant for a key to scope.
-        session_key: None,
+        ..GateContext::new(Surface::ComputerUse)
     };
 
     let start_sink = sink.clone();
+    let failed_id = recording_id.clone();
     let inner: &AutomationState = &state;
     dispatcher::run_gated(
         Some(&app),
@@ -313,7 +320,11 @@ pub async fn record_start(
                 .start(StartConfig {
                     recording_id,
                     root,
-                    handle: inner.handle.clone(),
+                    desktop,
+                    monitors,
+                    // Measured before this recording exists, so all of it is
+                    // other recordings.
+                    other_bundle_bytes: stored.used_bytes,
                     input_monitor: inner.input_monitor.clone(),
                     sink: start_sink,
                     scope: binding,
@@ -327,7 +338,7 @@ pub async fn record_start(
         },
     )
     .await
-    .inspect_err(|e| session::emit_record_error(&sink, e.to_string()))
+    .inspect_err(|e| session::emit_record_error(&sink, failed_id, e.to_string()))
     .map_err(|e| err_to_string(&e))
 }
 
@@ -385,6 +396,7 @@ fn audit_session_end(
         reason: Some(reason),
         duration_ms: now_ms().saturating_sub(started_at).max(0) as u64,
         error: None,
+        action: None,
     });
     emit_audit(app, &entry);
 }
@@ -437,7 +449,7 @@ pub async fn record_stop(
         format!(
             "{} scope; {} steps",
             bundle.manifest.scope.kind_label(),
-            bundle.steps.len()
+            bundle.step_count()
         ),
         started_at,
     );
@@ -463,7 +475,8 @@ pub async fn record_interrupt(
     state
         .recorder
         .interrupt(InterruptReason::UserInterrupt)
-        .await;
+        .await
+        .map_err(backend_err)?;
     audit_session_end(
         &app,
         &state,
@@ -482,7 +495,7 @@ pub async fn record_status(state: State<'_, AutomationState>) -> Result<RecordSt
 
 #[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn record_list_recoverable() -> Result<Vec<RecoverableBundle>, String> {
-    Ok(journal::scan_recoverable(&root()?))
+    Ok(scan(root()?).await?.bundles)
 }
 
 /// One pickable target for the setup screen's window / application scope.
@@ -546,7 +559,7 @@ pub fn capture_targets_from(
 #[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn record_list_capture_targets() -> Result<Vec<CaptureTarget>, String> {
     Ok(capture_targets_from(
-        &super::scope::snapshot_windows(),
+        &snapshot_windows(),
         std::process::id(),
     ))
 }
@@ -583,10 +596,17 @@ pub async fn record_read_asset(
     assets::read_asset(&root, &id, &asset, meta).map_err(|e| backend_err(e.to_string()))
 }
 
-#[cfg_attr(feature = "tauri-host", tauri::command)]
-pub async fn record_delete_bundle(recording_id: String) -> Result<(), String> {
+#[cfg(feature = "tauri-host")]
+#[tauri::command]
+pub async fn record_delete_bundle(
+    state: State<'_, AutomationState>,
+    recording_id: String,
+) -> Result<(), String> {
     let id = RecordingId::parse(&recording_id)
         .map_err(|_| backend_err("the recording id must be a canonical UUID"))?;
+    if state.recorder.status().recording_id == Some(id.clone()) {
+        return Err(backend_err("this recording is still running"));
+    }
     assets::delete_bundle(&root()?, &id).map_err(|e| backend_err(e.to_string()))
 }
 
@@ -611,6 +631,7 @@ mod tests {
             },
             minimized: false,
             focused,
+            ordinary: true,
             z: 0,
         }
     }

@@ -21,10 +21,10 @@
 import type { Skill, SkillResource } from "@cognia/agent-config-types"
 
 import { getDb } from "@/lib/db/schema"
+import { checkpointRecording } from "@/lib/db/skill-recordings"
 import type { SkillResourceDraft } from "@/lib/db/skill-resources"
 
 import type { GeneratedDraft, GenerationProvenance } from "./state-machine"
-import type { InputVariable } from "./input-variables"
 import type { StepEdits } from "./step-model"
 import type { AssetId, RecordingId } from "./types"
 import { newRowId } from "@/lib/db/row-id"
@@ -43,7 +43,7 @@ export interface SaveRecordedSkillInput {
   draft: GeneratedDraft
   resources: readonly Omit<SkillResourceDraft, "skillId">[]
   edits: StepEdits
-  inputVariables: readonly InputVariable[]
+  revision: number
   selectedAssetIds: readonly AssetId[]
   generation: GenerationProvenance | null
   stepCount: number
@@ -114,20 +114,23 @@ export async function saveRecordedSkill(
   await db.transaction("rw", db.skills, db.skillResources, db.skillRecordings, async () => {
     await db.skills.put(skill)
     if (resourceRows.length > 0) await db.skillResources.bulkPut(resourceRows)
-    await db.skillRecordings.update(input.recordingId, {
-      skillId,
-      status: "saved",
-      bundleId: input.bundleId,
-      edits: input.edits,
-      inputVariables: [...input.inputVariables],
-      selectedAssetIds: [...input.selectedAssetIds],
-      draft: input.draft,
-      generation: input.generation ?? undefined,
-      stepCount: input.stepCount,
-      includedCount: input.includedCount,
-      bundleBytes: input.bundleBytes,
-      updatedAt: now,
-    })
+    await checkpointRecording(
+      input.recordingId,
+      {
+        skillId,
+        status: "saved",
+        bundleId: input.bundleId,
+        edits: input.edits,
+        revision: input.revision,
+        selectedAssetIds: [...input.selectedAssetIds],
+        draft: input.draft,
+        generation: input.generation ?? undefined,
+        stepCount: input.stepCount,
+        includedCount: input.includedCount,
+        bundleBytes: input.bundleBytes,
+      },
+      db
+    )
   })
 
   return { skillId, resourceCount: resourceRows.length }

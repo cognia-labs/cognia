@@ -44,7 +44,12 @@ import userEvent from "@testing-library/user-event"
 
 import type { RecordedStepView } from "@/lib/skills/recording/step-model"
 
-import { describeStepRow, ReviewTimeline, type StepTranslator } from "./review-timeline"
+import {
+  describeStepAction,
+  describeStepRow,
+  ReviewTimeline,
+  type StepTranslator,
+} from "./review-timeline"
 
 const t = ((key: string) => key) as unknown as StepTranslator
 
@@ -58,6 +63,7 @@ function view(patch: Partial<RecordedStepView> = {}): RecordedStepView {
     verify: null,
     screenshotSelected: false,
     needsIntent: false,
+    input: null,
     ...patch,
   }
 }
@@ -154,6 +160,41 @@ describe("describeStepRow", () => {
   })
 })
 
+describe("describeStepAction", () => {
+  const spelled = ((key: string, values?: object) =>
+    `${key}:${JSON.stringify(values)}`) as unknown as StepTranslator
+  const click = (patch: object) =>
+    describeStepAction(view({ captured: { seq: 1, tsMs: 0, kind: "click", ...patch } }), spelled)
+
+  it("says nothing about a plain click", () => {
+    expect(click({})).toBeNull()
+    expect(click({ button: "left", clickCount: 1 })).toBeNull()
+  })
+
+  it.each([
+    [{ clickCount: 2 }, "double", "no"],
+    [{ button: "right" }, "right", "no"],
+    [{ button: "middle" }, "middle", "no"],
+    [{ dragTo: { x: 5, y: 6 } }, "drag", "no"],
+    [{ button: "left", modifiers: ["cmd"] }, "single", "cmd"],
+    [{ button: "right", modifiers: ["ctrl", "shift"] }, "right", "ctrl+shift"],
+  ])("tells %j from a plain click", (patch, gesture, held) => {
+    expect(click(patch)).toBe(`review.action.click:${JSON.stringify({ gesture, held })}`)
+  })
+
+  it("names the key that ended the typing", () => {
+    const typing = { seq: 1, tsMs: 0, kind: "type", text: { kind: "text", value: "a" } } as const
+    expect(describeStepAction(view({ captured: typing }), spelled)).toBeNull()
+    expect(describeStepAction(view({ captured: { ...typing, submitKey: "enter" } }), spelled)).toBe(
+      'review.action.submit:{"key":"enter"}'
+    )
+  })
+
+  it("has nothing to say about a manual step", () => {
+    expect(describeStepAction(view({ manual: true, captured: null }), spelled)).toBeNull()
+  })
+})
+
 describe("ReviewTimeline", () => {
   it("renders one option per step, numbered from 1", () => {
     renderTimeline([
@@ -164,6 +205,15 @@ describe("ReviewTimeline", () => {
     expect(options).toHaveLength(2)
     expect(options[0]).toHaveTextContent("Export")
     expect(options[1]).toHaveTextContent("Save")
+  })
+
+  it("shows how a step was done under what it was done to", () => {
+    renderTimeline([
+      view({
+        captured: { seq: 1, tsMs: 0, kind: "click", element: { name: "File" }, clickCount: 2 },
+      }),
+    ])
+    expect(screen.getByRole("option")).toHaveTextContent(/File.*review\.action\.click.*double/)
   })
 
   it("marks the selected step for assistive technology", () => {

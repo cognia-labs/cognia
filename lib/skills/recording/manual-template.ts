@@ -11,9 +11,17 @@
  * `next-intl` translator), so this module stays pure and locale-agnostic.
  */
 
-import { inputsForSkillBody, type InputVariable } from "./input-variables"
-import { includedSteps, type RecordedStepView } from "./step-model"
+import { applyVariableMapping, inputsForSkillBody, type InputVariable } from "./input-variables"
+import {
+  clickGesture,
+  heldModifiers,
+  includedSteps,
+  stepPlace,
+  type ClickGesture,
+  type RecordedStepView,
+} from "./step-model"
 import type { GeneratedDraft } from "./state-machine"
+import type { SubmitKey } from "./types"
 
 /** Localized chrome for the generated document. */
 export interface ManualTemplateStrings {
@@ -30,11 +38,14 @@ export interface ManualTemplateStrings {
   defaultDescription: string
   /** Fallback line for a step with no derivable description. */
   unnamedStep: string
-  clickStep: (target: string) => string
-  typeStep: (target: string, value: string) => string
-  secretStep: (target: string) => string
+  clickStep: (step: { target: string; gesture: ClickGesture; held: string | null }) => string
+  /** `target` is empty when the field had no name. */
+  typeStep: (step: { target: string; value: string; submit: SubmitKey | null }) => string
+  secretStep: (step: { target: string; submit: SubmitKey | null }) => string
   keysStep: (chord: string) => string
   scrollStep: (direction: "up" | "down") => string
+  /** A step in another window than the one before it. */
+  inPlace: (place: string, line: string) => string
 }
 
 export interface ManualTemplateOptions {
@@ -45,27 +56,54 @@ export interface ManualTemplateOptions {
   tags: string[]
 }
 
-function stepLine(view: RecordedStepView, s: ManualTemplateStrings): string {
+function stepLine(
+  view: RecordedStepView,
+  variables: readonly InputVariable[],
+  s: ManualTemplateStrings
+): string {
   if (view.intent) return view.intent
   const step = view.captured
   if (!step) return s.unnamedStep
 
   const target = step.element?.name ?? step.element?.automationId ?? step.ocrHint ?? ""
   if (!target && step.kind !== "scroll" && !step.text) return s.unnamedStep
+  const submit = step.submitKey ?? null
 
   switch (step.kind) {
     case "click":
-      return s.clickStep(target)
+      return s.clickStep({ target, gesture: clickGesture(step), held: heldModifiers(step) })
     case "scroll":
       return s.scrollStep((step.scrollDy ?? 0) < 0 ? "down" : "up")
     case "type":
-      if (!step.text) return s.typeStep(target, "")
-      if (step.text.kind === "sensitive") return s.secretStep(target)
+      if (!step.text) return s.unnamedStep
+      if (step.text.kind === "sensitive") return s.secretStep({ target, submit })
       if (step.text.kind === "keys") return s.keysStep(step.text.chord)
-      return s.typeStep(target, step.text.value)
+      return s.typeStep({
+        target,
+        value: applyVariableMapping(step.text.value, variables, view.seq),
+        submit,
+      })
     case "outOfScope":
       return s.unnamedStep
   }
+}
+
+/** The numbered steps. The window is named where it changes, not on every line. */
+function stepLines(
+  views: readonly RecordedStepView[],
+  variables: readonly InputVariable[],
+  s: ManualTemplateStrings
+): string {
+  let last: string | null = null
+  return views
+    .map((view, index) => {
+      const line = stepLine(view, variables, s)
+      const place = view.captured && stepPlace(view.captured)
+      const moved = place && place !== last
+      if (moved) last = place
+      return `${index + 1}. ${moved ? s.inPlace(place, line) : line}`
+    })
+    .join("\n")
 }
 
 /**
@@ -96,7 +134,7 @@ export function buildManualSkillDraft(options: ManualTemplateOptions): Generated
     "",
     `## ${s.stepsHeading}`,
     "",
-    included.map((view, index) => `${index + 1}. ${stepLine(view, s)}`).join("\n"),
+    stepLines(included, variables, s),
     "",
     `## ${s.verifyHeading}`,
     "",

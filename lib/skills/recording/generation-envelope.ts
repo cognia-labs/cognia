@@ -29,7 +29,15 @@ import { resolvePrompt } from "@/lib/prompts/resolve"
 import { definePrompt } from "@/lib/prompts/types"
 
 import { applyVariableMapping, inputsForSkillBody, type InputVariable } from "./input-variables"
-import { includedSteps, type RecordedStepView } from "./step-model"
+import {
+  clickGesture,
+  heldModifiers,
+  includedSteps,
+  stepPlace,
+  type ClickGesture,
+  type RecordedStepView,
+} from "./step-model"
+import type { SubmitKey } from "./types"
 
 /** Beyond this the transcript is truncated with an explicit notice. */
 export const MAX_ENVELOPE_STEPS = 80
@@ -59,6 +67,18 @@ function truncate(value: string): string {
   return trimmed.length > MAX_LABEL_CHARS ? `${trimmed.slice(0, MAX_LABEL_CHARS)}…` : trimmed
 }
 
+const CLICK_VERBS: Record<ClickGesture, string> = {
+  single: "Click",
+  double: "Double-click",
+  right: "Right-click",
+  middle: "Middle-click",
+  drag: "Drag",
+}
+const SUBMITTED: Record<SubmitKey, string> = {
+  enter: ", then press Enter",
+  tab: ", then press Tab",
+}
+
 /** One transcript line per included step. */
 function describeStep(
   view: RecordedStepView,
@@ -78,11 +98,16 @@ function describeStep(
     step.ocrHint ??
     step.element?.controlType ??
     "an unlabeled control"
-  const where = step.element?.windowTitle ? ` in "${truncate(step.element.windowTitle)}"` : ""
+  const place = stepPlace(step)
+  const where = place ? ` in "${truncate(place)}"` : ""
+  const submitted = step.submitKey ? SUBMITTED[step.submitKey] : ""
 
   switch (step.kind) {
-    case "click":
-      return `${n}. Click "${truncate(target)}"${where}.`
+    case "click": {
+      const held = heldModifiers(step)
+      const holding = held ? ` while holding ${held}` : ""
+      return `${n}. ${CLICK_VERBS[clickGesture(step)]} "${truncate(target)}"${holding}${where}.`
+    }
     case "scroll": {
       const direction = (step.scrollDy ?? 0) < 0 ? "down" : "up"
       return `${n}. Scroll ${direction}${where}.`
@@ -91,13 +116,13 @@ function describeStep(
       if (!step.text) return `${n}. Type into "${truncate(target)}"${where}.`
       if (step.text.kind === "sensitive") {
         // Deliberately shapeless. Even "typed 8 characters" narrows a password.
-        return `${n}. Enter a secret value into "${truncate(target)}"${where}.`
+        return `${n}. Enter a secret value into "${truncate(target)}"${where}${submitted}.`
       }
       if (step.text.kind === "keys") {
         return `${n}. Press ${truncate(step.text.chord)}${where}.`
       }
       const value = applyVariableMapping(step.text.value, variables, view.seq)
-      return `${n}. Type "${truncate(value)}" into "${truncate(target)}"${where}.`
+      return `${n}. Type "${value}" into "${truncate(target)}"${where}${submitted}.`
     }
     case "outOfScope":
       return `${n}. (skipped — outside the recording's scope)`

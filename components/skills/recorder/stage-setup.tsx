@@ -43,6 +43,7 @@ import {
   useRecorderPreflight,
 } from "@/hooks/skills/use-skill-recorder"
 import { useRecorderStore } from "@/stores/skills/recorder-store"
+import { UnfinishedRecordings } from "./unfinished-recordings"
 
 type ScopeKind = CaptureScope["kind"]
 
@@ -130,10 +131,12 @@ export function StageSetup({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [needsTarget, reloadToken, onTargetChange])
 
-  const checking = phase === "preflight"
+  const checking = phase === "preflight" || phase === "starting"
 
   return (
     <div className="space-y-6">
+      <UnfinishedRecordings disabled={phase !== "setup"} />
+
       <section className="space-y-2">
         <Label className="text-sm font-medium">{t("setup.scope")}</Label>
         <RadioGroup
@@ -305,6 +308,12 @@ export function StageSetup({
         </Alert>
       ) : null}
 
+      {preflight?.ready && !checking ? (
+        <p className="text-xs text-muted-foreground" aria-live="polite">
+          {t("preflight.ready")}
+        </p>
+      ) : null}
+
       {preflight?.ready && !preflight.ocrAvailable ? (
         <p className="text-xs text-muted-foreground">{t("preflight.ocrUnavailable")}</p>
       ) : null}
@@ -312,10 +321,11 @@ export function StageSetup({
       {error && !preflight ? (
         <Alert variant="destructive">
           <AlertTriangle className="size-4" aria-hidden />
-          <AlertDescription>
-            {t(`preflight.blocker.${blockerCode(error.code)}`, {
-              detail: error.detail ?? "",
-            })}
+          <AlertDescription className="space-y-1">
+            <p>
+              {t(`preflight.blocker.${blockerCode(error.code)}`, { detail: error.detail ?? "" })}
+            </p>
+            {error.detail ? <p className="text-xs break-words">{error.detail}</p> : null}
           </AlertDescription>
         </Alert>
       ) : null}

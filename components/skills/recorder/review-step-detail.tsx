@@ -22,11 +22,13 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
-import type { RecordedStepView } from "@/lib/skills/recording/step-model"
-import { describeStepRow } from "./review-timeline"
+import { stepPlace, type RecordedStepView } from "@/lib/skills/recording/step-model"
+import { describeStepAction, describeStepRow } from "./review-timeline"
 
 interface Props {
   step: RecordedStepView | null
+  /** The display the step was on, when there was more than one. */
+  display: string | null
   loadScreenshot: (assetId: string) => Promise<string | null>
   onIntentChange: (seq: number, intent: string) => void
   onVerifyChange: (seq: number, verify: string) => void
@@ -37,6 +39,7 @@ interface Props {
 
 export function ReviewStepDetail({
   step,
+  display,
   loadScreenshot,
   onIntentChange,
   onVerifyChange,
@@ -71,6 +74,12 @@ export function ReviewStepDetail({
   }
 
   const isSensitive = step.captured?.text?.kind === "sensitive"
+  const place = step.captured && stepPlace(step.captured)
+  const circumstances = [
+    describeStepAction(step, t),
+    place ? t("review.place", { place }) : null,
+    display ? t("review.display", { display }) : null,
+  ].filter(Boolean)
 
   return (
     <div className="space-y-4 p-1">
@@ -105,6 +114,10 @@ export function ReviewStepDetail({
           </Button>
         ) : null}
       </div>
+
+      {circumstances.length > 0 ? (
+        <p className="text-xs break-words text-muted-foreground">{circumstances.join(" · ")}</p>
+      ) : null}
 
       <div className="space-y-1.5">
         <Label htmlFor="recorder-step-intent">{t("review.intent")}</Label>

@@ -31,7 +31,7 @@ import type { InputVariable, InputVariableKind } from "@/lib/skills/recording/in
 
 interface Props {
   variables: readonly InputVariable[]
-  onConfirm: (seq: number, patch: { name?: string; kind?: InputVariableKind }) => void
+  onConfirm: (variable: InputVariable, patch: { name?: string; kind?: InputVariableKind }) => void
 }
 
 export function ReviewVariables({ variables, onConfirm }: Props) {
@@ -57,11 +57,11 @@ export function ReviewVariables({ variables, onConfirm }: Props) {
               className="h-8 w-40"
               value={variable.name}
               aria-label={t("name")}
-              onChange={(event) => onConfirm(variable.seq, { name: event.target.value })}
+              onChange={(event) => onConfirm(variable, { name: event.target.value })}
             />
             <Select
               value={variable.kind}
-              onValueChange={(kind) => onConfirm(variable.seq, { kind: kind as InputVariableKind })}
+              onValueChange={(kind) => onConfirm(variable, { kind: kind as InputVariableKind })}
             >
               <SelectTrigger className="h-8 w-48" aria-label={variable.name}>
                 <SelectValue />
@@ -88,7 +88,7 @@ export function ReviewVariables({ variables, onConfirm }: Props) {
                 {t("confirmed")}
               </Badge>
             ) : (
-              <Button size="sm" variant="outline" onClick={() => onConfirm(variable.seq, {})}>
+              <Button size="sm" variant="outline" onClick={() => onConfirm(variable, {})}>
                 {t("confirm")}
               </Button>
             )}

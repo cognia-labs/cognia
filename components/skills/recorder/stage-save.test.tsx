@@ -10,66 +10,35 @@ jest.mock("next-intl", () => ({
 import { render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
-import type { GeneratedDraft } from "@/lib/skills/recording/state-machine"
 import { useRecorderStore } from "@/stores/skills/recorder-store"
-import type { RecordedStep } from "@/lib/skills/recording/types"
+import { draftOf, reachDraft, RECORDING, step } from "@/lib/skills/recording/test-support"
 
 import { StageSave } from "./stage-save"
 
-const RECORDING = "0191b0e2-1c3a-7a11-9c1a-4d2f6b8c9e01"
-
-const DRAFT: GeneratedDraft = {
-  name: "Monthly export",
-  description: "Exports invoices.",
-  content: "## Steps\n1. Go",
-  tags: [],
-  category: "custom",
-  allowedTools: [],
-}
-
-function step(seq: number): RecordedStep {
-  return { seq, tsMs: seq, kind: "click", element: { name: "Export" } }
-}
+const DRAFT = draftOf({ name: "Monthly export" })
 
 function store() {
   return useRecorderStore.getState()
 }
 
-/** Reach the save stage with a draft in hand. */
-function reachDraft() {
-  store().dispatch({ type: "OPEN", source: "toolbar" })
-  store().dispatch({ type: "PREFLIGHT_START" })
-  store().dispatch({ type: "PREFLIGHT_OK" })
+function reachSave() {
+  reachDraft([step(1)], DRAFT)
+}
+
+function saved() {
+  reachSave()
+  store().dispatch({ type: "SAVE_REQUESTED" })
   store().dispatch({
-    type: "NATIVE_STARTED",
+    type: "SAVED",
     recordingId: RECORDING,
-    startedAt: 1,
-    scope: { kind: "desktop" },
-    limits: { maxDurationMs: 1, maxSteps: 1, maxBundleBytes: 1, maxGlobalBytes: 1 },
-  })
-  store().setCapturedSteps([step(1)])
-  store().dispatch({ type: "STOP_REQUESTED" })
-  store().dispatch({
-    type: "STOPPED",
-    steps: [step(1)],
-    ignoredCount: 0,
-    bundleId: RECORDING,
-    bundleBytes: 0,
-  })
-  store().dispatch({ type: "GENERATE_REQUESTED" })
-  store().dispatch({
-    type: "GENERATED",
+    skillId: "skill-1",
     draft: DRAFT,
-    provenance: {
-      provider: "p",
-      model: "m",
-      locale: "en",
-      redacted: false,
-      generatedAt: 1,
-      promptHash: "h",
-    },
-    asCandidate: false,
   })
+}
+
+function trialStarted() {
+  saved()
+  store().dispatch({ type: "TRIAL_STARTED", recordingId: RECORDING, sessionId: "session-1" })
 }
 
 function renderStage() {
@@ -89,7 +58,7 @@ beforeEach(() => {
 
 describe("saving", () => {
   it("saves the draft", async () => {
-    reachDraft()
+    reachSave()
     const { onSave } = renderStage()
     await userEvent.click(screen.getByRole("button", { name: /save\.run/ }))
     expect(onSave).toHaveBeenCalled()
@@ -101,7 +70,7 @@ describe("saving", () => {
   })
 
   it("shows progress and blocks a second click while the transaction runs", () => {
-    reachDraft()
+    reachSave()
     store().dispatch({ type: "SAVE_REQUESTED" })
     renderStage()
     expect(screen.getByRole("button", { name: /save\.saving/ })).toBeDisabled()
@@ -109,11 +78,12 @@ describe("saving", () => {
 
   it("reports a failed save and leaves the action available to retry", () => {
     // The transaction rolled back, so nothing the user wrote is gone.
-    reachDraft()
+    reachSave()
     store().dispatch({ type: "SAVE_REQUESTED" })
     store().dispatch({
       type: "SAVE_FAILED",
-      error: { code: "saveFailed", detail: "quota exceeded", retriable: true },
+      recordingId: RECORDING,
+      error: { code: "saveFailed", detail: "quota exceeded" },
     })
     renderStage()
     expect(screen.getByText("save.failed")).toBeInTheDocument()
@@ -122,12 +92,6 @@ describe("saving", () => {
 })
 
 describe("after saving", () => {
-  function saved() {
-    reachDraft()
-    store().dispatch({ type: "SAVE_REQUESTED" })
-    store().dispatch({ type: "SAVED", skillId: "skill-1" })
-  }
-
   it("says the skill was saved, and says it is off", () => {
     // A generated procedure nobody has run does not belong in every
     // conversation's system prompt on the strength of a first draft.
@@ -158,12 +122,6 @@ describe("after saving", () => {
 })
 
 describe("controlled trial", () => {
-  function saved() {
-    reachDraft()
-    store().dispatch({ type: "SAVE_REQUESTED" })
-    store().dispatch({ type: "SAVED", skillId: "skill-1" })
-  }
-
   it("offers the trial, and explains what it isolates", async () => {
     saved()
     const { onStartTrial } = renderStage()
@@ -179,25 +137,22 @@ describe("controlled trial", () => {
   })
 
   it("offers enabling once the trial session exists", async () => {
-    saved()
-    store().dispatch({ type: "TRIAL_STARTED", sessionId: "session-1" })
+    trialStarted()
     const { onConfirmTrial } = renderStage()
     await userEvent.click(screen.getByRole("button", { name: "save.trial.succeeded" }))
     expect(onConfirmTrial).toHaveBeenCalled()
   })
 
   it("enabling is a separate, explicit act — never the trial itself", () => {
-    saved()
-    store().dispatch({ type: "TRIAL_STARTED", sessionId: "session-1" })
+    trialStarted()
     renderStage()
     expect(store().trialConfirmed).toBe(false)
     expect(screen.getByText("save.trial.opened")).toBeInTheDocument()
   })
 
   it("confirms the skill is on once the user says the trial worked", () => {
-    saved()
-    store().dispatch({ type: "TRIAL_STARTED", sessionId: "session-1" })
-    store().dispatch({ type: "TRIAL_CONFIRMED" })
+    trialStarted()
+    store().dispatch({ type: "TRIAL_CONFIRMED", recordingId: RECORDING })
     renderStage()
     const confirmation = screen.getByText(/save\.trial\.enabled.*Monthly export/)
     expect(confirmation).toHaveAttribute("aria-live", "polite")

@@ -35,6 +35,7 @@ interface Props {
 
 export function SkillRecordingsSection({ skillId }: Props) {
   const t = useTranslations("skills.recorder.versions")
+  const tRecovery = useTranslations("skills.recorder.recovery")
   // A live query rather than a fetch-and-refetch: forking or deleting a version
   // updates the list without this component having to remember to reload.
   const rows = useLiveQuery(() => listRecordingsForSkill(skillId), [skillId])
@@ -64,9 +65,14 @@ export function SkillRecordingsSection({ skillId }: Props) {
         toast.error(t("duplicateFailed"))
         return
       }
-      toast.success(t("duplicated", { n: forked.versionNumber }))
+      const { openRecording } = await import("@/lib/skills/recording/controller")
+      if (await openRecording(forked.id).catch(() => false)) {
+        toast.success(t("duplicated", { n: forked.versionNumber }))
+      } else {
+        toast.error(tRecovery("openFailed"))
+      }
     },
-    [t]
+    [t, tRecovery]
   )
 
   const handleDelete = useCallback(async (id: string) => {

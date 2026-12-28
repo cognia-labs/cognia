@@ -26,7 +26,6 @@ function recording(patch: Partial<RecordingRow> = {}): RecordingRow {
     status: "saved",
     bundleId: "0191b0e2-1c3a-7a11-9c1a-4d2f6b8c9e01",
     edits: { bySeq: {}, manual: [] },
-    inputVariables: [],
     selectedAssetIds: [],
     stepCount: 12,
     includedCount: 9,
@@ -86,6 +85,9 @@ describe("SkillRecordingRow", () => {
           redacted: false,
           generatedAt: 1,
           promptHash: "h",
+          revision: 0,
+          stepSeqs: [],
+          unknownTools: [],
         },
       })
     )
@@ -107,6 +109,9 @@ describe("SkillRecordingRow", () => {
           redacted: true,
           generatedAt: 1,
           promptHash: "h",
+          revision: 0,
+          stepSeqs: [],
+          unknownTools: [],
         },
       })
     )
@@ -122,7 +127,7 @@ describe("SkillRecordingRow", () => {
     renderRow(
       recording({
         status: "interrupted",
-        interrupt: { reason: "killSwitch", from: "recording", at: 5 },
+        interrupt: { reason: "killSwitch", at: 5 },
       })
     )
     expect(screen.getByText(`${I}.reason.killSwitch`)).toBeInTheDocument()

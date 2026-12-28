@@ -22,7 +22,11 @@ import { AlertCircle, EyeOff, Image as ImageIcon, Undo2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Item } from "@/components/ui/item"
 import { cn } from "@/lib/utils"
-import type { RecordedStepView } from "@/lib/skills/recording/step-model"
+import {
+  clickGesture,
+  heldModifiers,
+  type RecordedStepView,
+} from "@/lib/skills/recording/step-model"
 
 const ROW_HEIGHT = 56
 const OVERSCAN = 8
@@ -49,6 +53,26 @@ export function describeStepRow(step: RecordedStepView, translate: StepTranslato
     return captured.text.value
   }
   return target || t(`stepKind.${captured.kind}`)
+}
+
+/**
+ * What that line leaves out: how something was clicked, or the key that ended
+ * the typing. `null` for a plain click.
+ */
+export function describeStepAction(
+  step: RecordedStepView,
+  translate: StepTranslator
+): string | null {
+  const t = translate as unknown as (key: string, values?: Record<string, unknown>) => string
+  const captured = step.captured
+  if (captured?.kind === "click") {
+    const gesture = clickGesture(captured)
+    const held = heldModifiers(captured)
+    return gesture === "single" && !held
+      ? null
+      : t("review.action.click", { gesture, held: held ?? "no" })
+  }
+  return captured?.submitKey ? t("review.action.submit", { key: captured.submitKey }) : null
 }
 
 export function ReviewTimeline({ steps, selectedSeq, onSelect, onToggleExclude }: Props) {
@@ -111,7 +135,7 @@ export function ReviewTimeline({ steps, selectedSeq, onSelect, onToggleExclude }
                 <span className="min-w-0 flex-1">
                   <span className="block truncate">{describeStepRow(step, t)}</span>
                   <span className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                    {step.manual ? t("review.manualBadge") : null}
+                    {step.manual ? t("review.manualBadge") : describeStepAction(step, t)}
                     {step.needsIntent ? (
                       <span className="flex items-center gap-0.5 text-destructive">
                         <AlertCircle className="size-3" aria-hidden />

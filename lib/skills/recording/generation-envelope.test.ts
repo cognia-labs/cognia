@@ -35,6 +35,7 @@ function view(seq: number, patch: Partial<RecordedStepView> = {}): RecordedStepV
     verify: null,
     screenshotSelected: false,
     needsIntent: false,
+    input: null,
     ...patch,
   }
 }
@@ -265,6 +266,51 @@ describe("determinism", () => {
 })
 
 describe("step descriptions", () => {
+  const line = (patch: Partial<RecordedStep>, variables: InputVariable[] = []) =>
+    buildGenerationEnvelope(
+      [view(1, { captured: captured(1, patch) })],
+      options({ variables }),
+      CATEGORY_IDS
+    )
+      .userPrompt.split("\n")
+      .find((text) => text.startsWith("1. "))
+
+  it.each([
+    [{ button: "left" as const, clickCount: 2 }, '1. Double-click "Button 1".'],
+    [{ button: "right" as const }, '1. Right-click "Button 1".'],
+    [
+      { button: "left" as const, modifiers: ["ctrl" as const, "shift" as const] },
+      '1. Click "Button 1" while holding ctrl+shift.',
+    ],
+    [
+      {
+        kind: "type" as const,
+        text: { kind: "text" as const, value: "March" },
+        submitKey: "enter" as const,
+      },
+      '1. Type "March" into "Button 1", then press Enter.',
+    ],
+    [
+      {
+        kind: "type" as const,
+        text: { kind: "sensitive" as const },
+        submitKey: "tab" as const,
+      },
+      '1. Enter a secret value into "Button 1", then press Tab.',
+    ],
+  ])("tells the model how it was done: %j", (patch, expected) => {
+    expect(line(patch)).toBe(expected)
+  })
+
+  it("sends a fixed value whole", () => {
+    const value = "y".repeat(400)
+    expect(
+      line({ kind: "type", text: { kind: "text", value } }, [
+        { name: "v", kind: "literal", seq: 1, confirmed: true },
+      ])
+    ).toContain(value)
+  })
+
   it("prefers the user's intent over the recorded label", () => {
     const envelope = buildGenerationEnvelope(
       [view(1, { intent: "Open the monthly report" })],

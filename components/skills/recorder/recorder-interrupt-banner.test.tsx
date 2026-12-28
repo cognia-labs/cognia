@@ -10,77 +10,52 @@ jest.mock("next-intl", () => ({
 import { render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
-import { interruptIsRetriable, type RecorderInterrupt } from "@/lib/skills/recording/state-machine"
 import type { InterruptReason } from "@/lib/skills/recording/types"
 
 import { RecorderInterruptBanner } from "./recorder-interrupt-banner"
 
-function interrupt(reason: InterruptReason): RecorderInterrupt {
-  return { reason, from: "recording", retriable: interruptIsRetriable(reason) }
-}
+const REASONS: InterruptReason[] = [
+  "killSwitch",
+  "limitReached",
+  "scopeLost",
+  "permissionLost",
+  "userInterrupt",
+  "appShutdown",
+  "nativeFailure",
+]
 
-function renderBanner(value: RecorderInterrupt) {
-  const onRetry = jest.fn()
-  const onDiscard = jest.fn()
-  render(<RecorderInterruptBanner interrupt={value} onRetry={onRetry} onDiscard={onDiscard} />)
-  return { onRetry, onDiscard }
+function renderBanner(reason: InterruptReason, stepCount = 3) {
+  const handlers = { onReview: jest.fn(), onStartOver: jest.fn(), onDiscard: jest.fn() }
+  const view = render(
+    <RecorderInterruptBanner reason={reason} stepCount={stepCount} {...handlers} />
+  )
+  return { ...handlers, ...view }
 }
 
 describe("RecorderInterruptBanner", () => {
-  it("says why it stopped", () => {
-    renderBanner(interrupt("limitReached"))
-    expect(screen.getByText("reason.limitReached")).toBeInTheDocument()
-  })
-
-  it("has copy for every reason the native side can report", () => {
-    const reasons: InterruptReason[] = [
-      "killSwitch",
-      "limitReached",
-      "scopeLost",
-      "permissionLost",
-      "userInterrupt",
-      "appShutdown",
-      "nativeFailure",
-    ]
-    for (const reason of reasons) {
-      const { unmount } = render(
-        <RecorderInterruptBanner
-          interrupt={interrupt(reason)}
-          onRetry={jest.fn()}
-          onDiscard={jest.fn()}
-        />
-      )
-      expect(screen.getByText(`reason.${reason}`)).toBeInTheDocument()
-      unmount()
-    }
-  })
-
-  it("says nothing was lost — the journal survives every interrupt path", () => {
-    // Which is what stops a kill switch feeling like a data-loss event.
-    renderBanner(interrupt("appShutdown"))
+  it.each(REASONS)("says why it stopped, and offers what was captured: %s", async (reason) => {
+    // Whatever the reason was. Reviewing is not recording, so a kill switch or a
+    // lost permission is nothing it could go against.
+    const { onReview } = renderBanner(reason)
+    expect(screen.getByText(`reason.${reason}`)).toBeInTheDocument()
     expect(screen.getByText("recoverable")).toBeInTheDocument()
+    await userEvent.click(screen.getByRole("button", { name: "review" }))
+    expect(onReview).toHaveBeenCalledTimes(1)
   })
 
-  it("offers to pick up where it stopped", async () => {
-    const { onRetry } = renderBanner(interrupt("scopeLost"))
-    await userEvent.click(screen.getByRole("button", { name: "retry" }))
-    expect(onRetry).toHaveBeenCalled()
-  })
-
-  it("offers no retry after a kill switch — that was an explicit stop", async () => {
-    const { onDiscard } = renderBanner(interrupt("killSwitch"))
-    expect(screen.queryByRole("button", { name: "retry" })).not.toBeInTheDocument()
+  it("offers to delete it instead", async () => {
+    const { onDiscard, onReview } = renderBanner("nativeFailure")
     await userEvent.click(screen.getByRole("button", { name: "discard" }))
-    expect(onDiscard).toHaveBeenCalled()
+    expect(onDiscard).toHaveBeenCalledTimes(1)
+    expect(onReview).not.toHaveBeenCalled()
   })
 
-  it("offers no retry after permission loss — that needs a settings trip", () => {
-    renderBanner(interrupt("permissionLost"))
-    expect(screen.queryByRole("button", { name: "retry" })).not.toBeInTheDocument()
-  })
-
-  it("always offers to discard", () => {
-    renderBanner(interrupt("nativeFailure"))
-    expect(screen.getByRole("button", { name: "discard" })).toBeInTheDocument()
+  it("does not offer a review of nothing", async () => {
+    const { onStartOver } = renderBanner("scopeLost", 0)
+    expect(screen.getByText("nothingCaptured")).toBeInTheDocument()
+    expect(screen.queryByText("recoverable")).not.toBeInTheDocument()
+    expect(screen.getAllByRole("button")).toHaveLength(1)
+    await userEvent.click(screen.getByRole("button", { name: "startOver" }))
+    expect(onStartOver).toHaveBeenCalledTimes(1)
   })
 })

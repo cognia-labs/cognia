@@ -26,16 +26,9 @@ import {
   type RecorderEntrySource,
   type RecorderEvent,
   type RecorderSnapshot,
-  type RecorderStage,
 } from "@/lib/skills/recording/state-machine"
-import {
-  applyStepEdits,
-  type RecordedStepView,
-  type StepEdits,
-} from "@/lib/skills/recording/step-model"
-import type { RecordPreflight, RecordedStep } from "@/lib/skills/recording/types"
 
-/** Per-recording choices made on the setup stage. */
+/** Choices made on the setup stage. They outlive one recording. */
 export interface RecorderOptions {
   captureScreenshots: boolean
   /** `null` = use the configured Utility model. */
@@ -53,95 +46,62 @@ export const DEFAULT_RECORDER_OPTIONS: RecorderOptions = {
 /** View state that is never persisted and never leaves this session. */
 interface RecorderUiState {
   sheetOpen: boolean
+  splitPercent: number
   /** Narrow layouts show one pane at a time. */
   detailView: "timeline" | "detail"
-  splitPercent: number
   selectedStepSeq: number | null
-  /** Which stage the user is looking at; usually derived, but they can go back. */
-  stageOverride: RecorderStage | null
 }
 
 export interface RecorderStoreState extends RecorderSnapshot, RecorderUiState {
-  /** Raw capture, as it arrives. Edits are applied over it for display. */
-  capturedSteps: RecordedStep[]
-  edits: StepEdits
-  /** Memoized `applyStepEdits(capturedSteps, edits)`. */
-  steps: RecordedStepView[]
   options: RecorderOptions
-  preflight: RecordPreflight | null
-  /** What happened to the model's proposed tools, awaiting confirmation. */
-  toolsConfirmed: boolean
 
   dispatch: (event: RecorderEvent) => boolean
   setUi: (patch: Partial<RecorderUiState>) => void
   setOptions: (patch: Partial<RecorderOptions>) => void
-  setPreflight: (preflight: RecordPreflight | null) => void
-  setCapturedSteps: (steps: RecordedStep[]) => void
-  appendStep: (step: RecordedStep) => void
-  dropStep: (seq: number) => void
-  setEdits: (edits: StepEdits) => void
-  setToolsConfirmed: (confirmed: boolean) => void
   reset: () => void
 }
 
+/** What the user was looking at in one recording means nothing in the next. */
+const INITIAL_VIEW = { detailView: "timeline", selectedStepSeq: null } as const
+
 const INITIAL_UI: RecorderUiState = {
   sheetOpen: false,
-  detailView: "timeline",
   // 42/58 — the timeline is a scannable index, the detail pane is where the
   // work happens.
   splitPercent: 42,
-  selectedStepSeq: null,
-  stageOverride: null,
-}
-
-/**
- * Recompute the display list.
- *
- * Done eagerly on every mutation rather than in a selector: the review timeline
- * is virtualized and re-deriving 400 views inside a render would be the one
- * place this costs anything.
- */
-function withDerivedSteps(
-  captured: RecordedStep[],
-  edits: StepEdits
-): Pick<RecorderStoreState, "capturedSteps" | "edits" | "steps"> {
-  return { capturedSteps: captured, edits, steps: applyStepEdits(captured, edits) }
+  ...INITIAL_VIEW,
 }
 
 export const useRecorderStore = create<RecorderStoreState>((set, get) => ({
   ...INITIAL_SNAPSHOT,
   ...INITIAL_UI,
-  capturedSteps: [],
-  edits: { bySeq: {}, manual: [] },
-  steps: [],
   options: DEFAULT_RECORDER_OPTIONS,
-  preflight: null,
-  toolsConfirmed: false,
 
   /**
-   * Apply one event. Returns whether it was legal.
+   * Apply one event. Returns whether it was accepted.
    *
-   * An illegal transition is a UI bug — an action offered in a phase that does
-   * not have it — so it warns in development rather than failing silently, but
-   * it never throws: a stray native event arriving a beat late must not take the
-   * app down.
+   * An answer that arrives for a recording the user has left is normal. A user
+   * action the current phase does not have is a UI bug, so that warns in
+   * development. Neither throws.
    */
   dispatch: (event) => {
     const state = get()
     const next = reduceRecorder(state, event)
     if (!next) {
-      if (process.env.NODE_ENV !== "production") {
+      if (!("recordingId" in event) && process.env.NODE_ENV !== "production") {
         console.warn(
           `[recorder] ignored ${event.type} in phase "${state.phase}" — no such transition`
         )
       }
       return false
     }
-    // `OPEN` is also what raises the Sheet, including the reattach case where
-    // the phase does not change.
-    const sheetOpen =
-      event.type === "OPEN" ? true : event.type === "CLOSE" ? false : state.sheetOpen
-    set({ ...next, sheetOpen })
+    set({
+      ...next,
+      ...(next.recordingId !== state.recordingId ? INITIAL_VIEW : {}),
+      // `OPEN` is also what raises the Sheet, including the reattach case where
+      // the phase does not change.
+      sheetOpen: event.type === "OPEN" || (event.type !== "CLOSE" && state.sheetOpen),
+    })
     return true
   },
 
@@ -153,48 +113,8 @@ export const useRecorderStore = create<RecorderStoreState>((set, get) => ({
       return state
     }),
   setOptions: (patch) => set((state) => ({ options: { ...state.options, ...patch } })),
-  setPreflight: (preflight) => set({ preflight }),
 
-  setCapturedSteps: (steps) => set(withDerivedSteps(steps, get().edits)),
-
-  appendStep: (step) =>
-    set((state) => {
-      const capturedSteps = [...state.capturedSteps, step]
-      // O(1) incremental append during live capture when no manual steps or
-      // custom ordering are active (avoids O(N²) full rebuilds over 400 steps).
-      if (state.edits.manual.length === 0 && !state.edits.order?.length) {
-        const added = applyStepEdits([step], state.edits)
-        return {
-          capturedSteps,
-          steps: added.length > 0 ? [...state.steps, ...added] : state.steps,
-        }
-      }
-      return withDerivedSteps(capturedSteps, state.edits)
-    }),
-
-  dropStep: (seq) =>
-    set((state) =>
-      withDerivedSteps(
-        state.capturedSteps.filter((step) => step.seq !== seq),
-        state.edits
-      )
-    ),
-
-  setEdits: (edits) => set((state) => withDerivedSteps(state.capturedSteps, edits)),
-
-  setToolsConfirmed: (toolsConfirmed) => set({ toolsConfirmed }),
-
-  reset: () =>
-    set({
-      ...INITIAL_SNAPSHOT,
-      ...INITIAL_UI,
-      capturedSteps: [],
-      edits: { bySeq: {}, manual: [] },
-      steps: [],
-      options: DEFAULT_RECORDER_OPTIONS,
-      preflight: null,
-      toolsConfirmed: false,
-    }),
+  reset: () => set({ ...INITIAL_SNAPSHOT, ...INITIAL_UI, options: DEFAULT_RECORDER_OPTIONS }),
 }))
 
 /**

@@ -14,11 +14,15 @@ const STRINGS: ManualTemplateStrings = {
   defaultName: "Recorded skill",
   defaultDescription: "Captured from a recording.",
   unnamedStep: "Unnamed step",
-  clickStep: (target) => `Click ${target}`,
-  typeStep: (target, value) => `Type ${value} into ${target}`,
-  secretStep: (target) => `Enter the secret into ${target}`,
+  clickStep: ({ target, gesture, held }) =>
+    `${gesture === "single" ? "Click" : gesture} ${target}${held ? ` holding ${held}` : ""}`,
+  typeStep: ({ target, value, submit }) =>
+    `Type ${value} into ${target}${submit ? ` then ${submit}` : ""}`,
+  secretStep: ({ target, submit }) =>
+    `Enter the secret into ${target}${submit ? ` then ${submit}` : ""}`,
   keysStep: (chord) => `Press ${chord}`,
   scrollStep: (direction) => `Scroll ${direction}`,
+  inPlace: (place, line) => `In ${place}: ${line}`,
 }
 
 function view(patch: Partial<RecordedStepView> = {}): RecordedStepView {
@@ -31,6 +35,7 @@ function view(patch: Partial<RecordedStepView> = {}): RecordedStepView {
     verify: null,
     screenshotSelected: false,
     needsIntent: false,
+    input: null,
     ...patch,
   }
 }
@@ -74,6 +79,104 @@ describe("buildManualSkillDraft", () => {
     expect(content).toContain("1. Click Export")
     expect(content).toContain("2. Type invoices into Search")
     expect(content).toContain("3. Scroll down")
+  })
+
+  it("writes the placeholder where the user typed, and the text of a fixed value", () => {
+    const typed = (seq: number, value: string) =>
+      view({
+        seq,
+        captured: {
+          seq,
+          tsMs: seq,
+          kind: "type",
+          element: { name: "Search" },
+          text: { kind: "text", value },
+        },
+      })
+    const { content } = build(
+      [typed(1, "invoices March"), typed(2, "Open")],
+      [
+        {
+          name: "term",
+          kind: "variable",
+          seq: 1,
+          sample: "invoices March",
+          confirmed: true,
+        },
+        { name: "menu", kind: "literal", seq: 2, sample: "Open", confirmed: true },
+      ]
+    )
+    expect(content).toContain("1. Type {{term}} into Search")
+    expect(content).toContain("2. Type Open into Search")
+    expect(content).not.toContain("invoices March")
+  })
+
+  it("says how something was clicked and what ended the typing", () => {
+    const { content } = build([
+      view({
+        seq: 1,
+        captured: {
+          seq: 1,
+          tsMs: 0,
+          kind: "click",
+          button: "right",
+          modifiers: ["ctrl"],
+          element: { name: "Row" },
+        },
+      }),
+      view({
+        seq: 2,
+        captured: {
+          seq: 2,
+          tsMs: 1,
+          kind: "type",
+          element: { name: "Search" },
+          text: { kind: "text", value: "a" },
+          submitKey: "enter",
+        },
+      }),
+      view({
+        seq: 3,
+        captured: {
+          seq: 3,
+          tsMs: 2,
+          kind: "type",
+          element: { name: "Password" },
+          text: { kind: "sensitive" },
+          submitKey: "tab",
+        },
+      }),
+    ])
+    expect(content).toContain("1. right Row holding ctrl")
+    expect(content).toContain("2. Type a into Search then enter")
+    expect(content).toContain("3. Enter the secret into Password then tab")
+  })
+
+  it("names the window where it changes and not on every line", () => {
+    const inWindow = (seq: number, windowTitle: string) =>
+      view({
+        seq,
+        captured: {
+          seq,
+          tsMs: seq,
+          kind: "click",
+          element: { name: `B${seq}`, windowTitle, appName: "Excel" },
+        },
+      })
+    const { content } = build([
+      inWindow(1, "March"),
+      inWindow(2, "March"),
+      view({ seq: -1, manual: true, captured: null, intent: "Wait" }),
+      inWindow(3, "April"),
+    ])
+    expect(content).toContain(
+      [
+        "1. In March (Excel): Click B1",
+        "2. Click B2",
+        "3. Wait",
+        "4. In April (Excel): Click B3",
+      ].join("\n")
+    )
   })
 
   it("scrolls up on a positive delta", () => {

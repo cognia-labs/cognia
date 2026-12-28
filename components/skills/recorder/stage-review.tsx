@@ -7,40 +7,39 @@
  * The threshold is on the *container*, not the viewport, because the Sheet's
  * width is `clamp(420px, 64vw, 960px)` — a wide window with a narrow Sheet is a
  * real configuration.
- *
- * Blockers are listed rather than counted. "3 problems" makes the user hunt;
- * naming each one, with the step number, is the difference between a checklist
- * and a puzzle.
  */
 
 import { useState } from "react"
 import { useTranslations } from "next-intl"
-import { AlertCircle, Plus } from "lucide-react"
+import { Plus } from "lucide-react"
 
-import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty"
-import { cn } from "@/lib/utils"
+import { MAX_PROMOTED_SCREENSHOTS } from "@/lib/skills/recording/asset-promotion"
 import {
   insertManualStep,
+  nextManualSeq,
   removeManualStep,
   reorderSteps,
-  reviewBlockers,
   restoreStep,
+  selectedScreenshotIds,
   setStepEdit,
   excludeStep,
   includedSteps,
+  type StepEdits,
 } from "@/lib/skills/recording/step-model"
-import { confirmVariable } from "@/lib/skills/recording/input-variables"
+import { decideVariable } from "@/lib/skills/recording/input-variables"
 import { loadAssetBytes } from "@/lib/skills/recording/controller"
 import { useRecorderStore } from "@/stores/skills/recorder-store"
 import {
+  useRecorderBlockers,
   useRecorderSelectedStep,
   useRecorderSteps,
   useRecorderVariables,
 } from "@/hooks/skills/use-skill-recorder"
+import { ReviewBlockers } from "./review-blockers"
 import { ReviewTimeline } from "./review-timeline"
 import { ReviewStepDetail } from "./review-step-detail"
 import { ReviewVariables } from "./review-variables"
@@ -54,22 +53,23 @@ export function StageReview({ containerWidth }: { containerWidth: number }) {
   const variables = useRecorderVariables()
   const selected = useRecorderSelectedStep()
   const edits = useRecorderStore((state) => state.edits)
-  const setEdits = useRecorderStore((state) => state.setEdits)
   const dispatch = useRecorderStore((state) => state.dispatch)
   const setUi = useRecorderStore((state) => state.setUi)
   const detailView = useRecorderStore((state) => state.detailView)
   const splitPercent = useRecorderStore((state) => state.splitPercent)
   const selectedSeq = useRecorderStore((state) => state.selectedStepSeq)
   const ignoredCount = useRecorderStore((state) => state.ignoredCount)
+  const monitors = useRecorderStore((state) => state.monitors)
 
   const [manualDraft, setManualDraft] = useState("")
   const canSplit = containerWidth >= SPLIT_MIN_PX
-  const blockers = reviewBlockers(steps, variables)
+  const blockers = useRecorderBlockers()
+  const display =
+    monitors.length > 1
+      ? monitors.find((monitor) => monitor.id === selected?.captured?.displayId)
+      : undefined
 
-  const applyEdits = (next: typeof edits) => {
-    setEdits(next)
-    dispatch({ type: "EDIT_STEPS", edits: next })
-  }
+  const applyEdits = (next: StepEdits) => dispatch({ type: "EDIT_STEPS", edits: next })
 
   const timeline = (
     <ReviewTimeline
@@ -85,6 +85,7 @@ export function StageReview({ containerWidth }: { containerWidth: number }) {
   const detail = (
     <ReviewStepDetail
       step={selected}
+      display={display?.name ?? null}
       loadScreenshot={loadAssetBytes}
       onIntentChange={(seq, intent) => applyEdits(setStepEdit(edits, seq, { intent }))}
       onVerifyChange={(seq, verify) => applyEdits(setStepEdit(edits, seq, { verify }))}
@@ -170,7 +171,10 @@ export function StageReview({ containerWidth }: { containerWidth: number }) {
           disabled={manualDraft.trim().length === 0}
           onClick={() => {
             const anchor = selectedSeq ?? steps[steps.length - 1]?.seq ?? 0
+            const seq = nextManualSeq(edits)
             applyEdits(insertManualStep(edits, anchor, manualDraft.trim()))
+            // So that the next one goes after this one.
+            setUi({ selectedStepSeq: seq })
             setManualDraft("")
           }}
         >
@@ -181,25 +185,16 @@ export function StageReview({ containerWidth }: { containerWidth: number }) {
 
       <ReviewVariables
         variables={variables}
-        onConfirm={(seq, patch) =>
-          dispatch({ type: "SET_VARIABLES", variables: confirmVariable(variables, seq, patch) })
-        }
+        onConfirm={(variable, patch) => applyEdits(decideVariable(edits, variable, patch))}
       />
 
-      {blockers.length > 0 ? (
-        <Alert>
-          <AlertCircle className="size-4" aria-hidden />
-          <AlertDescription>
-            <ul className={cn("list-disc space-y-1 pl-4 text-xs")}>
-              {blockers.map((blocker, index) => (
-                <li key={`${blocker.code}-${index}`}>
-                  {t(`review.blockers.${blocker.code}`, blocker as never)}
-                </li>
-              ))}
-            </ul>
-          </AlertDescription>
-        </Alert>
+      {selectedScreenshotIds(steps).length > MAX_PROMOTED_SCREENSHOTS ? (
+        <p className="text-xs text-muted-foreground">
+          {t("review.screenshotCapReached", { max: MAX_PROMOTED_SCREENSHOTS })}
+        </p>
       ) : null}
+
+      <ReviewBlockers blockers={blockers} />
     </div>
   )
 }

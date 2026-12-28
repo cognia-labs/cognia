@@ -9,12 +9,9 @@ import {
   deleteRecording,
   duplicateRecording,
   getRecording,
-  linkRecordingToSkill,
   countRecordingsForSkill,
+  listRecordings,
   listRecordingsForSkill,
-  listRecordingsMissingBundles,
-  listUnfinishedRecordings,
-  setRecordingStatus,
 } from "./skill-recordings"
 
 const deleteBundle = jest.fn().mockResolvedValue(undefined)
@@ -53,15 +50,6 @@ describe("createRecording", () => {
 })
 
 describe("conversation-derived recordings", () => {
-  it("never treats a source-only timeline as a missing native bundle", async () => {
-    await createRecording({
-      id: ID_A,
-      status: "drafting",
-      source: { kind: "session", sessionId: "session-1" },
-    })
-    await expect(listRecordingsMissingBundles([])).resolves.toEqual([])
-  })
-
   it("never asks native storage to delete a source-only timeline", async () => {
     await createRecording({
       id: ID_A,
@@ -73,6 +61,12 @@ describe("conversation-derived recordings", () => {
 })
 
 describe("checkpointRecording", () => {
+  it("reports a missing recording instead of acknowledging a no-op update", async () => {
+    await expect(checkpointRecording(ID_A, { stepCount: 5 })).rejects.toThrow(
+      /recording.*not found/i
+    )
+    expect(await getRecording(ID_A)).toBeUndefined()
+  })
   it("stamps updatedAt so recovery ordering cannot drift", async () => {
     const row = await createRecording({ id: ID_A })
     await new Promise((resolve) => setTimeout(resolve, 2))
@@ -116,26 +110,11 @@ describe("countRecordingsForSkill", () => {
   })
 })
 
-describe("listUnfinishedRecordings", () => {
-  it("excludes saved and discarded rows", async () => {
+describe("listRecordings", () => {
+  it("lists them all: a saved one still claims its bundle", async () => {
     await createRecording({ id: ID_A, status: "captured" })
     await createRecording({ id: ID_B, status: "saved" })
-    await createRecording({
-      id: "0191b0e2-1c3a-7a11-9c1a-4d2f6b8c9e03",
-      status: "discarded",
-    })
-    const rows = await listUnfinishedRecordings()
-    expect(rows.map((r) => r.id)).toEqual([ID_A])
-  })
-})
-
-describe("linkRecordingToSkill", () => {
-  it("attaches the skill and marks the row saved", async () => {
-    await createRecording({ id: ID_A })
-    await linkRecordingToSkill(ID_A, "sk_9")
-    const row = await getRecording(ID_A)
-    expect(row?.skillId).toBe("sk_9")
-    expect(row?.status).toBe("saved")
+    expect((await listRecordings()).map((r) => r.id).sort()).toEqual([ID_A, ID_B])
   })
 })
 
@@ -188,26 +167,17 @@ describe("deleteRecording", () => {
     expect(deleteBundle).toHaveBeenCalledWith(ID_A)
   })
 
-  it("is harmless for an unknown id", async () => {
-    await expect(deleteRecording("missing", { deleteBundle: true })).resolves.toBeUndefined()
-    expect(deleteBundle).not.toHaveBeenCalled()
+  it("deletes a bundle a crash left without a row", async () => {
+    await deleteRecording(ID_A, { deleteBundle: true })
+    expect(deleteBundle).toHaveBeenCalledWith(ID_A)
   })
-})
 
-describe("listRecordingsMissingBundles", () => {
-  it("finds rows whose capture is gone, ignoring saved ones", async () => {
-    await createRecording({ id: ID_A, status: "captured" })
-    await createRecording({ id: ID_B, status: "saved" })
-    const stranded = await listRecordingsMissingBundles([])
-    expect(stranded.map((r) => r.id)).toEqual([ID_A])
-  })
-})
-
-describe("setRecordingStatus", () => {
-  it("moves a row to interrupted", async () => {
+  it("does not claim to have deleted a bundle that is still there", async () => {
     await createRecording({ id: ID_A })
-    await setRecordingStatus(ID_A, "interrupted")
-    expect((await getRecording(ID_A))?.status).toBe("interrupted")
+    deleteBundle.mockRejectedValueOnce(new Error("disk is read-only"))
+    await expect(deleteRecording(ID_A, { deleteBundle: true })).rejects.toThrow("read-only")
+    // The row is gone, so what is left is offered as a bundle without one.
+    expect(await getRecording(ID_A)).toBeUndefined()
   })
 })
 

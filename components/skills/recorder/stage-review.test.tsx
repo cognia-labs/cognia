@@ -33,37 +33,28 @@ import { act, render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
 import { useRecorderStore } from "@/stores/skills/recorder-store"
-import type { RecordedStep } from "@/lib/skills/recording/types"
+import type { MonitorInfo } from "@/lib/automation/types"
+import type { StepEdits } from "@/lib/skills/recording/step-model"
+import {
+  reachRecording,
+  reachReview,
+  RECORDING,
+  step,
+  typed,
+} from "@/lib/skills/recording/test-support"
 
 import { StageReview } from "./stage-review"
 
-const RECORDING = "0191b0e2-1c3a-7a11-9c1a-4d2f6b8c9e01"
 const WIDE = 900
 const NARROW = 480
-
-function step(seq: number, patch: Partial<RecordedStep> = {}): RecordedStep {
-  return { seq, tsMs: seq * 100, kind: "click", element: { name: `Button ${seq}` }, ...patch }
-}
+const BLOCKER = /^(noIncludedSteps|stepNeedsIntent|unconfirmedVariable)/
 
 function store() {
   return useRecorderStore.getState()
 }
 
-/** Reach review with the given capture. */
-function reachReview(steps: RecordedStep[], ignoredCount = 0) {
-  store().dispatch({ type: "OPEN", source: "toolbar" })
-  store().dispatch({ type: "PREFLIGHT_START" })
-  store().dispatch({ type: "PREFLIGHT_OK" })
-  store().dispatch({
-    type: "NATIVE_STARTED",
-    recordingId: RECORDING,
-    startedAt: 1,
-    scope: { kind: "desktop" },
-    limits: { maxDurationMs: 1, maxSteps: 1, maxBundleBytes: 1, maxGlobalBytes: 1 },
-  })
-  store().setCapturedSteps(steps)
-  store().dispatch({ type: "STOP_REQUESTED" })
-  store().dispatch({ type: "STOPPED", steps, ignoredCount, bundleId: RECORDING, bundleBytes: 0 })
+function edit(edits: StepEdits) {
+  act(() => void store().dispatch({ type: "EDIT_STEPS", edits }))
 }
 
 beforeEach(() => {
@@ -115,8 +106,13 @@ describe("layout", () => {
   })
 
   it("reports how many steps survive review, and how many were out of scope", () => {
-    reachReview([step(1), step(2)], 3)
-    act(() => store().setEdits({ bySeq: { 2: { excluded: true } }, manual: [] }))
+    reachRecording()
+    store().dispatch({
+      type: "STOPPED",
+      recordingId: RECORDING,
+      capture: { steps: [step(1), step(2)], monitors: [], ignoredCount: 3, bundleBytes: 0 },
+    })
+    edit({ bySeq: { 2: { excluded: true } }, manual: [] })
     render(<StageReview containerWidth={WIDE} />)
     expect(screen.getByText(/review\.stepCount.*"included":1.*"total":2/)).toBeInTheDocument()
     expect(screen.getByText(/recording\.ignored.*"count":3/)).toBeInTheDocument()
@@ -151,7 +147,7 @@ describe("editing", () => {
 
   it("restores an excluded step", async () => {
     reachReview([step(1)])
-    act(() => store().setEdits({ bySeq: { 1: { excluded: true } }, manual: [] }))
+    edit({ bySeq: { 1: { excluded: true } }, manual: [] })
     render(<StageReview containerWidth={WIDE} />)
     await userEvent.click(screen.getByRole("button", { name: "review.restore" }))
     expect(store().steps[0].excluded).toBe(false)
@@ -170,6 +166,33 @@ describe("editing", () => {
       expect.objectContaining({ intent: "Log in first", seq: -1 }),
     ])
     expect(input).toHaveValue("")
+  })
+
+  it("puts each manual step after the one before it", async () => {
+    reachReview([step(1), step(2)])
+    act(() => store().setUi({ selectedStepSeq: 1 }))
+    render(<StageReview containerWidth={WIDE} />)
+    const input = screen.getByLabelText("review.manualTitle")
+    for (const intent of ["Log in", "Open the report"]) {
+      await userEvent.type(input, `${intent}{Tab}`)
+      await userEvent.click(screen.getByRole("button", { name: /review\.manualSave/ }))
+    }
+    expect(store().steps.map((view) => view.intent ?? view.seq)).toEqual([
+      1,
+      "Log in",
+      "Open the report",
+      2,
+    ])
+  })
+
+  it("puts a manual step where it was asked for after the steps were reordered", async () => {
+    reachReview([step(1), step(2), step(3)])
+    edit({ bySeq: {}, manual: [], order: [3, 1, 2] })
+    act(() => store().setUi({ selectedStepSeq: 3 }))
+    render(<StageReview containerWidth={WIDE} />)
+    await userEvent.type(screen.getByLabelText("review.manualTitle"), "Log in")
+    await userEvent.click(screen.getByRole("button", { name: /review\.manualSave/ }))
+    expect(store().steps.map((view) => view.seq)).toEqual([3, -1, 1, 2])
   })
 
   it("reorders a selected step through the detail pane", async () => {
@@ -196,10 +219,8 @@ describe("editing", () => {
 
   it("removes a manual step and clears the selection pointing at it", async () => {
     reachReview([step(1)])
-    act(() => {
-      store().setEdits({ bySeq: {}, manual: [{ seq: -1, afterSeq: 1, intent: "Log in" }] })
-      store().setUi({ selectedStepSeq: -1 })
-    })
+    edit({ bySeq: {}, manual: [{ seq: -1, afterSeq: 1, intent: "Log in" }] })
+    act(() => store().setUi({ selectedStepSeq: -1 }))
     render(<StageReview containerWidth={WIDE} />)
 
     await userEvent.click(screen.getByRole("button", { name: "review.manualRemove" }))
@@ -236,45 +257,74 @@ describe("blockers", () => {
     // "3 problems" makes the user hunt; naming each one is a checklist.
     reachReview([step(1, { element: undefined })])
     render(<StageReview containerWidth={WIDE} />)
-    expect(screen.getByText(/review\.blockers\.stepNeedsIntent.*"seq":1/)).toBeInTheDocument()
+    expect(screen.getByText(/^stepNeedsIntent.*"position":1/)).toBeInTheDocument()
   })
 
   it("blocks on a capture with nothing included", () => {
     reachReview([step(1)])
-    act(() => store().setEdits({ bySeq: { 1: { excluded: true } }, manual: [] }))
+    edit({ bySeq: { 1: { excluded: true } }, manual: [] })
     render(<StageReview containerWidth={WIDE} />)
-    expect(screen.getByText(/review\.blockers\.noIncludedSteps/)).toBeInTheDocument()
+    expect(screen.getByText(/^noIncludedSteps/)).toBeInTheDocument()
   })
 
   it("blocks until every variable suggestion is answered", async () => {
-    reachReview([
-      step(1, {
-        kind: "type",
-        element: { name: "Order" },
-        text: { kind: "text", value: "ORD-42" },
-      }),
-    ])
-    // The controller derives these when the bundle lands; this test drives the
-    // store directly, so it supplies them.
-    act(
-      () =>
-        void store().dispatch({
-          type: "SET_VARIABLES",
-          variables: [
-            { name: "order", kind: "variable", seq: 1, sample: "ORD-42", confirmed: false },
-          ],
-        })
-    )
+    reachReview([step(1), typed(2, "ORD-42", "Order")])
     render(<StageReview containerWidth={WIDE} />)
-    expect(screen.getByText(/review\.blockers\.unconfirmedVariable/)).toBeInTheDocument()
+    expect(screen.getByText(/^unconfirmedVariable.*"position":2/)).toBeInTheDocument()
 
     await userEvent.click(screen.getByRole("button", { name: "confirm" }))
-    expect(screen.queryByText(/review\.blockers\.unconfirmedVariable/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/^unconfirmedVariable/)).not.toBeInTheDocument()
+  })
+
+  it("asks nothing about an input that was excluded, and asks again when it is back", async () => {
+    // The answer belongs to the step. A list kept beside the timeline went on
+    // blocking for a step that was gone.
+    reachReview([step(1), typed(2, "ORD-42", "Order")])
+    render(<StageReview containerWidth={WIDE} />)
+    await userEvent.click(screen.getAllByRole("button", { name: "review.exclude" })[1])
+    expect(screen.queryByText(BLOCKER)).not.toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole("button", { name: "review.restore" }))
+    expect(screen.getByText(/^unconfirmedVariable/)).toBeInTheDocument()
   })
 
   it("shows no alert when the review is clean", () => {
     reachReview([step(1)])
     render(<StageReview containerWidth={WIDE} />)
-    expect(screen.queryByText(/review\.blockers\./)).not.toBeInTheDocument()
+    expect(screen.queryByText(BLOCKER)).not.toBeInTheDocument()
+  })
+})
+
+describe("where a step happened", () => {
+  const monitor = (id: string, name: string): MonitorInfo => ({
+    id,
+    name,
+    x: 0,
+    y: 0,
+    width: 1920,
+    height: 1080,
+    scaleFactor: 1,
+    isPrimary: id === "a",
+  })
+
+  function onDisplay(monitors: MonitorInfo[]) {
+    reachRecording()
+    store().dispatch({
+      type: "STOPPED",
+      recordingId: RECORDING,
+      capture: { steps: [step(1, { displayId: "b" })], monitors, ignoredCount: 0, bundleBytes: 0 },
+    })
+    act(() => store().setUi({ selectedStepSeq: 1 }))
+    render(<StageReview containerWidth={WIDE} />)
+  }
+
+  it("names the display when there was more than one", () => {
+    onDisplay([monitor("a", "Built-in"), monitor("b", "DELL U2723")])
+    expect(screen.getByText(/review\.display.*DELL U2723/)).toBeInTheDocument()
+  })
+
+  it("does not, when there was only one it could have been", () => {
+    onDisplay([monitor("b", "Built-in")])
+    expect(screen.queryByText(/review\.display/)).not.toBeInTheDocument()
   })
 })

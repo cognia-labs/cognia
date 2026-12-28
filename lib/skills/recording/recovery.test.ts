@@ -1,122 +1,111 @@
-import {
-  danglingRows,
-  orphanedBundles,
-  reconcileOnStartup,
-  type LocalRecordingRow,
-} from "./recovery"
-import type { RecordStatus, RecoverableBundle } from "./types"
+import type { SkillRecordingRow } from "@/lib/db/skill-recordings"
 
-const ID = "0191b0e2-1c3a-7a11-9c1a-4d2f6b8c9e01"
-const OTHER = "0191b0e2-1c3a-7a11-9c1a-4d2f6b8c9e02"
+import { unfinishedRecordings } from "./recovery"
+import type { RecoverableBundle } from "./types"
 
-function native(patch: Partial<RecordStatus> = {}): RecordStatus {
-  return { recording: false, stepCount: 0, usage: [], ...patch }
-}
-
-function row(patch: Partial<LocalRecordingRow> = {}): LocalRecordingRow {
-  return { id: ID, status: "captured", updatedAt: 1, ...patch }
-}
-
-function bundle(patch: Partial<RecoverableBundle> = {}): RecoverableBundle {
+function row(id: string, patch: Partial<SkillRecordingRow> = {}): SkillRecordingRow {
   return {
-    recordingId: ID,
-    startedAt: 1,
+    id,
+    bundleId: id,
+    status: "captured",
+    edits: { bySeq: {}, manual: [] },
+    selectedAssetIds: [],
+    stepCount: 1,
+    includedCount: 1,
+    bundleBytes: 0,
+    versionNumber: 1,
+    createdAt: 10,
+    updatedAt: 10,
+    ...patch,
+  }
+}
+
+function bundle(recordingId: string, patch: Partial<RecoverableBundle> = {}): RecoverableBundle {
+  return {
+    recordingId,
+    startedAt: 10,
     stepCount: 3,
     totalBytes: 100,
-    outcome: "open",
+    outcome: "completed",
     scopeSummary: "Safari",
     scopeKind: "window",
     ...patch,
   }
 }
 
-describe("reconcileOnStartup", () => {
-  it("reattaches to a live session we already know about", () => {
-    const plan = reconcileOnStartup(
-      native({ recording: true, recordingId: ID }),
-      [row({ status: "recording" })],
-      []
+const ids = (...args: Parameters<typeof unfinishedRecordings>) =>
+  unfinishedRecordings(...args).map((recording) => recording.id)
+
+describe("unfinishedRecordings", () => {
+  it("lists every one of them, newest first", () => {
+    const rows = [
+      row("cut-off", { status: "interrupted", createdAt: 1 }),
+      row("half-done", { status: "drafting", createdAt: 3 }),
+      row("captured", { createdAt: 2 }),
+    ]
+    const bundles = rows.map((r) => bundle(r.id))
+    expect(ids(rows, bundles, undefined)).toEqual(["half-done", "captured", "cut-off"])
+  })
+
+  it("says what there is to pick up", () => {
+    const [recording] = unfinishedRecordings(
+      [
+        row("a", {
+          draft: {
+            name: "Draft",
+            description: "",
+            content: "",
+            tags: [],
+            category: "custom",
+            allowedTools: [],
+          },
+          interrupt: { reason: "limitReached", at: 1 },
+        }),
+      ],
+      [bundle("a")],
+      undefined
     )
-    expect(plan).toEqual({ action: "reattach", recordingId: ID })
+    expect(recording).toEqual({
+      id: "a",
+      startedAt: 10,
+      stepCount: 3,
+      scopeSummary: "Safari",
+      hasDraft: true,
+      interruptReason: "limitReached",
+    })
   })
 
-  it("adopts a live session we have no row for", () => {
-    // A cleared profile or a fresh install: orphaning a running recording would
-    // leave the input hook installed with nothing able to stop it.
-    const plan = reconcileOnStartup(native({ recording: true, recordingId: ID }), [], [])
-    expect(plan).toEqual({ action: "adopt", recordingId: ID })
+  it("leaves out a saved recording, and keeps a new version over the same bundle", () => {
+    const rows = [
+      row("saved", { status: "saved" }),
+      row("fork", { bundleId: "saved", status: "drafting" }),
+    ]
+    expect(ids(rows, [bundle("saved")], undefined)).toEqual(["fork"])
   })
 
-  it("offers a stranded recording rather than resuming it silently", () => {
-    const plan = reconcileOnStartup(native(), [row({ status: "recording" })], [bundle()])
-    expect(plan).toEqual({ action: "offerInterrupted", recordingId: ID, hasSteps: true })
-  })
-
-  it("reports a stranded recording that captured nothing", () => {
-    const plan = reconcileOnStartup(
-      native(),
-      [row({ status: "recording" })],
-      [bundle({ stepCount: 0 })]
+  it("offers a bundle a crash left without a row", () => {
+    const [orphan] = unfinishedRecordings(
+      [],
+      [bundle("orphan", { outcome: "open", scopeKind: "desktop", scopeSummary: "Whole desktop" })],
+      undefined
     )
-    expect(plan).toMatchObject({ action: "offerInterrupted", hasSteps: false })
+    expect(orphan).toMatchObject({ id: "orphan", stepCount: 3, scopeSummary: "", hasDraft: false })
   })
 
-  it("handles a stranded row whose bundle is missing entirely", () => {
-    const plan = reconcileOnStartup(native(), [row({ status: "recording" })], [])
-    expect(plan).toMatchObject({ action: "offerInterrupted", hasSteps: false })
-  })
-
-  it("offers to resume captured, drafting and interrupted work", () => {
-    for (const status of ["captured", "drafting", "interrupted"] as const) {
-      expect(reconcileOnStartup(native(), [row({ status })], [])).toEqual({
-        action: "offerResume",
-        recordingId: ID,
-      })
-    }
-  })
-
-  it("does nothing when there is nothing to do", () => {
-    expect(reconcileOnStartup(native(), [], [])).toEqual({ action: "none" })
-  })
-
-  it("prefers a stranded recording over merely resumable work", () => {
-    const plan = reconcileOnStartup(
-      native(),
-      [row({ id: OTHER, status: "drafting" }), row({ status: "recording" })],
-      []
-    )
-    expect(plan).toMatchObject({ action: "offerInterrupted", recordingId: ID })
-  })
-})
-
-describe("orphanedBundles", () => {
-  it("finds bundles with no local row", () => {
-    // Exactly what a crash leaves behind. Never auto-deleted: a recording the
-    // user has not seen is not ours to discard.
-    expect(orphanedBundles([bundle(), bundle({ recordingId: OTHER })], [row()])).toEqual([
-      bundle({ recordingId: OTHER }),
+  it("does not offer a row whose bundle is gone, unless it never had one", () => {
+    const rows = [
+      row("gone"),
+      row("from-chat", { stepCount: 4, source: { kind: "session", sessionId: "s" } }),
+    ]
+    expect(unfinishedRecordings(rows, [], undefined)).toMatchObject([
+      { id: "from-chat", stepCount: 4 },
     ])
   })
 
-  it("returns nothing when every bundle is known", () => {
-    expect(orphanedBundles([bundle()], [row()])).toEqual([])
-  })
-})
-
-describe("danglingRows", () => {
-  it("finds rows whose capture is gone", () => {
-    expect(danglingRows([row()], []).map((r) => r.id)).toEqual([ID])
-  })
-
-  it("ignores saved rows — the skill outlives its recording", () => {
-    expect(danglingRows([row({ status: "saved" })], [])).toEqual([])
-  })
-
-  it("ignores rows whose bundle is present", () => {
-    expect(danglingRows([row()], [bundle()])).toEqual([])
-  })
-
-  it("ignores conversation-derived rows that do not use a native bundle", () => {
-    expect(danglingRows([row({ source: { kind: "session" } })], [])).toEqual([])
+  it("keeps its hands off the recording that is running", () => {
+    expect(
+      ids([row("live", { status: "recording" })], [bundle("live"), bundle("other")], "live")
+    ).toEqual(["other"])
+    expect(ids([], [bundle("live")], "live")).toEqual([])
   })
 })

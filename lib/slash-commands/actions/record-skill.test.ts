@@ -5,6 +5,7 @@ import {
   __resetRecorderAvailabilityForTesting,
   setRecorderAvailability,
 } from "@/lib/skills/recording/recorder-availability"
+import { reachRecording } from "@/lib/skills/recording/test-support"
 import { useRecorderStore } from "@/stores/skills/recorder-store"
 
 import { runRecordSkillCommand } from "./record-skill"
@@ -25,18 +26,8 @@ describe("runRecordSkillCommand", () => {
 
   it("reattaches to a running session rather than starting a second one", async () => {
     setRecorderAvailability({ available: true, pluginId: "cognia-skill-recorder" })
-    const store = useRecorderStore.getState()
-    store.dispatch({ type: "OPEN", source: "toolbar" })
-    store.dispatch({ type: "PREFLIGHT_START" })
-    store.dispatch({ type: "PREFLIGHT_OK" })
-    store.dispatch({
-      type: "NATIVE_STARTED",
-      recordingId: "0191b0e2-1c3a-7a11-9c1a-4d2f6b8c9e01",
-      startedAt: 1,
-      scope: { kind: "desktop" },
-      limits: { maxDurationMs: 1, maxSteps: 1, maxBundleBytes: 1, maxGlobalBytes: 1 },
-    })
-    store.setUi({ sheetOpen: false })
+    reachRecording()
+    useRecorderStore.getState().setUi({ sheetOpen: false })
 
     await runRecordSkillCommand()
     expect(useRecorderStore.getState().phase).toBe("recording")

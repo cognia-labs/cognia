@@ -29,6 +29,9 @@ pub const RECORD_EVENT: &str = "record:event";
 
 /// Live recorder event. Mirrored on the TS side by
 /// `lib/skills/recording/recorder-client.ts`.
+///
+/// Every one names its recording: a late event of a recording that is over must
+/// not be read as news about the one that followed it.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(
     tag = "type",
@@ -42,21 +45,27 @@ pub enum RecordEvent {
         scope: CaptureScope,
         limits: RecordLimits,
     },
+    /// A step was committed. The same `seq` again is the same step, corrected.
     Step {
+        recording_id: RecordingId,
         step: RecordedStep,
     },
     Paused {
+        recording_id: RecordingId,
         at: i64,
         step_count: u32,
     },
     Resumed {
+        recording_id: RecordingId,
         at: i64,
     },
     Undone {
+        recording_id: RecordingId,
         seq: u32,
         step_count: u32,
     },
     LimitWarning {
+        recording_id: RecordingId,
         usage: LimitUsage,
     },
     Stopped {
@@ -74,7 +83,9 @@ pub enum RecordEvent {
         step_count: u32,
         recoverable: bool,
     },
+    /// The recording could not be started.
     Error {
+        recording_id: RecordingId,
         message: String,
     },
 }
@@ -124,7 +135,9 @@ impl std::fmt::Debug for EventSink {
 mod tests {
     use super::*;
     use crate::automation::record::assets::{AssetId, AssetMeta};
-    use crate::automation::record::journal::{SafeElement, StepKind, TextCapture};
+    use crate::automation::record::journal::{
+        ModifierKey, PointerButton, SafeElement, StepKind, SubmitKey, TextCapture,
+    };
     use crate::automation::record::limits::LimitKind;
     use crate::automation::types::{ImageFormat, Point, Rect};
 
@@ -134,6 +147,13 @@ mod tests {
             ts_ms: 2,
             kind: StepKind::Click,
             point: Some(Point { x: 3, y: 4 }),
+            button: Some(PointerButton::Left),
+            click_count: Some(2),
+            drag_to: Some(Point { x: 30, y: 40 }),
+            modifiers: vec![ModifierKey::Shift],
+            submit_key: Some(SubmitKey::Enter),
+            window_id: Some(7),
+            display_id: Some("1".into()),
             element: Some(SafeElement {
                 name: Some("Save".into()),
                 control_type: Some("Button".into()),
@@ -163,6 +183,13 @@ mod tests {
         }
     }
 
+    fn resumed(id: &RecordingId, at: i64) -> RecordEvent {
+        RecordEvent::Resumed {
+            recording_id: id.clone(),
+            at,
+        }
+    }
+
     fn every_variant() -> Vec<RecordEvent> {
         let id = RecordingId::new();
         vec![
@@ -173,18 +200,22 @@ mod tests {
                 limits: RecordLimits::default(),
             },
             RecordEvent::Step {
+                recording_id: id.clone(),
                 step: maximal_step(),
             },
             RecordEvent::Paused {
+                recording_id: id.clone(),
                 at: 2,
                 step_count: 1,
             },
-            RecordEvent::Resumed { at: 3 },
+            resumed(&id, 3),
             RecordEvent::Undone {
+                recording_id: id.clone(),
                 seq: 1,
                 step_count: 0,
             },
             RecordEvent::LimitWarning {
+                recording_id: id.clone(),
                 usage: LimitUsage {
                     kind: LimitKind::BundleBytes,
                     used: 8,
@@ -198,12 +229,13 @@ mod tests {
                 total_bytes: 4096,
             },
             RecordEvent::Interrupted {
-                recording_id: id,
+                recording_id: id.clone(),
                 reason: InterruptReason::KillSwitch,
                 step_count: 1,
                 recoverable: true,
             },
             RecordEvent::Error {
+                recording_id: id,
                 message: "hook install failed".into(),
             },
         ]
@@ -250,6 +282,14 @@ mod tests {
     }
 
     #[test]
+    fn every_event_names_its_recording() {
+        for event in every_variant() {
+            let value = serde_json::to_value(&event).unwrap();
+            assert!(value["recordingId"].is_string(), "{value}");
+        }
+    }
+
+    #[test]
     fn no_event_variant_leaks_bytes_or_paths() {
         for event in every_variant() {
             let json = serde_json::to_string(&event).unwrap();
@@ -277,6 +317,7 @@ mod tests {
     #[test]
     fn step_event_carries_an_asset_id_not_a_frame() {
         let json = serde_json::to_value(&RecordEvent::Step {
+            recording_id: RecordingId::new(),
             step: maximal_step(),
         })
         .unwrap();
@@ -288,27 +329,23 @@ mod tests {
     #[test]
     fn event_sink_collecting_captures_in_order() {
         let (sink, log) = EventSink::collecting();
-        sink.emit(RecordEvent::Resumed { at: 1 });
-        sink.emit(RecordEvent::Resumed { at: 2 });
-        let seen = log.lock();
-        assert_eq!(seen.len(), 2);
-        assert_eq!(seen[0], RecordEvent::Resumed { at: 1 });
-        assert_eq!(seen[1], RecordEvent::Resumed { at: 2 });
+        let id = RecordingId::new();
+        sink.emit(resumed(&id, 1));
+        sink.emit(resumed(&id, 2));
+        assert_eq!(*log.lock(), vec![resumed(&id, 1), resumed(&id, 2)]);
     }
 
     #[test]
     fn cloned_sinks_share_one_log() {
         let (sink, log) = EventSink::collecting();
         let clone = sink.clone();
-        clone.emit(RecordEvent::Resumed { at: 7 });
+        clone.emit(resumed(&RecordingId::new(), 7));
         assert_eq!(log.lock().len(), 1);
     }
 
     #[test]
     fn noop_sink_swallows_events() {
-        EventSink::noop().emit(RecordEvent::Error {
-            message: "ignored".into(),
-        });
+        EventSink::noop().emit(resumed(&RecordingId::new(), 1));
     }
 
     #[test]

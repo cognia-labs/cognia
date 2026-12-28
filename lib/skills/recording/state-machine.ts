@@ -6,13 +6,13 @@
  *
  * Three design choices worth keeping:
  *
- * - **Transitions are a table, not a `switch`.** "A retriable error returns to
- *   the last recoverable phase" becomes a data property (`recoveryPhaseFor`)
- *   rather than a rule re-derived at each call site.
  * - **The single-live-session invariant lives here.** `OPEN` from a non-idle
  *   phase only raises the Sheet; it never starts a second recording. That *is*
  *   "reattach instead of duplicate", and enforcing it in the reducer means the
- *   four entry points cannot each get it subtly wrong.
+ *   entry points cannot each get it subtly wrong.
+ * - **This is the one place that accepts or refuses a late answer.** Everything
+ *   that comes back from native code, a model or the database names the
+ *   recording it is about. If the user has moved on, it changes nothing.
  * - **An illegal transition returns `null`.** The caller decides whether that is
  *   a no-op or a bug; the reducer never silently invents a state.
  */
@@ -21,12 +21,21 @@ import type {
   CaptureScope,
   InterruptReason,
   RecordLimits,
+  RecordPreflight,
   RecordedStep,
   RecordingId,
   LimitUsage,
 } from "./types"
-import type { InputVariable } from "./input-variables"
-import type { RecordedStepView, StepEdits } from "./step-model"
+import type { MonitorInfo } from "@/lib/automation/types"
+import { deriveInputVariables, type InputVariable } from "./input-variables"
+import {
+  applyStepEdits,
+  EMPTY_STEP_EDITS,
+  reviewBlockers,
+  sameTranscript,
+  type RecordedStepView,
+  type StepEdits,
+} from "./step-model"
 import type { RecorderEntrySource } from "@cognia/plugin-contract/lib/skills/recording/state-machine"
 export type { RecorderEntrySource } from "@cognia/plugin-contract/lib/skills/recording/state-machine"
 
@@ -34,6 +43,8 @@ export type RecorderPhase =
   | "idle"
   | "setup"
   | "preflight"
+  /** The native start has been asked for. From here on only it can say no. */
+  | "starting"
   | "recording"
   | "paused"
   | "stopping"
@@ -60,10 +71,12 @@ export function stageForPhase(phase: RecorderPhase): RecorderStage {
     case "idle":
     case "setup":
     case "preflight":
+    case "starting":
       return "setup"
     case "recording":
     case "paused":
     case "stopping":
+    case "interrupted":
       return "recording"
     case "review":
       return "review"
@@ -73,10 +86,6 @@ export function stageForPhase(phase: RecorderPhase): RecorderStage {
     case "saving":
     case "saved":
       return "save"
-    case "interrupted":
-      // An interrupt is shown in place, over whichever stage the user was on;
-      // the banner carries the recovery action.
-      return "review"
   }
 }
 
@@ -84,24 +93,6 @@ export interface RecorderError {
   /** Stable code; the renderer maps it to localized copy. */
   code: string
   detail?: string
-  retriable: boolean
-}
-
-export interface RecorderInterrupt {
-  reason: InterruptReason
-  from: RecorderPhase
-  retriable: boolean
-}
-
-/**
- * A recording the user cannot resume by retrying. Permission loss needs a
- * settings trip; a kill switch is an explicit "stop" that we must not undo on
- * their behalf.
- */
-const NON_RETRIABLE_INTERRUPTS: readonly InterruptReason[] = ["permissionLost", "killSwitch"]
-
-export function interruptIsRetriable(reason: InterruptReason): boolean {
-  return !NON_RETRIABLE_INTERRUPTS.includes(reason)
 }
 
 export interface GeneratedDraft {
@@ -121,36 +112,65 @@ export interface GenerationProvenance {
   generatedAt: number
   /** Stable hash of the exact outbound payload, so a draft can be tied to it. */
   promptHash: string
+  /** The timeline revision this was written from. */
+  revision: number
+  /** The steps it was written from, in the order it numbers them. */
+  stepSeqs: number[]
+  /** Tools the model asked for that do not exist here. */
+  unknownTools: string[]
+}
+
+/** What a finished native bundle says was recorded. */
+export interface SealedCapture {
+  steps: RecordedStep[]
+  monitors: MonitorInfo[]
+  ignoredCount: number
+  bundleBytes: number
 }
 
 export interface RecorderSnapshot {
   phase: RecorderPhase
+  /** A stage the user went to look at. `null` follows the phase. */
+  viewStage: RecorderStage | null
   recordingId: RecordingId | null
   bundleId: RecordingId | null
-  /** Size of the sealed bundle — known only after `stopped` lands. */
+  /** Size of the sealed bundle, known only once the recording is over. */
   bundleBytes: number | null
   startedAt: number | null
   scope: CaptureScope | null
   limits: RecordLimits | null
   usage: LimitUsage[]
+  preflight: RecordPreflight | null
+  /** Raw capture, as it arrives. */
+  capturedSteps: RecordedStep[]
+  /** What the user changed about it. */
+  edits: StepEdits
+  /** `capturedSteps` with `edits` applied: what the user sees. */
   steps: RecordedStepView[]
-  ignoredCount: number
   inputVariables: InputVariable[]
+  /** Goes up whenever `steps` would read differently to whoever writes the skill. */
+  revision: number
+  /** The displays there were, for naming the one a step was on. */
+  monitors: MonitorInfo[]
+  ignoredCount: number
   draft: GeneratedDraft | null
-  /** A regeneration result awaiting merge. Never overwrites `draft`. */
-  candidateDraft: GeneratedDraft | null
   generation: GenerationProvenance | null
-  draftStale: boolean
-  manualEdits: boolean
+  /** A second result awaiting merge. Never overwrites `draft`. */
+  candidateDraft: GeneratedDraft | null
+  candidateGeneration: GenerationProvenance | null
+  /** The user has seen the tools the draft asks for. */
+  toolsConfirmed: boolean
   savedSkillId: string | null
   trialSessionId: string | null
   trialConfirmed: boolean
   error: RecorderError | null
-  interrupt: RecorderInterrupt | null
+  /** Why the recording ended, when the user did not end it. */
+  interrupt: InterruptReason | null
 }
 
 export const INITIAL_SNAPSHOT: RecorderSnapshot = {
   phase: "idle",
+  viewStage: null,
   recordingId: null,
   bundleId: null,
   bundleBytes: null,
@@ -158,14 +178,19 @@ export const INITIAL_SNAPSHOT: RecorderSnapshot = {
   scope: null,
   limits: null,
   usage: [],
+  preflight: null,
+  capturedSteps: [],
+  edits: EMPTY_STEP_EDITS,
   steps: [],
-  ignoredCount: 0,
   inputVariables: [],
+  revision: 0,
+  monitors: [],
+  ignoredCount: 0,
   draft: null,
-  candidateDraft: null,
   generation: null,
-  draftStale: false,
-  manualEdits: false,
+  candidateDraft: null,
+  candidateGeneration: null,
+  toolsConfirmed: false,
   savedSkillId: null,
   trialSessionId: null,
   trialConfirmed: false,
@@ -173,11 +198,21 @@ export const INITIAL_SNAPSHOT: RecorderSnapshot = {
   interrupt: null,
 }
 
+/**
+ * `recordingId` says whose answer an event carries. An event without one is
+ * something the user did here and now.
+ */
 export type RecorderEvent =
   | { type: "OPEN"; source: RecorderEntrySource }
-  | { type: "PREFLIGHT_START" }
-  | { type: "PREFLIGHT_OK" }
-  | { type: "PREFLIGHT_FAIL"; error: RecorderError }
+  /** `startAs` is the recording to start if the check passes; without it, just check. */
+  | { type: "PREFLIGHT_START"; startAs?: RecordingId }
+  | { type: "PREFLIGHT_OK"; recordingId: RecordingId | null; report: RecordPreflight }
+  | {
+      type: "PREFLIGHT_FAIL"
+      recordingId: RecordingId | null
+      error: RecorderError
+      report?: RecordPreflight
+    }
   | {
       type: "NATIVE_STARTED"
       recordingId: RecordingId
@@ -185,144 +220,176 @@ export type RecorderEvent =
       scope: CaptureScope
       limits: RecordLimits
     }
-  | { type: "STEP"; step: RecordedStep }
-  | { type: "USAGE"; usage: LimitUsage[] }
-  | { type: "PAUSE" }
-  | { type: "RESUME" }
-  | { type: "UNDONE"; seq: number }
+  | { type: "STEP"; recordingId: RecordingId; step: RecordedStep }
+  | { type: "USAGE"; recordingId: RecordingId; usage: LimitUsage[] }
+  | { type: "PAUSE"; recordingId: RecordingId }
+  | { type: "RESUME"; recordingId: RecordingId }
+  | { type: "UNDONE"; recordingId: RecordingId; seq: number }
   | { type: "STOP_REQUESTED" }
+  | { type: "STOPPED"; recordingId: RecordingId; capture: SealedCapture }
+  /** `capture` is absent when the bundle could not be read. */
   | {
-      type: "STOPPED"
-      steps: RecordedStep[]
-      ignoredCount: number
-      bundleId: RecordingId
-      bundleBytes: number
+      type: "INTERRUPT"
+      recordingId: RecordingId
+      reason: InterruptReason
+      capture?: SealedCapture
     }
+  | { type: "REVIEW_INTERRUPTED" }
+  | { type: "SHOW_STAGE"; stage: RecorderStage }
   | { type: "EDIT_STEPS"; edits: StepEdits }
-  | { type: "SET_VARIABLES"; variables: InputVariable[] }
-  | { type: "GENERATE_REQUESTED" }
+  /** For the timeline that was prepared, which the user has seen. */
+  | { type: "GENERATE_REQUESTED"; recordingId: RecordingId | null; revision: number }
   | {
       type: "GENERATED"
+      recordingId: RecordingId | null
       draft: GeneratedDraft
       provenance: GenerationProvenance
-      asCandidate: boolean
     }
-  | { type: "GENERATE_FAILED"; error: RecorderError }
+  | { type: "GENERATE_FAILED"; recordingId: RecordingId | null; error: RecorderError }
   | { type: "DRAFT_EDITED"; patch: Partial<GeneratedDraft> }
   | { type: "MERGE_CANDIDATE"; draft: GeneratedDraft }
   | { type: "DISCARD_CANDIDATE" }
+  | { type: "TOOLS_CONFIRMED" }
   | { type: "SAVE_REQUESTED" }
-  | { type: "SAVED"; skillId: string }
-  | { type: "SAVE_FAILED"; error: RecorderError }
-  | { type: "TRIAL_STARTED"; sessionId: string }
-  | { type: "TRIAL_CONFIRMED" }
-  | { type: "INTERRUPT"; reason: InterruptReason }
-  | { type: "RETRY" }
+  | { type: "SAVED"; recordingId: RecordingId; skillId: string; draft: GeneratedDraft }
+  | { type: "SAVE_FAILED"; recordingId: RecordingId; error: RecorderError }
+  | { type: "TRIAL_STARTED"; recordingId: RecordingId | null; sessionId: string }
+  | { type: "TRIAL_CONFIRMED"; recordingId: RecordingId | null }
   | { type: "REATTACH"; snapshot: RecorderSnapshot }
   | { type: "CLOSE" }
 
-/**
- * Where `RETRY` lands after an interrupt, by the phase it happened in.
- *
- * A recording that captured something goes to review — the work is on disk and
- * throwing it away would be the wrong default. One that captured nothing goes
- * back to setup, because there is nothing to review.
- */
-export function recoveryPhaseFor(from: RecorderPhase, hasSteps: boolean): RecorderPhase {
-  switch (from) {
-    case "recording":
-    case "paused":
-    case "stopping":
-      return hasSteps ? "review" : "setup"
-    case "generating":
-      return "review"
-    case "saving":
-      return "draft"
-    case "preflight":
-    case "setup":
-    case "idle":
-      return "setup"
-    case "review":
-    case "draft":
-    case "saved":
-    case "interrupted":
-      return from === "interrupted" ? "setup" : from
-  }
-}
+const RUNNING: readonly RecorderPhase[] = ["recording", "paused", "stopping"]
 
-/** Legal source phases for each event. `INTERRUPT` and `CLOSE` are universal. */
+/** Legal source phases for each event. */
 const LEGAL_FROM: Record<RecorderEvent["type"], readonly RecorderPhase[] | "any"> = {
   OPEN: "any",
   PREFLIGHT_START: ["setup"],
   PREFLIGHT_OK: ["preflight"],
-  PREFLIGHT_FAIL: ["preflight"],
-  NATIVE_STARTED: ["preflight"],
-  STEP: ["recording"],
-  USAGE: ["recording", "paused"],
+  PREFLIGHT_FAIL: ["preflight", "starting"],
+  NATIVE_STARTED: ["starting"],
+  // Native code finishes what the user had already done before it answers a
+  // pause or a stop, so steps still arrive after either was asked for.
+  STEP: RUNNING,
+  USAGE: RUNNING,
   PAUSE: ["recording"],
   RESUME: ["paused"],
-  UNDONE: ["recording", "paused"],
+  UNDONE: RUNNING,
   STOP_REQUESTED: ["recording", "paused"],
-  STOPPED: ["stopping", "recording", "paused"],
+  STOPPED: RUNNING,
+  INTERRUPT: ["starting", ...RUNNING],
+  REVIEW_INTERRUPTED: ["interrupted"],
+  SHOW_STAGE: "any",
   EDIT_STEPS: ["review", "generating", "draft"],
-  SET_VARIABLES: ["review", "draft"],
   GENERATE_REQUESTED: ["review", "draft"],
   GENERATED: ["generating"],
   GENERATE_FAILED: ["generating"],
   DRAFT_EDITED: ["draft"],
   MERGE_CANDIDATE: ["draft"],
   DISCARD_CANDIDATE: ["draft"],
+  TOOLS_CONFIRMED: ["draft"],
   SAVE_REQUESTED: ["draft"],
   SAVED: ["saving"],
   SAVE_FAILED: ["saving"],
   TRIAL_STARTED: ["saved"],
   TRIAL_CONFIRMED: ["saved"],
-  INTERRUPT: "any",
-  RETRY: ["interrupted"],
-  REATTACH: "any",
+  REATTACH: ["idle", "setup"],
   CLOSE: "any",
 }
 
-function isLegal(event: RecorderEvent["type"], phase: RecorderPhase): boolean {
-  const from = LEGAL_FROM[event]
-  return from === "any" || from.includes(phase)
-}
-
 /**
- * Variable suggestions the user has not answered yet.
- *
- * Every suggestion arrives unconfirmed, and an unconfirmed one is not inert: the
- * envelope falls back to the raw recorded text for it, so generating now would
- * ship whatever the user typed to the model *and* hard-code it into the skill.
- * That is why this gates generation rather than merely warning.
+ * Phases that finish by themselves: a native session, a model or a database is
+ * at work. Dismissing the Sheet then only hides it.
  */
-export function unconfirmedVariableCount(state: RecorderSnapshot): number {
-  return state.inputVariables.filter((variable) => !variable.confirmed).length
+export function sheetDismissKeepsSession(phase: RecorderPhase): boolean {
+  return (
+    phase === "starting" || phase === "generating" || phase === "saving" || RUNNING.includes(phase)
+  )
 }
 
-/** Whether generation may be requested from the current snapshot. */
-export function canGenerate(state: RecorderSnapshot): boolean {
-  return isLegal("GENERATE_REQUESTED", state.phase) && unconfirmedVariableCount(state) === 0
+/** The draft was written from a timeline that has changed since. */
+export function draftIsStale(state: RecorderSnapshot): boolean {
+  return state.generation !== null && state.generation.revision !== state.revision
+}
+
+/** The draft asks for tools the user has not agreed to yet. */
+export function toolsNeedConfirmation(state: RecorderSnapshot): boolean {
+  return (state.draft?.allowedTools.length ?? 0) > 0 && !state.toolsConfirmed
+}
+
+/** The stages there is something to see on right now. */
+export function viewableStages(state: RecorderSnapshot): RecorderStage[] {
+  switch (state.phase) {
+    case "review":
+      return reviewBlockers(state.steps, state.inputVariables).length > 0
+        ? ["review"]
+        : ["review", "generate"]
+    case "generating":
+      return ["review", "generate"]
+    case "draft":
+      return toolsNeedConfirmation(state) ? ["review", "generate"] : ["review", "generate", "save"]
+    default:
+      return [stageForPhase(state.phase)]
+  }
+}
+
+export function currentStage(state: RecorderSnapshot): RecorderStage {
+  return state.viewStage ?? stageForPhase(state.phase)
+}
+
+/** Replace the capture, the edits, or both, and everything that follows from them. */
+export function withTimeline(
+  state: RecorderSnapshot,
+  capturedSteps: RecordedStep[],
+  edits: StepEdits
+): RecorderSnapshot {
+  const steps = applyStepEdits(capturedSteps, edits)
+  return {
+    ...state,
+    capturedSteps,
+    edits,
+    steps,
+    inputVariables: deriveInputVariables(steps),
+    revision: sameTranscript(state.steps, steps) ? state.revision : state.revision + 1,
+  }
+}
+
+/** Move to a phase. A stage the user is looking at stays while it still fits. */
+function enter(
+  state: RecorderSnapshot,
+  phase: RecorderPhase,
+  patch: Partial<RecorderSnapshot> = {}
+): RecorderSnapshot {
+  const moved = stageForPhase(phase) !== stageForPhase(state.phase)
+  return { ...state, phase, viewStage: moved ? null : state.viewStage, ...patch }
+}
+
+function withCapture(state: RecorderSnapshot, capture: SealedCapture): RecorderSnapshot {
+  return {
+    ...withTimeline(state, capture.steps, state.edits),
+    bundleId: state.recordingId,
+    monitors: capture.monitors,
+    ignoredCount: capture.ignoredCount,
+    bundleBytes: capture.bundleBytes,
+  }
+}
+
+function sameTools(a: GeneratedDraft, b: GeneratedDraft): boolean {
+  return a.allowedTools.join("\n") === b.allowedTools.join("\n")
 }
 
 /**
  * Apply one event.
  *
- * Returns `null` for an illegal transition. Callers treat that as "ignore" and,
- * in development, warn — a `null` means the UI offered an action the machine
- * does not have, which is a bug in the UI rather than in the user's input.
+ * Returns `null` when the event does not apply: it answers for another
+ * recording, or the current phase does not have it.
  */
 export function reduceRecorder(
   state: RecorderSnapshot,
   event: RecorderEvent
 ): RecorderSnapshot | null {
-  if (!isLegal(event.type, state.phase)) return null
-
-  // The one guard that is not expressible in `LEGAL_FROM`: it depends on the
-  // snapshot's contents, not on its phase. Enforced here rather than in the UI
-  // so the manual-template path (`adoptManualDraft`) and the model path cannot
-  // disagree about it.
-  if (event.type === "GENERATE_REQUESTED" && unconfirmedVariableCount(state) > 0) return null
+  const from = LEGAL_FROM[event.type]
+  if (from !== "any" && !from.includes(state.phase)) return null
+  if ("recordingId" in event && event.recordingId !== state.recordingId) return null
 
   switch (event.type) {
     case "OPEN":
@@ -332,116 +399,144 @@ export function reduceRecorder(
       return { ...INITIAL_SNAPSHOT, phase: "setup" }
 
     case "PREFLIGHT_START":
-      return { ...state, phase: "preflight", error: null }
+      return enter(state, "preflight", { recordingId: event.startAs ?? null, error: null })
 
     case "PREFLIGHT_OK":
-      return state
+      return enter(state, state.recordingId ? "starting" : "setup", { preflight: event.report })
 
     case "PREFLIGHT_FAIL":
-      return { ...state, phase: "setup", error: event.error }
+      return enter(state, "setup", {
+        recordingId: null,
+        error: event.error,
+        preflight: event.report ?? null,
+      })
 
     case "NATIVE_STARTED":
-      return {
-        ...state,
-        phase: "recording",
-        recordingId: event.recordingId,
+      return enter(state, "recording", {
         bundleId: event.recordingId,
         startedAt: event.startedAt,
         scope: event.scope,
         limits: event.limits,
-        error: null,
+      })
+
+    case "STEP": {
+      if (event.step.kind === "outOfScope") {
+        return { ...state, ignoredCount: state.ignoredCount + 1 }
       }
+      // A step that is already here comes again when it became a double click.
+      const { capturedSteps } = state
+      const known = capturedSteps.some((step) => step.seq === event.step.seq)
+      return withTimeline(
+        state,
+        known
+          ? capturedSteps.map((step) => (step.seq === event.step.seq ? event.step : step))
+          : [...capturedSteps, event.step],
+        state.edits
+      )
+    }
 
-    case "STEP":
-      return state
-
-    case "USAGE":
-      return { ...state, usage: event.usage }
+    case "USAGE": {
+      const updated = new Set(event.usage.map((entry) => entry.kind))
+      return {
+        ...state,
+        usage: [...state.usage.filter((entry) => !updated.has(entry.kind)), ...event.usage],
+      }
+    }
 
     case "PAUSE":
-      return { ...state, phase: "paused" }
+      return enter(state, "paused")
 
     case "RESUME":
-      return { ...state, phase: "recording" }
+      return enter(state, "recording")
 
     case "UNDONE":
-      return state
+      return withTimeline(
+        state,
+        state.capturedSteps.filter((step) => step.seq !== event.seq),
+        state.edits
+      )
 
     case "STOP_REQUESTED":
-      return { ...state, phase: "stopping" }
+      return enter(state, "stopping")
 
     case "STOPPED":
-      return {
-        ...state,
-        phase: "review",
-        bundleId: event.bundleId,
-        bundleBytes: event.bundleBytes,
-        ignoredCount: event.ignoredCount,
-      }
+      return enter(withCapture(state, event.capture), "review")
+
+    case "INTERRUPT":
+      return enter(event.capture ? withCapture(state, event.capture) : state, "interrupted", {
+        interrupt: event.reason,
+      })
+
+    case "REVIEW_INTERRUPTED":
+      return state.steps.length > 0 ? enter(state, "review", { interrupt: null }) : null
+
+    case "SHOW_STAGE":
+      return viewableStages(state).includes(event.stage)
+        ? { ...state, viewStage: event.stage }
+        : null
 
     case "EDIT_STEPS":
-      // Any timeline change after a draft exists makes that draft stale. It is
-      // not discarded — the user may have hand-edited it — but the UI must stop
-      // presenting it as describing what they now see.
-      return { ...state, draftStale: state.draft !== null }
-
-    case "SET_VARIABLES":
-      return {
-        ...state,
-        inputVariables: event.variables,
-        draftStale: state.draft !== null,
-      }
+      return withTimeline(state, state.capturedSteps, event.edits)
 
     case "GENERATE_REQUESTED":
-      return { ...state, phase: "generating", error: null }
+      if (event.revision !== state.revision) return null
+      if (reviewBlockers(state.steps, state.inputVariables).length > 0) return null
+      return enter(state, "generating", { error: null })
 
     case "GENERATED":
-      return event.asCandidate
-        ? { ...state, phase: "draft", candidateDraft: event.draft }
-        : {
-            ...state,
-            phase: "draft",
+      // A first draft is adopted. A later one is only offered: the user may have
+      // edited the first, and that must not be lost.
+      return state.draft
+        ? enter(state, "draft", {
+            candidateDraft: event.draft,
+            candidateGeneration: event.provenance,
+          })
+        : enter(state, "draft", {
             draft: event.draft,
             generation: event.provenance,
-            draftStale: false,
-            manualEdits: false,
-          }
+            toolsConfirmed: false,
+          })
 
     case "GENERATE_FAILED":
-      // Back to review, not to an error dead end: the timeline is intact and the
-      // manual-template path is still available from there.
-      return { ...state, phase: "review", error: event.error }
+      // Not an error dead end: the timeline is intact, a draft that was already
+      // there still is, and the manual template can be written from here.
+      return enter(state, state.draft ? "draft" : "review", {
+        viewStage: "generate",
+        error: event.error,
+      })
 
     case "DRAFT_EDITED":
-      return state.draft
-        ? {
-            ...state,
-            draft: { ...state.draft, ...event.patch },
-            manualEdits: true,
-          }
-        : state
+      return state.draft ? { ...state, draft: { ...state.draft, ...event.patch } } : null
 
     case "MERGE_CANDIDATE":
-      return {
-        ...state,
-        draft: event.draft,
-        candidateDraft: null,
-        draftStale: false,
-      }
+      return state.draft && state.candidateDraft
+        ? {
+            ...state,
+            draft: event.draft,
+            generation: state.candidateGeneration,
+            candidateDraft: null,
+            candidateGeneration: null,
+            toolsConfirmed: state.toolsConfirmed && sameTools(state.draft, event.draft),
+          }
+        : null
 
     case "DISCARD_CANDIDATE":
-      return { ...state, candidateDraft: null }
+      return { ...state, candidateDraft: null, candidateGeneration: null }
+
+    case "TOOLS_CONFIRMED":
+      return { ...state, toolsConfirmed: true }
 
     case "SAVE_REQUESTED":
-      return { ...state, phase: "saving", error: null }
+      if (!state.draft || toolsNeedConfirmation(state)) return null
+      return enter(state, "saving", { error: null })
 
     case "SAVED":
-      return { ...state, phase: "saved", savedSkillId: event.skillId }
+      return enter(state, "saved", { savedSkillId: event.skillId, draft: event.draft })
 
     case "SAVE_FAILED":
-      // Back to the draft with everything intact — the save transaction rolled
-      // back, so nothing the user wrote is gone.
-      return { ...state, phase: "draft", error: event.error }
+      // Everything intact: the save transaction rolled back, so nothing the
+      // user wrote is gone and they can try again right here.
+      return enter(state, "draft", { viewStage: "save", error: event.error })
 
     case "TRIAL_STARTED":
       return { ...state, trialSessionId: event.sessionId }
@@ -449,43 +544,10 @@ export function reduceRecorder(
     case "TRIAL_CONFIRMED":
       return { ...state, trialConfirmed: true }
 
-    case "INTERRUPT":
-      if (state.phase === "idle") return state
-      return {
-        ...state,
-        phase: "interrupted",
-        interrupt: {
-          reason: event.reason,
-          from: state.phase,
-          retriable: interruptIsRetriable(event.reason),
-        },
-      }
-
-    case "RETRY": {
-      const interrupt = state.interrupt
-      if (!interrupt || !interrupt.retriable) return state
-      return {
-        ...state,
-        phase: recoveryPhaseFor(interrupt.from, state.steps.length > 0),
-        interrupt: null,
-        error: null,
-      }
-    }
-
     case "REATTACH":
       return event.snapshot
 
     case "CLOSE":
-      return INITIAL_SNAPSHOT
+      return sheetDismissKeepsSession(state.phase) ? null : INITIAL_SNAPSHOT
   }
-}
-
-/** Is a native capture session live? Drives "do not close, stop first" copy. */
-export function hasLiveCapture(phase: RecorderPhase): boolean {
-  return phase === "recording" || phase === "paused" || phase === "stopping"
-}
-
-/** Phases where dismissing the Sheet must not tear the session down. */
-export function sheetDismissKeepsSession(phase: RecorderPhase): boolean {
-  return hasLiveCapture(phase)
 }

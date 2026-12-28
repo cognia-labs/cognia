@@ -1,7 +1,9 @@
 import {
   applyStepEdits,
+  clickGesture,
   EMPTY_STEP_EDITS,
   excludeStep,
+  heldModifiers,
   includedSteps,
   insertManualStep,
   nextManualSeq,
@@ -9,8 +11,10 @@ import {
   reorderSteps,
   restoreStep,
   reviewBlockers,
+  sameTranscript,
   selectedScreenshotIds,
   setStepEdit,
+  stepPlace,
   type StepEdits,
 } from "./step-model"
 import type { RecordedStep } from "./types"
@@ -114,6 +118,28 @@ describe("manual steps", () => {
   })
 })
 
+describe("manual steps in a reordered timeline", () => {
+  const reordered = () => reorderSteps(applyStepEdits(CAPTURED), EMPTY_STEP_EDITS, 3, -1)
+
+  it("stay where they were inserted", () => {
+    const edits = insertManualStep(reordered(), 3, "Wait")
+    expect(applyStepEdits(CAPTURED, edits).map((v) => v.seq)).toEqual([1, 3, -1, 2])
+  })
+
+  it("keep the order they were added in when each follows the last", () => {
+    let edits = insertManualStep(reordered(), 1, "a")
+    edits = insertManualStep(edits, -1, "b")
+    expect(applyStepEdits(CAPTURED, edits).map((v) => v.seq)).toEqual([1, -1, -2, 3, 2])
+  })
+
+  it("leave nothing behind when removed, so their number can be used again", () => {
+    const removed = removeManualStep(insertManualStep(reordered(), 1, "a"), -1)
+    expect(removed.order).toEqual([1, 3, 2])
+    const again = insertManualStep(removed, 2, "z")
+    expect(applyStepEdits(CAPTURED, again).map((v) => v.seq)).toEqual([1, 3, 2, -1])
+  })
+})
+
 describe("reordering", () => {
   it("moves a step and records an explicit order", () => {
     const views = applyStepEdits(CAPTURED)
@@ -162,9 +188,12 @@ describe("reviewBlockers", () => {
     expect(blockers).toContainEqual({ code: "noIncludedSteps" })
   })
 
-  it("names each step that needs a description", () => {
-    const views = applyStepEdits([step(1, { element: undefined }), step(2)])
-    expect(reviewBlockers(views, [])).toContainEqual({ code: "stepNeedsIntent", seq: 1 })
+  it("names each step by the row it is on, however the steps were moved", () => {
+    const captured = [step(1), step(2), step(7, { element: undefined })]
+    const edits = reorderSteps(applyStepEdits(captured), EMPTY_STEP_EDITS, 7, -1)
+    expect(reviewBlockers(applyStepEdits(captured, edits), [])).toEqual([
+      { code: "stepNeedsIntent", position: 2 },
+    ])
   })
 
   it("ignores an excluded step that would otherwise need one", () => {
@@ -173,24 +202,76 @@ describe("reviewBlockers", () => {
     expect(reviewBlockers(views, [])).toEqual([])
   })
 
-  it("blocks on an unconfirmed input", () => {
+  it("blocks on an undecided input, at the step it was typed in", () => {
     const views = applyStepEdits(CAPTURED)
     expect(
-      reviewBlockers(views, [{ name: "term", confirmed: false, kind: "variable" }])
-    ).toContainEqual({ code: "unconfirmedVariable", name: "term" })
-  })
-
-  it("blocks when something marked secret still holds a value", () => {
-    const views = applyStepEdits(CAPTURED)
-    expect(
-      reviewBlockers(views, [
-        { name: "password", confirmed: true, kind: "sensitive", sample: "hunter2" },
-      ])
-    ).toContainEqual({ code: "sensitiveVariableHasValue", name: "password" })
+      reviewBlockers(views, [{ name: "term", confirmed: false, kind: "variable", seq: 2 }])
+    ).toEqual([{ code: "unconfirmedVariable", position: 2, name: "term" }])
   })
 
   it("passes a clean timeline", () => {
     const views = applyStepEdits(CAPTURED)
-    expect(reviewBlockers(views, [{ name: "term", confirmed: true, kind: "variable" }])).toEqual([])
+    expect(
+      reviewBlockers(views, [{ name: "term", confirmed: true, kind: "variable", seq: 2 }])
+    ).toEqual([])
+  })
+
+  it("does not ask what a scroll means, and does ask where a drag went", () => {
+    const views = applyStepEdits([
+      step(1, { kind: "scroll", element: undefined }),
+      step(2, { dragTo: { x: 5, y: 5 } }),
+    ])
+    expect(reviewBlockers(views, [])).toEqual([{ code: "stepNeedsIntent", position: 2 }])
+  })
+})
+
+describe("sameTranscript", () => {
+  it.each([
+    ["excluding a step", excludeStep(EMPTY_STEP_EDITS, 1)],
+    ["describing a step", setStepEdit(EMPTY_STEP_EDITS, 1, { intent: "Open it" })],
+    ["adding a check", setStepEdit(EMPTY_STEP_EDITS, 1, { verify: "It opened" })],
+    ["adding a step", insertManualStep(EMPTY_STEP_EDITS, 1, "Wait")],
+    ["moving a step", { ...EMPTY_STEP_EDITS, order: [2, 1] }],
+    [
+      "deciding an input",
+      setStepEdit(EMPTY_STEP_EDITS, 1, { input: { name: "a", kind: "variable" } }),
+    ],
+  ])("notices %s", (_what, edits) => {
+    const captured = [step(1, { assetId: "a" }), step(2)]
+    expect(
+      sameTranscript(applyStepEdits(captured, EMPTY_STEP_EDITS), applyStepEdits(captured, edits))
+    ).toBe(false)
+  })
+
+  it("does not count a screenshot being picked", () => {
+    const captured = [step(1, { assetId: "a" }), step(2)]
+    const edits = setStepEdit(EMPTY_STEP_EDITS, 1, { screenshotSelected: false })
+    expect(sameTranscript(applyStepEdits(captured), applyStepEdits(captured, edits))).toBe(true)
+  })
+})
+
+describe("what a step says about how it was done", () => {
+  it.each([
+    [{}, "single"],
+    [{ button: "left" as const, clickCount: 2 }, "double"],
+    [{ button: "right" as const }, "right"],
+    [{ button: "middle" as const }, "middle"],
+    [{ button: "left" as const, dragTo: { x: 1, y: 1 } }, "drag"],
+  ])("%j is a %s click", (patch, gesture) => {
+    expect(clickGesture(step(1, patch))).toBe(gesture)
+  })
+
+  it("writes held keys as a chord, and none as none", () => {
+    expect(heldModifiers(step(1, { modifiers: ["ctrl", "shift"] }))).toBe("ctrl+shift")
+    expect(heldModifiers(step(1, { modifiers: [] }))).toBeNull()
+    expect(heldModifiers(step(1))).toBeNull()
+  })
+
+  it("names the window, with its application when that says more", () => {
+    const at = (element: RecordedStep["element"]) => stepPlace(step(1, { element }))
+    expect(at({ windowTitle: "Invoices", appName: "Excel" })).toBe("Invoices (Excel)")
+    expect(at({ windowTitle: "Finder", appName: "Finder" })).toBe("Finder")
+    expect(at({ appName: "Finder" })).toBe("Finder")
+    expect(at(undefined)).toBeNull()
   })
 })

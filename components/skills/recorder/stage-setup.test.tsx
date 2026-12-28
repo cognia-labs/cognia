@@ -13,11 +13,18 @@ jest.mock("@/lib/skills/recording/recorder-client", () => ({
   recordListCaptureTargets: jest.fn(),
 }))
 
-import { render, screen, waitFor } from "@testing-library/react"
+jest.mock("./unfinished-recordings", () => ({
+  UnfinishedRecordings: ({ disabled }: { disabled: boolean }) => (
+    <div data-testid="unfinished" data-disabled={disabled} />
+  ),
+}))
+
+import { act, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
 import { recordListCaptureTargets } from "@/lib/skills/recording/recorder-client"
 import { useRecorderStore } from "@/stores/skills/recorder-store"
+import { preflightReport, reachStarting } from "@/lib/skills/recording/test-support"
 import type { CaptureTarget, RecordPreflight } from "@/lib/skills/recording/types"
 
 import { StageSetup } from "./stage-setup"
@@ -36,29 +43,21 @@ function target(patch: Partial<CaptureTarget> = {}): CaptureTarget {
   }
 }
 
-function preflight(patch: Partial<RecordPreflight> = {}): RecordPreflight {
-  return {
-    ready: true,
-    blockers: [],
-    platform: "macos",
-    platformSupported: true,
-    pluginInstalled: true,
-    pluginEnabled: true,
-    granted: [],
-    missingGrants: [],
-    automationEnabled: true,
-    killSwitchEngaged: false,
-    alreadyRecording: false,
-    accessibility: "ok",
-    inputMonitoring: "ok",
-    screenRecording: "ok",
-    uiAutomation: "notApplicable",
-    ocrBackends: ["apple-vision"],
-    ocrAvailable: true,
-    storage: { usedBytes: 0, globalLimitBytes: 1, bundleLimitBytes: 1 },
-    openBundles: 0,
-    ...patch,
-  }
+/** Setup, after a check that came back with `report`. */
+function checked(report: RecordPreflight) {
+  const { dispatch } = useRecorderStore.getState()
+  dispatch({ type: "OPEN", source: "toolbar" })
+  dispatch({ type: "PREFLIGHT_START" })
+  dispatch(
+    report.ready
+      ? { type: "PREFLIGHT_OK", recordingId: null, report }
+      : {
+          type: "PREFLIGHT_FAIL",
+          recordingId: null,
+          report,
+          error: { code: report.blockers[0] ?? "unknown" },
+        }
+  )
 }
 
 function renderSetup(props: Partial<React.ComponentProps<typeof StageSetup>> = {}) {
@@ -200,18 +199,23 @@ describe("screenshot option", () => {
 })
 
 describe("preflight", () => {
-  it("shows progress while checking", () => {
+  it("shows progress while checking, and until the recording is there", () => {
     useRecorderStore.getState().dispatch({ type: "OPEN", source: "toolbar" })
     useRecorderStore.getState().dispatch({ type: "PREFLIGHT_START" })
     renderSetup()
     expect(screen.getByText("preflight.checking")).toBeInTheDocument()
+
+    act(() => {
+      useRecorderStore.getState().reset()
+      reachStarting()
+    })
+    expect(screen.getByText("preflight.checking")).toBeInTheDocument()
+    expect(screen.queryByText("preflight.ready")).not.toBeInTheDocument()
   })
 
   it("lists every blocker and offers a retry", async () => {
     // "Permission denied" with no action has told the user nothing they can use.
-    useRecorderStore
-      .getState()
-      .setPreflight(preflight({ ready: false, blockers: ["killSwitchEngaged", "pluginDisabled"] }))
+    checked(preflightReport({ ready: false, blockers: ["killSwitchEngaged", "pluginDisabled"] }))
     const { onRetryPreflight } = renderSetup()
 
     expect(screen.getByText(/preflight\.blocker\.killSwitchEngaged/)).toBeInTheDocument()
@@ -222,37 +226,50 @@ describe("preflight", () => {
   })
 
   it("splits a blocker's detail out of its code so the copy can name it", () => {
-    useRecorderStore
-      .getState()
-      .setPreflight(preflight({ ready: false, blockers: ["grantMissing:native:screen"] }))
+    checked(preflightReport({ ready: false, blockers: ["grantMissing:native:screen"] }))
     renderSetup()
     expect(screen.getByText(/preflight\.blocker\.grantMissing.*native:screen/)).toBeInTheDocument()
   })
 
   it("says so when local OCR is unavailable, without blocking the recording", () => {
     // Windows reports no OCR backend today; that is honest, not a failure.
-    useRecorderStore.getState().setPreflight(preflight({ ocrAvailable: false, ocrBackends: [] }))
+    checked(preflightReport({ ocrAvailable: false, ocrBackends: [] }))
     renderSetup()
     expect(screen.getByText("preflight.ocrUnavailable")).toBeInTheDocument()
     expect(screen.queryByRole("button", { name: "preflight.retry" })).not.toBeInTheDocument()
   })
 
-  it("shows nothing when the check passed cleanly", () => {
-    useRecorderStore.getState().setPreflight(preflight())
+  it("says that the check passed", () => {
+    // Otherwise "Check again" that worked looks like a button that did nothing.
+    checked(preflightReport())
     renderSetup()
+    expect(screen.getByText("preflight.ready")).toBeInTheDocument()
     expect(screen.queryByText("preflight.ocrUnavailable")).not.toBeInTheDocument()
     expect(screen.queryByRole("button", { name: "preflight.retry" })).not.toBeInTheDocument()
   })
 
-  it("surfaces a transport error that produced no report at all", () => {
-    useRecorderStore.getState().dispatch({ type: "OPEN", source: "toolbar" })
-    useRecorderStore.getState().dispatch({ type: "PREFLIGHT_START" })
+  it.each(["preflightFailed", "startFailed"])("names a failure without a report: %s", (code) => {
+    reachStarting()
     useRecorderStore.getState().dispatch({
       type: "PREFLIGHT_FAIL",
-      error: { code: "preflightFailed", detail: "ipc down", retriable: true },
+      recordingId: useRecorderStore.getState().recordingId,
+      error: { code, detail: "ipc down" },
     })
     renderSetup()
-    expect(screen.getByText(/preflight\.blocker\.preflightFailed.*ipc down/)).toBeInTheDocument()
+    expect(screen.getByText(new RegExp(`preflight\\.blocker\\.${code}`))).toBeInTheDocument()
+    expect(screen.getByText("ipc down")).toBeInTheDocument()
+  })
+})
+
+describe("recordings from before", () => {
+  it("can be opened, but not while one is about to start", () => {
+    useRecorderStore.getState().dispatch({ type: "OPEN", source: "toolbar" })
+    renderSetup()
+    expect(screen.getByTestId("unfinished")).toHaveAttribute("data-disabled", "false")
+    act(() => {
+      useRecorderStore.getState().dispatch({ type: "PREFLIGHT_START" })
+    })
+    expect(screen.getByTestId("unfinished")).toHaveAttribute("data-disabled", "true")
   })
 })
 

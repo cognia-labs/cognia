@@ -11,6 +11,7 @@
  * is testable without a DOM.
  */
 
+import type { InputVariable, InputVariableKind } from "./input-variables"
 import type { RecordedStep } from "./types"
 import { stepIsSemanticallyEmpty } from "./types"
 
@@ -31,6 +32,13 @@ export interface StepEdit {
   verify?: string
   /** Whether this step's frame is attached to the saved skill. */
   screenshotSelected?: boolean
+  /** What the user decided about the text typed here. Absent means undecided. */
+  input?: InputDecision
+}
+
+export interface InputDecision {
+  name: string
+  kind: InputVariableKind
 }
 
 export interface StepEdits {
@@ -55,6 +63,7 @@ export interface RecordedStepView {
   screenshotSelected: boolean
   /** True when nothing here could describe the step to a model. */
   needsIntent: boolean
+  input: InputDecision | null
 }
 
 /**
@@ -96,7 +105,8 @@ export function applyStepEdits(
         intent: edit.intent ?? null,
         verify: edit.verify ?? null,
         screenshotSelected: edit.screenshotSelected ?? defaultScreenshotSelected(step),
-        needsIntent: stepIsSemanticallyEmpty(step) && !edit.intent,
+        needsIntent: stepIsSemanticallyEmpty(step) && !edit.intent?.trim(),
+        input: edit.input ?? null,
       }
     })
 
@@ -111,6 +121,7 @@ export function applyStepEdits(
       verify: edit.verify ?? null,
       screenshotSelected: false,
       needsIntent: (edit.intent ?? manual.intent).trim().length === 0,
+      input: null,
     }
     const anchor = views.findIndex((v) => v.seq === manual.afterSeq)
     if (anchor === -1) views.push(view)
@@ -156,9 +167,15 @@ export function restoreStep(edits: StepEdits, seq: number): StepEdits {
 }
 
 export function insertManualStep(edits: StepEdits, afterSeq: number, intent: string): StepEdits {
+  const seq = nextManualSeq(edits)
+  const anchor = edits.order?.indexOf(afterSeq) ?? -1
   return {
     ...edits,
-    manual: [...edits.manual, { seq: nextManualSeq(edits), afterSeq, intent }],
+    manual: [...edits.manual, { seq, afterSeq, intent }],
+    // Once the user has reordered, the order alone decides where a step is.
+    ...(edits.order && anchor !== -1
+      ? { order: [...edits.order.slice(0, anchor + 1), seq, ...edits.order.slice(anchor + 1)] }
+      : {}),
   }
 }
 
@@ -168,6 +185,7 @@ export function removeManualStep(edits: StepEdits, seq: number): StepEdits {
     ...edits,
     bySeq: rest,
     manual: edits.manual.filter((step) => step.seq !== seq),
+    ...(edits.order ? { order: edits.order.filter((other) => other !== seq) } : {}),
   }
 }
 
@@ -199,12 +217,60 @@ export function selectedScreenshotIds(views: readonly RecordedStepView[]): strin
     .map((view) => view.captured!.assetId!)
 }
 
-/** Why generation is not yet allowed. Empty means the timeline is ready. */
+/**
+ * Whether two timelines read the same to whoever writes the skill. Picking
+ * screenshots does not change that; everything else does.
+ */
+export function sameTranscript(
+  a: readonly RecordedStepView[],
+  b: readonly RecordedStepView[]
+): boolean {
+  return (
+    a.length === b.length &&
+    a.every((view, index) => {
+      const other = b[index]
+      return (
+        view.seq === other.seq &&
+        view.captured === other.captured &&
+        view.excluded === other.excluded &&
+        view.intent === other.intent &&
+        view.verify === other.verify &&
+        view.input?.name === other.input?.name &&
+        view.input?.kind === other.input?.kind
+      )
+    })
+  )
+}
+
+/** How the user clicked, beyond where. */
+export type ClickGesture = "single" | "double" | "right" | "middle" | "drag"
+
+export function clickGesture(step: RecordedStep): ClickGesture {
+  if (step.dragTo) return "drag"
+  if (step.button === "right" || step.button === "middle") return step.button
+  return (step.clickCount ?? 1) > 1 ? "double" : "single"
+}
+
+/** `ctrl+shift`, the way the recorder writes a key chord. */
+export function heldModifiers(step: RecordedStep): string | null {
+  return step.modifiers?.join("+") || null
+}
+
+/** `Invoices (Excel)`: the window the user was in. */
+export function stepPlace(step: RecordedStep): string | null {
+  const { windowTitle, appName } = step.element ?? {}
+  if (windowTitle && appName && windowTitle !== appName) return `${windowTitle} (${appName})`
+  return windowTitle || appName || null
+}
+
+/**
+ * Why generation is not yet allowed. Empty means the timeline is ready.
+ * `position` is the row number the timeline shows.
+ */
 export type ReviewBlocker =
   | { code: "noIncludedSteps" }
-  | { code: "stepNeedsIntent"; seq: number }
-  | { code: "unconfirmedVariable"; name: string }
-  | { code: "sensitiveVariableHasValue"; name: string }
+  | { code: "stepNeedsIntent"; position: number }
+  | { code: "unconfirmedVariable"; position: number; name: string }
 
 /**
  * Validate the timeline before anything can leave the device.
@@ -215,21 +281,17 @@ export type ReviewBlocker =
  */
 export function reviewBlockers(
   views: readonly RecordedStepView[],
-  variables: readonly { name: string; confirmed: boolean; kind: string; sample?: string }[]
+  variables: readonly InputVariable[]
 ): ReviewBlocker[] {
+  if (!views.some((view) => !view.excluded)) return [{ code: "noIncludedSteps" }]
   const blockers: ReviewBlocker[] = []
-  const included = includedSteps(views)
-  if (included.length === 0) blockers.push({ code: "noIncludedSteps" })
-  for (const view of included) {
-    if (view.needsIntent) blockers.push({ code: "stepNeedsIntent", seq: view.seq })
-  }
-  for (const variable of variables) {
-    if (!variable.confirmed) {
-      blockers.push({ code: "unconfirmedVariable", name: variable.name })
-    }
-    if (variable.kind === "sensitive" && variable.sample) {
-      blockers.push({ code: "sensitiveVariableHasValue", name: variable.name })
-    }
-  }
+  const undecided = new Map(variables.filter((v) => !v.confirmed).map((v) => [v.seq, v.name]))
+  views.forEach((view, index) => {
+    if (view.excluded) return
+    const position = index + 1
+    if (view.needsIntent) blockers.push({ code: "stepNeedsIntent", position })
+    const name = undecided.get(view.seq)
+    if (name !== undefined) blockers.push({ code: "unconfirmedVariable", position, name })
+  })
   return blockers
 }

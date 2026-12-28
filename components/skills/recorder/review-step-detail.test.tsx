@@ -24,13 +24,15 @@ function view(patch: Partial<RecordedStepView> = {}): RecordedStepView {
     verify: null,
     screenshotSelected: false,
     needsIntent: false,
+    input: null,
     ...patch,
   }
 }
 
 function renderDetail(
   step: RecordedStepView | null,
-  loadScreenshot: (assetId: string) => Promise<string | null> = jest.fn(async () => null)
+  loadScreenshot: (assetId: string) => Promise<string | null> = jest.fn(async () => null),
+  display: string | null = null
 ) {
   const handlers = {
     onIntentChange: jest.fn(),
@@ -40,7 +42,7 @@ function renderDetail(
     onRemoveManual: jest.fn(),
   }
   const utils = render(
-    <ReviewStepDetail step={step} loadScreenshot={loadScreenshot} {...handlers} />
+    <ReviewStepDetail step={step} display={display} loadScreenshot={loadScreenshot} {...handlers} />
   )
   return { ...handlers, ...utils, loadScreenshot }
 }
@@ -49,6 +51,33 @@ describe("empty state", () => {
   it("asks the user to pick a step", () => {
     renderDetail(null)
     expect(screen.getByText("review.selectStep")).toBeInTheDocument()
+  })
+})
+
+describe("how and where", () => {
+  it("says what was done, in which window and on which display", () => {
+    renderDetail(
+      view({
+        captured: {
+          seq: 1,
+          tsMs: 0,
+          kind: "click",
+          button: "right",
+          element: { name: "Export", windowTitle: "Invoices", appName: "Excel" },
+        },
+      }),
+      undefined,
+      "DELL U2723"
+    )
+    const line = screen.getByText(/review\.place/)
+    expect(line).toHaveTextContent(/review\.action\.click.*"gesture":"right"/)
+    expect(line).toHaveTextContent('review.place:{"place":"Invoices (Excel)"}')
+    expect(line).toHaveTextContent('review.display:{"display":"DELL U2723"}')
+  })
+
+  it("leaves out what is not known", () => {
+    renderDetail(view())
+    expect(screen.queryByText(/review\.(place|display|action)/)).not.toBeInTheDocument()
   })
 })
 

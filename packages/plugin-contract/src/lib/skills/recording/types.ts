@@ -39,11 +39,30 @@ export interface AssetMeta {
   capturedAt: number
 }
 
+export type PointerButton = "left" | "right" | "middle"
+export type ModifierKey = "ctrl" | "alt" | "shift" | "meta"
+/** The key that ended a run of typing, when it was one that submits or moves on. */
+export type SubmitKey = "enter" | "tab"
+
 export interface RecordedStep {
   seq: number
   tsMs: number
   kind: StepKind
   point?: Point
+  /** Clicks only. */
+  button?: PointerButton
+  /** Clicks only, and only from the second click on. */
+  clickCount?: number
+  /** Where the button was released, when that was elsewhere. */
+  dragTo?: Point
+  /** Held while clicking. */
+  modifiers?: ModifierKey[]
+  /** Typing only. */
+  submitKey?: SubmitKey
+  /** The window the action went to, as the operating system numbered it then. */
+  windowId?: number
+  /** The display the action was on; matches `MonitorInfo.id` in the manifest. */
+  displayId?: string
   element?: SafeElement
   assetId?: AssetId
   assetMeta?: AssetMeta
@@ -176,7 +195,12 @@ export interface AssetPayload {
   meta: AssetMeta
 }
 
-/** Live progress event emitted on the `record:event` channel during a session. */
+/**
+ * Live progress event emitted on the `record:event` channel during a session.
+ *
+ * A `step` with a `seq` already seen replaces that step: a second click turns
+ * the first one into a double click.
+ */
 export type RecordEvent =
   | {
       type: "started"
@@ -185,11 +209,11 @@ export type RecordEvent =
       scope: CaptureScope
       limits: RecordLimits
     }
-  | { type: "step"; step: RecordedStep }
-  | { type: "paused"; at: number; stepCount: number }
-  | { type: "resumed"; at: number }
-  | { type: "undone"; seq: number; stepCount: number }
-  | { type: "limitWarning"; usage: LimitUsage }
+  | { type: "step"; recordingId: RecordingId; step: RecordedStep }
+  | { type: "paused"; recordingId: RecordingId; at: number; stepCount: number }
+  | { type: "resumed"; recordingId: RecordingId; at: number }
+  | { type: "undone"; recordingId: RecordingId; seq: number; stepCount: number }
+  | { type: "limitWarning"; recordingId: RecordingId; usage: LimitUsage }
   | {
       type: "stopped"
       recordingId: RecordingId
@@ -204,7 +228,7 @@ export type RecordEvent =
       stepCount: number
       recoverable: boolean
     }
-  | { type: "error"; message: string }
+  | { type: "error"; recordingId: RecordingId; message: string }
 
 /** Arguments accepted by `record_start`. */
 export interface RecordStartArgs {

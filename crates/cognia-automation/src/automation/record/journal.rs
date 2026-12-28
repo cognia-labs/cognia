@@ -5,6 +5,7 @@
 //! <data_dir>/cognia/recordings/<recordingId>/
 //!     manifest.json     written once at start, never mutated
 //!     journal.jsonl     one JSON object per line, fsynced per record
+//!     summary.json      what the listing needs, derived from the journal
 //!     assets/<assetId>.png
 //! ```
 //!
@@ -18,18 +19,20 @@
 //! testable function with no filesystem in the way.
 
 use std::io::{BufRead, BufReader, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use super::assets::{AssetId, AssetMeta, RecordingId};
-use super::limits::{LimitUsage, RecordLimits};
+use super::limits::RecordLimits;
 use super::scope::CaptureScope;
+use crate::automation::input_monitor::InputModifiers;
 use crate::automation::types::{ElementInfo, MonitorInfo, Platform, Point, Rect};
 
 pub const MANIFEST_FILE: &str = "manifest.json";
 pub const JOURNAL_FILE: &str = "journal.jsonl";
+pub const SUMMARY_FILE: &str = "summary.json";
 pub const BUNDLE_SCHEMA_VERSION: u32 = 1;
 
 #[derive(Debug, Error)]
@@ -61,6 +64,45 @@ pub enum StepKind {
     /// review timeline can show an honest gap instead of pretending the
     /// recording was continuous.
     OutOfScope,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum PointerButton {
+    Left,
+    Right,
+    Middle,
+}
+
+/// The key that ended typed text. Kept apart from the text, which stays text.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum SubmitKey {
+    Enter,
+    Tab,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ModifierKey {
+    Ctrl,
+    Alt,
+    Shift,
+    Meta,
+}
+
+impl ModifierKey {
+    pub fn held(modifiers: InputModifiers) -> Vec<Self> {
+        [
+            (modifiers.ctrl, Self::Ctrl),
+            (modifiers.alt, Self::Alt),
+            (modifiers.shift, Self::Shift),
+            (modifiers.meta, Self::Meta),
+        ]
+        .into_iter()
+        .filter_map(|(held, key)| held.then_some(key))
+        .collect()
+    }
 }
 
 /// What was typed, and whether we are allowed to say.
@@ -137,10 +179,30 @@ pub struct RecordedStep {
     pub asset_id: Option<AssetId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asset_meta: Option<AssetMeta>,
+    /// Which button, for a click.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub button: Option<PointerButton>,
+    /// Present when the click was a double or triple one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub click_count: Option<u32>,
+    /// Where the button was released, when the click was a drag from `point`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drag_to: Option<Point>,
+    /// Held during a click. A shortcut names its own in `text`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub modifiers: Vec<ModifierKey>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<TextCapture>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub submit_key: Option<SubmitKey>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scroll_dy: Option<i32>,
+    /// The window the input went to, as the OS numbers it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_id: Option<u32>,
+    /// The display it happened on, matching `BundleManifest::monitors`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_id: Option<String>,
     /// Local-OCR text read from a bounded region around the interaction, used
     /// only when accessibility gave nothing. Kept separate from `text` so it can
     /// never be mistaken for something the user typed.
@@ -149,17 +211,25 @@ pub struct RecordedStep {
 }
 
 impl RecordedStep {
-    pub fn out_of_scope(seq: u32, ts_ms: i64) -> Self {
+    /// A step with nothing but its place in the sequence.
+    pub fn new(seq: u32, ts_ms: i64, kind: StepKind) -> Self {
         Self {
             seq,
             ts_ms,
-            kind: StepKind::OutOfScope,
+            kind,
             point: None,
             element: None,
             asset_id: None,
             asset_meta: None,
+            button: None,
+            click_count: None,
+            drag_to: None,
+            modifiers: Vec::new(),
             text: None,
+            submit_key: None,
             scroll_dy: None,
+            window_id: None,
+            display_id: None,
             ocr_hint: None,
         }
     }
@@ -208,10 +278,16 @@ pub enum InterruptReason {
     rename_all_fields = "camelCase"
 )]
 pub enum JournalRecord {
-    /// Boxed so the eight-variant enum is not sized by its one large payload —
+    /// Boxed so the enum is not sized by its one large payload —
     /// every journal append allocates a `JournalRecord`.
     Step {
         step: Box<RecordedStep>,
+    },
+    /// The click `seq` was the first of `count`. A step is committed on its
+    /// first release, so a double click is only known afterwards.
+    ClickRepeated {
+        seq: u32,
+        count: u32,
     },
     /// Undo tombstone. The step's line stays on disk; replay drops it.
     Undone {
@@ -222,10 +298,6 @@ pub enum JournalRecord {
         at: i64,
     },
     Resumed {
-        at: i64,
-    },
-    LimitWarning {
-        usage: LimitUsage,
         at: i64,
     },
     ScopeLost {
@@ -275,6 +347,13 @@ pub struct RecordingBundle {
     pub total_bytes: u64,
 }
 
+impl RecordingBundle {
+    /// Steps the user would count: everything but the out-of-scope markers.
+    pub fn step_count(&self) -> u32 {
+        self.steps.len() as u32 - self.ignored_count
+    }
+}
+
 /// Pure fold of a journal into a bundle.
 ///
 /// A torn final line — the classic result of a crash mid-`write_all` — is
@@ -300,6 +379,11 @@ pub fn replay(manifest: BundleManifest, lines: &[&str], total_bytes: u64) -> Rec
         };
         match record {
             JournalRecord::Step { step } => steps.push(*step),
+            JournalRecord::ClickRepeated { seq, count } => {
+                if let Some(step) = steps.iter_mut().rev().find(|s| s.seq == seq) {
+                    step.click_count = Some(count);
+                }
+            }
             JournalRecord::Undone { seq, .. } => {
                 if !tombstoned.contains(&seq) {
                     tombstoned.push(seq);
@@ -316,7 +400,6 @@ pub fn replay(manifest: BundleManifest, lines: &[&str], total_bytes: u64) -> Rec
             }
             JournalRecord::Paused { .. }
             | JournalRecord::Resumed { .. }
-            | JournalRecord::LimitWarning { .. }
             | JournalRecord::ScopeLost { .. } => {}
         }
     }
@@ -342,6 +425,14 @@ pub fn replay(manifest: BundleManifest, lines: &[&str], total_bytes: u64) -> Rec
 // Writer
 // ─────────────────────────────────────────────────────────────────────────────
 
+/// Where a live session's records go. A trait so a test can make the disk fail
+/// at a chosen record.
+pub trait JournalSink: Send + Sync {
+    fn append(&mut self, record: &JournalRecord) -> Result<(), JournalError>;
+    /// Bytes the bundle's own files (not its frames) occupy.
+    fn byte_len(&self) -> u64;
+}
+
 /// Append-only journal writer. Every [`Self::append`] is a serialize +
 /// `write_all` + `flush` + `sync_data`.
 ///
@@ -350,7 +441,6 @@ pub fn replay(manifest: BundleManifest, lines: &[&str], total_bytes: u64) -> Rec
 /// the very most — so the cost is irrelevant next to the guarantee.
 pub struct JournalWriter {
     file: std::fs::File,
-    path: PathBuf,
     bytes: u64,
 }
 
@@ -362,24 +452,26 @@ impl JournalWriter {
             message: e.to_string(),
         })?;
         std::fs::write(dir.join(MANIFEST_FILE), &manifest_json).map_err(io)?;
-        Self::open_append(dir)
+        let mut writer = Self::open_append(dir)?;
+        writer.bytes = manifest_json.len() as u64;
+        Ok(writer)
     }
 
     /// Reopen an existing bundle's journal for appending — the shutdown and
     /// kill-switch paths use this to stamp a terminal record without needing the
     /// live session's writer.
     pub fn open_append(dir: &Path) -> Result<Self, JournalError> {
-        let path = dir.join(JOURNAL_FILE);
         let file = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
-            .open(&path)
+            .open(dir.join(JOURNAL_FILE))
             .map_err(io)?;
-        let bytes = file.metadata().map(|m| m.len()).unwrap_or(0);
-        Ok(Self { file, path, bytes })
+        Ok(Self { file, bytes: 0 })
     }
+}
 
-    pub fn append(&mut self, record: &JournalRecord) -> Result<(), JournalError> {
+impl JournalSink for JournalWriter {
+    fn append(&mut self, record: &JournalRecord) -> Result<(), JournalError> {
         let mut line = serde_json::to_vec(record).map_err(|e| JournalError::Io {
             message: e.to_string(),
         })?;
@@ -391,12 +483,8 @@ impl JournalWriter {
         Ok(())
     }
 
-    pub fn byte_len(&self) -> u64 {
+    fn byte_len(&self) -> u64 {
         self.bytes
-    }
-
-    pub fn path(&self) -> &Path {
-        &self.path
     }
 }
 
@@ -409,20 +497,29 @@ pub fn read_manifest(dir: &Path) -> Result<BundleManifest, JournalError> {
     serde_json::from_slice(&raw).map_err(|_| JournalError::NoManifest)
 }
 
-pub fn read_journal_lines(dir: &Path) -> Vec<String> {
-    let Ok(file) = std::fs::File::open(dir.join(JOURNAL_FILE)) else {
-        return Vec::new();
-    };
-    BufReader::new(file).lines().map_while(Result::ok).collect()
+/// Every line of the journal. A journal that cannot be read is an error: zero
+/// steps would look like a recording that has none.
+pub fn read_journal_lines(dir: &Path) -> Result<Vec<String>, JournalError> {
+    let file = std::fs::File::open(dir.join(JOURNAL_FILE)).map_err(io)?;
+    let mut lines = Vec::new();
+    for line in BufReader::new(file).split(b'\n') {
+        // A line torn inside a character is the torn tail `replay` skips.
+        lines.push(String::from_utf8_lossy(&line.map_err(io)?).into_owned());
+    }
+    Ok(lines)
+}
+
+fn replay_dir(dir: &Path, manifest: BundleManifest) -> Result<RecordingBundle, JournalError> {
+    let lines = read_journal_lines(dir)?;
+    let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+    Ok(replay(manifest, &refs, super::assets::dir_bytes(dir)))
 }
 
 /// Load and replay one bundle off disk.
 pub fn load_bundle(root: &Path, id: &RecordingId) -> Result<RecordingBundle, JournalError> {
     let dir = super::assets::bundle_dir(root, id);
     let manifest = read_manifest(&dir)?;
-    let lines = read_journal_lines(&dir);
-    let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
-    Ok(replay(manifest, &refs, super::assets::dir_bytes(&dir)))
+    replay_dir(&dir, manifest)
 }
 
 /// One row in the "resume an unfinished recording" list.
@@ -441,42 +538,106 @@ pub struct RecoverableBundle {
     pub scope_kind: String,
 }
 
-/// Every bundle on disk that still has content, newest first. Nothing is ever
-/// auto-deleted here — a recording the user has not seen is not ours to discard.
-pub fn scan_recoverable(root: &Path) -> Vec<RecoverableBundle> {
-    let Ok(entries) = std::fs::read_dir(root) else {
-        return Vec::new();
+/// The parts of a [`RecoverableBundle`] that take a replay to find out.
+///
+/// Derived, never authoritative: it names the journal length it was computed
+/// from, and an append-only journal of the same length is the same journal.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct BundleSummary {
+    journal_bytes: u64,
+    step_count: u32,
+    total_bytes: u64,
+    outcome: BundleOutcome,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    interrupt_reason: Option<InterruptReason>,
+}
+
+fn journal_len(dir: &Path) -> Option<u64> {
+    std::fs::metadata(dir.join(JOURNAL_FILE))
+        .ok()
+        .map(|m| m.len())
+}
+
+fn read_summary(dir: &Path, journal_bytes: u64) -> Option<BundleSummary> {
+    let raw = std::fs::read(dir.join(SUMMARY_FILE)).ok()?;
+    let summary: BundleSummary = serde_json::from_slice(&raw).ok()?;
+    (summary.journal_bytes == journal_bytes).then_some(summary)
+}
+
+fn summarize(dir: &Path, manifest: &BundleManifest) -> Option<BundleSummary> {
+    let journal_bytes = journal_len(dir)?;
+    if let Some(summary) = read_summary(dir, journal_bytes) {
+        return Some(summary);
+    }
+    let bundle = replay_dir(dir, manifest.clone()).ok()?;
+    let summary = BundleSummary {
+        journal_bytes,
+        step_count: bundle.step_count(),
+        total_bytes: bundle.total_bytes,
+        outcome: bundle.outcome,
+        interrupt_reason: bundle.interrupt_reason,
     };
-    let mut out: Vec<RecoverableBundle> = entries
-        .flatten()
-        .filter_map(|entry| {
-            let dir = entry.path();
-            if !dir.is_dir() {
-                return None;
-            }
-            let id = RecordingId::parse(entry.file_name().to_string_lossy().as_ref()).ok()?;
-            let manifest = read_manifest(&dir).ok()?;
-            let lines = read_journal_lines(&dir);
-            let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
-            let bundle = replay(manifest, &refs, super::assets::dir_bytes(&dir));
-            Some(RecoverableBundle {
-                recording_id: id,
-                started_at: bundle.manifest.started_at,
-                step_count: bundle.steps.len() as u32,
-                total_bytes: bundle.total_bytes,
-                outcome: bundle.outcome,
-                interrupt_reason: bundle.interrupt_reason,
-                scope_summary: bundle.manifest.scope.summary(),
-                scope_kind: bundle.manifest.scope.kind_label().to_string(),
-            })
-        })
-        .collect();
-    out.sort_by_key(|b| std::cmp::Reverse(b.started_at));
-    out
+    // Only saves the next listing a replay, so a failure costs nothing else.
+    if let Ok(raw) = serde_json::to_vec(&summary) {
+        let _ = std::fs::write(dir.join(SUMMARY_FILE), raw);
+    }
+    Some(summary)
+}
+
+/// What one pass over the recordings directory finds.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct StoredRecordings {
+    /// Every bundle that can be opened, newest first. Nothing is ever
+    /// auto-deleted here — a recording the user has not seen is not ours to
+    /// discard.
+    pub bundles: Vec<RecoverableBundle>,
+    /// Everything under the root, including what is not a readable bundle.
+    pub used_bytes: u64,
+}
+
+pub fn scan_recordings(root: &Path) -> StoredRecordings {
+    let mut found = StoredRecordings::default();
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return found;
+    };
+    for entry in entries.flatten() {
+        let dir = entry.path();
+        let bundle = RecordingId::parse(entry.file_name().to_string_lossy().as_ref())
+            .ok()
+            .and_then(|id| recoverable(&dir, id));
+        found.used_bytes = found.used_bytes.saturating_add(match &bundle {
+            Some(bundle) => bundle.total_bytes,
+            None if dir.is_dir() => super::assets::dir_bytes(&dir),
+            None => entry.metadata().map(|m| m.len()).unwrap_or(0),
+        });
+        found.bundles.extend(bundle);
+    }
+    found
+        .bundles
+        .sort_by_key(|b| std::cmp::Reverse(b.started_at));
+    found
+}
+
+fn recoverable(dir: &Path, id: RecordingId) -> Option<RecoverableBundle> {
+    let manifest = read_manifest(dir).ok()?;
+    let summary = summarize(dir, &manifest)?;
+    Some(RecoverableBundle {
+        recording_id: id,
+        started_at: manifest.started_at,
+        step_count: summary.step_count,
+        total_bytes: summary.total_bytes,
+        outcome: summary.outcome,
+        interrupt_reason: summary.interrupt_reason,
+        scope_summary: manifest.scope.summary(),
+        scope_kind: manifest.scope.kind_label().to_string(),
+    })
 }
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
     use crate::automation::types::{ElementRef, ImageFormat};
 
@@ -496,9 +657,6 @@ mod tests {
 
     fn step(seq: u32) -> RecordedStep {
         RecordedStep {
-            seq,
-            ts_ms: 1_000 + seq as i64,
-            kind: StepKind::Click,
             point: Some(Point { x: 1, y: 2 }),
             element: Some(SafeElement {
                 name: Some("Save".into()),
@@ -512,10 +670,12 @@ mod tests {
                 format: ImageFormat::Png,
                 captured_at: 1,
             }),
-            text: None,
-            scroll_dy: None,
-            ocr_hint: None,
+            ..RecordedStep::new(seq, 1_000 + seq as i64, StepKind::Click)
         }
+    }
+
+    fn marker(seq: u32) -> RecordedStep {
+        RecordedStep::new(seq, 10, StepKind::OutOfScope)
     }
 
     fn line(record: &JournalRecord) -> String {
@@ -677,14 +837,41 @@ mod tests {
                 step: Box::new(step(1)),
             }),
             line(&JournalRecord::Step {
-                step: Box::new(RecordedStep::out_of_scope(2, 10)),
+                step: Box::new(marker(2)),
             }),
             line(&JournalRecord::Step {
-                step: Box::new(RecordedStep::out_of_scope(3, 11)),
+                step: Box::new(marker(3)),
             }),
         ];
         let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
-        assert_eq!(replay(manifest(), &refs, 0).ignored_count, 2);
+        let bundle = replay(manifest(), &refs, 0);
+        assert_eq!(bundle.ignored_count, 2);
+        assert_eq!(bundle.step_count(), 1);
+    }
+
+    #[test]
+    fn replay_folds_a_repeated_click_into_its_step() {
+        let lines = [
+            line(&JournalRecord::Step {
+                step: Box::new(step(1)),
+            }),
+            line(&JournalRecord::ClickRepeated { seq: 1, count: 2 }),
+            line(&JournalRecord::ClickRepeated { seq: 1, count: 3 }),
+            line(&JournalRecord::ClickRepeated { seq: 9, count: 2 }),
+        ];
+        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let bundle = replay(manifest(), &refs, 0);
+        assert_eq!(bundle.steps.len(), 1);
+        assert_eq!(bundle.steps[0].click_count, Some(3));
+    }
+
+    #[test]
+    fn a_step_from_before_the_extra_fields_still_reads() {
+        let old = r#"{"seq":1,"tsMs":5,"kind":"click","point":{"x":1,"y":2}}"#;
+        let step: RecordedStep = serde_json::from_str(old).unwrap();
+        assert_eq!(step.button, None);
+        assert!(step.modifiers.is_empty());
+        assert_eq!(serde_json::to_string(&step).unwrap(), old);
     }
 
     #[test]
@@ -698,16 +885,22 @@ mod tests {
             step: Box::new(step(1)),
         })
         .unwrap();
-        let after_one = std::fs::read(w.path()).unwrap();
+        let journal = dir.join(JOURNAL_FILE);
+        let after_one = std::fs::read(&journal).unwrap();
         let len_one = w.byte_len();
 
         w.append(&JournalRecord::Step {
             step: Box::new(step(2)),
         })
         .unwrap();
-        let after_two = std::fs::read(w.path()).unwrap();
+        let after_two = std::fs::read(&journal).unwrap();
 
         assert!(w.byte_len() > len_one, "byte_len is monotonic");
+        assert_eq!(
+            w.byte_len(),
+            crate::automation::record::assets::dir_bytes(&dir),
+            "the manifest and the journal both count"
+        );
         assert_eq!(
             &after_two[..after_one.len()],
             &after_one[..],
@@ -747,7 +940,7 @@ mod tests {
         })
         .unwrap();
 
-        let lines = read_journal_lines(&dir);
+        let lines = read_journal_lines(&dir).unwrap();
         assert_eq!(lines.len(), 2);
         let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
         let bundle = replay(m, &refs, 0);
@@ -788,49 +981,99 @@ mod tests {
     }
 
     #[test]
-    fn scan_recoverable_ignores_dirs_without_manifest() {
+    fn a_journal_that_cannot_be_read_is_not_an_empty_recording() {
+        let tmp = tempfile::tempdir().unwrap();
+        let m = manifest();
+        let dir = super::super::assets::bundle_dir(tmp.path(), &m.recording_id);
+        JournalWriter::create(&dir, &m).unwrap();
+        // A directory in its place: it opens, and every read of it fails.
+        std::fs::remove_file(dir.join(JOURNAL_FILE)).unwrap();
+        std::fs::create_dir(dir.join(JOURNAL_FILE)).unwrap();
+        assert!(matches!(
+            load_bundle(tmp.path(), &m.recording_id),
+            Err(JournalError::Io { .. })
+        ));
+    }
+
+    fn stored(root: &Path, started_at: i64, steps: u32) -> (RecordingId, PathBuf) {
+        let m = BundleManifest {
+            started_at,
+            ..manifest()
+        };
+        let dir = super::super::assets::bundle_dir(root, &m.recording_id);
+        let mut w = JournalWriter::create(&dir, &m).unwrap();
+        for seq in 1..=steps {
+            w.append(&JournalRecord::Step {
+                step: Box::new(step(seq)),
+            })
+            .unwrap();
+        }
+        (m.recording_id, dir)
+    }
+
+    #[test]
+    fn scan_ignores_dirs_without_a_manifest_but_counts_their_bytes() {
         let tmp = tempfile::tempdir().unwrap();
         // A stray directory whose name is not even a valid id.
         std::fs::create_dir_all(tmp.path().join("scratch")).unwrap();
         // A valid id but no manifest — a half-created bundle.
-        let orphan = RecordingId::new();
-        std::fs::create_dir_all(tmp.path().join(orphan.as_str())).unwrap();
+        let orphan = tmp.path().join(RecordingId::new().as_str());
+        std::fs::create_dir_all(&orphan).unwrap();
+        std::fs::write(orphan.join("frame.png"), [0u8; 100]).unwrap();
+        let (id, _) = stored(tmp.path(), 1, 0);
 
-        let real = manifest();
-        JournalWriter::create(
-            &super::super::assets::bundle_dir(tmp.path(), &real.recording_id),
-            &real,
-        )
-        .unwrap();
-
-        let found = scan_recoverable(tmp.path());
-        assert_eq!(found.len(), 1);
-        assert_eq!(found[0].recording_id, real.recording_id);
-        assert_eq!(found[0].scope_kind, "desktop");
+        let found = scan_recordings(tmp.path());
+        assert_eq!(found.bundles.len(), 1);
+        assert_eq!(found.bundles[0].recording_id, id);
+        assert_eq!(found.bundles[0].scope_kind, "desktop");
+        assert_eq!(found.used_bytes, found.bundles[0].total_bytes + 100);
     }
 
     #[test]
-    fn scan_recoverable_sorts_newest_first() {
+    fn scan_sorts_newest_first() {
         let tmp = tempfile::tempdir().unwrap();
         for started in [100i64, 300, 200] {
-            let mut m = manifest();
-            m.started_at = started;
-            JournalWriter::create(
-                &super::super::assets::bundle_dir(tmp.path(), &m.recording_id),
-                &m,
-            )
-            .unwrap();
+            stored(tmp.path(), started, 0);
         }
-        let found = scan_recoverable(tmp.path());
+        let found = scan_recordings(tmp.path());
         assert_eq!(
-            found.iter().map(|b| b.started_at).collect::<Vec<_>>(),
+            found
+                .bundles
+                .iter()
+                .map(|b| b.started_at)
+                .collect::<Vec<_>>(),
             vec![300, 200, 100]
         );
     }
 
     #[test]
-    fn scan_recoverable_of_missing_root_is_empty() {
-        assert!(scan_recoverable(Path::new("/nope/not/here")).is_empty());
+    fn scan_replays_a_journal_once_and_again_only_when_it_grew() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (_, dir) = stored(tmp.path(), 1, 2);
+        let steps = || scan_recordings(tmp.path()).bundles[0].step_count;
+        assert_eq!(steps(), 2);
+
+        // Same length, other content: a listing that re-read the journal would
+        // now find no steps in it.
+        let journal = dir.join(JOURNAL_FILE);
+        let len = std::fs::metadata(&journal).unwrap().len() as usize;
+        std::fs::write(&journal, vec![b' '; len]).unwrap();
+        assert_eq!(steps(), 2, "the summary answers");
+
+        let mut w = JournalWriter::open_append(&dir).unwrap();
+        w.append(&JournalRecord::Step {
+            step: Box::new(step(3)),
+        })
+        .unwrap();
+        assert_eq!(steps(), 1, "a longer journal is read again");
+    }
+
+    #[test]
+    fn scan_of_a_missing_root_is_empty() {
+        assert_eq!(
+            scan_recordings(Path::new("/nope/not/here")),
+            StoredRecordings::default()
+        );
     }
 
     #[test]
@@ -922,11 +1165,12 @@ mod tests {
 
     #[test]
     fn recorded_step_serializes_camel_case_and_skips_empties() {
-        let json = serde_json::to_string(&RecordedStep::out_of_scope(4, 77)).unwrap();
+        let json = serde_json::to_string(&RecordedStep::new(4, 77, StepKind::OutOfScope)).unwrap();
         assert!(json.contains("\"tsMs\":77"));
         assert!(json.contains("\"kind\":\"outOfScope\""));
         assert!(!json.contains("assetId"));
         assert!(!json.contains("ocrHint"));
+        assert!(!json.contains("modifiers"));
         assert!(!json.contains("element"));
     }
 
@@ -986,6 +1230,6 @@ mod tests {
     #[test]
     fn step_byte_len_reads_from_asset_meta() {
         assert_eq!(step(1).byte_len(), 100);
-        assert_eq!(RecordedStep::out_of_scope(1, 0).byte_len(), 0);
+        assert_eq!(marker(1).byte_len(), 0);
     }
 }

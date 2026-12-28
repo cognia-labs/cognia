@@ -49,6 +49,7 @@ export function RecorderControllerView() {
   const [collapsed, setCollapsed] = useState(false)
   const [now, setNow] = useState(() => Date.now())
   const [busy, setBusy] = useState(false)
+  const [failed, setFailed] = useState(false)
 
   const refresh = useCallback(() => {
     void recordStatus()
@@ -96,9 +97,10 @@ export function RecorderControllerView() {
     setBusy(true)
     try {
       await action()
+      setFailed(false)
     } catch {
-      // Swallow: the Sheet surfaces failures with full context. Throwing here
-      // would leave an always-on-top strip showing a React error overlay.
+      // Said here because the Sheet is usually hidden while this strip is up.
+      setFailed(true)
     } finally {
       setBusy(false)
     }
@@ -164,11 +166,17 @@ export function RecorderControllerView() {
       />
       <div className="flex min-w-0 flex-col">
         <span className="font-mono text-xs leading-tight tabular-nums">{elapsed}</span>
-        <span className="text-muted-foreground truncate text-[10px] leading-tight">
-          {paused
-            ? t("paused", { count: status?.stepCount ?? 0 })
-            : t("live", { count: status?.stepCount ?? 0 })}
-        </span>
+        {failed ? (
+          <span role="alert" className="line-clamp-2 text-[10px] leading-tight text-destructive">
+            {t("controlFailed")}
+          </span>
+        ) : (
+          <span className="text-muted-foreground truncate text-[10px] leading-tight">
+            {paused
+              ? t("paused", { count: status?.stepCount ?? 0 })
+              : t("live", { count: status?.stepCount ?? 0 })}
+          </span>
+        )}
       </div>
 
       <div className="ml-auto flex shrink-0 items-center gap-1">

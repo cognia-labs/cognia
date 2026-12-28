@@ -5,8 +5,11 @@
 //! frame, never an element, never a title. The renderer only ever learns how
 //! many such steps were ignored.
 //!
-//! Two rules here are load-bearing and easy to get wrong:
+//! Three rules here are load-bearing and easy to get wrong:
 //!
+//! - **The decision is made on what was there when the action happened.** The
+//!   windows and the control are sampled as the button goes down; by the time
+//!   the step is committed the click may have closed or covered them.
 //! - **Window identity is re-verified on every capture.** Window ids are OS
 //!   handles and get recycled. Binding once at start and trusting the id
 //!   afterwards would let a closed window's id, reused by something else, hand
@@ -20,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::automation::session::AppLocator;
-use crate::automation::types::{Point, Rect};
+use crate::automation::types::{MonitorInfo, Point, Rect};
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum ScopeError {
@@ -98,8 +101,7 @@ fn locator_label(locator: &AppLocator) -> String {
     }
 }
 
-/// Minimal, testable projection of `xcap::Window`. Everything `decide` needs and
-/// nothing it doesn't.
+/// One on-screen window, as the platform listed it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WindowSnapshot {
     pub id: u32,
@@ -108,26 +110,129 @@ pub struct WindowSnapshot {
     pub title: String,
     pub rect: Rect,
     pub minimized: bool,
+    /// The one window that has the keyboard.
     pub focused: bool,
+    /// An application's own window, as opposed to a menu, the Dock or an
+    /// overlay. Those can cover a whole display without taking its clicks.
+    pub ordinary: bool,
+    /// Higher is closer to the user.
     pub z: i32,
 }
 
 impl WindowSnapshot {
-    fn contains(&self, p: Point) -> bool {
-        p.x >= self.rect.x
-            && p.y >= self.rect.y
-            && p.x < self.rect.x.saturating_add(self.rect.width)
-            && p.y < self.rect.y.saturating_add(self.rect.height)
+    pub fn contains(&self, p: Point) -> bool {
+        contains(self.rect, p)
+    }
+}
+
+fn contains(rect: Rect, p: Point) -> bool {
+    p.x >= rect.x
+        && p.y >= rect.y
+        && p.x < rect.x.saturating_add(rect.width)
+        && p.y < rect.y.saturating_add(rect.height)
+}
+
+fn center(rect: Rect) -> Point {
+    Point {
+        x: rect.x + rect.width / 2,
+        y: rect.y + rect.height / 2,
+    }
+}
+
+/// Where an action went.
+#[derive(Debug, Clone, Copy)]
+pub enum Place<'a> {
+    Pointer {
+        point: Point,
+        /// The process that owns the control under the pointer, when the
+        /// accessibility tree could say.
+        hit_pid: Option<u32>,
+    },
+    /// A key run, which has no coordinate. `None` when the focus is unknown.
+    Focus(Option<Focus<'a>>),
+}
+
+/// What the accessibility tree said about the focused control.
+#[derive(Debug, Clone, Copy)]
+pub struct Focus<'a> {
+    pub pid: u32,
+    pub window_title: Option<&'a str>,
+    pub bounds: Option<Rect>,
+}
+
+impl Place<'_> {
+    /// The window that took the input.
+    pub fn window<'w>(&self, windows: &'w [WindowSnapshot]) -> Option<&'w WindowSnapshot> {
+        let open = windows.iter().filter(|w| !w.minimized);
+        match self {
+            Place::Pointer { point, hit_pid } => {
+                let under: Vec<_> = open.filter(|w| w.contains(*point)).collect();
+                let topmost = |of: &dyn Fn(&WindowSnapshot) -> bool| {
+                    under.iter().copied().filter(|w| of(w)).max_by_key(|w| w.z)
+                };
+                // The control names the process that really got the click. Its
+                // process may own no window (web content does not), which leaves
+                // the stacking order.
+                topmost(&|w| Some(w.pid) == *hit_pid).or_else(|| topmost(&|w| w.ordinary))
+            }
+            Place::Focus(None) => None,
+            Place::Focus(Some(focus)) => {
+                let own: Vec<_> = open.filter(|w| w.pid == focus.pid).collect();
+                own.iter()
+                    .find(|w| w.focused)
+                    .or_else(|| {
+                        let title = focus.window_title.filter(|t| !t.is_empty())?;
+                        own.iter().find(|w| w.title == title)
+                    })
+                    .or_else(|| {
+                        let at = center(focus.bounds?);
+                        own.iter().filter(|w| w.contains(at)).max_by_key(|w| w.z)
+                    })
+                    .or_else(|| own.iter().max_by_key(|w| (w.ordinary, w.z)))
+                    .copied()
+            }
+        }
+    }
+
+    /// The point that decides which display the action was on.
+    pub fn anchor(&self, window: Option<&WindowSnapshot>) -> Option<Point> {
+        match self {
+            Place::Pointer { point, .. } => Some(*point),
+            Place::Focus(focus) => window
+                .map(|w| w.rect)
+                .or_else(|| focus.and_then(|f| f.bounds))
+                .map(center),
+        }
+    }
+}
+
+/// The display an action was on. With several displays and no idea which, the
+/// answer is none: a frame of the wrong one is worse than no frame.
+pub fn display_at(anchor: Option<Point>, monitors: &[MonitorInfo]) -> Option<&MonitorInfo> {
+    match (anchor, monitors) {
+        (_, [only]) => Some(only),
+        (Some(p), many) => many.iter().find(|m| contains(monitor_rect(m), p)),
+        (None, _) => None,
+    }
+}
+
+pub fn monitor_rect(m: &MonitorInfo) -> Rect {
+    Rect {
+        x: m.x,
+        y: m.y,
+        width: m.width as i32,
+        height: m.height as i32,
     }
 }
 
 /// Outcome of one scope check.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ScopeVerdict {
-    /// Capture exactly this global-logical rect. Already scope-clipped.
-    Capture { rect: Rect },
-    /// Whole-desktop capture is permitted.
-    CaptureDesktop,
+pub enum ScopeVerdict<'w> {
+    /// Capture exactly this window's area.
+    Capture { window: &'w WindowSnapshot },
+    /// Whole-desktop capture is permitted. The window is what the input went to,
+    /// when that is known.
+    CaptureDesktop { window: Option<&'w WindowSnapshot> },
     /// The interaction happened outside scope. Record an opaque marker only.
     OutOfScope,
     /// The scope target vanished. Ends the session as `interrupted`, which keeps
@@ -214,11 +319,6 @@ impl ScopeBinding {
         }
     }
 
-    /// I/O wrapper over [`Self::bind`].
-    pub fn resolve(scope: CaptureScope, resolved_pid: Option<u32>) -> Result<Self, ScopeError> {
-        Self::bind(scope, resolved_pid, &snapshot_windows())
-    }
-
     fn covers(&self, w: &WindowSnapshot) -> bool {
         self.pids.contains(&w.pid)
             || self
@@ -227,16 +327,11 @@ impl ScopeBinding {
                 .any(|n| n.eq_ignore_ascii_case(&w.app_name))
     }
 
-    /// The pure decision. `point` is `None` for a key run, in which case
-    /// `focus_pid` decides — see the module docs for why.
-    pub fn decide(
-        &self,
-        point: Option<Point>,
-        focus_pid: Option<u32>,
-        windows: &[WindowSnapshot],
-    ) -> ScopeVerdict {
+    /// Decide on the windows as they were when the action happened.
+    pub fn decide<'w>(&self, place: &Place, windows: &'w [WindowSnapshot]) -> ScopeVerdict<'w> {
+        let hit = place.window(windows);
         match &self.scope {
-            CaptureScope::Desktop => ScopeVerdict::CaptureDesktop,
+            CaptureScope::Desktop => ScopeVerdict::CaptureDesktop { window: hit },
 
             CaptureScope::Window {
                 window_id,
@@ -255,52 +350,45 @@ impl ScopeBinding {
                         reason: "window-identity-changed",
                     };
                 }
-                if target.minimized {
-                    return ScopeVerdict::OutOfScope;
-                }
-                match point {
-                    Some(p) if target.contains(p) => ScopeVerdict::Capture { rect: target.rect },
-                    Some(_) => ScopeVerdict::OutOfScope,
-                    None if focus_pid == Some(*process_id) => {
-                        ScopeVerdict::Capture { rect: target.rect }
+                let inside = match place {
+                    Place::Pointer { point, .. } => target.contains(*point),
+                    Place::Focus(_) => true,
+                };
+                match hit {
+                    Some(hit) if inside && !target.minimized && belongs_to(hit, target) => {
+                        ScopeVerdict::Capture { window: target }
                     }
-                    None => ScopeVerdict::OutOfScope,
+                    _ => ScopeVerdict::OutOfScope,
                 }
             }
 
             CaptureScope::Application { .. } => {
-                let covered: Vec<&WindowSnapshot> =
-                    windows.iter().filter(|w| self.covers(w)).collect();
-                if covered.is_empty() {
+                if !windows.iter().any(|w| self.covers(w)) {
                     return ScopeVerdict::ScopeLost {
                         reason: "application-exited",
                     };
                 }
-                match point {
-                    Some(p) => covered
-                        .iter()
-                        .filter(|w| !w.minimized && w.contains(p))
-                        // Topmost wins: a modal child dialog sits above its parent.
-                        .max_by_key(|w| w.z)
-                        .map(|w| ScopeVerdict::Capture { rect: w.rect })
-                        .unwrap_or(ScopeVerdict::OutOfScope),
-                    None => match focus_pid {
-                        Some(pid) => covered
-                            .iter()
-                            .find(|w| w.pid == pid && !w.minimized)
-                            .map(|w| ScopeVerdict::Capture { rect: w.rect })
-                            .unwrap_or(ScopeVerdict::OutOfScope),
-                        None => ScopeVerdict::OutOfScope,
-                    },
+                match hit {
+                    Some(hit) if self.covers(hit) => ScopeVerdict::Capture { window: hit },
+                    _ => ScopeVerdict::OutOfScope,
                 }
             }
         }
     }
+}
 
-    /// I/O wrapper over [`Self::decide`].
-    pub fn evaluate(&self, point: Option<Point>, focus_pid: Option<u32>) -> ScopeVerdict {
-        self.decide(point, focus_pid, &snapshot_windows())
-    }
+/// Whether input to `hit` counts as input to `target`: the window itself, or a
+/// menu, sheet or dialog of the same application on top of it. Another document
+/// window of that application is neither untitled nor inside the target.
+fn belongs_to(hit: &WindowSnapshot, target: &WindowSnapshot) -> bool {
+    let (inner, outer) = (hit.rect, target.rect);
+    hit.id == target.id
+        || (hit.pid == target.pid
+            && (hit.title.is_empty()
+                || (inner.x >= outer.x
+                    && inner.y >= outer.y
+                    && inner.x + inner.width <= outer.x + outer.width
+                    && inner.y + inner.height <= outer.y + outer.height)))
 }
 
 fn locator_matches(locator: &AppLocator, app_name: &str) -> bool {
@@ -313,35 +401,6 @@ fn locator_matches(locator: &AppLocator, app_name: &str) -> bool {
         }
     };
     !candidate.is_empty() && candidate.eq_ignore_ascii_case(app_name)
-}
-
-/// Enumerate the live window list. Best-effort: an enumeration failure yields an
-/// empty list, which `decide` reads as `ScopeLost` for a scoped recording and as
-/// "carry on" for desktop scope — the conservative reading in both cases.
-pub fn snapshot_windows() -> Vec<WindowSnapshot> {
-    let Ok(windows) = xcap::Window::all() else {
-        return Vec::new();
-    };
-    windows
-        .iter()
-        .filter_map(|w| {
-            Some(WindowSnapshot {
-                id: w.id().ok()?,
-                pid: w.pid().ok()?,
-                app_name: w.app_name().ok()?,
-                title: w.title().unwrap_or_default(),
-                rect: Rect {
-                    x: w.x().ok()?,
-                    y: w.y().ok()?,
-                    width: w.width().ok()? as i32,
-                    height: w.height().ok()? as i32,
-                },
-                minimized: w.is_minimized().unwrap_or(false),
-                focused: w.is_focused().unwrap_or(false),
-                z: w.z().unwrap_or(0),
-            })
-        })
-        .collect()
 }
 
 #[cfg(test)]
@@ -362,7 +421,38 @@ mod tests {
             },
             minimized: false,
             focused: false,
+            ordinary: true,
             z: 0,
+        }
+    }
+
+    fn at(x: i32, y: i32) -> Place<'static> {
+        Place::Pointer {
+            point: Point { x, y },
+            hit_pid: None,
+        }
+    }
+
+    fn clicked(x: i32, y: i32, pid: u32) -> Place<'static> {
+        Place::Pointer {
+            point: Point { x, y },
+            hit_pid: Some(pid),
+        }
+    }
+
+    fn focus(pid: u32) -> Place<'static> {
+        Place::Focus(Some(Focus {
+            pid,
+            window_title: None,
+            bounds: None,
+        }))
+    }
+
+    fn app(name: &str) -> CaptureScope {
+        CaptureScope::Application {
+            locator: AppLocator::DisplayName {
+                display_name: name.into(),
+            },
         }
     }
 
@@ -384,9 +474,9 @@ mod tests {
         let windows = vec![win(1, 10, "Safari", 0, 0)];
         let b = bound(window_scope(1, 10, "Safari"), &windows);
         assert_eq!(
-            b.decide(Some(Point { x: 50, y: 50 }), None, &windows),
+            b.decide(&at(50, 50), &windows),
             ScopeVerdict::Capture {
-                rect: windows[0].rect
+                window: &windows[0]
             }
         );
     }
@@ -395,10 +485,7 @@ mod tests {
     fn window_scope_rejects_point_outside_rect() {
         let windows = vec![win(1, 10, "Safari", 0, 0)];
         let b = bound(window_scope(1, 10, "Safari"), &windows);
-        assert_eq!(
-            b.decide(Some(Point { x: 500, y: 500 }), None, &windows),
-            ScopeVerdict::OutOfScope
-        );
+        assert_eq!(b.decide(&at(500, 500), &windows), ScopeVerdict::OutOfScope);
     }
 
     #[test]
@@ -406,17 +493,14 @@ mod tests {
         let windows = vec![win(1, 10, "Safari", 0, 0)];
         let b = bound(window_scope(1, 10, "Safari"), &windows);
         assert!(matches!(
-            b.decide(Some(Point { x: 0, y: 0 }), None, &windows),
+            b.decide(&at(0, 0), &windows),
             ScopeVerdict::Capture { .. }
         ));
         assert!(matches!(
-            b.decide(Some(Point { x: 99, y: 99 }), None, &windows),
+            b.decide(&at(99, 99), &windows),
             ScopeVerdict::Capture { .. }
         ));
-        assert_eq!(
-            b.decide(Some(Point { x: 100, y: 0 }), None, &windows),
-            ScopeVerdict::OutOfScope
-        );
+        assert_eq!(b.decide(&at(100, 0), &windows), ScopeVerdict::OutOfScope);
     }
 
     #[test]
@@ -426,7 +510,7 @@ mod tests {
         // Same OS handle, different process — the id was recycled.
         let later = vec![win(1, 99, "Banking", 0, 0)];
         assert_eq!(
-            b.decide(Some(Point { x: 50, y: 50 }), None, &later),
+            b.decide(&at(50, 50), &later),
             ScopeVerdict::ScopeLost {
                 reason: "window-identity-changed"
             }
@@ -439,7 +523,7 @@ mod tests {
         let b = bound(window_scope(1, 10, "Safari"), &bind_time);
         let later = vec![win(1, 10, "1Password", 0, 0)];
         assert!(matches!(
-            b.decide(Some(Point { x: 50, y: 50 }), None, &later),
+            b.decide(&at(50, 50), &later),
             ScopeVerdict::ScopeLost { .. }
         ));
     }
@@ -449,7 +533,7 @@ mod tests {
         let windows = vec![win(1, 10, "Safari", 0, 0)];
         let b = bound(window_scope(1, 10, "Safari"), &windows);
         assert_eq!(
-            b.decide(Some(Point { x: 50, y: 50 }), None, &[]),
+            b.decide(&at(50, 50), &[]),
             ScopeVerdict::ScopeLost {
                 reason: "window-closed"
             }
@@ -462,7 +546,7 @@ mod tests {
         let b = bound(window_scope(1, 10, "Safari"), &windows);
         windows[0].minimized = true;
         assert_eq!(
-            b.decide(Some(Point { x: 50, y: 50 }), None, &windows),
+            b.decide(&at(50, 50), &windows),
             ScopeVerdict::OutOfScope,
             "a minimized window is temporarily unviewable, not gone"
         );
@@ -475,12 +559,12 @@ mod tests {
         let windows = vec![win(1, 10, "Safari", 0, 0), win(2, 77, "1Password", 0, 0)];
         let b = bound(window_scope(1, 10, "Safari"), &windows);
         assert_eq!(
-            b.decide(None, Some(77), &windows),
+            b.decide(&focus(77), &windows),
             ScopeVerdict::OutOfScope,
             "typing into another process must never be captured"
         );
         assert!(matches!(
-            b.decide(None, Some(10), &windows),
+            b.decide(&focus(10), &windows),
             ScopeVerdict::Capture { .. }
         ));
     }
@@ -490,7 +574,7 @@ mod tests {
         let windows = vec![win(1, 10, "Safari", 0, 0)];
         let b = bound(window_scope(1, 10, "Safari"), &windows);
         assert_eq!(
-            b.decide(None, None, &windows),
+            b.decide(&Place::Focus(None), &windows),
             ScopeVerdict::OutOfScope,
             "unknown focus must fail closed"
         );
@@ -499,18 +583,11 @@ mod tests {
     #[test]
     fn application_scope_accepts_any_window_of_the_pid() {
         let windows = vec![win(1, 10, "Figma", 0, 0), win(2, 10, "Figma", 200, 0)];
-        let b = bound(
-            CaptureScope::Application {
-                locator: AppLocator::DisplayName {
-                    display_name: "Figma".into(),
-                },
-            },
-            &windows,
-        );
+        let b = bound(app("Figma"), &windows);
         assert_eq!(
-            b.decide(Some(Point { x: 250, y: 10 }), None, &windows),
+            b.decide(&at(250, 10), &windows),
             ScopeVerdict::Capture {
-                rect: windows[1].rect
+                window: &windows[1]
             }
         );
     }
@@ -522,17 +599,10 @@ mod tests {
             // A helper process owns the save dialog.
             win(2, 44, "Figma", 10, 10),
         ];
-        let b = bound(
-            CaptureScope::Application {
-                locator: AppLocator::DisplayName {
-                    display_name: "Figma".into(),
-                },
-            },
-            &windows,
-        );
+        let b = bound(app("Figma"), &windows);
         assert!(b.pids.contains(&44), "the child pid must join the binding");
         assert!(matches!(
-            b.decide(None, Some(44), &windows),
+            b.decide(&focus(44), &windows),
             ScopeVerdict::Capture { .. }
         ));
     }
@@ -545,50 +615,26 @@ mod tests {
         front.z = 5;
         front.rect.width = 50;
         let windows = vec![back, front.clone()];
-        let b = bound(
-            CaptureScope::Application {
-                locator: AppLocator::DisplayName {
-                    display_name: "Figma".into(),
-                },
-            },
-            &windows,
-        );
+        let b = bound(app("Figma"), &windows);
         assert_eq!(
-            b.decide(Some(Point { x: 10, y: 10 }), None, &windows),
-            ScopeVerdict::Capture { rect: front.rect }
+            b.decide(&at(10, 10), &windows),
+            ScopeVerdict::Capture { window: &front }
         );
     }
 
     #[test]
     fn application_scope_rejects_another_app() {
         let windows = vec![win(1, 10, "Figma", 0, 0), win(2, 20, "Mail", 200, 0)];
-        let b = bound(
-            CaptureScope::Application {
-                locator: AppLocator::DisplayName {
-                    display_name: "Figma".into(),
-                },
-            },
-            &windows,
-        );
-        assert_eq!(
-            b.decide(Some(Point { x: 250, y: 10 }), None, &windows),
-            ScopeVerdict::OutOfScope
-        );
+        let b = bound(app("Figma"), &windows);
+        assert_eq!(b.decide(&at(250, 10), &windows), ScopeVerdict::OutOfScope);
     }
 
     #[test]
     fn application_scope_reports_lost_when_every_window_closes() {
         let windows = vec![win(1, 10, "Figma", 0, 0)];
-        let b = bound(
-            CaptureScope::Application {
-                locator: AppLocator::DisplayName {
-                    display_name: "Figma".into(),
-                },
-            },
-            &windows,
-        );
+        let b = bound(app("Figma"), &windows);
         assert_eq!(
-            b.decide(Some(Point { x: 10, y: 10 }), None, &[]),
+            b.decide(&at(10, 10), &[]),
             ScopeVerdict::ScopeLost {
                 reason: "application-exited"
             }
@@ -599,10 +645,13 @@ mod tests {
     fn desktop_scope_accepts_everything() {
         let b = bound(CaptureScope::Desktop, &[]);
         assert_eq!(
-            b.decide(Some(Point { x: -900, y: 4000 }), None, &[]),
-            ScopeVerdict::CaptureDesktop
+            b.decide(&at(-900, 4000), &[]),
+            ScopeVerdict::CaptureDesktop { window: None }
         );
-        assert_eq!(b.decide(None, None, &[]), ScopeVerdict::CaptureDesktop);
+        assert_eq!(
+            b.decide(&Place::Focus(None), &[]),
+            ScopeVerdict::CaptureDesktop { window: None }
+        );
     }
 
     #[test]
@@ -728,11 +777,165 @@ mod tests {
         );
     }
 
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    /// Two documents of one application side by side, B in front.
+    fn two_documents() -> Vec<WindowSnapshot> {
+        let mut a = win(1, 10, "Pages", 0, 0);
+        a.title = "A".into();
+        let mut b = win(2, 10, "Pages", 50, 0);
+        b.title = "B".into();
+        b.z = 5;
+        vec![a, b]
+    }
+
     #[test]
-    fn snapshot_windows_is_callable() {
-        // Host-dependent, so only totality is asserted — mirrors the probe test
-        // style in platform/shared/screen_capture.rs.
-        let _ = snapshot_windows();
+    fn typing_belongs_to_the_window_that_has_the_keyboard() {
+        let mut windows = two_documents();
+        let b = bound(app("Pages"), &windows);
+        // Only the title tells them apart.
+        let into_a = Place::Focus(Some(Focus {
+            pid: 10,
+            window_title: Some("A"),
+            bounds: None,
+        }));
+        assert_eq!(
+            b.decide(&into_a, &windows),
+            ScopeVerdict::Capture {
+                window: &windows[0]
+            }
+        );
+        // Only the position of the control does.
+        let into_a = Place::Focus(Some(Focus {
+            pid: 10,
+            window_title: None,
+            bounds: Some(Rect {
+                x: 5,
+                y: 5,
+                width: 20,
+                height: 10,
+            }),
+        }));
+        assert_eq!(
+            b.decide(&into_a, &windows),
+            ScopeVerdict::Capture {
+                window: &windows[0]
+            }
+        );
+        // The platform says so itself.
+        windows[0].focused = true;
+        assert_eq!(
+            b.decide(&focus(10), &windows),
+            ScopeVerdict::Capture {
+                window: &windows[0]
+            }
+        );
+    }
+
+    #[test]
+    fn window_scope_leaves_out_another_window_of_the_same_application() {
+        let mut windows = two_documents();
+        windows[1].focused = true;
+        let b = bound(window_scope(1, 10, "Pages"), &windows);
+        assert_eq!(b.decide(&focus(10), &windows), ScopeVerdict::OutOfScope);
+        assert_eq!(
+            b.decide(&at(70, 10), &windows),
+            ScopeVerdict::OutOfScope,
+            "the other document lies on top here"
+        );
+        assert!(matches!(
+            b.decide(&at(10, 10), &windows),
+            ScopeVerdict::Capture { .. }
+        ));
+    }
+
+    #[test]
+    fn window_scope_keeps_its_own_dialogs_and_menus() {
+        let mut windows = two_documents();
+        let b = bound(window_scope(1, 10, "Pages"), &windows);
+        windows[1].title = "Save as".into();
+        windows[1].rect = Rect {
+            x: 20,
+            y: 20,
+            width: 60,
+            height: 40,
+        };
+        assert_eq!(
+            b.decide(&clicked(30, 30, 10), &windows),
+            ScopeVerdict::Capture {
+                window: &windows[0]
+            }
+        );
+        windows[1].title = String::new();
+        windows[1].rect.width = 500;
+        assert!(matches!(
+            b.decide(&clicked(30, 30, 10), &windows),
+            ScopeVerdict::Capture { .. }
+        ));
+    }
+
+    #[test]
+    fn a_click_on_another_application_in_front_is_out_of_scope() {
+        let mut windows = vec![win(1, 10, "Safari", 0, 0), win(2, 77, "1Password", 0, 0)];
+        windows[1].z = 5;
+        for scope in [window_scope(1, 10, "Safari"), app("Safari")] {
+            let b = bound(scope, &windows);
+            assert_eq!(
+                b.decide(&clicked(50, 50, 77), &windows),
+                ScopeVerdict::OutOfScope
+            );
+        }
+    }
+
+    #[test]
+    fn an_overlay_that_takes_no_clicks_does_not_hide_the_window_below() {
+        let mut windows = vec![win(1, 10, "Safari", 0, 0), win(2, 1, "Dock", 0, 0)];
+        windows[1].z = 5;
+        windows[1].ordinary = false;
+        let b = bound(app("Safari"), &windows);
+        // 4242: a web content process, which owns no window.
+        for place in [at(50, 50), clicked(50, 50, 10), clicked(50, 50, 4242)] {
+            assert_eq!(
+                b.decide(&place, &windows),
+                ScopeVerdict::Capture {
+                    window: &windows[0]
+                }
+            );
+        }
+    }
+
+    fn monitor(id: &str, x: i32, width: u32) -> MonitorInfo {
+        MonitorInfo {
+            id: id.into(),
+            name: id.into(),
+            x,
+            y: 0,
+            width,
+            height: 100,
+            is_primary: x == 0,
+            scale_factor: 1.0,
+        }
+    }
+
+    #[test]
+    fn the_display_is_the_one_the_action_was_on() {
+        let monitors = [monitor("main", 0, 200), monitor("left", -300, 300)];
+        let id = |p| display_at(p, &monitors).map(|m| m.id.as_str());
+        assert_eq!(id(Some(Point { x: 10, y: 10 })), Some("main"));
+        assert_eq!(id(Some(Point { x: -10, y: 10 })), Some("left"));
+        assert_eq!(id(None), None, "guessing would show the wrong screen");
+        assert_eq!(
+            display_at(None, &monitors[..1]).map(|m| m.id.as_str()),
+            Some("main")
+        );
+    }
+
+    #[test]
+    fn typing_is_anchored_to_the_middle_of_its_window() {
+        let windows = two_documents();
+        assert_eq!(
+            focus(10).anchor(Some(&windows[1])),
+            Some(Point { x: 100, y: 50 })
+        );
+        assert_eq!(at(3, 4).anchor(None), Some(Point { x: 3, y: 4 }));
+        assert_eq!(focus(10).anchor(None), None);
     }
 }

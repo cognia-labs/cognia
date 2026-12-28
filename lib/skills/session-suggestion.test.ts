@@ -7,9 +7,9 @@ const mockCreateRecording = jest.fn()
 const mockCheckpointRecording = jest.fn()
 const mockListMessages = jest.fn()
 const mockGetAttempt = jest.fn()
-const mockReset = jest.fn()
-const mockSetEdits = jest.fn()
-const mockDispatch = jest.fn(() => true)
+const mockCloseRecorder = jest.fn()
+const mockOpenRecording = jest.fn()
+let mockPhase = "idle"
 
 jest.mock("@/lib/execution/personal-visibility", () => ({
   prepareOwnerHistory: async (messages: readonly { id: string }[]) => {
@@ -54,23 +54,11 @@ jest.mock("@/lib/db/schema", () => ({
   getDb: () => ({ agentTaskAttempts: { get: (...args: unknown[]) => mockGetAttempt(...args) } }),
 }))
 jest.mock("@/stores/skills/recorder-store", () => ({
-  useRecorderStore: {
-    getState: () => ({
-      phase: "idle",
-      reset: mockReset,
-      setEdits: mockSetEdits,
-      dispatch: mockDispatch,
-      recordingId: null,
-      bundleId: null,
-      steps: [],
-      inputVariables: [],
-      draft: null,
-      candidateDraft: null,
-      generation: null,
-      capturedSteps: [],
-      edits: { bySeq: {}, manual: [] },
-    }),
-  },
+  useRecorderStore: { getState: () => ({ phase: mockPhase }) },
+}))
+jest.mock("@/lib/skills/recording/controller", () => ({
+  closeRecorder: () => mockCloseRecorder(),
+  openRecording: (...args: unknown[]) => mockOpenRecording(...args),
 }))
 jest.mock("@cognia/logging", () => ({
   loggers: { agent: { child: () => ({ info: jest.fn(), warn: jest.fn() }) } },
@@ -86,6 +74,9 @@ beforeEach(() => {
   jest.clearAllMocks()
   mockCreateRecording.mockResolvedValue(undefined)
   mockCheckpointRecording.mockResolvedValue(undefined)
+  mockCloseRecorder.mockResolvedValue(true)
+  mockOpenRecording.mockResolvedValue(true)
+  mockPhase = "idle"
 })
 
 describe("isSkillSuggestionEligible", () => {
@@ -199,14 +190,28 @@ describe("prepareSkillRecordingFromSource", () => {
     const edits = mockCheckpointRecording.mock.calls[0][1].edits
     expect(JSON.stringify(edits)).not.toContain("alice@example.com")
     expect(JSON.stringify(edits)).toContain("<EMAIL_001>")
-    expect(mockSetEdits).toHaveBeenCalledWith(edits)
-    expect(mockDispatch).toHaveBeenCalledWith(
-      expect.objectContaining({
-        type: "REATTACH",
-        snapshot: expect.objectContaining({ phase: "review" }),
-      })
-    )
-    expect(mockDispatch).toHaveBeenCalledWith({ type: "OPEN", source: "session-suggestion" })
+    expect(mockOpenRecording).toHaveBeenCalledWith(result.recordingId)
+  })
+
+  it.each(["starting", "recording", "paused", "stopping", "generating", "saving"])(
+    "leaves a recorder that is at work alone: %s",
+    async (phase) => {
+      mockPhase = phase
+      mockListMessages.mockResolvedValue([message("user", "Release it")])
+      await expect(
+        prepareSkillRecordingFromSource({ kind: "session", sessionId: "s1" })
+      ).rejects.toThrow("skill-recorder-busy")
+      expect(mockCreateRecording).not.toHaveBeenCalled()
+    }
+  )
+
+  it("does not take the panel from a review that could not be saved", async () => {
+    mockCloseRecorder.mockResolvedValue(false)
+    mockListMessages.mockResolvedValue([message("user", "Release it")])
+    await expect(
+      prepareSkillRecordingFromSource({ kind: "session", sessionId: "s1" })
+    ).rejects.toThrow("skill-recorder-busy")
+    expect(mockOpenRecording).not.toHaveBeenCalled()
   })
 
   it("derives the user's request from the typed text, not the context envelope", async () => {

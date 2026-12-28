@@ -5,6 +5,8 @@ import { loggers } from "@cognia/logging"
 import { listMessages } from "@/lib/db/messages"
 import { checkpointRecording, createRecording } from "@/lib/db/skill-recordings"
 import { getDb } from "@/lib/db/schema"
+import { closeRecorder, openRecording } from "@/lib/skills/recording/controller"
+import { sheetDismissKeepsSession } from "@/lib/skills/recording/state-machine"
 import type { StepEdits } from "@/lib/skills/recording/step-model"
 import { useRecorderStore } from "@/stores/skills/recorder-store"
 import { stripPromptPreambleFromParts } from "@/lib/chat/prompt-preamble"
@@ -110,8 +112,7 @@ function toManualEdits(intents: readonly string[]): StepEdits {
 export async function prepareSkillRecordingFromSource(
   source: SkillSuggestionSource
 ): Promise<{ recordingId: string; stepCount: number }> {
-  const current = useRecorderStore.getState()
-  if (["recording", "paused", "stopping"].includes(current.phase)) {
+  if (sheetDismissKeepsSession(useRecorderStore.getState().phase)) {
     throw new Error("skill-recorder-busy")
   }
 
@@ -128,27 +129,11 @@ export async function prepareSkillRecordingFromSource(
     bundleBytes: 0,
   })
 
-  current.reset()
-  useRecorderStore.getState().setEdits(edits)
-  const state = useRecorderStore.getState()
-  state.dispatch({
-    type: "REATTACH",
-    snapshot: {
-      ...state,
-      phase: "review",
-      recordingId,
-      bundleId: recordingId,
-      steps: state.steps,
-      inputVariables: [],
-      draft: null,
-      candidateDraft: null,
-      generation: null,
-      savedSkillId: null,
-      error: null,
-      interrupt: null,
-    },
-  })
-  state.dispatch({ type: "OPEN", source: "session-suggestion" })
+  // A review that is open is saved first. The new recording is in the list of
+  // unfinished ones if it cannot be opened now.
+  if (!(await closeRecorder()) || !(await openRecording(recordingId))) {
+    throw new Error("skill-recorder-busy")
+  }
   log.info("skill suggestion accepted", {
     sourceKind: source.kind,
     sourceId: source.kind === "session" ? source.sessionId : source.runId,

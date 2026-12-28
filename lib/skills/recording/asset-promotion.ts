@@ -18,11 +18,12 @@ import { includedSteps, type RecordedStepView } from "./step-model"
 export const MAX_PROMOTED_SCREENSHOTS = 24
 export const ASSET_PREFIX = "recording-step"
 
-export type ScreenshotResourceDraft = Omit<SkillResourceDraft, "skillId">
+export type ScreenshotResourceDraft = Omit<SkillResourceDraft, "skillId"> & PromotedAsset
 
 export interface PromotedAsset {
   /** The step whose frame this is. */
   seq: number
+  stepIndex: number
   assetId: string
   path: string
   name: string
@@ -38,21 +39,30 @@ export function assetFileName(index: number): string {
  * Capped: a 400-step recording would otherwise put hundreds of megabytes of
  * base64 into IndexedDB, and a skill nobody can open is not a useful artifact.
  * The cap is reported so the UI can say what was left out.
+ *
+ * `numbered` are the steps the draft numbers, in its order. The timeline may
+ * have changed since it was written, and a frame next to another step's text
+ * is worse than none.
  */
 export function planPromotion(
   views: readonly RecordedStepView[],
-  max: number = MAX_PROMOTED_SCREENSHOTS
+  max: number = MAX_PROMOTED_SCREENSHOTS,
+  numbered: readonly number[] = includedSteps(views).map((view) => view.seq)
 ): { assets: PromotedAsset[]; skipped: number } {
-  const selected = includedSteps(views).filter(
-    (view) => view.screenshotSelected && view.captured?.assetId
-  )
-  const assets = selected.slice(0, max).map((view, index) => ({
-    seq: view.seq,
-    assetId: view.captured!.assetId!,
-    name: assetFileName(index),
-    path: `assets/${assetFileName(index)}`,
-  }))
-  return { assets, skipped: Math.max(0, selected.length - assets.length) }
+  const assets: PromotedAsset[] = []
+  let skipped = 0
+  for (const view of includedSteps(views)) {
+    const assetId = view.captured?.assetId
+    if (!view.screenshotSelected || !assetId) continue
+    const stepIndex = numbered.indexOf(view.seq)
+    if (stepIndex === -1 || assets.length >= max) {
+      skipped++
+      continue
+    }
+    const name = assetFileName(stepIndex)
+    assets.push({ seq: view.seq, stepIndex, assetId, name, path: `assets/${name}` })
+  }
+  return { assets, skipped }
 }
 
 /** Pair each planned asset with its base64 bytes, fetched by the caller. */
@@ -68,8 +78,7 @@ export function buildResourceDrafts(
     if (!content) continue
     drafts.push({
       kind: "asset",
-      name: asset.name,
-      path: asset.path,
+      ...asset,
       content,
       encoding: "base64",
       mimeType: "image/png",
@@ -78,7 +87,8 @@ export function buildResourceDrafts(
   return drafts
 }
 
-const STEP_LINE = /^(\s*)(\d+)\.\s/
+const STEP_LINE = /^([ \t]*)(\d+)[.)]\s+/
+const RECORDED_IMAGE = /^[ \t]*!\[[^\]]*\]\(assets\/recording-step-\d{3,}\.png\)[ \t]*$/
 
 /**
  * Insert relative image links under the numbered steps in `## Steps`.
@@ -87,23 +97,39 @@ const STEP_LINE = /^(\s*)(\d+)\.\s/
  * Nth included step — because the model rewrites step text freely but preserves
  * the ordering it was given. Anything beyond the assets we have is left alone.
  */
-export function injectImageLinks(
+export function injectImageLinks<T extends PromotedAsset>(
   markdown: string,
-  assets: readonly PromotedAsset[],
-  altFor: (index: number) => string
+  assets: readonly T[],
+  altFor: (index: number) => string,
+  onLinked?: (asset: T) => void
 ): string {
-  if (assets.length === 0) return markdown
-
-  const lines = markdown.split("\n")
+  const eol = markdown.includes("\r\n") ? "\r\n" : "\n"
+  const lines = markdown.split(/\r?\n/)
   const out: string[] = []
+  const byStep = new Map(assets.map((asset) => [asset.stepIndex, asset]))
   let inSteps = false
+  let indent: string | undefined
   let stepIndex = 0
+  let fence: string | undefined
 
-  for (const line of lines) {
-    if (/^##\s+/.test(line)) {
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]
+    const marker = /^[ \t]*(`{3,}|~{3,})(.*)$/.exec(line)
+    if (fence || marker) {
+      if (!fence) fence = marker?.[1]
+      else if (marker?.[1].startsWith(fence) && !marker[2].trim()) fence = undefined
+      out.push(line)
+      continue
+    }
+    if (line === "" && lines[i + 2] === "" && RECORDED_IMAGE.test(lines[i + 1])) {
+      i += 2
+      continue
+    }
+    if (RECORDED_IMAGE.test(line)) continue
+    if (/^##?\s+/.test(line)) {
       // `## Steps` is the only section whose numbered lines are steps; the same
       // pattern in `## Verify` is a checklist.
-      inSteps = /steps/i.test(line)
+      inSteps = /^##\s+(?:steps|步骤)\s*$/i.test(line)
       out.push(line)
       continue
     }
@@ -111,10 +137,13 @@ export function injectImageLinks(
     if (!inSteps) continue
     const match = STEP_LINE.exec(line)
     if (!match) continue
-    const asset = assets[stepIndex]
-    stepIndex += 1
+    indent ??= match[1]
+    if (match[1] !== indent) continue
+    const padding = " ".repeat(match[2].length + 2)
+    const asset = byStep.get(stepIndex++)
     if (!asset) continue
-    out.push("", `${match[1]}   ![${altFor(stepIndex - 1)}](${asset.path})`, "")
+    out.push("", `${indent}${padding}![${altFor(asset.stepIndex)}](${asset.path})`, "")
+    onLinked?.(asset)
   }
-  return out.join("\n")
+  return out.join(eol)
 }

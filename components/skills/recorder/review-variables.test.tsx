@@ -54,15 +54,17 @@ describe("ReviewVariables", () => {
   })
 
   it("renames a variable through the caller", async () => {
-    const { onConfirm } = renderVariables([variable({ seq: 4 })])
+    const suggested = variable({ seq: 4 })
+    const { onConfirm } = renderVariables([suggested])
     await userEvent.type(screen.getByLabelText("name"), "X")
-    expect(onConfirm).toHaveBeenCalledWith(4, { name: "orderIdX" })
+    expect(onConfirm).toHaveBeenCalledWith(suggested, { name: "orderIdX" })
   })
 
   it("confirms a suggestion as-is", async () => {
-    const { onConfirm } = renderVariables([variable({ seq: 4 })])
+    const suggested = variable({ seq: 4 })
+    const { onConfirm } = renderVariables([suggested])
     await userEvent.click(screen.getByRole("button", { name: "confirm" }))
-    expect(onConfirm).toHaveBeenCalledWith(4, {})
+    expect(onConfirm).toHaveBeenCalledWith(suggested, {})
   })
 
   it("replaces the confirm action with a badge once answered", () => {
@@ -73,7 +75,8 @@ describe("ReviewVariables", () => {
 
   it("offers all three classifications, and reports the choice", async () => {
     const user = userEvent.setup()
-    const { onConfirm } = renderVariables([variable({ seq: 4 })])
+    const suggested = variable({ seq: 4 })
+    const { onConfirm } = renderVariables([suggested])
     await user.click(screen.getByRole("combobox", { name: "orderId" }))
 
     expect(screen.getByRole("option", { name: "kindVariable" })).toBeInTheDocument()
@@ -82,7 +85,7 @@ describe("ReviewVariables", () => {
     // "Always this value" is the only choice that lets a recorded sample reach
     // the saved skill, so it has to be an explicit pick.
     await user.click(screen.getByRole("option", { name: "kindSensitive" }))
-    expect(onConfirm).toHaveBeenCalledWith(4, { kind: "sensitive" })
+    expect(onConfirm).toHaveBeenCalledWith(suggested, { kind: "sensitive" })
   })
 
   it("renders one row per variable, keyed by its step", () => {

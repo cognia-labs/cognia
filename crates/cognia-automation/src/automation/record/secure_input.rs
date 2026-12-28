@@ -13,7 +13,8 @@
 //! Classification ([`classify_run`]) is pure and exhaustively tested; the
 //! platform focus query ([`PlatformSecureProbe`]) is the only impure part.
 
-use super::journal::TextCapture;
+use super::journal::{SubmitKey, TextCapture};
+use crate::automation::input_monitor::InputModifiers;
 
 /// Fail-closed tri-state. `Unknown` is not "probably fine" — it is "we could not
 /// ask", and it is handled identically to `Secure`.
@@ -86,15 +87,101 @@ fn modifier_name(vk: u32) -> Option<&'static str> {
     }
 }
 
-/// Modifiers that turn a run into a *command* rather than typed text.
+/// macOS types a character with Option (`⌥e`); elsewhere Alt is a command and
+/// AltGr, which does type, arrives as Ctrl+Alt.
+const ALT_COMPOSES: bool = cfg!(target_os = "macos");
+
+/// Whether the held modifiers make a press a *command* rather than typed text.
 ///
-/// Shift is deliberately excluded: it is how a capital letter is produced, so
-/// treating it as a command modifier would demote every sentence with a capital
-/// in it. Ctrl/Alt/Meta are the opposite — `ctrl+c` is a copy, not the letter c,
-/// and transcribing it as text would put a shortcut into the skill as if the
-/// user had typed a character.
-fn is_command_modifier(vk: u32) -> bool {
-    matches!(modifier_name(vk), Some("ctrl") | Some("alt") | Some("meta"))
+/// Shift alone never does: it is how a capital letter is produced. Ctrl/Alt/Meta
+/// do — `ctrl+c` is a copy, not the letter c — except where the layout uses them
+/// to type a character.
+fn modifiers_command(held: InputModifiers, printable: bool, alt_composes: bool) -> bool {
+    if held.meta {
+        return true;
+    }
+    match (held.ctrl, held.alt) {
+        (false, false) => false,
+        (true, false) => true,
+        (true, true) => alt_composes || !printable,
+        (false, true) => !(alt_composes && printable),
+    }
+}
+
+/// One key press as the recorder sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeyPress {
+    pub vk: u32,
+    /// Layout-decoded character, when the hook could produce one. `None` falls
+    /// back to a structural description rather than to a guess.
+    pub text: Option<char>,
+    /// Held at the moment of the press.
+    pub modifiers: InputModifiers,
+    /// Focus classification sampled when the press arrived.
+    pub secure: SecureState,
+}
+
+impl KeyPress {
+    /// The key is itself a modifier. Windows reports those as presses of their
+    /// own; macOS does not.
+    pub fn is_modifier_key(&self) -> bool {
+        modifier_name(self.vk).is_some()
+    }
+
+    /// The character this press types, if it types one.
+    pub fn typed_char(&self) -> Option<char> {
+        let c = self.text.filter(|c| !c.is_control())?;
+        (!self.is_modifier_key() && !modifiers_command(self.modifiers, true, ALT_COMPOSES))
+            .then_some(c)
+    }
+
+    /// Plain Backspace. macOS has no virtual key for it, only the character.
+    pub fn is_backspace(&self) -> bool {
+        (self.vk == VK_BACK || self.text == Some('\u{8}'))
+            && !modifiers_command(self.modifiers, false, ALT_COMPOSES)
+    }
+
+    /// Plain Enter or Tab: they usually mean "submit" or "next field".
+    pub fn submit_key(&self) -> Option<SubmitKey> {
+        if self.modifiers != InputModifiers::default() {
+            return None;
+        }
+        match self.vk {
+            VK_RETURN => Some(SubmitKey::Enter),
+            VK_TAB => Some(SubmitKey::Tab),
+            _ => None,
+        }
+    }
+
+    /// Alt or the Windows key on its own opens a menu. A lone Shift or Ctrl does
+    /// nothing worth a step.
+    pub fn acts_alone(&self) -> bool {
+        matches!(modifier_name(self.vk), Some("alt") | Some("meta"))
+    }
+
+    pub fn same_chord(&self, other: &Self) -> bool {
+        self.vk == other.vk && self.text == other.text && self.modifiers == other.modifiers
+    }
+
+    fn describe(&self) -> String {
+        if let Some(name) = modifier_name(self.vk) {
+            return name.to_string();
+        }
+        let held = self.modifiers;
+        // Canonical order so the same shortcut always renders the same way.
+        let mut parts: Vec<String> = [
+            (held.ctrl, "ctrl"),
+            (held.alt, "alt"),
+            (held.shift, "shift"),
+            (held.meta, "meta"),
+        ]
+        .into_iter()
+        .filter(|(on, _)| *on)
+        .map(|(_, name)| name.to_string())
+        .collect();
+        parts.push(describe_key(self.vk, self.text));
+        parts.join("+")
+    }
 }
 
 /// Structural name for a non-printable key. `None` means "no better name than
@@ -126,6 +213,9 @@ fn describe_key(vk: u32, decoded: Option<char>) -> String {
         return name.to_string();
     }
     match decoded {
+        // macOS maps neither delete key to a virtual key code.
+        Some('\u{8}') => "backspace".into(),
+        Some('\u{7f}') => "delete".into(),
         Some(c) if !c.is_control() => c.to_lowercase().to_string(),
         _ => match char::from_u32(vk) {
             // The classic VK range doubles as ASCII for letters and digits.
@@ -135,43 +225,12 @@ fn describe_key(vk: u32, decoded: Option<char>) -> String {
     }
 }
 
-/// Render a non-transcribable run structurally.
-///
-/// With a modifier present the run reads as a shortcut (`ctrl+c`); without one
-/// it reads as a sequence of named keys, with repeats collapsed (`backspace ×3`)
-/// so a long hold does not produce a wall of text.
-fn describe_run(vks: &[u32], decoded: &[Option<char>]) -> String {
-    let mut modifiers: Vec<&'static str> = Vec::new();
-    let mut keys: Vec<String> = Vec::new();
-    for (i, &vk) in vks.iter().enumerate() {
-        match modifier_name(vk) {
-            Some(name) => {
-                if !modifiers.contains(&name) {
-                    modifiers.push(name);
-                }
-            }
-            None => keys.push(describe_key(vk, decoded.get(i).copied().flatten())),
-        }
-    }
-    // Canonical order so the same shortcut always renders the same way.
-    const ORDER: [&str; 4] = ["ctrl", "alt", "shift", "meta"];
-    modifiers.sort_by_key(|m| ORDER.iter().position(|o| o == m).unwrap_or(usize::MAX));
-
-    if !modifiers.is_empty() {
-        let mut parts = modifiers;
-        let mut seen: Vec<&str> = Vec::new();
-        for key in &keys {
-            if !seen.contains(&key.as_str()) {
-                seen.push(key.as_str());
-            }
-        }
-        parts.extend(seen);
-        return parts.join("+");
-    }
-
+/// Render a non-transcribable run structurally: one chord per press, with
+/// repeats collapsed (`backspace ×3`) so a long hold is not a wall of text.
+fn describe_run(presses: &[KeyPress]) -> String {
     let mut out: Vec<String> = Vec::new();
     let mut run: Option<(String, usize)> = None;
-    for key in keys {
+    for key in presses.iter().map(KeyPress::describe) {
         match run.take() {
             Some((name, count)) if name == key => run = Some((name, count + 1)),
             Some((name, count)) => {
@@ -196,50 +255,37 @@ fn collapse(name: String, count: usize) -> String {
 }
 
 /// Classify one coalesced key run.
-///
-/// `decoded`, `vks` and `states` are parallel: one entry per key press. A short
-/// `states` slice is treated as `Unknown` for the missing keys — a truncated
-/// sample must not read as a clean run.
-pub fn classify_run(decoded: &[Option<char>], vks: &[u32], states: &[SecureState]) -> TextCapture {
-    if vks.is_empty() {
-        return TextCapture::Keys {
-            chord: String::new(),
-        };
-    }
-    let blocked = states.len() < vks.len()
-        || states.iter().any(|s| s.blocks_transcription())
-        || states.is_empty();
-    if blocked {
-        // `decoded` is dropped here without ever being formatted.
+pub fn classify_run(presses: &[KeyPress]) -> TextCapture {
+    // Enter or Tab says nothing about a secret, and leaving a password field is
+    // a step the reader needs.
+    let only_submits = presses.iter().all(|p| p.submit_key().is_some());
+    if !only_submits && presses.iter().any(|p| p.secure.blocks_transcription()) {
+        // The characters are dropped here without ever being formatted.
         return TextCapture::Sensitive;
     }
-
-    // A command modifier anywhere in the run means the whole run is a shortcut.
-    let printable: Option<String> = if vks.iter().copied().any(is_command_modifier) {
-        None
-    } else {
-        vks.iter()
-            .enumerate()
-            .map(|(i, &vk)| {
-                if modifier_name(vk).is_some() {
-                    // A bare shift while typing is normal and contributes nothing.
-                    return Some(String::new());
-                }
-                match decoded.get(i).copied().flatten() {
-                    Some(c) if !c.is_control() => Some(c.to_string()),
-                    _ => None,
-                }
-            })
-            .collect::<Option<Vec<String>>>()
-            .map(|parts| parts.concat())
-    };
-
-    match printable {
+    match typed_text(presses) {
         Some(value) if !value.trim().is_empty() => TextCapture::Text { value },
         _ => TextCapture::Keys {
-            chord: describe_run(vks, decoded),
+            chord: describe_run(presses),
         },
     }
+}
+
+/// The text a run leaves behind, corrections applied. `None` when any press is
+/// not typing: half a transcription would be worse than a description.
+fn typed_text(presses: &[KeyPress]) -> Option<String> {
+    let mut value = String::new();
+    for press in presses {
+        if press.is_modifier_key() {
+            continue;
+        }
+        if press.is_backspace() {
+            value.pop();
+        } else {
+            value.push(press.typed_char()?);
+        }
+    }
+    Some(value)
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -406,81 +452,123 @@ mod platform {
 mod tests {
     use super::*;
 
-    fn plain(n: usize) -> Vec<SecureState> {
-        vec![SecureState::Plain; n]
+    const NONE: InputModifiers = InputModifiers {
+        shift: false,
+        ctrl: false,
+        alt: false,
+        meta: false,
+    };
+    const CTRL: InputModifiers = InputModifiers { ctrl: true, ..NONE };
+    const ALT: InputModifiers = InputModifiers { alt: true, ..NONE };
+    const META: InputModifiers = InputModifiers { meta: true, ..NONE };
+    const SHIFT: InputModifiers = InputModifiers {
+        shift: true,
+        ..NONE
+    };
+
+    fn press(vk: u32, text: Option<char>, modifiers: InputModifiers) -> KeyPress {
+        KeyPress {
+            vk,
+            text,
+            modifiers,
+            secure: SecureState::Plain,
+        }
+    }
+
+    fn typed(text: &str) -> Vec<KeyPress> {
+        text.chars()
+            .map(|c| press(c.to_ascii_uppercase() as u32, Some(c), NONE))
+            .collect()
+    }
+
+    fn with_state(mut presses: Vec<KeyPress>, at: usize, secure: SecureState) -> Vec<KeyPress> {
+        presses[at].secure = secure;
+        presses
+    }
+
+    fn text(value: &str) -> TextCapture {
+        TextCapture::Text {
+            value: value.into(),
+        }
+    }
+
+    fn keys(chord: &str) -> TextCapture {
+        TextCapture::Keys {
+            chord: chord.into(),
+        }
     }
 
     #[test]
     fn printable_run_becomes_text() {
-        let vks = vec![0x48, 0x49];
-        let decoded = vec![Some('h'), Some('i')];
-        assert_eq!(
-            classify_run(&decoded, &vks, &plain(2)),
-            TextCapture::Text { value: "hi".into() }
-        );
+        assert_eq!(classify_run(&typed("hi")), text("hi"));
     }
 
     #[test]
     fn layout_decoded_unicode_survives() {
         // A German layout produces 'ü' from a key whose VK says something else.
-        let vks = vec![0xBA];
-        let decoded = vec![Some('ü')];
-        assert_eq!(
-            classify_run(&decoded, &vks, &plain(1)),
-            TextCapture::Text { value: "ü".into() }
-        );
+        assert_eq!(classify_run(&[press(0xBA, Some('ü'), NONE)]), text("ü"));
     }
 
     #[test]
     fn shift_is_transparent_inside_a_printable_run() {
-        let vks = vec![VK_SHIFT, 0x41];
-        let decoded = vec![None, Some('A')];
         assert_eq!(
-            classify_run(&decoded, &vks, &plain(2)),
-            TextCapture::Text { value: "A".into() },
+            classify_run(&[press(VK_SHIFT, None, NONE), press(0x41, Some('A'), SHIFT)]),
+            text("A"),
             "a modifier held to produce a capital must not demote the run"
         );
     }
 
     #[test]
+    fn backspace_corrects_the_text_instead_of_demoting_it() {
+        let mut run = typed("invoicd");
+        run.push(press(VK_BACK, Some('\u{8}'), NONE));
+        run.extend(typed("e"));
+        assert_eq!(classify_run(&run), text("invoice"));
+
+        // macOS reports the character with no virtual key.
+        let mut run = typed("ab");
+        run.push(press(0, Some('\u{8}'), NONE));
+        assert_eq!(classify_run(&run), text("a"));
+    }
+
+    #[test]
     fn any_secure_sample_poisons_the_whole_run() {
-        let vks = vec![0x48, 0x49, 0x4A];
-        let decoded = vec![Some('h'), Some('i'), Some('j')];
         // Focus moved into a password field partway through.
-        let states = vec![SecureState::Plain, SecureState::Secure, SecureState::Plain];
-        assert_eq!(
-            classify_run(&decoded, &vks, &states),
-            TextCapture::Sensitive
-        );
+        let run = with_state(typed("hij"), 1, SecureState::Secure);
+        assert_eq!(classify_run(&run), TextCapture::Sensitive);
+    }
+
+    #[test]
+    fn a_secret_that_was_corrected_away_is_still_secret() {
+        let mut run = with_state(typed("x"), 0, SecureState::Secure);
+        run.push(press(VK_BACK, None, NONE));
+        run.extend(typed("ok"));
+        assert_eq!(classify_run(&run), TextCapture::Sensitive);
     }
 
     #[test]
     fn unknown_state_is_treated_as_secure() {
-        let vks = vec![0x48];
-        let decoded = vec![Some('h')];
+        let run = with_state(typed("h"), 0, SecureState::Unknown);
         assert_eq!(
-            classify_run(&decoded, &vks, &[SecureState::Unknown]),
+            classify_run(&run),
             TextCapture::Sensitive,
             "a focus query we could not answer must fail closed"
         );
     }
 
     #[test]
-    fn missing_state_samples_fail_closed() {
-        let vks = vec![0x48, 0x49];
-        let decoded = vec![Some('h'), Some('i')];
-        assert_eq!(
-            classify_run(&decoded, &vks, &[SecureState::Plain]),
-            TextCapture::Sensitive,
-            "fewer samples than keys means part of the run was unclassified"
-        );
-        assert_eq!(classify_run(&decoded, &vks, &[]), TextCapture::Sensitive);
-    }
-
-    #[test]
     fn sensitive_capture_carries_no_length() {
-        let short = classify_run(&[Some('a')], &[0x41], &[SecureState::Secure]);
-        let long = classify_run(&[Some('a'); 40], &[0x41; 40], &[SecureState::Secure; 40]);
+        let secure = |n: usize| -> Vec<KeyPress> {
+            typed(&"a".repeat(n))
+                .into_iter()
+                .map(|p| KeyPress {
+                    secure: SecureState::Secure,
+                    ..p
+                })
+                .collect()
+        };
+        let short = classify_run(&secure(1));
+        let long = classify_run(&secure(40));
         assert_eq!(
             short, long,
             "a 1-key and a 40-key secure run are indistinguishable"
@@ -493,127 +581,153 @@ mod tests {
 
     #[test]
     fn non_printable_run_becomes_keys_not_text() {
-        let vks = vec![VK_BACK, VK_BACK, VK_BACK];
-        let decoded = vec![None, None, None];
+        let back = press(VK_BACK, None, NONE);
         assert_eq!(
-            classify_run(&decoded, &vks, &plain(3)),
-            TextCapture::Keys {
-                chord: "backspace \u{00d7}3".into()
-            }
+            classify_run(&[back, back, back]),
+            keys("backspace \u{00d7}3")
         );
     }
 
     #[test]
-    fn shortcut_run_renders_as_a_chord() {
-        let vks = vec![VK_CONTROL, 0x43];
-        let decoded = vec![None, Some('c')];
+    fn held_modifiers_render_as_a_chord() {
+        // macOS sends one press with the modifier attached and no press for the
+        // modifier itself.
         assert_eq!(
-            classify_run(&decoded, &vks, &plain(2)),
-            TextCapture::Keys {
-                chord: "ctrl+c".into()
-            }
+            classify_run(&[press(0x43, Some('c'), META)]),
+            keys("meta+c")
+        );
+        assert_eq!(
+            classify_run(&[press(0x43, Some('c'), CTRL)]),
+            keys("ctrl+c")
         );
     }
 
     #[test]
-    fn chord_modifiers_are_canonically_ordered_and_deduped() {
-        let vks = vec![VK_RSHIFT, VK_LCONTROL, VK_MENU, VK_LSHIFT, 0x53];
-        let decoded = vec![None, None, None, None, Some('s')];
+    fn a_repeated_shortcut_keeps_its_count() {
+        let undo = press(0x5A, Some('z'), CTRL);
+        assert_eq!(classify_run(&[undo, undo]), keys("ctrl+z \u{00d7}2"));
+    }
+
+    #[test]
+    fn chord_modifiers_are_canonically_ordered() {
+        let held = InputModifiers {
+            shift: true,
+            ctrl: true,
+            alt: true,
+            meta: true,
+        };
         assert_eq!(
-            classify_run(&decoded, &vks, &plain(5)),
-            TextCapture::Keys {
-                chord: "ctrl+alt+shift+s".into()
-            }
+            classify_run(&[press(0x53, None, held)]),
+            keys("ctrl+alt+shift+meta+s")
         );
+    }
+
+    #[test]
+    fn a_modifier_pressed_alone_names_itself() {
+        assert_eq!(classify_run(&[press(VK_LWIN, None, META)]), keys("meta"));
+    }
+
+    #[test]
+    fn alt_types_a_character_only_where_the_platform_composes_with_it() {
+        // macOS: Option+e types; Ctrl+Option never does.
+        assert!(!modifiers_command(ALT, true, true));
+        assert!(modifiers_command(ALT, false, true));
+        let alt_gr = InputModifiers {
+            ctrl: true,
+            alt: true,
+            ..NONE
+        };
+        assert!(modifiers_command(alt_gr, true, true));
+        // Windows: Alt+f opens a menu; AltGr arrives as Ctrl+Alt and types.
+        assert!(modifiers_command(ALT, true, false));
+        assert!(!modifiers_command(alt_gr, true, false));
+        assert!(modifiers_command(alt_gr, false, false));
     }
 
     #[test]
     fn arrow_navigation_reads_as_named_keys() {
-        let vks = vec![VK_DOWN, VK_DOWN, VK_RIGHT];
-        let decoded = vec![None, None, None];
+        let down = press(VK_DOWN, None, NONE);
         assert_eq!(
-            classify_run(&decoded, &vks, &plain(3)),
-            TextCapture::Keys {
-                chord: "down \u{00d7}2 right".into()
-            }
+            classify_run(&[down, down, press(VK_RIGHT, None, NONE)]),
+            keys("down \u{00d7}2 right")
         );
     }
 
     #[test]
     fn unnamed_key_is_reported_not_dropped() {
-        let vks = vec![0xF1];
-        let decoded = vec![None];
         assert_eq!(
-            classify_run(&decoded, &vks, &plain(1)),
-            TextCapture::Keys {
-                chord: "key<0xF1>".into()
-            },
+            classify_run(&[press(0xF1, None, NONE)]),
+            keys("key<0xF1>"),
             "a dropped key would make the chord a lie about what was pressed"
         );
     }
 
     #[test]
     fn control_characters_never_become_text() {
-        let vks = vec![VK_RETURN];
-        let decoded = vec![Some('\r')];
         assert_eq!(
-            classify_run(&decoded, &vks, &plain(1)),
-            TextCapture::Keys {
-                chord: "enter".into()
-            }
+            classify_run(&[press(VK_RETURN, Some('\r'), SHIFT)]),
+            keys("shift+enter")
+        );
+        assert_eq!(
+            classify_run(&[press(0, Some('\u{7f}'), NONE)]),
+            keys("delete")
         );
     }
 
     #[test]
     fn whitespace_only_run_is_not_text() {
-        let vks = vec![VK_SPACE, VK_SPACE];
-        let decoded = vec![Some(' '), Some(' ')];
+        let space = press(VK_SPACE, Some(' '), NONE);
         assert_eq!(
-            classify_run(&decoded, &vks, &plain(2)),
-            TextCapture::Keys {
-                chord: "space \u{00d7}2".into()
-            },
+            classify_run(&[space, space]),
+            keys("space \u{00d7}2"),
             "two spaces are a gesture, not typed content"
         );
     }
 
     #[test]
     fn empty_run_is_an_empty_chord() {
-        assert_eq!(
-            classify_run(&[], &[], &[]),
-            TextCapture::Keys {
-                chord: String::new()
-            }
-        );
+        assert_eq!(classify_run(&[]), keys(""));
     }
 
     #[test]
     fn partially_decoded_run_falls_back_to_keys() {
         // One key decoded, one didn't — transcribing half a run would be worse
         // than describing it.
-        let vks = vec![0x48, 0xF2];
-        let decoded = vec![Some('h'), None];
-        assert!(matches!(
-            classify_run(&decoded, &vks, &plain(2)),
-            TextCapture::Keys { .. }
-        ));
+        let mut run = typed("h");
+        run.push(press(0xF2, None, NONE));
+        assert!(matches!(classify_run(&run), TextCapture::Keys { .. }));
     }
 
     #[test]
-    fn a_command_modifier_demotes_an_otherwise_printable_run() {
-        // The decoded char for `ctrl+c` is still 'c'; without the command-modifier
-        // rule the run would be transcribed as the user having typed the letter.
-        for modifier in [VK_CONTROL, VK_MENU, VK_LWIN] {
-            let vks = vec![modifier, 0x43];
-            let decoded = vec![None, Some('c')];
-            assert!(
-                matches!(
-                    classify_run(&decoded, &vks, &plain(2)),
-                    TextCapture::Keys { .. }
-                ),
-                "modifier 0x{modifier:02X} must produce a chord, not text"
-            );
-        }
+    fn submit_keys_are_plain_enter_and_tab() {
+        assert_eq!(
+            press(VK_RETURN, Some('\r'), NONE).submit_key(),
+            Some(SubmitKey::Enter)
+        );
+        assert_eq!(press(VK_TAB, None, NONE).submit_key(), Some(SubmitKey::Tab));
+        // Shift+Enter is a line break, Alt+Tab switches applications.
+        assert_eq!(press(VK_RETURN, None, SHIFT).submit_key(), None);
+        assert_eq!(press(VK_TAB, None, ALT).submit_key(), None);
+        assert_eq!(press(0x41, Some('a'), NONE).submit_key(), None);
+    }
+
+    #[test]
+    fn a_submit_key_on_its_own_is_named_even_in_a_secure_field() {
+        let tab = KeyPress {
+            secure: SecureState::Secure,
+            ..press(VK_TAB, None, NONE)
+        };
+        assert_eq!(classify_run(&[tab]), keys("tab"));
+        assert_eq!(
+            classify_run(&[
+                KeyPress {
+                    secure: SecureState::Secure,
+                    ..press(0x41, Some('a'), NONE)
+                },
+                tab
+            ]),
+            TextCapture::Sensitive
+        );
     }
 
     #[test]

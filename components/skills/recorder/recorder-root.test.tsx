@@ -6,6 +6,7 @@ jest.mock("next-intl", () => ({
   useTranslations: () => (key: string, vars?: Record<string, unknown>) =>
     vars && Object.keys(vars).length > 0 ? `${key}:${JSON.stringify(vars)}` : key,
   useLocale: () => "en",
+  useFormatter: () => ({ dateTime: (value: Date) => value.toISOString() }),
 }))
 
 // jsdom has no layout, so the real virtualizer renders zero rows.
@@ -28,44 +29,55 @@ jest.mock("@tanstack/react-virtual", () => ({
 const isTauri = jest.fn(() => true)
 jest.mock("@/lib/tauri", () => ({ isTauri: () => isTauri() }))
 
+const stopSaving = jest.fn()
 const controller = {
-  recoverOnStartup: jest.fn(async () => undefined),
+  recoverOnStartup: jest.fn(async () => 0),
+  keepReviewSaved: jest.fn(() => stopSaving),
+  closeRecorder: jest.fn(async (_options?: { losingChanges?: boolean }) => true),
   runPreflight: jest.fn(async () => true),
   startRecording: jest.fn(async () => true),
   stopRecording: jest.fn(async () => undefined),
-  pauseRecording: jest.fn(async () => undefined),
-  resumeRecording: jest.fn(async () => undefined),
-  undoLastStep: jest.fn(async () => undefined),
-  saveSkill: jest.fn(async () => "skill-1"),
-  startControlledTrial: jest.fn(async () => "session-1"),
-  confirmTrialAndEnable: jest.fn(async () => undefined),
+  pauseRecording: jest.fn(async () => true),
+  resumeRecording: jest.fn(async () => true),
+  undoLastStep: jest.fn(async () => true),
+  prepareGeneration: jest.fn(),
   generate: jest.fn(async () => true),
   adoptManualDraft: jest.fn(),
+  saveSkill: jest.fn(async () => ({ skillId: "skill-1", skippedScreenshots: 0 })),
+  startControlledTrial: jest.fn(async () => "session-1"),
+  confirmTrialAndEnable: jest.fn(async () => undefined),
+  listUnfinishedRecordings: jest.fn(async () => []),
+  openRecording: jest.fn(async () => true),
+  discardRecording: jest.fn(async (_id: string) => undefined),
   loadAssetBytes: jest.fn(async () => null),
-  buildEnvelope: jest.fn(async () => ({
-    systemPrompt: "SYSTEM",
-    userPrompt: "USER",
-    redacted: false,
-    truncatedSteps: 0,
-    describedSteps: 1,
-  })),
 }
-jest.mock("@/lib/skills/recording/controller", () => ({
-  recoverOnStartup: () => controller.recoverOnStartup(),
-  runPreflight: () => controller.runPreflight(),
-  startRecording: (...a: unknown[]) => controller.startRecording(...(a as [])),
-  stopRecording: () => controller.stopRecording(),
-  pauseRecording: () => controller.pauseRecording(),
-  resumeRecording: () => controller.resumeRecording(),
-  undoLastStep: () => controller.undoLastStep(),
-  saveSkill: (...a: unknown[]) => controller.saveSkill(...(a as [])),
-  startControlledTrial: (...a: unknown[]) => controller.startControlledTrial(...(a as [])),
-  confirmTrialAndEnable: (...a: unknown[]) => controller.confirmTrialAndEnable(...(a as [])),
-  generate: (...a: unknown[]) => controller.generate(...(a as [])),
-  adoptManualDraft: (...a: unknown[]) => controller.adoptManualDraft(...(a as [])),
-  loadAssetBytes: (...a: unknown[]) => controller.loadAssetBytes(...(a as [])),
-  buildEnvelope: (...a: unknown[]) => controller.buildEnvelope(...(a as [])),
-}))
+jest.mock("@/lib/skills/recording/controller", () => {
+  const forward =
+    (name: keyof typeof controller) =>
+    (...args: unknown[]) =>
+      (controller[name] as (...args: unknown[]) => unknown)(...args)
+  return {
+    recoverOnStartup: forward("recoverOnStartup"),
+    keepReviewSaved: forward("keepReviewSaved"),
+    closeRecorder: forward("closeRecorder"),
+    runPreflight: forward("runPreflight"),
+    startRecording: forward("startRecording"),
+    stopRecording: forward("stopRecording"),
+    pauseRecording: forward("pauseRecording"),
+    resumeRecording: forward("resumeRecording"),
+    undoLastStep: forward("undoLastStep"),
+    prepareGeneration: forward("prepareGeneration"),
+    generate: forward("generate"),
+    adoptManualDraft: forward("adoptManualDraft"),
+    saveSkill: forward("saveSkill"),
+    startControlledTrial: forward("startControlledTrial"),
+    confirmTrialAndEnable: forward("confirmTrialAndEnable"),
+    listUnfinishedRecordings: forward("listUnfinishedRecordings"),
+    openRecording: forward("openRecording"),
+    discardRecording: forward("discardRecording"),
+    loadAssetBytes: forward("loadAssetBytes"),
+  }
+})
 
 const listCaptureTargets = jest.fn(async () => [
   {
@@ -79,11 +91,6 @@ const listCaptureTargets = jest.fn(async () => [
 ])
 jest.mock("@/lib/skills/recording/recorder-client", () => ({
   recordListCaptureTargets: () => listCaptureTargets(),
-}))
-
-jest.mock("@/lib/skills/recording/tool-catalog", () => ({
-  ...jest.requireActual("@/lib/skills/recording/tool-catalog"),
-  collectRegisteredToolNames: async () => ["Read"],
 }))
 
 const registeredShortcuts: { id: string; enabled: boolean; handler: (e: KeyboardEvent) => void }[] =
@@ -116,87 +123,68 @@ jest.mock("@/stores/settings/settings-store", () => ({
     selector({ settings: appSettings.current }),
 }))
 
-jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }))
+jest.mock("sonner", () => ({
+  toast: { success: jest.fn(), error: jest.fn(), warning: jest.fn(), info: jest.fn() },
+}))
+import { toast } from "sonner"
 
-import { act, render, screen, waitFor } from "@testing-library/react"
+import { act, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
 import {
   __resetRecorderAvailabilityForTesting,
   setRecorderAvailability,
 } from "@/lib/skills/recording/recorder-availability"
+import { decideVariable } from "@/lib/skills/recording/input-variables"
 import { useRecorderStore } from "@/stores/skills/recorder-store"
-import type { RecordedStep } from "@/lib/skills/recording/types"
+import {
+  draftOf,
+  preflightReport,
+  reachDraft,
+  reachRecording,
+  reachReview,
+  RECORDING,
+  step,
+} from "@/lib/skills/recording/test-support"
+import type { InterruptReason, RecordedStep } from "@/lib/skills/recording/types"
 
 import { SkillRecorderRoot } from "./recorder-root"
 
-const RECORDING = "0191b0e2-1c3a-7a11-9c1a-4d2f6b8c9e01"
+const DRAFT = draftOf({ name: "Monthly export" })
 
 function store() {
   return useRecorderStore.getState()
 }
 
-function step(seq: number): RecordedStep {
-  return { seq, tsMs: seq, kind: "click", element: { name: "Export" } }
+/** Look at a stage the way the header does. */
+function show(stage: "review" | "generate" | "save") {
+  expect(store().dispatch({ type: "SHOW_STAGE", stage })).toBe(true)
 }
 
-function live() {
-  store().dispatch({ type: "OPEN", source: "toolbar" })
-  store().dispatch({ type: "PREFLIGHT_START" })
-  store().dispatch({ type: "PREFLIGHT_OK" })
+function reachGenerate(steps: RecordedStep[] = [step(1)]) {
+  reachReview(steps)
+  show("generate")
+}
+
+function reachSave() {
+  reachDraft([step(1)], DRAFT)
+  show("save")
+}
+
+function interrupted(reason: InterruptReason, steps: RecordedStep[] = [step(1)]) {
+  reachRecording()
   store().dispatch({
-    type: "NATIVE_STARTED",
+    type: "INTERRUPT",
     recordingId: RECORDING,
-    startedAt: Date.now(),
-    scope: { kind: "desktop" },
-    limits: { maxDurationMs: 1, maxSteps: 1, maxBundleBytes: 1, maxGlobalBytes: 1 },
+    reason,
+    capture: { steps, monitors: [], ignoredCount: 0, bundleBytes: 0 },
   })
 }
 
-/** Reach review with one captured step. */
-function reachReview() {
-  live()
-  store().setCapturedSteps([step(1)])
-  store().dispatch({ type: "STOP_REQUESTED" })
-  store().dispatch({
-    type: "STOPPED",
-    steps: [step(1)],
-    ignoredCount: 0,
-    bundleId: RECORDING,
-    bundleBytes: 0,
-  })
-}
-
-/** Reach review and switch the visible stage to Generate. */
-function reachGenerate() {
-  act(() => {
-    reachReview()
-    store().setUi({ stageOverride: "generate" })
-  })
-}
-
-function applyDraft() {
-  store().dispatch({ type: "GENERATE_REQUESTED" })
-  store().dispatch({
-    type: "GENERATED",
-    draft: {
-      name: "Monthly export",
-      description: "",
-      content: "## Steps\n1. Go",
-      tags: [],
-      category: "custom",
-      allowedTools: [],
-    },
-    provenance: {
-      provider: "p",
-      model: "m",
-      locale: "en",
-      redacted: false,
-      generatedAt: 1,
-      promptHash: "h",
-    },
-    asCandidate: false,
-  })
+/** What a toast's button would do. */
+function toastAction(from: unknown): { label: string; onClick: () => void } {
+  const [, options] = (from as jest.Mock).mock.calls[0]
+  return options.action
 }
 
 /** The last ResizeObserver the Sheet installed, so its callback can be fired. */
@@ -219,6 +207,20 @@ beforeEach(() => {
   isTauri.mockReturnValue(true)
   __resetRecorderAvailabilityForTesting()
   useRecorderStore.getState().reset()
+  controller.prepareGeneration.mockImplementation(async () => ({
+    recordingId: store().recordingId,
+    revision: store().revision,
+    stepSeqs: [1],
+    locale: "en",
+    toolCatalog: [],
+    envelope: {
+      systemPrompt: "SYSTEM",
+      userPrompt: "USER",
+      redacted: false,
+      truncatedSteps: 0,
+      describedSteps: 1,
+    },
+  }))
 })
 
 describe("mounting", () => {
@@ -236,6 +238,32 @@ describe("mounting", () => {
     isTauri.mockReturnValue(false)
     render(<SkillRecorderRoot />)
     expect(controller.recoverOnStartup).not.toHaveBeenCalled()
+  })
+
+  it("says that a recording was cut off, and leaves the rest to the user", async () => {
+    controller.recoverOnStartup.mockResolvedValueOnce(2)
+    render(<SkillRecorderRoot />)
+    await waitFor(() =>
+      expect(toast.info).toHaveBeenCalledWith('recovery.cutOff:{"count":2}', expect.anything())
+    )
+    expect(store()).toMatchObject({ sheetOpen: false, phase: "idle" })
+
+    act(() => toastAction(toast.info).onClick())
+    expect(store()).toMatchObject({ sheetOpen: true, phase: "setup" })
+  })
+
+  it("says nothing when nothing was cut off", async () => {
+    render(<SkillRecorderRoot />)
+    await act(async () => {})
+    expect(toast.info).not.toHaveBeenCalled()
+  })
+
+  it("keeps the review saved for as long as it is there", () => {
+    const { unmount } = render(<SkillRecorderRoot />)
+    expect(controller.keepReviewSaved).toHaveBeenCalledTimes(1)
+    expect(stopSaving).not.toHaveBeenCalled()
+    unmount()
+    expect(stopSaving).toHaveBeenCalledTimes(1)
   })
 
   it("stays mounted for a session opened while the plugin is unavailable", () => {
@@ -334,41 +362,46 @@ describe("the Sheet", () => {
     expect(controller.startRecording).not.toHaveBeenCalled()
   })
 
-  it("dismissing mid-capture hides the panel and never stops the recording", async () => {
-    live()
+  it("puts the panel away without stopping anything", async () => {
+    reachRecording()
     render(<SkillRecorderRoot />)
     await userEvent.click(await screen.findByRole("button", { name: "close" }))
-
-    expect(store().sheetOpen).toBe(false)
-    expect(store().phase).toBe("recording")
+    expect(controller.closeRecorder).toHaveBeenCalledTimes(1)
     expect(controller.stopRecording).not.toHaveBeenCalled()
+    expect(toast.error).not.toHaveBeenCalled()
   })
 
-  it("dismissing outside a capture tears the session down", async () => {
-    act(() => {
-      store().dispatch({ type: "OPEN", source: "toolbar" })
-    })
+  it("does not drop changes it could not save, unless told to", async () => {
+    reachReview()
+    controller.closeRecorder.mockResolvedValueOnce(false)
     render(<SkillRecorderRoot />)
     await userEvent.click(await screen.findByRole("button", { name: "close" }))
-    expect(store().phase).toBe("idle")
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith("unsaved.title", expect.anything())
+    )
+    expect(controller.closeRecorder).toHaveBeenLastCalledWith(undefined)
+
+    const { label, onClick } = toastAction(toast.error)
+    expect(label).toBe("unsaved.closeAnyway")
+    await act(async () => onClick())
+    expect(controller.closeRecorder).toHaveBeenLastCalledWith({ losingChanges: true })
   })
 
   it("wires the recording controls to the controller", async () => {
-    live()
+    reachRecording()
     render(<SkillRecorderRoot />)
     await userEvent.click(await screen.findByRole("button", { name: /recording\.pause/ }))
     expect(controller.pauseRecording).toHaveBeenCalled()
 
     await userEvent.click(screen.getByRole("button", { name: /recording\.finish/ }))
     expect(controller.stopRecording).toHaveBeenCalled()
+    expect(toast.error).not.toHaveBeenCalled()
   })
 
   it("wires resume, undo and hide while paused", async () => {
-    live()
-    act(() => {
-      store().appendStep(step(1))
-      store().dispatch({ type: "PAUSE" })
-    })
+    reachRecording()
+    store().dispatch({ type: "STEP", recordingId: RECORDING, step: step(1) })
+    store().dispatch({ type: "PAUSE", recordingId: RECORDING })
     render(<SkillRecorderRoot />)
 
     await userEvent.click(await screen.findByRole("button", { name: /recording\.resume/ }))
@@ -382,30 +415,22 @@ describe("the Sheet", () => {
     expect(store().phase).toBe("paused")
   })
 
+  it("says so when a control did nothing", async () => {
+    controller.pauseRecording.mockResolvedValueOnce(false)
+    reachRecording()
+    render(<SkillRecorderRoot />)
+    await userEvent.click(await screen.findByRole("button", { name: /recording\.pause/ }))
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("recording.controlFailed"))
+  })
+
   it("retries a blocked preflight without leaving the setup stage", async () => {
-    act(() => {
-      store().dispatch({ type: "OPEN", source: "toolbar" })
-      store().setPreflight({
-        ready: false,
-        blockers: ["screenRecordingMissing"],
-        platform: "macos",
-        platformSupported: true,
-        pluginInstalled: true,
-        pluginEnabled: true,
-        granted: [],
-        missingGrants: [],
-        automationEnabled: true,
-        killSwitchEngaged: false,
-        alreadyRecording: false,
-        accessibility: "ok",
-        inputMonitoring: "ok",
-        screenRecording: "missing",
-        uiAutomation: "notApplicable",
-        ocrBackends: [],
-        ocrAvailable: false,
-        storage: { usedBytes: 0, globalLimitBytes: 1, bundleLimitBytes: 1 },
-        openBundles: 0,
-      })
+    store().dispatch({ type: "OPEN", source: "toolbar" })
+    store().dispatch({ type: "PREFLIGHT_START" })
+    store().dispatch({
+      type: "PREFLIGHT_FAIL",
+      recordingId: null,
+      report: preflightReport({ ready: false, blockers: ["screenRecordingMissing"] }),
+      error: { code: "screenRecordingMissing" },
     })
     render(<SkillRecorderRoot />)
     await userEvent.click(await screen.findByRole("button", { name: "preflight.retry" }))
@@ -416,27 +441,17 @@ describe("the Sheet", () => {
     expect(controller.startRecording).not.toHaveBeenCalled()
   })
 
-  it("discards an interrupted session when the user chooses to", async () => {
-    live()
-    act(() => store().dispatch({ type: "INTERRUPT", reason: "permissionLost" }))
+  it("still starts after a check that passed", async () => {
+    store().dispatch({ type: "OPEN", source: "toolbar" })
+    store().dispatch({ type: "PREFLIGHT_START" })
+    store().dispatch({ type: "PREFLIGHT_OK", recordingId: null, report: preflightReport() })
     render(<SkillRecorderRoot />)
-    await userEvent.click(await screen.findByRole("button", { name: "discard" }))
-    expect(store().phase).toBe("idle")
+    await userEvent.click(await screen.findByRole("button", { name: "setup.start" }))
+    expect(controller.startRecording).toHaveBeenCalledWith({ kind: "desktop" })
   })
 
   it("moves on from review to generate without changing the phase", async () => {
-    live()
-    act(() => {
-      store().setCapturedSteps([step(1)])
-      store().dispatch({ type: "STOP_REQUESTED" })
-      store().dispatch({
-        type: "STOPPED",
-        steps: [step(1)],
-        ignoredCount: 0,
-        bundleId: RECORDING,
-        bundleBytes: 0,
-      })
-    })
+    reachReview()
     render(<SkillRecorderRoot />)
     await userEvent.click(await screen.findByRole("button", { name: "review.continue" }))
 
@@ -446,11 +461,17 @@ describe("the Sheet", () => {
     expect(store().phase).toBe("review")
   })
 
+  it("says how much is in the way instead of a Continue that does nothing", async () => {
+    reachReview([step(1, { element: undefined }), step(2, { element: undefined })])
+    render(<SkillRecorderRoot />)
+    expect(await screen.findByRole("button", { name: "review.continue" })).toBeDisabled()
+    expect(screen.getByText('review.blocked:{"count":2}')).toBeInTheDocument()
+  })
+
   it("measures its own container, so the review split follows the Sheet not the window", async () => {
     // `clamp(420px, 64vw, 960px)` means a wide window can still hold a narrow
     // Sheet; a viewport check would put the split where it does not fit.
-    reachGenerate()
-    act(() => store().setUi({ stageOverride: "review" }))
+    reachReview()
     render(<SkillRecorderRoot />)
     await screen.findByRole("listbox")
 
@@ -462,22 +483,65 @@ describe("the Sheet", () => {
     )
   })
 
-  it("steps back to a completed stage from the header", async () => {
-    reachReview()
+  it("goes back to the review from the header, and forward again to the draft", async () => {
+    reachDraft([step(1)], DRAFT)
     render(<SkillRecorderRoot />)
-    await userEvent.click(await screen.findByRole("button", { name: /stages\.setup/ }))
-    expect(store().stageOverride).toBe("setup")
+    await userEvent.click(await screen.findByRole("button", { name: /stages\.review/ }))
+    expect(screen.getByRole("listbox")).toBeInTheDocument()
+    await userEvent.click(screen.getByRole("button", { name: /stages\.generate/ }))
+    expect(screen.getByLabelText("draft.name")).toHaveValue("Monthly export")
+  })
+})
+
+describe("an interrupt", () => {
+  beforeEach(() => {
+    setRecorderAvailability({ available: true, pluginId: "p" })
   })
 
-  it("surfaces an interrupt with its recovery actions", async () => {
-    live()
-    act(() => store().dispatch({ type: "INTERRUPT", reason: "limitReached" }))
+  // The banner reads from the `skills.recorder.interrupt` namespace, so its
+  // keys arrive bare: `reason.limitReached`, `review`, `discard`.
+  it("opens what was captured, whatever the reason was", async () => {
+    interrupted("killSwitch")
     render(<SkillRecorderRoot />)
-    // The banner reads from the `skills.recorder.interrupt` namespace, so its
-    // keys arrive bare: `reason.limitReached`, `retry`, `discard`.
-    expect(await screen.findByText("reason.limitReached")).toBeInTheDocument()
-    await userEvent.click(screen.getByRole("button", { name: "retry" }))
-    expect(store().interrupt).toBeNull()
+    expect(await screen.findByText("reason.killSwitch")).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: /recording\.finish/ })).not.toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole("button", { name: "review" }))
+    expect(store().phase).toBe("review")
+    expect(screen.getByRole("listbox")).toBeInTheDocument()
+    expect(screen.queryByText("reason.killSwitch")).not.toBeInTheDocument()
+  })
+
+  it("deletes the recording only once the user agreed", async () => {
+    interrupted("permissionLost")
+    render(<SkillRecorderRoot />)
+    await userEvent.click(await screen.findByRole("button", { name: "discard" }))
+    const question = await screen.findByRole("alertdialog", { name: "recovery.confirmTitle" })
+    expect(controller.discardRecording).not.toHaveBeenCalled()
+
+    await userEvent.click(within(question).getByRole("button", { name: "recovery.discard" }))
+    await waitFor(() => expect(controller.discardRecording).toHaveBeenCalledWith(RECORDING))
+  })
+
+  it("does not say it is gone when it is not", async () => {
+    controller.discardRecording.mockRejectedValueOnce(new Error("busy"))
+    interrupted("permissionLost")
+    render(<SkillRecorderRoot />)
+    await userEvent.click(await screen.findByRole("button", { name: "discard" }))
+    const question = await screen.findByRole("alertdialog")
+    await userEvent.click(within(question).getByRole("button", { name: "recovery.discard" }))
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("recovery.deleteFailed"))
+  })
+
+  it("starts over from an empty one, without leaving it behind", async () => {
+    controller.discardRecording.mockImplementationOnce(async () => {
+      store().dispatch({ type: "CLOSE" })
+    })
+    interrupted("scopeLost", [])
+    render(<SkillRecorderRoot />)
+    await userEvent.click(await screen.findByRole("button", { name: "startOver" }))
+    await waitFor(() => expect(store()).toMatchObject({ phase: "setup", sheetOpen: true }))
+    expect(controller.discardRecording).toHaveBeenCalledWith(RECORDING)
   })
 })
 
@@ -486,26 +550,30 @@ describe("generation", () => {
     setRecorderAvailability({ available: true, pluginId: "p" })
   })
 
-  it("generates with the utility client and locale", async () => {
+  it("sends exactly what it showed", async () => {
     reachGenerate()
     render(<SkillRecorderRoot />)
-    await userEvent.click(await screen.findByRole("button", { name: /generate\.run$/ }))
+    const run = await screen.findByRole("button", { name: /generate\.run$/ })
+    await waitFor(() => expect(run).toBeEnabled())
+    await userEvent.click(run)
 
-    expect(controller.generate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        locale: "en",
-        client: utilityClient,
-        asCandidate: false,
-      })
-    )
+    const shown = await controller.prepareGeneration.mock.results[0].value
+    expect(controller.prepareGeneration).toHaveBeenCalledWith("en")
+    expect(controller.generate).toHaveBeenCalledWith(shown, {
+      client: utilityClient,
+      fallbackName: "template.defaultName",
+    })
   })
 
-  it("regenerates as a candidate, never as an overwrite", async () => {
-    reachGenerate()
-    act(() => applyDraft())
+  it("does not go on to save before the tools were agreed to", async () => {
+    reachDraft([step(1)], draftOf({ allowedTools: ["Read"] }))
     render(<SkillRecorderRoot />)
-    await userEvent.click(await screen.findByRole("button", { name: "generate.regenerate" }))
-    expect(controller.generate).toHaveBeenCalledWith(expect.objectContaining({ asCandidate: true }))
+    expect(await screen.findByRole("button", { name: "generate.continue" })).toBeDisabled()
+    expect(screen.getByText("generate.confirmToolsFirst")).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole("button", { name: "generate.tools.confirm" }))
+    await userEvent.click(screen.getByRole("button", { name: "generate.continue" }))
+    expect(screen.getByRole("button", { name: /save\.run/ })).toBeInTheDocument()
   })
 
   it("builds a complete template from the timeline when the user asks for it", async () => {
@@ -524,39 +592,33 @@ describe("generation", () => {
   })
 
   it("describes every step kind the recorder can capture", async () => {
-    act(() => {
-      live()
-      const steps = [
-        step(1),
-        {
-          seq: 2,
-          tsMs: 2,
-          kind: "type" as const,
-          element: { name: "Search" },
-          text: { kind: "text" as const, value: "invoices" },
-        },
-        {
-          seq: 3,
-          tsMs: 3,
-          kind: "type" as const,
-          element: { name: "Password" },
-          text: { kind: "sensitive" as const },
-        },
-        { seq: 4, tsMs: 4, kind: "type" as const, text: { kind: "keys" as const, chord: "cmd+c" } },
-        { seq: 5, tsMs: 5, kind: "scroll" as const, scrollDy: -120 },
-        { seq: 6, tsMs: 6, kind: "scroll" as const, scrollDy: 120 },
-      ]
-      store().setCapturedSteps(steps)
-      store().dispatch({ type: "STOP_REQUESTED" })
+    reachReview([
+      step(1),
+      {
+        seq: 2,
+        tsMs: 2,
+        kind: "type",
+        element: { name: "Search" },
+        text: { kind: "text", value: "invoices" },
+      },
+      {
+        seq: 3,
+        tsMs: 3,
+        kind: "type",
+        element: { name: "Password" },
+        text: { kind: "sensitive" },
+      },
+      { seq: 4, tsMs: 4, kind: "type", text: { kind: "keys", chord: "cmd+c" } },
+      { seq: 5, tsMs: 5, kind: "scroll", scrollDy: -120 },
+      { seq: 6, tsMs: 6, kind: "scroll", scrollDy: 120 },
+    ])
+    for (const variable of store().inputVariables) {
       store().dispatch({
-        type: "STOPPED",
-        steps,
-        ignoredCount: 0,
-        bundleId: RECORDING,
-        bundleBytes: 0,
+        type: "EDIT_STEPS",
+        edits: decideVariable(store().edits, variable, {}),
       })
-      store().setUi({ stageOverride: "generate" })
-    })
+    }
+    show("generate")
     render(<SkillRecorderRoot />)
     await userEvent.click(await screen.findByRole("button", { name: "generate.manualFallback" }))
 
@@ -573,23 +635,17 @@ describe("generation", () => {
   it("writes a template for a desktop-wide recording with no window to name", async () => {
     // The scope summary is empty for `desktop`; the copy has to survive that
     // rather than interpolating "undefined" into the document.
-    act(() => {
-      store().dispatch({ type: "OPEN", source: "toolbar" })
-      store().dispatch({ type: "PREFLIGHT_START" })
-      store().dispatch({ type: "PREFLIGHT_OK" })
-      store().setCapturedSteps([step(1)])
-      store().setUi({ stageOverride: "generate" })
-    })
+    reachGenerate()
     render(<SkillRecorderRoot />)
     await userEvent.click(await screen.findByRole("button", { name: "generate.manualFallback" }))
 
     const { content } = controller.adoptManualDraft.mock.calls[0][0] as { content: string }
-    expect(content).toContain('"scope":""')
+    expect(content).toContain('"scope":"none"')
   })
 
   it("honours a per-recording locale override for the template", async () => {
     reachGenerate()
-    act(() => store().setOptions({ localeOverride: "zh-CN" }))
+    store().setOptions({ localeOverride: "zh-CN" })
     render(<SkillRecorderRoot />)
     await userEvent.click(await screen.findByRole("button", { name: "generate.manualFallback" }))
     expect(controller.adoptManualDraft.mock.calls[0][1]).toBe("zh-CN")
@@ -597,49 +653,56 @@ describe("generation", () => {
 })
 
 describe("saving and the trial", () => {
+  function saved() {
+    reachSave()
+    store().dispatch({ type: "SAVE_REQUESTED" })
+    store().dispatch({ type: "SAVED", recordingId: RECORDING, skillId: "skill-1", draft: DRAFT })
+  }
+
   beforeEach(() => {
     setRecorderAvailability({ available: true, pluginId: "p" })
   })
 
   it("saves the draft", async () => {
-    reachGenerate()
-    act(() => applyDraft())
-    act(() => store().setUi({ stageOverride: "save" }))
+    reachSave()
     render(<SkillRecorderRoot />)
     await userEvent.click(await screen.findByRole("button", { name: /save\.run/ }))
     await waitFor(() => expect(controller.saveSkill).toHaveBeenCalled())
+    expect(toast.success).toHaveBeenCalledWith(expect.stringContaining("Monthly export"))
+  })
+
+  it("warns about omitted screenshots without claiming a full save", async () => {
+    reachSave()
+    controller.saveSkill.mockResolvedValueOnce({ skillId: "skill-1", skippedScreenshots: 2 })
+    render(<SkillRecorderRoot />)
+    await userEvent.click(await screen.findByRole("button", { name: /save\.run/ }))
+    await waitFor(() =>
+      expect(toast.warning).toHaveBeenCalledWith(expect.stringContaining("save.savedWithSkipped"))
+    )
+    expect(toast.warning).toHaveBeenCalledWith(expect.stringContaining('"count":2'))
+    expect(toast.success).not.toHaveBeenCalled()
   })
 
   it("starts the trial and enables only on an explicit confirmation", async () => {
-    reachGenerate()
-    act(() => {
-      applyDraft()
-      store().dispatch({ type: "SAVE_REQUESTED" })
-      store().dispatch({ type: "SAVED", skillId: "skill-1" })
-      store().setUi({ stageOverride: "save" })
-    })
+    saved()
     render(<SkillRecorderRoot />)
 
     await userEvent.click(await screen.findByRole("button", { name: /save\.trial\.start/ }))
     expect(controller.startControlledTrial).toHaveBeenCalledWith("skill-1")
 
-    act(() => store().dispatch({ type: "TRIAL_STARTED", sessionId: "session-1" }))
+    act(() => {
+      store().dispatch({ type: "TRIAL_STARTED", recordingId: RECORDING, sessionId: "session-1" })
+    })
     await userEvent.click(screen.getByRole("button", { name: "save.trial.succeeded" }))
     expect(controller.confirmTrialAndEnable).toHaveBeenCalledWith("skill-1")
   })
 
   it("opens the saved skill in the editor and closes the Sheet behind it", async () => {
-    reachGenerate()
-    act(() => {
-      applyDraft()
-      store().dispatch({ type: "SAVE_REQUESTED" })
-      store().dispatch({ type: "SAVED", skillId: "skill-1" })
-      store().setUi({ stageOverride: "save" })
-    })
+    saved()
     render(<SkillRecorderRoot />)
 
     await userEvent.click(await screen.findByRole("button", { name: "draft.openEditor" }))
     expect(openSkillInEditor).toHaveBeenCalledWith("skill-1", expect.stringContaining("## Steps"))
-    expect(store().phase).toBe("idle")
+    expect(controller.closeRecorder).toHaveBeenCalled()
   })
 })

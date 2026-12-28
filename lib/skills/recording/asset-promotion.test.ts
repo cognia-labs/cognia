@@ -19,6 +19,7 @@ function view(patch: Partial<RecordedStepView> = {}): RecordedStepView {
     verify: null,
     screenshotSelected: true,
     needsIntent: false,
+    input: null,
     ...patch,
   }
 }
@@ -32,6 +33,23 @@ describe("assetFileName", () => {
 })
 
 describe("planPromotion", () => {
+  it("numbers frames the way the draft does, not the way the timeline does now", () => {
+    // The draft says 1. A, 2. B. Since then A was excluded and C was added.
+    const { assets, skipped } = planPromotion(
+      [
+        view({ seq: 1, excluded: true }),
+        view({ seq: 2, captured: { seq: 2, tsMs: 0, kind: "click", assetId: "b" } }),
+        view({ seq: 3, captured: { seq: 3, tsMs: 0, kind: "click", assetId: "c" } }),
+      ],
+      undefined,
+      [1, 2]
+    )
+    expect(assets).toMatchObject([
+      { seq: 2, stepIndex: 1, assetId: "b", path: "assets/recording-step-002.png" },
+    ])
+    expect(skipped).toBe(1)
+  })
+
   it("plans one asset per selected, included step, in timeline order", () => {
     const { assets, skipped } = planPromotion([
       view({ seq: 1, captured: { seq: 1, tsMs: 0, kind: "click", assetId: "a" } }),
@@ -40,12 +58,14 @@ describe("planPromotion", () => {
     expect(assets).toEqual([
       {
         seq: 1,
+        stepIndex: 0,
         assetId: "a",
         name: `${ASSET_PREFIX}-001.png`,
         path: `assets/${ASSET_PREFIX}-001.png`,
       },
       {
         seq: 2,
+        stepIndex: 1,
         assetId: "b",
         name: `${ASSET_PREFIX}-002.png`,
         path: `assets/${ASSET_PREFIX}-002.png`,
@@ -55,7 +75,7 @@ describe("planPromotion", () => {
   })
 
   it("skips excluded steps, and does not consume a filename for them", () => {
-    // The numbering follows the promoted assets, not the original seqs —
+    // The numbering follows the included steps, not the original seqs —
     // otherwise excluding step 1 would leave a gap at `-001`.
     const { assets } = planPromotion([
       view({ seq: 1, excluded: true, captured: { seq: 1, tsMs: 0, kind: "click", assetId: "a" } }),
@@ -64,6 +84,7 @@ describe("planPromotion", () => {
     expect(assets).toEqual([
       {
         seq: 2,
+        stepIndex: 0,
         assetId: "b",
         name: `${ASSET_PREFIX}-001.png`,
         path: `assets/${ASSET_PREFIX}-001.png`,
@@ -98,8 +119,8 @@ describe("planPromotion", () => {
 
 describe("buildResourceDrafts", () => {
   const assets: PromotedAsset[] = [
-    { seq: 1, assetId: "a", name: "n1.png", path: "assets/n1.png" },
-    { seq: 2, assetId: "b", name: "n2.png", path: "assets/n2.png" },
+    { seq: 1, stepIndex: 0, assetId: "a", name: "n1.png", path: "assets/n1.png" },
+    { seq: 2, stepIndex: 1, assetId: "b", name: "n2.png", path: "assets/n2.png" },
   ]
 
   it("pairs each asset with its bytes as a base64 png resource", () => {
@@ -113,6 +134,9 @@ describe("buildResourceDrafts", () => {
     expect(drafts).toEqual([
       {
         kind: "asset",
+        seq: 1,
+        stepIndex: 0,
+        assetId: "a",
         name: "n1.png",
         path: "assets/n1.png",
         content: "AAAA",
@@ -149,8 +173,8 @@ describe("injectImageLinks", () => {
     const out = injectImageLinks(
       body,
       [
-        { seq: 1, assetId: "a", name: "n1.png", path: "assets/n1.png" },
-        { seq: 2, assetId: "b", name: "n2.png", path: "assets/n2.png" },
+        { seq: 1, stepIndex: 0, assetId: "a", name: "n1.png", path: "assets/n1.png" },
+        { seq: 2, stepIndex: 1, assetId: "b", name: "n2.png", path: "assets/n2.png" },
       ],
       alt
     )
@@ -174,9 +198,9 @@ describe("injectImageLinks", () => {
     const out = injectImageLinks(
       body,
       [
-        { seq: 1, assetId: "a", name: "n1.png", path: "assets/n1.png" },
-        { seq: 2, assetId: "b", name: "n2.png", path: "assets/n2.png" },
-        { seq: 3, assetId: "c", name: "n3.png", path: "assets/n3.png" },
+        { seq: 1, stepIndex: 0, assetId: "a", name: "n1.png", path: "assets/n1.png" },
+        { seq: 2, stepIndex: 1, assetId: "b", name: "n2.png", path: "assets/n2.png" },
+        { seq: 3, stepIndex: 2, assetId: "c", name: "n3.png", path: "assets/n3.png" },
       ],
       alt
     )
@@ -186,7 +210,7 @@ describe("injectImageLinks", () => {
   it("leaves steps beyond the planned assets alone", () => {
     const out = injectImageLinks(
       body,
-      [{ seq: 1, assetId: "a", name: "n1.png", path: "assets/n1.png" }],
+      [{ seq: 1, stepIndex: 0, assetId: "a", name: "n1.png", path: "assets/n1.png" }],
       alt
     )
     expect(out).toContain("![Step 1](assets/n1.png)")
@@ -201,7 +225,7 @@ describe("injectImageLinks", () => {
     const nested = "## Steps\n\n  1. Indented"
     const out = injectImageLinks(
       nested,
-      [{ seq: 1, assetId: "a", name: "n.png", path: "assets/n.png" }],
+      [{ seq: 1, stepIndex: 0, assetId: "a", name: "n.png", path: "assets/n.png" }],
       alt
     )
     expect(out).toContain("     ![Step 1](assets/n.png)")
@@ -210,9 +234,96 @@ describe("injectImageLinks", () => {
   it("matches the heading case-insensitively", () => {
     const out = injectImageLinks(
       "## STEPS\n\n1. Go",
-      [{ seq: 1, assetId: "a", name: "n.png", path: "assets/n.png" }],
+      [{ seq: 1, stepIndex: 0, assetId: "a", name: "n.png", path: "assets/n.png" }],
       alt
     )
     expect(out).toContain("![Step 1](assets/n.png)")
   })
+})
+
+describe("matching saved screenshots to the included timeline", () => {
+  it("preserves position through exclusions, manual steps, reordering and missing bytes", () => {
+    const { assets } = planPromotion([
+      view({ seq: 6, excluded: true }),
+      view({ seq: 3, screenshotSelected: false }),
+      view({ seq: -1, manual: true, captured: null }),
+      view({ seq: 5, captured: { seq: 5, tsMs: 0, kind: "click", assetId: "lost" } }),
+      view({ seq: 1, captured: { seq: 1, tsMs: 0, kind: "click", assetId: "ok" } }),
+    ])
+    const saved = buildResourceDrafts(assets, new Map([["ok", "AAAA"]]))
+    const markdown = "## Steps\n1. First\n2. Manual\n3. Missing\n4. Last\n## Verify\n1. Check"
+    const linked = injectImageLinks(markdown, saved, (i) => "Step " + (i + 1))
+    expect(linked).toContain("4. Last\n\n   ![Step 4](assets/recording-step-004.png)")
+    expect(linked.match(/!\[/g)).toHaveLength(1)
+    expect(linked).not.toContain("recording-step-003")
+  })
+
+  it("links the second selected step of a localized manual template", () => {
+    const { assets } = planPromotion([view({ screenshotSelected: false }), view({ seq: 2 })])
+    const body = "## 步骤\n1. Open\n2. Preview\n## 验证\n1. Verify"
+    expect(injectImageLinks(body, assets, (i) => "Step " + (i + 1))).toContain(
+      "1. Open\n2. Preview\n\n   ![Step 2](assets/recording-step-002.png)"
+    )
+  })
+
+  it("does not count nested notes or a separate next steps list as recorded steps", () => {
+    const { assets } = planPromotion([view({ screenshotSelected: false }), view({ seq: 2 })])
+    const body =
+      "## Next Steps\n1. Outside\n## Steps\n1. Open\n   1. Note\n2. Preview\n## Verify\n1. Verify"
+    const linked = injectImageLinks(body, assets, (i) => "Step " + (i + 1))
+    expect(linked).toContain("2. Preview\n\n   ![Step 2](assets/recording-step-002.png)")
+    expect(linked.match(/!\[/g)).toHaveLength(1)
+  })
+})
+
+it("refreshes recorder links when a saved version is duplicated, preserving hand-written images", () => {
+  const { assets } = planPromotion([view({ seq: 1 }), view({ seq: 2 })])
+  const body =
+    "## Steps\n1. Open\n2. Edit\n\n   ![User image](assets/manual.png)\n## Verify\n1. Check"
+  const alt = (i: number) => "Step " + (i + 1)
+  const linked = injectImageLinks(body, assets, alt)
+  expect(injectImageLinks(linked, assets, alt)).toBe(linked)
+  expect(injectImageLinks(linked, assets.slice(1), alt)).toBe(
+    injectImageLinks(body, assets.slice(1), alt)
+  )
+  expect(injectImageLinks(linked, [], alt)).toBe(body)
+})
+
+it.each(["\n", "\r\n"])(
+  "removes old recorder links after heading or list edits using %j",
+  (eol) => {
+    const { assets } = planPromotion([view()])
+    const alt = () => "Step 1"
+    const original = [
+      "## Steps",
+      "1. Open",
+      "   ![Mine](assets/manual.png)",
+      "![User reference](assets/recording-step-copy.png)",
+      "## Verify",
+      "1. Confirm",
+    ].join(eol)
+    const linked = injectImageLinks(original, assets, alt)
+    expect(linked).toContain(
+      ["1. Open", "", "   ![Step 1](assets/recording-step-001.png)", ""].join(eol)
+    )
+    expect(injectImageLinks(linked, assets, alt)).toBe(linked)
+    expect(injectImageLinks(linked, [], alt)).toBe(original)
+    for (const edit of [
+      (s: string) => s.replace("## Steps", "## Procedure"),
+      (s: string) => s.replace("1. Open", "- Open"),
+    ]) {
+      expect(injectImageLinks(edit(linked), [], alt)).toBe(edit(original))
+      expect(injectImageLinks(edit(linked), assets, alt)).toBe(edit(original))
+    }
+  }
+)
+
+it("preserves Markdown examples and never binds a screenshot to a fenced list", () => {
+  const { assets } = planPromotion([view()])
+  const example =
+    "```md\n## Steps\n1. Example\n\n   ![example](assets/recording-step-001.png)\n\n```"
+  const body = example + "\n## Steps\n1. Real"
+  expect(injectImageLinks(body, assets, () => "Real")).toBe(
+    body + "\n\n   ![Real](assets/recording-step-001.png)\n"
+  )
 })

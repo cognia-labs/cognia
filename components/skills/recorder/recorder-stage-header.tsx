@@ -5,8 +5,8 @@
  *
  * Stages are shown as progress, not as navigation: the user cannot jump to
  * "Save" before there is anything to save, and offering it would be a lie about
- * what the flow can do. Completed stages *are* reachable — going back to review
- * after generating is a normal thing to want.
+ * what the flow can do. Going back to review after generating, and forward
+ * again to the draft, are normal things to want.
  */
 
 import { useTranslations } from "next-intl"
@@ -18,14 +18,17 @@ import { STAGES, type RecorderStage } from "@/lib/skills/recording/state-machine
 
 interface Props {
   current: RecorderStage
-  /** Stages the flow has already been through. */
-  reached: readonly RecorderStage[]
-  onSelect?: (stage: RecorderStage) => void
+  /** The stage the recording itself is at, wherever the user is looking. */
+  furthest: RecorderStage
+  /** Stages there is something to see on right now. */
+  selectable: readonly RecorderStage[]
+  onSelect: (stage: RecorderStage) => void
 }
 
-export function RecorderStageHeader({ current, reached, onSelect }: Props) {
+export function RecorderStageHeader({ current, furthest, selectable, onSelect }: Props) {
   const t = useTranslations("skills.recorder")
   const currentIndex = STAGES.indexOf(current)
+  const furthestIndex = STAGES.indexOf(furthest)
 
   return (
     <ol
@@ -37,8 +40,8 @@ export function RecorderStageHeader({ current, reached, onSelect }: Props) {
     >
       {STAGES.map((stage, index) => {
         const isCurrent = stage === current
-        const isDone = reached.includes(stage) && index < currentIndex
-        const canSelect = isDone && Boolean(onSelect)
+        const isDone = !isCurrent && index < furthestIndex
+        const canSelect = !isCurrent && selectable.includes(stage)
         return (
           <li key={stage} className="flex shrink-0 items-center gap-1">
             <Button
@@ -46,13 +49,13 @@ export function RecorderStageHeader({ current, reached, onSelect }: Props) {
               variant="ghost"
               size="xs"
               disabled={!canSelect}
-              onClick={canSelect ? () => onSelect?.(stage) : undefined}
+              onClick={() => onSelect(stage)}
               aria-current={isCurrent ? "step" : undefined}
               className={cn(
                 "h-auto gap-1.5 px-2 py-1 text-xs",
                 isCurrent && "bg-accent text-accent-foreground font-medium",
-                !isCurrent && isDone && "text-muted-foreground hover:bg-accent/50",
-                !isCurrent && !isDone && "text-muted-foreground/50",
+                (isDone || canSelect) && "text-muted-foreground hover:bg-accent/50",
+                !isCurrent && !isDone && !canSelect && "text-muted-foreground/50",
                 canSelect ? "cursor-pointer" : "cursor-default"
               )}
             >

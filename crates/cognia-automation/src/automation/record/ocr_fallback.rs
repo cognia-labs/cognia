@@ -7,18 +7,21 @@
 //!   Windows Media OCR). A cloud OCR provider is never selected automatically —
 //!   sending a screenshot of whatever the user is doing to a remote service is
 //!   not a fallback, it is a different product.
-//! - **A bounded region, never the screen.** [`ocr_region`] returns a small box
-//!   around the interaction, clipped to the recording's scope. Running OCR over
-//!   a full frame would read every unrelated thing that happened to be visible.
+//! - **A bounded region, never the screen.** [`cut_region`] hands the backend a
+//!   small box around the interaction and nothing else of the frame. Running OCR
+//!   over a full frame would read every unrelated thing that happened to be
+//!   visible.
 //!
 //! The trait lives here rather than in `cognia-ocr` so `cognia-automation` gains
 //! no dependency on it — that edge would drag the OCR crate's model-download and
 //! HTTP stack into the automation graph.
 
 use super::journal::SafeElement;
-use crate::automation::types::{Point, Rect};
+use crate::automation::platform::shared::screenshot::crop_encoded;
+use crate::automation::region_pick::geometry::intersect;
+use crate::automation::types::{Point, Rect, Screenshot};
 
-/// Half-width/height of the region examined around an interaction.
+/// The largest region examined around an interaction.
 pub const OCR_BOX_W: i32 = 480;
 pub const OCR_BOX_H: i32 = 160;
 
@@ -51,46 +54,70 @@ pub fn needs_ocr(element: Option<&SafeElement>) -> bool {
     }
 }
 
-/// The region to read, clipped to the scope rect.
+/// The region to read, in desktop units, clipped to what the frame covers.
 ///
-/// Prefers the element's own bounds when it has them; otherwise a fixed box
-/// centred on the interaction point. `None` means there is nothing to aim at,
+/// The control itself when it is small. A large one — a canvas, a whole web page
+/// — is read only near the interaction. `None` means there is nothing to aim at,
 /// in which case OCR is skipped rather than widened to the screen.
 pub fn ocr_region(
     point: Option<Point>,
     element: Option<&SafeElement>,
-    scope: Option<Rect>,
+    covers: Rect,
 ) -> Option<Rect> {
-    let raw = match element.and_then(|e| e.bounds) {
-        Some(bounds) if bounds.width > 0 && bounds.height > 0 => bounds,
+    let bounds = element
+        .and_then(|e| e.bounds)
+        .filter(|b| b.width > 0 && b.height > 0);
+    let region = match bounds {
+        Some(b) if b.width <= OCR_BOX_W && b.height <= OCR_BOX_H => b,
         _ => {
-            let p = point?;
-            Rect {
-                x: p.x - OCR_BOX_W / 2,
-                y: p.y - OCR_BOX_H / 2,
+            let center = point.or_else(|| {
+                bounds.map(|b| Point {
+                    x: b.x + b.width / 2,
+                    y: b.y + b.height / 2,
+                })
+            })?;
+            let near = Rect {
+                x: center.x - OCR_BOX_W / 2,
+                y: center.y - OCR_BOX_H / 2,
                 width: OCR_BOX_W,
                 height: OCR_BOX_H,
+            };
+            match bounds {
+                Some(b) => intersect(near, b)?,
+                None => near,
             }
         }
     };
-    let clipped = match scope {
-        Some(scope) => intersect(raw, scope)?,
-        None => raw,
-    };
-    (clipped.width > 0 && clipped.height > 0).then_some(clipped)
+    intersect(region, covers)
 }
 
-fn intersect(a: Rect, b: Rect) -> Option<Rect> {
-    let x = a.x.max(b.x);
-    let y = a.y.max(b.y);
-    let right = (a.x.saturating_add(a.width)).min(b.x.saturating_add(b.width));
-    let bottom = (a.y.saturating_add(a.height)).min(b.y.saturating_add(b.height));
-    (right > x && bottom > y).then_some(Rect {
-        x,
-        y,
-        width: right - x,
-        height: bottom - y,
-    })
+/// Cut `region` out of a frame of the area `covers`. The frame has its own pixel
+/// scale: twice the desktop unit on a Retina display.
+pub fn cut_region(frame: &Screenshot, covers: Rect, region: Rect) -> Option<Screenshot> {
+    let scale = |offset: i32, size: i32, desktop: i32, pixels: u32| {
+        let ratio = f64::from(pixels) / f64::from(desktop.max(1));
+        (
+            (f64::from(offset) * ratio).round() as i32,
+            (f64::from(size) * ratio).round() as i32,
+        )
+    };
+    let (x, width) = scale(region.x - covers.x, region.width, covers.width, frame.width);
+    let (y, height) = scale(
+        region.y - covers.y,
+        region.height,
+        covers.height,
+        frame.height,
+    );
+    crop_encoded(
+        frame.clone(),
+        Rect {
+            x,
+            y,
+            width,
+            height,
+        },
+    )
+    .ok()
 }
 
 #[cfg(test)]
@@ -127,9 +154,28 @@ mod tests {
         })));
     }
 
+    const DESKTOP: Rect = Rect {
+        x: -2000,
+        y: -2000,
+        width: 8000,
+        height: 8000,
+    };
+
+    fn bounded(x: i32, y: i32, width: i32, height: i32) -> SafeElement {
+        SafeElement {
+            bounds: Some(Rect {
+                x,
+                y,
+                width,
+                height,
+            }),
+            ..SafeElement::default()
+        }
+    }
+
     #[test]
     fn ocr_region_is_bounded_not_fullscreen() {
-        let region = ocr_region(Some(Point { x: 1000, y: 1000 }), None, None).unwrap();
+        let region = ocr_region(Some(Point { x: 1000, y: 1000 }), None, DESKTOP).unwrap();
         assert_eq!(region.width, OCR_BOX_W);
         assert_eq!(region.height, OCR_BOX_H);
         // Centred on the interaction.
@@ -138,103 +184,56 @@ mod tests {
     }
 
     #[test]
-    fn ocr_region_prefers_the_element_bounds() {
-        let element = SafeElement {
-            bounds: Some(Rect {
-                x: 10,
-                y: 20,
-                width: 30,
-                height: 40,
-            }),
-            ..SafeElement::default()
-        };
+    fn ocr_region_prefers_the_bounds_of_a_small_control() {
+        let element = bounded(10, 20, 30, 40);
         assert_eq!(
-            ocr_region(Some(Point { x: 0, y: 0 }), Some(&element), None),
+            ocr_region(Some(Point { x: 0, y: 0 }), Some(&element), DESKTOP),
             element.bounds
         );
     }
 
     #[test]
+    fn a_control_as_large_as_the_page_is_read_near_the_interaction() {
+        let page = bounded(0, 0, 3000, 2000);
+        let region = ocr_region(Some(Point { x: 100, y: 900 }), Some(&page), DESKTOP).unwrap();
+        assert_eq!(region.x, 0, "cut at the edge of the control");
+        assert_eq!(region.width, 100 + OCR_BOX_W / 2);
+        assert_eq!(region.height, OCR_BOX_H);
+        // Typing has no point; the middle of the control stands in.
+        let region = ocr_region(None, Some(&page), DESKTOP).unwrap();
+        assert_eq!((region.width, region.height), (OCR_BOX_W, OCR_BOX_H));
+    }
+
+    #[test]
     fn ocr_region_ignores_degenerate_element_bounds() {
-        let element = SafeElement {
-            bounds: Some(Rect {
-                x: 10,
-                y: 20,
-                width: 0,
-                height: 0,
-            }),
-            ..SafeElement::default()
-        };
-        let region = ocr_region(Some(Point { x: 500, y: 500 }), Some(&element), None).unwrap();
+        let region = ocr_region(
+            Some(Point { x: 500, y: 500 }),
+            Some(&bounded(10, 20, 0, 0)),
+            DESKTOP,
+        )
+        .unwrap();
         assert_eq!(region.width, OCR_BOX_W);
     }
 
     #[test]
-    fn ocr_region_is_clipped_to_scope() {
-        let scope = Rect {
+    fn ocr_region_is_clipped_to_the_frame() {
+        let covers = Rect {
             x: 0,
             y: 0,
             width: 100,
             height: 100,
         };
-        let region = ocr_region(Some(Point { x: 50, y: 50 }), None, Some(scope)).unwrap();
-        assert_eq!(region.x, 0, "clipped at the scope's left edge");
-        assert_eq!(region.y, 0);
-        assert!(region.x + region.width <= 100);
-        assert!(region.y + region.height <= 100);
-    }
-
-    #[test]
-    fn ocr_region_outside_scope_is_none() {
-        let scope = Rect {
-            x: 0,
-            y: 0,
-            width: 10,
-            height: 10,
-        };
-        assert!(ocr_region(Some(Point { x: 5000, y: 5000 }), None, Some(scope)).is_none());
+        let region = ocr_region(Some(Point { x: 50, y: 50 }), None, covers);
+        assert_eq!(region, Some(covers));
+        assert_eq!(
+            ocr_region(Some(Point { x: 5000, y: 5000 }), None, covers),
+            None
+        );
     }
 
     #[test]
     fn ocr_region_without_a_point_or_bounds_is_none() {
-        assert!(ocr_region(None, None, None).is_none());
-        assert!(ocr_region(None, Some(&named("x")), None).is_none());
-    }
-
-    #[test]
-    fn intersect_of_disjoint_rects_is_none() {
-        let a = Rect {
-            x: 0,
-            y: 0,
-            width: 10,
-            height: 10,
-        };
-        let b = Rect {
-            x: 100,
-            y: 100,
-            width: 10,
-            height: 10,
-        };
-        assert!(intersect(a, b).is_none());
-    }
-
-    #[test]
-    fn intersect_of_touching_rects_is_none() {
-        let a = Rect {
-            x: 0,
-            y: 0,
-            width: 10,
-            height: 10,
-        };
-        let b = Rect {
-            x: 10,
-            y: 0,
-            width: 10,
-            height: 10,
-        };
-        assert!(
-            intersect(a, b).is_none(),
-            "a zero-area overlap is not a region worth reading"
-        );
+        assert!(ocr_region(None, None, DESKTOP).is_none());
+        assert!(ocr_region(None, Some(&named("x")), DESKTOP).is_none());
     }
 }

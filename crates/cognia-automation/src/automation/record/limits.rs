@@ -9,13 +9,12 @@
 //! - **Integer ratio, not a float.** `used * 10 >= limit * 8` has no rounding
 //!   behaviour to argue about at the boundary, and `LimitTracker` is the kind of
 //!   code where a one-frame drift becomes a support ticket.
-//! - **Pre-check, not post-check.** [`LimitTracker::would_breach`] runs *before*
-//!   a frame is written, so we refuse the write rather than discovering we blew
-//!   past a 250 MiB cap by one 2 MiB PNG. Overshoot is the normal failure of a
-//!   post-check quota and it is exactly what the disk-space guarantee cannot
-//!   afford.
-
-use std::path::Path;
+//! - **Pre-check, not post-check.** [`LimitTracker::frame_breach`] runs on the
+//!   encoded frame *before* it is written, so we refuse the write rather than
+//!   discovering we blew past a 250 MiB cap by one 2 MiB PNG.
+//!
+//! Steps and bytes are what the recording holds now, not what was ever done: an
+//! undo gives both back.
 
 use serde::{Deserialize, Serialize};
 
@@ -26,10 +25,6 @@ pub const MAX_GLOBAL_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 /// Warn at 80%, expressed as a fraction so the comparison stays in integers.
 pub const WARN_RATIO_NUM: u64 = 8;
 pub const WARN_RATIO_DEN: u64 = 10;
-
-/// Rough per-frame estimate used by the pre-check when the encoded size is not
-/// yet known. A 1280x800 PNG of a typical UI lands well under this.
-pub const ESTIMATED_FRAME_BYTES: u64 = 2 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -118,7 +113,10 @@ pub struct LimitTracker {
     limits: RecordLimits,
     started_at: i64,
     steps: u32,
-    bundle_bytes: u64,
+    /// Frames on disk.
+    frame_bytes: u64,
+    /// The manifest and the journal.
+    journal_bytes: u64,
     /// Bytes every *other* bundle occupied when this session started. Held
     /// constant for the session so the global budget can be computed without
     /// re-walking the recordings directory on every step.
@@ -132,28 +130,20 @@ impl LimitTracker {
             limits: limits.clamped(),
             started_at,
             steps: 0,
-            bundle_bytes: 0,
+            frame_bytes: 0,
+            journal_bytes: 0,
             other_bundles_bytes,
             warned: [false; 4],
         }
     }
 
-    pub fn limits(&self) -> RecordLimits {
-        self.limits
-    }
-
-    pub fn step_count(&self) -> u32 {
-        self.steps
-    }
-
     pub fn bundle_bytes(&self) -> u64 {
-        self.bundle_bytes
+        self.frame_bytes.saturating_add(self.journal_bytes)
     }
 
-    fn usage_at(&self, now_ms: i64, extra_steps: u32, extra_bytes: u64) -> [LimitUsage; 4] {
+    fn usage_at(&self, now_ms: i64, extra_bytes: u64) -> [LimitUsage; 4] {
         let elapsed = now_ms.saturating_sub(self.started_at).max(0) as u64;
-        let steps = self.steps.saturating_add(extra_steps) as u64;
-        let bundle = self.bundle_bytes.saturating_add(extra_bytes);
+        let bundle = self.bundle_bytes().saturating_add(extra_bytes);
         [
             LimitUsage {
                 kind: LimitKind::Duration,
@@ -162,7 +152,7 @@ impl LimitTracker {
             },
             LimitUsage {
                 kind: LimitKind::Steps,
-                used: steps,
+                used: self.steps as u64,
                 limit: self.limits.max_steps as u64,
             },
             LimitUsage {
@@ -181,31 +171,39 @@ impl LimitTracker {
     /// Current standing across all four budgets. Surfaced on `RecordStatus` so
     /// the floating controller can show a capacity bar without polling.
     pub fn snapshot(&self, now_ms: i64) -> Vec<LimitUsage> {
-        self.usage_at(now_ms, 0, 0).to_vec()
+        self.usage_at(now_ms, 0).to_vec()
     }
 
-    /// Would committing a frame of `pending_bytes` cross any cap? Called before
-    /// the write; `Some(usage)` means skip the frame.
-    pub fn would_breach(&self, now_ms: i64, pending_bytes: u64) -> Option<LimitUsage> {
-        self.usage_at(now_ms, 1, pending_bytes)
+    /// Would a frame of this size reach a storage cap? `Some` means it must not
+    /// be written and the recording has nowhere left to go.
+    pub fn frame_breach(&self, frame_bytes: u64) -> Option<LimitUsage> {
+        self.usage_at(self.started_at, frame_bytes)
             .into_iter()
-            .find(|u| u.is_breach())
+            .find(LimitUsage::is_breach)
     }
 
-    /// Record a committed step. Returns the warnings that fired for the first
-    /// time on this step, plus the breach that ends the session, if any.
-    pub fn observe(
-        &mut self,
-        now_ms: i64,
-        added_bytes: u64,
-    ) -> (Vec<LimitUsage>, Option<LimitUsage>) {
-        self.steps = self.steps.saturating_add(1);
-        self.bundle_bytes = self.bundle_bytes.saturating_add(added_bytes);
+    /// The journal is now this long. It grows with every record, not only with
+    /// steps.
+    pub fn set_journal_bytes(&mut self, bytes: u64) {
+        self.journal_bytes = bytes;
+    }
 
-        let usage = self.usage_at(now_ms, 0, 0);
+    pub fn add_step(&mut self, frame_bytes: u64) {
+        self.steps = self.steps.saturating_add(1);
+        self.frame_bytes = self.frame_bytes.saturating_add(frame_bytes);
+    }
+
+    pub fn remove_step(&mut self, frame_bytes: u64) {
+        self.steps = self.steps.saturating_sub(1);
+        self.frame_bytes = self.frame_bytes.saturating_sub(frame_bytes);
+    }
+
+    /// The warnings that fired for the first time, plus the breach that ends the
+    /// session, if any.
+    pub fn check(&mut self, now_ms: i64) -> (Vec<LimitUsage>, Option<LimitUsage>) {
         let mut warnings = Vec::new();
         let mut breach = None;
-        for u in usage {
+        for u in self.usage_at(now_ms, 0) {
             if breach.is_none() && u.is_breach() {
                 breach = Some(u);
             }
@@ -214,20 +212,6 @@ impl LimitTracker {
                 warnings.push(u);
             }
         }
-        (warnings, breach)
-    }
-
-    /// Duration is the one budget that advances with no step to hang a check on.
-    /// The drain loop calls this on its idle tick.
-    pub fn check_elapsed(&mut self, now_ms: i64) -> (Vec<LimitUsage>, Option<LimitUsage>) {
-        let usage = self.usage_at(now_ms, 0, 0);
-        let duration = usage[LimitKind::Duration.index()];
-        let mut warnings = Vec::new();
-        if duration.is_warning() && !self.warned[LimitKind::Duration.index()] {
-            self.warned[LimitKind::Duration.index()] = true;
-            warnings.push(duration);
-        }
-        let breach = duration.is_breach().then_some(duration);
         (warnings, breach)
     }
 }
@@ -256,48 +240,18 @@ impl StorageHeadroom {
     }
 }
 
-/// Sum of every bundle under `root`.
-pub fn global_bundle_bytes(root: &Path) -> u64 {
-    super::assets::dir_bytes(root)
-}
-
-/// Bytes occupied by every bundle *except* `exclude` — the baseline a live
-/// session's global budget is measured against.
-pub fn other_bundle_bytes(root: &Path, exclude: &super::assets::RecordingId) -> u64 {
-    let Ok(entries) = std::fs::read_dir(root) else {
-        return 0;
-    };
-    let mut total = 0u64;
-    for entry in entries.flatten() {
-        if entry.file_name().to_string_lossy() == exclude.as_str() {
-            continue;
-        }
-        match entry.metadata() {
-            Ok(meta) if meta.is_dir() => {
-                total = total.saturating_add(super::assets::dir_bytes(&entry.path()))
-            }
-            Ok(meta) => total = total.saturating_add(meta.len()),
-            Err(_) => {}
-        }
-    }
-    total
-}
-
-pub fn storage_headroom(root: &Path, limits: RecordLimits) -> StorageHeadroom {
-    StorageHeadroom {
-        used_bytes: global_bundle_bytes(root),
-        global_limit_bytes: limits.max_global_bytes,
-        bundle_limit_bytes: limits.max_bundle_bytes,
-        free_disk_bytes: None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn tracker() -> LimitTracker {
         LimitTracker::new(RecordLimits::default(), 0, 0)
+    }
+
+    /// One committed step with a frame of this size, then the check after it.
+    fn step(t: &mut LimitTracker, frame_bytes: u64) -> (Vec<LimitUsage>, Option<LimitUsage>) {
+        t.add_step(frame_bytes);
+        t.check(1)
     }
 
     #[test]
@@ -311,15 +265,15 @@ mod tests {
             0,
         );
         for _ in 0..7 {
-            let (warnings, breach) = t.observe(1, 0);
+            let (warnings, breach) = step(&mut t, 0);
             assert!(warnings.is_empty(), "no warning below 80%");
             assert!(breach.is_none());
         }
-        let (warnings, _) = t.observe(1, 0); // 8/10 — exactly 80%
+        let (warnings, _) = step(&mut t, 0); // 8/10 — exactly 80%
         assert_eq!(warnings.len(), 1);
         assert_eq!(warnings[0].kind, LimitKind::Steps);
 
-        let (warnings, _) = t.observe(1, 0); // 9/10 — still over 80%
+        let (warnings, _) = step(&mut t, 0); // 9/10 — still over 80%
         assert!(warnings.is_empty(), "each kind warns exactly once");
     }
 
@@ -333,10 +287,9 @@ mod tests {
             0,
             0,
         );
-        assert!(t.observe(1, 0).1.is_none());
-        assert!(t.observe(1, 0).1.is_none());
-        let (_, breach) = t.observe(1, 0);
-        let breach = breach.expect("the 3rd of 3 steps breaches");
+        assert!(step(&mut t, 0).1.is_none());
+        assert!(step(&mut t, 0).1.is_none());
+        let breach = step(&mut t, 0).1.expect("the 3rd of 3 steps breaches");
         assert_eq!(breach.kind, LimitKind::Steps);
         assert_eq!(breach.used, 3);
     }
@@ -344,25 +297,23 @@ mod tests {
     #[test]
     fn duration_breach_at_exactly_sixty_minutes() {
         let mut t = tracker();
-        let (_, breach) = t.check_elapsed(MAX_DURATION_MS - 1);
-        assert!(breach.is_none());
-        let (_, breach) = t.check_elapsed(MAX_DURATION_MS);
+        assert!(t.check(MAX_DURATION_MS - 1).1.is_none());
+        let (_, breach) = t.check(MAX_DURATION_MS);
         assert_eq!(breach.map(|b| b.kind), Some(LimitKind::Duration));
     }
 
     #[test]
-    fn duration_warns_on_the_idle_tick() {
+    fn duration_warns_without_a_step() {
         let mut t = tracker();
-        let (warnings, _) = t.check_elapsed(MAX_DURATION_MS * 8 / 10);
+        let (warnings, _) = t.check(MAX_DURATION_MS * 8 / 10);
         assert_eq!(warnings.len(), 1);
         assert_eq!(warnings[0].kind, LimitKind::Duration);
-        let (warnings, _) = t.check_elapsed(MAX_DURATION_MS * 9 / 10);
-        assert!(warnings.is_empty());
+        assert!(t.check(MAX_DURATION_MS * 9 / 10).0.is_empty());
     }
 
     #[test]
-    fn would_breach_refuses_the_frame_that_would_cross_the_cap() {
-        let t = LimitTracker::new(
+    fn a_frame_is_judged_by_its_real_size() {
+        let mut t = LimitTracker::new(
             RecordLimits {
                 max_bundle_bytes: 1000,
                 ..RecordLimits::default()
@@ -370,28 +321,29 @@ mod tests {
             0,
             0,
         );
-        assert!(
-            t.would_breach(1, 999).is_none(),
-            "a fitting frame is allowed"
-        );
-        let refused = t
-            .would_breach(1, 1000)
-            .expect("the crossing frame is refused");
+        t.set_journal_bytes(100);
+        assert!(t.frame_breach(899).is_none(), "a fitting frame is allowed");
+        let refused = t.frame_breach(900).expect("the crossing frame is refused");
         assert_eq!(refused.kind, LimitKind::BundleBytes);
+        assert_eq!(refused.used, 1000, "the journal counts too");
     }
 
     #[test]
-    fn would_breach_counts_the_pending_step() {
-        let t = LimitTracker::new(
+    fn undo_gives_back_the_step_and_its_frame() {
+        let mut t = LimitTracker::new(
             RecordLimits {
-                max_steps: 1,
+                max_bundle_bytes: 1000,
                 ..RecordLimits::default()
             },
             0,
             0,
         );
-        // Zero steps recorded, but committing one would reach the cap of one.
-        assert_eq!(t.would_breach(1, 0).map(|u| u.kind), Some(LimitKind::Steps));
+        for _ in 0..50 {
+            assert!(step(&mut t, 600).1.is_none());
+            t.remove_step(600);
+        }
+        assert_eq!(t.bundle_bytes(), 0);
+        assert_eq!(t.snapshot(1)[LimitKind::Steps.index()].used, 0);
     }
 
     #[test]
@@ -405,8 +357,9 @@ mod tests {
             0,
             900, // another bundle already on disk
         );
-        let (_, breach) = t.observe(1, 100);
-        let breach = breach.expect("this bundle's 100 bytes tip the global cap");
+        let breach = step(&mut t, 100)
+            .1
+            .expect("this bundle's 100 bytes tip the global cap");
         assert_eq!(breach.kind, LimitKind::GlobalBytes);
         assert_eq!(breach.used, 1000);
     }
@@ -501,40 +454,17 @@ mod tests {
     }
 
     #[test]
-    fn other_bundle_bytes_excludes_the_live_bundle() {
-        let tmp = tempfile::tempdir().unwrap();
-        let mine = super::super::assets::RecordingId::new();
-        let theirs = super::super::assets::RecordingId::new();
-        std::fs::create_dir_all(tmp.path().join(mine.as_str())).unwrap();
-        std::fs::create_dir_all(tmp.path().join(theirs.as_str())).unwrap();
-        std::fs::write(tmp.path().join(mine.as_str()).join("a"), vec![0u8; 100]).unwrap();
-        std::fs::write(tmp.path().join(theirs.as_str()).join("a"), vec![0u8; 40]).unwrap();
-
-        assert_eq!(other_bundle_bytes(tmp.path(), &mine), 40);
-        assert_eq!(global_bundle_bytes(tmp.path()), 140);
-    }
-
-    #[test]
     fn storage_headroom_reports_exhaustion() {
-        let tmp = tempfile::tempdir().unwrap();
-        let head = storage_headroom(
-            tmp.path(),
-            RecordLimits {
-                max_global_bytes: 1,
-                ..RecordLimits::default()
-            },
-        );
-        assert!(!head.is_exhausted(), "an empty root has room");
-        assert_eq!(head.remaining_bytes(), 1);
-
-        let full = StorageHeadroom {
-            used_bytes: 10,
+        let head = |used_bytes| StorageHeadroom {
+            used_bytes,
             global_limit_bytes: 10,
             bundle_limit_bytes: 10,
             free_disk_bytes: None,
         };
-        assert!(full.is_exhausted());
-        assert_eq!(full.remaining_bytes(), 0);
+        assert!(!head(9).is_exhausted());
+        assert_eq!(head(9).remaining_bytes(), 1);
+        assert!(head(10).is_exhausted());
+        assert_eq!(head(10).remaining_bytes(), 0);
     }
 
     #[test]

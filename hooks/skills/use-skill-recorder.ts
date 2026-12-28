@@ -10,15 +10,15 @@
  * (the same update loop `skill-panel-toolbar.tsx` documents).
  */
 
-import { useSyncExternalStore } from "react"
+import { useMemo, useSyncExternalStore } from "react"
 import { useShallow } from "zustand/react/shallow"
 
 import {
   getRecorderAvailability,
   subscribeRecorderAvailability,
 } from "@/lib/skills/recording/recorder-availability"
-import { stageForPhase, unconfirmedVariableCount } from "@/lib/skills/recording/state-machine"
-import { includedSteps } from "@/lib/skills/recording/step-model"
+import { currentStage } from "@/lib/skills/recording/state-machine"
+import { includedSteps, reviewBlockers } from "@/lib/skills/recording/step-model"
 import { useRecorderStore } from "@/stores/skills/recorder-store"
 
 /** Whether the owning plugin is enabled. Every entry point gates on this. */
@@ -36,7 +36,7 @@ export function useRecorderPhase() {
 }
 
 export function useRecorderStage() {
-  return useRecorderStore((state) => state.stageOverride ?? stageForPhase(state.phase))
+  return useRecorderStore(currentStage)
 }
 
 export function useRecorderSheetOpen(): boolean {
@@ -84,13 +84,13 @@ export function useRecorderOptions() {
 }
 
 /**
- * Variable suggestions still awaiting an answer.
- *
- * Drives the generation gate's copy as well as the disabled state, so the user
- * is told how many decisions are outstanding rather than facing a dead button.
+ * Why nothing can be generated from the timeline yet. The state machine refuses
+ * on the same list, so what is shown is what is in the way.
  */
-export function useRecorderUnconfirmedVariables(): number {
-  return useRecorderStore((state) => unconfirmedVariableCount(state))
+export function useRecorderBlockers() {
+  const steps = useRecorderSteps()
+  const variables = useRecorderVariables()
+  return useMemo(() => reviewBlockers(steps, variables), [steps, variables])
 }
 
 export function useRecorderSelectedStep() {
