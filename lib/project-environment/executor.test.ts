@@ -69,7 +69,7 @@ import {
   SCRIPT_TIMEOUT_SECS,
 } from "./executor"
 import { createHash } from "node:crypto"
-import { MISE_STEP_FALLBACK, miseStepId, readMiseFiles } from "@/lib/workspace/mise-step"
+import { miseStepId, readMiseFiles } from "@/lib/workspace/mise-step"
 import type { ProjectEnvironment } from "@cognia/plugin-contract/types/project-environment"
 import {
   __setPromptOverrideSnapshotForTests,
@@ -87,6 +87,123 @@ import {
   setActiveRuntimeTargetContext,
 } from "@/lib/runtime/runtime-target-context"
 import type { Transport } from "@/lib/tauri/transport-types"
+import requestSchemas from "@/protocol/companion-request-schemas.json"
+
+describe("waiting for a run", () => {
+  const done = { exit_code: 0, timed_out: false, stdout: "done", stderr: "" }
+  const waiting = { ...done, exit_code: null, stdout: "", pending: true }
+  const input = { executionRoot: "/repo", scope: "local" as const, surface: "interactive" as const }
+  const requests = () => callMock.mock.calls.map(([, request]) => request)
+
+  it("asks again by the run's id until it ended, and sends the rest only once", async () => {
+    callMock
+      .mockResolvedValueOnce(waiting)
+      .mockResolvedValueOnce(waiting)
+      .mockResolvedValueOnce(done)
+    const result = await executeProjectEnvironment({ ...input, environment, actionId: "test" })
+    expect(result).toMatchObject({ success: true, stdout: "done" })
+    const [first, ...later] = requests()
+    expect(first).toMatchObject({ variables: environment.variables, cwd: "/repo" })
+    const { script, cwd, operationId } = first
+    // The desktop command requires both, so they are sent empty.
+    const again = { script, cwd, operationId, resume: true, variables: {}, keyringReferences: [] }
+    expect(later).toEqual([again, again])
+  })
+
+  it("sends only what the paired Host's request contract admits", async () => {
+    const { default: Ajv } = await import("ajv")
+    const schema = requestSchemas.commands.project_environment_execute
+    const admits = new Ajv({ strict: false }).compile(schema)
+    workspaceFiles = { "mise.toml": "[tools]\n", "mise.lock": "lock" }
+    const read = await readMiseFiles("/repo", {
+      readFile: async (_root, path) => {
+        if (!(path in workspaceFiles)) throw new Error("missing")
+        return workspaceFiles[path]
+      },
+      sha256Hex: async (value) => createHash("sha256").update(value).digest("hex"),
+    })
+    const accepted = [miseStepId(read!.digest)]
+    projectsMock = [
+      { id: environment.projectId, workspaceProvisioning: { accepted, reviewed: accepted } },
+    ]
+    callMock.mockResolvedValueOnce(waiting).mockResolvedValueOnce({ ...done, same_setup: "s" })
+    const reuse = { enabled: true, inputs: [], outputs: ["node_modules"] }
+    const policy = { requiredRuntimeCapabilities: [], network: "off" as const }
+    await executeProjectEnvironment({
+      ...input,
+      environment: { ...environment, setupReuse: reuse, policy },
+    })
+    expect(requests()).toHaveLength(3)
+    expect(requests()[0].mise).toBeDefined()
+    expect(requests()[2].setup.seen).toBe("s")
+    for (const request of requests()) {
+      // JSON drops what is undefined on the way to the Host.
+      admits(JSON.parse(JSON.stringify(request)))
+      expect(admits.errors).toBeNull()
+    }
+  })
+
+  it("does not ask another Host for the run once the connection moved", async () => {
+    setActiveRuntimeTargetContext("acct-01", "host-a", 1)
+    callMock.mockImplementationOnce(async () => {
+      setActiveRuntimeTargetContext("acct-01", "host-b", 2)
+      return waiting
+    })
+    const result = await executeProjectEnvironment({ ...input, environment, actionId: "test" })
+    expect(result.success).toBe(false)
+    expect(result.error).toMatch(/no longer the connected one/)
+    expect(callMock).toHaveBeenCalledTimes(1)
+  })
+})
+
+type HostRequest = {
+  cwd: string
+  script: { default: string }
+  mise?: unknown
+  setup?: { key?: string; join?: "any" | "waited"; seen?: string }
+}
+
+/**
+ * The Host's rules for a directory (`project_environment.rs`): one run at a
+ * time, and an equal setup that just succeeded answers the next one.
+ */
+function directoryHost(run: (request: HostRequest) => Promise<unknown>) {
+  const succeeded = { stdout: "", stderr: "", exit_code: 0, timed_out: false }
+  const turns = new Map<string, Promise<unknown>>()
+  const finished = new Map<string, { id: string; key?: string; at: number }>()
+  const ran: string[] = []
+  let clock = 0
+  callMock.mockImplementation((name: string, request: HostRequest) => {
+    if (name !== "project_environment_execute") return Promise.resolve({ terminated: true })
+    const root = request.cwd.replace(/\/+$/, "")
+    const arrived = ++clock
+    const turn = (turns.get(root) ?? Promise.resolve()).then(async () => {
+      const { setup } = request
+      const last = finished.get(root)
+      if (
+        last?.key &&
+        last.key === setup?.key &&
+        last.id !== setup.seen &&
+        (setup.join === "any" || (setup.join === "waited" && last.at > arrived))
+      ) {
+        return { ...succeeded, same_setup: last.id }
+      }
+      if (setup) finished.delete(root)
+      ran.push(request.script.default)
+      const result = { ...succeeded, ...((await run(request)) as object) }
+      if (setup && result.exit_code === 0) {
+        finished.set(root, { id: `setup-${ran.length}`, key: setup.key, at: ++clock })
+      }
+      return result
+    })
+    turns.set(
+      root,
+      turn.catch(() => undefined)
+    )
+    return turn
+  })
+  return ran
+}
 
 const environment: ProjectEnvironment = {
   id: "env-1",
@@ -158,6 +275,8 @@ it("keeps host script selection and keyring values inside the execution host", a
     variables: { NODE_ENV: "development" },
     keyringReferences: [{ variable: "API_TOKEN", keyringRef: "project:token" }],
     timeoutSecs: SCRIPT_TIMEOUT_SECS,
+    operationId: expect.any(String),
+    setup: { key: expect.any(String), join: "waited" },
   })
   // Far more than the Host's 30 seconds, which a dependency install exceeds.
   expect(SCRIPT_TIMEOUT_SECS).toBe(1_800)
@@ -522,82 +641,81 @@ describe("concurrent setups in one root", () => {
     scope: "managedWorktree" as const,
     surface: "scheduled" as const,
   }
-
-  function deferredHostCall() {
-    let finish: (value: unknown) => void = () => undefined
-    let enter!: () => void
-    const entered = new Promise<void>((resolve) => {
-      enter = resolve
-    })
-    callMock.mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          finish = resolve
-          enter()
-        })
-    )
-    return {
-      entered,
-      finish: (exitCode: number) =>
-        finish({ stdout: "", stderr: "", exit_code: exitCode, timed_out: false }),
-    }
+  const reusable: ProjectEnvironment = {
+    ...environment,
+    setupReuse: { enabled: true, inputs: ["pnpm-lock.yaml"], outputs: ["node_modules"] },
   }
 
-  it("joins an identical setup already in flight instead of running it twice", async () => {
-    const { finish, entered } = deferredHostCall()
-    const first = executeProjectEnvironment(input)
-    const second = executeProjectEnvironment(input)
-    await entered
-    finish(0)
-
-    await expect(first).resolves.toEqual(expect.objectContaining({ success: true }))
-    await expect(second).resolves.toEqual({
-      success: true,
-      bypassed: false,
-      exitCode: 0,
-      joined: true,
+  /** A window has its own copy of every module, so it knows nothing of the other. */
+  function openWindow() {
+    let executor!: typeof import("./executor")
+    jest.isolateModules(() => {
+      executor = jest.requireActual<typeof import("./executor")>("./executor")
     })
-    expect(callMock).toHaveBeenCalledTimes(1)
-  })
+    return executor.executeProjectEnvironment
+  }
 
-  it("makes its own attempt after an in-flight setup fails", async () => {
-    const { finish, entered } = deferredHostCall()
-    const first = executeProjectEnvironment(input)
-    const second = executeProjectEnvironment(input)
-    await entered
-    finish(1)
-
-    await expect(first).resolves.toEqual(expect.objectContaining({ success: false }))
-    await expect(second).resolves.toEqual(expect.objectContaining({ success: true }))
-    expect(callMock).toHaveBeenCalledTimes(2)
-  })
-
-  it("waits for, but does not join, a setup with a different definition", async () => {
-    const { finish, entered } = deferredHostCall()
-    const first = executeProjectEnvironment(input)
-    const second = executeProjectEnvironment({
-      ...input,
-      environment: { ...environment, variables: { NODE_ENV: "test" } },
+  it.each([
+    ["without reuse", environment],
+    ["with reuse", reusable],
+  ])("runs two equal setups from two windows once (%s)", async (_name, shared) => {
+    workspaceFiles = { "pnpm-lock.yaml": "lock-v1" }
+    const ran = directoryHost(async () => {
+      workspacePaths.add("node_modules")
     })
-    await entered
-    expect(callMock).toHaveBeenCalledTimes(1)
-    finish(0)
-
-    await first
-    const result = await second
-    expect(result.joined).toBeUndefined()
-    expect(callMock).toHaveBeenCalledTimes(2)
+    const results = await Promise.all(
+      [openWindow(), openWindow()].map((execute) => execute({ ...input, environment: shared }))
+    )
+    expect(ran).toEqual(["install"])
+    expect(results).toEqual([
+      expect.objectContaining({ success: true }),
+      { success: true, bypassed: false, exitCode: 0, joined: true },
+    ])
+    // Both windows can now skip the next one.
+    const succeeded = updateInitializationMock.mock.calls
+      .map(([, record]) => record)
+      .filter((record) => record.status === "succeeded")
+    expect(succeeded).toHaveLength(2)
+    expect(succeeded[0].fingerprint).toBe(succeeded[1].fingerprint)
   })
 
-  it("does not serialize setups in different roots", async () => {
-    const { finish } = deferredHostCall()
-    const first = executeProjectEnvironment(input)
-    const other = executeProjectEnvironment({ ...input, executionRoot: "/other" })
+  it("runs again when the equal setup's outputs are not there", async () => {
+    workspaceFiles = { "pnpm-lock.yaml": "lock-v1" }
+    const ran = directoryHost(async () => {
+      if (ran.length === 2) workspacePaths.add("node_modules")
+    })
+    const run = () => executeProjectEnvironment({ ...input, environment: reusable })
+    const [, second] = await Promise.all([run(), run()])
+    expect(second).toMatchObject({ success: true })
+    expect(second.joined).toBeUndefined()
+    expect(ran).toEqual(["install", "install"])
+    expect(callMock.mock.lastCall?.[1].setup).toMatchObject({ join: "any", seen: "setup-1" })
+  })
 
-    await expect(other).resolves.toEqual(expect.objectContaining({ success: true }))
-    finish(0)
-    await first
-    expect(callMock).toHaveBeenCalledTimes(2)
+  it("makes its own attempt after an equal setup fails, and when forced", async () => {
+    const ran = directoryHost(async () => (ran.length === 1 ? { exit_code: 1 } : {}))
+    const [first, second, forced] = await Promise.all([
+      executeProjectEnvironment(input),
+      executeProjectEnvironment(input),
+      executeProjectEnvironment({ ...input, force: true }),
+    ])
+    expect([first.success, second.success, forced.success]).toEqual([false, true, true])
+    expect(second.joined).toBeUndefined()
+    expect(forced.joined).toBeUndefined()
+    expect(ran).toHaveLength(3)
+  })
+
+  it("does not join a setup with a different definition", async () => {
+    const ran = directoryHost(async () => ({}))
+    const [, second] = await Promise.all([
+      executeProjectEnvironment(input),
+      executeProjectEnvironment({
+        ...input,
+        environment: { ...environment, variables: { NODE_ENV: "test" } },
+      }),
+    ])
+    expect(second.joined).toBeUndefined()
+    expect(ran).toHaveLength(2)
   })
 })
 
@@ -862,29 +980,17 @@ describe("bootstrap Agent initialization", () => {
     expect(updateInitializationMock.mock.calls.at(-1)![1].status).toBe("failed")
   })
 
-  it("serializes simultaneous bootstrap requests while running fresh readiness for each", async () => {
-    let release!: (value: unknown) => void
-    let enter!: () => void
-    const entered = new Promise<void>((resolve) => {
-      enter = resolve
-    })
-    callMock.mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          release = resolve
-          enter()
-        })
-    )
-    const first = executeProjectEnvironment(input)
-    const second = executeProjectEnvironment(input)
-    await entered
-    expect(callMock).toHaveBeenCalledTimes(1)
-    release({ stdout: "ok", stderr: "", exit_code: 0, timed_out: false })
-    await expect(first).resolves.toMatchObject({ success: true })
-    const result = await second
-    expect(result.success).toBe(true)
-    expect(result.joined).toBeUndefined()
-    expect(callMock).toHaveBeenCalledTimes(2)
+  it("runs fresh readiness for each of two simultaneous bootstrap requests", async () => {
+    const ran = directoryHost(async () => ({}))
+    const results = await Promise.all([
+      executeProjectEnvironment(input),
+      executeProjectEnvironment(input),
+    ])
+    for (const result of results) {
+      expect(result.success).toBe(true)
+      expect(result.joined).toBeUndefined()
+    }
+    expect(ran).toHaveLength(2)
   })
 })
 
@@ -921,7 +1027,7 @@ describe("mise install (ADR-0147, 2026-11-08 amendment)", () => {
     ]
   }
 
-  const scripts = () => callMock.mock.calls.map(([, args]) => (args as { script: unknown }).script)
+  const requests = () => callMock.mock.calls.map(([, args]) => args as Record<string, unknown>)
 
   it("never runs before the user accepted these exact files, and says so", async () => {
     workspaceFiles = { "mise.toml": MISE_TOML }
@@ -929,7 +1035,7 @@ describe("mise install (ADR-0147, 2026-11-08 amendment)", () => {
 
     const result = await executeProjectEnvironment(input)
 
-    expect(scripts()).toEqual([environment.setupScript])
+    expect(requests()).toEqual([expect.not.objectContaining({ mise: expect.anything() })])
     expect(result.notices).toEqual(["miseNotApproved"])
     expect(updateInitializationMock).toHaveBeenLastCalledWith(
       environment.id,
@@ -938,7 +1044,7 @@ describe("mise install (ADR-0147, 2026-11-08 amendment)", () => {
     )
   })
 
-  it("sends only the approved mise snapshot and keeps the setup variables out of it", async () => {
+  it("sends the approved mise snapshot with the script, for one turn", async () => {
     workspaceFiles = { "mise.toml": MISE_TOML, "mise.lock": "lock" }
     await accept(workspaceFiles)
     workspaceFiles[".mise.toml"] = '[tools]\nnode = "24"\n'
@@ -951,15 +1057,13 @@ describe("mise install (ADR-0147, 2026-11-08 amendment)", () => {
 
     expect(result).toEqual(expect.objectContaining({ success: true }))
     expect(result.notices).toBeUndefined()
-    expect(callMock).toHaveBeenNthCalledWith(1, "project_environment_execute", {
-      script: { default: MISE_STEP_FALLBACK, mise: { config: MISE_TOML, lockfile: "lock" } },
-      cwd: "/worktree",
-      variables: {},
-      keyringReferences: [],
-      timeoutSecs: SCRIPT_TIMEOUT_SECS,
-    })
-    expect(scripts()[1]).toEqual(environment.setupScript)
-    expect(callMock.mock.calls[1][1]).toEqual(expect.objectContaining({ variables }))
+    expect(requests()).toEqual([
+      expect.objectContaining({
+        script: environment.setupScript,
+        variables,
+        mise: { config: MISE_TOML, lockfile: "lock", timeoutSecs: SCRIPT_TIMEOUT_SECS },
+      }),
+    ])
   })
 
   it("skips with a notice when the workspace is not trusted", async () => {
@@ -969,47 +1073,49 @@ describe("mise install (ADR-0147, 2026-11-08 amendment)", () => {
 
     const result = await executeProjectEnvironment(input)
 
-    expect(scripts()).toEqual([environment.setupScript])
+    expect(requests()).toEqual([expect.not.objectContaining({ mise: expect.anything() })])
     expect(result.notices).toEqual(["miseUntrusted"])
   })
 
-  it.each(["miseMissing", "miseIsolationUnavailable"])(
-    "reports %s, continues setup and does not cache the skipped install",
-    async (notice) => {
-      workspaceFiles = { "mise.toml": MISE_TOML }
-      await accept(workspaceFiles)
-      callMock.mockResolvedValueOnce({
-        stdout: `cognia-setup-notice:${notice}\n`,
-        stderr: "",
-        exit_code: 0,
-        timed_out: false,
-      })
-
-      const result = await executeProjectEnvironment({
-        ...input,
-        environment: {
-          ...environment,
-          setupReuse: { enabled: true, inputs: ["mise.toml"], outputs: [] },
-        },
-      })
-
-      expect(result).toEqual(expect.objectContaining({ success: true, notices: [notice] }))
-      expect(scripts()).toHaveLength(2)
-      expect(updateInitializationMock.mock.calls.at(-1)?.[1]).not.toHaveProperty("fingerprint")
-    }
-  )
-
-  it("fails setup when mise install fails, without running the script", async () => {
+  it("passes on why the Host skipped mise, and does not cache the skipped install", async () => {
     workspaceFiles = { "mise.toml": MISE_TOML }
     await accept(workspaceFiles)
-    callMock.mockResolvedValueOnce({ stdout: "", stderr: "boom", exit_code: 2, timed_out: false })
+    callMock.mockResolvedValueOnce({
+      stdout: "",
+      stderr: "",
+      exit_code: 0,
+      timed_out: false,
+      mise_notice: "miseMissing",
+    })
+
+    const result = await executeProjectEnvironment({
+      ...input,
+      environment: {
+        ...environment,
+        setupReuse: { enabled: true, inputs: ["mise.toml"], outputs: [] },
+      },
+    })
+
+    expect(result).toEqual(expect.objectContaining({ success: true, notices: ["miseMissing"] }))
+    expect(updateInitializationMock.mock.calls.at(-1)?.[1]).not.toHaveProperty("fingerprint")
+  })
+
+  it.each([
+    [{ exit_code: 2, timed_out: false }, "mise install exited with code 2"],
+    [{ exit_code: null, timed_out: true }, "mise install timed out"],
+  ])("names mise install when setup ended there (%j)", async (outcome, error) => {
+    workspaceFiles = { "mise.toml": MISE_TOML }
+    await accept(workspaceFiles)
+    callMock.mockResolvedValueOnce({
+      stdout: "",
+      stderr: "boom",
+      ...outcome,
+      ended_in_mise: true,
+    })
 
     const result = await executeProjectEnvironment(input)
 
-    expect(result).toEqual(
-      expect.objectContaining({ success: false, error: "mise install exited with code 2" })
-    )
-    expect(scripts()).toEqual([{ default: MISE_STEP_FALLBACK, mise: { config: MISE_TOML } }])
+    expect(result).toEqual(expect.objectContaining({ success: false, error, stderr: "boom" }))
   })
 
   it("runs the step alone for an environment with no setup script", async () => {
@@ -1022,7 +1128,12 @@ describe("mise install (ADR-0147, 2026-11-08 amendment)", () => {
     })
 
     expect(result).toEqual(expect.objectContaining({ success: true }))
-    expect(scripts()).toEqual([{ default: MISE_STEP_FALLBACK, mise: { config: MISE_TOML } }])
+    expect(requests()).toEqual([
+      expect.objectContaining({
+        script: { default: "" },
+        mise: { config: MISE_TOML, timeoutSecs: SCRIPT_TIMEOUT_SECS },
+      }),
+    ])
   })
 
   it("never runs it for an action", async () => {
@@ -1031,7 +1142,9 @@ describe("mise install (ADR-0147, 2026-11-08 amendment)", () => {
 
     await executeProjectEnvironment({ ...input, surface: "interactive", actionId: "test" })
 
-    expect(scripts()).toEqual([{ default: "pnpm test" }])
+    expect(requests()).toEqual([expect.objectContaining({ script: { default: "pnpm test" } })])
+    expect(requests()[0]).not.toHaveProperty("mise")
+    expect(requests()[0]).not.toHaveProperty("setup")
   })
 
   it("fingerprints a reusable setup over the mise files too", async () => {
@@ -1091,42 +1204,27 @@ describe("audit regressions (F1, F2, F3, F5, F7)", () => {
     }
   }
 
-  it("F1: does not join an in-flight setup when a tracked input file changed mid-flight", async () => {
+  it("F1: does not join an equal setup when a tracked input file changed meanwhile", async () => {
     workspaceFiles = { "pnpm-lock.yaml": "lock-v1" }
-    workspacePaths = new Set(["node_modules"])
-    let finishFirst!: (value: unknown) => void
-    let enteredFirst!: () => void
-    const firstEntered = new Promise<void>((resolve) => {
-      enteredFirst = resolve
+    const ran = directoryHost(async () => {
+      workspacePaths.add("node_modules")
+      if (ran.length === 1) workspaceFiles["pnpm-lock.yaml"] = "lock-v2"
     })
-    callMock.mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          finishFirst = resolve
-          enteredFirst()
-        })
-    )
-
     const req = {
       environment: reusable,
       executionRoot: "/repo-f1",
       scope: "local" as const,
       surface: "scheduled" as const,
     }
-    const first = executeProjectEnvironment(req)
-    await firstEntered
-
-    // Input file changes while the first setup is running; second request arrives.
-    workspaceFiles["pnpm-lock.yaml"] = "lock-v2"
-    const second = executeProjectEnvironment(req)
-
-    finishFirst({ stdout: "v1", stderr: "", exit_code: 0, timed_out: false })
-    const [firstResult, secondResult] = await Promise.all([first, second])
+    const [firstResult, secondResult] = await Promise.all([
+      executeProjectEnvironment(req),
+      executeProjectEnvironment(req),
+    ])
 
     expect(firstResult.success).toBe(true)
     expect(secondResult.success).toBe(true)
     expect(secondResult.joined).toBeUndefined()
-    expect(callMock).toHaveBeenCalledTimes(2)
+    expect(ran).toHaveLength(2)
     // First run observed lockfile mutation mid-flight so it must not stamp a stale fingerprint.
     const records = updateInitializationMock.mock.calls.map((call) => call[1])
     const succeededRecords = records.filter((record) => record.status === "succeeded")
@@ -1170,41 +1268,31 @@ describe("audit regressions (F1, F2, F3, F5, F7)", () => {
     expect(callMock).toHaveBeenCalledTimes(1)
   })
 
-  it("F3: serializes concurrent setups targeting the same root across profiles, scopes, and path aliases", async () => {
-    let finishFirst!: (value: unknown) => void
-    let enteredFirst!: () => void
-    const firstEntered = new Promise<void>((resolve) => {
-      enteredFirst = resolve
-    })
-    callMock.mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          finishFirst = resolve
-          enteredFirst()
-        })
+  it("F3: an equal setup of another profile, scope and path alias answers this one", async () => {
+    const ran = directoryHost(async () => ({}))
+    const [first, second] = await Promise.all([
+      executeProjectEnvironment({
+        environment,
+        executionRoot: "/repo-f3",
+        scope: "local",
+        surface: "scheduled",
+      }),
+      executeProjectEnvironment({
+        environment: { ...environment, id: "env-2" },
+        executionRoot: "/repo-f3/",
+        scope: "managedWorktree",
+        surface: "scheduled",
+      }),
+    ])
+    expect(first.success).toBe(true)
+    expect(second).toMatchObject({ success: true, joined: true })
+    expect(ran).toHaveLength(1)
+    // Each profile keeps its own record of being set up.
+    expect(updateInitializationMock).toHaveBeenLastCalledWith(
+      "env-2",
+      expect.objectContaining({ status: "succeeded", scope: "managedWorktree" }),
+      expect.any(Number)
     )
-
-    const first = executeProjectEnvironment({
-      environment,
-      executionRoot: "/repo-f3",
-      scope: "local",
-      surface: "scheduled",
-    })
-    const second = executeProjectEnvironment({
-      environment: { ...environment, id: "env-2" },
-      executionRoot: "/repo-f3/",
-      scope: "managedWorktree",
-      surface: "scheduled",
-    })
-    await firstEntered
-    expect(callMock).toHaveBeenCalledTimes(1)
-
-    finishFirst({ stdout: "", stderr: "", exit_code: 0, timed_out: false })
-    const [r1, r2] = await Promise.all([first, second])
-    expect(r1.success).toBe(true)
-    expect(r2.success).toBe(true)
-    expect(r2.joined).toBeUndefined()
-    expect(callMock).toHaveBeenCalledTimes(2)
   })
 
   it("F5: forwards AbortSignal cancellation with operationId, records cancelled without bypass, and exposes output flags", async () => {
@@ -1267,36 +1355,26 @@ describe("audit regressions (F1, F2, F3, F5, F7)", () => {
     expect(updateInitializationMock.mock.calls.at(-1)?.[1]).not.toHaveProperty("fingerprint")
   })
 
-  it("F5: cancels a queued setup immediately when aborted while waiting on another flight", async () => {
-    let finishFirst!: (value: unknown) => void
-    let enteredFirst!: () => void
-    const firstEntered = new Promise<void>((resolve) => {
-      enteredFirst = resolve
+  it("F5: stops a setup that waits for its turn, and leaves the running one alone", async () => {
+    const answers = new Map<string, (value: unknown) => void>()
+    callMock.mockImplementation((name: string, { operationId }: { operationId: string }) => {
+      if (name === "project_environment_execute") {
+        return new Promise((resolve) => answers.set(operationId, resolve))
+      }
+      answers.get(operationId)?.({ stdout: "", stderr: "", exit_code: null, cancelled: true })
+      return Promise.resolve({ cancelled: true, terminated: true })
     })
-    callMock.mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          finishFirst = resolve
-          enteredFirst()
-        })
-    )
-
-    const first = executeProjectEnvironment({
+    const req = {
       environment,
       executionRoot: "/repo-f5-queue",
-      scope: "local",
-      surface: "interactive",
-    })
-    await firstEntered
-
+      scope: "local" as const,
+      surface: "interactive" as const,
+    }
+    const first = executeProjectEnvironment(req)
     const controller = new AbortController()
-    const queued = executeProjectEnvironment({
-      environment,
-      executionRoot: "/repo-f5-queue",
-      scope: "local",
-      surface: "interactive",
-      signal: controller.signal,
-    })
+    const queued = executeProjectEnvironment({ ...req, signal: controller.signal })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(answers.size).toBe(2)
     controller.abort()
 
     await expect(queued).resolves.toMatchObject({
@@ -1304,8 +1382,8 @@ describe("audit regressions (F1, F2, F3, F5, F7)", () => {
       bypassed: false,
       cancelled: true,
     })
-
-    finishFirst({ stdout: "", stderr: "", exit_code: 0, timed_out: false })
+    const [running] = answers.values()
+    running({ stdout: "", stderr: "", exit_code: 0, timed_out: false })
     await expect(first).resolves.toMatchObject({ success: true })
   })
 

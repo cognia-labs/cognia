@@ -779,28 +779,14 @@ pub(super) async fn dispatch(
             .and_then(to_json)
         }
         "project_environment_execute" => {
-            let script: crate::project_environment::EnvironmentScript = required(&args, "script")?;
-            let cwd = authorize_workspace_root(host, required(&args, "cwd")?)?;
-            let variables: std::collections::BTreeMap<String, String> =
-                optional(&args, "variables")?.unwrap_or_default();
-            let keyring_references: Vec<crate::project_environment::EnvironmentKeyringReference> =
-                optional(&args, "keyringReferences")?.unwrap_or_default();
-            let policy: Option<crate::project_environment::EnvironmentPolicy> =
-                optional(&args, "policy")?;
-            let timeout_secs: Option<u64> = optional(&args, "timeoutSecs")?;
-            let operation_id: Option<String> = optional(&args, "operationId")?;
-            crate::project_environment::project_environment_execute_cloud(
-                script,
-                cwd,
-                variables,
-                keyring_references,
-                policy,
-                timeout_secs,
-                operation_id,
-            )
-            .await
-            .map_err(RpcError::internal)
-            .and_then(to_json)
+            let mut request: crate::project_environment::EnvironmentRunRequest =
+                serde_json::from_value(args.clone())
+                    .map_err(|error| RpcError::malformed(error.to_string()))?;
+            request.cwd = authorize_workspace_root(host, request.cwd)?;
+            crate::project_environment::project_environment_execute_cloud(request)
+                .await
+                .map_err(RpcError::internal)
+                .and_then(to_json)
         }
         "project_environment_cancel" => {
             let operation_id: String = required(&args, "operationId")?;

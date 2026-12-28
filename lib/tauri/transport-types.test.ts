@@ -64,9 +64,9 @@ it("keeps concrete transports on the asynchronous, idempotent public contract", 
   }).not.toThrow()
 })
 
-it("keeps remote bootstrap deadline beyond the native initialization and cleanup cap", () => {
-  expect(transportCommandTimeoutMs("project_environment_execute")).toBe(3_620_000)
-  expect(transportCommandTimeoutMs("project_environment_execute")).toBeGreaterThan(3_605_000)
+it("waits for a whole setup only on the send that asks for one", () => {
+  // The Host answers this one within 20 seconds, whatever the script takes.
+  expect(transportCommandTimeoutMs("project_environment_execute")).toBe(30_000)
   expect(transportCommandTimeoutMs("shell_exec")).toBe(30_000)
   // A send waits as long only when the Host runs a setup before the turn.
   const send = (options: unknown) => transportCommandTimeoutMs("agent_send", { options })

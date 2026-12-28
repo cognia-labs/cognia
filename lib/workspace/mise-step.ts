@@ -100,33 +100,6 @@ export type MiseStepNotice =
   | "miseMissing"
   /** This mise has no safe mode, so it cannot be kept from running project code. */
   | "miseNoSafeMode"
-  /** The Host predates the isolated snapshot runner. */
-  | "miseIsolationUnavailable"
-
-export const MISE_STEP_NOTICES: readonly MiseStepNotice[] = [
-  "miseNotApproved",
-  "miseUntrusted",
-  "miseMissing",
-  "miseNoSafeMode",
-  "miseIsolationUnavailable",
-]
-
-const MARKER = "cognia-setup-notice:"
-
-/** Legacy Hosts resolve the default script and skip the optional installer. */
-export const MISE_STEP_FALLBACK = `echo ${MARKER}miseIsolationUnavailable`
-
-/** The notices a run of the step printed. */
-export function miseStepNotices(output: string | undefined): MiseStepNotice[] {
-  const found: MiseStepNotice[] = []
-  for (const line of (output ?? "").split(/\r?\n/)) {
-    const text = line.trim()
-    if (!text.startsWith(MARKER)) continue
-    const notice = text.slice(MARKER.length) as MiseStepNotice
-    if (MISE_STEP_NOTICES.includes(notice) && !found.includes(notice)) found.push(notice)
-  }
-  return found
-}
 
 /** What setup does about mise in one root. */
 export interface MiseStepPlan {

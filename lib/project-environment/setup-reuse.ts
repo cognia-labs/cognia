@@ -17,15 +17,14 @@ import { validateSetupReusePath } from "./setup-reuse-path"
 import type { ProjectSecretPreflightItem } from "./project-secrets"
 
 /** Bumped when the fingerprint's input shape changes, so old records stop matching. */
-const FINGERPRINT_VERSION = 3
+const FINGERPRINT_VERSION = 4
 
 /** Keeps a pathological list from turning every turn into a directory walk. */
 export const MAX_SETUP_REUSE_PATHS = 32
 
 /**
- * Normalize an execution root string for in-process locking and history
- * comparison so path aliases like `/repo` and `/repo/` or `C:\repo\` share the
- * same directory identity.
+ * Normalize an execution root string for history comparison so path aliases
+ * like `/repo` and `/repo/` or `C:\repo\` share the same directory identity.
  */
 export function normalizeExecutionRoot(raw: string): string {
   const trimmed = raw.trim().replace(/\\/g, "/")
@@ -138,20 +137,19 @@ function sortKeys(value: unknown): unknown {
 }
 
 /**
- * Everything about the environment definition (and bound execution Host) a
- * setup depends on, without any file I/O. Two setup requests with the same
- * signature on the same Host would run the same command in the same way.
+ * Everything about the environment definition a setup depends on, without any
+ * file I/O. Two setup requests with the same signature on the same Host would
+ * run the same command in the same way. The Host is not part of it: each device
+ * names a Host its own way, and the Host itself compares these.
  */
 export function setupSignature(
   environment: Pick<
     ProjectEnvironment,
     "setupScript" | "variables" | "keyringReferences" | "policy" | "bootstrapAgent"
-  >,
-  hostKey?: string
+  >
 ): string {
   return canonicalJson({
     v: FINGERPRINT_VERSION,
-    hostKey: hostKey ?? null,
     setupScript: environment.setupScript,
     variables: environment.variables,
     keyringReferences: [...environment.keyringReferences]

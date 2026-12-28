@@ -113,10 +113,8 @@ export function transportCommandTimeoutMs(
   // the startup probe (30s). Leave download/proxy-install headroom, bounded so
   // a lost response still settles. Other RPCs retain their normal deadline.
   if (command === "codeserver_ensure") return 300_000
-  // Native environment initialization allows 3600s plus5s child cleanup.
-  // Wait for that result across every remote channel, including reply headroom.
-  if (command === "project_environment_execute") return 3_620_000
-  // A send that asks for that initialization is answered only once it ended.
+  // A send that asks for the setup of the Host's environment is answered only
+  // once that ended.
   // The Host itself waits 5_460s (`crates/cognia-companion/src/paired_turn.rs`).
   if (
     command === "agent_send" &&

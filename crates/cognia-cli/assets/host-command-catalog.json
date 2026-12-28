@@ -76092,6 +76092,55 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 128
+          },
+          "resume": {
+            "type": "boolean",
+            "description": "Only wait for a run this Host already has under operationId. Nothing is started."
+          },
+          "mise": {
+            "type": "object",
+            "description": "The approved mise files. The Host installs from them before the script, in the same turn of the directory.",
+            "required": [
+              "config"
+            ],
+            "properties": {
+              "config": {
+                "type": "string"
+              },
+              "lockfile": {
+                "type": "string"
+              },
+              "timeoutSecs": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 3605
+              }
+            },
+            "additionalProperties": false
+          },
+          "setup": {
+            "type": "object",
+            "description": "Present when the run is the directory's setup. An equal setup that succeeded can answer it with same_setup.",
+            "properties": {
+              "key": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "join": {
+                "type": "string",
+                "enum": [
+                  "waited",
+                  "any"
+                ]
+              },
+              "seen": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              }
+            },
+            "additionalProperties": false
           }
         },
         "additionalProperties": false
@@ -124214,5 +124263,5 @@
       "outputTyped": true
     }
   ],
-  "catalogHash": "011da4213b1f53625fb465d5a281441768dd8acf560054b11f4189a316fb5e80"
+  "catalogHash": "b184db0e2413b182257bc644e4c5497ba7dca6e57dcc051618260fa6d1936fb5"
 }

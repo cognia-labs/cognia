@@ -45122,7 +45122,6 @@
     "failure": "Environment command failed: {message}",
     "failureRepository": "The repository's approved setup failed: {message}",
     "initNotice": {
-      "miseIsolationUnavailable": "The host skipped mise install because it does not support isolated setup. Update the host to enable it.",
       "miseMissing": "mise install was skipped: mise is not on PATH where setup runs. Cognia does not install it.",
       "miseNoSafeMode": "mise install was skipped: this mise has no safe mode, so it could run the repository's hooks or tasks. Update mise to run it.",
       "miseNotApproved": "mise install was skipped: this copy's mise.toml or lockfile is not the one accepted under Worktree provisioning.",

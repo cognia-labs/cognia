@@ -27,7 +27,7 @@ const WAIT_POLL_SLICE: Duration = Duration::from_millis(50);
 /// timeout, or cancellation.
 const CLEANUP_BUDGET: Duration = Duration::from_secs(2);
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ShellResult {
     pub stdout: String,
     pub stderr: String,

@@ -165,13 +165,6 @@ describe("canonicalJson / setupSignature", () => {
       setupSignature({ ...baseEnvironment, keyringReferences: [...two].reverse() })
     )
   })
-
-  it("changes when the execution hostKey changes", () => {
-    expect(setupSignature(baseEnvironment, "remote:host-a")).not.toBe(
-      setupSignature(baseEnvironment, "remote:host-b")
-    )
-    expect(setupSignature(baseEnvironment, "local")).not.toBe(setupSignature(baseEnvironment))
-  })
 })
 
 describe("normalizeExecutionRoot", () => {

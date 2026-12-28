@@ -2,8 +2,9 @@
  * Frontend orchestrator for running project environment setup, action, and
  * bootstrap scripts on the active desktop or remote execution host.
  *
- * Handles secret preflight, setup fingerprint reuse and coalescing, mise tool
- * planning, port lease acquisition, and cancellation across host routes.
+ * Handles secret preflight, setup fingerprint reuse, mise tool planning, port
+ * lease acquisition, and cancellation across host routes. The Host gives each
+ * directory's runs their turns and tells equal setups apart from new ones.
  */
 
 import {
@@ -32,8 +33,6 @@ import type {
   ProjectEnvironmentScript,
 } from "@cognia/plugin-contract/types/project-environment"
 import {
-  MISE_STEP_FALLBACK,
-  miseStepNotices,
   planMiseStep,
   type MiseStepNotice,
   type MiseStepPlan,
@@ -49,7 +48,6 @@ import {
   computeSetupFingerprint,
   effectiveSetupReuse,
   latestSetupRecord,
-  normalizeExecutionRoot,
   recordAllowsReuse,
   setupOutputsPresent,
   setupSignature,
@@ -83,12 +81,13 @@ export interface ProjectEnvironmentExecutionResult {
   bootstrapValidationCode?: BootstrapValidationCode
   /** Setup was skipped: the last setup in this root succeeded with the same fingerprint. */
   reused?: boolean
-  /** Setup was satisfied by an identical one already running in this root. */
+  /** Setup was satisfied by an identical one the Host ran for another request. */
   joined?: boolean
   /** What setup chose not to do and why, e.g. a `mise install` it skipped. */
   notices?: MiseStepNotice[]
 }
 
+/** The Host's answer about one run (`EnvironmentRun` in `project_environment.rs`). */
 interface NativeEnvironmentResult {
   stdout: string
   stderr: string
@@ -97,6 +96,22 @@ interface NativeEnvironmentResult {
   cancelled?: boolean
   stdout_truncated?: boolean
   stderr_truncated?: boolean
+  /** Waiting for its turn or running: ask again. */
+  pending?: boolean
+  /** `mise install` did not succeed, so the script never started. */
+  ended_in_mise?: boolean
+  /** Why `mise install` installed nothing. */
+  mise_notice?: MiseStepNotice
+  /** Nothing ran: this equal setup of the directory had just succeeded. */
+  same_setup?: string
+}
+
+const CANCELLED_RUN: NativeEnvironmentResult = {
+  stdout: "",
+  stderr: "",
+  exit_code: null,
+  timed_out: false,
+  cancelled: true,
 }
 
 export interface ExecuteProjectEnvironmentInput {
@@ -193,7 +208,7 @@ export async function executeProjectEnvironment(
       }
     }
     if (action) return await runScript(input, script, route, { recordInitialization: false })
-    return await runSetupCoalesced(input, route, mise)
+    return await runSetup(input, route, mise)
   } catch (cause) {
     if (cause instanceof ExecutionRouteChangedError) {
       return { success: false, bypassed: false, error: cause.message }
@@ -258,255 +273,108 @@ async function planMiseForRoute(
 }
 
 // ---------------------------------------------------------------------------
-// Setup: one at a time per root, joined when identical, skipped when unchanged
+// Setup: skipped when unchanged, answered by an equal one that just succeeded
 // ---------------------------------------------------------------------------
 
-interface SetupFlight {
-  environmentId: string
-  scope: ExecuteProjectEnvironmentInput["scope"]
-  hostKey: string
-  signature: string
-  /** Fingerprint verified to hold both before and after this flight succeeded. */
-  completedFingerprint?: string
-  promise: Promise<ProjectEnvironmentExecutionResult>
-}
+type SetupReuse = ReturnType<typeof effectiveSetupReuse>
 
-/**
- * Setups in flight, keyed by execution Host and normalized directory root
- *. Two setups in the same directory on the same Host — even from
- * different environment profiles, scopes, or path aliases — serialize rather
- * than racing installers in the same directory. The second request joins only
- * after re-verifying the current mise plan, setup-reuse fingerprint and
- * outputs.
- */
-const setupFlights = new Map<string, SetupFlight>()
-
-function setupFlightKey(hostKey: string, executionRoot: string): string {
-  return [hostKey, normalizeExecutionRoot(executionRoot)].join("\u0000")
-}
-
-function setupSignatureWithMise(
-  environment: ProjectEnvironment,
-  hostKey: string,
+/** What a setup would do with the directory as it is now. */
+interface SetupPlan {
   mise: MiseStepPlan
-): string {
-  return (
-    setupSignature(environment, hostKey) +
-    (mise.step ? `\u0000mise:isolated:${mise.step.digest}` : "")
-  )
+  reuse: SetupReuse
+  signature: string
+  /** Absent when reuse is off or an input could not be read. */
+  fingerprint?: string
+  /** Equal for setups that do the same. Absent when that cannot be told. */
+  key?: string
 }
 
-async function waitForFlight(
-  promise: Promise<ProjectEnvironmentExecutionResult>,
-  signal?: AbortSignal
-): Promise<
-  { settled: true; outcome: ProjectEnvironmentExecutionResult | null } | { settled: false }
-> {
-  if (!signal) {
-    return { settled: true, outcome: await promise.catch(() => null) }
-  }
-  if (signal.aborted) return { settled: false }
-  return new Promise((resolve) => {
-    const onAbort = () => resolve({ settled: false })
-    signal.addEventListener("abort", onAbort, { once: true })
-    promise.then(
-      (outcome) => {
-        signal.removeEventListener("abort", onAbort)
-        resolve({ settled: true, outcome })
-      },
-      () => {
-        signal.removeEventListener("abort", onAbort)
-        resolve({ settled: true, outcome: null })
-      }
-    )
+async function planSetup(
+  input: ExecuteProjectEnvironmentInput,
+  route: EnvironmentHostRoute,
+  mise: MiseStepPlan
+): Promise<SetupPlan> {
+  const reuse = withMiseInputs(effectiveSetupReuse(input.environment), mise)
+  // The mise files are part of what this setup does: a different accepted
+  // content is a different setup, for joining and for reuse alike.
+  const signature =
+    setupSignature(input.environment) + (mise.step ? `\u0000mise:isolated:${mise.step.digest}` : "")
+  if (!reuse) return { mise, reuse, signature, key: await sha256Hex(signature) }
+  const fingerprint = await computeSetupFingerprint(
+    signature,
+    input.executionRoot,
+    reuse,
+    setupReuseIoFor(route),
+    input.environment.keyringReferences
+  ).catch((cause) => {
+    if (cause instanceof ExecutionRouteChangedError) throw cause
+    return undefined
+  })
+  return { mise, reuse, signature, ...(fingerprint ? { fingerprint, key: fingerprint } : {}) }
+}
+
+async function outputsPresent(
+  input: ExecuteProjectEnvironmentInput,
+  route: EnvironmentHostRoute,
+  reuse: NonNullable<SetupReuse>
+): Promise<boolean> {
+  return setupOutputsPresent(input.executionRoot, reuse, setupReuseIoFor(route)).catch((cause) => {
+    if (cause instanceof ExecutionRouteChangedError) throw cause
+    return false
   })
 }
 
-async function runSetupCoalesced(
+async function runSetup(
   input: ExecuteProjectEnvironmentInput,
   route: EnvironmentHostRoute,
-  initialMise: MiseStepPlan
+  mise: MiseStepPlan
 ): Promise<ProjectEnvironmentExecutionResult> {
-  const key = setupFlightKey(route.hostKey, input.executionRoot)
-  // The mise files are part of what this setup does: a different accepted
-  // content is a different setup, for joining and for reuse alike.
-  let currentMise = initialMise
-  let signature = setupSignatureWithMise(input.environment, route.hostKey, currentMise)
-  const reuseIo = setupReuseIoFor(route)
-
-  for (let inFlight = setupFlights.get(key); inFlight; inFlight = setupFlights.get(key)) {
-    const waited = await waitForFlight(inFlight.promise, input.signal)
-    if (!waited.settled) {
-      return cancelledResult(false)
-    }
-    route.assertCurrent()
-    // Re-read mise plan and reuse inputs after waiting: a lockfile or
-    // mise edit while the prior flight ran invalidates joining.
-    currentMise = await planMiseForRoute(input, route)
-    signature = setupSignatureWithMise(input.environment, route.hostKey, currentMise)
-    const outcome = waited.outcome
-
-    // Joined only when the finished setup did what this request would have
-    // done, on the same Host, and it worked. A failure or cancellation is not
-    // shared: this request makes its own attempt under its own surface's rules.
-    // A forced or bootstrap run never joins.
-    if (
-      !input.force &&
-      !input.environment.bootstrapAgent?.enabled &&
-      inFlight.environmentId === input.environment.id &&
-      inFlight.scope === input.scope &&
-      inFlight.hostKey === route.hostKey &&
-      inFlight.signature === signature &&
-      outcome?.success &&
-      !outcome.bypassed &&
-      !outcome.cancelled
-    ) {
-      let reuse: ReturnType<typeof effectiveSetupReuse> | undefined
-      try {
-        reuse = withMiseInputs(effectiveSetupReuse(input.environment), currentMise)
-      } catch {
-        reuse = undefined
-      }
-      if (reuse === null) {
-        return {
-          success: true,
-          bypassed: false,
-          exitCode: outcome.exitCode,
-          joined: true,
-          ...(currentMise.notices.length ? { notices: currentMise.notices } : {}),
-        }
-      }
-      if (reuse && inFlight.completedFingerprint) {
-        const freshFingerprint = await computeSetupFingerprint(
-          signature,
-          input.executionRoot,
-          reuse,
-          reuseIo,
-          input.environment.keyringReferences
-        ).catch((cause) => {
-          if (cause instanceof ExecutionRouteChangedError) throw cause
-          return undefined
-        })
-        const outputsPresent = await setupOutputsPresent(input.executionRoot, reuse, reuseIo).catch(
-          (cause) => {
-            if (cause instanceof ExecutionRouteChangedError) throw cause
-            return false
-          }
-        )
-        if (
-          freshFingerprint &&
-          freshFingerprint === inFlight.completedFingerprint &&
-          outputsPresent
-        ) {
-          return {
-            success: true,
-            bypassed: false,
-            exitCode: outcome.exitCode,
-            joined: true,
-            ...(currentMise.notices.length ? { notices: currentMise.notices } : {}),
-          }
-        }
-      }
-    }
-  }
-
-  if (input.signal?.aborted) {
-    return cancelledResult(false)
-  }
-
-  // No await between the empty lookup above and this set, so no other caller
-  // can slip a second flight in for the same key.
-  const flight: SetupFlight = {
-    environmentId: input.environment.id,
-    scope: input.scope,
-    hostKey: route.hostKey,
-    signature,
-    promise: undefined as unknown as Promise<ProjectEnvironmentExecutionResult>,
-  }
-  const promise = runSetupOnce(input, route, signature, currentMise, flight)
-  flight.promise = promise
-  setupFlights.set(key, flight)
-  try {
-    return await promise
-  } finally {
-    if (setupFlights.get(key) === flight) setupFlights.delete(key)
-  }
-}
-
-async function runSetupOnce(
-  input: ExecuteProjectEnvironmentInput,
-  route: EnvironmentHostRoute,
-  signature: string,
-  mise: MiseStepPlan,
-  flight: SetupFlight
-): Promise<ProjectEnvironmentExecutionResult> {
-  let reuse: ReturnType<typeof effectiveSetupReuse>
+  let plan: SetupPlan
   try {
     assertBootstrapEnvironment(input.environment)
-    reuse = withMiseInputs(effectiveSetupReuse(input.environment), mise)
+    plan = await planSetup(input, route, mise)
   } catch (validationError) {
+    if (validationError instanceof ExecutionRouteChangedError) throw validationError
     // Invalid imported config must reach the normal recorded failure path,
     // even if it carries a matching historic fingerprint.
     return runScript(input, input.environment.setupScript, route, {
       recordInitialization: true,
       validationError,
-      mise,
     })
   }
+  const { fingerprint, reuse } = plan
   const bootstrap = input.environment.bootstrapAgent?.enabled === true
-  const reuseIo = setupReuseIoFor(route)
   let bootstrapInvalidated = false
-  let fingerprint: string | undefined
-  if (reuse) {
-    fingerprint = await computeSetupFingerprint(
-      signature,
-      input.executionRoot,
-      reuse,
-      reuseIo,
-      input.environment.keyringReferences
-    ).catch((cause) => {
-      if (cause instanceof ExecutionRouteChangedError) throw cause
-      return undefined
-    })
-    if ((fingerprint || bootstrap) && !input.force) {
-      // The caller's copy of the environment may predate the last setup (a
-      // settings draft, a row read before a concurrent run finished), so the
-      // decision reads the stored history.
-      const stored =
-        (await getProjectEnvironment(input.environment.id).catch(() => undefined)) ??
-        input.environment
-      const record = latestSetupRecord(stored, input.executionRoot, input.scope, route.hostKey)
-      const outputsPresent = await setupOutputsPresent(input.executionRoot, reuse, reuseIo).catch(
-        (cause) => {
-          if (cause instanceof ExecutionRouteChangedError) throw cause
-          return false
-        }
-      )
-      if (bootstrap) {
-        bootstrapInvalidated =
-          !fingerprint ||
-          !outputsPresent ||
-          (record !== null && record.status !== "succeeded") ||
-          (record?.status === "succeeded" &&
-            (record.fingerprint !== fingerprint || record.hostKey !== route.hostKey))
-      }
-      if (
-        !bootstrap &&
-        route.cacheable &&
-        fingerprint &&
-        recordAllowsReuse(record, fingerprint, route.hostKey) &&
-        outputsPresent
-      ) {
-        flight.completedFingerprint = fingerprint
-        // Not written to the history: the history records setups that ran, and
-        // a reuse on every turn would push those out of its 100-entry window.
-        return {
-          success: true,
-          bypassed: false,
-          exitCode: record?.exitCode,
-          reused: true,
-          ...(mise.notices.length ? { notices: mise.notices } : {}),
-        }
+  if (reuse && (fingerprint || bootstrap) && !input.force) {
+    // The caller's copy of the environment may predate the last setup (a
+    // settings draft, a row read before a concurrent run finished), so the
+    // decision reads the stored history.
+    const stored =
+      (await getProjectEnvironment(input.environment.id).catch(() => undefined)) ??
+      input.environment
+    const record = latestSetupRecord(stored, input.executionRoot, input.scope, route.hostKey)
+    const present = await outputsPresent(input, route, reuse)
+    if (bootstrap) {
+      bootstrapInvalidated =
+        !fingerprint ||
+        !present ||
+        (record !== null && record.status !== "succeeded") ||
+        (record?.status === "succeeded" &&
+          (record.fingerprint !== fingerprint || record.hostKey !== route.hostKey))
+    } else if (
+      route.cacheable &&
+      fingerprint &&
+      recordAllowsReuse(record, fingerprint, route.hostKey) &&
+      present
+    ) {
+      // Not written to the history: the history records setups that ran, and
+      // a reuse on every turn would push those out of its 100-entry window.
+      return {
+        success: true,
+        bypassed: false,
+        exitCode: record?.exitCode,
+        reused: true,
+        ...(mise.notices.length ? { notices: mise.notices } : {}),
       }
     }
   }
@@ -514,15 +382,46 @@ async function runSetupOnce(
     bootstrapInvalidated ? { ...input, force: true } : input,
     input.environment.setupScript,
     route,
-    {
-      recordInitialization: true,
-      ...(fingerprint ? { fingerprint } : {}),
-      reuse,
-      signature,
-      mise,
-      flight,
-    }
+    { recordInitialization: true, plan }
   )
+}
+
+/**
+ * Runs a setup in one turn of its directory, from `mise install` to the end of
+ * its script. Windows and devices do not see each other's setups, so the Host
+ * says when an equal one has just succeeded. The directory is then read again:
+ * that setup counts for this one only if it still would do the same and its
+ * outputs are there. Otherwise this one runs.
+ */
+async function runSetupInTurn(
+  input: ExecuteProjectEnvironmentInput,
+  route: EnvironmentHostRoute,
+  plan: SetupPlan,
+  timeoutSecs: number,
+  invoke: (setup: Record<string, unknown>) => Promise<NativeEnvironmentResult>
+): Promise<{ plan: SetupPlan; result: NativeEnvironmentResult }> {
+  const mayJoin = !input.force && !input.environment.bootstrapAgent?.enabled
+  let seen: string | undefined
+  for (;;) {
+    const install = plan.mise.step?.install
+    const result = await invoke({
+      ...(install ? { mise: { ...install, timeoutSecs } } : {}),
+      setup: {
+        ...(plan.key ? { key: plan.key } : {}),
+        // Without declared outputs nothing shows that an earlier setup still
+        // holds, so only one that ended while this one waited counts.
+        ...(mayJoin ? { join: plan.reuse ? "any" : "waited" } : {}),
+        ...(seen ? { seen } : {}),
+      },
+    })
+    if (!result.same_setup) return { plan, result }
+    seen = result.same_setup
+    const now = await planSetup(input, route, await planMiseForRoute(input, route))
+    if (now.key === plan.key && (!now.reuse || (await outputsPresent(input, route, now.reuse)))) {
+      return { plan: now, result }
+    }
+    plan = now
+  }
 }
 
 /**
@@ -530,10 +429,7 @@ async function runSetupOnce(
  * editing `mise.toml` or its lockfile runs setup again even when the setup's
  * own declared inputs did not change. Reuse off stays off.
  */
-function withMiseInputs(
-  reuse: ReturnType<typeof effectiveSetupReuse>,
-  mise: MiseStepPlan
-): ReturnType<typeof effectiveSetupReuse> {
+function withMiseInputs(reuse: SetupReuse, mise: MiseStepPlan): SetupReuse {
   if (!reuse || !mise.step) return reuse
   return { ...reuse, inputs: [...new Set([...reuse.inputs, ...mise.step.files])].sort() }
 }
@@ -558,16 +454,6 @@ function setupReuseIoFor(route: EnvironmentHostRoute): SetupReuseIo {
 // The host call
 // ---------------------------------------------------------------------------
 
-class MiseStepFailedError extends Error {
-  constructor(
-    message: string,
-    readonly output: NativeEnvironmentResult
-  ) {
-    super(message)
-    this.name = "MiseStepFailedError"
-  }
-}
-
 /** How long to wait before asking the Host again to stop a run. */
 const STOP_RETRY_MS = 2_000
 
@@ -579,18 +465,41 @@ class StopUnconfirmedError extends Error {
   }
 }
 
+/**
+ * The Host answers within seconds, whatever the run waits for or takes, so no
+ * request limit can end it. A Host that lost the run says so and starts none.
+ */
+async function awaitHostRun(
+  route: EnvironmentHostRoute,
+  payload: Record<string, unknown>,
+  operationId: string
+): Promise<NativeEnvironmentResult> {
+  const ask = (request: Record<string, unknown>) =>
+    route.transport.call<NativeEnvironmentResult>("project_environment_execute", request)
+  let run = await ask({ ...payload, operationId })
+  while (run.pending) {
+    route.assertCurrent()
+    run = await ask({
+      script: payload.script,
+      cwd: payload.cwd,
+      variables: {},
+      keyringReferences: [],
+      operationId,
+      resume: true,
+    })
+  }
+  return run
+}
+
 async function invokeHostExecute(
   route: EnvironmentHostRoute,
   payload: Record<string, unknown>,
   signal: AbortSignal | undefined,
   onStopUnconfirmed?: () => void
 ): Promise<NativeEnvironmentResult> {
-  if (signal?.aborted) {
-    return { stdout: "", stderr: "", exit_code: null, timed_out: false, cancelled: true }
-  }
+  if (signal?.aborted) return CANCELLED_RUN
   route.assertCurrent()
-  const operationId = signal ? createUniqueId() : undefined
-  const requestPayload = operationId ? { ...payload, operationId } : payload
+  const operationId = createUniqueId()
   let ended = false
   let stopConfirmed = false
   // Asked again until the Host confirms or the run ends: one lost request must
@@ -613,15 +522,10 @@ async function invokeHostExecute(
   try {
     // The Host's answer stands: a script that failed or timed out before the
     // stop reached it failed or timed out.
-    return await route.transport.call<NativeEnvironmentResult>(
-      "project_environment_execute",
-      requestPayload
-    )
+    return await awaitHostRun(route, payload, operationId)
   } catch (cause) {
     if (!signal?.aborted) throw cause
-    if (stopConfirmed) {
-      return { stdout: "", stderr: "", exit_code: null, timed_out: false, cancelled: true }
-    }
+    if (stopConfirmed) return CANCELLED_RUN
     throw new StopUnconfirmedError(cause)
   } finally {
     ended = true
@@ -635,12 +539,8 @@ async function runScript(
   route: EnvironmentHostRoute,
   options: {
     recordInitialization: boolean
-    fingerprint?: string
-    reuse?: ReturnType<typeof effectiveSetupReuse>
-    signature?: string
+    plan?: SetupPlan
     validationError?: unknown
-    mise?: MiseStepPlan
-    flight?: SetupFlight
   }
 ): Promise<ProjectEnvironmentExecutionResult> {
   const startedAt = Date.now()
@@ -665,23 +565,7 @@ async function runScript(
   try {
     if (options.validationError !== undefined) throw options.validationError
     if (input.signal?.aborted) {
-      const result: NativeEnvironmentResult = {
-        stdout: "",
-        stderr: "",
-        exit_code: null,
-        timed_out: false,
-        cancelled: true,
-      }
-      return await finishNativeResult(
-        input,
-        route,
-        options,
-        startedAt,
-        attemptId,
-        result,
-        [],
-        false
-      )
+      return await finishNativeResult(input, route, options, startedAt, attemptId, CANCELLED_RUN)
     }
     const bootstrapAgent =
       options.recordInitialization && input.environment.bootstrapAgent?.enabled
@@ -707,96 +591,44 @@ async function runScript(
       }
       route.assertCurrent()
     }
-    const notices: MiseStepNotice[] = [...(options.mise?.notices ?? [])]
-    let miseSkipped = false
-    if (options.mise?.step) {
-      // The Host stages the snapshot under the setup's existing execution
-      // policy. Only the regular setup script receives project variables.
-      const miseInstall = options.mise.step.install
-      const installed = await runPersonalEgressOperation(
+    const invoke = (setup: Record<string, unknown>) =>
+      runPersonalEgressOperation(
         input.credentialContext ?? {},
         () =>
           invokeHostExecute(
             route,
             {
-              script: { default: MISE_STEP_FALLBACK, mise: miseInstall },
+              script: bootstrap?.script ?? script,
               cwd: input.executionRoot,
-              variables: {},
-              keyringReferences: [],
+              variables: bootstrap?.variables ?? input.environment.variables,
+              keyringReferences: input.environment.keyringReferences,
+              // Left open when the environment has none: the Host that runs the
+              // script decides, so every device gets the same result.
               policy: input.environment.policy,
-              timeoutSecs,
+              // The CLI must retain its configured budget plus time to reap tool groups.
+              timeoutSecs: bootstrap
+                ? Math.max(input.timeoutSecs ?? 0, bootstrap.timeoutSecs)
+                : timeoutSecs,
+              ...setup,
             },
             input.signal,
             input.onStopUnconfirmed
           ),
         true
       )
-      if (installed.cancelled) {
-        return await finishNativeResult(
-          input,
-          route,
-          options,
-          startedAt,
-          attemptId,
-          installed,
-          notices,
-          miseSkipped
-        )
-      }
-      if (installed.timed_out) {
-        throw new MiseStepFailedError("mise install timed out", installed)
-      }
-      if (installed.exit_code !== 0) {
-        throw new MiseStepFailedError(
-          `mise install exited with code ${installed.exit_code ?? "unknown"}`,
-          installed
-        )
-      }
-      for (const notice of miseStepNotices(installed.stdout)) {
-        miseSkipped = true
-        if (!notices.includes(notice)) notices.push(notice)
-      }
-    }
-    const result =
-      bootstrap || hasScript(script)
-        ? await runPersonalEgressOperation(
-            input.credentialContext ?? {},
-            () =>
-              invokeHostExecute(
-                route,
-                {
-                  script: bootstrap?.script ?? script,
-                  cwd: input.executionRoot,
-                  variables: bootstrap?.variables ?? input.environment.variables,
-                  keyringReferences: input.environment.keyringReferences,
-                  // Left open when the environment has none: the Host that runs the
-                  // script decides, so every device gets the same result.
-                  policy: input.environment.policy,
-                  // The CLI must retain its configured budget plus time to reap tool groups.
-                  timeoutSecs: bootstrap
-                    ? Math.max(input.timeoutSecs ?? 0, bootstrap.timeoutSecs)
-                    : timeoutSecs,
-                },
-                input.signal,
-                input.onStopUnconfirmed
-              ),
-            true
-          )
-        : // A setup that is only the mise step has nothing more to run.
-          { stdout: "", stderr: "", exit_code: 0, timed_out: false }
+    const { plan, result } = options.plan
+      ? await runSetupInTurn(input, route, options.plan, timeoutSecs, invoke)
+      : { plan: undefined, result: await invoke({}) }
     return await finishNativeResult(
       input,
       route,
-      options,
+      { ...options, plan },
       startedAt,
       attemptId,
-      result,
-      notices,
-      miseSkipped
+      result
     )
   } catch (cause) {
     const error = cause instanceof Error ? cause.message : String(cause)
-    const miseOutput = cause instanceof MiseStepFailedError ? cause.output : undefined
     const routeChanged = cause instanceof ExecutionRouteChangedError
     const stopUnconfirmed = cause instanceof StopUnconfirmedError
     const bypassed =
@@ -818,7 +650,6 @@ async function runScript(
           attemptId,
           startedAt,
           completedAt,
-          ...(miseOutput?.exit_code != null ? { exitCode: miseOutput.exit_code } : {}),
           error,
         },
         completedAt
@@ -829,16 +660,6 @@ async function runScript(
       bypassed,
       error,
       ...(stopUnconfirmed ? { stopUnconfirmed: true } : {}),
-      ...(miseOutput
-        ? {
-            exitCode: miseOutput.exit_code ?? undefined,
-            stdout: miseOutput.stdout || undefined,
-            stderr: miseOutput.stderr || undefined,
-            ...(miseOutput.stdout_truncated ? { stdoutTruncated: true } : {}),
-            ...(miseOutput.stderr_truncated ? { stderrTruncated: true } : {}),
-            ...(miseOutput.timed_out ? { timedOut: true } : {}),
-          }
-        : {}),
       ...(cause instanceof BootstrapAgentValidationError
         ? { bootstrapValidationCode: cause.code }
         : {}),
@@ -849,62 +670,44 @@ async function runScript(
 async function finishNativeResult(
   input: ExecuteProjectEnvironmentInput,
   route: EnvironmentHostRoute,
-  options: {
-    recordInitialization: boolean
-    fingerprint?: string
-    reuse?: ReturnType<typeof effectiveSetupReuse>
-    signature?: string
-    flight?: SetupFlight
-  },
+  options: { recordInitialization: boolean; plan?: SetupPlan },
   startedAt: number,
   attemptId: string,
-  result: NativeEnvironmentResult,
-  notices: MiseStepNotice[],
-  miseSkipped: boolean
+  result: NativeEnvironmentResult
 ): Promise<ProjectEnvironmentExecutionResult> {
+  const { plan } = options
   const cancelled = Boolean(result.cancelled)
   const timedOut = Boolean(result.timed_out)
   const success = !cancelled && !timedOut && result.exit_code === 0
-  const isAction = !options.recordInitialization
+  const run = `Project environment ${options.recordInitialization ? "setup" : "action"}`
+  const failed = result.ended_in_mise ? "mise install" : run
   const error = cancelled
-    ? isAction
-      ? "Project environment action was cancelled"
-      : "Project environment setup was cancelled"
+    ? `${run} was cancelled`
     : timedOut
-      ? isAction
-        ? "Project environment action timed out"
-        : "Project environment setup timed out"
+      ? `${failed} timed out`
       : success
         ? undefined
-        : `Project environment ${isAction ? "action" : "setup"} exited with code ${result.exit_code ?? "unknown"}`
+        : `${failed} exited with code ${result.exit_code ?? "unknown"}`
   const bypassed =
     !success && !cancelled && input.surface === "interactive" && input.bypassOnFailure === true
+  const notices = [
+    ...(plan?.mise.notices ?? []),
+    ...(result.mise_notice ? [result.mise_notice] : []),
+  ]
 
   let verifiedFingerprint: string | undefined
-  if (
-    success &&
-    !miseSkipped &&
-    route.cacheable &&
-    options.fingerprint &&
-    options.reuse &&
-    options.signature
-  ) {
+  if (success && !result.mise_notice && route.cacheable && plan?.fingerprint && plan.reuse) {
     // Re-hash declared inputs after the script finishes: if a lockfile or
     // manifest changed mid-run, do not stamp a reuse fingerprint for the stale
     // pre-run snapshot.
     const postFingerprint = await computeSetupFingerprint(
-      options.signature,
+      plan.signature,
       input.executionRoot,
-      options.reuse,
+      plan.reuse,
       setupReuseIoFor(route),
       input.environment.keyringReferences
     ).catch(() => undefined)
-    if (postFingerprint === options.fingerprint) {
-      verifiedFingerprint = postFingerprint
-      if (options.flight) {
-        options.flight.completedFingerprint = verifiedFingerprint
-      }
-    }
+    if (postFingerprint === plan.fingerprint) verifiedFingerprint = postFingerprint
   }
 
   if (options.recordInitialization) {
@@ -939,6 +742,7 @@ async function finishNativeResult(
     ...(result.stderr_truncated ? { stderrTruncated: true } : {}),
     ...(timedOut ? { timedOut: true } : {}),
     ...(cancelled ? { cancelled: true } : {}),
+    ...(result.same_setup ? { joined: true } : {}),
     error,
     ...(notices.length ? { notices } : {}),
   }

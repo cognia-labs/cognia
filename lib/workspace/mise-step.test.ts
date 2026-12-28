@@ -1,12 +1,6 @@
 import { createHash } from "node:crypto"
 
-import {
-  acceptedMiseDigests,
-  miseStepId,
-  miseStepNotices,
-  planMiseStep,
-  readMiseFiles,
-} from "./mise-step"
+import { acceptedMiseDigests, miseStepId, planMiseStep, readMiseFiles } from "./mise-step"
 
 const sha256Hex = async (value: string) => createHash("sha256").update(value).digest("hex")
 
@@ -115,18 +109,5 @@ describe("planMiseStep", () => {
     const failing = deps(accepted)
     failing.restricted.mockRejectedValueOnce(new Error("no store"))
     expect((await planMiseStep(input, failing)).step).toBeNull()
-  })
-})
-
-describe("mise step notices", () => {
-  it("reads the notices the step printed, once each", () => {
-    expect(
-      miseStepNotices(
-        "cognia-setup-notice:miseMissing\r\nother\ncognia-setup-notice:miseMissing\n" +
-          "cognia-setup-notice:somethingElse\n"
-      )
-    ).toEqual(["miseMissing"])
-    expect(miseStepNotices("  cognia-setup-notice:miseNoSafeMode  ")).toEqual(["miseNoSafeMode"])
-    expect(miseStepNotices(undefined)).toEqual([])
   })
 })

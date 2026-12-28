@@ -45122,7 +45122,6 @@
     "failure": "环境命令失败：{message}",
     "failureRepository": "仓库中已批准的初始化失败：{message}",
     "initNotice": {
-      "miseIsolationUnavailable": "主机不支持隔离初始化，已跳过 mise install。更新主机后即可使用。",
       "miseMissing": "已跳过 mise install：运行初始化的环境里 PATH 上没有 mise。Cognia 不会安装它。",
       "miseNoSafeMode": "已跳过 mise install：这个版本的 mise 没有安全模式，可能会运行仓库的 hooks 或 tasks。升级 mise 后才会运行。",
       "miseNotApproved": "已跳过 mise install：这个副本的 mise.toml 或锁文件不是在“工作树供给”中接受的那一份。",
