@@ -26,6 +26,7 @@ import type {
   RunProjectionSnapshot,
 } from "@cognia/plugin-contract/types/execution/run"
 import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { countRowsRead } from "@/lib/db/test-fixture"
 import {
   createExecutionRun,
   createExecutionRunBinding,
@@ -319,6 +320,63 @@ describe("run presentation refresh scheduling", () => {
       expect(read).toHaveBeenCalledTimes(1)
     }
   )
+})
+
+it("watches open cards and freshly retried ones, not every finished card", async () => {
+  const { executionRuns, executionRunBindings } = getDb()
+  const run = (id: string, retry?: object) => ({
+    id,
+    kind: "workflow",
+    sourceId: id,
+    status: retry ? "failed" : "running",
+    startedAt: 1,
+    updatedAt: 1,
+    latestSnapshot: { ...snapshot, runId: id },
+    ...(retry ? { retry } : {}),
+  })
+  const card = (runId: string, status: string, presentationState?: object) => ({
+    ...binding,
+    id: `card-${runId}`,
+    runId,
+    status,
+    lastProjectedRevision: snapshot.revision,
+    presentationState,
+  })
+  const retry = { idempotencyKey: "k", runId: "replacement", at: 50 }
+  await executionRuns.bulkPut([
+    run("open"),
+    run("retried", retry),
+    run("shown", retry),
+    ...Array.from({ length: 20 }, (_, i) => run(`past-${i}`)),
+  ] as never[])
+  await executionRunBindings.bulkPut([
+    card("open", "active"),
+    card("retried", "finished"),
+    card("shown", "finished", { projectedRetryAt: 50 }),
+    ...Array.from({ length: 20 }, (_, i) => card(`past-${i}`, "finished")),
+  ] as never[])
+  let watch!: () => Promise<Array<{ binding: ExecutionRunBinding; needsWork: boolean }>>
+  const spy = jest.spyOn(Dexie, "liveQuery").mockImplementation(((querier: typeof watch) => {
+    watch = querier
+    return { subscribe: () => ({ unsubscribe: jest.fn() }) }
+  }) as never)
+  const stop = startExecutionRunPresentationRunner()
+  try {
+    let rows: Awaited<ReturnType<typeof watch>> = []
+    const read = await countRowsRead(executionRunBindings, async () => {
+      rows = await watch()
+    })
+    expect(rows.map((row) => [row.binding.runId, row.needsWork])).toEqual([
+      ["open", false],
+      ["retried", true],
+    ])
+    expect(read).toBe(3)
+  } finally {
+    stop()
+    spy.mockRestore()
+    await executionRuns.clear()
+    await executionRunBindings.clear()
+  }
 })
 
 describe("execution run presentation projection", () => {

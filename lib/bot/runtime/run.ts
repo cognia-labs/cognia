@@ -177,14 +177,14 @@ export function botRunId(deliveryId: string): string {
   return `run_bot_${deliveryId}`
 }
 
-/** Cancel one delivery, or everything the installation has accepted, dead letters included. */
+/** Cancel these deliveries, or everything the installation has accepted, dead letters included. */
 export async function cancelAcceptedBotDeliveries(
   installationId: string,
-  deliveryId?: string,
+  deliveries?: string | readonly string[],
   operationId?: string
 ): Promise<number> {
   return cancelBotDeliveries(installationId, {
-    ...(deliveryId ? { deliveryId } : {}),
+    ...(deliveries ? { deliveryIds: [deliveries].flat() } : {}),
     ...(operationId ? { operationId } : {}),
     statuses: [...UNDELIVERED_BOT_STATUSES, "deadletter"],
   })
@@ -199,11 +199,10 @@ export async function cancelUndeliveredBotWork(
   installationId: string,
   deliveryIds?: readonly string[]
 ): Promise<number> {
-  const only = deliveryIds && new Set(deliveryIds)
-  if (only?.size === 0) return 0
+  if (deliveryIds?.length === 0) return 0
   return cancelBotDeliveries(installationId, {
     statuses: UNDELIVERED_BOT_STATUSES,
-    ...(only ? { only } : {}),
+    ...(deliveryIds ? { deliveryIds } : {}),
   })
 }
 
@@ -211,15 +210,13 @@ export async function cancelUndeliveredBotWork(
 async function cancelBotDeliveries(
   installationId: string,
   {
-    deliveryId,
+    deliveryIds,
     operationId,
     statuses,
-    only,
   }: {
-    deliveryId?: string
+    deliveryIds?: readonly string[]
     operationId?: string
     statuses: readonly BotDeliveryStatus[]
-    only?: ReadonlySet<string>
   }
 ): Promise<number> {
   const db = getDb()
@@ -245,22 +242,17 @@ async function cancelBotDeliveries(
             Boolean(row && row.installationId === installationId)
         )
       }
-      const candidates = deliveryId
-        ? (() => {
-            return db.botEventDeliveries
-              .get(deliveryId)
-              .then((row) => (row && row.installationId === installationId ? [row] : []))
-          })()
-        : db.botEventDeliveries
+      const candidates = deliveryIds
+        ? await db.botEventDeliveries.bulkGet([...new Set(deliveryIds)])
+        : await db.botEventDeliveries
             .where("[installationId+status]")
             .anyOf(statuses.map((status) => [installationId, status]))
             .toArray()
-      const accepted = (await candidates).filter(
-        (row) =>
+      const accepted = candidates.filter(
+        (row): row is BotEventDeliveryRow =>
+          row?.installationId === installationId &&
           !row.syncedFromHost &&
-          (!deliveryId || row.id === deliveryId) &&
-          statuses.includes(row.status) &&
-          (!only || only.has(row.id))
+          statuses.includes(row.status)
       )
       const now = Date.now()
       for (const row of accepted) {
@@ -331,21 +323,19 @@ async function stopBotExecutions(
   const runIdSet = new Set(runIds)
   for (const runId of runIdSet) cancelLiveBotRun(runId)
 
-  // Single streaming pass over both workflow tables across ALL cancelled runIds
-  // (instead of 2×N full scans + materializing full workflowRun snapshots).
-  const workflowIds = new Set<string>()
-  await Promise.all([
-    db.workflowInvocations.each((row) => {
-      if (row.runId && row.idempotencyKey && runIdSet.has(row.idempotencyKey)) {
-        workflowIds.add(row.runId)
-      }
-    }),
-    db.workflowRuns.each((row) => {
-      const key = row.executionBinding?.idempotencyKey
-      if (key && runIdSet.has(key)) {
-        workflowIds.add(row.id)
-      }
-    }),
+  // Only a run that has not ended can be stopped, so finished history is not
+  // read. Either the run or its invocation names the Bot run it works for.
+  const { listUnfinishedWorkflowRuns } = await import("@/lib/workflow/runtime/run-admission")
+  const unfinished = await listUnfinishedWorkflowRuns()
+  const invocations = await db.workflowInvocations
+    .where("runId")
+    .anyOf(unfinished.map((row) => row.id))
+    .toArray()
+  const workflowIds = new Set([
+    ...unfinished
+      .filter((row) => runIdSet.has(row.executionBinding?.idempotencyKey ?? ""))
+      .map((row) => row.id),
+    ...invocations.filter((row) => runIdSet.has(row.idempotencyKey ?? "")).map((row) => row.runId!),
   ])
   if (workflowIds.size > 0) {
     const { cancelWorkflowRun } = await import("@/lib/workflow/runtime/cancel-run")

@@ -58,23 +58,26 @@ export const port: BotDispatchPort = {
   // cancel. Each one is cancelled through the runtime, which also stops a run
   // it already started.
   cancelConversationDeliveries: async ({ adapterId, conversationKey, cutoff }) => {
-    const deliveries: Array<{ id: string; installationId: string }> = []
-    await getDb().botEventDeliveries.each((row) => {
-      if (row.syncedFromHost) return
-      if (row.status === "succeeded" || row.status === "dismissed") return
-      if ((row.envelope.receivedAt ?? row.receivedAt) > cutoff) return
-      if (
-        row.envelope.binding?.adapterId === adapterId &&
-        row.envelope.binding.conversationKey === conversationKey
-      ) {
-        deliveries.push({ id: row.id, installationId: row.installationId })
-      }
-    })
-    if (deliveries.length === 0) return 0
+    const { UNDELIVERED_BOT_STATUSES } = await import("@/lib/db/bot-event-deliveries")
+    const rows = await getDb()
+      .botEventDeliveries.where("status")
+      .anyOf([...UNDELIVERED_BOT_STATUSES, "deadletter"])
+      .filter(
+        (row) =>
+          !row.syncedFromHost &&
+          (row.envelope.receivedAt ?? row.receivedAt) <= cutoff &&
+          row.envelope.binding?.adapterId === adapterId &&
+          row.envelope.binding.conversationKey === conversationKey
+      )
+      .toArray()
+    if (rows.length === 0) return 0
     const { cancelAcceptedBotDeliveries } = await import("../runtime/run")
     let cancelled = 0
-    for (const row of deliveries)
-      cancelled += await cancelAcceptedBotDeliveries(row.installationId, row.id)
+    for (const installationId of new Set(rows.map((row) => row.installationId)))
+      cancelled += await cancelAcceptedBotDeliveries(
+        installationId,
+        rows.filter((row) => row.installationId === installationId).map((row) => row.id)
+      )
     return cancelled
   },
 

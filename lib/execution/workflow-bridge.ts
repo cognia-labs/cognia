@@ -9,6 +9,7 @@ import {
   semanticRunEvent,
 } from "@/lib/db/execution-runs"
 import { listForWorkflow } from "@/lib/db/workflow-fanout-subscriptions"
+import { listUnfinishedWorkflowRuns } from "@/lib/workflow/runtime/run-admission"
 import { topoSort } from "@/lib/workflow/runtime/topo-sort"
 import {
   mapWorkflowRunEvent,
@@ -21,6 +22,7 @@ import type {
 } from "@cognia/plugin-contract/types/workflow/visual"
 import { getConnectorConversationState } from "@/lib/db/connector-conversation-state"
 import {
+  EXECUTION_TERMINAL_STATUSES,
   isTerminalRunStatus,
   type ExecutionRunKind,
   type PrincipalRefV1,
@@ -111,6 +113,14 @@ function stepPlan(row: WorkflowRunRow): Array<{ id: string; title: string }> {
       return node && !node.type.startsWith("trigger.")
     })
     .map((id) => ({ id, title: labels.get(id) ?? id }))
+}
+
+/**
+ * Whether a subscription mirrors this run: it was switched on before the run
+ * ended. Subscribing a group does not send it the runs that are already over.
+ */
+function mirrorsRun(subscription: WorkflowFanoutSubscriptionRow, run: WorkflowRunRow): boolean {
+  return subscription.enabled && (run.completedAt ?? Infinity) >= subscription.updatedAt
 }
 
 export async function syncWorkflowExecutionRun(
@@ -272,7 +282,7 @@ export async function syncWorkflowExecutionRun(
         ]
       : []),
     ...subscriptions
-      .filter((subscription) => subscription.enabled)
+      .filter((subscription) => mirrorsRun(subscription, sourceRun))
       .map((subscription) => ({
         adapterId: subscription.adapterId,
         conversationKey: subscription.conversationKey,
@@ -323,7 +333,7 @@ export async function syncWorkflowExecutionRun(
 
   // A terminal shared journal is immutable. Normal redelivery is already
   // idempotent, but no newly discovered source event may be appended after the
-  // terminal boundary. Bindings above still reconcile for late subscriptions.
+  // terminal boundary.
   if (isTerminalRunStatus(run.status)) return
 
   const labels = new Map(sourceRun.workflowSnapshot.nodes.map((node) => [node.id, node.data.label]))
@@ -335,93 +345,99 @@ export async function syncWorkflowExecutionRun(
   if (mapped.length > 0) await runEventJournal.appendBatch(runId, mapped)
 }
 
-let subscription: Subscription | null = null
+let subscriptions: Subscription[] = []
 let stopAgentStateBridge: (() => void) | null = null
 
+interface WorkflowRunSource {
+  run: WorkflowRunRow
+  events: WorkflowRunEventRow[]
+  subscriptions: WorkflowFanoutSubscriptionRow[]
+}
+
+const FINISHED_WORKFLOW_RUN_STATUSES = ["succeeded", "failed", "cancelled"] as const
+
+/** What {@link syncWorkflowExecutionRun} needs of these runs. */
+async function readRunSources(runs: readonly WorkflowRunRow[]): Promise<WorkflowRunSource[]> {
+  const byWorkflow = new Map(
+    await Promise.all(
+      [...new Set(runs.map((run) => run.workflowId))].map(
+        async (workflowId) => [workflowId, await listForWorkflow(workflowId)] as const
+      )
+    )
+  )
+  return Promise.all(
+    runs.map(async (run) => ({
+      run,
+      events: await getDb()
+        .workflowRunEvents.where("[runId+type]")
+        .anyOf(PROJECTED_WORKFLOW_EVENT_TYPES.map((type) => [run.id, type]))
+        .toArray(),
+      subscriptions: byWorkflow.get(run.workflowId) ?? [],
+    }))
+  )
+}
+
+async function readUnfinishedRuns(): Promise<WorkflowRunSource[]> {
+  return readRunSources(await listUnfinishedWorkflowRuns())
+}
+
+/**
+ * The finished runs whose shared run has not ended yet: the outcome is committed
+ * before its last event, and a restart can fall between the two. History is
+ * compared by key alone; a run row holds a whole workflow snapshot.
+ */
+async function readUnprojectedFinishedRuns(projected: Set<string>): Promise<WorkflowRunSource[]> {
+  const { workflowRuns, executionRuns } = getDb()
+  const finished = await Promise.all(
+    FINISHED_WORKFLOW_RUN_STATUSES.map((status) =>
+      workflowRuns.where("status").equals(status).primaryKeys()
+    )
+  )
+  const unknown = finished.flat().filter((id) => !projected.has(id))
+  if (unknown.length === 0) return []
+  const ended = await Promise.all(
+    EXECUTION_TERMINAL_STATUSES.map((status) =>
+      executionRuns.where("status").equals(status).primaryKeys()
+    )
+  )
+  const endedIds = new Set(ended.flat())
+  const open = unknown.filter((id) => {
+    if (!endedIds.has(workflowExecutionRunId(id))) return true
+    projected.add(id)
+    return false
+  })
+  const rows = await workflowRuns.bulkGet(open)
+  return readRunSources(rows.filter((row) => row !== undefined))
+}
+
 export function startWorkflowExecutionBridge(): () => void {
-  if (subscription) return stopWorkflowExecutionBridge
+  if (subscriptions.length > 0) return stopWorkflowExecutionBridge
   stopAgentStateBridge = startAgentStateExecutionBridge()
-  // Track terminal runs whose terminal event has ALREADY been projected so
-  // liveQuery ticks do not re-read every historical run's event log or re-query
-  // subscriptions. Pruned against live run ids on each tick.
-  const settledTerminalSignatures = new Map<string, string>()
-  const TERMINAL_EVENT_TYPES = new Set(["run_completed", "run_failed", "run_cancelled"])
+  /** Finished runs already seen to have ended in the shared journal, which is final. */
+  const projected = new Set<string>()
   // `Dexie.liveQuery`, not a named `liveQuery` import: dexie's CJS build makes
   // `liveQuery` non-enumerable, so SWC's wildcard interop drops it the moment a
   // module also imports the `Dexie` default. See `lib/db/outbound-jobs.ts`.
-  subscription = Dexie.liveQuery(async () => {
-    const db = getDb()
-    const runs = await db.workflowRuns.toArray()
-    const activeRunIds = new Set(runs.map((run) => run.id))
-    for (const id of settledTerminalSignatures.keys()) {
-      if (!activeRunIds.has(id)) settledTerminalSignatures.delete(id)
-    }
-    const uniqueWorkflowIds = [...new Set(runs.map((run) => run.workflowId))]
-    const subsByWorkflow = new Map<string, Awaited<ReturnType<typeof listForWorkflow>>>()
-    await Promise.all(
-      uniqueWorkflowIds.map(async (workflowId) => {
-        subsByWorkflow.set(workflowId, await listForWorkflow(workflowId))
-      })
-    )
-    const rows: Array<{
-      run: WorkflowRunRow
-      events: WorkflowRunEventRow[]
-      subscriptions: WorkflowFanoutSubscriptionRow[]
-      terminalSignature?: string
-    }> = []
-    await Promise.all(
-      runs.map(async (run) => {
-        const subscriptions = subsByWorkflow.get(run.workflowId) ?? []
-        const isTerminal =
-          run.status === "succeeded" || run.status === "failed" || run.status === "cancelled"
-        const candidateSignature = isTerminal
-          ? `${run.status}:${run.completedAt ?? ""}:${subscriptions.map((s) => `${s.id}:${s.updatedAt}`).join(",")}`
-          : undefined
-        if (candidateSignature && settledTerminalSignatures.get(run.id) === candidateSignature) {
-          return
+  subscriptions = [readUnfinishedRuns, () => readUnprojectedFinishedRuns(projected)].map((read) =>
+    Dexie.liveQuery(read).subscribe({
+      next(sources) {
+        for (const { run, events, subscriptions } of sources) {
+          void syncWorkflowExecutionRun(run, events, subscriptions).catch((error) => {
+            console.error(`[workflow-execution-bridge] sync failed for run=${run.id}`, error)
+          })
         }
-        const events = await db.workflowRunEvents
-          .where("[runId+type]")
-          .anyOf(PROJECTED_WORKFLOW_EVENT_TYPES.map((type) => [run.id, type]))
-          .toArray()
-        // Only cache the terminal signature once the durable terminal event is
-        // present — orchestrator/cancel-run commit `workflowRuns.status` before
-        // appending `run_completed`/`run_failed`/`run_cancelled`.
-        const hasTerminalEvent =
-          isTerminal && events.some((ev) => TERMINAL_EVENT_TYPES.has(ev.type))
-        rows.push({
-          run,
-          events,
-          subscriptions,
-          terminalSignature: hasTerminalEvent ? candidateSignature : undefined,
-        })
-      })
-    )
-    return rows
-  }).subscribe({
-    next(rows) {
-      for (const row of rows) {
-        void syncWorkflowExecutionRun(row.run, row.events, row.subscriptions)
-          .then(() => {
-            if (row.terminalSignature) {
-              settledTerminalSignatures.set(row.run.id, row.terminalSignature)
-            }
-          })
-          .catch((error) => {
-            console.error(`[workflow-execution-bridge] sync failed for run=${row.run.id}`, error)
-          })
-      }
-    },
-    error(error) {
-      console.error("[workflow-execution-bridge] subscription failed", error)
-    },
-  })
+      },
+      error(error) {
+        console.error("[workflow-execution-bridge] subscription failed", error)
+      },
+    })
+  )
   return stopWorkflowExecutionBridge
 }
 
 function stopWorkflowExecutionBridge(): void {
-  subscription?.unsubscribe()
-  subscription = null
+  for (const subscription of subscriptions) subscription.unsubscribe()
+  subscriptions = []
   stopAgentStateBridge?.()
   stopAgentStateBridge = null
 }

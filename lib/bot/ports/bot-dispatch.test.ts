@@ -1,6 +1,7 @@
 /** @jest-environment jsdom */
 import "fake-indexeddb/auto"
 import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { countRowsRead } from "@/lib/db/test-fixture"
 
 const dispatchConnectorInboundToBots = jest.fn()
 const dispatchDesktopEventToBots = jest.fn(async (_input: unknown) => ({
@@ -107,7 +108,8 @@ describe("bot-dispatch", () => {
     const delivery = (id: string, extra: Record<string, unknown>) =>
       ({
         id,
-        installationId: `inst-${id}`,
+        installationId: "inst",
+        status: "pending",
         receivedAt: 10,
         envelope: { binding: { adapterId: "a", conversationKey: "one" } },
         ...extra,
@@ -117,17 +119,26 @@ describe("bot-dispatch", () => {
       delivery("late", { receivedAt: 30 }),
       delivery("mirror", { syncedFromHost: true }),
       delivery("other", { envelope: { binding: { adapterId: "a", conversationKey: "two" } } }),
+      delivery("elsewhere", { installationId: "inst-2", status: "deadletter" }),
+      ...Array.from({ length: 30 }, (_, i) => delivery(`done-${i}`, { status: "succeeded" })),
       delivery("envelope-time", {
         receivedAt: 50,
         envelope: { receivedAt: 15, binding: { adapterId: "a", conversationKey: "one" } },
       }),
     ])
-    await expect(
-      port.cancelConversationDeliveries({ adapterId: "a", conversationKey: "one", cutoff: 20 })
-    ).resolves.toBe(2)
-    expect(
-      cancelAcceptedBotDeliveries.mock.calls.map((call) => (call as unknown[])[1]).sort()
-    ).toEqual(["envelope-time", "match"])
+    const read = await countRowsRead(db.botEventDeliveries, async () => {
+      await port.cancelConversationDeliveries({
+        adapterId: "a",
+        conversationKey: "one",
+        cutoff: 20,
+      })
+    })
+    // Finished deliveries are not read, and each installation is cancelled once.
+    expect(read).toBe(6)
+    expect(cancelAcceptedBotDeliveries.mock.calls).toEqual([
+      ["inst-2", ["elsewhere"]],
+      ["inst", ["envelope-time", "match"]],
+    ])
   })
 
   it("cancels nothing, without loading the runtime, when no delivery matches", async () => {

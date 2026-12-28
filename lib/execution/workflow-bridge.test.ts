@@ -1,5 +1,5 @@
 /** @jest-environment jsdom */
-import { setupDbTestFixture } from "@/lib/db/test-fixture"
+import { countRowsRead, setupDbTestFixture } from "@/lib/db/test-fixture"
 
 const stopAgentStateBridge = jest.fn()
 jest.mock("./agent-state-bridge", () => ({
@@ -8,6 +8,7 @@ jest.mock("./agent-state-bridge", () => ({
 
 import { waitFor } from "@testing-library/dom"
 import { getDb } from "@/lib/db/schema"
+import { createFanoutSubscription } from "@/lib/db/workflow-fanout-subscriptions"
 import { LOCAL_PERSON_RUN, startToolExecutionRun } from "./acting-authority"
 import {
   __resetWorkflowExecutionBridgeForTesting,
@@ -703,6 +704,77 @@ describe("workflow execution bridge", () => {
     }
     expect(read).toContain("step_completed")
     expect(read).not.toContain("step_stream")
+  })
+
+  const ended = (runId: string, ts: number) => ({
+    id: `${runId}:end`,
+    runId,
+    sequence: 1,
+    ts,
+    type: "run_completed" as const,
+  })
+  const executionStatus = async (runId: string) =>
+    (await getDb().executionRuns.get(workflowExecutionRunId(runId)))?.status
+
+  it("does not read finished history again when a run moves on", async () => {
+    const { workflowRuns, workflowRunEvents } = getDb()
+    const history = Array.from({ length: 12 }, (_, i) =>
+      workflowRun({ id: `past-${i}`, status: "succeeded", completedAt: 5 })
+    )
+    await workflowRuns.bulkPut(history)
+    await workflowRunEvents.bulkPut(history.map((run) => ended(run.id, 5)))
+    for (const run of history) await syncWorkflowExecutionRun(run, [ended(run.id, 5)], [])
+    await workflowRuns.put(workflowRun({ id: "live" }))
+
+    const read = await countRowsRead(workflowRuns, async () => {
+      startWorkflowExecutionBridge()
+      await waitFor(async () => expect(await executionStatus("live")).toBe("running"))
+      await workflowRuns.update("live", { status: "succeeded", completedAt: 9 })
+      await workflowRunEvents.put(ended("live", 9))
+      await waitFor(async () => expect(await executionStatus("live")).toBe("completed"))
+      // Let the reads the last write started finish.
+      await new Promise((resolve) => setTimeout(resolve, 100))
+    })
+
+    // Only the live run is ever read, a few times as it changes.
+    expect(read).toBeLessThan(history.length)
+  })
+
+  it("finishes the mirror of a run that ended while the app was closing", async () => {
+    const run = workflowRun({ id: "cut-off" })
+    await syncWorkflowExecutionRun(run, [], [])
+    await getDb().workflowRuns.put({ ...run, status: "succeeded", completedAt: 9 })
+
+    startWorkflowExecutionBridge()
+    await getDb().workflowRunEvents.put(ended("cut-off", 9))
+
+    await waitFor(async () => expect(await executionStatus("cut-off")).toBe("completed"))
+  })
+
+  it("sends a newly subscribed group the runs from then on, not the ones already over", async () => {
+    const { workflowRuns, executionRunBindings } = getDb()
+    const past = Array.from({ length: 5 }, (_, i) =>
+      workflowRun({ id: `past-${i}`, status: "succeeded", completedAt: 5, triggeredBy: undefined })
+    )
+    await workflowRuns.bulkPut(past)
+    for (const run of past) await syncWorkflowExecutionRun(run, [ended(run.id, 5)], [])
+    await workflowRuns.put(workflowRun({ id: "live", triggeredBy: undefined }))
+    startWorkflowExecutionBridge()
+    await waitFor(async () => expect(await executionStatus("live")).toBe("running"))
+
+    const subscription = await createFanoutSubscription({
+      workflowId: "wf-1",
+      adapterId: "lark-1",
+      conversationKey: "lark:lark-1:team",
+      createdBy: "user",
+    } as never)
+    await waitFor(async () => expect(await executionRunBindings.count()).toBe(1))
+    // A finished run that is mirrored again keeps to the same rule.
+    for (const run of past) await syncWorkflowExecutionRun(run, [ended(run.id, 5)], [subscription])
+
+    expect((await executionRunBindings.toArray()).map((row) => row.runId)).toEqual([
+      workflowExecutionRunId("live"),
+    ])
   })
 })
 

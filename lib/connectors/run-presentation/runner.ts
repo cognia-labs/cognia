@@ -5,7 +5,7 @@
  */
 import { connectorVendor } from "@/lib/connectors/vendor-contribution"
 import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
-import { liveQuery, type Subscription } from "dexie"
+import Dexie, { type Subscription } from "dexie"
 import { getDb } from "@/lib/db/schema"
 import { waitForOutboundTerminal } from "@/lib/db/outbound-jobs"
 import { enqueueGoverned as enqueueOutbound } from "@/lib/connectors/delivery-gateway"
@@ -1189,16 +1189,25 @@ async function runHeartbeatExecutionRunBinding(bindingId: string): Promise<void>
 
 export function startExecutionRunPresentationRunner(): () => void {
   if (subscription) return stopExecutionRunPresentationRunner
-  subscription = liveQuery(async () => {
-    const bindings = await getDb()
-      .executionRunBindings.where("status")
-      .anyOf("active", "degraded", "finished")
-      .toArray()
-    const candidateBindings = bindings.filter(
-      (b) => b.status !== "finished" || b.presentationState?.projectedRetryAt === undefined
-    )
+  subscription = Dexie.liveQuery(async () => {
+    const { executionRunBindings, executionRuns } = getDb()
+    // A finished card changes once more only when its run is retried, so the
+    // rest of the finished ones are not read.
+    const retried = await executionRuns.where("retry.at").above(Dexie.minKey).primaryKeys()
+    const [open, finished] = await Promise.all([
+      executionRunBindings.where("status").anyOf("active", "degraded").toArray(),
+      executionRunBindings
+        .where("runId")
+        .anyOf(retried)
+        .filter(
+          (binding) =>
+            binding.status === "finished" &&
+            binding.presentationState?.projectedRetryAt === undefined
+        )
+        .toArray(),
+    ])
     return Promise.all(
-      candidateBindings.map(async (binding) => {
+      [...open, ...finished].map(async (binding) => {
         const run = await getDb().executionRuns.get(binding.runId)
         const needsWork =
           (binding.status !== "finished" &&

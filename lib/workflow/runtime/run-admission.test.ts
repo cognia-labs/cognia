@@ -1,10 +1,11 @@
 import { getDb } from "@/lib/db/schema"
-import { createDbTestFixture } from "@/lib/db/test-fixture"
+import { countRowsRead, createDbTestFixture } from "@/lib/db/test-fixture"
 import { createWorkflow } from "@/lib/db/workflows"
 import {
   assertWorkflowRunCapacity,
   countUnfinishedWorkflowRuns,
   evaluateWorkflowCapacity,
+  listUnfinishedWorkflowRuns,
   WorkflowRunCapacityError,
 } from "./run-admission"
 import type { RunStatus, WorkflowRunRow } from "@cognia/plugin-contract/types/workflow/visual"
@@ -47,6 +48,22 @@ describe("workflow run admission", () => {
       await expect(assertWorkflowRunCapacity("workflow", 1)).resolves.toBeUndefined()
     }
   )
+
+  it("lists the runs that have not ended without reading the ones that have", async () => {
+    const { workflowRuns } = getDb()
+    const statuses = ["pending", "running", "waiting", "paused", "succeeded", "failed", "cancelled"]
+    for (const [i, status] of statuses.entries())
+      await workflowRuns.put(await row(status, `workflow-${i}`, status as RunStatus))
+    const read = await countRowsRead(workflowRuns, async () => {
+      expect((await listUnfinishedWorkflowRuns()).map((run) => run.id).sort()).toEqual([
+        "paused",
+        "pending",
+        "running",
+        "waiting",
+      ])
+    })
+    expect(read).toBe(4)
+  })
 
   it("leaves a free slot to the runs that are already queued", async () => {
     const db = getDb()

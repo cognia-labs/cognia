@@ -109,6 +109,8 @@ export default defineHostModule({
     "lib/workflow/runtime/model-preference-controller.ts",
     "lib/workflow/runtime/orchestrator.ts",
     "lib/workflow/runtime/resume-controller.ts",
+    // Stopping a conversation's or a Bot's work asks which runs have not ended.
+    "lib/workflow/runtime/run-admission.ts",
     "lib/workflow/runtime/run-lease.ts",
     "lib/workflow/runtime/run-resources.ts",
     "lib/workflow/runtime/start-from-im.ts",

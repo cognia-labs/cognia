@@ -1,6 +1,6 @@
 import { getDb } from "@/lib/db/schema"
 import type { WorkflowOverflowPolicy } from "@/types/workflow/host-fields"
-import type { RunStatus } from "@cognia/plugin-contract/types/workflow/visual"
+import type { RunStatus, WorkflowRunRow } from "@cognia/plugin-contract/types/workflow/visual"
 
 /** Non-terminal statuses that still hold concurrency capacity and recovery state. */
 export const ACTIVE_WORKFLOW_RUN_STATUSES: readonly RunStatus[] = [
@@ -66,6 +66,16 @@ export async function countUnfinishedWorkflowRuns(workflowId: string): Promise<n
     )
   )
   return counts.reduce((sum, count) => sum + count, 0)
+}
+
+/** Every run on this Host that has not ended, of any workflow. Finished history rows are never read. */
+export async function listUnfinishedWorkflowRuns(): Promise<WorkflowRunRow[]> {
+  const runs = await Promise.all(
+    ACTIVE_WORKFLOW_RUN_STATUSES.map((status) =>
+      getDb().workflowRuns.where("status").equals(status).toArray()
+    )
+  )
+  return runs.flat()
 }
 
 /**

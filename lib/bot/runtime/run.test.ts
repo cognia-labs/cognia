@@ -27,6 +27,7 @@ import {
 import type { BotEventDeliveryRow, BotInstallationRow } from "@/lib/db/bot-types"
 import { getExecutionRun, runEventJournal } from "@/lib/db/execution-runs"
 import { __resetDbForTesting, getDb } from "@/lib/db/schema"
+import { countRowsRead } from "@/lib/db/test-fixture"
 import type { InstalledBot } from "@/lib/bot/installed-bot"
 import { liveBotRun } from "@/lib/policy/action-review/configured-grants"
 import { outboundFingerprint } from "@/lib/policy/action-review/outbound-targets"
@@ -504,16 +505,35 @@ describe("runBotDelivery", () => {
   it("stops durable Workflow and parked Squad children and does not recancel new work on an operation retry", async () => {
     const { delivery } = await seed()
     const runId = botRunId(delivery.id)
-    await getDb().workflowInvocations.put({
-      id: "inv",
-      runId: "workflow-child",
-      idempotencyKey: runId,
-    } as never)
+    const { workflowInvocations, workflowRuns } = getDb()
+    await workflowInvocations.bulkPut([
+      { id: "inv", runId: "workflow-child", idempotencyKey: runId },
+      { id: "inv-other", runId: "unrelated", idempotencyKey: "someone-else" },
+      { id: "inv-ended", runId: "ended", idempotencyKey: runId },
+    ] as never[])
+    await workflowRuns.bulkPut(
+      [
+        { id: "workflow-child", status: "waiting" },
+        { id: "workflow-direct", status: "running", executionBinding: { idempotencyKey: runId } },
+        { id: "unrelated", status: "running" },
+        { id: "ended", status: "succeeded", executionBinding: { idempotencyKey: runId } },
+        ...Array.from({ length: 30 }, (_, i) => ({ id: `history-${i}`, status: "succeeded" })),
+      ].map((row) => ({ workflowId: "wf", startedAt: NOW, ...row })) as never[]
+    )
     await completeBotRunStep(runId, "squad-start", { started: true, runId }, NOW)
-    await cancelAcceptedBotDeliveries(delivery.installationId, undefined, "same-gesture")
     const workflow = await import("@/lib/workflow/runtime/cancel-run")
     const squad = await import("@/lib/squads/durable/durable-control")
-    expect(workflow.cancelWorkflowRun).toHaveBeenCalledWith("workflow-child", "Bot cancelled")
+    jest.mocked(workflow.cancelWorkflowRun).mockClear()
+    // A finished run cannot be stopped, so its row is not read to find out.
+    expect(
+      await countRowsRead(workflowRuns, () =>
+        cancelAcceptedBotDeliveries(delivery.installationId, undefined, "same-gesture")
+      )
+    ).toBe(3)
+    expect(jest.mocked(workflow.cancelWorkflowRun).mock.calls.sort()).toEqual([
+      ["workflow-child", "Bot cancelled"],
+      ["workflow-direct", "Bot cancelled"],
+    ])
     expect(squad.controlSquadRun).toHaveBeenCalledWith({ runId }, "stop")
     await enqueueBotDelivery({
       envelope: { ...envelope(), eventId: "new", deliveryId: "new" },

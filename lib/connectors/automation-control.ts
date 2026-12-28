@@ -1,5 +1,6 @@
 /** Independent observer controls; responder mute/manual mode never implicitly changes these. */
 import { liveQuery } from "dexie"
+import { UNDELIVERED_BOT_STATUSES } from "@/lib/db/bot-event-deliveries"
 import { getDb } from "@/lib/db/schema"
 import { loadPort } from "@/lib/modules/ports"
 
@@ -89,21 +90,21 @@ export async function cancelConversationAutomations(
   conversationKey: string,
   cutoff: number
 ): Promise<void> {
-  const db = getDb()
   // The Bot plane cancels its own deliveries (`bot-dispatch`); with no bot
   // module there are none.
   const bots = await loadPort("bot-dispatch")
   await bots?.cancelConversationDeliveries({ adapterId, conversationKey, cutoff })
-  const workflows = await db.workflowRuns
-    .filter(
-      (row) =>
-        row.triggerKind.startsWith("trigger.connector.") &&
-        (row.triggerOriginAt ?? row.startedAt) <= cutoff &&
-        row.triggerBinding?.adapterId === adapterId &&
-        row.triggerBinding.conversationKey === conversationKey
-    )
-    .toArray()
-  const { cancelWorkflowRun } = await import("@/lib/workflow/runtime/cancel-run")
+  const [{ listUnfinishedWorkflowRuns }, { cancelWorkflowRun }] = await Promise.all([
+    import("@/lib/workflow/runtime/run-admission"),
+    import("@/lib/workflow/runtime/cancel-run"),
+  ])
+  const workflows = (await listUnfinishedWorkflowRuns()).filter(
+    (row) =>
+      row.triggerKind.startsWith("trigger.connector.") &&
+      (row.triggerOriginAt ?? row.startedAt) <= cutoff &&
+      row.triggerBinding?.adapterId === adapterId &&
+      row.triggerBinding.conversationKey === conversationKey
+  )
   for (const row of workflows) await cancelWorkflowRun(row.id, "Conversation automation cancelled")
 }
 
@@ -119,11 +120,10 @@ export async function retainConversationAutomationsOnResume(
       .first()
     if (!control?.automationPaused) return
     const rows = await db.botEventDeliveries
+      .where("status")
+      .anyOf([...UNDELIVERED_BOT_STATUSES])
       .filter(
-        (row) =>
-          !row.syncedFromHost &&
-          row.envelope.binding?.conversationKey === conversationKey &&
-          ["pending", "parked", "leased", "running", "failed"].includes(row.status)
+        (row) => !row.syncedFromHost && row.envelope.binding?.conversationKey === conversationKey
       )
       .toArray()
     for (const row of rows)

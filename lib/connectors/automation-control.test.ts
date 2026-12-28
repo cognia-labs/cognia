@@ -68,27 +68,32 @@ it("retains an accepted waiter until resume and cancels old work without cancell
 
 it("cancels only owned subscription work in the same adapter/chat accepted by the cutoff", async () => {
   const db = getDb()
-  for (const [id, adapterId, conversationKey, receivedAt, mirrored] of [
-    ["match", "a", "one", 10, false],
-    ["other-adapter", "b", "one", 10, false],
-    ["other-chat", "a", "two", 10, false],
-    ["future", "a", "one", 30, false],
-    ["mirror", "a", "one", 10, true],
+  for (const [id, adapterId, conversationKey, receivedAt, mirrored, status] of [
+    ["match", "a", "one", 10, false, "running"],
+    ["delivered", "a", "one", 10, false, "succeeded"],
+    ["other-adapter", "b", "one", 10, false, "pending"],
+    ["other-chat", "a", "two", 10, false, "pending"],
+    ["future", "a", "one", 30, false, "pending"],
+    ["mirror", "a", "one", 10, true, "pending"],
   ] as const)
     await db.botEventDeliveries.put({
       id,
       installationId: "bot",
+      status,
       receivedAt,
       ...(mirrored ? { syncedFromHost: true } : {}),
       envelope: { binding: { adapterId, conversationKey } },
     } as never)
-  for (const [id, triggerKind, conversationKey] of [
-    ["observer", "trigger.connector.inbound", "one"],
-    ["manual", "trigger.manual", "one"],
-    ["other", "trigger.connector.inbound", "two"],
+  for (const [id, triggerKind, conversationKey, status] of [
+    ["observer", "trigger.connector.inbound", "one", "waiting"],
+    ["ended", "trigger.connector.inbound", "one", "succeeded"],
+    ["manual", "trigger.manual", "one", "running"],
+    ["other", "trigger.connector.inbound", "two", "running"],
   ])
     await db.workflowRuns.put({
       id,
+      workflowId: "wf",
+      status,
       triggerKind,
       triggerOriginAt: 10,
       startedAt: 40,
@@ -98,7 +103,7 @@ it("cancels only owned subscription work in the same adapter/chat accepted by th
   const bot = await import("@/lib/bot/runtime/run")
   const workflow = await import("@/lib/workflow/runtime/cancel-run")
   expect(bot.cancelAcceptedBotDeliveries).toHaveBeenCalledTimes(1)
-  expect(bot.cancelAcceptedBotDeliveries).toHaveBeenCalledWith("bot", "match")
+  expect(bot.cancelAcceptedBotDeliveries).toHaveBeenCalledWith("bot", ["match"])
   expect(workflow.cancelWorkflowRun).toHaveBeenCalledTimes(1)
   expect(workflow.cancelWorkflowRun).toHaveBeenCalledWith(
     "observer",
