@@ -7,6 +7,7 @@ import { LOCAL_PERSON_RUN } from "@/lib/execution/acting-authority"
 jest.mock("@/lib/connectors/delivery-gateway", () => ({ enqueueGoverned: jest.fn() }))
 jest.mock("@/lib/sync/host-invalidate", () => ({ publishSyncInvalidate: jest.fn() }))
 
+import { DEFAULT_LOCAL_ACCOUNT_ID } from "@/lib/accounts/active-account-id"
 import { enqueueGoverned } from "@/lib/connectors/delivery-gateway"
 import { getDb } from "@/lib/db/schema"
 import { createDraft } from "@/lib/db/connector-drafts"
@@ -23,12 +24,15 @@ import {
   clearActiveRuntimeTargetContext,
   setActiveRuntimeTargetContext,
 } from "@/lib/runtime/runtime-target-context"
+import { transport } from "@/lib/tauri/transport-instance"
 import type { ConversationReference } from "@cognia/plugin-contract/types/connectors/event"
 
 import {
   InboxWriteUnavailableError,
   approveInboxDraft,
+  captureInboxWriteScope,
   settleDraftFollowUp,
+  settleUnknownDelivery,
   mutateConversationOverride,
   rejectInboxDraft,
   sendManualReply,
@@ -85,7 +89,7 @@ const restoreDb = setupDbTestFixture({ seeded: false })
 beforeEach(async () => {
   jest.clearAllMocks()
   jobSeq = 0
-  setActiveRuntimeTargetContext("acct-1", "host-1")
+  setActiveRuntimeTargetContext(DEFAULT_LOCAL_ACCOUNT_ID, "host-1")
   await restoreDb()
   enqueueMock.mockImplementation(async (input: Record<string, never>) => {
     const now = Date.now()
@@ -176,6 +180,21 @@ describe("sendManualReply", () => {
     const [row] = await getDb().mobileOutboundQueue.toArray()
     expect(row.command).toBe("connector_enqueue_outbound")
     expect(row.idempotencyKey).toBe(outcome.idempotencyKey)
+  })
+
+  it("refuses a reply once another Host is selected, and names no Host at home (E04)", async () => {
+    asThinClient()
+    const scope = captureInboxWriteScope()
+    setActiveRuntimeTargetContext(DEFAULT_LOCAL_ACCOUNT_ID, "host-2")
+    await expect(sendManualReply({ ...sendInput, scope })).rejects.toThrow(
+      "outbound_queue_scope_changed"
+    )
+    expect(await getDb().mobileOutboundQueue.count()).toBe(0)
+    expect(await getDb().messages.count()).toBe(0)
+
+    restoreRoute()
+    asLocalHost()
+    expect(captureInboxWriteScope()).toBeUndefined()
   })
 
   it("mints one idempotency key and threads it everywhere", async () => {
@@ -291,8 +310,23 @@ describe("approveInboxDraft / rejectInboxDraft", () => {
     expect(outcome).toMatchObject({ route: "local", followUpUnfinished: true })
     expect(await settleDraftFollowUp(draft.id, "retry")).toBe(false)
 
-    asThinClient()
-    await expect(settleDraftFollowUp(draft.id, "dismiss")).rejects.toThrow(/runs the connector/)
+    asThinClient([...INBOX_RELAY_HOST_OPERATIONS, "connector_unfinished_resolve"])
+    const call = jest.spyOn(transport, "call").mockResolvedValue({ settled: true })
+    expect(await settleDraftFollowUp(draft.id, "dismiss")).toBe(true)
+    expect(await settleUnknownDelivery("job", "delivered")).toBe(true)
+    expect(call.mock.calls).toEqual([
+      [
+        "connector_unfinished_resolve",
+        { kind: "follow_up", id: draft.id, decision: "dismiss" },
+        { idempotencyKey: expect.any(String) },
+      ],
+      [
+        "connector_unfinished_resolve",
+        { kind: "delivery", id: "job", decision: "delivered" },
+        { idempotencyKey: expect.any(String) },
+      ],
+    ])
+    call.mockRestore()
     asLocalHost()
     expect(await settleDraftFollowUp(draft.id, "dismiss")).toBe(true)
     expect((await getDb().connectorDrafts.get(draft.id))?.postApprovalAction?.dismissedAt).toEqual(
@@ -314,10 +348,11 @@ describe("mutateConversationOverride", () => {
 
   it("applies with full semantics on a local host", async () => {
     asLocalHost()
-    const outcome = await mutateConversationOverride(
-      { kind: "setAssignee", conversationKey: KEY, assignee: { kind: "human", id: "u1" } },
-      { via: "operator" }
-    )
+    const outcome = await mutateConversationOverride({
+      kind: "setAssignee",
+      conversationKey: KEY,
+      assignee: { kind: "human", id: "u1" },
+    })
     expect(outcome).toEqual({ route: "local", conversationKey: KEY })
     expect((await readForResolution(KEY))?.assignee).toEqual({ kind: "human", id: "u1" })
     expect(await getDb().conversationAssignmentEvents.count()).toBe(1)

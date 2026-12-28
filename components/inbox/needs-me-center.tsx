@@ -46,7 +46,8 @@ import type { ResponsibilityGap, ResponsibilityList } from "@/hooks/inbox/respon
 import type { PersonalResponsibilityItem, ResponsibilityKind } from "@/lib/inbox/responsibilities"
 import type { InboundRecoveryJob } from "@/lib/connectors/inbound-recovery"
 import { mutateConversationOverride } from "@/lib/connectors/inbox-writes"
-import { type InboxWriteRoute } from "@/lib/connectors/inbox-writes/route"
+import { INBOX_WRITE_COMMANDS, type InboxWriteRoute } from "@/lib/connectors/inbox-writes/route"
+import { useInboxWriteReadiness } from "@/lib/connectors/inbox-writes/use-inbox-write-route"
 import { isRunApprovalType } from "@/lib/execution/run-approval-push"
 import { respondRunApproval, type RunApprovalRespondOutcome } from "@/lib/execution/run-approvals"
 import { isAwaitingAcceptance } from "@/lib/goal/overview-filter"
@@ -475,6 +476,8 @@ function ResponsibilityCard({
   const recoveryText = useTranslations("inbox.inboundRecovery")
   const goalStatus = useTranslations("goal.status")
   const locale = useLocale()
+  const canSettle =
+    useInboxWriteReadiness(INBOX_WRITE_COMMANDS.unfinished).availability.state === "available"
 
   if (item.kind === "radar_suggestion") {
     const { reportId, suggestionId, generatedAt, text, sources, state } = item.suggestion
@@ -655,7 +658,7 @@ function ResponsibilityCard({
               <DraftFollowUpStatus
                 draft={blocked.draft}
                 busy={busy}
-                disabledReason={route === "local" ? undefined : (needsHost ?? t("settleOnHost"))}
+                disabledReason={canSettle ? undefined : (needsHost ?? t("settleOnHost"))}
                 onRunAction={onRunAction}
               />
             ) : null}

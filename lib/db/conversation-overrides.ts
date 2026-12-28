@@ -313,6 +313,8 @@ export async function updateConversationConfigSection(input: {
   section: ConversationConfigSection
   patch: Partial<Omit<ConversationOverrideRow, "id" | "conversationKey" | "createdAt">>
   source?: ConversationConfigSource
+  /** The paired device it was changed on; absent for this desktop. */
+  deviceId?: string
   /** Reject with {@link ConversationStateConflictError} unless this wait is still open. */
   expectedSlaWait?: SlaWait
 }): Promise<ConversationOverrideRow> {
@@ -369,6 +371,7 @@ export async function updateConversationConfigSection(input: {
           section: input.section,
           changedKeys,
           source: input.source ?? "inbox",
+          ...(input.deviceId ? { deviceId: input.deviceId } : {}),
         },
       })
       return row
@@ -604,8 +607,10 @@ export async function wakeSnoozedConversations(now: number = Date.now()): Promis
 
 export interface SetAssigneeOptions {
   sessionId?: string
-  /** Free-form provenance (e.g. "manual", "auto-route", "sla-escalation") recorded on the trail. */
+  /** How it was assigned (e.g. "manual", "auto-route", "sla-escalation"), recorded on the trail. */
   via?: string
+  /** The paired device it was done on; absent for this desktop. Recorded next to `via`. */
+  deviceId?: string
   /**
    * Bus-level adapter id for the `override.config_changed` audit row. Falls
    * back to `parseConversationKey(conversationKey).adapterId`; when neither
@@ -869,6 +874,7 @@ export async function setAssignee(
             changedKeys,
             source: "assignment",
             via: opts.via,
+            ...(opts.deviceId ? { deviceId: opts.deviceId } : {}),
             assigneeKind: assignee?.kind ?? null,
           },
         })
@@ -882,6 +888,7 @@ export async function setAssignee(
           from: had ?? null,
           to: assignee ?? null,
           via: opts.via,
+          ...(opts.deviceId ? { deviceId: opts.deviceId } : {}),
           ...(routing ? { routing } : {}),
         },
       })

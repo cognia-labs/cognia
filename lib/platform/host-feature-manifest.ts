@@ -396,6 +396,9 @@ const DEFAULT_LIMITS: HostFeatureLimits = Object.freeze({
 export const INBOX_RELAY_HOST_OPERATIONS = Object.freeze([
   "connector_inbound_recovery_get",
   "connector_inbound_recovery_resolve",
+  "connector_history_get",
+  "connector_history_load",
+  "connector_unfinished_resolve",
   "connector_enqueue_outbound",
   "connector_approve_draft",
   "connector_reject_draft",

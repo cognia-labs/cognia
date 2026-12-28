@@ -309,7 +309,9 @@
         "heartbeat": "心跳",
         "reauth_required": "需要重新认证",
         "started": "适配器已启动",
-        "stopped": "适配器已停止"
+        "stopped": "适配器已停止",
+        "offline": "机器人断线",
+        "history_read": "补读断线期间的消息"
       },
       "builtin_skill_denied": "技能被拒绝",
       "builtin_skill_failed": "技能失败",

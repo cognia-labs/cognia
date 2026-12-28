@@ -219,11 +219,8 @@ it("cannot import remote history via HistoryLoadEarlier's explicit session id", 
   const session = await botTranscript()
   jest.mocked(isTauri).mockReturnValue(true)
   const { result } = renderHook(() => useHistoryHydration("lark:app:chat:topic", "app", session.id))
-  let imported: number | undefined
-  await act(async () => {
-    imported = await result.current.hydrate()
-  })
-  expect(imported).toBe(0)
+  await act(async () => void (await result.current.hydrate()))
+  expect(result.current.outcome).not.toMatchObject({ status: "loaded" })
   expect(mockFetchHistory).not.toHaveBeenCalled()
   expect(insertInboundMessage).not.toHaveBeenCalled()
   expect(session.platformBinding).toBeUndefined() // ChatView does not mount HistoryLoadEarlier.

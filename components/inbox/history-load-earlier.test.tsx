@@ -3,6 +3,7 @@
  */
 
 import { render, screen, fireEvent, waitFor } from "@testing-library/react"
+import type { HistoryHydrationResult } from "@/hooks/connectors/use-history-hydration"
 
 jest.mock("next-intl", () => ({
   useTranslations: () => (key: string, vars?: Record<string, unknown>) =>
@@ -13,14 +14,7 @@ jest.mock("sonner", () => ({ toast: { success: jest.fn() } }))
 
 const mockHydrate = jest.fn()
 const mockHook = jest.fn()
-let hookReturn: {
-  hydrate: jest.Mock
-  hydrating: boolean
-  canHydrate: boolean
-  lastCount: number | null
-  hasMore: boolean
-  error: "unsupported" | "failed" | null
-}
+let hookReturn: HistoryHydrationResult
 jest.mock("@/hooks/connectors/use-history-hydration", () => ({
   useHistoryHydration: (...args: unknown[]) => {
     mockHook(...args)
@@ -31,6 +25,14 @@ jest.mock("@/hooks/connectors/use-history-hydration", () => ({
 import { HistoryLoadEarlier } from "./history-load-earlier"
 import { toast } from "sonner"
 
+type Loaded = Extract<NonNullable<HistoryHydrationResult["outcome"]>, { status: "loaded" }>
+const loaded = (inserted: number, extra: Partial<Loaded> = {}): Loaded => ({
+  status: "loaded",
+  inserted,
+  more: false,
+  ...extra,
+})
+
 const mockToastSuccess = toast.success as jest.Mock
 
 beforeEach(() => {
@@ -38,16 +40,14 @@ beforeEach(() => {
   hookReturn = {
     hydrate: mockHydrate,
     hydrating: false,
-    canHydrate: true,
-    lastCount: null,
-    hasMore: false,
-    error: null,
+    blocked: null,
+    outcome: null,
   }
 })
 
 describe("HistoryLoadEarlier", () => {
   it("renders an enabled button and toasts the inserted count on click", async () => {
-    mockHydrate.mockResolvedValue(3)
+    mockHydrate.mockResolvedValue(loaded(3))
     render(<HistoryLoadEarlier conversationKey="k" adapterId="adp" />)
 
     const btn = screen.getByRole("button", { name: "aria" })
@@ -62,18 +62,22 @@ describe("HistoryLoadEarlier", () => {
   })
 
   it("does not announce a load that brought nothing as a success", async () => {
-    mockHydrate.mockResolvedValue(0)
+    mockHydrate.mockResolvedValue(loaded(0))
     render(<HistoryLoadEarlier conversationKey="k" adapterId="adp" />)
     fireEvent.click(screen.getByRole("button", { name: "aria" }))
     await waitFor(() => expect(mockHydrate).toHaveBeenCalled())
     expect(mockToastSuccess).not.toHaveBeenCalled()
   })
 
-  it("disables the button in web mode (canHydrate=false)", () => {
-    hookReturn = { ...hookReturn, canHydrate: false }
-    render(<HistoryLoadEarlier conversationKey="k" adapterId="adp" />)
-    expect(screen.getByRole("button", { name: "aria" })).toBeDisabled()
-  })
+  it.each(["no_host", "host_offline", "host_outdated"] as const)(
+    "is disabled and says so when the bot's device cannot be asked (%s, G08)",
+    (blocked) => {
+      hookReturn = { ...hookReturn, blocked }
+      render(<HistoryLoadEarlier conversationKey="k" adapterId="adp" />)
+      expect(screen.getByRole("button", { name: "aria" })).toBeDisabled()
+      expect(screen.getByText(`blocked.${blocked}`)).toBeInTheDocument()
+    }
+  )
 
   it("shows the loading label and disables while hydrating", () => {
     hookReturn = { ...hookReturn, hydrating: true }
@@ -83,9 +87,29 @@ describe("HistoryLoadEarlier", () => {
   })
 
   it("surfaces a failed-load error message", () => {
-    hookReturn = { ...hookReturn, error: "failed" }
+    hookReturn = { ...hookReturn, outcome: { status: "failed" } }
     render(<HistoryLoadEarlier conversationKey="k" adapterId="adp" />)
     expect(screen.getByText("error")).toBeInTheDocument()
+  })
+
+  it("says why nothing could be asked, which is no failure of the platform (E08, G06)", () => {
+    hookReturn = { ...hookReturn, outcome: { status: "unavailable", reason: "unsupported" } }
+    render(<HistoryLoadEarlier conversationKey="k" adapterId="adp" />)
+    expect(screen.getByText("reason.unsupported")).toBeInTheDocument()
+    expect(screen.queryByText("none")).not.toBeInTheDocument()
+  })
+
+  it("leads to the other chat that already shows what was found (E06)", () => {
+    hookReturn = {
+      ...hookReturn,
+      outcome: loaded(0, { elsewhere: { count: 2, sessionId: "old" } }),
+    }
+    render(<HistoryLoadEarlier conversationKey="k" adapterId="adp" />)
+    expect(screen.getByText(/elsewhere:2/)).toBeInTheDocument()
+    expect(screen.getByRole("link", { name: "openElsewhere" })).toHaveAttribute(
+      "href",
+      "/inbox/c?key=k&sessionId=old"
+    )
   })
 
   /**
@@ -115,10 +139,10 @@ describe("HistoryLoadEarlier", () => {
     )
   })
 
-  // The capability is the more specific fact, and moving to the desktop app
-  // would not fix it — so it must not be reported as a web-mode limitation.
-  it("prefers the capability reason over the web-mode gate when both apply", () => {
-    hookReturn = { ...hookReturn, canHydrate: false }
+  // The capability is the more specific fact, and reaching the bot's device
+  // would not fix it.
+  it("prefers the capability reason over a missing connection when both apply", () => {
+    hookReturn = { ...hookReturn, blocked: "no_host" }
     render(
       <HistoryLoadEarlier
         conversationKey="k"
@@ -131,7 +155,7 @@ describe("HistoryLoadEarlier", () => {
         }}
       />
     )
-    expect(screen.getByRole("button", { name: "aria" })).not.toHaveAttribute("title")
+    expect(screen.queryByText("blocked.no_host")).not.toBeInTheDocument()
     expect(screen.getByTestId("capability-notice")).toHaveAttribute("data-cause", "not_declared")
   })
 })
@@ -142,19 +166,19 @@ it("forwards an exact session target to history hydration", () => {
 })
 
 it("shows an empty-history result only after a successful completed load", () => {
-  hookReturn = { ...hookReturn, lastCount: 0 }
+  hookReturn = { ...hookReturn, outcome: loaded(0) }
   const view = render(<HistoryLoadEarlier conversationKey="k" adapterId="adp" />)
   expect(screen.getByText("none")).toBeInTheDocument()
   hookReturn = { ...hookReturn, hydrating: true }
   view.rerender(<HistoryLoadEarlier conversationKey="k" adapterId="adp" />)
   expect(screen.queryByText("none")).not.toBeInTheDocument()
-  hookReturn = { ...hookReturn, hydrating: false, error: "failed" }
+  hookReturn = { ...hookReturn, hydrating: false, outcome: { status: "failed" } }
   view.rerender(<HistoryLoadEarlier conversationKey="k" adapterId="adp" />)
   expect(screen.queryByText("none")).not.toBeInTheDocument()
 })
 
 it("does not claim the start of the history while older pages are left", () => {
-  hookReturn = { ...hookReturn, lastCount: 0, hasMore: true }
+  hookReturn = { ...hookReturn, outcome: loaded(0, { more: true }) }
   render(<HistoryLoadEarlier conversationKey="k" adapterId="adp" />)
   expect(screen.getByText("noneYet")).toBeInTheDocument()
   expect(screen.queryByText("none")).not.toBeInTheDocument()

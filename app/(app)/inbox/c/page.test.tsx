@@ -1,5 +1,5 @@
 /** @jest-environment jsdom */
-import { fireEvent, render, screen } from "@testing-library/react"
+import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import type { ChatSession } from "@cognia/agent-config-types"
 const mockReplace = jest.fn()
 const mockSelect = jest.fn()
@@ -12,7 +12,20 @@ jest.mock("next/navigation", () => ({
   useSearchParams: () => mockParams,
   notFound: () => mockNotFound(),
 }))
-jest.mock("dexie-react-hooks", () => ({ useLiveQuery: () => mockSession }))
+let mockQuery: () => unknown
+jest.mock("dexie-react-hooks", () => ({
+  useLiveQuery: (query: () => unknown) => {
+    mockQuery = query
+    return mockSession
+  },
+}))
+let mockPairedBrowser = false
+jest.mock("@/lib/platform/web-companion", () => ({
+  hasStoredWebPairing: () => mockPairedBrowser,
+  hasWebCompanionTarget: () => false,
+}))
+const mockSync = jest.fn(async () => undefined)
+jest.mock("@/lib/sync/companion-sync", () => ({ runSyncDown: () => mockSync() }))
 jest.mock("@/hooks/chat/use-sessions", () => ({
   useSessions: (options: unknown) => {
     expect(options).toEqual({ enabled: false })
@@ -26,9 +39,11 @@ jest.mock("@/lib/chat/focus-session", () => ({
 jest.mock("@/lib/connectors/session-bindings", () => ({
   resolveConversationLinkSession: jest.fn(),
 }))
+import { resolveConversationLinkSession } from "@/lib/connectors/session-bindings"
 import ConversationPage from "./page"
 beforeEach(() => {
   jest.clearAllMocks()
+  mockPairedBrowser = false
   mockParams = new URLSearchParams("key=telegram:a1:42")
   mockSession = undefined
 })
@@ -89,3 +104,27 @@ it("does not redirect a missing-key link using a stale live query result", () =>
   expect(mockReplace).not.toHaveBeenCalled()
   expect(screen.getByText("Conversation unavailable")).toBeInTheDocument()
 })
+it.each([
+  [false, [true]],
+  [true, [false, true]],
+])(
+  "takes a missing message for a deleted one only once nothing more can arrive (paired: %s, E10)",
+  async (paired, expected) => {
+    mockPairedBrowser = paired
+    mockParams.set("messageId", "gone")
+    mockSession = null
+    const asked: unknown[] = []
+    const ask = async () => {
+      await mockQuery()
+      asked.push(jest.mocked(resolveConversationLinkSession).mock.lastCall?.[2]?.complete)
+    }
+    render(<ConversationPage />)
+    await ask()
+    if (paired) {
+      await waitFor(() => expect(mockSync).toHaveBeenCalled())
+      expect(await screen.findByText("Conversation unavailable")).toBeInTheDocument()
+      await ask()
+    }
+    expect(asked).toEqual(expected)
+  }
+)

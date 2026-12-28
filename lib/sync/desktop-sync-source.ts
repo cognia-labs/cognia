@@ -1240,6 +1240,9 @@ export type OutboundQueueProjectionRow = Pick<
   | "source"
   | "platformMessageId"
   | "pendingReceipt"
+  | "claimedAt"
+  | "platformCheckedAt"
+  | "deliveredParts"
   | "idempotencyKey"
 > & {
   request: Pick<OutboundRequest, "conversationRef" | "metadata"> & { segments: [] }
@@ -1262,6 +1265,12 @@ export function projectOutboundJobRow(row: OutboundJobRow): OutboundQueueProject
     source: row.source,
     ...(row.platformMessageId !== undefined ? { platformMessageId: row.platformMessageId } : {}),
     ...(row.pendingReceipt ? { pendingReceipt: { ...row.pendingReceipt } } : {}),
+    // What a person needs to say whether an unconfirmed message arrived.
+    ...(row.claimedAt !== undefined ? { claimedAt: row.claimedAt } : {}),
+    ...(row.platformCheckedAt !== undefined ? { platformCheckedAt: row.platformCheckedAt } : {}),
+    ...(row.deliveredParts
+      ? { deliveredParts: row.deliveredParts.map((part) => ({ ...part })) }
+      : {}),
     idempotencyKey: row.idempotencyKey,
     request: {
       conversationRef: row.request.conversationRef,

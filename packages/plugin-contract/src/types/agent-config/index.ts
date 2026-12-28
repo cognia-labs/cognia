@@ -3383,6 +3383,12 @@ export interface StoredMessage {
        */
       adapterId?: string
       conversationKey?: string
+      /**
+       * Read back from the platform's history because somebody asked to see it.
+       * It shows what was said and nothing more: the message itself may still
+       * arrive and be handled, which clears this.
+       */
+      readBack?: true
     }
     /**
      * Set on inbound messages whose adapter recognised platform-native

@@ -2,10 +2,8 @@ import type { Meta, StoryObj } from "@storybook/nextjs"
 
 import { HistoryLoadEarlier } from "./history-load-earlier"
 
-// "Load earlier messages" bar. Hydration is Tauri-only — in the Storybook web
-// shell `useHistoryHydration` reports `canHydrate: false`, so the button
-// renders disabled with the desktop-only hint. That web branch is what we
-// story here.
+// "Load earlier messages" bar. Storybook runs no bot and has no paired Host, so
+// the button renders disabled with that reason.
 const meta = {
   title: "Inbox/HistoryLoadEarlier",
   component: HistoryLoadEarlier,
@@ -16,7 +14,7 @@ const meta = {
 export default meta
 type Story = StoryObj<typeof meta>
 
-export const WebDisabled: Story = {}
+export const NoHost: Story = {}
 
 /**
  * A Slack workspace whose grant never included a `*:history` scope. The bar

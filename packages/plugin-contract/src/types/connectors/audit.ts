@@ -179,6 +179,12 @@ export type AuditKind =
   // `fields.awayMs` so operators can see why and how long. See
   // `lib/connectors/bootstrap/resume-reconnect.ts`.
   | "adapter.resumed"
+  // The bot was not receiving: fields: { from, to } (epoch ms). Written once it
+  // is back, so a later look at a conversation can tell what it may have missed.
+  | "adapter.offline"
+  // What was sent meanwhile was read back from the platform. fields: { by:
+  // "person" | "catch_up", from, to, shown, executed?, shownOnly?, failed?, left? }.
+  | "adapter.history_read"
   // Per-conversation Computer Use opt-in toggled from Inbox header
   // (ADR-0020). Fields carry `{ allowComputerUse: boolean, bioVerified:
   // boolean, via: string }` so the audit log shows whether the flip went

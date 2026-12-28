@@ -9,8 +9,15 @@ import type { OutboundJobRow } from "@/lib/db/connector-types"
 
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn(), info: jest.fn() } }))
 const mockDecide = jest.fn()
-jest.mock("@/lib/connectors/outbound-decisions", () => ({
-  decideUnknownDelivery: (...args: unknown[]) => mockDecide(...args),
+jest.mock("@/lib/connectors/inbox-writes", () => ({
+  settleUnknownDelivery: (...args: unknown[]) => mockDecide(...args),
+}))
+let mockReadiness: { route: string; availability: { state: string } }
+jest.mock("@/lib/connectors/inbox-writes/use-inbox-write-route", () => ({
+  useInboxWriteReadiness: (command: string) => {
+    expect(command).toBe("connector_unfinished_resolve")
+    return mockReadiness
+  },
 }))
 
 import { UnknownDeliveryActions, UnknownDeliveryNote } from "./unknown-delivery-actions"
@@ -29,6 +36,7 @@ const job = (extra: Partial<OutboundJobRow> = {}) =>
 
 beforeEach(() => {
   jest.clearAllMocks()
+  mockReadiness = { route: "local", availability: { state: "available" } }
   mockDecide.mockResolvedValue(true)
 })
 
@@ -83,6 +91,19 @@ it("offers nothing on another device's copy, or while a provider still decides",
   )
   expect(screen.getByRole("button", { name: "It arrived" })).toBeVisible()
   expect(screen.queryByRole("button", { name: "Send again" })).toBeNull()
+})
+
+it("settles a paired Host's message through that Host, while it can be reached (G01)", async () => {
+  mockReadiness = { route: "remote", availability: { state: "available" } }
+  const mirrored = job({ syncedFromHost: true })
+  const { rerender } = render(<UnknownDeliveryActions job={mirrored} />)
+  await userEvent.click(screen.getByRole("button", { name: "It arrived" }))
+  expect(mockDecide).toHaveBeenCalledWith("j1", "delivered")
+
+  mockReadiness = { route: "remote", availability: { state: "offline" } }
+  rerender(<UnknownDeliveryActions job={{ ...mirrored }} />)
+  expect(screen.queryByRole("button")).toBeNull()
+  expect(document.body).toHaveTextContent(/device the bot runs on/)
 })
 
 it("tells what is known: the last attempt, the confirmed parts and what the platform showed", () => {

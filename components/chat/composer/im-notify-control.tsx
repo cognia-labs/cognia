@@ -95,11 +95,18 @@ function NotifyChannelSelect({ conversations }: { conversations: NotifyConversat
   const enabled = useImNotifyStore((s) => s.enabled)
   const conversationKey = useImNotifyStore((s) => s.conversationKey)
   const setConversationKey = useImNotifyStore((s) => s.setConversationKey)
+  // A chat name is what tells two chats of one bot apart.
+  const nameOf = (c: NotifyConversation) =>
+    c.title ? `${c.title} · ${c.adapterName}` : `${c.adapterName} · ${tPlatform(c.platform)}`
+  const auto = conversations[0]
+  // Still what the user picked, so it stays shown, and says why nothing arrives.
+  const unavailable =
+    conversationKey !== null && !conversations.some((c) => c.conversationKey === conversationKey)
   return (
     <Select
       value={conversationKey ?? "auto"}
       onValueChange={(v) => setConversationKey(v === "auto" ? null : v)}
-      disabled={!enabled || conversations.length === 0}
+      disabled={!enabled || (conversations.length === 0 && !unavailable)}
     >
       <SelectTrigger
         size="sm"
@@ -110,12 +117,17 @@ function NotifyChannelSelect({ conversations }: { conversations: NotifyConversat
         <SelectValue />
       </SelectTrigger>
       <SelectContent align="start">
-        <SelectItem value="auto">{t("notifyChannelAuto")}</SelectItem>
+        <SelectItem value="auto">
+          {auto ? t("notifyChannelAutoNamed", { name: nameOf(auto) }) : t("notifyChannelAuto")}
+        </SelectItem>
         {conversations.map((c) => (
           <SelectItem key={c.conversationKey} value={c.conversationKey}>
-            {`${c.adapterName} · ${tPlatform(c.platform)}`}
+            {nameOf(c)}
           </SelectItem>
         ))}
+        {unavailable ? (
+          <SelectItem value={conversationKey}>{t("notifyChannelUnavailable")}</SelectItem>
+        ) : null}
       </SelectContent>
     </Select>
   )

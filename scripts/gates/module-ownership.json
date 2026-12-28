@@ -591,6 +591,7 @@
     "inbox": {
       "class": "module",
       "api": [
+        "lib/inbox/conversation-href.ts",
         "lib/inbox/extract-plain-text.ts",
         "lib/inbox/notice-dismiss.ts",
         "stores/inbox/active-conversation-store.ts"

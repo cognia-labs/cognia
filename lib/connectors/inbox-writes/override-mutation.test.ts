@@ -221,11 +221,52 @@ describe("applyConversationOverrideMutation — host semantics", () => {
     expect((await readForResolution(KEY))?.pinned).toBe(true)
   })
 
-  it("stamps the assignment trail with the caller's provenance", async () => {
+  it.each([undefined, "phone-1", "tablet-2"])(
+    "keeps how it was assigned and on which device apart, in both records (E13, %s)",
+    async (deviceId) => {
+      await seedRow()
+      await applyConversationOverrideMutation(
+        {
+          kind: "setAssignee",
+          conversationKey: KEY,
+          assignee: { kind: "human", id: "u9" },
+          via: "manual",
+          adapterId: "a1",
+        },
+        { deviceId }
+      )
+      const [event] = await assignmentEvents()
+      expect(event?.fields?.via).toBe("manual")
+      expect(event?.fields?.deviceId).toBe(deviceId)
+      const audit = (await getDb().connectorAudit.toArray()).find(
+        (entry) => entry.kind === "override.config_changed"
+      )
+      expect(audit?.fields).toMatchObject({ source: "assignment", via: "manual" })
+      expect(audit?.fields?.deviceId).toBe(deviceId)
+    }
+  )
+
+  it("records the device of a settings change made on one (E13)", async () => {
+    await seedRow()
+    await applyConversationOverrideMutation(
+      {
+        kind: "configSection",
+        adapterId: "a1",
+        conversationKey: KEY,
+        section: "responder",
+        patch: { characterId: "c1" },
+      },
+      { deviceId: "phone-1" }
+    )
+    const audit = (await getDb().connectorAudit.toArray()).at(-1)
+    expect(audit?.fields).toMatchObject({ source: "mobile", deviceId: "phone-1" })
+  })
+
+  it("stamps the assignment trail with the device it came from", async () => {
     await seedRow()
     await applyConversationOverrideMutation(
       { kind: "setAssignee", conversationKey: KEY, assignee: { kind: "human", id: "u9" } },
-      { via: "device:phone-1" }
+      { deviceId: "phone-1" }
     )
     const row = await readForResolution(KEY)
     expect(row?.assignee).toEqual({ kind: "human", id: "u9" })
@@ -233,7 +274,7 @@ describe("applyConversationOverrideMutation — host semantics", () => {
     // attributable; the relay would be an anonymity hole without it.
     const events = await assignmentEvents()
     expect(events.map((e) => e.kind)).toEqual(["assigned"])
-    expect(events[0]?.fields?.via).toBe("device:phone-1")
+    expect(events[0]?.fields?.deviceId).toBe("phone-1")
     expect(events[0]?.fields?.to).toEqual({ kind: "human", id: "u9" })
   })
 
@@ -241,14 +282,14 @@ describe("applyConversationOverrideMutation — host semantics", () => {
     await seedRow()
     await applyConversationOverrideMutation(
       { kind: "setAssignee", conversationKey: KEY, assignee: { kind: "human" } },
-      { via: "device:phone-1" }
+      { deviceId: "phone-1" }
     )
     const humanRow = await readForResolution(KEY)
     expect(humanRow?.assignee).toEqual({ kind: "human" })
     expect(humanRow?.engagement).toBe("human")
   })
 
-  it("prefers the mutation's own `via` over the caller default", async () => {
+  it("keeps the mutation's own `via` beside the device", async () => {
     await seedRow()
     await applyConversationOverrideMutation(
       {
@@ -257,10 +298,10 @@ describe("applyConversationOverrideMutation — host semantics", () => {
         assignee: { kind: "team", id: "t1" },
         via: "sla-escalation",
       },
-      { via: "device:phone-1" }
+      { deviceId: "phone-1" }
     )
     const events = await assignmentEvents()
-    expect(events[0]?.fields?.via).toBe("sla-escalation")
+    expect(events[0]?.fields).toMatchObject({ via: "sla-escalation", deviceId: "phone-1" })
   })
 
   it("deletes the row", async () => {

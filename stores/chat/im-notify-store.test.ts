@@ -10,13 +10,25 @@ import {
   type ImNotifyWatcherDeps,
 } from "./im-notify-store"
 
-const toArray = jest.fn()
+const overrides = jest.fn()
+const findSession = jest.fn()
 const sessionsGet = jest.fn()
 
 jest.mock("@/lib/db/schema", () => ({
   getDb: () => ({
-    connectorConversationStates: { toArray },
-    sessions: { get: sessionsGet },
+    conversationOverrides: {
+      filter: (keep: (row: unknown) => boolean) => ({
+        toArray: async () => ((await overrides()) as unknown[]).filter(keep),
+      }),
+    },
+    sessions: {
+      get: sessionsGet,
+      where: () => ({
+        equals: (key: string) => ({
+          filter: () => ({ sortBy: async () => [await findSession(key)].filter(Boolean) }),
+        }),
+      }),
+    },
   }),
 }))
 
@@ -253,23 +265,16 @@ describe("watcher", () => {
 
   it("uses the real notifyConversationOverIM + session row when deps are not injected", async () => {
     sessionsGet.mockResolvedValue({ title: "DB title" })
-    toArray.mockResolvedValue([
-      {
+    overrides.mockResolvedValue([{ conversationKey: "ck-real", proactivePush: true }])
+    findSession.mockResolvedValue({
+      id: "im",
+      updatedAt: 1,
+      platformBinding: {
         conversationKey: "ck-real",
         adapterId: "a1",
-        deliveryTarget: {
-          address: {
-            conversationKey: "ck-real",
-            platform: "lark",
-            adapterId: "a1",
-            scopeKind: "private",
-            containerId: "c",
-          },
-          conversationRef: {},
-          refreshedAt: 0,
-        },
+        deliveryTarget: { address: { platform: "lark", scopeKind: "private" } },
       },
-    ])
+    })
     listAdapterInstances.mockResolvedValue([
       { id: "a1", type: "lark", displayName: "Lark Bot", enabled: true },
     ])
@@ -293,80 +298,81 @@ describe("watcher", () => {
 })
 
 describe("listNotifyConversations", () => {
-  const row = (over: Record<string, unknown>) => ({
-    conversationKey: "ck",
-    adapterId: "a1",
-    deliveryReadiness: "all_messages_verified",
-    deliveryTarget: {
-      address: {
-        conversationKey: "ck",
-        platform: "lark",
-        adapterId: "a1",
-        scopeKind: "private",
-        containerId: "c",
-      },
-      conversationRef: {},
-      refreshedAt: 0,
+  const chat = (conversationKey: string, over: Record<string, unknown> = {}) => ({
+    id: conversationKey,
+    title: `Chat ${conversationKey}`,
+    updatedAt: 1,
+    platformBinding: {
+      conversationKey,
+      adapterId: "a1",
+      deliveryTarget: { address: { platform: "lark", scopeKind: "private" } },
     },
     ...over,
   })
+  const bindingOf = (conversationKey: string, over: Record<string, unknown>) => ({
+    ...chat(conversationKey).platformBinding,
+    ...over,
+  })
+  const setup = (chats: ReturnType<typeof chat>[], allowed: string[]) => {
+    findSession.mockImplementation(async (key: string) => chats.find(({ id }) => id === key))
+    overrides.mockResolvedValue(
+      chats.map(({ id }) => ({ conversationKey: id, proactivePush: allowed.includes(id) }))
+    )
+  }
 
-  it("lists only rows whose adapter is enabled and unmuted, private first", async () => {
-    toArray.mockResolvedValue([
-      row({
-        conversationKey: "ck-group",
-        deliveryTarget: {
-          address: {
-            platform: "slack",
-            adapterId: "a1",
-            scopeKind: "group",
-            containerId: "c",
-            conversationKey: "ck-group",
-          },
-          conversationRef: {},
-          refreshedAt: 0,
-        },
-      }),
-      row({ conversationKey: "ck-private" }),
-      row({
-        conversationKey: "ck-muted",
-        adapterId: "a2",
-        deliveryTarget: {
-          address: {
-            platform: "lark",
-            adapterId: "a2",
-            scopeKind: "private",
-            containerId: "c",
-            conversationKey: "ck-muted",
-          },
-          conversationRef: {},
-          refreshedAt: 0,
-        },
-      }),
-      { conversationKey: "ck-no-target", adapterId: "a1", deliveryTarget: null },
-    ])
+  beforeEach(() => {
     listAdapterInstances.mockResolvedValue([
       { id: "a1", type: "lark", displayName: "Lark Bot", enabled: true },
       { id: "a2", type: "lark", displayName: "Muted Bot", enabled: true, muted: true },
+      { id: "a3", type: "lark", displayName: "Off Bot", enabled: false },
     ])
+  })
+
+  it("lists only chats that allow a ping and can be reached, by name, private and recent first", async () => {
+    const group = { address: { platform: "slack", scopeKind: "group" } }
+    setup(
+      [
+        chat("group", {
+          updatedAt: 9,
+          platformBinding: bindingOf("group", { deliveryTarget: group }),
+        }),
+        chat("older"),
+        chat("newer", { updatedAt: 5 }),
+        chat("muted", { platformBinding: bindingOf("muted", { adapterId: "a2" }) }),
+        chat("off", { platformBinding: bindingOf("off", { adapterId: "a3" }) }),
+        chat("no-target", {
+          platformBinding: bindingOf("no-target", { deliveryTarget: undefined }),
+        }),
+        chat("not-allowed", { updatedAt: 99 }),
+      ],
+      ["group", "older", "newer", "muted", "off", "no-target", "no-chat"]
+    )
     const list = await listNotifyConversations()
-    expect(list.map((c) => c.conversationKey)).toEqual(["ck-private", "ck-group"])
-    expect(list[0]).toMatchObject({
-      adapterName: "Lark Bot",
+    expect(list.map((c) => c.conversationKey)).toEqual(["newer", "older", "group"])
+    expect(list[0]).toEqual({
+      conversationKey: "newer",
+      adapterId: "a1",
       platform: "lark",
       scopeKind: "private",
+      adapterName: "Lark Bot",
+      title: "Chat newer",
     })
   })
 
-  it("resolveAutoConversation returns the first reachable conversation", async () => {
-    toArray.mockResolvedValue([row({})])
-    listAdapterInstances.mockResolvedValue([
-      { id: "a1", type: "lark", displayName: "Lark Bot", enabled: true },
-    ])
-    await expect(resolveAutoConversation()).resolves.toBe("ck")
-    toArray.mockResolvedValue([])
-    await expect(resolveAutoConversation()).resolves.toBeUndefined()
-  })
+  it.each([
+    [["first", "second"], ["second"], "second"],
+    [["second", "first"], ["second"], "second"],
+    [["first", "second"], [], undefined],
+  ])(
+    "auto never lands in a chat that does not allow it (%j, %j; E12)",
+    async (order, on, lands) => {
+      setup(
+        order.map((key) => chat(key)),
+        on
+      )
+      await expect(resolveAutoConversation()).resolves.toBe(lands)
+    }
+  )
 
   it("watcher skips session scans when no session is armed", () => {
     const { push, deps } = installDeps()

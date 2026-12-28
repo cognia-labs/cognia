@@ -29,6 +29,7 @@ export const ACTIVITY_KINDS: ReadonlySet<AuditKind> = new Set<AuditKind>([
   "inbound.poke",
   "inbound.request",
   "inbound.lifecycle",
+  "adapter.history_read",
   "inbound.deferred_quiet_hours",
   "inbound.deferred_muted",
   "inbound.help_served",

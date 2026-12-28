@@ -10648,10 +10648,12 @@
         "envNone": "无环境",
         "moreOptions": "更多上下文选项",
         "notifyChannel": "通知渠道",
-        "notifyChannelAuto": "自动（已绑定账号）",
+        "notifyChannelAuto": "自动",
+        "notifyChannelAutoNamed": "自动（{name}）",
+        "notifyChannelUnavailable": "所选会话暂时收不到通知",
         "notifyIm": "IM 通知",
         "notifyImDone": "完成后通过 IM 通知",
-        "notifyNoChannels": "还没有已绑定的 IM 对话——请先在 设置 → 连接器 中接入一个机器人。",
+        "notifyNoChannels": "还没有能接收通知的 IM 会话。请先在会话设置里打开「主动 IM 通知」，或到 设置 → 连接器 接入机器人。",
         "notifyOn": {
           "attention": "需要我介入",
           "done": "完成时",
@@ -27466,6 +27468,8 @@
         "assigned": "已分配",
         "labelAdded": "已添加标签",
         "labelRemoved": "已移除标签",
+        "onDevice": "在 {device} 上操作",
+        "onUnknownDevice": "在已解除配对的设备上操作",
         "reassigned": "已重新分配",
         "routingSynced": "已同步路由",
         "statusOpen": "已重新打开",
@@ -27477,6 +27481,7 @@
       "count": "{count, plural, other {# 条事件}}",
       "empty": "暂无最近动态",
       "kind": {
+        "adapterHistoryRead": "补读了机器人断线期间的消息",
         "broadcastEnqueued": "广播已入队",
         "broadcastPartialFailure": "广播部分失败",
         "conversationCreated": "对话已创建",
@@ -28201,6 +28206,20 @@
       "draftActions": "草稿审阅操作",
       "sidebarSection": "收件箱侧栏分区"
     },
+    "historyGap": {
+      "broke": "机器人断线期间（{range}）的消息没有全部补回来。",
+      "cannotRead": "这个平台不允许机器人补读，请到平台里查看。",
+      "dismiss": "关闭",
+      "failed": "没有保存成功，请重试。",
+      "filled": "{count, plural, other {已补回 # 条消息}}",
+      "load": "补回消息",
+      "nothingMissing": "这段时间没有缺少消息。",
+      "open": "机器人在 {range} 断开过，这段时间的消息可能没有收到。",
+      "partly": "{count, plural, other {已补回 # 条，还有没读完的，再点一次继续}}",
+      "reading": "正在补回机器人断线期间（{range}）的消息。",
+      "retry": "重试",
+      "shownOnly": "{count, plural, other {断线期间有 # 条消息已补回显示，但没有交给 AI 处理。}}"
+    },
     "inboundA2UI": {
       "actionUnavailable": "此操作只能在 {platform} 中使用",
       "imageUnavailable": "图片需在 {platform} 中查看",
@@ -28291,13 +28310,25 @@
     },
     "loadEarlier": {
       "aria": "加载更早消息",
+      "blocked": {
+        "host_offline": "运行这个机器人的设备不在线。",
+        "host_outdated": "请先更新运行这个机器人的设备上的应用，才能在这里加载更早的消息。",
+        "no_host": "要先连接到运行这个机器人的设备，才能加载更早的消息。"
+      },
       "button": "加载更早消息",
-      "desktopOnly": "加载历史需要桌面应用",
+      "elsewhere": "{count, plural, other {找到的 # 条消息已经显示在这个会话的另一个聊天里。}}",
       "error": "无法加载更早消息",
       "loaded": "{count, plural, =1 {已加载 1 条更早消息} other {已加载 # 条更早消息}}",
       "loading": "加载中……",
       "none": "没有更早的消息",
-      "noneYet": "已查的部分没有新消息，再点一次会继续往前查"
+      "noneYet": "已查的部分没有新消息，再点一次会继续往前查",
+      "openElsewhere": "打开",
+      "reason": {
+        "no_session": "这个聊天已经不属于该会话。",
+        "no_target": "机器人还没有在这里收到过消息，不知道从哪里读取。",
+        "not_running": "机器人没有连接，连上后再试。",
+        "unsupported": "这个机器人连接的服务端不支持读取更早的消息。"
+      }
     },
     "modeSwitcher": {
       "aria": "切换行为模式",
@@ -28410,7 +28441,7 @@
         "low": "低风险",
         "medium": "中风险"
       },
-      "settleOnHost": "请在运行该连接的主机上处理。",
+      "settleOnHost": "请在运行这个机器人的设备上处理，或先更新那台设备上的应用。",
       "slaOverdueDetail": "回复时限已超时 {minutes} 分钟",
       "subtitle": "汇总待审批请求、外发草稿、送达未知的消息、超时回复、受阻委托与雷达建议。",
       "taskFailed": "上次运行失败",
@@ -28819,6 +28850,7 @@
       "resendDescription": "上一次可能已经送达，只是没有收到回应。如果确实送达了，对方会看到两条相同的消息。",
       "resendTitle": "再发一次这条消息？",
       "sentAt": "最近一次发送：{time}",
+      "settleOnHost": "请在运行这个机器人的设备上处理，或先更新那台设备上的应用。",
       "unchecked": "平台没有说明这条消息是否送达。"
     },
     "unreadPill": {
@@ -56452,6 +56484,8 @@
             "credentials_rotated": "凭证已轮换",
             "error": "适配器错误",
             "heartbeat": "心跳",
+            "history_read": "补读断线期间的消息",
+            "offline": "机器人断线",
             "reauth_required": "需要重新认证",
             "started": "适配器已启动",
             "stopped": "适配器已停止"

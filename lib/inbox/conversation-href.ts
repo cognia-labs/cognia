@@ -21,6 +21,20 @@ export function inboxSessionHref(conversationKey: string, sessionId: string): st
   return `${inboxConversationHref(conversationKey)}&sessionId=${encodeURIComponent(sessionId)}`
 }
 
+/** `/inbox/c` for one message in the session that holds it, whichever session is current by then. */
+export function inboxMessageHref(
+  conversationKey: string,
+  { sessionId, messageId }: { sessionId: string; messageId: string }
+): string {
+  return `${inboxSessionHref(conversationKey, sessionId)}&messageId=${encodeURIComponent(messageId)}`
+}
+
+/** The message an `/inbox/c` link lands on, if it names one. */
+export function messageOfInboxHref(href: string | undefined): string | undefined {
+  if (!href?.startsWith("/inbox/c?")) return undefined
+  return new URLSearchParams(href.slice(href.indexOf("?"))).get("messageId") ?? undefined
+}
+
 /** A list scope the Inbox has a route for. */
 export type InboxScope =
   { kind: "adapter"; adapterId: string } | { kind: "platform"; platform: string }

@@ -13,8 +13,10 @@ import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { getDb } from "@/lib/db/schema"
 import type { PlatformAdapter } from "@cognia/plugin-contract/types/connectors/adapter"
 import {
+  __resetLastRunningForTests,
   HEARTBEAT_INTERVAL_MS,
   HEARTBEAT_RETENTION_MS,
+  OFFLINE_AFTER_MS,
   recordHeartbeatNow,
   sweepConnectorHeartbeats,
 } from "./heartbeat"
@@ -54,6 +56,7 @@ function makeAdapter(
 const restoreDb = setupDbTestFixture({ seeded: false })
 beforeEach(async () => {
   await restoreDb()
+  __resetLastRunningForTests()
   mockGetAdapterRuntimeStateSnapshot.mockReset()
   mockGetAdapterRuntimeStateSnapshot.mockReturnValue(null)
 })
@@ -256,6 +259,54 @@ describe("recordHeartbeatNow", () => {
     // The audit table is untouched by the heartbeat prune.
     const audit = await getDb().connectorAudit.where("adapterId").equals("lark-prune").toArray()
     expect(audit.map((r) => r.id)).toContain("aud-ancient-err")
+  })
+})
+
+describe("time a bot was not receiving (G07)", () => {
+  const T0 = 1_000_000_000
+  let state: "running" | "down"
+  const adapter = makeAdapter("lark-off", () => ({ state }))
+  const beat = (at: number, next: "running" | "down" = "running") => {
+    state = next
+    return recordHeartbeatNow(adapter, { now: () => at })
+  }
+  const offline = async () =>
+    (await getDb().connectorAudit.toArray())
+      .filter(({ kind }) => kind === "adapter.offline")
+      .map(({ fields }) => fields)
+
+  it("is written down once it is back, from its last good heartbeat", async () => {
+    await beat(T0)
+    await beat(T0 + 30_000, "down")
+    await beat(T0 + 600_000, "down")
+    expect(await offline()).toEqual([])
+    await beat(T0 + 630_000)
+    await beat(T0 + 660_000)
+    expect(await offline()).toEqual([{ from: T0, to: T0 + 630_000 }])
+  })
+
+  it("counts the time the app was closed", async () => {
+    await beat(T0)
+    __resetLastRunningForTests()
+    await beat(T0 + 3 * 86_400_000)
+    expect(await offline()).toEqual([{ from: T0, to: T0 + 3 * 86_400_000 }])
+  })
+
+  it("says nothing about a first start or a late heartbeat", async () => {
+    await beat(T0)
+    await beat(T0 + OFFLINE_AFTER_MS)
+    expect(await offline()).toEqual([])
+  })
+
+  it("survives housekeeping, which keeps the newest heartbeat of every bot", async () => {
+    await getDb().adapterInstances.put({ id: "lark-off", type: "lark" } as never)
+    await beat(T0 - 1_000)
+    await beat(T0)
+    const now = T0 + 10 * 86_400_000
+    expect(await sweepConnectorHeartbeats({ now, batchLimit: 1 })).toBe(1)
+    __resetLastRunningForTests()
+    await beat(now)
+    expect(await offline()).toEqual([{ from: T0, to: now }])
   })
 })
 

@@ -55,6 +55,7 @@ Every override control — mode switcher, assignee chip, provider/model switcher
 
 - On a host, `applyConversationOverrideMutation` dispatches to the **existing** `lib/db/conversation-overrides.ts` primitives, so audit rows and the assignment trail keep their exact semantics.
 - On a thin client, `applyOptimisticOverrideMutation` mirrors **only the named fields** — no audit, no trail. The host is authoritative and syncs back.
+- The audit row and the assignment trail keep how a change was made (`via`) and the paired device it came from (`deviceId`, authenticated by the host) as two fields.
 
 `setPinned` / `setArchived` / `delete` address rows by `conversationKey` even though the legacy primitives take a row id: a thin client only knows the key, and the key is the unique index.
 
@@ -64,19 +65,31 @@ Before ADR-0131 a phone flipping conversation mode wrote its local mirror, and t
 
 `pending-overrides.ts` closes that: a conversation key with an in-flight mutation is **skipped** by `lib/connectors/sync/conversation-overrides.ts`. It reads two sources — an in-memory refcount covering the window before the queue row is persisted, and the durable queue itself for everything after, which is what survives a reload.
 
+## Reading back and settling on the host
+
+Three commands ask the host to do what only the device that runs the bots can. They are answered directly and are never queued: the person is waiting for the answer.
+
+| Command | What it does |
+| --- | --- |
+| `connector_history_get` | What a conversation may be missing: a stretch while its bot was offline, and messages shown but not handed to the AI. |
+| `connector_history_load` | Reads messages back from the platform: `earlier` than the oldest one shown, or the `missed` stretch. `dismiss` puts the notice away. It answers within 20 seconds with what it has and a point to go on from. |
+| `connector_unfinished_resolve` | A person's word on a message whose delivery is unknown, or on a step an approved draft left undone. |
+
+A message that was read back is shown at its own time. It does not count as unread, raise a notification or start a turn, and gives way to the message itself if the platform still delivers it.
+
 ## Two realtime signals
 
 They are deliberately distinct, and conflating them is the mistake this design avoids.
 
 **`sync://invalidate`** says *"table X changed, re-pull it"*. Table-scoped, always sent, coalesced 150 ms on the host (`lib/sync/host-invalidate.ts`) plus 100 ms per table on the client. `conversationKey` rides along only when every write in the window targeted the same conversation; a mixed burst drops it so the client does one table-wide pull instead of N keyed ones. Skipped entirely while this desktop is itself a thin client — its rows are mirrors, not authority.
 
-**`connector://message-added`** is the *notifiable* one: one frame per inbound human message, carrying ids and a `/inbox/c?key=…` deep link. Rust registers a push trigger on it (`src-tauri/src/companion_api/commands.rs`), so a phone whose WebSocket is closed still gets a lock-screen notification.
+**`connector://message-added`** is the *notifiable* one: one frame per inbound human message, carrying ids and an `/inbox/c?key=…&sessionId=…&messageId=…` deep link that opens this message in the chat that holds it. The desktop Notification Center goes by the same moment (`onInboundMessageStored`), so the unread count, the center and the push agree. Rust registers a push trigger on it (`src-tauri/src/companion_api/commands.rs`), so a phone whose WebSocket is closed still gets a lock-screen notification.
 
 Three things are deliberately absent from that frame:
 
 - **Message text** — it transits APNs/FCM. The Rust body builder names the sender and the platform; the text is fetched over the authenticated sync once the app opens.
 - **Non-human events** — edits, deletes, reactions and the bot's own outbound echoes are filtered by `isNotifiableInboundEvent` (`lib/connectors/inbound-notifiability.ts`), the same predicate the desktop Notification Center uses, so the two can never disagree about what counts as a new message.
-- **Duplicate wake-ups** — suppressed when the operator is already viewing the conversation, when it is muted, or inside quiet hours, resolved with the same precedence the outbound runner uses.
+- **Duplicate wake-ups** — suppressed when the operator is already viewing this very chat, when it is muted, or inside quiet hours, resolved with the same precedence the outbound runner uses.
 
 A headless brain has no Tauri runtime, so `lib/companion/host-event-publisher.ts` gives both hosts one call: registered publisher (brain, piping through `companion_event_publish`) → Tauri `emit` (desktop) → no-op. `ws_bridge.rs` validates the topic against a **closed allowlist** before publishing — the bridge peer is authenticated, but letting it name arbitrary topics would let a compromised brain forge frames clients treat as authoritative.
 

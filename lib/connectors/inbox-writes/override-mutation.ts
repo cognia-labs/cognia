@@ -293,12 +293,11 @@ export function isConversationOverrideMutation(
 
 export interface ApplyOverrideMutationOptions {
   /**
-   * Provenance appended to the assignment trail (`setAssignee` `via`) and the
-   * config-section audit source when the mutation itself carries none — the
-   * host arm passes `device:<callerDeviceId>` so a phone-originated change is
-   * attributable.
+   * The paired device the change came from, as the Host authenticated it.
+   * Recorded beside what the mutation itself says (`via`, `source`), never in
+   * place of it: "assigned by hand" and "on which device" are two facts.
    */
-  via?: string
+  deviceId?: string
 }
 
 /**
@@ -332,7 +331,8 @@ async function applyOverrideMutation(
         sessionId: mutation.sessionId,
         section: mutation.section,
         patch: mutation.patch,
-        source: mutation.source ?? (options.via ? "mobile" : undefined),
+        source: mutation.source ?? (options.deviceId ? "mobile" : undefined),
+        deviceId: options.deviceId,
       })
     }
     case "setStatus":
@@ -347,7 +347,8 @@ async function applyOverrideMutation(
     case "setAssignee":
       await setAssignee(mutation.conversationKey, mutation.assignee, {
         sessionId: mutation.sessionId,
-        via: mutation.via ?? options.via,
+        via: mutation.via,
+        deviceId: options.deviceId,
         adapterId: mutation.adapterId,
       })
       return readForResolution(mutation.conversationKey)

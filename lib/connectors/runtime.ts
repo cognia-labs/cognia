@@ -45,6 +45,7 @@ import {
   inboundImageMarker,
   inboundPartsForReplay,
   inboundEventFromStoredMessage,
+  isReadBackMessage,
   mergeInboundMessagesForStream,
   stripInboundDisplayMarkers,
 } from "@/lib/db/inbound-stored-parts"
@@ -1091,7 +1092,34 @@ export async function insertInboundMessage(
   sessionId: string,
   overrideTimestamp?: number
 ): Promise<StoredMessage> {
-  return (await insertInboundMessageWithRevision(event, sessionId, overrideTimestamp)).stored
+  return (await insertInboundMessageWithRevision(event, sessionId, { at: overrideTimestamp }))
+    .stored
+}
+
+/** What became of a message somebody asked to see from before. */
+export type ReadBackResult =
+  | { status: "inserted" }
+  | { status: "present" }
+  /** This chat's other session already shows it. */
+  | { status: "elsewhere"; sessionId: string }
+
+/**
+ * Show a message read back from the platform's history. Nothing about it is
+ * news: the chat keeps its place in the list, its preview, its unread count and
+ * its status as the default session, and nobody is notified.
+ */
+export async function insertReadBackMessage(
+  event: NormalizedInboundEvent,
+  sessionId: string
+): Promise<ReadBackResult> {
+  const { stored, inserted } = await insertInboundMessageWithRevision(event, sessionId, {
+    at: event.timestamp,
+    readBack: true,
+  })
+  if (inserted) return { status: "inserted" }
+  return stored.sessionId === sessionId
+    ? { status: "present" }
+    : { status: "elsewhere", sessionId: stored.sessionId }
 }
 
 /**
@@ -1257,9 +1285,9 @@ function projectStoredInboundMessage(stored: StoredMessage): void {
 async function insertInboundMessageWithRevision(
   event: NormalizedInboundEvent,
   sessionId: string,
-  overrideTimestamp?: number,
-  canonicalSource?: StoredMessage
-): Promise<{ stored: StoredMessage; event: NormalizedInboundEvent }> {
+  options: { at?: number; canonicalSource?: StoredMessage; readBack?: boolean } = {}
+): Promise<{ stored: StoredMessage; event: NormalizedInboundEvent; inserted: boolean }> {
+  const { canonicalSource, readBack = false } = options
   let effectiveEvent = event
   const targetSession = await getDb().sessions.get(sessionId)
   if (!targetSession) throw new Error("SESSION_NOT_FOUND")
@@ -1267,15 +1295,18 @@ async function insertInboundMessageWithRevision(
   // normalize their platform subject and append through the collaboration
   // server; failing closed here prevents Dexie from becoming an auth bypass.
   assertLocalMutationAllowed(targetSession, "session.post")
-  const now = overrideTimestamp ?? Date.now()
+  const now = options.at ?? Date.now()
+  // A row that was only read back gives way to the message itself.
+  const settles = (row: StoredMessage): boolean => readBack || !isReadBackMessage(row)
   const existing = canonicalSource
     ? await getDb().messages.get(canonicalSource.id)
     : await (await import("./bus")).getBus().findStoredPlatformMessage(event, event.messageId)
-  if (existing) {
+  if (existing && settles(existing)) {
     projectStoredInboundMessage(existing)
     return {
       stored: existing,
       event: inboundEventFromStoredMessage(event, existing),
+      inserted: false,
     }
   }
   const finalParts = inboundEventToStoredParts(event)
@@ -1336,6 +1367,7 @@ async function insertInboundMessageWithRevision(
         // collide across chats/adapters, so the bus matches on these too.
         adapterId: event.adapterId,
         conversationKey: event.conversationKey,
+        ...(readBack ? { readBack } : {}),
       },
       ...(inboundA2UI ? { inboundA2UI } : {}),
       ...(replyTo ? { replyTo } : {}),
@@ -1346,6 +1378,8 @@ async function insertInboundMessageWithRevision(
     createdAt: now,
   }
   const db = getDb()
+  // Set inside the write below, which the compiler cannot follow.
+  const adopted: { from?: StoredMessage } = {}
   const persisted = await db.transaction(
     "rw",
     db.messages,
@@ -1359,7 +1393,13 @@ async function insertInboundMessageWithRevision(
       )
         .getBus()
         .findStoredPlatformMessage(event, event.messageId)
-      if (duplicate) return duplicate
+      if (duplicate && settles(duplicate)) return duplicate
+      if (duplicate) {
+        // Keeps its place in the chat; the turn it now starts reads it whole.
+        adopted.from = duplicate
+        row.id = duplicate.id
+        row.createdAt = duplicate.createdAt
+      }
       const mutation = await findConnectorInboundMutation(event)
       const recalledAt = mutation?.recalledAt
       const inboundMutationRevision =
@@ -1438,13 +1478,17 @@ async function insertInboundMessageWithRevision(
         row.metadata = { ...row.metadata, inboundMutationRevision }
       }
       row.metadata = { ...row.metadata, personalMarkVersion: 1 }
-      await db.messages.add(row)
+      if (adopted.from) await db.messages.put(row)
+      else await db.messages.add(row)
       if (mutation)
         await db.connectorInboundJobs.update(mutation.id, { mutationPending: undefined })
       await stampSessionLastMessage(sessionId, row)
-      await db.sessions.update(sessionId, { updatedAt: now })
+      if (readBack) return row
+      const current = await db.sessions.get(sessionId)
+      await db.sessions.update(sessionId, { updatedAt: Math.max(current?.updatedAt ?? 0, now) })
       if (
         recalledAt === undefined &&
+        !adopted.from &&
         isNotifiableInboundEvent(event) &&
         !isViewingConversation(event.conversationKey, sessionId)
       ) {
@@ -1462,11 +1506,24 @@ async function insertInboundMessageWithRevision(
     }
   )
   projectStoredInboundMessage(persisted)
-  if (persisted.id !== row.id)
+  if (persisted !== row)
     return {
       stored: persisted,
       event: inboundEventFromStoredMessage(effectiveEvent, persisted),
+      inserted: false,
     }
+  const shownBefore = adopted.from
+  if (shownBefore && shownBefore.sessionId !== sessionId) {
+    const chat = useChatStore.getState()
+    const slice = chat.sessions[shownBefore.sessionId]
+    if (slice)
+      chat.replaceSessionMessages(
+        shownBefore.sessionId,
+        slice.messages.filter((message) => message.id !== row.id)
+      )
+    invalidatePersistSnapshot(shownBefore.sessionId)
+    markSessionDirty(shownBefore.sessionId)
+  }
   // The persist snapshot in `lib/db/messages.ts` assumes it is the only
   // writer for a session; an inbound platform message arriving mid-stream
   // would otherwise leave it claiming rows are unchanged.
@@ -1486,10 +1543,10 @@ async function insertInboundMessageWithRevision(
   // the operator is already looking, has muted the conversation, or is inside
   // quiet hours. Both are best-effort and never throw.
   publishSyncInvalidate("messages", event.conversationKey)
-  if (row.metadata?.deletedAt === undefined) {
+  if (row.metadata?.deletedAt === undefined && !readBack && !shownBefore) {
     void publishInboundMessageAdded(effectiveEvent, { sessionId, messageId: row.id })
   }
-  return { stored: row, event: effectiveEvent }
+  return { stored: row, event: effectiveEvent, inserted: !shownBefore }
 }
 
 /**
@@ -1790,7 +1847,9 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
     // pure waste. Null when the conversation has no override.
     // An accepted source belongs to its original session even after /new or
     // /switch. Recovery must not move it or duplicate it into the active chat.
-    const source = await bus.findStoredPlatformMessage(event, event.messageId)
+    // One somebody only read back was not accepted there.
+    const shown = await bus.findStoredPlatformMessage(event, event.messageId)
+    const source = isReadBackMessage(shown) ? undefined : shown
     // A turn the host owes the room (a Squad's result, ADR-0177) is
     // for the chat it came from: it never starts one, and it is no
     // platform event to refresh the binding's delivery target from. When that
@@ -1845,7 +1904,9 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
     }
 
     // ── Step 2: insert inbound StoredMessage ─────────────────────────────────
-    const insertion = await insertInboundMessageWithRevision(event, session.id, undefined, source)
+    const insertion = await insertInboundMessageWithRevision(event, session.id, {
+      canonicalSource: source,
+    })
     const storedMsg = insertion.stored
     event = insertion.event
     if (storedMsg.metadata?.deletedAt !== undefined) return

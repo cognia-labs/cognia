@@ -1228,6 +1228,16 @@ describe("<CompanionBootProvider /> — paired", () => {
 
     expect(pushMock).toHaveBeenCalledTimes(1)
     expect(pushMock).toHaveBeenCalledWith("/?session=s-123")
+
+    // A new message's push lands on that message (E11).
+    pushObserver!({
+      data: {
+        sessionId: "s-123",
+        href: "/inbox/c?key=lark%3Aa%3Ac&sessionId=s-123&messageId=m-7",
+      },
+      foreground: false,
+    })
+    expect(pushMock).toHaveBeenLastCalledWith("/?session=s-123&message=m-7")
   })
 
   it("a tap-from-background generic push navigates to a safe internal data.href (F18)", async () => {

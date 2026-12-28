@@ -62,7 +62,7 @@ import { findSessionByConversationKey, findActiveSessionForConversation } from "
 import { resolveImHostCapabilities, restrictQueuedImPermissions } from "./permission-resolve"
 import { upsertIdentity } from "@/lib/db/platform-identities"
 import { resolveCharacterById } from "@/lib/db/characters"
-import { getDb } from "@/lib/db/schema"
+import { captureDatabaseScope, getDb } from "@/lib/db/schema"
 import { reportGovernanceProjectionFailure } from "@/lib/db/governance-ledger"
 import { recordAndCheckInbound, isRecordedInbound } from "./dedup"
 import { recordDelivery, wasDeliveredByUs } from "./delivered-messages"
@@ -73,6 +73,7 @@ import {
   inboundEventToStoredParts,
   inboundEventFromStoredMessage,
   inboundPartsForReplay,
+  isReadBackMessage,
 } from "@/lib/db/inbound-stored-parts"
 import {
   inboundEditRevision,
@@ -742,6 +743,11 @@ export class ConnectorBus {
     return run
   }
 
+  /** Whether what this bot missed while it was offline is being read back now. */
+  isCatchingUp(adapterId: string): boolean {
+    return this.historyRecoveryInFlight.has(adapterId) || this.historyRecoveryInFlight.has("*")
+  }
+
   /** Note that a conversation has queued work nobody carries, and wake up for it once. */
   private strand(conversationKey: string): void {
     const failures = (this.stranded.get(conversationKey)?.failures ?? 0) + 1
@@ -1275,7 +1281,18 @@ export class ConnectorBus {
     if (recoveredJob) {
       inboundJob = recoveredJob
     } else {
-      const canonical = await this.findStoredPlatformMessage(event, event.messageId)
+      const stored = await this.findStoredPlatformMessage(event, event.messageId)
+      // Somebody reading a message back does not mean it was ever handled.
+      const canonical =
+        isReadBackMessage(stored) &&
+        !(await isRecordedInbound(
+          event.adapterId,
+          event.messageId,
+          "inbound",
+          event.conversationKey
+        ))
+          ? undefined
+          : stored
       const db = getDb()
       const accepted = await db.transaction(
         "rw",
@@ -1409,14 +1426,16 @@ export class ConnectorBus {
     }
   ): Promise<"executed" | "deduped" | "skipped" | "failed"> {
     const { now, recoveredJob, acceptHooks, context } = params
+    const database = captureDatabaseScope()
     const mutation = await findConnectorInboundMutation(event)
     if (inboundJob.recalledAt !== undefined || mutation?.recalledAt !== undefined) {
       await markConnectorInboundJobHistoryOnly(inboundJob.id, "source_recalled", { now })
       return "skipped"
     }
-    const canonical = recoveredJob
+    const stored = recoveredJob
       ? await this.findStoredPlatformMessage(event, event.messageId)
       : undefined
+    const canonical = isReadBackMessage(stored) ? undefined : stored
     if (canonical?.metadata?.deletedAt !== undefined) {
       await markConnectorInboundJobHistoryOnly(inboundJob.id, "source_recalled", { now })
       return "skipped"
@@ -1628,6 +1647,9 @@ export class ConnectorBus {
         await enricher(event).catch(() => undefined)
       }
     }
+    // A download can outlast a switch to another account. The message waits in
+    // the database of the one it came to, and is taken up again there.
+    if (!database.isActive()) return "skipped"
 
     // Enrich only admitted media under the current conversation and adapter policy.
     if (

@@ -31,10 +31,16 @@ function ConversationInner() {
   const isPairedWeb = !isTauri() && (hasStoredWebPairing() || hasWebCompanionTarget())
   const isUnpairedWeb = !isTauri() && !isPairedWeb
   const [settledLookupKey, setSettledLookupKey] = useState<string | null>(null)
+  // Until a paired browser has pulled, "not here" does not mean "deleted".
+  const complete = !isPairedWeb || settledLookupKey === lookupKey
   const session = useLiveQuery(
     async () =>
-      (await resolveConversationLinkSession(conversationKey, { sessionId, messageId })) ?? null,
-    [conversationKey, sessionId, messageId]
+      (await resolveConversationLinkSession(
+        conversationKey,
+        { sessionId, messageId },
+        { complete }
+      )) ?? null,
+    [conversationKey, sessionId, messageId, complete]
   )
 
   useEffect(() => {

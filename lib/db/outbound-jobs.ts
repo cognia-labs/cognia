@@ -1675,22 +1675,23 @@ export const DELIVERY_ABANDONED_ERROR = "delivery_abandoned"
 
 /**
  * Whether `row` waits for somebody to say if it arrived. Not while a provider
- * still owes its own answer (`pendingReceipt`), nor on a paired Host's copy.
+ * still owes its own answer (`pendingReceipt`).
  */
 export function awaitsDeliveryVerdict(row: OutboundJobRow): boolean {
-  return (
-    row.status === "delivery_unknown" &&
-    isOutboundTerminal(row.status, row.pendingReceipt) &&
-    isLocallyDispatchable(row)
-  )
+  return row.status === "delivery_unknown" && isOutboundTerminal(row.status, row.pendingReceipt)
 }
 
-/** Every message nobody knows the fate of, oldest first. */
-export async function listAwaitingDeliveryVerdict(): Promise<OutboundJobRow[]> {
+/** Every message nobody knows the fate of, oldest first: this device's own, or a paired Host's. */
+export async function listAwaitingDeliveryVerdict(
+  options: { ofPairedHost?: boolean } = {}
+): Promise<OutboundJobRow[]> {
   const rows = await getDb()
     .outboundQueue.where("status")
     .equals("delivery_unknown")
-    .filter(awaitsDeliveryVerdict)
+    .filter(
+      (row) =>
+        awaitsDeliveryVerdict(row) && isLocallyDispatchable(row) !== (options.ofPairedHost === true)
+    )
     .toArray()
   return rows.sort((a, b) => a.createdAt - b.createdAt)
 }
@@ -1700,7 +1701,7 @@ export async function recordNotFoundOnPlatform(jobId: string, at: number): Promi
   const { outboundQueue } = getDb()
   await getDb().transaction("rw", outboundQueue, async () => {
     const row = await outboundQueue.get(jobId)
-    if (row && awaitsDeliveryVerdict(row))
+    if (row && awaitsDeliveryVerdict(row) && isLocallyDispatchable(row))
       await outboundQueue.update(jobId, { platformCheckedAt: at, updatedAt: at })
   })
 }
@@ -1723,7 +1724,7 @@ export async function resolveUnknownDelivery(
     [db.outboundQueue, db.conversationOverrides, ...jobExecutionTables(db)],
     async () => {
       const row = await db.outboundQueue.get(jobId)
-      if (!row || !awaitsDeliveryVerdict(row)) return
+      if (!row || !awaitsDeliveryVerdict(row) || !isLocallyDispatchable(row)) return
       if (verdict === "delivered" && row.slaReply)
         await markResponded(
           row.slaReply.conversationKey,

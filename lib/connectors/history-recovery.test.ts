@@ -198,8 +198,46 @@ describe("active conversation history recovery", () => {
       3
     )
     expect(await getDb().connectorConversationStates.get(TARGET.address.conversationKey)).toEqual(
-      expect.objectContaining({ historyCursor: { afterTimestamp: 100_000 } })
+      expect.objectContaining({
+        historyCursor: { afterTimestamp: 100_000 },
+        // "old" and "recent-2" are shown but were not answered; the bot's own word needs none.
+        historyRead: { through: 110_000, shownOnly: 2 },
+      })
     )
+    const audit = await getDb().connectorAudit.toArray()
+    expect(audit.map(({ kind }) => kind)).toEqual(["adapter.history_read"])
+    expect(audit[0].fields).toEqual({
+      by: "catch_up",
+      from: 10_000,
+      to: 110_000,
+      shown: 4,
+      executed: 1,
+      shownOnly: 2,
+    })
+  })
+
+  it("remembers that a conversation could not be read, until it can (G07)", async () => {
+    const key = TARGET.address.conversationKey
+    const states = getDb().connectorConversationStates
+    const fetchHistoryPage = jest.fn().mockRejectedValueOnce(new Error("down"))
+    const pass = (now: number) =>
+      recoverActiveConversationHistory(
+        {
+          listAdapters: () => [{ id: "lk-1", fetchHistoryPage } as unknown as PlatformAdapter],
+          dispatchBackfilledInbound: async () => "executed",
+        },
+        { now }
+      )
+    await pass(100_000)
+    expect((await states.get(key))?.historyRead).toEqual({ through: 0, failed: true })
+
+    fetchHistoryPage.mockResolvedValue({ events: [] })
+    await pass(110_000)
+    expect((await states.get(key))?.historyRead).toEqual({ through: 110_000 })
+    // Nothing came back, so there is nothing to tell in the log.
+    expect((await getDb().connectorAudit.toArray()).map(({ kind }) => kind)).toEqual([
+      "adapter.error",
+    ])
   })
 
   it("W04: executes human safety stop commands past cutoff/limit and recovers topics that expired during outage", async () => {

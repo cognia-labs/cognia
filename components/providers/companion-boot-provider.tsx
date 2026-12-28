@@ -28,6 +28,8 @@ import {
   type DeeplinkRoute,
 } from "@/lib/capacitor/deeplink"
 import { dispatchRoute, makeRouterNavigators } from "@/lib/capacitor/deeplink-router"
+import { buildSessionHref } from "@/lib/chat/message-permalink"
+import { messageOfInboxHref } from "@/lib/inbox/conversation-href"
 import { isShareFinished } from "@/lib/capacitor/share-intent"
 import { nextPendingFileShare, listPendingShares } from "@/lib/capacitor/share-intake"
 import { rearmBackupReminder } from "@/lib/data/backup-reminder"
@@ -1097,7 +1099,15 @@ export function CompanionBootProvider({ children }: { children: React.ReactNode 
         if (workflowHref) return () => routerRef.current.push(workflowHref)
         const sessionId =
           typeof delivery.data?.sessionId === "string" ? delivery.data.sessionId : null
-        if (sessionId) return () => navigators.pushSession(sessionId)
+        if (sessionId) {
+          const messageId =
+            typeof delivery.data?.href === "string"
+              ? messageOfInboxHref(delivery.data.href)
+              : undefined
+          return messageId
+            ? () => routerRef.current.push(`/${buildSessionHref(sessionId, messageId)}`)
+            : () => navigators.pushSession(sessionId)
+        }
         // A tapped run-approval push opens the page whose approvals card
         // answers it, and never falls through to an unallowlisted href (ADR-0224 A7).
         if (

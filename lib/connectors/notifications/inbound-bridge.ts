@@ -1,6 +1,6 @@
-// Connector inbound → Notification Center bridge (ADR-0042). Subscribes a
-// passive observer to the ConnectorBus and turns user-meaningful inbound
-// messages into center notifications. The connectors' UI effect
+// Connector inbound → Notification Center bridge (ADR-0042). Turns each new
+// message a person sent, once it is stored, into a center notification that
+// opens that very message. The connectors' UI effect
 // `inbound-notification-bridge` installs it in every window
 // (`components/connectors/module.ui.ts`). Focus-aware: when the user is already
 // viewing that conversation (and the window is focused), the OS channel is
@@ -9,7 +9,8 @@
 import * as personalSinkHost from "@/lib/execution/personal-sink"
 import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 import type { NotificationChannel } from "@/types/notifications"
-import { getBus } from "../bus"
+import { inboxMessageHref } from "@/lib/inbox/conversation-href"
+import { onInboundMessageStored, type StoredInboundMessage } from "../inbox-relay/host-events"
 import { isNotifiableInboundEvent as isNotifiable } from "../inbound-notifiability"
 import { resolvePreferences } from "@/lib/notifications/preferences"
 import { isViewingConversation } from "@/stores/inbox/active-conversation-store"
@@ -23,7 +24,10 @@ function previewOf(text: string): string {
   return t.length > PREVIEW_MAX ? `${t.slice(0, PREVIEW_MAX - 1)}…` : t
 }
 
-export function buildConnectorNotification(event: NormalizedInboundEvent): {
+export function buildConnectorNotification(
+  event: NormalizedInboundEvent,
+  stored: StoredInboundMessage
+): {
   title: string
   body: string
   directed: boolean
@@ -38,25 +42,28 @@ export function buildConnectorNotification(event: NormalizedInboundEvent): {
     title,
     body: previewOf(event.plainText),
     directed,
-    href: `/inbox/c?key=${encodeURIComponent(event.conversationKey)}`,
+    href: inboxMessageHref(event.conversationKey, stored),
     groupKey: event.conversationKey,
   }
 }
 
 let dispose: (() => void) | null = null
 
-/** Subscribe the connector inbound observer (idempotent). */
+/** Start turning new messages into notifications (idempotent). */
 export function installConnectorNotificationBridge(): void {
   if (dispose) return
-  dispose = getBus().subscribeInbound((event) => {
+  dispose = onInboundMessageStored((event, stored) => {
     if (!isNotifiable(event)) return
 
     const prefs = resolvePreferences(useSettingsStore.getState().settings?.notificationPreferences)
-    const { title, body, directed, href, groupKey } = buildConnectorNotification(event)
+    const { title, body, directed, href, groupKey } = buildConnectorNotification(event, stored)
 
-    // Focus-aware OS suppression: viewing this conversation → center+toast only.
+    // Focus-aware OS suppression: this very chat is on screen → center+toast only.
     let channels: NotificationChannel[] | undefined
-    if (prefs.connectorFocusAware && isViewingConversation(event.conversationKey)) {
+    if (
+      prefs.connectorFocusAware &&
+      isViewingConversation(event.conversationKey, stored.sessionId)
+    ) {
       channels = ["center", "toast"]
     }
 

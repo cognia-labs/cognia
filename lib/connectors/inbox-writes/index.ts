@@ -27,7 +27,9 @@ import type { OutboundRequest } from "@cognia/plugin-contract/types/connectors/o
 import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
 import type { ConnectorDraftRow, OutboundJobRow } from "@/lib/db/connector-types"
 import { getDraft } from "@/lib/db/connector-drafts"
+import { transport } from "@/lib/tauri/transport-instance"
 import { hasUnfinishedFollowUp } from "../draft-follow-up"
+import { decideUnknownDelivery, type UnknownDeliveryDecision } from "../outbound-decisions"
 import {
   approveDraftLocally,
   dismissDraftFollowUpLocally,
@@ -40,9 +42,11 @@ import {
 } from "./local"
 import {
   approveDraftRemotely,
+  captureRelayScope,
   mutateOverrideRemotely,
   rejectDraftRemotely,
   sendManualReplyRemotely,
+  type RelayScope,
 } from "./remote"
 import {
   applyConversationOverrideMutation,
@@ -98,6 +102,16 @@ export interface SendManualReplyInput {
   clientMessageId?: string
   /** Offline-queue label for the remote route. */
   label?: string
+  /** What {@link captureInboxWriteScope} returned when the person pressed send. */
+  scope?: RelayScope
+}
+
+/**
+ * Where a write goes, fixed before the caller awaits anything on the way to it.
+ * `undefined` on the device that runs the connector: there is no Host to pick.
+ */
+export function captureInboxWriteScope(): RelayScope | undefined {
+  return resolveInboxWriteRoute() === "remote" ? captureRelayScope() : undefined
 }
 
 export interface SendManualReplyOutcome extends Omit<ManualReplyResult, "jobId"> {
@@ -115,6 +129,7 @@ export interface SendManualReplyOutcome extends Omit<ManualReplyResult, "jobId">
 export async function sendManualReply(
   input: SendManualReplyInput
 ): Promise<SendManualReplyOutcome> {
+  input.scope?.assertActive()
   const route = resolveRouteOrThrow(INBOX_WRITE_COMMANDS.send)
   const segments: MessageSegment[] =
     input.segments && input.segments.length > 0
@@ -138,7 +153,10 @@ export async function sendManualReply(
     const result = await sendManualReplyLocally(shared, LOCAL_PERSON_RUN)
     return { ...result, route, idempotencyKey }
   }
-  const result = await sendManualReplyRemotely(shared, { label: input.label })
+  const result = await sendManualReplyRemotely(shared, {
+    label: input.label,
+    scope: input.scope,
+  })
   return { route, messageId: result.messageId, reused: false, idempotencyKey }
 }
 
@@ -188,16 +206,40 @@ export async function approveInboxDraft(
   return { route, draftId }
 }
 
+/** What a paired device decides about something the Host left unfinished. */
+type UnfinishedDecision =
+  | { kind: "delivery"; id: string; decision: UnknownDeliveryDecision }
+  | { kind: "follow_up"; id: string; decision: "retry" | "dismiss" }
+
+async function settleOnHost(decision: UnfinishedDecision): Promise<boolean> {
+  const { settled } = await transport.call<{ settled: boolean }>(
+    INBOX_WRITE_COMMANDS.unfinished,
+    decision,
+    { idempotencyKey: crypto.randomUUID() }
+  )
+  return settled
+}
+
+/** Say what became of a message nobody knows the fate of. False when that was answered already. */
+export async function settleUnknownDelivery(
+  jobId: string,
+  decision: UnknownDeliveryDecision
+): Promise<boolean> {
+  return resolveRouteOrThrow(INBOX_WRITE_COMMANDS.unfinished) === "local"
+    ? decideUnknownDelivery(jobId, decision)
+    : settleOnHost({ kind: "delivery", id: jobId, decision })
+}
+
 /**
- * Carry on with what an approved draft left undone, or drop it. Only where the
- * draft's connector runs. True when nothing is left undone afterwards.
+ * Carry on with what an approved draft left undone, or drop it. True when
+ * nothing is left undone afterwards.
  */
 export async function settleDraftFollowUp(
   draftId: string,
   decision: "retry" | "dismiss"
 ): Promise<boolean> {
-  if (resolveRouteOrThrow(INBOX_WRITE_COMMANDS.approve) !== "local")
-    throw new Error("Only the device that runs the connector can carry on with a draft's steps")
+  if (resolveRouteOrThrow(INBOX_WRITE_COMMANDS.unfinished) !== "local")
+    return settleOnHost({ kind: "follow_up", id: draftId, decision })
   if (decision === "retry")
     return !hasUnfinishedFollowUp(await retryDraftFollowUpLocally(draftId), Date.now())
   await dismissDraftFollowUpLocally(draftId)
@@ -220,8 +262,6 @@ export async function rejectInboxDraft(
 }
 
 export interface MutateConversationOverrideOptions {
-  /** Provenance for the assignment trail / audit when the mutation carries none. */
-  via?: string
   /** Offline-queue label for the remote route. */
   label?: string
 }
@@ -239,7 +279,7 @@ export async function mutateConversationOverride(
 }> {
   const route = resolveRouteOrThrow(INBOX_WRITE_COMMANDS.override)
   if (route === "local") {
-    await applyConversationOverrideMutation(mutation, { via: options.via })
+    await applyConversationOverrideMutation(mutation)
   } else {
     await mutateOverrideRemotely(mutation, { label: options.label })
   }

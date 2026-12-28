@@ -53,8 +53,8 @@ describe("isActivityKind", () => {
     expect(isActivityKind("sla.escalation_action_failed")).toBe(true)
   })
 
-  it("covers exactly the 30 curated kinds", () => {
-    expect(ACTIVITY_KINDS.size).toBe(30)
+  it("covers exactly the 31 curated kinds", () => {
+    expect(ACTIVITY_KINDS.size).toBe(31)
   })
 })
 

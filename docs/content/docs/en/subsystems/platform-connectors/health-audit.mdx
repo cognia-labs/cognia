@@ -117,6 +117,12 @@ At 2 880 rows/day per adapter, writing heartbeats into the audit ring would
 churn the global 5000-row `pruneOldest` on every append and evict real
 operator-visible events — so the dedicated table keeps the audit log a record
 of *real* events, bounded separately by the 48 h sweep (`heartbeat.ts:8-14`).
+The sweep keeps each bot's newest heartbeat. When a bot runs again more than two
+minutes after its last good one, `adapter.offline` records that stretch in the
+audit log, and its conversations show that messages from then may be missing
+until they are read back (`lib/connectors/history-load.ts`) or the notice is
+dismissed. Time a platform covers by itself is left out: Telegram resends 24 hours,
+Matrix and personal WeChat everything.
 
 ## Passive Heartbeat
 

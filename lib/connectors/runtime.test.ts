@@ -51,11 +51,14 @@ import {
   upsertByConversationKey,
 } from "@/lib/db/conversation-overrides"
 import type { AdapterInstanceRow, DispatchRule } from "@/lib/db/connector-types"
+import { isReadBackMessage } from "@/lib/db/inbound-stored-parts"
+import { configureHostEvents } from "./inbox-relay/host-events"
 import {
   installRuntime,
   inboundEventToSendContent,
   WITHHELD_MEDIA_MARKER,
   insertInboundMessage,
+  insertReadBackMessage,
   resolveRecoveryExecutionSpec,
   shouldEmbedInboundText,
   recentGroupContextBlock,
@@ -7496,5 +7499,79 @@ describe("installRuntime — Direct single-agent background Delegate (F5)", () =
       "[image] (attachment unavailable: attachment exceeds 5 MB inline limit)"
     )
     expect(content).toContain("[voice message] (attachment unavailable: HTTP 403 forbidden)")
+  })
+})
+
+describe("a message somebody read back (E06, E07)", () => {
+  const event = () => makeEvent({ messageId: "read-back", timestamp: 500 })
+  const chat = (id: string, updatedAt: number) =>
+    getDb().sessions.put({
+      id,
+      title: id,
+      createdAt: 1,
+      updatedAt,
+      lastMessageAt: updatedAt,
+      lastMessagePreview: "latest",
+    } as never)
+  const stateOf = async (id: string) => ({
+    session: await getDb().sessions.get(id),
+    unread: (await getDb().sessionState.get(id))?.unreadCount ?? 0,
+  })
+  const pushed = jest.fn()
+  let restore: () => void
+  beforeEach(async () => {
+    pushed.mockReset()
+    restore = configureHostEvents({
+      publish: pushed,
+      isViewingConversation: () => false,
+      isSilenced: async () => false,
+    })
+    await chat("then", 100)
+    await chat("now", 9_000)
+  })
+  afterEach(() => restore())
+
+  it("takes its old place and is no news to the chat", async () => {
+    await expect(insertReadBackMessage(event(), "now")).resolves.toEqual({ status: "inserted" })
+    const [row] = await getDb().messages.where("sessionId").equals("now").toArray()
+    expect(row.createdAt).toBe(500)
+    expect(isReadBackMessage(row)).toBe(true)
+    expect(await stateOf("now")).toMatchObject({ session: { updatedAt: 9_000 }, unread: 0 })
+    expect((await stateOf("now")).session?.lastMessagePreview).toBe("latest")
+    expect(pushed).not.toHaveBeenCalled()
+    // Reading the same stretch again changes nothing.
+    await expect(insertReadBackMessage(event(), "now")).resolves.toEqual({ status: "present" })
+  })
+
+  it("stays in the chat that already shows it", async () => {
+    await insertInboundMessage(event(), "then", 500)
+    await expect(insertReadBackMessage(event(), "now")).resolves.toEqual({
+      status: "elsewhere",
+      sessionId: "then",
+    })
+    expect(await getDb().messages.where("sessionId").equals("now").count()).toBe(0)
+  })
+
+  it("becomes the message itself once that arrives, where that belongs", async () => {
+    await insertReadBackMessage(event(), "then")
+    const [shown] = await getDb().messages.where("sessionId").equals("then").toArray()
+
+    const live = await insertInboundMessage(
+      { ...event(), segments: [{ type: "text", text: "in full" }], plainText: "in full" },
+      "now"
+    )
+    expect(live).toMatchObject({
+      id: shown.id,
+      sessionId: "now",
+      createdAt: 500,
+      parts: [{ type: "text", text: "in full" }],
+    })
+    expect(isReadBackMessage(live)).toBe(false)
+    expect(await getDb().messages.where("platformMessageId").equals("read-back").count()).toBe(1)
+    // The person has seen it already.
+    expect((await stateOf("now")).unread).toBe(0)
+    expect(pushed).not.toHaveBeenCalled()
+    // From here on it is a message like any other.
+    expect((await insertInboundMessage(event(), "now")).parts).toEqual(live.parts)
   })
 })

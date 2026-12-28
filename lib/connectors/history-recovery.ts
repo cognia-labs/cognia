@@ -71,6 +71,23 @@ function isEligibleForRecovery(
   return lastSeen >= cutoff
 }
 
+/** What a conversation remembers of a pass that started at `now`. */
+function readUntil(
+  current: ConnectorConversationStateRow,
+  now: number,
+  complete: boolean,
+  shownOnly: number
+): NonNullable<ConnectorConversationStateRow["historyRead"]> {
+  const before = current.historyRead
+  const total = (before?.shownOnly ?? 0) + shownOnly
+  return {
+    ...(complete ? {} : before),
+    through: complete ? Math.max(now, before?.through ?? 0) : (before?.through ?? 0),
+    ...(complete ? {} : { failed: true as const }),
+    ...(total > 0 ? { shownOnly: total } : {}),
+  }
+}
+
 /** Backfill eligible persisted scopes after adapters reconnect (IM03, A06). */
 export async function recoverActiveConversationHistory(
   bus: HistoryRecoveryBus,
@@ -115,7 +132,10 @@ export async function recoverActiveConversationHistory(
     // `history_only` inside the loop below.
     let persistedCursor = state.recoveryCursor ?? state.historyCursor
     let executedForConversation = 0
+    // Read back but not answered, though a live one would have been.
+    let shownOnly = 0
     conversations++
+    const from = persistedCursor?.afterTimestamp ?? cutoff
     try {
       const visited = new Set<string>()
       do {
@@ -209,6 +229,7 @@ export async function recoverActiveConversationHistory(
             try {
               await persistHistoryOnly(event, reason)
               historyOnly++
+              if (isHumanMessage) shownOnly++
               if (!cursorFrozen) {
                 safeAdvancedTimestamp = Math.max(safeAdvancedTimestamp, event.timestamp)
               }
@@ -240,6 +261,7 @@ export async function recoverActiveConversationHistory(
             ? { afterTimestamp: initialAfter, pageToken: nextCursor.pageToken }
             : { afterTimestamp: safeAdvancedTimestamp }
 
+        const complete = !cursorFrozen && !nextRecoveryCursor.pageToken
         const db = getDb()
         const advanced = await db.transaction("rw", db.connectorConversationStates, async () => {
           const current = await db.connectorConversationStates.get(state.conversationKey)
@@ -258,28 +280,42 @@ export async function recoverActiveConversationHistory(
                 nextRecoveryCursor.afterTimestamp
               ),
             },
+            ...(complete || cursorFrozen
+              ? { historyRead: readUntil(current, now, complete, shownOnly) }
+              : {}),
             updatedAt: Math.max(now, current.updatedAt),
           })
           return true
         })
-        await appendAudit({
-          adapterId: state.adapterId,
-          kind: "inbound.received",
-          reason: "history_recovered",
-          at: now,
-          conversationKey: state.conversationKey,
-          fields: {
-            fetched: ordered.length,
-            executed: executedForConversation,
-            ...(failedForConversation > 0 ? { failed: failedForConversation } : {}),
-          },
-        }).catch(() => undefined)
+        if (ordered.length > 0)
+          await appendAudit({
+            adapterId: state.adapterId,
+            kind: "adapter.history_read",
+            at: now,
+            conversationKey: state.conversationKey,
+            fields: {
+              by: "catch_up",
+              from,
+              to: now,
+              shown: ordered.length,
+              executed: executedForConversation,
+              ...(shownOnly > 0 ? { shownOnly } : {}),
+              ...(failedForConversation > 0 ? { failed: failedForConversation } : {}),
+            },
+          }).catch(() => undefined)
         if (!advanced || cursorFrozen || !nextRecoveryCursor.pageToken) return
         persistedCursor = nextRecoveryCursor
       } while (persistedCursor.pageToken)
     } catch (err) {
       // IM03: Isolate per-conversation fetch/storage failures so other
       // conversations still recover and this scope's cursor does not advance.
+      await getDb()
+        .connectorConversationStates.where("conversationKey")
+        .equals(state.conversationKey)
+        .modify((row) => {
+          row.historyRead = readUntil(row, now, false, shownOnly)
+        })
+        .catch(() => undefined)
       await appendAudit({
         adapterId: state.adapterId,
         kind: "adapter.error",

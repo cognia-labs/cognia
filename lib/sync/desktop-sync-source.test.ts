@@ -118,6 +118,9 @@ describe("readDexieDelta", () => {
       conversationKey: "matrix:a:chat",
       status: "delivery_unknown",
       pendingReceipt,
+      claimedAt: 2,
+      platformCheckedAt: 3,
+      deliveredParts: [{ id: "part" }],
       attempts: 1,
       createdAt: 1,
       nextAttemptAt: 0,
@@ -129,8 +132,12 @@ describe("readDexieDelta", () => {
         metadata: { idempotencyKey: "key" },
       },
     })
+    // What a paired device shows a person who settles it from there (G01).
     expect(result).toMatchObject({
       pendingReceipt,
+      claimedAt: 2,
+      platformCheckedAt: 3,
+      deliveredParts: [{ id: "part" }],
       syncedFromHost: true,
       request: { segments: [] },
     })

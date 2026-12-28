@@ -55,6 +55,7 @@ import {
 
 - 在宿主上，`applyConversationOverrideMutation` 分发到**既有的** `lib/db/conversation-overrides.ts` 原语，因此审计行与分配轨迹保持完全相同的语义。
 - 在薄客户端上，`applyOptimisticOverrideMutation` **只镜像 mutation 点名的字段**——无审计、无轨迹。宿主是权威，随后同步回来。
+- 审计行与分配轨迹把“如何变更”（`via`）与“来自哪台配对设备”（`deviceId`，由宿主认证）记为两个字段。
 
 `setPinned` / `setArchived` / `delete` 按 `conversationKey` 寻址（尽管旧原语接受行 id）：薄客户端只知道 key，而 key 就是唯一索引。
 
@@ -64,19 +65,31 @@ import {
 
 `pending-overrides.ts` 关闭了这一点：存在在途 mutation 的会话 key 会被 `lib/connectors/sync/conversation-overrides.ts` **跳过**。它读两个来源——覆盖"队列行持久化之前"那个窗口的内存引用计数，以及此后的持久化队列本身（后者能跨重载存活）。
 
+## 在宿主上补读与了结
+
+有三个命令请宿主完成只有运行机器人的设备才能做的事。它们直接应答、从不排队：操作者正在等结果。
+
+| 命令 | 作用 |
+| --- | --- |
+| `connector_history_get` | 会话可能缺了什么：机器人离线的时段，以及已显示但未交给 AI 的消息。 |
+| `connector_history_load` | 从平台补读消息：比最早一条更早的（`earlier`），或离线时段内的（`missed`）；`dismiss` 收起提示。20 秒内返回已读到的内容和续读位置。 |
+| `connector_unfinished_resolve` | 操作者对“送达未知”的消息，或已批准草稿未完成步骤的决定。 |
+
+补读的消息按原时间显示，不计未读、不发通知、不触发回复；若平台之后仍送达该消息，则以送达的为准。
+
 ## 两个实时信号
 
 它们是刻意区分的，把二者混为一谈正是本设计要避免的错误。
 
 **`sync://invalidate`** 表达的是*"表 X 变了，重新拉取"*。按表划分、总是发送，宿主侧合并 150 ms（`lib/sync/host-invalidate.ts`），客户端再按表合并 100 ms。只有当窗口内每一次写入都指向同一会话时才附带 `conversationKey`；混合突发会丢弃它，让客户端做一次全表拉取而非 N 次按 key 拉取。当本桌面自身是薄客户端时完全跳过——它的行是镜像而非权威。
 
-**`connector://message-added`** 是**可通知**的那个：每条入站真人消息一帧，携带 id 与 `/inbox/c?key=…` 深链。Rust 在其上注册推送触发器（`src-tauri/src/companion_api/commands.rs`），因此 WebSocket 已关闭的手机仍能收到锁屏通知。
+**`connector://message-added`** 是**可通知**的那个：每条入站真人消息一帧，携带 id 与 `/inbox/c?key=…&sessionId=…&messageId=…` 深链，直接打开该消息所在的对话。桌面通知中心使用同一时刻（`onInboundMessageStored`），因此未读数、通知中心与推送保持一致。Rust 在其上注册推送触发器（`src-tauri/src/companion_api/commands.rs`），因此 WebSocket 已关闭的手机仍能收到锁屏通知。
 
 该帧刻意不含三样东西：
 
 - **消息正文**——它要经过 APNs/FCM。Rust 侧的正文构造器只写发送者与平台；正文在 App 打开后经已认证的同步获取。
 - **非真人事件**——编辑、删除、表情回应以及机器人自己的出站回声由 `isNotifiableInboundEvent`（`lib/connectors/inbound-notifiability.ts`）过滤，与桌面通知中心使用同一个谓词，因此两者对"什么算新消息"永远不会产生分歧。
-- **重复唤醒**——操作者正在查看该会话、会话已静音、或处于免打扰时段时抑制；判定精度与出站 runner 使用同一套优先级。
+- **重复唤醒**——操作者正在查看这一个对话、会话已静音、或处于免打扰时段时抑制；判定精度与出站 runner 使用同一套优先级。
 
 headless brain 没有 Tauri 运行时，因此 `lib/companion/host-event-publisher.ts` 给两种宿主同一个调用：已注册的 publisher（brain，经 `companion_event_publish` 管道）→ Tauri `emit`（桌面）→ no-op。`ws_bridge.rs` 在发布前用**封闭白名单**校验 topic——桥接对端虽已认证，但允许它任意命名 topic 会让被攻陷的 brain 伪造客户端视为权威的帧。
 

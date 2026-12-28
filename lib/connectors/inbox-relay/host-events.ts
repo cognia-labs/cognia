@@ -30,6 +30,7 @@
 
 import { isNotifiableInboundEvent } from "@/lib/connectors/inbound-notifiability"
 import { publishHostEvent } from "@/lib/companion/host-event-publisher"
+import { inboxMessageHref } from "@/lib/inbox/conversation-href"
 import { isViewingConversation } from "@/stores/inbox/active-conversation-store"
 import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 
@@ -41,7 +42,7 @@ export interface ConnectorMessageAddedPayload {
   sessionId: string
   adapterId: string
   messageId: string
-  /** Deep link the push opens — `/inbox/c?key=…`. */
+  /** Deep link the push opens: this message in its session. */
   href: string
   /** Display name for the push body; omitted when the adapter resolved none. */
   senderName?: string
@@ -54,8 +55,8 @@ export interface ConnectorMessageAddedPayload {
 /** Injectable seams so the suppression matrix is testable without stores. */
 export interface HostEventsDeps {
   publish: (topic: string, payload: ConnectorMessageAddedPayload) => void | Promise<void>
-  /** The operator is looking at this conversation right now, in a focused window. */
-  isViewingConversation: (conversationKey: string) => boolean
+  /** The operator is looking at this session of the conversation right now, in a focused window. */
+  isViewingConversation: (conversationKey: string, sessionId: string) => boolean
   /** The conversation is muted, or now falls inside its quiet-hours window. */
   isSilenced: (event: NormalizedInboundEvent) => Promise<boolean>
 }
@@ -114,17 +115,38 @@ export function __resetHostEventsForTests(): void {
 
 export function buildConnectorMessageAddedPayload(
   event: NormalizedInboundEvent,
-  input: { sessionId: string; messageId: string }
+  input: StoredInboundMessage
 ): ConnectorMessageAddedPayload {
   return {
     conversationKey: event.conversationKey,
     sessionId: input.sessionId,
     adapterId: event.adapterId,
     messageId: input.messageId,
-    href: `/inbox/c?key=${encodeURIComponent(event.conversationKey)}`,
+    href: inboxMessageHref(event.conversationKey, input),
     ...(event.sender?.displayName ? { senderName: event.sender.displayName } : {}),
     ...(event.platform ? { platform: event.platform } : {}),
     source: "connector",
+  }
+}
+
+/** A new message as it is kept here: the session that shows it, and its row. */
+export interface StoredInboundMessage {
+  sessionId: string
+  messageId: string
+}
+
+type StoredListener = (event: NormalizedInboundEvent, stored: StoredInboundMessage) => void
+
+const storedListeners = new Set<StoredListener>()
+
+/**
+ * Told about each new inbound message once it is stored, on this device only.
+ * It is the same moment the unread count and the push go by.
+ */
+export function onInboundMessageStored(listener: StoredListener): () => void {
+  storedListeners.add(listener)
+  return () => {
+    storedListeners.delete(listener)
   }
 }
 
@@ -138,11 +160,18 @@ export function buildConnectorMessageAddedPayload(
  */
 export async function publishInboundMessageAdded(
   event: NormalizedInboundEvent,
-  input: { sessionId: string; messageId: string }
+  input: StoredInboundMessage
 ): Promise<boolean> {
+  for (const listener of [...storedListeners]) {
+    try {
+      listener(event, input)
+    } catch {
+      // One listener's failure is not the message's.
+    }
+  }
   try {
     if (!isNotifiableInboundEvent(event)) return false
-    if (deps.isViewingConversation(event.conversationKey)) return false
+    if (deps.isViewingConversation(event.conversationKey, input.sessionId)) return false
     if (await deps.isSilenced(event)) return false
     await deps.publish(
       CONNECTOR_MESSAGE_ADDED_TOPIC,

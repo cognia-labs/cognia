@@ -1514,6 +1514,12 @@ describe("outbound-jobs", () => {
       const mirrored = await unknownJob()
       await getDb().outboundQueue.update(mirrored.id, { syncedFromHost: true })
       expect(await listAwaitingDeliveryVerdict()).toEqual([])
+      // A paired Host's are shown here, and settled there.
+      expect(
+        (await listAwaitingDeliveryVerdict({ ofPairedHost: true })).map((row) => row.id)
+      ).toEqual([mirrored.id])
+      await recordNotFoundOnPlatform(mirrored.id, 9_000)
+      expect((await stored(mirrored.id))?.platformCheckedAt).toBeUndefined()
       for (const { id } of [reviewed, mirrored])
         await expect(resolveUnknownDelivery(id, "delivered")).resolves.toBe(false)
     })

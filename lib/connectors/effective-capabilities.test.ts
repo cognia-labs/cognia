@@ -9,6 +9,7 @@ import { getPlatformCapabilities } from "./platform-capabilities"
 import { CAPABILITY_SUPPRESSION_REASONS } from "@/types/connectors/effective-capability"
 import { ALL_CAPABILITIES } from "@cognia/plugin-contract/types/connectors/capability"
 import { ALL_PLATFORM_KINDS } from "@cognia/plugin-contract/types/connectors/platform-kind"
+import { builtInConnectorRuntimeCapabilities } from "@cognia/plugin-contract/types/connectors/runtime-capability"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
 
 const slackScopes = (...scopes: string[]) => ({
@@ -240,6 +241,43 @@ describe("effectiveCapabilities", () => {
 
     it("suppresses nothing when the transport is unknown", () => {
       expect(effectiveCapabilities({ platform: "discord" }).suppressed).toEqual([])
+    })
+  })
+
+  describe("the OneBot version the server speaks", () => {
+    it.each([
+      [undefined, true],
+      ["v11", true],
+      ["v12", false],
+    ])("%s reads history: %s", (protocol, readable) => {
+      const snapshot = effectiveCapabilities({
+        platform: "onebot",
+        implMetadata: protocol ? { protocol } : undefined,
+      } as never)
+      expect(hasEffectiveCapability(snapshot, "history.fetch")).toBe(readable)
+      expect(suppressionFor(snapshot, "history.fetch")).toEqual(
+        readable
+          ? undefined
+          : {
+              capability: "history.fetch",
+              reason: "upstream_impl_unsupported",
+              detail: "OneBot v11",
+            }
+      )
+    })
+
+    it("is part of what a cached snapshot is keyed on", () => {
+      const print = (protocol: string) =>
+        capabilityFingerprint({ platform: "onebot", implMetadata: { protocol } } as never)
+      expect(print("v11")).not.toBe(print("v12"))
+    })
+  })
+
+  describe("declared history and the runtime matrix agree", () => {
+    it.each(ALL_PLATFORM_KINDS)("%s", (platform) => {
+      expect(builtInConnectorRuntimeCapabilities(platform).historyPagination).toBe(
+        getPlatformCapabilities(platform).includes("history.fetch")
+      )
     })
   })
 

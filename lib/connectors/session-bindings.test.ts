@@ -466,7 +466,6 @@ describe("resolveConversationLinkSession", () => {
     ])
     expect((await resolveConversationLinkSession(KEY, { sessionId: "old" }))?.id).toBe("old")
     expect(await resolveConversationLinkSession(KEY, { sessionId: "other" })).toBeUndefined()
-    expect(await resolveConversationLinkSession(KEY, { sessionId: "deleted" })).toBeUndefined()
   })
   it("resolves a message to its owner and rejects contradictory explicit targets", async () => {
     await getDb().sessions.bulkAdd([imSession("old", 1), imSession("new", 2)])
@@ -481,7 +480,16 @@ describe("resolveConversationLinkSession", () => {
     expect(
       await resolveConversationLinkSession("telegram:tg-1:99", { messageId: "m" })
     ).toBeUndefined()
-    expect(await resolveConversationLinkSession(KEY, { messageId: "deleted" })).toBeUndefined()
+  })
+  it.each([
+    ["a deleted message, its session", { sessionId: "old", messageId: "gone" }, "old"],
+    ["a deleted message alone, the current session", { messageId: "gone" }, "new"],
+    ["a deleted session, the current one", { sessionId: "gone" }, "new"],
+    ["both deleted, the current one", { sessionId: "gone", messageId: "gone" }, "new"],
+  ])("opens for %s, once nothing more can arrive (E10)", async (_label, target, opens) => {
+    await getDb().sessions.bulkAdd([imSession("old", 1), imSession("new", 2)])
+    expect((await resolveConversationLinkSession(KEY, target))?.id).toBe(opens)
+    expect(await resolveConversationLinkSession(KEY, target, { complete: false })).toBeUndefined()
   })
 })
 

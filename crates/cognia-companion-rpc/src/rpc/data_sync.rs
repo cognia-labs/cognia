@@ -121,6 +121,9 @@ pub(super) const COMMANDS: &[&str] = &[
     "session_reference_snapshot",
     "connector_send",
     "connector_inbound_recovery_get",
+    "connector_history_get",
+    "connector_history_load",
+    "connector_unfinished_resolve",
     "connector_inbound_recovery_resolve",
     "connector_enqueue_outbound",
     "connector_approve_draft",
@@ -1015,6 +1018,9 @@ pub(super) async fn dispatch(
         // desktop driving this host enqueues the real outbound job here;
         // the TS arm replays idempotently on `request.metadata.idempotencyKey`.
         | "connector_inbound_recovery_get"
+        | "connector_history_get"
+        | "connector_history_load"
+        | "connector_unfinished_resolve"
         | "connector_inbound_recovery_resolve"
         | "connector_enqueue_outbound"
         | "connector_approve_draft"

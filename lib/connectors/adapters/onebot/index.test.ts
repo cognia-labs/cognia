@@ -534,9 +534,14 @@ describe("createOneBotAdapter — identity probe", () => {
       expect.objectContaining({
         implMetadata: expect.objectContaining({
           features: expect.arrayContaining(["upload_file"]),
+          protocol: "v12",
         }),
       })
     )
+    // No portable history in v12, which is not a failure of this read (G06).
+    await expect(
+      adapter.fetchHistory!("onebot:ob-v12fresh:g:300001", {})[Symbol.asyncIterator]().next()
+    ).rejects.toMatchObject({ name: "HistoryUnsupportedError" })
     await adapter.delete!("message-1")
     expect(
       mockOnebotSend.mock.calls.some((call) =>
@@ -647,6 +652,7 @@ describe("createOneBotAdapter — identity probe", () => {
           impl: "llonebot",
           version: "3.34",
           features: ["set_msg_emoji_like"],
+          protocol: "v11",
         },
       })
     )
@@ -1125,6 +1131,31 @@ describe("OneBot action acknowledgements", () => {
       }
     }
   )
+
+  it("tells a server without the history action from one that failed (G06)", async () => {
+    const bus = createEventBus()
+    mockListen.mockImplementation(bus.listenImpl)
+    const adapter = makeAdapter("history-missing")
+    await adapter.start(makeCtx().ctx)
+    bus.trigger(
+      "connectors://onebot/history-missing/event",
+      JSON.stringify({ post_type: "meta_event" })
+    )
+    mockOnebotSend.mockImplementation(async (_id: string, payload: string) => {
+      const call = JSON.parse(payload)
+      bus.trigger(
+        "connectors://onebot/history-missing/response",
+        JSON.stringify({ status: "failed", retcode: 1404, data: null, echo: call.echo })
+      )
+    })
+    try {
+      await expect(
+        adapter.fetchHistory!("onebot:history-missing:g:300001", {})[Symbol.asyncIterator]().next()
+      ).rejects.toMatchObject({ name: "HistoryUnsupportedError" })
+    } finally {
+      await adapter.stop()
+    }
+  })
 
   it("rejects an inconsistent success acknowledgement when fetching history", async () => {
     const bus = createEventBus()

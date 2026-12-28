@@ -41,7 +41,8 @@ jest.mock("@/lib/bot/sources/connector-inbound", () => ({
   dispatchConnectorInboundToBots: jest.fn().mockResolvedValue({}),
 }))
 
-import { getDb } from "@/lib/db/schema"
+import { activateAccountDatabase, clearAccountDatabaseSelection, getDb } from "@/lib/db/schema"
+import { insertReadBackMessage } from "./runtime"
 import {
   createAdapterInstance,
   turnOnAdapterInstance,
@@ -1468,6 +1469,52 @@ it("enriches a new history event after admission", async () => {
   getBus().registerInboundMediaEnricher(id, enrich)
   await getBus().dispatchBackfilledInbound(privateEvent(id, "history"))
   expect(enrich).toHaveBeenCalledTimes(1)
+})
+
+it("handles a message that somebody had read back before it arrived (E07)", async () => {
+  const id = await seedAdapter()
+  const bus = getBus()
+  const seen: string[] = []
+  bus.routeHandler = async (event) => {
+    seen.push(event.messageId)
+  }
+  const event = privateEvent(id, "read-back")
+  await getDb().sessions.put({ id: "s-a", title: "A", createdAt: 1, updatedAt: 1 } as never)
+  await insertReadBackMessage(event, "s-a")
+
+  await bus.dispatchInboundFull(event)
+  await bus.flushInboundTurns()
+  expect(seen).toEqual(["read-back"])
+  await bus.dispatchInboundFull(event)
+  await bus.flushInboundTurns()
+  expect(seen).toEqual(["read-back"])
+})
+
+it("leaves a message in the account it came to when the account changes during a download", async () => {
+  const id = await seedAdapter()
+  const bus = getBus()
+  const seen: string[] = []
+  bus.routeHandler = async (event) => {
+    seen.push(event.messageId)
+  }
+  const event = privateEvent(id, "private")
+  registerInboundAcceptanceHook(event, {
+    onAccepted: jest.fn(),
+    afterAccepted: async () => activateAccountDatabase("someone-else"),
+  })
+  try {
+    await bus.dispatchInboundFull(event)
+    await bus.flushInboundTurns()
+    expect(seen).toEqual([])
+  } finally {
+    clearAccountDatabaseSelection()
+  }
+  expect((await getDb().connectorInboundJobs.toArray()).map((job) => job.status)).toEqual([
+    "queued",
+  ])
+  await bus.resumeDurableInboundJobs()
+  await bus.flushInboundTurns()
+  expect(seen).toEqual(["private"])
 })
 
 describe("a recall that cannot be written (C02)", () => {

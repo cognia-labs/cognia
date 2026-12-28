@@ -217,31 +217,31 @@ function isPrivateLarkChatSession(conversationKey: string, session: ChatSession)
   }
 }
 
-/** Resolve an old Inbox link without changing the remote conversation's active session. */
+/**
+ * Resolve an old Inbox link without changing the remote conversation's active session.
+ *
+ * What the link names must belong to this conversation: an inconsistent link
+ * opens nothing. Once `complete` says nothing more can arrive from a paired
+ * Host, a deleted message opens its session and a deleted session the
+ * conversation's current one.
+ */
 export async function resolveConversationLinkSession(
   conversationKey: string,
-  target: { sessionId?: string; messageId?: string } = {}
+  target: { sessionId?: string; messageId?: string } = {},
+  { complete = true }: { complete?: boolean } = {}
 ): Promise<ChatSession | undefined> {
   const db = getDb()
-  // Explicit targets must belong to this conversation; never silently send the
-  // user to another session when a copied link is stale or inconsistent.
-  if (target.sessionId) {
-    const session = await db.sessions.get(target.sessionId)
-    if (session?.agentTurnOwner || session?.platformBinding?.conversationKey !== conversationKey)
-      return undefined
-    if (target.messageId) {
-      const message = await db.messages.get(target.messageId)
-      if (message?.sessionId !== session.id) return undefined
-    }
-    return session
-  }
-  if (target.messageId) {
-    const message = await db.messages.get(target.messageId)
-    if (!message) return undefined
-    const session = await db.sessions.get(message.sessionId)
-    return !session?.agentTurnOwner && session?.platformBinding?.conversationKey === conversationKey
-      ? session
-      : undefined
+  const message = target.messageId ? await db.messages.get(target.messageId) : undefined
+  if (target.messageId && !message && !complete) return undefined
+  if (message && target.sessionId && message.sessionId !== target.sessionId) return undefined
+  const named = target.sessionId ?? message?.sessionId
+  if (named) {
+    const session = await db.sessions.get(named)
+    if (session)
+      return !session.agentTurnOwner && session.platformBinding?.conversationKey === conversationKey
+        ? session
+        : undefined
+    if (!complete) return undefined
   }
   const override = await db.conversationOverrides
     .where("conversationKey")

@@ -373,6 +373,11 @@ class ResponsibilityFeed {
     )
     this.readConversations()
     this.query("goals", listStalledGoals, (rows) => this.settle("goals", rows))
+    this.query(
+      "unknownDeliveries",
+      () => listAwaitingDeliveryVerdict({ ofPairedHost: this.remote }),
+      (rows) => this.settle("unknownDeliveries", rows)
+    )
     // The paired Host's schedule and briefings are not mirrored here: this
     // device's own would be another machine's answer.
     if (this.remote) return
@@ -390,9 +395,6 @@ class ResponsibilityFeed {
           await getDb().connectorInboundJobs.where("status").equals("recovery_required").toArray()
         ).map(toInboundRecoveryJob),
       (rows) => this.settle("recoveries", rows)
-    )
-    this.query("unknownDeliveries", listAwaitingDeliveryVerdict, (rows) =>
-      this.settle("unknownDeliveries", rows)
     )
     this.query("suggestions", listOpenRadarSuggestions, (rows) => {
       if (!rows) return this.settle("suggestions", null)
@@ -529,18 +531,16 @@ class ResponsibilityFeed {
   }
 
   private expected(): ReadSource[] {
-    const local: ReadSource[] = ["drafts", "followUps", "conversations", "goals"]
+    const mirrored: ReadSource[] = [
+      "drafts",
+      "followUps",
+      "unknownDeliveries",
+      "conversations",
+      "goals",
+    ]
     return this.remote
-      ? [...local, ...HOST_SOURCE_IDS]
-      : [
-          ...local,
-          "tasks",
-          "recoveries",
-          "unknownDeliveries",
-          "suggestions",
-          "workflowApprovals",
-          "workflowForms",
-        ]
+      ? [...mirrored, ...HOST_SOURCE_IDS]
+      : [...mirrored, "tasks", "recoveries", "suggestions", "workflowApprovals", "workflowForms"]
   }
 
   private rebuild(): void {

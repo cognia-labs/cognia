@@ -769,6 +769,9 @@ const KNOWN_COMMANDS: &[&str] = &[
     // command. `connector_send` only appends a local user message (the
     // share target's path).
     "connector_inbound_recovery_get",
+    "connector_history_get",
+    "connector_history_load",
+    "connector_unfinished_resolve",
     "connector_inbound_recovery_resolve",
     "connector_enqueue_outbound",
     "connector_approve_draft",
@@ -2689,9 +2692,12 @@ const CALLER_DEVICE_ID_COMMANDS: &[&str] = &[
     "session_attachment_upload_commit",
     "session_attachment_upload_abort",
     // ADR-0131 cross-shell inbox relay — the host stamps the audit row /
-    // assignment trail with `device:<callerDeviceId>` so a phone-originated
+    // assignment trail with the caller's device id so a phone-originated
     // reply or override is attributable to the device that sent it.
     "connector_inbound_recovery_get",
+    "connector_history_get",
+    "connector_history_load",
+    "connector_unfinished_resolve",
     "connector_inbound_recovery_resolve",
     "connector_enqueue_outbound",
     "connector_approve_draft",

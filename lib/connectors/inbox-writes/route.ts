@@ -44,6 +44,8 @@ export const INBOX_WRITE_COMMANDS = Object.freeze({
   approve: "connector_approve_draft",
   reject: "connector_reject_draft",
   override: "conversation_overrides_update",
+  history: "connector_history_load",
+  unfinished: "connector_unfinished_resolve",
 } as const)
 
 export type InboxWriteCommand = (typeof INBOX_WRITE_COMMANDS)[keyof typeof INBOX_WRITE_COMMANDS]

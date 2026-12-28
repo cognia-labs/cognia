@@ -44,23 +44,32 @@ import { cn } from "@/lib/utils"
 import { useIsMobile } from "@/hooks/ui/use-mobile"
 import { useDegradedAdapters } from "@/hooks/connectors/use-degraded-adapters"
 import { useOutboundSaturation } from "@/hooks/connectors/use-outbound-saturation"
+import { useHistoryGap } from "@/hooks/connectors/use-history-gap"
 import { useInboundRecoveryJobs } from "@/hooks/connectors/use-inbound-recovery-jobs"
 import { usePendingDraftsForConversation } from "@/hooks/connectors/use-pending-drafts"
 import { useConversationActivity } from "@/hooks/connectors/use-conversation-activity"
 import { useConversationAssignmentEvents } from "@/hooks/connectors/use-conversation-assignment-events"
 import { ConnectionLossNotice } from "../connection-loss-banner"
 import { OutboundSaturationNotice } from "../outbound-saturation-banner"
+import { HistoryGapNotice, hasHistoryNotice } from "../history-gap-notice"
 import { InboundRecoveryNotice } from "../inbound-recovery-panel"
 import { DraftNotice } from "../draft-banner"
 import { ConversationActivityNotice } from "../conversation-activity-log"
 
 /** Every notice this area can show. */
 export type InboxNoticeKind =
-  "connection-loss" | "outbound-saturation" | "inbound-recovery" | "draft" | "activity"
+  | "connection-loss"
+  | "outbound-saturation"
+  | "inbound-recovery"
+  | "history-gap"
+  | "draft"
+  | "activity"
 
 export interface InboxNoticeAreaProps {
   /** Conversation-scoped sources stay empty when this is absent. */
   conversationKey?: string
+  /** The chat on screen, which messages read back go to. */
+  sessionId?: string
   /**
    * Notices a host already renders in its own body. The triage preview lists
    * every pending draft inline with its editor, so a draft notice above it
@@ -73,6 +82,7 @@ export interface InboxNoticeAreaProps {
 
 export function InboxNoticeArea({
   conversationKey,
+  sessionId,
   suppressKinds,
   className,
 }: InboxNoticeAreaProps) {
@@ -86,6 +96,7 @@ export function InboxNoticeArea({
   const degraded = useDegradedAdapters()
   const saturation = useOutboundSaturation()
   const recoveryJobs = useInboundRecoveryJobs(conversationKey)
+  const history = useHistoryGap(conversationKey)
   const drafts = usePendingDraftsForConversation(conversationKey)
   const activityKey = suppressKinds?.includes("activity") ? undefined : conversationKey
   const auditEntries = useConversationActivity(activityKey)
@@ -120,6 +131,21 @@ export function InboxNoticeArea({
         id: "inbound-recovery",
         mobileHidden: false,
         node: <InboundRecoveryNotice jobs={recoveryJobs} />,
+      })
+    }
+    if (hasHistoryNotice(history.state)) {
+      notices.push({
+        id: "history-gap",
+        mobileHidden: false,
+        node: (
+          <HistoryGapNotice
+            conversationKey={conversationKey}
+            adapterId={history.adapterId}
+            sessionId={sessionId}
+            state={history.state}
+            onChanged={history.refresh}
+          />
+        ),
       })
     }
     if (firstDraft) {

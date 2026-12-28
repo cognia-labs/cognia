@@ -749,6 +749,17 @@ export interface ConnectorConversationStateRow {
     afterTimestamp?: number
     pageToken?: string
   }
+  /** How far this conversation was read back after its bot had been offline. Non-indexed. */
+  historyRead?: {
+    /** Nothing sent before this is missing, except `left`. */
+    through: number
+    /** The part a reading did not get to. */
+    left?: { from: number; to: number }
+    /** The last reading broke off; it can be asked for again. */
+    failed?: true
+    /** Messages it brought back that were due an answer and got none. */
+    shownOnly?: number
+  }
   /**
    * Cognia account this conversation last resolved to (Lark unified identity,
    * plan 2026-07-24 P1.4). Optional: absent on legacy rows and whenever the

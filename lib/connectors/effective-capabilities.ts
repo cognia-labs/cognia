@@ -129,6 +129,14 @@ const ONEBOT_FEATURE_REQUIREMENTS: Partial<Record<Capability, readonly string[]>
   "send.file": ["upload_group_file", "upload_file"],
 }
 
+/**
+ * OneBot capabilities only one protocol version defines, once the upstream has
+ * said which one it speaks: reading history is an extension of v11.
+ */
+const ONEBOT_PROTOCOL_REQUIREMENTS: Partial<Record<Capability, "v11" | "v12">> = {
+  "history.fetch": "v11",
+}
+
 /** Instance settings that must be truthy for a capability to work at all. */
 const INSTANCE_SETTING_REQUIREMENTS: Partial<
   Record<PlatformKind, Partial<Record<Capability, string>>>
@@ -271,6 +279,18 @@ export function effectiveCapabilities(
       continue
     }
 
+    const requiredProtocol =
+      input.platform === "onebot" ? ONEBOT_PROTOCOL_REQUIREMENTS[capability] : undefined
+    const protocol = input.implMetadata?.protocol
+    if (requiredProtocol && protocol && protocol !== requiredProtocol) {
+      suppressed.push({
+        capability,
+        reason: "upstream_impl_unsupported",
+        detail: `OneBot ${requiredProtocol}`,
+      })
+      continue
+    }
+
     const requiredSetting = INSTANCE_SETTING_REQUIREMENTS[input.platform]?.[capability]
     if (requiredSetting && input.settings?.[requiredSetting] !== true) {
       suppressed.push({
@@ -348,7 +368,9 @@ export function suppressionFor(
  */
 export function capabilityFingerprint(input: EffectiveCapabilityInput): string {
   const scopes = readConnectedScopes(input.settings)?.join(",") ?? ""
-  const features = input.implMetadata?.features?.join(",") ?? ""
+  const features = [input.implMetadata?.protocol ?? "", ...(input.implMetadata?.features ?? [])]
+    .filter(Boolean)
+    .join(",")
   const assistant = input.settings?.["assistantAppEnabled"] === true ? "1" : "0"
   return [
     input.platform,

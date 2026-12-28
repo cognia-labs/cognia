@@ -27,7 +27,9 @@
       "statusPending": "已标记为待处理",
       "statusResolved": "已解决",
       "statusSnoozed": "已暂缓",
-      "unassigned": "已取消分配"
+      "unassigned": "已取消分配",
+      "onDevice": "在 {device} 上操作",
+      "onUnknownDevice": "在已解除配对的设备上操作"
     },
     "count": "{count, plural, other {# 条事件}}",
     "empty": "暂无最近动态",
@@ -71,7 +73,8 @@
       "taskDispatched": "任务已派发",
       "teamDispatched": "已路由到小队",
       "teamPostedAsBot": "小队以机器人身份发送",
-      "workflowDispatched": "已路由到工作流"
+      "workflowDispatched": "已路由到工作流",
+      "adapterHistoryRead": "补读了机器人断线期间的消息"
     },
     "title": "动态",
     "toggle": "切换动态记录"
@@ -739,15 +742,41 @@
       "snoozed": "已暂停"
     }
   },
+  "historyGap": {
+    "open": "机器人在 {range} 断开过，这段时间的消息可能没有收到。",
+    "broke": "机器人断线期间（{range}）的消息没有全部补回来。",
+    "reading": "正在补回机器人断线期间（{range}）的消息。",
+    "shownOnly": "{count, plural, other {断线期间有 # 条消息已补回显示，但没有交给 AI 处理。}}",
+    "cannotRead": "这个平台不允许机器人补读，请到平台里查看。",
+    "load": "补回消息",
+    "retry": "重试",
+    "dismiss": "关闭",
+    "filled": "{count, plural, other {已补回 # 条消息}}",
+    "partly": "{count, plural, other {已补回 # 条，还有没读完的，再点一次继续}}",
+    "nothingMissing": "这段时间没有缺少消息。",
+    "failed": "没有保存成功，请重试。"
+  },
   "loadEarlier": {
     "aria": "加载更早消息",
     "button": "加载更早消息",
-    "desktopOnly": "加载历史需要桌面应用",
     "error": "无法加载更早消息",
     "loaded": "{count, plural, =1 {已加载 1 条更早消息} other {已加载 # 条更早消息}}",
     "loading": "加载中……",
     "none": "没有更早的消息",
-    "noneYet": "已查的部分没有新消息，再点一次会继续往前查"
+    "noneYet": "已查的部分没有新消息，再点一次会继续往前查",
+    "blocked": {
+      "no_host": "要先连接到运行这个机器人的设备，才能加载更早的消息。",
+      "host_offline": "运行这个机器人的设备不在线。",
+      "host_outdated": "请先更新运行这个机器人的设备上的应用，才能在这里加载更早的消息。"
+    },
+    "reason": {
+      "not_running": "机器人没有连接，连上后再试。",
+      "unsupported": "这个机器人连接的服务端不支持读取更早的消息。",
+      "no_target": "机器人还没有在这里收到过消息，不知道从哪里读取。",
+      "no_session": "这个聊天已经不属于该会话。"
+    },
+    "elsewhere": "{count, plural, other {找到的 # 条消息已经显示在这个会话的另一个聊天里。}}",
+    "openElsewhere": "打开"
   },
   "modeSwitcher": {
     "queued": "模式切换已排队，等待宿主应用。",
@@ -1034,7 +1063,7 @@
     "taskFailed": "上次运行失败",
     "taskNeedsApproval": "已停止：有步骤需要你审批",
     "followUpUnfinished": "审批后的步骤没有完成",
-    "settleOnHost": "请在运行该连接的主机上处理。"
+    "settleOnHost": "请在运行这个机器人的设备上处理，或先更新那台设备上的应用。"
   },
   "readiness": {
     "open": "主动行为",
@@ -1350,7 +1379,8 @@
     "checked": "已在 {time} 查过平台的聊天记录，没有找到这条消息。",
     "unchecked": "平台没有说明这条消息是否送达。",
     "partial": "{count, plural, =1 {已确认 1 段} other {已确认 # 段}}",
-    "sentAt": "最近一次发送：{time}"
+    "sentAt": "最近一次发送：{time}",
+    "settleOnHost": "请在运行这个机器人的设备上处理，或先更新那台设备上的应用。"
   },
   "draftFollowUp": {
     "planTitle": "批准后还会做这些",

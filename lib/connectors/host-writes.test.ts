@@ -7,6 +7,26 @@ const mockMutateInstance = jest.fn(async () => ({ ok: true }))
 const mockApplyMutation = jest.fn(async () => ({ conversationKey: "k" }))
 const mockUpsert = jest.fn(async () => ({ conversationKey: "k", pinned: true }))
 
+const mockEarlier = jest.fn(async (..._args: unknown[]) => ({
+  status: "loaded",
+  inserted: 2,
+  more: false,
+}))
+const mockMissed = jest.fn(async (..._args: unknown[]) => ({ status: "failed" }))
+const mockDismissMissed = jest.fn(async (..._args: unknown[]) => undefined)
+const mockHistoryState = jest.fn(async (..._args: unknown[]) => ({ missed: "readable" }))
+const mockDecideDelivery = jest.fn(async (..._args: unknown[]) => true)
+const mockDismissFollowUp = jest.fn(async (..._args: unknown[]) => undefined)
+jest.mock("./history-load", () => ({
+  loadEarlierMessages: (...a: unknown[]) => mockEarlier(...a),
+  loadMissedMessages: (...a: unknown[]) => mockMissed(...a),
+  dismissMissedMessages: (...a: unknown[]) => mockDismissMissed(...a),
+  readConversationHistoryState: (...a: unknown[]) => mockHistoryState(...a),
+}))
+jest.mock("./outbound-decisions", () => ({
+  decideUnknownDelivery: (...a: unknown[]) => mockDecideDelivery(...a),
+}))
+jest.mock("./draft-follow-up", () => ({ hasUnfinishedFollowUp: () => true }))
 jest.mock("./bootstrap/install-connector-runtime", () => ({
   isConnectorRuntimeOwnedHere: () => mockOwnsRuntime(),
 }))
@@ -20,6 +40,8 @@ jest.mock("./inbox-writes/local", () => ({
   approveDraftLocally: (...a: unknown[]) => mockApprove(...(a as [])),
   rejectDraftLocally: (...a: unknown[]) => mockReject(...(a as [])),
   sendManualReplyLocally: (...a: unknown[]) => mockSendReply(...(a as [])),
+  retryDraftFollowUpLocally: async () => ({ id: "d" }),
+  dismissDraftFollowUpLocally: (...a: unknown[]) => mockDismissFollowUp(...a),
   parseManualReplyMessageMetadata: () => undefined,
 }))
 jest.mock("./inbox-writes/override-mutation", () => ({
@@ -91,7 +113,7 @@ describe("connectors host write commands", () => {
         context
       )
     ).resolves.toEqual({ override: { conversationKey: "k" } })
-    expect(mockApplyMutation).toHaveBeenCalledWith(mutation, { via: "device:dev-1" })
+    expect(mockApplyMutation).toHaveBeenCalledWith(mutation, { deviceId: "dev-1" })
     await expect(
       hostWriteCommands.conversation_overrides_update!({ mutation: { kind: "?" } }, context)
     ).rejects.toThrow("conversation_overrides_update.mutation is malformed")
@@ -238,4 +260,72 @@ it("abandons only the revision the caller saw, and reports a failure instead of 
   mockDismiss.mockRejectedValueOnce(new Error("disk full"))
   await expect(resolve(args, context)).rejects.toThrow("disk full")
   expect(mockResume).not.toHaveBeenCalled()
+})
+
+describe("reading a conversation back for a paired device (G08)", () => {
+  const scope = { conversationKey: "lark:bot:room", adapterId: "bot" }
+
+  it("reads only on the device that runs the bots, and answers before the caller gives up", async () => {
+    const load = hostWriteCommands.connector_history_load!
+    mockOwnsRuntime.mockReturnValue(false)
+    await expect(load({ ...scope, action: "earlier" }, context)).rejects.toThrow()
+    mockOwnsRuntime.mockReturnValue(true)
+
+    const before = Date.now()
+    await expect(
+      load({ ...scope, sessionId: "chat", action: "earlier", resume: "p1" }, context)
+    ).resolves.toEqual({ status: "loaded", inserted: 2, more: false })
+    const [asked, resume] = mockEarlier.mock.lastCall as unknown as [{ until: number }, string]
+    expect(asked).toEqual({ ...scope, sessionId: "chat", until: expect.any(Number) })
+    expect(asked.until - before).toBeLessThan(25_000)
+    expect(resume).toBe("p1")
+
+    await load({ ...scope, action: "missed" }, context)
+    expect(mockMissed).toHaveBeenCalledWith(expect.objectContaining(scope))
+    await load({ ...scope, action: "dismiss" }, context)
+    expect(mockDismissMissed).toHaveBeenCalledWith(expect.objectContaining(scope))
+    await expect(load({ ...scope, action: "wipe" }, context)).rejects.toThrow("unknown")
+    await expect(load({ action: "earlier" }, context)).rejects.toThrow("requires conversationKey")
+  })
+
+  it("tells what the conversation may be missing", async () => {
+    await expect(hostWriteCommands.connector_history_get!(scope, context)).resolves.toEqual({
+      state: { missed: "readable" },
+    })
+    expect(mockHistoryState).toHaveBeenCalledWith(scope)
+  })
+})
+
+describe("settling what a Host left unfinished from a paired device (G01, A03)", () => {
+  const settle = (payload: object) =>
+    hostWriteCommands.connector_unfinished_resolve!(payload as Record<string, unknown>, context)
+
+  it("takes the word on a message nobody knows the fate of", async () => {
+    await expect(settle({ kind: "delivery", id: "j", decision: "delivered" })).resolves.toEqual({
+      settled: true,
+    })
+    expect(mockDecideDelivery).toHaveBeenCalledWith("j", "delivered")
+    mockDecideDelivery.mockResolvedValueOnce(false)
+    await expect(settle({ kind: "delivery", id: "j", decision: "resend" })).resolves.toEqual({
+      settled: false,
+    })
+  })
+
+  it("carries on with a draft's steps, or drops them", async () => {
+    await expect(settle({ kind: "follow_up", id: "d", decision: "retry" })).resolves.toEqual({
+      settled: false,
+    })
+    await expect(settle({ kind: "follow_up", id: "d", decision: "dismiss" })).resolves.toEqual({
+      settled: true,
+    })
+    expect(mockDismissFollowUp).toHaveBeenCalledWith("d")
+  })
+
+  it("refuses anything else, and does nothing away from the bots", async () => {
+    await expect(settle({ kind: "delivery", id: "j", decision: "retry" })).rejects.toThrow()
+    await expect(settle({ kind: "follow_up", id: "d", decision: "resend" })).rejects.toThrow()
+    await expect(settle({ kind: "delivery", decision: "delivered" })).rejects.toThrow("id")
+    mockOwnsRuntime.mockReturnValue(false)
+    await expect(settle({ kind: "delivery", id: "j", decision: "delivered" })).rejects.toThrow()
+  })
 })

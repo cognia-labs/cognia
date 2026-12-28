@@ -16691,6 +16691,207 @@
       "outputTyped": true
     },
     {
+      "name": "connector_history_get",
+      "category": "connectors",
+      "resource": "connectors",
+      "target": "execution",
+      "operation": "read",
+      "capability": "agent.run",
+      "risk": "low",
+      "approval": "none",
+      "idempotency": "structural",
+      "summary": "connector_history_get (agent.run)",
+      "description": "Loopback service-token command. Target: execution; risk: low.",
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "conversationKey",
+          "adapterId"
+        ],
+        "properties": {
+          "conversationKey": {
+            "type": "string",
+            "minLength": 1
+          },
+          "adapterId": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchemaSource": "contract",
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "state"
+        ],
+        "properties": {
+          "state": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "missed"
+                ],
+                "properties": {
+                  "missed": {
+                    "type": "string",
+                    "enum": [
+                      "resent",
+                      "caught_up",
+                      "readable",
+                      "lost"
+                    ]
+                  },
+                  "gap": {
+                    "type": "object",
+                    "required": [
+                      "from",
+                      "to",
+                      "state"
+                    ],
+                    "properties": {
+                      "from": {
+                        "type": "number"
+                      },
+                      "to": {
+                        "type": "number"
+                      },
+                      "state": {
+                        "type": "string",
+                        "enum": [
+                          "open",
+                          "reading",
+                          "failed"
+                        ]
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  "shownOnly": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                },
+                "additionalProperties": false
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputTyped": true
+    },
+    {
+      "name": "connector_history_load",
+      "category": "connectors",
+      "resource": "connectors",
+      "target": "execution",
+      "operation": "write",
+      "capability": "agent.run",
+      "risk": "low",
+      "approval": "none",
+      "idempotency": "required",
+      "summary": "connector_history_load (agent.run)",
+      "description": "Loopback service-token command. Target: execution; risk: low.",
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "conversationKey",
+          "adapterId",
+          "action"
+        ],
+        "properties": {
+          "conversationKey": {
+            "type": "string",
+            "minLength": 1
+          },
+          "adapterId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "sessionId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "earlier",
+              "missed",
+              "dismiss"
+            ]
+          },
+          "resume": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchemaSource": "contract",
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "loaded",
+              "unavailable",
+              "failed"
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "not_running",
+              "unsupported",
+              "no_target",
+              "no_session"
+            ]
+          },
+          "inserted": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "more": {
+            "type": "boolean"
+          },
+          "resume": {
+            "type": "string"
+          },
+          "elsewhere": {
+            "type": "object",
+            "required": [
+              "count",
+              "sessionId"
+            ],
+            "properties": {
+              "count": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "sessionId": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputTyped": true
+    },
+    {
       "name": "connector_inbound_recovery_get",
       "category": "connectors",
       "resource": "connectors",
@@ -16950,6 +17151,66 @@
         "additionalProperties": true,
         "x-cognia-opaque-reason": "The command serializes an existing domain record whose stable root is an object; property-level compatibility remains owned by that domain.",
         "x-cognia-schema-owner": "connectors"
+      },
+      "outputTyped": true
+    },
+    {
+      "name": "connector_unfinished_resolve",
+      "category": "connectors",
+      "resource": "connectors",
+      "target": "execution",
+      "operation": "side-effect",
+      "capability": "workspace.write",
+      "risk": "low",
+      "approval": "none",
+      "idempotency": "required",
+      "summary": "connector_unfinished_resolve (workspace.write)",
+      "description": "Loopback service-token command. Target: execution; risk: low.",
+      "inputSchemaSource": "contract",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "kind",
+          "id",
+          "decision"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "delivery",
+              "follow_up"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "decision": {
+            "type": "string",
+            "enum": [
+              "delivered",
+              "abandoned",
+              "resend",
+              "retry",
+              "dismiss"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchemaSource": "contract",
+      "outputSchema": {
+        "type": "object",
+        "required": [
+          "settled"
+        ],
+        "properties": {
+          "settled": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
       },
       "outputTyped": true
     },
@@ -125747,5 +126008,5 @@
       "outputTyped": true
     }
   ],
-  "catalogHash": "dc43e42593291448d0d239971974ecaca4b6ba25bc5be54f4f9263f95f213b24"
+  "catalogHash": "333f204e2fdb477747bcf8c75d737afe1a188dc8290f3e85a166259a061dd68e"
 }

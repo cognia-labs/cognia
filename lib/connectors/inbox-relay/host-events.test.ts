@@ -8,6 +8,7 @@ import {
   __resetHostEventsForTests,
   buildConnectorMessageAddedPayload,
   configureHostEvents,
+  onInboundMessageStored,
   publishInboundMessageAdded,
   type ConnectorMessageAddedPayload,
 } from "./host-events"
@@ -63,7 +64,7 @@ describe("buildConnectorMessageAddedPayload", () => {
       sessionId: "s-1",
       adapterId: "tg-1",
       messageId: "m-local-1",
-      href: "/inbox/c?key=telegram%3Atg-1%3A555",
+      href: "/inbox/c?key=telegram%3Atg-1%3A555&sessionId=s-1&messageId=m-local-1",
       senderName: "Ada",
       platform: "telegram",
       source: "connector",
@@ -78,7 +79,9 @@ describe("buildConnectorMessageAddedPayload", () => {
       event({ conversationKey: "slack:sl 1:C/1?x=2" }),
       INPUT
     )
-    expect(payload.href).toBe("/inbox/c?key=slack%3Asl%201%3AC%2F1%3Fx%3D2")
+    expect(payload.href).toBe(
+      "/inbox/c?key=slack%3Asl%201%3AC%2F1%3Fx%3D2&sessionId=s-1&messageId=m-local-1"
+    )
   })
 
   it("omits a display name the adapter could not resolve", () => {
@@ -108,6 +111,31 @@ describe("publishInboundMessageAdded", () => {
       publishInboundMessageAdded(event({ sender: { remoteUserId: "bot-9" } as never }), INPUT)
     ).resolves.toBe(false)
     expect(published).toHaveLength(0)
+  })
+
+  it("tells this device about every stored message, whatever the phone is told (E11)", async () => {
+    install({ silenced: true })
+    const heard = jest.fn()
+    const broken = jest.fn(() => {
+      throw new Error("listener")
+    })
+    const stops = [onInboundMessageStored(broken), onInboundMessageStored(heard)]
+    const message = event()
+    await publishInboundMessageAdded(message, INPUT)
+    expect(heard.mock.calls).toEqual([[message, INPUT]])
+    stops.forEach((stop) => stop())
+    await publishInboundMessageAdded(message, INPUT)
+    expect(heard).toHaveBeenCalledTimes(1)
+  })
+
+  it("asks about the session that shows the message, not only the conversation (E11)", async () => {
+    const isViewingConversation = jest.fn((_key: string, sessionId: string) => sessionId === "old")
+    configureHostEvents({ isViewingConversation })
+    await expect(publishInboundMessageAdded(event(), INPUT)).resolves.toBe(true)
+    await expect(
+      publishInboundMessageAdded(event(), { sessionId: "old", messageId: "m" })
+    ).resolves.toBe(false)
+    expect(isViewingConversation).toHaveBeenCalledWith("telegram:tg-1:555", "s-1")
   })
 
   it("stays quiet while the operator is looking at the conversation", async () => {

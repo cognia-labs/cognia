@@ -71,6 +71,10 @@ import { createArrivalOrder, handOver } from "@/lib/connectors/adapters/_shared/
 import { sentMessages } from "@/lib/connectors/adapters/_shared/sent-messages"
 import { getBus } from "@/lib/connectors/bus"
 import { gateInboundEvent } from "@/lib/connectors/at-gate"
+import { HistoryUnsupportedError } from "@/lib/connectors/history-support"
+
+/** OneBot v11's answer to an action the server does not have. */
+const UNKNOWN_ACTION_RETCODE = 1404
 
 // ---------------------------------------------------------------------------
 // Types
@@ -244,7 +248,7 @@ export function createOneBotAdapter(opts: OneBotAdapterOptions): PlatformAdapter
         const { updateAdapterInstance } = await import("@/lib/db/adapter-instances")
         if (!active()) return false
         await updateAdapterInstance(opts.id, {
-          implMetadata: { impl, version, features },
+          implMetadata: { impl, version, features, protocol: "v11" },
         })
       } catch {
         // Adapter row may not exist in the test harness or during a fresh
@@ -326,6 +330,7 @@ export function createOneBotAdapter(opts: OneBotAdapterOptions): PlatformAdapter
             impl: row?.implMetadata?.impl ?? "unknown",
             version: row?.implMetadata?.version ?? "",
             features,
+            protocol: "v12",
           },
         })
       } catch {
@@ -713,7 +718,7 @@ export function createOneBotAdapter(opts: OneBotAdapterOptions): PlatformAdapter
   ): AsyncIterable<NormalizedInboundEvent> {
     const variant = getVariant()
     if (variant !== "v11") {
-      throw new Error(
+      throw new HistoryUnsupportedError(
         "OneBot v12 does not define a portable message-history action; fetchHistory is v11-only."
       )
     }
@@ -776,6 +781,8 @@ export function createOneBotAdapter(opts: OneBotAdapterOptions): PlatformAdapter
           : serializeGetFriendMsgHistoryV11(chatId, cursor, count, cursorField)
 
       const resp = await transport.send(call)
+      if (resp.retcode === UNKNOWN_ACTION_RETCODE)
+        throw new HistoryUnsupportedError(`The OneBot server has no ${call.action}`)
       assertOneBotSuccess(resp, call.action)
 
       const data = resp.data as { messages?: Partial<OneBotV11Event>[] } | null

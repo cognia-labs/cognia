@@ -7,10 +7,11 @@ jest.mock("@/lib/db/schema", () => ({
 }))
 
 jest.mock("@/lib/connectors/inbox-writes", () => ({
+  captureInboxWriteScope: jest.fn(),
   sendManualReply: jest.fn(),
 }))
 
-import { sendManualReply } from "@/lib/connectors/inbox-writes"
+import { captureInboxWriteScope, sendManualReply } from "@/lib/connectors/inbox-writes"
 import { serializeOutboundParts } from "@/lib/connectors/adapters/qq-official/serialize"
 import {
   NotPlatformBoundError,
@@ -414,4 +415,25 @@ it("refuses delivery evidence that is only an idempotency key, not a platform re
     })
   ).rejects.toThrow("platform reply target unavailable")
   expect(sendManualReplyMock).not.toHaveBeenCalled()
+})
+
+it("names the Host before it looks anything up, so a switch cannot redirect the reply (E04)", async () => {
+  const order: string[] = []
+  const scope = { accountId: "a", targetId: "host-1" } as never
+  jest.mocked(captureInboxWriteScope).mockImplementationOnce(() => {
+    order.push("scope")
+    return scope
+  })
+  mockMessageGet.mockImplementationOnce(async () => {
+    order.push("lookup")
+    return { sessionId: "s1", platformMessageId: "inbound" }
+  })
+  await sendManualMessageToConversation({
+    session: bound,
+    text: "hi",
+    files: [],
+    replyTo: { messageId: "local", preview: "quoted" },
+  })
+  expect(order).toEqual(["scope", "lookup"])
+  expect(sendManualReplyMock.mock.calls[0][0].scope).toBe(scope)
 })

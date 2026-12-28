@@ -82,6 +82,7 @@ beforeEach(async () => {
       db.workflowWaitpoints,
       db.workflowHumanInputRequests,
       db.sessions,
+      db.outboundQueue,
     ].map((table) => table.clear())
   )
 }, 30_000)
@@ -355,6 +356,31 @@ describe("the paired Host's queues", () => {
       "task:t",
     ])
     expect(call).toHaveBeenCalledWith("connector_inbound_recovery_get", { all: true })
+  })
+
+  it("lists the Host's unconfirmed messages, and never this device's own (G01)", async () => {
+    await getDb().outboundQueue.bulkPut(
+      [{ id: "theirs", syncedFromHost: true }, { id: "mine" }].map(
+        (row, index) =>
+          ({
+            ...row,
+            adapterId: "b",
+            conversationKey: "lark:b:c",
+            idempotencyKey: row.id,
+            status: "delivery_unknown",
+            source: "manual",
+            attempts: 1,
+            nextAttemptAt: 0,
+            createdAt: index,
+            updatedAt: index,
+            request: { conversationRef: { platform: "lark", adapterId: "b" }, segments: [] },
+          }) as never
+      )
+    )
+    open(remote)
+    await settled(remote)
+    const shown = ids(remote).filter((id) => /theirs|mine/.test(id))
+    expect(shown).toEqual([expect.stringContaining("theirs")])
   })
 
   it("reads one queue again when the Host says it changed", async () => {

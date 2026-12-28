@@ -12,6 +12,7 @@ export type AmbiguousDeliveryCapability = "remote_idempotent" | "reconciliation_
 export interface ConnectorRuntimeCapabilityMatrix {
   topicIsolation: TopicIsolationCapability
   unmentionedDelivery: boolean
+  /** Earlier messages can be read when somebody asks: the adapter has `history.fetch`. */
   historyPagination: boolean
   liveSteer: boolean
   textStreaming: boolean
@@ -92,7 +93,8 @@ const BUILT_IN_OVERRIDES: Partial<Record<PlatformKind, Partial<ConnectorRuntimeC
     },
     matrix: {
       unmentionedDelivery: true,
-      historyPagination: true,
+      // Its sync fills its own gaps from the stored position; nothing reads
+      // further back on request.
       messageEditing: true,
       // `PUT /rooms/{room}/send/{type}/{txnId}` with txnId = idempotency key:
       // the homeserver de-duplicates on txnId and returns the same event id.

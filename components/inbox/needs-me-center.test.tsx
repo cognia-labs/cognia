@@ -30,6 +30,11 @@ const mockTransportCall = jest.fn()
 jest.mock("@/lib/tauri/transport-instance", () => ({
   transport: { call: (...args: unknown[]) => mockTransportCall(...args) },
 }))
+let mockReadiness: { route: string; availability: { state: string } }
+jest.mock("@/lib/connectors/inbox-writes/use-inbox-write-route", () => ({
+  ...jest.requireActual("@/lib/connectors/inbox-writes/use-inbox-write-route"),
+  useInboxWriteReadiness: () => mockReadiness,
+}))
 jest.mock("@/hooks/companion/use-companion-config", () => ({
   useCompanionConfig: () => ({ config: { hostName: "Studio Mac" } }),
 }))
@@ -180,6 +185,7 @@ beforeEach(() => {
   mockSearch = ""
   mockNow = 0
   useRemoteHostStore.setState({ activeHostId: null, hosts: [] })
+  mockReadiness = { route: "local", availability: { state: "available" } }
 })
 
 it("shows a message nobody knows the fate of, with what a person can say about it (G01)", () => {
@@ -195,9 +201,15 @@ it("shows a message nobody knows the fate of, with what a person can say about i
   expect(mockPush).toHaveBeenCalledWith(expect.stringContaining("slack%3Abot%3AC1"))
 })
 
-it.each(["local", "remote"] as const)(
-  "shows an approval with a step that did not work, to finish where the bot runs (A03, %s)",
-  (route) => {
+it.each([
+  ["local", "available"],
+  ["remote", "available"],
+  ["remote", "offline"],
+  ["remote", "unsupported"],
+] as const)(
+  "shows an approval with a step that did not work, to finish while the bot's device can be told (A03, %s, %s)",
+  (route, state) => {
+    mockReadiness = { route, availability: { state } }
     show(
       [
         blocked({
@@ -228,7 +240,7 @@ it.each(["local", "remote"] as const)(
     expect(card.getByText(/The Squad “crew” did not start\. It no longer exists\./)).toBeVisible()
     for (const name of ["Finish these steps", "Leave as is"]) {
       const button = card.getByRole("button", { name })
-      if (route === "local") expect(button).toBeEnabled()
+      if (state === "available") expect(button).toBeEnabled()
       else expect(button).toBeDisabled()
     }
     fireEvent.click(card.getByRole("button", { name: "Open conversation" }))

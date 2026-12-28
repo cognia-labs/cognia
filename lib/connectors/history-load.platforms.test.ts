@@ -1,18 +1,17 @@
 /**
  * @jest-environment jsdom
  *
- * `useHistoryHydration` against the real Lark and Slack adapters and the real
+ * `loadEarlierMessages` against the real Lark and Slack adapters and the real
  * message store, with the platforms simulated at the HTTP boundary.
  */
 
-import { act, renderHook } from "@testing-library/react"
 import { invoke } from "@tauri-apps/api/core"
 import { setupDbTestFixture } from "@/lib/db/test-fixture"
 import { getDb } from "@/lib/db/schema"
 import { getBus } from "@/lib/connectors/bus"
 import { createLarkAdapter } from "@/lib/connectors/adapters/lark"
 import { createSlackAdapter } from "@/lib/connectors/adapters/slack"
-import { useHistoryHydration } from "./use-history-hydration"
+import { loadEarlierMessages, type HistoryLoadOutcome } from "./history-load"
 
 jest.mock("@/lib/tauri", () => ({
   ...jest.requireActual("@/lib/tauri"),
@@ -31,7 +30,7 @@ const range = (from: number, to: number) =>
 beforeEach(() => restore())
 afterEach(() => jest.restoreAllMocks())
 
-/** Bind a session holding `stored` and return a hook driver reporting what each call added. */
+/** Bind a session holding `stored` and return a driver reporting what each request added. */
 async function openSession(
   platform: "lark" | "slack",
   key: string,
@@ -41,6 +40,13 @@ async function openSession(
   const adapterId = `${platform}-1`
   const conversationRef = { platform, adapterId, channelId: target.containerId }
   const db = getDb()
+  await db.adapterInstances.put({
+    id: adapterId,
+    type: platform,
+    displayName: "Fixture",
+    enabled: true,
+    settings: {},
+  } as never)
   await db.sessions.put({
     id: "sid",
     title: "sample",
@@ -71,20 +77,24 @@ async function openSession(
       sessionId: "sid",
       platformMessageId: id,
       platformConversationKey: key,
+      metadata: { platformMessage: { messageId: id, platform, adapterId, conversationKey: key } },
       createdAt: at,
       parts: [],
     })) as never[]
   )
   const known = new Set((await db.messages.toArray()).map((message) => message.platformMessageId!))
-  const view = renderHook(() => useHistoryHydration(key, adapterId, "sid"))
+  let outcome: HistoryLoadOutcome | undefined
+  let resume: string | undefined
   return {
-    error: () => view.result.current.error,
-    /** Ids added by one hydrate(), oldest first. Fails on a duplicate row. */
-    async hydrate(): Promise<string[]> {
-      let count = 0
-      await act(async () => {
-        count = await view.result.current.hydrate()
-      })
+    status: () => outcome?.status,
+    /** Ids added by one request, oldest first. Fails on a duplicate row. */
+    async load(): Promise<string[]> {
+      outcome = await loadEarlierMessages(
+        { conversationKey: key, adapterId, sessionId: "sid" },
+        resume
+      )
+      const count = outcome.status === "loaded" ? outcome.inserted : 0
+      if (outcome.status === "loaded") resume = outcome.resume
       const rows = await db.messages.where("sessionId").equals("sid").sortBy("createdAt")
       const ids = rows.map((row) => row.platformMessageId!)
       expect(new Set(ids).size).toBe(ids.length)
@@ -172,11 +182,11 @@ describe("Lark", () => {
     const chat = await openSession("lark", `lark:lark-1:${CHAT}`, { containerId: CHAT }, [
       row(items[120]),
     ])
-    expect(await chat.hydrate()).toEqual(ids(range(71, 120)))
-    expect(await chat.hydrate()).toEqual(ids(range(21, 70)))
-    expect(await chat.hydrate()).toEqual(ids(range(1, 20)))
-    expect(await chat.hydrate()).toEqual([])
-    expect(chat.error()).toBeNull()
+    expect(await chat.load()).toEqual(ids(range(71, 120)))
+    expect(await chat.load()).toEqual(ids(range(21, 70)))
+    expect(await chat.load()).toEqual(ids(range(1, 20)))
+    expect(await chat.load()).toEqual([])
+    expect(chat.status()).toBe("loaded")
   })
 
   it("continues from the stored boundary alone after the page is reopened", async () => {
@@ -187,7 +197,7 @@ describe("Lark", () => {
     let stored = [row(items[120])]
     for (let visit = 0; visit < 3; visit++) {
       const chat = await openSession("lark", key, { containerId: CHAT }, stored)
-      const page = await chat.hydrate()
+      const page = await chat.load()
       added.unshift(...page)
       stored = []
     }
@@ -197,8 +207,8 @@ describe("Lark", () => {
   it("starts with the newest messages when nothing is stored", async () => {
     simulate(everySecond(80))
     const chat = await openSession("lark", `lark:lark-1:${CHAT}`, { containerId: CHAT }, [])
-    expect(await chat.hydrate()).toEqual(ids(range(31, 80)))
-    expect(await chat.hydrate()).toEqual(ids(range(1, 30)))
+    expect(await chat.load()).toEqual(ids(range(31, 80)))
+    expect(await chat.load()).toEqual(ids(range(1, 30)))
   })
 
   it("keeps messages that share the boundary's second or millisecond", async () => {
@@ -208,10 +218,10 @@ describe("Lark", () => {
     const chat = await openSession("lark", `lark:lark-1:${CHAT}`, { containerId: CHAT }, [
       row(items[120]),
     ])
-    const added = [await chat.hydrate(), await chat.hydrate(), await chat.hydrate()]
+    const added = [await chat.load(), await chat.load(), await chat.load()]
     expect(added.map((page) => page.length)).toEqual([50, 50, 20])
     expect(added.flat().sort()).toEqual(ids(range(1, 120)).sort())
-    expect(await chat.hydrate()).toEqual([])
+    expect(await chat.load()).toEqual([])
   })
 
   it("fills a page whose messages are partly unreadable from the pages behind it", async () => {
@@ -223,9 +233,9 @@ describe("Lark", () => {
       row(items[120]),
     ])
     const readable = range(1, 120).filter((n) => n % 3 !== 0)
-    expect(await chat.hydrate()).toEqual(ids(readable.slice(-50)))
-    expect(await chat.hydrate()).toEqual(ids(readable.slice(0, -50)))
-    expect(await chat.hydrate()).toEqual([])
+    expect(await chat.load()).toEqual(ids(readable.slice(-50)))
+    expect(await chat.load()).toEqual(ids(readable.slice(0, -50)))
+    expect(await chat.load()).toEqual([])
   })
 
   it("pages a topic from its newest reply down to the boundary", async () => {
@@ -237,11 +247,11 @@ describe("Lark", () => {
       { containerId: CHAT, topicId: "omt_1" },
       items.slice(120).map(row)
     )
-    expect(await topic.hydrate()).toEqual(ids(range(71, 120)))
-    expect(await topic.hydrate()).toEqual(ids(range(21, 70)))
-    expect(await topic.hydrate()).toEqual(ids(range(1, 20)))
-    expect(await topic.hydrate()).toEqual([])
-    expect(topic.error()).toBeNull()
+    expect(await topic.load()).toEqual(ids(range(71, 120)))
+    expect(await topic.load()).toEqual(ids(range(21, 70)))
+    expect(await topic.load()).toEqual(ids(range(1, 20)))
+    expect(await topic.load()).toEqual([])
+    expect(topic.status()).toBe("loaded")
     expect(calls[0].get("container_id_type")).toBe("thread")
   })
 
@@ -254,9 +264,9 @@ describe("Lark", () => {
       { containerId: CHAT, topicId: "omt_1" },
       items.slice(60).map(row)
     )
-    expect(await topic.hydrate()).toEqual([])
-    expect(await topic.hydrate()).toEqual(ids(range(11, 60)))
-    expect(await topic.hydrate()).toEqual(ids(range(1, 10)))
+    expect(await topic.load()).toEqual([])
+    expect(await topic.load()).toEqual(ids(range(11, 60)))
+    expect(await topic.load()).toEqual(ids(range(1, 10)))
   })
 })
 
@@ -319,11 +329,11 @@ describe("Slack", () => {
         { containerId: CHANNEL, topicId: ts(0) },
         [row(121)]
       )
-      expect(await thread.hydrate()).toEqual(range(71, 120).map(ts))
-      expect(await thread.hydrate()).toEqual(range(21, 70).map(ts))
-      expect(await thread.hydrate()).toEqual(range(1, 20).map(ts))
-      expect(await thread.hydrate()).toEqual([])
-      expect(thread.error()).toBeNull()
+      expect(await thread.load()).toEqual(range(71, 120).map(ts))
+      expect(await thread.load()).toEqual(range(21, 70).map(ts))
+      expect(await thread.load()).toEqual(range(1, 20).map(ts))
+      expect(await thread.load()).toEqual([])
+      expect(thread.status()).toBe("loaded")
     }
   )
 
@@ -335,8 +345,8 @@ describe("Slack", () => {
       { containerId: CHANNEL, topicId: ts(0) },
       [row(200)]
     )
-    expect(await thread.hydrate()).toEqual([])
-    expect(thread.error()).toBe("failed")
+    expect(await thread.load()).toEqual([])
+    expect(thread.status()).toBe("failed")
   })
 
   it("still walks an ordinary channel back", async () => {
@@ -347,9 +357,9 @@ describe("Slack", () => {
       { containerId: CHANNEL },
       [row(121)]
     )
-    expect(await channel.hydrate()).toEqual(range(71, 120).map(ts))
-    expect(await channel.hydrate()).toEqual(range(21, 70).map(ts))
-    expect(await channel.hydrate()).toEqual(range(0, 20).map(ts))
-    expect(await channel.hydrate()).toEqual([])
+    expect(await channel.load()).toEqual(range(71, 120).map(ts))
+    expect(await channel.load()).toEqual(range(21, 70).map(ts))
+    expect(await channel.load()).toEqual(range(0, 20).map(ts))
+    expect(await channel.load()).toEqual([])
   })
 })

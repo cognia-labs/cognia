@@ -60,6 +60,11 @@ export function mergeInboundMessagesForStream(
   return changed ? next : messages
 }
 
+/** Whether a row only shows what was read back, and says nothing about the message being handled. */
+export function isReadBackMessage(message: StoredMessage | undefined): boolean {
+  return message?.metadata?.platformMessage?.readBack === true
+}
+
 /** Recovered source content is canonical history, never a new media grant. */
 export function inboundEventFromStoredMessage(
   event: NormalizedInboundEvent,

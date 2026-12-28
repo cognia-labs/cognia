@@ -19898,6 +19898,102 @@
       },
       "additionalProperties": false
     },
+    "connector_history_get": {
+      "type": "object",
+      "required": ["state"],
+      "properties": {
+        "state": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "required": ["missed"],
+              "properties": {
+                "missed": {
+                  "type": "string",
+                  "enum": ["resent", "caught_up", "readable", "lost"]
+                },
+                "gap": {
+                  "type": "object",
+                  "required": ["from", "to", "state"],
+                  "properties": {
+                    "from": {
+                      "type": "number"
+                    },
+                    "to": {
+                      "type": "number"
+                    },
+                    "state": {
+                      "type": "string",
+                      "enum": ["open", "reading", "failed"]
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "shownOnly": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "additionalProperties": false
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "connector_history_load": {
+      "type": "object",
+      "required": ["status"],
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": ["loaded", "unavailable", "failed"]
+        },
+        "reason": {
+          "type": "string",
+          "enum": ["not_running", "unsupported", "no_target", "no_session"]
+        },
+        "inserted": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "more": {
+          "type": "boolean"
+        },
+        "resume": {
+          "type": "string"
+        },
+        "elsewhere": {
+          "type": "object",
+          "required": ["count", "sessionId"],
+          "properties": {
+            "count": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "sessionId": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "connector_unfinished_resolve": {
+      "type": "object",
+      "required": ["settled"],
+      "properties": {
+        "settled": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
     "connector_inbound_recovery_get": {
       "type": "object",
       "required": ["jobs"],

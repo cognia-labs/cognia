@@ -24,10 +24,20 @@ jest.mock("../inbound-recovery-panel", () => ({
 jest.mock("../draft-banner", () => ({
   DraftNotice: () => <div data-testid="src-draft" />,
 }))
+jest.mock("../history-gap-notice", () => ({
+  hasHistoryNotice: (state: unknown) => state !== null,
+  HistoryGapNotice: (props: unknown) => {
+    mockHistoryGapNotice(props)
+    return <div data-testid="src-history-gap" />
+  },
+}))
 jest.mock("../conversation-activity-log", () => ({
   ConversationActivityNotice: () => <div data-testid="src-activity" />,
 }))
 
+const mockHistoryGapNotice = jest.fn()
+const mockRefreshHistory = jest.fn()
+let historyState: object | null = null
 const mockDismissDegraded = jest.fn()
 const mockDismissSaturation = jest.fn()
 let degradedAdapters: unknown[] = []
@@ -46,6 +56,9 @@ jest.mock("@/hooks/connectors/use-outbound-saturation", () => ({
 jest.mock("@/hooks/connectors/use-inbound-recovery-jobs", () => ({
   useInboundRecoveryJobs: () => recoveryJobs,
 }))
+jest.mock("@/hooks/connectors/use-history-gap", () => ({
+  useHistoryGap: () => ({ adapterId: "bot", state: historyState, refresh: mockRefreshHistory }),
+}))
 jest.mock("@/hooks/connectors/use-pending-drafts", () => ({
   usePendingDraftsForConversation: () => pendingDrafts,
 }))
@@ -61,10 +74,18 @@ jest.mock("@/hooks/ui/use-mobile", () => ({ useIsMobile: () => isMobile }))
 
 import { InboxNoticeArea, type InboxNoticeKind } from "./notice-area"
 
-function renderArea(conversationKey?: string, suppressKinds?: InboxNoticeKind[]) {
+function renderArea(
+  conversationKey?: string,
+  suppressKinds?: InboxNoticeKind[],
+  sessionId?: string
+) {
   return render(
     <NextIntlClientProvider locale="en" messages={messages}>
-      <InboxNoticeArea conversationKey={conversationKey} suppressKinds={suppressKinds} />
+      <InboxNoticeArea
+        conversationKey={conversationKey}
+        sessionId={sessionId}
+        suppressKinds={suppressKinds}
+      />
     </NextIntlClientProvider>
   )
 }
@@ -74,6 +95,7 @@ beforeEach(() => {
   degradedAdapters = []
   saturatedAdapters = []
   recoveryJobs = []
+  historyState = null
   pendingDrafts = []
   auditEntries = []
   assignmentEvents = []
@@ -99,6 +121,20 @@ describe("InboxNoticeArea", () => {
   it("renders nothing when every source is quiet", () => {
     renderArea("ck")
     expect(screen.queryByTestId("inbox-notice-area")).not.toBeInTheDocument()
+  })
+
+  it("tells what the open chat may be missing, on a phone too (G07)", () => {
+    isMobile = true
+    historyState = { missed: "caught_up", gap: { from: 1, to: 2, state: "open" } }
+    renderArea("ck", undefined, "chat-1")
+    expect(screen.getByTestId("src-history-gap")).toBeInTheDocument()
+    expect(mockHistoryGapNotice).toHaveBeenCalledWith({
+      conversationKey: "ck",
+      adapterId: "bot",
+      sessionId: "chat-1",
+      state: historyState,
+      onChanged: mockRefreshHistory,
+    })
   })
 
   it("renders a single notice with no disclosure chrome", () => {

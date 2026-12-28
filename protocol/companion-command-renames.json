@@ -998,6 +998,15 @@
     "connector_enqueue_outbound": {
       "to": "connector.outbound.enqueue"
     },
+    "connector_history_get": {
+      "to": "connector.history.get"
+    },
+    "connector_history_load": {
+      "to": "connector.history.load"
+    },
+    "connector_unfinished_resolve": {
+      "to": "connector.unfinished.resolve"
+    },
     "connector_inbound_recovery_get": {
       "to": "connector.inbound_recovery.get"
     },

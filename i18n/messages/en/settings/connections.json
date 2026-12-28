@@ -309,7 +309,9 @@
         "heartbeat": "Heartbeat",
         "reauth_required": "Re-authentication required",
         "started": "Adapter started",
-        "stopped": "Adapter stopped"
+        "stopped": "Adapter stopped",
+        "offline": "Bot was offline",
+        "history_read": "Missed messages read back"
       },
       "builtin_skill_denied": "Skill denied",
       "builtin_skill_failed": "Skill failed",

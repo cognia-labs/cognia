@@ -13,11 +13,13 @@
  * (which owns the actual messages) to keep that component untouched.
  */
 
+import { useLiveQuery } from "dexie-react-hooks"
 import { useFormatter, useNow, useTranslations } from "next-intl"
 import { ActivityIcon } from "lucide-react"
 import type { AuditEntry, AuditKind } from "@cognia/plugin-contract/types/connectors/audit"
 import type { AssignmentEventKind } from "@/lib/db/crm-types"
 import type { ConversationAssignmentEventRow } from "@/lib/db/crm-types"
+import { listPairedDevices } from "@/lib/db/paired-devices"
 import { NoticeItem } from "./notices/notice-item"
 
 /** Maps each surfaced audit kind to its dot-free i18n key under `inbox.activity.kind`. */
@@ -30,6 +32,7 @@ const KIND_LABEL_KEY: Partial<Record<AuditKind, string>> = {
   "inbound.reaction_added": "inboundReactionAdded",
   "inbound.reaction_removed": "inboundReactionRemoved",
   "inbound.poke": "inboundPoke",
+  "adapter.history_read": "adapterHistoryRead",
   "inbound.request": "inboundRequest",
   "inbound.lifecycle": "inboundLifecycle",
   "inbound.deferred_quiet_hours": "inboundDeferredQuietHours",
@@ -104,6 +107,12 @@ function describeRoutingSync(routing: unknown, label: string): string | undefine
   return detail ? `${label} (${detail})` : label
 }
 
+/** The paired device a hand-made change came from; undefined for this desktop. */
+function deviceOf(event: ConversationAssignmentEventRow): string | undefined {
+  const deviceId = event.fields?.deviceId
+  return typeof deviceId === "string" && deviceId ? deviceId : undefined
+}
+
 interface ActivityRow {
   id: string
   label: string
@@ -125,6 +134,18 @@ export function ConversationActivityNotice({
   const format = useFormatter()
   const now = useNow()
 
+  const fromDevices = assignmentEvents.some((event) => deviceOf(event) !== undefined)
+  const devices = useLiveQuery(
+    async () => (fromDevices ? await listPairedDevices() : []),
+    [fromDevices],
+    []
+  )
+  const describeDevice = (deviceId: string | undefined): string | undefined => {
+    if (!deviceId) return undefined
+    const label = devices.find((device) => device.deviceId === deviceId)?.label
+    return label ? t("assignment.onDevice", { device: label }) : t("assignment.onUnknownDevice")
+  }
+
   // Interleave connector-audit rows and the CRM assignment trail into one
   // newest-first timeline. Both carry an `at` epoch so they sort cleanly.
   const entries: ActivityRow[] = [
@@ -140,7 +161,13 @@ export function ConversationActivityNotice({
       // Assignment <-> routing sync: `setAssignee` stamps `fields.routing`
       // when it also rewrote routing / mode, so the trail says "Assigned ·
       // routing synced" instead of hiding the side effect.
-      reason: describeRoutingSync(e.fields?.routing, t("assignment.routingSynced")),
+      reason:
+        [
+          describeRoutingSync(e.fields?.routing, t("assignment.routingSynced")),
+          describeDevice(deviceOf(e)),
+        ]
+          .filter(Boolean)
+          .join(" · ") || undefined,
       at: e.at,
     })),
   ].sort((a, b) => b.at - a.at)

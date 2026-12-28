@@ -134,6 +134,7 @@ export function PlatformConversationContext({
       )}
       <InboxNoticeArea
         conversationKey={binding.conversationKey}
+        sessionId={session.id}
         suppressKinds={activityInComposer ? ["activity"] : undefined}
       />
       <HistoryLoadEarlier

@@ -428,6 +428,8 @@ jest.mock("next-intl", () => {
     useTimeZone: () => "UTC",
     useFormatter: () => ({
       dateTime: (d: Date | number) => new Date(d).toISOString(),
+      dateTimeRange: (from: Date | number, to: Date | number) =>
+        `${new Date(from).toISOString()} – ${new Date(to).toISOString()}`,
       number: (n: number) => String(n),
       relativeTime: (d: Date | number) => new Date(d).toISOString(),
       list: (items: Iterable<string>) => Array.from(items).join(", "),

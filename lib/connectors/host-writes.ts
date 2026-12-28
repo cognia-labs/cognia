@@ -16,6 +16,7 @@ import {
 } from "@/lib/db/conversation-overrides"
 import type { OutboundRequest } from "@cognia/plugin-contract/types/connectors/outbound"
 import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
+import type { HistoryLoadOutcome } from "./history-load"
 import { parseAdapterPolicyRelay } from "./adapter-policy-relay"
 import { isConnectorRuntimeOwnedHere } from "./bootstrap/install-connector-runtime"
 import {
@@ -152,9 +153,9 @@ async function connectorRejectDraft(payload: Record<string, unknown>): Promise<n
  *  - `{ mutation }` (ADR-0131) — one {@link ConversationOverrideMutation}
  *    applied with FULL host semantics: audit rows, the assignment trail, and
  *    assignment ↔ routing sync all behave exactly as if the operator had made
- *    the change on this desktop. `via` is stamped from the authenticated
- *    caller device (injected by the Rust layer, never trusted from the raw
- *    payload) so a phone-originated change is attributable.
+ *    the change on this desktop. The caller device (injected by the Rust
+ *    layer, never trusted from the raw payload) is recorded beside it, so a
+ *    change made on a phone is attributable.
  */
 async function conversationOverridesUpdate(
   payload: Record<string, unknown>
@@ -168,7 +169,7 @@ async function conversationOverridesUpdate(
     }
     const deviceId = payload.callerDeviceId as string | undefined
     const override = await applyConversationOverrideMutation(mutation, {
-      via: deviceId ? `device:${deviceId}` : undefined,
+      deviceId: deviceId || undefined,
     })
     return { override: override ?? null }
   }
@@ -234,11 +235,81 @@ async function connectorInboundRecoveryResolve(
   })
 }
 
+/** A device waits for the answer, and its request gives up after half a minute. */
+const HISTORY_ANSWER_MS = 20_000
+
+function historyScope(command: string, payload: Record<string, unknown>) {
+  requireConnectorRuntimeOwnership(command)
+  const { conversationKey, adapterId, sessionId } = payload
+  if (typeof conversationKey !== "string" || typeof adapterId !== "string")
+    throw new Error(`${command} requires conversationKey and adapterId`)
+  return { conversationKey, adapterId, ...(typeof sessionId === "string" ? { sessionId } : {}) }
+}
+
+async function connectorHistoryGet(payload: Record<string, unknown>) {
+  const scope = historyScope("connector_history_get", payload)
+  const { readConversationHistoryState } = await import("./history-load")
+  return { state: await readConversationHistoryState(scope) }
+}
+
+async function connectorHistoryLoad(payload: Record<string, unknown>): Promise<HistoryLoadOutcome> {
+  const scope = {
+    ...historyScope("connector_history_load", payload),
+    until: Date.now() + HISTORY_ANSWER_MS,
+  }
+  const { loadEarlierMessages, loadMissedMessages, dismissMissedMessages } =
+    await import("./history-load")
+  switch (payload.action) {
+    case "earlier":
+      return loadEarlierMessages(
+        scope,
+        typeof payload.resume === "string" ? payload.resume : undefined
+      )
+    case "missed":
+      return loadMissedMessages(scope)
+    case "dismiss":
+      await dismissMissedMessages(scope)
+      return { status: "loaded", inserted: 0, more: false }
+    default:
+      throw new Error("connector_history_load.action is unknown")
+  }
+}
+
+/** A person's word, from a paired device, on something this Host left unfinished. */
+async function connectorUnfinishedResolve(
+  payload: Record<string, unknown>
+): Promise<{ settled: boolean }> {
+  requireConnectorRuntimeOwnership("connector_unfinished_resolve")
+  const { kind, id, decision } = payload
+  if (typeof id !== "string" || !id) throw new Error("connector_unfinished_resolve.id is required")
+  if (
+    kind === "delivery" &&
+    (decision === "delivered" || decision === "abandoned" || decision === "resend")
+  ) {
+    const { decideUnknownDelivery } = await import("./outbound-decisions")
+    return { settled: await decideUnknownDelivery(id, decision) }
+  }
+  if (kind === "follow_up" && (decision === "retry" || decision === "dismiss")) {
+    const { retryDraftFollowUpLocally, dismissDraftFollowUpLocally } =
+      await import("./inbox-writes/local")
+    if (decision === "dismiss") {
+      await dismissDraftFollowUpLocally(id)
+      return { settled: true }
+    }
+    const { hasUnfinishedFollowUp } = await import("./draft-follow-up")
+    return { settled: !hasUnfinishedFollowUp(await retryDraftFollowUpLocally(id), Date.now()) }
+  }
+  throw new Error("connector_unfinished_resolve.decision is unknown")
+}
+
 export const hostWriteCommands: ModuleHostWriteCommandsModule["hostWriteCommands"] = {
   adapter_update_policy: adapterUpdatePolicy,
   adapter_instance_mutate: adapterInstanceMutate,
   connector_inbound_recovery_get: connectorInboundRecoveryGet,
   connector_inbound_recovery_resolve: connectorInboundRecoveryResolve,
+  connector_history_get: connectorHistoryGet,
+  connector_history_load: connectorHistoryLoad,
+  connector_unfinished_resolve: connectorUnfinishedResolve,
   connector_enqueue_outbound: connectorEnqueueOutbound,
   connector_approve_draft: connectorApproveDraft,
   connector_reject_draft: connectorRejectDraft,

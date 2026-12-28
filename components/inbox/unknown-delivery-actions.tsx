@@ -12,10 +12,10 @@ import { toast } from "sonner"
 
 import { useConfirmDialog } from "@/components/shared/confirm-dialog"
 import { Button } from "@/components/ui/button"
-import {
-  decideUnknownDelivery,
-  type UnknownDeliveryDecision,
-} from "@/lib/connectors/outbound-decisions"
+import { settleUnknownDelivery } from "@/lib/connectors/inbox-writes"
+import { INBOX_WRITE_COMMANDS } from "@/lib/connectors/inbox-writes/route"
+import { useInboxWriteReadiness } from "@/lib/connectors/inbox-writes/use-inbox-write-route"
+import type { UnknownDeliveryDecision } from "@/lib/connectors/outbound-decisions"
 import type { OutboundJobRow } from "@/lib/db/connector-types"
 import { awaitsDeliveryVerdict } from "@/lib/db/outbound-jobs"
 
@@ -34,8 +34,13 @@ export function UnknownDeliveryActions({ job }: { job: OutboundJobRow }) {
   const [busy, setBusy] = useState(false)
   // A second click can come before the first one has drawn the buttons disabled.
   const deciding = useRef(false)
+  const { route, availability } = useInboxWriteReadiness(INBOX_WRITE_COMMANDS.unfinished)
 
-  if (!awaitsDeliveryVerdict(job)) return null
+  // A paired Host's message is that Host's to settle.
+  if (!awaitsDeliveryVerdict(job) || (job.syncedFromHost === true) !== (route === "remote"))
+    return null
+  if (availability.state !== "available")
+    return <p className="text-xs text-muted-foreground">{t("settleOnHost")}</p>
 
   const decide = async (decision: UnknownDeliveryDecision) => {
     if (deciding.current) return
@@ -51,7 +56,7 @@ export function UnknownDeliveryActions({ job }: { job: OutboundJobRow }) {
       )
         return
       setBusy(true)
-      if (await decideUnknownDelivery(job.id, decision)) toast.success(t(`done.${decision}`))
+      if (await settleUnknownDelivery(job.id, decision)) toast.success(t(`done.${decision}`))
       else toast.info(t("alreadyDecided"))
     } catch {
       toast.error(t("failed"))

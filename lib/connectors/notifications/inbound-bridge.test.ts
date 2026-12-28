@@ -1,10 +1,7 @@
 import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 
 jest.mock("@/lib/notifications/runtime", () => ({ notify: jest.fn().mockResolvedValue("id") }))
-jest.mock("../bus", () => {
-  const subscribeInbound = jest.fn(() => () => {})
-  return { getBus: jest.fn(() => ({ subscribeInbound })) }
-})
+jest.mock("../inbox-relay/host-events", () => ({ onInboundMessageStored: jest.fn(() => () => {}) }))
 jest.mock("@/stores/inbox/active-conversation-store", () => ({
   isViewingConversation: jest.fn(() => false),
 }))
@@ -15,7 +12,7 @@ jest.mock("@/stores/settings", () => ({
 }))
 
 import { notify } from "@/lib/notifications/runtime"
-import { getBus } from "../bus"
+import { onInboundMessageStored, type StoredInboundMessage } from "../inbox-relay/host-events"
 import { isViewingConversation } from "@/stores/inbox/active-conversation-store"
 import { useSettingsStore } from "@/stores/settings"
 import {
@@ -25,7 +22,8 @@ import {
 } from "./inbound-bridge"
 
 const mockNotify = notify as jest.Mock
-const mockSubscribe = getBus().subscribeInbound as jest.Mock
+const mockSubscribe = onInboundMessageStored as jest.Mock
+const STORED: StoredInboundMessage = { sessionId: "s 1", messageId: "row-1" }
 const mockIsViewing = isViewingConversation as jest.Mock
 const mockGetState = useSettingsStore.getState as jest.Mock
 function setPrefs(prefs: { connectorFocusAware?: boolean } | undefined) {
@@ -59,8 +57,7 @@ function event(over: Partial<NormalizedInboundEvent> = {}): NormalizedInboundEve
 
 function fireWith(ev: NormalizedInboundEvent) {
   installConnectorNotificationBridge()
-  const observer = mockSubscribe.mock.calls.at(-1)![0] as (e: NormalizedInboundEvent) => void
-  observer(ev)
+  mockSubscribe.mock.calls.at(-1)![0](ev, STORED)
 }
 
 beforeEach(() => {
@@ -73,17 +70,19 @@ beforeEach(() => {
 describe("buildConnectorNotification", () => {
   it("composes title from sender + channel and marks DMs directed", () => {
     const out = buildConnectorNotification(
-      event({ channel: { id: "c", name: "DM", kind: "private" } })
+      event({ channel: { id: "c", name: "DM", kind: "private" } }),
+      STORED
     )
     expect(out.title).toBe("Alice · DM")
     expect(out.directed).toBe(true)
-    expect(out.href).toBe("/inbox/c?key=telegram%3Atg%3A1")
+    expect(out.href).toBe("/inbox/c?key=telegram%3Atg%3A1&sessionId=s%201&messageId=row-1")
   })
 
   it("marks self-mentions directed and truncates long previews", () => {
     const long = "x".repeat(200)
     const out = buildConnectorNotification(
-      event({ plainText: long, mentions: { selfMentioned: true, users: [] } })
+      event({ plainText: long, mentions: { selfMentioned: true, users: [] } }),
+      STORED
     )
     expect(out.directed).toBe(true)
     expect(out.body.endsWith("…")).toBe(true)
@@ -127,6 +126,7 @@ describe("installConnectorNotificationBridge", () => {
     setPrefs({ connectorFocusAware: true })
     mockIsViewing.mockReturnValue(true)
     fireWith(event())
+    expect(mockIsViewing).toHaveBeenCalledWith("telegram:tg:1", "s 1")
     expect(mockNotify).toHaveBeenCalledWith(
       expect.objectContaining({ channels: ["center", "toast"] }),
       { personalContext: { hostOrigin: "typed-send" } }

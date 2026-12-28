@@ -251,6 +251,23 @@ function withOperationIdentity(action: TriageAction): TriageAction {
   return { ...action, operationId: crypto.randomUUID() }
 }
 
+/**
+ * What `action` changes on `target`: the chat itself (read, pin, archive) or
+ * the conversation. Chats of one conversation share its status, assignee and
+ * labels, so those are written, counted and undone once.
+ */
+function writtenEntity(action: TriageAction, target: TriageTarget): string {
+  switch (action.kind) {
+    case "setStatus":
+    case "setAssignee":
+    case "addLabel":
+    case "removeLabel":
+      return target.conversationKey || target.sessionId
+    default:
+      return target.sessionId
+  }
+}
+
 /** Run `action` over every target independently; never throws. */
 export async function bulkTriage(
   requested: TriageAction,
@@ -259,8 +276,12 @@ export async function bulkTriage(
   options: BulkTriageOptions = {}
 ): Promise<BulkTriageResult> {
   const action = withOperationIdentity(requested)
-  // Deduplicate by session: a target listed twice must not be written twice.
-  const unique = Array.from(new Map(targets.map((target) => [target.sessionId, target])).values())
+  const byEntity = new Map<string, TriageTarget>()
+  for (const target of targets) {
+    const entity = writtenEntity(action, target)
+    if (!byEntity.has(entity)) byEntity.set(entity, target)
+  }
+  const unique = [...byEntity.values()]
   const skipped = unique.filter((target) => isTriageNoop(action, target))
   const pending = unique.filter((target) => !isTriageNoop(action, target))
   const notifyAssignment = options.notifyAssignment ?? unique.length === 1

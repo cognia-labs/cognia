@@ -5111,6 +5111,58 @@
       },
       "additionalProperties": false
     },
+    "connector_history_get": {
+      "type": "object",
+      "required": [
+        "conversationKey",
+        "adapterId"
+      ],
+      "properties": {
+        "conversationKey": {
+          "type": "string",
+          "minLength": 1
+        },
+        "adapterId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "connector_history_load": {
+      "type": "object",
+      "required": [
+        "conversationKey",
+        "adapterId",
+        "action"
+      ],
+      "properties": {
+        "conversationKey": {
+          "type": "string",
+          "minLength": 1
+        },
+        "adapterId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "earlier",
+            "missed",
+            "dismiss"
+          ]
+        },
+        "resume": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
     "connector_inbound_recovery_get": {
       "type": "object",
       "oneOf": [
@@ -5208,6 +5260,38 @@
             },
             "additionalProperties": false
           }
+        }
+      },
+      "additionalProperties": false
+    },
+    "connector_unfinished_resolve": {
+      "type": "object",
+      "required": [
+        "kind",
+        "id",
+        "decision"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "delivery",
+            "follow_up"
+          ]
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "decision": {
+          "type": "string",
+          "enum": [
+            "delivered",
+            "abandoned",
+            "resend",
+            "retry",
+            "dismiss"
+          ]
         }
       },
       "additionalProperties": false

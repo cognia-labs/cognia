@@ -291,6 +291,39 @@ describe("labels across a selection", () => {
   })
 })
 
+describe("chats that share a conversation (E14)", () => {
+  const shared = { conversationKey: "tg:a1:group" }
+  const targets = [
+    target("a", { ...shared, unread: true }),
+    target("b", { ...shared, unread: true }),
+    target("c", { unread: true }),
+  ]
+
+  it.each([
+    [{ kind: "setStatus", status: "resolved" }, "setStatus"],
+    [{ kind: "setAssignee", assignee: { kind: "human" } }, "setAssignee"],
+    [{ kind: "addLabel", labelId: "l" }, "addLabel"],
+  ] as const)("changes the conversation once: %j", async (action, writer) => {
+    const w = writers()
+    const result = await bulkTriage(action as TriageAction, targets, w)
+    expect(w[writer]).toHaveBeenCalledTimes(2)
+    expect(summarizeTriageResult(result)).toMatchObject({ done: 2, attempted: 2 })
+    expect(inverseTriageActions(result.action, result.succeeded, 0)).toHaveLength(
+      action.kind === "setStatus" ? 2 : 0
+    )
+  })
+
+  it("changes every chat where the chat is what changes", async () => {
+    const w = writers()
+    for (const action of [
+      { kind: "markRead" },
+      { kind: "setPinned", pinned: true },
+      { kind: "setArchived", archived: true },
+    ] as TriageAction[])
+      expect((await bulkTriage(action, targets, w)).succeeded).toHaveLength(3)
+  })
+})
+
 describe("inverseTriageActions", () => {
   const NOW = 1_000
 

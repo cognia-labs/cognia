@@ -53,6 +53,13 @@ describe("connector runtime capability matrix", () => {
     expect(builtInConnectorRuntimeCapabilities("onebot").liveSteer).toBe(true)
   })
 
+  it("claims readable history only where a server keeps one the bot may read", () => {
+    const readable = ALL_PLATFORM_KINDS.filter(
+      (platform) => builtInConnectorRuntimeCapabilities(platform).historyPagination
+    )
+    expect([...readable].sort()).toEqual(["discord", "lark", "onebot", "slack"])
+  })
+
   it("does not silently claim topic isolation for channel-only adapters", () => {
     for (const platform of ["onebot", "dingtalk", "matrix", "wecom"] as const) {
       expect(builtInConnectorRuntimeCapabilities(platform).topicIsolation).toBe("unsupported")

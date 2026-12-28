@@ -10648,10 +10648,12 @@
         "envNone": "No environment",
         "moreOptions": "More run context options",
         "notifyChannel": "Send via",
-        "notifyChannelAuto": "Auto (bound account)",
+        "notifyChannelAuto": "Auto",
+        "notifyChannelAutoNamed": "Auto ({name})",
+        "notifyChannelUnavailable": "Can't take notifications right now",
         "notifyIm": "IM notify",
         "notifyImDone": "Notify via IM when done",
-        "notifyNoChannels": "No bound IM conversations yet — connect a bot under Settings → Connectors first.",
+        "notifyNoChannels": "No IM conversation takes notifications yet. Turn on Proactive IM notifications in a conversation's settings, or connect a bot under Settings → Connectors first.",
         "notifyOn": {
           "attention": "Needs input",
           "done": "On done",
@@ -27466,6 +27468,8 @@
         "assigned": "Assigned",
         "labelAdded": "Label added",
         "labelRemoved": "Label removed",
+        "onDevice": "on {device}",
+        "onUnknownDevice": "on a device that is no longer paired",
         "reassigned": "Reassigned",
         "routingSynced": "routing synced",
         "statusOpen": "Reopened",
@@ -27477,6 +27481,7 @@
       "count": "{count, plural, =1 {1 event} other {# events}}",
       "empty": "No recent activity",
       "kind": {
+        "adapterHistoryRead": "Read back messages sent while the bot was offline",
         "broadcastEnqueued": "Broadcast enqueued",
         "broadcastPartialFailure": "Broadcast partially failed",
         "conversationCreated": "Conversation created",
@@ -28201,6 +28206,20 @@
       "draftActions": "Draft review actions",
       "sidebarSection": "Inbox sidebar section"
     },
+    "historyGap": {
+      "broke": "The messages from {range}, while the bot was offline, could not all be read back.",
+      "cannotRead": "This platform does not let the bot read them back. Check the chat there.",
+      "dismiss": "Dismiss",
+      "failed": "That could not be saved. Try again.",
+      "filled": "{count, plural, =1 {1 missing message loaded} other {# missing messages loaded}}",
+      "load": "Load them",
+      "nothingMissing": "No message was missing from that time.",
+      "open": "The bot was offline {range}. Messages sent then may be missing here.",
+      "partly": "{count, plural, =1 {1 message loaded. There are more; load again to continue.} other {# messages loaded. There are more; load again to continue.}}",
+      "reading": "Reading back the messages from {range}, while the bot was offline.",
+      "retry": "Try again",
+      "shownOnly": "{count, plural, =1 {1 message from while the bot was offline is shown but was not handed to the AI.} other {# messages from while the bot was offline are shown but were not handed to the AI.}}"
+    },
     "inboundA2UI": {
       "actionUnavailable": "This action can only be used in {platform}",
       "imageUnavailable": "Image available in {platform}",
@@ -28291,13 +28310,25 @@
     },
     "loadEarlier": {
       "aria": "Load earlier messages",
+      "blocked": {
+        "host_offline": "The device the bot runs on is offline.",
+        "host_outdated": "Update the app on the device the bot runs on to load earlier messages from here.",
+        "no_host": "Loading earlier messages needs a connection to the device the bot runs on."
+      },
       "button": "Load earlier messages",
-      "desktopOnly": "Loading history requires the desktop app",
+      "elsewhere": "{count, plural, =1 {1 message found is} other {# messages found are}} already shown in another chat of this conversation.",
       "error": "Couldn't load earlier messages",
       "loaded": "{count, plural, =1 {Loaded 1 earlier message} other {Loaded # earlier messages}}",
       "loading": "Loading…",
       "none": "No earlier messages",
-      "noneYet": "Nothing new in the messages checked so far. Load again to look further back."
+      "noneYet": "Nothing new in the messages checked so far. Load again to look further back.",
+      "openElsewhere": "Open it",
+      "reason": {
+        "no_session": "This chat is no longer connected to the conversation.",
+        "no_target": "The bot has not received a message here yet, so there is nowhere to read from.",
+        "not_running": "The bot is not connected. Try again once it is.",
+        "unsupported": "The server this bot connects to cannot read earlier messages."
+      }
     },
     "modeSwitcher": {
       "aria": "Switch behaviour",
@@ -28410,7 +28441,7 @@
         "low": "Low risk",
         "medium": "Medium risk"
       },
-      "settleOnHost": "Finish this on the host that runs the connection.",
+      "settleOnHost": "Settle this on the device the bot runs on, or update its app to do it from here.",
       "slaOverdueDetail": "Response SLA overdue by {minutes} min",
       "subtitle": "Pending approvals, drafts, unconfirmed messages, overdue SLAs, blocked commitments, and Radar suggestions.",
       "taskFailed": "The last run failed",
@@ -28819,6 +28850,7 @@
       "resendDescription": "The first attempt may have arrived without an answer. If it did, the chat gets the message twice.",
       "resendTitle": "Send this message again?",
       "sentAt": "Last attempt {time}",
+      "settleOnHost": "Settle this on the device the bot runs on, or update its app to do it from here.",
       "unchecked": "The platform did not say whether it arrived."
     },
     "unreadPill": {
@@ -56452,6 +56484,8 @@
             "credentials_rotated": "Credentials rotated",
             "error": "Adapter error",
             "heartbeat": "Heartbeat",
+            "history_read": "Missed messages read back",
+            "offline": "Bot was offline",
             "reauth_required": "Re-authentication required",
             "started": "Adapter started",
             "stopped": "Adapter stopped"

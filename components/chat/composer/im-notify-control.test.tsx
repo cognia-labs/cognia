@@ -2,18 +2,21 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react"
 
 import { ImNotifyControl } from "./im-notify-control"
-import { useImNotifyStore } from "@/stores/chat/im-notify-store"
+import { useImNotifyStore, type NotifyConversation } from "@/stores/chat/im-notify-store"
 
-// `listNotifyConversations` reads the connector conversation states and the
-// adapter instances; both are stubbed at the database seam.
-const convToArray = jest.fn()
-jest.mock("@/lib/db/schema", () => ({
-  getDb: () => ({ connectorConversationStates: { toArray: convToArray } }),
+const mockList = jest.fn()
+jest.mock("@/stores/chat/im-notify-store", () => ({
+  ...jest.requireActual("@/stores/chat/im-notify-store"),
+  listNotifyConversations: () => mockList(),
 }))
-const listAdapterInstances = jest.fn()
-jest.mock("@/lib/db/adapter-instances", () => ({
-  listAdapterInstances: () => listAdapterInstances(),
-}))
+const conversation = (conversationKey: string, title?: string): NotifyConversation => ({
+  conversationKey,
+  adapterId: "a1",
+  platform: "lark",
+  scopeKind: "private",
+  adapterName: "Lark Bot",
+  ...(title ? { title } : {}),
+})
 
 async function renderControl() {
   await act(async () => {
@@ -24,8 +27,7 @@ async function renderControl() {
 beforeEach(() => {
   localStorage.clear()
   jest.clearAllMocks()
-  convToArray.mockResolvedValue([])
-  listAdapterInstances.mockResolvedValue([])
+  mockList.mockResolvedValue([])
   useImNotifyStore.setState({
     enabled: false,
     conversationKey: null,
@@ -60,41 +62,41 @@ describe("ImNotifyControl", () => {
     expect(within(panel).getByText("IM notify")).toBeInTheDocument()
   })
 
-  it("lists real bound conversations in the send-via picker", async () => {
-    convToArray.mockResolvedValue([
-      {
-        conversationKey: "ck1",
-        adapterId: "a1",
-        deliveryReadiness: "all_messages_verified",
-        deliveryTarget: {
-          address: {
-            conversationKey: "ck1",
-            platform: "lark",
-            adapterId: "a1",
-            scopeKind: "private",
-            containerId: "c",
-          },
-          conversationRef: {},
-          refreshedAt: 0,
-        },
-      },
-    ])
-    listAdapterInstances.mockResolvedValue([
-      { id: "a1", type: "lark", displayName: "Lark Bot", enabled: true },
+  it("tells two chats of one bot apart and names the one auto picks (E12)", async () => {
+    mockList.mockResolvedValue([
+      conversation("ck1", "Ada"),
+      conversation("ck2", "Bob"),
+      conversation("ck3"),
     ])
     useImNotifyStore.setState({ enabled: true })
     await renderControl()
     fireEvent.click(screen.getByTestId("im-notify-options"))
-    fireEvent.click(await screen.findByTestId("im-notify-channel"))
-    fireEvent.click(await screen.findByText(/Lark Bot/))
-    expect(useImNotifyStore.getState().conversationKey).toBe("ck1")
+    const picker = await screen.findByTestId("im-notify-channel")
+    expect(picker).toHaveTextContent("Auto (Ada · Lark Bot)")
+    fireEvent.click(picker)
+    expect(await screen.findByRole("option", { name: "Lark Bot · Lark" })).toBeVisible()
+    fireEvent.click(screen.getByRole("option", { name: "Bob · Lark Bot" }))
+    expect(useImNotifyStore.getState().conversationKey).toBe("ck2")
+  })
+
+  it("keeps a picked chat that cannot be pinged now, and says so", async () => {
+    mockList.mockResolvedValue([conversation("ck1", "Ada")])
+    useImNotifyStore.setState({ enabled: true, conversationKey: "closed" })
+    await renderControl()
+    fireEvent.click(screen.getByTestId("im-notify-options"))
+    expect(await screen.findByTestId("im-notify-channel")).toHaveTextContent(
+      "Can't take notifications right now"
+    )
+    expect(useImNotifyStore.getState().conversationKey).toBe("closed")
   })
 
   it("shows the no-channels hint and disables send-via when nothing is bound", async () => {
     useImNotifyStore.setState({ enabled: true })
     await renderControl()
     fireEvent.click(screen.getByTestId("im-notify-options"))
-    expect(await screen.findByText(/No bound IM conversations yet/)).toBeInTheDocument()
+    expect(
+      await screen.findByText(/No IM conversation takes notifications yet/)
+    ).toBeInTheDocument()
     expect(screen.getByTestId("im-notify-channel")).toBeDisabled()
   })
 

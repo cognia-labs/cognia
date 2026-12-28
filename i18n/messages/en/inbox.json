@@ -27,7 +27,9 @@
       "statusPending": "Marked pending",
       "statusResolved": "Resolved",
       "statusSnoozed": "Snoozed",
-      "unassigned": "Unassigned"
+      "unassigned": "Unassigned",
+      "onDevice": "on {device}",
+      "onUnknownDevice": "on a device that is no longer paired"
     },
     "count": "{count, plural, =1 {1 event} other {# events}}",
     "empty": "No recent activity",
@@ -71,7 +73,8 @@
       "taskDispatched": "Task dispatched",
       "teamDispatched": "Routed to Squad",
       "teamPostedAsBot": "Squad posted as bot",
-      "workflowDispatched": "Routed to workflow"
+      "workflowDispatched": "Routed to workflow",
+      "adapterHistoryRead": "Read back messages sent while the bot was offline"
     },
     "title": "Activity",
     "toggle": "Toggle activity log"
@@ -739,15 +742,41 @@
       "snoozed": "Snoozed"
     }
   },
+  "historyGap": {
+    "open": "The bot was offline {range}. Messages sent then may be missing here.",
+    "broke": "The messages from {range}, while the bot was offline, could not all be read back.",
+    "reading": "Reading back the messages from {range}, while the bot was offline.",
+    "shownOnly": "{count, plural, =1 {1 message from while the bot was offline is shown but was not handed to the AI.} other {# messages from while the bot was offline are shown but were not handed to the AI.}}",
+    "cannotRead": "This platform does not let the bot read them back. Check the chat there.",
+    "load": "Load them",
+    "retry": "Try again",
+    "dismiss": "Dismiss",
+    "filled": "{count, plural, =1 {1 missing message loaded} other {# missing messages loaded}}",
+    "partly": "{count, plural, =1 {1 message loaded. There are more; load again to continue.} other {# messages loaded. There are more; load again to continue.}}",
+    "nothingMissing": "No message was missing from that time.",
+    "failed": "That could not be saved. Try again."
+  },
   "loadEarlier": {
     "aria": "Load earlier messages",
     "button": "Load earlier messages",
-    "desktopOnly": "Loading history requires the desktop app",
     "error": "Couldn't load earlier messages",
     "loaded": "{count, plural, =1 {Loaded 1 earlier message} other {Loaded # earlier messages}}",
     "loading": "Loading…",
     "none": "No earlier messages",
-    "noneYet": "Nothing new in the messages checked so far. Load again to look further back."
+    "noneYet": "Nothing new in the messages checked so far. Load again to look further back.",
+    "blocked": {
+      "no_host": "Loading earlier messages needs a connection to the device the bot runs on.",
+      "host_offline": "The device the bot runs on is offline.",
+      "host_outdated": "Update the app on the device the bot runs on to load earlier messages from here."
+    },
+    "reason": {
+      "not_running": "The bot is not connected. Try again once it is.",
+      "unsupported": "The server this bot connects to cannot read earlier messages.",
+      "no_target": "The bot has not received a message here yet, so there is nowhere to read from.",
+      "no_session": "This chat is no longer connected to the conversation."
+    },
+    "elsewhere": "{count, plural, =1 {1 message found is} other {# messages found are}} already shown in another chat of this conversation.",
+    "openElsewhere": "Open it"
   },
   "modeSwitcher": {
     "queued": "Mode change queued. Waiting for the Host to apply it.",
@@ -1034,7 +1063,7 @@
     "taskFailed": "The last run failed",
     "taskNeedsApproval": "Stopped because a step needs your approval",
     "followUpUnfinished": "An approval is not finished",
-    "settleOnHost": "Finish this on the host that runs the connection."
+    "settleOnHost": "Settle this on the device the bot runs on, or update its app to do it from here."
   },
   "readiness": {
     "open": "What runs by itself",
@@ -1350,7 +1379,8 @@
     "checked": "The platform was asked at {time}; its chat history does not show this message.",
     "unchecked": "The platform did not say whether it arrived.",
     "partial": "{count, plural, =1 {1 part is confirmed} other {# parts are confirmed}}",
-    "sentAt": "Last attempt {time}"
+    "sentAt": "Last attempt {time}",
+    "settleOnHost": "Settle this on the device the bot runs on, or update its app to do it from here."
   },
   "draftFollowUp": {
     "planTitle": "Approving also does this",

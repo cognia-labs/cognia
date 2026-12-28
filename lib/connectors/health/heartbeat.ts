@@ -18,6 +18,8 @@ import type {
   AdapterHealth,
   PlatformAdapter,
 } from "@cognia/plugin-contract/types/connectors/adapter"
+import Dexie from "dexie"
+import { appendAudit } from "@/lib/connectors/audit"
 import { getDb } from "@/lib/db/schema"
 import { getAdapterRuntimeStateSnapshot } from "@/lib/connectors/outbound-runner"
 import { getConnectorRuntimeSupervisor } from "@/lib/connectors/runtime-supervisor"
@@ -52,6 +54,51 @@ async function pendingOutboundCount(adapterId: string): Promise<number> {
   }
 }
 
+/** Heartbeats further apart than this were not merely late: the bot was not receiving. */
+export const OFFLINE_AFTER_MS = 4 * HEARTBEAT_INTERVAL_MS
+
+const lastRunningAt = new Map<string, number>()
+
+export function __resetLastRunningForTests(): void {
+  lastRunningAt.clear()
+}
+
+/** Write down, now that the bot is back, how long it was not receiving. */
+async function noteTimeOffline(adapterId: string, now: number): Promise<void> {
+  const before =
+    lastRunningAt.get(adapterId) ??
+    (
+      await getDb()
+        .connectorHeartbeats.where("[adapterId+at]")
+        .between([adapterId, Dexie.minKey], [adapterId, now])
+        .reverse()
+        .filter((row) => row.fields?.state === "running")
+        .first()
+    )?.at
+  if (before !== undefined && now - before > OFFLINE_AFTER_MS)
+    await appendAudit({
+      adapterId,
+      kind: "adapter.offline",
+      at: now,
+      fields: { from: before, to: now },
+    })
+  lastRunningAt.set(adapterId, now)
+}
+
+/** The newest heartbeat of each bot: the only trace of when it was last up. */
+async function newestHeartbeatIds(): Promise<Set<string>> {
+  const db = getDb()
+  const newest = await Promise.all(
+    ((await db.adapterInstances.toCollection().primaryKeys()) as string[]).map((adapterId) =>
+      db.connectorHeartbeats
+        .where("[adapterId+at]")
+        .between([adapterId, Dexie.minKey], [adapterId, Dexie.maxKey])
+        .last()
+    )
+  )
+  return new Set(newest.flatMap((row) => (row ? [row.id] : [])))
+}
+
 export async function sweepConnectorHeartbeats(
   options: {
     now?: number
@@ -65,13 +112,15 @@ export async function sweepConnectorHeartbeats(
   const batchLimit = Math.max(1, options.batchLimit ?? HEARTBEAT_RETENTION_BATCH)
   const maxBatches = Math.max(1, options.maxBatches ?? HEARTBEAT_RETENTION_MAX_BATCHES)
   const db = getDb()
+  const kept = await newestHeartbeatIds()
   let deleted = 0
   for (let batch = 0; batch < maxBatches; batch++) {
-    const ids = (await db.connectorHeartbeats
+    const expired = (await db.connectorHeartbeats
       .where("at")
       .below(cutoff)
-      .limit(batchLimit)
+      .limit(batchLimit + kept.size)
       .primaryKeys()) as string[]
+    const ids = expired.filter((id) => !kept.has(id)).slice(0, batchLimit)
     if (ids.length > 0) await db.connectorHeartbeats.bulkDelete(ids)
     deleted += ids.length
     if (ids.length < batchLimit) break
@@ -102,6 +151,7 @@ export async function recordHeartbeatNow(
     }
   }
   getConnectorRuntimeSupervisor().refreshHealth(adapter.id, "heartbeat", health)
+  if (health.state === "running") await noteTimeOffline(adapter.id, now).catch(() => undefined)
   const pending = await pendingOutboundCount(adapter.id)
   // Outbound-runner snapshot — `null` when the runner hasn't seen this
   // adapter send anything yet (lazy init). The Health Detail panel

@@ -86,6 +86,8 @@ export const PASSIVE_EVERY_N = Math.max(
 
 每个适配器每天 2 880 行，若把心跳写进审计环，会在每次 append 时搅动全局的 5000 行 `pruneOldest` 并驱逐真实的、操作者可见的事件——因此专用表让审计日志保持为*真实*事件的记录，并由 48 小时扫描单独界定其上界（`heartbeat.ts:8-14`）。
 
+清理时会保留每个机器人最新的一条心跳。机器人在最后一次正常心跳两分钟之后才恢复运行时，`adapter.offline` 把这段时间记入审计日志；相关会话会提示那段时间的消息可能缺失，直到补读完成（`lib/connectors/history-load.ts`）或提示被收起。平台会自行补发的部分不计入：Telegram 补发 24 小时内的消息，Matrix 与个人微信全部补发。
+
 ## 被动心跳
 
 对被动适配器，`deriveHeartbeat(row, options?)` 通过一棵四步决策树判定存活（`passive-heartbeat.ts:129`）。`fetchLastInboundAt` 经由 `[adapterId+kind+at]`（v51）索引读取最新的 `inbound.received` 行——纯索引 `.last()`，无需全表扫描（`passive-heartbeat.ts:66`）。

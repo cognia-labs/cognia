@@ -16,7 +16,11 @@ import type { SubmittedFile } from "@/lib/chat/attachments/dispatch"
 import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
 import { getDb } from "@/lib/db/schema"
 
-import { sendManualReply, type SendManualReplyOutcome } from "@/lib/connectors/inbox-writes"
+import {
+  captureInboxWriteScope,
+  sendManualReply,
+  type SendManualReplyOutcome,
+} from "@/lib/connectors/inbox-writes"
 
 export interface SendManualTextInput {
   /** The target conversation — must carry a `platformBinding`. */
@@ -89,6 +93,8 @@ export async function sendManualMessageToConversation({
 }: SendManualMessageInput): Promise<SendManualReplyOutcome> {
   const binding = session.platformBinding
   if (!binding) throw new NotPlatformBoundError(session.id)
+  // The conversation belongs to the Host selected now, not after the lookups below.
+  const scope = captureInboxWriteScope()
   // These adapters require public media URLs or render media as text links.
   // Inline bytes cannot be delivered there; reject before accepting any text/job.
   const unsupportedQQScene =
@@ -143,6 +149,7 @@ export async function sendManualMessageToConversation({
     ...(platformMessageId ? { replyTo: { messageId: platformMessageId } } : {}),
     ...(typeof threadId === "string" && threadId ? { threadId } : {}),
     label: session.title ?? binding.conversationKey,
+    ...(scope ? { scope } : {}),
     ...(replyTo || templateRun
       ? {
           messageMetadata: {

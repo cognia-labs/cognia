@@ -53,6 +53,8 @@ export interface AdapterImplMetadata {
    * (e.g., `"napcat:markdown-card"` enables QQ markdown buttons).
    */
   features: string[]
+  /** The protocol version the upstream speaks, where a platform has more than one ("v11", "v12"). */
+  protocol?: string
 }
 
 /**

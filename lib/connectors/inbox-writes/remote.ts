@@ -16,7 +16,12 @@
  */
 
 import { stableJson } from "@/lib/utils/stable-json"
-import { enqueue } from "@/lib/db/mobile-outbound-queue"
+import {
+  captureOutboundQueueScope,
+  enqueue,
+  enqueueInScope,
+  type OutboundQueueScope,
+} from "@/lib/db/mobile-outbound-queue"
 import type { MobileOutboundJobRow } from "@/lib/db/mobile-outbound-types"
 import { DraftExpiredError, isDraftExpired } from "@/lib/db/connector-drafts"
 import { getDb } from "@/lib/db/schema"
@@ -41,6 +46,14 @@ export interface RemoteWriteOptions {
   label?: string
 }
 
+/**
+ * Fixes the Host a reply or a decision is meant for. Capture it when the person
+ * acts, before anything is awaited: what they wrote or decided about one Host's
+ * conversation is refused, not handed to whichever Host is selected by then.
+ */
+export { captureOutboundQueueScope as captureRelayScope }
+export type RelayScope = OutboundQueueScope
+
 export interface RemoteManualReplyResult {
   /** The durable queue row carrying the RPC. */
   queueRow: MobileOutboundJobRow
@@ -54,14 +67,15 @@ export interface RemoteManualReplyResult {
  */
 export async function sendManualReplyRemotely(
   input: ManualReplyInput & { clientMessageId: string },
-  options: RemoteWriteOptions = {}
+  options: RemoteWriteOptions & { scope?: RelayScope } = {}
 ): Promise<RemoteManualReplyResult> {
-  const db = getDb()
+  const scope = options.scope ?? captureOutboundQueueScope()
+  const { db } = scope
   const queueRow = await db.transaction(
     "rw",
     [db.mobileOutboundQueue, db.messages, db.sessions],
     async () => {
-      const queued = await enqueue({
+      const queued = await enqueueInScope(scope, {
         command: INBOX_WRITE_COMMANDS.send,
         idempotencyKey: input.idempotencyKey,
         label: options.label,
@@ -139,8 +153,9 @@ export async function approveDraftRemotely(
   segments: MessageSegment[] | undefined,
   options: RemoteWriteOptions = {}
 ): Promise<MobileOutboundJobRow> {
+  const scope = captureOutboundQueueScope()
+  const { db } = scope
   const idempotencyKey = await draftApprovalRelayIdempotencyKey(draftId, segments)
-  const db = getDb()
   const outcome = await db.transaction(
     "rw",
     db.mobileOutboundQueue,
@@ -158,7 +173,7 @@ export async function approveDraftRemotely(
         }
         return { expired: true }
       }
-      const queued = await enqueue({
+      const queued = await enqueueInScope(scope, {
         command: INBOX_WRITE_COMMANDS.approve,
         idempotencyKey,
         label: options.label,
@@ -188,12 +203,13 @@ export async function rejectDraftRemotely(
   draftId: string,
   options: RemoteWriteOptions = {}
 ): Promise<MobileOutboundJobRow> {
+  const scope = captureOutboundQueueScope()
+  const { db } = scope
   const idempotencyKey = await draftRejectionRelayIdempotencyKey(draftId)
-  const db = getDb()
   return db.transaction("rw", db.mobileOutboundQueue, db.connectorDrafts, async () => {
     const now = Date.now()
     const draft = await db.connectorDrafts.get(draftId)
-    const queued = await enqueue({
+    const queued = await enqueueInScope(scope, {
       command: INBOX_WRITE_COMMANDS.reject,
       idempotencyKey,
       label: options.label,

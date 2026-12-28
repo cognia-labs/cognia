@@ -2,7 +2,12 @@
  * @jest-environment jsdom
  */
 
-import { render, screen } from "@testing-library/react"
+import "fake-indexeddb/auto"
+import { render, screen, waitFor } from "@testing-library/react"
+
+jest.mock("@/lib/db/paired-devices", () => ({
+  listPairedDevices: async () => [{ deviceId: "phone-1", label: "Ada's phone" }],
+}))
 
 beforeAll(() => {
   if (typeof window !== "undefined" && typeof window.matchMedia !== "function") {
@@ -64,6 +69,33 @@ describe("ConversationActivityNotice", () => {
     )
     expect(screen.getByTestId("activity-row-as1")).toHaveTextContent("Assigned")
     expect(screen.getByTestId("activity-row-as2")).toHaveTextContent("Resolved")
+  })
+
+  it("names the paired device an assignment was made on (E13)", async () => {
+    const assigned = (id: string, fields: object) => ({
+      id,
+      conversationKey: "ck",
+      kind: "assigned",
+      at: 1_700_000_002_000,
+      fields: { via: "manual", ...fields },
+    })
+    show(
+      [],
+      [
+        assigned("here", {}),
+        assigned("phone", { deviceId: "phone-1", routing: { kind: "manual-mode" } }),
+        assigned("gone", { deviceId: "phone-9" }),
+      ]
+    )
+    await waitFor(() =>
+      expect(screen.getByTestId("activity-row-phone")).toHaveTextContent(
+        "Assigned · routing synced (mode:manual) · on Ada's phone"
+      )
+    )
+    expect(screen.getByTestId("activity-row-gone")).toHaveTextContent(
+      "on a device that is no longer paired"
+    )
+    expect(screen.getByTestId("activity-row-here")).not.toHaveTextContent("on ")
   })
 
   it("labels gesture-class platform events (reaction / poke / request / lifecycle)", () => {

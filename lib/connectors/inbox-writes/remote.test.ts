@@ -3,6 +3,7 @@
  */
 import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
+import { DEFAULT_LOCAL_ACCOUNT_ID } from "@/lib/accounts/active-account-id"
 import { getDb } from "@/lib/db/schema"
 import {
   recordFailure,
@@ -20,6 +21,7 @@ import { readForResolution, upsertByConversationKey } from "@/lib/db/conversatio
 import { __resetPendingOverridesForTests, hasPendingOverrideMutation } from "./pending-overrides"
 import {
   approveDraftRemotely,
+  captureRelayScope,
   mutateOverrideRemotely,
   rejectDraftRemotely,
   sendManualReplyRemotely,
@@ -43,7 +45,7 @@ const manualInput = {
 const restoreDb = setupDbTestFixture({ seeded: false })
 beforeEach(async () => {
   __resetPendingOverridesForTests()
-  setActiveRuntimeTargetContext("acct-1", "host-1")
+  setActiveRuntimeTargetContext(DEFAULT_LOCAL_ACCOUNT_ID, "host-1")
   await restoreDb()
 })
 
@@ -246,6 +248,38 @@ describe("rejectDraftRemotely", () => {
       status: "rejected",
       relayDecision: { queueId: row.id, action: "reject", state: "awaiting_host" },
     })
+  })
+})
+
+describe("switching Host while a decision is on its way (E04)", () => {
+  const switchHost = () => setActiveRuntimeTargetContext(DEFAULT_LOCAL_ACCOUNT_ID, "host-2")
+
+  it.each([
+    ["approval", (id: string) => approveDraftRemotely(id, undefined)],
+    ["rejection", (id: string) => rejectDraftRemotely(id)],
+  ])("refuses an %s instead of queueing it for the other Host", async (_name, decide) => {
+    const draft = await createDraft({
+      sessionId: SESSION,
+      conversationKey: KEY,
+      segments: [{ type: "text", text: "for host 1" }],
+    })
+    const decided = decide(draft.id)
+    switchHost()
+    await expect(decided).rejects.toThrow("outbound_queue_scope_changed")
+    expect(await getDb().mobileOutboundQueue.count()).toBe(0)
+    const kept = await getDb().connectorDrafts.get(draft.id)
+    expect(kept?.status).toBe("pending")
+    expect(kept?.relayDecision).toBeUndefined()
+  })
+
+  it("refuses a reply written for the Host that was open when it was sent", async () => {
+    const scope = captureRelayScope()
+    switchHost()
+    await expect(sendManualReplyRemotely(manualInput, { scope })).rejects.toThrow(
+      "outbound_queue_scope_changed"
+    )
+    expect(await getDb().mobileOutboundQueue.count()).toBe(0)
+    expect(await getDb().messages.count()).toBe(0)
   })
 })
 

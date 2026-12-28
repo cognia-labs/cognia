@@ -68,6 +68,8 @@ const ALL_AUDIT_KINDS: AuditKind[] = [
   "oauth.scope_changed",
   "adapter.started",
   "adapter.stopped",
+  "adapter.offline",
+  "adapter.history_read",
   "adapter.error",
   "adapter.reauth_required",
   // SLA escalation chain (slice 1B).

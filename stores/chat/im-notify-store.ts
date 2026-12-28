@@ -5,7 +5,8 @@
  * Two halves:
  *
  *   Prefs (persisted): whether new conversations arm IM notification, which
- *   bound conversation the ping lands in (`null` = auto → first reachable),
+ *   bound conversation the ping lands in (`null` = auto → the first that
+ *   allows proactive messages and can be reached),
  *   and which run events fire it (done / error / attention).
  *
  *   Armed registry (persisted): `sessionId → snapshot of the prefs at create
@@ -46,7 +47,11 @@ export interface ArmedImNotify {
 
 interface ImNotifyState {
   enabled: boolean
-  /** `null` = auto — resolved to the first reachable bound conversation. */
+  /**
+   * `null` = auto — the first conversation that allows a ping. One the user
+   * picked stays picked: when it cannot take the ping the center says so, and
+   * the ping is not sent somewhere else.
+   */
   conversationKey: string | null
   events: ImNotifyEvents
   /** Sessions this flag armed at creation — persisted so a reload mid-run
@@ -116,9 +121,10 @@ export const useImNotifyStore = create<ImNotifyState>()(
 )
 
 // ---------------------------------------------------------------------------
-// Bound-conversation enumeration — the channel picker's rows. A conversation
-// is listed when the connector runtime has seen it (a
-// `connectorConversationStates` row) AND still holds a live delivery target.
+// Where a ping can land — the channel picker's rows. A conversation qualifies
+// when it allows proactive messages (`proactivePush`, the same switch
+// `im-deliver.ts` checks before it sends) AND can be reached: a live delivery
+// target on a connection that is on and not muted.
 // ---------------------------------------------------------------------------
 
 export interface NotifyConversation {
@@ -129,35 +135,60 @@ export interface NotifyConversation {
   scopeKind: string
   /** Adapter display name — "Lark Bot · production", not a raw key. */
   adapterName: string
+  /** The chat's own name, which tells two chats of one bot apart. */
+  title?: string
 }
 
 export async function listNotifyConversations(): Promise<NotifyConversation[]> {
   const { getDb } = await import("@/lib/db/schema")
   const { listAdapterInstances } = await import("@/lib/db/adapter-instances")
-  const [rows, adapters] = await Promise.all([
-    getDb().connectorConversationStates.toArray(),
+  const db = getDb()
+  const [overrides, adapters] = await Promise.all([
+    db.conversationOverrides.filter((row) => row.proactivePush === true).toArray(),
     listAdapterInstances(),
   ])
   const adapterById = new Map(adapters.map((a) => [a.id, a]))
-  const out: NotifyConversation[] = []
-  for (const row of rows) {
-    if (!row.deliveryTarget) continue
-    const adapter = adapterById.get(row.adapterId)
+  // The chat `im-deliver.ts` sends through: the conversation's newest one.
+  const sessions = await Promise.all(
+    overrides.map(async ({ conversationKey }) =>
+      (
+        await db.sessions
+          .where("platformConversationKey")
+          .equals(conversationKey)
+          .filter((session) => !session.agentTurnOwner)
+          .sortBy("updatedAt")
+      ).at(-1)
+    )
+  )
+  const out: Array<NotifyConversation & { updatedAt: number }> = []
+  for (const session of sessions) {
+    const binding = session?.platformBinding
+    if (!session || !binding?.deliveryTarget) continue
+    const adapter = adapterById.get(binding.adapterId)
     if (!adapter?.enabled || adapter.muted) continue
     out.push({
-      conversationKey: row.conversationKey,
-      adapterId: row.adapterId,
-      platform: row.deliveryTarget.address.platform,
-      scopeKind: row.deliveryTarget.address.scopeKind,
+      conversationKey: binding.conversationKey,
+      adapterId: binding.adapterId,
+      platform: binding.deliveryTarget.address.platform,
+      scopeKind: binding.deliveryTarget.address.scopeKind,
       adapterName: adapter.displayName,
+      ...(session.title?.trim() ? { title: session.title.trim() } : {}),
+      updatedAt: session.updatedAt,
     })
   }
-  // Private conversations first — "ping me" almost always means a DM.
-  return out.sort((a, b) => Number(b.scopeKind === "private") - Number(a.scopeKind === "private"))
+  // Private conversations first — "ping me" almost always means a DM — then
+  // the one talked in last.
+  return out
+    .sort(
+      (a, b) =>
+        Number(b.scopeKind === "private") - Number(a.scopeKind === "private") ||
+        b.updatedAt - a.updatedAt
+    )
+    .map(({ updatedAt: _updatedAt, ...conversation }) => conversation)
 }
 
-/** `conversationKey` for the picker's "auto" choice, or undefined when the
-    user has no reachable bound conversation at all. */
+/** `conversationKey` for the picker's "auto" choice, or undefined when no
+    conversation both allows a ping and can be reached. */
 export async function resolveAutoConversation(): Promise<string | undefined> {
   const list = await listNotifyConversations()
   return list[0]?.conversationKey
