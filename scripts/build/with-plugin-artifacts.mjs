@@ -78,6 +78,8 @@ export async function runWithPluginArtifacts({
         ...env,
         NODE_OPTIONS: `${env.NODE_OPTIONS ?? ""} --no-experimental-webstorage`.trim(),
       }
+      // next.config.ts selects Rspack for an unflagged web build only.
+      if (isMobile && !args.includes("--webpack")) args = [...args, "--webpack"]
     }
     const command = args[0] === "next" || args[0] === "node" ? process.execPath : args[0]
     const commandArgs =

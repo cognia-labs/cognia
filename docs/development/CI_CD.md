@@ -455,8 +455,8 @@ The shared Next launcher uses the experimental `next-rspack` integration for
 web, desktop, portless and editor sessions. The CLI may print Turbopack before
 the config selects Rspack. Use `pnpm dev:webpack` or set
 `COGNIA_DEV_BUNDLER=webpack` to diagnose bundler issues. A direct `next dev`
-also gets Rspack unless the command names another compiler. Mobile and
-production keep their existing compilers. Both dev compilers share async dependencies
+also gets Rspack unless the command names another compiler. Mobile keeps
+Webpack. Both dev compilers share async dependencies
 and retain source maps. The Rspack client loader isolates chunk lists so
 compiling a new route does not invalidate mounted React components.
 The main Rspack web and local desktop profiles compile selected dynamic
@@ -483,13 +483,33 @@ JavaScript filenames so an open page can request a newly compiled
 route before it receives the updated name map. Check the first navigation
 to Settings, return to the conversation, and verify the draft.
 
-Production stays on Webpack. On 2026-12-28 (M4 Pro, 48 GB, Next 16.4.5, no
-compiler cache) Rspack compiled the export in 2.7 minutes against 4.3, but
-the browser scripts grew from 412 MB to 1515 MB and the home page loaded
-48.8 MB of them, against about 16 MB from a Webpack build one day older.
-Next's Rspack rules put every npm package into one `lib` chunk and test chunk
-names with a pattern, so unnamed async chunks never share code. Replacing
-both rules in `next.config.ts` is the next thing to try, and is not measured.
+`pnpm build` compiles the web and desktop export with Rspack. Mobile,
+`pnpm build:profile` and `pnpm build:analyze`, whose plugin cannot read Rspack's
+stats, stay on Webpack. `pnpm build --webpack` builds the same export with Webpack
+to diagnose a difference. Measured back to back on 2026-12-29 (M4 Pro, 48 GB,
+Next 16.4.5, no compiler cache):
+
+| `next build`                    | Webpack | Rspack  |
+| ------------------------------- | ------- | ------- |
+| Total time                      | 307 s   | 175 s   |
+| Peak memory of the process tree | 16.3 GB | 14.0 GB |
+| Browser scripts in `out/`       | 412 MB  | 478 MB  |
+| Whole `out/`                    | 618 MB  | 680 MB  |
+| Home page scripts               | 16.0 MB | 15.8 MB |
+
+`next.config.ts` replaces two of Next's Rspack chunk rules. They match chunk names
+with a pattern, so unnamed async chunks never share code, and put every npm
+package into one `lib` chunk. With them the export had 1515 MB of scripts and the
+home page loaded 48.8 MB. `minSize` is 50 KB because Next's 20 KB made the home page
+load 464 scripts instead of 246. Compare `node scripts/ci/report/bundle.mjs` between
+both compilers after upgrading Next or Rspack. The Rspack export has no disk
+cache, which took 4.5 GB for one build. Repeated builds with Webpack's cache were
+not compared.
+
+The minifier in Rspack 2.0.4 changes some template literals. That broke the WASM
+of the workflow code sandbox while the build and every page passed, so
+`scripts/build/next-minify-plugin.mjs` minifies with the SWC in Next, the one a
+Webpack build uses. Run a workflow with a Code node after changing either.
 
 `devRetiredBuild` in `scripts/build/dev-async-chunks.mjs` keeps a browser error
 from ending the dev server while a route compiles
@@ -583,7 +603,7 @@ report with the release signing job before accepting a new baseline.
 Default development sessions use in-process caching. `pnpm dev:cached` and
 `pnpm tauri:dev:cached` set `COGNIA_DEV_CACHE=1` to select Webpack with its
 persistent cache. `COGNIA_DISABLE_WEBPACK_CACHE=1` takes precedence
-for Webpack. Production Webpack still caches normally.
+for Webpack. Webpack exports, such as mobile, still cache normally.
 Marketing builds and their caches now
 belong to [cognia-labs/cognia-website](https://github.com/cognia-labs/cognia-website).
 Compiler cache compression follows Next's defaults; the Actions cache service

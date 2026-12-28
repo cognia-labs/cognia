@@ -81,6 +81,7 @@ test("Next builds keep Node Web Storage out of the compiler and prerender worker
       encoding: "utf8",
     })
     require("node:fs").writeFileSync("build.json", JSON.stringify({
+      argv: process.argv.slice(2),
       storage: Object.hasOwn(globalThis, "localStorage"),
       options: process.env.NODE_OPTIONS,
       code: worker.status,
@@ -89,15 +90,22 @@ test("Next builds keep Node Web Storage out of the compiler and prerender worker
   )
   const options = "--max-old-space-size=1024 --trace-warnings"
   const prepare = async () => ({ release() {} })
-  for (const platform of ["web", "mobile"]) {
+  // Without a flag the web build is Rspack's, and mobile must not reach Turbopack.
+  for (const [platform, flags, argv] of [
+    ["web", [], ["build"]],
+    ["web", ["--webpack"], ["build", "--webpack"]],
+    ["mobile", [], ["build", "--webpack"]],
+    ["mobile", ["--webpack"], ["build", "--webpack"]],
+  ]) {
     const result = await runWithPluginArtifacts({
       root,
-      args: ["next", "build", "--webpack"],
+      args: ["next", "build", ...flags],
       env: { NODE_OPTIONS: options, NEXT_PUBLIC_PLATFORM: platform },
       prepare,
     })
     assert.equal(result.code, 0)
     const build = JSON.parse(fs.readFileSync(path.join(root, "build.json"), "utf8"))
+    assert.deepEqual(build.argv, argv)
     assert.equal(build.code, 0)
     assert.doesNotMatch(build.warnings, /localStorage/)
     assert.match(build.warnings, /worker diagnostic/)

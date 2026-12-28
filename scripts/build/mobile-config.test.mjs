@@ -714,7 +714,63 @@ test("a direct next dev uses Rspack unless the command names a compiler", () => 
     assert.equal(selected({ COGNIA_DEV_BUNDLER: bundler, TURBOPACK: "auto" }), false)
   }
   assert.equal(selected({ TURBOPACK: "auto", NEXT_PUBLIC_PLATFORM: "mobile" }), false)
-  assert.equal(config({ NODE_ENV: "production", TURBOPACK: "auto" }).loadedRspack, false)
+})
+
+test("the web and desktop export uses Rspack and the mobile export keeps Webpack", () => {
+  const selected = (env) => config({ NODE_ENV: "production", ...env }).intlSawRspack
+  assert.equal(selected({ TURBOPACK: "auto" }), true)
+  // Build workers read the config after next-rspack replaced the mark.
+  assert.equal(selected({ NEXT_RSPACK: "true" }), true)
+  // A compiler chosen for development must not leave a build with Turbopack.
+  assert.equal(selected({ TURBOPACK: "auto", COGNIA_DEV_BUNDLER: "webpack" }), true)
+  assert.equal(selected({}), false, "next build --webpack")
+  assert.equal(selected({ TURBOPACK: "auto", NEXT_PUBLIC_PLATFORM: "mobile" }), false)
+})
+
+test("the Rspack export shares code between unnamed chunks and splits only large packages", () => {
+  const split = (env, isServer) => {
+    const framework = {}
+    const pattern = /^(?!(polyfills|main|pages\/_app)$).*$/
+    const splitChunks = { chunks: pattern, cacheGroups: { framework, lib: { name: "lib" } } }
+    const minimizer = ["scripts", "styles"]
+    config({ NODE_ENV: "production", ...env }).webpack(
+      { optimization: { splitChunks, minimizer }, resolve: {}, plugins: [] },
+      { dev: false, isServer, webpack: { NormalModuleReplacementPlugin: class {} } }
+    )
+    assert.equal(splitChunks.cacheGroups.framework, framework)
+    return { splitChunks, minimizer, untouched: splitChunks.chunks === pattern }
+  }
+  assert.equal(split({}, false).untouched, true, "Webpack keeps Next's rules")
+  assert.deepEqual(split({}, false).minimizer, ["scripts", "styles"])
+  assert.equal(split({ TURBOPACK: "auto" }, true).untouched, true, "the server keeps Next's rules")
+  for (const isServer of [true, false]) {
+    const [scripts, styles] = split({ TURBOPACK: "auto" }, isServer).minimizer
+    assert.equal(scripts.constructor.name, "NextMinifyPlugin")
+    assert.equal(scripts.options.mangle.disableCharFreq, isServer)
+    assert.equal(styles, "styles")
+  }
+  const { chunks, minSize, cacheGroups } = split({ TURBOPACK: "auto" }, false).splitChunks
+  assert.equal(minSize, 50_000)
+  assert.equal(chunks({}), true, "an async chunk has no name")
+  assert.equal(chunks({ name: "main-app" }), true)
+  for (const name of ["polyfills", "main", "pages/_app"]) assert.equal(chunks({ name }), false)
+  const source = (path, size, type = "javascript/auto") => ({
+    type,
+    layer: "app-pages-browser",
+    size: () => size,
+    nameForCondition: () => path,
+    libIdent: () => `./${path}`,
+  })
+  const large = source("/repo/node_modules/mermaid/index.js", 200_000)
+  const { lib } = cacheGroups
+  assert.equal(lib.test(large), true)
+  assert.equal(lib.test(source("C:\\repo\\node_modules\\a\\index.js", 200_000)), true)
+  assert.equal(lib.test(source("/repo/node_modules/clsx/index.js", 400)), false)
+  assert.equal(lib.test(source("/repo/lib/chat/large.ts", 200_000)), false)
+  assert.equal(lib.test(source("/repo/node_modules/a/a.css", 200_000, "css/mini-extract")), false)
+  assert.equal(lib.test(source(undefined, 200_000)), false)
+  assert.match(lib.name(large), /^[0-9a-f]{8}$/)
+  assert.notEqual(lib.name(large), lib.name(source("/repo/node_modules/elkjs/index.js", 200_000)))
 })
 
 test("the SSR gate applies only to default-only client page entries", () => {
@@ -949,13 +1005,14 @@ test("persistent cache opt-in keeps the compiler's settings and honors explicit 
   const disk = { type: "filesystem" }
   const cache = (env) =>
     config(env).webpack(
-      { cache: disk, resolve: {}, plugins: [] },
+      { cache: disk, optimization: { minimizer: [] }, resolve: {}, plugins: [] },
       { dev: env.NODE_ENV === "development", isServer: true }
     ).cache
   const cached = { NODE_ENV: "development", COGNIA_DEV_CACHE: "1" }
   assert.equal(cache(cached), disk)
   assert.equal(cache({ ...cached, COGNIA_DISABLE_WEBPACK_CACHE: "1" }), false)
   assert.equal(cache({ NODE_ENV: "production" }), disk)
+  assert.equal(cache({ NODE_ENV: "production", TURBOPACK: "auto" }), false, "Rspack export")
   assert.equal(config(cached).experimental.turbopackFileSystemCacheForDev, true)
   assert.equal(
     config({ COGNIA_TURBOPACK_CACHE: "1" }).experimental.turbopackFileSystemCacheForDev,
@@ -1000,6 +1057,8 @@ test("browser builds use one plugin lease and reserve native producers for deskt
     assert.match(scripts["desktop:prepare:" + mode], /build-native-agent-bridges.*copy-codegraph.*sidecar.*stage-browser/)
   }
   assert.equal(scripts["dev:webpack"], "pnpm run dev --webpack")
+  // The analyzer plugin cannot read the stats of Rspack.
+  assert.match(scripts["build:analyze"], /ANALYZE=true pnpm run build --webpack$/)
   assert.equal(scripts["prebuild:profile"], "pnpm run prebuild")
   assert.equal(scripts["postbuild:profile"], scripts.postbuild.replaceAll(/\bout\b/g, "out-profile"))
 })

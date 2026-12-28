@@ -15,6 +15,7 @@ import {
   devWebviewCss,
 } from "./scripts/build/dev-async-chunks.mjs"
 import { createDevLazyCompilation } from "./scripts/build/dev-lazy-compilation.mjs"
+import { NextMinifyPlugin } from "./scripts/build/next-minify-plugin.mjs"
 import { publicPrecacheEntries } from "./scripts/build/sw-precache-policy.mjs"
 
 const withNextIntl = createNextIntlPlugin("./i18n/request.ts")
@@ -49,13 +50,15 @@ const devInteractionChunks = new Set([
   "components/settings/project-environment-manager.tsx",
 ])
 
-// The launcher names its choice. A direct `next dev` names none, and Next marks
-// that as TURBOPACK=auto until next-rspack replaces the mark with NEXT_RSPACK.
+// `next dev` and `next build` without a compiler flag mark TURBOPACK=auto until
+// next-rspack replaces the mark with NEXT_RSPACK. The dev launcher names its
+// choice instead. Mobile builds pass --webpack.
 const bundlerLeftOpen = process.env.TURBOPACK === "auto" || process.env.NEXT_RSPACK === "true"
 const useRspack =
   process.env.NODE_ENV === "development" &&
   !isMobileBuild &&
   (process.env.COGNIA_DEV_BUNDLER ? process.env.COGNIA_DEV_BUNDLER === "rspack" : bundlerLeftOpen)
+const buildWithRspack = isProd && !isMobileBuild && bundlerLeftOpen
 
 // Local desktop WebViews share the browser's same-origin Next HMR connection.
 // Keep remote dev hosts, static exports and eager test runs independent of it.
@@ -857,11 +860,38 @@ const nextConfig: NextConfig = {
         }
       }
     }
+    if (buildWithRspack) config.optimization.minimizer[0] = new NextMinifyPlugin({ isServer })
+    if (buildWithRspack && !isServer) {
+      // Next's Rspack rules match chunks by name, so unnamed async chunks
+      // never share code, and put all of node_modules in one chunk that every
+      // page loads. Use the rules Next has for Webpack instead.
+      const { splitChunks } = config.optimization
+      splitChunks.chunks = (chunk: { name?: string }) =>
+        !/^(polyfills|main|pages\/_app)$/.test(chunk.name ?? "")
+      // At Next's 20 KB Rspack nearly doubles the scripts of a page.
+      splitChunks.minSize = 50_000
+      splitChunks.cacheGroups.lib = {
+        test: (module: Webpack.Module) =>
+          !module.type.startsWith("css") &&
+          module.size() > 160_000 &&
+          /[\\/]node_modules[\\/]/.test(module.nameForCondition() ?? ""),
+        name: (module: Webpack.Module) =>
+          createHash("sha1")
+            .update(module.libIdent({ context: __dirname }) + (module.layer ?? ""))
+            .digest("hex")
+            .slice(0, 8),
+        priority: 30,
+        minChunks: 1,
+        reuseExistingChunk: true,
+      }
+    }
     // Next already installs MemoryWithGcCachePlugin for incremental dev builds.
     // Avoid a second compiler cache unless disk persistence was requested.
     if (dev && useRspack) {
       config.cache = true // Rspack's in-memory incremental cache
     } else if (
+      // Rspack's disk cache takes 4.5 GB for one build.
+      buildWithRspack ||
       process.env.COGNIA_DISABLE_WEBPACK_CACHE === "1" ||
       (dev && process.env.COGNIA_DEV_CACHE !== "1")
     ) {
@@ -916,9 +946,10 @@ const nextConfig: NextConfig = {
 
 // Select the bundler before next-intl reads TURBOPACK to choose its alias API.
 // Loading next-rspack mutates the process-wide stack trace limit, so keep
-// even its module initialization out of exports, mobile and Webpack sessions.
-const withRspack: typeof import("next-rspack") | undefined = useRspack
-  ? createRequire(path.resolve(__dirname, "next.config.ts"))("next-rspack")
-  : undefined
+// even its module initialization out of mobile and Webpack sessions.
+const withRspack: typeof import("next-rspack") | undefined =
+  useRspack || buildWithRspack
+    ? createRequire(path.resolve(__dirname, "next.config.ts"))("next-rspack")
+    : undefined
 const selected = withRspack ? withRspack(nextConfig) : nextConfig
 export default withBundleAnalyzer(withNextIntl(withSerwist(selected)))

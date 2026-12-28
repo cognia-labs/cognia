@@ -51,8 +51,8 @@ optimizer. `02-guides/static-exports.md` has the full list.
    `pnpm audit:public-entry` check this.
 7. **Read `next.config.ts` before touching images, fonts, aliases, transpiled
    packages or the service worker.** Images are unoptimized and fonts are local.
-   Development uses Turbopack and `pnpm build` uses webpack, so an alias or stub
-   must be set for both.
+   Development and `pnpm build` use Rspack and mobile uses Webpack, both through
+   `webpack()`. An alias or stub for `next dev --turbopack` also goes in `turbopack`.
 8. **Check all three shells** when you change navigation, storage, safe areas or
    a browser API.
 
