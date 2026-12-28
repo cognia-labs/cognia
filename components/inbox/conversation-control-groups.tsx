@@ -330,6 +330,7 @@ export function ConversationStatusControls({
           nextResponseDueAt={overrideRow?.nextResponseDueAt}
           status={status}
           escalatedStep={overrideRow?.escalatedStep}
+          escalationActions={overrideRow?.escalationActions}
         />
       </ControlItem>
       <ControlItem label={t("approvals")} layout={layout} testId="control-approvals">

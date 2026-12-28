@@ -13,7 +13,8 @@
  *     (`undefined` = inherit the adapter default).
  * The sweep (`lib/connectors/escalation/sweep.ts`) resolves
  * `override.escalation ?? adapter.defaultEscalation` and audits
- * `sla.escalated` per fired step.
+ * `sla.escalated` per fired step. An action that could not be done is tried
+ * again on its own; the ones that were are not repeated.
  */
 
 import type { UrgentChannel } from "./adapter"
@@ -25,7 +26,7 @@ export type EscalationAssignee =
   | { kind: "team"; id: string; label?: string }
 
 export type EscalationAction =
-  /** Notification Center + toast (`lib/notifications/runtime.ts:notify`), dedupe `sla:<key>:<step>`. */
+  /** Notification Center + toast (`lib/notifications/runtime.ts:notify`), one entry per wait and step. */
   | { type: "notify" }
   /** `setAssignee(..., { via: "sla-escalation" })` — routing follows the assignment (slice 1A). */
   | { type: "reassign"; assignee: EscalationAssignee }
@@ -62,6 +63,19 @@ export interface EscalationStep {
 
 export interface EscalationPolicy {
   steps: EscalationStep[]
+}
+
+/** What one action of a fired step came to. Named by its place in the policy. */
+export interface EscalationActionResult {
+  /** 0-based index of the step, and of the action within it. */
+  step: number
+  index: number
+  type: EscalationActionType
+  attempts: number
+  /** Epoch ms of the last try. */
+  at: number
+  /** Why it is not done; absent once it is. */
+  failure?: string
 }
 
 /** Upper bound on the chain length accepted by `validateEscalationPolicy`. */

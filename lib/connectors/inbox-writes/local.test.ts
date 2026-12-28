@@ -138,6 +138,19 @@ describe("sendManualReplyLocally", () => {
       conversationKey: KEY,
       messageId: "inbound",
     })
+    enqueueMock.mockClear()
+    // Whoever writes back has read all of it.
+    await getDb().conversationOverrides.update("due", {
+      slaFollowUps: [
+        { messageId: "again", dueAt: 30 },
+        { messageId: "and-again", dueAt: 40 },
+      ],
+    })
+    await sendManualReplyLocally({ ...input, idempotencyKey: "all" })
+    expect(enqueueMock.mock.calls[0][1].slaReply).toEqual({
+      conversationKey: KEY,
+      messageId: "and-again",
+    })
     await sendManualReplyLocally({
       ...input,
       idempotencyKey: "old",

@@ -14,6 +14,8 @@ export interface ActiveConnectorRun {
    * authority / revoked computer-use / switched session or target).
    */
   canSteer?: (event: NormalizedInboundEvent) => Promise<boolean>
+  /** The run took `event` in: its answer is the answer to that message too. */
+  onSteered?: (event: NormalizedInboundEvent) => void
 }
 
 export interface ConnectorLiveSteerCoordinator {
@@ -103,6 +105,7 @@ export function createConnectorLiveSteerCoordinator(
       await deps.storeInbound(event, run.sessionId)
       if (!(await deps.admit(event))) return unavailable
       const result = await deps.steer(run.sessionId, event)
+      if (result.accepted) run.onSteered?.(event)
       return result.accepted
         ? { activeRun: true, accepted: true, executionRunId: run.executionRunId }
         : unavailable

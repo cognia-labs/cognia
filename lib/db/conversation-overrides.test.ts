@@ -26,7 +26,8 @@ import {
   ConversationStateConflictError,
   deleteMirroredConversationOverrides,
   putMirroredConversationOverrides,
-  recordEscalatedStep,
+  recordEscalation,
+  unansweredMessages,
   slaWaitOf,
   type SlaWait,
 } from "./conversation-overrides"
@@ -532,7 +533,65 @@ describe("conversation-overrides — CRM (v83)", () => {
     expect((await readForResolution(KEY))?.firstRespondedAt).toBe(150)
   })
 
-  it("setSlaDue restarts the escalation chain for a new deadline only", async () => {
+  it("times the earliest unanswered message, however often the customer asks again", async () => {
+    const waiting = async () => unansweredMessages(await readForResolution(KEY))
+    await setSlaDue(KEY, { nextResponseDueAt: 100, slaInboundMessageId: "A" }, "s1")
+    await setSlaDue(KEY, { nextResponseDueAt: 200, slaInboundMessageId: "B" })
+    await setSlaDue(KEY, { nextResponseDueAt: 300, slaInboundMessageId: "C" })
+    // Taken up again after a restart: it waits already.
+    await setSlaDue(KEY, { nextResponseDueAt: 400, slaInboundMessageId: "B" })
+    expect(await readForResolution(KEY)).toMatchObject({
+      nextResponseDueAt: 100,
+      slaInboundMessageId: "A",
+    })
+    expect((await waiting()).map((message) => message.messageId)).toEqual(["A", "B", "C"])
+
+    // A late receipt for the first says nothing about the ones after it.
+    await markResponded(KEY, 150, "A")
+    expect(await readForResolution(KEY)).toMatchObject({
+      nextResponseDueAt: 200,
+      slaInboundMessageId: "B",
+    })
+    await markResponded(KEY, 160, "A")
+    expect(await waiting()).toHaveLength(2)
+    // An answer to the last one answers what was asked before it.
+    await markResponded(KEY, 170, "C")
+    const row = await readForResolution(KEY)
+    expect(await waiting()).toEqual([])
+    expect(row?.nextResponseDueAt).toBeUndefined()
+    expect(row?.slaFollowUps).toBeUndefined()
+    expect(row?.firstRespondedAt).toBe(150)
+  })
+
+  it("keeps the first and the latest of a very long wait", async () => {
+    await setSlaDue(KEY, { nextResponseDueAt: 1, slaInboundMessageId: "m1" }, "s1")
+    for (let n = 2; n <= 130; n++)
+      await setSlaDue(KEY, { nextResponseDueAt: n, slaInboundMessageId: `m${n}` })
+    const waiting = unansweredMessages(await readForResolution(KEY))
+    expect(waiting).toHaveLength(101)
+    expect([waiting[0]!.messageId, waiting.at(-1)!.messageId]).toEqual(["m1", "m130"])
+  })
+
+  it("starts a new wait for the message that reopens a resolved conversation only", async () => {
+    await setSlaDue(KEY, { nextResponseDueAt: 100, slaInboundMessageId: "A" }, "s1")
+    await setStatus(KEY, "resolved")
+    // Undo: the old wait goes on.
+    await setStatus(KEY, "open")
+    expect((await readForResolution(KEY))?.nextResponseDueAt).toBe(100)
+    await setStatus(KEY, "resolved")
+    await setStatus(KEY, "open", { newMessage: true })
+    await setSlaDue(KEY, { nextResponseDueAt: 900, slaInboundMessageId: "B" })
+    expect(await readForResolution(KEY)).toMatchObject({
+      nextResponseDueAt: 900,
+      slaInboundMessageId: "B",
+    })
+    // Snoozed is put off, not answered.
+    await setStatus(KEY, "snoozed")
+    await setStatus(KEY, "open", { newMessage: true })
+    expect((await readForResolution(KEY))?.nextResponseDueAt).toBe(900)
+  })
+
+  it("restarts the escalation chain for the next unanswered message only", async () => {
     await upsertByConversationKey({
       conversationKey: KEY,
       sessionId: "s1",
@@ -544,6 +603,8 @@ describe("conversation-overrides — CRM (v83)", () => {
     await setSlaDue(KEY, { nextResponseDueAt: 100, slaInboundMessageId: "A" })
     expect(await readForResolution(KEY)).toMatchObject({ escalatedStep: 1, escalatedAt: 90 })
     await setSlaDue(KEY, { nextResponseDueAt: 200, slaInboundMessageId: "B" })
+    expect(await readForResolution(KEY)).toMatchObject({ escalatedStep: 1, escalatedAt: 90 })
+    await markResponded(KEY, 150, "A")
     const row = await readForResolution(KEY)
     expect(row).toMatchObject({ nextResponseDueAt: 200, slaInboundMessageId: "B" })
     expect(row?.escalatedStep).toBeUndefined()
@@ -589,7 +650,6 @@ describe("conversation-overrides — CRM (v83)", () => {
       const wait = slaWaitOf(await seed())
       const endings = [
         () => markResponded(KEY, 150, "A"),
-        () => setSlaDue(KEY, { nextResponseDueAt: 300, slaInboundMessageId: "B" }),
         () => setStatus(KEY, "resolved"),
         () => setStatus(KEY, "snoozed"),
         () => getDb().conversationOverrides.clear(),
@@ -605,16 +665,36 @@ describe("conversation-overrides — CRM (v83)", () => {
       expect(await getDb().connectorAudit.count()).toBe(0)
     })
 
-    it("recordEscalatedStep counts a step once, and only for the open wait", async () => {
+    it("recordEscalation counts a step once, and only for the open wait", async () => {
       const wait = slaWaitOf(await seed())
-      expect(await recordEscalatedStep(KEY, wait, 1, 500)).toBe(true)
-      expect(await readForResolution(KEY)).toMatchObject({ escalatedStep: 1, escalatedAt: 500 })
+      const action = { step: 1, index: 0, type: "notify" as const, attempts: 1, at: 500 }
+      const failed = { ...action, index: 1, type: "urgent" as const, failure: "adapter_offline" }
+      const fired = { step: 1, actions: [action, failed] }
+      expect(await recordEscalation(KEY, wait, fired, 500)).toBe(true)
+      expect(await readForResolution(KEY)).toMatchObject({
+        escalatedStep: 1,
+        escalatedAt: 500,
+        escalationActions: [action, failed],
+      })
       // The same chain read before that step no longer matches.
-      expect(await recordEscalatedStep(KEY, wait, 1, 600)).toBe(false)
+      expect(await recordEscalation(KEY, wait, fired, 600)).toBe(false)
+
+      // Another try replaces what the action came to, and nothing else.
+      const now = { ...wait, escalatedStep: 1 }
+      const done = { ...failed, attempts: 2, at: 700, failure: undefined }
+      expect(await recordEscalation(KEY, now, { actions: [done] }, 700)).toBe(true)
+      expect(await readForResolution(KEY)).toMatchObject({
+        escalatedStep: 1,
+        escalatedAt: 500,
+        escalationActions: [action, done],
+      })
+
       await markResponded(KEY, 700, "A")
-      expect(await recordEscalatedStep(KEY, { ...wait, escalatedStep: 1 }, 2, 800)).toBe(false)
-      expect((await readForResolution(KEY))?.escalatedStep).toBeUndefined()
-      expect(await recordEscalatedStep("absent:key", wait, 1)).toBe(false)
+      expect(await recordEscalation(KEY, now, { step: 2, actions: [] }, 800)).toBe(false)
+      const row = await readForResolution(KEY)
+      expect(row?.escalatedStep).toBeUndefined()
+      expect(row?.escalationActions).toBeUndefined()
+      expect(await recordEscalation("absent:key", wait, fired)).toBe(false)
     })
   })
 

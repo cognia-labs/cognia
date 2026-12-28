@@ -715,6 +715,29 @@ describe("ConnectorBus dispatchInboundFull — end-to-end", () => {
     expect(row!.nextResponseDueAt!).toBeLessThanOrEqual(Date.now() + 30 * 60_000 + 1000)
   })
 
+  it("does not start the clock again when the customer keeps asking", async () => {
+    const bus = getBus()
+    const conversationKey = `telegram:${autoAdapterId}:private`
+    const overdue = Date.now() - 10 * 60_000
+    await upsertByConversationKey({
+      conversationKey,
+      sessionId: "s_sla_again",
+      slaResponseMinutes: 10,
+      nextResponseDueAt: overdue,
+      slaInboundMessageId: "msg_first",
+    })
+    for (const id of ["msg_again_1", "msg_again_2", "msg_again_3"])
+      await bus.dispatchInboundFull(privateEvent(autoAdapterId, id))
+
+    const row = await readForResolution(conversationKey)
+    expect(row).toMatchObject({ nextResponseDueAt: overdue, slaInboundMessageId: "msg_first" })
+    expect(row?.slaFollowUps?.map((message) => message.messageId)).toEqual([
+      "msg_again_1",
+      "msg_again_2",
+      "msg_again_3",
+    ])
+  })
+
   it("falls back to the bot-wide default SLA when the conversation has none (slice 1B)", async () => {
     const bus = getBus()
     await updateAdapterInstance(autoAdapterId, { defaultSlaResponseMinutes: 15 } as never)
@@ -794,6 +817,9 @@ describe("ConnectorBus dispatchInboundFull — end-to-end", () => {
       sessionId: "s_resolved",
       status: "resolved",
       slaResponseMinutes: 30,
+      // What waited before somebody resolved it is settled.
+      nextResponseDueAt: 1,
+      slaInboundMessageId: "msg_settled",
     })
 
     await bus.dispatchInboundFull(privateEvent(autoAdapterId, "msg_resolved_1"))
@@ -801,7 +827,8 @@ describe("ConnectorBus dispatchInboundFull — end-to-end", () => {
     const row = await readForResolution(conversationKey)
     // Step 3.5 reopened it; Step 3.6 then started the response clock.
     expect(row?.status).toBe("open")
-    expect(row?.nextResponseDueAt).toBeDefined()
+    expect(row?.slaInboundMessageId).toBe("msg_resolved_1")
+    expect(row?.nextResponseDueAt).toBeGreaterThan(Date.now())
   })
 
   it("scenario 2: duplicate of scenario 1 → deduped, handler NOT called", async () => {

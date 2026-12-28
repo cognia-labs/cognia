@@ -52,6 +52,29 @@ describe("connector live-steer coordinator", () => {
     expect((await coordinator.handle(event())).accepted).toBe(false)
     expect(steer).toHaveBeenCalledTimes(1)
   })
+  it("tells the run which messages it took in, and only those", async () => {
+    let accepted = true
+    const coordinator = createConnectorLiveSteerCoordinator({
+      storeInbound: jest.fn(),
+      admit: jest.fn(async () => true),
+      steer: jest.fn(async () => {
+        if (!accepted) throw new Error("no acknowledgement")
+        return { accepted: true as const }
+      }),
+    })
+    const onSteered = jest.fn()
+    coordinator.activate({
+      conversationKey: event().conversationKey,
+      sessionId: "session-1",
+      executionRunId: "run-1",
+      provider: "anthropic",
+      onSteered,
+    })
+    await coordinator.handle(event("m-taken"))
+    accepted = false
+    await coordinator.handle(event("m-refused"))
+    expect(onSteered.mock.calls.map(([taken]) => taken.messageId)).toEqual(["m-taken"])
+  })
   it("stores the real sender message before acknowledging live sidecar input", async () => {
     const order: string[] = []
     const storeInbound = jest.fn(async () => {

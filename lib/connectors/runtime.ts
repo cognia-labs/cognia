@@ -3054,6 +3054,7 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
               ? `direct:${effectiveCharacterId ?? ""}`
               : `${effectiveConfig.target.effective.kind}:${effectiveConfig.target.effective.id}`
           const initialAllowComputerUse = override?.allowComputerUse === true
+          let lastAnsweredMessageId = event.messageId
           // A message that arrives while a member speaks is the room's next turn,
           // not a steer into one member's run. Drafted turns never accept live
           // steering either (`requireAcceptance`).
@@ -3157,6 +3158,9 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
                     }
                     inboundEvent.mediaModelPolicy = steerMediaPolicy
                     return true
+                  },
+                  onSteered: (inboundEvent) => {
+                    lastAnsweredMessageId = inboundEvent.messageId
                   },
                 })
           releaseRunControls = () => {
@@ -4019,7 +4023,7 @@ export function installRuntime(bus: ReturnType<typeof getBus>, opts: RuntimeOpti
           // the inbound job remains recoverable and no completed lie is persisted.
           const replyOptions = {
             executionContext: { sessionId: session.id, executionRunId },
-            slaReply: { conversationKey: event.conversationKey, messageId: event.messageId },
+            slaReply: { conversationKey: event.conversationKey, messageId: lastAnsweredMessageId },
           }
           const finishesPreview = previewGate.begun() ? { finishesPreview: true as const } : {}
           const aiReply = {

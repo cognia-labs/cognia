@@ -5,9 +5,10 @@
  * (indexed — `conversationOverrides.nextResponseDueAt`), skip resolved /
  * snoozed ones, resolve the policy (`row.escalation ?? adapter
  * .defaultEscalation`), and fire every step that is due and has not fired
- * yet (`escalatedStep`). Each fired step is persisted (`escalatedStep` /
- * `escalatedAt`) and audited as `sla.escalated`; each action that could not
- * run is audited as `sla.escalation_action_failed` and the chain continues.
+ * yet (`escalatedStep`). Each fired step is persisted with what its actions came
+ * to (`escalationActions`) and audited as `sla.escalated`; each action that could
+ * not run is audited as `sla.escalation_action_failed` and the chain continues.
+ * Later sweeps try those again, on their own (`retryIsDue`).
  * Per-row try/catch so one poisoned row cannot stall the others.
  *
  * Actions wait on notifications and deliveries, so the row and its bot are read
@@ -23,14 +24,25 @@ import { getAdapterInstance as getAdapterInstanceDb } from "@/lib/db/adapter-ins
 import {
   isSlaWaitOpen,
   readForResolution,
-  recordEscalatedStep,
+  recordEscalation,
   slaWaitOf,
 } from "@/lib/db/conversation-overrides"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
 import { appendAudit as appendAuditDefault } from "@/lib/connectors/audit"
 import { parseConversationKey } from "@cognia/plugin-contract/types/connectors/event"
 import { loggers } from "@cognia/logging"
-import { dueSteps, overdueMinutesAt, resolveEscalationPolicy } from "./policy"
+import type {
+  EscalationAction,
+  EscalationActionResult,
+} from "@cognia/plugin-contract/types/connectors/escalation"
+import {
+  dueSteps,
+  MAX_ESCALATION_ACTION_ATTEMPTS,
+  overdueMinutesAt,
+  resolveEscalationPolicy,
+  retryIsDue,
+  unfinishedActions,
+} from "./policy"
 import { runEscalationAction as runEscalationActionDefault, SLA_WAIT_ENDED } from "./actions"
 
 export interface SweepSlaEscalationsDeps {
@@ -43,9 +55,11 @@ export interface SweepSlaEscalationsDeps {
 export interface SweepSlaEscalationsResult {
   /** Overdue rows examined (after the resolved / snoozed filter). */
   scanned: number
-  /** Steps fired across all rows. */
+  /** Steps fired across all rows of which every action was done. */
   escalated: number
-  /** Actions attempted. */
+  /** Steps fired across all rows of which some action was not. */
+  incomplete: number
+  /** Actions attempted, those tried again included. */
   actions: number
   /** Actions that reported a failure outcome. */
   failures: number
@@ -66,6 +80,7 @@ export async function sweepSlaEscalations(
   const result: SweepSlaEscalationsResult = {
     scanned: 0,
     escalated: 0,
+    incomplete: 0,
     actions: 0,
     failures: 0,
     errors: 0,
@@ -96,26 +111,35 @@ export async function sweepSlaEscalations(
 
       let wait = slaWaitOf(initial)
       const overdueMinutes = Math.floor(overdueMinutesAt(initial.nextResponseDueAt!, now))
-      const due = dueSteps(policy, overdueMinutes, wait.escalatedStep)
-      if (due.length === 0) continue
-
-      chain: for (const { index, step } of due) {
-        const ran: string[] = []
-        const failed: Array<{ action: string; reason: string }> = []
-        for (const [actionIndex, action] of step.actions.entries()) {
-          const row = await readForResolution(conversationKey)
-          const adapter = await getAdapterInstance(adapterId)
-          if (!adapter || !isSlaWaitOpen(row, wait)) break chain
-          const outcome = await runAction(
-            { adapter, row, conversationKey, stepIndex: index, overdueMinutes, now, wait },
-            action
-          )
-          if (!outcome.ok && outcome.reason === SLA_WAIT_ENDED) break chain
-          result.actions++
-          ran.push(action.type)
-          if (!outcome.ok) {
-            result.failures++
-            failed.push({ action: action.type, reason: outcome.reason })
+      /** One action for the wait as it is now; `undefined` once that has ended. */
+      const attempt = async (
+        action: EscalationAction,
+        place: Pick<EscalationActionResult, "step" | "index">,
+        earlier?: EscalationActionResult
+      ): Promise<EscalationActionResult | undefined> => {
+        const row = await readForResolution(conversationKey)
+        const adapter = await getAdapterInstance(adapterId)
+        if (!adapter || !isSlaWaitOpen(row, wait)) return undefined
+        const outcome = await runAction(
+          {
+            adapter,
+            row,
+            conversationKey,
+            stepIndex: place.step,
+            actionIndex: place.index,
+            overdueMinutes,
+            now,
+            wait,
+          },
+          action
+        )
+        if (!outcome.ok && outcome.reason === SLA_WAIT_ENDED) return undefined
+        result.actions++
+        const attempts = (earlier?.attempts ?? 0) + 1
+        if (!outcome.ok) {
+          result.failures++
+          // The same answer once a minute, then two, says nothing new.
+          if (outcome.reason !== earlier?.failure || attempts >= MAX_ESCALATION_ACTION_ATTEMPTS)
             await appendAudit({
               adapterId,
               projectId: row.projectId,
@@ -125,33 +149,80 @@ export async function sweepSlaEscalations(
               reason: outcome.reason,
               message: outcome.message,
               fields: {
-                step: index,
-                actionIndex,
+                step: place.step,
+                actionIndex: place.index,
                 action: action.type,
+                attempts,
                 overdueMinutes,
                 policySource: source,
               },
             }).catch(() => undefined)
-          }
         }
-        if (!(await recordEscalatedStep(conversationKey, wait, index, now))) break
-        wait = { ...wait, escalatedStep: index }
-        result.escalated++
-        await appendAudit({
+        return {
+          ...place,
+          type: action.type,
+          attempts,
+          at: now,
+          ...(outcome.ok ? {} : { failure: outcome.reason }),
+        }
+      }
+      const auditDone = (
+        step: number,
+        actions: EscalationActionResult[],
+        fields: Record<string, unknown>
+      ) =>
+        appendAudit({
           adapterId,
           projectId: initial.projectId,
           kind: "sla.escalated",
           at: now,
           conversationKey,
           fields: {
-            step: index,
-            afterOverdueMinutes: step.afterOverdueMinutes,
+            step,
             overdueMinutes,
-            actions: ran,
-            failed,
+            actions: actions.filter((action) => !action.failure).map((action) => action.type),
+            ...fields,
             policySource: source,
           },
         }).catch(() => undefined)
+
+      let chain = initial.escalationActions ?? []
+      let ended = false
+      steps: for (const { index, step } of dueSteps(policy, overdueMinutes, wait.escalatedStep)) {
+        const actions: EscalationActionResult[] = []
+        for (const [actionIndex, action] of step.actions.entries()) {
+          const done = await attempt(action, { step: index, index: actionIndex })
+          if (!done) {
+            ended = true
+            break steps
+          }
+          actions.push(done)
+        }
+        if (!(await recordEscalation(conversationKey, wait, { step: index, actions }, now))) {
+          ended = true
+          break
+        }
+        wait = { ...wait, escalatedStep: index }
+        chain = [...chain, ...actions]
+        const failed = actions.filter((action) => action.failure)
+        if (failed.length > 0) result.incomplete++
+        else result.escalated++
+        if (failed.length < actions.length)
+          await auditDone(index, actions, {
+            afterOverdueMinutes: step.afterOverdueMinutes,
+            failed: failed.map(({ type, failure }) => ({ action: type, reason: failure })),
+          })
+      }
+
+      for (const earlier of ended ? [] : unfinishedActions(chain)) {
+        const action = policy.steps[earlier.step]?.actions[earlier.index]
+        // A policy edited since then no longer asks for it.
+        if (action?.type !== earlier.type || !retryIsDue(earlier, now)) continue
+        const place = { step: earlier.step, index: earlier.index }
+        const again = await attempt(action, place, earlier)
+        if (!again || !(await recordEscalation(conversationKey, wait, { actions: [again] }, now)))
+          break
+        if (!again.failure) await auditDone(again.step, [again], { attempts: again.attempts })
       }
     } catch (err) {
       result.errors++

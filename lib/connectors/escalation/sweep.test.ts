@@ -110,7 +110,14 @@ describe("sweepSlaEscalations", () => {
 
     // Tick 1: 1 min overdue → only step 0.
     let result = await sweepSlaEscalations({ now: () => NOW, runAction })
-    expect(result).toEqual({ scanned: 1, escalated: 1, actions: 1, failures: 0, errors: 0 })
+    expect(result).toEqual({
+      scanned: 1,
+      escalated: 1,
+      incomplete: 0,
+      actions: 1,
+      failures: 0,
+      errors: 0,
+    })
     expect(runAction).toHaveBeenCalledTimes(1)
     expect(runAction.mock.calls[0][0]).toMatchObject({
       conversationKey: KEY,
@@ -223,7 +230,14 @@ describe("sweepSlaEscalations", () => {
     })
     const runAction = okAction()
     const result = await sweepSlaEscalations({ now: () => NOW, runAction })
-    expect(result).toEqual({ scanned: 0, escalated: 0, actions: 0, failures: 0, errors: 0 })
+    expect(result).toEqual({
+      scanned: 0,
+      escalated: 0,
+      incomplete: 0,
+      actions: 0,
+      failures: 0,
+      errors: 0,
+    })
     expect(runAction).not.toHaveBeenCalled()
 
     // Reopen via setStatus → the row is eligible again (resolve reset the chain).
@@ -276,7 +290,14 @@ describe("sweepSlaEscalations", () => {
     })
     const runAction = okAction()
     const result = await sweepSlaEscalations({ now: () => NOW, runAction })
-    expect(result).toEqual({ scanned: 3, escalated: 0, actions: 0, failures: 0, errors: 0 })
+    expect(result).toEqual({
+      scanned: 3,
+      escalated: 0,
+      incomplete: 0,
+      actions: 0,
+      failures: 0,
+      errors: 0,
+    })
   })
 
   it("audits a failed action (urgent outside Lark), keeps the chain going, and still records the step", async () => {
@@ -297,7 +318,14 @@ describe("sweepSlaEscalations", () => {
     // Real `runEscalationAction`: urgent → unsupported_platform on telegram,
     // notify → mocked Notification Center.
     const result = await sweepSlaEscalations({ now: () => NOW })
-    expect(result).toEqual({ scanned: 1, escalated: 1, actions: 2, failures: 1, errors: 0 })
+    expect(result).toEqual({
+      scanned: 1,
+      escalated: 0,
+      incomplete: 1,
+      actions: 2,
+      failures: 1,
+      errors: 0,
+    })
     expect(mockNotify).toHaveBeenCalledTimes(1)
     const failed = await audits("sla.escalation_action_failed")
     expect(failed).toHaveLength(1)
@@ -308,10 +336,123 @@ describe("sweepSlaEscalations", () => {
     })
     const escalated = await audits("sla.escalated")
     expect(escalated[0].fields).toMatchObject({
-      actions: ["urgent", "notify"],
+      actions: ["notify"],
       failed: [{ action: "urgent", reason: "unsupported_platform" }],
     })
-    expect((await readForResolution(KEY))?.escalatedStep).toBe(0)
+    expect(await readForResolution(KEY)).toMatchObject({
+      escalatedStep: 0,
+      escalationActions: [
+        { step: 0, index: 0, type: "urgent", attempts: 1, failure: "unsupported_platform" },
+        { step: 0, index: 1, type: "notify", attempts: 1 },
+      ],
+    })
+    // The platform will not learn it: no other try, and staff are not told twice.
+    expect(await sweepSlaEscalations({ now: () => NOW + 60 * 60_000 })).toMatchObject({
+      actions: 0,
+    })
+    expect(mockNotify).toHaveBeenCalledTimes(1)
+  })
+
+  describe("a step that was only partly done", () => {
+    const TWO: EscalationPolicy = {
+      steps: [
+        {
+          afterOverdueMinutes: 0,
+          actions: [{ type: "notify" }, { type: "reassign", assignee: { kind: "human" } }],
+        },
+        { afterOverdueMinutes: 30, actions: [{ type: "reassign", assignee: { kind: "human" } }] },
+      ],
+    }
+    const seed = async () => {
+      await seedAdapter()
+      await upsertByConversationKey({
+        conversationKey: KEY,
+        sessionId: "s1",
+        slaInboundMessageId: "m1",
+        nextResponseDueAt: NOW,
+        escalation: TWO,
+      })
+    }
+    const down = new Set<string>()
+    const ran: string[] = []
+    const runAction = async (ctx: EscalationActionContext, action: EscalationAction) => {
+      ran.push(`${ctx.stepIndex}:${ctx.actionIndex}:${action.type}`)
+      return down.has(action.type)
+        ? { ok: false as const, reason: `${action.type}_failed` }
+        : { ok: true as const }
+    }
+    const minute = (n: number) =>
+      sweepSlaEscalations({ now: () => NOW + n * 60_000, runAction: runAction as never })
+    beforeEach(() => {
+      down.clear()
+      ran.length = 0
+    })
+
+    it("tries only the undone action again, and says when it is done", async () => {
+      await seed()
+      down.add("reassign")
+      expect(await minute(0)).toMatchObject({ escalated: 0, incomplete: 1, failures: 1 })
+      expect(await minute(0.5)).toMatchObject({ actions: 0 })
+      expect(await minute(1)).toMatchObject({ actions: 1, failures: 1 })
+      down.clear()
+      // Two minutes after the second try.
+      expect(await minute(2)).toMatchObject({ actions: 0 })
+      expect(await minute(3)).toMatchObject({ actions: 1, failures: 0 })
+      expect(await minute(9)).toMatchObject({ actions: 0 })
+      expect(ran).toEqual(["0:0:notify", "0:1:reassign", "0:1:reassign", "0:1:reassign"])
+      const row = await readForResolution(KEY)
+      expect(row).toMatchObject({ escalatedStep: 0, escalatedAt: NOW })
+      expect(row?.escalationActions).toEqual([
+        { step: 0, index: 0, type: "notify", attempts: 1, at: NOW },
+        { step: 0, index: 1, type: "reassign", attempts: 3, at: NOW + 3 * 60_000 },
+      ])
+      // One failure, not one a minute; and the later success on its own.
+      expect(await audits("sla.escalation_action_failed")).toHaveLength(1)
+      expect((await audits("sla.escalated")).map((row) => row.fields?.actions)).toEqual(
+        expect.arrayContaining([["notify"], ["reassign"]])
+      )
+    })
+
+    it("does not call a step escalated of which nothing was done", async () => {
+      await seed()
+      down.add("notify").add("reassign")
+      expect(await minute(0)).toMatchObject({ escalated: 0, incomplete: 1, failures: 2 })
+      expect(await audits("sla.escalated")).toEqual([])
+      expect((await readForResolution(KEY))?.escalationActions).toMatchObject([
+        { failure: "notify_failed" },
+        { failure: "reassign_failed" },
+      ])
+    })
+
+    it("leaves an undone reassign to the later step that reassigns", async () => {
+      await seed()
+      down.add("reassign")
+      await minute(0)
+      down.clear()
+      ran.length = 0
+      await minute(30)
+      await minute(60)
+      expect(ran).toEqual(["1:0:reassign"])
+    })
+
+    it("does not try again what the policy no longer asks for, nor for an answered wait", async () => {
+      await seed()
+      down.add("reassign")
+      await minute(0)
+      ran.length = 0
+      await upsertByConversationKey({
+        conversationKey: KEY,
+        sessionId: "s1",
+        escalation: { steps: [{ afterOverdueMinutes: 0, actions: [{ type: "notify" }] }] },
+      })
+      await minute(5)
+      expect(ran).toEqual([])
+      await upsertByConversationKey({ conversationKey: KEY, sessionId: "s1", escalation: TWO })
+      await markResponded(KEY, NOW, "m1")
+      await minute(5)
+      expect(ran).toEqual([])
+      expect((await readForResolution(KEY))?.escalationActions).toBeUndefined()
+    })
   })
 
   it("re-reads the row between actions so a reassign is visible to the next action", async () => {
@@ -437,7 +578,7 @@ describe("sweepSlaEscalations — a wait that ends while its chain runs", () => 
     })
   }
   const nextBreach = async () => {
-    await setStatus(KEY, "open")
+    await setStatus(KEY, "open", { newMessage: true })
     await setSlaDue(KEY, { nextResponseDueAt: NOW + 1, slaInboundMessageId: "new" })
     const runAction = okAction()
     await sweepSlaEscalations({ now: () => NOW + 60_000, runAction })
@@ -452,11 +593,6 @@ describe("sweepSlaEscalations — a wait that ends while its chain runs", () => 
   const endings: Array<[string, () => Promise<unknown>]> = [
     ["a reply", () => markResponded(KEY, NOW, "old")],
     ["a resolve", () => setStatus(KEY, "resolved")],
-    ["a snooze", () => setStatus(KEY, "snoozed", { snoozeUntil: NOW + 60_000 })],
-    [
-      "a newer inbound",
-      () => setSlaDue(KEY, { nextResponseDueAt: NOW + 60_000, slaInboundMessageId: "newer" }),
-    ],
   ]
   const cases = endings.flatMap(([name, end]) =>
     // How many actions ran before it landed: after notify, reassign, or mode.
@@ -492,6 +628,59 @@ describe("sweepSlaEscalations — a wait that ends while its chain runs", () => 
     expect(await nextBreach()).toEqual([0])
   })
 
+  it("stops for a snooze, and carries on where it was once that ends", async () => {
+    await seed([
+      { afterOverdueMinutes: 0, actions: [{ type: "notify" }] },
+      { afterOverdueMinutes: 1, actions: [{ type: "notify" }] },
+    ])
+    const steps: number[] = []
+    const sweep = (then?: () => Promise<unknown>) =>
+      sweepSlaEscalations({
+        now: () => NOW,
+        runAction: async (ctx) => {
+          steps.push(ctx.stepIndex)
+          if (ctx.stepIndex === 0) await then?.()
+          return { ok: true }
+        },
+      })
+    await sweep()
+    expect(steps).toEqual([0, 1])
+    await markResponded(KEY, NOW, "old")
+    await setSlaDue(KEY, { nextResponseDueAt: NOW - 9 * 60_000, slaInboundMessageId: "old" })
+    steps.length = 0
+    await sweep(() => setStatus(KEY, "snoozed", { snoozeUntil: NOW + 60_000 }))
+    expect(steps).toEqual([0])
+    await sweep()
+    expect(steps).toEqual([0])
+    // The customer writes again: nobody answered the first message yet.
+    await setStatus(KEY, "open", { newMessage: true })
+    await setSlaDue(KEY, { nextResponseDueAt: NOW + 60_000, slaInboundMessageId: "newer" })
+    await sweep()
+    expect(steps).toEqual([0, 0, 1])
+  })
+
+  it("does not let the customer asking again put off the chain", async () => {
+    await seed([
+      { afterOverdueMinutes: 0, actions: [{ type: "notify" }] },
+      { afterOverdueMinutes: 1, actions: [{ type: "notify" }] },
+      { afterOverdueMinutes: 60, actions: [{ type: "notify" }] },
+    ])
+    const steps: number[] = []
+    const runAction = async (ctx: EscalationActionContext) => {
+      steps.push(ctx.stepIndex)
+      await setSlaDue(KEY, {
+        nextResponseDueAt: NOW + 60_000,
+        slaInboundMessageId: `again-${steps.length}`,
+      })
+      return { ok: true as const }
+    }
+    await sweepSlaEscalations({ now: () => NOW, runAction })
+    expect(steps).toEqual([0, 1])
+    // Counted from the first message.
+    await sweepSlaEscalations({ now: () => NOW + 51 * 60_000, runAction })
+    expect(steps).toEqual([0, 1, 2])
+  })
+
   it.each(EVERY_ACTION.slice(1).map((action) => [action.type, action] as const))(
     "%s re-checks the wait itself, for a reply that lands after the sweep looked",
     async (_type, action) => {
@@ -503,7 +692,13 @@ describe("sweepSlaEscalations — a wait that ends while its chain runs", () => 
           return run(ctx, next)
         },
       })
-      expect(result).toMatchObject({ escalated: 0, actions: 0, failures: 0, errors: 0 })
+      expect(result).toMatchObject({
+        escalated: 0,
+        incomplete: 0,
+        actions: 0,
+        failures: 0,
+        errors: 0,
+      })
       const row = await readForResolution(KEY)
       expect(row).toMatchObject({ mode: "auto" })
       expect(row?.assignee).toBeUndefined()
@@ -566,7 +761,7 @@ describe("sweepSlaEscalations — a wait that ends while its chain runs", () => 
     await seed([{ afterOverdueMinutes: 0, actions: EVERY_ACTION }])
     await getDb().adapterInstances.update(ADAPTER, { enabled: false })
     const result = await sweepSlaEscalations({ now: () => NOW, runAction: run })
-    expect(result).toMatchObject({ escalated: 1, actions: 4, failures: 3 })
+    expect(result).toMatchObject({ incomplete: 1, actions: 4, failures: 3 })
     expect(mockNotify).toHaveBeenCalledTimes(1)
     const row = await readForResolution(KEY)
     expect(row).toMatchObject({

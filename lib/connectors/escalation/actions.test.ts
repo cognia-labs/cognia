@@ -11,7 +11,10 @@ jest.mock("@/lib/db/conversation-overrides", () => ({
   setAssignee: jest.fn(),
   updateConversationConfigSection: jest.fn(),
 }))
-jest.mock("@/lib/db/outbound-jobs", () => ({ waitForOutboundTerminal: jest.fn() }))
+jest.mock("@/lib/db/outbound-jobs", () => ({
+  waitForOutboundTerminal: jest.fn(),
+  latestJobByIdempotencyKey: jest.fn(),
+}))
 jest.mock("@/lib/connectors/delivery-gateway", () => ({
   enqueueAuthorized: jest.fn(),
   urgentGoverned: jest.fn(),
@@ -57,6 +60,7 @@ function ctx(over: Partial<EscalationActionContext> = {}): EscalationActionConte
     row: row(),
     conversationKey: "lark:adp-1:oc_1",
     stepIndex: 1,
+    actionIndex: 0,
     overdueMinutes: 20,
     now: 1_000,
     wait: WAIT,
@@ -89,6 +93,7 @@ function deps(over: Partial<EscalationActionDeps> = {}): EscalationActionDeps {
     getBus: () => ({ getAdapter: () => ({ sendUrgent: jest.fn() }) as never }),
     urgentGoverned: jest.fn(async () => ({ ok: true })),
     isWaitOpen: jest.fn(async () => true),
+    findNotice: jest.fn(async () => undefined),
     ...over,
   }
 }
@@ -106,7 +111,7 @@ describe("runEscalationAction — notify", () => {
         body: SLA_ESCALATION_NOTICE.overdue.body(20, 1),
         channels: ["center", "toast"],
         href: "/inbox/c?key=lark%3Aadp-1%3Aoc_1",
-        dedupeKey: "sla:lark:adp-1:oc_1:1",
+        dedupeKey: "sla:lark:adp-1:oc_1:om_wait:500:1",
         groupKey: "lark:adp-1:oc_1",
         directed: true,
       }),
@@ -259,7 +264,9 @@ describe("runEscalationAction — urgent (Lark only; inert elsewhere)", () => {
           conversationRef: { platform: "lark", adapterId: "adp-1", chatId: "oc_1" },
           deliveryTarget: { kind: "chat" },
           segments: [{ type: "text", text: SLA_ESCALATION_NOTICE.urgent.text(20) }],
-          metadata: { idempotencyKey: "sla-urgent:lark:adp-1:oc_1:1" },
+          metadata: {
+            idempotencyKey: "sla-urgent:lark:adp-1:oc_1:om_wait:500:1:0:lark:adp-1:oc_1",
+          },
         }),
       }),
       { executionContext: { sessionId: "s1", automation: "service" } }
@@ -276,6 +283,59 @@ describe("runEscalationAction — urgent (Lark only; inert elsewhere)", () => {
       authorization,
       auditFields: { slaConversationKey: "lark:adp-1:oc_1", step: 1 },
     })
+  })
+
+  it("names every wait, step, action and target apart", async () => {
+    const d = deps()
+    const action = { ...urgent, targetConversationKey: undefined }
+    await runEscalationAction(ctx(), action, d)
+    await runEscalationAction(
+      ctx({ wait: { ...WAIT, slaInboundMessageId: "om_next", nextResponseDueAt: 900 } }),
+      action,
+      d
+    )
+    await runEscalationAction(ctx({ stepIndex: 2 }), action, d)
+    await runEscalationAction(ctx({ actionIndex: 1 }), action, d)
+    await runEscalationAction(ctx(), { ...urgent, targetConversationKey: "lark:adp-1:oc_ops" }, d)
+    const keys = jest
+      .mocked(d.enqueueAuthorized!)
+      .mock.calls.map(([input]) => input.request.metadata.idempotencyKey)
+    expect(new Set(keys).size).toBe(5)
+  })
+
+  it.each([
+    ["has gone out since", { status: "sent", platformMessageId: "om_first" }, { ok: true }],
+    [
+      "is still on its way",
+      { status: "pending" },
+      { ok: false, reason: "notice_not_delivered", message: "pending" },
+    ],
+  ])("goes on with an earlier try's notice that %s", async (_name, terminal, outcome) => {
+    const d = deps({
+      findNotice: jest.fn(async () => ({ id: "job-first" }) as never),
+      waitForOutboundTerminal: jest.fn(async () => terminal) as never,
+    })
+    expect(await runEscalationAction(ctx(), urgent, d)).toEqual(outcome)
+    expect(d.waitForOutboundTerminal).toHaveBeenCalledWith("job-first", 0)
+    expect(d.enqueueAuthorized).not.toHaveBeenCalled()
+    if (outcome.ok)
+      expect(d.urgentGoverned).toHaveBeenCalledWith(
+        expect.objectContaining({ messageId: "om_first" })
+      )
+    else expect(d.urgentGoverned).not.toHaveBeenCalled()
+  })
+
+  it("sends a new notice when the earlier one failed for good", async () => {
+    const d = deps({
+      findNotice: jest.fn(async () => ({ id: "job-first" }) as never),
+      waitForOutboundTerminal: jest.fn(async (id: string) =>
+        id === "job-first"
+          ? { status: "deadlettered" }
+          : { status: "sent", platformMessageId: "om_1" }
+      ) as never,
+    })
+    expect(await runEscalationAction(ctx(), urgent, d)).toEqual({ ok: true })
+    expect(d.enqueueAuthorized).toHaveBeenCalledTimes(1)
   })
 
   it("authorizes both sends with the configured step as the policy's list (ADR-0239)", () => {

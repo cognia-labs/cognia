@@ -26,6 +26,7 @@ import {
   recordOutboundDeliveryStatus,
   markDeadlettered,
   retryOutboundJob,
+  latestJobByIdempotencyKey,
   waitForOutboundTerminal,
   unclaimSending,
   recoverStaleSendingJobs,
@@ -1886,6 +1887,16 @@ describe("outbound-jobs", () => {
   })
 
   // F1 — truthful feedback across failover / load-balance reroute.
+  it("finds the latest job queued under a key", async () => {
+    const request = makeRequest()
+    const key = request.metadata.idempotencyKey
+    expect(await latestJobByIdempotencyKey(key)).toBeUndefined()
+    const input = { adapterId: "adp_1", conversationKey: "c1", request }
+    await enqueue(input)
+    const second = await enqueue(input)
+    expect((await latestJobByIdempotencyKey(key))?.id).toBe(second.id)
+  })
+
   describe("waitForOutboundTerminal — reroute following", () => {
     it("resolves immediately for an already-sent job", async () => {
       const job = await enqueue({

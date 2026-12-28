@@ -9,6 +9,7 @@ import {
   ESCALATION_ACTION_TYPES,
   MAX_ESCALATION_STEPS,
   type EscalationAction,
+  type EscalationActionResult,
   type EscalationPolicy,
   type EscalationStep,
 } from "@cognia/plugin-contract/types/connectors/escalation"
@@ -43,6 +44,48 @@ export function dueSteps(
     else break
   }
   return due
+}
+
+/** How often an action is tried before it stays undone. */
+export const MAX_ESCALATION_ACTION_ATTEMPTS = 8
+
+/** Reasons another try cannot change: the platform, the policy, or a person's decision stands. */
+const FINAL_FAILURES: ReadonlySet<string> = new Set([
+  "unsupported_platform",
+  "urgent_users_missing",
+  "target_adapter_mismatch",
+  "action_type_unknown",
+  "adapter_disabled",
+  "notice_held",
+])
+
+/**
+ * What a chain left undone. A later step takes over an action of the same type
+ * once it fires: reassigning to the first person after the second was given the
+ * conversation would undo it.
+ */
+export function unfinishedActions(
+  results: readonly EscalationActionResult[] | undefined
+): EscalationActionResult[] {
+  return (results ?? []).filter(
+    (result) =>
+      result.failure !== undefined &&
+      !results!.some((later) => later.step > result.step && later.type === result.type)
+  )
+}
+
+/** Whether an undone action is tried again on its own. */
+export function willRetry(result: EscalationActionResult): boolean {
+  return (
+    result.failure !== undefined &&
+    !FINAL_FAILURES.has(result.failure) &&
+    result.attempts < MAX_ESCALATION_ACTION_ATTEMPTS
+  )
+}
+
+/** Whether that is due: after a minute, then two, four, and so on. */
+export function retryIsDue(result: EscalationActionResult, now: number): boolean {
+  return willRetry(result) && now - result.at >= 60_000 * 2 ** (result.attempts - 1)
 }
 
 /** Minutes past the deadline (>= 0), or a negative number when not yet due. */

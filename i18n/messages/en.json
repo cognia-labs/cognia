@@ -28710,12 +28710,37 @@
       "toggleAdapter": "Toggle recent conversations for {name}"
     },
     "sla": {
+      "actionDone": "L{level} · {action}: done",
+      "actionFailed": "L{level} · {action}: not done. {reason}",
+      "actions": {
+        "notify": "Notify staff",
+        "reassign": "Hand over",
+        "switchMode": "Change reply mode",
+        "urgent": "Urgent push"
+      },
       "dueAria": "SLA: reply due in {time}",
       "dueIn": "Due in {time}",
       "escalated": " · L{level}",
       "escalatedAria": "escalation level {level}",
+      "failures": {
+        "adapterDisabled": "The bot is switched off.",
+        "adapterOffline": "The bot is offline.",
+        "nobodyNamed": "The policy names nobody to push to.",
+        "notSaved": "The change could not be saved.",
+        "noticeHeld": "The notice is waiting for approval.",
+        "noticeNotDelivered": "The notice has not been delivered yet.",
+        "noticeNotQueued": "The notice could not be queued.",
+        "notifyFailed": "The notification could not be created.",
+        "other": "Reason: {code}",
+        "targetOtherBot": "The target chat belongs to another bot.",
+        "targetUnknown": "The target chat has no conversation here yet.",
+        "unsupportedPlatform": "This platform has no urgent push."
+      },
       "overdue": "Overdue",
-      "overdueAria": "SLA breached — reply overdue"
+      "overdueAria": "SLA breached — reply overdue",
+      "retrying": "What is not done is tried again automatically.",
+      "unfinished": " · {count} not done",
+      "unfinishedAria": "{count, plural, one {# escalation action not done} other {# escalation actions not done}}"
     },
     "state": {
       "empty": {

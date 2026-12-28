@@ -44,7 +44,7 @@ function fakeScheduler() {
   }
 }
 
-const EMPTY = { scanned: 0, escalated: 0, actions: 0, failures: 0, errors: 0 }
+const EMPTY = { scanned: 0, escalated: 0, incomplete: 0, actions: 0, failures: 0, errors: 0 }
 
 beforeEach(() => mockInfo.mockReset())
 

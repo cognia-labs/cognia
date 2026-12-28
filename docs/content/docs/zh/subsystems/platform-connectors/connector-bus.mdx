@@ -155,6 +155,12 @@ flowchart TD
 
 扇出对**每个**非 drop、非拦截的决策都会运行 —— 甚至 `draft-prepare` 也会，因为工作流完全可能合理地响应一条草稿模式的消息。它在 `decision === "drop"` 时被抑制（没有 StoredMessage 可供处理），在被拦截事件上也被抑制（以免间接绕过限速门）。trigger-bridge 一侧见[可视化工作流](../visual-workflows)。
 
+## 响应时限（SLA）
+
+会话或机器人设置了响应时限后，`setSlaDue`（`lib/db/conversation-overrides.ts`）会为每条需要回复的消息计时。截止时间取**最早一条未回复的消息**：客户继续追问只会加入等待，不会推迟截止时间。一次回复会结清它所回复的消息以及更早的消息，截止时间随后移到下一条。迟到的送达回执不会结清更新的消息。把会话标为已解决会结束等待，重新打开会话的那条消息另起一次计时；稍后处理只是推迟。
+
+超时后，`sweepSlaEscalations`（`lib/connectors/escalation/sweep.ts`）按策略逐级执行，并保存每个动作的结果（`escalationActions`）。没办成的动作会单独重试，间隔依次为 1、2、4 分钟并继续翻倍，最多八次；已完成的不会重复，后一级的同类动作会取代前一级的。SLA 徽标会显示有几项没办成以及原因。加急提醒每次等待、每一级只有一条通知，重试时沿用已经排队的那条。
+
 ## 运行时：routeHandler
 
 `installRuntime(bus, opts)`（`lib/connectors/runtime.ts:288`）安装 `bus.routeHandler`。该处理器在 `drop` 时短路（`lib/connectors/runtime.ts:297`），在 edit/delete/system 时防御性返回（`lib/connectors/runtime.ts:306`），随后查找或创建会话（`findSessionByConversationKey` `lib/connectors/runtime.ts:105`，被 scheduled-outbound 复用），插入入站 `StoredMessage`（`insertInboundMessage` `lib/connectors/runtime.ts:200`，它通过 `projectInboundToA2UI` 反向投影原生富内容），并基于决策做 switch（`lib/connectors/runtime.ts:323`）。

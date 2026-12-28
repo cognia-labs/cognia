@@ -5,8 +5,13 @@
  * Keyed by `conversationKey` (unique constraint `&conversationKey`).
  */
 
-import type { ConversationOverrideRow, GroupAutoSpeakPolicy } from "./connector-types"
+import type {
+  ConversationOverrideRow,
+  UnansweredMessage,
+  GroupAutoSpeakPolicy,
+} from "./connector-types"
 import type { AssignmentEventKind } from "./crm-types"
+import type { EscalationActionResult } from "@cognia/plugin-contract/types/connectors/escalation"
 import type { ConnectorMode } from "@cognia/plugin-contract/types/connectors/policy"
 import { parseConversationKey } from "@cognia/plugin-contract/types/connectors/event"
 import { getDb } from "./schema"
@@ -50,9 +55,10 @@ export function isOverdue(
 }
 
 /**
- * One overdue wait as its row stores it. A reply clears the deadline, a newer
- * inbound replaces it, and resolving restarts the chain (`escalatedStep`) under
- * the same deadline, so all three have to match for the wait to be the same.
+ * One overdue wait as its row stores it. A reply ends it or passes it on to
+ * the next unanswered message, and resolving restarts the chain
+ * (`escalatedStep`) under the same deadline, so all three have to match for the
+ * wait to be the same. Another message from the customer leaves it as it is.
  */
 export type SlaWait = Pick<
   ConversationOverrideRow,
@@ -63,6 +69,32 @@ export function slaWaitOf(row: SlaWait): SlaWait {
   const { nextResponseDueAt, slaInboundMessageId, escalatedStep } = row
   return { nextResponseDueAt, slaInboundMessageId, escalatedStep }
 }
+
+/** Every message of the conversation still waiting for an answer, oldest first. */
+export function unansweredMessages(row: ConversationOverrideRow | undefined): UnansweredMessage[] {
+  if (row?.nextResponseDueAt === undefined) return []
+  return [
+    { messageId: row.slaInboundMessageId, dueAt: row.nextResponseDueAt },
+    ...(row.slaFollowUps ?? []),
+  ]
+}
+
+/** How the row stores {@link unansweredMessages}: the earliest one sets the deadline. */
+function waitFields(messages: UnansweredMessage[]): Partial<ConversationOverrideRow> {
+  const [first, ...later] = messages
+  return {
+    nextResponseDueAt: first?.dueAt,
+    slaInboundMessageId: first?.messageId,
+    slaFollowUps: later.length > 0 ? later : undefined,
+  }
+}
+
+/** An escalation chain that has yet to fire its first step. */
+const NOT_ESCALATED = {
+  escalatedStep: undefined,
+  escalatedAt: undefined,
+  escalationActions: undefined,
+} satisfies Partial<ConversationOverrideRow>
 
 /** Whether `row` still waits for the reply `wait` was read from, and may be escalated for it. */
 export function isSlaWaitOpen(
@@ -468,6 +500,8 @@ export interface SetStatusOptions {
    * `statusOperationId`; omitted, the row's previous operation id is cleared.
    */
   operationId?: string
+  /** A message from the platform reopens the conversation, not a person. */
+  newMessage?: true
   /**
    * Operation fence (F10 Undo): reject unless the row's latest status change
    * is still this operation. Catches a newer change back to the same status
@@ -539,7 +573,12 @@ export async function setStatus(
           statusOperationId: opts.operationId,
           // Resolving closes the SLA breach window: the escalation chain restarts
           // from step 0 if the conversation later reopens and goes overdue again.
-          ...(status === "resolved" ? { escalatedStep: undefined, escalatedAt: undefined } : {}),
+          ...(status === "resolved" ? NOT_ESCALATED : {}),
+          // Whoever resolved it left nothing to answer. The message that
+          // reopens it starts its own wait; reopening by hand resumes the old one.
+          ...(opts.newMessage && fromStatus === "resolved"
+            ? { ...waitFields([]), ...NOT_ESCALATED }
+            : {}),
           updatedAt: Date.now(),
         })
       }
@@ -995,7 +1034,15 @@ export async function removeLabel(
   if (removed) invalidate(conversationKey)
 }
 
-/** Set SLA due timestamps (no trail entry — SLA is derived, not an action). */
+/** Beyond this the ones in between are dropped; the first and the latest decide everything. */
+const MAX_SLA_FOLLOW_UPS = 100
+
+/**
+ * Time a message that needs an answer (no trail entry — SLA is derived, not an
+ * action). The deadline is that of the earliest unanswered message: while one
+ * waits, a further message joins it and neither moves the deadline nor restarts
+ * its escalation.
+ */
 export async function setSlaDue(
   conversationKey: string,
   due: { firstResponseDueAt?: number; nextResponseDueAt?: number; slaInboundMessageId?: string },
@@ -1009,13 +1056,12 @@ export async function setSlaDue(
     const patch: Partial<ConversationOverrideRow> = { updatedAt: Date.now() }
     if (due.firstResponseDueAt !== undefined) patch.firstResponseDueAt = due.firstResponseDueAt
     if (due.nextResponseDueAt !== undefined) {
-      patch.nextResponseDueAt = due.nextResponseDueAt
-      patch.slaInboundMessageId = due.slaInboundMessageId
-      // A new deadline is a new wait: its escalation starts at step 0, also when
-      // the last one was snoozed instead of answered.
-      if (due.nextResponseDueAt !== row.nextResponseDueAt) {
-        patch.escalatedStep = undefined
-        patch.escalatedAt = undefined
+      const next = { messageId: due.slaInboundMessageId, dueAt: due.nextResponseDueAt }
+      const waiting = unansweredMessages(row)
+      if (waiting.length === 0) Object.assign(patch, waitFields([next]), NOT_ESCALATED)
+      else if (!waiting.some((message) => message.messageId === next.messageId)) {
+        if (waiting.length > MAX_SLA_FOLLOW_UPS) waiting.pop()
+        Object.assign(patch, waitFields([...waiting, next]))
       }
     }
     await db.conversationOverrides.update(row.id, patch)
@@ -1024,23 +1070,31 @@ export async function setSlaDue(
 }
 
 /**
- * Record that the escalation sweep ran `step` of `wait`. Writes nothing and
- * returns false when the wait is no longer the open one, so a chain overtaken
- * by a reply cannot use up a step of the next breach.
+ * Record what the escalation sweep did for `wait`: a step it fired, or another
+ * try of actions that had failed. Writes nothing and returns false when the
+ * wait is no longer the open one, so a chain overtaken by a reply cannot use up
+ * a step of the next breach.
  */
-export async function recordEscalatedStep(
+export async function recordEscalation(
   conversationKey: string,
   wait: SlaWait,
-  step: number,
+  outcome: { step?: number; actions: EscalationActionResult[] },
   now: number = Date.now()
 ): Promise<boolean> {
   const db = getDb()
   const recorded = await db.transaction("rw", db.conversationOverrides, async () => {
     const row = await readForResolution(conversationKey)
     if (!isSlaWaitOpen(row, wait)) return false
+    const isSame = (a: EscalationActionResult, b: EscalationActionResult) =>
+      a.step === b.step && a.index === b.index
     await db.conversationOverrides.update(row.id, {
-      escalatedStep: step,
-      escalatedAt: now,
+      ...(outcome.step !== undefined ? { escalatedStep: outcome.step, escalatedAt: now } : {}),
+      escalationActions: [
+        ...(row.escalationActions ?? []).filter(
+          (earlier) => !outcome.actions.some((action) => isSame(action, earlier))
+        ),
+        ...outcome.actions,
+      ].sort((a, b) => a.step - b.step || a.index - b.index),
       updatedAt: now,
     })
     return true
@@ -1050,8 +1104,9 @@ export async function recordEscalatedStep(
 }
 
 /**
- * Clear the next-response SLA timer when an outbound reply is sent, stamping
- * `firstRespondedAt` once. No-op when the conversation has no override row.
+ * Settle the message an outbound reply answers, and the ones before it, stamping
+ * `firstRespondedAt` once. A later message keeps waiting, on its own deadline
+ * and with its own escalation. No-op when that message is not waiting.
  */
 export async function markResponded(
   conversationKey: string,
@@ -1063,14 +1118,12 @@ export async function markResponded(
   const db = getDb()
   const cleared = await db.transaction("rw", db.conversationOverrides, async () => {
     const row = await readForResolution(conversationKey)
-    if (!row || row.slaInboundMessageId !== inboundMessageId) return false
+    const waiting = unansweredMessages(row)
+    const answered = waiting.findIndex((message) => message.messageId === inboundMessageId)
+    if (!row || answered < 0) return false
     const patch: Partial<ConversationOverrideRow> = {
-      nextResponseDueAt: undefined,
-      slaInboundMessageId: undefined,
-      // A reply ends the overdue window — reset the escalation chain so the
-      // next breach starts again at step 0.
-      escalatedStep: undefined,
-      escalatedAt: undefined,
+      ...waitFields(waiting.slice(answered + 1)),
+      ...NOT_ESCALATED,
       updatedAt: now,
     }
     if (row.firstRespondedAt === undefined) patch.firstRespondedAt = respondedAt

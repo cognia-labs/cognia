@@ -37,7 +37,7 @@ import {
   updateDraftPostApprovalState,
 } from "@/lib/db/connector-drafts"
 import type { ConnectorDraftRow, OutboundJobRow } from "@/lib/db/connector-types"
-import { readForResolution } from "@/lib/db/conversation-overrides"
+import { readForResolution, unansweredMessages } from "@/lib/db/conversation-overrides"
 import { getDb } from "@/lib/db/schema"
 import { publishSyncInvalidate } from "@/lib/sync/host-invalidate"
 import type { ConversationReference } from "@cognia/plugin-contract/types/connectors/event"
@@ -198,7 +198,8 @@ async function persistManualReplyLocally(
   const messageId =
     input.replyTo?.messageId ??
     input.messageMetadata?.replyTo?.platformMessageId ??
-    (await readForResolution(input.conversationKey))?.slaInboundMessageId
+    // Whoever writes back has read everything that waits.
+    unansweredMessages(await readForResolution(input.conversationKey)).at(-1)?.messageId
   try {
     const job = await enqueueGoverned(
       {

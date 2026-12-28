@@ -164,8 +164,11 @@ export type AuditKind =
   | "override.config_changed"
   // SLA escalation (IM delegation slice 1B). `sla.escalated` — one escalation
   // step fired for an overdue conversation; carries `fields.step` (0-based),
-  // `fields.overdueMinutes`, `fields.actions` (the action types that ran) and
-  // `fields.policySource` ("override" | "adapter-default").
+  // `fields.overdueMinutes`, `fields.actions` (the action types that were done),
+  // `fields.failed` (those that were not, with the reason) and
+  // `fields.policySource` ("override" | "adapter-default"). Not written for a
+  // step of which nothing was done; written again, with `fields.attempts`, when
+  // a failed action succeeds later.
   // `sla.escalation_action_failed` — one action inside a step could not run;
   // carries `fields.step`, `fields.action`, and `reason`
   // (`unsupported_platform` for `urgent` outside Lark, `adapter_offline`,

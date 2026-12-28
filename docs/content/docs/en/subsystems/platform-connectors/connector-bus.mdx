@@ -155,6 +155,12 @@ Every message observers are owed is recorded with its inbound job (`automationFa
 
 Fan-out runs for **every** non-dropped, non-blocked decision — even `draft-prepare` — because a workflow may legitimately react to a draft-mode message. It is suppressed for `decision === "drop"` (no StoredMessage to act on) and for blocked events (so it can't bypass the rate-limit gate indirectly). See [visual workflows](../visual-workflows) for the trigger-bridge side.
 
+## Response SLA
+
+With a response target set on the conversation or the bot, `setSlaDue` (`lib/db/conversation-overrides.ts`) times each message that needs an answer. The deadline is that of the **earliest unanswered message**: a customer who asks again joins the wait and does not move it. A reply settles the message it answers and those before it, and the deadline passes to the next one. A delivery receipt that arrives late settles nothing newer. Resolving the conversation ends the wait, and the message that reopens it starts another. A snooze only puts it off.
+
+Once the deadline passes, `sweepSlaEscalations` (`lib/connectors/escalation/sweep.ts`) fires the policy's steps and stores what every action came to (`escalationActions`). An action that could not be done is tried again on its own, after 1, 2, 4 and more minutes, up to eight times. The ones that were done are not repeated, and a later step takes over an earlier action of the same type. The SLA badge counts what is not done and gives the reason. An urgent push has one notice per wait and step, and a second try goes on with the notice it already queued.
+
 ## Runtime: routeHandler
 
 `installRuntime(bus, opts)` (`lib/connectors/runtime.ts:288`) installs `bus.routeHandler`. The handler short-circuits on `drop` (`lib/connectors/runtime.ts:297`) and defensively returns on edit/delete/system (`lib/connectors/runtime.ts:306`), then finds-or-creates the session (`findSessionByConversationKey` `lib/connectors/runtime.ts:105`, reused by scheduled-outbound), inserts the inbound `StoredMessage` (`insertInboundMessage` `lib/connectors/runtime.ts:200`, which reverse-projects native rich content via `projectInboundToA2UI`), and switches on the decision (`lib/connectors/runtime.ts:323`).

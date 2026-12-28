@@ -3,6 +3,8 @@
  */
 
 import { render, screen } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
+import { TooltipProvider } from "@/components/ui/tooltip"
 import { SlaBadge } from "./sla-badge"
 
 const HOUR = 60 * 60 * 1000
@@ -38,6 +40,68 @@ describe("SlaBadge", () => {
     expect(badge).toHaveTextContent(/Overdue/i)
     expect(screen.getByTestId("sla-badge-escalation")).toHaveTextContent("· L2")
     expect(badge.getAttribute("aria-label")).toMatch(/escalation level 2/)
+  })
+
+  describe("what an escalation came to", () => {
+    const action = (over: object) => ({
+      step: 0,
+      index: 0,
+      type: "notify" as const,
+      attempts: 1,
+      at: 1,
+      ...over,
+    })
+    const show = (escalationActions: ReturnType<typeof action>[], escalatedStep = 0) =>
+      render(
+        <SlaBadge
+          status="open"
+          nextResponseDueAt={Date.now() - HOUR}
+          escalatedStep={escalatedStep}
+          escalationActions={escalationActions}
+        />,
+        { wrapper: TooltipProvider }
+      )
+
+    it("keeps to the level when everything was done", async () => {
+      show([action({})])
+      expect(screen.getByTestId("sla-badge-escalation")).toHaveTextContent(/^· L1$/)
+      await userEvent.hover(screen.getByTestId("sla-badge"))
+      expect(await screen.findByRole("tooltip")).toHaveTextContent("L1 · Notify staff: done")
+      expect(screen.getByRole("tooltip")).not.toHaveTextContent(/tried again/)
+    })
+
+    it("counts and names what was not", async () => {
+      show([
+        action({}),
+        action({ index: 1, type: "reassign", failure: "reassign_failed" }),
+        action({ index: 2, type: "urgent", failure: "platform_error" }),
+      ])
+      const badge = screen.getByTestId("sla-badge")
+      expect(screen.getByTestId("sla-badge-escalation")).toHaveTextContent("· L1 · 2 not done")
+      expect(badge.getAttribute("aria-label")).toMatch(/2 escalation actions not done/)
+      await userEvent.hover(badge)
+      const tooltip = await screen.findByRole("tooltip")
+      expect(tooltip).toHaveTextContent("L1 · Hand over: not done. The change could not be saved.")
+      expect(tooltip).toHaveTextContent("L1 · Urgent push: not done. Reason: platform_error")
+      expect(tooltip).toHaveTextContent(/tried again automatically/)
+    })
+
+    it("promises no other try for what cannot work, and drops what a later level took over", async () => {
+      show(
+        [
+          action({ type: "reassign", failure: "reassign_failed" }),
+          action({ index: 1, type: "urgent", failure: "unsupported_platform" }),
+          action({ step: 1, type: "reassign" }),
+        ],
+        1
+      )
+      expect(screen.getByTestId("sla-badge-escalation")).toHaveTextContent("· L2 · 1 not done")
+      await userEvent.hover(screen.getByTestId("sla-badge"))
+      const tooltip = await screen.findByRole("tooltip")
+      expect(tooltip).toHaveTextContent("L2 · Hand over: done")
+      expect(tooltip).not.toHaveTextContent("L1 · Hand over")
+      expect(tooltip).not.toHaveTextContent(/tried again/)
+    })
   })
 
   it("omits the escalation suffix when no step has fired or the value is invalid", () => {

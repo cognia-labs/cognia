@@ -53,6 +53,7 @@ import {
 import type { AdapterInstanceRow, DispatchRule } from "@/lib/db/connector-types"
 import { isReadBackMessage } from "@/lib/db/inbound-stored-parts"
 import { configureHostEvents } from "./inbox-relay/host-events"
+import type { ActiveConnectorRun } from "./live-steer"
 import {
   installRuntime,
   inboundEventToSendContent,
@@ -747,6 +748,25 @@ describe("installRuntime — ai-run (happy path)", () => {
       }
     }
   )
+
+  it("answers the messages it took in while it ran, not only the one it began with", async () => {
+    const event = makeEvent({ messageId: "asked-first" })
+    const activate = jest.fn((_run: ActiveConnectorRun) => () => undefined)
+    installRuntime(getBus(), {
+      liveSteerCoordinator: {
+        activate,
+        handle: async () => ({ activeRun: true, accepted: true }),
+      },
+      runAndCapture: async () => {
+        activate.mock.calls[0]![0].onSteered!({ ...event, messageId: "asked-again" })
+        return { text: "both answered", messageId: "reply" }
+      },
+    })
+    await callHandler(event, "ai-run")
+    expect((await getDb().outboundQueue.toArray()).map((job) => job.slaReply)).toEqual([
+      { conversationKey: event.conversationKey, messageId: "asked-again" },
+    ])
+  })
 
   it("admits a turn despite unmatched or unrelated pending context mutations", async () => {
     const unrelated = makeEvent({

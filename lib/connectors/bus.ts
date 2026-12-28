@@ -1723,9 +1723,10 @@ export class ConnectorBus {
     // routing for every adapter is unchanged. Best-effort — a lifecycle write
     // failure must never break the inbound pipeline.
     if (override && (override.status === "resolved" || override.status === "snoozed")) {
-      await setStatus(event.conversationKey, "open", { sessionId: override.sessionId }).catch(
-        () => undefined
-      )
+      await setStatus(event.conversationKey, "open", {
+        sessionId: override.sessionId,
+        newMessage: true,
+      }).catch(() => undefined)
     }
 
     // ── Steps 3.6 / 3.7 / 4: SLA deadline, identity directory, character ──────
@@ -1747,12 +1748,9 @@ export class ConnectorBus {
     // first-ever inbound has none yet, so the runtime re-stamps right after
     // `createPlatformSession` via `stampSlaDeadline` (idempotent).
     const slaMinutes = override?.slaResponseMinutes ?? adapterRow.defaultSlaResponseMinutes
-    // Taking a message up again is no new wait for its sender.
-    const alreadyTimed =
-      kept !== undefined ||
-      (recoveredJob !== undefined && override?.nextResponseDueAt !== undefined)
     const [, , character] = await Promise.all([
-      slaMinutes && slaMinutes > 0 && !alreadyTimed
+      // Taking a message up again is no new wait for its sender.
+      slaMinutes && slaMinutes > 0 && kept === undefined
         ? (async () => {
             const sessionId =
               override?.sessionId ?? (await findSessionByConversationKey(event.conversationKey))?.id

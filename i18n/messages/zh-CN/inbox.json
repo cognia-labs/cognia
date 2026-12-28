@@ -1115,12 +1115,37 @@
     }
   },
   "sla": {
+    "actionDone": "L{level} · {action}：已完成",
+    "actionFailed": "L{level} · {action}：未办成。{reason}",
+    "actions": {
+      "notify": "通知成员",
+      "reassign": "转派",
+      "switchMode": "切换回复模式",
+      "urgent": "加急提醒"
+    },
     "dueAria": "服务时限：需在 {time} 内回复",
     "dueIn": "{time} 内回复",
     "escalated": " · L{level}",
     "escalatedAria": "升级等级 {level}",
+    "failures": {
+      "notifyFailed": "通知未能创建。",
+      "notSaved": "更改未能保存。",
+      "adapterOffline": "机器人不在线。",
+      "adapterDisabled": "机器人已停用。",
+      "unsupportedPlatform": "该平台不支持加急。",
+      "nobodyNamed": "策略里没有指定加急对象。",
+      "targetUnknown": "目标群在这里还没有对应的会话。",
+      "targetOtherBot": "目标群属于另一个机器人。",
+      "noticeHeld": "提醒消息正在等待审批。",
+      "noticeNotQueued": "提醒消息未能进入发送队列。",
+      "noticeNotDelivered": "提醒消息尚未送达。",
+      "other": "原因：{code}"
+    },
     "overdue": "已超时",
-    "overdueAria": "已违反服务时限——回复超时"
+    "overdueAria": "已违反服务时限——回复超时",
+    "retrying": "未办成的动作会自动重试。",
+    "unfinished": " · {count} 项未办成",
+    "unfinishedAria": "{count} 项升级动作未办成"
   },
   "state": {
     "empty": {

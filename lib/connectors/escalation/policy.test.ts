@@ -1,12 +1,19 @@
-import type { EscalationPolicy } from "@cognia/plugin-contract/types/connectors/escalation"
+import type {
+  EscalationActionResult,
+  EscalationPolicy,
+} from "@cognia/plugin-contract/types/connectors/escalation"
 import {
   addedUrgentReach,
   assertNoAddedUrgentReach,
   dueSteps,
   EscalationReachError,
+  MAX_ESCALATION_ACTION_ATTEMPTS,
   overdueMinutesAt,
   resolveEscalationPolicy,
+  retryIsDue,
+  unfinishedActions,
   validateEscalationPolicy,
+  willRetry,
 } from "./policy"
 
 const POLICY: EscalationPolicy = {
@@ -210,5 +217,39 @@ describe("addedUrgentReach (ADR-0239)", () => {
       added: { userIds: ["ou_b"], conversationKeys: ["lark:b:oc_ops"] },
       message: expect.stringContaining("1 new user id(s), 1 new target conversation(s)"),
     })
+  })
+})
+
+describe("actions left undone", () => {
+  const result = (over: Partial<EscalationActionResult> = {}): EscalationActionResult => ({
+    step: 0,
+    index: 0,
+    type: "reassign",
+    attempts: 1,
+    at: 1_000,
+    failure: "reassign_failed",
+    ...over,
+  })
+
+  it("leaves out what is done and what a later step of the same kind took over", () => {
+    const urgent = result({ index: 1, type: "urgent", failure: "adapter_offline" })
+    const later = result({ step: 1, failure: undefined })
+    expect(unfinishedActions(undefined)).toEqual([])
+    expect(unfinishedActions([result(), urgent])).toEqual([result(), urgent])
+    expect(unfinishedActions([result(), urgent, later])).toEqual([urgent])
+  })
+
+  it("waits twice as long after every try, and gives up in the end", () => {
+    expect(retryIsDue(result(), 60_999)).toBe(false)
+    expect(retryIsDue(result(), 61_000)).toBe(true)
+    expect(retryIsDue(result({ attempts: 3 }), 240_999)).toBe(false)
+    expect(retryIsDue(result({ attempts: 3 }), 241_000)).toBe(true)
+    expect(willRetry(result({ attempts: MAX_ESCALATION_ACTION_ATTEMPTS }))).toBe(false)
+  })
+
+  it("does not repeat what another try cannot change", () => {
+    expect(willRetry(result({ failure: undefined }))).toBe(false)
+    for (const failure of ["unsupported_platform", "notice_held", "adapter_disabled"])
+      expect(willRetry(result({ failure }))).toBe(false)
   })
 })

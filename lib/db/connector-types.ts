@@ -38,7 +38,10 @@ import type {
   PlatformIdentity,
 } from "@cognia/plugin-contract/types/connectors/event"
 import type { AuditEntry } from "@cognia/plugin-contract/types/connectors/audit"
-import type { EscalationPolicy } from "@cognia/plugin-contract/types/connectors/escalation"
+import type {
+  EscalationActionResult,
+  EscalationPolicy,
+} from "@cognia/plugin-contract/types/connectors/escalation"
 import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
 import type { ConnectorCallbackBindingRow } from "@cognia/plugin-contract/types/connectors/interaction"
 export type {
@@ -274,6 +277,12 @@ export interface GroupAutoSpeakPolicy {
    * Fails closed (abstains) when no judge is installed, returns false, or throws.
    */
   selectiveAbstention?: boolean
+}
+
+/** A message waiting for its answer, and when that is due (epoch ms). */
+export interface UnansweredMessage {
+  messageId?: string
+  dueAt: number
 }
 
 /**
@@ -636,9 +645,16 @@ export interface ConversationOverrideRow {
   labelIds?: string[]
   /** First-response SLA due time (epoch ms); set on first inbound, cleared on first outbound. */
   firstResponseDueAt?: number
-  /** Next-response SLA due time (epoch ms); recomputed on inbound, cleared on outbound. */
+  /**
+   * Next-response SLA due time (epoch ms) of the earliest message nobody has
+   * answered. Asking again does not move it; answering moves it to the next
+   * message still waiting.
+   */
   nextResponseDueAt?: number
+  /** The platform's id of that message. */
   slaInboundMessageId?: string
+  /** Later messages still waiting for an answer, oldest first. Non-indexed. */
+  slaFollowUps?: UnansweredMessage[]
   /** Epoch ms of the first outbound reply (SLA first-response measurement). */
   firstRespondedAt?: number
   /**
@@ -663,6 +679,8 @@ export interface ConversationOverrideRow {
   escalatedStep?: number
   /** Epoch ms at which `escalatedStep` fired. */
   escalatedAt?: number
+  /** What the fired steps' actions came to. Cleared with `escalatedStep`. */
+  escalationActions?: EscalationActionResult[]
   /**
    * Assignment ↔ routing sync marker (slice 1A). Set to `"assignment"` by
    * `setAssignee` when a character / team assignment wrote `characterId` /

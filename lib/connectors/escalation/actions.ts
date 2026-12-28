@@ -4,7 +4,7 @@
  * returns an outcome instead of throwing so the sweep can audit
  * `sla.escalation_action_failed` and keep walking the chain.
  *
- *   - notify     → Notification Center + toast, dedupe `sla:<key>:<step>`.
+ *   - notify     → Notification Center + toast, one entry per wait and step.
  *   - reassign   → `setAssignee(..., { via: "sla-escalation" })` — routing
  *                  follows the assignment (slice 1A) — then the assignment
  *                  notification.
@@ -14,7 +14,9 @@
  *                  is enqueued through the governed gateway (source "manual",
  *                  planned by the outbound policy), awaited to a terminal
  *                  status, then the platform message id is escalated through
- *                  the gateway's `urgent`. Any other platform → outcome
+ *                  the gateway's `urgent`. Another try of the same action goes
+ *                  on with the notice it already queued; the next wait has its
+ *                  own. Any other platform → outcome
  *                  `unsupported_platform` (INTENTIONALLY INERT — see the type
  *                  doc in `types/connectors/escalation.ts`; the editor renders
  *                  the action disabled and its test pins that).
@@ -55,7 +57,10 @@ import {
   type ConversationAssignee,
   type SlaWait,
 } from "@/lib/db/conversation-overrides"
-import { waitForOutboundTerminal as waitForOutboundTerminalDb } from "@/lib/db/outbound-jobs"
+import {
+  latestJobByIdempotencyKey,
+  waitForOutboundTerminal as waitForOutboundTerminalDb,
+} from "@/lib/db/outbound-jobs"
 import {
   enqueueAuthorized as enqueueAuthorizedGateway,
   urgentGoverned as urgentGovernedGateway,
@@ -95,8 +100,9 @@ export interface EscalationActionContext {
   adapter: AdapterInstanceRow
   row: ConversationOverrideRow
   conversationKey: string
-  /** 0-based index of the step being executed. */
+  /** 0-based index of the step being executed, and of the action within it. */
   stepIndex: number
+  actionIndex: number
   /** Whole minutes past the deadline at execution time. */
   overdueMinutes: number
   now: number
@@ -116,6 +122,7 @@ export interface EscalationActionDeps {
   updateConversationConfigSection?: typeof updateConfigSectionDb
   enqueueAuthorized?: typeof enqueueAuthorizedGateway
   waitForOutboundTerminal?: typeof waitForOutboundTerminalDb
+  findNotice?: typeof latestJobByIdempotencyKey
   findSessionByConversationKey?: typeof findSessionDb
   urgentGoverned?: typeof urgentGovernedGateway
   getBus?: () => Pick<ReturnType<typeof getConnectorBus>, "getAdapter">
@@ -134,6 +141,12 @@ function fail(reason: string, err?: unknown): EscalationActionOutcome {
   }
 }
 
+/** Names one wait of a conversation, so what was sent for another is never taken for this one's. */
+function waitKey(ctx: Pick<EscalationActionContext, "conversationKey" | "wait">): string {
+  const { slaInboundMessageId, nextResponseDueAt } = ctx.wait
+  return `${ctx.conversationKey}:${slaInboundMessageId ?? ""}:${nextResponseDueAt}`
+}
+
 async function runNotify(
   ctx: EscalationActionContext,
   deps: EscalationActionDeps
@@ -149,7 +162,7 @@ async function runNotify(
         channels: ["center", "toast"],
         href: assignmentHref(ctx.conversationKey),
         groupKey: ctx.conversationKey,
-        dedupeKey: `sla:${ctx.conversationKey}:${ctx.stepIndex}`,
+        dedupeKey: `sla:${waitKey(ctx)}:${ctx.stepIndex}`,
         sourceRef: { kind: "conversation", id: ctx.conversationKey },
         directed: true,
         meta: { kind: "sla-escalation", step: ctx.stepIndex, overdueMinutes: ctx.overdueMinutes },
@@ -292,38 +305,44 @@ async function runUrgent(
   const isWaitOpen = deps.isWaitOpen ?? isWaitOpenDb
   const authorization = urgentAuthorization(ctx, targetKey, userIds)
   if (!(await isWaitOpen(ctx.conversationKey, ctx.wait))) return fail(SLA_WAIT_ENDED)
-  let jobId: string
-  try {
-    const result = await enqueue(
-      {
-        adapterId: ctx.adapter.id,
-        conversationKey: targetKey,
-        request: {
-          conversationRef: binding.conversationRef,
-          deliveryTarget: binding.deliveryTarget,
-          segments: [
-            {
-              type: "text",
-              text: SLA_ESCALATION_NOTICE.urgent.text(
-                ctx.overdueMinutes,
-                targetKey === ctx.conversationKey ? undefined : ctx.conversationKey
-              ),
-            },
-          ],
-          metadata: { idempotencyKey: `sla-urgent:${ctx.conversationKey}:${ctx.stepIndex}` },
+  const idempotencyKey = `sla-urgent:${waitKey(ctx)}:${ctx.stepIndex}:${ctx.actionIndex}:${targetKey}`
+  // What an earlier try queued may have gone out since; only a failed one is sent anew.
+  const earlier = await (deps.findNotice ?? latestJobByIdempotencyKey)(idempotencyKey)
+  let terminal = earlier && (await waitTerminal(earlier.id, 0))
+  if (!terminal || terminal.status === "deadlettered") {
+    let jobId: string
+    try {
+      const result = await enqueue(
+        {
+          adapterId: ctx.adapter.id,
+          conversationKey: targetKey,
+          request: {
+            conversationRef: binding.conversationRef,
+            deliveryTarget: binding.deliveryTarget,
+            segments: [
+              {
+                type: "text",
+                text: SLA_ESCALATION_NOTICE.urgent.text(
+                  ctx.overdueMinutes,
+                  targetKey === ctx.conversationKey ? undefined : ctx.conversationKey
+                ),
+              },
+            ],
+            metadata: { idempotencyKey },
+          },
+          source: "manual",
+          authorization,
+          personalContext: explicitHostPersonalSinkContext("fixed-notice"),
         },
-        source: "manual",
-        authorization,
-        personalContext: explicitHostPersonalSinkContext("fixed-notice"),
-      },
-      { executionContext: { sessionId: session.id, automation: "service" } }
-    )
-    if (result.kind === "drafted") return fail("notice_held", result.draft.id)
-    jobId = result.job.id
-  } catch (err) {
-    return fail("notice_enqueue_failed", err)
+        { executionContext: { sessionId: session.id, automation: "service" } }
+      )
+      if (result.kind === "drafted") return fail("notice_held", result.draft.id)
+      jobId = result.job.id
+    } catch (err) {
+      return fail("notice_enqueue_failed", err)
+    }
+    terminal = await waitTerminal(jobId, URGENT_NOTICE_TIMEOUT_MS)
   }
-  const terminal = await waitTerminal(jobId, URGENT_NOTICE_TIMEOUT_MS)
   if (!terminal || terminal.status !== "sent" || !terminal.platformMessageId) {
     return fail("notice_not_delivered", terminal?.lastError ?? terminal?.status ?? "timeout")
   }

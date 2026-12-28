@@ -702,6 +702,16 @@ export async function reconcileOutboundJobExecutions(): Promise<void> {
   })
 }
 
+/** The latest job queued under an idempotency key. */
+export async function latestJobByIdempotencyKey(
+  idempotencyKey: string
+): Promise<OutboundJobRow | undefined> {
+  const jobs = await getDb().outboundQueue.where("idempotencyKey").equals(idempotencyKey).toArray()
+  return jobs
+    .sort((a, b) => a.createdAt - b.createdAt || (a.orderSeq ?? 0) - (b.orderSeq ?? 0))
+    .at(-1)
+}
+
 /**
  * Max reroute hops `waitForOutboundTerminal` will follow before giving up and
  * returning the last row as-is. The runner's single-hop reroute guard already
