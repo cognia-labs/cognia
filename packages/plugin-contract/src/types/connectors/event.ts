@@ -235,8 +235,24 @@ export function isReplyToSelf(event: NormalizedInboundEvent): boolean {
   return parent !== undefined && parent !== "" && parent === event.selfId
 }
 
+/**
+ * The platform's own id for the topic an event without an address came from.
+ * An adapter that names its channel by the conversation key says nothing more
+ * than the key does, and the whole key is no topic any platform knows.
+ */
+function topicIdOf(event: NormalizedInboundEvent): string | undefined {
+  if (event.channel.kind !== "thread") return undefined
+  if (event.channel.id !== event.conversationKey) return event.channel.id
+  try {
+    return parseConversationKey(event.conversationKey).threadId
+  } catch {
+    return undefined
+  }
+}
+
 /** Build the complete target that must be persisted for later outbound use. */
 export function deliveryTargetFromEvent(event: NormalizedInboundEvent): ConversationDeliveryTarget {
+  const topicId = topicIdOf(event)
   const address =
     event.conversationAddress ??
     ({
@@ -245,7 +261,7 @@ export function deliveryTargetFromEvent(event: NormalizedInboundEvent): Conversa
       adapterId: event.adapterId,
       scopeKind: event.channel.kind,
       containerId: event.channel.platformChannelId ?? event.channel.id,
-      ...(event.channel.kind === "thread" ? { topicId: event.channel.id } : {}),
+      ...(topicId ? { topicId } : {}),
     } satisfies ConversationAddress)
   return {
     address,

@@ -8,8 +8,10 @@
 // platform expects.
 
 import { invoke } from "@tauri-apps/api/core"
+import { deliveryTargetFromEvent } from "@cognia/plugin-contract/types/connectors/event"
 import type { OutboundRequest } from "@cognia/plugin-contract/types/connectors/outbound"
 import { createTelegramAdapter } from "./index"
+import { parseTelegramUpdate } from "./parse"
 
 const mockInvoke = invoke as jest.Mock
 
@@ -149,6 +151,43 @@ describe("Telegram adapter contract suite", () => {
       await adapter.send(req)
       const call = lastHttpCall()
       expect(call.body.message_thread_id).toBe(55)
+    })
+
+    it.each([42, 88])("answers in topic %s, the one the message came from", async (topic) => {
+      const inbound = parseTelegramUpdate("tg-contract", "100", {
+        update_id: topic,
+        message: {
+          message_id: topic + 1_000,
+          message_thread_id: topic,
+          is_topic_message: true,
+          chat: { id: -500, type: "supergroup", is_forum: true },
+          from: { id: 10, is_bot: false, first_name: "member" },
+          date: 123,
+          text: "hi",
+        },
+      })!
+      const target = deliveryTargetFromEvent(inbound)
+      const reply: OutboundRequest = {
+        conversationRef: target.conversationRef,
+        deliveryTarget: target,
+        segments: [
+          { type: "text", text: "reply" },
+          { type: "image", url: "https://example.com/a.png" },
+        ],
+        metadata: { idempotencyKey: `topic-${topic}` },
+      }
+      mockInvoke.mockResolvedValue(makeSendOkResp())
+      const adapter = makeAdapter()
+      await adapter.send(reply)
+      // An approval card names the topic itself, from the same address.
+      await adapter.send({ ...reply, threadId: target.address.topicId })
+      await adapter.setTyping!(inbound.conversationKey, true)
+      const bodies = mockInvoke.mock.calls
+        .filter(([cmd]: [string]) => cmd === "connectors_http_request")
+        .map(([, args]) => JSON.parse(args.req.body) as Record<string, unknown>)
+      expect(bodies).toHaveLength(5)
+      for (const body of bodies)
+        expect(body).toMatchObject({ chat_id: "-500", message_thread_id: topic })
     })
   })
 

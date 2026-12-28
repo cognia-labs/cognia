@@ -205,7 +205,7 @@ describe("createSlackAdapter", () => {
   })
 
   it("edit() preserves native A2UI content", async () => {
-    mockInvoke.mockResolvedValue({ status: 200, headers: {}, body: '{"ok":true}' })
+    mockInvoke.mockResolvedValue(makeSendOkResp("123.456"))
     const adapter = makeAdapter()
     const result = await adapter.edit!("chan-1:123.456", {
       conversationRef: { platform: "slack", adapterId: "test", channelId: "chan-1" },
@@ -852,6 +852,43 @@ describe("createSlackAdapter", () => {
     expect(result.error?.message).toMatch(/split into 2 parts; 1 were delivered/)
   }, 15000)
 
+  it("keeps the confirmed pages when a later page is accepted without a ts", async () => {
+    const threads: Array<string | undefined> = []
+    let confirm = false
+    mockInvoke.mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd !== "connectors_http_request") return undefined
+      threads.push(JSON.parse((args as { req: { body: string } }).req.body).thread_ts)
+      return threads.length === 1 || confirm
+        ? makeSendOkResp("1234.5678")
+        : { status: 200, headers: {}, body: "" }
+    })
+    const req = {
+      conversationRef: { platform: "slack" as const, adapterId: "sl-1", channelId: "C01CHANNEL" },
+      segments: Array.from({ length: 60 }, (_, i) => ({
+        type: "markdown" as const,
+        md: `line ${i}`,
+      })),
+      metadata: { idempotencyKey: "k-unconfirmed" },
+    }
+    const parts: Array<{ id?: string }> = []
+    const onPartDelivered = async (part: { id?: string }) => {
+      parts.push(part)
+    }
+    expect(await makeAdapter().send(req, { onPartDelivered })).toMatchObject({
+      ok: false,
+      platformMessageId: "C01CHANNEL:1234.5678",
+      error: { code: "delivery_unknown", retryable: false },
+    })
+    expect(parts).toEqual([{ id: "C01CHANNEL:1234.5678" }])
+
+    confirm = true
+    expect(
+      (await makeAdapter().send(req, { deliveredParts: [...parts], onPartDelivered })).ok
+    ).toBe(true)
+    // The first page went out once; only the unconfirmed one is sent again.
+    expect(threads).toEqual([undefined, "1234.5678", "1234.5678"])
+  })
+
   it("send() returns error result when API returns 4xx", async () => {
     mockInvoke.mockResolvedValue(makeErrResp(200, "channel_not_found"))
 
@@ -885,6 +922,27 @@ describe("createSlackAdapter", () => {
       segments: [{ type: "text" as const, text: "x" }],
       metadata: { idempotencyKey: "k-class" },
     }
+
+    it.each(["", '{"ok":tr', "{}", '{"ok":true}', '{"ok":true,"ts":""}', "null"])(
+      "never counts a 2xx without a message ts as sent or edited (%j)",
+      async (body) => {
+        mockInvoke.mockResolvedValue({ status: 200, headers: {}, body })
+        const unknown = { ok: false, error: { code: "delivery_unknown", retryable: false } }
+        expect(await makeAdapter().send(req)).toMatchObject(unknown)
+        expect(await makeAdapter().edit!("C01:1.2", req)).toMatchObject(unknown)
+      }
+    )
+
+    it("keeps operations whose answer carries no message working", async () => {
+      mockInvoke.mockResolvedValue({ status: 200, headers: {}, body: '{"ok":true}' })
+      const adapter = makeAdapter()
+      await expect(adapter.delete!("C01:1.2")).resolves.toBeUndefined()
+      await expect(adapter.addReaction!("C01:1.2", ":eyes:")).resolves.toEqual({
+        reactionId: "eyes",
+      })
+      await expect(adapter.removeReaction!("C01:1.2", "eyes")).resolves.toBeUndefined()
+      await expect(adapter.pinMessage!("slack:sl-1:C01", "C01:1.2")).resolves.toBeUndefined()
+    })
 
     it("maps invalid_auth to a non-retryable auth_failed", async () => {
       mockInvoke.mockResolvedValue(makeErrResp(200, "invalid_auth"))
@@ -1252,6 +1310,28 @@ describe("createSlackAdapter", () => {
       expect(result.error?.code).toBe("platform_4xx")
       expect(result.error?.retryable).toBe(false)
     })
+
+    it.each([{}, { ok: true }, { ok: true, files: [] }, { ok: true, files: [{ id: "F_OTHER" }] }])(
+      "step-3 answer that does not name the file is not a delivery (%j)",
+      async (completeResp) => {
+        mockUploadApis({ completeResp })
+        const parts: unknown[] = []
+        const result = await makeAdapter().send(
+          {
+            conversationRef,
+            segments: [{ type: "text", text: "see file" }, localFileSegment],
+            metadata: { idempotencyKey: "k-up-unconfirmed" },
+          },
+          { onPartDelivered: async (part) => void parts.push(part) }
+        )
+        expect(result).toMatchObject({
+          ok: false,
+          platformMessageId: "C0UP:9999.0001",
+          error: { code: "delivery_unknown", retryable: false },
+        })
+        expect(parts).toEqual([{ id: "C0UP:9999.0001" }])
+      }
+    )
 
     it("unknown byte size (stat fails) → non-retryable validation naming `length`", async () => {
       mockUploadApis()

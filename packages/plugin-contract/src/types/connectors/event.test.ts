@@ -148,6 +148,34 @@ describe("conversationKey", () => {
     ).toBeUndefined()
   })
 
+  it.each([
+    // The adapter named its channel by the key: the topic is the one in the key.
+    ["telegram:tg-1:-500:88", "telegram:tg-1:-500:88", "88"],
+    ["matrix:mx-1:!room:server:$root", "matrix:mx-1:!room:server:$root", "$root"],
+    // The adapter named the thread itself.
+    ["opaque-key", "thread-7", "thread-7"],
+    // Nothing names it.
+    ["opaque-key", "opaque-key", undefined],
+  ])("names the platform's own topic for key %s in channel %s", (key, channelId, topicId) => {
+    const target = deliveryTargetFromEvent({
+      platform: key.startsWith("matrix") ? "matrix" : "telegram",
+      adapterId: "a",
+      selfId: "bot",
+      messageId: "1",
+      conversationRef: { platform: "telegram", adapterId: "a" },
+      conversationKey: key,
+      sender: { id: "u-1", platform: "telegram", adapterId: "a", remoteUserId: "1" },
+      channel: { id: channelId, kind: "thread", platformChannelId: "chat" },
+      segments: [],
+      plainText: "",
+      mentions: { selfMentioned: false, users: [] },
+      timestamp: 1,
+      raw: {},
+    })
+    expect(target.address.topicId).toBe(topicId)
+    expect(target.address).toMatchObject({ scopeKind: "thread", containerId: "chat" })
+  })
+
   it("builds a platform-neutral fallback address for a legacy adapter event", () => {
     const ev: NormalizedInboundEvent = {
       platform: "telegram",

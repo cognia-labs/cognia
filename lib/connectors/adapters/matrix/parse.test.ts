@@ -3,6 +3,7 @@ jest.mock("@/lib/connectors/adapters/_shared/a2ui-mapper", () => ({
 }))
 
 import { resolveCallbackBinding } from "@/lib/connectors/adapters/_shared/a2ui-mapper"
+import { matrixThreadIdOf } from "./ids"
 import {
   matrixMediaDownloadUrl,
   parseMatrixEvent,
@@ -396,6 +397,8 @@ describe("parseMatrixEvent", () => {
     const out = parseMatrixEvent(ADAPTER, SELF, ROOM, ev)
     expect(out!.channel.kind).toBe("thread")
     expect(out!.conversationKey).toBe(`matrix:${ADAPTER}:${ROOM}:$threadRoot`)
+    // The reference a reply is sent with names the thread too.
+    expect(matrixThreadIdOf({ conversationRef: out!.conversationRef })).toBe("$threadRoot")
   })
 
   it("detects self-mention from m.mentions.user_ids", () => {

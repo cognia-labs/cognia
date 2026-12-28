@@ -213,7 +213,10 @@ export interface TelegramMessage {
   from?: TelegramUser
   chat: TelegramChat
   date: number
+  /** A forum topic, or the reply thread the message happens to be in: see `telegramTopicOf`. */
   message_thread_id?: number
+  /** Set when `message_thread_id` names a forum topic. */
+  is_topic_message?: true
   text?: string
   caption?: string
   entities?: TelegramMessageEntity[]
@@ -684,6 +687,23 @@ function buildSegments(
 }
 
 /**
+ * The forum topic a message was sent to.
+ *
+ * `message_thread_id` alone does not say so: a reply in an ordinary supergroup,
+ * or in a forum's General topic, carries the id of its reply thread there, and
+ * sending that id back is refused with "message thread not found". Only
+ * `is_topic_message` marks an id a reply can be sent to
+ * (https://core.telegram.org/bots/api#message).
+ */
+function telegramTopicOf(
+  msg: Pick<TelegramMessage, "message_thread_id" | "is_topic_message">
+): string | undefined {
+  return msg.is_topic_message && msg.message_thread_id !== undefined
+    ? String(msg.message_thread_id)
+    : undefined
+}
+
+/**
  * Project a Telegram message into a NormalizedInboundEvent. Shared by the
  * regular-message, channel-post, and edited-message paths so all three carry
  * identical sender / channel / mention metadata. The caller decides the
@@ -702,7 +722,7 @@ function messageToEvent(
   const chatId = chat.id
   const userId = from?.id ?? chatId // fallback to chatId for channel posts
 
-  const threadId = msg.message_thread_id !== undefined ? String(msg.message_thread_id) : undefined
+  const threadId = telegramTopicOf(msg)
 
   const conversationKey = buildConversationKey("telegram", adapterId, String(chatId), threadId)
 
@@ -760,6 +780,7 @@ function messageToEvent(
       adapterId,
       chatId: String(chatId),
       messageId: String(msg.message_id),
+      ...(threadId ? { threadTs: threadId } : {}),
     },
     conversationKey,
     sender,
@@ -974,7 +995,7 @@ export function parseTelegramCallbackQuery(
 
   const msg = cq.message
   const chatId = msg.chat.id
-  const threadId = msg.message_thread_id !== undefined ? String(msg.message_thread_id) : undefined
+  const threadId = telegramTopicOf(msg)
   const conversationKey = buildConversationKey("telegram", adapterId, String(chatId), threadId)
   const sender = buildPlatformIdentity(adapterId, chatId, cq.from)
 
@@ -1037,7 +1058,7 @@ export async function parseTelegramForceReplyCorrelation(
   }
 
   const chatId = msg.chat.id
-  const threadId = msg.message_thread_id !== undefined ? String(msg.message_thread_id) : undefined
+  const threadId = telegramTopicOf(msg)
   const conversationKey = buildConversationKey("telegram", adapterId, String(chatId), threadId)
   const userInfo = msg.from
   const sender = userInfo

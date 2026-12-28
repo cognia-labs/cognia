@@ -57,9 +57,15 @@ function telegramTopicTarget(conversationKey: string) {
       adapterId: "tg",
       scopeKind: "thread",
       containerId: "-1001",
-      topicId: conversationKey,
+      topicId: "42",
     },
-    conversationRef: { platform: "telegram", adapterId: "tg", chatId: "-1001", messageId: "77" },
+    conversationRef: {
+      platform: "telegram",
+      adapterId: "tg",
+      chatId: "-1001",
+      messageId: "77",
+      threadTs: "42",
+    },
     sourceMessageId: "77",
     refreshedAt: 1,
   }

@@ -116,7 +116,10 @@ const DEGRADE_AFTER_CONSECUTIVE_CONNECT_FAILURES = 3
  */
 const MODAL_BINDING_LOOKUP_TIMEOUT_MS = 1500
 
-/** HTTP error thrown by `doRequest`, carrying the status + rate-limit hint. */
+/**
+ * HTTP error thrown by `doRequest`, carrying the status + rate-limit hint. A
+ * 2xx status means the answer did not confirm the write.
+ */
 class DiscordApiError extends Error {
   constructor(
     message: string,
@@ -151,9 +154,20 @@ function parseRetryAfterMs(headers: Record<string, string>, body: string): numbe
   return undefined
 }
 
+/** Create Message and Edit Message both answer with the message object. */
+function confirmedMessageId(response: unknown): string {
+  const id = (response as { id?: unknown } | null)?.id
+  if (typeof id === "string" && id) return id
+  throw new DiscordApiError("Discord answered without a message id", 200)
+}
+
+/** What `connectors_discord_upload` reports when a 2xx body carries no message id. */
+const UNCONFIRMED_UPLOAD = /Discord (?:upload response is not JSON|response missing message id)/
+
 /**
  * Map a thrown request error onto the OutboundError code enum
- * (`types/connectors/outbound.ts`): 429 → rate_limited (retryable, with
+ * (`types/connectors/outbound.ts`): an unconfirmed 2xx → delivery_unknown
+ * (not retryable), 429 → rate_limited (retryable, with
  * retryAfterMs), 401/403 → auth_failed (not retryable), other 4xx →
  * platform_4xx (not retryable), 5xx and non-HTTP failures → platform_5xx
  * (retryable).
@@ -162,6 +176,12 @@ function toOutboundError(err: unknown): OutboundError {
   const message = err instanceof Error ? err.message : String(err)
   if (err instanceof DiscordA2UIValidationError) {
     return { code: "validation", message, retryable: false }
+  }
+  if (
+    UNCONFIRMED_UPLOAD.test(message) ||
+    (err instanceof DiscordApiError && err.status >= 200 && err.status < 300)
+  ) {
+    return { code: "delivery_unknown", message, retryable: false }
   }
   if (err instanceof DiscordApiError) {
     if (err.status === 429) {
@@ -568,7 +588,7 @@ export function createDiscordAdapter(opts: DiscordAdapterOptions): PlatformAdapt
           replyToMessageId,
           nonce: idempotencyKey ? discordNonce(idempotencyKey, `voice:${voiceIndex}`) : undefined,
         })
-        if (result.messageId) platformMessageId = `${channelId}:${result.messageId}`
+        platformMessageId = `${channelId}:${confirmedMessageId({ id: result.messageId })}`
       }
 
       if (mediaSegments.length > 0) {
@@ -582,18 +602,16 @@ export function createDiscordAdapter(opts: DiscordAdapterOptions): PlatformAdapt
           replyToMessageId: otherSegments.length === 0 ? replyToMessageId : undefined,
           nonce: idempotencyKey ? discordNonce(idempotencyKey, "media") : undefined,
         })
-        if (id) platformMessageId = `${channelId}:${id}`
+        platformMessageId = `${channelId}:${confirmedMessageId({ id })}`
       }
 
       for (const call of calls) {
-        const result = (await doRequest(
+        const created = await doRequest(
           call.method,
           call.url.replace(DISCORD_API_BASE, ""),
           call.payload
-        )) as { id?: string } | null
-        if (result?.id) {
-          platformMessageId = `${channelId}:${result.id}`
-        }
+        )
+        platformMessageId = `${channelId}:${confirmedMessageId(created)}`
       }
       return {
         ok: true,
@@ -603,7 +621,8 @@ export function createDiscordAdapter(opts: DiscordAdapterOptions): PlatformAdapt
           : {}),
       }
     } catch (err) {
-      return { ok: false, error: toOutboundError(err) }
+      // The last confirmed message, when an earlier one of this request arrived.
+      return { ok: false, platformMessageId, error: toOutboundError(err) }
     }
   }
 
@@ -637,14 +656,16 @@ export function createDiscordAdapter(opts: DiscordAdapterOptions): PlatformAdapt
           },
         }
       }
-      await doRequest(
-        "PATCH",
-        `/channels/${discordPathId(channelId)}/messages/${discordPathId(bareMessageId)}`,
-        {
-          content,
-          embeds,
-          components,
-        }
+      confirmedMessageId(
+        await doRequest(
+          "PATCH",
+          `/channels/${discordPathId(channelId)}/messages/${discordPathId(bareMessageId)}`,
+          {
+            content,
+            embeds,
+            components,
+          }
+        )
       )
       return {
         ok: true,

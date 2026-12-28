@@ -185,6 +185,7 @@ function extractRetryAfterMs(headers: Record<string, string>): number | undefine
 /**
  * Map a thrown error to an OutboundError:
  *   - empty serialization           → validation      (non-retryable)
+ *   - 2xx that confirms no write    → delivery_unknown (non-retryable)
  *   - 429 / ratelimited             → rate_limited    (retryable, honors Retry-After)
  *   - invalid_auth / missing_scope… → auth_failed     (non-retryable)
  *   - transient Slack errors / 5xx  → platform_5xx    (retryable)
@@ -196,6 +197,9 @@ function extractRetryAfterMs(headers: Record<string, string>): number | undefine
 function toOutboundError(err: unknown): OutboundError {
   if (err instanceof SlackEmptyMessageError || err instanceof SlackValidationError) {
     return { code: "validation", message: err.message, retryable: false }
+  }
+  if (err instanceof SlackUnconfirmedError) {
+    return { code: "delivery_unknown", message: err.message, retryable: false }
   }
   if (err instanceof SlackApiError) {
     if (
@@ -240,6 +244,28 @@ class SlackValidationError extends Error {
   constructor(message: string) {
     super(message)
     this.name = "SlackValidationError"
+  }
+}
+
+/**
+ * A 2xx answer without the documented evidence of the write. The message may
+ * exist and Slack takes no idempotency key, so it counts neither as sent nor
+ * as safe to send again.
+ */
+class SlackUnconfirmedError extends Error {
+  constructor(method: string) {
+    super(`Slack ${method} answered without confirming the write`)
+    this.name = "SlackUnconfirmedError"
+  }
+}
+
+/** `chat.postMessage` and `chat.update` both answer with the message's channel and ts. */
+function confirmedMessage(response: unknown, method: string): { ts: string; channel?: string } {
+  const message = response as { ts?: unknown; channel?: unknown } | null
+  if (typeof message?.ts !== "string" || !message.ts) throw new SlackUnconfirmedError(method)
+  return {
+    ts: message.ts,
+    channel: typeof message.channel === "string" ? message.channel : undefined,
   }
 }
 
@@ -651,12 +677,16 @@ export function createSlackAdapter(opts: SlackAdapterOptions): PlatformAdapter {
     }
 
     // Step 3 — finalize; with channel_id Slack shares the file into the
-    // conversation itself.
-    await doRequest("POST", "files.completeUploadExternal", {
+    // conversation itself. The answer lists the completed files and carries no
+    // message ts, so the file id is the confirmation.
+    const completed = (await doRequest("POST", "files.completeUploadExternal", {
       files: [{ id: opened.file_id, title: file.name }],
       ...(share?.channelId ? { channel_id: share.channelId } : {}),
       ...(share?.threadTs ? { thread_ts: share.threadTs } : {}),
-    })
+    })) as { files?: Array<{ id?: string }> } | null
+    if (!completed?.files?.some((entry) => entry.id === opened.file_id)) {
+      throw new SlackUnconfirmedError("files.completeUploadExternal")
+    }
 
     return opened.file_id
   }
@@ -722,12 +752,12 @@ export function createSlackAdapter(opts: SlackAdapterOptions): PlatformAdapter {
               ? payload
               : { ...payload, thread_ts: continuationThreadTs }
 
-          let result: { ts?: string; channel?: string } | null
+          let result: { ts: string; channel?: string }
           try {
-            result = (await doRequest("POST", "chat.postMessage", pagePayload)) as {
-              ts?: string
-              channel?: string
-            } | null
+            result = confirmedMessage(
+              await doRequest("POST", "chat.postMessage", pagePayload),
+              "chat.postMessage"
+            )
           } catch (err) {
             if (index === 0) throw err
             // Earlier pages are already posted and cannot be recalled. Report
@@ -747,8 +777,8 @@ export function createSlackAdapter(opts: SlackAdapterOptions): PlatformAdapter {
             }
           }
 
-          const channel = result?.channel ?? String(payload["channel"] ?? "")
-          const id = result?.ts ? (channel ? `${channel}:${result.ts}` : result.ts) : undefined
+          const channel = result.channel ?? String(payload["channel"] ?? "")
+          const id = channel ? `${channel}:${result.ts}` : result.ts
           if (pageCount + uploads.length > 1) await options?.onPartDelivered?.({ id })
           if (index === 0) {
             // Composite "<channelId>:<ts>" — message-scoped follow-ups (edit /
@@ -757,7 +787,7 @@ export function createSlackAdapter(opts: SlackAdapterOptions): PlatformAdapter {
             platformMessageId = id
             // Root the continuations on the first page when we are not already
             // inside a thread.
-            if (!continuationThreadTs && result?.ts) continuationThreadTs = result.ts
+            if (!continuationThreadTs) continuationThreadTs = result.ts
           }
         }
       }
@@ -829,7 +859,10 @@ export function createSlackAdapter(opts: SlackAdapterOptions): PlatformAdapter {
         }
       }
       const { blocks, text } = serialized.pages[0]
-      await doRequest("POST", "chat.update", { channel, ts, blocks: blocks ?? [], text })
+      confirmedMessage(
+        await doRequest("POST", "chat.update", { channel, ts, blocks: blocks ?? [], text }),
+        "chat.update"
+      )
       return { ok: true }
     } catch (err) {
       return { ok: false, error: toOutboundError(err) }

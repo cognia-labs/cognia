@@ -17,6 +17,7 @@ import type {
   AdapterContext,
   AdapterHealth,
   AdapterHealthState,
+  AdapterSendOptions,
   PlatformAdapter,
 } from "@cognia/plugin-contract/types/connectors/adapter"
 import type {
@@ -320,17 +321,28 @@ export function createWechatOaAdapter(opts: WechatOaAdapterOptions): PlatformAda
   const attemptSend = (msg: WechatCustomMessage): Promise<SendAttempt> =>
     postCustomApi("/cgi-bin/message/custom/send", msg as unknown as Record<string, unknown>)
 
-  async function send(req: OutboundRequest): Promise<OutboundResult> {
+  async function send(req: OutboundRequest, options?: AdapterSendOptions): Promise<OutboundResult> {
     try {
-      const messages = await prepareWechatMessages(req, opts.accessToken, apiBase)
-      for (let index = 0; index < messages.length; index++) {
-        const result = await sendMessage(messages[index])
+      const messages = await prepareWechatMessages(
+        req,
+        opts.accessToken,
+        apiBase,
+        options?.deliveredParts?.length
+      )
+      for (const [index, message] of messages.entries()) {
+        if (!message) continue
+        const result = await sendMessage(message)
         if (!result.ok) {
-          // Retrying an already partially delivered batch would duplicate its
-          // prefix: the customer-service API has no idempotency key.
-          if (index > 0 && result.error) result.error.retryable = false
+          if (index > 0 && result.error) {
+            result.error.message = `WeChat OA message was split into ${messages.length} parts; ${index} were delivered before this failed: ${result.error.message}`
+            // The customer-service API has no idempotency key, so only a caller
+            // that recorded the delivered parts can retry without repeating them.
+            if (!options?.onPartDelivered) result.error.retryable = false
+          }
           return result
         }
+        // `custom/send` confirms with errcode 0 and returns no message id.
+        if (messages.length > 1) await options?.onPartDelivered?.({})
       }
       const downgrades = req.segments
         .filter((segment) => ["mention", "location", "poll", "reply"].includes(segment.type))

@@ -247,6 +247,18 @@ export function createTelegramAdapter(opts: TelegramAdapterOptions): PlatformAda
     }
   }
 
+  /**
+   * A 2xx answer without the documented evidence of the write. The Bot API
+   * takes no idempotency key, so a send counts neither as delivered nor as safe
+   * to repeat.
+   */
+  class TelegramUnconfirmedError extends Error {
+    constructor(method: string) {
+      super(`Telegram ${method} answered without confirming the write`)
+      this.name = "TelegramUnconfirmedError"
+    }
+  }
+
   async function doSend(
     method: string,
     payload: Record<string, unknown>,
@@ -318,13 +330,17 @@ export function createTelegramAdapter(opts: TelegramAdapterOptions): PlatformAda
     try {
       body = JSON.parse(resp.body)
     } catch {
+      if (resp.status < 400) throw new TelegramUnconfirmedError(method)
       throw new TelegramApiError(
         `Telegram ${method} returned non-JSON body: ${resp.body.slice(0, 200)}`,
         resp.status,
         undefined
       )
     }
-    if (resp.status >= 400 || body?.ok !== true) {
+    if (resp.status < 400 && typeof body?.ok !== "boolean") {
+      throw new TelegramUnconfirmedError(method)
+    }
+    if (resp.status >= 400 || !body.ok) {
       const migratedChat = body.parameters?.migrate_to_chat_id
       if (
         allowMigrationRetry &&
@@ -836,47 +852,46 @@ export function createTelegramAdapter(opts: TelegramAdapterOptions): PlatformAda
           call.payload as Record<string, unknown>,
           call.upload
         )
+        if (result.message_id === undefined) throw new TelegramUnconfirmedError(call.method)
         sentAnyCall = true
-        if (result.message_id !== undefined) {
-          // Composite "chatId:messageId" (audited fix #1) — message-scoped
-          // ops (delete / edit / reactions) receive only this one string
-          // back from callers, and Telegram requires chat_id + message_id.
-          // Same convention as the Discord adapter's "channelId:messageId".
-          const sentChatId = result.chat_id ?? String(call.payload["chat_id"] ?? "")
-          platformMessageId = `${sentChatId}:${result.message_id}`
-          // B2 — post-send ForceReply binding. The mapper signals which
-          // A2UI surface + component asked for input; we couldn't know
-          // the platform message_id until Telegram echoed it back. The
-          // parser will use this row when the user replies to the prompt.
-          // NOTE: the binding key stays the BARE message id — the parser
-          // correlates against inbound reply_to_message.message_id, which
-          // Telegram delivers without a chat prefix.
-          if (call.forceReplyBinding) {
-            try {
-              await recordCallbackBinding({
-                adapterId: opts.id,
-                actionId: String(result.message_id),
-                kind: "force_reply",
-                surfaceId: call.forceReplyBinding.surfaceId,
-                componentId: call.forceReplyBinding.componentId,
-                conversationKey: call.forceReplyBinding.conversationKey?.replace(
-                  `telegram:${opts.id}:${call.payload.chat_id}`,
-                  `telegram:${opts.id}:${result.chat_id ?? call.payload.chat_id}`
-                ),
-                ...(call.forceReplyBinding.expiresAt !== undefined
-                  ? { expiresAt: call.forceReplyBinding.expiresAt }
-                  : {}),
-                ...(call.forceReplyBinding.actorScope
-                  ? { actorScope: call.forceReplyBinding.actorScope }
-                  : {}),
-                ...(call.forceReplyBinding.originKind
-                  ? { payload: { originKind: call.forceReplyBinding.originKind } }
-                  : {}),
-              })
-            } catch {
-              // Binding persistence is best-effort — a Dexie outage
-              // shouldn't fail the platform send.
-            }
+        // Composite "chatId:messageId" (audited fix #1) — message-scoped
+        // ops (delete / edit / reactions) receive only this one string
+        // back from callers, and Telegram requires chat_id + message_id.
+        // Same convention as the Discord adapter's "channelId:messageId".
+        const sentChatId = result.chat_id ?? String(call.payload["chat_id"] ?? "")
+        platformMessageId = `${sentChatId}:${result.message_id}`
+        // B2 — post-send ForceReply binding. The mapper signals which
+        // A2UI surface + component asked for input; we couldn't know
+        // the platform message_id until Telegram echoed it back. The
+        // parser will use this row when the user replies to the prompt.
+        // NOTE: the binding key stays the BARE message id — the parser
+        // correlates against inbound reply_to_message.message_id, which
+        // Telegram delivers without a chat prefix.
+        if (call.forceReplyBinding) {
+          try {
+            await recordCallbackBinding({
+              adapterId: opts.id,
+              actionId: String(result.message_id),
+              kind: "force_reply",
+              surfaceId: call.forceReplyBinding.surfaceId,
+              componentId: call.forceReplyBinding.componentId,
+              conversationKey: call.forceReplyBinding.conversationKey?.replace(
+                `telegram:${opts.id}:${call.payload.chat_id}`,
+                `telegram:${opts.id}:${result.chat_id ?? call.payload.chat_id}`
+              ),
+              ...(call.forceReplyBinding.expiresAt !== undefined
+                ? { expiresAt: call.forceReplyBinding.expiresAt }
+                : {}),
+              ...(call.forceReplyBinding.actorScope
+                ? { actorScope: call.forceReplyBinding.actorScope }
+                : {}),
+              ...(call.forceReplyBinding.originKind
+                ? { payload: { originKind: call.forceReplyBinding.originKind } }
+                : {}),
+            })
+          } catch {
+            // Binding persistence is best-effort — a Dexie outage
+            // shouldn't fail the platform send.
           }
         }
       }
@@ -888,6 +903,12 @@ export function createTelegramAdapter(opts: TelegramAdapterOptions): PlatformAda
           : {}),
       }
     } catch (err) {
+      if (err instanceof TelegramUnconfirmedError) {
+        return {
+          ok: false,
+          error: { code: "delivery_unknown", message: err.message, retryable: false },
+        }
+      }
       // If an earlier Bot API call in this same multi-call request already
       // succeeded, retrying from call 0 would duplicate the already-delivered
       // message/document (Telegram has no remote idempotency token). Escalate
@@ -1066,9 +1087,12 @@ export function createTelegramAdapter(opts: TelegramAdapterOptions): PlatformAda
   async function setTyping(conversationKey: string, on: boolean): Promise<void> {
     if (!on) return // Telegram doesn't have a "stop typing" command
     // Extract chatId from conversationKey: "telegram:<adapterId>:<chatId>[:<threadId>]"
-    const parts = conversationKey.split(":")
-    const chatId = parts[2]
-    await doSend("sendChatAction", { chat_id: chatId, action: "typing" })
+    const [, , chatId, topicId] = conversationKey.split(":")
+    await doSend("sendChatAction", {
+      chat_id: chatId,
+      ...(topicId ? { message_thread_id: Number(topicId) } : {}),
+      action: "typing",
+    })
   }
 
   /**

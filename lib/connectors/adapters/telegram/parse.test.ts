@@ -434,6 +434,18 @@ describe("parseTelegramUpdate", () => {
     it("channel kind is thread", () => {
       expect(result!.channel.kind).toBe("thread")
     })
+
+    it("carries the topic on the reference a reply is sent with", () => {
+      expect(result!.conversationRef).toMatchObject({ chatId: "-1009876543210", threadTs: "42" })
+    })
+
+    it("keeps a reply thread of an ordinary supergroup in the group's conversation", () => {
+      const { is_topic_message: _, ...message } = update.message!
+      const reply = parseTelegramUpdate(ADAPTER_ID, SELF_ID, { ...update, message })!
+      expect(reply.conversationKey).toBe(`telegram:${ADAPTER_ID}:-1009876543210`)
+      expect(reply.channel.kind).toBe("group")
+      expect(reply.conversationRef).not.toHaveProperty("threadTs")
+    })
   })
 
   describe("edited_message produces an edit event", () => {

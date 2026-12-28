@@ -299,6 +299,10 @@ function larkOutboundError(err: unknown): OutboundError {
   }
   if (err instanceof LarkApiError) {
     const message = err.message
+    // A 2xx that names no business code neither confirms nor rejects the write.
+    if (err.status < 300 && err.code === null) {
+      return { code: "delivery_unknown", message, retryable: false }
+    }
     // HTTP 429 or Feishu frequency-limit business codes (99991400, 230020, 11232; IM07).
     if (isLarkRateLimitError(err)) {
       return { code: "rate_limited", message, retryable: true, retryAfterMs: err.retryAfterMs }
@@ -318,6 +322,20 @@ function larkOutboundError(err: unknown): OutboundError {
     message: err instanceof Error ? err.message : String(err),
     retryable: true,
   }
+}
+
+/** The id Feishu returns for every message it creates; merge-forward nests it in `data.message`. */
+function confirmedLarkMessageId(response: unknown): string {
+  const data = (
+    response as { data?: { message_id?: unknown; message?: { message_id?: unknown } } } | null
+  )?.data
+  const id = data?.message_id ?? data?.message?.message_id
+  if (typeof id === "string" && id) return id
+  throw new LarkApiError({
+    status: 200,
+    code: null,
+    message: "Lark accepted the request without returning a message_id",
+  })
 }
 
 /**
@@ -1404,6 +1422,8 @@ export function createLarkAdapter(opts: LarkAdapterOptions): PlatformAdapter {
         })) as {
           data?: { message_id?: string; chat_id?: string }
         } | null
+        // An edit targets a message that exists; its response carries no id.
+        if (!editMessageId) confirmedLarkMessageId(resp)
         if (i === 0) primaryResponse = resp
         if (batches.length > 1) {
           await sendOptions?.onPartDelivered?.({
@@ -1992,11 +2012,8 @@ export function createLarkAdapter(opts: LarkAdapterOptions): PlatformAdapter {
           ? serializeMergeForward(ids, receiveIdType, receiveId)
           : serializeForward(singleId ?? "", receiveIdType, receiveId)
       const urlPath = call.url.replace(LARK_API_BASE, "")
-      const resp = (await doRequest("transport", call.method, urlPath, call.payload)) as {
-        data?: { message_id?: string }
-      } | null
-      const messageId = resp?.data?.message_id
-      return { ok: true, ...(messageId ? { platformMessageId: messageId } : {}) }
+      const resp = await doRequest("transport", call.method, urlPath, call.payload)
+      return { ok: true, platformMessageId: confirmedLarkMessageId(resp) }
     } catch (err) {
       return { ok: false, error: larkOutboundError(err) }
     }

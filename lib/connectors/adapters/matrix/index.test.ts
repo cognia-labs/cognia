@@ -244,6 +244,20 @@ describe("createMatrixAdapter", () => {
     mockE2EEIsRoomEncrypted.mockResolvedValue(false)
   })
 
+  it("sends again under the same transaction when the answer names no event", async () => {
+    mockInvoke.mockResolvedValueOnce(httpResp(200, {}))
+    mockInvoke.mockResolvedValueOnce(httpResp(200, { event_id: "$sent" }))
+    const request = sendReq([{ type: "text", text: "hi" }])
+    const bot = adapter()
+    expect(await bot.send(request)).toMatchObject({ ok: false, error: { retryable: true } })
+    expect(await bot.send(request)).toMatchObject({
+      ok: true,
+      platformMessageId: expect.stringContaining("$sent"),
+    })
+    const [first, second] = mockInvoke.mock.calls.map(([, args]) => args.req.url)
+    expect(second).toBe(first)
+  })
+
   it.each(["send", "edit"] as const)(
     "%s returns A2UI image fallback diagnostics without hiding its URL",
     async (method) => {

@@ -1590,6 +1590,27 @@ test("multi-call send returns delivery_unknown (not retryable 429) after a prior
   })
 })
 
+test.each(["", "null", "{}", '{"ok":true}', '{"ok":true,"result":{}}'])(
+  "does not call a message sent, or send it again, when the answer names none (%j)",
+  async (body) => {
+    mockInvoke.mockResolvedValueOnce({ status: 200, headers: {}, body })
+    const adapter = createTelegramAdapter({
+      id: "tg-unconfirmed",
+      displayName: "Test",
+      transport: "longpoll",
+      botToken: async () => "TOKEN",
+      selfId: "100",
+    })
+    expect(
+      await adapter.send({
+        conversationRef: { platform: "telegram", adapterId: "tg-unconfirmed", chatId: "555" },
+        segments: [{ type: "text", text: "hi" }],
+        metadata: { idempotencyKey: "unconfirmed" },
+      })
+    ).toMatchObject({ ok: false, error: { code: "delivery_unknown", retryable: false } })
+  }
+)
+
 test("pre-send media upload validation error returns validation instead of delivery_unknown/platform_5xx", async () => {
   mockInvoke.mockRejectedValueOnce(new Error("pre_send_error: local media must not be a symlink"))
   const adapter = createTelegramAdapter({

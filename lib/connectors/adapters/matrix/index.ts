@@ -309,7 +309,10 @@ export function createMatrixAdapter(opts: MatrixAdapterOptions): PlatformAdapter
       `${CLIENT_V3}/rooms/${encodeURIComponent(roomId)}/send/${prepared.eventType}/${encodeURIComponent(txnId)}`,
       prepared.content
     )
-    return typeof body.event_id === "string" ? body.event_id : ""
+    if (typeof body.event_id === "string" && body.event_id) return body.event_id
+    // Not delivered as far as anyone can tell. The homeserver recognises the
+    // transaction id, so sending it again cannot post the event twice.
+    throw new Error(`Matrix ${eventType} was accepted without an event id`)
   }
 
   async function uploadMedia(
@@ -655,13 +658,11 @@ export function createMatrixAdapter(opts: MatrixAdapterOptions): PlatformAdapter
         // Stable txn per chunk so retries dedup server-side.
         const txnId = `${req.metadata.idempotencyKey}:${i}`
         const eventId = await sendSerializedContent(roomId, txnId, contents[i])
-        if (eventId) {
-          lastEventId = eventId
-          rememberOwnEvent(eventId)
-          const binding = a2uiBindings.find((entry) => entry.contentIndex === i)
-          if (binding) {
-            await bindSurfaceReply(req, roomId, eventId, binding.surfaceId)
-          }
+        lastEventId = eventId
+        rememberOwnEvent(eventId)
+        const binding = a2uiBindings.find((entry) => entry.contentIndex === i)
+        if (binding) {
+          await bindSurfaceReply(req, roomId, eventId, binding.surfaceId)
         }
       }
 
@@ -715,7 +716,7 @@ export function createMatrixAdapter(opts: MatrixAdapterOptions): PlatformAdapter
         ? `${patch.metadata.idempotencyKey}:edit`
         : txn("edit")
       const eventId = await sendRoomEvent(roomId, "m.room.message", txnId, content)
-      if (eventId) rememberOwnEvent(eventId)
+      rememberOwnEvent(eventId)
       const binding = a2uiBindings[0]
       if (binding) {
         // Matrix clients reply to the original event after applying m.replace.

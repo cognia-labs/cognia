@@ -16,6 +16,7 @@
     },
     "date": 1714900400,
     "message_thread_id": 42,
+    "is_topic_message": true,
     "text": "Forum thread message"
   }
 }

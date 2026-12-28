@@ -15,12 +15,18 @@ export class WechatMediaError extends Error {
   }
 }
 
-/** Upload references separately from message sends so upload failures send no partial reply. */
+/**
+ * Upload references separately from message sends so upload failures send no partial reply.
+ *
+ * The result keeps one entry per part of the request. The first `confirmedParts`
+ * are `null`: they already arrived, so their media is not uploaded again.
+ */
 export async function prepareWechatMessages(
   req: OutboundRequest,
   accessToken: () => Promise<string>,
-  apiBase: string
-): Promise<WechatCustomMessage[]> {
+  apiBase: string,
+  confirmedParts = 0
+): Promise<Array<WechatCustomMessage | null>> {
   const base = serializeOutbound({ ...req, segments: [] })
   if (!base) throw new WechatMediaError("WeChat OA send: missing openId")
   for (const segment of req.segments) {
@@ -101,12 +107,12 @@ export async function prepareWechatMessages(
     throw new WechatMediaError("WeChat OA upload authentication failed")
   }
 
-  const messages: WechatCustomMessage[] = []
+  const messages: Array<WechatCustomMessage | null> = []
+  const confirmed = () => messages.length < confirmedParts
   let text: MessageSegment[] = []
   const flush = () => {
     if (!text.length) return
-    const message = serializeOutbound({ ...req, segments: text })
-    if (message) messages.push(message)
+    messages.push(confirmed() ? null : serializeOutbound({ ...req, segments: text }))
     text = []
   }
   for (const segment of req.segments) {
@@ -115,6 +121,10 @@ export async function prepareWechatMessages(
       continue
     }
     flush()
+    if (confirmed()) {
+      messages.push(null)
+      continue
+    }
     const media_id = await upload(segment.url, segment.type, segment.mimeType)
     if (segment.type === "video") {
       const thumb_media_id = await upload(segment.thumbnailUrl!, "thumb", "image/jpeg")

@@ -1095,6 +1095,56 @@ describe("createDiscordAdapter", () => {
     expect(result.error).toMatchObject({ code: "platform_4xx", retryable: false })
   })
 
+  it.each(["", "{}", "null", '{"id":', '{"id":""}'])(
+    "never counts a 2xx without a message id as sent or edited (%j)",
+    async (body) => {
+      mockInvoke.mockResolvedValue({ status: 200, headers: {}, body })
+      const unknown = { ok: false, error: { code: "delivery_unknown", retryable: false } }
+      expect(await makeAdapter().send(makeTextReq())).toMatchObject(unknown)
+      expect(await makeAdapter().edit!("msg-1", makeTextReq())).toMatchObject(unknown)
+    }
+  )
+
+  it.each([
+    ["image", "Discord upload response is not JSON: EOF; body="],
+    ["image", "Discord response missing message id: {}"],
+    ["voice", "Discord response missing message id: {}"],
+  ] as const)("treats an unconfirmed %s upload as unknown (%s)", async (type, rejection) => {
+    mockInvoke.mockImplementation(async (cmd: string) =>
+      cmd === "connectors_discord_upload" ? Promise.reject(rejection) : makeSendOkResp()
+    )
+    expect(
+      await makeAdapter().send({ ...makeTextReq(), segments: [{ type, url: "https://cdn/x/m" }] })
+    ).toMatchObject({ ok: false, error: { code: "delivery_unknown", retryable: false } })
+  })
+
+  it("names the last confirmed message when a later one stays unconfirmed", async () => {
+    let posts = 0
+    mockInvoke.mockImplementation(async () =>
+      ++posts === 1 ? makeSendOkResp("first") : { status: 200, headers: {}, body: "{}" }
+    )
+    const result = await makeAdapter().send({
+      ...makeTextReq(),
+      segments: [{ type: "text", text: "x".repeat(2500) }],
+    })
+    expect(posts).toBe(2)
+    expect(result).toMatchObject({
+      ok: false,
+      platformMessageId: "chan-1:first",
+      error: { code: "delivery_unknown" },
+    })
+  })
+
+  it("keeps operations that answer 204 working", async () => {
+    mockInvoke.mockResolvedValue({ status: 204, headers: {}, body: "" })
+    const adapter = makeAdapter()
+    await expect(adapter.delete!("1:2")).resolves.toBeUndefined()
+    await expect(adapter.addReaction!("1:2", "👀")).resolves.toEqual({ reactionId: "👀" })
+    await expect(adapter.removeReaction!("1:2", "👀")).resolves.toBeUndefined()
+    await expect(adapter.pinMessage!("discord:dc-1:1", "1:2")).resolves.toBeUndefined()
+    await expect(adapter.setTyping!("discord:dc-1:1", true)).resolves.toBeUndefined()
+  })
+
   it("keeps 5xx retryable as platform_5xx (send and edit)", async () => {
     mockInvoke.mockResolvedValue({ status: 502, headers: {}, body: "bad gateway" })
 
@@ -1168,7 +1218,7 @@ describe("createDiscordAdapter", () => {
   })
 
   it("edit() preserves native A2UI content", async () => {
-    mockInvoke.mockResolvedValue({ status: 200, headers: {}, body: '{"ok":true}' })
+    mockInvoke.mockResolvedValue(makeSendOkResp("msg-1"))
     const adapter = makeAdapter()
     const result = await adapter.edit!("msg-1", {
       conversationRef: { platform: "discord", adapterId: "test", channelId: "chan-1" },

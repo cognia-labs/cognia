@@ -362,6 +362,83 @@ describe("createWechatOaAdapter", () => {
     }
   )
 
+  describe("multi-part send", () => {
+    const parts = (): OutboundRequest => ({
+      ...sendReq(),
+      segments: [
+        { type: "text", text: "summary" },
+        { type: "image", url: "https://cdn.example/a.png" },
+        { type: "text", text: "after" },
+      ],
+    })
+    /** Answers `custom/send` from `errcodes` and records what was sent and uploaded. */
+    function platform(errcodes: Array<number | "unreadable">) {
+      const sent: string[] = []
+      let uploads = 0
+      mockInvoke.mockImplementation(async (cmd: string, args) => {
+        if (cmd === "connectors_media_upload") {
+          uploads++
+          return JSON.stringify(httpResp(200, { media_id: `media-${uploads}` }))
+        }
+        const body = JSON.parse(args.req.body)
+        sent.push(body.text?.content ?? body.msgtype)
+        const errcode = errcodes.shift() ?? 0
+        return httpResp(200, errcode === "unreadable" ? "" : { errcode })
+      })
+      return { sent, uploads: () => uploads }
+    }
+
+    it("resumes at the first unconfirmed part without repeating its prefix", async () => {
+      const wechat = platform([0, 45002])
+      const delivered: Array<{ id?: string }> = []
+      const onPartDelivered = async (part: { id?: string }) => void delivered.push(part)
+      const failed = await adapter().send(parts(), { onPartDelivered })
+      expect(failed).toMatchObject({ ok: false, error: { code: "platform_4xx", retryable: false } })
+      expect(failed.error?.message).toMatch(/split into 3 parts; 1 were delivered/)
+      expect(delivered).toEqual([{}])
+
+      const retried = { deliveredParts: [...delivered], onPartDelivered }
+      expect((await adapter().send(parts(), retried)).ok).toBe(true)
+      expect(wechat.sent).toEqual(["summary", "image", "image", "after"])
+      expect(delivered).toHaveLength(3)
+    })
+
+    it("does not upload the media of a part that already arrived", async () => {
+      const wechat = platform([])
+      expect((await adapter().send(parts(), { deliveredParts: [{}, {}] })).ok).toBe(true)
+      expect(wechat.sent).toEqual(["after"])
+      expect(wechat.uploads()).toBe(0)
+    })
+
+    it("marks a part without a readable result as unknown and stops there", async () => {
+      const wechat = platform([0, "unreadable"])
+      const delivered: unknown[] = []
+      expect(
+        await adapter().send(parts(), {
+          onPartDelivered: async (part) => void delivered.push(part),
+        })
+      ).toMatchObject({ ok: false, error: { code: "delivery_unknown", retryable: false } })
+      expect(delivered).toHaveLength(1)
+      expect(wechat.sent).toEqual(["summary", "image"])
+    })
+
+    it("lets only a caller that records parts retry a partly delivered send", async () => {
+      platform([0, -1])
+      expect((await adapter().send(parts())).error?.retryable).toBe(false)
+      platform([0, -1])
+      expect(
+        (await adapter().send(parts(), { onPartDelivered: async () => {} })).error?.retryable
+      ).toBe(true)
+    })
+
+    it("does not checkpoint a single-part send", async () => {
+      platform([0])
+      const onPartDelivered = jest.fn(async () => {})
+      expect((await adapter().send(sendReq(), { onPartDelivered })).ok).toBe(true)
+      expect(onPartDelivered).not.toHaveBeenCalled()
+    })
+  })
+
   it("send() maps a thrown transport error to a retryable platform_5xx", async () => {
     mockInvoke.mockRejectedValue(new Error("socket hang up"))
     const res = await adapter().send(sendReq())

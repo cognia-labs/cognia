@@ -32,13 +32,35 @@ it("preserves ordered text/image/voice/video and reuses existing media IDs", asy
     token,
     "https://api.weixin.qq.com"
   )
-  expect(messages.map((m) => m.msgtype)).toEqual(["text", "image", "voice", "video", "text"])
+  expect(messages.map((m) => m?.msgtype)).toEqual(["text", "image", "voice", "video", "text"])
   expect(messages[3]).toEqual({
     touser: "user",
     msgtype: "video",
     video: { media_id: "video", thumb_media_id: "thumb" },
   })
   expect(mockInvoke).not.toHaveBeenCalled()
+})
+
+it("keeps the place of confirmed parts and uploads only the media after them", async () => {
+  mockInvoke.mockResolvedValue(uploadResponse({ media_id: "second" }))
+  const messages = await prepareWechatMessages(
+    req([
+      { type: "text", text: "a" },
+      { type: "text", text: "b" },
+      { type: "image", url: "https://cdn.example/1.png" },
+      { type: "image", url: "https://cdn.example/2.png" },
+    ]),
+    token,
+    "https://api.weixin.qq.com",
+    2
+  )
+  expect(messages).toEqual([
+    null,
+    null,
+    { touser: "user", msgtype: "image", image: { media_id: "second" } },
+  ])
+  expect(mockInvoke).toHaveBeenCalledTimes(1)
+  expect(mockInvoke.mock.calls[0][1].req.sourceUrl).toBe("https://cdn.example/2.png")
 })
 
 it("uploads remote video and thumbnail separately", async () => {

@@ -2103,12 +2103,15 @@ describe("createLarkAdapter", () => {
   })
 
   it("forwardMessage() merge-forwards multiple ids", async () => {
-    mockHttp(() => ({ code: 0, data: { message_id: "om_merged" } }))
+    mockHttp(() => ({
+      code: 0,
+      data: { message: { message_id: "om_merged" }, invalid_message_id_list: [] },
+    }))
     const res = await makeAdapter().forwardMessage!({
       messageIds: ["om_1", "om_2"],
       target: "oc_dest",
     })
-    expect(res.ok).toBe(true)
+    expect(res).toEqual({ ok: true, platformMessageId: "om_merged" })
     const call = httpCallTo("merge_forward")
     expect(call?.req.method).toBe("POST")
     expect(JSON.parse(call!.req.body!).message_id_list).toEqual(["om_1", "om_2"])
@@ -2708,6 +2711,39 @@ describe("createLarkAdapter", () => {
     expect(url.searchParams.get("start_time")).toBe("1714899900")
     expect(url.searchParams.get("end_time")).toBe("1714900100")
   })
+
+  it.each([undefined, {}, { data: {} }, "truncated"])(
+    "never counts a 2xx without a message_id as a new message (%j)",
+    async (body) => {
+      mockInvoke.mockImplementation(async (cmd: string, args?: unknown) => {
+        if (cmd === "connectors_keyring_get") return null
+        if (cmd !== "connectors_http_request") return undefined
+        const url = (args as { req: { url: string } }).req.url
+        if (url.includes("tenant_access_token")) return makeTatOkResp("t-unconfirmed")
+        return {
+          status: 200,
+          headers: {},
+          body:
+            body === undefined ? "" : body === "truncated" ? '{"code":0,' : JSON.stringify(body),
+        }
+      })
+      const unknown = { ok: false, error: { code: "delivery_unknown", retryable: false } }
+      const adapter = makeAdapter()
+      expect(
+        await adapter.send(
+          {
+            conversationRef: { platform: "lark", adapterId: "lark-1", channelId: "oc_1" },
+            segments: [{ type: "text", text: "hi" }],
+            metadata: { idempotencyKey: "unconfirmed" },
+          },
+          { localAuthorization: LOCAL_PERSON_RUN }
+        )
+      ).toMatchObject(unknown)
+      expect(await adapter.forwardMessage!({ messageId: "om_1", target: "oc_dest" })).toMatchObject(
+        unknown
+      )
+    }
+  )
 
   it("fetchHistory() never yields messages from the parent chat or another topic", async () => {
     mockInvoke.mockImplementation(async (cmd: string, args?: unknown) => {

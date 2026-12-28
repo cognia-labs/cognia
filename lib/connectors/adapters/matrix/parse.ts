@@ -460,7 +460,13 @@ export function parseMatrixEvent(
     adapterId,
     selfId,
     messageId: buildMatrixMessageId(roomId, ev.event_id),
-    conversationRef: { platform: "matrix", adapterId, roomId, eventId: ev.event_id },
+    conversationRef: {
+      platform: "matrix",
+      adapterId,
+      roomId,
+      eventId: ev.event_id,
+      ...(threadId ? { threadTs: threadId } : {}),
+    },
     conversationKey,
     sender,
     channel: {
