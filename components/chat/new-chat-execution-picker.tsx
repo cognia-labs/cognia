@@ -17,18 +17,15 @@ import { GitRefSelect } from "@/components/source-control/git-ref-select"
 import { gitRefs } from "@/lib/git/commands"
 import { cn } from "@/lib/utils"
 import type { GitRef } from "@cognia/plugin-contract/types/git/index"
+import type { EnvironmentChoice } from "@cognia/plugin-contract/types/project-environment"
 import type {
   SessionExecutionLocation,
   SessionWorkspaceBaseSpec,
 } from "@cognia/plugin-contract/types/execution-context"
 
 export interface NewChatExecutionSelection {
-  /**
-   * ProjectEnvironment the chat runs under. `undefined` follows the
-   * workspace's `defaultEnvironmentId`; `""` explicitly runs with no
-   * environment even when the workspace has a default.
-   */
-  environmentId?: string
+  /** The environment the chat works in. `undefined` follows the workspace's default. */
+  environment?: EnvironmentChoice
   /** Workspace root the chat runs against. `undefined` = the primary root. */
   rootId?: string
   location: SessionExecutionLocation

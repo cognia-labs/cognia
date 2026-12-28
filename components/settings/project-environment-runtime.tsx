@@ -61,8 +61,10 @@ import {
   defaultRuntimeSelection,
   useProjectRuntimeEnvironment,
 } from "@/hooks/sandbox/use-project-runtime-environment"
-import { putProjectEnvironment } from "@/lib/db/project-environments"
-import { trackHostEnvironment } from "@/lib/workspace/host-environment"
+import { HostApprovalNotice } from "@/components/plugins/endpoints/host-approval-notice"
+import { useHostApproval } from "@/hooks/plugins/use-host-approval"
+import { environmentDefinition } from "@/lib/db/project-environments"
+import { saveEnvironment } from "@/lib/workspace/environment-writes"
 import { detectHostProfile } from "@/lib/platform/capabilities"
 import { hostProcessConflictsWithIsolation } from "@/lib/project-environment/runtime-selection"
 import {
@@ -112,8 +114,8 @@ interface Props {
    * selection to.
    */
   environment: ProjectEnvironment | undefined
-  /** Told the stored runtime after a save, so the editor's draft follows it. */
-  onRuntimeSaved?(runtime: ProjectRuntimeSelection | undefined): void
+  /** Told the row as stored after a save, so the editor's draft follows it. */
+  onSaved?(environment: ProjectEnvironment): void
   /** Injected in tests; production takes the composer's own sources. */
   sources?: RunEnvironmentSources
 }
@@ -122,7 +124,7 @@ export function ProjectEnvironmentRuntime({
   projectId,
   executionRoot,
   environment,
-  onRuntimeSaved,
+  onSaved,
   sources,
 }: Props) {
   const t = useTranslations("projectEnvironment.runtime")
@@ -139,6 +141,7 @@ export function ProjectEnvironmentRuntime({
     value?: { remote: string; commitSha: string }
   } | null>(null)
   const [saved, setSaved] = useState(false)
+  const [saveError, setSaveError] = useState<string | null>(null)
   const repoKey = `${executionRoot}|${hostScopeKey}`
   const repository = repositoryState?.key === repoKey ? repositoryState.value : undefined
 
@@ -152,6 +155,8 @@ export function ProjectEnvironmentRuntime({
     }
   }, [executionRoot, repoKey])
 
+  const hostWrite = useHostApproval()
+  const runOnHost = hostWrite.run
   const onSave = useCallback(
     async (runtime: ProjectRuntimeSelection | undefined) => {
       if (!environment) return
@@ -159,15 +164,25 @@ export function ProjectEnvironmentRuntime({
       const stamped = runtime ? compactSelection({ ...runtime, updatedAt: now }) : undefined
       // Only `runtime` changes. `environment` is the STORED row, so this save
       // cannot publish edits the environment editor has not saved yet.
-      const { runtime: _previous, ...rest } = environment
-      const next = { ...rest, ...(stamped ? { runtime: stamped } : {}), updatedAt: now }
-      const tellHost = await trackHostEnvironment(projectId)
-      await putProjectEnvironment(next)
-      await tellHost(() => putProjectEnvironment(environment))
-      onRuntimeSaved?.(stamped)
-      setSaved(true)
+      const { runtime: _previous, ...rest } = environmentDefinition(environment)
+      setSaved(false)
+      setSaveError(null)
+      await runOnHost(
+        async () => {
+          const result = await saveEnvironment({
+            environment: { ...rest, ...(stamped ? { runtime: stamped } : {}) },
+            baseRevision: environment.revision,
+          })
+          // The row above has moved on to what is stored now, so saving again
+          // is a decision about that.
+          if (!result.ok) throw new Error(t("changedMeanwhile"))
+          onSaved?.(result.environment!)
+          setSaved(true)
+        },
+        (cause) => setSaveError(cause instanceof Error ? cause.message : String(cause))
+      )
     },
-    [environment, onRuntimeSaved, projectId]
+    [environment, onSaved, runOnHost, t]
   )
 
   const state = useProjectRuntimeEnvironment(
@@ -704,6 +719,13 @@ export function ProjectEnvironmentRuntime({
         onApprove={() => void state.approve()}
         onRevoke={(id) => void state.revoke(id)}
       />
+
+      <HostApprovalNotice approval={hostWrite} />
+      {saveError ? (
+        <p role="alert" className="text-[11px] text-destructive">
+          {saveError}
+        </p>
+      ) : null}
 
       <div className="flex flex-wrap items-center justify-end gap-2 border-t pt-3">
         {saved ? (

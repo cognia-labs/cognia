@@ -724,7 +724,7 @@ async function runExternalSubagent(
       : undefined
     await placeDispatchedAgent(agentId, options.cwd, manager, {
       ...(parentCeiling?.projectId ? { projectId: parentCeiling.projectId } : {}),
-      ...(parentCeiling?.environmentId ? { environmentId: parentCeiling.environmentId } : {}),
+      ...(parentCeiling?.environment ? { environment: parentCeiling.environment } : {}),
       ...(options.cwd ? { projectPath: options.cwd } : {}),
     })
 

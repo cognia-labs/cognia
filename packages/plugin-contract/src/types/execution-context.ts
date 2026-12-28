@@ -1,3 +1,5 @@
+import type { EnvironmentChoice } from "./project-environment"
+
 export type SessionExecutionLocation = "local" | "managedWorktree"
 
 export type SessionWorkspaceBaseSpec =
@@ -23,7 +25,6 @@ export interface SessionExecutionRootLease {
 
 export interface SessionExecutionBinding {
   mode: "local" | "managed" | "permanent"
-  environmentId?: string
   bundleId?: string
   base: SessionWorkspaceBaseSpec
   roots: SessionExecutionRootLease[]
@@ -116,7 +117,8 @@ export interface SessionExecutionContext {
   /** @deprecated Device-local compatibility mirror; stripped from managed sync rows. */
   projectRoot: string
   rootId?: string
-  environmentId?: string
+  /** Absent: the project's default. */
+  environment?: EnvironmentChoice
   /**
    * Creation-time request: the caller-chosen name for the managed worktree's
    * branch. Only meaningful while `location` is `managedWorktree`; consumed by

@@ -125,6 +125,7 @@ const PROJECT_SCOPED_TABLES = [
   // v145 — durable AgentTeam runtime and immutable local environment profiles.
   "agentTeamRuns",
   "projectEnvironments",
+  "projectEnvironmentRuns",
   "projectEnvironmentVersions",
   // v214 — a template INSTANCE records that a template was used in this
   // workspace, so it goes when the workspace does. Definitions stay: they are
@@ -199,6 +200,7 @@ const SYNCED_BY_UPDATED_AT: ReadonlySet<string> = new Set([
   "conversationOverrides",
   "templateInstances",
   "agentTeams",
+  "projectEnvironments",
 ])
 
 /**
@@ -751,6 +753,10 @@ export async function deleteProjectCascade(
       .where("projectId")
       .equals(projectId)
       .primaryKeys()) as string[]
+    const deletedEnvironmentIds = (await db.projectEnvironments
+      .where("projectId")
+      .equals(projectId)
+      .primaryKeys()) as string[]
     // Deletion evidence comes first, on this captured database: its stamps have
     // to pass the rows', and the cascade fails if it cannot be committed.
     for (const [table, ids] of [
@@ -761,6 +767,7 @@ export async function deleteProjectCascade(
       ["plans", deletedPlanIds],
       ["workflowRuns", deletedRunIds],
       ["sessionFolders", deletedFolderIds],
+      ["projectEnvironments", deletedEnvironmentIds],
     ] as const)
       await recordTombstones(table, ids, now, undefined, db)
     if (sessionIds.length > 0) {

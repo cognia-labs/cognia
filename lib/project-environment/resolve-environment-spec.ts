@@ -114,6 +114,7 @@ export type SandboxFallbackCode =
   | "sandbox_fallback_provider_unavailable"
 
 export type EnvironmentRefusalCode =
+  | "environment_unavailable"
   | "runtime_selection_invalid"
   | "sandbox_pool_disabled"
   | "bundle_unavailable"

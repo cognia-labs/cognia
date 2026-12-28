@@ -1,8 +1,8 @@
 {
-  "latestVersion": 294,
-  "schemaSha256": "977105241b5fa3ca93ab58daecad3868502113a7d5a8ec6fc3bb2e85a6b553b2",
-  "staticTableCount": 404,
-  "companionSyncTableCount": 60,
+  "latestVersion": 298,
+  "schemaSha256": "becc4b8cbe180d8b85424d3cd5a4537bd738f580c431dc17ee04e3af419b5c26",
+  "staticTableCount": 405,
+  "companionSyncTableCount": 61,
   "companionSyncTables": [
     "adapterInstances",
     "agentTaskAttempts",
@@ -39,6 +39,7 @@
     "pluginCogsetState",
     "pluginCogsets",
     "plugins",
+    "projectEnvironments",
     "projects",
     "sessionFolders",
     "sessionState",

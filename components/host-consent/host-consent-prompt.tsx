@@ -24,7 +24,8 @@
  * covers, and a summary that drifts from the operation list is worse than an
  * opaque one — the person reading this is deciding whether to hand a device
  * host-admin authority for ten minutes, and the command names are the exact
- * scope of what they are granting.
+ * scope of what they are granting. An ask for one change grants only that
+ * change, so the change is shown instead (`HostConsentChange`).
  */
 
 import { useCallback, useEffect, useState } from "react"
@@ -52,6 +53,8 @@ import {
   type HostConsentRequest,
 } from "@/lib/host-consent/client"
 import { getPairedDevice } from "@/lib/db/paired-devices"
+
+import { HostConsentChange } from "./host-consent-change"
 
 export function HostConsentPrompt() {
   const t = useTranslations("hostConsent")
@@ -119,6 +122,7 @@ export function HostConsentPrompt() {
   )
 
   if (!current) return null
+  const { change } = current
 
   return (
     <Dialog open onOpenChange={() => undefined}>
@@ -137,24 +141,32 @@ export function HostConsentPrompt() {
             ) : null
           }
         >
-          <DialogTitle className="text-[15px] leading-snug font-semibold">{t("title")}</DialogTitle>
+          <DialogTitle className="text-[15px] leading-snug font-semibold">
+            {t(change ? "change.title" : "title")}
+          </DialogTitle>
           <DialogDescription className="text-[12.5px] leading-relaxed">
-            {t("description", { device: label ?? current.deviceId })}
+            {t(change ? "change.description" : "description", {
+              device: label ?? current.deviceId,
+            })}
           </DialogDescription>
         </DecisionDialogHeader>
 
         <DecisionDialogBody>
-          <DecisionSurfaceBox label={t("operationsLabel")}>
-            <ul className="flex flex-wrap gap-1.5 p-3">
-              {current.operations.map((operation) => (
-                <li key={operation}>
-                  <DecisionPill mono className="bg-popover text-foreground">
-                    {operation}
-                  </DecisionPill>
-                </li>
-              ))}
-            </ul>
-          </DecisionSurfaceBox>
+          {change ? (
+            <HostConsentChange operation={current.operations[0]!} change={change} />
+          ) : (
+            <DecisionSurfaceBox label={t("operationsLabel")}>
+              <ul className="flex flex-wrap gap-1.5 p-3">
+                {current.operations.map((operation) => (
+                  <li key={operation}>
+                    <DecisionPill mono className="bg-popover text-foreground">
+                      {operation}
+                    </DecisionPill>
+                  </li>
+                ))}
+              </ul>
+            </DecisionSurfaceBox>
+          )}
 
           <DecisionSurfaceBox>
             <DecisionKeyValueList>

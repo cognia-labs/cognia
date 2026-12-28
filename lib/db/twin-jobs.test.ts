@@ -53,7 +53,12 @@ it("claims only the kinds asked for, leaving the others queued", async () => {
     sourceIds: [],
     queuedAt: 1,
   })
-  const ingest = await createTwinJob({ twinId: "twin-1", kind: "ingest", sourceIds: [], queuedAt: 2 })
+  const ingest = await createTwinJob({
+    twinId: "twin-1",
+    kind: "ingest",
+    sourceIds: [],
+    queuedAt: 2,
+  })
 
   // A worker without a distill model claims the newer ingest, not the older distill.
   expect(await claimNextQueuedJob("twin-1", 10, ["ingest"])).toMatchObject({ id: ingest.id })

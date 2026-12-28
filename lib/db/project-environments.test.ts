@@ -1,6 +1,11 @@
 import "fake-indexeddb/auto"
 
-import type { ProjectEnvironment } from "@cognia/plugin-contract/types/project-environment"
+import type { SessionExecutionContext } from "@cognia/plugin-contract/types/execution-context"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
+import type {
+  ProjectEnvironment,
+  ProjectEnvironmentRun,
+} from "@cognia/plugin-contract/types/project-environment"
 import {
   __enableDbRuntimeForTesting,
   __resetDbForTesting,
@@ -8,18 +13,26 @@ import {
   LEGACY_COGNIA_DB_NAME,
 } from "./schema"
 import {
-  deleteProjectEnvironment,
-  createProjectEnvironmentVersion,
-  environmentOfVersion,
+  chosenEnvironment,
   compareProjectEnvironmentVersions,
+  contextEnvironment,
+  createProjectEnvironmentVersion,
+  deleteProjectEnvironment,
+  environmentDefinition,
+  environmentOfVersion,
+  environmentOutline,
   getProjectEnvironment,
   getProjectEnvironmentVersion,
+  insertProjectEnvironments,
+  lastEnvironmentRuns,
+  listEnvironmentRuns,
   listProjectEnvironments,
   listProjectEnvironmentVersions,
-  pickProjectEnvironment,
-  putProjectEnvironment,
+  mirrorEnvironmentWrite,
+  recordEnvironmentRun,
   rollbackProjectEnvironmentVersion,
-  updateProjectEnvironmentInitialization,
+  saveProjectEnvironment,
+  storedWorkspaceEnvironments,
   versionMatchesEnvironment,
 } from "./project-environments"
 
@@ -32,10 +45,41 @@ const environment = (overrides: Partial<ProjectEnvironment> = {}): ProjectEnviro
   actions: [],
   variables: { NODE_ENV: "development" },
   keyringReferences: [{ variable: "API_TOKEN", keyringRef: "credential-1" }],
+  revision: 1,
   createdAt: 1,
   updatedAt: 1,
   ...overrides,
 })
+
+const run = (overrides: Partial<ProjectEnvironmentRun> = {}): ProjectEnvironmentRun => ({
+  id: "run-1",
+  environmentId: "env-1",
+  projectId: "project-1",
+  status: "succeeded",
+  scope: "local",
+  executionRoot: "/repo",
+  hostKey: "local",
+  startedAt: 10,
+  completedAt: 12,
+  ...overrides,
+})
+
+/** Save what `overrides` says over the environment as it is stored. */
+async function save(
+  overrides: Partial<ProjectEnvironment> = {},
+  write: { baseRevision?: number | null; defaultEnvironmentId?: string | null } = {}
+) {
+  const definition = environmentDefinition(environment(overrides))
+  const stored = await getProjectEnvironment(definition.id)
+  return saveProjectEnvironment({
+    environment: definition,
+    baseRevision: stored?.revision ?? null,
+    ...write,
+  })
+}
+
+const defaultOf = async (projectId = "project-1") =>
+  (await getDb().projects.get(projectId))?.defaultEnvironmentId
 
 describe("project environments persistence", () => {
   let disableDbRuntime: (() => void) | undefined
@@ -44,6 +88,9 @@ describe("project environments persistence", () => {
     disableDbRuntime = __enableDbRuntimeForTesting()
     __resetDbForTesting()
     await indexedDB.deleteDatabase(LEGACY_COGNIA_DB_NAME)
+    await getDb().projects.bulkPut(
+      ["project-1", "project-2"].map((id) => ({ id, name: id }) as unknown as Project)
+    )
   })
 
   afterEach(async () => {
@@ -52,125 +99,329 @@ describe("project environments persistence", () => {
     disableDbRuntime?.()
   })
 
-  it("stores and lists device-local definitions by project", async () => {
-    await putProjectEnvironment(environment())
-    await putProjectEnvironment(
-      environment({ id: "env-2", name: "CI", updatedAt: 3, keyringReferences: [] })
-    )
-    await putProjectEnvironment(environment({ id: "other", projectId: "project-2" }))
+  it("stores a definition with a revision and lists it by project", async () => {
+    expect(await save()).toMatchObject({
+      ok: true,
+      environment: { id: "env-1", revision: 1 },
+      defaultEnvironmentId: "env-1",
+    })
+    await save({ id: "env-2", name: "CI", keyringReferences: [] })
+    await save({ id: "other", projectId: "project-2" })
 
     expect((await listProjectEnvironments("project-1")).map((row) => row.id)).toEqual([
       "env-2",
       "env-1",
     ])
-    expect(await getProjectEnvironment("env-1")).toEqual(environment())
+    expect(await getProjectEnvironment("env-1")).toEqual({
+      ...environment(),
+      createdAt: expect.any(Number),
+      updatedAt: expect.any(Number),
+    })
   })
 
-  it("picks the environment a run uses", () => {
-    const rows = [
-      environment({ id: "off", isEnabled: false }),
-      environment({ id: "first" }),
-      environment({ id: "second" }),
-    ]
-    const pick = (named?: string, defaultId?: string) =>
-      pickProjectEnvironment(rows, { named, defaultId })?.id
-    expect(pick("second", "first")).toBe("second")
-    expect(pick(undefined, "second")).toBe("second")
-    expect(pick()).toBe("first")
-    expect(pick(undefined, "gone")).toBe("first")
-    // Neither one that is named nor a default that is off is replaced by another.
-    expect(pick("gone", "first")).toBeUndefined()
-    expect(pick("off", "first")).toBeUndefined()
-    expect(pick(undefined, "off")).toBeUndefined()
+  it("refuses a save that started from another version and says what is stored", async () => {
+    await save()
+    await save({ name: "Saved on the desktop" })
+    const late = await save({ name: "Saved on the phone" }, { baseRevision: 1 })
+    expect(late).toMatchObject({
+      ok: false,
+      reason: "stale",
+      current: { name: "Saved on the desktop", revision: 2 },
+    })
+    // One that somebody deleted is stale too, and can be created again.
+    await deleteProjectEnvironment({
+      projectId: "project-1",
+      environmentId: "env-1",
+      baseRevision: 2,
+      defaultEnvironmentId: null,
+    })
+    expect(await save({}, { baseRevision: 2 })).toEqual({
+      ok: false,
+      reason: "stale",
+      current: null,
+    })
+    expect(await save({}, { baseRevision: null })).toMatchObject({ ok: true })
+  })
+
+  it("keeps the edits of two devices to different environments", async () => {
+    await save()
+    await save({ id: "env-2" })
+    // Both started from what was stored before either saved.
+    await save({ name: "First" }, { baseRevision: 1 })
+    await save({ id: "env-2", name: "Second" }, { baseRevision: 1 })
+    expect((await listProjectEnvironments("project-1")).map((row) => row.name).sort()).toEqual([
+      "First",
+      "Second",
+    ])
+  })
+
+  it("answers a resent save with what is stored and makes nobody else's edit stale", async () => {
+    await save()
+    const saved = await save({ name: "Renamed" }, { baseRevision: 1 })
+    expect(await save({ name: "Renamed" }, { baseRevision: 1 })).toEqual(saved)
+    expect((await getProjectEnvironment("env-1"))?.revision).toBe(2)
+  })
+
+  describe("the project's default", () => {
+    it("is the first environment, and stays when others follow", async () => {
+      await save()
+      await save({ id: "env-2" })
+      expect(await defaultOf()).toBe("env-1")
+      expect(await save({ id: "env-2" }, { defaultEnvironmentId: "env-2" })).toMatchObject({
+        ok: true,
+        defaultEnvironmentId: "env-2",
+      })
+      expect(await defaultOf()).toBe("env-2")
+    })
+
+    it("is not a first environment that is switched off", async () => {
+      await save({ isEnabled: false })
+      expect(await defaultOf()).toBeUndefined()
+    })
+
+    it("has to be replaced before it is switched off or deleted", async () => {
+      await save()
+      await save({ id: "env-2" })
+      const required = { ok: false, reason: "default_required" }
+      expect(await save({ isEnabled: false })).toEqual(required)
+      const remove = { projectId: "project-1", environmentId: "env-1", baseRevision: 1 }
+      expect(await deleteProjectEnvironment(remove)).toEqual(required)
+      expect((await getProjectEnvironment("env-1"))?.isEnabled).toBe(true)
+
+      expect(await save({ isEnabled: false }, { defaultEnvironmentId: "env-2" })).toMatchObject({
+        ok: true,
+        defaultEnvironmentId: "env-2",
+      })
+      expect(
+        await deleteProjectEnvironment({
+          projectId: "project-1",
+          environmentId: "env-2",
+          baseRevision: 1,
+          defaultEnvironmentId: null,
+        })
+      ).toEqual({ ok: true, environment: null, defaultEnvironmentId: null })
+      expect(await defaultOf()).toBeUndefined()
+    })
+
+    it("is not changed by what a write of another environment says about the next one", async () => {
+      await save()
+      await save({ id: "env-2" })
+      await save({ id: "env-2", isEnabled: false }, { defaultEnvironmentId: null })
+      expect(await defaultOf()).toBe("env-1")
+    })
+
+    it("must be an enabled environment of the project, or nothing is written", async () => {
+      await save()
+      await save({ id: "foreign", projectId: "project-2" })
+      for (const next of ["foreign", "gone"]) {
+        await expect(save({ isEnabled: false }, { defaultEnvironmentId: next })).rejects.toThrow(
+          /enabled environment of the project/
+        )
+      }
+      expect((await getProjectEnvironment("env-1"))?.isEnabled).toBe(true)
+    })
+  })
+
+  it("refuses an unknown project and the id of another project's environment", async () => {
+    await expect(save({ projectId: "gone" })).rejects.toThrow(/Unknown project/)
+    await save()
+    await expect(save({ projectId: "project-2" })).rejects.toThrow(/belongs to another project/)
+  })
+
+  it("stores the set a new project arrives with, all of it or none", async () => {
+    const [first, second] = ["env-1", "env-2"].map((id) =>
+      environmentDefinition(environment({ id, projectId: "project-2" }))
+    )
+    await expect(
+      insertProjectEnvironments("project-2", [first, { ...second, name: " " }])
+    ).rejects.toThrow(/requires id, projectId, and name/)
+    expect(await listProjectEnvironments("project-2")).toEqual([])
+
+    await insertProjectEnvironments("project-2", [first, second])
+    expect(await listProjectEnvironments("project-2")).toHaveLength(2)
+
+    await save({ id: "mine" })
+    const taken = environmentDefinition(environment({ id: "mine", projectId: "project-2" }))
+    await expect(insertProjectEnvironments("project-2", [taken])).rejects.toThrow(
+      /belongs to another project/
+    )
+  })
+
+  it("tells paired devices about a save and a delete", async () => {
+    const { readTombstonesFrom } = await import("./tombstones")
+    await save()
+    const saved = await getProjectEnvironment("env-1")
+    await save({ name: "Renamed" })
+    expect((await getProjectEnvironment("env-1"))!.updatedAt).toBeGreaterThan(saved!.updatedAt)
+    await deleteProjectEnvironment({
+      projectId: "project-1",
+      environmentId: "env-1",
+      baseRevision: 2,
+      defaultEnvironmentId: null,
+    })
+    const deleted = await readTombstonesFrom(getDb(), "projectEnvironments", 0)
+    expect(JSON.stringify(deleted)).toContain("env-1")
+  })
+
+  describe("what a choice stands for", () => {
+    beforeEach(async () => {
+      await save()
+      await save({ id: "env-2", name: "CI" })
+      await save({ id: "off", name: "Old", isEnabled: false })
+    })
+
+    it("reads the project's default anew, and none is none", async () => {
+      expect(await chosenEnvironment("project-1", undefined)).toMatchObject({
+        kind: "environment",
+        environment: { id: "env-1" },
+      })
+      await save({ id: "env-2", name: "CI" }, { defaultEnvironmentId: "env-2" })
+      expect(await chosenEnvironment("project-1", { kind: "default" })).toMatchObject({
+        environment: { id: "env-2" },
+      })
+      expect(await chosenEnvironment("project-1", { kind: "none" })).toEqual({ kind: "none" })
+      // A project without a default uses none, however many it has.
+      await insertProjectEnvironments("project-2", [
+        environmentDefinition(environment({ id: "only", projectId: "project-2" })),
+      ])
+      expect(await chosenEnvironment("project-2", undefined)).toEqual({ kind: "none" })
+    })
+
+    it("reports one that is gone, disabled or another project's, and takes no other", async () => {
+      const chosen = (environmentId: string, projectId = "project-1") =>
+        chosenEnvironment(projectId, { kind: "environment", environmentId })
+      expect(await chosen("env-2")).toMatchObject({ kind: "environment" })
+      expect(await chosen("off")).toEqual({
+        kind: "unavailable",
+        environmentId: "off",
+        reason: "disabled",
+        name: "Old",
+      })
+      const missing = { kind: "unavailable", environmentId: "env-1", reason: "missing" }
+      expect(await chosen("env-1", "project-2")).toEqual(missing)
+      expect(await chosen("gone")).toEqual({ ...missing, environmentId: "gone" })
+    })
+
+    it("applies to the checkout of a project only", async () => {
+      const context = { location: "local", projectId: "project-1" } as SessionExecutionContext
+      expect(await contextEnvironment(context)).toMatchObject({ kind: "environment" })
+      expect(await contextEnvironment(undefined)).toEqual({ kind: "none" })
+      for (const kind of ["managed", "ssh"]) {
+        const workspaceBinding = { kind } as SessionExecutionContext["workspaceBinding"]
+        expect(await contextEnvironment({ ...context, workspaceBinding })).toEqual({ kind: "none" })
+      }
+    })
+  })
+
+  describe("the copy a paired device keeps", () => {
+    it("takes over what the Host stored, with the default", async () => {
+      const stored = environment({ revision: 7, updatedAt: 70 })
+      await mirrorEnvironmentWrite("project-1", "env-1", {
+        ok: true,
+        environment: stored,
+        defaultEnvironmentId: "env-1",
+      })
+      expect(await getProjectEnvironment("env-1")).toEqual({ ...stored, syncedFromHostAt: 70 })
+      expect(await defaultOf()).toBe("env-1")
+      expect(environmentDefinition((await getProjectEnvironment("env-1"))!)).not.toHaveProperty(
+        "syncedFromHostAt"
+      )
+
+      await mirrorEnvironmentWrite("project-1", "env-1", {
+        ok: true,
+        environment: null,
+        defaultEnvironmentId: null,
+      })
+      expect(await getProjectEnvironment("env-1")).toBeUndefined()
+      expect(await defaultOf()).toBeUndefined()
+    })
+
+    it("learns the stored one from a refusal and nothing from an open question", async () => {
+      await mirrorEnvironmentWrite("project-1", "env-1", {
+        ok: false,
+        reason: "stale",
+        current: environment({ name: "Newer", revision: 3 }),
+      })
+      expect((await getProjectEnvironment("env-1"))?.name).toBe("Newer")
+      await mirrorEnvironmentWrite("project-1", "env-1", { ok: false, reason: "default_required" })
+      expect((await getProjectEnvironment("env-1"))?.name).toBe("Newer")
+      expect(await defaultOf()).toBeUndefined()
+    })
+  })
+
+  it("shows another member that an environment exists, not what is in it", () => {
+    const runtime = { source: { kind: "auto" as const }, updatedAt: 1 }
+    const outline = environmentOutline(
+      environment({ runtime, actions: [{ id: "a", name: "Dev", script: { default: "secret" } }] })
+    )
+    expect(outline).toMatchObject({ id: "env-1", name: "Development", isEnabled: true, runtime })
+    expect(JSON.stringify(outline)).not.toMatch(/secret|pnpm|NODE_ENV|credential/)
+  })
+
+  describe("recorded setups", () => {
+    it("never change the definition, so no save becomes stale", async () => {
+      await save()
+      const before = await getProjectEnvironment("env-1")
+      await recordEnvironmentRun(run())
+      expect(await getProjectEnvironment("env-1")).toEqual(before)
+    })
+
+    it("hold one row per attempt, whose end replaces its start", async () => {
+      await save()
+      await recordEnvironmentRun(run({ status: "running", completedAt: undefined }))
+      await recordEnvironmentRun(run({ fingerprint: "fp" }))
+      await recordEnvironmentRun(
+        run({ id: "crashed", status: "running", startedAt: 20, completedAt: undefined })
+      )
+      expect((await listEnvironmentRuns("env-1")).map(({ id, status }) => [id, status])).toEqual([
+        ["crashed", "running"],
+        ["run-1", "succeeded"],
+      ])
+    })
+
+    it("are kept per Host, the last hundred of them", async () => {
+      await save()
+      for (let index = 0; index < 102; index++) {
+        await recordEnvironmentRun(run({ id: `run-${index}`, startedAt: index }))
+      }
+      await recordEnvironmentRun(run({ id: "remote", startedAt: 500, hostKey: "remote:a" }))
+      expect(await listEnvironmentRuns("env-1")).toHaveLength(100)
+      expect((await lastEnvironmentRuns("project-1", "local")).get("env-1")?.id).toBe("run-101")
+      expect((await lastEnvironmentRuns("project-1", "remote:a")).get("env-1")?.id).toBe("remote")
+      expect((await lastEnvironmentRuns("project-2", "local")).size).toBe(0)
+    })
+
+    it("go with their environment, and none is kept for one that is gone", async () => {
+      await save()
+      await recordEnvironmentRun(run())
+      await deleteProjectEnvironment({
+        projectId: "project-1",
+        environmentId: "env-1",
+        baseRevision: 1,
+        defaultEnvironmentId: null,
+      })
+      expect(await listEnvironmentRuns("env-1")).toEqual([])
+      await recordEnvironmentRun(run())
+      expect(await getDb().projectEnvironmentRuns.count()).toBe(0)
+    })
+  })
+
+  it("reads a project's environments together with its default", async () => {
+    await save()
+    expect(await storedWorkspaceEnvironments("project-1")).toMatchObject({
+      defaultEnvironmentId: "env-1",
+      environments: [{ id: "env-1" }],
+    })
+    expect(await storedWorkspaceEnvironments("gone")).toEqual({
+      defaultEnvironmentId: null,
+      environments: [],
+    })
   })
 
   it("rejects variables stored as both plain values and keyring references", async () => {
-    await expect(
-      putProjectEnvironment(
-        environment({
-          variables: { API_TOKEN: "must-not-be-stored" },
-          keyringReferences: [{ variable: "API_TOKEN", keyringRef: "credential-1" }],
-        })
-      )
-    ).rejects.toThrow(/cannot be plain and keyring-backed/)
-  })
-
-  it("updates initialization state without rewriting the definition", async () => {
-    await putProjectEnvironment(environment())
-    expect(
-      await updateProjectEnvironmentInitialization(
-        "env-1",
-        {
-          status: "succeeded",
-          scope: "managedWorktree",
-          executionRoot: "/worktree",
-          startedAt: 5,
-          completedAt: 6,
-          exitCode: 0,
-        },
-        6
-      )
-    ).toBe(true)
-    expect((await getProjectEnvironment("env-1"))?.lastInitialization?.status).toBe("succeeded")
-    expect((await getProjectEnvironment("env-1"))?.initializationHistory).toHaveLength(1)
-
-    await deleteProjectEnvironment("env-1")
-    expect(await getProjectEnvironment("env-1")).toBeUndefined()
-  })
-
-  it("settles matching running attempts in place while retaining interrupted running attempts", async () => {
-    await putProjectEnvironment(environment())
-    await updateProjectEnvironmentInitialization(
-      "env-1",
-      {
-        status: "running",
-        scope: "local",
-        executionRoot: "/repo",
-        hostKey: "remote:host-a",
-        attemptId: "attempt-1",
-        startedAt: 10,
-      },
-      10
+    await expect(save({ variables: { API_TOKEN: "must-not-be-stored" } })).rejects.toThrow(
+      /cannot be plain and keyring-backed/
     )
-    await updateProjectEnvironmentInitialization(
-      "env-1",
-      {
-        status: "succeeded",
-        scope: "local",
-        executionRoot: "/repo",
-        hostKey: "remote:host-a",
-        attemptId: "attempt-1",
-        startedAt: 10,
-        completedAt: 12,
-        exitCode: 0,
-        fingerprint: "fp-1",
-      },
-      12
-    )
-    await updateProjectEnvironmentInitialization(
-      "env-1",
-      {
-        status: "running",
-        scope: "local",
-        executionRoot: "/repo",
-        hostKey: "remote:host-a",
-        attemptId: "attempt-crashed",
-        startedAt: 20,
-      },
-      20
-    )
-    const row = await getProjectEnvironment("env-1")
-    expect(row?.initializationHistory).toHaveLength(2)
-    expect(row?.initializationHistory?.[0]).toMatchObject({
-      attemptId: "attempt-1",
-      status: "succeeded",
-      hostKey: "remote:host-a",
-    })
-    expect(row?.initializationHistory?.[1]).toMatchObject({
-      attemptId: "attempt-crashed",
-      status: "running",
-      hostKey: "remote:host-a",
-    })
   })
 
   it("creates immutable monotonically versioned environment snapshots", async () => {
@@ -326,37 +577,29 @@ describe("project environments persistence", () => {
 
   it("refuses to store a setup reuse path that leaves the execution root", async () => {
     await expect(
-      putProjectEnvironment(
-        environment({ setupReuse: { enabled: true, inputs: ["../secrets"], outputs: [] } })
-      )
+      save({ setupReuse: { enabled: true, inputs: ["../secrets"], outputs: [] } })
     ).rejects.toThrow(/inside the execution root/)
   })
 
   it("refuses to store a host-process opt-out beside required isolation", async () => {
     const runtime = { source: { kind: "auto" as const }, hostProcess: true, updatedAt: 1 }
+    await expect(save({ runtime: { ...runtime, isolationMinimum: "gvisor" } })).rejects.toThrow(
+      /require isolation/
+    )
     await expect(
-      putProjectEnvironment(environment({ runtime: { ...runtime, isolationMinimum: "gvisor" } }))
+      save({ runtime, policy: { requireSandbox: true, requiredRuntimeCapabilities: [] } })
     ).rejects.toThrow(/require isolation/)
-    await expect(
-      putProjectEnvironment(
-        environment({ runtime, policy: { requireSandbox: true, requiredRuntimeCapabilities: [] } })
-      )
-    ).rejects.toThrow(/require isolation/)
-    await putProjectEnvironment(environment({ runtime }))
+    await save({ runtime })
     expect((await getProjectEnvironment("env-1"))?.runtime?.hostProcess).toBe(true)
   })
 
   it("refuses to store a malformed runtime selection", async () => {
     await expect(
-      putProjectEnvironment(
-        environment({
-          runtime: { source: { kind: "catalog", catalogEntryId: "Not Valid" }, updatedAt: 1 },
-        })
-      )
+      save({
+        runtime: { source: { kind: "catalog", catalogEntryId: "Not Valid" }, updatedAt: 1 },
+      })
     ).rejects.toThrow(/runtime\.source\.catalogEntryId/)
-    await putProjectEnvironment(
-      environment({ runtime: { source: { kind: "auto" }, lifecycle: "ephemeral", updatedAt: 1 } })
-    )
+    await save({ runtime: { source: { kind: "auto" }, lifecycle: "ephemeral", updatedAt: 1 } })
     expect((await getProjectEnvironment("env-1"))?.runtime?.lifecycle).toBe("ephemeral")
   })
 
@@ -385,7 +628,7 @@ describe("project environments persistence", () => {
     }
     const snapshot = structuredClone(bootstrapAgent)
     const configured = environment({ bootstrapAgent })
-    await putProjectEnvironment(configured)
+    await save({ bootstrapAgent })
     expect((await getProjectEnvironment(configured.id))?.bootstrapAgent).toEqual(bootstrapAgent)
     const plain = await createProjectEnvironmentVersion(
       environment(),
@@ -432,11 +675,11 @@ describe("project environments persistence", () => {
       checks: [],
       advancedOptionsDraft: '{"tools":',
     }
-    await putProjectEnvironment(environment({ bootstrapAgent: disabled }))
+    await save({ bootstrapAgent: disabled })
     expect((await getProjectEnvironment("env-1"))?.bootstrapAgent).toEqual(disabled)
-    await expect(
-      putProjectEnvironment(environment({ bootstrapAgent: { ...disabled, enabled: true } }))
-    ).rejects.toThrow(/bootstrap Agent/)
+    await expect(save({ bootstrapAgent: { ...disabled, enabled: true } })).rejects.toThrow(
+      /bootstrap Agent/
+    )
     const valid = {
       enabled: true,
       task: "Initialize",
@@ -446,95 +689,12 @@ describe("project environments persistence", () => {
       checks: [{ name: "ready", command: "true" }],
     }
     await expect(
-      putProjectEnvironment(
-        environment({ bootstrapAgent: valid, variables: { PLAIN_KEY: "secret" } })
-      )
+      save({ bootstrapAgent: valid, variables: { PLAIN_KEY: "secret" } })
     ).rejects.toThrow(/keyring/)
-  })
-
-  it("reads a row saved with the retired browserSidecar toggle without it, so it saves again", async () => {
-    const runtime = { source: { kind: "auto" as const }, updatedAt: 1 }
-    for (const [id, retired] of [
-      ["env-on", true],
-      ["env-off", undefined],
-    ] as const) {
-      // Written straight to Dexie, as a row from before the field was deleted.
-      await getDb().projectEnvironments.put(
-        environment({
-          id,
-          runtime: { ...runtime, browserSidecar: retired } as ProjectEnvironment["runtime"],
-        })
-      )
-      const read = await getProjectEnvironment(id)
-      expect(read?.runtime).toEqual(runtime)
-      expect(Object.hasOwn(read?.runtime ?? {}, "browserSidecar")).toBe(false)
-      await expect(putProjectEnvironment({ ...read!, updatedAt: 2 })).resolves.toBeUndefined()
-    }
-    const [listed] = await listProjectEnvironments("project-1")
-    expect(Object.hasOwn(listed.runtime ?? {}, "browserSidecar")).toBe(false)
-
-    // A version snapshotted while the field existed rolls back without it.
-    await getDb().projectEnvironmentVersions.put({
-      id: "env-on:v1",
-      environmentId: "env-on",
-      projectId: "project-1",
-      version: 1,
-      name: "Development",
-      setupScript: { default: "" },
-      actions: [],
-      variables: {},
-      keyringReferences: [],
-      policy: { requiredRuntimeCapabilities: ["filesystem"] },
-      runtime: { ...runtime, browserSidecar: true } as ProjectEnvironment["runtime"],
-      createdAt: 1,
-    })
-    expect((await getProjectEnvironmentVersion("env-on:v1"))?.runtime).toEqual(runtime)
-    expect((await listProjectEnvironmentVersions("env-on"))[0]?.runtime).toEqual(runtime)
-    const restored = await rollbackProjectEnvironmentVersion("env-on:v1", 30)
-    expect(restored.runtime).toEqual(runtime)
-  })
-
-  it("hydrates them on read so a reader cannot throw on an absent array", async () => {
-    // The type itself notes that legacy desktop definitions omit fields, and
-    // rows come back from Dexie unvalidated. `Object.keys(undefined)` and
-    // `undefined.map` both throw — in the settings panel, during render.
-    await getDb().projectEnvironments.put({
-      id: "env-legacy",
-      projectId: "project-legacy",
-      name: "Legacy",
-      isEnabled: true,
-      createdAt: 1,
-      updatedAt: 1,
-    } as unknown as ProjectEnvironment)
-
-    const one = await getProjectEnvironment("env-legacy")
-    expect(one?.variables).toEqual({})
-    expect(one?.keyringReferences).toEqual([])
-    expect(one?.actions).toEqual([])
-    expect(one?.setupScript).toEqual({ default: "" })
-
-    const [listed] = await listProjectEnvironments("project-legacy")
-    expect(Object.keys(listed.variables)).toEqual([])
-    expect(listed.actions).toEqual([])
-
-    // And the hydrated row survives a re-save, which validates both fields.
-    await expect(putProjectEnvironment(listed)).resolves.toBeUndefined()
   })
 })
 
-describe("device-local by construction", () => {
-  it("is excluded from Companion sync and desktop delta reads", async () => {
-    const { SYNC_HANDLER_TABLES } = await import("@/lib/sync/companion-sync")
-    const { readDexieDelta } = await import("@/lib/sync/desktop-sync-source")
-
-    expect(SYNC_HANDLER_TABLES).not.toContain("projectEnvironments")
-    await expect(readDexieDelta("projectEnvironments" as never, 0)).rejects.toThrow(
-      /unknown sync table/
-    )
-  })
-
-  it("is absent from the clearable-table surface", async () => {
-    const clear = await import("@/lib/data/clear")
-    expect(Object.keys(clear)).not.toContain("projectEnvironments")
-  })
+it("is absent from the clearable-table surface", async () => {
+  const clear = await import("@/lib/data/clear")
+  expect(Object.keys(clear)).not.toContain("projectEnvironments")
 })

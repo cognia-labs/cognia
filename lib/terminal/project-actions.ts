@@ -16,10 +16,15 @@
 import { createStore } from "zustand/vanilla"
 
 import type {
+  EnvironmentChoice,
   ProjectEnvironment,
   ProjectEnvironmentAction,
   ProjectEnvironmentOs,
 } from "@cognia/plugin-contract/types/project-environment"
+import {
+  chooseEnvironment,
+  type WorkspaceEnvironments,
+} from "@/lib/project-environment/environment-choice"
 import type { ChatSession } from "@cognia/agent-config-types"
 import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 import type { ProjectEnvironmentExecutionResult } from "@/lib/project-environment/executor"
@@ -43,8 +48,8 @@ export interface ProjectActionTarget {
   cwd: string
   scope: "local" | "managedWorktree"
   projectId: string
-  /** The environment the conversation uses, or the workspace's default. */
-  environmentId?: string
+  /** What the conversation chose. Absent: the workspace's default. */
+  environment?: EnvironmentChoice
   /** The conversation it runs for, when there is one; scopes the terminal tab and the run. */
   sessionId?: string
 }
@@ -69,13 +74,14 @@ function runnable(action: ProjectEnvironmentAction): boolean {
 }
 
 export interface ListProjectActionsDeps {
-  list: (projectId: string) => Promise<ProjectEnvironment[]>
+  read: (projectId: string) => Promise<WorkspaceEnvironments>
   /** The environment as a run at `root` would have it, the repository's approved part included. */
   resolve: (environment: ProjectEnvironment, root: string) => Promise<EnvironmentForRun>
 }
 
 const DEFAULT_LIST_DEPS: ListProjectActionsDeps = {
-  list: async (id) => (await import("@/lib/db/project-environments")).listProjectEnvironments(id),
+  read: async (projectId) =>
+    (await import("@/lib/workspace/environment-source")).workspaceEnvironments(projectId),
   resolve: async (environment, executionRoot) => {
     const { resolveEnvironmentForRun } =
       await import("@/lib/project-environment/resolve-environment")
@@ -101,12 +107,15 @@ export async function listProjectActions(
   target: ProjectActionTarget,
   deps: Partial<ListProjectActionsDeps> = {}
 ): Promise<ProjectAction[]> {
-  const { list, resolve } = { ...DEFAULT_LIST_DEPS, ...deps }
-  const enabled = (await list(target.projectId)).filter((environment) => environment.isEnabled)
-  const chosen = enabled.find((environment) => environment.id === target.environmentId)
-  const environments = chosen
-    ? [chosen, ...enabled.filter((environment) => environment !== chosen)]
-    : enabled
+  const { read, resolve } = { ...DEFAULT_LIST_DEPS, ...deps }
+  const kept = await read(target.projectId)
+  const used = chooseEnvironment(kept, target.environment)
+  const enabled = kept.environments.filter((environment) => environment.isEnabled)
+  const first = used.kind === "environment" ? used.environment.id : undefined
+  const environments = [
+    ...enabled.filter((environment) => environment.id === first),
+    ...enabled.filter((environment) => environment.id !== first),
+  ]
   const resolved = await Promise.all(
     environments.map((environment) => resolve(environment, target.cwd))
   )
@@ -133,24 +142,17 @@ export function conversationActionTarget(
     cwd: root,
     scope: managed ? "managedWorktree" : "local",
     projectId,
-    ...(context.environmentId ? { environmentId: context.environmentId } : {}),
+    ...(context.environment ? { environment: context.environment } : {}),
     sessionId: session.id,
   }
 }
 
 /** Where a workspace's actions run without a conversation: its primary checkout. */
 export function workspaceActionTarget(
-  project: Pick<Project, "id" | "roots" | "defaultEnvironmentId">
+  project: Pick<Project, "id" | "roots">
 ): ProjectActionTarget | null {
   const root = project.roots.find((candidate) => candidate.isPrimary) ?? project.roots[0]
-  return root?.path
-    ? {
-        cwd: root.path,
-        scope: "local",
-        projectId: project.id,
-        ...(project.defaultEnvironmentId ? { environmentId: project.defaultEnvironmentId } : {}),
-      }
-    : null
+  return root?.path ? { cwd: root.path, scope: "local", projectId: project.id } : null
 }
 
 export interface RunProjectActionDeps {
@@ -391,6 +393,18 @@ export async function runProjectActionAndReport(
   }
   if (result.cancelled) {
     notify("info", t("terminal.projectActions.stopped", { name }), undefined, runId)
+    return
+  }
+  if (result.needsApproval) {
+    const code = result.needsApproval.consentCode
+    notify(
+      "info",
+      t("terminal.projectActions.needsApproval", { name }),
+      code
+        ? t("terminal.projectActions.approveCode", { code })
+        : t("terminal.projectActions.approve"),
+      runId
+    )
     return
   }
   if (result.stopUnconfirmed) {

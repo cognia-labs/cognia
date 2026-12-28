@@ -5,6 +5,7 @@ import {
   bundleExecutionContext,
   usableBundlePrimary,
   canBypassEnvironmentSetup,
+  contextWithEnvironment,
   createSessionExecutionContext,
   repairManagedContextProjectId,
   transitionManagedWorktree,
@@ -250,5 +251,49 @@ describe("bundleExecutionContext (ADR-0264 §5)", () => {
       aliasPath: "/managed/b1/app",
       workspaceId: "ws-primary",
     })
+  })
+})
+
+describe("choosing another environment", () => {
+  const project = {
+    id: "project-1",
+    roots: [
+      { id: "docs", path: "/repo/docs", isPrimary: false },
+      { id: "main", path: "/repo", isPrimary: true },
+    ],
+  } as never
+  const chosen = { kind: "environment", environmentId: "env" } as const
+
+  it("changes nothing else about where the conversation works", () => {
+    const executionContext = createSessionExecutionContext({
+      sessionId: "s",
+      projectId: "project-1",
+      projectRoot: "/repo",
+      requestedLocation: "managedWorktree",
+      isGitRepository: true,
+      environment: { kind: "none" },
+      now: 1,
+    })
+    const session = { id: "s", executionContext }
+    expect(contextWithEnvironment(session, project, chosen, 2)).toEqual({
+      ...executionContext,
+      environment: chosen,
+    })
+    expect(contextWithEnvironment(session, project, { kind: "default" }, 2)).not.toHaveProperty(
+      "environment"
+    )
+  })
+
+  it("starts from the workspace's own folder in a conversation that recorded none", () => {
+    expect(contextWithEnvironment({ id: "s" }, project, chosen, 2)).toMatchObject({
+      location: "local",
+      projectId: "project-1",
+      projectRoot: "/repo",
+      rootId: "main",
+      environment: chosen,
+    })
+    expect(() => contextWithEnvironment({ id: "s" }, undefined, chosen, 2)).toThrow(
+      "no workspace folder"
+    )
   })
 })

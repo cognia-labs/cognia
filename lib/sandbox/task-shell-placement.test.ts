@@ -45,7 +45,7 @@ describe("resolveTaskShellPlacement", () => {
     ;(globalThis as Record<string, unknown>).__COGNIA_HEADLESS__ = true
     const project = jest.fn(async () => ({ roots: [{ path: "/other-project" }] }) as never)
     const context = createManagedWorkspaceContext("scratch", 1, "/scratch", "project-default")
-    context.environmentId = "default-host-process"
+    context.environment = { kind: "environment", environmentId: "default-host-process" }
     const { all, prepare, base } = sources(
       {
         session: async () => ({ projectId: "project-default", executionContext: context }),
@@ -91,7 +91,6 @@ describe("resolveTaskShellPlacement", () => {
     expect(prepare.mock.calls[0][0]).toEqual({
       agentId: "task-shell:s1",
       projectId: "p1",
-      environmentId: "env-1",
       project: { roots: [] },
       executionRoot: "/workspaces/p",
       surface: "unattended",
@@ -127,21 +126,19 @@ describe("resolveTaskShellPlacement", () => {
     expect(remoteWorkspace).not.toHaveBeenCalled()
   })
 
-  it.each(["__none__", ""])(
-    "passes an explicit no-environment choice %j through selection",
-    async (environmentId) => {
-      const { all, prepare, base } = sources({
-        session: async () => ({
-          projectId: "p1",
-          executionContext: { projectId: "p1", environmentId } as never,
-        }),
-      })
-      await resolveTaskShellPlacement({ sessionId: "s1", workspaceRoot: "/w" }, all)
-      const [request, scoped] = prepare.mock.calls[0]
-      await scoped.selection(request.projectId, request.environmentId)
-      expect(base.selection).toHaveBeenCalledWith("p1", environmentId)
-    }
-  )
+  it("passes an explicit choice of no environment through selection", async () => {
+    const environment = { kind: "none" as const }
+    const { all, prepare, base } = sources({
+      session: async () => ({
+        projectId: "p1",
+        executionContext: { projectId: "p1", environment } as never,
+      }),
+    })
+    await resolveTaskShellPlacement({ sessionId: "s1", workspaceRoot: "/w" }, all)
+    const [request, scoped] = prepare.mock.calls[0]
+    await scoped.selection(request.projectId, request.environment)
+    expect(base.selection).toHaveBeenCalledWith("p1", environment)
+  })
 
   it("gives a project with no runtime selection the deployment default", async () => {
     const { all, prepare } = setup()

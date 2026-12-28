@@ -32,6 +32,7 @@ const environment: ProjectEnvironment = {
   variables: { MODE: "test" },
   keyringReferences: [{ variable: "COGNIA_BOOTSTRAP_API_KEY", keyringRef: "provider:test" }],
   bootstrapAgent: agent,
+  revision: 1,
   createdAt: 1,
   updatedAt: 1,
 }

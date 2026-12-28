@@ -56,16 +56,22 @@ export function hostConsentCodeFrom(error: unknown): string | null {
  * one — see ADR-0153 and `companion_api::host_consent`.
  * An execution gesture may pass its captured host transport explicitly; the
  * generic router intentionally refuses ambiguous remote host administration.
+ *
+ * With `change`, the arguments of the one operation asked for, the lease covers
+ * that exact call and no other. The host shows them to the approver, and no
+ * device approves its own change, not even the owner's.
  */
 export async function issueHostAdminLease(
   operations: string[],
   ttlSeconds = 10 * 60,
-  target: Pick<Transport, "call"> = transport
+  target: Pick<Transport, "call"> = transport,
+  change?: Record<string, unknown>
 ): Promise<HostAdminLease> {
   try {
     return await target.call<HostAdminLease>("host_admin_lease_issue", {
       operations,
       ttlSeconds,
+      ...(change ? { change } : {}),
     })
   } catch (error) {
     if (isHostConsentRequired(error)) {

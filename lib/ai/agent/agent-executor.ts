@@ -750,7 +750,7 @@ async function runToolEnabledStandalone(
     // own dial (a subagent definition's `effort`) wins over the session and
     // character defaults. In-memory only: a reused session keeps its own.
     // Inherit parent resolved ceiling (including sandboxEnabled / sandboxTier /
-    // sandboxPolicy / projectId / environmentId) when running as a dispatched
+    // sandboxPolicy / projectId / environment) when running as a dispatched
     // subagent so children can never escape parent isolation boundaries (AGT02).
     const { getResolvedPermissionCeiling } =
       await import("@/lib/ai/agent/execution/delegation/dispatch-context-registry")
@@ -767,22 +767,22 @@ async function runToolEnabledStandalone(
         : (parentRecordedCeiling ?? config.permissionCeiling)
 
     const inheritedProjectId = effectiveCeiling?.projectId
-    const inheritedEnvId = effectiveCeiling?.environmentId
+    const inheritedEnvironment = effectiveCeiling?.environment
     const sessionRow = {
       ...baseSessionRow,
       ...(config.effort ? { effort: config.effort } : {}),
       ...(effectiveCeiling?.sandboxEnabled ? { sandboxEnabled: true } : {}),
       ...(effectiveCeiling?.sandboxTier ? { sandboxTier: effectiveCeiling.sandboxTier } : {}),
       ...(inheritedProjectId && !baseSessionRow.projectId ? { projectId: inheritedProjectId } : {}),
-      ...((inheritedProjectId || inheritedEnvId) && baseSessionRow.executionContext
+      ...((inheritedProjectId || inheritedEnvironment) && baseSessionRow.executionContext
         ? {
             executionContext: {
               ...baseSessionRow.executionContext,
               ...(inheritedProjectId && !baseSessionRow.executionContext.projectId
                 ? { projectId: inheritedProjectId }
                 : {}),
-              ...(inheritedEnvId && !baseSessionRow.executionContext.environmentId
-                ? { environmentId: inheritedEnvId }
+              ...(inheritedEnvironment && !baseSessionRow.executionContext.environment
+                ? { environment: inheritedEnvironment }
                 : {}),
             },
           }

@@ -5349,6 +5349,11 @@
             "type": "string"
           }
         },
+        "change": {
+          "type": "object",
+          "description": "The arguments of the one call the lease would be for. Only in the list of open requests.",
+          "additionalProperties": true
+        },
         "state": {
           "type": "string",
           "enum": ["pending", "approved", "denied"]
@@ -5369,6 +5374,155 @@
       "items": {
         "$ref": "#/$defs/HostConsentRequest"
       }
+    },
+    "ProjectEnvironment": {
+      "type": "object",
+      "description": "packages/plugin-contract/src/types/project-environment.ts",
+      "required": [
+        "id",
+        "projectId",
+        "revision",
+        "name",
+        "isEnabled",
+        "setupScript",
+        "actions",
+        "variables",
+        "keyringReferences",
+        "createdAt",
+        "updatedAt"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "projectId": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "name": {
+          "type": "string"
+        },
+        "isEnabled": {
+          "type": "boolean"
+        },
+        "setupScript": {
+          "type": "object",
+          "additionalProperties": true
+        },
+        "actions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        },
+        "variables": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "keyringReferences": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        },
+        "policy": {
+          "type": "object",
+          "additionalProperties": true
+        },
+        "runtime": {
+          "type": "object",
+          "additionalProperties": true
+        },
+        "setupReuse": {
+          "type": "object",
+          "additionalProperties": true
+        },
+        "bootstrapAgent": {
+          "type": "object",
+          "additionalProperties": true
+        },
+        "createdAt": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "number"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ProjectEnvironmentWriteResult": {
+      "description": "What the host stored, or why it stored nothing.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["ok", "environment", "defaultEnvironmentId"],
+          "properties": {
+            "ok": {
+              "const": true
+            },
+            "environment": {
+              "description": "As stored; null after a delete.",
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/ProjectEnvironment"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "defaultEnvironmentId": {
+              "type": ["string", "null"]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "description": "Somebody saved in between. current is what is stored now, null when it was deleted.",
+          "required": ["ok", "reason", "current"],
+          "properties": {
+            "ok": {
+              "const": false
+            },
+            "reason": {
+              "const": "stale"
+            },
+            "current": {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/ProjectEnvironment"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "description": "The write takes the default away without naming the next one.",
+          "required": ["ok", "reason"],
+          "properties": {
+            "ok": {
+              "const": false
+            },
+            "reason": {
+              "const": "default_required"
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
     },
     "HostFeatureDescriptor": {
       "type": "object",
@@ -9124,6 +9278,30 @@
             },
             "workspaceRef": {
               "type": "string"
+            },
+            "environment": {
+              "type": "object",
+              "required": ["kind"],
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": ["default", "none", "environment"]
+                },
+                "environmentId": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
+            },
+            "codeCheckout": {
+              "type": "object",
+              "required": ["checkoutId"],
+              "properties": {
+                "checkoutId": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
             },
             "sourceWorkingDir": {
               "type": "string"
@@ -22885,6 +23063,50 @@
     "project_environment_secret_delete": {
       "type": "boolean",
       "description": "Whether a stored project secret existed and was removed."
+    },
+    "project_environment_delete": {
+      "$ref": "#/$defs/ProjectEnvironmentWriteResult"
+    },
+    "project_environment_list": {
+      "type": "object",
+      "description": "The environments this host has for a workspace. A device that is not the owner's gets them without scripts, values and secret names.",
+      "required": ["project", "defaultEnvironmentId", "environments"],
+      "properties": {
+        "project": {
+          "description": "Null when the host has no such workspace.",
+          "oneOf": [
+            {
+              "type": "object",
+              "required": ["id", "name"],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "defaultEnvironmentId": {
+          "type": ["string", "null"]
+        },
+        "environments": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ProjectEnvironment"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "project_environment_save": {
+      "$ref": "#/$defs/ProjectEnvironmentWriteResult"
     },
     "project_mutate": {
       "type": "object",

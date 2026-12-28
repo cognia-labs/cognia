@@ -64,7 +64,8 @@ import {
 } from "@/lib/task-workspace/client"
 import { resolveSessionWorkspaceRoot } from "@/lib/task-workspace/session-execution-context"
 import { bundleProvisioningForPath } from "@/lib/task-workspace/workspace-provisioning"
-import { getProjectEnvironment } from "@/lib/db/project-environments"
+import { contextEnvironment } from "@/lib/db/project-environments"
+import { EnvironmentUnavailableError } from "@/lib/project-environment/environment-choice"
 import { remapExactRoots } from "@/lib/task-workspace/root-aliases"
 import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 import {
@@ -745,11 +746,7 @@ async function runChatPrompt(
       ? getWorkspaceBundle(canonicalExecution.bundleId).catch(() => null)
       : Promise.resolve(null)
   )
-  const environmentRead = inFlight(
-    executionContext?.environmentId
-      ? getProjectEnvironment(executionContext.environmentId)
-      : Promise.resolve(undefined)
-  )
+  const environmentRead = inFlight(contextEnvironment(executionContext))
 
   // 2. Pull AppSettings and resolve full SendOptions through the same
   // pipeline the interactive composer uses.
@@ -950,18 +947,18 @@ async function runChatPrompt(
     )
   }
 
-  if (executionContext?.environmentId) {
-    const environment = await environmentRead
-    if (!environment || environment.projectId !== executionContext.projectId) {
+  const chosen = await environmentRead
+  if (executionContext && chosen.kind !== "none") {
+    if (chosen.kind === "unavailable") {
       if (taskLease) await taskLease.settle("failed").catch(() => undefined)
-      return { success: false, error: "Scheduled project environment is unavailable" }
+      return { success: false, error: new EnvironmentUnavailableError(chosen).message }
     }
     // The repository's own `.cognia/workspace.json`, merged in when the user
     // has approved it. Resolved through the shared seam rather than inline, so
     // the trust gate cannot end up applied on one of the two run paths.
     const executionRoot = finalOptions.cwd ?? executionContext.projectRoot
     const resolved = await resolveEnvironmentForRun({
-      environment,
+      environment: chosen.environment,
       executionRoot,
       surface: "scheduled",
       ...(executionContext.projectId ? { projectId: executionContext.projectId } : {}),

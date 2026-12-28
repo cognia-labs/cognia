@@ -22,6 +22,7 @@ import { useState } from "react"
 import { ContextBar } from "./context-bar"
 import type { NewChatExecutionSelection } from "@/components/chat/new-chat-execution-picker"
 import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
+import type { ProjectEnvironment } from "@cognia/plugin-contract/types/project-environment"
 
 const gitBranches = jest.fn()
 const gitRefs = jest.fn()
@@ -35,9 +36,19 @@ jest.mock("@/lib/git/commands", () => ({
   gitCheckoutBranch: (...a: unknown[]) => gitCheckoutBranch(...a),
 }))
 
-const listProjectEnvironments = jest.fn()
-jest.mock("@/lib/db/project-environments", () => ({
-  listProjectEnvironments: (...a: unknown[]) => listProjectEnvironments(...a),
+let mockEnvironments: ProjectEnvironment[] = []
+let mockDefaultEnvironmentId: string | null = null
+const mockAskedFor: (string | undefined)[] = []
+jest.mock("@/hooks/workspace/use-project-environments", () => ({
+  useProjectEnvironments: (projectId: string | undefined) => {
+    mockAskedFor.push(projectId)
+    return {
+      status: "ready",
+      environments: mockEnvironments,
+      defaultEnvironmentId: mockDefaultEnvironmentId,
+      retry: jest.fn(),
+    }
+  },
 }))
 
 // Which conversations count as running in the checkout is the hook's suite.
@@ -106,19 +117,19 @@ const branch = (name: string, isCurrent = false) => ({
   isRemote: false,
 })
 
-const env = (id: string, name: string) =>
-  ({
-    id,
-    projectId: "p1",
-    name,
-    isEnabled: true,
-    setupScript: { default: "echo ok" },
-    actions: [],
-    variables: {},
-    keyringReferences: [],
-    updatedAt: 0,
-    createdAt: 0,
-  }) as never
+const env = (id: string, name: string, isEnabled = true): ProjectEnvironment => ({
+  id,
+  projectId: "p1",
+  name,
+  isEnabled,
+  setupScript: { default: "echo ok" },
+  actions: [],
+  variables: {},
+  keyringReferences: [],
+  revision: 1,
+  updatedAt: 0,
+  createdAt: 0,
+})
 
 beforeEach(() => {
   localStorage.clear()
@@ -131,7 +142,9 @@ beforeEach(() => {
     { name: "origin/main", kind: "remote" },
   ])
   gitCheckoutBranch.mockResolvedValue(undefined)
-  listProjectEnvironments.mockResolvedValue([])
+  mockEnvironments = []
+  mockDefaultEnvironmentId = null
+  mockAskedFor.length = 0
 })
 
 describe("ContextBar", () => {
@@ -197,37 +210,47 @@ describe("ContextBar", () => {
     expect(screen.queryByTestId("ctxbar-env")).not.toBeInTheDocument()
   })
 
-  it("lists project environments and writes the pick into the selection", async () => {
-    listProjectEnvironments.mockResolvedValue([env("e1", "Full dev"), env("e2", "Minimal")])
-    await renderBar()
-    fireEvent.click(await screen.findByTestId("ctxbar-env"))
-    fireEvent.click(await screen.findByText("Minimal"))
+  it("offers the default, none and the environments, and writes the pick into the selection", async () => {
+    mockEnvironments = [env("e1", "Full dev"), env("e2", "Minimal"), env("e3", "Old", false)]
+    mockDefaultEnvironmentId = "e1"
+    const onChange = jest.fn()
+    await renderBar({ onChange })
+    expect(mockAskedFor).toContain("p1")
+    expect(screen.getByTestId("ctxbar-env")).toHaveTextContent("Default · Full dev")
+    fireEvent.click(screen.getByTestId("ctxbar-env"))
+    expect((await screen.findAllByRole("option")).map((option) => option.textContent)).toEqual([
+      "Default · Full dev",
+      "No environment",
+      "Full dev",
+      "Minimal",
+    ])
+    fireEvent.click(screen.getByText("Minimal"))
     expect(screen.getByTestId("ctxbar-env")).toHaveTextContent("Minimal")
+    expect(onChange).toHaveBeenLastCalledWith({
+      ...EXEC,
+      environment: { kind: "environment", environmentId: "e2" },
+    })
   })
 
-  it("maps the env token's explicit none to an empty environmentId", async () => {
-    listProjectEnvironments.mockResolvedValue([env("e1", "Full dev")])
-    await renderBar()
+  it("writes working without an environment as a choice of its own", async () => {
+    mockEnvironments = [env("e1", "Full dev")]
+    const onChange = jest.fn()
+    await renderBar({ onChange })
     fireEvent.click(await screen.findByTestId("ctxbar-env"))
     fireEvent.click(await screen.findByText("No environment"))
-    const hidden = screen.getByTestId("ctxbar-env")
-    expect(hidden).toHaveTextContent("No environment")
+    expect(screen.getByTestId("ctxbar-env")).toHaveTextContent("No environment")
+    expect(onChange).toHaveBeenLastCalledWith({ ...EXEC, environment: { kind: "none" } })
   })
 
-  it("keeps a stale environment pick visible even when no enabled envs remain", async () => {
-    // The env the selection named was deleted or disabled — the token must
-    // stay rendered so the stale choice is correctable rather than hiding it
-    // while the dead id still rides into session creation.
-    listProjectEnvironments.mockResolvedValue([])
-    await renderBar({ initial: { ...EXEC, environmentId: "gone-env" } })
-    const token = screen.getByTestId("ctxbar-env")
-    fireEvent.click(token)
-    // The stale id surfaces as a disabled option...
-    const stale = await screen.findByRole("option", { name: "gone-env" })
-    expect(stale).toHaveAttribute("aria-disabled", "true")
-    // ...and the user can still correct it back to an explicit none, at
-    // which point nothing remains to pick and the token retires entirely.
-    fireEvent.click(await screen.findByText("No environment"))
+  it("keeps showing a chosen environment that is gone, so it can be corrected", async () => {
+    // It must not be hidden: the choice still goes into the new conversation.
+    await renderBar({
+      initial: { ...EXEC, environment: { kind: "environment", environmentId: "gone-env" } },
+    })
+    fireEvent.click(screen.getByTestId("ctxbar-env"))
+    const gone = await screen.findByRole("option", { name: "Deleted environment" })
+    expect(gone).toHaveAttribute("aria-disabled", "true")
+    fireEvent.click(await screen.findByText("Workspace default"))
     expect(screen.queryByTestId("ctxbar-env")).not.toBeInTheDocument()
   })
 

@@ -22,6 +22,7 @@ import {
 } from "@/lib/ai/agent/external/config/install-catalog"
 import { resolvePortableExternalRuntimeFamily } from "@/lib/chat/import-handoff-session"
 import { personalMessageForCopy } from "@/lib/execution/personal-marks"
+import { carriedEnvironment, type HandoffWorkspace } from "@/lib/thread-handoff/environment"
 import type { ExternalAgentConfig } from "@cognia/plugin-contract/types/agent/external-agent"
 import type { UIMessage } from "ai"
 import type {
@@ -65,6 +66,7 @@ import { ThreadHandoffClient } from "./client"
 import { getDb } from "@/lib/db/schema"
 import { getThreadHandoffTicket } from "@/lib/db/thread-handoff-tickets"
 import { openRemoteHostTarget } from "@/lib/remote-host/target-transport"
+import { issueHostAdminLease } from "@/lib/tauri/admin-lease"
 import type { Goal } from "@cognia/plugin-contract/types/goal"
 import type { AgentPlan } from "@cognia/plugin-contract/types/agent/plan"
 
@@ -381,6 +383,8 @@ export async function buildThreadHandoffOffer(
     codeCheckout?: { checkoutId: string }
     /** Local source directory anchored on the source ticket only for Git return (L1). */
     sourceWorkingDir?: string
+    /** Absent for a device that mirrors this one's workspaces: the same ids mean the same there. */
+    workspace?: HandoffWorkspace
   } = {}
 ): Promise<ThreadHandoffOfferFrame> {
   if (session.collaboration) {
@@ -548,6 +552,7 @@ export async function buildThreadHandoffOffer(
   // A prior lane's stored mode is not a requirement of this handoff.
   const lane = sourceEngine.runtimeFamily === "ai-sdk" ? "ai-sdk" : "claude-agent-sdk"
   const engineMode = supportedEngineModes(lane).find((mode) => mode === session.engineMode)
+  const workspace = dependencies.workspace ?? { environment: carriedEnvironment(session) }
   const ticket: ThreadHandoffTicket = {
     ticketVersion: 1,
     ticketId,
@@ -564,7 +569,11 @@ export async function buildThreadHandoffOffer(
     transport: target.kind === "mobile" ? "companion" : "remote-host",
     project: {
       ...(session.projectId
-        ? { sourceProjectId: session.projectId, workspaceRef: session.projectId }
+        ? {
+            sourceProjectId: session.projectId,
+            workspaceRef: workspace.projectId ?? session.projectId,
+            ...(workspace.environment ? { environment: workspace.environment } : {}),
+          }
         : {}),
       ...(dependencies.sourceWorkingDir?.trim()
         ? { sourceWorkingDir: dependencies.sourceWorkingDir.trim() }
@@ -822,6 +831,8 @@ export interface RemoteThreadHandoffDependencies {
   codeCheckout?: { checkoutId: string }
   /** Local source directory anchored on the source ticket only for Git return (L1). */
   sourceWorkingDir?: string
+  /** What `planHandoffEnvironment` settled. */
+  workspace?: HandoffWorkspace
   /**
    * An admin lease the caller already holds that covers
    * `thread_handoff_accept` and `thread_handoff_commit`, so continuing with
@@ -854,12 +865,7 @@ export async function startRemoteThreadHandoff(
     })
     let heldLease = dependencies.adminLease
     const lease = async (operations: string[]): Promise<string> =>
-      (heldLease ??= (
-        await remote.transport.call<{ token: string }>("host_admin_lease_issue", {
-          operations,
-          ttlSeconds: 600,
-        })
-      ).token)
+      (heldLease ??= (await issueHostAdminLease(operations, 600, remote.transport)).token)
 
     let thread = session
     let source = session.handoffLock
@@ -883,13 +889,19 @@ export async function startRemoteThreadHandoff(
       return source
     }
 
+    // Starting over with a new ticket keeps what was settled for the first one.
+    const offered = source?.project
+    const codeCheckout = dependencies.codeCheckout ?? offered?.codeCheckout
+    const sourceWorkingDir = dependencies.sourceWorkingDir ?? offered?.sourceWorkingDir
+    const workspace =
+      dependencies.workspace ??
+      (offered && { projectId: offered.workspaceRef, environment: offered.environment })
     const prepare = async (ticketId?: string) => {
       const frame = await buildThreadHandoffOffer(thread, target, now, {
         ...(ticketId ? { ticketId } : {}),
-        ...(dependencies.codeCheckout ? { codeCheckout: dependencies.codeCheckout } : {}),
-        ...(dependencies.sourceWorkingDir
-          ? { sourceWorkingDir: dependencies.sourceWorkingDir }
-          : {}),
+        ...(codeCheckout ? { codeCheckout } : {}),
+        ...(sourceWorkingDir ? { sourceWorkingDir } : {}),
+        ...(workspace ? { workspace } : {}),
       })
       // A legacy Host rejects the ticket itself before it can return a
       // preflight result.

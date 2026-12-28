@@ -87,7 +87,6 @@ interface SessionExecutionWorkspaceProps {
   projectId?: string
   projectRoot?: string
   rootId?: string
-  environmentId?: string
 }
 
 export function SessionExecutionWorkspace(props: SessionExecutionWorkspaceProps) {
@@ -107,7 +106,6 @@ function SessionExecutionWorkspaceContent({
   projectId,
   projectRoot,
   rootId,
-  environmentId,
 }: SessionExecutionWorkspaceProps) {
   const t = useTranslations("worktreeWorkflow")
   const [context, setContext] = useState<SessionExecutionContext | undefined>(
@@ -228,7 +226,6 @@ function SessionExecutionWorkspaceContent({
         projectId,
         projectRoot,
         rootId,
-        environmentId,
         isGitRepository: dirtyPreview.isGitRepository,
         baseRef: context?.baseRef,
       })

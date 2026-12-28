@@ -9175,6 +9175,59 @@
         "additionalProperties": false
       }
     },
+    "project_environment_delete": {
+      "inputSchemaSource": "zod-contract",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "projectId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "environmentId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "baseRevision": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "defaultEnvironmentId": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "adminLease": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "projectId",
+          "environmentId",
+          "baseRevision",
+          "adminLease"
+        ],
+        "additionalProperties": false
+      }
+    },
     "project_environment_execute": {
       "inputSchemaSource": "contract",
       "inputSchema": {
@@ -9339,6 +9392,300 @@
         "additionalProperties": false
       }
     },
+    "project_environment_save": {
+      "inputSchemaSource": "zod-contract",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "environment": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "projectId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "isEnabled": {
+                "type": "boolean"
+              },
+              "setupScript": {
+                "type": "object",
+                "properties": {
+                  "default": {
+                    "type": "string",
+                    "maxLength": 100000
+                  },
+                  "byOs": {
+                    "type": "object",
+                    "properties": {
+                      "macos": {
+                        "type": "string",
+                        "maxLength": 100000
+                      },
+                      "windows": {
+                        "type": "string",
+                        "maxLength": 100000
+                      },
+                      "linux": {
+                        "type": "string",
+                        "maxLength": 100000
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                },
+                "required": [
+                  "default"
+                ],
+                "additionalProperties": false
+              },
+              "actions": {
+                "maxItems": 500,
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 256
+                    },
+                    "name": {
+                      "type": "string",
+                      "maxLength": 200
+                    },
+                    "icon": {
+                      "type": "string",
+                      "maxLength": 200
+                    },
+                    "script": {
+                      "type": "object",
+                      "properties": {
+                        "default": {
+                          "type": "string",
+                          "maxLength": 100000
+                        },
+                        "byOs": {
+                          "type": "object",
+                          "properties": {
+                            "macos": {
+                              "type": "string",
+                              "maxLength": 100000
+                            },
+                            "windows": {
+                              "type": "string",
+                              "maxLength": 100000
+                            },
+                            "linux": {
+                              "type": "string",
+                              "maxLength": 100000
+                            }
+                          },
+                          "additionalProperties": false
+                        }
+                      },
+                      "required": [
+                        "default"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "name",
+                    "script"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "variables": {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1000
+                },
+                "additionalProperties": {
+                  "type": "string",
+                  "maxLength": 32768
+                },
+                "example": {}
+              },
+              "keyringReferences": {
+                "maxItems": 500,
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "variable": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 1000
+                    },
+                    "keyringRef": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 256
+                    }
+                  },
+                  "required": [
+                    "variable",
+                    "keyringRef"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "policy": {
+                "type": "object",
+                "properties": {
+                  "requiredRuntimeCapabilities": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "enum": [
+                        "filesystem",
+                        "process",
+                        "terminal",
+                        "editor",
+                        "browser",
+                        "network_policy",
+                        "sandbox"
+                      ]
+                    }
+                  },
+                  "allowedDomains": {
+                    "maxItems": 500,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "maxLength": 1000
+                    }
+                  },
+                  "network": {
+                    "type": "string",
+                    "enum": [
+                      "off",
+                      "allowlist",
+                      "on"
+                    ]
+                  },
+                  "requireSandbox": {
+                    "type": "boolean"
+                  },
+                  "cacheKey": {
+                    "type": "string",
+                    "maxLength": 1000
+                  }
+                },
+                "required": [
+                  "requiredRuntimeCapabilities"
+                ],
+                "additionalProperties": false
+              },
+              "runtime": {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {},
+                "example": {}
+              },
+              "setupReuse": {
+                "type": "object",
+                "properties": {
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "inputs": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "maxLength": 4096
+                    }
+                  },
+                  "outputs": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "maxLength": 4096
+                    }
+                  }
+                },
+                "required": [
+                  "enabled",
+                  "inputs",
+                  "outputs"
+                ],
+                "additionalProperties": false
+              },
+              "bootstrapAgent": {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {},
+                "example": {}
+              }
+            },
+            "required": [
+              "id",
+              "projectId",
+              "name",
+              "isEnabled",
+              "setupScript",
+              "actions",
+              "variables",
+              "keyringReferences"
+            ],
+            "additionalProperties": false
+          },
+          "baseRevision": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "defaultEnvironmentId": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "adminLease": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "environment",
+          "baseRevision",
+          "adminLease"
+        ],
+        "additionalProperties": false
+      }
+    },
     "project_environment_secret_delete": {
       "inputSchemaSource": "contract",
       "inputSchema": {
@@ -9423,10 +9770,9 @@
       }
     },
     "project_mutate": {
-      "inputSchemaSource": "contract",
+      "inputSchemaSource": "zod-contract",
       "inputSchema": {
         "type": "object",
-        "description": "A copy of another device's workspace for the always-on work bound to it (ADR-0224 A11): its name, folders and repository, so the host can clone what it lacks. The host re-validates the shape (lib/workspace/project-transfer.ts) and refuses the Default workspace.",
         "properties": {
           "operation": {
             "type": "string",
@@ -9457,8 +9803,8 @@
                 "maxLength": 4000
               },
               "roots": {
-                "type": "array",
                 "maxItems": 32,
+                "type": "array",
                 "items": {
                   "type": "object",
                   "properties": {
@@ -9500,12 +9846,17 @@
                 "additionalProperties": false
               },
               "environments": {
-                "type": "array",
                 "maxItems": 100,
+                "type": "array",
                 "items": {
                   "type": "object",
                   "properties": {
                     "id": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 256
+                    },
+                    "projectId": {
                       "type": "string",
                       "minLength": 1,
                       "maxLength": 256
@@ -9515,25 +9866,247 @@
                       "minLength": 1,
                       "maxLength": 200
                     },
+                    "isEnabled": {
+                      "type": "boolean"
+                    },
+                    "setupScript": {
+                      "type": "object",
+                      "properties": {
+                        "default": {
+                          "type": "string",
+                          "maxLength": 100000
+                        },
+                        "byOs": {
+                          "type": "object",
+                          "properties": {
+                            "macos": {
+                              "type": "string",
+                              "maxLength": 100000
+                            },
+                            "windows": {
+                              "type": "string",
+                              "maxLength": 100000
+                            },
+                            "linux": {
+                              "type": "string",
+                              "maxLength": 100000
+                            }
+                          },
+                          "additionalProperties": false
+                        }
+                      },
+                      "required": [
+                        "default"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "actions": {
+                      "maxItems": 500,
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 256
+                          },
+                          "name": {
+                            "type": "string",
+                            "maxLength": 200
+                          },
+                          "icon": {
+                            "type": "string",
+                            "maxLength": 200
+                          },
+                          "script": {
+                            "type": "object",
+                            "properties": {
+                              "default": {
+                                "type": "string",
+                                "maxLength": 100000
+                              },
+                              "byOs": {
+                                "type": "object",
+                                "properties": {
+                                  "macos": {
+                                    "type": "string",
+                                    "maxLength": 100000
+                                  },
+                                  "windows": {
+                                    "type": "string",
+                                    "maxLength": 100000
+                                  },
+                                  "linux": {
+                                    "type": "string",
+                                    "maxLength": 100000
+                                  }
+                                },
+                                "additionalProperties": false
+                              }
+                            },
+                            "required": [
+                              "default"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "name",
+                          "script"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "variables": {
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 1000
+                      },
+                      "additionalProperties": {
+                        "type": "string",
+                        "maxLength": 32768
+                      },
+                      "example": {}
+                    },
+                    "keyringReferences": {
+                      "maxItems": 500,
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "variable": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 1000
+                          },
+                          "keyringRef": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 256
+                          }
+                        },
+                        "required": [
+                          "variable",
+                          "keyringRef"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "policy": {
+                      "type": "object",
+                      "properties": {
+                        "requiredRuntimeCapabilities": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "enum": [
+                              "filesystem",
+                              "process",
+                              "terminal",
+                              "editor",
+                              "browser",
+                              "network_policy",
+                              "sandbox"
+                            ]
+                          }
+                        },
+                        "allowedDomains": {
+                          "maxItems": 500,
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "maxLength": 1000
+                          }
+                        },
+                        "network": {
+                          "type": "string",
+                          "enum": [
+                            "off",
+                            "allowlist",
+                            "on"
+                          ]
+                        },
+                        "requireSandbox": {
+                          "type": "boolean"
+                        },
+                        "cacheKey": {
+                          "type": "string",
+                          "maxLength": 1000
+                        }
+                      },
+                      "required": [
+                        "requiredRuntimeCapabilities"
+                      ],
+                      "additionalProperties": false
+                    },
                     "runtime": {
                       "type": "object",
+                      "propertyNames": {
+                        "type": "string"
+                      },
+                      "additionalProperties": {},
+                      "example": {}
+                    },
+                    "setupReuse": {
+                      "type": "object",
+                      "properties": {
+                        "enabled": {
+                          "type": "boolean"
+                        },
+                        "inputs": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "maxLength": 4096
+                          }
+                        },
+                        "outputs": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "maxLength": 4096
+                          }
+                        }
+                      },
+                      "required": [
+                        "enabled",
+                        "inputs",
+                        "outputs"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "bootstrapAgent": {
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string"
+                      },
                       "additionalProperties": {},
                       "example": {}
                     }
                   },
                   "required": [
                     "id",
-                    "name"
+                    "projectId",
+                    "name",
+                    "isEnabled",
+                    "setupScript",
+                    "actions",
+                    "variables",
+                    "keyringReferences"
                   ],
                   "additionalProperties": false
                 },
-                "description": "How the workspace's work runs on an always-on host, per environment: the container it asks for, or host processes instead (lib/project-environment/runtime-selection.ts). One without a runtime loses the one the host has. Environments that are not listed stay as they are. A desktop ignores the list."
+                "description": "The environments the workspace takes along (ADR-0281). They count when this creates the workspace; one that exists keeps its own."
               },
               "defaultEnvironmentId": {
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 256,
-                "description": "The environment that work without its own uses, out of environments. Absent leaves the host's default alone."
+                "description": "The default, out of environments."
               }
             },
             "required": [

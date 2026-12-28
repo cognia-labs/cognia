@@ -1,4 +1,5 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 import { selectOption } from "@/lib/testing/select-option"
 import {
   __resetRoutingForTests,
@@ -6,15 +7,32 @@ import {
   setActiveRemoteTransport,
 } from "@/lib/tauri/transport-routing"
 import type { Transport } from "@/lib/tauri/transport-types"
+import type { ProjectEnvironmentsState } from "@/hooks/workspace/use-project-environments"
+import type {
+  DeleteProjectEnvironmentInput,
+  EnvironmentWriteResult,
+  SaveProjectEnvironmentInput,
+} from "@/lib/db/project-environments"
+import type {
+  ProjectEnvironment,
+  ProjectEnvironmentRun,
+} from "@cognia/plugin-contract/types/project-environment"
 
-const listMock = jest.fn()
-const putMock = jest.fn()
-const deleteMock = jest.fn()
-jest.mock("@/lib/db/project-environments", () => ({
-  ...jest.requireActual("@/lib/db/project-environments"),
-  listProjectEnvironments: (...args: unknown[]) => listMock(...args),
-  putProjectEnvironment: (...args: unknown[]) => putMock(...args),
-  deleteProjectEnvironment: (...args: unknown[]) => deleteMock(...args),
+const retryMock = jest.fn()
+let mockStored: ProjectEnvironmentsState
+let mockRuns: ProjectEnvironmentRun[] = []
+jest.mock("@/hooks/workspace/use-project-environments", () => ({
+  useProjectEnvironments: () => mockStored,
+  useLastEnvironmentRuns: (_projectId: string, hostKey: string) =>
+    new Map(
+      mockRuns.filter((run) => run.hostKey === hostKey).map((run) => [run.environmentId, run])
+    ),
+}))
+const saveMock = jest.fn<Promise<EnvironmentWriteResult>, [SaveProjectEnvironmentInput]>()
+const deleteMock = jest.fn<Promise<EnvironmentWriteResult>, [DeleteProjectEnvironmentInput]>()
+jest.mock("@/lib/workspace/environment-writes", () => ({
+  saveEnvironment: (input: SaveProjectEnvironmentInput) => saveMock(input),
+  deleteEnvironment: (input: DeleteProjectEnvironmentInput) => deleteMock(input),
 }))
 const executeMock = jest.fn()
 const mockResolveUnchanged = async (input: { environment: Record<string, unknown> }) => ({
@@ -28,25 +46,6 @@ jest.mock("@/lib/project-environment/resolve-environment", () => ({
 jest.mock("@/lib/project-environment/executor", () => ({
   executeProjectEnvironment: (...args: unknown[]) => executeMock(...args),
 }))
-const tellHost = jest.fn(async (_undo: () => Promise<void>) => {})
-const trackHost = jest.fn(async (_projectId: string) => tellHost)
-jest.mock("@/lib/workspace/host-environment", () => ({
-  trackHostEnvironment: (projectId: string) => trackHost(projectId),
-}))
-const refusedByHost = async (undo: () => Promise<void>) => {
-  await undo()
-  throw new Error("not approved")
-}
-const updateProjectMock = jest.fn()
-let mockDefaultEnvironmentId: string | undefined
-jest.mock("@/stores/project/project-store", () => ({
-  useProjectStore: Object.assign(
-    (selector: (state: unknown) => unknown) =>
-      selector({ projects: [{ id: "project-1", defaultEnvironmentId: mockDefaultEnvironmentId }] }),
-    { getState: () => ({ updateProject: updateProjectMock }) }
-  ),
-}))
-
 // The repository section has its own suite. Here the verdict is a lever: the
 // editor has to say what an approved `.cognia/workspace.json` replaces.
 let mockVerdict: unknown = { kind: "absent" }
@@ -70,7 +69,7 @@ jest.mock("./project-environment-provisioning", () => ({
 // editor hands it, and what the editor does with the selection it saves.
 const runtimeProps: Array<{
   environment?: { id: string; name: string; runtime?: unknown }
-  onRuntimeSaved?: (runtime: unknown) => void
+  onSaved?: (environment: ProjectEnvironment) => void
 }> = []
 jest.mock("./project-environment-runtime", () => ({
   ProjectEnvironmentRuntime: (props: (typeof runtimeProps)[number]) => {
@@ -149,14 +148,49 @@ jest.mock("@/lib/project-environment/project-secrets", () => {
 })
 import { ProjectEnvironmentManager } from "./project-environment-manager"
 
+/** What the workspace's Host keeps. */
+function storedEnvironments(
+  environments: ProjectEnvironment[],
+  defaultEnvironmentId: string | null = null
+) {
+  mockStored = { status: "ready", environments, defaultEnvironmentId, retry: retryMock }
+}
+
+/** The environment the last save sent. */
+const savedEnvironment = () => saveMock.mock.calls.at(-1)![0].environment
+
+const lastRun = (overrides: Partial<ProjectEnvironmentRun> = {}): ProjectEnvironmentRun => ({
+  id: "run-1",
+  environmentId: "env-1",
+  projectId: "project-1",
+  status: "failed",
+  scope: "local",
+  executionRoot: "/repo",
+  hostKey: "local",
+  startedAt: 1,
+  completedAt: 2,
+  ...overrides,
+})
+
 beforeEach(() => {
   __resetRoutingForTests()
-  listMock.mockReset().mockResolvedValue([])
-  putMock.mockReset().mockResolvedValue(undefined)
-  deleteMock.mockReset().mockResolvedValue(undefined)
+  storedEnvironments([])
+  mockRuns = []
+  retryMock.mockReset()
+  saveMock.mockReset().mockImplementation(async ({ environment, baseRevision, ...rest }) => ({
+    ok: true,
+    environment: {
+      ...environment,
+      revision: (baseRevision ?? 0) + 1,
+      createdAt: 1,
+      updatedAt: 2,
+    },
+    defaultEnvironmentId: rest.defaultEnvironmentId ?? null,
+  }))
+  deleteMock
+    .mockReset()
+    .mockResolvedValue({ ok: true, environment: null, defaultEnvironmentId: null })
   executeMock.mockReset().mockResolvedValue({ success: true, bypassed: false })
-  updateProjectMock.mockReset()
-  mockDefaultEnvironmentId = undefined
   mockVerdict = { kind: "absent" }
   runtimeProps.length = 0
   poolHost = true
@@ -164,16 +198,7 @@ beforeEach(() => {
 })
 
 it("creates a project environment with plain variables and keyring references", async () => {
-  const onSelected = jest.fn()
-  render(
-    <ProjectEnvironmentManager
-      projectId="project-1"
-      executionRoot="/repo"
-      scope="local"
-      onSelectedEnvironmentChange={onSelected}
-    />
-  )
-  await waitFor(() => expect(listMock).toHaveBeenCalledWith("project-1"))
+  render(<ProjectEnvironmentManager projectId="project-1" executionRoot="/repo" scope="local" />)
   fireEvent.click(screen.getByRole("button", { name: /New environment/ }))
   fireEvent.change(screen.getByLabelText("Environment name"), { target: { value: "Node" } })
   fireEvent.change(screen.getByLabelText("Setup script"), { target: { value: "pnpm install" } })
@@ -189,33 +214,20 @@ it("creates a project environment with plain variables and keyring references", 
   })
   fireEvent.click(screen.getByRole("checkbox", { name: "Use as project default" }))
   fireEvent.click(screen.getByRole("button", { name: "Save environment" }))
-  await waitFor(() => expect(putMock).toHaveBeenCalled())
-  expect(putMock).toHaveBeenCalledWith(
-    expect.objectContaining({
-      projectId: "project-1",
-      name: "Node",
-      variables: { NODE_ENV: "development" },
-      keyringReferences: [{ variable: "TOKEN", keyringRef: "github:pat" }],
-    })
-  )
-  expect(updateProjectMock).toHaveBeenCalledWith(
-    "project-1",
-    expect.objectContaining({ defaultEnvironmentId: expect.any(String) })
-  )
-  expect(onSelected).toHaveBeenCalled()
-})
-
-it("renders a stored row that predates the variables / keyring fields", async () => {
-  // Dexie rows are not schema-validated on read. A row written before either
-  // array existed used to throw inside the selection handler and blank the
-  // whole settings panel.
-  listMock.mockResolvedValue([
-    { id: "env-legacy", projectId: "project-1", name: "Legacy", updatedAt: 1 },
-  ])
-  render(<ProjectEnvironmentManager projectId="project-1" executionRoot="/repo" scope="local" />)
-
-  await waitFor(() => expect(listMock).toHaveBeenCalled())
-  expect(await screen.findByDisplayValue("Legacy")).toBeInTheDocument()
+  await waitFor(() => expect(saveMock).toHaveBeenCalled())
+  expect(savedEnvironment()).toMatchObject({
+    projectId: "project-1",
+    name: "Node",
+    variables: { NODE_ENV: "development" },
+    keyringReferences: [{ variable: "TOKEN", keyringRef: "github:pat" }],
+  })
+  // One write says what the environment is and that it is the default.
+  expect(saveMock).toHaveBeenCalledTimes(1)
+  expect(saveMock).toHaveBeenCalledWith({
+    environment: savedEnvironment(),
+    baseRevision: null,
+    defaultEnvironmentId: savedEnvironment().id,
+  })
 })
 
 describe("the runtime environment section", () => {
@@ -228,6 +240,7 @@ describe("the runtime environment section", () => {
     actions: [],
     variables: {},
     keyringReferences: [],
+    revision: 1,
     createdAt: 1,
     updatedAt: 1,
   }
@@ -237,7 +250,7 @@ describe("the runtime environment section", () => {
   // that every run would refuse.
   it("explains itself on a host without the sandbox pool", async () => {
     poolHost = false
-    listMock.mockResolvedValue([stored])
+    storedEnvironments([stored])
     render(<ProjectEnvironmentManager projectId="project-1" executionRoot="/repo" scope="local" />)
     await screen.findByDisplayValue("Stored name")
 
@@ -249,7 +262,7 @@ describe("the runtime environment section", () => {
   // The runtime section saves on its own. Handing it the editor's working
   // copy would let that save publish every unsaved edit above it.
   it("is given the stored row, not the working copy", async () => {
-    listMock.mockResolvedValue([stored])
+    storedEnvironments([stored])
     render(<ProjectEnvironmentManager projectId="project-1" executionRoot="/repo" scope="local" />)
     await screen.findByDisplayValue("Stored name")
 
@@ -260,7 +273,6 @@ describe("the runtime environment section", () => {
 
   it("has no row to attach a selection to for an environment never saved", async () => {
     render(<ProjectEnvironmentManager projectId="project-1" executionRoot="/repo" scope="local" />)
-    await waitFor(() => expect(listMock).toHaveBeenCalled())
     fireEvent.click(screen.getByRole("button", { name: /New environment/ }))
 
     await waitFor(() => expect(runtimeProps.at(-1)).toBeDefined())
@@ -270,31 +282,44 @@ describe("the runtime environment section", () => {
   // Otherwise the editor's own save writes the OLD selection back over the
   // one the section just stored.
   it("carries a saved selection into the editor's next save, keeping unsaved edits", async () => {
-    listMock.mockResolvedValue([stored])
+    storedEnvironments([stored])
     render(<ProjectEnvironmentManager projectId="project-1" executionRoot="/repo" scope="local" />)
     await screen.findByDisplayValue("Stored name")
     fireEvent.change(screen.getByLabelText("Environment name"), { target: { value: "Edited" } })
 
-    const runtime = { source: { kind: "auto" }, updatedAt: 9 }
-    act(() => runtimeProps.at(-1)?.onRuntimeSaved?.(runtime))
+    const runtime = { source: { kind: "auto" as const }, updatedAt: 9 }
+    act(() => runtimeProps.at(-1)?.onSaved?.({ ...stored, runtime, revision: 2 }))
     fireEvent.click(screen.getByRole("button", { name: "Save environment" }))
 
-    await waitFor(() => expect(putMock).toHaveBeenCalled())
-    expect(putMock).toHaveBeenLastCalledWith(
-      expect.objectContaining({ id: "env-1", name: "Edited", runtime })
-    )
+    await waitFor(() => expect(saveMock).toHaveBeenCalled())
+    expect(savedEnvironment()).toMatchObject({ id: "env-1", name: "Edited", runtime })
+    expect(saveMock.mock.calls[0][0].baseRevision).toBe(2)
+  })
+
+  it("leaves a working copy alone that a later save has already passed", async () => {
+    storedEnvironments([stored])
+    render(<ProjectEnvironmentManager projectId="project-1" executionRoot="/repo" scope="local" />)
+    await screen.findByDisplayValue("Stored name")
+    fireEvent.change(screen.getByLabelText("Environment name"), { target: { value: "Edited" } })
+
+    act(() => runtimeProps.at(-1)?.onSaved?.({ ...stored, name: "Theirs", revision: 5 }))
+    fireEvent.click(screen.getByRole("button", { name: "Save environment" }))
+
+    // Its own save still starts from what it was loaded from, so it collides.
+    await waitFor(() => expect(saveMock).toHaveBeenCalled())
+    expect(saveMock.mock.calls[0][0].baseRevision).toBe(1)
   })
 
   it("drops the selection from the editor when the section turns it off", async () => {
-    listMock.mockResolvedValue([{ ...stored, runtime: { source: { kind: "auto" }, updatedAt: 3 } }])
+    storedEnvironments([{ ...stored, runtime: { source: { kind: "auto" }, updatedAt: 3 } }])
     render(<ProjectEnvironmentManager projectId="project-1" executionRoot="/repo" scope="local" />)
     await screen.findByDisplayValue("Stored name")
 
-    act(() => runtimeProps.at(-1)?.onRuntimeSaved?.(undefined))
+    act(() => runtimeProps.at(-1)?.onSaved?.({ ...stored, revision: 2 }))
     fireEvent.click(screen.getByRole("button", { name: "Save environment" }))
 
-    await waitFor(() => expect(putMock).toHaveBeenCalled())
-    expect(putMock.mock.calls.at(-1)?.[0]).not.toHaveProperty("runtime")
+    await waitFor(() => expect(saveMock).toHaveBeenCalled())
+    expect(savedEnvironment()).not.toHaveProperty("runtime")
   })
 })
 
@@ -308,12 +333,13 @@ describe("setup reuse", () => {
     actions: [],
     variables: {},
     keyringReferences: [],
+    revision: 1,
     createdAt: 1,
     updatedAt: 1,
   }
 
   it("saves a reuse declaration with blank lines dropped", async () => {
-    listMock.mockResolvedValue([stored])
+    storedEnvironments([stored])
     render(<ProjectEnvironmentManager projectId="project-1" executionRoot="/repo" scope="local" />)
     await screen.findByDisplayValue("Node")
 
@@ -326,23 +352,21 @@ describe("setup reuse", () => {
     })
     fireEvent.click(screen.getByRole("button", { name: "Save environment" }))
 
-    await waitFor(() => expect(putMock).toHaveBeenCalled())
-    expect(putMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        setupReuse: { enabled: true, inputs: ["pnpm-lock.yaml"], outputs: ["node_modules"] },
-      })
-    )
+    await waitFor(() => expect(saveMock).toHaveBeenCalled())
+    expect(savedEnvironment()).toMatchObject({
+      setupReuse: { enabled: true, inputs: ["pnpm-lock.yaml"], outputs: ["node_modules"] },
+    })
   })
 
   it("saves an environment that never opted in without a declaration", async () => {
-    listMock.mockResolvedValue([stored])
+    storedEnvironments([stored])
     render(<ProjectEnvironmentManager projectId="project-1" executionRoot="/repo" scope="local" />)
     await screen.findByDisplayValue("Node")
 
     fireEvent.click(screen.getByRole("button", { name: "Save environment" }))
 
-    await waitFor(() => expect(putMock).toHaveBeenCalled())
-    expect(putMock.mock.calls[0][0]).not.toHaveProperty("setupReuse")
+    await waitFor(() => expect(saveMock).toHaveBeenCalled())
+    expect(savedEnvironment()).not.toHaveProperty("setupReuse")
   })
 
   it("translates bootstrap validation from a manual initialization result", async () => {
@@ -352,7 +376,7 @@ describe("setup reuse", () => {
       error: "Invalid bootstrap Agent configuration: checks",
       bootstrapValidationCode: "checks",
     })
-    listMock.mockResolvedValue([stored])
+    storedEnvironments([stored])
     render(<ProjectEnvironmentManager projectId="project-1" executionRoot="/repo" scope="local" />)
     await screen.findByDisplayValue("Node")
     fireEvent.click(screen.getByRole("button", { name: "Run setup" }))
@@ -361,8 +385,48 @@ describe("setup reuse", () => {
     expect(screen.getByText(/readiness check/i)).toBeInTheDocument()
   })
 
+  it("runs a setup again once the Host has approved this device", async () => {
+    executeMock
+      .mockResolvedValueOnce({
+        success: false,
+        bypassed: false,
+        error: "REMOTE_CONSENT_REQUIRED",
+        needsApproval: new HostConsentRequiredError("REMOTE_CONSENT_REQUIRED", "K7Q2"),
+      })
+      .mockResolvedValueOnce({ success: true, bypassed: false })
+    storedEnvironments([stored])
+    render(<ProjectEnvironmentManager projectId="project-1" executionRoot="/repo" scope="local" />)
+    await screen.findByDisplayValue("Node")
+    fireEvent.click(screen.getByRole("button", { name: "Run setup" }))
+    expect(await screen.findByTestId("host-approval-notice")).toHaveTextContent("K7Q2")
+    expect(screen.queryByText(/REMOTE_CONSENT_REQUIRED/)).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole("button", { name: "I approved it, continue" }))
+    await waitFor(() => expect(executeMock).toHaveBeenCalledTimes(2))
+    expect(executeMock.mock.calls[1][0]).toMatchObject({ environment: { id: "env-1" } })
+    await waitFor(() =>
+      expect(screen.queryByTestId("host-approval-notice")).not.toBeInTheDocument()
+    )
+  })
+
+  it("forgets a run that waits for approval when another environment is opened", async () => {
+    executeMock.mockResolvedValueOnce({
+      success: false,
+      bypassed: false,
+      needsApproval: new HostConsentRequiredError("REMOTE_CONSENT_REQUIRED", "K7Q2"),
+    })
+    storedEnvironments([stored, { ...stored, id: "env-2", name: "Other" }])
+    render(<ProjectEnvironmentManager projectId="project-1" executionRoot="/repo" scope="local" />)
+    await screen.findByDisplayValue("Node")
+    fireEvent.click(screen.getByRole("button", { name: "Run setup" }))
+    await screen.findByTestId("host-approval-notice")
+    fireEvent.click(screen.getByText("Other"))
+    await screen.findByDisplayValue("Other")
+    expect(screen.queryByTestId("host-approval-notice")).not.toBeInTheDocument()
+  })
+
   it("forces a manual setup run but not an action", async () => {
-    listMock.mockResolvedValue([
+    storedEnvironments([
       { ...stored, actions: [{ id: "test", name: "Test", script: { default: "pnpm test" } }] },
     ])
     render(<ProjectEnvironmentManager projectId="project-1" executionRoot="/repo" scope="local" />)
@@ -398,41 +462,42 @@ describe("bootstrap Agent settings", () => {
     variables: {},
     keyringReferences: [{ variable: "COGNIA_BOOTSTRAP_API_KEY", keyringRef: "provider:key" }],
     bootstrapAgent: agent,
+    revision: 1,
     createdAt: 1,
     updatedAt: 1,
   }
 
   it("mounts the bootstrap section and saves edits with keyring references", async () => {
-    listMock.mockResolvedValue([stored])
+    storedEnvironments([stored])
     render(<ProjectEnvironmentManager projectId="project-1" executionRoot="/repo" scope="local" />)
     expect(await screen.findByLabelText("Initialization task")).toHaveValue("Prepare environment")
     fireEvent.change(screen.getByLabelText("Bootstrap model"), {
       target: { value: "updated-model" },
     })
     fireEvent.click(screen.getByRole("button", { name: "Save environment" }))
-    await waitFor(() => expect(putMock).toHaveBeenCalled())
-    expect(putMock.mock.calls.at(-1)[0]).toMatchObject({
+    await waitFor(() => expect(saveMock).toHaveBeenCalled())
+    expect(savedEnvironment()).toMatchObject({
       bootstrapAgent: { ...agent, model: "updated-model" },
       keyringReferences: stored.keyringReferences,
     })
   })
 
   it("preserves optional configuration when disabled and saved", async () => {
-    listMock.mockResolvedValue([stored])
+    storedEnvironments([stored])
     render(<ProjectEnvironmentManager projectId="project-1" executionRoot="/repo" scope="local" />)
     await screen.findByLabelText("Initialization task")
     fireEvent.click(
       screen.getByRole("switch", { name: "Use a bootstrap Agent for initialization" })
     )
     fireEvent.click(screen.getByRole("button", { name: "Save environment" }))
-    await waitFor(() => expect(putMock).toHaveBeenCalled())
-    expect(putMock.mock.calls.at(-1)[0]).toMatchObject({
+    await waitFor(() => expect(saveMock).toHaveBeenCalled())
+    expect(savedEnvironment()).toMatchObject({
       bootstrapAgent: { ...agent, enabled: false },
     })
   })
 
   it("saves recipe setup and readiness settings together without executing them", async () => {
-    listMock.mockResolvedValue([
+    storedEnvironments([
       { ...stored, setupScript: { default: "old setup", byOs: { windows: "old override" } } },
     ])
     render(<ProjectEnvironmentManager projectId="project-1" executionRoot="/repo" scope="local" />)
@@ -441,12 +506,12 @@ describe("bootstrap Agent settings", () => {
     fireEvent.click(screen.getByRole("button", { name: "Apply recipe" }))
     expect(executeMock).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole("button", { name: "Save environment" }))
-    await waitFor(() => expect(putMock).toHaveBeenCalled())
-    expect(putMock.mock.calls.at(-1)[0].setupScript).toEqual({
+    await waitFor(() => expect(saveMock).toHaveBeenCalled())
+    expect(savedEnvironment().setupScript).toEqual({
       default: "pnpm install --frozen-lockfile",
       byOs: {},
     })
-    expect(putMock.mock.calls.at(-1)[0]).toMatchObject({
+    expect(savedEnvironment()).toMatchObject({
       setupScript: { default: "pnpm install --frozen-lockfile", byOs: {} },
       bootstrapAgent: {
         checks: [{ name: "dependencies", command: "test -d node_modules" }],
@@ -458,7 +523,7 @@ describe("bootstrap Agent settings", () => {
   })
 
   it("persists provider changes without retaining earlier authentication headers", async () => {
-    listMock.mockResolvedValue([
+    storedEnvironments([
       {
         ...stored,
         bootstrapAgent: {
@@ -482,29 +547,29 @@ describe("bootstrap Agent settings", () => {
       target: { value: "installed-model" },
     })
     fireEvent.click(screen.getByRole("button", { name: "Save environment" }))
-    await waitFor(() => expect(putMock).toHaveBeenCalled())
-    expect(putMock.mock.calls.at(-1)[0].bootstrapAgent).toMatchObject({
+    await waitFor(() => expect(saveMock).toHaveBeenCalled())
+    expect(savedEnvironment().bootstrapAgent).toMatchObject({
       runtime: "bash",
       binary: "/custom/bootstrap.sh",
       baseUrl: "http://localhost:11434/v1",
       model: "installed-model",
     })
-    expect(putMock.mock.calls.at(-1)[0].bootstrapAgent.modelOptions).toEqual({ auth: "none" })
+    expect(savedEnvironment().bootstrapAgent?.modelOptions).toEqual({ auth: "none" })
     expect(executeMock).not.toHaveBeenCalled()
   })
 
   it("shows translated validation and refuses saving an empty readiness check", async () => {
-    listMock.mockResolvedValue([stored])
+    storedEnvironments([stored])
     render(<ProjectEnvironmentManager projectId="project-1" executionRoot="/repo" scope="local" />)
     await screen.findByLabelText("Initialization task")
     fireEvent.change(screen.getByLabelText("Readiness check command"), { target: { value: "" } })
     fireEvent.click(screen.getByRole("button", { name: "Save environment" }))
     expect(await screen.findByText(/Add 1–32 checks with unique names/)).toBeInTheDocument()
-    expect(putMock).not.toHaveBeenCalled()
+    expect(saveMock).not.toHaveBeenCalled()
   })
 
   it("blocks saving an invalid advanced draft instead of publishing stale options", async () => {
-    listMock.mockResolvedValue([stored])
+    storedEnvironments([stored])
     render(<ProjectEnvironmentManager projectId="project-1" executionRoot="/repo" scope="local" />)
     await screen.findByLabelText("Initialization task")
     fireEvent.change(screen.getByLabelText("Advanced configuration JSON"), {
@@ -516,11 +581,11 @@ describe("bootstrap Agent settings", () => {
         screen.getAllByText(/Correct the advanced JSON and model options/).length
       ).toBeGreaterThan(0)
     )
-    expect(putMock).not.toHaveBeenCalled()
+    expect(saveMock).not.toHaveBeenCalled()
   })
 
   it("retains invalid JSON after manual initialization validation and preserves it when disabled", async () => {
-    listMock.mockResolvedValue([stored])
+    storedEnvironments([stored])
     executeMock.mockResolvedValue({
       success: false,
       bypassed: false,
@@ -534,19 +599,18 @@ describe("bootstrap Agent settings", () => {
     await waitFor(() => expect(executeMock).toHaveBeenCalled())
     await waitFor(() => expect(screen.getByRole("button", { name: "Run setup" })).toBeEnabled())
     expect(editor).toHaveValue('{"tools":')
-    expect(listMock).toHaveBeenCalledTimes(1)
     fireEvent.click(
       screen.getByRole("switch", { name: "Use a bootstrap Agent for initialization" })
     )
     fireEvent.click(screen.getByRole("button", { name: "Save environment" }))
-    await waitFor(() => expect(putMock).toHaveBeenCalled())
-    expect(putMock.mock.calls.at(-1)[0]).toMatchObject({
+    await waitFor(() => expect(saveMock).toHaveBeenCalled())
+    expect(savedEnvironment()).toMatchObject({
       bootstrapAgent: { enabled: false, advancedOptionsDraft: '{"tools":' },
     })
   })
 
   it("uses current credential references and plain variables for a manual initialization", async () => {
-    listMock.mockResolvedValue([stored])
+    storedEnvironments([stored])
     render(<ProjectEnvironmentManager projectId="project-1" executionRoot="/repo" scope="local" />)
     await screen.findByLabelText("Initialization task")
     fireEvent.change(screen.getByLabelText("Host secret name"), {
@@ -561,11 +625,11 @@ describe("bootstrap Agent settings", () => {
       variables: { LANG: "C" },
       keyringReferences: [{ variable: "COGNIA_BOOTSTRAP_API_KEY", keyringRef: "provider:updated" }],
     })
-    expect(putMock).not.toHaveBeenCalled()
+    expect(saveMock).not.toHaveBeenCalled()
   })
 
   it("saves a customized local provider without requiring an API key", async () => {
-    listMock.mockResolvedValue([{ ...stored, keyringReferences: [] }])
+    storedEnvironments([{ ...stored, keyringReferences: [] }])
     render(<ProjectEnvironmentManager projectId="project-1" executionRoot="/repo" scope="local" />)
     await screen.findByLabelText("Initialization task")
     fireEvent.change(screen.getByLabelText("Model API endpoint"), {
@@ -576,8 +640,8 @@ describe("bootstrap Agent settings", () => {
       target: { value: "2048" },
     })
     fireEvent.click(screen.getByRole("button", { name: "Save environment" }))
-    await waitFor(() => expect(putMock).toHaveBeenCalled())
-    expect(putMock.mock.calls.at(-1)[0]).toMatchObject({
+    await waitFor(() => expect(saveMock).toHaveBeenCalled())
+    expect(savedEnvironment()).toMatchObject({
       keyringReferences: [],
       bootstrapAgent: { modelOptions: { auth: "none", maxTokens: 2048 } },
     })
@@ -585,7 +649,7 @@ describe("bootstrap Agent settings", () => {
 })
 
 it("shows translated bootstrap budget validation before saving", async () => {
-  listMock.mockResolvedValue([
+  storedEnvironments([
     {
       id: "env-bootstrap",
       projectId: "project-1",
@@ -602,6 +666,7 @@ it("shows translated bootstrap budget validation before saving", async () => {
         model: "model",
         checks: [{ name: "ready", command: "true" }],
       },
+      revision: 1,
       createdAt: 1,
       updatedAt: 1,
     },
@@ -611,11 +676,11 @@ it("shows translated bootstrap budget validation before saving", async () => {
   fireEvent.change(screen.getByLabelText("Maximum steps"), { target: { value: "0" } })
   fireEvent.click(screen.getByRole("button", { name: "Save environment" }))
   expect(await screen.findByText(/Use whole numbers: 1–256 steps/)).toBeInTheDocument()
-  expect(putMock).not.toHaveBeenCalled()
+  expect(saveMock).not.toHaveBeenCalled()
 })
 
 describe("the environment list and the editor's guard rails", () => {
-  const stored = (overrides: Record<string, unknown> = {}) => ({
+  const stored = (overrides: Partial<ProjectEnvironment> = {}): ProjectEnvironment => ({
     id: "env-1",
     projectId: "project-1",
     name: "Node",
@@ -624,6 +689,7 @@ describe("the environment list and the editor's guard rails", () => {
     actions: [],
     variables: {},
     keyringReferences: [],
+    revision: 1,
     createdAt: 1,
     updatedAt: 1,
     ...overrides,
@@ -632,11 +698,10 @@ describe("the environment list and the editor's guard rails", () => {
     render(<ProjectEnvironmentManager projectId="project-1" executionRoot="/repo" scope="local" />)
 
   it("lists every environment with its default and disabled state", async () => {
-    mockDefaultEnvironmentId = "env-1"
-    listMock.mockResolvedValue([
-      stored(),
-      stored({ id: "env-2", name: "Python", isEnabled: false }),
-    ])
+    storedEnvironments(
+      [stored(), stored({ id: "env-2", name: "Python", isEnabled: false })],
+      "env-1"
+    )
     render2()
     const first = await screen.findByTestId("project-environment-row-env-1")
     expect(first).toHaveTextContent("Node")
@@ -650,7 +715,7 @@ describe("the environment list and the editor's guard rails", () => {
    * word, so an afternoon's setup script was one stray click from gone.
    */
   it("asks before another environment replaces unsaved edits", async () => {
-    listMock.mockResolvedValue([stored(), stored({ id: "env-2", name: "Python" })])
+    storedEnvironments([stored(), stored({ id: "env-2", name: "Python" })])
     render2()
     await screen.findByDisplayValue("Node")
     fireEvent.change(screen.getByLabelText("Environment name"), { target: { value: "Edited" } })
@@ -668,7 +733,7 @@ describe("the environment list and the editor's guard rails", () => {
   })
 
   it("switches without asking when nothing is unsaved", async () => {
-    listMock.mockResolvedValue([stored(), stored({ id: "env-2", name: "Python" })])
+    storedEnvironments([stored(), stored({ id: "env-2", name: "Python" })])
     render2()
     await screen.findByDisplayValue("Node")
     fireEvent.click(screen.getByTestId("project-environment-row-env-2"))
@@ -677,7 +742,7 @@ describe("the environment list and the editor's guard rails", () => {
   })
 
   it("reverts the working copy to what is stored", async () => {
-    listMock.mockResolvedValue([stored()])
+    storedEnvironments([stored()])
     render2()
     await screen.findByDisplayValue("Node")
     fireEvent.change(screen.getByLabelText("Environment name"), { target: { value: "Edited" } })
@@ -688,7 +753,6 @@ describe("the environment list and the editor's guard rails", () => {
 
   it("lists a definition that was never saved, and marks it", async () => {
     render2()
-    await waitFor(() => expect(listMock).toHaveBeenCalled())
     fireEvent.click(screen.getByRole("button", { name: /New environment/ }))
     const rows = await screen.findByTestId("project-environment-list")
     expect(rows).toHaveTextContent("Untitled environment")
@@ -700,21 +764,51 @@ describe("the environment list and the editor's guard rails", () => {
 
   /** A reload behind the editor (here, the project default moving) keeps edits. */
   it("keeps unsaved edits through a background reload", async () => {
-    listMock.mockResolvedValue([stored(), stored({ id: "env-2", name: "Python" })])
+    storedEnvironments([stored(), stored({ id: "env-2", name: "Python" })])
     const { rerender } = render2()
     await screen.findByDisplayValue("Node")
     fireEvent.change(screen.getByLabelText("Environment name"), { target: { value: "Edited" } })
 
-    mockDefaultEnvironmentId = "env-2"
+    storedEnvironments([stored({ name: "Theirs", revision: 2 })], "env-1")
     rerender(
       <ProjectEnvironmentManager projectId="project-1" executionRoot="/repo" scope="local" />
     )
-    await waitFor(() => expect(listMock).toHaveBeenCalledTimes(2))
+    expect(screen.getByTestId("project-environment-row-env-1")).toHaveTextContent("Theirs")
     expect(screen.getByLabelText("Environment name")).toHaveValue("Edited")
   })
 
+  it("follows what is stored while nothing is unsaved", async () => {
+    storedEnvironments([stored()])
+    const { rerender } = render2()
+    await screen.findByDisplayValue("Node")
+    storedEnvironments([stored({ name: "Theirs", revision: 2 })])
+    rerender(
+      <ProjectEnvironmentManager projectId="project-1" executionRoot="/repo" scope="local" />
+    )
+    expect(screen.getByLabelText("Environment name")).toHaveValue("Theirs")
+  })
+
+  it("opens the asked environment, then the default, then the newest", async () => {
+    const environments = ["a", "b", "c"].map((id) => stored({ id, name: id }))
+    storedEnvironments(environments, "b")
+    const { unmount } = render2()
+    expect(await screen.findByDisplayValue("b")).toBeInTheDocument()
+    unmount()
+    render(
+      <ProjectEnvironmentManager
+        projectId="project-1"
+        executionRoot="/repo"
+        scope="local"
+        initialEnvironmentId="c"
+      />
+    ).unmount()
+    storedEnvironments(environments)
+    render2()
+    expect(await screen.findByDisplayValue("a")).toBeInTheDocument()
+  })
+
   it("asks before deleting, and deletes nothing when cancelled", async () => {
-    listMock.mockResolvedValue([stored()])
+    storedEnvironments([stored()])
     render2()
     await screen.findByDisplayValue("Node")
     fireEvent.click(screen.getByRole("button", { name: "Delete environment" }))
@@ -731,11 +825,17 @@ describe("the environment list and the editor's guard rails", () => {
         (button) => button.textContent === "Delete environment"
       )!
     )
-    await waitFor(() => expect(deleteMock).toHaveBeenCalledWith("env-1"))
+    await waitFor(() =>
+      expect(deleteMock).toHaveBeenCalledWith({
+        projectId: "project-1",
+        environmentId: "env-1",
+        baseRevision: 1,
+      })
+    )
   })
 
   it("reports a failed delete instead of leaving the panel disabled", async () => {
-    listMock.mockResolvedValue([stored()])
+    storedEnvironments([stored()])
     deleteMock.mockRejectedValueOnce(new Error("disk full"))
     render2()
     await screen.findByDisplayValue("Node")
@@ -752,44 +852,20 @@ describe("the environment list and the editor's guard rails", () => {
     expect(screen.getByRole("button", { name: "Save environment" })).toBeEnabled()
   })
 
-  it("puts an edit back when the connected host refuses it", async () => {
-    mockDefaultEnvironmentId = "env-1"
-    listMock.mockResolvedValue([stored()])
-    tellHost.mockImplementationOnce(refusedByHost)
+  it("keeps the edits when the Host refuses them", async () => {
+    storedEnvironments([stored()])
+    saveMock.mockRejectedValueOnce(new Error("not approved"))
     render2()
     await screen.findByDisplayValue("Node")
     fireEvent.change(screen.getByLabelText("Environment name"), { target: { value: "Edited" } })
     fireEvent.click(screen.getByRole("button", { name: "Save environment" }))
     expect(await screen.findByRole("alert")).toHaveTextContent("not approved")
-    expect(trackHost).toHaveBeenCalledWith("project-1")
-    expect(putMock.mock.calls[0]?.[0]).toMatchObject({ name: "Edited" })
-    expect(putMock).toHaveBeenLastCalledWith(stored())
-    expect(updateProjectMock).toHaveBeenLastCalledWith("project-1", {
-      defaultEnvironmentId: "env-1",
-    })
-  })
-
-  it("keeps an environment whose deletion the connected host refuses", async () => {
-    listMock.mockResolvedValue([stored()])
-    tellHost.mockImplementationOnce(refusedByHost)
-    render2()
-    await screen.findByDisplayValue("Node")
-    fireEvent.click(screen.getByRole("button", { name: "Delete environment" }))
-    const confirm = await screen.findByRole("alertdialog")
-    fireEvent.click(
-      Array.from(confirm.querySelectorAll("button")).find(
-        (button) => button.textContent === "Delete environment"
-      )!
-    )
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Could not delete the environment: not approved"
-    )
-    expect(deleteMock).toHaveBeenCalledWith("env-1")
-    expect(putMock).toHaveBeenLastCalledWith(stored())
+    expect(screen.getByLabelText("Environment name")).toHaveValue("Edited")
+    expect(screen.getByRole("button", { name: "Discard changes" })).toBeInTheDocument()
   })
 
   it("reports a setup run that throws instead of leaving the panel disabled", async () => {
-    listMock.mockResolvedValue([stored()])
+    storedEnvironments([stored()])
     executeMock.mockRejectedValueOnce(new Error("spawn failed"))
     render2()
     await screen.findByDisplayValue("Node")
@@ -799,59 +875,46 @@ describe("the environment list and the editor's guard rails", () => {
   })
 
   it("states a failed load and reads again on retry", async () => {
-    listMock.mockRejectedValueOnce(new Error("blocked")).mockResolvedValue([stored()])
-    render2()
-    expect(await screen.findByTestId("project-environment-list-error")).toHaveTextContent(
+    storedEnvironments([])
+    mockStored = { ...mockStored, status: "error", error: "blocked" }
+    const { rerender } = render2()
+    expect(screen.getByTestId("project-environment-list-error")).toHaveTextContent(
       "Could not load environments: blocked"
     )
     fireEvent.click(screen.getByRole("button", { name: "Try again" }))
+    expect(retryMock).toHaveBeenCalledTimes(1)
+
+    storedEnvironments([stored()])
+    rerender(
+      <ProjectEnvironmentManager projectId="project-1" executionRoot="/repo" scope="local" />
+    )
     expect(await screen.findByDisplayValue("Node")).toBeInTheDocument()
   })
 
   it("shows when setup last ran, and why it failed", async () => {
-    listMock.mockResolvedValue([
-      stored({
-        lastInitialization: {
-          status: "failed",
-          scope: "local",
-          executionRoot: "/repo",
-          startedAt: 1,
-          completedAt: 2,
-          error: "exit 1: pnpm not found",
-        },
-      }),
-    ])
+    storedEnvironments([stored()])
+    mockRuns = [lastRun({ error: "exit 1: pnpm not found" })]
     render2()
-    const lastRun = await screen.findByTestId("project-environment-last-run")
-    expect(lastRun).toHaveTextContent("Last setup: failed")
-    expect(lastRun).toHaveTextContent("exit 1: pnpm not found")
+    const shown = await screen.findByTestId("project-environment-last-run")
+    expect(shown).toHaveTextContent("Last setup: failed")
+    expect(shown).toHaveTextContent("exit 1: pnpm not found")
     expect(screen.getByRole("button", { name: "Retry setup" })).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Bypass once" })).toBeInTheDocument()
   })
 
   it("says what setup skipped, such as mise install", async () => {
-    listMock.mockResolvedValue([
-      stored({
-        lastInitialization: {
-          status: "succeeded",
-          scope: "managedWorktree",
-          executionRoot: "/wt",
-          startedAt: 1,
-          completedAt: 2,
-          notices: ["miseMissing", "notAKnownNotice"],
-        },
-      }),
-    ])
+    storedEnvironments([stored()])
+    mockRuns = [lastRun({ status: "succeeded", notices: ["miseMissing", "notAKnownNotice"] })]
     render2()
-    const lastRun = await screen.findByTestId("project-environment-last-run")
-    expect(lastRun).toHaveTextContent("mise is not on PATH where setup runs")
+    const shown = await screen.findByTestId("project-environment-last-run")
+    expect(shown).toHaveTextContent("mise is not on PATH where setup runs")
     expect(screen.getByTestId("project-environment-notice-miseMissing")).toBeInTheDocument()
     // A key this build has no words for is left out rather than shown raw.
     expect(screen.queryByTestId("project-environment-notice-notAKnownNotice")).toBeNull()
   })
 
   it("titles the runtime section with what it promises", async () => {
-    listMock.mockResolvedValue([stored()])
+    storedEnvironments([stored()])
     render2()
     await screen.findByDisplayValue("Node")
     const section = screen.getByTestId("project-environment-section-runtime")
@@ -886,7 +949,7 @@ describe("an approved repository configuration", () => {
    */
   it("says the repository's setup and actions replace this device's", async () => {
     mockVerdict = { kind: "approved", digest: "d", config }
-    listMock.mockResolvedValue([
+    storedEnvironments([
       {
         id: "env-1",
         projectId: "project-1",
@@ -896,6 +959,7 @@ describe("an approved repository configuration", () => {
         actions: [],
         variables: { SHARED: "mine" },
         keyringReferences: [{ variable: "NPM_TOKEN", keyringRef: "npm:token" }],
+        revision: 1,
         createdAt: 1,
         updatedAt: 1,
       },
@@ -918,7 +982,7 @@ describe("an approved repository configuration", () => {
       environment: { ...input.environment, setupScript: { default: "make setup" } },
       verdict: { kind: "approved" },
     }))
-    listMock.mockResolvedValue([
+    storedEnvironments([
       {
         id: "env-1",
         projectId: "project-1",
@@ -928,6 +992,7 @@ describe("an approved repository configuration", () => {
         actions: [{ id: "test", name: "Test", script: { default: "local test" } }],
         variables: {},
         keyringReferences: [],
+        revision: 1,
         createdAt: 1,
         updatedAt: 1,
       },
@@ -952,7 +1017,7 @@ describe("an approved repository configuration", () => {
 
   it("says nothing of the sort while the configuration is not applied", async () => {
     mockVerdict = { kind: "unapproved", digest: "d", config }
-    listMock.mockResolvedValue([
+    storedEnvironments([
       {
         id: "env-1",
         projectId: "project-1",
@@ -962,6 +1027,7 @@ describe("an approved repository configuration", () => {
         actions: [],
         variables: { SHARED: "mine" },
         keyringReferences: [],
+        revision: 1,
         createdAt: 1,
         updatedAt: 1,
       },
@@ -974,7 +1040,7 @@ describe("an approved repository configuration", () => {
 })
 
 describe("command diagnostics, cancellation and Host-scoped status (F5, F9)", () => {
-  const stored = (overrides: Record<string, unknown> = {}) => ({
+  const stored = (overrides: Partial<ProjectEnvironment> = {}): ProjectEnvironment => ({
     id: "env-1",
     projectId: "project-1",
     name: "Node",
@@ -983,13 +1049,14 @@ describe("command diagnostics, cancellation and Host-scoped status (F5, F9)", ()
     actions: [],
     variables: {},
     keyringReferences: [],
+    revision: 1,
     createdAt: 1,
     updatedAt: 1,
     ...overrides,
   })
 
   it("renders redacted stdout/stderr, truncation and timeout badges, and lets the user dismiss them", async () => {
-    listMock.mockResolvedValue([stored()])
+    storedEnvironments([stored()])
     executeMock.mockResolvedValueOnce({
       success: false,
       bypassed: false,
@@ -1018,7 +1085,7 @@ describe("command diagnostics, cancellation and Host-scoped status (F5, F9)", ()
   })
 
   it("says that a stop is not confirmed, and keeps the real outcome", async () => {
-    listMock.mockResolvedValue([stored()])
+    storedEnvironments([stored()])
     let unconfirmed!: () => void
     let finish!: (value: unknown) => void
     executeMock.mockImplementationOnce((input: { onStopUnconfirmed: () => void }) => {
@@ -1039,7 +1106,7 @@ describe("command diagnostics, cancellation and Host-scoped status (F5, F9)", ()
   })
 
   it("offers Cancel run while setup is executing and aborts the executor signal", async () => {
-    listMock.mockResolvedValue([stored()])
+    storedEnvironments([stored()])
     let capturedSignal: AbortSignal | undefined
     let finish!: (value: unknown) => void
     executeMock.mockImplementationOnce((input: { signal?: AbortSignal }) => {
@@ -1083,30 +1150,8 @@ describe("command diagnostics, cancellation and Host-scoped status (F5, F9)", ()
       serverVersion: "4",
     })
     setActiveRemoteTransport(remoteA)
-    listMock.mockResolvedValue([
-      stored({
-        lastInitialization: {
-          status: "failed",
-          scope: "local",
-          executionRoot: "/repo",
-          hostKey: "remote:host-a",
-          startedAt: 1,
-          completedAt: 2,
-          error: "host-a failure",
-        },
-        initializationHistory: [
-          {
-            status: "failed",
-            scope: "local",
-            executionRoot: "/repo",
-            hostKey: "remote:host-a",
-            startedAt: 1,
-            completedAt: 2,
-            error: "host-a failure",
-          },
-        ],
-      }),
-    ])
+    storedEnvironments([stored()])
+    mockRuns = [lastRun({ hostKey: "remote:host-a", error: "host-a failure" })]
     executeMock.mockResolvedValueOnce({ success: true, bypassed: false, stdout: "host-a log" })
 
     render(<ProjectEnvironmentManager projectId="project-1" executionRoot="/repo" scope="local" />)
@@ -1142,7 +1187,7 @@ describe("command diagnostics, cancellation and Host-scoped status (F5, F9)", ()
     listProjectSecretsMock.mockResolvedValue([])
     setProjectSecretMock.mockClear()
     try {
-      listMock.mockResolvedValue([
+      storedEnvironments([
         stored({
           variables: { OPENAI_API_KEY: "sk-plain-accident" },
           keyringReferences: [{ variable: "NPM_TOKEN", keyringRef: "npm_token" }],
@@ -1214,7 +1259,7 @@ describe("command diagnostics, cancellation and Host-scoped status (F5, F9)", ()
         expiresAt: Date.now() + 600_000,
       })
     setProjectSecretMock.mockClear()
-    listMock.mockResolvedValue([stored()])
+    storedEnvironments([stored()])
 
     render(<ProjectEnvironmentManager projectId="project-1" executionRoot="/repo" scope="local" />)
     await screen.findByTestId("project-secret-create-toggle")
@@ -1231,7 +1276,7 @@ describe("command diagnostics, cancellation and Host-scoped status (F5, F9)", ()
     expect(setProjectSecretMock).not.toHaveBeenCalled()
 
     // Continuing after approval retries on the pinned remote route with the granted lease.
-    fireEvent.click(screen.getByTestId("project-secret-consent-continue"))
+    fireEvent.click(within(consent).getByRole("button", { name: "I approved it, continue" }))
     await waitFor(() =>
       expect(setProjectSecretMock).toHaveBeenCalledWith(
         {
@@ -1271,7 +1316,7 @@ describe("command diagnostics, cancellation and Host-scoped status (F5, F9)", ()
             resolve({ name: "api_token", revision: "r1", authorizedWorkspaces: [] })
         })
     )
-    listMock.mockResolvedValue([stored()])
+    storedEnvironments([stored()])
     render(<ProjectEnvironmentManager projectId="project-1" executionRoot="/repo" scope="local" />)
     const fill = async () => {
       fireEvent.click(await screen.findByTestId("project-secret-create-toggle"))
@@ -1297,7 +1342,7 @@ describe("command diagnostics, cancellation and Host-scoped status (F5, F9)", ()
 
   it("deletes a listed Host secret via deleteProjectSecret and removes it from the chip list (F3)", async () => {
     deleteProjectSecretMock.mockClear().mockResolvedValue(true)
-    listMock.mockResolvedValue([stored()])
+    storedEnvironments([stored()])
     listProjectSecretsMock
       .mockResolvedValueOnce([
         { name: "npm_token", revision: "rev-1", authorizedWorkspaces: ["/repo"] },
@@ -1319,5 +1364,158 @@ describe("command diagnostics, cancellation and Host-scoped status (F5, F9)", ()
     await waitFor(() =>
       expect(screen.queryByTestId("project-secret-delete-npm_token")).not.toBeInTheDocument()
     )
+  })
+})
+
+describe("a write that needs the person's decision", () => {
+  const stored = (overrides: Partial<ProjectEnvironment> = {}): ProjectEnvironment => ({
+    id: "env-1",
+    projectId: "project-1",
+    name: "Node",
+    isEnabled: true,
+    setupScript: { default: "pnpm install" },
+    actions: [],
+    variables: { MODE: "dev" },
+    keyringReferences: [],
+    revision: 1,
+    createdAt: 1,
+    updatedAt: 1,
+    ...overrides,
+  })
+  const open = async () => {
+    render(<ProjectEnvironmentManager projectId="project-1" executionRoot="/repo" scope="local" />)
+    await screen.findByDisplayValue("Node")
+  }
+  const rename = (name: string) =>
+    fireEvent.change(screen.getByLabelText("Environment name"), { target: { value: name } })
+  const save = () => fireEvent.click(screen.getByRole("button", { name: "Save environment" }))
+  const confirmDelete = async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Delete environment" }))
+    const dialog = await screen.findByRole("alertdialog")
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete environment" }))
+  }
+
+  it("keeps the edits, shows what else changed, and saves on top of it when told to", async () => {
+    storedEnvironments([stored()])
+    const theirs = stored({ name: "Theirs", variables: { MODE: "prod" }, revision: 4 })
+    saveMock.mockResolvedValueOnce({ ok: false, reason: "stale", current: theirs })
+    await open()
+    rename("Mine")
+    save()
+
+    const conflict = await screen.findByTestId("project-environment-conflict")
+    expect(conflict).toHaveTextContent("Theirs")
+    expect(conflict).toHaveTextContent("MODE=prod")
+    expect(conflict).not.toHaveTextContent("pnpm install")
+    expect(screen.getByLabelText("Environment name")).toHaveValue("Mine")
+    expect(saveMock).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(
+      within(conflict).getByRole("button", { name: /Use the saved value of .*variables/i })
+    )
+    expect(screen.getByLabelText("Plain value")).toHaveValue("prod")
+    save()
+    await waitFor(() => expect(saveMock).toHaveBeenCalledTimes(2))
+    expect(saveMock.mock.calls[1][0]).toMatchObject({
+      environment: { name: "Mine", variables: { MODE: "prod" } },
+      baseRevision: 4,
+    })
+    await waitFor(() =>
+      expect(screen.queryByTestId("project-environment-conflict")).not.toBeInTheDocument()
+    )
+  })
+
+  it("can create an environment again that was deleted meanwhile", async () => {
+    storedEnvironments([stored()])
+    saveMock.mockResolvedValueOnce({ ok: false, reason: "stale", current: null })
+    await open()
+    rename("Mine")
+    save()
+    expect(await screen.findByTestId("project-environment-conflict")).toHaveTextContent(
+      "Somebody deleted this environment meanwhile"
+    )
+    save()
+    await waitFor(() => expect(saveMock).toHaveBeenCalledTimes(2))
+    expect(saveMock.mock.calls[1][0]).toMatchObject({
+      environment: { id: "env-1", name: "Mine" },
+      baseRevision: null,
+    })
+  })
+
+  it("deletes a newer version only after it was shown", async () => {
+    storedEnvironments([stored()])
+    deleteMock.mockResolvedValueOnce({
+      ok: false,
+      reason: "stale",
+      current: stored({ name: "Theirs", revision: 4 }),
+    })
+    await open()
+    await confirmDelete()
+    expect(await screen.findByTestId("project-environment-conflict")).toHaveTextContent("Theirs")
+    await confirmDelete()
+    await waitFor(() => expect(deleteMock).toHaveBeenCalledTimes(2))
+    expect(deleteMock.mock.calls[1][0].baseRevision).toBe(4)
+  })
+
+  it("asks what follows the default that is switched off, and sends both at once", async () => {
+    storedEnvironments(
+      [
+        stored(),
+        stored({ id: "env-2", name: "Python" }),
+        stored({ id: "env-3", isEnabled: false }),
+      ],
+      "env-1"
+    )
+    saveMock.mockResolvedValueOnce({ ok: false, reason: "default_required" })
+    await open()
+    fireEvent.click(screen.getByRole("switch", { name: "Enabled" }))
+    save()
+
+    const dialog = await screen.findByRole("alertdialog")
+    expect(dialog).toHaveTextContent("Which environment is the default now?")
+    const user = userEvent.setup()
+    await user.click(screen.getByTestId("next-default-environment"))
+    // A disabled one cannot follow.
+    expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual([
+      "No default: work without an environment",
+      "Python",
+    ])
+    await user.click(screen.getByRole("option", { name: "Python" }))
+    fireEvent.click(within(dialog).getByRole("button", { name: "Continue" }))
+    await waitFor(() => expect(saveMock).toHaveBeenCalledTimes(2))
+    expect(saveMock.mock.calls[1][0]).toMatchObject({
+      environment: { id: "env-1", isEnabled: false },
+      baseRevision: 1,
+      defaultEnvironmentId: "env-2",
+    })
+  })
+
+  it("can leave the workspace without a default after deleting it", async () => {
+    storedEnvironments([stored()], "env-1")
+    deleteMock.mockResolvedValueOnce({ ok: false, reason: "default_required" })
+    await open()
+    await confirmDelete()
+    fireEvent.click(await screen.findByRole("button", { name: "Continue" }))
+    await waitFor(() => expect(deleteMock).toHaveBeenCalledTimes(2))
+    expect(deleteMock.mock.calls[1][0]).toEqual({
+      projectId: "project-1",
+      environmentId: "env-1",
+      baseRevision: 1,
+      defaultEnvironmentId: null,
+    })
+  })
+
+  it("waits for the Host's owner and then sends the same change again", async () => {
+    storedEnvironments([stored()])
+    saveMock.mockRejectedValueOnce(new HostConsentRequiredError("REMOTE_CONSENT_REQUIRED", "P4R9"))
+    await open()
+    rename("Mine")
+    save()
+    expect(await screen.findByTestId("host-approval-notice")).toHaveTextContent("P4R9")
+    // The change stays as it was asked for, whatever is typed meanwhile.
+    rename("Later")
+    fireEvent.click(screen.getByRole("button", { name: "I approved it, continue" }))
+    await waitFor(() => expect(saveMock).toHaveBeenCalledTimes(2))
+    expect(saveMock.mock.calls[1][0]).toEqual(saveMock.mock.calls[0][0])
   })
 })

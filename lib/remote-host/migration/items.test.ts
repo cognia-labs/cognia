@@ -4,7 +4,6 @@ import "fake-indexeddb/auto"
 import { readFileSync } from "node:fs"
 import Ajv from "ajv/dist/2020"
 
-import { putProjectEnvironment } from "@/lib/db/project-environments"
 import { __resetDbForTesting, getDb } from "@/lib/db/schema"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
 import type { BotInstallationRow } from "@/lib/db/bot-types"
@@ -19,6 +18,7 @@ import {
   connectorSchedules,
   createCompanionOnHost,
   createOnHost,
+  placeWorkspacesFor,
   portableScheduledTask,
   remoteItemIdFor,
   remoteStatus,
@@ -172,9 +172,12 @@ function loadedBot(
   }
 }
 
+const NO_WORKSPACE = { project: null, defaultEnvironmentId: null, environments: [] }
+
 function fakeTransport(answers: Record<string, (args: Record<string, unknown>) => unknown> = {}) {
+  const known = { project_environment_list: () => NO_WORKSPACE, ...answers }
   const call = jest.fn(async (name: string, args: Record<string, unknown> = {}) => {
-    const answer = answers[name]
+    const answer = (known as typeof answers)[name]
     return answer ? answer(args) : null
   })
   return call
@@ -203,6 +206,7 @@ beforeEach(async () => {
   await Promise.all([
     db.plugins.clear(),
     db.mcpServers.clear(),
+    db.projectEnvironments.clear(),
     db.projects.clear(),
     db.adapterInstances.clear(),
   ])
@@ -253,12 +257,13 @@ describe("createOnHost with a workspace that travels", () => {
     })
     await createOnHost(loadedTask({ projectId: "p-app" }), context(call))
     expect(call.mock.calls.map(([name]) => name)).toEqual([
+      "project_environment_list",
       "project_mutate",
       "scheduled_task_import",
     ])
-    expect(call.mock.calls[0]![1]).toEqual({
+    expect(call.mock.calls[1]![1]).toEqual({
       operation: "upsert",
-      operationId: OP,
+      operationId: "move:p-app",
       adminLease: "lease",
       project: {
         id: "p-app",
@@ -269,32 +274,77 @@ describe("createOnHost with a workspace that travels", () => {
     })
   })
 
-  it("takes along how the workspace's work runs", async () => {
+  const environment = {
+    id: "env-1",
+    projectId: "p-app",
+    name: "Tools",
+    isEnabled: true,
+    setupScript: { default: "pnpm install" },
+    actions: [],
+    variables: { MODE: "dev" },
+    keyringReferences: [],
+  }
+  const stored = { ...environment, revision: 1, createdAt: 1, updatedAt: 1 }
+
+  it("takes its environments along to a Host that lacks it, once their owner approved", async () => {
     await putTravellingWorkspace()
-    const runtime = { source: { kind: "auto" as const }, hostProcess: true, updatedAt: 1 }
-    await putProjectEnvironment({
-      id: "env-1",
-      projectId: "p-app",
-      name: "Tools",
-      isEnabled: true,
-      setupScript: { default: "pnpm install" },
-      actions: [],
-      variables: { TOKEN: "stays-here" },
-      keyringReferences: [],
-      runtime,
-      createdAt: 1,
-      updatedAt: 1,
-    })
+    await getDb().projects.update("p-app", { defaultEnvironmentId: "env-1" })
+    await getDb().projectEnvironments.put(stored)
+    let approved = false
     const call = fakeTransport({
+      host_admin_lease_issue: () => {
+        if (!approved) throw new Error("REMOTE_CONSENT_REQUIRED (code W0RK)")
+        return { token: "lease-workspace", operations: ["project_mutate"], expiresAt: 1 }
+      },
       project_mutate: () => ({ id: "p-app", created: true }),
+    })
+    const items = [loadedTask({ projectId: "p-app" }), loadedTask({ id: "t2", projectId: "p-app" })]
+    await expect(placeWorkspacesFor(items, context(call))).rejects.toMatchObject({
+      consentCode: "W0RK",
+    })
+    expect(call.mock.calls.map(([name]) => name)).not.toContain("project_mutate")
+
+    approved = true
+    call.mockClear()
+    await placeWorkspacesFor(items, context(call))
+    const sent = call.mock.calls.filter(([name]) => name === "project_mutate")
+    expect(sent).toHaveLength(1)
+    expect(sent[0]![1]).toMatchObject({
+      adminLease: "lease-workspace",
+      project: { environments: [environment], defaultEnvironmentId: "env-1" },
+    })
+  })
+
+  it("leaves another failure to the item it stops", async () => {
+    await putTravellingWorkspace()
+    const call = fakeTransport({
+      project_mutate: () => {
+        throw new Error("disk full")
+      },
+    })
+    await placeWorkspacesFor([loadedTask({ projectId: "p-app" })], context(call))
+    await expect(createOnHost(loadedTask({ projectId: "p-app" }), context(call))).rejects.toThrow(
+      "disk full"
+    )
+  })
+
+  it("files a task under the workspace the Host already has for the folder", async () => {
+    await putTravellingWorkspace()
+    const call = fakeTransport({
+      project_environment_list: () => ({
+        ...NO_WORKSPACE,
+        project: { id: "their-app", name: "App" },
+      }),
       scheduled_task_import: () => ({ imported: 1, skipped: 0, errors: [] }),
     })
     await createOnHost(loadedTask({ projectId: "p-app" }), context(call))
-    expect((call.mock.calls[0]![1] as { project: unknown }).project).toMatchObject({
-      environments: [{ id: "env-1", name: "Tools", runtime }],
-      defaultEnvironmentId: "env-1",
+    expect(call.mock.calls.map(([name]) => name)).toEqual([
+      "project_environment_list",
+      "scheduled_task_import",
+    ])
+    expect(call.mock.calls[1]![1]).toMatchObject({
+      data: { tasks: [{ id: "task-1", projectId: "their-app" }] },
     })
-    expect(JSON.stringify(call.mock.calls[0]![1])).not.toMatch(/stays-here|pnpm install/)
   })
 
   it("sends nothing for a workspace without a repository", async () => {
@@ -532,8 +582,14 @@ async function putTravellingWorkspace(id = "p-app") {
 function codeSupplyManifest() {
   return {
     schemaVersion: 2,
-    features: { "always-on.code-supply": { version: 1, operations: ["project_mutate"] } },
-    operations: [{ name: "project_mutate", healthy: true }],
+    features: {
+      "always-on.code-supply": { version: 1, operations: ["project_mutate"] },
+      "project.environments": { version: 1, operations: ["project_environment_list"] },
+    },
+    operations: ["project_mutate", "project_environment_list"].map((name) => ({
+      name,
+      healthy: true,
+    })),
   } as never
 }
 

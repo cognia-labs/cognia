@@ -33,6 +33,7 @@ const local: ProjectEnvironment = {
   actions: [],
   variables: { SHARED: "local", LOCAL_ONLY: "yes" },
   keyringReferences: [{ variable: "TOKEN", keyringRef: "k1" }],
+  revision: 1,
   createdAt: 1,
   updatedAt: 2,
 }

@@ -536,6 +536,14 @@ export async function dispatchCommand(
       const { applyProjectMutate } = await import("@/lib/workspace/project-transfer")
       return applyProjectMutate(payload)
     }
+    // A workspace's environments, which this Host owns (ADR-0281). For the two
+    // writes the RPC layer has checked that the owner approved this change.
+    case "project_environment_list":
+    case "project_environment_save":
+    case "project_environment_delete": {
+      const { handleEnvironmentCommand } = await import("@/lib/workspace/environment-host-rpc")
+      return handleEnvironmentCommand(command, payload)
+    }
     // Plugins a paired device carried here for an item it is moving (ADR-0224).
     // The RPC layer checked the lease and that this device uploaded every
     // byte; the host's own signature and policy checks run in the module.

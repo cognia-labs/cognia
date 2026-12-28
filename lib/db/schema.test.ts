@@ -3646,6 +3646,7 @@ describe("getDb", () => {
         actions: [],
         variables: {},
         keyringReferences: [],
+        revision: 1,
         createdAt: 1,
         updatedAt: 2,
       })
@@ -6254,7 +6255,10 @@ schemaIt("v243 indexes existing source IVs without re-encrypting v242 data", asy
     await upgraded.open()
     expect(upgraded.verno).toBe(CURRENT_SCHEMA_VERSION)
     expect(encrypt).not.toHaveBeenCalled()
-    expect(decrypt).not.toHaveBeenCalled()
+    // v298 reads each conversation once for the environment id it may hold.
+    expect(decrypt.mock.calls.map(([table, id]) => [table, id])).toEqual([
+      ["sessions", "encrypted"],
+    ])
     await rawAfter.open()
     for (const table of ["sessions", "sessionList", "messages", "storageLayout"] as const) {
       expect(await rawAfter.table(table).toArray()).toEqual(before[table])

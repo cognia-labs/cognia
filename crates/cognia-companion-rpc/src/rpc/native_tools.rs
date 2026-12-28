@@ -431,6 +431,14 @@ pub(super) async fn dispatch(
         "host_admin_lease_issue" => {
             let operations: Vec<String> = required(&args, "operations")?;
             let ttl_seconds: Option<u64> = optional_aliased(&args, "ttl_seconds", "ttlSeconds")?;
+            // Set, the lease is for one call of the one operation with these arguments.
+            let change: Option<Value> =
+                args.get("change").filter(|value| !value.is_null()).cloned();
+            if change.is_some() && operations.len() != 1 {
+                return Err(RpcError::malformed(
+                    "a lease for one change names exactly one operation".into(),
+                ));
+            }
             let owner_authorized = host_admin_authorized(device_id, tenant_id, scope);
 
             // `confirmed` is deliberately NOT read from the arguments any more.
@@ -455,19 +463,36 @@ pub(super) async fn dispatch(
                 // whole change removes. So it is trusted, and every non-Owner
                 // device is not — which is also decision L23: configuring a
                 // connector is administrator work.
-                _ if is_owner_device(device_id, tenant_id) => true,
-                _ => cognia_companion::host_consent::take_approved(device_id, &operations),
+                //
+                // One change is different: it stores something that later runs
+                // as the owner, and the owner sees it first, on a surface the
+                // asking device does not control (ADR-0281).
+                _ if change.is_none() && is_owner_device(device_id, tenant_id) => true,
+                _ => match &change {
+                    Some(change) => cognia_companion::host_consent::take_approved_change(
+                        device_id,
+                        &operations[0],
+                        change,
+                    ),
+                    None => cognia_companion::host_consent::take_approved(device_id, &operations),
+                },
             };
 
             if !confirmed {
-                let ask = cognia_companion::host_consent::request(
-                    device_id,
-                    tenant_id,
-                    operations.clone(),
-                );
+                let ask = match change {
+                    Some(change) => cognia_companion::host_consent::request_change(
+                        device_id,
+                        tenant_id,
+                        operations[0].clone(),
+                        change,
+                    ),
+                    None => {
+                        cognia_companion::host_consent::request(device_id, tenant_id, operations)
+                    }
+                };
                 host.publish_host_event(
                     cognia_companion::host_consent::CONSENT_CHANNEL,
-                    serde_json::to_value(&ask).unwrap_or(Value::Null),
+                    ask.announcement(),
                 );
                 // 428, and the code travels in the message so a console
                 // approver has something to type. The requester retries; the
@@ -477,12 +502,21 @@ pub(super) async fn dispatch(
                     ask.code
                 )))
             } else {
-                cognia_companion::admin_lease::issue(
-                    device_id,
-                    operations,
-                    ttl_seconds,
-                    owner_authorized,
-                )
+                match change {
+                    Some(change) => cognia_companion::admin_lease::issue_for_change(
+                        device_id,
+                        operations[0].clone(),
+                        change,
+                        ttl_seconds,
+                        owner_authorized,
+                    ),
+                    None => cognia_companion::admin_lease::issue(
+                        device_id,
+                        operations,
+                        ttl_seconds,
+                        owner_authorized,
+                    ),
+                }
                 .map_err(external_bridge_rpc_error)
                 .and_then(to_json)
             }
@@ -545,7 +579,7 @@ pub(super) async fn dispatch(
             // drop the row it is still showing.
             host.publish_host_event(
                 cognia_companion::host_consent::CONSENT_CHANNEL,
-                serde_json::to_value(&answered).unwrap_or(Value::Null),
+                answered.announcement(),
             );
             to_json(answered)
         }

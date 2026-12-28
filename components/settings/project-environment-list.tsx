@@ -31,6 +31,7 @@ import { cn } from "@/lib/utils"
 import type {
   ProjectEnvironment,
   ProjectEnvironmentInitializationStatus,
+  ProjectEnvironmentRun,
 } from "@cognia/plugin-contract/types/project-environment"
 
 /** One status, one tone. `never` and `cancelled` are not news. */
@@ -45,13 +46,15 @@ const STATUS_DOT: Record<ProjectEnvironmentInitializationStatus, string> = {
 
 export interface ProjectEnvironmentListProps {
   environments: readonly ProjectEnvironment[]
+  /** Each environment's last setup on the current Host. */
+  lastRuns: ReadonlyMap<string, ProjectEnvironmentRun>
   status: "loading" | "ready" | "error"
   /** The load failure, verbatim. */
   error?: string
   selectedId: string | null
   /** A definition being edited that has not been saved yet. */
   unsaved?: { id: string; name: string } | null
-  defaultEnvironmentId?: string
+  defaultEnvironmentId: string | null
   onSelect(id: string): void
   onCreate(): void
   onRetry(): void
@@ -62,6 +65,7 @@ export interface ProjectEnvironmentListProps {
 
 export function ProjectEnvironmentList({
   environments,
+  lastRuns,
   status,
   error,
   selectedId,
@@ -79,7 +83,7 @@ export function ProjectEnvironmentList({
   const showLoading = useDeferredLoading(status === "loading")
 
   const lastRun = (environment: ProjectEnvironment) => {
-    const run = environment.lastInitialization
+    const run = lastRuns.get(environment.id)
     if (!run) return t("lastRunNever")
     return t("lastRun", {
       status: t(`initStatus.${run.status}`),
@@ -148,7 +152,7 @@ export function ProjectEnvironmentList({
                 onSelect={() => onSelect(environment.id)}
                 name={environment.name.trim() || t("unnamed")}
                 detail={lastRun(environment)}
-                dot={STATUS_DOT[environment.lastInitialization?.status ?? "never"]}
+                dot={STATUS_DOT[lastRuns.get(environment.id)?.status ?? "never"]}
                 muted={!environment.isEnabled}
                 badges={
                   <>

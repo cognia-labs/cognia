@@ -63,6 +63,7 @@ import {
 } from "./host-state-store"
 import { SessionHandoffLockedError } from "@/lib/chat/session-write-guard"
 import { mediaRef } from "@/lib/db/message-media"
+import type { EnvironmentChoice } from "@cognia/plugin-contract/types/project-environment"
 import type { ContextSelectionRef } from "@cognia/plugin-contract/types/artifact/artifact"
 import { getExecutionBroker } from "@/lib/execution/broker"
 
@@ -1074,7 +1075,11 @@ describe("HostState durable store", () => {
       await acquireWritableLease()
       const seed = {
         projectId: "project-host",
-        execution: { location: "local" as const, rootId: "root", environmentId: "removed" },
+        execution: {
+          location: "local" as const,
+          rootId: "root",
+          environment: { kind: "environment" as const, environmentId: "removed" },
+        },
       }
       const result = await commitHostStateAction({
         action: createAction({ kind: "session.create", seed }),
@@ -1089,43 +1094,42 @@ describe("HostState durable store", () => {
       expect(await getDb().sessions.get("session-new")).toBeUndefined()
     })
 
-    it("takes an environment it does not have on an always-on Host, as one that asks for nothing", async () => {
+    it("refuses another workspace's environment, and makes none up for one it does not have", async () => {
+      await getDb().projects.update("project-host", {
+        roots: [{ id: "root", path: "/host/root", isPrimary: true } as never],
+      })
+      await getDb().projectEnvironments.put({
+        id: "theirs",
+        projectId: "elsewhere",
+        isEnabled: true,
+      } as never)
+      await acquireWritableLease()
       headless.mockReturnValue(true)
       try {
-        await getDb().projects.update("project-host", {
-          roots: [{ id: "root", path: "/host/root", isPrimary: true } as never],
-        })
-        await acquireWritableLease()
-        const create = async (actionId: string, environmentId: string) => {
+        for (const environmentId of ["theirs", "env-of-the-phone"]) {
           const seed = {
             projectId: "project-host",
-            execution: { location: "local" as const, rootId: "root", environmentId },
+            execution: {
+              location: "local" as const,
+              rootId: "root",
+              environment: { kind: "environment" as const, environmentId },
+            },
           }
           const { event } = await commitHostStateAction({
-            action: { ...createAction({ kind: "session.create", seed }), actionId },
+            action: {
+              ...createAction({ kind: "session.create", seed }),
+              actionId: `create-${environmentId}`,
+            },
             sessionSeed: await ownedSessionSeed(seed),
             mutation: { kind: "session.renamed", title: "From the phone", revision: 1 },
             now: 30,
           })
-          return event
+          expect(event).toMatchObject({
+            outcome: "rejected",
+            rejection: { code: "host_state_environment_unavailable" },
+          })
         }
-        await getDb().projectEnvironments.put({
-          id: "theirs",
-          projectId: "elsewhere",
-          isEnabled: true,
-        } as never)
-        expect(await create("other-workspace", "theirs")).toMatchObject({
-          outcome: "rejected",
-          rejection: { code: "host_state_environment_unavailable" },
-        })
-
-        expect((await create("own", "env-of-the-phone")).outcome).toBe("applied")
-        expect((await getDb().sessions.get("session-new"))?.executionContext).toMatchObject({
-          environmentId: "env-of-the-phone",
-        })
-        const stored = await getDb().projectEnvironments.get("env-of-the-phone")
-        expect(stored).toMatchObject({ projectId: "project-host", isEnabled: true })
-        expect(stored).not.toHaveProperty("runtime")
+        expect(await getDb().projectEnvironments.get("env-of-the-phone")).toBeUndefined()
       } finally {
         headless.mockReturnValue(false)
       }
@@ -1154,7 +1158,7 @@ describe("HostState durable store", () => {
           location: "managedWorktree",
           mode: "managed",
           rootId: "r-secondary",
-          environmentId: "env-py",
+          environment: { kind: "environment", environmentId: "env-py" },
           worktreeName: "feat/ref-check",
           base: { kind: "gitRef", gitRef: "origin/release" },
         },
@@ -1165,7 +1169,7 @@ describe("HostState durable store", () => {
           location: "managedWorktree",
           mode: "managed",
           rootId: "r-secondary",
-          environmentId: "env-py",
+          environment: { kind: "environment", environmentId: "env-py" },
           worktreeName: "feat/ref-check",
           base: { kind: "gitRef", gitRef: "origin/release" },
         },
@@ -1175,11 +1179,18 @@ describe("HostState durable store", () => {
       await expect(
         ownedSessionSeed({
           projectId: "project-exec",
-          execution: { location: "local", rootId: "r-unknown", environmentId: "env-py" },
+          execution: {
+            location: "local",
+            rootId: "r-unknown",
+            environment: { kind: "environment", environmentId: "env-py" },
+          },
         })
       ).resolves.toEqual({
         projectId: "project-exec",
-        execution: { location: "local", environmentId: "env-py" },
+        execution: {
+          location: "local",
+          environment: { kind: "environment", environmentId: "env-py" },
+        },
       })
 
       // Unowned project drops execution too so Host never synthesizes an empty
@@ -1210,11 +1221,10 @@ describe("HostState durable store", () => {
         projectId: "project-exec",
         projectRoot: "/host/secondary",
         rootId: "r-secondary",
-        environmentId: "env-py",
+        environment: { kind: "environment", environmentId: "env-py" },
         requestedWorktreeName: "feat/ref-check",
         execution: {
           mode: "managed",
-          environmentId: "env-py",
           base: { kind: "gitRef", gitRef: "origin/release" },
         },
       })
@@ -1947,6 +1957,69 @@ describe("HostState durable store", () => {
       runtimeRef: { kind: "builtin", engine: "ai-sdk" },
       engineMode: "minimal",
       updatedAt: 903,
+    })
+  })
+
+  describe("session.environment", () => {
+    /** What the service does: ask whether it may, then store it. */
+    const choose = async (environment: EnvironmentChoice, actionId = "choose") => {
+      const action = draftAction({
+        actionId,
+        baseRevision: undefined,
+        action: { kind: "session.environment", environment },
+      })
+      const refused = await validateHostStateBusinessAction(action)
+      if (refused) return { outcome: "rejected", rejection: refused }
+      return (await commitHostStateAction({ action, now: 40 })).event
+    }
+    const stored = async () => (await getDb().sessions.get("session-1"))?.executionContext
+
+    beforeEach(async () => {
+      await acquireWritableLease()
+      await getDb().projects.put({
+        id: "p-env",
+        name: "App",
+        roots: [{ id: "root", path: "/repo", isPrimary: true }],
+      } as never)
+      await getDb().projectEnvironments.bulkPut([
+        { id: "env-1", projectId: "p-env", name: "Tools", isEnabled: true },
+        { id: "off", projectId: "p-env", name: "Old", isEnabled: false },
+        { id: "theirs", projectId: "elsewhere", name: "Theirs", isEnabled: true },
+      ] as never)
+      await getDb().sessions.update("session-1", { projectId: "p-env" })
+    })
+
+    it("stores the choice that the next turn reads", async () => {
+      const chosen = { kind: "environment" as const, environmentId: "env-1" }
+      expect((await choose(chosen, "one")).outcome).toBe("applied")
+      expect(await stored()).toMatchObject({ projectRoot: "/repo", environment: chosen })
+      expect((await choose({ kind: "none" }, "none")).outcome).toBe("applied")
+      expect((await stored())?.environment).toEqual({ kind: "none" })
+      // Following the default is no choice, as in a new conversation.
+      expect((await choose({ kind: "default" }, "default")).outcome).toBe("applied")
+      expect(await stored()).not.toHaveProperty("environment")
+    })
+
+    it.each(["off", "theirs", "gone"])("refuses %s and keeps what was chosen", async (id) => {
+      await choose({ kind: "none" }, "before")
+      expect(await choose({ kind: "environment", environmentId: id })).toMatchObject({
+        outcome: "rejected",
+        rejection: { code: "host_state_environment_unavailable" },
+      })
+      expect((await stored())?.environment).toEqual({ kind: "none" })
+    })
+
+    it("needs a workspace folder to choose for", async () => {
+      await getDb().projects.update("p-env", { roots: [] })
+      expect(await choose({ kind: "none" }, "no-folder")).toMatchObject({
+        outcome: "rejected",
+        rejection: { code: "host_state_workspace_required" },
+      })
+      await getDb().sessions.update("session-1", { projectId: undefined })
+      expect(await choose({ kind: "none" }, "no-workspace")).toMatchObject({
+        outcome: "rejected",
+        rejection: { code: "host_state_workspace_required" },
+      })
     })
   })
 

@@ -563,7 +563,10 @@
     "stopping": "Stopping {name}…",
     "succeeded": "{name} finished",
     "timedOut": "{name} took too long and was stopped",
-    "stopUnconfirmed": "{name}: the Host has not confirmed the stop. It may still be running."
+    "stopUnconfirmed": "{name}: the Host has not confirmed the stop. It may still be running.",
+    "needsApproval": "{name} needs approval on the Host",
+    "approve": "Approve this device there, then run it again.",
+    "approveCode": "Approve request {code} there, then run it again."
   },
   "sshWorkspace": {
     "badge": "No Sandbox · Shell-Equivalent · Needs This Desktop Connected",

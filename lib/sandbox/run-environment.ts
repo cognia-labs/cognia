@@ -31,6 +31,7 @@
  */
 
 import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
+import type { EnvironmentChoice } from "@cognia/plugin-contract/types/project-environment"
 import type { ApprovedEnvironmentDeclaration } from "@/lib/workspace/approvals"
 import { builtEnvironmentDeclaration } from "@/lib/project-environment/devcontainer"
 import {
@@ -43,6 +44,10 @@ import {
   type DeclarationReadResult,
   type DriverStatus,
 } from "@/lib/project-environment/environment-client"
+import {
+  EnvironmentUnavailableError,
+  usableEnvironment,
+} from "@/lib/project-environment/environment-choice"
 import { captureEnvironmentHostRoute } from "@/lib/project-environment/host-route"
 import { readEnvironmentDeclaration } from "@/lib/project-environment/read-environment-declaration"
 import type { EnvironmentDeclarationVerdict } from "@/lib/project-environment/read-environment-declaration"
@@ -87,12 +92,8 @@ export interface RunEnvironmentRequest {
   /** The `ExternalAgentSpawnConfig.id` the placement will be attached to. */
   agentId: string
   projectId: string
-  /**
-   * The session's project environment (`SessionExecutionContext.environmentId`,
-   * seeded from the project's `defaultEnvironmentId`). Absent: the project's
-   * default, else its first enabled environment.
-   */
-  environmentId?: string
+  /** The session's choice (`SessionExecutionContext.environment`). Absent: the project's default. */
+  environment?: EnvironmentChoice
   /** The workspace, for the trust gate and the device-approval key. */
   project: Pick<Project, "roots"> | null | undefined
   /** The run's execution root — the branch the run is actually on. */
@@ -116,8 +117,11 @@ export interface RunEnvironmentRequest {
  * so the off path can be *proven* to call none of them.
  */
 export interface RunEnvironmentSources {
-  /** The project's runtime selection and execution policy. */
-  selection: (projectId: string, environmentId?: string) => Promise<PlacementProjectInput>
+  /**
+   * The runtime selection and execution policy of the chosen environment.
+   * Rejects with `EnvironmentUnavailableError` when that one cannot be used.
+   */
+  selection: (projectId: string, environment?: EnvironmentChoice) => Promise<PlacementProjectInput>
   catalog: () => Promise<EnvironmentCatalogView>
   /** Every declaration file under the execution root, unparsed. */
   declarationFiles: (root: string) => Promise<DeclarationReadResult>
@@ -259,7 +263,19 @@ export async function prepareRunEnvironment(
   request: RunEnvironmentRequest,
   sources: RunEnvironmentSources
 ): Promise<SandboxPlacementOutcome> {
-  const project = await sources.selection(request.projectId, request.environmentId)
+  let project: PlacementProjectInput
+  try {
+    project = await sources.selection(request.projectId, request.environment)
+  } catch (error) {
+    if (!(error instanceof EnvironmentUnavailableError)) throw error
+    const { environmentId, reason, name } = error.choice
+    return {
+      kind: "refused",
+      code: "environment_unavailable",
+      detail: { reason, environment: name ?? environmentId },
+      notices: [],
+    }
+  }
   // Nothing selected, nothing read, nothing sent.
   if (project.runtime === undefined) return { kind: "off" }
 
@@ -606,26 +622,10 @@ export function defaultRunEnvironmentSources(): RunEnvironmentSources {
   return {
     buildRecord: async (projectId, buildKey) =>
       (await environmentBuildGet({ projectId, buildKey })).record,
-    selection: async (projectId, environmentId) => {
-      // Explicit "run with no environment" sentinel (F08): never silently fall
-      // back to `defaultEnvironmentId` or the first enabled environment.
-      if (environmentId === "" || environmentId === "__none__") {
-        return { runtime: undefined, policy: undefined }
-      }
-      const [{ listProjectEnvironments, pickProjectEnvironment }, { useProjectStore }] =
-        await Promise.all([
-          import("@/lib/db/project-environments"),
-          import("@/stores/project/project-store"),
-        ])
-      // No UI loads the store on a headless Host. Until something else does,
-      // the project's default would be unknown and another environment used.
-      await useProjectStore.getState().load()
-      const chosen = pickProjectEnvironment(await listProjectEnvironments(projectId), {
-        named: environmentId,
-        defaultId: useProjectStore.getState().projects.find((project) => project.id === projectId)
-          ?.defaultEnvironmentId,
-      })
-      return { runtime: chosen?.runtime, policy: chosen?.policy }
+    selection: async (projectId, choice) => {
+      const { workspaceEnvironmentChoice } = await import("@/lib/workspace/environment-source")
+      const environment = usableEnvironment(await workspaceEnvironmentChoice(projectId, choice))
+      return { runtime: environment?.runtime, policy: environment?.policy }
     },
     catalog: () => fetchEnvironmentCatalog(),
     declarationFiles: async (root) => {

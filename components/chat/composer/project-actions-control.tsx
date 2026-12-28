@@ -10,7 +10,6 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react"
 import { useTranslations } from "next-intl"
 import { ChevronDownIcon, PlayIcon, SquareIcon } from "lucide-react"
-import { liveQuery } from "dexie"
 import { useStore } from "zustand"
 import type { ChatSession } from "@cognia/agent-config-types"
 
@@ -21,7 +20,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
-import { listProjectEnvironments } from "@/lib/db/project-environments"
+import { useProjectEnvironments } from "@/hooks/workspace/use-project-environments"
 import {
   currentEnvironmentHostKey,
   subscribeEnvironmentHostChange,
@@ -35,6 +34,7 @@ import {
   type ProjectAction,
   type ProjectActionTarget,
 } from "@/lib/terminal/project-actions"
+import { environmentChoiceKey } from "@/lib/project-environment/environment-choice"
 import { cn } from "@/lib/utils"
 
 export interface ThreadProjectActions {
@@ -50,30 +50,26 @@ export function useThreadProjectActions(
 ): ThreadProjectActions {
   const target = useMemo(() => (session ? conversationActionTarget(session) : null), [session])
   // The session changes with every message, the place it works in does not.
-  const place = target && [target.projectId, target.environmentId, target.cwd].join("\0")
+  const place =
+    target && [target.projectId, environmentChoiceKey(target.environment), target.cwd].join("\0")
   const [loaded, setLoaded] = useState<{ place: string; actions: ProjectAction[] } | null>(null)
+  const { status, environments, defaultEnvironmentId } = useProjectEnvironments(target?.projectId)
+  // Runs again when an environment is edited, so the menu follows.
   useEffect(() => {
-    if (!target || !place) return
-    let latest = 0
-    // Runs again when an environment is edited, so the menu follows.
-    const subscription = liveQuery(() => listProjectEnvironments(target.projectId)).subscribe({
-      next: (environments) => {
-        const reading = ++latest
-        void listProjectActions(target, { list: async () => environments }).then(
-          (actions) => {
-            if (reading === latest) setLoaded({ place, actions })
-          },
-          () => undefined
-        )
+    if (!target || !place || status !== "ready") return
+    let current = true
+    const read = async () => ({ environments, defaultEnvironmentId })
+    listProjectActions(target, { read }).then(
+      (actions) => {
+        if (current) setLoaded({ place, actions })
       },
-      error: () => undefined,
-    })
+      () => undefined
+    )
     return () => {
-      latest = -1
-      subscription.unsubscribe()
+      current = false
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `place` stands for `target`
-  }, [place])
+  }, [place, status, environments, defaultEnvironmentId])
   if (!target || !loaded || loaded.place !== place) return NONE
   return { actions: loaded.actions, target }
 }

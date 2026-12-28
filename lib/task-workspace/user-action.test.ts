@@ -30,6 +30,7 @@ import {
   approvalAwareTransport,
   bindApprovalScopeToTurn,
   boundApprovalScopeTurnIds,
+  callWithChangeApproval,
   closeApprovalScopeForTurn,
   getWorkspaceOperationAvailability,
   openWorkspaceApprovalScope,
@@ -93,9 +94,12 @@ describe("approval authority", () => {
       approvalAwareTransport.call("task_workspace_maintenance_run", { request: { now: null } })
     )
 
-    expect(issueLeaseMock).toHaveBeenCalledWith(["task_workspace_maintenance_run"], 120, {
-      call: callMock,
-    })
+    expect(issueLeaseMock).toHaveBeenCalledWith(
+      ["task_workspace_maintenance_run"],
+      120,
+      { call: callMock },
+      undefined
+    )
     expect(callMock).toHaveBeenCalledWith("task_workspace_maintenance_run", {
       request: { now: null },
       adminLease: "lease-token",
@@ -185,7 +189,7 @@ describe("runWorkspaceUserAction", () => {
       )
       const args = { kind: "desktop-session", key: "s1", leaseId: "lease1" }
       await runWorkspaceUserAction(command, () => approvalAwareTransport.call(command, args))
-      expect(issueLeaseMock).toHaveBeenCalledWith([command], 120, { call: callMock })
+      expect(issueLeaseMock).toHaveBeenCalledWith([command], 120, { call: callMock }, undefined)
       expect(callMock).toHaveBeenCalledWith(command, { ...args, adminLease: "lease-token" })
     }
   )
@@ -217,9 +221,12 @@ describe("runWorkspaceUserAction", () => {
 
     await runWorkspaceUserAction("task_workspace_managed_delete", op)
 
-    expect(issueLeaseMock).toHaveBeenCalledWith(["task_workspace_managed_delete"], 120, {
-      call: callMock,
-    })
+    expect(issueLeaseMock).toHaveBeenCalledWith(
+      ["task_workspace_managed_delete"],
+      120,
+      { call: callMock },
+      undefined
+    )
   })
 
   it("refuses before the call when the device cannot obtain host.admin", async () => {
@@ -291,6 +298,41 @@ describe("approvalAwareTransport", () => {
     })
 
     expect(callMock).toHaveBeenCalledWith("task_workspace_managed_archive", { workspaceId: "w1" })
+  })
+})
+
+describe("callWithChangeApproval", () => {
+  const change = { projectId: "project", environmentId: "env", baseRevision: 3 }
+
+  beforeEach(() => {
+    snapshotMock.mockReturnValue(
+      companionSnapshot({ operations: ["project_environment_delete", "host_admin_lease_issue"] })
+    )
+  })
+
+  it("asks for approval of exactly what it then sends", async () => {
+    callMock.mockResolvedValueOnce({ ok: true })
+    await expect(callWithChangeApproval("project_environment_delete", change)).resolves.toEqual({
+      ok: true,
+    })
+    expect(issueLeaseMock).toHaveBeenCalledWith(
+      ["project_environment_delete"],
+      120,
+      { call: callMock },
+      change
+    )
+    expect(callMock).toHaveBeenCalledWith("project_environment_delete", {
+      ...change,
+      adminLease: "lease-token",
+    })
+  })
+
+  it("sends nothing while the Host's owner has not approved", async () => {
+    issueLeaseMock.mockRejectedValueOnce(new Error("REMOTE_CONSENT_REQUIRED"))
+    await expect(callWithChangeApproval("project_environment_delete", change)).rejects.toThrow(
+      "REMOTE_CONSENT_REQUIRED"
+    )
+    expect(callMock).not.toHaveBeenCalled()
   })
 })
 

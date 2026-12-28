@@ -6,7 +6,12 @@
  * tombstones, runtime turn memory, and atomic action/projection commits.
  */
 import { projectRemoteDocumentData } from "@/lib/chat/attachments/remote-document"
-import { createSessionExecutionContext } from "@/lib/task-workspace/session-execution-context"
+import { chosenEnvironment } from "@/lib/db/project-environments"
+import { EnvironmentUnavailableError } from "@/lib/project-environment/environment-choice"
+import {
+  contextWithEnvironment,
+  createSessionExecutionContext,
+} from "@/lib/task-workspace/session-execution-context"
 import { primaryRootOf } from "@/lib/workspace/roots"
 import Dexie from "dexie"
 import { loggers } from "@cognia/logging"
@@ -75,7 +80,6 @@ import {
 import { hostSessionMoveRejection, planHostSessionMove } from "./host-state-session-move"
 import { validateHostProjectIntent } from "./host-state-project-writes"
 import { WorkspaceRemovalInProgressError } from "@/lib/workspace/workspace-removal-fence"
-import { isHeadlessHost } from "@/lib/platform/detect"
 import {
   hostStateBranchRejection,
   planEditBranch,
@@ -612,6 +616,11 @@ export interface CommitHostStateActionInput {
   now?: number
 }
 
+const ENVIRONMENT_UNAVAILABLE = {
+  code: "host_state_environment_unavailable",
+  message: "The chosen environment is unavailable on this Host.",
+}
+
 /**
  * Only the ledger transaction can verify that the selected checkout still
  * exists. An unowned workspace is fine for a bare chat, never for a turn
@@ -649,34 +658,10 @@ async function placementForCreate(
       },
     }
   }
-  if (execution.environmentId) {
-    let environment = await db.projectEnvironments.get(execution.environmentId)
-    if (!environment && isHeadlessHost()) {
-      // Environments are set up on a device, and only those that say how work
-      // runs are sent here (`lib/workspace/host-environment.ts`). Store this one
-      // as an environment that asks for nothing: its work runs in a container,
-      // and every later reader on this Host knows the environment.
-      environment = {
-        id: execution.environmentId,
-        projectId: project.id,
-        name: execution.environmentId,
-        isEnabled: true,
-        setupScript: { default: "" },
-        actions: [],
-        variables: {},
-        keyringReferences: [],
-        createdAt: now,
-        updatedAt: now,
-      }
-      await db.projectEnvironments.add(environment)
-    }
+  if (execution.environment?.kind === "environment") {
+    const environment = await db.projectEnvironments.get(execution.environment.environmentId)
     if (!environment?.isEnabled || environment.projectId !== project.id) {
-      return {
-        rejection: {
-          code: "host_state_environment_unavailable",
-          message: "The chosen environment is unavailable on this Host.",
-        },
-      }
+      return { rejection: ENVIRONMENT_UNAVAILABLE }
     }
   }
   return {
@@ -685,7 +670,7 @@ async function placementForCreate(
       projectId: project.id,
       projectRoot: root.path,
       rootId: root.id,
-      environmentId: execution.environmentId,
+      ...(execution.environment ? { environment: execution.environment } : {}),
       requestedLocation: execution.location,
       isGitRepository: true,
       base: execution.base,
@@ -1278,7 +1263,7 @@ export async function ownedSessionSeed(
       location: seed.execution.location,
       ...(seed.execution.mode ? { mode: seed.execution.mode } : {}),
       ...(validRootId ? { rootId: validRootId } : {}),
-      ...(seed.execution.environmentId ? { environmentId: seed.execution.environmentId } : {}),
+      ...(seed.execution.environment ? { environment: seed.execution.environment } : {}),
       ...(seed.execution.location === "managedWorktree" && seed.execution.worktreeName
         ? { worktreeName: seed.execution.worktreeName }
         : {}),
@@ -1387,6 +1372,21 @@ export async function validateHostStateBusinessAction(
     return isRoutingPlaceholderModel(model, settings?.modelMappings)
       ? undefined
       : { code: "host_state_model_alias_unknown", message: "This Host has no such model alias." }
+  }
+  if (action.action.kind === "session.environment") {
+    const session = await db.sessions.get(action.sessionId)
+    const projectId = session?.executionContext?.projectId ?? session?.projectId
+    const project = projectId ? await db.projects.get(projectId) : undefined
+    if (!projectId || (!session?.executionContext && !primaryRootOf(project ?? {}))) {
+      return { code: "host_state_workspace_required", message: "The chat has no workspace." }
+    }
+    const chosen = await chosenEnvironment(projectId, action.action.environment)
+    return chosen.kind === "unavailable"
+      ? {
+          code: "host_state_environment_unavailable",
+          message: new EnvironmentUnavailableError(chosen).message,
+        }
+      : undefined
   }
   if (action.action.kind === "message.enqueue" && action.action.branch) {
     return validateBranchEnqueue(
@@ -1549,6 +1549,7 @@ function sessionWriteOperationFor(
     case "session.order":
     case "session.workspace":
     case "session.model":
+    case "session.environment":
     case "session.runtime":
       return "metadata"
     case "session.delete":
@@ -2057,6 +2058,19 @@ async function persistBusinessProjection(
           session: session ?? {},
           settings: await db.settings.get("singleton").catch(() => undefined),
         }),
+        updatedAt: now,
+      })
+      return
+    }
+    // The write `lib/chat/session-environment-choice.ts` makes on the device
+    // that picked. The next turn reads the choice from this row.
+    case "session.environment": {
+      assertSessionWritable(session, "metadata")
+      if (!session) return
+      const projectId = session.executionContext?.projectId ?? session.projectId
+      const project = projectId ? await db.projects.get(projectId) : undefined
+      await db.sessions.update(action.sessionId, {
+        executionContext: contextWithEnvironment(session, project, action.action.environment, now),
         updatedAt: now,
       })
       return

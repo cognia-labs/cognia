@@ -262,6 +262,7 @@
   "plugins": "metadata-only",
   "profileStoreMeta": "metadata-only",
   "projectChunks": "metadata-only",
+  "projectEnvironmentRuns": "metadata-only",
   "projectEnvironmentVersions": "metadata-only",
   "projectEnvironments": "metadata-only",
   "projectMiningRuns": "metadata-only",

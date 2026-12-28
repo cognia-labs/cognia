@@ -43,11 +43,6 @@ export interface ProjectEnvironmentInitialization {
    */
   hostKey?: string
   /**
-   * Unique id of this initialization attempt so its terminal update replaces
-   * its own `running` entry while an interrupted attempt stays visible.
-   */
-  attemptId?: string
-  /**
    * The setup fingerprint this run satisfied (see `ProjectEnvironmentSetupReuse`).
    * Written only on a successful run of an environment that opted into reuse;
    * a later setup in the same root, scope and Host with the same fingerprint
@@ -62,6 +57,24 @@ export interface ProjectEnvironmentInitialization {
    */
   notices?: string[]
 }
+
+/**
+ * One recorded setup of an environment. Kept apart from the definition, so a
+ * setup never makes somebody's edit of the environment stale.
+ */
+export interface ProjectEnvironmentRun extends ProjectEnvironmentInitialization {
+  /** The attempt's own id: its end replaces its `running` record. */
+  id: string
+  environmentId: string
+  projectId: string
+}
+
+/**
+ * Which environment a conversation works in. Where it is stored, absent means
+ * the project's default, read again at every turn.
+ */
+export type EnvironmentChoice =
+  { kind: "default" } | { kind: "none" } | { kind: "environment"; environmentId: string }
 
 /**
  * Opt-in reuse of a successful setup, the environment analogue of starting
@@ -165,12 +178,15 @@ export interface ProjectEnvironmentBootstrapTools {
 }
 
 /**
- * A project-scoped local execution definition. Definitions are device-local;
- * secret values remain exclusively in the OS keyring and are referenced by id.
+ * How a project's work is set up and where it runs. The Host that runs the
+ * work owns the definition (ADR-0281); a paired device mirrors it read-only.
+ * Secret values stay in that Host's keyring and are referenced by id.
  */
 export interface ProjectEnvironment {
   id: string
   projectId: string
+  /** Counts the saves. A save names the one it started from. */
+  revision: number
   name: string
   isEnabled: boolean
   setupScript: ProjectEnvironmentScript
@@ -190,8 +206,6 @@ export interface ProjectEnvironment {
   setupReuse?: ProjectEnvironmentSetupReuse
   /** Optional adaptive initialization, executed before the full Agent runtime. */
   bootstrapAgent?: ProjectEnvironmentBootstrapAgent
-  lastInitialization?: ProjectEnvironmentInitialization
-  initializationHistory?: ProjectEnvironmentInitialization[]
   createdAt: number
   updatedAt: number
 }

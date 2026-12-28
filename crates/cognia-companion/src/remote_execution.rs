@@ -1364,22 +1364,19 @@ fn authorize_approval(
         {
             Ok(())
         }
-        CommandApproval::Interactive => {
-            let lease = request
-                .args
-                .get("adminLease")
-                .or_else(|| request.args.get("admin_lease"))
-                .and_then(Value::as_str);
-            super::admin_lease::validate(&request.principal.device_id, &request.command, lease)
-                .map_err(|_| {
-                    problem(
-                        &request.request_id,
-                        StatusCode::PRECONDITION_REQUIRED,
-                        "interactive_approval_required",
-                        "a current device-bound approval lease is required",
-                    )
-                })
-        }
+        CommandApproval::Interactive => super::admin_lease::validate_call(
+            &request.principal.device_id,
+            &request.command,
+            &request.args,
+        )
+        .map_err(|_| {
+            problem(
+                &request.request_id,
+                StatusCode::PRECONDITION_REQUIRED,
+                "interactive_approval_required",
+                "a current device-bound approval lease is required",
+            )
+        }),
         CommandApproval::SignedPolicy => {
             let policy_id = request.policy_id.as_deref().ok_or_else(|| {
                 problem(

@@ -1,5 +1,19 @@
 {
   "approve": "同意",
+  "change": {
+    "title": "同意这项改动？",
+    "description": "{device} 想在这台主机上做下面的改动。同意只对这一项改动有效。",
+    "create": "{workspace} 的新环境“{name}”",
+    "edit": "{workspace} 的环境“{name}”",
+    "deleteLabel": "删除环境",
+    "delete": "将删除 {workspace} 的“{name}”。",
+    "now": "现在",
+    "after": "改动后",
+    "sameContent": "环境的内容没有变化。",
+    "becomesDefault": "它会成为这个工作区的默认环境。",
+    "nextDefault": "“{name}”会成为这个工作区的默认环境。",
+    "noDefault": "之后这个工作区没有默认环境。"
+  },
   "codeLabel": "请求码",
   "deny": "拒绝",
   "description": "{device} 正在申请临时的宿主管理员权限。同意后会签发一段短期租约，到期自动失效，设备断开连接即被撤销。",

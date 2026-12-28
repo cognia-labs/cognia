@@ -5,7 +5,7 @@
  * device (ADR-0153). The step is kept, and "continue" runs all of it again.
  */
 
-import { useState } from "react"
+import { useCallback, useState } from "react"
 
 import { HostConsentRequiredError } from "@/lib/tauri/admin-lease"
 
@@ -15,26 +15,29 @@ export interface HostApproval {
   busy: boolean
   /** Set while the Host waits. `code` is what the person there compares. */
   waiting: { code: string | null; again: () => void } | null
+  /** Give the waiting step up, such as when another Host was selected. */
+  clear: () => void
 }
 
 export function useHostApproval(): HostApproval {
   const [busy, setBusy] = useState(false)
   const [waiting, setWaiting] = useState<HostApproval["waiting"]>(null)
 
-  const run: HostApproval["run"] = async (work, onError) => {
+  const run = useCallback<HostApproval["run"]>(async function step(work, onError) {
     setBusy(true)
     setWaiting(null)
     try {
       await work()
     } catch (error) {
       if (error instanceof HostConsentRequiredError) {
-        setWaiting({ code: error.consentCode, again: () => void run(work, onError) })
+        setWaiting({ code: error.consentCode, again: () => void step(work, onError) })
       } else {
         onError(error)
       }
     } finally {
       setBusy(false)
     }
-  }
-  return { run, busy, waiting }
+  }, [])
+  const clear = useCallback(() => setWaiting(null), [])
+  return { run, busy, waiting, clear }
 }

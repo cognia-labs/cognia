@@ -29,6 +29,17 @@ describe("host admin lease", () => {
     expect(call.mock.calls[0][1]).not.toHaveProperty("confirmed")
   })
 
+  it("names the one change it is for, and nothing when it is for whole operations", async () => {
+    const call = jest.fn().mockResolvedValue({ token: "lease" })
+    const change = { environmentId: "env", baseRevision: 3 }
+    await issueHostAdminLease(["project_environment_delete"], 120, { call }, change)
+    expect(call).toHaveBeenCalledWith("host_admin_lease_issue", {
+      operations: ["project_environment_delete"],
+      ttlSeconds: 120,
+      change,
+    })
+  })
+
   it("turns the host's refusal into something a form can act on", async () => {
     jest
       .spyOn(transport, "call")

@@ -1,7 +1,9 @@
 /**
  * @jest-environment jsdom
  */
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+
+import { HostConsentRequiredError } from "@/lib/tauri/admin-lease"
 
 jest.mock("next-intl", () => ({
   useTranslations: (ns: string) => (key: string, values?: Record<string, unknown>) =>
@@ -80,13 +82,27 @@ const createProjectEnvironmentVersion = jest.fn(async (env: { id: string }) => (
   environmentId: env.id,
   name: "Default",
 }))
-const putProjectEnvironment = jest.fn(async () => undefined)
+type SaveInput = { environment: Record<string, unknown>; baseRevision: number | null }
+const stored = async ({ environment }: SaveInput) => ({
+  ok: true,
+  environment: { ...environment, revision: 1 },
+})
+const saveHere = jest.fn(stored)
+const saveEnvironment = jest.fn(stored)
+jest.mock("@/lib/workspace/environment-writes", () => ({
+  saveEnvironment: (input: SaveInput) => saveEnvironment(input),
+}))
+let mockDrivesAnotherHost = false
+jest.mock("@/lib/tauri/transport-routing", () => ({
+  ...jest.requireActual("@/lib/tauri/transport-routing"),
+  isRemoteHostActive: () => mockDrivesAnotherHost,
+}))
 jest.mock("@/lib/db/project-environments", () => ({
   listProjectEnvironments: (...a: unknown[]) => listProjectEnvironments(...(a as [])),
   listProjectEnvironmentVersions: (id: string) => listProjectEnvironmentVersions(id),
   createProjectEnvironmentVersion: (...a: unknown[]) =>
     createProjectEnvironmentVersion(...(a as [{ id: string }])),
-  putProjectEnvironment: (...a: unknown[]) => putProjectEnvironment(...(a as [])),
+  saveProjectEnvironment: (input: SaveInput) => saveHere(input),
   versionMatchesEnvironment: jest.requireActual("@/lib/db/project-environments")
     .versionMatchesEnvironment,
 }))
@@ -334,13 +350,12 @@ describe("SquadReadinessCard", () => {
     }
     render(<SquadReadinessCard squadId="t1" />)
     fireEvent.click(screen.getByTestId("squad-readiness-create-environment"))
-    await waitFor(() => expect(putProjectEnvironment).toHaveBeenCalledTimes(1))
-    const created = (putProjectEnvironment.mock.calls as unknown[][])[0]![0] as {
-      projectId: string
-      policy: { requiredRuntimeCapabilities: string[] }
-    }
-    expect(created.projectId).toBe("ws-1")
-    expect(created.policy).toEqual({ requiredRuntimeCapabilities: [] })
+    await waitFor(() => expect(saveEnvironment).toHaveBeenCalledTimes(1))
+    expect(saveEnvironment.mock.calls[0]![0]).toMatchObject({
+      environment: { projectId: "ws-1", policy: { requiredRuntimeCapabilities: [] } },
+      baseRevision: null,
+    })
+    expect(saveHere).not.toHaveBeenCalled()
     await waitFor(() =>
       expect(useAgentTeamStore.getState().teams.t1?.config.environmentRef?.environmentId).toMatch(
         /^env_/
@@ -350,6 +365,43 @@ describe("SquadReadinessCard", () => {
       "href",
       "/workspace?tab=environments"
     )
+  })
+
+  it("creates it here while another Host is driven, because the Squad runs here", async () => {
+    readiness = {
+      ready: false,
+      loading: false,
+      blockers: [{ code: "missing_environment_ref", action: "configure_environment" }],
+      evaluatedAt: 1,
+    }
+    mockDrivesAnotherHost = true
+    render(<SquadReadinessCard squadId="t1" />)
+    fireEvent.click(screen.getByTestId("squad-readiness-create-environment"))
+    await waitFor(() => expect(saveHere).toHaveBeenCalledTimes(1))
+    expect(saveEnvironment).not.toHaveBeenCalled()
+    mockDrivesAnotherHost = false
+  })
+
+  it("waits for the Host's owner, then creates and binds the same environment", async () => {
+    readiness = {
+      ready: false,
+      loading: false,
+      blockers: [{ code: "missing_environment_ref", action: "configure_environment" }],
+      evaluatedAt: 1,
+    }
+    saveEnvironment.mockRejectedValueOnce(new HostConsentRequiredError("consent", "P4R9"))
+    render(<SquadReadinessCard squadId="t1" />)
+    fireEvent.click(screen.getByTestId("squad-readiness-create-environment"))
+    const notice = await screen.findByTestId("host-approval-notice")
+    expect(notice).toHaveTextContent("P4R9")
+    expect(mockToastError).not.toHaveBeenCalled()
+    fireEvent.click(within(notice).getByRole("button"))
+    await waitFor(() =>
+      expect(useAgentTeamStore.getState().teams.t1?.config.environmentRef?.environmentId).toMatch(
+        /^env_/
+      )
+    )
+    expect(saveEnvironment.mock.calls[1]).toEqual(saveEnvironment.mock.calls[0])
   })
 
   it("renders nothing for an unknown Squad", () => {

@@ -563,7 +563,10 @@
     "stopping": "正在停止 {name}…",
     "succeeded": "{name} 已完成",
     "timedOut": "{name} 运行时间过长，已被停止",
-    "stopUnconfirmed": "{name}：主机尚未确认停止，它可能仍在运行。"
+    "stopUnconfirmed": "{name}：主机尚未确认停止，它可能仍在运行。",
+    "needsApproval": "{name} 需要主机批准",
+    "approve": "在主机上批准这台设备，然后再运行一次。",
+    "approveCode": "在主机上批准请求 {code}，然后再运行一次。"
   },
   "sshWorkspace": {
     "badge": "无沙箱 · 等同 Shell · 需本桌面保持连接",

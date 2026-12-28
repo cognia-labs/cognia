@@ -90,7 +90,7 @@ describe("DataTableCatalog", () => {
     const catalog = DATA_TABLE_CATALOG.map((entry) => entry.name).sort()
 
     expect(catalog).toEqual(actual)
-    expect(new Set(CORE_TABLE_NAMES).size).toBe(404)
+    expect(new Set(CORE_TABLE_NAMES).size).toBe(405)
     db.close()
   })
 
@@ -129,11 +129,11 @@ describe("DataTableCatalog", () => {
     })
   })
 
-  it("maps all 60 companion tables and makes governed other tables discoverable", () => {
+  it("maps all 61 companion tables and makes governed other tables discoverable", () => {
     // ADR-0273 dropped the pet's remote-care companion mirror (5 tables):
     // the pet now runs only on the desktop and syncs nothing to a paired
     // device.
-    expect(COMPANION_SYNC_TABLES.size).toBe(60)
+    expect(COMPANION_SYNC_TABLES.size).toBe(61)
     // Cognia Sites (ADR-0084): a paired client reads the Host's Sites
     // read-only. Build output and archive bytes stay on the Host, and a
     // deleted Site's rows leave with their tombstones.

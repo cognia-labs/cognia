@@ -7,18 +7,19 @@ export type SandboxTier = "os" | "microvm" | "container" | "cua-desktop"
 import { clampSandboxPolicy } from "@/lib/sandbox/policy-bridge"
 import { meetPermissionMode } from "@cognia/agent-contracts/permission-lattice"
 import type { AgentPermissionCeiling } from "@cognia/plugin-contract/types/agent/permission-ceiling"
+import type { EnvironmentChoice } from "@cognia/plugin-contract/types/project-environment"
 
 /**
  * Host-internal extension of {@link AgentPermissionCeiling} that also carries
  * resolved sandbox isolation state (`sandboxEnabled`, `sandboxTier`,
- * `projectId`, `environmentId`) across nested subagent / squad / aside
+ * `projectId`, `environment`) across nested subagent / squad / aside
  * boundaries so children can only tighten isolation, never escape it (AGT02).
  */
 export interface ResolvedSessionCeiling extends AgentPermissionCeiling {
   sandboxEnabled?: boolean
   sandboxTier?: SandboxTier
   projectId?: string
-  environmentId?: string
+  environment?: EnvironmentChoice
 }
 
 const SANDBOX_TIER_STRENGTH: Record<SandboxTier, number> = {
@@ -114,8 +115,8 @@ export function deriveExternalSessionPermission(
   if (sandboxTier) result.sandboxTier = sandboxTier
   const projectId = parent.projectId ?? child.projectId
   if (projectId) result.projectId = projectId
-  const environmentId = parent.environmentId ?? child.environmentId
-  if (environmentId) result.environmentId = environmentId
+  const environment = parent.environment ?? child.environment
+  if (environment) result.environment = environment
 
   return result
 }

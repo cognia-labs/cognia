@@ -473,7 +473,36 @@ describe("thread handoff ownership protocol", () => {
     expect((await getDb().sessions.get("session-target"))?.handoffLock).toBeUndefined()
   })
 
-  it("binds the continued session to the workspace and checkout this host resolved (ADR-0224 A11b)", async () => {
+  const environment = { kind: "environment", environmentId: "env-1" } as const
+  const root = { id: "r1", path: "/srv/app" }
+  it.each([
+    [
+      "the checkout its working copy became (ADR-0224 A11b)",
+      {
+        workspace: { projectId: "workspace-main", root, environment },
+        workingDir: "/srv/cognia/handoffs/one/apps/web",
+      },
+      {
+        projectId: "workspace-main",
+        workingDir: "/srv/cognia/handoffs/one/apps/web",
+        executionContext: { projectRoot: "/srv/cognia/handoffs/one/apps/web", environment },
+      },
+    ],
+    [
+      "the workspace's folder, without an environment",
+      { workspace: { projectId: "workspace-main", root, environment: { kind: "none" as const } } },
+      {
+        projectId: "workspace-main",
+        executionContext: {
+          location: "local",
+          projectId: "workspace-main",
+          projectRoot: "/srv/app",
+          rootId: "r1",
+          environment: { kind: "none" },
+        },
+      },
+    ],
+  ])("continues in %s", async (_case, workspaceBinding, expected) => {
     const offered = await offerThreadHandoff(ticket(), 200)
     await acceptThreadHandoff(
       {
@@ -495,15 +524,11 @@ describe("thread handoff ownership protocol", () => {
             updatedAt: 400,
           })
         },
-        workspaceBinding: {
-          projectId: "workspace-main",
-          workingDir: "/srv/cognia/executions/handoffs/one/apps/web",
-        },
+        workspaceBinding,
       }
     )
     await expect(getDb().sessions.get("session-bound")).resolves.toMatchObject({
-      projectId: "workspace-main",
-      workingDir: "/srv/cognia/executions/handoffs/one/apps/web",
+      ...expected,
       handoffLock: { state: "frozen" },
     })
   })

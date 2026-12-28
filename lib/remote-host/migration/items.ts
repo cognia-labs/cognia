@@ -19,22 +19,17 @@
 
 import { allRootPaths } from "@/lib/workspace/roots"
 import { isPathUnderRoot } from "@/lib/sandbox/policy-bridge"
-import {
-  CODE_SUPPLY_HOST_OPERATIONS,
-  supportsHostFeatureOperation,
-} from "@/lib/platform/host-feature-manifest"
-import {
-  canTransferProject,
-  transferredEnvironments,
-  transferredProject,
-} from "@/lib/workspace/project-transfer"
+import { hostTakesWorkspaces } from "@/lib/platform/host-feature-manifest"
+import { HostConsentRequiredError } from "@/lib/tauri/admin-lease"
+import { placeWorkspaceOnHost } from "@/lib/workspace/host-workspace"
+import { canTransferProject, transferredProject } from "@/lib/workspace/project-transfer"
 import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 import type { ItemMigrationCompanion, TakeBackTaskSnapshot } from "@/lib/db/item-migrations"
 import { runsHere } from "@/lib/placement/ownership"
 import { getTaskTypeHostSupport } from "@/lib/scheduler/host-support"
 import { getDb } from "@/lib/db/schema"
 import type { AdapterInstanceRow } from "@/lib/db/connector-types"
-import type { BotInstallationRow } from "@/lib/db/bot-types"
+import type { BotInstallationRow, BotInstallationScope } from "@/lib/db/bot-types"
 import {
   classifyBotInstallation,
   classifyConnectorInstance,
@@ -253,17 +248,6 @@ async function workspaceLookup(
   }
 }
 
-/** Whether the host takes a copy of a workspace (`project_mutate`). */
-async function hostTakesWorkspaces(facts: HostFacts): Promise<boolean> {
-  const manifest = await facts.manifest().catch(() => null)
-  return (
-    manifest !== null &&
-    CODE_SUPPLY_HOST_OPERATIONS.every((operation) =>
-      supportsHostFeatureOperation(manifest, "always-on.code-supply", operation)
-    )
-  )
-}
-
 /**
  * A workspace the item is bound to that the host does not have: travelling
  * with its repository when the host can take it, missing otherwise.
@@ -275,7 +259,7 @@ async function workspaceChecks(
 ): Promise<Pick<ItemChecks, "blockers" | "notes">> {
   if (!projectId) return { blockers: [], notes: [] }
   const travelling = lookup.travelling.find((project) => project.id === projectId)
-  if (travelling?.repository && (await hostTakesWorkspaces(facts))) {
+  if (travelling?.repository && hostTakesWorkspaces(await facts.manifest().catch(() => null))) {
     // Only the primary folder's repository is cloned on the host.
     const otherRepositories = Math.max(0, (travelling.roots?.length ?? 1) - 1)
     return {
@@ -576,36 +560,76 @@ interface ImportResult {
 }
 
 /**
- * Give the host its copy of the workspace an item is bound to, when that
- * workspace travels with its repository (ADR-0224). Idempotent: a resend
- * brings the copy up to date.
+ * Give the host the workspace an item is bound to, when that workspace travels
+ * with its repository (ADR-0224), and answer the host's id for it: another one
+ * when the host already works in the same folder. Idempotent: a resend brings
+ * the copy up to date. A copy that takes environments along needs an approval
+ * of its own (`placeWorkspacesFor` asks before a batch starts).
  */
 async function sendWorkspace(
   projectId: string | undefined,
-  context: TransferContext
-): Promise<void> {
-  if (!projectId) return
-  const project = await getDb().projects.get(projectId)
-  const copy = project ? transferredProject(project, await transferredEnvironments(project)) : null
-  if (!copy) return
-  await context.transport.call("project_mutate", {
-    operation: "upsert",
-    operationId: context.operationId,
-    project: copy,
-    adminLease: context.adminLease,
+  context: Pick<TransferContext, "transport" | "adminLease">
+): Promise<string | undefined> {
+  const project = projectId ? await getDb().projects.get(projectId) : undefined
+  const copy = project && transferredProject(project)
+  if (!project || !copy) return projectId
+  return placeWorkspaceOnHost(project, copy, {
+    host: context.transport,
+    adminLease: async () => context.adminLease,
+    operationId: `move:${project.id}`,
   })
+}
+
+const workspaceIdOf = (item: LoadedItem): string | undefined => {
+  if (item.kind === "scheduled-task") return item.task.projectId
+  if (item.kind === "bot-installation") {
+    return item.installation.workspaceId ?? item.installation.projectId
+  }
+  return undefined
+}
+
+/** A Bot's scope with the host's id for the workspace it names. */
+function scopeOnHost(
+  scope: BotInstallationScope,
+  workspaceId: string | undefined
+): BotInstallationScope {
+  if (!workspaceId) return scope
+  return {
+    ...scope,
+    ...(scope.workspaceId ? { workspaceId } : {}),
+    ...(scope.projectId ? { projectId: workspaceId } : {}),
+  }
+}
+
+/**
+ * Give the host every workspace a batch needs, before any of its items moves.
+ * All of them are asked for, so the host's owner can approve them together,
+ * and `HostConsentRequiredError` says that they have not yet. Any other failure
+ * is left to the item it stops, which meets it again.
+ */
+export async function placeWorkspacesFor(
+  items: readonly LoadedItem[],
+  context: Pick<TransferContext, "transport" | "adminLease">
+): Promise<void> {
+  const ids = new Set(items.map(workspaceIdOf).filter((id) => id !== undefined))
+  const sent = await Promise.allSettled([...ids].map((id) => sendWorkspace(id, context)))
+  for (const one of sent) {
+    if (one.status === "rejected" && one.reason instanceof HostConsentRequiredError) {
+      throw one.reason
+    }
+  }
 }
 
 async function createScheduledTask(
   item: LoadedScheduledTask,
   context: TransferContext
 ): Promise<void> {
-  await sendWorkspace(item.task.projectId, context)
+  const projectId = await sendWorkspace(item.task.projectId, context)
   // Arrives paused when it ran here, so nothing fires before this machine's
   // copy is fenced; `arm` resumes it.
   const status: ScheduledTaskStatus = item.task.status === "active" ? "paused" : item.task.status
   const result = await context.transport.call<ImportResult>("scheduled_task_import", {
-    data: { version: 1, tasks: [portableScheduledTask(item.task, status)] },
+    data: { version: 1, tasks: [portableScheduledTask({ ...item.task, projectId }, status)] },
     mode: "merge",
     provenance: {
       kind: "migration",
@@ -640,7 +664,7 @@ async function createBotInstallation(
   const { botInstallMutation, botPolicyGrantSchema } =
     await import("@/lib/bot/control-writes/lifecycle")
   const { installation } = item
-  await sendWorkspace(installation.workspaceId ?? installation.projectId, context)
+  const workspaceId = await sendWorkspace(workspaceIdOf(item), context)
   // The wire grant is the complete triple; a partial stored ceiling stays
   // behind and the host applies its own defaults, which only narrow.
   const grant = botPolicyGrantSchema.safeParse(installation.policyGrant)
@@ -648,7 +672,7 @@ async function createBotInstallation(
     ...botInstallMutation(
       {
         entry: item.entry,
-        scope: installation.scope,
+        scope: scopeOnHost(installation.scope, workspaceId),
         config: installation.config,
         credentialBindings: installation.credentialBindings,
         // Arrives switched off; `arm` enables it after this copy is fenced.

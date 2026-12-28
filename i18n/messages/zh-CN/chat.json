@@ -1589,7 +1589,9 @@
         "error": "失败时"
       },
       "notifyWhen": "通知时机",
-      "repoLabel": "仓库"
+      "repoLabel": "仓库",
+      "envDisabledNamed": "{name}（已停用）",
+      "envMissing": "已删除的环境"
     },
     "dismiss": "隐藏此区块",
     "moreSamples": "更多建议",

@@ -171,6 +171,9 @@ export const HOST_FEATURE_IDS = [
   // so this host can clone its repository. Its absence leaves such an item
   // blocked on the missing workspace, as before.
   "always-on.code-supply",
+  // The Host owns its workspaces' environments and takes edits to one of them
+  // (ADR-0281). An older Host took a device's whole set with `project_mutate`.
+  "project.environments",
   "workflow.execution",
   // Host-owned external-agent configurations. Its presence is what tells a
   // browser that this host can BE the authority for an external agent — that
@@ -441,6 +444,18 @@ export const ALWAYS_ON_MIGRATION_HOST_OPERATIONS = Object.freeze([
 export const CODE_SUPPLY_HOST_OPERATIONS = Object.freeze(["project_mutate"] as const)
 
 /**
+ * Whether work can take its workspace along to this host: it says which
+ * workspaces and environments it already has, and makes the ones it lacks.
+ */
+export function hostTakesWorkspaces(manifest: Parameters<typeof supportsHostFeatureOperation>[0]) {
+  return (
+    CODE_SUPPLY_HOST_OPERATIONS.every((operation) =>
+      supportsHostFeatureOperation(manifest, "always-on.code-supply", operation)
+    ) && supportsHostFeatureOperation(manifest, "project.environments", "project_environment_list")
+  )
+}
+
+/**
  * The same feature's hand-over of a working copy (ADR-0224 A11b): what the
  * host accepts, a chunked upload, and the apply that turns it into a checkout
  * a continued conversation works in. Listed apart because only a conversation
@@ -628,8 +643,7 @@ export function buildLocalHostFeatureManifest({
         // On a person partition the send and interrupt verbs belong to
         // `claude.tool-less-chat` instead, so each name is listed once.
         ...(personPartition ? [] : ["agent_send", "agent_interrupt"]),
-        // An always-on Host has no environments of its own to set up.
-        ...(platform === "tauri" ? [HOST_TURN_ENVIRONMENT_SETUP_OPERATION] : []),
+        ...(personPartition ? [] : [HOST_TURN_ENVIRONMENT_SETUP_OPERATION]),
         "agent_compact",
         "agent_close_session",
         "agent_resolve_permission",
@@ -989,6 +1003,15 @@ export function buildLocalHostFeatureManifest({
     features["always-on.secrets"] = {
       version: 1,
       operations: [...ALWAYS_ON_SECRETS_HOST_OPERATIONS],
+    }
+    // Both hosts own the environments of their workspaces (ADR-0281).
+    features["project.environments"] = {
+      version: 1,
+      operations: [
+        "project_environment_list",
+        "project_environment_save",
+        "project_environment_delete",
+      ],
     }
     // "Other tools" (ADR-0279): what a plugin reads from the tools of this
     // machine. Which plugins do that is in the answer, not here.

@@ -247,9 +247,6 @@ export async function ensureSessionExecutionBundle(input: {
     ...canonicalContext,
     execution: {
       mode: bundle.environmentKind === "permanent" ? "permanent" : "managed",
-      ...(context.execution?.environmentId
-        ? { environmentId: context.execution.environmentId }
-        : {}),
       bundleId: bundle.bundleId,
       base: resolvedBase,
       roots: rootLeases,

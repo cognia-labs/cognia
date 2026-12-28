@@ -124,8 +124,6 @@ describe("run learning materializer", () => {
         runtime,
         setupReuse,
         bootstrapAgent,
-        createdAt: 1,
-        updatedAt: 1,
       },
       { requiredRuntimeCapabilities: [] },
       1

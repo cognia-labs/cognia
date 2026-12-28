@@ -46,6 +46,7 @@ import {
   companionsOf,
   createCompanionOnHost,
   createOnHost,
+  placeWorkspacesFor,
   loadItem,
   remoteItemIdFor,
   remoteStatus,
@@ -258,6 +259,9 @@ export interface MoveOptions {
  * Move a batch to a host. Each item is preflighted again first; one that is
  * no longer ready is not touched and reported as such. Connector instances
  * move before the Bots and tasks that use them.
+ *
+ * Throws `HostConsentRequiredError`, with nothing moved, while the host's owner
+ * has not approved a workspace the batch takes along with its environments.
  */
 export async function moveItems(
   hostId: string,
@@ -273,6 +277,12 @@ export async function moveItems(
       load,
       now,
     })
+    const ready = preflights.filter((preflight) => preflight.ready)
+    const loaded = await Promise.all(ready.map((preflight) => load(preflight.item)))
+    await placeWorkspacesFor(
+      loaded.filter((item) => item !== undefined),
+      { transport: lease.transport, adminLease: options.adminLease }
+    )
     const outcomes: MigrationOutcome[] = []
     const failedInBatch = new Set<string>()
     for (const preflight of preflights) {

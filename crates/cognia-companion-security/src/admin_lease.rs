@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use once_cell::sync::Lazy;
 use parking_lot::Mutex;
 use serde::Serialize;
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
@@ -15,6 +16,8 @@ const MAX_TTL_SECONDS: u64 = 30 * 60;
 struct Lease {
     device_id: String,
     operations: HashSet<String>,
+    /// The arguments of the one call this lease is for.
+    change: Option<Value>,
     expires_at: u64,
 }
 
@@ -37,6 +40,20 @@ fn now_ms() -> u64 {
         .unwrap_or(u64::MAX)
 }
 
+/// Commands whose approval covers one change and not a period (ADR-0281). They
+/// store scripts that later run as the owner, so the owner sees each one before
+/// it is stored.
+pub fn approval_covers_one_change(command: &str, args: &Value) -> bool {
+    match command {
+        "project_environment_save" | "project_environment_delete" => true,
+        "project_mutate" => args
+            .pointer("/project/environments")
+            .and_then(Value::as_array)
+            .is_some_and(|environments| !environments.is_empty()),
+        _ => false,
+    }
+}
+
 fn token_hash(token: &str) -> String {
     hex::encode(Sha256::digest(token.as_bytes()))
 }
@@ -52,6 +69,34 @@ fn token_hash(token: &str) -> String {
 pub fn issue(
     device_id: &str,
     operations: Vec<String>,
+    ttl_seconds: Option<u64>,
+    owner_authorized: bool,
+) -> Result<IssuedAdminLease, String> {
+    mint(device_id, operations, None, ttl_seconds, owner_authorized)
+}
+
+/// Mint a lease that is good for calling `operation` with exactly the arguments
+/// in `change`, which the approver was shown.
+pub fn issue_for_change(
+    device_id: &str,
+    operation: String,
+    change: Value,
+    ttl_seconds: Option<u64>,
+    owner_authorized: bool,
+) -> Result<IssuedAdminLease, String> {
+    mint(
+        device_id,
+        vec![operation],
+        Some(change),
+        ttl_seconds,
+        owner_authorized,
+    )
+}
+
+fn mint(
+    device_id: &str,
+    operations: Vec<String>,
+    change: Option<Value>,
     ttl_seconds: Option<u64>,
     owner_authorized: bool,
 ) -> Result<IssuedAdminLease, String> {
@@ -88,6 +133,7 @@ pub fn issue(
         Lease {
             device_id: device_id.into(),
             operations: unique,
+            change,
             expires_at,
         },
     );
@@ -98,7 +144,48 @@ pub fn issue(
     })
 }
 
+/// Whether `token` lets the device use `operation` for as long as it runs. A
+/// lease for one change does not: use [`validate_call`] where the call is known.
 pub fn validate(device_id: &str, operation: &str, token: Option<&str>) -> Result<(), String> {
+    match leased_change(device_id, operation, token)? {
+        None => Ok(()),
+        Some(_) => Err(ANOTHER_CHANGE.into()),
+    }
+}
+
+/// Whether the lease in `args` lets the device make this call.
+pub fn validate_call(device_id: &str, operation: &str, args: &Value) -> Result<(), String> {
+    let token = LEASE_KEYS
+        .iter()
+        .find_map(|key| args.get(key))
+        .and_then(Value::as_str);
+    match leased_change(device_id, operation, token)? {
+        Some(change) if change == without_lease(args) => Ok(()),
+        None if !approval_covers_one_change(operation, args) => Ok(()),
+        _ => Err(ANOTHER_CHANGE.into()),
+    }
+}
+
+const LEASE_KEYS: [&str; 2] = ["adminLease", "admin_lease"];
+const ANOTHER_CHANGE: &str =
+    "REMOTE_CONSENT_REQUIRED: the admin lease was not approved for this change";
+
+fn without_lease(args: &Value) -> Value {
+    let mut args = args.clone();
+    if let Some(fields) = args.as_object_mut() {
+        for key in LEASE_KEYS {
+            fields.remove(key);
+        }
+    }
+    args
+}
+
+/// The change the lease is bound to, or `None` for one that covers a period.
+fn leased_change(
+    device_id: &str,
+    operation: &str,
+    token: Option<&str>,
+) -> Result<Option<Value>, String> {
     let token = token.ok_or_else(|| {
         "REMOTE_CONSENT_REQUIRED: this operation requires a short-lived admin lease".to_string()
     })?;
@@ -114,7 +201,7 @@ pub fn validate(device_id: &str, operation: &str, token: Option<&str>) -> Result
     if !lease.operations.contains(operation) && !lease.operations.contains("*") {
         return Err("REMOTE_SCOPE_DENIED: admin lease does not cover this operation".into());
     }
-    Ok(())
+    Ok(lease.change.clone())
 }
 
 /// Unexpired leases held by any device. A host does not update itself while
@@ -157,6 +244,52 @@ mod tests {
         assert!(validate("device-a", "external_bridge_start", Some(&lease.token)).is_err());
         revoke_device("device-a");
         assert!(validate("device-a", "skills_install_atomic", Some(&lease.token)).is_err());
+    }
+
+    fn saved(name: &str) -> Value {
+        serde_json::json!({ "environment": { "id": "env", "name": name }, "baseRevision": 1 })
+    }
+
+    fn with_lease(mut args: Value, token: &str) -> Value {
+        args["adminLease"] = token.into();
+        args
+    }
+
+    #[test]
+    fn a_lease_for_a_change_covers_that_call_and_no_other() {
+        let command = "project_environment_save";
+        let lease = issue_for_change("device-c", command.into(), saved("a"), None, true).unwrap();
+        let call = |args| validate_call("device-c", command, &with_lease(args, &lease.token));
+        assert!(call(saved("a")).is_ok());
+        assert!(call(saved("b")).is_err());
+        // Nothing that only knows the operation may take it for a standing one.
+        assert!(validate("device-c", command, Some(&lease.token)).is_err());
+        assert!(validate_call(
+            "device-c",
+            "project_environment_delete",
+            &with_lease(saved("a"), &lease.token)
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn a_standing_lease_does_not_cover_a_change_that_needs_its_own_approval() {
+        let lease = issue("device-d", vec!["*".into()], None, true).unwrap();
+        let call =
+            |command, args| validate_call("device-d", command, &with_lease(args, &lease.token));
+        assert!(call("project_environment_save", saved("a")).is_err());
+        let project = |environments: Value| serde_json::json!({ "project": { "id": "p", "environments": environments } });
+        assert!(call(
+            "project_mutate",
+            project(serde_json::json!([{ "id": "env" }]))
+        )
+        .is_err());
+        assert!(call("project_mutate", project(serde_json::json!([]))).is_ok());
+        assert!(call(
+            "project_mutate",
+            serde_json::json!({ "project": { "id": "p" } })
+        )
+        .is_ok());
     }
 
     #[test]

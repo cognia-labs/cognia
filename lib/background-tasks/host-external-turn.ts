@@ -295,8 +295,8 @@ export async function runHostExternalAutomatedTurn(
 
     await deps.placeAgent(agentId, workingDirectory, {
       ...(session.projectId ? { projectId: session.projectId } : {}),
-      ...(session.executionContext?.environmentId
-        ? { environmentId: session.executionContext.environmentId }
+      ...(session.executionContext?.environment
+        ? { environment: session.executionContext.environment }
         : {}),
       ...(session.executionContext?.projectRoot
         ? { projectPath: session.executionContext.projectRoot }

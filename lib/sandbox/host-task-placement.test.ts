@@ -61,12 +61,18 @@ describe("resolveHostTaskPlacement", () => {
       resolveHostTaskPlacement(
         {
           projectId: "legacy",
-          executionContext: { projectId: "p1", environmentId: "env-1" } as never,
+          executionContext: {
+            projectId: "p1",
+            environment: { kind: "environment", environmentId: "env-1" },
+          } as never,
         },
         s
       )
     ).resolves.toEqual({ kind: "host-process", projectId: "p1" })
-    expect(s.selection).toHaveBeenCalledWith("p1", "env-1")
+    expect(s.selection).toHaveBeenCalledWith("p1", {
+      kind: "environment",
+      environmentId: "env-1",
+    })
     expect(selection).not.toHaveBeenCalled()
   })
 

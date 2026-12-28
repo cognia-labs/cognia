@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import type { ChatSession } from "@cognia/agent-config-types"
 import type { PairedDeviceRow } from "@cognia/plugin-contract/types/mobile/paired-device"
 const mockGetSession = jest.fn()
@@ -41,6 +41,11 @@ jest.mock("@/lib/thread-handoff/orchestrator", () => ({
     }
   },
 }))
+const mockSettle = jest.fn()
+jest.mock("@/lib/thread-handoff/environment", () => ({
+  settleHandoffEnvironment: (...args: unknown[]) => mockSettle(...args),
+}))
+jest.mock("@/hooks/companion/use-paired-host-name", () => ({ usePairedHostName: () => undefined }))
 jest.mock("@/stores/remote-host/remote-host-store", () => ({
   useRemoteHostStore: (selector: (value: unknown) => unknown) =>
     selector({ hosts: mockHosts, activeHostId: mockActiveHost }),
@@ -58,6 +63,7 @@ jest.mock("@/components/terminal/ssh-workspace/ssh-workspace-host-guidance", () 
     <div data-testid="ssh-host-guidance" data-capability={capability} />
   ),
 }))
+import { HostConsentRequiredError } from "@/lib/tauri/admin-lease"
 import {
   ThreadHandoffSourceDialog,
   threadHandoffTargetUnavailableReason,
@@ -69,15 +75,24 @@ const session = {
   createdAt: 1,
   updatedAt: 1,
 } as ChatSession
+/** What a Host of this version offers. */
+const manifestOf = (kind: string, operations = ["project_environment_list"]) => ({
+  schemaVersion: 2,
+  hostIdentity: { kind },
+  features: { "project.environments": { version: 1, operations } },
+  operations: operations.map((name) => ({ name, healthy: true })),
+})
+const workspace = { projectId: "app", environment: { kind: "none" } }
 beforeEach(() => {
   jest.clearAllMocks()
+  mockSettle.mockReset().mockResolvedValue({ kind: "settled", workspace })
   mockSnapshot = { devices: [] }
   mockHosts = [
     {
       id: "cloud",
       label: "My Cloud",
       connectionState: "disconnected",
-      featureManifest: { hostIdentity: { kind: "cloud" } },
+      featureManifest: manifestOf("cloud"),
     },
   ]
   mockActiveHost = null
@@ -93,12 +108,14 @@ it("lists configured remote Hosts and transfers only on an explicit action", asy
   fireEvent.click(screen.getByRole("button", { name: /My Cloud/ }))
   fireEvent.click(screen.getByRole("button", { name: "continue" }))
   await waitFor(() =>
-    expect(mockRemote).toHaveBeenCalledWith(session, {
-      hostRef: "cloud",
-      kind: "cloud",
-      label: "My Cloud",
-    })
+    expect(mockRemote).toHaveBeenCalledWith(
+      session,
+      { hostRef: "cloud", kind: "cloud", label: "My Cloud" },
+      undefined,
+      { workspace }
+    )
   )
+  expect(mockSettle).toHaveBeenCalledWith(session, "cloud", { travels: false })
   expect(mockChange).toHaveBeenCalledWith(false)
   expect(mockStart).not.toHaveBeenCalled()
 })
@@ -281,11 +298,12 @@ it("preflights a desktop Host without cached feature metadata", async () => {
   fireEvent.click(screen.getByRole("button", { name: /Desktop/ }))
   fireEvent.click(screen.getByRole("button", { name: "continue" }))
   await waitFor(() =>
-    expect(mockRemote).toHaveBeenCalledWith(session, {
-      hostRef: "desktop",
-      kind: "desktop",
-      label: "Desktop",
-    })
+    expect(mockRemote).toHaveBeenCalledWith(
+      session,
+      { hostRef: "desktop", kind: "desktop", label: "Desktop" },
+      undefined,
+      { workspace }
+    )
   )
 })
 
@@ -298,7 +316,7 @@ describe("an always-on Host can take the code along (ADR-0224 A11b)", () => {
         label: "Studio Mac",
         alwaysOn: true,
         connectionState: "ready",
-        featureManifest: { hostIdentity: { kind: "desktop" } },
+        featureManifest: manifestOf("desktop"),
       },
     ]
     mockWithCode.mockResolvedValue({ checkout: { branch: "cognia/handoff-abc" } })
@@ -313,9 +331,10 @@ describe("an always-on Host can take the code along (ADR-0224 A11b)", () => {
       expect(mockWithCode).toHaveBeenCalledWith(
         session,
         expect.objectContaining({ id: "studio" }),
-        expect.objectContaining({ onProgress: expect.any(Function) })
+        { environment: { kind: "none" }, onProgress: expect.any(Function) }
       )
     )
+    expect(mockSettle).toHaveBeenCalledWith(session, "studio", { travels: true })
     expect(mockRemote).not.toHaveBeenCalled()
     expect(mockChange).toHaveBeenCalledWith(false)
   })
@@ -350,13 +369,104 @@ describe("an always-on Host can take the code along (ADR-0224 A11b)", () => {
   })
 })
 
+describe("the environment the conversation goes on with", () => {
+  const question = {
+    kind: "ask",
+    problem: "missing",
+    name: "Node",
+    offered: [{ id: "env-x", name: "Python" }],
+    copy: { id: "env-1" },
+  }
+  const choose = () => fireEvent.click(screen.getByRole("button", { name: /My Cloud/ }))
+  const goOn = () => fireEvent.click(screen.getByRole("button", { name: "continue" }))
+
+  it("is asked for before anything is sent, and never chosen for the person", async () => {
+    mockSettle.mockResolvedValueOnce(question)
+    show()
+    choose()
+    goOn()
+    expect(await screen.findByTestId("thread-handoff-environment")).toBeInTheDocument()
+    expect(mockRemote).not.toHaveBeenCalled()
+    expect(screen.getByRole("button", { name: "continue" })).toBeDisabled()
+
+    fireEvent.click(screen.getByRole("radio", { name: "Python" }))
+    goOn()
+    await waitFor(() => expect(mockRemote).toHaveBeenCalled())
+    expect(mockSettle).toHaveBeenLastCalledWith(session, "cloud", {
+      travels: false,
+      answer: { kind: "environment", environmentId: "env-x" },
+    })
+  })
+
+  it("is asked for again when the target or the code changes", async () => {
+    mockHosts.push({ id: "other", label: "Other", connectionState: "ready" })
+    mockSettle.mockResolvedValueOnce(question)
+    show()
+    choose()
+    goOn()
+    await screen.findByTestId("thread-handoff-environment")
+    fireEvent.click(screen.getByRole("button", { name: /Other/ }))
+    expect(screen.queryByTestId("thread-handoff-environment")).not.toBeInTheDocument()
+    goOn()
+    await waitFor(() =>
+      expect(mockSettle).toHaveBeenLastCalledWith(session, "other", { travels: false })
+    )
+  })
+
+  it("waits for the Host's owner and goes on with the same answer", async () => {
+    mockSettle
+      .mockResolvedValueOnce(question)
+      .mockRejectedValueOnce(new HostConsentRequiredError("wait", "C0PY"))
+    show()
+    choose()
+    goOn()
+    fireEvent.click(await screen.findByRole("radio", { name: "copy" }))
+    goOn()
+    const notice = await screen.findByTestId("host-approval-notice")
+    expect(notice).toHaveTextContent("C0PY")
+    expect(mockToast).not.toHaveBeenCalled()
+    fireEvent.click(within(notice).getByRole("button"))
+    await waitFor(() => expect(mockRemote).toHaveBeenCalled())
+    expect(mockSettle.mock.calls[2]).toEqual(mockSettle.mock.calls[1])
+    expect(mockSettle.mock.calls[2][2]).toMatchObject({ answer: { kind: "copy" } })
+  })
+
+  it("cannot be settled with a Host that is too old to say what it has", async () => {
+    mockHosts[0] = { ...mockHosts[0], featureManifest: manifestOf("cloud", []) }
+    show()
+    choose()
+    goOn()
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith("hostOutdated"))
+    expect(mockSettle).not.toHaveBeenCalled()
+  })
+})
+
+it("shows a frozen conversation's retry waiting for the Host's owner", async () => {
+  mockRetry
+    .mockRejectedValueOnce(new HostConsentRequiredError("wait", "R3TR"))
+    .mockResolvedValueOnce(undefined)
+  mockSnapshot = {
+    devices: [],
+    ticket: { ticketId: "t", state: "frozen", target: { hostRef: "cloud", kind: "cloud" } },
+  }
+  show({
+    ...session,
+    handoffLock: { ticketId: "t", state: "frozen", targetHostRef: "cloud", at: 1 },
+  } as ChatSession)
+  fireEvent.click(screen.getByRole("button", { name: "retry" }))
+  const notice = await screen.findByTestId("host-approval-notice")
+  expect(notice).toHaveTextContent("R3TR")
+  fireEvent.click(within(notice).getByRole("button"))
+  await waitFor(() => expect(mockRetry).toHaveBeenCalledTimes(2))
+})
+
 it("hydrates encrypted session configuration before handing a projected row to another host", async () => {
   const full = { ...session, systemPrompt: "Secret prompt", sdkSessionId: "sdk-session" }
   mockGetSession.mockResolvedValue(full)
   show()
   fireEvent.click(screen.getByRole("button", { name: /My Cloud/ }))
   fireEvent.click(screen.getByRole("button", { name: "continue" }))
-  await waitFor(() => expect(mockRemote).toHaveBeenCalledWith(full, expect.any(Object)))
+  await waitFor(() => expect(mockRemote.mock.calls[0][0]).toEqual(full))
 })
 
 it("offers no other device for a lightweight SSH workspace, and the Host installer instead (ADR-0082 D1.2)", () => {

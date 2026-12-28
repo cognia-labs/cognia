@@ -67,6 +67,51 @@ describe("syncSessions managed workspace boundary", () => {
     await db.mobileOutboundQueue.clear()
   })
 
+  it("keeps an environment picked here until the Host has it", async () => {
+    const db = getDb()
+    const context = (environmentId?: string) => ({
+      location: "local",
+      projectId: "p",
+      projectRoot: "/repo",
+      ...(environmentId ? { environment: { kind: "environment", environmentId } } : {}),
+    })
+    const row = { title: "Chat", createdAt: 1, updatedAt: 1, projectId: "p" }
+    const sessions = ["picked", "settled", "unpicked"]
+    await db.sessions.bulkPut(
+      sessions.map((id) => ({
+        ...row,
+        id,
+        executionContext: context(id === "unpicked" ? undefined : "here"),
+      })) as never
+    )
+    await db.mobileOutboundQueue.bulkPut(
+      sessions.map((sessionId) => ({
+        id: sessionId,
+        command: "host_state_submit",
+        protocol: "host-state",
+        status: sessionId === "settled" ? "sent" : "pending",
+        payload: { actions: [{ sessionId, action: { kind: "session.environment" } }] },
+      })) as never
+    )
+    await syncSessions(
+      transportFor(
+        sessions.map((id) => ({
+          ...row,
+          id,
+          updatedAt: 2,
+          executionContext: { ...context("there"), projectRoot: "/moved" },
+        }))
+      ),
+      { since: 0 }
+    )
+    const chosen = async (id: string) => (await db.sessions.get(id))?.executionContext
+    expect(await chosen("picked")).toEqual({ ...context("here"), projectRoot: "/moved" })
+    expect(await chosen("settled")).toEqual({ ...context("there"), projectRoot: "/moved" })
+    // The default is a pick like any other.
+    expect((await chosen("unpicked"))?.environment).toBeUndefined()
+    await db.mobileOutboundQueue.clear()
+  })
+
   it.each([false, true])("keeps paired-Host creator provenance (managed: %s)", async (managed) => {
     await syncSessions(
       transportFor([
@@ -478,11 +523,10 @@ it("preserves mobile executionContext when a Host session delta omits executionC
     projectId: "proj-1",
     projectRoot: "/repo",
     rootId: "r-2",
-    environmentId: "env-1",
+    environment: { kind: "environment" as const, environmentId: "env-1" },
     taskWorkspace: { taskId: "task-workspace:s-mobile", workspaceKey: "s-mobile" },
     execution: {
       mode: "managed" as const,
-      environmentId: "env-1",
       base: { kind: "gitRef" as const, gitRef: "origin/feature" },
       roots: [],
     },

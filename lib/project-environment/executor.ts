@@ -23,13 +23,16 @@ import { ensureExecutionPortLease } from "@/lib/task-workspace/execution-port-le
 import { sha256Hex } from "@/lib/data/crypto"
 import { readWorkspaceFile, statWorkspaceFile } from "@/lib/files/workspace-fs"
 import {
-  getProjectEnvironment,
-  updateProjectEnvironmentInitialization,
-} from "@/lib/db/project-environments"
+  HostConsentRequiredError,
+  issueHostAdminLease,
+  type HostAdminLease,
+} from "@/lib/tauri/admin-lease"
+import { listEnvironmentRuns, recordEnvironmentRun } from "@/lib/db/project-environments"
 import type {
   ProjectEnvironment,
   ProjectEnvironmentAction,
   ProjectEnvironmentOs,
+  ProjectEnvironmentRun,
   ProjectEnvironmentScript,
 } from "@cognia/plugin-contract/types/project-environment"
 import {
@@ -47,7 +50,7 @@ import { preflightProjectSecrets } from "./project-secrets"
 import {
   computeSetupFingerprint,
   effectiveSetupReuse,
-  latestSetupRecord,
+  latestSetupRun,
   recordAllowsReuse,
   setupOutputsPresent,
   setupSignature,
@@ -75,6 +78,8 @@ export interface ProjectEnvironmentExecutionResult {
   timedOut?: boolean
   /** True when the Host confirmed that the stop ended the run. */
   cancelled?: boolean
+  /** Nothing ran yet: a person at the Host has to approve this device first. */
+  needsApproval?: HostConsentRequiredError
   /** A stop was asked for and nothing is known of it: the script may still run on the Host. */
   stopUnconfirmed?: boolean
   error?: string
@@ -346,13 +351,12 @@ async function runSetup(
   const bootstrap = input.environment.bootstrapAgent?.enabled === true
   let bootstrapInvalidated = false
   if (reuse && (fingerprint || bootstrap) && !input.force) {
-    // The caller's copy of the environment may predate the last setup (a
-    // settings draft, a row read before a concurrent run finished), so the
-    // decision reads the stored history.
-    const stored =
-      (await getProjectEnvironment(input.environment.id).catch(() => undefined)) ??
-      input.environment
-    const record = latestSetupRecord(stored, input.executionRoot, input.scope, route.hostKey)
+    const record = latestSetupRun(
+      await listEnvironmentRuns(input.environment.id),
+      input.executionRoot,
+      input.scope,
+      route.hostKey
+    )
     const present = await outputsPresent(input, route, reuse)
     if (bootstrap) {
       bootstrapInvalidated =
@@ -457,6 +461,10 @@ function setupReuseIoFor(route: EnvironmentHostRoute): SetupReuseIo {
 /** How long to wait before asking the Host again to stop a run. */
 const STOP_RETRY_MS = 2_000
 
+/** The longest a Host grants, and when a run that waits even longer asks again. */
+const RUN_LEASE_SECONDS = 30 * 60
+const RUN_LEASE_MARGIN_MS = 60_000
+
 /** The connection broke after a stop was asked for and before the Host confirmed it. */
 class StopUnconfirmedError extends Error {
   constructor(cause: unknown) {
@@ -466,20 +474,49 @@ class StopUnconfirmedError extends Error {
 }
 
 /**
+ * The calls of one run. A Host takes them from another device only with an
+ * approval, which its owner's devices get at once.
+ */
+interface HostRunner {
+  /** Throws `HostConsentRequiredError` while somebody has to approve first. */
+  authorize(): Promise<void>
+  call(request: Record<string, unknown>): Promise<NativeEnvironmentResult>
+}
+
+function hostRunner(route: Pick<EnvironmentHostRoute, "remote" | "transport">): HostRunner {
+  const command = "project_environment_execute"
+  let lease: HostAdminLease | undefined
+  const authorize = async () => {
+    if (!route.remote) return
+    if (lease && lease.expiresAt - Date.now() > RUN_LEASE_MARGIN_MS) return
+    lease = await issueHostAdminLease([command], RUN_LEASE_SECONDS, route.transport)
+  }
+  return {
+    authorize,
+    call: async (request) => {
+      await authorize()
+      return route.transport.call(
+        command,
+        lease ? { ...request, adminLease: lease.token } : request
+      )
+    },
+  }
+}
+
+/**
  * The Host answers within seconds, whatever the run waits for or takes, so no
  * request limit can end it. A Host that lost the run says so and starts none.
  */
 async function awaitHostRun(
   route: EnvironmentHostRoute,
+  runner: HostRunner,
   payload: Record<string, unknown>,
   operationId: string
 ): Promise<NativeEnvironmentResult> {
-  const ask = (request: Record<string, unknown>) =>
-    route.transport.call<NativeEnvironmentResult>("project_environment_execute", request)
-  let run = await ask({ ...payload, operationId })
+  let run = await runner.call({ ...payload, operationId })
   while (run.pending) {
     route.assertCurrent()
-    run = await ask({
+    run = await runner.call({
       script: payload.script,
       cwd: payload.cwd,
       variables: {},
@@ -495,7 +532,8 @@ async function invokeHostExecute(
   route: EnvironmentHostRoute,
   payload: Record<string, unknown>,
   signal: AbortSignal | undefined,
-  onStopUnconfirmed?: () => void
+  onStopUnconfirmed: (() => void) | undefined,
+  runner: HostRunner
 ): Promise<NativeEnvironmentResult> {
   if (signal?.aborted) return CANCELLED_RUN
   route.assertCurrent()
@@ -522,7 +560,7 @@ async function invokeHostExecute(
   try {
     // The Host's answer stands: a script that failed or timed out before the
     // stop reached it failed or timed out.
-    return await awaitHostRun(route, payload, operationId)
+    return await awaitHostRun(route, runner, payload, operationId)
   } catch (cause) {
     if (!signal?.aborted) throw cause
     if (stopConfirmed) return CANCELLED_RUN
@@ -532,6 +570,9 @@ async function invokeHostExecute(
     signal?.removeEventListener("abort", onAbort)
   }
 }
+
+/** What every record of one setup attempt says. */
+type SetupAttempt = Omit<ProjectEnvironmentRun, "status">
 
 async function runScript(
   input: ExecuteProjectEnvironmentInput,
@@ -543,29 +584,29 @@ async function runScript(
     validationError?: unknown
   }
 ): Promise<ProjectEnvironmentExecutionResult> {
-  const startedAt = Date.now()
-  const attemptId = createUniqueId()
-  const timeoutSecs = input.timeoutSecs ?? SCRIPT_TIMEOUT_SECS
-  if (options.recordInitialization) {
-    await updateProjectEnvironmentInitialization(
-      input.environment.id,
-      {
-        status: "running",
-        scope: input.scope,
-        executionRoot: input.executionRoot,
-        hostKey: route.hostKey,
-        attemptId,
-        startedAt,
-      },
-      startedAt
-    )
+  const attempt: SetupAttempt = {
+    id: createUniqueId(),
+    environmentId: input.environment.id,
+    projectId: input.environment.projectId,
+    scope: input.scope,
+    executionRoot: input.executionRoot,
+    hostKey: route.hostKey,
+    startedAt: Date.now(),
   }
+  const timeoutSecs = input.timeoutSecs ?? SCRIPT_TIMEOUT_SECS
+  const runner = hostRunner(route)
 
+  let started = false
   let portLeaseFailed = false
   try {
     if (options.validationError !== undefined) throw options.validationError
+    if (!input.signal?.aborted) await runner.authorize()
+    started = true
+    if (options.recordInitialization) {
+      await recordEnvironmentRun({ ...attempt, status: "running" })
+    }
     if (input.signal?.aborted) {
-      return await finishNativeResult(input, route, options, startedAt, attemptId, CANCELLED_RUN)
+      return await finishNativeResult(input, route, options, attempt, CANCELLED_RUN)
     }
     const bootstrapAgent =
       options.recordInitialization && input.environment.bootstrapAgent?.enabled
@@ -612,23 +653,21 @@ async function runScript(
               ...setup,
             },
             input.signal,
-            input.onStopUnconfirmed
+            input.onStopUnconfirmed,
+            runner
           ),
         true
       )
     const { plan, result } = options.plan
       ? await runSetupInTurn(input, route, options.plan, timeoutSecs, invoke)
       : { plan: undefined, result: await invoke({}) }
-    return await finishNativeResult(
-      input,
-      route,
-      { ...options, plan },
-      startedAt,
-      attemptId,
-      result
-    )
+    return await finishNativeResult(input, route, { ...options, plan }, attempt, result)
   } catch (cause) {
     const error = cause instanceof Error ? cause.message : String(cause)
+    // Not a failed setup: it has not been tried, and nothing is recorded.
+    if (!started && cause instanceof HostConsentRequiredError) {
+      return { success: false, bypassed: false, error, needsApproval: cause }
+    }
     const routeChanged = cause instanceof ExecutionRouteChangedError
     const stopUnconfirmed = cause instanceof StopUnconfirmedError
     const bypassed =
@@ -639,21 +678,12 @@ async function runScript(
       input.surface === "interactive" &&
       input.bypassOnFailure === true
     if (options.recordInitialization) {
-      const completedAt = Date.now()
-      await updateProjectEnvironmentInitialization(
-        input.environment.id,
-        {
-          status: bypassed ? "bypassed" : "failed",
-          scope: input.scope,
-          executionRoot: input.executionRoot,
-          hostKey: route.hostKey,
-          attemptId,
-          startedAt,
-          completedAt,
-          error,
-        },
-        completedAt
-      )
+      await recordEnvironmentRun({
+        ...attempt,
+        status: bypassed ? "bypassed" : "failed",
+        completedAt: Date.now(),
+        error,
+      })
     }
     return {
       success: bypassed,
@@ -671,8 +701,7 @@ async function finishNativeResult(
   input: ExecuteProjectEnvironmentInput,
   route: EnvironmentHostRoute,
   options: { recordInitialization: boolean; plan?: SetupPlan },
-  startedAt: number,
-  attemptId: string,
+  attempt: SetupAttempt,
   result: NativeEnvironmentResult
 ): Promise<ProjectEnvironmentExecutionResult> {
   const { plan } = options
@@ -712,24 +741,16 @@ async function finishNativeResult(
 
   if (options.recordInitialization) {
     const completedAt = Date.now()
-    await updateProjectEnvironmentInitialization(
-      input.environment.id,
-      {
-        status: cancelled ? "cancelled" : bypassed ? "bypassed" : success ? "succeeded" : "failed",
-        scope: input.scope,
-        executionRoot: input.executionRoot,
-        hostKey: route.hostKey,
-        attemptId,
-        startedAt,
-        completedAt,
-        exitCode: result.exit_code ?? undefined,
-        error,
-        // Only a real, stable success on a named Host vouches for skipping later setup.
-        ...(verifiedFingerprint ? { fingerprint: verifiedFingerprint } : {}),
-        ...(notices.length ? { notices } : {}),
-      },
-      completedAt
-    )
+    await recordEnvironmentRun({
+      ...attempt,
+      status: cancelled ? "cancelled" : bypassed ? "bypassed" : success ? "succeeded" : "failed",
+      completedAt,
+      exitCode: result.exit_code ?? undefined,
+      error,
+      // Only a real, stable success on a named Host vouches for skipping later setup.
+      ...(verifiedFingerprint ? { fingerprint: verifiedFingerprint } : {}),
+      ...(notices.length ? { notices } : {}),
+    })
   }
 
   return {

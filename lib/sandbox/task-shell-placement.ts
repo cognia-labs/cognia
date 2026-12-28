@@ -90,20 +90,20 @@ export async function resolveTaskShellPlacement(
       }
     : {
         ...base,
-        selection: async (id, environmentId) => {
-          const selected = await base.selection(id, environmentId)
+        selection: async (id, environment) => {
+          const selected = await base.selection(id, environment)
           // Choosing the tier is the opt-in a spawn gets from the selection.
           return selected.runtime
             ? selected
             : { ...selected, runtime: { source: { kind: "auto" }, updatedAt: 0 } }
         },
       }
-  const environmentId = scratch ? undefined : session?.executionContext?.environmentId
+  const environment = scratch ? undefined : session?.executionContext?.environment
   const outcome = await sources.prepare(
     {
       agentId: `task-shell:${input.sessionId}`,
       projectId,
-      ...(environmentId !== undefined ? { environmentId } : {}),
+      ...(environment ? { environment } : {}),
       project: project ?? null,
       executionRoot: input.workspaceRoot,
       surface: isTauri() && !isHeadlessHost() ? "interactive" : "unattended",

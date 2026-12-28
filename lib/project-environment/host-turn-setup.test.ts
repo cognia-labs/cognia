@@ -30,14 +30,15 @@ const environment = {
   createdAt: 1,
   updatedAt: 1,
 }
-const session = (environmentId?: string) =>
+const session = (environmentId?: string, choice?: { kind: "none" | "default" }) =>
   ({
     id: "session-1",
     executionContext: {
       location: "managedWorktree",
       projectId: "project-1",
       projectRoot: "/repo",
-      ...(environmentId ? { environmentId } : {}),
+      ...(environmentId ? { environment: { kind: "environment", environmentId } } : {}),
+      ...(choice ? { environment: choice } : {}),
     },
   }) as never
 
@@ -111,7 +112,7 @@ it("says why a setup failed, whether it ended or threw", async () => {
   })
 })
 
-it("refuses an environment this Host does not hold for the project", async () => {
+it("refuses an environment that is disabled, or that this Host does not hold for the project", async () => {
   await getDb().projectEnvironments.put({
     ...environment,
     id: "env-other",
@@ -122,14 +123,34 @@ it("refuses an environment this Host does not hold for the project", async () =>
       setUpHostTurnEnvironment({ session: session(id), owner: true })
     ).resolves.toMatchObject({ ok: false, code: "environment_unavailable" })
   }
+  await getDb().projectEnvironments.put({ ...environment, isEnabled: false } as never)
+  await expect(
+    setUpHostTurnEnvironment({ session: session("env-host"), owner: true })
+  ).resolves.toMatchObject({
+    code: "environment_unavailable",
+    message: expect.stringContaining('"Host" is disabled'),
+  })
   expect(execute).not.toHaveBeenCalled()
 })
 
-it("has nothing to do for a chat without an environment", async () => {
-  await expect(setUpHostTurnEnvironment({ session: session(), owner: true })).resolves.toEqual({
-    ok: true,
-  })
+it("follows the workspace's default, unless the chat chose none", async () => {
+  const run = (choice?: { kind: "none" | "default" }) =>
+    setUpHostTurnEnvironment({ session: session(undefined, choice), owner: true })
+  await expect(run()).resolves.toEqual({ ok: true })
   expect(execute).not.toHaveBeenCalled()
+
+  await getDb().projects.put({
+    id: "project-1",
+    name: "Project",
+    defaultEnvironmentId: "env-host",
+  } as never)
+  await expect(run({ kind: "none" })).resolves.toEqual({ ok: true })
+  expect(execute).not.toHaveBeenCalled()
+  for (const choice of [undefined, { kind: "default" }] as const) {
+    execute.mockClear()
+    await expect(run(choice)).resolves.toEqual({ ok: true })
+    expect(execute).toHaveBeenCalledWith(expect.objectContaining({ environment }))
+  }
 })
 
 it("never runs the owner's setup for a member", async () => {
@@ -143,9 +164,7 @@ it("never runs the owner's setup for a member", async () => {
     await expect(run()).resolves.toMatchObject({ code: "environment_setup_owner_only" })
   }
   // Nothing to run: the member's turn needs no setup.
-  for (const change of [{ setupScript: { default: " " } }, { isEnabled: false }]) {
-    await getDb().projectEnvironments.put({ ...environment, ...change } as never)
-    await expect(run()).resolves.toEqual({ ok: true })
-  }
+  await getDb().projectEnvironments.put({ ...environment, setupScript: { default: " " } } as never)
+  await expect(run()).resolves.toEqual({ ok: true })
   expect(execute).not.toHaveBeenCalled()
 })

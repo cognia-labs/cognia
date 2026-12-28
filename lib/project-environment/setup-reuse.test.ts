@@ -1,6 +1,6 @@
 import type {
   ProjectEnvironment,
-  ProjectEnvironmentInitialization,
+  ProjectEnvironmentRun,
 } from "@cognia/plugin-contract/types/project-environment"
 
 import {
@@ -9,7 +9,7 @@ import {
   canonicalJson,
   computeSetupFingerprint,
   effectiveSetupReuse,
-  latestSetupRecord,
+  latestSetupRun,
   normalizeExecutionRoot,
   recordAllowsReuse,
   setupOutputsPresent,
@@ -257,112 +257,68 @@ describe("setupOutputsPresent", () => {
   })
 })
 
-describe("latestSetupRecord / recordAllowsReuse", () => {
-  const record = (
-    overrides: Partial<ProjectEnvironmentInitialization>
-  ): ProjectEnvironmentInitialization => ({
+describe("latestSetupRun / recordAllowsReuse", () => {
+  const run = (overrides: Partial<ProjectEnvironmentRun> = {}): ProjectEnvironmentRun => ({
+    id: "run",
+    environmentId: "env",
+    projectId: "project",
     status: "succeeded",
     scope: "managedWorktree",
     executionRoot: "/root",
+    hostKey: "local",
     startedAt: 1,
     completedAt: 2,
     fingerprint: "fp",
     ...overrides,
   })
+  const latest = (runs: ProjectEnvironmentRun[], hostKey = "local") =>
+    latestSetupRun(runs, "/root", "managedWorktree", hostKey)
 
-  it("picks the latest finished record for the same normalized root and scope", () => {
-    const latest = latestSetupRecord(
-      {
-        initializationHistory: [
-          record({ completedAt: 10, fingerprint: "old" }),
-          record({ completedAt: 30, executionRoot: "/other" }),
-          record({ completedAt: 20, scope: "local" }),
-          record({ completedAt: 15, executionRoot: "/root/", fingerprint: "new" }),
-        ],
-      },
-      "/root",
-      "managedWorktree"
-    )
-    expect(latest?.fingerprint).toBe("new")
+  it("picks the latest finished run for the same normalized root and scope", () => {
+    expect(
+      latest([
+        run({ completedAt: 10, fingerprint: "old" }),
+        run({ completedAt: 30, executionRoot: "/other" }),
+        run({ completedAt: 20, scope: "local" }),
+        run({ completedAt: 15, executionRoot: "/root/", fingerprint: "new" }),
+      ])?.fingerprint
+    ).toBe("new")
+    expect(latest([])).toBeNull()
   })
 
-  it("lets an unsettled running attempt supersede an older success (F2)", () => {
-    const latest = latestSetupRecord(
-      {
-        initializationHistory: [
-          record({ startedAt: 10, completedAt: 15, fingerprint: "fp", attemptId: "a1" }),
-          record({ status: "running", startedAt: 40, completedAt: undefined, attemptId: "a2" }),
-        ],
-      },
-      "/root",
-      "managedWorktree"
-    )
-    expect(latest?.status).toBe("running")
-    expect(recordAllowsReuse(latest, "fp")).toBe(false)
+  it("lets a run that never ended supersede an older success (F2)", () => {
+    const open = latest([
+      run({ startedAt: 10, completedAt: 15 }),
+      run({ status: "running", startedAt: 40, completedAt: undefined }),
+    ])
+    expect(open?.status).toBe("running")
+    expect(recordAllowsReuse(open, "fp")).toBe(false)
   })
 
-  it("supersedes a running record once its matching attempt settles", () => {
-    const latest = latestSetupRecord(
-      {
-        initializationHistory: [
-          record({ status: "running", startedAt: 10, completedAt: undefined, attemptId: "a1" }),
-          record({
-            status: "succeeded",
-            startedAt: 10,
-            completedAt: 15,
-            fingerprint: "fp",
-            attemptId: "a1",
-          }),
-        ],
-      },
-      "/root",
-      "managedWorktree"
-    )
-    expect(latest?.status).toBe("succeeded")
-    expect(recordAllowsReuse(latest, "fp")).toBe(true)
-  })
-
-  it("isolates setup history by execution hostKey and fails closed on unattributed successes (F7)", () => {
-    const env = {
-      initializationHistory: [
-        record({ hostKey: "remote:host-a", completedAt: 20, fingerprint: "fp-a" }),
-        record({ hostKey: undefined, completedAt: 25, fingerprint: "fp-legacy" }),
-      ],
-    }
-    expect(latestSetupRecord(env, "/root", "managedWorktree", "remote:host-b")).toBeNull()
-    const hostA = latestSetupRecord(env, "/root", "managedWorktree", "remote:host-a")
+  it("keeps the runs of each Host apart, and one that names no Host counts for none (F7)", () => {
+    const runs = [
+      run({ hostKey: "remote:host-a", completedAt: 20, fingerprint: "fp-a" }),
+      run({ hostKey: undefined, completedAt: 25, fingerprint: "fp-legacy" }),
+    ]
+    expect(latest(runs, "remote:host-b")).toBeNull()
+    const hostA = latest(runs, "remote:host-a")
     expect(hostA?.fingerprint).toBe("fp-a")
     expect(recordAllowsReuse(hostA, "fp-a", "remote:host-a")).toBe(true)
     expect(recordAllowsReuse(hostA, "fp-a", "remote:host-b")).toBe(false)
-    expect(recordAllowsReuse(record({ hostKey: undefined }), "fp", "local")).toBe(false)
+    expect(recordAllowsReuse(run({ hostKey: undefined }), "fp", "local")).toBe(false)
   })
 
   it("does not let an older success vouch past a later failure", () => {
-    const latest = latestSetupRecord(
-      {
-        initializationHistory: [
-          record({ completedAt: 10 }),
-          record({ completedAt: 20, status: "failed" }),
-        ],
-      },
-      "/root",
-      "managedWorktree"
-    )
-    expect(recordAllowsReuse(latest, "fp")).toBe(false)
+    const failed = latest([run({ completedAt: 10 }), run({ completedAt: 20, status: "failed" })])
+    expect(recordAllowsReuse(failed, "fp")).toBe(false)
   })
 
   it("allows reuse only for a success with the same fingerprint", () => {
-    expect(recordAllowsReuse(record({}), "fp")).toBe(true)
-    expect(recordAllowsReuse(record({}), "other")).toBe(false)
-    expect(recordAllowsReuse(record({ fingerprint: undefined }), "fp")).toBe(false)
-    expect(recordAllowsReuse(record({ status: "bypassed" }), "fp")).toBe(false)
+    expect(recordAllowsReuse(run(), "fp")).toBe(true)
+    expect(recordAllowsReuse(run(), "other")).toBe(false)
+    expect(recordAllowsReuse(run({ fingerprint: undefined }), "fp")).toBe(false)
+    expect(recordAllowsReuse(run({ status: "bypassed" }), "fp")).toBe(false)
     expect(recordAllowsReuse(null, "fp")).toBe(false)
-  })
-
-  it("considers lastInitialization when history is empty", () => {
-    expect(
-      latestSetupRecord({ lastInitialization: record({}) }, "/root", "managedWorktree")?.status
-    ).toBe("succeeded")
   })
 })
 

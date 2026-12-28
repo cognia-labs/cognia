@@ -20,6 +20,7 @@
 import Dexie, { type DBCore, type Middleware, type Table } from "dexie"
 import { createOrderedStoreRequestsMiddleware } from "./ordered-store-requests"
 import { keepUndeclaredStores } from "./undeclared-stores"
+import { upgradeEnvironmentOwnership } from "./environment-ownership-upgrade"
 import type { AuthConnectionRow } from "./auth-connections"
 import type { PluginStorageRow } from "./plugin-storage"
 import type { ConnectionBindingRow } from "./connection-bindings"
@@ -449,7 +450,7 @@ export const LEGACY_COGNIA_DB_NAME = "cognia-claude"
 /** Bump when CURRENT_SCHEMA changes. IndexedDB only runs an upgrade when this
  * number INCREASES, so editing CURRENT_SCHEMA without bumping leaves every
  * existing database on its old store set with no error of any kind. */
-export const CURRENT_SCHEMA_VERSION = 294
+export const CURRENT_SCHEMA_VERSION = 298
 
 /** Multi-entry index for a manifest containing several frozen prompt variants. */
 export function promptEvidenceKeys(manifest: EvalExperimentRow["manifest"]): string[] {
@@ -1113,6 +1114,11 @@ const SESSION_LIST_SCHEMA = {
   sessionList: "id, updatedAt, workspaceKey, [workspaceKey+updatedAt]",
 }
 
+// v298: recorded setups, kept apart from the definition (ADR-0281).
+const ENVIRONMENT_RUNS_SCHEMA = {
+  projectEnvironmentRuns: "&id, environmentId, projectId, [environmentId+startedAt]",
+}
+
 const SESSION_LIST_SOURCE_SCHEMA = {
   sessions: `${SCHEMA_V240.sessions}, __cogniaEncryptedContent.iv`,
 }
@@ -1350,6 +1356,7 @@ export const CURRENT_SCHEMA: Record<string, string | null> = {
   workflowUnsavedEdits: "&workflowId, updatedAt",
   // v294: read by its last change, as `botEventDeliveries` above. Never pruned.
   executionRunBindings: `${SCHEMA_V240.executionRunBindings}, updatedAt`,
+  ...ENVIRONMENT_RUNS_SCHEMA,
 }
 
 // Encryption, clock allocation and capture all await work before issuing a
@@ -1995,6 +2002,7 @@ export class CogniaDB extends Dexie {
     this.version(240).stores(SCHEMA_V240).upgrade(backfillMessageSyncRevision)
     this.version(241).stores(SESSION_LIST_SCHEMA).upgrade(backfillSessionList)
     this.version(242).stores({}).upgrade(backfillSessionList)
+    this.version(298).stores(ENVIRONMENT_RUNS_SCHEMA).upgrade(upgradeEnvironmentOwnership)
     this.version(CURRENT_SCHEMA_VERSION).stores(CURRENT_SCHEMA)
     this.on("ready", ensurePromptEvidenceIndex)
   }
@@ -2318,6 +2326,10 @@ export class CogniaDB extends Dexie {
   browserProfiles!: Table<import("./browser-profiles").BrowserProfileRow, string>
   browserDomainGrants!: Table<import("./browser-profiles").BrowserDomainGrantRow, string>
   // v144 — device-local project environments and controlled CDP metadata.
+  projectEnvironmentRuns!: Table<
+    import("@cognia/plugin-contract/types/project-environment").ProjectEnvironmentRun,
+    string
+  >
   projectEnvironments!: Table<
     import("@cognia/plugin-contract/types/project-environment").ProjectEnvironment,
     string

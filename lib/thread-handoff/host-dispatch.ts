@@ -14,7 +14,7 @@ import { recordHostDispatchCorrection } from "@/lib/placement/dispatch-failure-a
 import { getAllProjects } from "@/lib/db/projects"
 import { resolveCharacterById } from "@/lib/db/characters"
 import { resolvePortableExternalRuntimeFamily } from "@/lib/chat/import-handoff-session"
-import { allRootPaths } from "@/lib/workspace/roots"
+import { allRootPaths, primaryRootOf } from "@/lib/workspace/roots"
 import { listDeploymentProfiles, listProviderProfiles } from "@/lib/db/provider-profiles"
 import { verifiedThreadHandoffAttachmentRefs } from "./attachments"
 import { detectLocalCapabilities } from "@/lib/platform/capabilities"
@@ -33,6 +33,7 @@ import {
   type ThreadHandoffWorkspaceBinding,
 } from "./service"
 import type { CodeCheckout } from "@/lib/task-workspace/types"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
 
 /** Supported RPC command names for the thread handoff protocol. */
 export const THREAD_HANDOFF_COMMANDS = [
@@ -148,7 +149,7 @@ export async function buildThreadHandoffPreflightEnvironment(
 
 /** What binding a continued session needs from this host. */
 export interface ThreadHandoffBindingSources {
-  projectExists(projectId: string): Promise<boolean>
+  project(projectId: string): Promise<Pick<Project, "id" | "roots"> | undefined>
   checkout(checkoutId: string): Promise<CodeCheckout | null>
 }
 
@@ -160,24 +161,28 @@ export async function resolveThreadHandoffWorkspaceBinding(
   ticket: ThreadHandoffTicket,
   sources: ThreadHandoffBindingSources = defaultThreadHandoffBindingSources()
 ): Promise<ThreadHandoffWorkspaceBinding> {
-  const workspaceRef = ticket.project.workspaceRef
-  const projectId =
-    workspaceRef && (await sources.projectExists(workspaceRef)) ? workspaceRef : undefined
-  const checkoutId = ticket.project.codeCheckout?.checkoutId
-  if (!checkoutId) return projectId ? { projectId } : {}
-  const checkout = await sources.checkout(checkoutId)
+  const { workspaceRef, environment, codeCheckout } = ticket.project
+  const project = workspaceRef ? await sources.project(workspaceRef) : undefined
+  const root = project && primaryRootOf(project)
+  const workspace = project && {
+    projectId: project.id,
+    ...(root ? { root: { id: root.id, path: root.path } } : {}),
+    ...(environment ? { environment } : {}),
+  }
+  if (!codeCheckout) return workspace ? { workspace } : {}
+  const checkout = await sources.checkout(codeCheckout.checkoutId)
   if (!checkout) throw new Error("thread_handoff_code_checkout_missing")
-  if (checkout.projectId && checkout.projectId !== (projectId ?? null)) {
+  if (checkout.projectId && checkout.projectId !== (project?.id ?? null)) {
     throw new Error("thread_handoff_code_checkout_workspace_mismatch")
   }
-  return { ...(projectId ? { projectId } : {}), workingDir: checkout.workingDir }
+  return { ...(workspace ? { workspace } : {}), workingDir: checkout.workingDir }
 }
 
 /** Return default lookup sources backed by local Dexie projects and task-workspace checkouts. */
 export function defaultThreadHandoffBindingSources(): ThreadHandoffBindingSources {
   return {
-    projectExists: async (projectId) =>
-      (await getAllProjects()).some((project) => project.id === projectId),
+    project: async (projectId) =>
+      (await getAllProjects()).find((project) => project.id === projectId),
     checkout: async (checkoutId) => {
       const { getCodeCheckout } = await import("@/lib/task-workspace/client")
       return getCodeCheckout(checkoutId)

@@ -17,7 +17,7 @@ import os from "node:os"
 import path from "node:path"
 
 import type { AppSettings, ClaudeEvent } from "@cognia/agent-config-types"
-import type { ProjectEnvironment } from "@cognia/plugin-contract/types/project-environment"
+import type { ProjectEnvironmentDefinition } from "@/lib/db/project-environments"
 import type { RunModelCallRow } from "@/lib/db/run-model-calls"
 import type { StartSquadRunResult } from "@/lib/squads/squad/start-squad-run"
 import { solves, tokenTasks, type TokenTask } from "./squad-tokens-tasks"
@@ -206,10 +206,9 @@ async function createProject() {
   const { useProjectStore } = await import("@/stores/project/project-store")
   await useProjectStore.getState().load()
   await useProjectStore.getState().createProjectDurably({ id: PROJECT, name: "Benchmark" })
-  const { createProjectEnvironmentVersion, putProjectEnvironment } =
+  const { createProjectEnvironmentVersion, saveProjectEnvironment } =
     await import("@/lib/db/project-environments")
-  const now = Date.now()
-  const environment: ProjectEnvironment = {
+  const environment: ProjectEnvironmentDefinition = {
     id: "squad-tokens-environment",
     projectId: PROJECT,
     name: "Benchmark",
@@ -218,11 +217,9 @@ async function createProject() {
     actions: [],
     variables: {},
     keyringReferences: [],
-    runtime: { source: { kind: "auto" }, hostProcess: true, updatedAt: now },
-    createdAt: now,
-    updatedAt: now,
+    runtime: { source: { kind: "auto" }, hostProcess: true, updatedAt: Date.now() },
   }
-  await putProjectEnvironment(environment)
+  await saveProjectEnvironment({ environment, baseRevision: null })
   const version = await createProjectEnvironmentVersion(environment, {
     requiredRuntimeCapabilities: [],
   })

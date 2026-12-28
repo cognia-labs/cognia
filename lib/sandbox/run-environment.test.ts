@@ -5,9 +5,8 @@
  */
 
 const translate = jest.fn(async (): Promise<(key: string) => string> => (key) => `t:${key}`)
-jest.mock("@/lib/db/project-environments", () => ({
-  ...jest.requireActual("@/lib/db/project-environments"),
-  listProjectEnvironments: jest.fn(),
+jest.mock("@/lib/workspace/environment-source", () => ({
+  workspaceEnvironmentChoice: jest.fn(),
 }))
 jest.mock("@/stores/project/project-store", () => ({ useProjectStore: { getState: jest.fn() } }))
 jest.mock("@/lib/workspace/approvals", () => ({ getWorkspaceApproval: jest.fn() }))
@@ -53,9 +52,9 @@ import type { SandboxTarget } from "@cognia/plugin-contract/types/project-enviro
 import { transport } from "@/lib/tauri/transport-instance"
 import { setActiveRemoteTransport } from "@/lib/tauri/transport-routing"
 import type { Transport } from "@/lib/tauri/transport-types"
-import { listProjectEnvironments } from "@/lib/db/project-environments"
 import { useProjectStore } from "@/stores/project/project-store"
 import { getWorkspaceApproval } from "@/lib/workspace/approvals"
+import { workspaceEnvironmentChoice } from "@/lib/workspace/environment-source"
 
 const DIGEST = `sha256:${"a".repeat(64)}`
 const DECLARATION_DIGEST = "d".repeat(64)
@@ -150,7 +149,7 @@ it("reads the complete Host approval ledger on the production run path", async (
 })
 
 it("keeps an empty project off and uses the production read and trust boundaries", async () => {
-  jest.mocked(listProjectEnvironments).mockResolvedValue([])
+  jest.mocked(workspaceEnvironmentChoice).mockResolvedValue({ kind: "none" })
   jest
     .mocked(useProjectStore.getState)
     .mockReturnValue({ projects: [], load: async () => {} } as unknown as ReturnType<
@@ -185,20 +184,20 @@ it("keeps an empty project off and uses the production read and trust boundaries
   }
 })
 
-it("selects by the project's default once the store is loaded, and never another than the named one", async () => {
-  const row = (id: string) =>
-    ({ id, projectId: "p1", isEnabled: true, runtime: { for: id }, policy: undefined }) as never
-  jest.mocked(listProjectEnvironments).mockResolvedValue([row("newest"), row("default")])
-  // A headless Host after a restart: nothing has filled the store yet.
-  const store = { projects: [] as unknown[], load: jest.fn(async () => {}) }
-  store.load.mockImplementation(async () => {
-    store.projects = [{ id: "p1", defaultEnvironmentId: "default" }]
-  })
-  jest.mocked(useProjectStore.getState).mockImplementation(() => store as never)
+it("runs in the chosen environment, and not at all when that one cannot be used", async () => {
+  const environment = { runtime: { source: { kind: "auto" } }, policy: undefined }
+  jest
+    .mocked(workspaceEnvironmentChoice)
+    .mockResolvedValue({ kind: "environment", environment } as never)
   const { selection } = defaultRunEnvironmentSources()
-  await expect(selection("p1")).resolves.toMatchObject({ runtime: { for: "default" } })
-  await expect(selection("p1", "newest")).resolves.toMatchObject({ runtime: { for: "newest" } })
-  await expect(selection("p1", "gone")).resolves.toEqual({ runtime: undefined, policy: undefined })
+  const choice = { kind: "environment" as const, environmentId: "env-2" }
+  await expect(selection("p1", choice)).resolves.toEqual(environment)
+  expect(workspaceEnvironmentChoice).toHaveBeenLastCalledWith("p1", choice)
+
+  jest
+    .mocked(workspaceEnvironmentChoice)
+    .mockResolvedValue({ kind: "unavailable", environmentId: "env-2", reason: "missing" })
+  await expect(selection("p1", choice)).rejects.toMatchObject({ code: "environment_unavailable" })
 })
 
 describe("the off path", () => {
@@ -278,8 +277,9 @@ describe("the off path", () => {
 
   it("asks for the session's own environment", async () => {
     const selection = jest.fn(async () => ({ runtime: undefined, policy: undefined }))
-    await prepareRunEnvironment(request({ environmentId: "env-2" }), sources({ selection }))
-    expect(selection).toHaveBeenCalledWith("prj1", "env-2")
+    const environment = { kind: "environment" as const, environmentId: "env-2" }
+    await prepareRunEnvironment(request({ environment }), sources({ selection }))
+    expect(selection).toHaveBeenCalledWith("prj1", environment)
   })
 
   // A project whose only environment definition is disabled has not selected

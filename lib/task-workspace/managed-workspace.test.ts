@@ -745,8 +745,7 @@ describe("headless session scratch workspace", () => {
     const fx = scratchFixture()
     await ensureSessionScratchWorkspace(fx.row, fx.deps)
     const local = fx.row.executionContext!
-    local.environmentId = "host-environment"
-    local.execution!.environmentId = "host-environment"
+    local.environment = { kind: "environment", environmentId: "host-environment" }
     local.taskWorkspace.runId = "host-run"
     local.taskWorkspace.bundleTurnId = "host-turn"
     const portable = portableExecutionContext(local)

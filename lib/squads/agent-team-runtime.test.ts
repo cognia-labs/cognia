@@ -1917,6 +1917,7 @@ describe("runTeamLifecycle (F-path synthesizer)", () => {
       isEnabled: true,
       setupScript: { default: "edited setup" },
       variables: { MODE: "edited", ADDED: "later" },
+      revision: 2,
       updatedAt: 2,
     })
     const team = { ...baseTeam, projectId: "project-1" } as AgentTeam

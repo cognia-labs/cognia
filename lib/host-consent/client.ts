@@ -27,6 +27,11 @@ export interface HostConsentRequest {
   accountId?: string
   /** The commands the lease would cover. */
   operations: string[]
+  /**
+   * The arguments of the one call the lease would be for (ADR-0281). The list
+   * carries it, the frames do not: they reach devices that may not see it.
+   */
+  change?: Record<string, unknown>
   state: HostConsentState
   requestedAt: number
   expiresAt: number

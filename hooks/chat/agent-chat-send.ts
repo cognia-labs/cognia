@@ -93,7 +93,7 @@ import {
 } from "@/lib/chat/session-aside-context"
 import { resolveEffectiveCwdForSession } from "@/lib/chat/session-effective-cwd"
 import { isEmbeddedSession } from "@/lib/chat/session-exposure"
-import { hostSetsUpEnvironments, runsOnAlwaysOnHost } from "@/lib/chat/session-host-binding"
+import { hostSetsUpEnvironments } from "@/lib/chat/session-host-binding"
 import { assertSessionWorkspaceLeaseFree } from "@/lib/chat/session-write-guard"
 import { type SilenceWatchdog } from "@/lib/chat/silence-watchdog"
 import {
@@ -185,7 +185,8 @@ import {
   enqueueHostStateIntentWhenAvailable,
   hostStateSessionIntentAvailable,
 } from "@/lib/db/mobile-outbound-queue"
-import { getProjectEnvironment } from "@/lib/db/project-environments"
+import { conversationEnvironment } from "@/lib/workspace/environment-source"
+import type { ChosenEnvironment } from "@/lib/project-environment/environment-choice"
 import { advanceResourceAsideContextCursor } from "@/lib/db/resource-workbench-sessions"
 import { persistMessageSessionAssets } from "@/lib/db/session-assets"
 import {
@@ -4356,40 +4357,29 @@ export async function runChatSend(
     }
   }
 
-  const environment =
-    turnUsesWorkingCopy && executionContext?.environmentId
-      ? await getProjectEnvironment(executionContext.environmentId)
-      : undefined
-  // Environments do not sync, so one this device does not hold belongs to the
-  // Host or to another of its devices. A desktop Host runs the setup of its own
-  // when it admits a turn; only a turn of the built-in agent is admitted there.
-  // An always-on Host knows its devices' environments without their scripts and
-  // applies how they run itself.
+  // The Host that runs the turn owns the environment, so it reads the choice
+  // and runs the setup itself: while it admits a turn of the built-in agent,
+  // and before it starts an agent of its own.
   const environmentSetUpByHost =
     turnUsesWorkingCopy &&
-    Boolean(executionContext?.environmentId) &&
-    executionContext?.environmentId !== "__none__" &&
-    !environment &&
+    executionContext?.environment?.kind !== "none" &&
     !participantBinding &&
     !manualExternal &&
     !delegation &&
     hostSetsUpEnvironments(session)
-  const environmentOfAnotherDevice =
-    environmentSetUpByHost || (!environment && runsOnAlwaysOnHost(session))
-  if (
-    turnUsesWorkingCopy &&
-    executionContext?.environmentId &&
-    executionContext.environmentId !== "__none__" &&
-    !environmentOfAnotherDevice
-  ) {
-    if (!environment || environment.projectId !== executionContext.projectId) {
+  const chosen: ChosenEnvironment =
+    turnUsesWorkingCopy && !environmentSetUpByHost && !hostOwnedExternalTurn
+      ? await conversationEnvironment(executionContext)
+      : { kind: "none" }
+  if (executionContext && chosen.kind !== "none") {
+    if (chosen.kind === "unavailable") {
       return await refuseTurn({
         errorCode: "environment_unavailable",
         finishRun: true,
         diagnostic: createDiagnostic("environmentUnavailable", {
           source: "chat",
           message: tInlineErr("environmentUnavailable"),
-          meta: { sessionId, extra: { environmentId: executionContext.environmentId } },
+          meta: { sessionId, extra: { environmentId: chosen.environmentId } },
         }),
       })
     }
@@ -4401,7 +4391,7 @@ export async function runChatSend(
     // A setup can run for many minutes, so Stop ends it as it ends the checkout.
     checkoutAbortRef.current.set(sessionId, checkoutAbort)
     const resolvedEnvironment = await resolveEnvironmentForRun({
-      environment,
+      environment: chosen.environment,
       executionRoot: environmentRoot,
       surface: "interactive",
       ...(executionContext.projectId ? { projectId: executionContext.projectId } : {}),
@@ -4432,7 +4422,7 @@ export async function runChatSend(
           // failing command, which no generic label can.
           source: "chat",
           message: setup.error || tInlineErr("environmentSetupFailed"),
-          meta: { sessionId, extra: { environmentId: executionContext.environmentId } },
+          meta: { sessionId, extra: { environmentId: chosen.environment.id } },
         }),
       })
     }

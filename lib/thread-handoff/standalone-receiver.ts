@@ -231,7 +231,7 @@ async function importCanonicalSession(
   // collision guard diverts to a fresh id and the accept can never complete.
   const imported = await importHandoffSession({
     sessionId,
-    ...(workspaceBinding?.projectId ? { projectId: workspaceBinding.projectId } : {}),
+    ...(workspaceBinding?.workspace ? { projectId: workspaceBinding.workspace.projectId } : {}),
     title: envelope.header.title,
     messages: envelope.turns.map((turn) => {
       const message = canonicalTurnToHandoffMessage(turn)
@@ -282,7 +282,7 @@ export async function completeInboundThreadHandoff(
   )
   if (
     prepared.ticket.project.workspaceRef &&
-    !workspaceBinding.projectId &&
+    !workspaceBinding.workspace &&
     !workspaceBinding.workingDir
   ) {
     throw new Error("thread_handoff_workspace_unavailable")

@@ -465,7 +465,6 @@ describe("startNewSession", () => {
         execution: expect.objectContaining({ mode: "local" }),
         workspaceBinding: { kind: "project", projectId: "p_quick" },
         projectRoot: "/repo",
-        environmentId: "env-1",
         taskWorkspace: expect.objectContaining({ workspaceKey: session.id }),
       })
     )
@@ -558,7 +557,7 @@ describe("startNewSession", () => {
     const session = await startNewSession({
       executionLocation: "managedWorktree",
       executionBase: { kind: "localHead" },
-      environmentId: "",
+      environment: { kind: "none" },
       rememberChoice: false,
       activate: false,
     })
@@ -598,14 +597,14 @@ describe("startNewSession", () => {
 
     const session = await startNewSession({
       executionLocation: "managedWorktree",
-      environmentId: "env-picked",
+      environment: { kind: "environment", environmentId: "env-picked" },
       rootId: "root-2",
       worktreeName: "feat/login",
     })
 
     expect(session.executionContext).toMatchObject({
       location: "managedWorktree",
-      environmentId: "env-picked",
+      environment: { kind: "environment", environmentId: "env-picked" },
       rootId: "root-2",
       projectRoot: "/repo/api",
       requestedWorktreeName: "feat/login",
@@ -613,13 +612,14 @@ describe("startNewSession", () => {
         roots: [expect.objectContaining({ logicalRootId: "root-2", aliasPath: "/repo/api" })],
       }),
     })
-    // The env pick is remembered as the workspace default, same as location.
+    // The location is remembered. Which environment is the default is decided
+    // where the environments are edited, not by one conversation's pick.
     expect(updateProject).toHaveBeenCalledWith(project.id, {
-      defaultEnvironmentId: "env-picked",
+      defaultExecutionLocation: "managedWorktree",
     })
   })
 
-  it('treats "" environmentId as an explicit none that clears the default', async () => {
+  it("keeps an explicit none apart from the default, which it leaves alone", async () => {
     const updateProject = jest.fn()
     const project = {
       id: "p_envclear",
@@ -644,48 +644,10 @@ describe("startNewSession", () => {
       updateProject,
     } as ReturnType<typeof useProjectStore.getState>)
 
-    const session = await startNewSession({ environmentId: "" })
+    const session = await startNewSession({ environment: { kind: "none" } })
 
-    expect(session.executionContext?.environmentId).toBe("__none__")
-    expect(updateProject).toHaveBeenCalledWith(project.id, {
-      defaultEnvironmentId: undefined,
-    })
-  })
-
-  it("leaves the default environment of a workspace on a paired Host alone", async () => {
-    const updateProject = jest.fn()
-    const project = {
-      id: "p_paired",
-      name: "Paired",
-      roots: [{ id: "root-1", path: "/repo", isPrimary: true }],
-      defaultEnvironmentId: "env-default",
-    }
-    jest.spyOn(useProjectStore, "getState").mockReturnValue({
-      ...useProjectStore.getState(),
-      projects: [project],
-      activeProjectId: project.id,
-      addSessionToProject: jest.fn(),
-      updateProject,
-    } as unknown as ReturnType<typeof useProjectStore.getState>)
-    setRuntimeSnapshot({
-      target: { kind: "companion", baseUrl: "https://host.example" } as never,
-      vaultState: "unavailable",
-      connectionState: "offline",
-    })
-
-    const session = await startNewSession({
-      executionLocation: "managedWorktree",
-      environmentId: "env-picked",
-    })
-
-    expect(session.executionContext?.environmentId).toBe("env-picked")
-    expect(updateProject).toHaveBeenCalledWith(project.id, {
-      defaultExecutionLocation: "managedWorktree",
-    })
-    expect(updateProject).not.toHaveBeenCalledWith(
-      project.id,
-      expect.objectContaining({ defaultEnvironmentId: expect.anything() })
-    )
+    expect(session.executionContext?.environment).toEqual({ kind: "none" })
+    expect(updateProject).not.toHaveBeenCalled()
   })
 
   it("refuses a stale Host root before creating a chat on the primary checkout", async () => {

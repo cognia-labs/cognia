@@ -158,6 +158,27 @@ describe("validateThreadHandoffTicket", () => {
     }
   })
 
+  it("accepts an environment choice and refuses anything else in its place (ADR-0281)", () => {
+    for (const environment of [
+      { kind: "default" },
+      { kind: "none" },
+      { kind: "environment", environmentId: "env-1" },
+    ] as const) {
+      expect(validateThreadHandoffTicket(makeTicket({ project: { environment } }))).toEqual([])
+    }
+    for (const environment of [
+      "env-1",
+      null,
+      { kind: "other" },
+      { kind: "environment" },
+      { kind: "environment", environmentId: "" },
+    ]) {
+      expect(
+        validateThreadHandoffTicket(makeTicket({ project: { environment: environment as never } }))
+      ).toContain("project.environment must be an environment choice")
+    }
+  })
+
   describe("host refs", () => {
     it("requires source and target", () => {
       const errors = validateThreadHandoffTicket(

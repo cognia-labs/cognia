@@ -2,6 +2,7 @@ import {
   deviceGrantAnswer,
   deviceLacksCapability,
   hostSupportsExternalAgentModelPlans,
+  hostTakesWorkspaces,
   EXTERNAL_AGENT_MODEL_PLAN_OPERATION,
 } from "./host-feature-manifest"
 import {
@@ -41,6 +42,21 @@ describe("host feature manifest", () => {
       expect(operations).toEqual(expected)
       expect(Object.isFrozen(operations)).toBe(true)
     }
+  })
+
+  it("lets work bring its workspace only to a host that also keeps environments (ADR-0281)", () => {
+    const manifest = (features: HostFeatureManifest["features"]) =>
+      ({ schemaVersion: 1, features }) as HostFeatureManifest
+    const supply = { version: 1, operations: ["project_mutate"] }
+    const environments = { version: 1, operations: ["project_environment_list"] }
+    expect(
+      hostTakesWorkspaces(
+        manifest({ "always-on.code-supply": supply, "project.environments": environments })
+      )
+    ).toBe(true)
+    expect(hostTakesWorkspaces(manifest({ "always-on.code-supply": supply }))).toBe(false)
+    expect(hostTakesWorkspaces(manifest({ "project.environments": environments }))).toBe(false)
+    expect(hostTakesWorkspaces(null)).toBe(false)
   })
 
   it("advertises the remote pet page on the desktop only (ADR-0273 §12)", () => {
@@ -1264,18 +1280,18 @@ it.each(["none", "tool-less"] as const)(
   }
 )
 
-it("sets up its own environments for a device's turn only on a desktop Host", () => {
-  for (const [platform, offered] of [
-    ["tauri", true],
-    ["headless", false],
-  ] as const)
-    expect(
-      supportsHostFeatureOperation(
-        buildLocalHostFeatureManifest({ platform }),
-        "claude.host-tools",
-        HOST_TURN_ENVIRONMENT_SETUP_OPERATION
-      )
-    ).toBe(offered)
+it("sets up its own environments for a device's turn, except on a person partition", () => {
+  const offered = (options: Parameters<typeof buildLocalHostFeatureManifest>[0]) =>
+    supportsHostFeatureOperation(
+      buildLocalHostFeatureManifest(options),
+      "claude.host-tools",
+      HOST_TURN_ENVIRONMENT_SETUP_OPERATION
+    )
+  expect(offered({ platform: "tauri" })).toBe(true)
+  expect(offered({ platform: "headless" })).toBe(true)
+  expect(offered({ platform: "headless", personPartition: true, personChat: "tool-less" })).toBe(
+    false
+  )
 })
 
 it("advertises automation control only on hosts with the Bot mutation executor", () => {

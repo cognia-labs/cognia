@@ -4,7 +4,6 @@ import "fake-indexeddb/auto"
 import { act, renderHook, waitFor } from "@testing-library/react"
 import type { ChatSession } from "@cognia/agent-config-types"
 
-import { putProjectEnvironment } from "@/lib/db/project-environments"
 import { __enableDbRuntimeForTesting, __resetDbForTesting, getDb } from "@/lib/db/schema"
 import {
   __resetRuntimeSnapshotForTesting,
@@ -33,8 +32,10 @@ const drive = (platform: string) =>
     activeHostId: "h1",
     hosts: [{ id: "h1", featureManifest: { platform } }] as never,
   })
-const environment = (hostProcess: boolean) =>
-  putProjectEnvironment({
+const project = () => getDb().projects.put({ id: "p1", defaultEnvironmentId: "env-1" } as never)
+const environment = async (hostProcess: boolean) => {
+  await project()
+  await getDb().projectEnvironments.put({
     id: "env-1",
     projectId: "p1",
     name: "Tools",
@@ -46,9 +47,11 @@ const environment = (hostProcess: boolean) =>
     ...(hostProcess
       ? { runtime: { source: { kind: "auto" as const }, hostProcess, updatedAt: 1 } }
       : {}),
+    revision: 1,
     createdAt: 1,
     updatedAt: 1,
   })
+}
 const show = (chat: ChatSession | null = session) =>
   renderHook(() => useChatSandboxState(chat, null)).result
 
@@ -56,10 +59,7 @@ let disableDbRuntime: () => void
 beforeEach(() => {
   disableDbRuntime = __enableDbRuntimeForTesting()
   __resetDbForTesting()
-  useProjectStore.setState({
-    projects: [{ id: "p1", defaultEnvironmentId: "env-1" }] as never,
-    activeProjectId: "p1",
-  })
+  useProjectStore.setState({ projects: [], activeProjectId: "p1" })
 })
 afterEach(async () => {
   __resetRuntimeSnapshotForTesting()
@@ -93,6 +93,7 @@ it("answers for the next chat of the active project on the welcome", async () =>
 })
 
 it("says when the Host follows a setting this device does not have", async () => {
+  await project()
   act(() => pairWith("headless"))
   const result = show()
   await waitFor(() => expect(result.current).toEqual({ state: "host", decidedByHost: true }))

@@ -760,8 +760,10 @@
     "plugin": {
       "class": "kernel",
       "api": [
+        "components/plugins/endpoints/host-approval-notice.tsx",
         "components/plugins/plugin-extension-slot.tsx",
         "components/plugins/scroll-shadow-row.tsx",
+        "hooks/plugins/use-host-approval.ts",
         "hooks/plugins/use-plugin-context-menu-items.ts"
       ]
     },

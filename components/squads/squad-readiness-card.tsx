@@ -52,11 +52,13 @@ import {
 } from "@/components/ui/alert-dialog"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import { HostApprovalNotice } from "@/components/plugins/endpoints/host-approval-notice"
 import { SshWorkspaceTrustControl } from "@/components/terminal/ssh-workspace/ssh-workspace-trust-control"
 import { useSshWorkspaceTrust } from "@/hooks/terminal/use-ssh-workspace-trust"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { SQUAD_ROSTER_SETTING_ID, squadPanelId } from "@/components/settings/squads/nav-config"
 import { useClientLiveQuery } from "@/hooks/data/use-client-live-query"
+import { useHostApproval } from "@/hooks/plugins/use-host-approval"
 import { useSquadReadiness, type SquadReadinessState } from "@/hooks/squads/use-squad-readiness"
 import { projectRepositoryCandidate } from "@/lib/squads/binding-candidates"
 import type { SquadReadinessBlocker } from "@/lib/squads/squad-readiness"
@@ -64,12 +66,15 @@ import {
   createProjectEnvironmentVersion,
   listProjectEnvironmentVersions,
   listProjectEnvironments,
-  putProjectEnvironment,
+  type ProjectEnvironmentDefinition,
+  saveProjectEnvironment,
   versionMatchesEnvironment,
 } from "@/lib/db/project-environments"
 import { providerSettingsHref, settingsHref } from "@/lib/settings/deep-link"
 import { isSensitiveResourcePath } from "@/lib/task-workspace/run-changes"
+import { isRemoteHostActive } from "@/lib/tauri/transport-routing"
 import { useSavedSshHosts } from "@/lib/terminal/saved-ssh-hosts"
+import { saveEnvironment } from "@/lib/workspace/environment-writes"
 import { onRemoteTrustChange } from "@/lib/workspace/remote-trust"
 import { cn } from "@/lib/utils"
 import { useAgentTeamStore } from "@/stores/squads/agent-team-store/store"
@@ -249,7 +254,9 @@ export function SquadReadinessCard({
   const project = useProjectStore((state) =>
     state.projects.find((candidate) => candidate.id === (team?.projectId ?? state.activeProjectId))
   )
-  const [busy, setBusy] = useState(false)
+  const [binding, setBusy] = useState(false)
+  const creation = useHostApproval()
+  const busy = binding || creation.busy
   const [environmentId, setEnvironmentId] = useState<string>("")
 
   const projectId = team?.projectId ?? project?.id
@@ -347,32 +354,31 @@ export function SquadReadinessCard({
     [team, updateTeam, t]
   )
 
-  const createDefaultEnvironment = useCallback(async () => {
+  const createDefaultEnvironment = () => {
     if (!team || !projectId) return
-    setBusy(true)
-    try {
-      const now = Date.now()
-      const environment: ProjectEnvironment = {
-        id: `env_${nanoid(10)}`,
-        projectId,
-        name: t("defaultEnvironmentName"),
-        isEnabled: true,
-        setupScript: { default: "" },
-        actions: [],
-        variables: {},
-        keyringReferences: [],
-        policy: { requiredRuntimeCapabilities: [] },
-        createdAt: now,
-        updatedAt: now,
-      }
-      await putProjectEnvironment(environment)
-      await bindEnvironment(environment)
-    } catch {
-      toast.error(t("errors.bindFailed"))
-    } finally {
-      setBusy(false)
+    const environment: ProjectEnvironmentDefinition = {
+      id: `env_${nanoid(10)}`,
+      projectId,
+      name: t("defaultEnvironmentName"),
+      isEnabled: true,
+      setupScript: { default: "" },
+      actions: [],
+      variables: {},
+      keyringReferences: [],
+      policy: { requiredRuntimeCapabilities: [] },
     }
-  }, [team, projectId, bindEnvironment, t])
+    void creation.run(
+      async () => {
+        // This card lists the environments of its own database. A desktop that
+        // drives another Host still runs its Squads here.
+        const save = isRemoteHostActive() ? saveProjectEnvironment : saveEnvironment
+        const created = await save({ environment, baseRevision: null })
+        if (!created.ok) throw new Error(created.reason)
+        await bindEnvironment(created.environment!)
+      },
+      () => toast.error(t("errors.bindFailed"))
+    )
+  }
 
   if (!team) return null
   if (quietWhenReady && (readiness.loading || readiness.ready)) return null
@@ -488,7 +494,7 @@ export function SquadReadinessCard({
                       size="sm"
                       variant="outline"
                       disabled={busy || !projectId}
-                      onClick={() => void createDefaultEnvironment()}
+                      onClick={createDefaultEnvironment}
                       data-testid="squad-readiness-create-environment"
                     >
                       {t("actions.createDefaultEnvironment")}
@@ -502,6 +508,7 @@ export function SquadReadinessCard({
                     {t("actions.openEnvironments")}
                     <ExternalLinkIcon aria-hidden className="size-3" />
                   </Link>
+                  <HostApprovalNotice approval={creation} />
                 </div>
               ) : null}
               {blocker.action === "trust_remote_folder" && remoteWorkspace ? (

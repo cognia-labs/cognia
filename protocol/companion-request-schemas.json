@@ -13184,6 +13184,11 @@
           "format": "int64",
           "minimum": 0,
           "description": "Also accepted as `ttlSeconds`."
+        },
+        "change": {
+          "type": "object",
+          "description": "The arguments of the one call the lease is for (ADR-0281). The approver is shown them, and the lease covers no other call. Needs exactly one operation.",
+          "additionalProperties": true
         }
       },
       "additionalProperties": false
@@ -19927,132 +19932,6 @@
       },
       "additionalProperties": false
     },
-    "project_mutate": {
-      "type": "object",
-      "description": "A copy of another device's workspace for the always-on work bound to it (ADR-0224 A11): its name, folders and repository, so the host can clone what it lacks. The host re-validates the shape (lib/workspace/project-transfer.ts) and refuses the Default workspace.",
-      "properties": {
-        "operation": {
-          "type": "string",
-          "enum": [
-            "upsert"
-          ]
-        },
-        "operationId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 256
-        },
-        "project": {
-          "type": "object",
-          "properties": {
-            "id": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 256
-            },
-            "name": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 200
-            },
-            "description": {
-              "type": "string",
-              "maxLength": 4000
-            },
-            "roots": {
-              "type": "array",
-              "maxItems": 32,
-              "items": {
-                "type": "object",
-                "properties": {
-                  "path": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 4096
-                  },
-                  "label": {
-                    "type": "string",
-                    "maxLength": 200
-                  },
-                  "isPrimary": {
-                    "type": "boolean"
-                  }
-                },
-                "required": [
-                  "path"
-                ],
-                "additionalProperties": false
-              }
-            },
-            "repository": {
-              "type": "object",
-              "properties": {
-                "remoteUrl": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 4096
-                },
-                "capturedAt": {
-                  "type": "number"
-                }
-              },
-              "required": [
-                "remoteUrl",
-                "capturedAt"
-              ],
-              "additionalProperties": false
-            },
-            "environments": {
-              "type": "array",
-              "maxItems": 100,
-              "items": {
-                "type": "object",
-                "properties": {
-                  "id": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 256
-                  },
-                  "name": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 200
-                  },
-                  "runtime": {
-                    "type": "object",
-                    "additionalProperties": true
-                  }
-                },
-                "required": [
-                  "id",
-                  "name"
-                ],
-                "additionalProperties": false
-              },
-              "description": "How the workspace's work runs on an always-on host, per environment: the container it asks for, or host processes instead (lib/project-environment/runtime-selection.ts). One without a runtime loses the one the host has. Environments that are not listed stay as they are. A desktop ignores the list."
-            },
-            "defaultEnvironmentId": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 256,
-              "description": "The environment that work without its own uses, out of environments. Absent leaves the host's default alone."
-            }
-          },
-          "required": [
-            "id",
-            "name",
-            "roots"
-          ],
-          "additionalProperties": false
-        }
-      },
-      "required": [
-        "operation",
-        "operationId",
-        "project"
-      ],
-      "additionalProperties": false
-    },
     "provider_catalog_refresh": {
       "type": "object",
       "required": [
@@ -21679,6 +21558,7 @@
             "twins",
             "twinDrafts",
             "projects",
+            "projectEnvironments",
             "issues",
             "issueProjects",
             "labels",

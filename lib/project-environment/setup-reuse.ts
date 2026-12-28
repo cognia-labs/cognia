@@ -9,7 +9,7 @@
 
 import type {
   ProjectEnvironment,
-  ProjectEnvironmentInitialization,
+  ProjectEnvironmentRun,
   ProjectEnvironmentSetupReuse,
 } from "@cognia/plugin-contract/types/project-environment"
 import { BootstrapAgentValidationError } from "./bootstrap-agent"
@@ -223,75 +223,30 @@ export async function setupOutputsPresent(
 
 /**
  * The record a reuse decision rests on: the most recent setup attempt for this
- * root, scope and execution Host.
- *
- * Unfinished `running` attempts are NOT skipped: if a setup began after an
- * earlier success and never settled (crash / reload / abrupt termination), it
- * stays the latest record so the older success cannot vouch for a potentially
- * half-mutated workspace. A `running` entry whose own attempt subsequently
- * settled (same `attemptId`, or same `startedAt` with a finished record) is
- * superseded by its terminal record.
+ * root, scope and execution Host. An attempt that never ended counts, so an
+ * older success cannot vouch for a workspace it may have left half changed.
  */
-export function latestSetupRecord(
-  environment: Pick<ProjectEnvironment, "lastInitialization" | "initializationHistory">,
+export function latestSetupRun(
+  runs: readonly ProjectEnvironmentRun[],
   executionRoot: string,
-  scope: ProjectEnvironmentInitialization["scope"],
-  hostKey?: string
-): ProjectEnvironmentInitialization | null {
-  const normalizedRoot = normalizeExecutionRoot(executionRoot)
-  const matching = [
-    ...(environment.initializationHistory ?? []),
-    ...(environment.lastInitialization ? [environment.lastInitialization] : []),
-  ].filter((record) => {
-    if (normalizeExecutionRoot(record.executionRoot) !== normalizedRoot || record.scope !== scope) {
-      return false
-    }
-    if (hostKey !== undefined) {
-      // A success must strictly match this Host; an unattributed `running`
-      // attempt for this root/scope still invalidates reuse fail-closed.
-      return (
-        record.hostKey === hostKey || (record.status === "running" && record.hostKey === undefined)
-      )
-    }
-    return record.hostKey === undefined
-  })
-
-  const settledAttemptIds = new Set<string>()
-  const settledStartTimes = new Set<number>()
-  for (const record of matching) {
-    if (record.status === "running") continue
-    if (record.attemptId) settledAttemptIds.add(record.attemptId)
-    else settledStartTimes.add(record.startedAt)
-  }
-
-  const candidates = matching.filter((record) => {
-    if (record.status !== "running") return true
-    if (record.attemptId && settledAttemptIds.has(record.attemptId)) return false
-    if (!record.attemptId && settledStartTimes.has(record.startedAt)) return false
-    return true
-  })
-
-  let latest: ProjectEnvironmentInitialization | null = null
-  for (const record of candidates) {
-    const at = record.completedAt ?? record.startedAt
+  scope: ProjectEnvironmentRun["scope"],
+  hostKey: string
+): ProjectEnvironmentRun | null {
+  const root = normalizeExecutionRoot(executionRoot)
+  let latest: ProjectEnvironmentRun | null = null
+  for (const run of runs) {
+    if (run.scope !== scope || run.hostKey !== hostKey) continue
+    if (normalizeExecutionRoot(run.executionRoot) !== root) continue
+    const at = run.completedAt ?? run.startedAt
     const latestAt = latest ? (latest.completedAt ?? latest.startedAt) : -Infinity
-    if (at > latestAt) {
-      latest = record
-    } else if (at === latestAt && latest) {
-      // At an identical timestamp, an unsettled `running` attempt supersedes an
-      // earlier finished attempt unless the finished record is the completion
-      // of that same start time (already filtered above).
-      if (record.status === "running" || latest.status !== "running") {
-        latest = record
-      }
-    }
+    if (at > latestAt || (at === latestAt && run.status === "running")) latest = run
   }
   return latest
 }
 
 /** Whether `record` vouches for skipping a setup whose fingerprint is `fingerprint`. */
 export function recordAllowsReuse(
-  record: ProjectEnvironmentInitialization | null,
+  record: ProjectEnvironmentRun | null,
   fingerprint: string,
   hostKey?: string
 ): boolean {

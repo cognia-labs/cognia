@@ -23,7 +23,7 @@
  *
  * Every pick here is part of the new-conversation draft and moves nothing:
  *   • env/root/location/base/name feed `useNewChatExecution` → session
- *     `create()` args (`environmentId`, `rootId`, `executionLocation`,
+ *     `create()` args (`environment`, `rootId`, `executionLocation`,
  *     `executionBase`, `worktreeName`).
  *   • the branch list (local mode, git bridge present) records
  *     `checkoutBranch`; the checkout switches when the first message is sent
@@ -54,7 +54,8 @@ import {
 } from "@/components/ui/select"
 import { GitRefSelect } from "@/components/source-control/git-ref-select"
 import { requestWorkspaceDialog } from "@/lib/workspace/workspace-dialog-request"
-import { listProjectEnvironments } from "@/lib/db/project-environments"
+import { useProjectEnvironments } from "@/hooks/workspace/use-project-environments"
+import { EnvironmentChoiceSelect } from "@/components/chat/environment-choice-select"
 import { gitBranches, gitRefs } from "@/lib/git/commands"
 import { primaryRootOf } from "@/lib/workspace/roots"
 import { useLocalCheckoutPeers } from "@/hooks/chat/use-local-checkout-peers"
@@ -67,7 +68,6 @@ import type { NewChatExecutionSelection } from "@/components/chat/new-chat-execu
 
 const NO_BRANCHES: GitBranch[] = []
 const NO_REFS: GitRef[] = []
-const NO_ENVS: ProjectEnvironment[] = []
 
 // ---------------------------------------------------------------------------
 
@@ -78,8 +78,9 @@ interface ContextBarModel {
   currentBranch: string | null
   /** All refs for the worktree gitRef base picker. */
   refs: GitRef[]
-  /** Enabled ProjectEnvironment definitions of the active workspace. */
+  /** All environments of the active workspace. */
   environments: ProjectEnvironment[]
+  defaultEnvironmentId: string | null
   /** Conversations with a turn running directly in the selected checkout. */
   localPeers: number
 }
@@ -96,10 +97,6 @@ function useContextBarData(
     branches: GitBranch[]
     refs: GitRef[]
   } | null>(null)
-  const [envData, setEnvData] = useState<{
-    projectId: string
-    list: ProjectEnvironment[]
-  } | null>(null)
 
   useEffect(() => {
     if (!selectedRootPath) return
@@ -115,31 +112,11 @@ function useContextBarData(
     }
   }, [selectedRootPath])
 
-  const projectId = project?.id
-  useEffect(() => {
-    if (!projectId) return
-    let alive = true
-    void listProjectEnvironments(projectId).then(
-      (list) => {
-        if (alive)
-          setEnvData({
-            projectId,
-            list: list.filter((env) => env.isEnabled !== false),
-          })
-      },
-      () => {
-        if (alive) setEnvData({ projectId, list: [] })
-      }
-    )
-    return () => {
-      alive = false
-    }
-  }, [projectId])
+  const { environments, defaultEnvironmentId } = useProjectEnvironments(project?.id)
 
   const branches =
     rootData !== null && rootData.path === selectedRootPath ? rootData.branches : NO_BRANCHES
   const refs = rootData !== null && rootData.path === selectedRootPath ? rootData.refs : NO_REFS
-  const environments = envData !== null && envData.projectId === projectId ? envData.list : NO_ENVS
 
   const localBranches = useMemo(
     () => branches.filter((b) => !b.isRemote).map((b) => b.name),
@@ -154,6 +131,7 @@ function useContextBarData(
     currentBranch,
     refs,
     environments,
+    defaultEnvironmentId,
     localPeers,
   }
 }
@@ -199,58 +177,17 @@ function validateWorktreeName(name: string): boolean {
 // Environment — the ProjectEnvironment the chat runs under.
 // ---------------------------------------------------------------------------
 
-const ENV_DEFAULT = "__default__"
-const ENV_NONE = "__none__"
-
-function EnvSelect({ model, project, execution, onExecutionChange, t }: ControlProps) {
-  const value =
-    execution.environmentId === undefined
-      ? ENV_DEFAULT
-      : execution.environmentId === ""
-        ? ENV_NONE
-        : execution.environmentId
-  const defaultEnv = model.environments.find((env) => env.id === project.defaultEnvironmentId)
+function EnvSelect({ model, execution, onExecutionChange }: ControlProps) {
   return (
-    <Select
-      value={value}
-      onValueChange={(next) =>
-        onExecutionChange({
-          ...execution,
-          environmentId: next === ENV_DEFAULT ? undefined : next === ENV_NONE ? "" : next,
-        })
-      }
-    >
-      <SelectTrigger
-        size="sm"
-        className={cn(CHIP_TRIGGER, "max-w-[11rem]")}
-        aria-label={t("envLabel")}
-        data-testid="ctxbar-env"
-      >
-        <LaptopIcon aria-hidden className="size-3.5 shrink-0" />
-        <SelectValue />
-      </SelectTrigger>
-      <SelectContent align="start">
-        <SelectItem value={ENV_DEFAULT}>
-          {defaultEnv ? t("envDefaultNamed", { name: defaultEnv.name }) : t("envDefault")}
-        </SelectItem>
-        <SelectItem value={ENV_NONE}>{t("envNone")}</SelectItem>
-        {model.environments.map((env) => (
-          <SelectItem key={env.id} value={env.id}>
-            {env.name}
-          </SelectItem>
-        ))}
-        {/* A pick whose environment was since deleted or disabled is still the
-            selection — show the stale id (unselectable) rather than rendering
-            the token as a blank or a phantom. */}
-        {value !== ENV_DEFAULT &&
-        value !== ENV_NONE &&
-        !model.environments.some((env) => env.id === value) ? (
-          <SelectItem value={value} disabled>
-            {value}
-          </SelectItem>
-        ) : null}
-      </SelectContent>
-    </Select>
+    <EnvironmentChoiceSelect
+      environments={model.environments}
+      defaultEnvironmentId={model.defaultEnvironmentId}
+      value={execution.environment}
+      onChange={(environment) => onExecutionChange({ ...execution, environment })}
+      className={cn(CHIP_TRIGGER, "max-w-[11rem]")}
+      icon={<LaptopIcon aria-hidden className="size-3.5 shrink-0" />}
+      testId="ctxbar-env"
+    />
   )
 }
 
@@ -697,8 +634,8 @@ export function ContextBar({ execution, onExecutionChange, project }: ContextBar
                 no longer resolves (its env was deleted/disabled), so the stale
                 choice stays visible and correctable rather than hiding the
                 token while the stale id still rides into session creation. */}
-            {model.environments.length > 0 ||
-            (execution.environmentId !== undefined && execution.environmentId !== "") ? (
+            {model.environments.some((environment) => environment.isEnabled) ||
+            execution.environment?.kind === "environment" ? (
               <>
                 <EnvSelect {...shared} />
                 <span aria-hidden className="shrink-0 text-muted-foreground/40">

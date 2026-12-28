@@ -18,6 +18,7 @@
  */
 
 import type { ChatSession } from "@cognia/agent-config-types"
+import type { EnvironmentChoice } from "@cognia/plugin-contract/types/project-environment"
 import { isHeadlessHost } from "@/lib/platform/detect"
 import { isSessionScratchWorkspace } from "@/lib/task-workspace/managed-workspace"
 import {
@@ -37,7 +38,7 @@ export interface HostTaskPlacementSources {
   isHost(): boolean
   /** True when this Host runs in multi-tenant organization mode (ADR-0272 §4.2). */
   isMultiTenant?(): boolean | Promise<boolean>
-  selection(projectId: string, environmentId?: string): Promise<IsolationInput>
+  selection(projectId: string, environment?: EnvironmentChoice): Promise<IsolationInput>
 }
 
 export type HostTaskSession = Pick<ChatSession, "projectId" | "executionContext"> & { id?: string }
@@ -56,7 +57,7 @@ export async function resolveHostTaskPlacement(
   const projectId = session?.executionContext?.projectId || session?.projectId
   if (projectId) {
     const selected = await sources
-      .selection(projectId, session?.executionContext?.environmentId)
+      .selection(projectId, session?.executionContext?.environment)
       .catch(() => undefined)
     // An opt-out never outranks required isolation; the container honours it.
     if (selected?.runtime?.hostProcess === true && !hostProcessConflictsWithIsolation(selected)) {
@@ -82,9 +83,9 @@ export function defaultHostTaskPlacementSources(): HostTaskPlacementSources {
         .catch(() => undefined)
       return catalog?.multiTenant === true
     },
-    selection: async (projectId, environmentId) => {
+    selection: async (projectId, environment) => {
       const { defaultRunEnvironmentSources } = await import("./run-environment")
-      return defaultRunEnvironmentSources().selection(projectId, environmentId)
+      return defaultRunEnvironmentSources().selection(projectId, environment)
     },
   }
 }

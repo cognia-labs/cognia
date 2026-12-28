@@ -233,7 +233,8 @@ import {
   resolveTurnAuthority,
   turnPermission,
 } from "@/lib/agent/composition/turn-agent-mode"
-import { getProjectEnvironment } from "@/lib/db/project-environments"
+import { conversationEnvironment } from "@/lib/workspace/environment-source"
+import { usableEnvironment } from "@/lib/project-environment/environment-choice"
 import {
   resolveAgentExecutionPolicy,
   resolveLayeredRuntimeEnv,
@@ -4582,11 +4583,9 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
     projectSecretRefs: Array<{ variable: string; keyringRef: string }>
   } = { env: {}, projectSecretRefs: [] }
   if (!supportAgent) {
-    const activeEnvId = session?.executionContext?.environmentId
-    const activeProjectEnvironment =
-      activeEnvId && activeEnvId !== "__none__"
-        ? await getProjectEnvironment(activeEnvId).catch(() => undefined)
-        : undefined
+    const activeProjectEnvironment = usableEnvironment(
+      await conversationEnvironment(session?.executionContext)
+    )
     const hasProjectVars = Boolean(
       activeProjectEnvironment &&
       (Object.keys(activeProjectEnvironment.variables ?? {}).length > 0 ||
@@ -6380,7 +6379,7 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
   // sandbox isolation state, tier, policy, and environment binding — and the
   // cascade stays monotonic across nesting depth (AGT02).
   if (session?.id) {
-    const resolvedEnvId = session.executionContext?.environmentId
+    const environment = session.executionContext?.environment
     const resolvedProjId = session.executionContext?.projectId ?? session.projectId
     recordResolvedPermissionCeiling(session.id, {
       ...(opts.allowedTools ? { allowedTools: opts.allowedTools } : {}),
@@ -6395,7 +6394,7 @@ export async function resolveSendOptions(ctx: BuildOptionsContext): Promise<Send
       ...(sandboxEnabled ? { sandboxEnabled: true, sandboxTier: sandboxBinding.shellTier } : {}),
       ...(resolvedSandboxPolicy ? { sandboxPolicy: resolvedSandboxPolicy } : {}),
       ...(resolvedProjId ? { projectId: resolvedProjId } : {}),
-      ...(resolvedEnvId ? { environmentId: resolvedEnvId } : {}),
+      ...(environment ? { environment } : {}),
     })
   }
 

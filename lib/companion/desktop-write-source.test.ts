@@ -1954,6 +1954,7 @@ describe("dispatchCommand: session_attach / session_detach", () => {
       "session.order",
       "session.workspace",
       "session.model",
+      "session.environment",
       "session.runtime",
       "folder.create",
       "folder.rename",

@@ -175,7 +175,7 @@ describe("host handoff preflight and dispatch", () => {
             protocolVersion: 1,
             nativeRuntimeAvailable: false,
           }),
-          bindingSources: { projectExists: async () => false, checkout: async () => null },
+          bindingSources: { project: async () => undefined, checkout: async () => null },
         }
       )
     ).rejects.toThrow("thread_handoff_code_checkout_missing")
@@ -279,21 +279,28 @@ describe("resolveThreadHandoffWorkspaceBinding (ADR-0224 A11b)", () => {
     return { ...offer.ticket, project }
   }
 
+  const app = { id: "project-app", roots: [{ id: "r1", path: "/srv/app", isPrimary: true }] }
+  const environment = { kind: "environment", environmentId: "env-1" } as const
+
   it("files the session under a workspace this host has, in the checkout it resolved", async () => {
     const binding = await resolveThreadHandoffWorkspaceBinding(
       await ticketWith({
         workspaceRef: "project-app",
+        environment,
         codeCheckout: { checkoutId: checkout.checkoutId },
       }),
-      { projectExists: async (id) => id === "project-app", checkout: async () => checkout }
+      { project: async (id) => (id === app.id ? app : undefined), checkout: async () => checkout }
     )
-    expect(binding).toEqual({ projectId: "project-app", workingDir: checkout.workingDir })
+    expect(binding).toEqual({
+      workspace: { projectId: "project-app", root: { id: "r1", path: "/srv/app" }, environment },
+      workingDir: checkout.workingDir,
+    })
   })
 
   it("leaves a workspace this host lacks unbound, and binds nothing without a checkout", async () => {
     await expect(
       resolveThreadHandoffWorkspaceBinding(await ticketWith({ workspaceRef: "project-other" }), {
-        projectExists: async () => false,
+        project: async () => undefined,
         checkout: async () => checkout,
       })
     ).resolves.toEqual({})
@@ -306,7 +313,7 @@ describe("resolveThreadHandoffWorkspaceBinding (ADR-0224 A11b)", () => {
           workspaceRef: "project-x",
           codeCheckout: { checkoutId: checkout.checkoutId },
         }),
-        { projectExists: async () => true, checkout: async () => checkout }
+        { project: async (id) => ({ ...app, id }), checkout: async () => checkout }
       )
     ).rejects.toThrow("thread_handoff_code_checkout_workspace_mismatch")
   })

@@ -1,4 +1,6 @@
 import type { WorkspaceBundle } from "@/lib/task-workspace/types"
+import { primaryRootOf } from "@/lib/workspace/roots"
+import type { ChatSession } from "@cognia/agent-config-types"
 import type {
   ManagedWorktreeLifecycleState,
   SessionExecutionRootLease,
@@ -6,13 +8,16 @@ import type {
   SessionExecutionContext,
   SessionExecutionLocation,
 } from "@cognia/plugin-contract/types/execution-context"
+import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
+import type { EnvironmentChoice } from "@cognia/plugin-contract/types/project-environment"
 
 export interface CreateSessionExecutionContextInput {
   sessionId: string
   projectId: string
   projectRoot: string
   rootId?: string
-  environmentId?: string
+  /** Absent: the project's default. */
+  environment?: EnvironmentChoice
   requestedLocation: SessionExecutionLocation
   isGitRepository: boolean
   baseRef?: string
@@ -77,7 +82,6 @@ export function createSessionExecutionContext(
           : input.environmentKind === "permanent"
             ? "permanent"
             : "managed",
-      ...(input.environmentId ? { environmentId: input.environmentId } : {}),
       ...(input.bundleId ? { bundleId: input.bundleId } : {}),
       base:
         input.base ??
@@ -110,7 +114,7 @@ export function createSessionExecutionContext(
     projectId: input.projectId,
     projectRoot: input.projectRoot,
     rootId: input.rootId,
-    environmentId: input.environmentId,
+    ...(input.environment ? { environment: input.environment } : {}),
     requestedWorktreeName:
       location === "managedWorktree" ? input.worktreeName?.trim() || undefined : undefined,
     taskWorkspace: {
@@ -204,6 +208,36 @@ export function bindExecutionBundleTurn(
       bundleTurnId,
     },
   }
+}
+
+/**
+ * Where `session` works, with another environment chosen. A conversation that
+ * never recorded a place works in its workspace's own folder.
+ */
+export function contextWithEnvironment(
+  session: Pick<ChatSession, "id" | "executionContext">,
+  project: Pick<Project, "id" | "roots"> | undefined,
+  choice: EnvironmentChoice,
+  now: number
+): SessionExecutionContext {
+  // Following the default is stored as no choice, like in a new conversation.
+  const environment = choice.kind === "default" ? undefined : choice
+  if (session.executionContext) {
+    const { environment: _previous, ...context } = session.executionContext
+    return { ...context, ...(environment ? { environment } : {}) }
+  }
+  const root = project && primaryRootOf(project)
+  if (!project || !root) throw new Error("The conversation has no workspace folder")
+  return createSessionExecutionContext({
+    sessionId: session.id,
+    projectId: project.id,
+    projectRoot: root.path,
+    ...(root.id ? { rootId: root.id } : {}),
+    ...(environment ? { environment } : {}),
+    requestedLocation: "local",
+    isGitRepository: false,
+    now,
+  })
 }
 
 export function transitionManagedWorktree(

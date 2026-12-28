@@ -29,11 +29,11 @@ import {
   defaultEnsureDefaultWorkspaceDeps,
   ensureDefaultWorkspace,
 } from "@/lib/workspace/ensure-default-workspace"
-import { isPairedWorkspaceClient } from "@/lib/workspace/project-writes"
 import { primaryRootOf } from "@/lib/workspace/roots"
 import { DEFAULT_EXECUTION_LOCATION, loadDeclaredWorkspace } from "@/lib/workspace/repo-declared"
 import { useSettingsStore } from "@/stores/settings"
 import { createSessionExecutionContext } from "@/lib/task-workspace/session-execution-context"
+import type { EnvironmentChoice } from "@cognia/plugin-contract/types/project-environment"
 import {
   createManagedWorkspaceContext,
   materializeManagedWorkspace,
@@ -78,11 +78,8 @@ export interface NewSessionInput extends SessionSeed {
   executionLocation?: SessionExecutionLocation
   /** Requested isolation base. Ignored for Local execution. */
   executionBase?: SessionWorkspaceBaseSpec
-  /**
-   * ProjectEnvironment the conversation runs under. Absent follows the
-   * workspace's `defaultEnvironmentId`; `""` explicitly runs with none.
-   */
-  environmentId?: string
+  /** The environment the conversation works in. Absent: the workspace's default. */
+  environment?: EnvironmentChoice
   /**
    * Workspace root the conversation runs against. Must name one of the owning
    * workspace's `roots`. A paired client must not replace a stale selection
@@ -115,11 +112,10 @@ export interface NewSessionInput extends SessionSeed {
    */
   draft?: NewChatDraftSeed
   /**
-   * Remember this conversation's execution location / environment as the
-   * workspace default for the next new chat. Default `true` — the new-chat
+   * Remember this conversation's execution location as the workspace default
+   * for the next new chat. Default `true` — the new-chat
    * selector's contract. A machine-started conversation (a project thread,
    * ADR-0204) passes `false`: its placement is its own, not a user's pick.
-   * A paired client never remembers the environment.
    */
   rememberChoice?: boolean
 }
@@ -168,7 +164,7 @@ export async function startNewSession(partial?: NewSessionInput): Promise<ChatSe
   const {
     executionLocation,
     executionBase,
-    environmentId,
+    environment,
     rootId,
     worktreeName,
     rememberChoice = true,
@@ -326,15 +322,7 @@ export async function startNewSession(partial?: NewSessionInput): Promise<ChatSe
             projectId: project.id,
             projectRoot: root.path,
             rootId: root.id,
-            // An explicit per-chat environment wins over the workspace's
-            // remembered default; "" is the explicit "run with none" choice,
-            // preserved as `"__none__"` so downstream container placement never
-            // silently falls back to `defaultEnvironmentId` or the first enabled
-            // environment (F08).
-            environmentId:
-              environmentId === ""
-                ? "__none__"
-                : (environmentId ?? project.defaultEnvironmentId) || undefined,
+            ...(environment ? { environment } : {}),
             requestedLocation:
               executionLocation ??
               project.defaultExecutionLocation ??
@@ -417,19 +405,8 @@ export async function startNewSession(partial?: NewSessionInput): Promise<ChatSe
   if (ownerProjectId && executionLocation && rememberChoice) {
     updateProject(ownerProjectId, { defaultExecutionLocation: executionLocation })
   }
-  // Same remember-the-choice contract as the location: a per-chat environment
-  // pick becomes the workspace default for the next new chat. "" clears it.
-  // Not on a paired client: there the workspace is the Host's, and its default
-  // decides how all work that names no environment runs on that Host. Changing
-  // it needs the approval that the environment settings ask for.
-  if (
-    ownerProjectId &&
-    environmentId !== undefined &&
-    rememberChoice &&
-    !isPairedWorkspaceClient()
-  ) {
-    updateProject(ownerProjectId, { defaultEnvironmentId: environmentId || undefined })
-  }
+  // The environment is not remembered: every conversation that follows the
+  // workspace's default would move with it.
 
   // A paired Host has to hold the row before the conversation is shown: its
   // turns run there, and every Host-side write for it needs the row. Last,

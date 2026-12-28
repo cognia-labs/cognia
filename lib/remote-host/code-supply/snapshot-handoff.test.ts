@@ -10,6 +10,7 @@ jest.mock("@/lib/workspace/project-transfer", () => ({
   transferredEnvironments: () => environments(),
 }))
 
+import { HostConsentRequiredError } from "@/lib/tauri/admin-lease"
 import {
   ContinueOnHostError,
   SNAPSHOT_HANDOFF_LEASE_OPERATIONS,
@@ -32,7 +33,12 @@ const CODE_OPERATIONS = [
 ]
 
 function manifest(codeOperations = CODE_OPERATIONS): HostFeatureManifest {
-  const operations = [...codeOperations, "thread_handoff_accept", "thread_handoff_commit"]
+  const operations = [
+    ...codeOperations,
+    "thread_handoff_accept",
+    "thread_handoff_commit",
+    "project_environment_list",
+  ]
   return {
     schemaVersion: 2,
     features: {
@@ -41,6 +47,7 @@ function manifest(codeOperations = CODE_OPERATIONS): HostFeatureManifest {
         version: 1,
         operations: ["thread_handoff_accept", "thread_handoff_commit"],
       },
+      "project.environments": { version: 1, operations: ["project_environment_list"] },
     },
     operations: operations.map((name) => ({ name, healthy: true })),
   } as unknown as HostFeatureManifest
@@ -106,7 +113,17 @@ const checkout: CodeCheckout = {
   createdAt: 1,
 }
 
-function harness(options: { project?: Project; failWriteAt?: number; committedSha?: string } = {}) {
+function harness(
+  options: {
+    project?: Project
+    /** The Host's own workspace for the folder. */
+    found?: string
+    /** The owner has not approved the workspace yet. */
+    unapproved?: boolean
+    failWriteAt?: number
+    committedSha?: string
+  } = {}
+) {
   const calls: Array<{ name: string; args: Record<string, unknown> }> = []
   let written = 0
   const transport = {
@@ -115,6 +132,15 @@ function harness(options: { project?: Project; failWriteAt?: number; committedSh
       switch (name) {
         case "code_snapshot_limits_get":
           return { maxBytes: 1024, chunkBytes: 8 }
+        case "project_environment_list":
+          return {
+            project: options.found ? { id: options.found, name: "App" } : null,
+            defaultEnvironmentId: null,
+            environments: [],
+          }
+        case "host_admin_lease_issue":
+          if (options.unapproved) throw new Error("REMOTE_CONSENT_REQUIRED (code W0RK)")
+          return { token: "lease-workspace", operations: ["project_mutate"], expiresAt: 1 }
         case "project_mutate":
           return { id: "project-app", created: true }
         case "code_snapshot_upload_open":
@@ -218,7 +244,7 @@ describe("continueSessionOnAlwaysOnHost", () => {
     const result = await continueSessionOnAlwaysOnHost(
       session,
       host,
-      { onProgress: (step) => progress.push(step) },
+      { environment: { kind: "none" }, onProgress: (step) => progress.push(step) },
       deps
     )
 
@@ -230,8 +256,9 @@ describe("continueSessionOnAlwaysOnHost", () => {
     )
     expect(deps.createSnapshot).toHaveBeenCalledWith({ root: "/Users/me/app", maxBytes: 1024 })
     expect(calls.map((entry) => entry.name)).toEqual([
-      "code_snapshot_limits_get",
+      "project_environment_list",
       "project_mutate",
+      "code_snapshot_limits_get",
       "code_snapshot_upload_open",
       "code_snapshot_upload_write_chunk",
       "code_snapshot_upload_write_chunk",
@@ -239,7 +266,10 @@ describe("continueSessionOnAlwaysOnHost", () => {
       "code_snapshot_upload_commit",
       "code_snapshot_apply",
     ])
-    for (const entry of calls.slice(1)) expect(entry.args.adminLease).toBe("lease-1")
+    for (const entry of calls) {
+      if (/_(list|get)$/.test(entry.name)) continue
+      expect(entry.args.adminLease).toBe("lease-1")
+    }
     expect(calls.at(-1)?.args.input).toEqual({
       snapshotId: "host-snap",
       manifest: created.manifest,
@@ -253,6 +283,7 @@ describe("continueSessionOnAlwaysOnHost", () => {
       {
         codeCheckout: { checkoutId: checkout.checkoutId },
         sourceWorkingDir: "/Users/me/app",
+        workspace: { projectId: "project-app", environment: { kind: "none" } },
         adminLease: "lease-1",
       }
     )
@@ -261,7 +292,6 @@ describe("continueSessionOnAlwaysOnHost", () => {
     expect(progress.map((entry) => entry.step)).toEqual([
       "approving",
       "snapshot",
-      "workspace",
       "upload",
       "upload",
       "upload",
@@ -278,7 +308,7 @@ describe("continueSessionOnAlwaysOnHost", () => {
 
   it("sends a workspace without a repository as files", async () => {
     const { deps, calls } = harness({ project: project({ repository: undefined }) })
-    await continueSessionOnAlwaysOnHost(session, host, {}, deps)
+    await continueSessionOnAlwaysOnHost(session, host, { environment: undefined }, deps)
     expect(deps.createSnapshot).toHaveBeenCalledWith({
       root: "/Users/me/app",
       maxBytes: 1024,
@@ -289,24 +319,75 @@ describe("continueSessionOnAlwaysOnHost", () => {
     expect(copy).not.toHaveProperty("environments")
   })
 
-  it("takes along how the workspace's work runs", async () => {
-    const asHostProcess = {
-      id: "env-1",
-      name: "Tools",
-      runtime: { source: { kind: "auto" }, hostProcess: true, updatedAt: 1 },
-    }
-    const sent = { environments: [asHostProcess], defaultEnvironmentId: "env-1" }
-    environments.mockResolvedValueOnce(sent)
+  const definition = {
+    id: "env-1",
+    projectId: "project-app",
+    name: "Tools",
+    isEnabled: true,
+    setupScript: { default: "pnpm install" },
+    actions: [],
+    variables: { MODE: "dev" },
+    keyringReferences: [],
+  }
+  const withEnvironments = { environments: [definition], defaultEnvironmentId: "env-1" }
+
+  it("gives a Host that lacks the workspace its environments, approved on their own", async () => {
+    environments.mockResolvedValueOnce(withEnvironments)
     const { deps, calls } = harness()
-    await continueSessionOnAlwaysOnHost(session, host, {}, deps)
-    expect(calls.find((entry) => entry.name === "project_mutate")?.args.project).toMatchObject(sent)
+    await continueSessionOnAlwaysOnHost(session, host, { environment: undefined }, deps)
+    const sent = calls.find((entry) => entry.name === "project_mutate")!.args
+    expect(sent.project).toMatchObject(withEnvironments)
+    const { adminLease, ...change } = sent
+    expect(adminLease).toBe("lease-workspace")
+    // What the owner approves is exactly what is sent.
+    expect(calls.find((entry) => entry.name === "host_admin_lease_issue")!.args).toMatchObject({
+      operations: ["project_mutate"],
+      change,
+    })
+    expect(deps.startHandoff).toHaveBeenCalledWith(
+      session,
+      expect.anything(),
+      expect.objectContaining({ workspace: { projectId: "project-app" } })
+    )
+  })
+
+  it("joins the Host's own workspace for the same folder and changes nothing in it", async () => {
+    environments.mockClear()
+    const { deps, calls } = harness({ found: "their-app" })
+    await continueSessionOnAlwaysOnHost(session, host, { environment: undefined }, deps)
+    expect(calls.map((entry) => entry.name)).not.toContain("project_mutate")
+    expect(environments).not.toHaveBeenCalled()
+    expect(calls.at(-1)?.args.input).toMatchObject({ projectId: "their-app" })
+    expect(deps.startHandoff).toHaveBeenCalledWith(
+      session,
+      expect.anything(),
+      expect.objectContaining({ workspace: { projectId: "their-app" } })
+    )
+  })
+
+  it("asks for both approvals at once, before any code is packed, and the same way again", async () => {
+    environments.mockResolvedValue(withEnvironments)
+    const { deps, calls, close } = harness({ unapproved: true })
+    ;(deps.issueLease as jest.Mock).mockRejectedValue(new HostConsentRequiredError("wait", "L3AS"))
+    for (const _attempt of [1, 2]) {
+      await expect(
+        continueSessionOnAlwaysOnHost(session, host, { environment: undefined }, deps)
+      ).rejects.toBeInstanceOf(HostConsentRequiredError)
+    }
+    const asked = calls.filter((entry) => entry.name === "host_admin_lease_issue")
+    expect(asked).toHaveLength(2)
+    expect(asked[1]).toEqual(asked[0])
+    expect(calls.map((entry) => entry.name)).not.toContain("project_mutate")
+    expect(deps.createSnapshot).not.toHaveBeenCalled()
+    expect(close).toHaveBeenCalledTimes(2)
+    environments.mockResolvedValue(undefined)
   })
 
   it("cancels the upload, discards the snapshot and leaves the conversation when a chunk fails", async () => {
     const { deps, calls, close } = harness({ failWriteAt: 8 })
-    await expect(continueSessionOnAlwaysOnHost(session, host, {}, deps)).rejects.toThrow(
-      "connection dropped"
-    )
+    await expect(
+      continueSessionOnAlwaysOnHost(session, host, { environment: undefined }, deps)
+    ).rejects.toThrow("connection dropped")
     expect(calls.map((entry) => entry.name)).toContain("code_snapshot_upload_cancel")
     expect(calls.map((entry) => entry.name)).not.toContain("code_snapshot_apply")
     expect(deps.discardSnapshot).toHaveBeenCalled()
@@ -316,7 +397,9 @@ describe("continueSessionOnAlwaysOnHost", () => {
 
   it("refuses an upload the host committed as different bytes", async () => {
     const { deps } = harness({ committedSha: "f".repeat(64) })
-    await expect(continueSessionOnAlwaysOnHost(session, host, {}, deps)).rejects.toMatchObject({
+    await expect(
+      continueSessionOnAlwaysOnHost(session, host, { environment: undefined }, deps)
+    ).rejects.toMatchObject({
       code: "integrity-failed",
     })
     expect(deps.startHandoff).not.toHaveBeenCalled()
@@ -325,22 +408,24 @@ describe("continueSessionOnAlwaysOnHost", () => {
   it("needs a working directory, and refuses before touching the host otherwise", async () => {
     const { deps } = harness()
     ;(deps.workingDirectory as jest.Mock).mockResolvedValueOnce(undefined)
-    await expect(continueSessionOnAlwaysOnHost(session, host, {}, deps)).rejects.toBeInstanceOf(
-      ContinueOnHostError
-    )
+    await expect(
+      continueSessionOnAlwaysOnHost(session, host, { environment: undefined }, deps)
+    ).rejects.toBeInstanceOf(ContinueOnHostError)
     expect(deps.openTarget).not.toHaveBeenCalled()
 
     await expect(
-      continueSessionOnAlwaysOnHost({ ...session, archivedAt: 1 }, host, {}, deps)
+      continueSessionOnAlwaysOnHost(
+        { ...session, archivedAt: 1 },
+        host,
+        { environment: undefined },
+        deps
+      )
     ).rejects.toMatchObject({ code: "archived" })
   })
 })
 
 describe("continueOnHostFailure", () => {
   it("names each failure the person can act on", () => {
-    const consent = new Error("needs approval")
-    consent.name = "HostConsentRequiredError"
-    expect(continueOnHostFailure(consent)).toBe("consent")
     expect(continueOnHostFailure(new ContinueOnHostError("no-working-directory"))).toBe(
       "no-working-directory"
     )

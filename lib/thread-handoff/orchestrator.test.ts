@@ -540,6 +540,40 @@ describe("continuing with the code on an always-on host (ADR-0224 A11b)", () => 
     expect(calls).not.toContain("host_admin_lease_issue")
     expect(leases).toEqual(["lease-from-handover", "lease-from-handover"])
   })
+
+  it("names the Host's workspace and the environment settled with the person (ADR-0281)", async () => {
+    const local = { ...session, environment: { kind: "environment", environmentId: "local" } }
+    const target = { hostRef: "always-on", kind: "desktop" } as const
+    const settled = await buildThreadHandoffOffer(local as ChatSession, target, 1000, {
+      messages: [],
+      workspace: {
+        projectId: "workspace-on-host",
+        environment: { kind: "environment", environmentId: "hosted" },
+      },
+    })
+    expect(settled.ticket.project).toMatchObject({
+      sourceProjectId: "workspace-1",
+      workspaceRef: "workspace-on-host",
+      environment: { kind: "environment", environmentId: "hosted" },
+    })
+
+    const byDefault = await buildThreadHandoffOffer(local as ChatSession, target, 1000, {
+      messages: [],
+      workspace: { projectId: "workspace-on-host" },
+    })
+    expect(byDefault.ticket.project).not.toHaveProperty("environment")
+  })
+
+  it("carries this device's own choice to a phone that mirrors it", async () => {
+    const environment = { kind: "none" } as const
+    const frame = await buildThreadHandoffOffer(
+      { ...session, environment } as ChatSession,
+      { hostRef: "phone", kind: "mobile" },
+      1000,
+      { messages: [] }
+    )
+    expect(frame.ticket.project).toMatchObject({ workspaceRef: "workspace-1", environment })
+  })
 })
 
 describe("remote Host recovery failures", () => {
@@ -950,6 +984,44 @@ describe("remote Host recovery failures", () => {
       expect((await stored()).handoffLock).toMatchObject({
         ticketId: moved.ticketId,
         state: "committed",
+      })
+    })
+
+    it("keeps the checkout, workspace and environment of the first ticket", async () => {
+      const inWorkspace = { ...thread, projectId: "local-workspace" }
+      await getDb().sessions.put(inWorkspace)
+      const remote = remoteHost()
+      const answer = remote.call.getMockImplementation()!
+      remote.call.mockImplementation(async (name, args) =>
+        name === "thread_handoff_accept" ? lost() : answer(name, args)
+      )
+      const codeCheckout = { checkoutId: "0190e0e0-1111-7222-8333-444455556666" }
+      const workspace = {
+        projectId: "workspace-on-host",
+        environment: { kind: "environment", environmentId: "hosted" },
+      } as const
+      await expect(
+        startRemoteThreadHandoff(inWorkspace, cloud, 100, {
+          openTarget: remote.openTarget,
+          codeCheckout,
+          sourceWorkingDir: "/work/local",
+          workspace,
+        })
+      ).rejects.toThrow("link dropped")
+      remote.call.mockImplementation(answer)
+
+      const moved = await startRemoteThreadHandoff(await stored(), cloud, 100 + 31 * 60_000, {
+        openTarget: remote.openTarget,
+      })
+      const project = {
+        workspaceRef: workspace.projectId,
+        environment: workspace.environment,
+        codeCheckout,
+      }
+      expect(remote.held.ticket!.project).toMatchObject(project)
+      expect((await sourceTicket(moved.ticketId)).project).toMatchObject({
+        ...project,
+        sourceWorkingDir: "/work/local",
       })
     })
 

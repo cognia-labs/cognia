@@ -7,6 +7,7 @@ import { getItemMigration, latestItemMigration, putItemMigration } from "@/lib/d
 import { withNamedLock } from "@/lib/locks/named-lock"
 import { __resetManagementChannelsForTests } from "@/lib/remote-host/management-channel"
 import type { RemoteHostTarget } from "@/lib/remote-host/target-transport"
+import { HostConsentRequiredError } from "@/lib/tauri/admin-lease"
 import type { Transport } from "@/lib/tauri/transport-types"
 import type { ItemOwner } from "@cognia/plugin-contract/types/placement/item-owner"
 
@@ -24,6 +25,7 @@ import {
 } from "./service"
 
 const mockCreate = jest.fn()
+const mockPlace = jest.fn()
 const mockStatus = jest.fn()
 const mockSetOwner = jest.fn()
 const mockSetCompanionOwner = jest.fn()
@@ -33,6 +35,7 @@ const companionCalls: string[] = []
 jest.mock("./items", () => ({
   ...jest.requireActual("./items"),
   createOnHost: (...args: unknown[]) => mockCreate(...args),
+  placeWorkspacesFor: (...args: unknown[]) => mockPlace(...args),
   remoteStatus: (...args: unknown[]) => mockStatus(...args),
   setLocalOwner: (...args: unknown[]) => mockSetOwner(...args),
   armOnHost: (...args: unknown[]) => mockArm(...args),
@@ -121,6 +124,7 @@ beforeEach(async () => {
   owner = undefined
   for (const mock of [
     mockCreate,
+    mockPlace,
     mockStatus,
     mockSetOwner,
     mockSetCompanionOwner,
@@ -140,6 +144,28 @@ beforeEach(async () => {
 }, 15_000)
 
 describe("moveItems", () => {
+  it("moves nothing while the host's owner has not approved a workspace", async () => {
+    mockPlace.mockRejectedValueOnce(new HostConsentRequiredError("wait", "W0RK"))
+    const refs = [
+      { kind: "scheduled-task", id: "task-1" },
+      { kind: "scheduled-task", id: "task-2" },
+    ] as const
+    mockCheck.mockImplementation(async () => [
+      { ...ready("task-1"), item: refs[0] },
+      { ...ready("task-2"), item: refs[1], ready: false },
+    ])
+    await expect(moveItems(HOST, refs, { adminLease: "l" }, deps())).rejects.toMatchObject({
+      consentCode: "W0RK",
+    })
+    // Only what is about to move takes its workspace along.
+    expect(mockPlace).toHaveBeenCalledWith([expect.objectContaining({ id: "task-1" })], {
+      transport: expect.anything(),
+      adminLease: "l",
+    })
+    expect(mockCreate).not.toHaveBeenCalled()
+    expect(await getDb().itemMigrations.count()).toBe(0)
+  })
+
   it("creates, confirms, fences, then arms, recording each step", async () => {
     const order: string[] = []
     mockCreate.mockImplementation(async () => order.push("create"))

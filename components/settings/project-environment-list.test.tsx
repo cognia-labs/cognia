@@ -14,6 +14,7 @@ function env(overrides: Partial<ProjectEnvironment> = {}): ProjectEnvironment {
     actions: [],
     variables: {},
     keyringReferences: [],
+    revision: 1,
     createdAt: 1,
     updatedAt: 1,
     ...overrides,
@@ -27,8 +28,10 @@ function renderList(props: Partial<React.ComponentProps<typeof ProjectEnvironmen
   render(
     <ProjectEnvironmentList
       environments={[env()]}
+      lastRuns={new Map()}
       status="ready"
       selectedId={null}
+      defaultEnvironmentId={null}
       onSelect={onSelect}
       onCreate={onCreate}
       onRetry={onRetry}
@@ -60,18 +63,23 @@ describe("ProjectEnvironmentList", () => {
   /** What a Select trigger used to hide until each environment was opened. */
   it("says which is the default, which is off, and how setup last went", () => {
     renderList({
-      environments: [
-        env({
-          lastInitialization: {
+      environments: [env(), env({ id: "env-2", name: "Python", isEnabled: false })],
+      lastRuns: new Map([
+        [
+          "env-1",
+          {
+            id: "run-1",
+            environmentId: "env-1",
+            projectId: "project-1",
             status: "succeeded",
             scope: "local",
             executionRoot: "/repo",
+            hostKey: "local",
             startedAt: 1,
             completedAt: 2,
           },
-        }),
-        env({ id: "env-2", name: "Python", isEnabled: false }),
-      ],
+        ],
+      ]),
       defaultEnvironmentId: "env-1",
     })
     const node = screen.getByTestId("project-environment-row-env-1")

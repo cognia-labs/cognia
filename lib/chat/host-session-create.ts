@@ -94,7 +94,6 @@ function sessionExecutionSeed(
   const base: HostStateSessionBaseSeed | undefined =
     context.execution?.base ??
     (context.baseRef?.trim() ? { kind: "gitRef", gitRef: context.baseRef.trim() } : undefined)
-  const environmentId = context.environmentId?.trim() || context.execution?.environmentId?.trim()
   const rootId = context.rootId?.trim()
   const worktreeName =
     location === "managedWorktree" ? context.requestedWorktreeName?.trim() || undefined : undefined
@@ -103,7 +102,7 @@ function sessionExecutionSeed(
     location,
     ...(mode ? { mode } : {}),
     ...(rootId ? { rootId } : {}),
-    ...(environmentId ? { environmentId } : {}),
+    ...(context.environment ? { environment: context.environment } : {}),
     ...(worktreeName ? { worktreeName } : {}),
     ...(base ? { base } : {}),
   }

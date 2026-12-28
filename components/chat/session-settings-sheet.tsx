@@ -135,13 +135,13 @@ import { providerSettingsHref } from "@/lib/settings/deep-link"
 import { resolveEffectiveCwd } from "@/lib/workspace/effective-cwd"
 import { sshWorkspaceBindingOfContext } from "@/lib/terminal/ssh-workspace-binding"
 import { primaryRootOf } from "@/lib/workspace/roots"
+import { SessionEnvironmentChoice } from "./session-environment-choice"
 import { SessionExecutionWorkspace } from "./session-execution-workspace"
 import { SessionCommunicationSheet } from "./session-communication-sheet"
 import { SessionSettingsSection } from "./session-settings-section"
 import { SessionPowerPicker } from "@/components/power/session-power-picker"
 import { resolveDefaultPowerMode } from "@/lib/power/session-power-policy"
 import { ProjectEnvironmentManager } from "@/components/settings/project-environment-manager"
-import { createSessionExecutionContext } from "@/lib/task-workspace/session-execution-context"
 import { loggers } from "@cognia/logging"
 import { toast } from "sonner"
 import {
@@ -1134,52 +1134,28 @@ export function SessionSettingsSheet({
                 projectId={activeProject?.id}
                 projectRoot={activeProjectRoot?.path}
                 rootId={activeProjectRoot?.id}
-                environmentId={
-                  session.executionContext?.environmentId ?? activeProject?.defaultEnvironmentId
-                }
               />
-              {activeProject && activeProjectRoot && (
-                <ProjectEnvironmentManager
-                  projectId={activeProject.id}
-                  // `worktreePath` is a legacy mirror the bundle path no longer
-                  // writes, so reading it silently ran environment setup in the
-                  // source checkout for every managed session.
-                  executionRoot={executionRoot ?? activeProjectRoot.path}
-                  scope={
-                    session.executionContext?.location === "managedWorktree"
-                      ? "managedWorktree"
-                      : "local"
-                  }
-                  selectedEnvironmentId={
-                    session.executionContext?.environmentId ?? activeProject.defaultEnvironmentId
-                  }
-                  onSelectedEnvironmentChange={async (environmentId) => {
-                    const executionContext = session.executionContext
-                      ? {
-                          ...session.executionContext,
-                          environmentId,
-                          ...(session.executionContext.execution
-                            ? {
-                                execution: {
-                                  ...session.executionContext.execution,
-                                  environmentId,
-                                },
-                              }
-                            : {}),
-                        }
-                      : createSessionExecutionContext({
-                          sessionId: session.id,
-                          projectId: activeProject.id,
-                          projectRoot: activeProjectRoot.path,
-                          rootId: activeProjectRoot.id,
-                          environmentId,
-                          requestedLocation: "local",
-                          isGitRepository: false,
-                          now: Date.now(),
-                        })
-                    await updateSession(session.id, { executionContext })
-                  }}
-                />
+              {activeProject && activeProjectRoot && !sshBinding && (
+                <>
+                  <SessionEnvironmentChoice session={session} projectId={activeProject.id} />
+                  <ProjectEnvironmentManager
+                    projectId={activeProject.id}
+                    // `worktreePath` is a legacy mirror the bundle path no longer
+                    // writes, so reading it silently ran environment setup in the
+                    // source checkout for every managed session.
+                    executionRoot={executionRoot ?? activeProjectRoot.path}
+                    scope={
+                      session.executionContext?.location === "managedWorktree"
+                        ? "managedWorktree"
+                        : "local"
+                    }
+                    initialEnvironmentId={
+                      session.executionContext?.environment?.kind === "environment"
+                        ? session.executionContext.environment.environmentId
+                        : undefined
+                    }
+                  />
+                </>
               )}
               <div className="grid grid-cols-1 gap-3 @sm:grid-cols-2">
                 <div className="space-y-1.5">

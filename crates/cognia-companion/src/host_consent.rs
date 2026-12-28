@@ -28,6 +28,12 @@
 //! CLI as the sole approver. That is the intended shape, not a gap: the trust
 //! root for a headless host is whoever can reach its console.
 //!
+//! # A change
+//!
+//! An ask may be for one change instead of a period (ADR-0281). It then holds
+//! the arguments of the call, which the approver is shown, and the lease it
+//! buys is good for that call only (`admin_lease::issue_for_change`).
+//!
 //! # Codes
 //!
 //! Each request carries a short code so a human can approve it from a terminal
@@ -47,6 +53,7 @@ use std::collections::HashMap;
 use once_cell::sync::Lazy;
 use parking_lot::Mutex;
 use serde::Serialize;
+use serde_json::Value;
 use uuid::Uuid;
 
 /// How long an unanswered request stays answerable. Long enough to walk to
@@ -76,9 +83,24 @@ pub struct ConsentRequest {
     #[serde(rename = "accountId", skip_serializing_if = "Option::is_none")]
     pub tenant_id: Option<String>,
     pub operations: Vec<String>,
+    /// The arguments the one operation would be called with.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub change: Option<Value>,
     pub state: ConsentState,
     pub requested_at: u64,
     pub expires_at: u64,
+}
+
+impl ConsentRequest {
+    /// The payload for [`CONSENT_CHANNEL`]. That reaches every subscriber, and
+    /// only an approver may see what a change contains.
+    pub fn announcement(&self) -> Value {
+        serde_json::to_value(ConsentRequest {
+            change: None,
+            ..self.clone()
+        })
+        .unwrap_or(Value::Null)
+    }
 }
 
 static REQUESTS: Lazy<Mutex<HashMap<String, ConsentRequest>>> =
@@ -132,6 +154,27 @@ pub fn request(
     tenant_id: Option<&str>,
     operations: Vec<String>,
 ) -> ConsentRequest {
+    ask(device_id, tenant_id, operations, None)
+}
+
+/// Like [`request`], for calling `operation` once with the arguments in
+/// `change`. The device has one open change per operation: when the person
+/// edits it further and asks again, the approver sees only the last one.
+pub fn request_change(
+    device_id: &str,
+    tenant_id: Option<&str>,
+    operation: String,
+    change: Value,
+) -> ConsentRequest {
+    ask(device_id, tenant_id, vec![operation], Some(change))
+}
+
+fn ask(
+    device_id: &str,
+    tenant_id: Option<&str>,
+    operations: Vec<String>,
+    change: Option<Value>,
+) -> ConsentRequest {
     let now = now_ms();
     let mut map = REQUESTS.lock();
     sweep(&mut map, now);
@@ -140,8 +183,17 @@ pub fn request(
         entry.state == ConsentState::Pending
             && entry.device_id == device_id
             && same_operations(&entry.operations, &operations)
+            && entry.change == change
     }) {
         return existing.clone();
+    }
+    if change.is_some() {
+        map.retain(|_, entry| {
+            entry.state != ConsentState::Pending
+                || entry.device_id != device_id
+                || entry.change.is_none()
+                || !same_operations(&entry.operations, &operations)
+        });
     }
 
     let entry = ConsentRequest {
@@ -150,6 +202,7 @@ pub fn request(
         device_id: device_id.to_string(),
         tenant_id: tenant_id.map(str::to_string),
         operations,
+        change,
         state: ConsentState::Pending,
         requested_at: now,
         expires_at: now.saturating_add(REQUEST_TTL_MS),
@@ -228,6 +281,15 @@ pub fn resolve(
 /// The lease itself then supplies the window (`admin_lease`), so the approval
 /// has no reason to outlive the moment it is spent.
 pub fn take_approved(device_id: &str, operations: &[String]) -> bool {
+    take(device_id, operations, None)
+}
+
+/// Consume an approval for calling `operation` with exactly `change`.
+pub fn take_approved_change(device_id: &str, operation: &str, change: &Value) -> bool {
+    take(device_id, &[operation.to_string()], Some(change))
+}
+
+fn take(device_id: &str, operations: &[String], change: Option<&Value>) -> bool {
     let now = now_ms();
     let mut map = REQUESTS.lock();
     sweep(&mut map, now);
@@ -235,8 +297,9 @@ pub fn take_approved(device_id: &str, operations: &[String]) -> bool {
     let key = map.values().find_map(|entry| {
         (entry.state == ConsentState::Approved
             && entry.device_id == device_id
-            && same_operations(&entry.operations, operations))
-        .then(|| entry.id.clone())
+            && same_operations(&entry.operations, operations)
+            && entry.change.as_ref() == change)
+            .then(|| entry.id.clone())
     });
 
     match key {
@@ -285,7 +348,7 @@ pub fn host_consent_respond(
     use tauri::Emitter as _;
     // Same channel as the ask, so an approver surface on a paired device drops
     // the row it is still showing.
-    let _ = app.emit(CONSENT_CHANNEL, &answered);
+    let _ = app.emit(CONSENT_CHANNEL, answered.announcement());
     Ok(answered)
 }
 
@@ -304,6 +367,7 @@ mod tests {
             device_id: "device".into(),
             tenant_id: Some("tenant".into()),
             operations: vec!["read".into()],
+            change: None,
             state: super::ConsentState::Pending,
             requested_at: 1,
             expires_at: 2,
@@ -389,6 +453,53 @@ mod tests {
         let open = request("phone-1", None, ops());
         resolve(&open.id, true, Approver::Host).expect("resolve");
         assert!(!take_approved("phone-2", &ops()));
+    }
+
+    const SAVE: &str = "project_environment_save";
+
+    fn save(name: &str) -> Value {
+        serde_json::json!({ "environment": { "id": "env", "name": name } })
+    }
+
+    #[test]
+    fn an_approval_for_a_change_buys_that_change_only() {
+        let _guard = reset_requests();
+        let open = request_change("phone-1", None, SAVE.into(), save("a"));
+        resolve(&open.id, true, Approver::Host).expect("resolve");
+        assert!(!take_approved("phone-1", &[SAVE.to_string()]));
+        assert!(!take_approved_change("phone-1", SAVE, &save("b")));
+        assert!(take_approved_change("phone-1", SAVE, &save("a")));
+        assert!(!take_approved_change("phone-1", SAVE, &save("a")));
+    }
+
+    #[test]
+    fn a_later_change_replaces_the_one_still_waiting() {
+        let _guard = reset_requests();
+        let first = request_change("phone-1", None, SAVE.into(), save("a"));
+        let other_device = request_change("phone-2", None, SAVE.into(), save("a"));
+        let second = request_change("phone-1", None, SAVE.into(), save("b"));
+        assert_eq!(
+            request_change("phone-1", None, SAVE.into(), save("b")).id,
+            second.id
+        );
+        let mut open: Vec<_> = pending().into_iter().map(|entry| entry.id).collect();
+        let mut expected = vec![other_device.id, second.id];
+        open.sort();
+        expected.sort();
+        assert_eq!(open, expected);
+        assert!(resolve(&first.id, true, Approver::Host).is_err());
+    }
+
+    #[test]
+    fn only_the_list_for_approvers_shows_a_change() {
+        let _guard = reset_requests();
+        let open = request_change("phone-1", None, SAVE.into(), save("a"));
+        assert!(open.announcement().get("change").is_none());
+        assert_eq!(open.announcement()["id"], open.id.as_str());
+        assert_eq!(
+            serde_json::to_value(&pending()[0]).unwrap()["change"],
+            save("a")
+        );
     }
 
     #[test]

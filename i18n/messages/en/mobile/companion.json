@@ -343,6 +343,7 @@
       "plans": "Plans",
       "plugins": "Plugins",
       "projects": "Projects",
+      "projectEnvironments": "Workspace environments",
       "sessions": "Conversations",
       "sessionState": "Conversation state",
       "sessionFolders": "Conversation folders",

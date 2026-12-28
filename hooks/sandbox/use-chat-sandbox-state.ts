@@ -4,6 +4,7 @@ import { useLiveQuery } from "dexie-react-hooks"
 import type { Character, ChatSession } from "@cognia/agent-config-types"
 
 import { useRuntimeSnapshot } from "@/hooks/use-runtime-snapshot"
+import { useProjectEnvironments } from "@/hooks/workspace/use-project-environments"
 import { runsOnAlwaysOnHost } from "@/lib/chat/session-host-binding"
 import {
   hostChatWork,
@@ -39,12 +40,15 @@ export function useChatSandboxState(
   const projectId = session
     ? session.executionContext?.projectId || session.projectId
     : (activeProjectId ?? undefined)
-  const defaultEnvironmentId = useProjectStore(
-    (store) => store.projects.find((project) => project.id === projectId)?.defaultEnvironmentId
+  const { environments, defaultEnvironmentId } = useProjectEnvironments(
+    onHost ? projectId : undefined
   )
   const work = useLiveQuery(
-    () => (onHost ? hostChatWork(session ?? { projectId }, defaultEnvironmentId) : undefined),
-    [onHost, session?.id, session?.executionContext, projectId, defaultEnvironmentId]
+    () =>
+      onHost
+        ? hostChatWork(session ?? { projectId }, { environments, defaultEnvironmentId })
+        : undefined,
+    [onHost, session?.id, session?.executionContext, projectId, environments, defaultEnvironmentId]
   )
   // Until the project's setting is read, the Host's rule without one.
   const hostWork = onHost ? (work ?? "container") : undefined

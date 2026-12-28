@@ -31,13 +31,14 @@ export async function handoffSessionToManaged(input: {
   projectId: string
   projectRoot: string
   rootId?: string
-  environmentId?: string
   isGitRepository: boolean
   baseRef?: string
   now?: number
 }): Promise<SessionExecutionContext> {
+  const environment = (await getSession(input.sessionId))?.executionContext?.environment
   const context = createSessionExecutionContext({
     ...input,
+    ...(environment ? { environment } : {}),
     requestedLocation: "managedWorktree",
     now: input.now ?? Date.now(),
   })

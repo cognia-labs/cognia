@@ -14,6 +14,7 @@ describe("Codex-inspired workflow contracts", () => {
       actions: [],
       variables: { NODE_ENV: "development" },
       keyringReferences: [{ variable: "API_TOKEN", keyringRef: "credential-1" }],
+      revision: 1,
       createdAt: 1,
       updatedAt: 1,
     } satisfies ProjectEnvironment

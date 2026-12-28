@@ -81,6 +81,7 @@
       "egressDomainInvalid": "允许访问的网络域名中有一项格式无效。",
       "egressDomainLimit": "单个项目允许访问的网络域名过多。",
       "egressPresetUnknown": "该部署未定义所选的网络预设之一。",
+      "environmentUnavailable": "环境“{environment}”已停用或已删除。请为此对话另选一个环境。",
       "gpuNotSupported": "尚不支持 GPU 沙箱。",
       "imageDigestNotPinned": "所选镜像未固定到摘要，实际运行的内容无法确定。",
       "localContainerUnavailable": "该设备暂时无法运行本地容器。",
@@ -353,7 +354,8 @@
       "providerStatus": "{label}：运行中 {instances} 个，会话 {sessions} 个",
       "providerStatusUnreachable": "{label}：无法连接（{code}）"
     },
-    "hostProcessConflict": "主机进程不带隔离，而该项目要求隔离。请先关闭此项，或把隔离级别改回部署默认并取消沙箱要求，然后再保存。"
+    "hostProcessConflict": "主机进程不带隔离，而该项目要求隔离。请先关闭此项，或把隔离级别改回部署默认并取消沙箱要求，然后再保存。",
+    "changedMeanwhile": "此环境刚被修改过。当前选择已改为基于已保存的版本，再次保存即可应用。"
   },
   "save": "保存环境",
   "saved": "环境已保存。",
@@ -540,7 +542,7 @@
   "unsavedBadge": "未保存",
   "defaultBadge": "默认",
   "disabledBadge": "已停用",
-  "enabledHint": "关闭后，初始化和动作都会被跳过并直接报告成功。",
+  "enabledHint": "关闭后任何对话都不能在其中工作：正在使用它的对话或任务会停下，并要求另选一个。",
   "defaultHint": "此工作区的对话默认使用它，除非另行选择。",
   "osOverridesCount": "{count, plural, =0 {未设置} other {已设置 # 个}}",
   "osOverridesHint": "在对应的操作系统上，这里的脚本会替代上方脚本运行。",
@@ -570,7 +572,7 @@
   "keepEditing": "继续编辑",
   "discardConfirm": "放弃",
   "deleteTitle": "删除“{name}”？",
-  "deleteBody": "它的初始化脚本、动作、变量和钥匙串引用会从此设备上移除，钥匙串中的条目本身不受影响。此操作无法撤销。",
+  "deleteBody": "它的初始化脚本、动作、变量和钥匙串引用会被移除，钥匙串中的条目本身不受影响。此操作无法撤销。",
   "deleteCancel": "取消",
   "deleteFailed": "无法删除环境：{message}",
   "editorEmptyBody": "从列表中选择一个环境，或新建一个。",
@@ -611,5 +613,29 @@
   },
   "stopUnconfirmed": "主机尚未确认停止，脚本可能仍在主机上运行。",
   "successRepository": "仓库中已批准的初始化已完成。",
-  "failureRepository": "仓库中已批准的初始化失败：{message}"
+  "failureRepository": "仓库中已批准的初始化失败：{message}",
+  "fieldEmpty": "未设置",
+  "policy": "要求",
+  "conflict": {
+    "title": "此环境刚被其他人保存过",
+    "body": "你的修改仍在。下列部分与现在保存的内容不同，可在需要的地方采用已保存的值，然后再次保存。",
+    "deletedTitle": "此环境刚被其他人删除",
+    "deletedBody": "你的修改仍在。保存会重新创建它，也可以放弃这些修改。",
+    "takeSaved": "采用已保存的值",
+    "takeSavedOf": "“{field}”采用已保存的值"
+  },
+  "nextDefault": {
+    "title": "接下来以哪个环境为默认？",
+    "body": "“{name}”是此工作区的默认环境。跟随默认的对话会从下一轮开始使用你在这里选择的环境。",
+    "label": "新的默认环境",
+    "none": "不设默认：不使用环境",
+    "confirm": "继续",
+    "cancel": "取消"
+  },
+  "sessionChoice": {
+    "label": "此对话使用的环境",
+    "hint": "从下一轮开始生效，进行中的这一轮仍使用开始时的环境。",
+    "unavailable": "主机上已没有此环境，或它已停用。请另选一个。",
+    "failed": "选择没有保存：{message}"
+  }
 }

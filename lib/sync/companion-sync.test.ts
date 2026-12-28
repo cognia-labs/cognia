@@ -193,7 +193,10 @@ describe("a client away longer than the Host keeps its deletions (S08)", () => {
       const host = hostAnswering([[row("kept")], [row("second")]])
       expect(await pull(host)).toMatchObject([{ ok: true }])
       expect((host.call as jest.Mock).mock.calls[0][1]).toMatchObject({ since: 0 })
-      expect(await ids()).toEqual(["edited", "kept", "local", "second"])
+      // An environment lives on the Host only, so one this device made before
+      // that was so goes with the first full answer (ADR-0281).
+      const own = table === "projectEnvironments" ? [] : ["local"]
+      expect(await ids()).toEqual(["edited", "kept", ...own, "second"])
       expect(getSyncStateFor(table)).toMatchObject({ cursor: "page-2" })
     }
   )

@@ -32,7 +32,6 @@
     "codeProgress": {
       "approving": "正在等待 {host} 上的批准…",
       "snapshot": "正在打包工作副本…",
-      "workspace": "正在发送工作区…",
       "upload": "正在上传 {sent} / {total}…",
       "apply": "{host} 正在检出代码…",
       "conversation": "正在移交对话…"
@@ -40,7 +39,6 @@
     "codeCompleted": "已带着代码在 {host} 上继续。",
     "codeCompletedBranch": "已带着代码在 {host} 上继续，分支为 {branch}。",
     "codeFailure": {
-      "consent": "请在 {host} 上批准请求后重试。",
       "too-large": "工作副本超过了 {host} 接受的大小。请先提交并推送，或调高该 host 的上限。",
       "no-remote": "{host} 没有可以起步的仓库。请为此工作区记录一个 https 远程地址，或先推送。",
       "base-unavailable": "{host} 无法获取这份副本所基于的提交。请先推送后重试。",
@@ -58,7 +56,19 @@
     "alreadyMoved": "对方设备已经接手此对话。",
     "preflightBlocked": "对方设备目前无法接手此对话。源端没有冻结。",
     "completedLate": "对方设备在投递期限之后才应答，接力已完成。",
-    "otherDevice": "对方设备"
+    "otherDevice": "对方设备",
+    "hostOutdated": "请先更新 {host}，再在那里继续对话。",
+    "environment": {
+      "title": "在 {host} 上使用哪个环境？",
+      "problem": {
+        "missing": "{host} 上没有此对话正在使用的环境“{name}”。",
+        "disabled": "此对话正在使用的环境“{name}”在 {host} 上已停用。",
+        "gone": "此对话使用的环境在本机已被删除或停用。"
+      },
+      "copy": "把“{name}”复制到 {host}",
+      "copyHint": "需要该主机的所有者批准。密钥的值留在本机，要在那边另行设置。",
+      "none": "不使用环境"
+    }
   },
   "inbound": {
     "accept": "在此设备继续",

@@ -706,7 +706,7 @@ describe("admitPairedChatTurn", () => {
       location: "local",
       projectId: "project-1",
       projectRoot: "/repo",
-      environmentId: "env-host",
+      environment: { kind: "environment", environmentId: "env-host" },
     }
     const asking = (overrides: Record<string, unknown> = {}) =>
       request({ options: { cwd: "/host/run", hostEnvironmentSetup: true }, ...overrides })

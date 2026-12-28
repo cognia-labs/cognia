@@ -253,7 +253,10 @@ describe("reconcileTransferWithReview (ADR-0258)", () => {
           pluginId: "other-version",
           message: "plugin_not_applied: the host installed v2.0.1, not the reviewed v2.0.0",
         },
-        { pluginId: "unreported", message: "plugin_not_applied: the host did not report this plugin" },
+        {
+          pluginId: "unreported",
+          message: "plugin_not_applied: the host did not report this plugin",
+        },
       ],
     })
   })

@@ -6,7 +6,7 @@
  */
 import { personChatCapability } from "@/lib/headless/person-chat"
 import { archiveSessionScratchWorkspace } from "@/lib/task-workspace/managed-workspace"
-import { isHeadlessHost } from "@/lib/platform/detect"
+import { contextEnvironment } from "@/lib/db/project-environments"
 import {
   beginPairedTurnAdmission,
   TURN_STOPPED,
@@ -809,11 +809,10 @@ export function createAgentRpcHostStateDispatcher(
                     await import("@/lib/companion/desktop-write-source")
                   ).projectBrainRuntimeEnvelope(envelope))
               // The conversation's environment is set up first, as for a chat
-              // typed on this Host. An always-on Host has no setups (ADR-0224).
+              // typed on this Host.
               const needsSetup =
-                Boolean(session.executionContext?.environmentId) &&
                 options!.toolSurface !== "none" &&
-                !isHeadlessHost()
+                (await contextEnvironment(session.executionContext)).kind !== "none"
               const setUp = async () => {
                 const setup = await (
                   dependencies.setUpEnvironment ??
@@ -4101,9 +4100,10 @@ function mutationForAction(
     // A workspace move lands on the `sessions` row too (`projectId`,
     // `executionContext`, `folderId`); the channel carries none of them. So
     // does a model pick (`model`, `providerOverride`), and an engine or mode
-    // pick (`runtimeRef`, `composition`).
+    // pick (`runtimeRef`, `composition`), and an environment (`executionContext`).
     case "session.workspace":
     case "session.model":
+    case "session.environment":
     case "session.runtime":
       return {}
     // Folder and workspace intents address the session index, which returns

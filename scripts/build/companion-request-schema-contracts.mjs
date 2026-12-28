@@ -1,5 +1,7 @@
 import { z } from "zod"
 
+import { ENVIRONMENT_REQUESTS } from "../../lib/project-environment/environment-request.ts"
+
 const stringArray = z.array(z.string())
 const emptyRequest = z.object({})
 const browserSession = z.object({ browserSessionId: z.string().min(1) })
@@ -1299,6 +1301,46 @@ const schemas = {
     targetId: z.string().min(1),
     bindingId: z.string().min(1),
     ...remoteDesktopAdminLease,
+  }),
+  // ADR-0281 — the Host owns a workspace's environments.
+  project_environment_list: ENVIRONMENT_REQUESTS.list,
+  project_environment_save: ENVIRONMENT_REQUESTS.save,
+  project_environment_delete: ENVIRONMENT_REQUESTS.delete,
+  // A copy of another device's workspace for the always-on work bound to it
+  // (ADR-0224 A11): its name, folders and repository, so the host can clone
+  // what it lacks. The host validates it again and refuses the Default
+  // workspace (`lib/workspace/project-transfer.ts`).
+  project_mutate: z.strictObject({
+    operation: z.enum(["upsert"]),
+    operationId: z.string().min(1).max(256),
+    project: z.strictObject({
+      id: z.string().min(1).max(256),
+      name: z.string().min(1).max(200),
+      description: z.string().max(4000).optional(),
+      roots: z
+        .array(
+          z.strictObject({
+            path: z.string().min(1).max(4096),
+            label: z.string().max(200).optional(),
+            isPrimary: z.boolean().optional(),
+          })
+        )
+        .max(32),
+      repository: z
+        .strictObject({ remoteUrl: z.string().min(1).max(4096), capturedAt: z.number() })
+        .optional(),
+      environments: ENVIRONMENT_REQUESTS.definitions
+        .describe(
+          "The environments the workspace takes along (ADR-0281). They count when this creates the workspace; one that exists keeps its own."
+        )
+        .optional(),
+      defaultEnvironmentId: z
+        .string()
+        .min(1)
+        .max(256)
+        .describe("The default, out of environments.")
+        .optional(),
+    }),
   }),
   scheduled_task_emit_event: z.object({
     eventType: z.string().min(1),

@@ -27,6 +27,7 @@
 
 import { describeExternalAgentFailure } from "@/lib/ai/agent/external/agent-failure"
 import { getExternalAgentExecutionBlockReason } from "@/lib/ai/agent/external/config/config-normalizer"
+import { environmentChoiceKey } from "@/lib/project-environment/environment-choice"
 import type { RunEnvironmentRequest } from "@/lib/sandbox/run-environment"
 import { useExternalAgentStore } from "@/stores/agent/external-agent-store"
 
@@ -161,7 +162,7 @@ export function ensureExternalAgentReady(
   // in-flight answer would let a click's "connected" stand in for a run whose
   // environment was never resolved.
   const scope = options?.environment
-    ? `env:${options.environment.projectId}:${options.environment.environmentId ?? ""}:${options.environment.executionRoot ?? ""}`
+    ? `env:${options.environment.projectId}:${environmentChoiceKey(options.environment.environment)}:${options.environment.executionRoot ?? ""}`
     : "bare"
   const key = `${agentId}:${options?.deferConnect === true ? "register" : "connect"}:${scope}`
   const existing = inFlight.get(key)

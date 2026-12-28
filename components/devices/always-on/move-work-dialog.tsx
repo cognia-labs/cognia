@@ -49,6 +49,7 @@ import {
   type MigrationOutcome,
   type MigrationPreflight,
 } from "@/lib/remote-host/migration/types"
+import { HostConsentRequiredError } from "@/lib/tauri/admin-lease"
 import { isTauri } from "@/lib/tauri"
 
 import { useMigrationText } from "./migration-text"
@@ -89,6 +90,11 @@ type Phase =
   | { kind: "failed"; error: string }
 
 type PendingAction = "transfer" | "move"
+/**
+ * An action that waits for the host's owner: for the batch's lease, or, with
+ * `workspace`, for a workspace that takes its environments along.
+ */
+type Pending = { action: PendingAction; workspace?: { code: string | null } }
 
 const keyOf = (ref: MigrationItemRef) => `${ref.kind}:${ref.id}`
 
@@ -117,7 +123,7 @@ export function MoveWorkDialog({
   const [phase, setPhase] = useState<Phase>({ kind: "checking" })
   const [preflights, setPreflights] = useState<MigrationPreflight[]>([])
   const [selected, setSelected] = useState<Set<string>>(new Set())
-  const [pending, setPending] = useState<PendingAction | null>(null)
+  const [pending, setPending] = useState<Pending | null>(null)
   const [pluginResult, setPluginResult] = useState<TransferInstallResult | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
 
@@ -193,7 +199,7 @@ export function MoveWorkDialog({
       return
     }
     if (!token) {
-      setPending(action)
+      setPending({ action })
       return
     }
     setPending(null)
@@ -234,7 +240,10 @@ export function MoveWorkDialog({
         })
         setPhase({ kind: "done", outcomes })
       } catch (error) {
-        setPhase({ kind: "failed", error: message(error) })
+        if (error instanceof HostConsentRequiredError) {
+          setPhase({ kind: "review" })
+          setPending({ action: "move", workspace: { code: error.consentCode } })
+        } else setPhase({ kind: "failed", error: message(error) })
       } finally {
         onChanged()
       }
@@ -264,6 +273,7 @@ export function MoveWorkDialog({
       return next
     })
 
+  const consentCode = (pending?.workspace ?? lease.awaitingConsent)?.code
   const busy = phase.kind === "checking" || phase.kind === "transferring" || phase.kind === "moving"
 
   return (
@@ -300,19 +310,21 @@ export function MoveWorkDialog({
             <AlertTitle>{t("consent.title", { host: hostLabel })}</AlertTitle>
             <AlertDescription className="space-y-2">
               <p>
-                {lease.awaitingConsent?.code
+                {consentCode
                   ? t("consent.body", { host: hostLabel })
                   : t("consent.bodyNoCode", { host: hostLabel })}
               </p>
-              {lease.awaitingConsent?.code ? (
+              {consentCode ? (
                 <code className="block w-fit rounded bg-muted px-2 py-1 font-mono text-base tracking-widest">
-                  {lease.awaitingConsent.code}
+                  {consentCode}
                 </code>
               ) : null}
               <Button
                 size="sm"
                 disabled={lease.requesting}
-                onClick={() => void (pending === "transfer" ? sendPlugins() : moveSelected())}
+                onClick={() =>
+                  void (pending.action === "transfer" ? sendPlugins() : moveSelected())
+                }
                 data-testid="move-consent-continue"
               >
                 {t("consent.continue")}

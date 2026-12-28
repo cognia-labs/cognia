@@ -1,55 +1,43 @@
-import { assertBootstrapEnvironment } from "@/lib/project-environment/bootstrap-agent"
+import {
+  assertBootstrapEnvironment,
+  BootstrapAgentValidationError,
+} from "@/lib/project-environment/bootstrap-agent"
 import {
   assertRuntimeSelection,
   hostProcessConflictsWithIsolation,
 } from "@/lib/project-environment/runtime-selection"
 import { assertSetupReuse, canonicalJson } from "@/lib/project-environment/setup-reuse"
+import {
+  chooseEnvironment,
+  environmentWorkspaceOf,
+  type ChosenEnvironment,
+  type WorkspaceEnvironments,
+} from "@/lib/project-environment/environment-choice"
+import {
+  ENVIRONMENT_FIELDS,
+  environmentDifferences,
+} from "@/lib/project-environment/environment-differences"
+import type { SessionExecutionContext } from "@cognia/plugin-contract/types/execution-context"
 import type {
+  EnvironmentChoice,
   ProjectEnvironment,
   ProjectEnvironmentPolicy,
+  ProjectEnvironmentRun,
   ProjectEnvironmentVersion,
-  ProjectRuntimeSelection,
 } from "@cognia/plugin-contract/types/project-environment"
+import Dexie from "dexie"
 import { getDb } from "./schema"
+import { nextSyncStampInDb, recordTombstones } from "./tombstones"
 
-/**
- * Fill in the collections a stored row can be missing.
- *
- * Rows are read straight off Dexie with no schema validation, and the type
- * itself records that legacy definitions omit fields ("Legacy desktop
- * definitions omit this field" on `policy`). Every reader then indexed into
- * `variables` / `keyringReferences` / `actions` as if they were always there —
- * `Object.keys(undefined)` and `undefined.map` both throw, and in the settings
- * panel that threw during render and blanked the whole page.
- *
- * Hydrating on the way out means one fix covers the panel, the executor, the
- * resolver, and `assertEnvironmentBoundary` on the next save.
- */
-export function hydrateProjectEnvironment(environment: ProjectEnvironment): ProjectEnvironment {
-  return {
-    ...withoutRetiredRuntimeFields(environment),
-    setupScript: environment.setupScript ?? { default: "" },
-    actions: environment.actions ?? [],
-    variables: environment.variables ?? {},
-    keyringReferences: environment.keyringReferences ?? [],
+/** A write that cannot be done as asked, whoever asked: the message says why. */
+export class EnvironmentInputError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = "EnvironmentInputError"
   }
 }
 
-/**
- * `browserSidecar` was a runtime toggle no driver ever honoured, and it is gone
- * from the selection and the spec. A row saved while it existed still carries
- * the key (`true`, or `undefined` once switched off), and the strict selection
- * check would refuse that row's next save or rollback, so reads drop it.
- */
-function withoutRetiredRuntimeFields<T extends { runtime?: ProjectRuntimeSelection }>(row: T): T {
-  if (!row.runtime || !Object.hasOwn(row.runtime, "browserSidecar")) return row
-  const { browserSidecar: _retired, ...runtime } = row.runtime as ProjectRuntimeSelection & {
-    browserSidecar?: unknown
-  }
-  return { ...row, runtime }
-}
-
-function assertEnvironmentBoundary(environment: ProjectEnvironment): void {
+function assertEnvironmentBoundary(environment: ProjectEnvironmentDefinition): void {
   if (!environment.id || !environment.projectId || !environment.name.trim()) {
     throw new Error("Project environment requires id, projectId, and name")
   }
@@ -76,96 +64,338 @@ function assertEnvironmentBoundary(environment: ProjectEnvironment): void {
   if (environment.setupReuse !== undefined) assertSetupReuse(environment.setupReuse)
 }
 
-export async function putProjectEnvironment(environment: ProjectEnvironment): Promise<void> {
-  assertEnvironmentBoundary(environment)
-  // Only the definition being saved, not the version snapshots runs take: a
-  // desktop ignores `hostProcess` and may still run a row stored before this.
-  if (hostProcessConflictsWithIsolation(environment)) {
-    throw new Error(
-      "Project environment cannot require isolation and run as host processes on an always-on host"
-    )
+/** What a person edits: everything but the fields a save stamps. */
+export type ProjectEnvironmentDefinition = Omit<
+  ProjectEnvironment,
+  "revision" | "createdAt" | "updatedAt"
+>
+
+/** The definition a stored row holds, without what a save or a sync adds to it. */
+export function environmentDefinition(row: ProjectEnvironment): ProjectEnvironmentDefinition {
+  const definition = { id: row.id, projectId: row.projectId } as ProjectEnvironmentDefinition
+  for (const field of ENVIRONMENT_FIELDS) {
+    if (row[field] !== undefined) Object.assign(definition, { [field]: row[field] })
   }
-  await getDb().projectEnvironments.put(environment)
-}
-
-export async function getProjectEnvironment(id: string): Promise<ProjectEnvironment | undefined> {
-  const row = await getDb().projectEnvironments.get(id)
-  return row ? hydrateProjectEnvironment(row) : undefined
-}
-
-export async function listProjectEnvironments(projectId: string): Promise<ProjectEnvironment[]> {
-  const rows = await getDb().projectEnvironments.where("projectId").equals(projectId).toArray()
-  return rows
-    .map(hydrateProjectEnvironment)
-    .sort((a, b) => b.updatedAt - a.updatedAt || a.name.localeCompare(b.name))
+  return definition
 }
 
 /**
- * The environment a run uses, out of its project's `environments`: the one it
- * names, else the project's default, else the first enabled one.
- *
- * A named environment that is gone or disabled is not replaced by another one,
- * and neither is a disabled default. Another environment can ask for the
- * opposite, such as running as host processes instead of in a container.
+ * What a device that is not the owner's learns of an environment: that it is
+ * there and what it asks of the Host, never its scripts, values and secret names.
  */
-export function pickProjectEnvironment(
-  environments: readonly ProjectEnvironment[],
-  choice: { named: string | undefined; defaultId: string | undefined }
-): ProjectEnvironment | undefined {
-  const byId = (id: string | undefined) => environments.find((environment) => environment.id === id)
-  const chosen =
-    choice.named !== undefined
-      ? byId(choice.named)
-      : (byId(choice.defaultId) ?? environments.find((environment) => environment.isEnabled))
-  return chosen?.isEnabled ? chosen : undefined
+export function environmentOutline(row: ProjectEnvironment): ProjectEnvironment {
+  const { id, projectId, revision, name, isEnabled, runtime, createdAt, updatedAt } = row
+  return {
+    id,
+    projectId,
+    revision,
+    name,
+    isEnabled,
+    setupScript: { default: "" },
+    actions: [],
+    variables: {},
+    keyringReferences: [],
+    ...(runtime ? { runtime } : {}),
+    createdAt,
+    updatedAt,
+  }
 }
 
-export async function deleteProjectEnvironment(id: string): Promise<void> {
-  await getDb().projectEnvironments.delete(id)
+interface EnvironmentWrite {
+  /** The revision the edit started from; `null` for a new environment. */
+  baseRevision: number | null
+  /**
+   * The written environment's own id makes it the project's default. Another
+   * id, or `null` for none, says what follows it as the default, and means
+   * nothing when it is not the default. Absent leaves the default alone, which
+   * is refused when the write takes the current one away.
+   */
+  defaultEnvironmentId?: string | null
 }
 
-export async function updateProjectEnvironmentInitialization(
-  id: string,
-  lastInitialization: ProjectEnvironment["lastInitialization"],
-  updatedAt: number
-): Promise<boolean> {
-  const db = getDb()
-  return db.transaction("rw", db.projectEnvironments, async () => {
-    const environment = await db.projectEnvironments.get(id)
-    if (!environment) return false
-    const previous = environment.initializationHistory ?? []
-    let initializationHistory = previous
-    if (lastInitialization) {
-      const cloned = structuredClone(lastInitialization)
-      let matchIndex = -1
-      if (cloned.attemptId && cloned.status !== "running") {
-        for (let index = previous.length - 1; index >= 0; index -= 1) {
-          const entry = previous[index]
-          if (entry?.attemptId === cloned.attemptId && entry.status === "running") {
-            matchIndex = index
-            break
-          }
-        }
-      }
-      initializationHistory =
-        matchIndex >= 0
-          ? [...previous.slice(0, matchIndex), cloned, ...previous.slice(matchIndex + 1)].slice(
-              -100
-            )
-          : [...previous, cloned].slice(-100)
+export interface SaveProjectEnvironmentInput extends EnvironmentWrite {
+  environment: ProjectEnvironmentDefinition
+}
+
+export interface DeleteProjectEnvironmentInput extends EnvironmentWrite {
+  projectId: string
+  environmentId: string
+}
+
+export type EnvironmentWriteResult =
+  | {
+      ok: true
+      /** As stored; `null` after a delete. */
+      environment: ProjectEnvironment | null
+      defaultEnvironmentId: string | null
     }
-    return (
-      (await db.projectEnvironments.update(id, {
-        lastInitialization,
-        initializationHistory,
-        updatedAt,
-      })) > 0
+  /** Somebody saved in between. `current` is what is stored now, `null` when it was deleted. */
+  | { ok: false; reason: "stale"; current: ProjectEnvironment | null }
+  /** The write disables or deletes the default without naming the next one. */
+  | { ok: false; reason: "default_required" }
+
+/** Refuse a definition that cannot be saved, with an {@link EnvironmentInputError}. */
+export function assertEnvironmentDefinition(definition: ProjectEnvironmentDefinition): void {
+  try {
+    assertEnvironmentBoundary(definition)
+  } catch (cause) {
+    // The editor words a bootstrap problem itself, by its code.
+    if (cause instanceof BootstrapAgentValidationError) throw cause
+    throw new EnvironmentInputError(cause instanceof Error ? cause.message : String(cause))
+  }
+  // Only the definition being saved, not the version snapshots runs take: a
+  // desktop ignores `hostProcess` and may still run a row stored before this.
+  if (hostProcessConflictsWithIsolation(definition)) {
+    throw new EnvironmentInputError(
+      "Project environment cannot require isolation and run as host processes on an always-on host"
+    )
+  }
+}
+
+/**
+ * Save one environment, and with it the project's default, or change nothing.
+ * The first environment of a project becomes its default. A definition that is
+ * already stored as it is keeps its revision: saving it again, or resending a
+ * save whose answer was lost, makes nobody else's edit stale.
+ */
+export async function saveProjectEnvironment(
+  input: SaveProjectEnvironmentInput
+): Promise<EnvironmentWriteResult> {
+  const { environment: definition } = input
+  assertEnvironmentDefinition(definition)
+  return writeEnvironment(definition.projectId, definition.id, input, definition)
+}
+
+/**
+ * Store the environments a workspace arrives with, all of them or none. For a
+ * workspace this Host is about to create; one that exists keeps its own.
+ */
+export async function insertProjectEnvironments(
+  projectId: string,
+  definitions: readonly ProjectEnvironmentDefinition[]
+): Promise<void> {
+  definitions.forEach(assertEnvironmentDefinition)
+  const db = getDb()
+  await db.transaction("rw", db.projectEnvironments, db.syncTombstones, async () => {
+    const taken = await db.projectEnvironments.bulkGet(definitions.map(({ id }) => id))
+    const foreign = taken.find((row) => row !== undefined && row.projectId !== projectId)
+    if (foreign) {
+      throw new EnvironmentInputError(`Environment ${foreign.id} belongs to another project`)
+    }
+    const now = await nextSyncStampInDb(db, "projectEnvironments")
+    await db.projectEnvironments.bulkPut(
+      definitions.map((definition) => ({
+        ...structuredClone(definition),
+        revision: 1,
+        createdAt: now,
+        updatedAt: now,
+      }))
     )
   })
 }
 
+/** Delete one environment and its recorded setups, or change nothing. */
+export async function deleteProjectEnvironment(
+  input: DeleteProjectEnvironmentInput
+): Promise<EnvironmentWriteResult> {
+  return writeEnvironment(input.projectId, input.environmentId, input, null)
+}
+
+async function writeEnvironment(
+  projectId: string,
+  environmentId: string,
+  write: EnvironmentWrite,
+  definition: ProjectEnvironmentDefinition | null
+): Promise<EnvironmentWriteResult> {
+  const db = getDb()
+  return db.transaction(
+    "rw",
+    db.projects,
+    db.projectEnvironments,
+    db.projectEnvironmentRuns,
+    db.syncTombstones,
+    async () => {
+      const project = await db.projects.get(projectId)
+      if (!project) throw new EnvironmentInputError(`Unknown project: ${projectId}`)
+      const siblings = await db.projectEnvironments.where("projectId").equals(projectId).toArray()
+      const current = await db.projectEnvironments.get(environmentId)
+      if (current && current.projectId !== projectId) {
+        throw new EnvironmentInputError(`Environment ${environmentId} belongs to another project`)
+      }
+      const unchanged = definition
+        ? current !== undefined && environmentDifferences(current, definition).length === 0
+        : current === undefined
+      if (!unchanged && (current?.revision ?? null) !== write.baseRevision) {
+        return { ok: false, reason: "stale", current: current ?? null }
+      }
+
+      // Paired devices follow this table by its stamps.
+      const now = await nextSyncStampInDb(db, "projectEnvironments")
+      const environment = unchanged
+        ? (current ?? null)
+        : definition && {
+            ...structuredClone(definition),
+            revision: (current?.revision ?? 0) + 1,
+            createdAt: current?.createdAt ?? now,
+            updatedAt: now,
+          }
+      const after = siblings.filter((sibling) => sibling.id !== environmentId)
+      if (environment) after.push(environment)
+      const enabled = (id: string) => after.some((row) => row.id === id && row.isEnabled)
+      const previousDefault = project.defaultEnvironmentId ?? null
+      const wasDefault = previousDefault === environmentId
+      let nextDefault = previousDefault
+      if (
+        write.defaultEnvironmentId !== undefined &&
+        (wasDefault || write.defaultEnvironmentId === environmentId)
+      ) {
+        nextDefault = write.defaultEnvironmentId
+        if (nextDefault !== null && !enabled(nextDefault)) {
+          throw new EnvironmentInputError(
+            "The default must be an enabled environment of the project"
+          )
+        }
+      } else if (wasDefault && !enabled(environmentId)) {
+        return { ok: false, reason: "default_required" }
+      } else if (previousDefault === null && siblings.length === 0 && environment?.isEnabled) {
+        nextDefault = environment.id
+      }
+
+      if (environment && !unchanged) {
+        await db.projectEnvironments.put(environment)
+      } else if (!environment) {
+        if (current) await recordTombstones("projectEnvironments", [environmentId], now)
+        await db.projectEnvironments.delete(environmentId)
+        await db.projectEnvironmentRuns.where("environmentId").equals(environmentId).delete()
+      }
+      if (nextDefault !== previousDefault) {
+        await db.projects.update(projectId, {
+          defaultEnvironmentId: nextDefault ?? undefined,
+          updatedAt: new Date(),
+        })
+      }
+      return { ok: true, environment, defaultEnvironmentId: nextDefault }
+    }
+  )
+}
+
+/**
+ * Take over what the project's Host answered to a write sent there. This
+ * device's rows are a copy of the Host's, so nothing is checked or stamped.
+ */
+export async function mirrorEnvironmentWrite(
+  projectId: string,
+  environmentId: string,
+  result: EnvironmentWriteResult
+): Promise<void> {
+  if (!result.ok && result.reason !== "stale") return
+  const stored = result.ok ? result.environment : result.current
+  const db = getDb()
+  await db.transaction(
+    "rw",
+    db.projects,
+    db.projectEnvironments,
+    db.projectEnvironmentRuns,
+    async () => {
+      if (stored) {
+        // The stamp says that this is the Host's row (`runSyncHandler`).
+        const mirrored = { ...stored, syncedFromHostAt: stored.updatedAt }
+        await db.projectEnvironments.put(mirrored)
+      } else {
+        await db.projectEnvironments.delete(environmentId)
+        await db.projectEnvironmentRuns.where("environmentId").equals(environmentId).delete()
+      }
+      if (result.ok) {
+        await db.projects.update(projectId, {
+          defaultEnvironmentId: result.defaultEnvironmentId ?? undefined,
+        })
+      }
+    }
+  )
+}
+
+export async function getProjectEnvironment(id: string): Promise<ProjectEnvironment | undefined> {
+  return getDb().projectEnvironments.get(id)
+}
+
+export async function listProjectEnvironments(projectId: string): Promise<ProjectEnvironment[]> {
+  const rows = await getDb().projectEnvironments.where("projectId").equals(projectId).toArray()
+  return rows.sort((a, b) => b.updatedAt - a.updatedAt || a.name.localeCompare(b.name))
+}
+
+/** The rows this database holds for a workspace, with its default. */
+export async function storedWorkspaceEnvironments(
+  projectId: string
+): Promise<WorkspaceEnvironments> {
+  const db = getDb()
+  return db.transaction("r", db.projects, db.projectEnvironments, async () => ({
+    defaultEnvironmentId: (await db.projects.get(projectId))?.defaultEnvironmentId ?? null,
+    environments: await listProjectEnvironments(projectId),
+  }))
+}
+
+/** What `choice` stands for in a workspace of this database. */
+export async function chosenEnvironment(
+  projectId: string,
+  choice: EnvironmentChoice | undefined
+): Promise<ChosenEnvironment> {
+  return chooseEnvironment(await storedWorkspaceEnvironments(projectId), choice)
+}
+
+/** The environment a conversation of this Host works in. */
+export async function contextEnvironment(
+  context: SessionExecutionContext | undefined
+): Promise<ChosenEnvironment> {
+  const projectId = environmentWorkspaceOf(context)
+  return projectId ? chosenEnvironment(projectId, context?.environment) : { kind: "none" }
+}
+
+const MAX_RUNS_PER_ENVIRONMENT = 100
+
+/** Keep one setup's record. Nothing is kept for an environment that is gone. */
+export async function recordEnvironmentRun(run: ProjectEnvironmentRun): Promise<void> {
+  const db = getDb()
+  await db.transaction("rw", db.projectEnvironments, db.projectEnvironmentRuns, async () => {
+    if (!(await db.projectEnvironments.get(run.environmentId))) return
+    await db.projectEnvironmentRuns.put(run)
+    const surplus = await db.projectEnvironmentRuns
+      .where("[environmentId+startedAt]")
+      .between([run.environmentId, Dexie.minKey], [run.environmentId, Dexie.maxKey])
+      .reverse()
+      .offset(MAX_RUNS_PER_ENVIRONMENT)
+      .primaryKeys()
+    if (surplus.length > 0) await db.projectEnvironmentRuns.bulkDelete(surplus)
+  })
+}
+
+/** Each environment's last recorded setup on one Host. */
+export async function lastEnvironmentRuns(
+  projectId: string,
+  hostKey: string
+): Promise<Map<string, ProjectEnvironmentRun>> {
+  const last = new Map<string, ProjectEnvironmentRun>()
+  await getDb()
+    .projectEnvironmentRuns.where("projectId")
+    .equals(projectId)
+    .and((run) => run.hostKey === hostKey)
+    .each((run) => {
+      const previous = last.get(run.environmentId)
+      if (!previous || run.startedAt >= previous.startedAt) last.set(run.environmentId, run)
+    })
+  return last
+}
+
+/** An environment's recorded setups, newest first. */
+export async function listEnvironmentRuns(environmentId: string): Promise<ProjectEnvironmentRun[]> {
+  return getDb()
+    .projectEnvironmentRuns.where("[environmentId+startedAt]")
+    .between([environmentId, Dexie.minKey], [environmentId, Dexie.maxKey])
+    .reverse()
+    .toArray()
+}
+
 export async function createProjectEnvironmentVersion(
-  environment: ProjectEnvironment,
+  environment: ProjectEnvironmentDefinition,
   policy: ProjectEnvironmentPolicy,
   createdAt = Date.now(),
   idempotencyKey?: string
@@ -178,7 +408,7 @@ export async function createProjectEnvironmentVersion(
       : undefined
     if (materializedId) {
       const existing = await db.projectEnvironmentVersions.get(materializedId)
-      if (existing) return withoutRetiredRuntimeFields(existing)
+      if (existing) return existing
     }
     const last = await db.projectEnvironmentVersions
       .where("[environmentId+version]")
@@ -212,8 +442,7 @@ export async function createProjectEnvironmentVersion(
 export async function getProjectEnvironmentVersion(
   id: string
 ): Promise<ProjectEnvironmentVersion | undefined> {
-  const row = await getDb().projectEnvironmentVersions.get(id)
-  return row ? withoutRetiredRuntimeFields(row) : undefined
+  return getDb().projectEnvironmentVersions.get(id)
 }
 
 export async function listProjectEnvironmentVersions(
@@ -223,7 +452,7 @@ export async function listProjectEnvironmentVersions(
     .projectEnvironmentVersions.where("environmentId")
     .equals(environmentId)
     .toArray()
-  return rows.map(withoutRetiredRuntimeFields).sort((a, b) => b.version - a.version)
+  return rows.sort((a, b) => b.version - a.version)
 }
 
 export function compareProjectEnvironmentVersions(
@@ -294,7 +523,8 @@ export function environmentOfVersion(
     version: _number,
     ...definition
   } = structuredClone(version)
-  return { ...definition, id: environmentId, isEnabled: true, updatedAt }
+  // A frozen version is never saved back, so it stands at no revision.
+  return { ...definition, id: environmentId, isEnabled: true, revision: 0, updatedAt }
 }
 
 /** Rollback is itself a new immutable version; historical rows never mutate. */

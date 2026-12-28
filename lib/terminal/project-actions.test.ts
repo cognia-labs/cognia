@@ -15,6 +15,7 @@ import {
 } from "./project-actions"
 import type { ProjectEnvironmentExecutionResult } from "@/lib/project-environment/executor"
 import { ExecutionRouteChangedError } from "@/lib/project-environment/host-route"
+import { HostConsentRequiredError } from "@/lib/tauri/admin-lease"
 import type { EnvironmentForRun } from "@/lib/project-environment/resolve-environment"
 
 let mockHost = "local"
@@ -58,6 +59,7 @@ const environment = (over: Partial<ProjectEnvironment> = {}): ProjectEnvironment
     ],
     variables: { NODE_ENV: "development" },
     keyringReferences: [],
+    revision: 1,
     createdAt: 0,
     updatedAt: 0,
     ...over,
@@ -79,10 +81,14 @@ describe("listProjectActions", () => {
   const names = (actions: ProjectAction[]) =>
     actions.map((a) => `${a.environment.id}:${a.action.id}`)
 
+  const kept = (...environments: ProjectEnvironment[]) => ({
+    read: async () => ({ defaultEnvironmentId: null, environments }),
+  })
+
   it("lists the runnable actions of the enabled environments", async () => {
     const off = environment({ id: "env-2", isEnabled: false })
     const actions = await listProjectActions(target, {
-      list: async () => [environment(), off],
+      ...kept(environment(), off),
       resolve: asStored,
     })
     expect(names(actions)).toEqual(["env-1:dev"])
@@ -99,8 +105,12 @@ describe("listProjectActions", () => {
       ...none,
     }))
     const actions = await listProjectActions(
-      { ...target, cwd: "/wt/a", environmentId: "env-2" },
-      { list: async () => [environment(), other], resolve }
+      {
+        ...target,
+        cwd: "/wt/a",
+        environment: { kind: "environment", environmentId: "env-2" },
+      },
+      { ...kept(environment(), other), resolve }
     )
     expect(names(actions)).toEqual(["env-2:ci"])
     expect(actions[0]!.environment.variables).toEqual({ NODE_ENV: "test" })
@@ -119,7 +129,7 @@ describe("action targets", () => {
     location: "managedWorktree",
     projectId: "p1",
     projectRoot: "/repo",
-    environmentId: "env-1",
+    environment: { kind: "environment", environmentId: "env-1" },
     workspaceBinding: { kind: "managed", workspaceId: "w1" },
   }
 
@@ -135,7 +145,7 @@ describe("action targets", () => {
       cwd: "/isolated/app",
       scope: "managedWorktree",
       projectId: "p1",
-      environmentId: "env-1",
+      environment: { kind: "environment", environmentId: "env-1" },
       sessionId: "s1",
     })
     expect(
@@ -464,6 +474,33 @@ describe("runProjectActionAndReport", () => {
       await reported
       expect(notify.mock.calls).toEqual([
         ["error", "terminal.projectActions.stopUnconfirmed:Dev server", "offline", runId],
+      ])
+    })
+
+    it.each([
+      ["K7Q2", 'terminal.projectActions.approveCode:{"code":"K7Q2"}'],
+      [null, "terminal.projectActions.approve"],
+    ])("says that the Host has to approve it first (code %s)", async (code, detail) => {
+      const { notify, progress, run } = start()
+      run.mockResolvedValue({
+        kind: "completed",
+        result: {
+          success: false,
+          bypassed: false,
+          error: "REMOTE_CONSENT_REQUIRED",
+          needsApproval: new HostConsentRequiredError("REMOTE_CONSENT_REQUIRED", code),
+        },
+      })
+      const say = (key: string, values?: Record<string, unknown>) =>
+        values && !("name" in values) ? `${key}:${JSON.stringify(values)}` : key
+      await runProjectActionAndReport(secretive, target, say as never, {
+        current,
+        run,
+        notify,
+        progress,
+      })
+      expect(notify.mock.calls).toEqual([
+        ["info", "terminal.projectActions.needsApproval", detail, runId],
       ])
     })
 

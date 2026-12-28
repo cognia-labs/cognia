@@ -30,6 +30,7 @@ import type { SandboxPlacementOutcome } from "./environment-placement"
 export const ENVIRONMENT_MESSAGE_NAMESPACE = "projectEnvironment.outcome"
 
 export const REFUSAL_KEYS: Record<EnvironmentRefusalCode, string> = {
+  environment_unavailable: "refused.environmentUnavailable",
   runtime_selection_invalid: "refused.runtimeSelectionInvalid",
   sandbox_pool_disabled: "refused.sandboxPoolDisabled",
   bundle_unavailable: "refused.bundleUnavailable",

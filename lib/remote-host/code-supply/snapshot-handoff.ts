@@ -9,8 +9,11 @@
  *
  * 1. One admin lease from the host's owner covers every step below, the
  *    handoff's own accept and commit included, so the user is asked once.
- * 2. The workspace goes along as a copy (`project_mutate`), with or without a
- *    repository: the continued session must be able to belong to it.
+ * 2. The workspace the continued session belongs to: the host's own for the
+ *    same folder, else a copy, with or without a repository. A copy that takes
+ *    environments along needs an approval of its own (ADR-0281), which is
+ *    asked for at the same time as the lease. Which environment the session
+ *    goes on with is settled before all this (`planHandoffEnvironment`).
  * 3. A snapshot of the session's working directory (`code_snapshot_create`):
  *    a binary patch against a commit the remote has when the workspace records
  *    an https repository, else a tar of its files. Capped at what the host
@@ -31,6 +34,7 @@ import type { ThreadHandoffTicket } from "@cognia/agent-config-types/thread-hand
 import {
   CODE_SNAPSHOT_HOST_OPERATIONS,
   CODE_SUPPLY_HOST_OPERATIONS,
+  hostTakesWorkspaces,
   supportsHostFeatureOperation,
 } from "@/lib/platform/host-feature-manifest"
 import type {
@@ -42,9 +46,13 @@ import type {
   CreatedCodeSnapshot,
   TransferChunk,
 } from "@/lib/task-workspace/types"
-import { handoffProject, transferredEnvironments } from "@/lib/workspace/project-transfer"
+import type { HandoffWorkspace } from "@/lib/thread-handoff/environment"
+import { placeWorkspaceOnHost, type HostCaller } from "@/lib/workspace/host-workspace"
+import { handoffProject } from "@/lib/workspace/project-transfer"
+import { HostConsentRequiredError } from "@/lib/tauri/admin-lease"
 import type { RemoteHost } from "@/stores/remote-host/remote-host-store"
 import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
+import type { EnvironmentChoice } from "@cognia/plugin-contract/types/project-environment"
 
 /** Every operation the one lease must cover. */
 export const SNAPSHOT_HANDOFF_LEASE_OPERATIONS: readonly string[] = Object.freeze([
@@ -57,8 +65,7 @@ export const SNAPSHOT_HANDOFF_LEASE_OPERATIONS: readonly string[] = Object.freez
 /** Long enough for a large upload over the relay, short enough to expire unused. */
 export const SNAPSHOT_HANDOFF_LEASE_TTL_SECONDS = 30 * 60
 
-export type ContinueOnHostStep =
-  "approving" | "workspace" | "snapshot" | "upload" | "apply" | "conversation"
+export type ContinueOnHostStep = "approving" | "snapshot" | "upload" | "apply" | "conversation"
 
 export interface ContinueOnHostProgress {
   step: ContinueOnHostStep
@@ -84,7 +91,6 @@ export class ContinueOnHostError extends Error {
 
 /** What went wrong, in terms the person can act on. */
 export type ContinueOnHostFailure =
-  | "consent"
   | "too-large"
   | "no-remote"
   | "base-unavailable"
@@ -96,11 +102,10 @@ export type ContinueOnHostFailure =
 
 /**
  * Classify a failure from any step: the host and this device's Rust answer
- * with a stable `code_snapshot_*` prefix, the lease with
- * `HostConsentRequiredError`.
+ * with a stable `code_snapshot_*` prefix. `HostConsentRequiredError` is not a
+ * failure; the caller waits for the approval.
  */
 export function continueOnHostFailure(error: unknown): ContinueOnHostFailure {
-  if (error instanceof Error && error.name === "HostConsentRequiredError") return "consent"
   if (error instanceof ContinueOnHostError) {
     if (error.code === "no-working-directory") return "no-working-directory"
     if (error.code === "integrity-failed" || error.code === "upload-stalled") return "integrity"
@@ -130,12 +135,14 @@ export function continueOnHostRefusal(input: {
   if (input.session.collaboration) return "shared"
   if (input.session.archivedAt) return "archived"
   if (input.session.handoffLock) return "in-handoff"
-  const supported = [...CODE_SUPPLY_HOST_OPERATIONS, ...CODE_SNAPSHOT_HOST_OPERATIONS].every(
-    (operation) =>
-      supportsHostFeatureOperation(input.host?.featureManifest, "always-on.code-supply", operation)
-  )
+  const manifest = input.host.featureManifest
+  const supported =
+    hostTakesWorkspaces(manifest) &&
+    CODE_SNAPSHOT_HOST_OPERATIONS.every((operation) =>
+      supportsHostFeatureOperation(manifest, "always-on.code-supply", operation)
+    )
   const handoff = ["thread_handoff_accept", "thread_handoff_commit"].every((operation) =>
-    supportsHostFeatureOperation(input.host?.featureManifest, "session.thread-handoff", operation)
+    supportsHostFeatureOperation(manifest, "session.thread-handoff", operation)
   )
   return supported && handoff ? null : "host-unsupported"
 }
@@ -150,15 +157,15 @@ export function snapshotKindFor(
   return project?.repository?.remoteUrl ? undefined : "tar"
 }
 
-interface Caller {
-  call<T>(name: string, args?: Record<string, unknown>): Promise<T>
-}
-
 export interface SnapshotHandoffDeps {
   workingDirectory(sessionId: string): Promise<string | undefined>
   project(projectId: string): Promise<Project | undefined>
-  openTarget(hostRef: string): Promise<{ transport: Caller; close(): void }>
-  issueLease(operations: string[], ttlSeconds: number, target: Caller): Promise<{ token: string }>
+  openTarget(hostRef: string): Promise<{ transport: HostCaller; close(): void }>
+  issueLease(
+    operations: string[],
+    ttlSeconds: number,
+    target: HostCaller
+  ): Promise<{ token: string }>
   createSnapshot(input: {
     root: string
     maxBytes?: number
@@ -172,6 +179,7 @@ export interface SnapshotHandoffDeps {
     options: {
       codeCheckout: { checkoutId: string }
       sourceWorkingDir?: string
+      workspace: HandoffWorkspace
       adminLease: string
     }
   ): Promise<ThreadHandoffTicket>
@@ -182,11 +190,27 @@ export interface ContinueOnHostResult {
   checkout: CodeCheckout
 }
 
-/** Continue `session` on `host` with its code. Run only from an explicit user action. */
+/** The first failure that waiting for an approval does not solve, else the approval. */
+async function allOrFailure<A, B>(first: Promise<A>, second: Promise<B>): Promise<[A, B]> {
+  const settled = await Promise.allSettled([first, second])
+  const failures = settled.flatMap((one) => (one.status === "rejected" ? [one.reason] : []))
+  if (failures.length > 0) {
+    throw failures.find((reason) => !(reason instanceof HostConsentRequiredError)) ?? failures[0]
+  }
+  return [await first, await second]
+}
+
+/**
+ * Continue `session` on `host` with its code. Run only from an explicit user
+ * action, with the environment already settled.
+ */
 export async function continueSessionOnAlwaysOnHost(
   session: ChatSession,
   host: Pick<RemoteHost, "id" | "label" | "featureManifest">,
-  options: { onProgress?: (progress: ContinueOnHostProgress) => void } = {},
+  options: {
+    environment: EnvironmentChoice | undefined
+    onProgress?: (progress: ContinueOnHostProgress) => void
+  },
   deps: SnapshotHandoffDeps = defaultSnapshotHandoffDeps()
 ): Promise<ContinueOnHostResult> {
   const refusal = continueOnHostRefusal({ session, host, isDesktop: true })
@@ -199,12 +223,22 @@ export async function continueSessionOnAlwaysOnHost(
   const remote = await deps.openTarget(host.id)
   try {
     progress({ step: "approving" })
-    const lease = await deps.issueLease(
+    // Both wait for the host's owner. Asked for together, they are approved in one go.
+    const leasing = deps.issueLease(
       [...SNAPSHOT_HANDOFF_LEASE_OPERATIONS],
       SNAPSHOT_HANDOFF_LEASE_TTL_SECONDS,
       remote.transport
     )
-    const adminLease = lease.token
+    const copy = project && handoffProject(project)
+    const placing =
+      project && copy
+        ? placeWorkspaceOnHost(project, copy, {
+            host: remote.transport,
+            adminLease: async () => (await leasing).token,
+            operationId: `handoff:${session.id}`,
+          })
+        : Promise.resolve(undefined)
+    const [{ token: adminLease }, placedId] = await allOrFailure(leasing, placing)
     const limits = await remote.transport.call<CodeSnapshotLimits>("code_snapshot_limits_get", {})
 
     progress({ step: "snapshot" })
@@ -216,23 +250,13 @@ export async function continueSessionOnAlwaysOnHost(
     })
     let checkout: CodeCheckout
     try {
-      const copy = project ? handoffProject(project, await transferredEnvironments(project)) : null
-      if (copy) {
-        progress({ step: "workspace" })
-        await remote.transport.call("project_mutate", {
-          operation: "upsert",
-          operationId: `handoff:${created.snapshotId}`,
-          project: copy,
-          adminLease,
-        })
-      }
       const committed = await upload(created, remote.transport, adminLease, deps, progress)
       progress({ step: "apply" })
       checkout = await remote.transport.call<CodeCheckout>("code_snapshot_apply", {
         input: {
           snapshotId: committed.snapshotId,
           manifest: created.manifest,
-          projectId: copy?.id ?? null,
+          projectId: placedId ?? null,
           roots: copy?.roots.map((entry) => entry.path) ?? [],
           remoteUrl: copy?.repository?.remoteUrl ?? null,
         },
@@ -246,7 +270,15 @@ export async function continueSessionOnAlwaysOnHost(
     const ticket = await deps.startHandoff(
       session,
       { hostRef: host.id, kind: "desktop", ...(host.label ? { label: host.label } : {}) },
-      { codeCheckout: { checkoutId: checkout.checkoutId }, sourceWorkingDir: root, adminLease }
+      {
+        codeCheckout: { checkoutId: checkout.checkoutId },
+        sourceWorkingDir: root,
+        workspace: {
+          ...(placedId ? { projectId: placedId } : {}),
+          ...(options.environment ? { environment: options.environment } : {}),
+        },
+        adminLease,
+      }
     )
     return { ticket, checkout }
   } finally {
@@ -256,7 +288,7 @@ export async function continueSessionOnAlwaysOnHost(
 
 async function upload(
   created: CreatedCodeSnapshot,
-  host: Caller,
+  host: HostCaller,
   adminLease: string,
   deps: SnapshotHandoffDeps,
   progress: (progress: ContinueOnHostProgress) => void

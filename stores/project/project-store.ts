@@ -83,6 +83,8 @@ export interface CreateProjectOptions {
   repository?: Project["repository"]
   /** `Project.defaultCharacterId`: the agent new conversations here start as. */
   defaultCharacterId?: string
+  /** `Project.defaultEnvironmentId`, for a workspace that arrives with its environments. */
+  defaultEnvironmentId?: string
 }
 
 /** What a finished removal did that the person should hear about. */
@@ -209,6 +211,7 @@ function buildProject(options: CreateProjectOptions): Project {
     metadata: options.metadata,
     ...(options.repository ? { repository: options.repository } : {}),
     ...(options.defaultCharacterId ? { defaultCharacterId: options.defaultCharacterId } : {}),
+    ...(options.defaultEnvironmentId ? { defaultEnvironmentId: options.defaultEnvironmentId } : {}),
   }
   // syncDerivedDirFields owns rootDir/additionalDirs — they mirror `roots`.
   const project = syncDerivedDirFields(base)

@@ -133,6 +133,13 @@ fn default_tables() -> Vec<SyncTableDescriptor> {
             has_tombstones: true,
         },
         SyncTableDescriptor {
+            name: "projectEnvironments".to_string(),
+            // Edited through project_environment_save, never here. A device that
+            // is not the owner's gets no scripts, variables or secret names.
+            description: "Workspace environments (read-only mirror; edited via project_environment_save)".to_string(),
+            has_tombstones: true,
+        },
+        SyncTableDescriptor {
             name: "issues".to_string(),
             description: "Issue tracker items (read-only board; no issue_* command exists, so sync is the only path)".to_string(),
             has_tombstones: true,

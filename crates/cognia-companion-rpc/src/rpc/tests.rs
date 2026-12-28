@@ -5907,12 +5907,19 @@ fn twin_draft_review_conflict_is_non_retryable_at_the_rpc_boundary() {
 
 #[test]
 fn a_workspace_the_host_cannot_take_is_a_bad_request() {
-    let refused = format!("{PROJECT_MUTATE_INVALID_SENTINEL} project.name is required");
-    let (status, Json(error)) = map_desktop_write_bridge_error("project_mutate", refused.clone());
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(error.code, "malformed_request");
-    assert_eq!(error.message, "project.name is required");
-    assert!(!error.retryable);
+    let refused = format!("{REQUEST_INVALID_SENTINEL} project.name is required");
+    for command in [
+        "project_mutate",
+        "project_environment_list",
+        "project_environment_save",
+        "project_environment_delete",
+    ] {
+        let (status, Json(error)) = map_desktop_write_bridge_error(command, refused.clone());
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(error.code, "malformed_request");
+        assert_eq!(error.message, "project.name is required");
+        assert!(!error.retryable);
+    }
 
     for (command, detail) in [
         ("project_mutate", "the database is closed".to_string()),

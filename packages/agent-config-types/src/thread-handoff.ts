@@ -20,7 +20,9 @@
 // Zero-dependency hand-written guards, matching the rest of this package.
 
 import { isEngineMode } from "@cognia/agent-contracts/engine-mode"
+import type { EnvironmentChoice } from "@cognia/plugin-contract/types/project-environment"
 import type { SessionFidelity } from "./canonical-session"
+import { isEnvironmentChoice } from "./host-state"
 import { absolutePathViolation, isNonEmptyString, refViolation } from "./ref-safety"
 
 export const THREAD_HANDOFF_TICKET_VERSION = 1 as const
@@ -82,8 +84,16 @@ export interface ThreadHandoffHostRef {
 
 export interface ThreadHandoffProjectMapping {
   sourceProjectId?: string
-  /** Logical workspace key the target resolves. NEVER a machine-local path. */
+  /**
+   * The target's own id for the workspace, which can differ from the source's.
+   * NEVER a machine-local path.
+   */
   workspaceRef?: string
+  /**
+   * The environment the conversation goes on with, settled with the person
+   * before anything was sent (ADR-0281). Absent: the target workspace's default.
+   */
+  environment?: EnvironmentChoice
   /**
    * Carried as EVIDENCE only, for display and diagnostics. The target resolves
    * its own root from `workspaceRef`; it must never join a path against this.
@@ -405,14 +415,18 @@ export function validateThreadHandoffTicket(value: unknown): string[] {
   validateHostRef(ticket.target, "target", errors)
 
   if (!isPlainObject(ticket.project)) errors.push("project is required")
-  else if (ticket.project.codeCheckout !== undefined) {
-    const checkout = ticket.project.codeCheckout as unknown
+  else {
+    const { codeCheckout, environment } = ticket.project as Record<string, unknown>
     if (
-      !isPlainObject(checkout) ||
-      typeof checkout.checkoutId !== "string" ||
-      !CODE_CHECKOUT_ID.test(checkout.checkoutId)
+      codeCheckout !== undefined &&
+      (!isPlainObject(codeCheckout) ||
+        typeof codeCheckout.checkoutId !== "string" ||
+        !CODE_CHECKOUT_ID.test(codeCheckout.checkoutId))
     ) {
       errors.push("project.codeCheckout.checkoutId must be a checkout id")
+    }
+    if (environment !== undefined && !isEnvironmentChoice(environment)) {
+      errors.push("project.environment must be an environment choice")
     }
   }
   validateRequirements(ticket.requirements, errors)

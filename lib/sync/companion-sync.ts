@@ -60,6 +60,7 @@ import { syncMcpServers } from "./handlers/mcp-servers"
 import { syncMessages } from "./handlers/messages"
 import { syncPlugins } from "./handlers/plugins"
 import { syncPluginCogsets, syncPluginCogsetState } from "./handlers/plugin-cogsets"
+import { syncProjectEnvironments } from "./handlers/project-environments"
 import { syncSessions } from "./handlers/sessions"
 import { syncSkills } from "./handlers/skills"
 import { syncConnectorDrafts } from "./handlers/connector-drafts"
@@ -220,6 +221,12 @@ const DEFAULT_HANDLERS: RegisteredHandler[] = [
   // switcher and every issue read resolve against it, so it has to land
   // before the surfaces that filter on it, not alongside the settings pages.
   { table: "projects", stage: "interactive", run: syncProjects },
+  {
+    table: "projectEnvironments",
+    stage: "interactive",
+    run: syncProjectEnvironments,
+    after: ["projects"],
+  },
   // The Inbox sidebar's host-only tables. The delegation chips on every
   // conversation row and the connection-loss banner are visible the moment
   // the Inbox paints, so their tables are wanted within seconds; the contact
@@ -465,6 +472,7 @@ export const COMPANION_SYNC_DOMAINS: Readonly<
   // `internal`: a workspace row is names, paths and counts, and the phone
   // picks its own active one rather than following the desktop's.
   projects: syncDomain("tombstone", "internal"),
+  projectEnvironments: syncDomain("tombstone"),
   issues: syncDomain("tombstone"),
   issueProjects: syncDomain("tombstone"),
   labels: syncDomain("tombstone", "internal"),

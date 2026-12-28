@@ -344,7 +344,7 @@ export function DesktopChatWorkspace() {
         teamId,
         executionLocation: execution.location,
         executionBase: execution.base,
-        environmentId: execution.environmentId,
+        environment: execution.environment,
         rootId: execution.rootId,
         worktreeName: execution.worktreeName,
         draft,
@@ -654,7 +654,7 @@ export function DesktopChatWorkspace() {
         const s = await create({
           executionLocation: execution.location,
           executionBase: execution.base,
-          environmentId: execution.environmentId,
+          environment: execution.environment,
           rootId: execution.rootId,
           worktreeName: execution.worktreeName,
           draft,

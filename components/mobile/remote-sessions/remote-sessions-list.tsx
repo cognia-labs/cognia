@@ -78,7 +78,7 @@ function sessionDetails(session: SessionRow, activeHost?: string) {
       session.workingDir ||
       session.projectId,
     context?.branch ?? (base?.kind === "gitRef" ? base.gitRef : context?.baseRef),
-    context?.execution?.environmentId ?? context?.environmentId,
+    context?.environment?.kind === "environment" ? context.environment.environmentId : undefined,
   ]
     .filter(Boolean)
     .join(" · ")

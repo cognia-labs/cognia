@@ -44,7 +44,7 @@ export interface MoveSessionInput {
    * dropped by the move rather than left pointing across workspaces.
    */
   folder?: Pick<SessionFolder, "projectId"> | null
-  target: Pick<Project, "id" | "roots" | "defaultEnvironmentId" | "defaultExecutionLocation"> | null
+  target: Pick<Project, "id" | "roots" | "defaultExecutionLocation"> | null
   /** True while a turn is in flight for this session. */
   running: boolean
   now: number
@@ -99,7 +99,6 @@ export function planSessionMove(input: MoveSessionInput): MoveSessionPlan {
         projectId: target.id,
         projectRoot: root.path,
         ...(root.id ? { rootId: root.id } : {}),
-        ...(target.defaultEnvironmentId ? { environmentId: target.defaultEnvironmentId } : {}),
         requestedLocation: target.defaultExecutionLocation ?? DEFAULT_EXECUTION_LOCATION,
         isGitRepository: false,
         now,

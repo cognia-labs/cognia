@@ -1,5 +1,3 @@
-import "fake-indexeddb/auto"
-
 import { act, render, renderHook, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { NextIntlClientProvider } from "next-intl"
@@ -11,11 +9,14 @@ import {
   runningProjectActions,
   type ProjectAction,
 } from "@/lib/terminal/project-actions"
+import type { ProjectEnvironmentsState } from "@/hooks/workspace/use-project-environments"
 import { ProjectActionsControl, useThreadProjectActions } from "./project-actions-control"
 
-const mockEnvironments = jest.fn(async (_projectId: string): Promise<unknown[]> => [])
-jest.mock("@/lib/db/project-environments", () => ({
-  listProjectEnvironments: (projectId: string) => mockEnvironments(projectId),
+const mockRetry = jest.fn()
+let mockEnvironments: ProjectEnvironmentsState
+const mockUseEnvironments = jest.fn((_projectId: string | undefined) => mockEnvironments)
+jest.mock("@/hooks/workspace/use-project-environments", () => ({
+  useProjectEnvironments: (projectId: string | undefined) => mockUseEnvironments(projectId),
 }))
 const mockList = jest.fn(async (..._args: unknown[]): Promise<ProjectAction[]> => [])
 const mockRunAndReport = jest.fn(async (..._args: unknown[]) => undefined)
@@ -37,7 +38,18 @@ const chat = {
 } as unknown as ChatSession
 const target = { cwd: "/repo", scope: "local" as const, projectId: "p1", sessionId: "s1" }
 
-beforeEach(() => jest.clearAllMocks())
+const stored = (environments: unknown[]) =>
+  ({
+    status: "ready",
+    environments,
+    defaultEnvironmentId: "env-1",
+    retry: mockRetry,
+  }) as ProjectEnvironmentsState
+
+beforeEach(() => {
+  jest.clearAllMocks()
+  mockEnvironments = stored([env])
+})
 
 describe("useThreadProjectActions", () => {
   it("loads the workspace's actions with the thread's working copy as their target", async () => {
@@ -45,8 +57,25 @@ describe("useThreadProjectActions", () => {
     const { result } = renderHook(() => useThreadProjectActions(chat))
     await waitFor(() => expect(result.current.actions).toHaveLength(2))
     expect(result.current.target).toEqual(target)
-    expect(mockEnvironments).toHaveBeenCalledWith("p1")
-    expect(mockList).toHaveBeenCalledWith(target, expect.anything())
+    expect(mockUseEnvironments).toHaveBeenCalledWith("p1")
+    const [asked, deps] = mockList.mock.calls[0] as [unknown, { read: () => Promise<unknown> }]
+    expect(asked).toEqual(target)
+    expect(await deps.read()).toEqual({ environments: [env], defaultEnvironmentId: "env-1" })
+  })
+
+  it("asks nothing before the environments are read, and again when one is edited", async () => {
+    mockList.mockResolvedValue(actions)
+    mockEnvironments = { ...stored([]), status: "loading" }
+    const { result, rerender } = renderHook(() => useThreadProjectActions(chat))
+    expect(mockList).not.toHaveBeenCalled()
+
+    mockEnvironments = stored([env])
+    rerender()
+    await waitFor(() => expect(result.current.actions).toHaveLength(2))
+    mockList.mockResolvedValue(actions.slice(0, 1))
+    mockEnvironments = stored([{ ...env, revision: 2 }])
+    rerender()
+    await waitFor(() => expect(result.current.actions).toHaveLength(1))
   })
 
   it("offers nothing for a thread without a directory", () => {

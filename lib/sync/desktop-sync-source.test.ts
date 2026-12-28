@@ -266,6 +266,33 @@ describe("readDexieDelta", () => {
     ])
   })
 
+  it("sends environments whole to the owner's devices and only their outline to others", async () => {
+    const db = getDb()
+    await db.projectEnvironments.clear()
+    const environment = {
+      id: "env",
+      projectId: "p",
+      name: "Tools",
+      isEnabled: true,
+      setupScript: { default: "pnpm install" },
+      actions: [],
+      variables: { NODE_ENV: "development" },
+      keyringReferences: [{ variable: "TOKEN", keyringRef: "credential" }],
+      revision: 1,
+      createdAt: 1,
+      updatedAt: 5,
+    }
+    await db.projectEnvironments.bulkPut([environment, { ...environment, id: "old", updatedAt: 1 }])
+    const read = async (pairedReader?: string) =>
+      (await readDexieDelta("projectEnvironments", 1, 1, {}, undefined, pairedReader)).rows
+    expect(await read("owner")).toEqual([environment])
+    for (const reader of ["member", undefined]) {
+      const [row] = await read(reader)
+      expect(row).toMatchObject({ id: "env", name: "Tools", isEnabled: true, updatedAt: 5 })
+      expect(JSON.stringify(row)).not.toMatch(/pnpm|development|credential|TOKEN/)
+    }
+  })
+
   it("enforces device principalGrants and pairedReader personal filtering on memory cold-start and incremental sync", async () => {
     const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, [
       "encrypt",

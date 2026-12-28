@@ -26,6 +26,7 @@
 
 import { isEngineMode, supportedEngineModes } from "@cognia/agent-contracts/engine-mode"
 import { validateAgentCompositionSelection } from "./agent-composition"
+import type { EnvironmentChoice } from "../project-environment"
 import {
   hasOnlyKeys,
   isNonEmptyString as nonEmptyString,
@@ -179,7 +180,8 @@ export interface HostStateSessionExecutionSeed {
   location: "local" | "managedWorktree"
   mode?: "local" | "managed" | "permanent"
   rootId?: string
-  environmentId?: string
+  /** Absent: the project's default. */
+  environment?: EnvironmentChoice
   worktreeName?: string
   base?: HostStateSessionBaseSeed
 }
@@ -293,6 +295,13 @@ export type AllowedHostStateIntent =
    * Each value is bounded like a session seed pick.
    */
   | { kind: "session.model"; provider: string | null; model: string | null }
+  /**
+   * The environment the conversation works in from its NEXT turn on
+   * (ADR-0281), written to the Host's `sessions` row (`executionContext`) and
+   * learned by every replica through `sessions` table sync. Refused when the
+   * Host's workspace has no such environment, or has it disabled.
+   */
+  | { kind: "session.environment"; environment: EnvironmentChoice }
   /**
    * The engine, the mode composition and the engine mode the conversation's
    * NEXT turn runs under (ADR-0268 §2, §9), written to the Host's `sessions`
@@ -464,6 +473,7 @@ const INTENT_KINDS: readonly HostStateIntentKind[] = [
   "session.order",
   "session.workspace",
   "session.model",
+  "session.environment",
   "session.runtime",
   "session.delete",
   "folder.create",
@@ -511,6 +521,7 @@ export function intentRequiresRuntimeDispatch(kind: HostStateIntentKind): boolea
     case "session.order":
     case "session.workspace":
     case "session.model":
+    case "session.environment":
     case "session.runtime":
     case "session.delete":
     case "folder.create":
@@ -561,6 +572,7 @@ export function hostStateIntentTargetsSessionIndex(kind: HostStateIntentKind): b
     case "session.order":
     case "session.workspace":
     case "session.model":
+    case "session.environment":
     case "session.runtime":
     case "session.delete":
     case "draft.replace":
@@ -649,6 +661,7 @@ export function hostStateIntentKindCapability(
     // A model pick is the same: it re-points the next turn, the turn in flight
     // keeps its model, and the owner can pick the old one back.
     case "session.model":
+    case "session.environment":
     case "session.runtime":
     // Folders are the same organization one level up. Deleting one unfiles its
     // conversations and deletes none of them, so it stays Remote Control too.
@@ -744,6 +757,7 @@ export function personPartitionIntentDecision(
     // serves that model is decided at the turn, by the same policy read that
     // decides the agent, so a pick never widens what the member may run.
     case "session.model":
+    case "session.environment":
     case "session.runtime":
       return { allowed: true }
     case "message.enqueue":
@@ -804,6 +818,7 @@ export function hostStateIntentRequiresLiveControl(kind: HostStateIntentKind): b
     case "session.order":
     case "session.workspace":
     case "session.model":
+    case "session.environment":
     case "session.runtime":
     case "session.delete":
     case "folder.create":
@@ -1810,6 +1825,7 @@ export function reduceHostStateIntent<TState extends HostStateChannelState>(
     case "session.order":
     case "session.workspace":
     case "session.model":
+    case "session.environment":
     case "session.runtime":
     case "session.delete":
     // Folder and workspace intents address the session index, which this
@@ -2251,6 +2267,8 @@ function isAllowedIntent(value: unknown): value is AllowedHostStateIntent {
       // Required: a conversation always belongs to a workspace once moved, and
       // detaching it from every workspace is not something a move does.
       return hasOnlyKeys(value, ["kind", "projectId"]) && nonEmptyString(value.projectId)
+    case "session.environment":
+      return hasOnlyKeys(value, ["kind", "environment"]) && isEnvironmentChoice(value.environment)
     case "session.model": {
       if (!hasOnlyKeys(value, ["kind", "provider", "model"])) return false
       // Reset to inherited defaults: both fields explicitly null.
@@ -2781,12 +2799,22 @@ function isSessionBaseSeed(value: unknown): value is HostStateSessionBaseSeed {
   return false
 }
 
+export function isEnvironmentChoice(value: unknown): value is EnvironmentChoice {
+  if (!isRecord(value)) return false
+  if (value.kind === "environment") {
+    return (
+      hasOnlyKeys(value, ["kind", "environmentId"]) &&
+      nonEmptyString(value.environmentId) &&
+      isSeedValue(value.environmentId)
+    )
+  }
+  return (value.kind === "default" || value.kind === "none") && hasOnlyKeys(value, ["kind"])
+}
+
 function isSessionExecutionSeed(value: unknown): value is HostStateSessionExecutionSeed {
   if (value === undefined) return true
   if (!isRecord(value)) return false
-  if (
-    !hasOnlyKeys(value, ["location", "mode", "rootId", "environmentId", "worktreeName", "base"])
-  ) {
+  if (!hasOnlyKeys(value, ["location", "mode", "rootId", "environment", "worktreeName", "base"])) {
     return false
   }
   if (value.location !== "local" && value.location !== "managedWorktree") return false
@@ -2799,7 +2827,7 @@ function isSessionExecutionSeed(value: unknown): value is HostStateSessionExecut
     return false
   }
   if (!isSeedValue(value.rootId)) return false
-  if (!isSeedValue(value.environmentId)) return false
+  if (value.environment !== undefined && !isEnvironmentChoice(value.environment)) return false
   if (!isSeedValue(value.worktreeName)) return false
   if (value.base !== undefined && !isSessionBaseSeed(value.base)) return false
   return true

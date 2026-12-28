@@ -128,8 +128,9 @@ pub use host_admin::{
 const TWIN_DRAFT_REVIEW_CONFLICT_SENTINEL: &str = "[TWIN_DRAFT_REVIEW_CONFLICT]";
 /// Prefix `lib/workflow/remote/run-rejection.ts` puts on a refused workflow run.
 const WORKFLOW_RUN_REJECTED_SENTINEL: &str = "[WORKFLOW_RUN_REJECTED]";
-/// Prefix `lib/workspace/project-transfer.ts` puts on an argument it refuses.
-const PROJECT_MUTATE_INVALID_SENTINEL: &str = "[PROJECT_MUTATE_INVALID]";
+/// Prefix `lib/project-environment/environment-request.ts` puts on a request
+/// that the Host refuses for what it says.
+const REQUEST_INVALID_SENTINEL: &str = "[REQUEST_INVALID]";
 
 fn map_desktop_write_bridge_error(command: &str, detail: String) -> (StatusCode, Json<RpcError>) {
     if command == "twin_draft_review" && detail.starts_with(TWIN_DRAFT_REVIEW_CONFLICT_SENTINEL) {
@@ -162,12 +163,19 @@ fn map_desktop_write_bridge_error(command: &str, detail: String) -> (StatusCode,
             )),
         );
     }
-    // The device sent a workspace the Host cannot take: repeating it verbatim
-    // cannot succeed, and the Host is not at fault.
-    if command == "project_mutate" && detail.starts_with(PROJECT_MUTATE_INVALID_SENTINEL) {
+    // The device sent a workspace or an environment the Host cannot take:
+    // repeating it verbatim cannot succeed, and the Host is not at fault.
+    if matches!(
+        command,
+        "project_mutate"
+            | "project_environment_list"
+            | "project_environment_save"
+            | "project_environment_delete"
+    ) && detail.starts_with(REQUEST_INVALID_SENTINEL)
+    {
         return RpcError::malformed(
             detail
-                .trim_start_matches(PROJECT_MUTATE_INVALID_SENTINEL)
+                .trim_start_matches(REQUEST_INVALID_SENTINEL)
                 .trim()
                 .to_string(),
         );
@@ -504,6 +512,10 @@ const KNOWN_COMMANDS: &[&str] = &[
     "adapter_update_policy",
     "adapter_instance_mutate",
     "project_mutate",
+    // A workspace's environments, which this Host owns (ADR-0281).
+    "project_environment_list",
+    "project_environment_save",
+    "project_environment_delete",
     "app_settings_update",
     // Account-scoped Langfuse v4 destination. Credentials remain inside the
     // current Host and ingest accepts only AgentTraceBatchV1.
@@ -1742,6 +1754,7 @@ const READ_ONLY_COMMANDS: &[&str] = &[
     "session_message_find",
     "session_reference_search",
     "session_reference_snapshot",
+    "project_environment_list",
     "scheduled_task_list",
     "scheduled_task_get",
     "scheduled_task_runs",
@@ -4078,11 +4091,7 @@ pub(super) async fn dispatch(
     // elevated capability is enforced regardless of transport. Baseline chat
     // and read-only sync are not in `CONTROL_COMMANDS`, so they pass through.
     if needs_admin_lease(name, scope, cognia_companion::deployment::deployment_mode()) {
-        let admin_lease = args
-            .get("adminLease")
-            .or_else(|| args.get("admin_lease"))
-            .and_then(Value::as_str);
-        cognia_companion::admin_lease::validate(device_id, name, admin_lease)
+        cognia_companion::admin_lease::validate_call(device_id, name, &args)
             .map_err(external_bridge_rpc_error)?;
     }
 

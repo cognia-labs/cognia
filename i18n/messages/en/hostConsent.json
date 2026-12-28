@@ -1,5 +1,19 @@
 {
   "approve": "Approve",
+  "change": {
+    "title": "Approve this change?",
+    "description": "{device} wants to make the change below on this Host. Approving allows this change only.",
+    "create": "New environment “{name}” in {workspace}",
+    "edit": "Environment “{name}” in {workspace}",
+    "deleteLabel": "Delete an environment",
+    "delete": "“{name}” in {workspace} is deleted.",
+    "now": "Now",
+    "after": "After the change",
+    "sameContent": "Nothing in the environment changes.",
+    "becomesDefault": "It becomes the workspace's default environment.",
+    "nextDefault": "“{name}” becomes the workspace's default environment.",
+    "noDefault": "The workspace has no default environment afterwards."
+  },
   "codeLabel": "Request code",
   "deny": "Deny",
   "description": "{device} is asking for temporary host-admin access. Approving grants a short-lived lease that expires on its own and is revoked when the device disconnects.",

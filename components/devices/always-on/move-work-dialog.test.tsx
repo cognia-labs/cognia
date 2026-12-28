@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import type { UseMigrationLeaseResult } from "@/hooks/remote-host/use-migration-lease"
 import type { AlwaysOnItem } from "@/lib/remote-host/migration/candidates"
 import type { MigrationPreflight } from "@/lib/remote-host/migration/types"
+import { HostConsentRequiredError } from "@/lib/tauri/admin-lease"
 
 jest.mock("@/lib/remote-host/migration/service", () => ({
   moveItems: jest.fn(),
@@ -132,6 +133,21 @@ describe("MoveWorkDialog", () => {
     expect(move).not.toHaveBeenCalled()
     fireEvent.click(screen.getByTestId("move-consent-continue"))
     await waitFor(() => expect(move).toHaveBeenCalledTimes(1))
+  })
+
+  it("waits for the workspace's approval with nothing moved, then moves the batch", async () => {
+    const move = jest
+      .fn()
+      .mockRejectedValueOnce(new HostConsentRequiredError("wait", "W0RK"))
+      .mockResolvedValueOnce([])
+    renderDialog({ preflight: async () => answer, move })
+    fireEvent.click(await screen.findByTestId("move-confirm"))
+    expect(await screen.findByTestId("move-consent")).toHaveTextContent("W0RK")
+    expect(screen.queryByTestId("move-failed")).not.toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("move-consent-continue"))
+    expect(await screen.findByTestId("move-done")).toBeInTheDocument()
+    expect(move.mock.calls[1].slice(0, 2)).toEqual(move.mock.calls[0].slice(0, 2))
+    expect(screen.queryByTestId("move-consent")).not.toBeInTheDocument()
   })
 
   it("sends the missing plugins, then asks the host again", async () => {

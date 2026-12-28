@@ -1,37 +1,48 @@
 import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
-import type { ProjectEnvironment } from "@cognia/plugin-contract/types/project-environment"
-
-const headless = jest.fn(() => true)
-jest.mock("@/lib/platform/detect", () => ({
-  ...jest.requireActual("@/lib/platform/detect"),
-  isHeadlessHost: () => headless(),
-}))
 
 import {
   applyProjectMutate,
   canTransferProject,
+  findProjectByRoot,
   handoffProject,
   loadProjectMutateStore,
   parseProjectMutate,
-  PROJECT_MUTATE_INVALID_SENTINEL,
   transferredEnvironments,
   transferredProject,
   type ProjectMutateStore,
   type TransferredProject,
 } from "./project-transfer"
 import {
+  environmentDefinition,
   getProjectEnvironment,
   listProjectEnvironments,
-  putProjectEnvironment,
+  type ProjectEnvironmentDefinition,
 } from "@/lib/db/project-environments"
 import { getDb } from "@/lib/db/schema"
 import { createDbTestFixture } from "@/lib/db/test-fixture"
+import { REQUEST_INVALID_SENTINEL } from "@/lib/project-environment/environment-request"
 import { useProjectStore } from "@/stores/project/project-store"
 
-const asHostProcess = {
+const tools: ProjectEnvironmentDefinition = {
   id: "env-1",
+  projectId: "project-app",
   name: "Local tools",
-  runtime: { source: { kind: "auto" as const }, hostProcess: true, updatedAt: 5 },
+  isEnabled: true,
+  setupScript: { default: "pnpm install", byOs: { windows: "pnpm.cmd install" } },
+  actions: [{ id: "dev", name: "Dev", script: { default: "pnpm dev" } }],
+  variables: { NODE_ENV: "development" },
+  keyringReferences: [{ variable: "TOKEN", keyringRef: "project:token" }],
+  runtime: { source: { kind: "auto" }, hostProcess: true, updatedAt: 5 },
+}
+const plain: ProjectEnvironmentDefinition = {
+  id: "env-2",
+  projectId: "project-app",
+  name: "Container",
+  isEnabled: true,
+  setupScript: { default: "" },
+  actions: [],
+  variables: {},
+  keyringReferences: [],
 }
 const repository = { remoteUrl: "https://github.com/acme/app.git", capturedAt: 7 }
 
@@ -113,16 +124,25 @@ describe("parseProjectMutate", () => {
     }
   })
 
-  it("takes how the work runs, and refuses a selection it cannot store", () => {
-    const sent = { environments: [asHostProcess], defaultEnvironmentId: "env-1" }
+  it("takes the environments of the workspace whole, with the default out of them", () => {
+    const sent = { environments: [tools, plain], defaultEnvironmentId: "env-1" }
     expect(parseProjectMutate(args({}, sent)).project).toMatchObject(sent)
     expect(parseProjectMutate(args()).project).not.toHaveProperty("environments")
-    const parsed = (environment: unknown) =>
-      parseProjectMutate(args({}, { environments: [environment] }))
-    expect(() => parsed({ ...asHostProcess, runtime: { hostProcess: "yes" } })).toThrow(
-      /runtime\.hostProcess must be a boolean/
-    )
-    expect(() => parsed({ name: "no id" })).toThrow(/environments\[0\]\.id/)
+  })
+
+  it.each<[string, Record<string, unknown>]>([
+    ["no list", { environments: null }],
+    ["an environment without its parts", { environments: [{ id: "env-1", name: "x" }] }],
+    ["one of another workspace", { environments: [{ ...tools, projectId: "other" }] }],
+    ["what only this device stamps", { environments: [{ ...tools, revision: 3 }] }],
+    ["a default that is not listed", { environments: [plain], defaultEnvironmentId: "env-1" }],
+    [
+      "a default that is off",
+      { environments: [{ ...tools, isEnabled: false }], defaultEnvironmentId: "env-1" },
+    ],
+    ["a default without a list", { defaultEnvironmentId: "env-1" }],
+  ])("refuses %s", (_what, sent) => {
+    expect(() => parseProjectMutate(args({}, sent))).toThrow(REQUEST_INVALID_SENTINEL)
   })
 
   it("accepts the copy a continued conversation takes, which may have no repository", () => {
@@ -151,7 +171,6 @@ describe("applyProjectMutate", () => {
       find: (id) => (existing?.id === id ? existing : undefined),
       create: (copy) => created.push(copy),
       update: (copy) => updated.push(copy),
-      setEnvironments: () => undefined,
     }
     return { store, created, updated }
   }
@@ -181,13 +200,12 @@ describe("applyProjectMutate", () => {
   it("dedupes remote workspace creation by primary root path (ignoring trailing slashes) and returns the canonical Host id (C05)", async () => {
     const existing = project({ id: "host-canonical-id" })
     const created: TransferredProject[] = []
-    const environments: string[] = []
+    const updated: TransferredProject[] = []
     const store: ProjectMutateStore = {
       find: () => undefined,
-      findByPrimaryRoot: (path) => (path === "/Users/me/app" ? existing : undefined),
+      findByPrimaryRoot: (path) => findProjectByRoot([existing], path),
       create: (copy) => created.push(copy),
-      update: () => undefined,
-      setEnvironments: (id) => environments.push(id),
+      update: (copy) => updated.push(copy),
     }
     await expect(
       applyProjectMutate(
@@ -196,15 +214,15 @@ describe("applyProjectMutate", () => {
           {
             id: "client-proposed-id",
             roots: [{ path: "/Users/me/app/", isPrimary: true }],
-            environments: [asHostProcess],
+            environments: [{ ...tools, projectId: "client-proposed-id" }],
           }
         ),
         store
       )
     ).resolves.toEqual({ id: "host-canonical-id", created: false })
     expect(created).toHaveLength(0)
-    // The setting belongs to the workspace the host has, under the host's id.
-    expect(environments).toEqual(["host-canonical-id"])
+    // The conversation joins the workspace the host has. Nothing in it changes.
+    expect(updated).toHaveLength(0)
   })
 })
 
@@ -230,112 +248,76 @@ describe("loadProjectMutateStore", () => {
     expect(await getDb().projects.get("project-app")).toMatchObject({ name: "Renamed" })
   })
 
-  describe("how the work runs (ADR-0224)", () => {
+  describe("the environments of a workspace (ADR-0281)", () => {
     const defaultId = async () => (await getDb().projects.get("project-app"))?.defaultEnvironmentId
-    const container = { id: "env-2", name: "Container" }
-    const row = (extra: Partial<ProjectEnvironment> = {}): ProjectEnvironment => ({
-      id: "env-1",
-      projectId: "project-app",
-      name: "Theirs",
-      isEnabled: true,
-      setupScript: { default: "" },
-      actions: [],
-      variables: {},
-      keyringReferences: [],
-      createdAt: 1,
-      updatedAt: 1,
-      ...extra,
+    const sent = { environments: [tools, plain], defaultEnvironmentId: "env-1" }
+
+    it("arrive with a workspace the host does not have", async () => {
+      await applyProjectMutate(args({}, sent))
+      const stored = await listProjectEnvironments("project-app")
+      expect(stored.map(environmentDefinition)).toEqual(expect.arrayContaining([tools, plain]))
+      expect(stored).toHaveLength(2)
+      expect(stored.every((row) => row.revision === 1)).toBe(true)
+      expect(await defaultId()).toBe("env-1")
     })
 
-    it("stores each environment where a run looks for it, and clears one again", async () => {
+    it("stay as the host has them when the workspace comes again", async () => {
+      await applyProjectMutate(args({}, sent))
       await applyProjectMutate(
-        args({}, { environments: [asHostProcess, container], defaultEnvironmentId: "env-2" })
-      )
-      expect(await defaultId()).toBe("env-2")
-      expect(await getProjectEnvironment("env-1")).toMatchObject({
-        projectId: "project-app",
-        isEnabled: true,
-        runtime: asHostProcess.runtime,
-      })
-      expect(await getProjectEnvironment("env-2")).not.toHaveProperty("runtime")
-
-      // A copy that says nothing about them changes nothing.
-      await applyProjectMutate(args())
-      expect((await getProjectEnvironment("env-1"))?.runtime?.hostProcess).toBe(true)
-
-      await applyProjectMutate(args({}, { environments: [{ id: "env-1", name: "Local tools" }] }))
-      expect(await getProjectEnvironment("env-1")).not.toHaveProperty("runtime")
-      expect(await getProjectEnvironment("env-2")).toBeDefined()
-      expect(await defaultId()).toBe("env-2")
-    })
-
-    it("leaves a desktop's own settings alone", async () => {
-      headless.mockReturnValueOnce(false)
-      await applyProjectMutate(
-        args({}, { environments: [asHostProcess], defaultEnvironmentId: "env-1" })
-      )
-      expect(await getProjectEnvironment("env-1")).toBeUndefined()
-      expect(await defaultId()).toBeUndefined()
-    })
-
-    it("stores nothing when one of them is another workspace's", async () => {
-      await putProjectEnvironment(row({ projectId: "someone-else" }))
-      await expect(
-        applyProjectMutate(
-          args({}, { environments: [container, asHostProcess], defaultEnvironmentId: "env-2" })
+        args(
+          {},
+          {
+            name: "Renamed",
+            environments: [
+              { ...tools, name: "Theirs" },
+              { ...plain, id: "env-3" },
+            ],
+            defaultEnvironmentId: "env-3",
+          }
         )
-      ).rejects.toMatchObject({ code: "invalid_argument" })
-      expect(await getProjectEnvironment("env-1")).not.toHaveProperty("runtime")
+      )
+      expect(await getDb().projects.get("project-app")).toMatchObject({ name: "Renamed" })
+      expect((await getProjectEnvironment("env-1"))?.name).toBe("Local tools")
+      expect(await getProjectEnvironment("env-3")).toBeUndefined()
+      expect(await defaultId()).toBe("env-1")
+    })
+
+    it("leave no workspace behind when one of them cannot be stored", async () => {
+      await getDb().projectEnvironments.put({
+        ...plain,
+        projectId: "someone-else",
+        revision: 1,
+        createdAt: 1,
+        updatedAt: 1,
+      })
+      for (const environments of [
+        [tools, plain],
+        [{ ...tools, variables: { TOKEN: "plain and secret" } }],
+      ]) {
+        await expect(applyProjectMutate(args({}, { environments }))).rejects.toMatchObject({
+          code: "invalid_argument",
+        })
+      }
       expect(await listProjectEnvironments("project-app")).toEqual([])
-      expect(await defaultId()).toBeUndefined()
+      expect(await getDb().projects.get("project-app")).toBeUndefined()
     })
 
-    it("sends every environment that says how work runs, and the default", async () => {
-      const sent = (defaultEnvironmentId?: string) =>
+    it("are sent as they are stored, with a default that can be used", async () => {
+      const sending = (defaultEnvironmentId?: string) =>
         transferredEnvironments({ id: "project-app", defaultEnvironmentId })
-      await putProjectEnvironment(row({ id: "env-2", name: "Container", updatedAt: 9 }))
-      expect(await sent("env-2")).toBeUndefined()
+      expect(await sending("env-1")).toBeUndefined()
 
-      const { runtime } = asHostProcess
-      await putProjectEnvironment(row({ name: "Local tools", runtime }))
-      await putProjectEnvironment(row({ id: "plain", name: "Says nothing" }))
-      await putProjectEnvironment(row({ id: "off", name: "Off", runtime, isEnabled: false }))
-      const both = { environments: [container, asHostProcess], defaultEnvironmentId: "env-2" }
-      expect(await sent("env-2")).toEqual(both)
-      // Without a default, work uses the first enabled one.
-      expect(await sent()).toEqual(both)
-      expect(await sent("env-1")).toEqual({
-        environments: [asHostProcess],
-        defaultEnvironmentId: "env-1",
-      })
-      // A default that is off runs in a container, whatever it asks for.
-      expect(await sent("off")).toMatchObject({
-        environments: expect.arrayContaining([{ id: "off", name: "Off" }]),
-        defaultEnvironmentId: "off",
-      })
-      // A default of another device is not this device's to change.
-      expect(await sent("env-of-the-phone")).toEqual({ environments: [asHostProcess] })
-
-      expect(transferredProject(project(), both)).toMatchObject(both)
-      expect(transferredProject(project())).not.toHaveProperty("environments")
-    })
-
-    it.each([
-      ["a list", { environments: null }],
-      ["ids", { environments: [{ name: "x" }] }],
-      ["a known runtime", { environments: [{ ...container, runtime: { source: "nope" } }] }],
-      [
-        "a runtime that can hold",
-        {
-          environments: [
-            { ...container, runtime: { ...asHostProcess.runtime, isolationMinimum: "container" } },
-          ],
-        },
-      ],
-      ["a listed default", { environments: [container], defaultEnvironmentId: "env-1" }],
-      ["a list with the default", { defaultEnvironmentId: "env-1" }],
-    ])("asks for %s", (_what, sent) => {
-      expect(() => parseProjectMutate(args({}, sent))).toThrow(PROJECT_MUTATE_INVALID_SENTINEL)
+      const stamps = { revision: 4, createdAt: 1, syncedFromHostAt: 9 }
+      await getDb().projectEnvironments.bulkPut([
+        { ...tools, ...stamps, updatedAt: 2 },
+        { ...plain, ...stamps, updatedAt: 1, isEnabled: false },
+      ])
+      const environments = [tools, { ...plain, isEnabled: false }]
+      expect(await sending("env-1")).toEqual({ environments, defaultEnvironmentId: "env-1" })
+      // No default, one that is off and one of another device are no default there.
+      for (const id of [undefined, "env-2", "env-of-the-phone"]) {
+        expect(await sending(id)).toEqual({ environments })
+      }
     })
   })
 

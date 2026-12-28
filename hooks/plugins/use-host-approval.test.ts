@@ -30,3 +30,12 @@ it("hands any other failure over", async () => {
   expect(onError).toHaveBeenCalledWith(failure)
   expect(result.current).toMatchObject({ busy: false, waiting: null })
 })
+
+it("gives a waiting step up", async () => {
+  const { result } = renderHook(() => useHostApproval())
+  const wait = () => Promise.reject(new HostConsentRequiredError("wait", null))
+  await act(() => result.current.run(wait, jest.fn()))
+  expect(result.current.waiting).not.toBeNull()
+  act(() => result.current.clear())
+  expect(result.current.waiting).toBeNull()
+})

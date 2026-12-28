@@ -44,6 +44,8 @@ fn stamps_paired_reader(name: &str) -> bool {
             | "session_history_search"
             | "session_message_find"
             | "plugin_agent_catalog_get"
+            // Scripts, values and secret names go to the owner's devices only.
+            | "project_environment_list"
             // Only the owner's turn may start the setup of the Host's environment.
             | "external_agent_run_turn"
     )
@@ -94,6 +96,9 @@ pub(super) const COMMANDS: &[&str] = &[
     "adapter_update_policy",
     "adapter_instance_mutate",
     "project_mutate",
+    "project_environment_list",
+    "project_environment_save",
+    "project_environment_delete",
     "twin_profile_get",
     "host_capabilities",
     "host_feature_manifest",
@@ -953,6 +958,12 @@ pub(super) async fn dispatch(
         // A copy of another device's workspace for the always-on work bound
         // to it (ADR-0224). Interactive, like the move it belongs to.
         | "project_mutate"
+        // The workspace's environments (ADR-0281). The two writes are
+        // interactive, and the lease checked before the arm is bound to these
+        // very arguments (`admin_lease::approval_covers_one_change`).
+        | "project_environment_list"
+        | "project_environment_save"
+        | "project_environment_delete"
         | "twin_profile_get"
         | "host_capabilities"
         | "host_feature_manifest"

@@ -551,10 +551,13 @@ jest.mock("@/lib/project-coordinator/project-access", () => ({
   isProjectRoleSessionPaused: (session: unknown) => isProjectRoleSessionPausedMock(session),
 }))
 
-const getProjectEnvironmentMock = jest.fn()
+const storedWorkspaceEnvironmentsMock = jest.fn()
 jest.mock("@/lib/db/project-environments", () => ({
-  getProjectEnvironment: (id: string) => getProjectEnvironmentMock(id),
+  storedWorkspaceEnvironments: (projectId: string) => storedWorkspaceEnvironmentsMock(projectId),
 }))
+/** The workspace has these environments, and no default. */
+const workspaceHas = (...environments: object[]) =>
+  storedWorkspaceEnvironmentsMock.mockResolvedValue({ defaultEnvironmentId: null, environments })
 const executeProjectEnvironmentMock = jest.fn()
 jest.mock("@/lib/project-environment/executor", () => ({
   executeProjectEnvironment: (input: unknown) => executeProjectEnvironmentMock(input),
@@ -1391,7 +1394,8 @@ beforeEach(async () => {
       primaryLogicalRootId: "root-1",
       aliasesBySource: new Map([["/repo", "/managed/sess-1"]]),
     }))
-  getProjectEnvironmentMock.mockReset().mockResolvedValue(undefined)
+  storedWorkspaceEnvironmentsMock.mockReset()
+  workspaceHas()
   executeProjectEnvironmentMock.mockReset().mockResolvedValue({ success: true, bypassed: false })
   chatState.activeSessionId = "sess-1"
   chatState.openSessionIds = ["sess-1"]
@@ -3180,7 +3184,10 @@ describe("useAgentChat — actions", () => {
         title: "New chat",
         model: "sonnet",
         projectId: "project-1",
-        executionContext: { ...unmaterializedManagedContext, environmentId: "env-1" },
+        executionContext: {
+          ...unmaterializedManagedContext,
+          environment: { kind: "environment", environmentId: "env-1" },
+        },
       })
 
       const { result } = renderHook(() => useAgentChat())
@@ -3189,7 +3196,7 @@ describe("useAgentChat — actions", () => {
         await result.current.send("hello")
       })
 
-      expect(getProjectEnvironmentMock).not.toHaveBeenCalled()
+      expect(storedWorkspaceEnvironmentsMock).not.toHaveBeenCalled()
       expect(executeProjectEnvironmentMock).not.toHaveBeenCalled()
       expect(runStandaloneTurnMock).toHaveBeenCalled()
     })
@@ -3385,7 +3392,10 @@ describe("useAgentChat — actions", () => {
         title: "New chat",
         model: "sonnet",
         projectId: "project-1",
-        executionContext: { ...unmaterializedManagedContext, environmentId: "env-1" },
+        executionContext: {
+          ...unmaterializedManagedContext,
+          environment: { kind: "environment", environmentId: "env-1" },
+        },
       })
 
       const { result } = renderHook(() => useAgentChat())
@@ -3396,7 +3406,7 @@ describe("useAgentChat — actions", () => {
 
       expect(ensureSessionExecutionBundleMock).not.toHaveBeenCalled()
       expect(openWorkspaceBundleTurnLeaseMock).not.toHaveBeenCalled()
-      expect(getProjectEnvironmentMock).not.toHaveBeenCalled()
+      expect(storedWorkspaceEnvironmentsMock).not.toHaveBeenCalled()
       expect(executeOnRemoteHostAgentMock).toHaveBeenCalledWith(
         "hello",
         expect.objectContaining({ chatSessionId: "sess-1" })
@@ -3428,7 +3438,7 @@ describe("useAgentChat — actions", () => {
       updatedAt: 1,
       ...runtime,
     }
-    getProjectEnvironmentMock.mockResolvedValue(environment)
+    workspaceHas(environment)
     getSessionMock.mockResolvedValue({
       id: "sess-1",
       title: "Managed",
@@ -3437,7 +3447,7 @@ describe("useAgentChat — actions", () => {
         location: "managedWorktree",
         projectId: "project-1",
         projectRoot: "/repo",
-        environmentId: "env-1",
+        environment: { kind: "environment", environmentId: "env-1" },
         taskWorkspace: { taskId: "task-workspace:sess-1", workspaceKey: "sess-1" },
         lifecycle: { state: "ready", createdAt: 1, updatedAt: 2, pinned: false },
       },
@@ -3469,7 +3479,7 @@ describe("useAgentChat — actions", () => {
   })
 
   it("ends the setup of the environment when Stop is pressed while it runs", async () => {
-    getProjectEnvironmentMock.mockResolvedValue({
+    workspaceHas({
       id: "env-1",
       projectId: "project-1",
       name: "Development",
@@ -3489,7 +3499,7 @@ describe("useAgentChat — actions", () => {
         location: "local",
         projectId: "project-1",
         projectRoot: "/repo",
-        environmentId: "env-1",
+        environment: { kind: "environment", environmentId: "env-1" },
         lifecycle: { state: "ready", createdAt: 1, updatedAt: 2, pinned: false },
       },
     })
@@ -3549,7 +3559,6 @@ describe("useAgentChat — actions", () => {
       })
     }
     beforeEach(() => {
-      getProjectEnvironmentMock.mockResolvedValue(undefined)
       getSessionMock.mockResolvedValue({
         id: "sess-1",
         title: "Paired",
@@ -3558,7 +3567,7 @@ describe("useAgentChat — actions", () => {
           location: "local",
           projectId: "project-1",
           projectRoot: "/repo",
-          environmentId: "env-of-the-host",
+          environment: { kind: "environment", environmentId: "env-of-the-host" },
           lifecycle: { state: "ready", createdAt: 1, updatedAt: 2, pinned: false },
         },
       })
@@ -3571,25 +3580,21 @@ describe("useAgentChat — actions", () => {
     const hostAnswers = (code: string) =>
       Object.assign(new Error("from the Host"), { code, retryable: false })
 
-    it("is set up by the desktop Host that says it does that", async () => {
-      pairWith("tauri", ["agent_send_environment_setup"])
-      await send()
-      expect(executeProjectEnvironmentMock).not.toHaveBeenCalled()
-      expect(sendPromptMock).toHaveBeenCalledWith(
-        "sess-1",
-        expect.anything(),
-        expect.anything(),
-        expect.objectContaining({ hostEnvironmentSetup: true })
-      )
-    })
-
-    it("is left to an always-on Host, which has nothing to set up", async () => {
-      pairWith("headless", [])
-      await send()
-      expect(executeProjectEnvironmentMock).not.toHaveBeenCalled()
-      expect(sendPromptMock).toHaveBeenCalledTimes(1)
-      expect(sendPromptMock.mock.calls[0][3]).not.toHaveProperty("hostEnvironmentSetup")
-    })
+    it.each(["tauri", "headless"])(
+      "is set up by the Host that says it does that (%s)",
+      async (platform) => {
+        pairWith(platform, ["agent_send_environment_setup"])
+        await send()
+        expect(storedWorkspaceEnvironmentsMock).not.toHaveBeenCalled()
+        expect(executeProjectEnvironmentMock).not.toHaveBeenCalled()
+        expect(sendPromptMock).toHaveBeenCalledWith(
+          "sess-1",
+          expect.anything(),
+          expect.anything(),
+          expect.objectContaining({ hostEnvironmentSetup: true })
+        )
+      }
+    )
 
     it("stops the send when the Host would start the turn without the setup", async () => {
       pairWith("tauri", [])
@@ -5381,7 +5386,7 @@ describe("useAgentChat — actions", () => {
   it("readies an external agent for the session's project and environment", async () => {
     useAgentRuntimeStore.setState({ runtimeRef: { kind: "external", agentId: "ext-1" } })
     chatState.activeSessionId = "sess-1"
-    getProjectEnvironmentMock.mockResolvedValue({
+    workspaceHas({
       id: "env-1",
       projectId: "project-1",
       name: "Development",
@@ -5402,7 +5407,7 @@ describe("useAgentChat — actions", () => {
         location: "local",
         projectId: "project-1",
         projectRoot: "/repo",
-        environmentId: "env-1",
+        environment: { kind: "environment", environmentId: "env-1" },
         taskWorkspace: { taskId: "task-1" },
       },
     })
@@ -5418,7 +5423,7 @@ describe("useAgentChat — actions", () => {
       expect.objectContaining({
         environment: expect.objectContaining({
           projectId: "project-1",
-          environmentId: "env-1",
+          environment: { kind: "environment", environmentId: "env-1" },
           executionRoot: "/repo",
           surface: "interactive",
           project: expect.objectContaining({ id: "project-1" }),

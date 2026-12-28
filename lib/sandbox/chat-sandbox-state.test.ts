@@ -9,7 +9,7 @@ jest.mock("@/lib/platform/detect", () => ({
   isHeadlessHost: () => headless(),
 }))
 
-import { putProjectEnvironment } from "@/lib/db/project-environments"
+import { storedWorkspaceEnvironments } from "@/lib/db/project-environments"
 import { __enableDbRuntimeForTesting, __resetDbForTesting, getDb } from "@/lib/db/schema"
 import {
   applyProjectMutate,
@@ -79,6 +79,7 @@ describe("hostChatWork", () => {
     actions: [],
     variables: {},
     keyringReferences: [],
+    revision: 1,
     createdAt: 1,
     updatedAt: 1,
     ...over,
@@ -97,28 +98,34 @@ describe("hostChatWork", () => {
     disableDbRuntime()
   })
 
+  const kept = (...environments: ProjectEnvironment[]) => ({
+    defaultEnvironmentId: "env-1",
+    environments,
+  })
+
   it("is a container unless the project opted out", async () => {
-    expect(await hostChatWork(chat, undefined)).toBe("container")
-    expect(await hostChatWork(null, undefined)).toBe("container")
-    await putProjectEnvironment(environment())
-    expect(await hostChatWork(chat, "env-1")).toBe("container")
-    await putProjectEnvironment(environment({ runtime: hostProcess }))
-    expect(await hostChatWork(chat, "env-1")).toBe("host-process")
+    const nothing = { defaultEnvironmentId: null, environments: [] }
+    expect(await hostChatWork(chat, nothing)).toBe("container")
+    expect(await hostChatWork(null, nothing)).toBe("container")
+    expect(await hostChatWork(chat, kept(environment()))).toBe("container")
+    expect(await hostChatWork(chat, kept(environment({ runtime: hostProcess })))).toBe(
+      "host-process"
+    )
   })
 
-  it("cannot tell when the setting came from another device", async () => {
-    expect(await hostChatWork(chat, "env-of-the-phone")).toBe("unknown")
-    await putProjectEnvironment(environment())
-    expect(await hostChatWork(chat, "env-of-the-phone")).toBe("unknown")
-  })
-
-  it("does not take another environment's answer for the one the chat names", async () => {
-    await putProjectEnvironment(environment({ runtime: hostProcess }))
-    await putProjectEnvironment(environment({ id: "off", isEnabled: false, runtime: hostProcess }))
+  it("cannot tell from an environment that cannot be used, and takes no other for it", async () => {
+    const rows = kept(
+      environment({ runtime: hostProcess }),
+      environment({ id: "off", isEnabled: false, runtime: hostProcess })
+    )
     const naming = (environmentId: string) =>
-      ({ ...chat, executionContext: { projectId: "p1", environmentId } }) as never
-    expect(await hostChatWork(naming("off"), "env-1")).toBe("container")
-    expect(await hostChatWork(naming("gone"), "env-1")).toBe("unknown")
+      ({
+        ...chat,
+        executionContext: { projectId: "p1", environment: { kind: "environment", environmentId } },
+      }) as never
+    expect(await hostChatWork(naming("off"), rows)).toBe("unknown")
+    expect(await hostChatWork(naming("gone"), rows)).toBe("unknown")
+    expect(await hostChatWork(chat, kept())).toBe("unknown")
   })
 
   describe("next to the Host", () => {
@@ -142,16 +149,7 @@ describe("hostChatWork", () => {
       ["a default that does not", [optedOut, boxed, plain], "box", "container"],
       ["a default that asks for nothing", [optedOut, boxed, plain], "plain", "container"],
       ["no default", [optedOut, boxed], undefined, "container"],
-      ["no default and one environment", [optedOut], undefined, "host-process"],
-      [
-        "a default that is off",
-        [
-          { ...optedOut, isEnabled: false },
-          { ...boxed, runtime: hostProcess },
-        ],
-        "tools",
-        "container",
-      ],
+      ["no default and one environment", [optedOut], undefined, "container"],
     ] as const)("says what the Host does: %s", async (_what, rows, defaultId, unnamed) => {
       const project = {
         id: "p1",
@@ -159,24 +157,30 @@ describe("hostChatWork", () => {
         roots: [{ id: "r", path: "/srv/app", isPrimary: true }],
         defaultEnvironmentId: defaultId,
       } as never
-      const chats = [undefined, ...rows.map((row) => row.id)].map(
-        (environmentId) =>
+      const chats = [
+        undefined,
+        ...rows.map((row) => ({ kind: "environment", environmentId: row.id })),
+      ].map(
+        (environment) =>
           ({
             id: "s1",
             projectId: "p1",
-            executionContext: { projectId: "p1", environmentId },
+            executionContext: { projectId: "p1", environment },
           }) as never
       )
 
-      for (const row of rows) await putProjectEnvironment(row)
+      await getDb().projects.put(project)
+      await getDb().projectEnvironments.bulkPut([...rows])
+      const here = await storedWorkspaceEnvironments("p1")
       const labels = []
-      for (const session of chats) labels.push(await hostChatWork(session, defaultId))
+      for (const session of chats) labels.push(await hostChatWork(session, here))
       const sent = JSON.parse(
-        JSON.stringify(handoffProject(project, await transferredEnvironments(project)))
+        JSON.stringify({ ...handoffProject(project), ...(await transferredEnvironments(project)) })
       )
 
       // The Host has its own database, and nothing fills its store at start.
       await getDb().projectEnvironments.clear()
+      await getDb().projects.clear()
       headless.mockReturnValue(true)
       useProjectStore.setState({ projects: [], loaded: false })
       await applyProjectMutate({ operation: "upsert", operationId: "op", project: sent })

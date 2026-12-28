@@ -54,7 +54,6 @@ import { useFormatter, useNow, useTranslations } from "next-intl"
 import {
   ChevronRightIcon,
   PlusIcon,
-  ShieldAlertIcon,
   SquareIcon,
   Trash2Icon,
   TriangleAlertIcon,
@@ -62,8 +61,8 @@ import {
   XIcon,
 } from "lucide-react"
 
+import { HostApprovalNotice } from "@/components/plugins/endpoints/host-approval-notice"
 import { CapabilityGate } from "@/components/platform/capability-gate"
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import {
   AlertDialog,
   AlertDialogAction,
@@ -96,12 +95,20 @@ import {
 } from "@/lib/project-environment/project-secrets"
 import { useRepoWorkspaceConfig } from "@/hooks/workspace/use-repo-workspace-config"
 import {
-  deleteProjectEnvironment,
-  hydrateProjectEnvironment,
-  listProjectEnvironments,
-  putProjectEnvironment,
+  useLastEnvironmentRuns,
+  useProjectEnvironments,
+} from "@/hooks/workspace/use-project-environments"
+import { useHostApproval } from "@/hooks/plugins/use-host-approval"
+import {
+  environmentDefinition,
+  type EnvironmentWriteResult,
+  type ProjectEnvironmentDefinition,
 } from "@/lib/db/project-environments"
-import { trackHostEnvironment } from "@/lib/workspace/host-environment"
+import {
+  environmentDifferences,
+  type EnvironmentField,
+} from "@/lib/project-environment/environment-differences"
+import { deleteEnvironment, saveEnvironment } from "@/lib/workspace/environment-writes"
 import { executeProjectEnvironment } from "@/lib/project-environment/executor"
 import { resolveEnvironmentForRun } from "@/lib/project-environment/resolve-environment"
 import {
@@ -111,7 +118,6 @@ import {
   subscribeEnvironmentHostChange,
   type EnvironmentHostRoute,
 } from "@/lib/project-environment/host-route"
-import { getActiveRemoteEndpoint } from "@/lib/tauri/transport-routing"
 import {
   assertBootstrapEnvironment,
   BootstrapAgentValidationError,
@@ -119,7 +125,9 @@ import {
 import { mergeWorkspaceConfig } from "@/lib/project-environment/workspace-config"
 import { cn } from "@/lib/utils"
 import { ProjectEnvironmentBootstrap } from "./project-environment-bootstrap"
+import { ProjectEnvironmentConflict } from "./project-environment-conflict"
 import { ProjectEnvironmentList } from "./project-environment-list"
+import { ProjectEnvironmentNextDefault } from "./project-environment-next-default"
 import { ProjectEnvironmentProvisioning } from "./project-environment-provisioning"
 import {
   ProjectEnvironmentOtherRepositories,
@@ -131,7 +139,6 @@ import {
   ProjectEnvironmentSetupReuseFields,
   finalizeSetupReuse,
 } from "./project-environment-setup-reuse"
-import { useProjectStore } from "@/stores/project/project-store"
 import type {
   ProjectEnvironment,
   ProjectEnvironmentAction,
@@ -161,9 +168,19 @@ function emptyEnvironment(projectId: string): ProjectEnvironment {
     actions: [],
     variables: {},
     keyringReferences: [],
+    // Nothing is stored yet.
+    revision: 0,
     createdAt: now,
     updatedAt: now,
   }
+}
+
+function variableRows(environment: ProjectEnvironment): VariableRow[] {
+  return Object.entries(environment.variables).map(([name, value]) => ({ name, value }))
+}
+
+function secretRows(environment: ProjectEnvironment): SecretRow[] {
+  return environment.keyringReferences.map((reference) => ({ ...reference }))
 }
 
 function plainVariables(rows: readonly VariableRow[]): Record<string, string> {
@@ -178,29 +195,38 @@ function keyringReferences(rows: readonly SecretRow[]): ProjectEnvironment["keyr
     .map((row) => ({ variable: row.variable.trim(), keyringRef: row.keyringRef.trim() }))
 }
 
+/** The environment as the editor stands, with its rows folded back in. */
+function workingCopy(
+  draft: ProjectEnvironment,
+  variables: readonly VariableRow[],
+  secrets: readonly SecretRow[]
+): ProjectEnvironment {
+  return {
+    ...draft,
+    variables: plainVariables(variables),
+    keyringReferences: keyringReferences(secrets),
+  }
+}
+
 /**
- * What the editor would save, as a comparable string.
+ * What the editor holds, as a comparable string.
  *
  * `runtime` is left out: the runtime section saves it on its own and feeds it
  * back into both the stored row and the working copy, so it never makes the
- * editor dirty. So are the fields a run or a save stamps (`updatedAt`, the
- * initialization record), which change without the user editing anything.
+ * editor dirty. So are the fields a save stamps.
  */
-export function editorSnapshot(
-  draft: ProjectEnvironment | null,
+function editorSnapshot(
+  draft: ProjectEnvironment,
   variables: readonly VariableRow[],
-  secrets: readonly SecretRow[],
-  isDefault: boolean
+  secrets: readonly SecretRow[]
 ): string {
-  if (!draft) return ""
   const {
     runtime: _runtime,
-    updatedAt: _updatedAt,
-    lastInitialization: _last,
-    initializationHistory: _history,
+    variables: _variables,
+    keyringReferences: _references,
     ...rest
-  } = draft
-  return JSON.stringify({ rest, variables, secrets, isDefault })
+  } = environmentDefinition(draft)
+  return JSON.stringify({ rest, variables, secrets })
 }
 
 /** How many per-OS overrides hold a script. */
@@ -331,44 +357,22 @@ interface CommandDiagnosticOutput {
   stderrTruncated?: boolean
 }
 
-function selectLastRunForHost(
-  draft: ProjectEnvironment | null,
-  hostKey: string
-): ProjectEnvironment["lastInitialization"] {
-  if (!draft) return undefined
-  const history = draft.initializationHistory ?? []
-  let matched: ProjectEnvironment["lastInitialization"]
-  for (const entry of history) {
-    if (entry.hostKey !== hostKey) continue
-    const at = entry.completedAt ?? entry.startedAt
-    const prevAt = matched ? (matched.completedAt ?? matched.startedAt) : -Infinity
-    if (at >= prevAt) matched = entry
-  }
-  if (matched) return matched
-  const last = draft.lastInitialization
-  if (!last) return undefined
-  if (last.hostKey === undefined || last.hostKey === hostKey) return last
-  return undefined
-}
-
 export function ProjectEnvironmentManager({
   projectId,
   executionRoot,
   scope,
-  selectedEnvironmentId,
-  onSelectedEnvironmentChange,
+  initialEnvironmentId,
 }: {
   projectId: string
   executionRoot: string
   scope: "local" | "managedWorktree"
-  selectedEnvironmentId?: string
-  onSelectedEnvironmentChange?(environmentId: string | undefined): Promise<void> | void
+  /** The environment to open first, such as the one a conversation works in. */
+  initialEnvironmentId?: string
 }) {
   const t = useTranslations("projectEnvironment")
   const tRepo = useTranslations("projectEnvironment.repoConfig")
   const tRuntime = useTranslations("projectEnvironment.runtime")
   const tBootstrap = useTranslations("projectEnvironment.bootstrap")
-  const tConsent = useTranslations("devices.alwaysOn.consent")
   const format = useFormatter()
   const now = useNow({ updateInterval: 60_000 })
   const ids = useId()
@@ -383,12 +387,9 @@ export function ProjectEnvironmentManager({
     return currentEnvironmentHostKey()
   }, [hostScopeKey])
 
-  const [environments, setEnvironments] = useState<ProjectEnvironment[]>([])
-  const [loadState, setLoadState] = useState<{
-    status: "loading" | "ready" | "error"
-    error?: string
-  }>({ status: "loading" })
-  const [reloadToken, setReloadToken] = useState(0)
+  const stored = useProjectEnvironments(projectId)
+  const { environments } = stored
+  const lastRuns = useLastEnvironmentRuns(projectId, currentHostKey)
   const [draft, setDraft] = useState<ProjectEnvironment | null>(null)
   const [variables, setVariables] = useState<VariableRow[]>([])
   const [secrets, setSecrets] = useState<SecretRow[]>([])
@@ -417,10 +418,6 @@ export function ProjectEnvironmentManager({
     []
   )
   const secretLease = useMigrationLease(hostScopeKey, { request: requestSecretLease })
-  const secretConsentHostName = useMemo(() => {
-    void hostScopeKey
-    return getActiveRemoteEndpoint()?.remoteHost?.label ?? currentHostKey
-  }, [currentHostKey, hostScopeKey])
 
   useEffect(() => {
     activeHostScopeRef.current = hostScopeKey
@@ -669,10 +666,20 @@ export function ProjectEnvironmentManager({
       })
     })
   }
-  const [isDefault, setIsDefault] = useState(false)
+  /** The default switch as the person left it, `null` while they have not touched it. */
+  const [defaultPick, setDefaultPick] = useState<boolean | null>(null)
   /** The snapshot the working copy was loaded from; dirty is "differs from this". */
   const [baseline, setBaseline] = useState("")
-  const [busy, setBusy] = useState(false)
+  /** What is stored now, when somebody else saved or deleted it during this edit. */
+  const [conflict, setConflict] = useState<{ saved: ProjectEnvironment | null } | null>(null)
+  /** The write that waits for the person to say what follows the default. */
+  const [nextDefaultFor, setNextDefaultFor] = useState<"save" | "delete" | null>(null)
+  const hostWrite = useHostApproval()
+  const hostRun = useHostApproval()
+  const { clear: clearWaitingWrite } = hostWrite
+  const { clear: clearWaitingRun } = hostRun
+  const [running, setRunning] = useState(false)
+  const busy = running || hostWrite.busy
   const [runningCommand, setRunningCommand] = useState(false)
   const [message, setMessage] = useState<{ kind: "success" | "error"; text: string } | null>(null)
   const [runOutput, setRunOutput] = useState<CommandDiagnosticOutput | null>(null)
@@ -693,6 +700,8 @@ export function ProjectEnvironmentManager({
     setNewSecretValue("")
     setDotEnvOpen(false)
     setDotEnvText("")
+    clearWaitingWrite()
+    clearWaitingRun()
   }
   useEffect(
     () => () => {
@@ -700,114 +709,88 @@ export function ProjectEnvironmentManager({
     },
     []
   )
-  const defaultEnvironmentId = useProjectStore(
-    (state) => state.projects.find((project) => project.id === projectId)?.defaultEnvironmentId
-  )
+  const { defaultEnvironmentId } = stored
   // One read of the repository's verdict for the whole panel: the repository
   // section shows it, and the editor needs it to say what the repository
   // replaces.
   const repoConfig = useRepoWorkspaceConfig(projectId, executionRoot)
 
+  /** Edit `environment` as it is stored. */
+  const loadDraft = useCallback((environment: ProjectEnvironment | null) => {
+    const next = environment && structuredClone(environment)
+    const nextVariables = next ? variableRows(next) : []
+    const nextSecrets = next ? secretRows(next) : []
+    setDraft(next)
+    setVariables(nextVariables)
+    setSecrets(nextSecrets)
+    setDefaultPick(null)
+    setBaseline(next ? editorSnapshot(next, nextVariables, nextSecrets) : "")
+    setConflict(null)
+  }, [])
+
   const selectDraft = useCallback(
     (environment: ProjectEnvironment | null) => {
-      // Stored rows can omit collections declared as required in the type
-      // (see `hydrateProjectEnvironment`). Normalize once here so render reads
-      // of `draft.actions`, `variables`, and `keyringReferences` always see
-      // initialized collections instead of throwing or needing repeated guards.
-      const hydrated = environment ? hydrateProjectEnvironment(structuredClone(environment)) : null
-      const nextVariables = Object.entries(hydrated?.variables ?? {}).map(([name, value]) => ({
-        name,
-        value,
-      }))
-      const nextSecrets = (hydrated?.keyringReferences ?? []).map((reference) => ({
-        ...reference,
-      }))
-      const nextDefault = Boolean(environment && environment.id === defaultEnvironmentId)
-      setDraft(hydrated)
-      setVariables(nextVariables)
-      setSecrets(nextSecrets)
-      setIsDefault(nextDefault)
-      setBaseline(editorSnapshot(hydrated, nextVariables, nextSecrets, nextDefault))
+      loadDraft(environment)
       setMessage(null)
       setRunOutput(null)
+      // What waits for an approval belongs to the environment that was shown.
+      clearWaitingWrite()
+      clearWaitingRun()
     },
-    [defaultEnvironmentId]
+    [clearWaitingRun, clearWaitingWrite, loadDraft]
   )
 
-  const isStored = Boolean(draft && environments.some((row) => row.id === draft.id))
+  const isStored = Boolean(draft && draft.revision > 0)
+  const wasDefault = Boolean(draft && draft.id === defaultEnvironmentId)
+  const isDefault = defaultPick ?? wasDefault
   const dirty = useMemo(
-    () => Boolean(draft) && editorSnapshot(draft, variables, secrets, isDefault) !== baseline,
-    [baseline, draft, isDefault, secrets, variables]
+    () =>
+      Boolean(draft) &&
+      (editorSnapshot(draft!, variables, secrets) !== baseline || isDefault !== wasDefault),
+    [baseline, draft, isDefault, secrets, variables, wasDefault]
   )
 
-  /**
-   * What the background reload needs to know about the editor. Kept in a ref,
-   * written after each commit, so the reload effect does not re-run (and
-   * re-read IndexedDB) on every keystroke.
-   */
-  const editorRef = useRef<{ id: string | null; dirty: boolean; stored: boolean }>({
+  /** What the effect below needs to know about the editor, without running on every keystroke. */
+  const editorRef = useRef<{ id: string | null; revision: number; dirty: boolean }>({
     id: null,
+    revision: 0,
     dirty: false,
-    stored: false,
   })
   useEffect(() => {
-    editorRef.current = { id: draft?.id ?? null, dirty, stored: isStored }
-  }, [draft?.id, dirty, isStored])
-  /** The props the last load ran with, to tell "the session switched" from a reload. */
-  const lastLoad = useRef<{ projectId: string; selectedEnvironmentId?: string } | null>(null)
+    editorRef.current = { id: draft?.id ?? null, revision: draft?.revision ?? 0, dirty }
+  }, [draft?.id, draft?.revision, dirty])
+  /** What the editor was opened for, to tell "opened for another" from a change behind it. */
+  const openedFor = useRef<string | null>(null)
 
   useEffect(() => {
-    let cancelled = false
-    const previous = lastLoad.current
-    const sameProject = previous?.projectId === projectId
-    const selectionMoved = !sameProject || previous?.selectedEnvironmentId !== selectedEnvironmentId
-    lastLoad.current = { projectId, selectedEnvironmentId }
-    void listProjectEnvironments(projectId)
-      .then((rows) => {
-        if (cancelled) return
-        setEnvironments(rows)
-        setLoadState({ status: "ready" })
-        const editor = editorRef.current
-        // A reload behind the editor (the default moved, a retry) keeps what
-        // is being edited, and keeps unsaved edits outright. Only a change of
-        // project, or the session choosing another environment, moves it.
-        if (sameProject && !selectionMoved && editor.id) {
-          // Unsaved edits, and a definition that was never saved, stay as they are.
-          if (editor.dirty || !editor.stored) return
-          const current = rows.find((row) => row.id === editor.id)
-          if (current) {
-            selectDraft(current)
-            return
-          }
-        }
-        selectDraft(rows.find((row) => row.id === selectedEnvironmentId) ?? rows[0] ?? null)
-      })
-      .catch((cause: unknown) => {
-        if (cancelled) return
-        setEnvironments([])
-        setLoadState({
-          status: "error",
-          error: cause instanceof Error ? cause.message : String(cause),
-        })
-      })
-    return () => {
-      cancelled = true
+    if (stored.status !== "ready") return
+    const opening = `${projectId}\0${initialEnvironmentId ?? ""}`
+    const reopened = openedFor.current !== opening
+    openedFor.current = opening
+    const editor = editorRef.current
+    if (!reopened && editor.id) {
+      // Unsaved edits stay as they are. A save finds out what they collide with.
+      if (editor.dirty || editor.revision === 0) return
+      const current = environments.find((row) => row.id === editor.id)
+      if (current) {
+        if (current.revision !== editor.revision) loadDraft(current)
+        return
+      }
     }
-    // The default id is intentionally included so the default switch follows project updates.
-  }, [projectId, selectedEnvironmentId, defaultEnvironmentId, selectDraft, reloadToken])
-
-  const load = async (preferredId = selectedEnvironmentId) => {
-    const rows = await listProjectEnvironments(projectId)
-    setEnvironments(rows)
-    setLoadState({ status: "ready" })
-    const selected = rows.find((row) => row.id === preferredId) ?? rows[0] ?? null
-    selectDraft(selected)
-  }
-
-  const retryLoad = () => {
-    setLoadState({ status: "loading" })
-    setReloadToken((token) => token + 1)
-  }
+    selectDraft(
+      environments.find((row) => row.id === (initialEnvironmentId ?? defaultEnvironmentId)) ??
+        environments[0] ??
+        null
+    )
+  }, [
+    defaultEnvironmentId,
+    environments,
+    initialEnvironmentId,
+    loadDraft,
+    projectId,
+    selectDraft,
+    stored.status,
+  ])
 
   // ------------------------------------------------------------ switching
 
@@ -815,13 +798,7 @@ export function ProjectEnvironmentManager({
     if (target.kind === "create") selectDraft(emptyEnvironment(projectId))
     else if (target.kind === "discard-new") selectDraft(environments[0] ?? null)
     else {
-      const next = environments.find((row) => row.id === target.id) ?? null
-      selectDraft(next)
-      // Clicking a stored environment in Session Settings actually switches
-      // the session's selected environment (F06).
-      if (next && onSelectedEnvironmentChange) {
-        void onSelectedEnvironmentChange(next.id)
-      }
+      selectDraft(environments.find((row) => row.id === target.id) ?? null)
     }
   }
 
@@ -843,55 +820,16 @@ export function ProjectEnvironmentManager({
 
   // -------------------------------------------------------------- writes
 
-  /** The Host refused an edit: put the row and the default back as they were. */
-  const putBack = async (id: string) => {
-    const stored = environments.find((row) => row.id === id)
-    if (stored) await putProjectEnvironment(stored)
-    else await deleteProjectEnvironment(id)
-    useProjectStore.getState().updateProject(projectId, { defaultEnvironmentId })
-    await load(id)
-  }
-
-  const save = async () => {
-    if (!draft?.name.trim()) return
-    setBusy(true)
+  /**
+   * One save or delete. A Host that first needs its owner's approval keeps the
+   * whole job, which then runs again with the same change.
+   */
+  const write = (job: () => Promise<void>, failedText: "failure" | "deleteFailed") => {
     setMessage(null)
-    try {
-      const stamp = Date.now()
-      const { setupReuse: _draftReuse, bootstrapAgent: _draftBootstrap, ...rest } = draft
-      const setupReuse = finalizeSetupReuse(draft.setupReuse)
-      const next: ProjectEnvironment = {
-        ...rest,
-        ...(setupReuse ? { setupReuse } : {}),
-        ...(draft.bootstrapAgent ? { bootstrapAgent: draft.bootstrapAgent } : {}),
-        name: draft.name.trim(),
-        variables: plainVariables(variables),
-        keyringReferences: keyringReferences(secrets),
-        updatedAt: stamp,
-      }
-      assertBootstrapEnvironment(next)
-      const tellHost = await trackHostEnvironment(projectId)
-      await putProjectEnvironment(next)
-      useProjectStore.getState().updateProject(projectId, {
-        defaultEnvironmentId: isDefault
-          ? next.id
-          : defaultEnvironmentId === next.id
-            ? undefined
-            : defaultEnvironmentId,
-      })
-      // Only rebind the session when creating a new environment or editing the
-      // currently selected one; never silently rebind when saving edits to a
-      // different environment (F06).
-      if (!selectedEnvironmentId || selectedEnvironmentId === next.id || !isStored) {
-        await onSelectedEnvironmentChange?.(next.id)
-      }
-      await load(next.id)
-      await tellHost(() => putBack(next.id))
-      setMessage({ kind: "success", text: t("saved") })
-    } catch (cause) {
+    return hostWrite.run(job, (cause) =>
       setMessage({
         kind: "error",
-        text: t("failure", {
+        text: t(failedText, {
           message:
             cause instanceof BootstrapAgentValidationError
               ? t(`bootstrap.validation.${cause.code}`)
@@ -900,47 +838,110 @@ export function ProjectEnvironmentManager({
                 : String(cause),
         }),
       })
-    } finally {
-      setBusy(false)
-    }
+    )
   }
 
-  const remove = async () => {
-    if (!draft) return
-    setBusy(true)
-    setMessage(null)
-    try {
-      const tellHost = await trackHostEnvironment(projectId)
-      await deleteProjectEnvironment(draft.id)
-      if (defaultEnvironmentId === draft.id) {
-        useProjectStore.getState().updateProject(projectId, { defaultEnvironmentId: undefined })
-      }
-      if (selectedEnvironmentId === draft.id) await onSelectedEnvironmentChange?.(undefined)
-      await load(undefined)
-      await tellHost(() => putBack(draft.id))
-      setMessage({ kind: "success", text: t("deleted") })
-    } catch (cause) {
-      setMessage({
-        kind: "error",
-        text: t("deleteFailed", {
-          message: cause instanceof Error ? cause.message : String(cause),
-        }),
-      })
-    } finally {
-      setBusy(false)
+  /** What stops a write: a newer version, or a default that needs a successor. */
+  const stopped = (
+    result: Extract<EnvironmentWriteResult, { ok: false }>,
+    attempted: "save" | "delete"
+  ) => {
+    if (result.reason === "default_required") {
+      setNextDefaultFor(attempted)
+      return
     }
+    // The edits stay. What is stored now becomes their base, so writing again
+    // is a decision made with the differences on screen.
+    const saved = result.current
+    setConflict({ saved })
+    setDraft((current) => current && { ...current, revision: saved?.revision ?? 0 })
+    setBaseline(saved ? editorSnapshot(saved, variableRows(saved), secretRows(saved)) : "")
+  }
+
+  /** `nextDefault` answers which environment follows this one as the default. */
+  const save = (nextDefault?: string | null) => {
+    if (!draft?.name.trim()) return
+    const { setupReuse: _reuse, ...rest } = environmentDefinition(
+      workingCopy(draft, variables, secrets)
+    )
+    const picked = isDefault === wasDefault ? undefined : isDefault ? draft.id : null
+    const defaultAfter = nextDefault !== undefined ? nextDefault : picked
+    return write(async () => {
+      const setupReuse = finalizeSetupReuse(draft.setupReuse)
+      const environment: ProjectEnvironmentDefinition = {
+        ...rest,
+        ...(setupReuse ? { setupReuse } : {}),
+        name: draft.name.trim(),
+      }
+      assertBootstrapEnvironment(environment)
+      const result = await saveEnvironment({
+        environment,
+        baseRevision: draft.revision || null,
+        ...(defaultAfter !== undefined ? { defaultEnvironmentId: defaultAfter } : {}),
+      })
+      if (!result.ok) return stopped(result, "save")
+      loadDraft(result.environment)
+      setMessage({ kind: "success", text: t("saved") })
+    }, "failure")
+  }
+
+  const remove = (nextDefault?: string | null) => {
+    if (!draft) return
+    const { id, revision } = draft
+    return write(async () => {
+      const result = await deleteEnvironment({
+        projectId,
+        environmentId: id,
+        baseRevision: revision,
+        ...(nextDefault !== undefined ? { defaultEnvironmentId: nextDefault } : {}),
+      })
+      if (!result.ok) return stopped(result, "delete")
+      selectDraft(environments.find((row) => row.id !== id) ?? null)
+      setMessage({ kind: "success", text: t("deleted") })
+    }, "deleteFailed")
+  }
+
+  const conflictFields =
+    draft && conflict?.saved
+      ? environmentDifferences(conflict.saved, workingCopy(draft, variables, secrets))
+      : []
+
+  const takeSaved = (field: EnvironmentField) => {
+    const saved = conflict?.saved
+    if (!saved) return
+    if (field === "variables") setVariables(variableRows(saved))
+    else if (field === "keyringReferences") setSecrets(secretRows(saved))
+    else setDraft((current) => current && { ...current, [field]: structuredClone(saved[field]) })
   }
 
   const cancelExecution = () => {
     runAbortRef.current?.abort()
   }
 
-  const execute = async (actionId?: string, bypassOnFailure = false) => {
+  const execute = (actionId?: string, bypassOnFailure = false) => {
     if (!draft) return
     const startScope = currentEnvironmentHostScopeKey()
+    return hostRun.run(
+      () => runOnHost(draft, startScope, actionId, bypassOnFailure),
+      (cause) => {
+        if (currentEnvironmentHostScopeKey() !== startScope) return
+        setMessage({
+          kind: "error",
+          text: t("failure", { message: cause instanceof Error ? cause.message : String(cause) }),
+        })
+      }
+    )
+  }
+
+  const runOnHost = async (
+    draft: ProjectEnvironment,
+    startScope: string,
+    actionId: string | undefined,
+    bypassOnFailure: boolean
+  ) => {
     const controller = new AbortController()
     runAbortRef.current = controller
-    setBusy(true)
+    setRunning(true)
     setRunningCommand(true)
     setMessage(null)
     setRunOutput(null)
@@ -949,11 +950,7 @@ export function ProjectEnvironmentManager({
       // setup that a conversation in this folder gets.
       const { environment, verdict } = await resolveEnvironmentForRun(
         {
-          environment: {
-            ...draft,
-            variables: plainVariables(variables),
-            keyringReferences: keyringReferences(secrets),
-          },
+          environment: workingCopy(draft, variables, secrets),
           executionRoot,
           surface: "interactive",
           projectId,
@@ -979,7 +976,9 @@ export function ProjectEnvironmentManager({
           }
         },
       })
+      // Asked for on a Host that is no longer shown, nobody waits for it here.
       const sameHost = currentEnvironmentHostScopeKey() === startScope
+      if (result.needsApproval && sameHost) throw result.needsApproval
       if (sameHost) {
         if (
           result.stdout ||
@@ -1016,49 +1015,12 @@ export function ProjectEnvironmentManager({
                   }
         )
       }
-      // A run records its result on the stored row. Refresh the list (its
-      // status dots) and, when nothing is being edited, the working copy; an
-      // edited one keeps the user's edits and only the list moves.
-      if (!result.bootstrapValidationCode) {
-        if (editorRef.current.dirty || editorRef.current.id !== draft.id) {
-          const rows = await listProjectEnvironments(projectId)
-          setEnvironments(rows)
-        } else {
-          const rows = await listProjectEnvironments(projectId)
-          setEnvironments(rows)
-          setLoadState({ status: "ready" })
-          const selected = rows.find((row) => row.id === draft.id) ?? rows[0] ?? null
-          if (selected) {
-            const hydrated = hydrateProjectEnvironment(structuredClone(selected))
-            const nextVariables = Object.entries(hydrated.variables ?? {}).map(([name, value]) => ({
-              name,
-              value,
-            }))
-            const nextSecrets = (hydrated.keyringReferences ?? []).map((reference) => ({
-              ...reference,
-            }))
-            const nextDefault = hydrated.id === defaultEnvironmentId
-            setDraft(hydrated)
-            setVariables(nextVariables)
-            setSecrets(nextSecrets)
-            setIsDefault(nextDefault)
-            setBaseline(editorSnapshot(hydrated, nextVariables, nextSecrets, nextDefault))
-          }
-        }
-      }
-    } catch (cause) {
-      if (currentEnvironmentHostScopeKey() === startScope) {
-        setMessage({
-          kind: "error",
-          text: t("failure", { message: cause instanceof Error ? cause.message : String(cause) }),
-        })
-      }
     } finally {
       if (runAbortRef.current === controller) {
         runAbortRef.current = null
       }
       setRunningCommand(false)
-      setBusy(false)
+      setRunning(false)
     }
   }
 
@@ -1080,20 +1042,13 @@ export function ProjectEnvironmentManager({
   const merged = useMemo(
     () =>
       applied && draft
-        ? mergeWorkspaceConfig(
-            {
-              ...draft,
-              variables: plainVariables(variables),
-              keyringReferences: keyringReferences(secrets),
-            },
-            applied
-          )
+        ? mergeWorkspaceConfig(workingCopy(draft, variables, secrets), applied)
         : null,
     [applied, draft, secrets, variables]
   )
 
   const storedDraft = draft ? environments.find((row) => row.id === draft.id) : undefined
-  const lastRun = selectLastRunForHost(draft, currentHostKey)
+  const lastRun = draft ? lastRuns.get(draft.id) : undefined
   const draftLabel = draft?.name.trim() || t("unnamed")
 
   // ---------------------------------------------------------------- view
@@ -1127,25 +1082,33 @@ export function ProjectEnvironmentManager({
         <ProjectEnvironmentSection
           id="environments"
           title={t("listTitle")}
-          meta={loadState.status === "ready" ? environments.length : undefined}
+          meta={stored.status === "ready" ? environments.length : undefined}
           className="@3xl/environment-pane:sticky @3xl/environment-pane:top-0"
         >
           <ProjectEnvironmentList
             environments={environments}
-            status={loadState.status}
-            error={loadState.error}
+            lastRuns={lastRuns}
+            status={stored.status}
+            error={stored.error}
             selectedId={draft?.id ?? null}
             unsaved={draft && !isStored ? { id: draft.id, name: draft.name } : null}
             defaultEnvironmentId={defaultEnvironmentId}
             onSelect={(id) => requestSwitch({ kind: "select", id })}
             onCreate={() => requestSwitch({ kind: "create" })}
-            onRetry={retryLoad}
+            onRetry={stored.retry}
             disabled={busy}
           />
         </ProjectEnvironmentSection>
 
         {draft ? (
           <div className="min-w-0 space-y-7" data-testid="project-environment-editor">
+            {conflict && (conflict.saved === null || conflictFields.length > 0) ? (
+              <ProjectEnvironmentConflict
+                saved={conflict.saved}
+                fields={conflictFields}
+                onTakeSaved={takeSaved}
+              />
+            ) : null}
             <ProjectEnvironmentSection id="general" title={t("select")}>
               <div className="space-y-1">
                 <Label htmlFor={`${ids}-name`} className="text-xs">
@@ -1182,7 +1145,10 @@ export function ProjectEnvironmentManager({
                       id={`${ids}-default`}
                       aria-describedby={`${ids}-default-hint`}
                       checked={isDefault}
-                      onCheckedChange={(checked) => setIsDefault(Boolean(checked))}
+                      // An environment that is off cannot be used, so it cannot
+                      // become the default either.
+                      disabled={!draft.isEnabled && !isDefault}
+                      onCheckedChange={(checked) => setDefaultPick(Boolean(checked))}
                     />
                   }
                 />
@@ -1425,30 +1391,17 @@ export function ProjectEnvironmentManager({
                 ))}
               </ul>
               {awaitingSecretConsent && awaitingSecretConsent.scopeKey === hostScopeKey ? (
-                <Alert className="mt-2" data-testid="project-secret-consent">
-                  <ShieldAlertIcon className="size-4" />
-                  <AlertTitle>{tConsent("title", { host: secretConsentHostName })}</AlertTitle>
-                  <AlertDescription className="space-y-2">
-                    <p>
-                      {secretLease.awaitingConsent?.code
-                        ? tConsent("body", { host: secretConsentHostName })
-                        : tConsent("bodyNoCode", { host: secretConsentHostName })}
-                    </p>
-                    {secretLease.awaitingConsent?.code ? (
-                      <code className="block w-fit rounded bg-muted px-2 py-1 font-mono text-base tracking-widest">
-                        {secretLease.awaitingConsent.code}
-                      </code>
-                    ) : null}
-                    <Button
-                      size="sm"
-                      disabled={secretLease.requesting || secretOpBusy}
-                      onClick={() => void awaitingSecretConsent.run()}
-                      data-testid="project-secret-consent-continue"
-                    >
-                      {tConsent("continue")}
-                    </Button>
-                  </AlertDescription>
-                </Alert>
+                <div className="mt-2" data-testid="project-secret-consent">
+                  <HostApprovalNotice
+                    approval={{
+                      waiting: {
+                        code: secretLease.awaitingConsent?.code ?? null,
+                        again: () => void awaitingSecretConsent.run(),
+                      },
+                      busy: secretLease.requesting || secretOpBusy,
+                    }}
+                  />
+                </div>
               ) : null}
               <div
                 className={cn("flex flex-wrap items-center gap-1.5", secrets.length > 0 && "mt-2")}
@@ -1749,17 +1702,21 @@ export function ProjectEnvironmentManager({
                   projectId={projectId}
                   executionRoot={executionRoot}
                   environment={storedDraft}
-                  onRuntimeSaved={(runtime) => {
-                    const apply = <T extends ProjectEnvironment>(row: T): T => {
-                      const { runtime: _previous, ...rest } = row
-                      return (runtime ? { ...rest, runtime } : rest) as T
-                    }
-                    setEnvironments((rows) =>
-                      rows.map((row) => (row.id === draft.id ? apply(row) : row))
-                    )
-                    setDraft((current) =>
-                      current && current.id === draft.id ? apply(current) : current
-                    )
+                  onSaved={(saved) => {
+                    // The working copy follows only when it stands on the row
+                    // this save started from. Otherwise its own save has to
+                    // find out what changed in between.
+                    setDraft((current) => {
+                      if (current?.id !== saved.id || current.revision !== saved.revision - 1) {
+                        return current
+                      }
+                      const { runtime: _previous, ...rest } = current
+                      return {
+                        ...rest,
+                        ...(saved.runtime ? { runtime: saved.runtime } : {}),
+                        revision: saved.revision,
+                      }
+                    })
                   }}
                 />
               </CapabilityGate>
@@ -1781,6 +1738,13 @@ export function ProjectEnvironmentManager({
               className="sticky bottom-0 z-10 -mx-1 border-t bg-background px-1 pt-2 pb-2.5"
               data-testid="project-environment-actions"
             >
+              {[hostWrite, hostRun].map((approval, index) =>
+                approval.waiting ? (
+                  <div key={index} className="mb-2" data-testid="project-environment-consent">
+                    <HostApprovalNotice approval={approval} />
+                  </div>
+                ) : null
+              )}
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
                 <div className="min-w-0 basis-full @2xl/environment-pane:flex-1 @2xl/environment-pane:basis-0">
                   {message ? (
@@ -1943,7 +1907,7 @@ export function ProjectEnvironmentManager({
               ) : null}
             </div>
           </div>
-        ) : loadState.status === "ready" && (environments.length > 0 || message) ? (
+        ) : stored.status === "ready" && (environments.length > 0 || message) ? (
           // Only when there is something to pick: with no environments at
           // all, the list's own empty state already says what to do, and a
           // second "nothing here" beside it was the same sentence twice.
@@ -1970,6 +1934,17 @@ export function ProjectEnvironmentManager({
           </div>
         ) : null}
       </div>
+
+      <ProjectEnvironmentNextDefault
+        open={nextDefaultFor !== null}
+        name={draftLabel}
+        candidates={environments.filter((row) => row.isEnabled && row.id !== draft?.id)}
+        onCancel={() => setNextDefaultFor(null)}
+        onChoose={(next) => {
+          setNextDefaultFor(null)
+          void (nextDefaultFor === "delete" ? remove(next) : save(next))
+        }}
+      />
 
       <AlertDialog
         open={pendingSwitch !== null}

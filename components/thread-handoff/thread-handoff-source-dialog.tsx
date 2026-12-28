@@ -40,6 +40,16 @@ import {
 } from "@/lib/thread-handoff/orchestrator"
 import type { ThreadHandoffBlocker } from "@cognia/agent-config-types/thread-handoff"
 import type { PairedDeviceRow } from "@cognia/plugin-contract/types/mobile/paired-device"
+import { HandoffEnvironmentQuestion } from "@/components/thread-handoff/handoff-environment-question"
+import { HostApprovalNotice } from "@/components/plugins/endpoints/host-approval-notice"
+import { supportsHostFeatureOperation } from "@/lib/platform/host-feature-manifest"
+import { HostConsentRequiredError } from "@/lib/tauri/admin-lease"
+import {
+  settleHandoffEnvironment,
+  type HandoffEnvironmentAnswer,
+  type HandoffEnvironmentPlan,
+  type HandoffWorkspace,
+} from "@/lib/thread-handoff/environment"
 import { SshWorkspaceHostGuidance } from "@/components/terminal/ssh-workspace/ssh-workspace-host-guidance"
 import { sshWorkspaceBindingOf } from "@/lib/terminal/ssh-workspace-binding"
 import { useRemoteHostStore } from "@/stores/remote-host/remote-host-store"
@@ -77,6 +87,13 @@ export function ThreadHandoffSourceDialog({
   const [codeProgress, setCodeProgress] = useState<ContinueOnHostProgress | null>(null)
   // What the chosen target refused, while this conversation is still writable.
   const [refused, setRefused] = useState<readonly ThreadHandoffBlocker[]>([])
+  // The environment this conversation uses is not one the Host has to offer.
+  const [question, setQuestion] = useState<Extract<HandoffEnvironmentPlan, { kind: "ask" }> | null>(
+    null
+  )
+  const [answer, setAnswer] = useState<HandoffEnvironmentAnswer | null>(null)
+  // The Host's owner has to approve. Continuing again then goes through.
+  const [consent, setConsent] = useState<{ code: string | null } | null>(null)
   // The target could not be asked, so taking the conversation back is a choice.
   const [withdrawUnconfirmed, setWithdrawUnconfirmed] = useState(false)
   const hosts = useRemoteHostStore((state) => state.hosts)
@@ -114,7 +131,23 @@ export function ThreadHandoffSourceDialog({
   const offersCode = Boolean(selectedRemote?.alwaysOn) && codeRefusal !== "not-desktop"
   const bringsCode = offersCode && codeRefusal === null && withCode
 
+  /** What was asked or refused concerns the target and form that were chosen then. */
+  const startOver = () => {
+    setQuestion(null)
+    setAnswer(null)
+    setConsent(null)
+    setRefused([])
+  }
+  const choose = (id: string) => {
+    if (id !== selectedId) startOver()
+    setSelectedId(id)
+  }
+
   const reportFailure = (error: unknown, fallback = t("failed")) => {
+    if (error instanceof HostConsentRequiredError) {
+      setConsent({ code: error.consentCode })
+      return
+    }
     if (error instanceof ThreadHandoffPreflightBlockedError) {
       setRefused(error.preflight.blockers)
       toast.error(t("preflightBlocked"))
@@ -133,55 +166,79 @@ export function ThreadHandoffSourceDialog({
     return row
   }
 
-  const startWithCode = async () => {
-    if (!selectedRemote) return
-    setBusy(true)
+  const startWithCode = async (
+    host: (typeof remoteHosts)[number],
+    row: ChatSession,
+    workspace: HandoffWorkspace
+  ) => {
     try {
-      const { checkout } = await continueSessionOnAlwaysOnHost(
-        await fullSession(),
-        selectedRemote,
-        {
-          onProgress: setCodeProgress,
-        }
-      )
+      const { checkout } = await continueSessionOnAlwaysOnHost(row, host, {
+        environment: workspace.environment,
+        onProgress: setCodeProgress,
+      })
       toast.success(
         checkout.branch
-          ? t("codeCompletedBranch", { host: selectedRemote.label, branch: checkout.branch })
-          : t("codeCompleted", { host: selectedRemote.label })
+          ? t("codeCompletedBranch", { host: host.label, branch: checkout.branch })
+          : t("codeCompleted", { host: host.label })
       )
       onOpenChange(false)
     } catch (error) {
-      reportFailure(
-        error,
-        t(`codeFailure.${continueOnHostFailure(error)}`, { host: selectedRemote.label })
-      )
+      reportFailure(error, t(`codeFailure.${continueOnHostFailure(error)}`, { host: host.label }))
     } finally {
-      setBusy(false)
       setCodeProgress(null)
     }
+  }
+
+  const startOnHost = async (host: (typeof remoteHosts)[number]) => {
+    const manifest = host.featureManifest
+    if (
+      manifest &&
+      !supportsHostFeatureOperation(manifest, "project.environments", "project_environment_list")
+    ) {
+      toast.error(t("hostOutdated", { host: host.label }))
+      return
+    }
+    const row = await fullSession()
+    const plan = await settleHandoffEnvironment(row, host.id, {
+      travels: bringsCode,
+      ...(answer ? { answer } : {}),
+    })
+    if (plan.kind === "ask") {
+      setAnswer(null)
+      setQuestion(plan)
+      return
+    }
+    if (bringsCode) return startWithCode(host, row, plan.workspace)
+    await startRemoteThreadHandoff(
+      row,
+      {
+        hostRef: host.id,
+        kind: manifest && "hostIdentity" in manifest ? manifest.hostIdentity.kind : "desktop",
+        label: host.label,
+      },
+      undefined,
+      { workspace: plan.workspace }
+    )
+    toast.success(t("remoteCompleted"))
+    onOpenChange(false)
   }
 
   const start = async () => {
     if (!selected && !selectedRemote) return
     setRefused([])
-    if (bringsCode) return startWithCode()
+    setConsent(null)
     setBusy(true)
     try {
-      if (selectedRemote) {
-        const manifest = selectedRemote.featureManifest
-        await startRemoteThreadHandoff(await fullSession(), {
-          hostRef: selectedRemote.id,
-          kind: manifest && "hostIdentity" in manifest ? manifest.hostIdentity.kind : "desktop",
-          label: selectedRemote.label,
-        })
-      } else if (selected)
+      if (selectedRemote) await startOnHost(selectedRemote)
+      else if (selected) {
         await startThreadHandoff(await fullSession(), {
           hostRef: selected.deviceId,
           kind: "mobile",
           label: selected.label,
         })
-      toast.success(t(selectedRemote ? "remoteCompleted" : "started"))
-      onOpenChange(false)
+        toast.success(t("started"))
+        onOpenChange(false)
+      }
     } catch (error) {
       reportFailure(error)
     } finally {
@@ -191,6 +248,7 @@ export function ThreadHandoffSourceDialog({
 
   const retry = async () => {
     if (!session.handoffLock || !snapshot?.ticket) return
+    setConsent(null)
     setBusy(true)
     try {
       await retryThreadHandoff(await fullSession(), snapshot.ticket)
@@ -297,7 +355,7 @@ export function ThreadHandoffSourceDialog({
                     key={device.deviceId}
                     type="button"
                     disabled={reason !== null}
-                    onClick={() => setSelectedId(device.deviceId)}
+                    onClick={() => choose(device.deviceId)}
                     className="flex w-full items-start gap-3 rounded-md border p-3 text-left disabled:cursor-not-allowed disabled:opacity-55"
                   >
                     <SmartphoneIcon className="mt-0.5 size-4 shrink-0" aria-hidden />
@@ -319,7 +377,7 @@ export function ThreadHandoffSourceDialog({
                 disabled={
                   host.connectionState === "revoked" || host.connectionState === "versionMismatch"
                 }
-                onClick={() => setSelectedId(`host:${host.id}`)}
+                onClick={() => choose(`host:${host.id}`)}
                 className="flex w-full items-start gap-3 rounded-md border p-3 text-left disabled:cursor-not-allowed disabled:opacity-55"
               >
                 <MonitorIcon className="mt-0.5 size-4 shrink-0" aria-hidden />
@@ -344,7 +402,10 @@ export function ThreadHandoffSourceDialog({
                 <Checkbox
                   checked={bringsCode}
                   disabled={busy || codeRefusal !== null}
-                  onCheckedChange={(checked) => setWithCode(checked === true)}
+                  onCheckedChange={(checked) => {
+                    startOver()
+                    setWithCode(checked === true)
+                  }}
                   aria-label={t("withCode")}
                   className="mt-0.5"
                 />
@@ -357,6 +418,15 @@ export function ThreadHandoffSourceDialog({
                   </span>
                 </span>
               </label>
+            ) : null}
+            {question && selectedRemote ? (
+              <HandoffEnvironmentQuestion
+                question={question}
+                host={selectedRemote.label}
+                answer={answer}
+                onAnswer={setAnswer}
+                disabled={busy}
+              />
             ) : null}
             {codeProgress && selectedRemote ? (
               <p role="status" className="text-xs text-muted-foreground">
@@ -371,6 +441,16 @@ export function ThreadHandoffSourceDialog({
             <p className="text-xs text-muted-foreground">{t("lossDisclosure")}</p>
           </div>
         )}
+
+        {consent ? (
+          <HostApprovalNotice
+            approval={{
+              busy,
+              waiting: { ...consent, again: () => void (locked ? retry() : start()) },
+            }}
+            host={locked ? snapshot?.ticket?.target.label : selectedRemote?.label}
+          />
+        ) : null}
 
         <DialogFooter>
           {locked && session.handoffLock?.state === "frozen" && snapshot?.ticket ? (
@@ -390,7 +470,10 @@ export function ThreadHandoffSourceDialog({
               {t("retry")}
             </Button>
           ) : !locked && !sshBinding ? (
-            <Button disabled={busy || (!selected && !selectedRemote)} onClick={() => void start()}>
+            <Button
+              disabled={busy || (!selected && !selectedRemote) || (question !== null && !answer)}
+              onClick={() => void start()}
+            >
               {busy ? t("starting") : t("continue")}
             </Button>
           ) : null}

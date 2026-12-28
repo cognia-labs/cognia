@@ -29,7 +29,9 @@ import { settleHostDispatchByOutcome } from "@/lib/db/host-dispatch-queue"
 import { getDb } from "@/lib/db/schema"
 import { hasActiveRemovalLease } from "@/lib/workspace/workspace-removal"
 import { isWorkspaceBeingRemoved } from "@/lib/workspace/workspace-removal-fence"
-import type { StoredMessage } from "@cognia/agent-config-types"
+import { createSessionExecutionContext } from "@/lib/task-workspace/session-execution-context"
+import type { ChatSession, StoredMessage } from "@cognia/agent-config-types"
+import type { EnvironmentChoice } from "@cognia/plugin-contract/types/project-environment"
 import {
   deleteUncommittedTargetSession,
   threadHandoffDeletionTables,
@@ -290,7 +292,13 @@ export interface AcceptedThreadHandoffProof {
  * for filing the continued session.
  */
 export interface ThreadHandoffWorkspaceBinding {
-  projectId?: string
+  workspace?: {
+    projectId: string
+    /** The workspace's primary folder as this host has it recorded. */
+    root?: { id?: string; path: string }
+    environment?: EnvironmentChoice
+  }
+  /** The checkout the working copy became here, instead of the workspace's folder. */
   workingDir?: string
 }
 
@@ -417,18 +425,15 @@ export async function acceptThreadHandoff(
           targetSessionId: sessionId,
           at: commitAt,
         },
-        ...(binding?.projectId ? { projectId: binding.projectId } : {}),
-        ...(binding?.workingDir ? { workingDir: binding.workingDir } : {}),
+        ...(binding ? continuedIn(sessionId, binding, commitAt) : {}),
         updatedAt: commitAt,
       })
       if (updated !== 1) {
         return { ok: false, error: new Error("thread_handoff_imported_session_missing") }
       }
-      if (binding?.projectId) {
-        await db.messages
-          .where("sessionId")
-          .equals(sessionId)
-          .modify({ projectId: binding.projectId })
+      const projectId = binding?.workspace?.projectId
+      if (projectId) {
+        await db.messages.where("sessionId").equals(sessionId).modify({ projectId })
       }
       await db.threadHandoffTickets.put(next)
       return { ok: true, ticket: next }
@@ -440,6 +445,36 @@ export async function acceptThreadHandoff(
   }
   const accepted = outcome.ticket
   return { ticket: accepted, proof: acceptedProof(accepted, sessionId) }
+}
+
+/** The workspace, folder and environment of the continued conversation's row. */
+function continuedIn(
+  sessionId: string,
+  { workspace, workingDir }: ThreadHandoffWorkspaceBinding,
+  now: number
+): Partial<Pick<ChatSession, "projectId" | "workingDir" | "executionContext">> {
+  const projectRoot = workingDir ?? workspace?.root?.path
+  return {
+    ...(workspace ? { projectId: workspace.projectId } : {}),
+    ...(workingDir ? { workingDir } : {}),
+    // The environment is read from here at every turn.
+    ...(workspace && projectRoot
+      ? {
+          executionContext: createSessionExecutionContext({
+            sessionId,
+            projectId: workspace.projectId,
+            projectRoot,
+            ...(workspace.root?.id ? { rootId: workspace.root.id } : {}),
+            ...(workspace.environment && workspace.environment.kind !== "default"
+              ? { environment: workspace.environment }
+              : {}),
+            requestedLocation: "local",
+            isGitRepository: false,
+            now,
+          }),
+        }
+      : {}),
+  }
 }
 
 function acceptedProof(ticket: ThreadHandoffTicket, sessionId: string): AcceptedThreadHandoffProof {

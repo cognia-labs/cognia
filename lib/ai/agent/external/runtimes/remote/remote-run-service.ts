@@ -1153,20 +1153,24 @@ export async function defaultPrepareRemoteExecution(
   const session = await getSession(chatSessionId)
   const context = session?.executionContext
   const projectId = context?.projectId || session?.projectId
-  const environmentId = context?.environmentId ?? context?.execution?.environmentId
+  const choice = context?.environment
 
-  if (environmentId) {
-    // Removal after session creation must not switch an explicit pick to the
-    // project's default environment or to a bare process.
-    const { getDb } = await import("@/lib/db/schema")
-    const environment = await getDb().projectEnvironments.get(environmentId)
-    if (!environment?.isEnabled || environment.projectId !== projectId) {
-      const { RunEnvironmentRefusedError } = await import("@/lib/sandbox/run-environment")
-      throw new RunEnvironmentRefusedError(
-        "catalog_entry_unavailable",
-        "The selected environment is no longer available on this Host."
-      )
-    }
+  // The Host sets up its own environment before the agent starts, as for a
+  // turn typed on it.
+  if (session && context) {
+    const setUp =
+      overrides?.setUpEnvironment ??
+      (await import("@/lib/project-environment/host-turn-setup")).setUpHostTurnEnvironment
+    const setupRoot = workingDirectory ?? projectPath
+    const setup = await setUp({
+      session,
+      ...(setupRoot ? { executionRoot: setupRoot } : {}),
+      ...(executionRunId ? { executionRunId } : {}),
+      owner: ownerTurn === true,
+      ...(signal ? { signal } : {}),
+    })
+    signal?.throwIfAborted()
+    if (!setup.ok) throw Object.assign(new Error(setup.message), { code: setup.code })
   }
 
   if ((overrides?.isHeadless ?? isHeadlessHost)()) {
@@ -1175,7 +1179,7 @@ export async function defaultPrepareRemoteExecution(
       {
         agentId,
         ...(projectId ? { projectId } : {}),
-        ...(environmentId ? { environmentId } : {}),
+        ...(choice ? { environment: choice } : {}),
         ...(workingDirectory ? { cwd: workingDirectory } : {}),
         ...(projectPath ? { projectPath } : {}),
       },
@@ -1194,24 +1198,6 @@ export async function defaultPrepareRemoteExecution(
         placement.outcome.target?.kind === "remote"
       ),
     }
-  }
-
-  // The setup of the Host's own environment runs before the agent starts, as
-  // for a turn typed on this Host.
-  if (session?.executionContext?.environmentId) {
-    const setUp =
-      overrides?.setUpEnvironment ??
-      (await import("@/lib/project-environment/host-turn-setup")).setUpHostTurnEnvironment
-    const executionRoot = workingDirectory ?? projectPath
-    const setup = await setUp({
-      session,
-      ...(executionRoot ? { executionRoot } : {}),
-      ...(executionRunId ? { executionRunId } : {}),
-      owner: ownerTurn === true,
-      ...(signal ? { signal } : {}),
-    })
-    signal?.throwIfAborted()
-    if (!setup.ok) throw Object.assign(new Error(setup.message), { code: setup.code })
   }
 
   // Paired desktop Host: apply the project's configured runtime environment
@@ -1239,7 +1225,7 @@ export async function defaultPrepareRemoteExecution(
   const outcome = await (overrides?.placeAgentRun ?? placeAgentRun)({
     agentId,
     projectId,
-    ...(environmentId ? { environmentId } : {}),
+    ...(choice ? { environment: choice } : {}),
     project: project ?? null,
     executionRoot: executionRoot ?? null,
     surface: "interactive",

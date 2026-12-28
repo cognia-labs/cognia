@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 
 import type {
   ProjectRuntimeEnvironmentActions,
@@ -10,6 +10,11 @@ import type {
   ProjectRuntimeSelection,
 } from "@cognia/plugin-contract/types/project-environment"
 import type { EnvironmentCatalogView } from "@/types/sandbox/environment-catalog"
+import type {
+  EnvironmentWriteResult,
+  SaveProjectEnvironmentInput,
+} from "@/lib/db/project-environments"
+import { HostConsentRequiredError } from "@/lib/tauri/admin-lease"
 import en from "@/i18n/messages/en/projectEnvironment.json"
 import zh from "@/i18n/messages/zh-CN/projectEnvironment.json"
 
@@ -56,14 +61,9 @@ jest.mock("@/hooks/sandbox/use-project-runtime-environment", () => {
   }
 })
 
-const putMock = jest.fn()
-jest.mock("@/lib/db/project-environments", () => ({
-  putProjectEnvironment: (...args: unknown[]) => putMock(...args),
-}))
-const tellHost = jest.fn(async (_undo: () => Promise<void>) => {})
-const trackHost = jest.fn(async (_projectId: string) => tellHost)
-jest.mock("@/lib/workspace/host-environment", () => ({
-  trackHostEnvironment: (projectId: string) => trackHost(projectId),
+const saveMock = jest.fn<Promise<EnvironmentWriteResult>, [SaveProjectEnvironmentInput]>()
+jest.mock("@/lib/workspace/environment-writes", () => ({
+  saveEnvironment: (input: SaveProjectEnvironmentInput) => saveMock(input),
 }))
 const readRepoMock = jest.fn<Promise<{ remote: string; commitSha: string } | undefined>, [string]>(
   async () => ({
@@ -167,6 +167,7 @@ const stored: ProjectEnvironment = {
   actions: [],
   variables: { NODE_ENV: "development" },
   keyringReferences: [],
+  revision: 3,
   createdAt: 1,
   updatedAt: 1,
 }
@@ -176,7 +177,11 @@ beforeEach(() => {
   lastInput = undefined
   hookState = state()
   setDraft.mockClear()
-  putMock.mockReset().mockResolvedValue(undefined)
+  saveMock.mockReset().mockImplementation(async ({ environment }) => ({
+    ok: true,
+    environment: { ...environment, revision: 4, createdAt: 1, updatedAt: 2 },
+    defaultEnvironmentId: null,
+  }))
   readRepoMock.mockReset().mockResolvedValue({
     remote: "git@github.com:acme/app.git",
     commitSha: "c".repeat(40),
@@ -526,7 +531,7 @@ describe("ProjectEnvironmentRuntime", () => {
     // publish unsaved edits made in the editor around it, and must stamp and
     // compact the selection it writes.
     it("writes only the runtime onto the stored row and reports it", async () => {
-      const onRuntimeSaved = jest.fn()
+      const onSaved = jest.fn()
       hookState = state({
         draft: {
           source: { kind: "catalog", catalogEntryId: "default" },
@@ -535,14 +540,15 @@ describe("ProjectEnvironmentRuntime", () => {
           updatedAt: 1,
         },
       })
-      renderPanel({ onRuntimeSaved })
+      renderPanel({ onSaved })
 
       await act(async () => {
         fireEvent.click(screen.getByTestId("runtime-save"))
       })
 
-      expect(putMock).toHaveBeenCalledTimes(1)
-      const written = putMock.mock.calls[0]?.[0] as ProjectEnvironment
+      expect(saveMock).toHaveBeenCalledTimes(1)
+      const { environment: written, baseRevision } = saveMock.mock.calls[0][0]
+      expect(baseRevision).toBe(3)
       expect(written).toMatchObject({
         id: "env-1",
         name: "Node",
@@ -554,7 +560,7 @@ describe("ProjectEnvironmentRuntime", () => {
         updatedAt: expect.any(Number),
       })
       expect(Object.keys(written.runtime ?? {})).not.toContain("sizeClassId")
-      expect(onRuntimeSaved).toHaveBeenCalledWith(written.runtime)
+      expect(onSaved).toHaveBeenCalledWith(expect.objectContaining({ ...written, revision: 4 }))
       expect(screen.getByText(en.runtime.saved)).toBeInTheDocument()
     })
 
@@ -569,31 +575,53 @@ describe("ProjectEnvironmentRuntime", () => {
         fireEvent.click(screen.getByTestId("runtime-save"))
       })
 
-      expect(putMock.mock.calls[0]?.[0]).not.toHaveProperty("runtime")
+      expect(saveMock.mock.calls[0][0].environment).not.toHaveProperty("runtime")
     })
 
-    // An always-on host has no screen: the choice made here is what it follows.
-    it("tells the connected host, and puts the row back when the host refuses", async () => {
-      tellHost.mockImplementationOnce(async (undo) => {
-        await undo()
-        throw new Error("not approved")
-      })
-      const onRuntimeSaved = jest.fn()
-      hookState = state({
-        draft: { source: { kind: "auto" }, hostProcess: true, updatedAt: 1 },
-      })
-      renderPanel({ onRuntimeSaved })
-
-      // The hook shows what `onSave` throws.
+    it.each<[string, () => void, string]>([
+      [
+        "the Host refuses it",
+        () => saveMock.mockRejectedValueOnce(new Error("not approved")),
+        "not approved",
+      ],
+      [
+        "somebody else saved meanwhile",
+        () =>
+          saveMock.mockResolvedValueOnce({
+            ok: false,
+            reason: "stale",
+            current: { ...stored, revision: 9 },
+          }),
+        en.runtime.changedMeanwhile,
+      ],
+    ])("keeps the choice open when %s", async (_case, arrange, shown) => {
+      arrange()
+      const onSaved = jest.fn()
+      renderPanel({ onSaved })
       await act(async () => {
-        await expect(lastInput!.onSave(hookState.draft)).rejects.toThrow("not approved")
+        fireEvent.click(screen.getByTestId("runtime-save"))
       })
-
-      expect(trackHost).toHaveBeenCalledWith("prj1")
-      expect(putMock.mock.calls[0]?.[0]).toMatchObject({ runtime: { hostProcess: true } })
-      expect(putMock).toHaveBeenLastCalledWith(stored)
-      expect(onRuntimeSaved).not.toHaveBeenCalled()
+      expect(screen.getByRole("alert")).toHaveTextContent(shown)
+      expect(onSaved).not.toHaveBeenCalled()
       expect(screen.queryByText(en.runtime.saved)).not.toBeInTheDocument()
+    })
+
+    it("sends the same choice again once the Host's owner approved it", async () => {
+      saveMock.mockRejectedValueOnce(
+        new HostConsentRequiredError("REMOTE_CONSENT_REQUIRED", "P4R9")
+      )
+      renderPanel()
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("runtime-save"))
+      })
+      const notice = screen.getByTestId("host-approval-notice")
+      expect(notice).toHaveTextContent("P4R9")
+      await act(async () => {
+        fireEvent.click(within(notice).getByRole("button"))
+      })
+      expect(saveMock).toHaveBeenCalledTimes(2)
+      expect(saveMock.mock.calls[1][0]).toEqual(saveMock.mock.calls[0][0])
+      expect(screen.getByText(en.runtime.saved)).toBeInTheDocument()
     })
   })
 

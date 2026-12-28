@@ -65,6 +65,13 @@ jest.mock("@/lib/work-submission/host-adapter", () => ({
 }))
 
 jest.mock("@/lib/db/schema", () => ({ getDb: () => ({}) }))
+// A context that names an environment has it; the choice itself is covered in
+// `lib/db/project-environments.test.ts`.
+jest.mock("@/lib/db/project-environments", () => ({
+  contextEnvironment: async (context?: { environment?: unknown }) => ({
+    kind: context?.environment ? "environment" : "none",
+  }),
+}))
 
 const settleChatTurnMock = jest.fn(async (..._args: unknown[]) => true)
 jest.mock("@/lib/work-submission/chat-adapter", () => ({
@@ -92,6 +99,7 @@ jest.mock("@/lib/platform/detect", () => ({
 import { createAgentRpcHostStateDispatcher } from "./host-state-service"
 import { __resetOwnerTurnLinesForTesting, type OwnerTurnLineDeps } from "./host-state-turn-line"
 import { stopPairedTurnAdmissions } from "@/lib/work-submission/paired-turn-admissions"
+import type { EnvironmentChoice } from "@cognia/plugin-contract/types/project-environment"
 import type {
   HostTurnSetupInput,
   HostTurnSetupResult,
@@ -275,11 +283,11 @@ describe("the owner's rail keeps one turn per conversation (F05)", () => {
 })
 
 describe("the setup of the Host's own environment", () => {
-  const contextOf = (environmentId?: string) => ({
+  const contextOf = (environment?: EnvironmentChoice) => ({
     location: "local",
     projectId: "p1",
     projectRoot: "/repo",
-    ...(environmentId ? { environmentId } : {}),
+    ...(environment ? { environment } : {}),
     taskWorkspace: { taskId: "t", workspaceKey: "k" },
   })
   const inEnvironment = (id: string) =>
@@ -288,7 +296,7 @@ describe("the setup of the Host's own environment", () => {
       title: "t",
       createdAt: 1,
       updatedAt: 1,
-      executionContext: contextOf("env-1"),
+      executionContext: contextOf({ kind: "environment", environmentId: "env-1" }),
     } as never)
   const settled = () => new Promise((resolve) => setTimeout(resolve, 10))
 
@@ -376,7 +384,7 @@ describe("the setup of the Host's own environment", () => {
     expect(stopPairedTurnAdmissions({ sessionId: "s-stop" })).toBe(false)
   })
 
-  it("is not asked for without an environment, without tools, or on an always-on Host", async () => {
+  it("is not asked for without an environment or without tools", async () => {
     const host = withSetup()
     getSessionMock.mockResolvedValueOnce({
       id: "s-none",
@@ -390,17 +398,25 @@ describe("the setup of the Host's own environment", () => {
     inEnvironment("s-tool-less")
     buildSendOptionsMock.mockResolvedValueOnce({ model: "sonnet", toolSurface: "none" } as never)
     await host.dispatch(enqueue("s-tool-less"))
+    expect(host.setUpEnvironment).not.toHaveBeenCalled()
+    expect(sendPromptMock).toHaveBeenCalledTimes(2)
+    expect(host.projected).toEqual([])
+  })
 
+  it("runs on an always-on Host too, which owns the environments of its workspaces", async () => {
+    const host = withSetup()
     headlessMock.mockReturnValue(true)
     try {
       inEnvironment("s-always-on")
       await host.dispatch(enqueue("s-always-on"))
+      await settled()
+      expect(host.setUpEnvironment).toHaveBeenCalledTimes(1)
+      host.endSetup({ ok: true })
+      await settled()
+      expect(sendPromptMock).toHaveBeenCalledTimes(1)
     } finally {
       headlessMock.mockReturnValue(false)
     }
-    expect(host.setUpEnvironment).not.toHaveBeenCalled()
-    expect(sendPromptMock).toHaveBeenCalledTimes(3)
-    expect(host.projected).toEqual([])
   })
 })
 
@@ -416,7 +432,7 @@ describe("ending a turn before the runtime has it", () => {
         location: "local",
         projectId: "p1",
         projectRoot: "/repo",
-        environmentId: "env-1",
+        environment: { kind: "environment", environmentId: "env-1" },
         taskWorkspace: { taskId: "t", workspaceKey: "k" },
       },
     } as never)

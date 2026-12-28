@@ -300,7 +300,7 @@ export function portableExecutionContext(
   const {
     worktreePath: _worktreePath,
     branch: _branch,
-    environmentId: _environmentId,
+    environment: _environment,
     ...portable
   } = context
   return {
@@ -334,7 +334,7 @@ export function mergePortableManagedContext(
       managedWorkspace: local.managedWorkspace,
       execution: local.execution,
       taskWorkspace: local.taskWorkspace,
-      ...(local.environmentId ? { environmentId: local.environmentId } : {}),
+      ...(local.environment ? { environment: local.environment } : {}),
       ...(local.worktreePath ? { worktreePath: local.worktreePath } : {}),
       ...(local.branch ? { branch: local.branch } : {}),
     }

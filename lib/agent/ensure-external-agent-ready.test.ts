@@ -159,7 +159,7 @@ describe("ensureExternalAgentReady", () => {
 describe("ensureExternalAgentReady — the run's environment (ADR-0182)", () => {
   const environment = {
     projectId: "prj1",
-    environmentId: "env-1",
+    environment: { kind: "environment", environmentId: "env-1" } as const,
     project: { roots: [{ id: "r1", path: "/repo", isPrimary: true }] },
     executionRoot: "/repo",
     surface: "interactive" as const,

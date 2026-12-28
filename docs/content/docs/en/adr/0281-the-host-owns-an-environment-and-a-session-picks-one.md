@@ -24,7 +24,7 @@ A project environment says how work is set up and where it runs. Two reviews in 
 
 1. **The Host that runs the work owns the definition.** A connected device lists the Host's environments and edits that copy. It keeps no copy of its own and shows the last list read-only while it is offline. A device that is its own Host owns its environments as before. Environments still do not sync between Hosts.
 2. **A save names one environment and the version it started from.** The Host writes the definition, the default and the project in one transaction and answers with the new state. When the version is stale, the device keeps the draft, shows the fields that differ and lets the person choose. Fields are not merged automatically, because nobody would have seen the result. Setup results are stored apart from the definition, so a run never makes a save stale.
-3. **A device may edit everything, and each save needs approval.** Scripts run as the owner, so the existing rule stays: the requesting device never approves itself, even when it is the only one. The approval shows the change and is valid for that change only. Secret values never leave the Host. Members of a shared Host may choose an environment but not edit one.
+3. **A device may edit everything, and each save needs approval.** Scripts run as the owner, so the existing rule stays: the requesting device never approves itself, even when it is the only one. The approval shows the change and is valid for that change only. The owner's device starts a setup or an action without asking. Any other device needs an approval for that as well, which is valid for at most half an hour. Secret values never leave the Host. Members of a shared Host may choose an environment but not edit one.
 4. **A choice has three forms: the project's default, none, or one environment.** The Host commits it, and a change takes effect with the next turn. "None" is a value of its own and never an environment id.
 5. **Nothing is chosen out of sight.** A project without a default uses no environment. The first environment becomes the default. Disabling or deleting the default asks for a new one.
 6. **An environment that is disabled or gone stops the work.** The conversation asks for another one, and a scheduled run fails with the reason. Work never goes on without the variables or the isolation it was given.
@@ -40,7 +40,8 @@ A project environment says how work is set up and where it runs. Two reviews in 
 - Two devices can edit different environments without losing anything, and a save that fails leaves nothing behind.
 - A device cannot edit environments offline. On an always-on Host with one paired device, each edit has to be approved at the Host's console.
 - A project that relied on an environment being picked silently gets that environment as its default in the upgrade, if it says where work runs. New conversations then also run its setup.
-- An older app and a newer Host do not exchange environments. The device asks for an update; there is no conversion of the earlier formats, which were never released.
+- An older app and a newer Host do not exchange environments. The device asks for an update; there is no conversion of the earlier formats, which were never released. Work with a workspace cannot be continued on or moved to a Host that is older than this decision.
+- An always-on Host runs the setup of its environments itself, as a desktop does.
 - Tools inside a container still need a sandbox on the Host itself. The setting says so before a remote provider is chosen.
 
 ## Alternatives considered

@@ -104,7 +104,9 @@ export class WorkspaceOperationUnavailableError extends Error {
 export async function runWorkspaceUserAction<T>(
   command: string,
   operation: () => Promise<T>,
-  origin: TaskWorkspaceOrigin = captureTaskWorkspaceOrigin()
+  origin: TaskWorkspaceOrigin = captureTaskWorkspaceOrigin(),
+  /** The arguments the approval is limited to (`issueHostAdminLease`). */
+  change?: Record<string, unknown>
 ): Promise<T> {
   const snapshot = getRuntimeSnapshot()
 
@@ -134,7 +136,7 @@ export async function runWorkspaceUserAction<T>(
   const authority = await openTaskWorkspaceOrigin(origin)
   try {
     authority.assertCurrent()
-    const lease = await issueHostAdminLease([command], 120, authority.transport)
+    const lease = await issueHostAdminLease([command], 120, authority.transport, change)
     authority.assertCurrent()
     const approval: PendingApproval = { command, token: lease.token, authority }
     pendingApprovals.push(approval)
@@ -147,6 +149,23 @@ export async function runWorkspaceUserAction<T>(
   } finally {
     authority.close()
   }
+}
+
+/**
+ * One change on the Host whose owner approves exactly these arguments. While
+ * they have not, it throws `HostConsentRequiredError`; the same call afterwards
+ * goes through.
+ */
+export function callWithChangeApproval<T>(
+  command: string,
+  args: Record<string, unknown>
+): Promise<T> {
+  return runWorkspaceUserAction(
+    command,
+    () => approvalAwareTransport.call<T>(command, args),
+    undefined,
+    args
+  )
 }
 
 /**

@@ -101,7 +101,6 @@ describe("placeHostAgentRun", () => {
     expect(request).toEqual({
       agentId: "a",
       projectId: "repo",
-      environmentId: "env-default",
       project: PROJECTS[0],
       executionRoot: "/workspaces/repo",
       surface: "unattended",
@@ -302,7 +301,7 @@ describe("placeDispatchedAgent", () => {
       placeDispatchedAgent("a", "/repo", manager, { projectId: "repo" })
     ).rejects.toThrow("disconnect failed")
     const [request, run] = jest.mocked(placeAgentRun).mock.calls[0]
-    await expect(run!.selection(request.projectId, request.environmentId)).resolves.toMatchObject({
+    await expect(run!.selection(request.projectId, request.environment)).resolves.toMatchObject({
       runtime: undefined,
     })
   })

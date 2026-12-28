@@ -30,6 +30,7 @@ import { hostProcessConflictsWithIsolation } from "@/lib/project-environment/run
 import type { ResolutionSurface } from "@/lib/project-environment/resolve-environment-spec"
 import { allRootPaths } from "@/lib/workspace/roots"
 import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
+import type { EnvironmentChoice } from "@cognia/plugin-contract/types/project-environment"
 
 import {
   isolationMandatory,
@@ -43,7 +44,7 @@ export interface HostAgentRunInput {
   agentId: string
   /** The run's project, when the surface knows it (its session's). */
   projectId?: string
-  environmentId?: string
+  environment?: EnvironmentChoice
   /** Where the agent works; also how a project is found when none is given. */
   cwd?: string
   /**
@@ -64,7 +65,7 @@ export type HostAgentPlacement =
   | { kind: "host-process"; reason: "opted-out" | "no-project" }
   | { kind: "resolved"; outcome: SandboxPlacementOutcome }
 
-type HostProject = Pick<Project, "id" | "roots"> & { defaultEnvironmentId?: string }
+type HostProject = Pick<Project, "id" | "roots">
 
 export interface HostAgentPlacementSources {
   isHost(): boolean
@@ -73,7 +74,7 @@ export interface HostAgentPlacementSources {
   /** True when this Host runs in multi-tenant organization mode (ADR-0272 F09/§4.2). */
   isMultiTenant?(): boolean | Promise<boolean>
   projects(): Promise<readonly HostProject[]>
-  selection(projectId: string, environmentId?: string): Promise<PlacementProjectInput>
+  selection(projectId: string, environment?: EnvironmentChoice): Promise<PlacementProjectInput>
   runEnvironment(): Promise<RunEnvironmentSources>
   place(
     request: RunEnvironmentRequest,
@@ -125,12 +126,11 @@ export async function placeHostAgentRun(
     await sources.runOnHost(input.agentId, input.cwd)
     return { kind: "host-process", reason: "no-project" }
   }
-  const environmentId = input.environmentId ?? project?.defaultEnvironmentId
   // Only an always-on Host honours hostProcess. Desktop uses the project's
   // actual runtime selection below. An unreadable selection is never an opt-out.
   const selected = sources.desktop
     ? undefined
-    : await sources.selection(projectId, environmentId).catch(() => undefined)
+    : await sources.selection(projectId, input.environment).catch(() => undefined)
   if (selected?.runtime?.hostProcess === true) {
     if (isMultiTenant) {
       return {
@@ -168,7 +168,7 @@ export async function placeHostAgentRun(
     {
       agentId: input.agentId,
       projectId,
-      ...(environmentId !== undefined ? { environmentId } : {}),
+      ...(input.environment ? { environment: input.environment } : {}),
       project: project ?? null,
       executionRoot: input.cwd,
       surface: input.surface ?? "unattended",
@@ -216,14 +216,14 @@ export async function ensureHostAgentPlacement(
 
 export interface DispatchedAgentContext {
   projectId?: string
-  environmentId?: string
+  environment?: EnvironmentChoice
   projectPath?: string
 }
 
 /**
  * {@link ensureHostAgentPlacement} for a non-chat dispatch site (teammate,
  * delegation, plugin, background task, scheduler). Runs on BOTH headless Hosts
- * and Desktop Tauri hosts (F16), and accepts explicit `projectId`/`environmentId`
+ * and Desktop Tauri hosts (F16), and accepts explicit `projectId`/`environment`
  * /`projectPath` so managed git worktrees never lose project attribution.
  */
 export async function placeDispatchedAgent(
@@ -238,7 +238,7 @@ export async function placeDispatchedAgent(
     agentId,
     ...(cwd ? { cwd } : {}),
     ...(context?.projectId ? { projectId: context.projectId } : {}),
-    ...(context?.environmentId !== undefined ? { environmentId: context.environmentId } : {}),
+    ...(context?.environment ? { environment: context.environment } : {}),
     ...(context?.projectPath ? { projectPath: context.projectPath } : {}),
   }
   // Desktop only differs in the default selection. A refusal or failed
@@ -323,9 +323,9 @@ export function defaultHostAgentPlacementSources(): HostAgentPlacementSources {
         ...(checkouts.get(projectId) ?? []),
       ])
     },
-    selection: async (projectId, environmentId) => {
+    selection: async (projectId, environment) => {
       const { defaultRunEnvironmentSources } = await import("./run-environment")
-      return defaultRunEnvironmentSources().selection(projectId, environmentId)
+      return defaultRunEnvironmentSources().selection(projectId, environment)
     },
     runEnvironment: async () => {
       const { defaultRunEnvironmentSources } = await import("./run-environment")

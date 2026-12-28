@@ -12,11 +12,11 @@ jest.mock("@/lib/tauri", () => ({
   transport: { call: (...args: unknown[]) => callMock(...args) },
 }))
 
-const updateInitializationMock = jest.fn().mockResolvedValue(true)
-const getEnvironmentMock = jest.fn()
+const recordRunMock = jest.fn()
+const listRunsMock = jest.fn()
 jest.mock("@/lib/db/project-environments", () => ({
-  updateProjectEnvironmentInitialization: (...args: unknown[]) => updateInitializationMock(...args),
-  getProjectEnvironment: (...args: unknown[]) => getEnvironmentMock(...args),
+  recordEnvironmentRun: (...args: unknown[]) => recordRunMock(...args),
+  listEnvironmentRuns: (...args: unknown[]) => listRunsMock(...args),
 }))
 
 let workspaceFiles: Record<string, string> = {}
@@ -70,7 +70,10 @@ import {
 } from "./executor"
 import { createHash } from "node:crypto"
 import { miseStepId, readMiseFiles } from "@/lib/workspace/mise-step"
-import type { ProjectEnvironment } from "@cognia/plugin-contract/types/project-environment"
+import type {
+  ProjectEnvironment,
+  ProjectEnvironmentRun,
+} from "@cognia/plugin-contract/types/project-environment"
 import {
   __setPromptOverrideSnapshotForTests,
   buildPromptOverrideSnapshot,
@@ -214,6 +217,7 @@ const environment: ProjectEnvironment = {
   actions: [{ id: "test", name: "Test", script: { default: "pnpm test" } }],
   variables: { NODE_ENV: "development" },
   keyringReferences: [{ variable: "API_TOKEN", keyringRef: "project:token" }],
+  revision: 1,
   createdAt: 1,
   updatedAt: 1,
 }
@@ -230,8 +234,8 @@ beforeEach(() => {
     exit_code: 0,
     timed_out: false,
   })
-  updateInitializationMock.mockClear()
-  getEnvironmentMock.mockReset().mockResolvedValue(undefined)
+  recordRunMock.mockReset().mockResolvedValue(undefined)
+  listRunsMock.mockReset().mockResolvedValue([])
   workspaceFiles = {}
   workspacePaths = new Set()
   workspaceStatFails = false
@@ -280,10 +284,12 @@ it("keeps host script selection and keyring values inside the execution host", a
   })
   // Far more than the Host's 30 seconds, which a dependency install exceeds.
   expect(SCRIPT_TIMEOUT_SECS).toBe(1_800)
-  expect(updateInitializationMock).toHaveBeenLastCalledWith(
-    "env-1",
-    expect.objectContaining({ status: "succeeded", executionRoot: "/worktree" }),
-    expect.any(Number)
+  expect(recordRunMock).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      environmentId: "env-1",
+      status: "succeeded",
+      executionRoot: "/worktree",
+    })
   )
 })
 
@@ -300,10 +306,12 @@ it("returns lease allocation errors without bypassing or executing setup", async
     })
   ).resolves.toEqual({ success: false, bypassed: false, error: error.message })
   expect(callMock).not.toHaveBeenCalled()
-  expect(updateInitializationMock).toHaveBeenLastCalledWith(
-    environment.id,
-    expect.objectContaining({ status: "failed", error: error.message }),
-    expect.any(Number)
+  expect(recordRunMock).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      environmentId: environment.id,
+      status: "failed",
+      error: error.message,
+    })
   )
 })
 
@@ -320,7 +328,7 @@ it("returns lease allocation errors for actions without changing setup initializ
     })
   ).resolves.toEqual({ success: false, bypassed: false, error: error.message })
   expect(callMock).not.toHaveBeenCalled()
-  expect(updateInitializationMock).not.toHaveBeenCalled()
+  expect(recordRunMock).not.toHaveBeenCalled()
 })
 
 it("allows only interactive setup failures to be bypassed", async () => {
@@ -358,7 +366,7 @@ it("executes reusable actions without overwriting setup initialization state", a
     "project_environment_execute",
     expect.objectContaining({ script: { default: "pnpm test" } })
   )
-  expect(updateInitializationMock).not.toHaveBeenCalled()
+  expect(recordRunMock).not.toHaveBeenCalled()
 })
 
 it.each([true, false])(
@@ -520,33 +528,30 @@ describe("setup reuse", () => {
   /** Run setup once and hand back the fingerprint it recorded. */
   async function recordedFingerprint(): Promise<string> {
     await executeProjectEnvironment(input)
-    const finished = updateInitializationMock.mock.calls
-      .map((call) => call[1])
+    const finished = recordRunMock.mock.calls
+      .map((call) => call[0])
       .filter((record) => record.status === "succeeded")
       .pop()
     expect(finished?.fingerprint).toEqual(expect.any(String))
     return finished.fingerprint
   }
 
-  function storedWith(
+  function storedRun(
     fingerprint: string,
-    status = "succeeded",
-    hostKey: string | undefined = "local"
-  ): ProjectEnvironment {
+    status: ProjectEnvironmentRun["status"] = "succeeded"
+  ): ProjectEnvironmentRun {
     return {
-      ...reusable,
-      initializationHistory: [
-        {
-          status: status as "succeeded",
-          scope: "managedWorktree",
-          executionRoot: "/worktree",
-          ...(hostKey !== undefined ? { hostKey } : {}),
-          startedAt: 1,
-          completedAt: 2,
-          exitCode: 0,
-          fingerprint,
-        },
-      ],
+      id: "run-1",
+      environmentId: reusable.id,
+      projectId: reusable.projectId,
+      status,
+      scope: "managedWorktree",
+      executionRoot: "/worktree",
+      hostKey: "local",
+      startedAt: 1,
+      completedAt: 2,
+      exitCode: 0,
+      fingerprint,
     }
   }
 
@@ -558,20 +563,20 @@ describe("setup reuse", () => {
   it("records a fingerprint on success and skips the next identical setup", async () => {
     const fingerprint = await recordedFingerprint()
     callMock.mockClear()
-    updateInitializationMock.mockClear()
-    getEnvironmentMock.mockResolvedValue(storedWith(fingerprint))
+    recordRunMock.mockClear()
+    listRunsMock.mockResolvedValue([storedRun(fingerprint)])
 
     const result = await executeProjectEnvironment(input)
 
     expect(result).toEqual({ success: true, bypassed: false, exitCode: 0, reused: true })
     expect(callMock).not.toHaveBeenCalled()
     // A reuse is not a setup and leaves the history alone.
-    expect(updateInitializationMock).not.toHaveBeenCalled()
+    expect(recordRunMock).not.toHaveBeenCalled()
   })
 
   it("runs again when an input changes", async () => {
     const fingerprint = await recordedFingerprint()
-    getEnvironmentMock.mockResolvedValue(storedWith(fingerprint))
+    listRunsMock.mockResolvedValue([storedRun(fingerprint)])
     workspaceFiles = { "pnpm-lock.yaml": "lock-v2" }
     callMock.mockClear()
 
@@ -583,7 +588,7 @@ describe("setup reuse", () => {
 
   it("runs again when a declared output is gone", async () => {
     const fingerprint = await recordedFingerprint()
-    getEnvironmentMock.mockResolvedValue(storedWith(fingerprint))
+    listRunsMock.mockResolvedValue([storedRun(fingerprint)])
     workspacePaths = new Set()
     callMock.mockClear()
 
@@ -594,7 +599,7 @@ describe("setup reuse", () => {
 
   it("runs again after a failed setup in the same root", async () => {
     const fingerprint = await recordedFingerprint()
-    getEnvironmentMock.mockResolvedValue(storedWith(fingerprint, "failed"))
+    listRunsMock.mockResolvedValue([storedRun(fingerprint, "failed")])
     callMock.mockClear()
 
     await executeProjectEnvironment(input)
@@ -604,7 +609,7 @@ describe("setup reuse", () => {
 
   it("always runs when forced", async () => {
     const fingerprint = await recordedFingerprint()
-    getEnvironmentMock.mockResolvedValue(storedWith(fingerprint))
+    listRunsMock.mockResolvedValue([storedRun(fingerprint)])
     callMock.mockClear()
 
     await executeProjectEnvironment({ ...input, force: true })
@@ -617,20 +622,20 @@ describe("setup reuse", () => {
 
     await executeProjectEnvironment(input)
 
-    const failed = updateInitializationMock.mock.calls.map((call) => call[1]).pop()
+    const failed = recordRunMock.mock.calls.map((call) => call[0]).pop()
     expect(failed.status).toBe("failed")
     expect(failed).not.toHaveProperty("fingerprint")
   })
 
   it("never reuses for an environment that did not opt in", async () => {
     const fingerprint = await recordedFingerprint()
-    getEnvironmentMock.mockClear().mockResolvedValue(storedWith(fingerprint))
+    listRunsMock.mockClear().mockResolvedValue([storedRun(fingerprint)])
     callMock.mockClear()
 
     await executeProjectEnvironment({ ...input, environment: environment })
 
     expect(callMock).toHaveBeenCalledTimes(1)
-    expect(getEnvironmentMock).not.toHaveBeenCalled()
+    expect(listRunsMock).not.toHaveBeenCalled()
   })
 })
 
@@ -672,8 +677,8 @@ describe("concurrent setups in one root", () => {
       { success: true, bypassed: false, exitCode: 0, joined: true },
     ])
     // Both windows can now skip the next one.
-    const succeeded = updateInitializationMock.mock.calls
-      .map(([, record]) => record)
+    const succeeded = recordRunMock.mock.calls
+      .map(([record]) => record)
       .filter((record) => record.status === "succeeded")
     expect(succeeded).toHaveLength(2)
     expect(succeeded[0].fingerprint).toBe(succeeded[1].fingerprint)
@@ -863,10 +868,8 @@ describe("bootstrap Agent initialization", () => {
   ])("accepts only a checked zero exit without timeout", async (result) => {
     callMock.mockResolvedValue(result)
     expect((await executeProjectEnvironment(input)).success).toBe(false)
-    expect(updateInitializationMock).toHaveBeenLastCalledWith(
-      "env-1",
-      expect.objectContaining({ status: "failed" }),
-      expect.any(Number)
+    expect(recordRunMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ environmentId: "env-1", status: "failed" })
     )
   })
 
@@ -889,8 +892,8 @@ describe("bootstrap Agent initialization", () => {
       setupReuse: { enabled: true, inputs: [], outputs: [] },
     }
     await executeProjectEnvironment({ ...input, environment: reusable })
-    const previous = updateInitializationMock.mock.calls.at(-1)![1]
-    getEnvironmentMock.mockResolvedValue({ ...reusable, lastInitialization: previous })
+    const previous = recordRunMock.mock.calls.at(-1)![0]
+    listRunsMock.mockResolvedValue([previous])
     callMock.mockClear()
     expect(
       (await executeProjectEnvironment({ ...input, environment: reusable })).reused
@@ -919,9 +922,9 @@ describe("bootstrap Agent initialization", () => {
     workspaceFiles = { "package.json": "v1" }
     workspacePaths.add("node_modules")
     await executeProjectEnvironment({ ...input, environment: configured })
-    const previous = updateInitializationMock.mock.calls.at(-1)![1]
+    const previous = recordRunMock.mock.calls.at(-1)![0]
     expect(previous.fingerprint).toEqual(expect.any(String))
-    getEnvironmentMock.mockResolvedValue({ ...configured, lastInitialization: previous })
+    listRunsMock.mockResolvedValue([previous])
     callMock.mockClear()
     await executeProjectEnvironment({ ...input, environment: configured })
     expect(callMock).toHaveBeenCalledTimes(1)
@@ -929,9 +932,7 @@ describe("bootstrap Agent initialization", () => {
     workspaceFiles["package.json"] = "v2"
     await executeProjectEnvironment({ ...input, environment: configured })
     expect(callMock.mock.calls.at(-1)![1].script.default).toContain("--force")
-    expect(updateInitializationMock.mock.calls.at(-1)![1].fingerprint).not.toBe(
-      previous.fingerprint
-    )
+    expect(recordRunMock.mock.calls.at(-1)![0].fingerprint).not.toBe(previous.fingerprint)
   })
 
   it("forces setup for absent bootstrap outputs and prior success without a fingerprint", async () => {
@@ -943,15 +944,12 @@ describe("bootstrap Agent initialization", () => {
       },
     }
     await executeProjectEnvironment({ ...input, environment: configured })
-    const previous = updateInitializationMock.mock.calls.at(-1)![1]
-    getEnvironmentMock.mockResolvedValue({ ...configured, lastInitialization: previous })
+    const previous = recordRunMock.mock.calls.at(-1)![0]
+    listRunsMock.mockResolvedValue([previous])
     await executeProjectEnvironment({ ...input, environment: configured })
     expect(callMock.mock.calls.at(-1)![1].script.default).toContain("--force")
     workspacePaths.add("node_modules")
-    getEnvironmentMock.mockResolvedValue({
-      ...configured,
-      lastInitialization: { ...previous, fingerprint: undefined },
-    })
+    listRunsMock.mockResolvedValue([{ ...previous, fingerprint: undefined }])
     await executeProjectEnvironment({ ...input, environment: configured })
     expect(callMock.mock.calls.at(-1)![1].script.default).toContain("--force")
   })
@@ -977,7 +975,7 @@ describe("bootstrap Agent initialization", () => {
     })
     expect(result).toMatchObject({ success: false, bootstrapValidationCode: "reuse" })
     expect(callMock).not.toHaveBeenCalled()
-    expect(updateInitializationMock.mock.calls.at(-1)![1].status).toBe("failed")
+    expect(recordRunMock.mock.calls.at(-1)![0].status).toBe("failed")
   })
 
   it("runs fresh readiness for each of two simultaneous bootstrap requests", async () => {
@@ -1037,10 +1035,12 @@ describe("mise install (ADR-0147, 2026-11-08 amendment)", () => {
 
     expect(requests()).toEqual([expect.not.objectContaining({ mise: expect.anything() })])
     expect(result.notices).toEqual(["miseNotApproved"])
-    expect(updateInitializationMock).toHaveBeenLastCalledWith(
-      environment.id,
-      expect.objectContaining({ status: "succeeded", notices: ["miseNotApproved"] }),
-      expect.any(Number)
+    expect(recordRunMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        environmentId: environment.id,
+        status: "succeeded",
+        notices: ["miseNotApproved"],
+      })
     )
   })
 
@@ -1097,7 +1097,7 @@ describe("mise install (ADR-0147, 2026-11-08 amendment)", () => {
     })
 
     expect(result).toEqual(expect.objectContaining({ success: true, notices: ["miseMissing"] }))
-    expect(updateInitializationMock.mock.calls.at(-1)?.[1]).not.toHaveProperty("fingerprint")
+    expect(recordRunMock.mock.calls.at(-1)?.[0]).not.toHaveProperty("fingerprint")
   })
 
   it.each([
@@ -1155,9 +1155,9 @@ describe("mise install (ADR-0147, 2026-11-08 amendment)", () => {
     const fingerprintFor = async (lock: string) => {
       workspaceFiles = { "pnpm-lock.yaml": "p", "mise.toml": MISE_TOML, "mise.lock": lock }
       await accept(workspaceFiles)
-      updateInitializationMock.mockClear()
+      recordRunMock.mockClear()
       await executeProjectEnvironment({ ...input, environment: reusable })
-      return updateInitializationMock.mock.calls.map((call) => call[1]).pop()?.fingerprint
+      return recordRunMock.mock.calls.map((call) => call[0]).pop()?.fingerprint
     }
     const first = await fingerprintFor("lock-1")
     const second = await fingerprintFor("lock-2")
@@ -1204,6 +1204,19 @@ describe("audit regressions (F1, F2, F3, F5, F7)", () => {
     }
   }
 
+  /** A Host that approves this device at once and then runs what it is sent. */
+  function approvingHost(
+    answer: () => object = () => ({ stdout: "", stderr: "", exit_code: 0, timed_out: false }),
+    leaseMs = 30 * 60_000
+  ): jest.Mock {
+    let leases = 0
+    return jest.fn(async (name: string) =>
+      name === "host_admin_lease_issue"
+        ? { token: `lease-${++leases}`, operations: [], expiresAt: Date.now() + leaseMs }
+        : answer()
+    )
+  }
+
   it("F1: does not join an equal setup when a tracked input file changed meanwhile", async () => {
     workspaceFiles = { "pnpm-lock.yaml": "lock-v1" }
     const ran = directoryHost(async () => {
@@ -1226,7 +1239,7 @@ describe("audit regressions (F1, F2, F3, F5, F7)", () => {
     expect(secondResult.joined).toBeUndefined()
     expect(ran).toHaveLength(2)
     // First run observed lockfile mutation mid-flight so it must not stamp a stale fingerprint.
-    const records = updateInitializationMock.mock.calls.map((call) => call[1])
+    const records = recordRunMock.mock.calls.map((call) => call[0])
     const succeededRecords = records.filter((record) => record.status === "succeeded")
     expect(succeededRecords[0]).not.toHaveProperty("fingerprint")
     expect(succeededRecords[1].fingerprint).toEqual(expect.any(String))
@@ -1242,25 +1255,22 @@ describe("audit regressions (F1, F2, F3, F5, F7)", () => {
       surface: "scheduled" as const,
     }
     await executeProjectEnvironment(req)
-    const succeeded = updateInitializationMock.mock.calls
-      .map((call) => call[1])
+    const succeeded = recordRunMock.mock.calls
+      .map((call) => call[0])
       .find((record) => record.status === "succeeded")
     expect(succeeded?.fingerprint).toEqual(expect.any(String))
 
-    getEnvironmentMock.mockResolvedValue({
-      ...reusable,
-      initializationHistory: [
-        succeeded,
-        {
-          status: "running",
-          scope: "local",
-          executionRoot: "/repo-f2",
-          hostKey: "local",
-          attemptId: "crashed-attempt",
-          startedAt: (succeeded.completedAt ?? succeeded.startedAt) + 100,
-        },
-      ],
-    })
+    listRunsMock.mockResolvedValue([
+      {
+        ...succeeded,
+        id: "crashed-attempt",
+        status: "running",
+        startedAt: succeeded.completedAt + 100,
+        completedAt: undefined,
+        fingerprint: undefined,
+      },
+      succeeded,
+    ])
     callMock.mockClear()
 
     const result = await executeProjectEnvironment(req)
@@ -1288,10 +1298,12 @@ describe("audit regressions (F1, F2, F3, F5, F7)", () => {
     expect(second).toMatchObject({ success: true, joined: true })
     expect(ran).toHaveLength(1)
     // Each profile keeps its own record of being set up.
-    expect(updateInitializationMock).toHaveBeenLastCalledWith(
-      "env-2",
-      expect.objectContaining({ status: "succeeded", scope: "managedWorktree" }),
-      expect.any(Number)
+    expect(recordRunMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        environmentId: "env-2",
+        status: "succeeded",
+        scope: "managedWorktree",
+      })
     )
   })
 
@@ -1347,12 +1359,14 @@ describe("audit regressions (F1, F2, F3, F5, F7)", () => {
       stdoutTruncated: true,
       stderrTruncated: true,
     })
-    expect(updateInitializationMock).toHaveBeenLastCalledWith(
-      environment.id,
-      expect.objectContaining({ status: "cancelled", hostKey: "local" }),
-      expect.any(Number)
+    expect(recordRunMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        environmentId: environment.id,
+        status: "cancelled",
+        hostKey: "local",
+      })
     )
-    expect(updateInitializationMock.mock.calls.at(-1)?.[1]).not.toHaveProperty("fingerprint")
+    expect(recordRunMock.mock.calls.at(-1)?.[0]).not.toHaveProperty("fingerprint")
   })
 
   it("F5: stops a setup that waits for its turn, and leaves the running one alone", async () => {
@@ -1390,18 +1404,8 @@ describe("audit regressions (F1, F2, F3, F5, F7)", () => {
   it("F7: does not reuse Host A setup history when executing on Host B at the same path", async () => {
     workspaceFiles = { "pnpm-lock.yaml": "lock-v1" }
     workspacePaths = new Set(["node_modules"])
-    const hostACall = jest.fn().mockResolvedValue({
-      stdout: "host-a",
-      stderr: "",
-      exit_code: 0,
-      timed_out: false,
-    })
-    const hostBCall = jest.fn().mockResolvedValue({
-      stdout: "host-b",
-      stderr: "",
-      exit_code: 0,
-      timed_out: false,
-    })
+    const hostACall = approvingHost()
+    const hostBCall = approvingHost()
 
     setActiveRemoteEndpoint(endpoint("host-a"))
     setActiveRemoteTransport(remoteTransport(hostACall))
@@ -1412,25 +1416,108 @@ describe("audit regressions (F1, F2, F3, F5, F7)", () => {
       surface: "scheduled" as const,
     }
     await executeProjectEnvironment(req)
-    const hostASucceeded = updateInitializationMock.mock.calls
-      .map((call) => call[1])
+    const hostASucceeded = recordRunMock.mock.calls
+      .map((call) => call[0])
       .find((record) => record.status === "succeeded")
     expect(hostASucceeded?.hostKey).toBe("remote:host-a")
 
-    getEnvironmentMock.mockResolvedValue({
-      ...reusable,
-      initializationHistory: [hostASucceeded],
-    })
+    listRunsMock.mockResolvedValue([hostASucceeded])
     setActiveRemoteEndpoint(endpoint("host-b"))
     setActiveRemoteTransport(remoteTransport(hostBCall))
 
     const hostBResult = await executeProjectEnvironment(req)
     expect(hostBResult.reused).toBeUndefined()
-    expect(hostBCall).toHaveBeenCalledTimes(1)
+    expect(
+      hostBCall.mock.calls.filter(([name]) => name === "project_environment_execute")
+    ).toHaveLength(1)
+  })
+
+  describe("a run on a Host this device does not own", () => {
+    const run = (overrides: object = {}) =>
+      executeProjectEnvironment({
+        environment,
+        executionRoot: "/remote-repo",
+        scope: "local",
+        surface: "interactive",
+        ...overrides,
+      })
+    const drive = (call: jest.Mock) => {
+      setActiveRemoteEndpoint(endpoint("host-a"))
+      setActiveRemoteTransport(remoteTransport(call))
+    }
+
+    it("is approved first, and says so with every call", async () => {
+      let asked = 0
+      const call = approvingHost(() => ({
+        stdout: "",
+        stderr: "",
+        exit_code: 0,
+        timed_out: false,
+        pending: ++asked < 3,
+      }))
+      drive(call)
+      await expect(run()).resolves.toMatchObject({ success: true })
+      expect(call.mock.calls[0]).toEqual([
+        "host_admin_lease_issue",
+        { operations: ["project_environment_execute"], ttlSeconds: 1800 },
+      ])
+      const calls = call.mock.calls.slice(1)
+      expect(calls).toHaveLength(3)
+      for (const [name, args] of calls) {
+        expect(name).toBe("project_environment_execute")
+        expect(args).toMatchObject({ adminLease: "lease-1" })
+      }
+    })
+
+    it("gets a new approval before the one it has runs out", async () => {
+      let asked = 0
+      const call = approvingHost(
+        () => ({
+          stdout: "",
+          stderr: "",
+          exit_code: 0,
+          timed_out: false,
+          pending: ++asked < 2,
+        }),
+        1_000
+      )
+      drive(call)
+      await run()
+      expect(
+        call.mock.calls
+          .filter(([name]) => name === "project_environment_execute")
+          .map(([, args]) => args.adminLease)
+      ).toEqual(["lease-2", "lease-3"])
+    })
+
+    it.each([{}, { bypassOnFailure: true }])(
+      "has not run and records nothing while nobody approved it (%j)",
+      async (options) => {
+        const call = jest
+          .fn()
+          .mockRejectedValue(new Error("REMOTE_CONSENT_REQUIRED: ask on the host (code K7Q2)"))
+        drive(call)
+        await expect(run(options)).resolves.toMatchObject({
+          success: false,
+          bypassed: false,
+          needsApproval: { consentCode: "K7Q2" },
+        })
+        expect(call).toHaveBeenCalledTimes(1)
+        expect(recordRunMock).not.toHaveBeenCalled()
+      }
+    )
+
+    it("asks nobody for a run that was stopped before it began", async () => {
+      const call = approvingHost()
+      drive(call)
+      await expect(run({ signal: AbortSignal.abort() })).resolves.toMatchObject({ cancelled: true })
+      expect(call).not.toHaveBeenCalled()
+    })
   })
 
   it("F7: fails closed without bypassing when a paired client switches Hosts mid-flight", async () => {
     setActiveRuntimeTargetContext("acct-01", "host-a", 1)
+    callMock.mockImplementationOnce(approvingHost())
     ensureExecutionPortLease.mockImplementationOnce(async () => {
       setActiveRuntimeTargetContext("acct-01", "host-b", 2)
       return null
@@ -1447,33 +1534,27 @@ describe("audit regressions (F1, F2, F3, F5, F7)", () => {
     expect(result.success).toBe(false)
     expect(result.bypassed).toBe(false)
     expect(result.error).toMatch(/no longer the connected one/)
-    expect(callMock).not.toHaveBeenCalled()
+    expect(callMock.mock.calls.map(([name]) => name)).toEqual(["host_admin_lease_issue"])
   })
 
   it("F21: invalidates setup reuse when a referenced Host secret rotates or becomes missing", async () => {
-    let storedEnv: ProjectEnvironment = {
+    const withSecret: ProjectEnvironment = {
       ...environment,
       id: "env-f21",
       keyringReferences: [{ variable: "API_TOKEN", keyringRef: "api_token" }],
       setupReuse: { enabled: true, inputs: ["package.json"], outputs: ["node_modules"] },
     }
-    getEnvironmentMock.mockImplementation(async () => storedEnv)
-    updateInitializationMock.mockImplementation(
-      async (_id: string, record: NonNullable<ProjectEnvironment["lastInitialization"]>) => {
-        storedEnv = {
-          ...storedEnv,
-          lastInitialization: record,
-          initializationHistory: [...(storedEnv.initializationHistory ?? []), record],
-        }
-        return true
-      }
-    )
+    const runs = new Map<string, ProjectEnvironmentRun>()
+    recordRunMock.mockImplementation(async (run: ProjectEnvironmentRun) => {
+      runs.set(run.id, run)
+    })
+    listRunsMock.mockImplementation(async () => [...runs.values()].reverse())
     workspaceFiles = { "package.json": '{"name":"demo"}' }
     workspacePaths = new Set(["node_modules"])
     secretPreflightOverrides = { api_token: { status: "bound", revision: "rev-v1" } }
 
     const req = {
-      environment: storedEnv,
+      environment: withSecret,
       executionRoot: "/repo-f21",
       scope: "local" as const,
       surface: "interactive" as const,

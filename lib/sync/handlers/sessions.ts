@@ -43,8 +43,9 @@ export function syncSessions(transport: Transport, cursor: SyncCursor): Promise<
       applyRows: async (rows, assertCurrent) => {
         const db = getDb()
         const table = db.sessions
-        // These rows were read before the Host saw the model picked here.
+        // These rows were read before the Host saw what was picked here.
         const modelPicked = await sessionsAwaitingHostIntent("session.model")
+        const environmentPicked = await sessionsAwaitingHostIntent("session.environment")
         await db.transaction("rw", table, async () => {
           // Every session can have a device-local Host binding. Read and merge
           // atomically so an arriving delta cannot erase a concurrent choice.
@@ -108,6 +109,14 @@ export function syncSessions(transport: Transport, cursor: SyncCursor): Promise<
                 // attached viewer must not send a builtin turn into its session.
                 ...(incomingLane && incomingLane.kind !== "builtin"
                   ? { sourceHostAgent: true }
+                  : {}),
+                ...(local && rest.executionContext && environmentPicked.has(row.id)
+                  ? {
+                      executionContext: {
+                        ...rest.executionContext,
+                        environment: local.executionContext?.environment,
+                      },
+                    }
                   : {}),
                 ...(lane ? { runtimeRef: lane } : {}),
                 ...(local?.hostBinding ? { hostBinding: local.hostBinding } : {}),

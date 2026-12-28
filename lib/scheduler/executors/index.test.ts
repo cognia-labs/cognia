@@ -170,10 +170,12 @@ jest.mock("@/lib/task-workspace/client", () => ({
   getWorkspaceBundle: (bundleId: string) => getWorkspaceBundleMock(bundleId),
 }))
 
-const getProjectEnvironmentMock = jest.fn()
+const contextEnvironmentMock = jest.fn()
 jest.mock("@/lib/db/project-environments", () => ({
-  getProjectEnvironment: (id: string) => getProjectEnvironmentMock(id),
+  contextEnvironment: (context: unknown) => contextEnvironmentMock(context),
 }))
+const usesEnvironment = (environment: object) =>
+  contextEnvironmentMock.mockResolvedValue({ kind: "environment", environment })
 const executeProjectEnvironmentMock = jest.fn()
 jest.mock("@/lib/project-environment/executor", () => ({
   executeProjectEnvironment: (input: unknown) => executeProjectEnvironmentMock(input),
@@ -428,7 +430,7 @@ beforeEach(() => {
     settle: settleTaskWorkspaceMock,
   })
   settleTaskWorkspaceMock.mockClear()
-  getProjectEnvironmentMock.mockReset().mockResolvedValue(undefined)
+  contextEnvironmentMock.mockReset().mockResolvedValue({ kind: "none" })
   executeProjectEnvironmentMock.mockReset().mockResolvedValue({ success: true, bypassed: false })
   // The workspace the cases' bindings name (`project-1`, at /repo) exists: a
   // run bound to a workspace that is gone is refused (A10), its own case.
@@ -1345,7 +1347,7 @@ describe("executeChatTask", () => {
       createdAt: 1,
       updatedAt: 1,
     }
-    getProjectEnvironmentMock.mockResolvedValue(environment)
+    usesEnvironment(environment)
     emitTerminalResult()
 
     const result = await executeChatTask(
@@ -1356,7 +1358,7 @@ describe("executeChatTask", () => {
             location: "local",
             projectId: "project-1",
             projectRoot: "/repo",
-            environmentId: "env-1",
+            environment: { kind: "environment", environmentId: "env-1" },
             taskWorkspace: { taskId: "task-1", workspaceKey: "session-1" },
           },
         },
@@ -1392,13 +1394,13 @@ describe("executeChatTask", () => {
             location: "local",
             projectId: "project-1",
             projectRoot: "/repo",
-            environmentId: "env-1",
+            environment: { kind: "environment", environmentId: "env-1" },
             taskWorkspace: { taskId: "task-1", workspaceKey: "session-1" },
           },
         },
       })
     beforeEach(() =>
-      getProjectEnvironmentMock.mockResolvedValue({
+      usesEnvironment({
         id: "env-1",
         projectId: "project-1",
         name: "Development",
@@ -1445,8 +1447,35 @@ describe("executeChatTask", () => {
     })
   })
 
+  it("fails with the reason when its environment cannot be used, and never runs without it", async () => {
+    contextEnvironmentMock.mockResolvedValue({
+      kind: "unavailable",
+      environmentId: "env-1",
+      reason: "disabled",
+      name: "Development",
+    })
+    const executionContext = {
+      location: "local",
+      projectId: "project-1",
+      projectRoot: "/repo",
+      taskWorkspace: { taskId: "task-1", workspaceKey: "session-1" },
+    }
+    const result = await executeChatTask(
+      makeTask({ payload: { prompt: "hi", executionContext } }),
+      makeExecution(),
+      makeSignal()
+    )
+    expect(contextEnvironmentMock).toHaveBeenCalledWith(expect.objectContaining(executionContext))
+    expect(result).toMatchObject({
+      success: false,
+      error: 'The environment "Development" is disabled. Enable it or choose another.',
+    })
+    expect(executeProjectEnvironmentMock).not.toHaveBeenCalled()
+    expect(sendPromptMock).not.toHaveBeenCalled()
+  })
+
   it("records where a scheduled chat run's time went", async () => {
-    getProjectEnvironmentMock.mockResolvedValue({
+    usesEnvironment({
       id: "env-1",
       projectId: "project-1",
       name: "Development",
@@ -1474,7 +1503,7 @@ describe("executeChatTask", () => {
             location: "local",
             projectId: "project-1",
             projectRoot: "/repo",
-            environmentId: "env-1",
+            environment: { kind: "environment", environmentId: "env-1" },
             taskWorkspace: { taskId: "task-1", workspaceKey: "session-1" },
           },
         },

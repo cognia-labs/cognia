@@ -374,8 +374,8 @@ async function runHeldExternalAgentTurn(ctx: ExternalAgentTurnContext): Promise<
         ? {
             environment: {
               projectId: runProjectId,
-              ...(executionContext?.environmentId
-                ? { environmentId: executionContext.environmentId }
+              ...(executionContext?.environment
+                ? { environment: executionContext.environment }
                 : {}),
               project: useProjectStore
                 .getState()

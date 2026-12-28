@@ -1,21 +1,17 @@
 /**
- * The setup of this Host's own environment for a turn a paired device sent.
+ * The setup of a turn a paired device sent.
  *
- * Environments do not sync. A project on a paired device still names its
- * default one, and a chat of that project runs in it, but the device holds
- * neither its script nor its variables. The device says so on the send
- * (`HOST_ENVIRONMENT_SETUP_OPTION`), and the Host prepares the working copy the
- * way it does for a chat typed on it.
- *
- * Only a desktop Host has setups of its own. An always-on Host knows the
- * environments of its devices without their scripts (`docs/adr/0224`).
+ * The Host owns the environment (ADR-0281), so it also prepares the working
+ * copy, the way it does for a chat typed on it. The device only asks for it
+ * (`HOST_ENVIRONMENT_SETUP_OPTION`).
  */
 
 import type { ChatSession } from "@cognia/agent-config-types"
 
-import { getProjectEnvironment } from "@/lib/db/project-environments"
+import { contextEnvironment } from "@/lib/db/project-environments"
 import { personalEgressFenced } from "@/lib/execution/personal-egress"
 
+import { EnvironmentUnavailableError } from "./environment-choice"
 import { executeProjectEnvironment } from "./executor"
 import { resolveEnvironmentForRun } from "./resolve-environment"
 
@@ -45,19 +41,16 @@ export async function setUpHostTurnEnvironment(
   input: HostTurnSetupInput
 ): Promise<HostTurnSetupResult> {
   const context = input.session.executionContext
-  if (!context?.environmentId) return { ok: true }
-  const stored = await getProjectEnvironment(context.environmentId)
-  if (!stored || stored.projectId !== context.projectId) {
-    return {
-      ok: false,
-      code: "environment_unavailable",
-      message: "The selected project environment is not available on this Host.",
-    }
+  const chosen = await contextEnvironment(context)
+  if (!context || chosen.kind === "none") return { ok: true }
+  if (chosen.kind === "unavailable") {
+    const { code, message } = new EnvironmentUnavailableError(chosen)
+    return { ok: false, code, message }
   }
   const executionRoot = input.executionRoot ?? context.projectRoot
   try {
     const { environment } = await resolveEnvironmentForRun({
-      environment: stored,
+      environment: chosen.environment,
       executionRoot,
       surface: "interactive",
       projectId: context.projectId,

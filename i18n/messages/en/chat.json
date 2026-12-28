@@ -1589,7 +1589,9 @@
         "error": "On error"
       },
       "notifyWhen": "Notify when",
-      "repoLabel": "Repository"
+      "repoLabel": "Repository",
+      "envDisabledNamed": "{name} (disabled)",
+      "envMissing": "Deleted environment"
     },
     "dismiss": "Hide this section",
     "moreSamples": "More suggestions",

@@ -29,6 +29,7 @@ import type {
 import { CROSS_PLATFORM_SETTING_KEYS } from "@cognia/agent-config-types/settings-sync"
 import type { WorkflowRunRow } from "@cognia/plugin-contract/types/workflow/visual"
 import type { TerminalHistoryRow } from "@/lib/db/terminal-history"
+import { environmentOutline } from "@/lib/db/project-environments"
 import { sessionStateSyncWatermark } from "@/lib/db/session-state"
 import type {
   ConnectorHeartbeatRow,
@@ -38,6 +39,7 @@ import type {
 import type { ConnectorCallbackBindingRow } from "@cognia/plugin-contract/types/connectors/interaction"
 import type { ExecutionRunBinding } from "@cognia/plugin-contract/types/execution/run"
 import type { Project } from "@cognia/plugin-contract/types/plugin/_compat"
+import type { ProjectEnvironment } from "@cognia/plugin-contract/types/project-environment"
 import type { OutboundRequest } from "@cognia/plugin-contract/types/connectors/outbound"
 import type { BotEventDeliveryRow, BotInstallationRow } from "@/lib/db/bot-types"
 import type { SessionUsageRow } from "@/lib/db/session-usage"
@@ -240,6 +242,8 @@ export async function readDexieDelta(
       return readTwinDraftsDelta(since)
     case "projects":
       return readProjectsDelta(since)
+    case "projectEnvironments":
+      return readProjectEnvironmentsDelta(since, pairedReader)
     case "issueEvents":
       return readIssueEventsDelta(since)
     case "goalEvents":
@@ -1137,6 +1141,17 @@ function projectProjectForSync(row: UpdatedAtRow | Project): UpdatedAtRow {
     updatedAt: new Date(updatedAt).getTime(),
     ...{ lastAccessedAt: new Date(lastAccessedAt).getTime() },
   }
+}
+
+/** A workspace's environments, whole for the owner's own devices, which show and edit them. */
+function readProjectEnvironmentsDelta(
+  since: number,
+  pairedReader: unknown
+): Promise<SyncDelta<unknown>> {
+  return readTableDelta<ProjectEnvironment>("projectEnvironments", since, {
+    read: (db) => db.projectEnvironments.where("updatedAt").above(since).toArray(),
+    ...(pairedReader === "owner" ? {} : { wire: environmentOutline }),
+  })
 }
 
 /**

@@ -32,7 +32,6 @@
     "codeProgress": {
       "approving": "Waiting for approval on {host}…",
       "snapshot": "Packing the working copy…",
-      "workspace": "Sending the workspace…",
       "upload": "Uploading {sent} of {total}…",
       "apply": "{host} is checking out the code…",
       "conversation": "Handing over the conversation…"
@@ -40,7 +39,6 @@
     "codeCompleted": "Continued on {host} with the code.",
     "codeCompletedBranch": "Continued on {host} with the code, on branch {branch}.",
     "codeFailure": {
-      "consent": "Approve the request on {host}, then try again.",
       "too-large": "The working copy is larger than {host} accepts. Commit and push it, or raise the host's cap.",
       "no-remote": "{host} has no repository to start from. Record an https remote for this workspace, or push it first.",
       "base-unavailable": "{host} could not fetch the commit this copy starts from. Push it, then try again.",
@@ -58,7 +56,19 @@
     "alreadyMoved": "The other device has already taken over this conversation.",
     "preflightBlocked": "The other device cannot take this conversation yet. Nothing was frozen.",
     "completedLate": "The other device answered after the delivery deadline. The handoff is complete.",
-    "otherDevice": "The other device"
+    "otherDevice": "The other device",
+    "hostOutdated": "Update {host} before continuing conversations there.",
+    "environment": {
+      "title": "Which environment does it use on {host}?",
+      "problem": {
+        "missing": "{host} does not have “{name}”, the environment this conversation uses.",
+        "disabled": "“{name}”, the environment this conversation uses, is disabled on {host}.",
+        "gone": "The environment this conversation uses was deleted or disabled on this device."
+      },
+      "copy": "Copy “{name}” to {host}",
+      "copyHint": "Its owner approves the copy. Secret values stay here and have to be set there.",
+      "none": "No environment"
+    }
   },
   "inbound": {
     "accept": "Continue on this device",
