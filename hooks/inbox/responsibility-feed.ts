@@ -34,7 +34,8 @@ import { getRuntimeSnapshot, subscribeRuntimeSnapshot } from "@/lib/runtime/runt
 import { collectPages, isPage, type Page } from "@/lib/tauri/companion-paging"
 import { onTransportChange, transport } from "@/lib/tauri/transport-instance"
 import { subscribeActiveRemoteTransport } from "@/lib/tauri/transport-routing"
-import { listAwaitingDeliveryVerdict } from "@/lib/db/outbound-jobs"
+import { listApprovedWithFollowUp } from "@/lib/db/connector-drafts"
+import { listAwaitingDeliveryVerdict, OUTBOUND_TERMINAL_RETENTION_MS } from "@/lib/db/outbound-jobs"
 import { listHostHumanInputRequests } from "@/lib/db/workflow-human-input"
 import {
   listPendingApprovals,
@@ -62,6 +63,8 @@ import {
 /** The queues, by what they hold. */
 export type ResponsibilitySource =
   | "drafts"
+  /** Approved drafts that set off more than their message. */
+  | "followUps"
   | "conversations"
   | "goals"
   | "tasks"
@@ -363,6 +366,11 @@ class ResponsibilityFeed {
       () => listOpenDrafts(this.now),
       (rows) => this.settle("drafts", rows)
     )
+    this.query(
+      "followUps",
+      () => listApprovedWithFollowUp(this.now - OUTBOUND_TERMINAL_RETENTION_MS),
+      (rows) => this.settle("followUps", rows)
+    )
     this.readConversations()
     this.query("goals", listStalledGoals, (rows) => this.settle("goals", rows))
     // The paired Host's schedule and briefings are not mirrored here: this
@@ -505,6 +513,7 @@ class ResponsibilityFeed {
       now: this.now,
       titles: this.titles,
       drafts: reads.drafts?.rows,
+      followUps: reads.followUps?.rows,
       conversations: reads.conversations?.rows,
       goals: reads.goals?.rows,
       tasks: reads.tasks?.rows,
@@ -520,7 +529,7 @@ class ResponsibilityFeed {
   }
 
   private expected(): ReadSource[] {
-    const local: ReadSource[] = ["drafts", "conversations", "goals"]
+    const local: ReadSource[] = ["drafts", "followUps", "conversations", "goals"]
     return this.remote
       ? [...local, ...HOST_SOURCE_IDS]
       : [
@@ -555,6 +564,7 @@ class ResponsibilityFeed {
     }
     this.readTitlesOf([
       ...(inputs.drafts ?? []),
+      ...(inputs.followUps ?? []),
       ...(inputs.conversations ?? []),
       ...[...(inputs.recoveries ?? []), ...(inputs.unknownDeliveries ?? [])].map(
         ({ conversationKey }) => ({ conversationKey })

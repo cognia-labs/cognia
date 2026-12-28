@@ -24,10 +24,15 @@ import { runApprovalRequest, type UnifiedExecutionRun } from "@/types/scheduler/
 import { getTaskTypeHostSupport, type TaskTypeHostSupport } from "./host-support"
 import type { TaskWriteSource } from "./write-authority"
 
+/** `lastError` of a task that was paused because its connection was removed. */
+export const CONNECTION_REMOVED_ERROR = "The connection this task sends through was removed"
+
 export type AttentionSeverity = "critical" | "attention" | "info"
 
 export type AttentionKind =
   | "auto-paused"
+  // A scheduled message whose connection was removed (`im-push-orphans.ts`).
+  | "connection-removed"
   // An issue wakeup stopped itself (`types/issues/wakeup.ts`). Its own kind
   // rather than a generic "paused": the reason (a loop between agents, too
   // many fires, the issue finished) is what tells the user what to fix.
@@ -161,6 +166,14 @@ export function itemAttention(
     }
   }
   if (task?.lastTerminalReason === "auto-paused" && task.status === "paused") {
+    if (task.lastError === CONNECTION_REMOVED_ERROR) {
+      return {
+        id: `connection-removed:${item.unifiedId}`,
+        kind: "connection-removed",
+        severity: "critical",
+        ...base,
+      }
+    }
     return {
       id: `auto-paused:${item.unifiedId}`,
       kind: "auto-paused",

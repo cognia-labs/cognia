@@ -33,6 +33,7 @@ import { enqueueGoverned } from "@/lib/connectors/delivery-gateway"
 import { publishSyncInvalidate } from "@/lib/sync/host-invalidate"
 import { getDb } from "@/lib/db/schema"
 import { createDraft } from "@/lib/db/connector-drafts"
+import { readForResolution, upsertByConversationKey } from "@/lib/db/conversation-overrides"
 import {
   enqueueOutbound,
   markSent,
@@ -50,8 +51,10 @@ import {
   parseManualReplyMessageMetadata,
   adapterIdOfConversationKey,
   approveDraftLocally,
+  dismissDraftFollowUpLocally,
   draftApprovalIdempotencyKey,
   rejectDraftLocally,
+  retryDraftFollowUpLocally,
   segmentsToMessageParts,
   sendManualReplyLocally,
 } from "./local"
@@ -942,5 +945,111 @@ describe("dispatch_task post-approval reconciliation and edited briefs (O2, ADV0
         sessionId: "sess_created_on_approve",
       })
     )
+  })
+
+  describe("carrying on with what did not work (A03)", () => {
+    const NEW_KEY = "lark:lk-1:oc_new"
+    const seed = () =>
+      createDraft({
+        sessionId: SESSION,
+        conversationKey: "lark:lk-1:pending:k",
+        segments: [{ type: "text", text: "【Launch】\nKick off" }],
+        outboundPreview: {
+          conversationRef: { platform: "lark", adapterId: "lk-1", channelId: "pending:k" },
+          segments: [{ type: "text", text: "【Launch】\nKick off" }],
+          metadata: { idempotencyKey: "dispatch-brief:k" },
+        },
+        postApprovalAction: {
+          kind: "dispatch_task",
+          conversationKey: "lark:lk-1:pending:k",
+          sessionId: SESSION,
+          adapterId: "lk-1",
+          briefTitle: "Launch",
+          pendingChat: {
+            platform: "lark",
+            adapterId: "lk-1",
+            title: "Launch",
+            memberIds: ["ou_a", "ou_b", "ou_c"],
+            chatIdempotencyKey: "dispatch-chat:k",
+          },
+          overridePatch: { squadId: "team-new" },
+          teamRun: { teamId: "team-new", goal: "Kick off", runId: "run-k" },
+          status: "pending",
+        },
+      })
+    const adapter = {
+      createChat: jest.fn(async () => ({ chatId: "oc_new", invalidMemberIds: ["ou_b", "ou_c"] })),
+      addChatMembers: jest.fn(async () => ({ added: ["ou_b"], failed: [{ id: "ou_c" }] })),
+    }
+    const approveWithoutSquad = async () => {
+      mockBusGetAdapter.mockReturnValue(adapter)
+      mockBootstrapConversation.mockResolvedValue({
+        conversationKey: NEW_KEY,
+        sessionId: "sess_new",
+        created: true,
+      })
+      mockStartTeamRunFromIM.mockResolvedValueOnce({ started: false, reason: "not_ready" })
+      const draft = await seed()
+      await approveDraftLocally(draft.id)
+      return draft.id
+    }
+
+    it("invites who is missing and starts the Squad, with one group and one brief", async () => {
+      const id = await approveWithoutSquad()
+      const briefs = enqueueMock.mock.calls.length
+      expect((await getDb().connectorDrafts.get(id))?.postApprovalAction).toMatchObject({
+        status: "failed",
+        lastReason: "not_ready",
+        createdChat: { invalidMemberIds: ["ou_b", "ou_c"] },
+        responderBoundAt: expect.any(Number),
+      })
+      // Somebody chose another responder for that chat meanwhile.
+      await upsertByConversationKey({
+        conversationKey: NEW_KEY,
+        sessionId: "sess_new",
+        squadId: "team-other",
+      })
+
+      mockStartTeamRunFromIM.mockResolvedValueOnce({ started: true, runId: "run-k" })
+      const after = await retryDraftFollowUpLocally(id)
+
+      expect(adapter.addChatMembers).toHaveBeenCalledWith({
+        chatId: "oc_new",
+        memberIds: ["ou_b", "ou_c"],
+      })
+      expect(after.postApprovalAction).toMatchObject({
+        status: "completed",
+        createdChat: { invalidMemberIds: ["ou_c"] },
+      })
+      expect(adapter.createChat).toHaveBeenCalledTimes(1)
+      expect(enqueueMock).toHaveBeenCalledTimes(briefs)
+      expect(mockStartTeamRunFromIM).toHaveBeenLastCalledWith(
+        expect.objectContaining({ runId: "run-k", conversationKey: NEW_KEY })
+      )
+      expect((await readForResolution(NEW_KEY))?.squadId).toBe("team-other")
+    })
+
+    it("starts the Squad also when inviting fails, and says that it did", async () => {
+      const id = await approveWithoutSquad()
+      adapter.addChatMembers.mockRejectedValueOnce(new Error("no permission"))
+      mockStartTeamRunFromIM.mockResolvedValueOnce({ started: true, runId: "run-k" })
+      await expect(retryDraftFollowUpLocally(id)).rejects.toThrow("no permission")
+      expect((await getDb().connectorDrafts.get(id))?.postApprovalAction).toMatchObject({
+        status: "completed",
+        createdChat: { invalidMemberIds: ["ou_b", "ou_c"] },
+      })
+    })
+
+    it("only carries on with an approved draft", async () => {
+      const draft = await seed()
+      await expect(retryDraftFollowUpLocally(draft.id)).rejects.toBeInstanceOf(
+        DraftApprovalConflictError
+      )
+      await expect(retryDraftFollowUpLocally("gone")).rejects.toBeInstanceOf(DraftNotFoundError)
+      await dismissDraftFollowUpLocally(draft.id)
+      expect(
+        (await getDb().connectorDrafts.get(draft.id))?.postApprovalAction?.dismissedAt
+      ).toBeUndefined()
+    })
   })
 })

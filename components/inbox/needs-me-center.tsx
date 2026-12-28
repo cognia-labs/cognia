@@ -64,6 +64,7 @@ import { parseConversationKey } from "@cognia/plugin-contract/types/connectors/e
 import type { PlatformKind } from "@cognia/plugin-contract/types/connectors/platform-kind"
 import { cn } from "@/lib/utils"
 import { DraftEditor } from "./draft-editor"
+import { DraftFollowUpStatus } from "./draft-follow-up"
 import { PlatformBadge } from "./platform-badge"
 import { StateCard } from "./state/state-card"
 import { UnknownDeliveryActions, UnknownDeliveryNote } from "./unknown-delivery-actions"
@@ -607,7 +608,9 @@ function ResponsibilityCard({
         ? blocked.needsApproval
           ? t("taskNeedsApproval")
           : t("taskFailed")
-        : item.subtitle
+        : blocked?.kind === "draft_follow_up"
+          ? t("followUpUnfinished")
+          : item.subtitle
 
   return (
     <Surface radius="panel" className="border p-3" data-testid={`needs-me-item-${item.id}`}>
@@ -647,6 +650,14 @@ function ResponsibilityCard({
             ) : null}
             {blocked?.kind === "scheduled_task" && blocked.error ? (
               <p className="line-clamp-2 text-xs text-muted-foreground">{blocked.error}</p>
+            ) : null}
+            {blocked?.kind === "draft_follow_up" ? (
+              <DraftFollowUpStatus
+                draft={blocked.draft}
+                busy={busy}
+                disabledReason={route === "local" ? undefined : (needsHost ?? t("settleOnHost"))}
+                onRunAction={onRunAction}
+              />
             ) : null}
             {item.kind === "hitl_approval" && item.detail !== undefined ? (
               <pre
@@ -789,6 +800,19 @@ function ResponsibilityCard({
                   {recoveryText("abandon")}
                 </Button>
               </>
+            )}
+            {blocked?.kind === "draft_follow_up" && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="h-7 px-2.5 text-xs"
+                onClick={() =>
+                  onOpenConversation(blocked.draft.conversationKey, blocked.draft.sessionId)
+                }
+              >
+                {t("actions.openConversation")}
+              </Button>
             )}
             {blocked?.kind === "goal" && blocked.goal.sessionId && (
               <Button

@@ -1,4 +1,5 @@
 import {
+  CONNECTION_REMOVED_ERROR,
   attentionRank,
   deriveAttention,
   itemAttention,
@@ -113,6 +114,19 @@ describe("itemAttention", () => {
       count: 3,
       detail: "boom",
     })
+  })
+
+  it("says a scheduled message stopped because its connection was removed (A11)", () => {
+    const signal = itemAttention(item("app", "a"), {
+      task: task("a", {
+        type: "im-push",
+        status: "paused",
+        lastTerminalReason: "auto-paused",
+        lastError: CONNECTION_REMOVED_ERROR,
+      }),
+      hostSupport: supported,
+    })
+    expect(signal).toMatchObject({ kind: "connection-removed", severity: "critical" })
   })
 
   it("names why an issue wakeup paused itself, above the generic failure lines", () => {

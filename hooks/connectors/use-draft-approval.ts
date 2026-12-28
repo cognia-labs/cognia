@@ -25,6 +25,8 @@ export type DraftApprovalOutcome =
       action: DraftApprovalAction
       route: Exclude<InboxWriteRoute, "unavailable">
       deliveryStatus?: OutboundJobRow["status"]
+      /** A step the approval set off did not work; it waits under Needs me. */
+      followUpUnfinished?: true
     }
   | { ok: false; action: DraftApprovalAction; error: unknown }
 
@@ -154,7 +156,9 @@ export function useDraftApproval(
             : outcome.route === "remote"
               ? "rejectQueued"
               : "rejected"
-        toast.success(t(key))
+        if (outcome.followUpUnfinished)
+          toast.warning(t(key), { description: t("followUpUnfinished") })
+        else toast.success(t(key))
       } else {
         // Connector and transport errors are English and internal; map known
         // domain codes to localized explanations and keep raw error on outcome.
@@ -195,6 +199,7 @@ export function useDraftApproval(
         action: "approve",
         route: result.route,
         ...(result.deliveryStatus ? { deliveryStatus: result.deliveryStatus } : {}),
+        ...(result.followUpUnfinished ? { followUpUnfinished: true as const } : {}),
       })
     } catch (error) {
       return report({ ok: false, action: "approve", error })

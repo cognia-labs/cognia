@@ -94,6 +94,7 @@ export default defineHostModule({
     "lib/connectors/conversation-admission.ts",
     "lib/connectors/delegation-readiness.ts",
     "lib/connectors/delivery-gateway.ts",
+    "lib/connectors/draft-follow-up.ts",
     "lib/connectors/effective-capabilities.ts",
     "lib/connectors/effective-config.ts",
     "lib/connectors/escalation/policy.ts",

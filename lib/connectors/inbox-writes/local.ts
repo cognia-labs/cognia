@@ -36,26 +36,20 @@ import {
   rejectDraft,
   updateDraftPostApprovalState,
 } from "@/lib/db/connector-drafts"
-import type {
-  ConnectorDraftPostApprovalAction,
-  ConnectorDraftRow,
-  OutboundJobRow,
-} from "@/lib/db/connector-types"
+import type { ConnectorDraftRow, OutboundJobRow } from "@/lib/db/connector-types"
 import { readForResolution } from "@/lib/db/conversation-overrides"
 import { getDb } from "@/lib/db/schema"
 import { publishSyncInvalidate } from "@/lib/sync/host-invalidate"
 import type { ConversationReference } from "@cognia/plugin-contract/types/connectors/event"
 import { parseConversationKey } from "@cognia/plugin-contract/types/connectors/event"
 import type { OutboundRequest } from "@cognia/plugin-contract/types/connectors/outbound"
-import {
-  segmentsToPlainText,
-  type MessageSegment,
-} from "@cognia/plugin-contract/types/connectors/segment"
+import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
 import { markSessionDirty } from "@/lib/chat/search/indexer"
 import { invalidatePersistSnapshot, stampSessionLastMessage } from "@/lib/db/messages"
 import { readChatTemplateRun, type ChatTemplateRun } from "@/lib/chat/template/run"
 import { parseReplyToPayload } from "@/lib/chat/reply-to"
 import { enforceTwinDisclosureFromProvenance } from "@/lib/twin/outbound-disclosure"
+import { briefGoalOf, uninvitedMembers } from "../draft-follow-up"
 
 /** Internal transcript provenance; never forwarded to platform adapters. */
 export interface ManualReplyMessageMetadata {
@@ -436,21 +430,6 @@ interface PostApprovalExecutionOutcome {
   createdConversationKey?: string
 }
 
-function deriveEditedBriefGoal(
-  action: ConnectorDraftPostApprovalAction,
-  editedSegments: readonly MessageSegment[] | undefined
-): string | undefined {
-  if (!editedSegments) return action.teamRun?.goal
-  const editedText = segmentsToPlainText([...editedSegments]).trim()
-  if (!editedText) return action.teamRun?.goal
-  const prefix = action.briefTitle ? `【${action.briefTitle}】` : undefined
-  if (prefix && editedText.startsWith(prefix)) {
-    const stripped = editedText.slice(prefix.length).trim()
-    if (stripped) return stripped
-  }
-  return editedText
-}
-
 /**
  * Materialize a deferred `pendingChat` right before enqueuing an approved
  * `im.dispatch_task` draft so group creation and member invites never happen
@@ -520,6 +499,59 @@ async function materializePendingDispatchChat(
 }
 
 /**
+ * Ask again for the people the platform did not let into the group an approval
+ * created. The group itself is never created twice.
+ */
+async function inviteRemainingMembers(draft: ConnectorDraftRow): Promise<ConnectorDraftRow> {
+  const action = draft.postApprovalAction
+  const remaining = action ? uninvitedMembers(action) : []
+  if (!action?.createdChat || remaining.length === 0) return draft
+  const { getBus } = await import("@/lib/connectors/bus")
+  const adapter = getBus().getAdapter(action.adapterId)
+  if (!adapter?.addChatMembers)
+    throw new Error(`Adapter ${action.adapterId} does not support inviting members`)
+  const { failed } = await adapter.addChatMembers({
+    chatId: action.createdChat.chatId,
+    memberIds: [...remaining],
+  })
+  const invalidMemberIds = failed.map(({ id }) => id)
+  const updated = await updateDraftPostApprovalState(draft.id, (current) => {
+    const latest = current.postApprovalAction
+    if (!latest?.createdChat) return undefined
+    return {
+      postApprovalAction: { ...latest, createdChat: { ...latest.createdChat, invalidMemberIds } },
+    }
+  })
+  return updated ?? draft
+}
+
+/**
+ * Carry on with what an approved draft left undone: invite who is still missing
+ * and start the Squad, without a second group or a second brief. Returns the
+ * draft as it stands afterwards.
+ */
+export async function retryDraftFollowUpLocally(draftId: string): Promise<ConnectorDraftRow> {
+  const draft = await getDraft(draftId)
+  if (!draft) throw new DraftNotFoundError(draftId)
+  if (draft.status !== "approved") throw new DraftApprovalConflictError(draftId, draft.status)
+  const invited = await inviteRemainingMembers(draft).catch(async (error: unknown) => {
+    await executeDispatchPostApprovalAction(draft)
+    throw error
+  })
+  await executeDispatchPostApprovalAction(invited)
+  return (await getDraft(draftId)) ?? invited
+}
+
+/** A person decided that what an approval left undone need not be done. */
+export async function dismissDraftFollowUpLocally(draftId: string): Promise<void> {
+  await updateDraftPostApprovalState(draftId, ({ status, postApprovalAction }) =>
+    status === "approved" && postApprovalAction
+      ? { postApprovalAction: { ...postApprovalAction, dismissedAt: Date.now() } }
+      : undefined
+  )
+}
+
+/**
  * Execute (or idempotently replay) the deferred responder override + Squad
  * admission attached to an approved `im.dispatch_task` draft (O2, ADV08).
  */
@@ -539,7 +571,7 @@ async function executeDispatchPostApprovalAction(
     }
   }
 
-  const effectiveGoal = deriveEditedBriefGoal(action, editedSegments)
+  const effectiveGoal = briefGoalOf(action, editedSegments)
   const stableRunId = action.teamRun?.runId?.trim() || `dispatch-draft:${draft.id}`
 
   // Persist edited goal + stable runId before launching so a retry after crash
@@ -569,14 +601,23 @@ async function executeDispatchPostApprovalAction(
   }
 
   try {
-    const { ASSIGNMENT_ROUTING_MARKER_CLEAR, upsertByConversationKey } =
-      await import("@/lib/db/conversation-overrides")
-    await upsertByConversationKey({
-      conversationKey: action.conversationKey,
-      sessionId: action.sessionId,
-      ...action.overridePatch,
-      ...ASSIGNMENT_ROUTING_MARKER_CLEAR,
-    })
+    if (action.responderBoundAt === undefined) {
+      const { ASSIGNMENT_ROUTING_MARKER_CLEAR, upsertByConversationKey } =
+        await import("@/lib/db/conversation-overrides")
+      await upsertByConversationKey({
+        conversationKey: action.conversationKey,
+        sessionId: action.sessionId,
+        ...action.overridePatch,
+        ...ASSIGNMENT_ROUTING_MARKER_CLEAR,
+      })
+      await updateDraftPostApprovalState(draft.id, (current) =>
+        current.postApprovalAction
+          ? {
+              postApprovalAction: { ...current.postApprovalAction, responderBoundAt: Date.now() },
+            }
+          : undefined
+      ).catch(() => undefined)
+    }
 
     let launchedRunId: string | undefined
     if (action.teamRun) {

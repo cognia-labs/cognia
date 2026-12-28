@@ -17,7 +17,9 @@ jest.mock("@/lib/connectors/inbox-writes", () => ({
   rejectInboxDraft: jest.fn().mockResolvedValue({ route: "local", draftId: "cdr_1" }),
 }))
 
-jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }))
+jest.mock("sonner", () => ({
+  toast: { success: jest.fn(), error: jest.fn(), warning: jest.fn() },
+}))
 import { toast } from "sonner"
 const mockToastSuccess = toast.success as jest.Mock
 const mockToastError = toast.error as jest.Mock
@@ -95,6 +97,25 @@ describe("useDraftApproval", () => {
       result.current.setSegment(99, "nope")
     })
     expect(result.current.segments).toEqual(draft.segments)
+  })
+
+  it("warns when a step the approval set off did not work (A03)", async () => {
+    mockApprove.mockResolvedValueOnce({
+      route: "local",
+      draftId: "cdr_1",
+      followUpUnfinished: true,
+    })
+    const draft = makeDraft()
+    const { result } = renderHook(() => useDraftApproval(draft))
+    let outcome: unknown
+    await act(async () => {
+      outcome = await result.current.approve()
+    })
+    expect(outcome).toMatchObject({ ok: true, followUpUnfinished: true })
+    expect(mockToastSuccess).not.toHaveBeenCalled()
+    expect(toast.warning).toHaveBeenCalledWith(expect.any(String), {
+      description: "Some of what it sets off did not work. Carry on under Needs me.",
+    })
   })
 
   it("approve delegates to the facade with the draft, then calls onComplete", async () => {

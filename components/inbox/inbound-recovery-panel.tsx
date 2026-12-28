@@ -13,42 +13,23 @@ import { useTranslations } from "next-intl"
 import { useConfirmDialog } from "@/components/shared/confirm-dialog"
 import { Button } from "@/components/ui/button"
 import {
-  dismissConnectorInboundJobRecovery,
   readInboundRecoveryEffects,
-  retryConnectorInboundJobFromStart,
   type InboundRecoveryEffects,
 } from "@/lib/db/connector-inbound-jobs"
-import { resumeCrashedAgentRun } from "@/lib/ai/agent/recovery/reconcile-crashed-runs"
-import { getBus } from "@/lib/connectors/bus"
 import { toast } from "sonner"
 import { useInboundRecoveryText } from "./use-inbound-recovery-text"
 import type { InboxWriteRoute } from "@/lib/connectors/inbox-writes/route"
 import { useInboxWriteRoute } from "@/lib/connectors/inbox-writes/use-inbox-write-route"
 import {
   lostReceiver,
+  resolveLocalRecovery,
   resolveRemoteRecovery,
   type InboundRecoveryJob,
-  type InboundRecoveryOutcome,
 } from "@/lib/connectors/inbound-recovery"
 import { NoticeItem } from "./notices/notice-item"
 
 export interface InboundRecoveryNoticeProps {
   jobs: InboundRecoveryJob[]
-}
-
-/** Decide on a job this device's own runtime keeps. */
-async function resolveLocalRecovery(
-  job: InboundRecoveryJob,
-  action: "continue" | "retry"
-): Promise<InboundRecoveryOutcome> {
-  if (action === "continue") {
-    const outcome = await resumeCrashedAgentRun(job.executionRunId ?? "")
-    if (!outcome.resumed) return { changed: false, reason: outcome.reason }
-  } else if (!(await retryConnectorInboundJobFromStart(job.id, { confirmed: true }))) {
-    return { changed: false, reason: "inbound-job-not-recoverable" }
-  }
-  await getBus().resumeInboundJob(job.id)
-  return { changed: true }
 }
 
 /**
@@ -116,11 +97,7 @@ export function useAbandonRecovery(route: InboxWriteRoute): {
       const outcome =
         route === "remote"
           ? await resolveRemoteRecovery(job, "dismiss")
-          : {
-              changed: await dismissConnectorInboundJobRecovery(job.id, {
-                expectedUpdatedAt: job.updatedAt,
-              }),
-            }
+          : await resolveLocalRecovery(job, "dismiss")
       if (outcome.changed) toast.success(t("abandonDone"))
       else toast.info(reasonText.refused("inbound-job-not-recoverable"))
     } catch {

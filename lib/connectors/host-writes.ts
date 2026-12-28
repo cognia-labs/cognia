@@ -16,10 +16,13 @@ import {
 } from "@/lib/db/conversation-overrides"
 import type { OutboundRequest } from "@cognia/plugin-contract/types/connectors/outbound"
 import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
-import type { ResumeRefusalReason } from "@/lib/ai/agent/recovery/reconcile-crashed-runs"
 import { parseAdapterPolicyRelay } from "./adapter-policy-relay"
 import { isConnectorRuntimeOwnedHere } from "./bootstrap/install-connector-runtime"
-import { toInboundRecoveryJob, type InboundRecoveryOutcome } from "./inbound-recovery"
+import {
+  resolveLocalRecovery,
+  toInboundRecoveryJob,
+  type InboundRecoveryOutcome,
+} from "./inbound-recovery"
 
 /**
  * ADR-0131 §2.7 — refuse a relayed Inbox write when THIS process does not own
@@ -224,42 +227,11 @@ async function connectorInboundRecoveryResolve(
     job.status !== "recovery_required" ||
     job.updatedAt !== updatedAt
   )
-    return refusedRecovery("inbound-job-not-recoverable")
-  const {
-    continueConnectorInboundJobSafely,
-    retryConnectorInboundJobFromStart,
-    dismissConnectorInboundJobRecovery,
-  } = await import("@/lib/db/connector-inbound-jobs")
-  const options = {
-    expectedUpdatedAt: updatedAt,
-    audit: { callerDeviceId: typeof callerDeviceId === "string" ? callerDeviceId : undefined },
-  }
-  if (action === "continue") {
-    const { resumeCrashedAgentRun } = await import("@/lib/ai/agent/recovery/reconcile-crashed-runs")
-    const outcome = await resumeCrashedAgentRun(job.executionRunId ?? "", {
-      continueInboundJob: (target, anchor) =>
-        target === id
-          ? continueConnectorInboundJobSafely(id, { ...options, ...anchor })
-          : Promise.resolve(false),
-    })
-    if (!outcome.resumed) return refusedRecovery(outcome.reason)
-  } else {
-    const changed =
-      action === "retry"
-        ? await retryConnectorInboundJobFromStart(id, { ...options, confirmed: true })
-        : await dismissConnectorInboundJobRecovery(id, options)
-    if (!changed) return refusedRecovery("inbound-job-not-recoverable")
-  }
-  if (action !== "dismiss") {
-    const { getBus } = await import("./bus")
-    await getBus().resumeInboundJob(id)
-  }
-  return { changed: true }
-}
-
-/** The device that asked shows the reason in its own language, so only the code crosses. */
-function refusedRecovery(reason: ResumeRefusalReason): InboundRecoveryOutcome {
-  return { changed: false, reason }
+    // The device that asked shows the reason in its own language.
+    return { changed: false, reason: "inbound-job-not-recoverable" }
+  return resolveLocalRecovery(job, action, {
+    callerDeviceId: typeof callerDeviceId === "string" ? callerDeviceId : undefined,
+  })
 }
 
 export const hostWriteCommands: ModuleHostWriteCommandsModule["hostWriteCommands"] = {

@@ -100,7 +100,8 @@ describe("this device's queues", () => {
     const closeBadge = open(local, badge)
     await settled(local)
     expect(ids(local)).toEqual(["draft:d"])
-    expect(reads).toHaveBeenCalledTimes(1)
+    // The open drafts, and what approvals left undone.
+    expect(reads).toHaveBeenCalledTimes(2)
 
     closeBadge()
     badge.mockClear()
@@ -148,6 +149,7 @@ describe("this device's queues", () => {
     await until(() =>
       expect(getResponsibilities(local).gaps).toEqual([
         { source: "drafts", reason: "failed", readAt: expect.any(Number) },
+        { source: "followUps", reason: "failed", readAt: expect.any(Number) },
       ])
     )
     expect(ids(local)).toEqual(["draft:d"])
@@ -216,6 +218,29 @@ describe("this device's queues", () => {
     await until(() => expect(ids(local)).toEqual([`delivery:${job.id}`]))
     expect(getResponsibilities(local).countsByKind.delivery_unknown).toBe(1)
     await resolveUnknownDelivery(job.id, "delivered")
+    await until(() => expect(ids(local)).toEqual([]))
+  })
+
+  it("lists an approval with a step that did not work until it is dropped (A03)", async () => {
+    const action = {
+      kind: "dispatch_task",
+      conversationKey: "lark:bot:c",
+      sessionId: "s",
+      adapterId: "bot",
+      overridePatch: {},
+      status: "failed",
+    }
+    await getDb().connectorDrafts.put({
+      ...draft("held"),
+      status: "approved",
+      updatedAt: Date.now(),
+      postApprovalAction: action,
+    } as never)
+    open(local)
+    await until(() => expect(ids(local)).toEqual(["follow-up:held"]))
+    await getDb().connectorDrafts.update("held", {
+      postApprovalAction: { ...action, dismissedAt: 1 },
+    } as never)
     await until(() => expect(ids(local)).toEqual([]))
   })
 

@@ -27996,6 +27996,7 @@
       "draftSent": "Draft sent",
       "expiredFallback": "This draft expired before it could be sent.",
       "failedFallback": "Please try again.",
+      "followUpUnfinished": "Some of what it sets off did not work. Carry on under Needs me.",
       "missingTargetFallback": "No delivery channel is bound to this draft.",
       "rejectFailed": "Couldn't reject the draft",
       "rejectQueued": "Rejection sent to your host",
@@ -28027,6 +28028,33 @@
       "reject": "Reject",
       "segmentFallback": "Unsupported draft segment",
       "textPlaceholder": "Draft text…"
+    },
+    "draftFollowUp": {
+      "answerByCharacter": "From then on “{name}” answers there, instead of any Squad or workflow set for it",
+      "answerBySquad": "From then on the Squad “{name}” answers there, instead of any workflow or character set for it",
+      "briefSent": "The message was approved and queued",
+      "chatCreated": "The group “{name}” was created",
+      "createChat": "Creates the group “{name}”",
+      "dismiss": "Leave as is",
+      "dismissed": "Left as is",
+      "finished": "Everything is done now",
+      "invite": "{count, plural, =1 {Invites 1 person: {people}} other {Invites # people: {people}}}",
+      "notInvited": "{count, plural, =1 {1 person could not be invited: {people}} other {# people could not be invited: {people}}}",
+      "planTitle": "Approving also does this",
+      "reason": {
+        "already_running": "It is busy with another run.",
+        "not_ready": "It still lacks something it needs to run.",
+        "other": "The reason is not known.",
+        "team_not_found": "It no longer exists."
+      },
+      "responderNotSet": "Who answers there was not changed",
+      "responderSet": "Who answers there was changed",
+      "retry": "Finish these steps",
+      "sendTo": "Sends to “{name}”",
+      "squadNotStarted": "The Squad “{name}” did not start.",
+      "squadStarted": "The Squad “{name}” was started",
+      "startSquad": "Starts the Squad “{name}” right away with this task:",
+      "stillUndone": "Some steps still did not work"
     },
     "extensionPoints": {
       "composerActions": "Inbox composer actions",
@@ -28204,6 +28232,7 @@
         "radar_suggestion": "Radar",
         "sla_overdue": "Overdue SLA"
       },
+      "followUpUnfinished": "An approval is not finished",
       "fromBriefing": "From the briefing of {date}",
       "gaps": {
         "failed": "{source}: could not be read",
@@ -28215,6 +28244,7 @@
           "attention": "Approvals on this device",
           "conversations": "Overdue conversations",
           "drafts": "Drafts",
+          "followUps": "Unfinished approvals",
           "goals": "Goals",
           "recoveries": "Interrupted messages",
           "suggestions": "Radar suggestions",
@@ -28240,6 +28270,7 @@
         "low": "Low risk",
         "medium": "Medium risk"
       },
+      "settleOnHost": "Finish this on the host that runs the connection.",
       "slaOverdueDetail": "Response SLA overdue by {minutes} min",
       "subtitle": "Pending approvals, drafts, unconfirmed messages, overdue SLAs, blocked commitments, and Radar suggestions.",
       "taskFailed": "The last run failed",
@@ -50036,6 +50067,7 @@
       "block": {
         "autoPaused": "{name} paused itself after {count} consecutive failures",
         "awaitingConfirmation": "{count, plural, one {# system task is waiting for your confirmation} other {# system tasks are waiting for your confirmation}}",
+        "connectionRemoved": "{name} is paused: the connection it sends through was removed",
         "consecutiveFailures": "{name} has failed {count} times in a row",
         "deliveryFailed": "{name} ran, but notification delivery failed",
         "deliveryFailedWith": "{name} ran, but notification delivery failed: {error}",
@@ -50065,6 +50097,7 @@
       "emptyTitle": "Nothing needs you",
       "row": {
         "autoPaused": "Paused itself after {count} failures",
+        "connectionRemoved": "Paused: the connection it sends through was removed",
         "consecutiveFailures": "{count} failures in a row",
         "deliveryFailed": "Notification delivery failed",
         "deliveryFailedWith": "Delivery failed: {error}",

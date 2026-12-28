@@ -4,6 +4,7 @@ import { setupDbTestFixture } from "@/lib/db/test-fixture"
 
 import { conversationKeyPrefix, reapAdapterResidue } from "./adapter-residue"
 import { getDb } from "@/lib/db/schema"
+import { createDraft, listAllPendingDrafts } from "@/lib/db/connector-drafts"
 import { enqueueOutbound, markFailed, markSent } from "@/lib/db/outbound-jobs"
 import { removeAdapterInstance } from "./remove-adapter-instance"
 
@@ -277,6 +278,62 @@ describe("reapAdapterResidue", () => {
     expect(await schedulerDb.getTask("t-target")).toBeNull()
     expect(await schedulerDb.getTask("t-keep")).not.toBeNull()
     expect(report.reaped["scheduledTasks"]).toBe(1)
+  })
+
+  it("leaves nothing to approve or to route by, and keeps the drafts themselves (A10)", async () => {
+    const db = getDb()
+    const key = `telegram:${TARGET.id}:42`
+    const other = `telegram:${KEEP}:42`
+    await db.connectorConversationStates.bulkPut([
+      { conversationKey: key, adapterId: TARGET.id, activationStatus: "active", updatedAt: 1 },
+      { conversationKey: other, adapterId: KEEP, activationStatus: "active", updatedAt: 1 },
+    ] as never)
+    await createDraft({ conversationKey: key, sessionId: "s", segments: [] })
+    await createDraft({ conversationKey: other, sessionId: "s", segments: [] })
+
+    const report = await reapAdapterResidue(TARGET)
+
+    expect(report).toEqual({
+      reaped: { connectorConversationStates: 1, connectorDrafts: 1 },
+      failed: [],
+    })
+    expect((await listAllPendingDrafts()).map((row) => row.conversationKey)).toEqual([other])
+    expect(await db.connectorDrafts.count()).toBe(2)
+    expect(await db.connectorConversationStates.toCollection().primaryKeys()).toEqual([other])
+  })
+
+  it("pauses scheduled messages to the connection's chats and says why (A11)", async () => {
+    const { schedulerDb } = await import("@/lib/scheduler/scheduler-db")
+    const { CONNECTION_REMOVED_ERROR } = await import("@/lib/scheduler/attention")
+    const now = new Date()
+    const task = (id: string, adapterId: string) => ({
+      id,
+      name: id,
+      type: "im-push" as const,
+      trigger: { type: "interval" as const, intervalMs: 60_000 },
+      payload: { conversationKey: `telegram:${adapterId}:42`, text: "standup" },
+      config: { maxRetries: 3 } as never,
+      notification: {} as never,
+      status: "active" as const,
+      runCount: 0,
+      successCount: 0,
+      failureCount: 0,
+      createdAt: now,
+      updatedAt: now,
+    })
+    await schedulerDb.createTask(task("push-target", TARGET.id))
+    await schedulerDb.createTask(task("push-keep", KEEP))
+
+    const report = await reapAdapterResidue(TARGET)
+
+    expect(report.reaped).toEqual({ scheduledTasks: 1 })
+    expect(await schedulerDb.getTask("push-target")).toMatchObject({
+      status: "paused",
+      lastTerminalReason: "auto-paused",
+      lastError: CONNECTION_REMOVED_ERROR,
+      payload: { text: "standup" },
+    })
+    expect((await schedulerDb.getTask("push-keep"))?.status).toBe("active")
   })
 
   it("never throws, and names a table it could not reap", async () => {

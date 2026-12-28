@@ -1327,6 +1327,7 @@
     },
     "block": {
       "autoPaused": "{name} 连续失败 {count} 次后已自动暂停",
+      "connectionRemoved": "{name} 已暂停：它使用的连接已被删除",
       "awaitingConfirmation": "{count} 个系统任务等待你确认",
       "consecutiveFailures": "{name} 已连续失败 {count} 次",
       "deliveryFailed": "{name} 已完成执行，但通知交付失败",
@@ -1357,6 +1358,7 @@
     "emptyTitle": "没有需要你处理的事",
     "row": {
       "autoPaused": "连续失败 {count} 次后已自动暂停",
+      "connectionRemoved": "已暂停：它使用的连接已被删除",
       "consecutiveFailures": "已连续失败 {count} 次",
       "deliveryFailed": "通知交付失败",
       "deliveryFailedWith": "通知交付失败：{error}",

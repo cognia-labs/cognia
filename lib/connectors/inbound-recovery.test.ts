@@ -3,8 +3,14 @@ jest.mock("@/lib/tauri/transport-instance", () => ({
   transport: { call: (...args: unknown[]) => mockCall(...args) },
 }))
 
+const mockResumeJob = jest.fn(async (_id: string) => ({ resumed: 1, recoveryRequired: 0 }))
+jest.mock("./bus", () => ({ getBus: () => ({ resumeInboundJob: mockResumeJob }) }))
+
+import { getDb } from "@/lib/db/schema"
+import { createDbTestFixture } from "@/lib/db/test-fixture"
 import {
   onRemoteRecoveryResolved,
+  resolveLocalRecovery,
   resolveRemoteRecovery,
   toInboundRecoveryJob,
 } from "./inbound-recovery"
@@ -13,6 +19,53 @@ import type { ConnectorInboundJobRow } from "@/lib/db/connector-types"
 import type { NormalizedInboundEvent } from "@cognia/plugin-contract/types/connectors/event"
 
 const job = { id: "job", sourceMessageId: "m", conversationKey: "room", updatedAt: 123 }
+
+describe("a decision on a job kept here (A13)", () => {
+  const dbFixture = createDbTestFixture()
+  beforeAll(dbFixture.initialize)
+  beforeEach(async () => {
+    await dbFixture.restore()
+    mockResumeJob.mockClear()
+    await getDb().connectorInboundJobs.put({
+      id: "job",
+      adapterId: "a",
+      conversationKey: "lark:a:c",
+      sourceMessageId: "m",
+      platformMessageId: "m",
+      event: { messageId: "m", plainText: "hi", segments: [], sender: { id: "u" } },
+      dispatchMode: "fifo",
+      status: "recovery_required",
+      recoveryReason: "inbound_run_lease_expired",
+      attempts: 1,
+      receivedAt: 1,
+      createdAt: 1,
+      updatedAt: 123,
+    } as never)
+  })
+  afterAll(dbFixture.dispose)
+
+  it.each(["retry", "dismiss"] as const)(
+    "does not let an old %s answer a failure that came after it was asked",
+    async (action) => {
+      // Somebody else retried while the question was open, and it failed again.
+      await getDb().connectorInboundJobs.update("job", { attempts: 2, updatedAt: 456 })
+      await expect(resolveLocalRecovery(job, action)).resolves.toEqual({
+        changed: false,
+        reason: "inbound-job-not-recoverable",
+      })
+      expect(await getDb().connectorInboundJobs.get("job")).toMatchObject({
+        status: "recovery_required",
+        updatedAt: 456,
+      })
+      expect(mockResumeJob).not.toHaveBeenCalled()
+
+      await expect(resolveLocalRecovery({ ...job, updatedAt: 456 }, action)).resolves.toEqual({
+        changed: true,
+      })
+      expect(mockResumeJob).toHaveBeenCalledTimes(action === "retry" ? 1 : 0)
+    }
+  )
+})
 
 it("sends a decision bound to the revision the person saw", async () => {
   mockCall.mockResolvedValueOnce({ changed: true })

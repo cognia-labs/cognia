@@ -195,6 +195,47 @@ it("shows a message nobody knows the fate of, with what a person can say about i
   expect(mockPush).toHaveBeenCalledWith(expect.stringContaining("slack%3Abot%3AC1"))
 })
 
+it.each(["local", "remote"] as const)(
+  "shows an approval with a step that did not work, to finish where the bot runs (A03, %s)",
+  (route) => {
+    show(
+      [
+        blocked({
+          kind: "draft_follow_up",
+          draft: {
+            id: "d1",
+            conversationKey: "lark:b:c",
+            sessionId: "s1",
+            segments: [],
+            status: "approved",
+            createdAt: 1,
+            postApprovalAction: {
+              kind: "dispatch_task",
+              conversationKey: "lark:b:c",
+              sessionId: "s1",
+              adapterId: "b",
+              overridePatch: {},
+              teamRun: { teamId: "crew", goal: "Ship" },
+              status: "failed",
+              lastReason: "team_not_found",
+            },
+          },
+        }),
+      ],
+      { route }
+    )
+    const card = within(screen.getByTestId("needs-me-item-blocked:draft_follow_up"))
+    expect(card.getByText(/The Squad “crew” did not start\. It no longer exists\./)).toBeVisible()
+    for (const name of ["Finish these steps", "Leave as is"]) {
+      const button = card.getByRole("button", { name })
+      if (route === "local") expect(button).toBeEnabled()
+      else expect(button).toBeDisabled()
+    }
+    fireEvent.click(card.getByRole("button", { name: "Open conversation" }))
+    expect(mockPush).toHaveBeenCalledWith(expect.stringContaining("lark%3Ab%3Ac"))
+  }
+)
+
 describe("what an empty list means (N09)", () => {
   it("is all caught up only when every queue answered and nothing waits", () => {
     show([])

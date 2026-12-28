@@ -60,6 +60,9 @@ import { InboundRecoveryNotice, type InboundRecoveryNoticeProps } from "./inboun
 
 type Job = InboundRecoveryNoticeProps["jobs"][number]
 
+/** Bound to the failure the question was about: a later one needs its own answer (A13). */
+const RETRY = { confirmed: true, expectedUpdatedAt: 8 }
+
 function job(overrides: Partial<Job> = {}): Job {
   return {
     id: "job-1",
@@ -111,7 +114,7 @@ describe("InboundRecoveryNotice", () => {
     expect(within(dialog).getByText(line)).toBeVisible()
     expect(mockRetry).not.toHaveBeenCalled()
     await user.click(within(dialog).getByRole("button", { name: "Send to the current chat" }))
-    await waitFor(() => expect(mockRetry).toHaveBeenCalledWith("job-1", { confirmed: true }))
+    await waitFor(() => expect(mockRetry).toHaveBeenCalledWith("job-1", RETRY))
   })
 
   it("names a member it can no longer read, and leaves out a chat without a title", () => {
@@ -289,7 +292,7 @@ describe("InboundRecoveryNotice", () => {
     ).toBeInTheDocument()
     expect(mockRetry).not.toHaveBeenCalled()
     await user.click(within(dialog).getByRole("button", { name: "Retry from start" }))
-    await waitFor(() => expect(mockRetry).toHaveBeenCalledWith("job-1", { confirmed: true }))
+    await waitFor(() => expect(mockRetry).toHaveBeenCalledWith("job-1", RETRY))
     await waitFor(() => expect(mockResume).toHaveBeenCalledWith("job-1"))
   })
 

@@ -51,6 +51,7 @@ import {
 } from "@/components/ui/drawer"
 import { Skeleton } from "@/components/ui/skeleton"
 import { DraftEditor } from "@/components/inbox/draft-editor"
+import { DraftActionPlan } from "@/components/inbox/draft-follow-up"
 import { PlatformBadge } from "@/components/inbox/platform-badge"
 import { PullToRefresh } from "@/components/interactions/pull-to-refresh"
 import { SwipeRow } from "@/components/interactions/swipe-row"
@@ -240,6 +241,7 @@ function DraftApprovalRow({ row, title, now, onEdit }: RowProps) {
           <blockquote className="max-h-40 overflow-y-auto border-s-2 ps-3 text-sm whitespace-pre-wrap text-foreground/90">
             {summary}
           </blockquote>
+          <DraftActionPlan draft={row} segments={row.segments} />
           <AlertDialogFooter>
             <AlertDialogCancel className="min-h-11" data-testid="draft-approve-cancel">
               {t("confirmCancel")}

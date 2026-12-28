@@ -1020,7 +1020,8 @@
         "tasks": "定时任务",
         "workflowApprovals": "工作流审批",
         "workflowForms": "工作流表单",
-        "unknownDeliveries": "送达未知的消息"
+        "unknownDeliveries": "送达未知的消息",
+        "followUps": "没有完成的审批"
       }
     },
     "briefing": {
@@ -1030,7 +1031,9 @@
     },
     "fromBriefing": "来自 {date} 的简报",
     "taskFailed": "上次运行失败",
-    "taskNeedsApproval": "已停止：有步骤需要你审批"
+    "taskNeedsApproval": "已停止：有步骤需要你审批",
+    "followUpUnfinished": "审批后的步骤没有完成",
+    "settleOnHost": "请在运行该连接的主机上处理。"
   },
   "readiness": {
     "open": "主动行为",
@@ -1141,7 +1144,8 @@
     "expiredFallback": "该草稿已过期，未发送。",
     "missingTargetFallback": "该草稿缺少可用的发送目标。",
     "conflictFallback": "该草稿已被处理。",
-    "failedFallback": "请稍后重试。"
+    "failedFallback": "请稍后重试。",
+    "followUpUnfinished": "批准后的部分步骤没有完成，可以在待我处理里继续。"
   },
   "controls": {
     "status": "状态",
@@ -1346,5 +1350,32 @@
     "unchecked": "平台没有说明这条消息是否送达。",
     "partial": "{count, plural, =1 {已确认 1 段} other {已确认 # 段}}",
     "sentAt": "最近一次发送：{time}"
+  },
+  "draftFollowUp": {
+    "planTitle": "批准后还会做这些",
+    "createChat": "新建群“{name}”",
+    "sendTo": "发送到“{name}”",
+    "invite": "邀请 {count} 人：{people}",
+    "answerBySquad": "之后由小队“{name}”在那里回复，原先设置的工作流或角色不再生效",
+    "answerByCharacter": "之后由“{name}”在那里回复，原先设置的小队或工作流不再生效",
+    "startSquad": "立即启动小队“{name}”，任务内容：",
+    "chatCreated": "已建好群“{name}”",
+    "briefSent": "消息已批准并进入发送队列",
+    "notInvited": "有 {count} 人没有邀请成功：{people}",
+    "responderSet": "已切换那里的回复者",
+    "responderNotSet": "还没有切换那里的回复者",
+    "squadStarted": "小队“{name}”已启动",
+    "squadNotStarted": "小队“{name}”没有启动。",
+    "reason": {
+      "not_ready": "它还缺少运行所需的配置。",
+      "team_not_found": "它已经不存在。",
+      "already_running": "它正忙于另一次运行。",
+      "other": "原因未知。"
+    },
+    "retry": "继续完成",
+    "dismiss": "保持现状",
+    "finished": "所有步骤都已完成",
+    "stillUndone": "仍有步骤没有完成",
+    "dismissed": "已保持现状"
   }
 }

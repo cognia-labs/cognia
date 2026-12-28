@@ -28,6 +28,7 @@ import { Badge } from "@/components/ui/badge"
 import { Item, ItemContent, ItemTitle } from "@/components/ui/item"
 import { useDraftApproval } from "@/hooks/connectors/use-draft-approval"
 import type { ConnectorDraftRow } from "@/lib/db/connector-types"
+import { DraftActionPlan } from "./draft-follow-up"
 
 interface DraftEditorProps {
   draft: ConnectorDraftRow
@@ -130,6 +131,8 @@ export function DraftEditor({ draft, onClose }: DraftEditorProps) {
           )
         })}
       </div>
+
+      <DraftActionPlan draft={draft} segments={segments} />
 
       <div className="flex flex-wrap gap-2">
         <Button

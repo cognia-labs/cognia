@@ -26,9 +26,13 @@ import type { ConversationReference } from "@cognia/plugin-contract/types/connec
 import type { OutboundRequest } from "@cognia/plugin-contract/types/connectors/outbound"
 import type { MessageSegment } from "@cognia/plugin-contract/types/connectors/segment"
 import type { ConnectorDraftRow, OutboundJobRow } from "@/lib/db/connector-types"
+import { getDraft } from "@/lib/db/connector-drafts"
+import { hasUnfinishedFollowUp } from "../draft-follow-up"
 import {
   approveDraftLocally,
+  dismissDraftFollowUpLocally,
   rejectDraftLocally,
+  retryDraftFollowUpLocally,
   sendManualReplyLocally,
   type ApproveDraftLocallyOptions,
   type ManualReplyResult,
@@ -149,6 +153,8 @@ export interface ApproveInboxDraftOutcome {
   jobId?: string
   /** Local route only — current delivery status of the outbound job. */
   deliveryStatus?: OutboundJobRow["status"]
+  /** Local route only — a step the approval set off did not work and waits under Needs me. */
+  followUpUnfinished?: true
 }
 
 /** Approve a pending draft (optionally with edited segments). */
@@ -167,15 +173,35 @@ export async function approveInboxDraft(
       },
       LOCAL_PERSON_RUN
     )
+    const settled = await getDraft(draftId)
     return {
       route,
       draftId,
       jobId: result.jobId,
       ...(result.deliveryStatus ? { deliveryStatus: result.deliveryStatus } : {}),
+      ...(settled && hasUnfinishedFollowUp(settled, Date.now())
+        ? { followUpUnfinished: true as const }
+        : {}),
     }
   }
   await approveDraftRemotely(draftId, options.segments, { label: options.label })
   return { route, draftId }
+}
+
+/**
+ * Carry on with what an approved draft left undone, or drop it. Only where the
+ * draft's connector runs. True when nothing is left undone afterwards.
+ */
+export async function settleDraftFollowUp(
+  draftId: string,
+  decision: "retry" | "dismiss"
+): Promise<boolean> {
+  if (resolveRouteOrThrow(INBOX_WRITE_COMMANDS.approve) !== "local")
+    throw new Error("Only the device that runs the connector can carry on with a draft's steps")
+  if (decision === "retry")
+    return !hasUnfinishedFollowUp(await retryDraftFollowUpLocally(draftId), Date.now())
+  await dismissDraftFollowUpLocally(draftId)
+  return true
 }
 
 /** Reject a pending draft. */

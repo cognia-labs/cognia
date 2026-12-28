@@ -45,6 +45,33 @@ beforeEach(() => {
 })
 
 describe("DraftEditor", () => {
+  it("states what approving does besides sending, following the text as edited (A02)", async () => {
+    const draft = makeDraft([{ type: "text", text: "Cut 2.0" }])
+    draft.postApprovalAction = {
+      kind: "dispatch_task",
+      conversationKey: "lark:lk:pending:1",
+      sessionId: "s1",
+      adapterId: "lk",
+      pendingChat: {
+        platform: "lark",
+        adapterId: "lk",
+        title: "Launch",
+        memberIds: ["ou_1"],
+        chatIdempotencyKey: "k",
+      },
+      overridePatch: { squadId: "team" },
+      teamRun: { teamId: "team", goal: "Cut 2.0" },
+    }
+    render(<DraftEditor draft={draft} onClose={() => {}} />)
+    const plan = screen.getByTestId("draft-action-plan")
+    expect(plan).toHaveTextContent("Creates the group “Launch”")
+    expect(plan).toHaveTextContent("Invites 1 person: ou_1")
+    fireEvent.change(screen.getByTestId("draft-segment-text-0"), {
+      target: { value: "Only the docs" },
+    })
+    expect(plan).toHaveTextContent("Only the docs")
+  })
+
   it("renders text segments as editable Textareas", () => {
     const draft = makeDraft([{ type: "text", text: "hello" }])
     render(<DraftEditor draft={draft} onClose={() => {}} />)

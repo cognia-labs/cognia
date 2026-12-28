@@ -27996,6 +27996,7 @@
       "draftSent": "草稿已送达",
       "expiredFallback": "该草稿已过期，未发送。",
       "failedFallback": "请稍后重试。",
+      "followUpUnfinished": "批准后的部分步骤没有完成，可以在待我处理里继续。",
       "missingTargetFallback": "该草稿缺少可用的发送目标。",
       "rejectFailed": "草稿驳回失败",
       "rejectQueued": "驳回已转交给主机",
@@ -28027,6 +28028,33 @@
       "reject": "拒绝",
       "segmentFallback": "不支持的草稿片段",
       "textPlaceholder": "草稿文本…"
+    },
+    "draftFollowUp": {
+      "answerByCharacter": "之后由“{name}”在那里回复，原先设置的小队或工作流不再生效",
+      "answerBySquad": "之后由小队“{name}”在那里回复，原先设置的工作流或角色不再生效",
+      "briefSent": "消息已批准并进入发送队列",
+      "chatCreated": "已建好群“{name}”",
+      "createChat": "新建群“{name}”",
+      "dismiss": "保持现状",
+      "dismissed": "已保持现状",
+      "finished": "所有步骤都已完成",
+      "invite": "邀请 {count} 人：{people}",
+      "notInvited": "有 {count} 人没有邀请成功：{people}",
+      "planTitle": "批准后还会做这些",
+      "reason": {
+        "already_running": "它正忙于另一次运行。",
+        "not_ready": "它还缺少运行所需的配置。",
+        "other": "原因未知。",
+        "team_not_found": "它已经不存在。"
+      },
+      "responderNotSet": "还没有切换那里的回复者",
+      "responderSet": "已切换那里的回复者",
+      "retry": "继续完成",
+      "sendTo": "发送到“{name}”",
+      "squadNotStarted": "小队“{name}”没有启动。",
+      "squadStarted": "小队“{name}”已启动",
+      "startSquad": "立即启动小队“{name}”，任务内容：",
+      "stillUndone": "仍有步骤没有完成"
     },
     "extensionPoints": {
       "composerActions": "收件箱输入框操作",
@@ -28204,6 +28232,7 @@
         "radar_suggestion": "雷达建议",
         "sla_overdue": "超时 SLA"
       },
+      "followUpUnfinished": "审批后的步骤没有完成",
       "fromBriefing": "来自 {date} 的简报",
       "gaps": {
         "failed": "{source}：读取失败",
@@ -28215,6 +28244,7 @@
           "attention": "此设备上的审批",
           "conversations": "超时会话",
           "drafts": "草稿",
+          "followUps": "没有完成的审批",
           "goals": "目标",
           "recoveries": "中断的消息",
           "suggestions": "雷达建议",
@@ -28240,6 +28270,7 @@
         "low": "低风险",
         "medium": "中风险"
       },
+      "settleOnHost": "请在运行该连接的主机上处理。",
       "slaOverdueDetail": "回复时限已超时 {minutes} 分钟",
       "subtitle": "汇总待审批请求、外发草稿、送达未知的消息、超时回复、受阻委托与雷达建议。",
       "taskFailed": "上次运行失败",
@@ -50036,6 +50067,7 @@
       "block": {
         "autoPaused": "{name} 连续失败 {count} 次后已自动暂停",
         "awaitingConfirmation": "{count} 个系统任务等待你确认",
+        "connectionRemoved": "{name} 已暂停：它使用的连接已被删除",
         "consecutiveFailures": "{name} 已连续失败 {count} 次",
         "deliveryFailed": "{name} 已完成执行，但通知交付失败",
         "deliveryFailedWith": "{name} 已完成执行，但通知交付失败：{error}",
@@ -50065,6 +50097,7 @@
       "emptyTitle": "没有需要你处理的事",
       "row": {
         "autoPaused": "连续失败 {count} 次后已自动暂停",
+        "connectionRemoved": "已暂停：它使用的连接已被删除",
         "consecutiveFailures": "已连续失败 {count} 次",
         "deliveryFailed": "通知交付失败",
         "deliveryFailedWith": "通知交付失败：{error}",

@@ -162,6 +162,45 @@ export async function updateDraftPostApprovalState(
 }
 
 /**
+ * Approved drafts whose approval set off more than their message, touched since
+ * `since`, newest first.
+ */
+export async function listApprovedWithFollowUp(since: number): Promise<ConnectorDraftRow[]> {
+  const rows = await getDb()
+    .connectorDrafts.where("updatedAt")
+    .above(since)
+    .filter((row) => row.status === "approved" && row.postApprovalAction !== undefined)
+    .toArray()
+  return rows.sort((a, b) => b.createdAt - a.createdAt)
+}
+
+/**
+ * End what a removed connection can no longer send: its open drafts expire, and
+ * the steps its approvals left undone are dropped. The rows stay as the record.
+ * `conversationKeyPrefix` is what every chat of the connection starts with.
+ */
+export async function closeDraftsOfConnection(conversationKeyPrefix: string): Promise<number> {
+  const db = getDb()
+  const now = Date.now()
+  const closed = await db.connectorDrafts
+    .where("conversationKey")
+    .startsWith(conversationKeyPrefix)
+    .filter(
+      ({ status, postApprovalAction: action }) =>
+        status === "pending" ||
+        (status === "approved" && action !== undefined && action.dismissedAt === undefined)
+    )
+    .modify((row) => {
+      if (row.status === "pending") row.status = "expired"
+      else if (row.postApprovalAction)
+        row.postApprovalAction = { ...row.postApprovalAction, dismissedAt: now }
+      row.updatedAt = now
+    })
+  if (closed > 0) invalidate()
+  return closed
+}
+
+/**
  * List pending drafts for a conversation, ordered by createdAt ascending (FIFO).
  */
 export async function listPendingForConversation(

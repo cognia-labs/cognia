@@ -42,6 +42,8 @@ export function useAttentionSentence(): (signal: AttentionSignal) => string {
     switch (signal.kind) {
       case "auto-paused":
         return t("autoPaused", { name, count: signal.count ?? 0 })
+      case "connection-removed":
+        return t("connectionRemoved", { name })
       case "wakeup-paused":
         return t(`wakeupPaused.${signal.wakeupPauseReason ?? "loop"}`, { name })
       case "registration-failed":

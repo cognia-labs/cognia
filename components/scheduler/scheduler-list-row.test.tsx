@@ -111,6 +111,7 @@ describe("SchedulerListRow", () => {
   it("phrases every item signal", () => {
     const cases: [AttentionSignal["kind"], Partial<AttentionSignal>, string][] = [
       ["auto-paused", { count: 4 }, "Paused itself after 4 failures"],
+      ["connection-removed", {}, "Paused: the connection it sends through was removed"],
       ["wakeup-paused", { wakeupPauseReason: "loop" }, "Paused itself: looping between agents"],
       ["wakeup-paused", { wakeupPauseReason: "rate" }, "Paused itself: fired too often"],
       ["wakeup-paused", { wakeupPauseReason: "issue-closed" }, "Stopped: its issue finished"],

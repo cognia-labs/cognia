@@ -6,12 +6,14 @@
  *  1. `outbound_draft`     — pending `connectorDrafts` awaiting send approval
  *  2. `hitl_approval`      — live & durable asks (`AttentionItem`s) and the paired Host's approvals
  *  3. `sla_overdue`        — conversations past `nextResponseDueAt`
- *  4. `blocked_commitment` — stalled inbound jobs (`recovery_required`),
- *                            stalled goals, and failed `scheduledTasks`
+ *  4. `blocked_commitment` — stalled inbound jobs (`recovery_required`), approvals
+ *                            whose steps did not all work, stalled goals, and
+ *                            failed `scheduledTasks`
  *  5. `delivery_unknown`   — sent messages nobody knows the fate of
  *  6. `radar_suggestion`   — Radar suggestions to decide on, or whose task did not start
  */
 
+import { followUpStallsAt, hasUnfinishedFollowUp } from "@/lib/connectors/draft-follow-up"
 import type { InboundRecoveryJob } from "@/lib/connectors/inbound-recovery"
 import type {
   ConnectorDraftRow,
@@ -95,6 +97,7 @@ export type PersonalResponsibilityItem = ResponsibilityBase &
         kind: "blocked_commitment"
         commitment:
           | { kind: "inbound_recovery"; job: InboundRecoveryJob }
+          | { kind: "draft_follow_up"; draft: ConnectorDraftRow }
           | { kind: "goal"; goal: Goal }
           | { kind: "scheduled_task"; taskId: string; needsApproval: boolean; error?: string }
       }
@@ -138,6 +141,8 @@ export interface ResponsibilityInputs {
   goals?: readonly Goal[]
   tasks?: readonly FailedTask[]
   recoveries?: readonly InboundRecoveryJob[]
+  /** Approved drafts whose approval set off more than their message. */
+  followUps?: readonly ConnectorDraftRow[]
   /** Messages nobody knows the fate of. */
   unknownDeliveries?: readonly OutboundJobRow[]
   suggestions?: readonly OpenRadarSuggestion[]
@@ -160,12 +165,21 @@ const stillOpen = (deadline: number | undefined, now: number) =>
  * or a conversation (`nextDueAt`) goes over its reply time.
  */
 export function nextDeadline(
-  { now, drafts, attention, approvals, workflowApprovals, workflowForms }: ResponsibilityInputs,
+  {
+    now,
+    drafts,
+    followUps,
+    attention,
+    approvals,
+    workflowApprovals,
+    workflowForms,
+  }: ResponsibilityInputs,
   nextDueAt?: number
 ): number | undefined {
   const deadlines = [
     nextDueAt,
     ...(drafts ?? []).map((draft) => draft.expiresAt),
+    ...(followUps ?? []).map(followUpStallsAt),
     ...(attention ?? []).map((item) => item.interrupt?.expiresAt),
     ...(approvals ?? []).map((approval) => approval.expiresAt),
     ...(workflowApprovals ?? []).map((approval) => approval.timeoutAt),
@@ -335,6 +349,21 @@ export function buildPersonalResponsibilities(
       title: titles?.get(job.conversationKey) ?? job.conversationKey,
       createdAt: job.updatedAt,
       commitment: { kind: "inbound_recovery", job },
+    })
+  }
+
+  for (const draft of input.followUps ?? []) {
+    if (!hasUnfinishedFollowUp(draft, now)) continue
+    items.push({
+      id: `follow-up:${draft.id}`,
+      kind: "blocked_commitment",
+      priority: "high",
+      title:
+        titles?.get(draft.conversationKey) ??
+        draft.postApprovalAction?.briefTitle ??
+        draft.conversationKey,
+      createdAt: draft.updatedAt ?? draft.createdAt,
+      commitment: { kind: "draft_follow_up", draft },
     })
   }
 

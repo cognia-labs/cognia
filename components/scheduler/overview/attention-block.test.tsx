@@ -30,6 +30,25 @@ describe("AttentionBlock", () => {
     expect(screen.getByTestId("attention-empty")).toHaveTextContent("Nothing is scheduled to run.")
   })
 
+  it("names the scheduled message whose connection was removed (A11)", () => {
+    render(
+      <AttentionBlock
+        signals={[
+          signal({
+            kind: "connection-removed",
+            severity: "critical",
+            itemUnifiedId: "app:a",
+            itemName: "Standup",
+          }),
+        ]}
+        onSelectItem={jest.fn()}
+      />
+    )
+    expect(screen.getByTestId("attention-connection-removed")).toHaveTextContent(
+      "Standup is paused: the connection it sends through was removed"
+    )
+  })
+
   it("opens the item from an item signal and offers the right action per global signal", () => {
     const onSelectItem = jest.fn()
     const onCancelRun = jest.fn()

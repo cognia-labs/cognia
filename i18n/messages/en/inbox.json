@@ -1020,7 +1020,8 @@
         "tasks": "Scheduled tasks",
         "workflowApprovals": "Workflow approvals",
         "workflowForms": "Workflow forms",
-        "unknownDeliveries": "Messages with an unknown delivery"
+        "unknownDeliveries": "Messages with an unknown delivery",
+        "followUps": "Unfinished approvals"
       }
     },
     "briefing": {
@@ -1030,7 +1031,9 @@
     },
     "fromBriefing": "From the briefing of {date}",
     "taskFailed": "The last run failed",
-    "taskNeedsApproval": "Stopped because a step needs your approval"
+    "taskNeedsApproval": "Stopped because a step needs your approval",
+    "followUpUnfinished": "An approval is not finished",
+    "settleOnHost": "Finish this on the host that runs the connection."
   },
   "readiness": {
     "open": "What runs by itself",
@@ -1141,7 +1144,8 @@
     "expiredFallback": "This draft expired before it could be sent.",
     "missingTargetFallback": "No delivery channel is bound to this draft.",
     "conflictFallback": "This draft was already handled.",
-    "failedFallback": "Please try again."
+    "failedFallback": "Please try again.",
+    "followUpUnfinished": "Some of what it sets off did not work. Carry on under Needs me."
   },
   "controls": {
     "status": "Status",
@@ -1346,5 +1350,32 @@
     "unchecked": "The platform did not say whether it arrived.",
     "partial": "{count, plural, =1 {1 part is confirmed} other {# parts are confirmed}}",
     "sentAt": "Last attempt {time}"
+  },
+  "draftFollowUp": {
+    "planTitle": "Approving also does this",
+    "createChat": "Creates the group “{name}”",
+    "sendTo": "Sends to “{name}”",
+    "invite": "{count, plural, =1 {Invites 1 person: {people}} other {Invites # people: {people}}}",
+    "answerBySquad": "From then on the Squad “{name}” answers there, instead of any workflow or character set for it",
+    "answerByCharacter": "From then on “{name}” answers there, instead of any Squad or workflow set for it",
+    "startSquad": "Starts the Squad “{name}” right away with this task:",
+    "chatCreated": "The group “{name}” was created",
+    "briefSent": "The message was approved and queued",
+    "notInvited": "{count, plural, =1 {1 person could not be invited: {people}} other {# people could not be invited: {people}}}",
+    "responderSet": "Who answers there was changed",
+    "responderNotSet": "Who answers there was not changed",
+    "squadStarted": "The Squad “{name}” was started",
+    "squadNotStarted": "The Squad “{name}” did not start.",
+    "reason": {
+      "not_ready": "It still lacks something it needs to run.",
+      "team_not_found": "It no longer exists.",
+      "already_running": "It is busy with another run.",
+      "other": "The reason is not known."
+    },
+    "retry": "Finish these steps",
+    "dismiss": "Leave as is",
+    "finished": "Everything is done now",
+    "stillUndone": "Some steps still did not work",
+    "dismissed": "Left as is"
   }
 }

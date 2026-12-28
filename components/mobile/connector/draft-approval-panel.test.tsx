@@ -3,7 +3,7 @@
  */
 import "fake-indexeddb/auto"
 import "@/components/interactions/test-pointer-polyfill"
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 
 import { DraftApprovalPanel } from "./draft-approval-panel"
@@ -112,6 +112,33 @@ describe("<DraftApprovalPanel />", () => {
     })
     render(<DraftApprovalPanel />)
     expect(await screen.findByTestId(`draft-title-${draft.id}`)).toHaveTextContent("lark:a2:room")
+  })
+
+  it("states in the question what approving does besides sending (A02)", async () => {
+    const draft = await createDraft({
+      conversationKey: "lark:lk:pending:1",
+      sessionId: "s",
+      segments: [{ type: "text", text: "Cut 2.0" }],
+      postApprovalAction: {
+        kind: "dispatch_task",
+        conversationKey: "lark:lk:pending:1",
+        sessionId: "s",
+        adapterId: "lk",
+        pendingChat: {
+          platform: "lark",
+          adapterId: "lk",
+          title: "Launch",
+          memberIds: ["ou_1"],
+          chatIdempotencyKey: "k",
+        },
+        overridePatch: {},
+      },
+    })
+    render(<DraftApprovalPanel />)
+    fireEvent.click(await screen.findByTestId(`draft-approve-${draft.id}`))
+    const plan = within(await screen.findByRole("alertdialog")).getByTestId("draft-action-plan")
+    expect(plan).toHaveTextContent("Creates the group “Launch”")
+    expect(plan).toHaveTextContent("Invites 1 person: ou_1")
   })
 
   it("does not send on a single tap: Approve asks first, and Cancel keeps the draft", async () => {

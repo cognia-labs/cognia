@@ -934,6 +934,10 @@ export interface ConnectorDraftPostApprovalAction {
   }
   /** Post-approval execution state so failed/refused Squad launches can retry idempotently (O2). */
   status?: "pending" | "completed" | "failed"
+  /** When the responder was switched. A retry leaves whoever answers there by then alone. */
+  responderBoundAt?: number
+  /** When a person decided that what is still undone need not be done. */
+  dismissedAt?: number
   launchedRunId?: string
   lastReason?: string
   lastError?: string

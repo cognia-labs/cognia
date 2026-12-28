@@ -1327,6 +1327,7 @@
     },
     "block": {
       "autoPaused": "{name} paused itself after {count} consecutive failures",
+      "connectionRemoved": "{name} is paused: the connection it sends through was removed",
       "awaitingConfirmation": "{count, plural, one {# system task is waiting for your confirmation} other {# system tasks are waiting for your confirmation}}",
       "consecutiveFailures": "{name} has failed {count} times in a row",
       "deliveryFailed": "{name} ran, but notification delivery failed",
@@ -1357,6 +1358,7 @@
     "emptyTitle": "Nothing needs you",
     "row": {
       "autoPaused": "Paused itself after {count} failures",
+      "connectionRemoved": "Paused: the connection it sends through was removed",
       "consecutiveFailures": "{count} failures in a row",
       "deliveryFailed": "Notification delivery failed",
       "deliveryFailedWith": "Delivery failed: {error}",

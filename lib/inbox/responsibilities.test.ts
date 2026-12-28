@@ -4,6 +4,7 @@ import type {
   ConversationOverrideRow,
   OutboundJobRow,
 } from "@/lib/db/connector-types"
+import { FOLLOW_UP_STALL_MS } from "@/lib/connectors/draft-follow-up"
 import {
   __resetRunApprovalOutboundForTesting,
   rememberRunApprovalOutbound,
@@ -121,6 +122,34 @@ it("lists a message nobody knows the fate of by its chat and what it said (G01)"
     createdAt: 40,
     job,
   })
+})
+
+it("keeps an approval whose steps did not all work until they are done or dropped (A03)", () => {
+  const followUp = (id: string, action: object, updatedAt = 40) =>
+    draft({
+      id,
+      status: "approved",
+      updatedAt,
+      conversationKey: `lark:b1:${id}`,
+      postApprovalAction: { kind: "dispatch_task", briefTitle: "Ship", ...action } as never,
+    })
+  const followUps = [
+    followUp("failed", { status: "failed" }),
+    followUp("done", { status: "completed" }),
+    followUp("dropped", { status: "failed", dismissedAt: 1 }),
+    followUp("running", { status: "pending" }, NOW),
+  ]
+  expect(buildPersonalResponsibilities({ now: NOW, followUps })).toMatchObject([
+    {
+      id: "follow-up:failed",
+      kind: "blocked_commitment",
+      title: "Ship",
+      createdAt: 40,
+      commitment: { kind: "draft_follow_up", draft: { id: "failed" } },
+    },
+  ])
+  // One that is still running is looked at again when it should have ended.
+  expect(nextDeadline({ now: NOW, followUps })).toBe(NOW + FOLLOW_UP_STALL_MS)
 })
 
 it("drops what ran out and keeps what still can be answered (N01)", () => {

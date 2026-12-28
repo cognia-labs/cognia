@@ -3,7 +3,9 @@
  */
 
 import {
+  closeDraftsOfConnection,
   createDraft,
+  listApprovedWithFollowUp,
   listPendingForConversation,
   approveDraft,
   rejectDraft,
@@ -28,6 +30,55 @@ function baseInput() {
     segments,
   }
 }
+
+const followUp = (conversationKey: string, over: object = {}) => ({
+  id: `follow-${conversationKey}`,
+  conversationKey,
+  sessionId: "s",
+  segments,
+  status: "approved" as const,
+  createdAt: 1,
+  updatedAt: 100,
+  postApprovalAction: {
+    kind: "dispatch_task" as const,
+    conversationKey,
+    sessionId: "s",
+    adapterId: "a",
+    overridePatch: {},
+    status: "failed" as const,
+  },
+  ...over,
+})
+
+it("lists approved drafts that set off more than their message, since a moment", async () => {
+  await getDb().connectorDrafts.bulkPut([
+    followUp("telegram:a:1", { id: "old", updatedAt: 9 }),
+    followUp("telegram:a:1", { id: "first" }),
+    followUp("telegram:a:1", { id: "newest", createdAt: 2 }),
+    followUp("telegram:a:1", { id: "plain", postApprovalAction: undefined }),
+    followUp("telegram:a:1", { id: "open", status: "pending" }),
+  ])
+  expect((await listApprovedWithFollowUp(10)).map(({ id }) => id)).toEqual(["newest", "first"])
+})
+
+it("ends what a removed connection can no longer send and keeps the rows (A10)", async () => {
+  const open = await createDraft(baseInput())
+  const other = await createDraft({ ...baseInput(), conversationKey: "telegram:adp_10:chat_1" })
+  const rejected = await createDraft(baseInput())
+  await rejectDraft(rejected.id)
+  await getDb().connectorDrafts.put(followUp("telegram:adp_1:chat_2"))
+
+  expect(await closeDraftsOfConnection("telegram:adp_1:")).toBe(2)
+
+  const db = getDb()
+  expect(await db.connectorDrafts.get(open.id)).toMatchObject({ status: "expired", segments })
+  expect((await db.connectorDrafts.get(other.id))?.status).toBe("pending")
+  expect((await db.connectorDrafts.get(rejected.id))?.status).toBe("rejected")
+  const left = await db.connectorDrafts.get("follow-telegram:adp_1:chat_2")
+  expect(left?.postApprovalAction?.dismissedAt).toEqual(expect.any(Number))
+  expect(await approveDraft(open.id)).toBe(false)
+  expect(await closeDraftsOfConnection("telegram:adp_1:")).toBe(0)
+})
 
 describe("connector-drafts", () => {
   it("createDraft creates a pending row with generated id", async () => {

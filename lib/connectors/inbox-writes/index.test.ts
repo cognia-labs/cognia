@@ -11,6 +11,11 @@ import { enqueueGoverned } from "@/lib/connectors/delivery-gateway"
 import { getDb } from "@/lib/db/schema"
 import { createDraft } from "@/lib/db/connector-drafts"
 import type { OutboundJobRow } from "@/lib/db/connector-types"
+import {
+  enqueueOutbound,
+  type EnqueueInput,
+  type OutboundEnqueueOptions,
+} from "@/lib/db/outbound-jobs"
 import { readForResolution, upsertByConversationKey } from "@/lib/db/conversation-overrides"
 import { INBOX_RELAY_HOST_OPERATIONS } from "@/lib/platform/host-feature-manifest"
 import type { RuntimeSnapshot } from "@/lib/runtime/operation-availability"
@@ -23,6 +28,7 @@ import type { ConversationReference } from "@cognia/plugin-contract/types/connec
 import {
   InboxWriteUnavailableError,
   approveInboxDraft,
+  settleDraftFollowUp,
   mutateConversationOverride,
   rejectInboxDraft,
   sendManualReply,
@@ -256,6 +262,42 @@ describe("approveInboxDraft / rejectInboxDraft", () => {
     expect(outcome.jobId).toBeUndefined()
     const [row] = await getDb().mobileOutboundQueue.toArray()
     expect(row.command).toBe("connector_approve_draft")
+  })
+
+  it("says when a step the approval set off did not work, and settles it only here (A03)", async () => {
+    asLocalHost()
+    const draft = await createDraft({
+      sessionId: SESSION,
+      conversationKey: KEY,
+      segments: [{ type: "text", text: "brief" }],
+      postApprovalAction: {
+        kind: "dispatch_task",
+        conversationKey: KEY,
+        sessionId: SESSION,
+        adapterId: ADAPTER,
+        overridePatch: {},
+        // No such Squad: it cannot start.
+        teamRun: { teamId: "gone", goal: "brief", runId: "r" },
+        status: "pending",
+      },
+    })
+    // The real queue write: it is what turns the draft into an approved one.
+    enqueueMock.mockImplementationOnce((input: EnqueueInput, options: OutboundEnqueueOptions) =>
+      enqueueOutbound(input, { draftApproval: options.draftApproval })
+    )
+    const outcome = await approveInboxDraft(draft.id, {
+      binding: { adapterId: ADAPTER, conversationKey: KEY, conversationRef: REF },
+    })
+    expect(outcome).toMatchObject({ route: "local", followUpUnfinished: true })
+    expect(await settleDraftFollowUp(draft.id, "retry")).toBe(false)
+
+    asThinClient()
+    await expect(settleDraftFollowUp(draft.id, "dismiss")).rejects.toThrow(/runs the connector/)
+    asLocalHost()
+    expect(await settleDraftFollowUp(draft.id, "dismiss")).toBe(true)
+    expect((await getDb().connectorDrafts.get(draft.id))?.postApprovalAction?.dismissedAt).toEqual(
+      expect.any(Number)
+    )
   })
 
   it("refuses both writes standalone", async () => {

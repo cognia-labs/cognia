@@ -21,6 +21,10 @@
  *   is the SAFE outcome.
  * - **Sessions and messages** — the operator's conversation history. Removing a
  *   bot removes the bot, not the record of what people said to it.
+ * - **Drafts** — kept as the record of what was written, but the open ones
+ *   expire: nothing can send them any more.
+ * - **Scheduled messages** (`im-push`) — a person wrote them, so they are paused
+ *   with the reason instead of deleted.
  *
  * Scheduled tasks need a different path than the tables above: `connection:*`
  * rows bind the adapter inside an encrypted `payload` blob (no index to reap
@@ -43,6 +47,7 @@
 import Dexie from "dexie"
 
 import { getDb } from "@/lib/db/schema"
+import { closeDraftsOfConnection } from "@/lib/db/connector-drafts"
 import { deleteOutboundJobs } from "@/lib/db/outbound-jobs"
 import { CONVERSATION_KEY_SEP } from "@cognia/plugin-contract/types/connectors/event"
 
@@ -59,7 +64,10 @@ export interface AdapterResidueTarget {
 }
 
 export interface AdapterResidueReport {
-  /** Table name → rows deleted. Only tables that deleted something appear. */
+  /**
+   * Table name → rows deleted, or ended where the row stays as a record
+   * (drafts, scheduled messages). Only tables that had some appear.
+   */
   reaped: Record<string, number>
   /** Tables whose reap threw (missing on this schema, or a transient error). */
   failed: string[]
@@ -75,6 +83,9 @@ const BY_ADAPTER_ID = [
   "larkWebSessions",
   "feishuPrincipalBindRequests",
   "connectorInboundJobs",
+  // Where a chat was last reached and whether the bot was active in it. A
+  // connection added again under this id starts without them.
+  "connectorConversationStates",
 ] as const
 
 /**
@@ -170,13 +181,18 @@ export async function reapAdapterResidue(
     }
     await reap(report, name, (table) => table.where("conversationKey").startsWith(prefix).delete())
   }
+  if (prefix) await reap(report, "connectorDrafts", () => closeDraftsOfConnection(prefix))
+  else report.failed.push("connectorDrafts")
 
   try {
     const { getTaskScheduler } = await import("@/lib/scheduler/task-scheduler")
     const { deleteConnectionTasksForAdapter } =
       await import("@/lib/scheduler/connection-task-orphans")
+    const { pauseImPushTasksOf } = await import("@/lib/scheduler/im-push-orphans")
     const deleted = await deleteConnectionTasksForAdapter(target.id, getTaskScheduler())
-    if (deleted.length > 0) report.reaped.scheduledTasks = deleted.length
+    const paused = prefix ? await pauseImPushTasksOf(prefix, getTaskScheduler()) : []
+    const settled = deleted.length + paused.length
+    if (settled > 0) report.reaped.scheduledTasks = settled
   } catch {
     report.failed.push("scheduledTasks")
   }
